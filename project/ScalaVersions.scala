@@ -30,7 +30,8 @@ object ScalaVersions {
     crossScalaVersions("3.4", 0 to 3),
     crossScalaVersions("3.5", 0 to 2),
     crossScalaVersions("3.6", 2 to 4), // 3.6.0 is broken, 3.6.1 is hotfix
-    crossScalaVersions("3.7", 0 to 4)
+    crossScalaVersions("3.7", 0 to 4),
+    crossScalaVersions("3.8", 0 to 1),
   ).flatten.distinct
 
   // Version of Scala 3 standard library sources used for publishing
