@@ -124,6 +124,26 @@ object Build {
     )
     .dependsOnSource(nir)
     .dependsOnSource(util)
+    .mapBinaryVersions {
+      // Scaladoc for Scala 2.12 does not handle literal constants correctly
+      // It does not allow integer constant < 255 to be passed as arugment of function taking byte
+      case "2.12" => _.settings(disabledDocsSettings)
+      case _      => identity
+    }
+    .mapBinaryVersions {
+      case "3" | "3-next" =>
+        _.settings(
+          Compile / unmanagedSources += {
+            val nirPritmtivesCompat = (Compile / sourceDirectory).value / "scala-3-compat" / "nirPrimitives"
+            val Array(3, minor, patch) = scalaVersion.value.split("\\.|-").take(3).map(_.toInt)
+            if (minor < 8 || (minor == 8 && patch <= 2))
+              nirPritmtivesCompat / "until_3.8.2.scala"
+            else
+              nirPritmtivesCompat / "since_3.8.3.scala"
+          }
+        )
+      case _ => identity
+    }
 
   lazy val junitPlugin = MultiScalaProject("junitPlugin", file("junit-plugin"))
     .settings(

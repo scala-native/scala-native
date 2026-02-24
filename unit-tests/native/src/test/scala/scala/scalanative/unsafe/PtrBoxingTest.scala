@@ -189,6 +189,7 @@ class PtrBoxingTest {
     }
   }
 
+  @scala.annotation.nowarn("msg=eta-expansion is unnecessary")
   @Test def loadAndStoreCFuncPtr(): Unit = {
     Zone { implicit z =>
       val x: Ptr[Functions] = stackalloc[Functions]()
