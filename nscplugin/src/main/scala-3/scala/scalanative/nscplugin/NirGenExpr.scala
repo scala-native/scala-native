@@ -1031,7 +1031,7 @@ trait NirGenExpr(using Context) {
       val Select(receiver, _) = desugarTree(fun): @unchecked
 
       val sym = app.symbol
-      val code = nirPrimitives.getPrimitive(app, receiver.tpe)
+      val code = nirPrimitives.getPrimitiveCompat(app, receiver.tpe)
       if (isArithmeticOp(code) || isLogicalOp(code) || isComparisonOp(code))
         genSimpleOp(app, receiver :: args, code)
       else if (code == THROW) genThrow(app, args)

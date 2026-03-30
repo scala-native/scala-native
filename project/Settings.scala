@@ -522,7 +522,7 @@ object Settings {
     libraryDependencies ++= Deps.compilerPluginDependencies(scalaVersion.value),
     mavenPublishSettings,
     exportJars := true,
-    scalacOptions --= Seq("-deprecation", "-Xfatal-warnings"),
+    scalacOptions --= Seq("-Xfatal-warnings", "-Werror"),
     scalacOptions ++= ignoredScalaDeprecations(scalaVersion.value),
     crossPublish := crossPublishCompilerPlugin(publish).value,
     crossPublishSigned := crossPublishCompilerPlugin(publishSigned).value
