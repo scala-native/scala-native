@@ -4,6 +4,8 @@ import scala.language.implicitConversions
 import dotty.tools.dotc.ast.tpd
 import dotty.tools.dotc.ast.Trees._
 import dotty.tools.dotc.core
+import scala.scalanative.util.unsupported
+
 import core.Contexts._
 import core.Flags._
 import core.Names._
@@ -13,7 +15,7 @@ import core.StdNames._
 import core.TypeErasure._
 import dotty.tools.dotc.report
 import dotty.tools.dotc.typer.TyperPhase
-import scala.scalanative.nscplugin.CompilerCompat.SymUtilsCompat.*
+import scala.scalanative.nscplugin.CompilerCompat.SymUtils.*
 
 import scala.scalanative.nir
 

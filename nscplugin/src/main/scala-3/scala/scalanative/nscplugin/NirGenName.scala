@@ -2,16 +2,20 @@ package scala.scalanative.nscplugin
 
 import dotty.tools.dotc.ast.tpd._
 import dotty.tools.dotc.core
+import scala.language.implicitConversions
+
+import scala.scalanative.nscplugin.CompilerCompat.SymUtils.*
+import scala.scalanative.nscplugin.CompilerCompat.SymbolExtensions.*
+import scalanative.util.unreachable
+
 import core.Contexts._
 import core.Symbols._
 import core.Flags._
 import core.StdNames._
-import scala.scalanative.nscplugin.CompilerCompat.SymUtilsCompat.*
 import scalanative.util.unreachable
 import scala.scalanative.nir
 import scala.scalanative.nir._
 import scala.language.implicitConversions
-import dotty.tools.backend.jvm.DottyBackendInterface.symExtensions
 
 trait NirGenName(using Context) {
   self: NirCodeGen =>

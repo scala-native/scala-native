@@ -1,11 +1,14 @@
 package scala.scalanative.nscplugin
 
 import scala.collection.mutable
-import dotty.tools.backend.jvm.DottyPrimitives
+import scala.scalanative.nscplugin.CompilerCompat.ScalaPrimitives
 import dotty.tools.dotc.ast.tpd._
 import dotty.tools.dotc.util.ReadOnlyMap
 import dotty.tools.dotc.core._
 import Names.TermName
+
+import Contexts._
+import Names._
 import StdNames._
 import Types._
 import Contexts._
@@ -103,7 +106,7 @@ object NirPrimitives {
     code >= DIV_UINT && code <= ULONG_TO_DOUBLE
 }
 
-class NirPrimitives(using ctx: Context) extends DottyPrimitives(ctx) {
+class NirPrimitives(using ctx: Context) extends ScalaPrimitives(ctx) {
   import NirPrimitives._
   protected lazy val nirPrimitives: ReadOnlyMap[Symbol, Int] = initNirPrimitives
 

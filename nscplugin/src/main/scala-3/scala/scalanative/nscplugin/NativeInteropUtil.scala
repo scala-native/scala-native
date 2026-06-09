@@ -6,11 +6,14 @@ import dotty.tools.dotc.core.Contexts.ctx
 import dotty.tools.dotc.core.Definitions
 import dotty.tools.dotc.core.Symbols
 import dotty.tools.dotc.core.Flags._
-import scala.scalanative.nscplugin.CompilerCompat.SymUtilsCompat.*
 import dotty.tools.dotc.ast.tpd._
 import dotty.tools.dotc.core.Names._
 import dotty.tools.dotc.core.Types._
-import dotty.tools.dotc.core.Flags._
+import dotty.tools.dotc.core.{Definitions, Symbols}
+import dotty.tools.dotc.plugins.PluginPhase
+
+import scala.scalanative.nscplugin.CompilerCompat.SymUtils.*
+
 import NirGenUtil.ContextCached
 
 trait NativeInteropUtil { self: PluginPhase =>

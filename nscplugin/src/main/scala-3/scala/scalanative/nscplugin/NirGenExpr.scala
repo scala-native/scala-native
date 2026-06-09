@@ -1,12 +1,26 @@
 package scala.scalanative.nscplugin
 
+import dotty.tools.FatalError
+import dotty.tools.backend.ScalaPrimitivesOps._
+import dotty.tools.dotc.ast.desugar
+import dotty.tools.dotc.util.Property
+import dotty.tools.dotc.util.Spans.*
+import dotty.tools.dotc.{ast, core, report, transform}
+import scala.annotation.{switch, tailrec}
 import scala.language.implicitConversions
 import scala.annotation.tailrec
 
 import dotty.tools.dotc.ast
+import scala.scalanative.nscplugin.CompilerCompat.SymUtils._
+import scala.scalanative.nscplugin.CompilerCompat.SymbolExtensions._
+
+
+import scala.scalanative.nscplugin.NirDefinitions.NonErasedType
+import scala.scalanative.util.ScopedVar.scoped
+import scala.scalanative.util.{StringUtils, unreachable, unsupported}
+
 import ast.tpd._
 import ast.TreeInfo._
-import dotty.tools.backend.ScalaPrimitivesOps._
 import dotty.tools.dotc.core
 import core.Contexts._
 import core.Symbols._
@@ -23,8 +37,6 @@ import dotty.tools.FatalError
 import dotty.tools.dotc.report
 import dotty.tools.dotc.transform
 import transform.{ValueClasses, Erasure}
-import dotty.tools.backend.jvm.DottyBackendInterface.symExtensions
-import scala.scalanative.nscplugin.CompilerCompat.SymUtilsCompat.*
 
 import scala.collection.mutable
 import scala.scalanative.nir

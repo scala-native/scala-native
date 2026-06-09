@@ -2,14 +2,16 @@ package scala.scalanative.nscplugin
 
 import scala.language.implicitConversions
 
+import scala.scalanative.nscplugin.CompilerCompat.SymUtils.*
+
 import dotty.tools.dotc.ast.tpd._
 import dotty.tools.dotc.core
+import core.Annotations.*
 import core.Contexts._
 import core.Symbols._
 import core.Flags._
 import core.Annotations.*
 import dotty.tools.dotc.report
-import scala.scalanative.nscplugin.CompilerCompat.SymUtilsCompat.*
 
 import scala.scalanative.nir
 import nir._

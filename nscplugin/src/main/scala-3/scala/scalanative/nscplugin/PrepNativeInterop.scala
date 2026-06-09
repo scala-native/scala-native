@@ -4,7 +4,6 @@ import dotty.tools.dotc.plugins.PluginPhase
 import dotty.tools._
 import dotc._
 import dotc.ast.tpd._
-import scala.scalanative.nscplugin.CompilerCompat.SymUtilsCompat.*
 import core.Contexts._
 import core.Definitions
 import core.Names._
@@ -15,6 +14,8 @@ import core.Constants.Constant
 import core.Flags._
 import NirGenUtil.ContextCached
 import dotty.tools.dotc.config.*
+
+import scala.scalanative.nscplugin.CompilerCompat.SymUtils.*
 
 /** This phase does:
  *    - Rewrite calls to scala.Enumeration.Value (include name string) (Ported
