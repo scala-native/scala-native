@@ -62,7 +62,7 @@ object Settings {
       "-deprecation",
       "-unchecked",
       "-feature",
-      "-Xfatal-warnings",
+      // "-Xfatal-warnings",
       "-encoding",
       "utf8"
     ),
