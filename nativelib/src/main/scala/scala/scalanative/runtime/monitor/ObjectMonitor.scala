@@ -30,7 +30,7 @@ private[monitor] class ObjectMonitor(obj: Object) {
   import ObjectMonitor._
 
   /** Identity hash of the object, the key in the MonitorTable. */
-  private[monitor] val hash: Int = MonitorTable.hashOf(obj)
+  private[monitor] val hash: Int = LockStack.hashOf(obj)
 
   /** The monitor must not keep its object alive. Objects in static storage are
    *  never collected, and no collector is asked to watch them.

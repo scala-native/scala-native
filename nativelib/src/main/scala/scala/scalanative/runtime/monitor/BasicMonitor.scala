@@ -36,19 +36,31 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     val lockStack = NativeThread.TLS.currentLockStack
     if (lockStack != null) {
       val top = lockStack.top
-      if (top < LockStack.Capacity && casState(Unlocked, Lightweight))
-        lockStack.pushAt(top, obj)
-      else enterSlowPath(obj, lockStack)
+      if (top < LockStack.Capacity) {
+        // Held by this thread and entered last: the header does not change
+        if (top > 0 && (lockStack.slot(top - 1) eq obj))
+          lockStack.pushAt(top, obj)
+        // A failed CAS costs several times more than a successful one, and
+        // it always fails for a monitor: read the state first
+        else if (stateHint == Unlocked && casState(Unlocked, Lightweight))
+          lockStack.pushAt(top, obj)
+        else enterSlowPath(obj, lockStack)
+      } else enterSlowPath(obj, lockStack)
     } else enterSlowPath(obj, null)
   }
 
   @inline def exit(obj: Object): Unit = {
     val lockStack = NativeThread.TLS.currentLockStack
-    // Only the outermost lock of the thread is released inline
-    if (lockStack != null && lockStack.top == 1 &&
-        (lockStack.slot(0) eq obj) && casState(Lightweight, Unlocked))
-      lockStack.popAt(0)
-    else exitSlowPath(obj, lockStack)
+    if (lockStack != null) {
+      val last = lockStack.top - 1
+      if (last >= 0 && (lockStack.slot(last) eq obj)) {
+        // The header is released by the outermost exit only
+        if (last > 0 && lockStack.lastIndexOf(obj, last - 1) >= 0)
+          lockStack.popAt(last)
+        else if (casState(Lightweight, Unlocked)) lockStack.popAt(last)
+        else exitSlowPath(obj, lockStack)
+      } else exitSlowPath(obj, lockStack)
+    } else exitSlowPath(obj, null)
   }
 
   @alwaysinline def _notify(): Unit = {
@@ -91,6 +103,13 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
   @alwaysinline private def lockWord: LockWord =
     atomic_load_intptr(lockWordRef, memory_order_acquire)
 
+  /** The lock state as a plain read, to choose a path without the cost of an
+   *  atomic operation. `Inflated` is final, it can be acted upon; anything else
+   *  has to be confirmed by a CAS or by the lock stack.
+   */
+  @alwaysinline private def stateHint: Int =
+    castRawSizeToInt(loadRawSize(lockWordRef)) & StateMask
+
   @alwaysinline private def storeState(state: Int): Unit =
     atomic_store_intptr(
       lockWordRef,
@@ -108,7 +127,12 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     )
   }
 
-  @noinline private def enterSlowPath(obj: Object, known: LockStack): Unit = {
+  @noinline private def enterSlowPath(obj: Object, known: LockStack): Unit =
+    if (known != null && stateHint == Inflated)
+      monitorOf(obj, known).enter(known.thread)
+    else enterUninflated(obj, known)
+
+  private def enterUninflated(obj: Object, known: LockStack): Unit = {
     val lockStack =
       if (known != null) known
       else {
@@ -233,7 +257,13 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     }
   }
 
-  @noinline private def exitSlowPath(obj: Object, known: LockStack): Unit = {
+  @noinline private def exitSlowPath(obj: Object, known: LockStack): Unit =
+    // A monitor is never in the lock stack: inflating removed its entries
+    if (known != null && stateHint == Inflated)
+      monitorOf(obj, known).exit(known.thread)
+    else exitUninflated(obj, known)
+
+  private def exitUninflated(obj: Object, known: LockStack): Unit = {
     val lockStack = if (known != null) known else currentLockStack()
     val index = if (lockStack != null) lockStack.lastIndexOf(obj) else -1
     if (index >= 0) {
@@ -319,21 +349,25 @@ private[runtime] object BasicMonitor {
     }
   }
 
-  private[monitor] def monitorOf(
+  @alwaysinline private[monitor] def monitorOf(
       obj: Object,
       lockStack: LockStack
   ): ObjectMonitor = {
-    val hash = MonitorTable.hashOf(obj)
-    if (lockStack == null) MonitorTable.lookup(obj, hash)
-    else {
-      val cached = lockStack.cachedMonitor(obj, hash)
-      if (cached != null) cached
-      else {
-        val monitor = MonitorTable.lookup(obj, hash)
-        lockStack.cacheMonitor(monitor)
-        monitor
-      }
-    }
+    val hash = LockStack.hashOf(obj)
+    val cached =
+      if (lockStack != null) lockStack.cachedMonitor(obj, hash) else null
+    if (cached != null) cached
+    else monitorOfSlow(obj, hash, lockStack)
+  }
+
+  @noinline private def monitorOfSlow(
+      obj: Object,
+      hash: Int,
+      lockStack: LockStack
+  ): ObjectMonitor = {
+    val monitor = MonitorTable.lookup(obj, hash)
+    if (lockStack != null) lockStack.cacheMonitor(monitor)
+    monitor
   }
 
   private def throwNotOwner(): Nothing =

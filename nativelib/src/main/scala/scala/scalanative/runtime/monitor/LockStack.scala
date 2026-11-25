@@ -56,7 +56,10 @@ final class LockStack {
     lastIndexOf(obj, top - 1)
 
   /** Index of the last entry of `obj` at or below `from`, -1 if none. */
-  private[monitor] def lastIndexOf(obj: Object, from: Int): Int = {
+  @alwaysinline private[monitor] def lastIndexOf(
+      obj: Object,
+      from: Int
+  ): Int = {
     var i = from
     while (i >= 0 && (slot(i) ne obj)) i -= 1
     i
@@ -97,7 +100,10 @@ final class LockStack {
   @alwaysinline private def cachePtr(hash: Int): RawPtr =
     monitors.asInstanceOf[ObjectArray].atRawUnsafe(cacheIndex(hash))
 
-  private[monitor] def cachedMonitor(obj: Object, hash: Int): ObjectMonitor = {
+  @alwaysinline private[monitor] def cachedMonitor(
+      obj: Object,
+      hash: Int
+  ): ObjectMonitor = {
     val cached = loadObject(cachePtr(hash)).asInstanceOf[ObjectMonitor]
     if (cached != null && cached.hash == hash && cached.isFor(obj)) cached
     else null
@@ -111,6 +117,12 @@ private[runtime] object LockStack {
 
   /** Deeper nesting of lightweight locks inflates the lock being entered. */
   @alwaysinline def Capacity = 8
+
+  /** The identity hash code of an object, the key of its monitor. */
+  @alwaysinline def hashOf(obj: Object): Int = {
+    val address = castRawPtrToLong(castObjectToRawPtr(obj))
+    (address ^ (address >>> 32)).toInt
+  }
 
   @alwaysinline private def CacheBits = 3
   @alwaysinline def CacheSize = 1 << CacheBits

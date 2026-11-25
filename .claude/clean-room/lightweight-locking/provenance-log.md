@@ -7,6 +7,7 @@ Task pack commit: 684175a51 (design: bd6f721c0, implementation: 98bbd1af8)
 |---|---|---|---|
 | 2026-11-16 | Task brief paraphrasing JEP 450 "Locking" | JEP prose | Goal: tag bits, per-thread list, table |
 | 2026-11-16 | This repository (`runtime/monitor`, GC sources, `NativeThread`, `VirtualThread`) | ours | Everything else |
+| 2026-11-25 | Disassembly and `sample` profiles of our own `MonitorBench` binaries | ours | Fast-path tuning (read before CAS, inline recursion, inline cache probe) |
 
 Review: a subagent of this session ran the `code-review` (CodeRabbit, which uploads the diff) and
 `simplify` skills on the uncommitted change under the same clean-room rules.

@@ -27,12 +27,6 @@ private[monitor] object MonitorTable {
   // Modified only with the lock held
   @volatile private var count: Int = 0
 
-  // The identity hash code, without going through java.lang.System
-  @alwaysinline def hashOf(obj: Object): Int = {
-    val address = castRawPtrToLong(castObjectToRawPtr(obj))
-    (address ^ (address >>> 32)).toInt
-  }
-
   @alwaysinline private def bucketPtr(
       table: scala.Array[ObjectMonitor],
       hash: Int

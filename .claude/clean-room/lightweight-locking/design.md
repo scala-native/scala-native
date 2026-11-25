@@ -28,6 +28,13 @@ lightweight locks, it inflates and owns the monitor by its `Thread` identity.
 - Enter: `CAS 0 -> 1`, push. Exit: object on top, not below: `CAS 1 -> 0`, pop.
 - Recursion: the object is pushed again; no header change. Exit pops; the header is released only
   when the object no longer appears in the stack.
+- Fast paths (measured, see Results): enter checks the top of the lock stack first (recursion
+  without touching the header), then reads the lock word with a plain load and tries the CAS only
+  when it reads unlocked. A failed CAS costs about 16 ns here, a successful one about 2 ns, and
+  for a monitor it always fails. A plain read of `10` is final (no deflation) and goes straight
+  to the monitor; any other value is confirmed by the CAS or re-read atomically out of line. Exit
+  pops recursive and nested entries inline. The per-thread monitor cache is probed inline;
+  only a miss calls into the table.
 - Unstructured exit (object not on top): the entry is removed where it is.
 - Full stack: the lock being taken is inflated (unlocked: straight to a monitor; recursive: the
   thread's own lightweight lock is inflated).
@@ -98,15 +105,23 @@ Negative check: an object with bit 3 set in its lock word aborts the next collec
 Single-threaded Immix smoke (`javalib.lang.*`, monitor tests, `HashMapTest`): 628 passed, 6
 failed, all `ProcessTest` cases that start a thread through `scala.sys.process`.
 
-`MonitorBench.scala`, release-fast, Immix, one thread, best of 7, three alternating runs, machine
-load average about 40 (numbers are indicative only), ns per iteration:
+After the fast-path tuning the three `tests3/testFull` runs were repeated (Immix and Commix with
+`-DGC_ASSERTIONS`, Boehm without): 22903, 22903 and 22908 passed, 0 failed. The single-threaded
+smoke run and the negative check were not repeated.
 
-| case | base 9906d089a | this branch |
-|---|---|---|
-| lightweight enter+exit | 6.2-6.3 | 5.4-5.6 |
-| two nested locks | 11.9-12.2 | 12.6-12.8 |
-| recursive, depth 2 | 29.6-30.3 | 30.0-30.7 |
-| inflated monitor enter+exit | 28.1-29.6 | 35.9-37.9 |
+`MonitorBench.scala`, release-fast, Immix, one thread, best of 7, minimum of five alternating
+runs, machine load average 13-25 (numbers are indicative only), ns per iteration:
+
+| case | base 9906d089a | before tuning (d03b3f9ac) | this branch |
+|---|---|---|---|
+| lightweight enter+exit | 5.96 | 5.46 | 5.97 |
+| two nested locks | 11.61 | 12.75 | 12.08 |
+| recursive, depth 2 | 28.42 | 29.15 | 10.10 |
+| inflated monitor enter+exit | 29.09 | 35.40 | 12.02 |
+
+Tried and dropped: CAS without the read, dispatching on the value the failed CAS saw (inflated
+27 ns); a per-depth "last released" hint to skip the read when relocking (lightweight 6.9 ns);
+inlining the monitor enter/exit into the fast path (lightweight 7.4-8.7 ns).
 
 ## Open risks
 
@@ -116,8 +131,10 @@ load average about 40 (numbers are indicative only), ns per iteration:
 - A thread without a NativeThread (external thread being adopted) that enters the same object
   twice is not counted as recursive by `ObjectMonitor.enter`; the old code deadlocked there.
 - A stack overflow while the MonitorTable spin lock is held leaves it locked.
-- Inflated monitors cost a cache or table lookup per enter and exit.
-- Exits and recursive enters below the top of a non-trivial lock stack run out of line.
+- Inflated monitors cost a cache probe per enter and exit, a table lookup on a miss.
+- The lock word is read with a plain load before the CAS: a data race by the letter of the C
+  memory model, used as a hint only (`Inflated` is trusted because it is never undone).
+- Lightweight enter+exit pays about 0.5 ns for that read and the recursion check.
 - Not built or run: Windows, 32-bit targets, GC `none`, Scala 2.12/2.13 test suites.
 - Stores into the lock stack and the table are plain stores; a generational collector needs its
   write barrier there.
