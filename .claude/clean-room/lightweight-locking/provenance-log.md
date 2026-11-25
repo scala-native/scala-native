@@ -1,12 +1,15 @@
 # Provenance log
 
-Implementer session link: (filled in at the end)
-Task pack commit: (the commit adding this folder)
+Implementer session link: claude://claude.ai/epitaxy/local_31aad2c5-b062-4250-a354-fa93dae2f476
+Task pack commit: 684175a51 (design: bd6f721c0, implementation: 98bbd1af8)
 
 | When | Source (URL / path / CVS revision) | Allowed category | Used for |
 |---|---|---|---|
 | 2026-11-16 | Task brief paraphrasing JEP 450 "Locking" | JEP prose | Goal: tag bits, per-thread list, table |
 | 2026-11-16 | This repository (`runtime/monitor`, GC sources, `NativeThread`, `VirtualThread`) | ours | Everything else |
+
+Review: a subagent of this session ran the `code-review` (CodeRabbit, which uploads the diff) and
+`simplify` skills on the uncommitted change under the same clean-room rules.
 
 ## Design notes
 

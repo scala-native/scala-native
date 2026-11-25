@@ -87,3 +87,31 @@ Non-owners get `IllegalMonitorStateException`.
 ## Bits used
 
 3 (tag + contended).
+
+## Results (2026-11-25, macOS arm64, debug, multithreaded)
+
+`tests3/testFull`: Immix 22903 passed, Commix 22903 passed, Boehm 22908 passed; 0 failed.
+Single-threaded Immix smoke (`javalib.lang.*`, monitor tests, `HashMapTest`): 628 passed, 6
+failed, all `ProcessTest` cases that start a thread through `scala.sys.process`.
+
+`MonitorBench.scala`, release-fast, Immix, one thread, best of 7, three alternating runs, machine
+load average about 40 (numbers are indicative only), ns per iteration:
+
+| case | base 9906d089a | this branch |
+|---|---|---|
+| lightweight enter+exit | 6.2-6.3 | 5.4-5.6 |
+| two nested locks | 11.9-12.2 | 12.6-12.8 |
+| recursive, depth 2 | 29.6-30.3 | 30.0-30.7 |
+| inflated monitor enter+exit | 28.1-29.6 | 35.9-37.9 |
+
+## Open risks
+
+- An exit of a lock the thread does not hold is ignored, as before.
+- A thread without a NativeThread (external thread being adopted) that enters the same object
+  twice is not counted as recursive by `ObjectMonitor.enter`; the old code deadlocked there.
+- A stack overflow while the MonitorTable spin lock is held leaves it locked.
+- Inflated monitors cost a cache or table lookup per enter and exit.
+- Exits and recursive enters below the top of a non-trivial lock stack run out of line.
+- Not built or run: Windows, 32-bit targets, GC `none`, Scala 2.12/2.13 test suites.
+- Stores into the lock stack and the table are plain stores; a generational collector needs its
+  write barrier there.
