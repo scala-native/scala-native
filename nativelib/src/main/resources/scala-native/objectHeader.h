@@ -265,12 +265,20 @@ static inline Field_t *Reference_ReferentField(const Object *object) {
     return (Field_t *)&((ReferenceObject *)object)->referent;
 }
 
-// Debug check: lock words of `object` and its class hold only lock state
+/* Debug check, with -DGC_ASSERTIONS: the lock words of `object` and of its
+ * class hold only lock state. Run for every object a collection marks. */
 static inline void Object_AssertLockWords(const Object *object) {
-#ifdef USES_LOCKWORD
-    assert(((word_t)Object_LockWord(object) & ~LOCK_WORD_STATE_MASK) == 0);
-    assert(((word_t)Object_LockWord((const Object *)Object_Rtti(object)) &
-            ~LOCK_WORD_STATE_MASK) == 0);
+#if defined(USES_LOCKWORD) && defined(GC_ASSERTIONS)
+    word_t objectLock = (word_t)Object_LockWord(object);
+    word_t classLock =
+        (word_t)Object_LockWord((const Object *)Object_Rtti(object));
+    if (((objectLock | classLock) & ~LOCK_WORD_STATE_MASK) != 0) {
+        fprintf(stderr,
+                "Fatal error: lock word of object %p or of its class holds "
+                "more than lock state: %p, %p\n",
+                (void *)object, (void *)objectLock, (void *)classLock);
+        abort();
+    }
 #else
     (void)object;
 #endif

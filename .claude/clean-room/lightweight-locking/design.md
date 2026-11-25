@@ -72,8 +72,10 @@ nested monitor operations run by an allocation see a consistent state.
 - Lock stacks and the table are ordinary heap objects reachable from `NativeThread`/virtual thread
   objects and a module field: Immix, Commix and Boehm trace them like anything else.
 - Lock words contain no reference: `Marker_markLockWords`, `Field_isInflatedLock`,
-  `Field_allignedLockRef` and the static lock-word root provider are removed. Markers assert
-  `lockWord <= 7` for every object and class they mark.
+  `Field_allignedLockRef` and the static lock-word root provider are removed. Built with
+  `-DGC_ASSERTIONS`, the Immix and Commix markers abort when the lock word of an object they mark,
+  or of its class, has a bit above bit 2 set (nativelib defines `NDEBUG`, so `assert` is inert).
+  Boehm has no such check; there only the unit tests read lock words.
 - Liveness: object alive -> weak reference intact -> entry stays -> monitor alive. Object dead ->
   reference cleared by the collection -> entry dropped lazily -> monitor collectable.
 
@@ -91,6 +93,8 @@ Non-owners get `IllegalMonitorStateException`.
 ## Results (2026-11-25, macOS arm64, debug, multithreaded)
 
 `tests3/testFull`: Immix 22903 passed, Commix 22903 passed, Boehm 22908 passed; 0 failed.
+The same suite with `-DGC_ASSERTIONS` (lock word check live): Immix 22903, Commix 22903 passed.
+Negative check: an object with bit 3 set in its lock word aborts the next collection on both.
 Single-threaded Immix smoke (`javalib.lang.*`, monitor tests, `HashMapTest`): 628 passed, 6
 failed, all `ProcessTest` cases that start a thread through `scala.sys.process`.
 
@@ -106,6 +110,8 @@ load average about 40 (numbers are indicative only), ns per iteration:
 
 ## Open risks
 
+- Spec writer and implementer were the same (uncontaminated) session, not two as the skill
+  prescribes.
 - An exit of a lock the thread does not hold is ignored, as before.
 - A thread without a NativeThread (external thread being adopted) that enters the same object
   twice is not counted as recursive by `ObjectMonitor.enter`; the old code deadlocked there.
