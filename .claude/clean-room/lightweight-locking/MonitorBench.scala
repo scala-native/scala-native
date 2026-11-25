@@ -14,7 +14,9 @@ object Test {
   }
   @noinline def recursive(lock: AnyRef, c: Counter, n: Int): Unit = {
     var i = 0
-    while (i < n) { lock.synchronized { lock.synchronized { c.value += 1 } }; i += 1 }
+    while (i < n) {
+      lock.synchronized { lock.synchronized { c.value += 1 } }; i += 1
+    }
   }
   @noinline def noLock(c: Counter, n: Int): Unit = {
     var i = 0
