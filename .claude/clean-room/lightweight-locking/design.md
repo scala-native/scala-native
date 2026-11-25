@@ -128,9 +128,6 @@ inlining the monitor enter/exit into the fast path (lightweight 7.4-8.7 ns).
 
 - Spec writer and implementer were the same (uncontaminated) session, not two as the skill
   prescribes.
-- A thread without a NativeThread (external thread being adopted) that enters the same object
-  twice is not counted as recursive by `ObjectMonitor.enter`; the old code deadlocked there.
-- A stack overflow while the MonitorTable spin lock is held leaves it locked.
 - Inflated monitors cost a cache probe per enter and exit, a table lookup on a miss.
 - Lightweight enter+exit pays about 0.5 ns for that read and the recursion check.
 - A recursive enter of an object that is not on top of the lock stack (`a{b{a}}`) runs out of
@@ -153,3 +150,17 @@ Only code the runtime and the compiler emit counts; misuse through unsafe access
 - Unbalanced or unstructured exits. Every enter and exit is emitted by the compiler for a
   `synchronized` block (`LazyVals` uses the same construct), so they are balanced and LIFO per
   logical thread, also across virtual thread unmounts. The out-of-line handling is defensive.
+- Stack overflow while the MonitorTable spin lock is held. `StackOverflowError` is not thrown at
+  the faulting instruction: the signal handler sets a pending flag and the error is raised by a
+  poll at the entry of recursive methods. `Lower.shouldGenerateStackOverflowChecks` emits no poll
+  for `scala.scalanative.runtime.monitor.*`, and the only other code run under the lock,
+  `WeakReference.get`, is not recursive (checked in the binary: no poll in `insertLocked`,
+  `purgeLocked`, `rehashLocked`, `lookup`, `lockInflated`, `inflateOwned`). An overflow there is
+  raised after the unlock, or is the unrecoverable kind that ends the process.
+- Recursion by a thread without a NativeThread (external thread being adopted). Not introduced
+  here: the base has the same `currentNativeThread != null` guard in the thin-lock path and in
+  `ObjectMonitor.enter` (#5121), because before the provisional bind such a thread is seen as
+  `MainThread` and must not pass for its owner. A nested enter of one object in that window
+  blocks on itself in both versions. The window is `Thread.adoptExternalThread` up to
+  `bindExternalThread`: a `Thread` and a `PosixThread`/`WindowsThread` are constructed, no
+  `synchronized` block is entered on those paths.
