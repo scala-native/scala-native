@@ -30,8 +30,8 @@ lightweight locks, it inflates and owns the monitor by its `Thread` identity.
   when the object no longer appears in the stack.
 - Fast paths (measured, see Results): enter checks the top of the lock stack first (recursion
   without touching the header), then reads the lock word with a plain load and tries the CAS only
-  when it reads unlocked. A failed CAS costs about 16 ns here, a successful one about 2 ns, and
-  for a monitor it always fails. A plain read of `10` is final (no deflation) and goes straight
+  when it reads unlocked. A failed CAS is expensive here (the variant without the read was about
+  16 ns slower per inflated enter) and for a monitor it always fails. A plain read of `10` is final (no deflation) and goes straight
   to the monitor; any other value is confirmed by the CAS or re-read atomically out of line. Exit
   pops recursive and nested entries inline. The per-thread monitor cache is probed inline;
   only a miss calls into the table.
@@ -107,7 +107,8 @@ failed, all `ProcessTest` cases that start a thread through `scala.sys.process`.
 
 After the fast-path tuning the three `tests3/testFull` runs were repeated (Immix and Commix with
 `-DGC_ASSERTIONS`, Boehm without): 22903, 22903 and 22908 passed, 0 failed. The single-threaded
-smoke run and the negative check were not repeated.
+Immix smoke run was repeated with the same six `ProcessTest` failures (748 passed of 807). The
+negative check was not repeated (the C code is unchanged). All test runs are debug builds.
 
 `MonitorBench.scala`, release-fast, Immix, one thread, best of 7, minimum of five alternating
 runs, machine load average 13-25 (numbers are indicative only), ns per iteration:
@@ -135,6 +136,10 @@ inlining the monitor enter/exit into the fast path (lightweight 7.4-8.7 ns).
 - The lock word is read with a plain load before the CAS: a data race by the letter of the C
   memory model, used as a hint only (`Inflated` is trusted because it is never undone).
 - Lightweight enter+exit pays about 0.5 ns for that read and the recursion check.
+- A recursive enter of an object that is not on top of the lock stack (`a{b{a}}`) and
+  unstructured exits run out of line.
+- The benchmark is single-threaded: the cost of read-then-CAS when a lock moves between threads
+  is not measured.
 - Not built or run: Windows, 32-bit targets, GC `none`, Scala 2.12/2.13 test suites.
 - Stores into the lock stack and the table are plain stores; a generational collector needs its
   write barrier there.
