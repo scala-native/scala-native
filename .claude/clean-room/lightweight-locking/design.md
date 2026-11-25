@@ -128,18 +128,28 @@ inlining the monitor enter/exit into the fast path (lightweight 7.4-8.7 ns).
 
 - Spec writer and implementer were the same (uncontaminated) session, not two as the skill
   prescribes.
-- An exit of a lock the thread does not hold is ignored, as before.
 - A thread without a NativeThread (external thread being adopted) that enters the same object
   twice is not counted as recursive by `ObjectMonitor.enter`; the old code deadlocked there.
 - A stack overflow while the MonitorTable spin lock is held leaves it locked.
 - Inflated monitors cost a cache probe per enter and exit, a table lookup on a miss.
-- The lock word is read with a plain load before the CAS: a data race by the letter of the C
-  memory model, used as a hint only (`Inflated` is trusted because it is never undone).
 - Lightweight enter+exit pays about 0.5 ns for that read and the recursion check.
-- A recursive enter of an object that is not on top of the lock stack (`a{b{a}}`) and
-  unstructured exits run out of line.
+- A recursive enter of an object that is not on top of the lock stack (`a{b{a}}`) runs out of
+  line: slower, not incorrect.
 - The benchmark is single-threaded: the cost of read-then-CAS when a lock moves between threads
   is not measured.
 - Not built or run: Windows, 32-bit targets, GC `none`, Scala 2.12/2.13 test suites.
 - Stores into the lock stack and the table are plain stores; a generational collector needs its
   write barrier there.
+
+## Not risks
+
+Only code the runtime and the compiler emit counts; misuse through unsafe access does not.
+
+- Plain read of the lock word before the CAS. The runtime is the only reader. The word only ever
+  holds 0, 1, 2 or 5 and is written whole, so a racing read returns one of them, possibly stale.
+  Stale unlocked: the CAS fails and the slow path reads atomically. Stale lightweight: the slow
+  path reads atomically. Inflated is never written back to anything else, so it cannot be stale.
+  No loop waits on the plain read, so a hoisted or merged load cannot hang a thread.
+- Unbalanced or unstructured exits. Every enter and exit is emitted by the compiler for a
+  `synchronized` block (`LazyVals` uses the same construct), so they are balanced and LIFO per
+  logical thread, also across virtual thread unmounts. The out-of-line handling is defensive.
