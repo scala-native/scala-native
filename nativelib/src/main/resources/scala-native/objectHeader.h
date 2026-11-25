@@ -50,9 +50,9 @@
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
 #define USES_LOCKWORD 1
 
-// Inflation mark and object monitor are complementary
-#define MONITOR_INFLATION_MARK_MASK ((word_t)1)
-#define MONITOR_OBJECT_MASK (~MONITOR_INFLATION_MARK_MASK)
+/* A lock word holds only the lock state: a 2-bit tag and the contended bit,
+ * see runtime.monitor.LockWord. It never refers to the heap. */
+#define LOCK_WORD_STATE_MASK ((word_t)7)
 
 #endif
 
@@ -94,7 +94,7 @@ typedef struct ObjectHeader {
     struct Rtti *rtti; // class of the object
 #endif
 #ifdef USES_LOCKWORD
-    word_t *lockWord; // thin lock or inflated monitor, see MONITOR_*
+    word_t *lockWord; // lock state only, see LOCK_WORD_STATE_MASK
 #endif
 } ObjectHeader;
 
@@ -265,15 +265,16 @@ static inline Field_t *Reference_ReferentField(const Object *object) {
     return (Field_t *)&((ReferenceObject *)object)->referent;
 }
 
+// Debug check: lock words of `object` and its class hold only lock state
+static inline void Object_AssertLockWords(const Object *object) {
 #ifdef USES_LOCKWORD
-static inline bool Field_isInflatedLock(const Field_t field) {
-    return (word_t)field & MONITOR_INFLATION_MARK_MASK;
-}
-
-static inline Field_t Field_allignedLockRef(const Field_t field) {
-    return (Field_t)((word_t)field & MONITOR_OBJECT_MASK);
-}
+    assert(((word_t)Object_LockWord(object) & ~LOCK_WORD_STATE_MASK) == 0);
+    assert(((word_t)Object_LockWord((const Object *)Object_Rtti(object)) &
+            ~LOCK_WORD_STATE_MASK) == 0);
+#else
+    (void)object;
 #endif
+}
 
 /* Returns a wide string containg Class.name of given object based on UTF-8
  * java.lang.String value.

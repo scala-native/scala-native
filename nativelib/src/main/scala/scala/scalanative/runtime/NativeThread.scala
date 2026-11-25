@@ -65,6 +65,12 @@ trait NativeThread {
       withoutCarrierCompensation(body)
     }
 
+  /** Lightweight locks held by this platform thread; a mounted virtual thread
+   *  uses its own.
+   */
+  private[runtime] val lockStack: monitor.LockStack =
+    if (isMultithreadingEnabled) new monitor.LockStack else null
+
   @volatile private var _state: State = State.New
   def state: State = _state
   protected[runtime] def state_=(newState: State): Unit = _state match {
@@ -383,6 +389,15 @@ object NativeThread {
 
     @name("scalanative_currentOSThreadId")
     def currentOSThreadId(): scala.Long = extern
+
+    /** The lock stack of the current thread, null until a monitor operation
+     *  resolves it after a change of the current thread.
+     */
+    @name("scalanative_currentLockStack")
+    def currentLockStack: monitor.LockStack = extern
+
+    @name("scalanative_setCurrentLockStack")
+    def setCurrentLockStack(lockStack: monitor.LockStack): Unit = extern
 
     @name("scalanative_setupCurrentThreadInfo")
     def setupCurrentThreadInfo(

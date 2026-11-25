@@ -250,6 +250,9 @@ private[java] final class VirtualThread(
     }
   }
 
+  // Lightweight locks held by this virtual thread; they stay with it while it is unmounted or changes carriers.
+  override protected val doLockStack = new scala.scalanative.runtime.monitor.LockStack
+
   // ---------------------------------------------------------------------------
   // ObjectMonitor integration (Object.wait / contended monitor enter)
   // blockPermit: set when unblocking from wait or enter; consumed when run completes with Unblocked.

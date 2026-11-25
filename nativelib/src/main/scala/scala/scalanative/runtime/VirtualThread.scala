@@ -25,6 +25,12 @@ trait VirtualThread extends Any { self: Thread =>
    */
   def isPinned: scala.Boolean = NativeThread.isInsideNativeCallback
 
+  /** Lightweight locks held by this virtual thread. Belongs to the virtual
+   *  thread, not to its carrier, so it follows it across yields.
+   */
+  private[runtime] def lockStack: monitor.LockStack = doLockStack
+  protected def doLockStack: monitor.LockStack
+
   // ObjectMonitor integration (Object.wait / contended monitor enter)
   protected type Continuation = () => Unit
   protected type SetResumeContinuation = (Continuation, scala.Long) => Unit

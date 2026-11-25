@@ -161,11 +161,6 @@ static inline void Marker_giveWeakRefPacket(Heap *heap, Stats *stats,
     }
 }
 
-static inline void Marker_markLockWords(Heap *heap, Stats *stats,
-                                        GreyPacket **outHolder,
-                                        GreyPacket **outWeakRefHolder,
-                                        Object *object);
-
 void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
                        GreyPacket **outWeakRefHolder, Bytemap *bytemap,
                        Object *object, ObjectMeta *objectMeta) {
@@ -174,7 +169,7 @@ void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
     assert(Object_Rtti(object) != NULL);
     assert(Object_Size(object) != 0);
 
-    Marker_markLockWords(heap, stats, outHolder, outWeakRefHolder, object);
+    Object_AssertLockWords(object);
 
     Object_Mark(heap, object, objectMeta);
     // Cleared after marking unless something else marks the referent
@@ -220,30 +215,6 @@ static inline bool Marker_markField(Heap *heap, Stats *stats,
         }
     }
     return false;
-}
-
-/* If compiling with enabled lock words check if object monitor is inflated and
- * can be marked. Otherwise, in singlethreaded mode this funciton is no-op
- */
-static inline void Marker_markLockWords(Heap *heap, Stats *stats,
-                                        GreyPacket **outHolder,
-                                        GreyPacket **outWeakRefHolder,
-                                        Object *object) {
-#ifdef USES_LOCKWORD
-    if (object != NULL) {
-        Field_t rttiLock = Object_LockWord((const Object *)Object_Rtti(object));
-        if (Field_isInflatedLock(rttiLock)) {
-            Field_t field = Field_allignedLockRef(rttiLock);
-            Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-        }
-
-        Field_t objectLock = Object_LockWord(object);
-        if (Field_isInflatedLock(objectLock)) {
-            Field_t field = Field_allignedLockRef(objectLock);
-            Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-        }
-    }
-#endif
 }
 
 void Marker_markConservative(Heap *heap, Stats *stats, GreyPacket **outHolder,

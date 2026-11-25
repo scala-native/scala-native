@@ -1,0 +1,317 @@
+package scala.scalanative.runtime.monitor
+
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+
+import org.junit.Assert._
+import org.junit.Assume._
+import org.junit.{BeforeClass, Test}
+
+import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.runtime.Intrinsics._
+import scala.scalanative.runtime.MemoryLayout
+
+// The lock word holds a 2-bit tag and the contended bit, nothing else: the
+// owner of a lightweight lock is recorded in its LockStack, a monitor is
+// found through the MonitorTable.
+class LightweightLockTest {
+  import LightweightLockTest._
+
+  @Test def uncontendedLockIsLightweight(): Unit = {
+    val lock = new Object
+    assertEquals(LockWord.Unlocked, state(lock))
+    lock.synchronized {
+      assertEquals(LockWord.Lightweight, state(lock))
+      assertTrue(Thread.holdsLock(lock))
+      lock.synchronized {
+        lock.synchronized(assertEquals(LockWord.Lightweight, state(lock)))
+        assertEquals(LockWord.Lightweight, state(lock))
+      }
+      assertTrue(Thread.holdsLock(lock))
+    }
+    assertEquals(LockWord.Unlocked, state(lock))
+    assertFalse(Thread.holdsLock(lock))
+  }
+
+  @Test def exceptionReleasesNestedLocks(): Unit = {
+    val outer, inner = new Object
+    try outer.synchronized(inner.synchronized(throw new RuntimeException))
+    catch { case _: RuntimeException => () }
+    assertEquals(LockWord.Unlocked, state(outer))
+    assertEquals(LockWord.Unlocked, state(inner))
+    assertLockableByAnotherThread(Seq(outer, inner))
+  }
+
+  @Test def deepRecursionInflates(): Unit = {
+    val lock = new Object
+    def recurse(depth: Int): Int =
+      lock.synchronized {
+        assertTrue(Thread.holdsLock(lock))
+        if (depth == 0) state(lock) else recurse(depth - 1)
+      }
+    // Deeper than the lock stack
+    assertEquals(LockWord.Inflated, recurse(4 * LockStack.Capacity))
+    assertFalse(Thread.holdsLock(lock))
+    assertLockableByAnotherThread(Seq(lock))
+    // Other locks are still lightweight
+    val other = new Object
+    other.synchronized(assertEquals(LockWord.Lightweight, state(other)))
+  }
+
+  @Test def nestingDeeperThanTheLockStack(): Unit = {
+    val locks = Seq.fill(3 * LockStack.Capacity)(new Object)
+    def nest(remaining: List[Object]): Unit = remaining match {
+      case Nil =>
+        locks.foreach { lock =>
+          assertTrue(Thread.holdsLock(lock))
+          assertOnlyState(lock)
+        }
+        assertEquals(LockWord.Lightweight, state(locks.head))
+        assertEquals(LockWord.Inflated, state(locks.last))
+      case lock :: rest => lock.synchronized(nest(rest))
+    }
+    nest(locks.toList)
+    locks.foreach(lock => assertFalse(Thread.holdsLock(lock)))
+    assertLockableByAnotherThread(locks)
+  }
+
+  @Test def waitInflatesAndKeepsRecursion(): Unit = {
+    val lock = new Object
+    lock.synchronized {
+      lock.synchronized {
+        lock.synchronized {
+          lock.wait(1)
+          assertEquals(LockWord.Inflated, state(lock))
+          assertTrue(Thread.holdsLock(lock))
+        }
+        assertTrue(Thread.holdsLock(lock))
+      }
+      assertTrue(Thread.holdsLock(lock))
+    }
+    assertFalse(Thread.holdsLock(lock))
+    assertLockableByAnotherThread(Seq(lock))
+  }
+
+  @Test def notifyOnLightweightLock(): Unit = {
+    val lock = new Object
+    lock.synchronized {
+      lock.notify()
+      lock.notifyAll()
+      assertEquals(LockWord.Lightweight, state(lock))
+    }
+  }
+
+  @Test def nonOwnerCannotWaitOrNotify(): Unit = {
+    val lock = new Object
+    assertThrows(classOf[IllegalMonitorStateException], () => lock.notify())
+    assertThrows(classOf[IllegalMonitorStateException], () => lock.notifyAll())
+    assertThrows(classOf[IllegalMonitorStateException], () => lock.wait(1))
+    assumeTrue(LinktimeInfo.isMultithreadingEnabled)
+    // Lightweight-locked by another thread
+    val held = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val failure = new AtomicReference[Throwable]()
+    val owner = worker(failure) {
+      lock.synchronized {
+        held.countDown()
+        release.await(20, TimeUnit.SECONDS)
+      }
+    }
+    owner.start()
+    try {
+      assertTrue(held.await(20, TimeUnit.SECONDS))
+      assertEquals(LockWord.Lightweight, state(lock))
+      assertFalse(Thread.holdsLock(lock))
+      assertThrows(classOf[IllegalMonitorStateException], () => lock.notify())
+      assertThrows(classOf[IllegalMonitorStateException], () => lock.wait(1))
+    } finally release.countDown()
+    awaitWorkers(Seq(owner), failure)
+  }
+
+  @Test def waitAndNotifyAcrossThreads(): Unit = {
+    assumeTrue(LinktimeInfo.isMultithreadingEnabled)
+    val lock = new Object
+    @volatile var ready = false
+    @volatile var signalled = false
+    val failure = new AtomicReference[Throwable]()
+    val waiter = worker(failure) {
+      lock.synchronized {
+        ready = true
+        lock.notifyAll()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        while (!signalled && System.nanoTime() < deadline) lock.wait(1000)
+        assertTrue("not signalled", signalled)
+      }
+    }
+    lock.synchronized {
+      waiter.start()
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+      while (!ready && System.nanoTime() < deadline) lock.wait(1000)
+      assertTrue("waiter did not start", ready)
+      signalled = true
+      lock.notifyAll()
+    }
+    awaitWorkers(Seq(waiter), failure)
+    assertOnlyState(lock)
+  }
+
+  @Test def contendedLocksKeepMutualExclusion(): Unit = {
+    assumeTrue(LinktimeInfo.isMultithreadingEnabled)
+    val threads = 8
+    val rounds = 2000
+    // Each round takes a fresh lock: it starts lightweight and is inflated
+    // by whichever thread contends
+    val locks = Array.fill(64)(new Object)
+    val counters = new Array[Int](locks.length)
+    val failure = new AtomicReference[Throwable]()
+    val start = new CountDownLatch(1)
+    val workers = (0 until threads).map { id =>
+      worker(failure) {
+        start.await(20, TimeUnit.SECONDS)
+        var round = 0
+        while (round < rounds) {
+          val index = (round + id) % locks.length
+          val lock = locks(index)
+          lock.synchronized {
+            lock.synchronized {
+              val seen = counters(index)
+              if ((round & 255) == 0) Thread.`yield`()
+              counters(index) = seen + 1
+            }
+            assertOnlyState(lock)
+          }
+          round += 1
+        }
+      }
+    }
+    workers.foreach(_.start())
+    start.countDown()
+    awaitWorkers(workers, failure)
+    assertEquals(threads * rounds, counters.sum)
+    locks.foreach { lock =>
+      assertOnlyState(lock)
+      assertFalse("still locked", lockWord(lock).isLightweight)
+    }
+    assertLockableByAnotherThread(locks.toSeq)
+  }
+
+  @Test def staticObjectsUseOnlyStateBits(): Unit = {
+    val literal = "lightweight lock test literal"
+    val cls = classOf[LightweightLockTest]
+    Seq[AnyRef](literal, cls, LightweightLockTest).foreach { obj =>
+      obj.synchronized(assertEquals(LockWord.Lightweight, state(obj)))
+      obj.synchronized(obj.wait(1))
+      assertEquals(LockWord.Inflated, state(obj))
+      obj.synchronized(assertTrue(Thread.holdsLock(obj)))
+      assertEquals(LockWord.Inflated, state(obj))
+    }
+  }
+
+  @Test def monitorsOfCollectedObjectsLeaveTheTable(): Unit = {
+    assumeTrue(LinktimeInfo.isWeakReferenceSupported)
+    val before = MonitorTable.size
+    val batches = 40
+    val perBatch = 500
+    for (_ <- 0 until batches) {
+      inflateGarbage(perBatch)
+      System.gc()
+    }
+    val added = MonitorTable.size - before
+    // Entries are dropped lazily, yet most of them must be gone
+    assertTrue(
+      s"$added of ${batches * perBatch} monitors of dead objects are kept",
+      added < batches * perBatch / 2
+    )
+  }
+
+  @Test def clonedObjectIsUnlocked(): Unit = {
+    val original = new CloneableLock
+    original.synchronized {
+      val copy = original.copy()
+      assertEquals(LockWord.Unlocked, state(copy))
+      assertFalse(Thread.holdsLock(copy))
+    }
+    original.synchronized(original.wait(1))
+    assertEquals(LockWord.Unlocked, state(original.copy()))
+  }
+}
+
+object LightweightLockTest {
+  private class CloneableLock extends Cloneable {
+    def copy(): CloneableLock = clone().asInstanceOf[CloneableLock]
+  }
+
+  @BeforeClass def checkRuntime(): Unit =
+    assumeTrue(LinktimeInfo.isMultithreadingEnabled)
+
+  @noinline private def inflateGarbage(count: Int): Unit = {
+    var i = 0
+    while (i < count) {
+      val obj = new Object
+      obj.synchronized(obj.wait(0, 1))
+      i += 1
+    }
+  }
+
+  private def lockWord(obj: AnyRef): LockWord =
+    loadRawPtr(
+      elemRawPtr(
+        castObjectToRawPtr(obj),
+        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
+      )
+    )
+
+  private[monitor] def assertOnlyState(obj: AnyRef): Unit = {
+    val word = lockWord(obj)
+    assertTrue(
+      s"lock word 0x${castRawPtrToLong(word.value).toHexString} has bits outside of the lock state",
+      word.hasOnlyStateBits
+    )
+  }
+
+  // Tag of the lock word, also checks that no other bit is used
+  private def state(obj: AnyRef): Int = {
+    assertOnlyState(obj)
+    lockWord(obj).intValue & LockWord.TagMask
+  }
+
+  private def assertLockableByAnotherThread(locks: Seq[AnyRef]): Unit =
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      val failure = new AtomicReference[Throwable]()
+      val thread = worker(failure) {
+        locks.foreach { lock =>
+          lock.synchronized(assertTrue(Thread.holdsLock(lock)))
+        }
+      }
+      thread.start()
+      awaitWorkers(Seq(thread), failure)
+    }
+
+  private def worker(failure: AtomicReference[Throwable])(
+      body: => Unit
+  ): Thread = {
+    val thread = new Thread(() => {
+      try body
+      catch {
+        case error: Throwable =>
+          failure.compareAndSet(null, error)
+          ()
+      }
+    })
+    // A deadlocked worker must not keep the test process alive.
+    thread.setDaemon(true)
+    thread
+  }
+
+  private def awaitWorkers(
+      workers: Seq[Thread],
+      failure: AtomicReference[Throwable]
+  ): Unit = {
+    workers.foreach { thread =>
+      thread.join(TimeUnit.SECONDS.toMillis(60))
+      assertFalse("monitor worker did not finish in time", thread.isAlive())
+    }
+    val error = failure.get()
+    if (error != null) throw new AssertionError("monitor worker failed", error)
+  }
+}

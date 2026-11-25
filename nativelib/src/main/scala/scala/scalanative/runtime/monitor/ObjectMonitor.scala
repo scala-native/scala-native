@@ -1,6 +1,7 @@
 package scala.scalanative.runtime.monitor
 
 import java.lang.Thread
+import java.lang.ref.WeakReference
 import java.util.concurrent.locks.LockSupport
 
 import scala.annotation.{nowarn, switch, tailrec}
@@ -11,7 +12,7 @@ import scala.scalanative.runtime.ffi._
 import scala.scalanative.runtime.ffi.stdatomic._
 import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 import scala.scalanative.runtime.{
-  Intrinsics, NativeThread, RawPtr, VirtualThread
+  Intrinsics, NativeThread, RawPtr, StaticRoots, VirtualThread
 }
 import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
 
@@ -25,8 +26,42 @@ import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
  *      unpark (or schedule VT via scheduleWithResume). No list modification on
  *      exit.
  */
-private[monitor] class ObjectMonitor() {
+private[monitor] class ObjectMonitor(obj: Object) {
   import ObjectMonitor._
+
+  /** Identity hash of the object, the key in the MonitorTable. */
+  private[monitor] val hash: Int = MonitorTable.hashOf(obj)
+
+  /** The monitor must not keep its object alive. Objects in static storage are
+   *  never collected, and no collector is asked to watch them.
+   */
+  private val staticObject: Object =
+    if (StaticRoots.isStaticObject(castObjectToRawPtr(obj))) obj else null
+  private val objectRef: WeakReference[Object] =
+    if (staticObject == null) new WeakReference(obj) else null
+
+  /** Next monitor in the same bucket of the MonitorTable. */
+  @volatile private[monitor] var tableNext: ObjectMonitor = _
+
+  /** Whether this is the monitor of `obj`. False once the object it was created
+   *  for is collected, also for a new object at the same address.
+   */
+  @alwaysinline private[monitor] def isFor(obj: Object): Boolean =
+    if (objectRef != null) objectRef.get() eq obj
+    else staticObject eq obj
+
+  /** The object of this monitor was collected. */
+  @alwaysinline private[monitor] def isDead: Boolean =
+    objectRef != null && objectRef.get() == null
+
+  /** Makes `thread` the owner of a monitor no other thread can reach yet. */
+  @alwaysinline private[monitor] def initOwner(
+      thread: Thread,
+      recursions: Int
+  ): Unit = {
+    recursion = recursions
+    ownerThread = thread
+  }
 
   /** Thread currently holding the monitor (owner). */
   @volatile private var ownerThread: Thread = _

@@ -391,37 +391,6 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
       size = platform.sizeOfPtr.toDISize
     )
 
-  private lazy val BasicMonitorObjectType =
-    nir.Global.Top("scala.scalanative.runtime.monitor.BasicMonitor$")
-
-  private def ObjectMonitorUnionType(implicit metaCtx: MetadataCodeGen.Context) =
-    metaCtx.cachedByName[DICompositeType]("scala.scalanative.runtime.ObjectMonitorUnion") { name =>
-      implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
-      val ClassRef(basicMonitorClass) = BasicMonitorObjectType: @unchecked
-      DICompositeType(
-        DWTag.Union,
-        name = name,
-        size = platform.sizeOfPtr.toDISize,
-        file = toDIFile(basicMonitorClass.position),
-        flags = DIFlags(DIFlag.DIFlagArtificial)
-      ).withDependentElements { headerRef =>
-        Seq(
-          DIDerivedType(
-            DWTag.Member,
-            name = "thinLock",
-            baseType = DIBasicTypes(nir.Type.Size),
-            size = platform.sizeOfPtr.toDISize
-          ),
-          DIDerivedType(
-            DWTag.Member,
-            name = "fatLock",
-            baseType = toMetadataType(nir.Rt.RuntimeObjectMonitor),
-            size = platform.sizeOfPtr.toDISize
-          )
-        )
-      }
-    }
-
   private def ObjectHeaderType(implicit metaCtx: MetadataCodeGen.Context) =
     metaCtx.cachedByName[DICompositeType]("scala.scalanative.runtime.ObjectHeader") { name =>
       import meta.layouts.ObjectHeader.{layout, size, _}
@@ -435,12 +404,12 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           case (MemoryLayout.PositionedType(ty, offset), idx) =>
             val name = idx match {
               case RttiIdx     => "class"
-              case LockWordIdx => "objectMonitor"
+              case LockWordIdx => "lockWord"
             }
             val baseType = idx match {
               case RttiIdx if meta.usesCompactClassRefs => DIBasicTypes(nir.Type.Long)
               case RttiIdx                              => toMetadataType(nir.Rt.Class)
-              case LockWordIdx                          => ObjectMonitorUnionType
+              case LockWordIdx                          => DIBasicTypes(nir.Type.Size)
             }
             DIDerivedType(
               DWTag.Member,
