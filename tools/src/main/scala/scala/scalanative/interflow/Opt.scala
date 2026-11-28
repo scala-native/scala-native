@@ -102,13 +102,10 @@ private[interflow] trait Opt { self: Interflow =>
             currentLexicalScopes := mutable.UnrolledBuffer.empty
           )
         ) {
-          // This method may be optimized while another one is, on demand
-          val outerHandlerScopes = handlerScopes
           // Run a merge processor starting from the entry basic block.
           val blocks =
             try {
               pushBlockFresh(fresh)
-              handlerScopes = if (origdefn.hasUnwind) 1 else 0
               // A box passed by value is again a virtual box in the body,
               // it gets allocated only where the callee needs an object.
               state.fresh = fresh
@@ -130,7 +127,6 @@ private[interflow] trait Opt { self: Interflow =>
                 inOuterRegion = false
               )
             } finally {
-              handlerScopes = outerHandlerScopes
               popBlockFresh()
             }
 
