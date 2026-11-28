@@ -308,7 +308,11 @@ private[interflow] trait Eval { self: Interflow =>
       case nir.Op.Field(rawObj, name) =>
         val obj = eval(rawObj)
         visitRoot(name)
-        delayOutsideTry(nir.Op.Field(materialize(obj), name))
+        // The address of a field of a null object throws where it is taken,
+        // before the side effects that follow it
+        val op = nir.Op.Field(materialize(obj), name)
+        if (UnwindSite.mayThrow(op)) emit(op, idempotent = true)
+        else delay(op)
 
       case nir.Op.Method(rawObj, sig) =>
         val obj = eval(rawObj)
@@ -1053,9 +1057,10 @@ private[interflow] trait Eval { self: Interflow =>
     inBounds(values.length, offset)
   }
 
-  /* A delayed operation is emitted where its value is needed, which may be
-   * under another handler than the one it was written under, or under none.
-   * One that may throw and has a handler is emitted in place.
+  /* A delayed operation is emitted where its value is needed, without an
+   * unwind edge. One that may throw and has a handler is emitted in place.
+   * A method lookup without a handler stays delayed, in place it would
+   * be left behind when its call is inlined.
    */
   private def delayOutsideTry(op: nir.Op)(implicit
       state: State,

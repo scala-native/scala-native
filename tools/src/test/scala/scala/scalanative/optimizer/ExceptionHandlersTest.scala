@@ -303,18 +303,20 @@ class ExceptionHandlersTest extends OptimizerSpec {
       assertTrue(run.show, unwinds(run).isEmpty)
     }
 
-  /* A delayed lookup that is used under a handler it was not written under
-   * does not unwind to it.
+  /* The address of a field of a null object throws before the side effects
+   * that follow it, and outside of a handler it was not written under.
    */
-  @Test def fieldAddressTakenOutsideOfTryDoesNotUnwind(): Unit = optimized(
+  @Test def fieldAddressTakenOutsideOfTryStaysInPlace(): Unit = optimized(
     """|import scala.scalanative.runtime.Intrinsics
        |import scala.scalanative.runtime.RawPtr
        |object Test {
        |  final class Box(var value: Int)
        |  @noinline def box(x: Int): Box = if (x > 0) new Box(x) else null
+       |  @noinline def sideEffect(): Unit = ()
        |  @noinline def consume(ptr: RawPtr): Int = 0
        |  @noinline def run(x: Int): Int = {
        |    val ptr = Intrinsics.classFieldRawPtr(box(x), "value")
+       |    sideEffect()
        |    try consume(ptr)
        |    catch { case _: NullPointerException => -1 }
        |  }
@@ -323,12 +325,15 @@ class ExceptionHandlersTest extends OptimizerSpec {
        |""".stripMargin
   ) { defns =>
     val run = optimizedMethod(defns, "Test$", "run")
+    val field = run.insts.indexWhere {
+      case nir.Inst.Let(_, _: nir.Op.Field, nir.Next.None) => true
+      case _                                               => false
+    }
+    val sideEffect = run.insts.indexOf(callsTo(run, "sideEffect").head)
+    assertTrue("the lookup does not unwind\n" + run.show, field >= 0)
     assertTrue(
-      run.show,
-      run.insts.exists {
-        case nir.Inst.Let(_, _: nir.Op.Field, nir.Next.None) => true
-        case _                                               => false
-      }
+      "the lookup is before the side effect\n" + run.show,
+      field < sideEffect
     )
   }
 
