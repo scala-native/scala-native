@@ -87,7 +87,8 @@ runTestThrowInMain := {
   val cmd = nativeExecutable((Compile / nativeLink).value).toString
   val errFile = Files.createTempFile("proc-err", ".log").toFile()
   val proc = new ProcessBuilder(cmd).redirectError(errFile).start()
-  assert(proc.waitFor(5, TimeUnit.SECONDS))
+  try assert(proc.waitFor(5, TimeUnit.SECONDS))
+  finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
   val stderr = scala.io.Source.fromFile(errFile).mkString
   System.err.println(stderr)
   assert(proc.exitValue == 1, s"exit code: ${proc.exitValue}")
