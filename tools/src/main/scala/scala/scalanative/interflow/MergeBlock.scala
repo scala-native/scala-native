@@ -42,9 +42,6 @@ private[interflow] final class MergeBlock(
       }
       nir.Next.Label(nextBlock.id, mergeValues)
     }
-    // An unwind edge goes to a trampoline, which has no values to merge
-    def mergeUnwind(next: nir.Next): nir.Next = next
-
     val params = block.phis.map(_.param)
     result.label(block.id, params)
 
@@ -88,10 +85,11 @@ private[interflow] final class MergeBlock(
             util.unreachable
         }
         result.switch(scrut, mergeNext(defaultNext), mergeCases)
+      // An unwind edge goes to a trampoline, which has no values to merge
       case nir.Inst.Throw(v, unwind) =>
-        result.raise(v, mergeUnwind(unwind))
+        result.raise(v, unwind)
       case nir.Inst.Unreachable(unwind) =>
-        result.unreachable(mergeUnwind(unwind))
+        result.unreachable(unwind)
       case unknown =>
         throw BailOut(s"MergeUnwind unknown Inst: ${unknown.show}")
     }
