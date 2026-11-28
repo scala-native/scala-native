@@ -107,6 +107,14 @@ object Defn {
       case nir.Inst.Unreachable(unwind) => unwind ne nir.Next.None
       case _                            => false
     }
+
+    /** Whether it allocates on the stack a memory of a size that is known only
+     *  when it runs.
+     */
+    private[scalanative] lazy val hasDynamicStackalloc = insts.exists {
+      case nir.Inst.Let(_, nir.Op.Stackalloc(_, size), _) => !size.isCanonical
+      case _                                              => false
+    }
   }
 
   object Define {

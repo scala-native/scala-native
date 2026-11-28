@@ -39,6 +39,16 @@ private[interflow] trait Inline { self: Interflow =>
         def inlineDepthLimitExceeded = inliningBacktrace.size > maxInlineDepth
         // Debug builds do not evaluate exception handlers
         def hasHandlers = defn.hasUnwind && mode == build.Mode.Debug
+        /* A stack allocation of a fixed size is moved to the entry block
+         * when the caller is lowered (see codegen.StaticStackallocs). One of
+         * a dynamic size stays where it is inlined and makes the frame of
+         * the caller dynamically sized, which a continuation cannot relocate
+         * when a virtual thread is suspended in it. Evaluating exception
+         * handlers made it possible to inline into the methods that
+         * suspend, like the ones waiting in a synchronized block.
+         */
+        def dynamicStackalloc =
+          defn.hasDynamicStackalloc && mode != build.Mode.Debug
         val shall = mode match {
           case build.Mode.Debug =>
             alwaysInline || isCtor
@@ -52,7 +62,7 @@ private[interflow] trait Inline { self: Interflow =>
         lazy val shallNot = {
           def hardLimits =
             isRecursive || isDenylisted || noInline || isExtern ||
-              hasHandlers
+              hasHandlers || dynamicStackalloc
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded
 
@@ -77,6 +87,8 @@ private[interflow] trait Inline { self: Interflow =>
                 )
               if (isExtern) logger("* is an extern method")
               if (hasHandlers) logger("* has unwind")
+              if (dynamicStackalloc)
+                logger("* allocates on stack a memory of a dynamic size")
               if (inlineDepthLimitExceeded)
                 logger("* inline depth limit exceeded")
             }

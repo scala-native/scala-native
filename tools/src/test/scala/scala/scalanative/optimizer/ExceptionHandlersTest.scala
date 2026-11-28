@@ -254,6 +254,55 @@ class ExceptionHandlersTest extends OptimizerSpec {
       )
     }
 
+  @Test def dynamicStackAllocationIsNotInlined(): Unit = optimized(
+    """|import scala.scalanative.unsafe._
+       |object Test {
+       |  @noinline def opaque(x: Int): Int = x
+       |  @inline def onStack(x: Int): Int = {
+       |    val ptr = stackalloc[Int](opaque(x))
+       |    !ptr = x
+       |    !ptr
+       |  }
+       |  @noinline def run(x: Int): Int =
+       |    try onStack(x)
+       |    catch { case _: IllegalStateException => -1 }
+       |  def main(args: Array[String]): Unit = println(run(args.length))
+       |}
+       |""".stripMargin
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    assertTrue(run.show, calls(run, "onStack"))
+  }
+
+  /* The address of a field of a null object throws where it is taken, and
+   * not where it is used.
+   */
+  @Test def fieldAddressOfNullableObjectUnwindsToItsHandler(): Unit =
+    optimized(
+      """|import scala.scalanative.runtime.Intrinsics
+         |import scala.scalanative.runtime.RawPtr
+         |object Test {
+         |  final class Box(var value: Int)
+         |  @noinline def box(x: Int): Box = if (x > 0) new Box(x) else null
+         |  @noinline def run(x: Int): RawPtr = {
+         |    val obj = box(x)
+         |    try Intrinsics.classFieldRawPtr(obj, "value")
+         |    catch { case _: NullPointerException => null }
+         |  }
+         |  def main(args: Array[String]): Unit = println(run(args.length))
+         |}
+         |""".stripMargin
+    ) { defns =>
+      val run = optimizedMethod(defns, "Test$", "run")
+      assertTrue(
+        run.show,
+        run.insts.exists {
+          case nir.Inst.Let(_, _: nir.Op.Field, _: nir.Next.Unwind) => true
+          case _                                                    => false
+        }
+      )
+    }
+
   @Test def debugModeLeavesHandlersAlone(): Unit = optimized(
     """|object Test {
        |  def twice(x: Int): Int = x + x
