@@ -567,9 +567,11 @@ int scalanative_threads_init_complete(bool library) {
 }
 
 void scalanative_threads_init_failed(void) {
-    int previous = atomic_exchange_explicit(&runtimeState, RuntimeFailed,
-                                            memory_order_acq_rel);
-    if (previous != RuntimeInitializing)
+    // Also called when main throws; keep a ready runtime ready for atexit hooks
+    int expected = RuntimeInitializing;
+    if (!atomic_compare_exchange_strong_explicit(
+            &runtimeState, &expected, RuntimeFailed, memory_order_acq_rel,
+            memory_order_acquire))
         return;
     ExternalThread *record = currentRecord();
     if (record == NULL)

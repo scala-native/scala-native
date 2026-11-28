@@ -79,6 +79,24 @@ runTestThreadsJoin := {
   }
 }
 
+val runTestThrowInMain = taskKey[Unit](
+  "test shutdown hooks and atexit callbacks run after main throws"
+)
+runTestThrowInMain := {
+  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+  val cmd = nativeExecutable((Compile / nativeLink).value).toString
+  val errFile = Files.createTempFile("proc-err", ".log").toFile()
+  val proc = new ProcessBuilder(cmd).redirectError(errFile).start()
+  try assert(proc.waitFor(5, TimeUnit.SECONDS))
+  finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+  val stderr = scala.io.Source.fromFile(errFile).mkString
+  System.err.println(stderr)
+  assert(proc.exitValue == 1, s"exit code: ${proc.exitValue}")
+  assert(stderr.contains("java.lang.RuntimeException: boom"))
+  assert(stderr.contains("shutdown hook ran"))
+  assert(stderr.contains("atexit callback ran"))
+}
+
 val runTestQueueWithThreads = taskKey[Unit](
   "test multithreaded shutdown in mixed environement using Queue and Threads scheduling"
 )
