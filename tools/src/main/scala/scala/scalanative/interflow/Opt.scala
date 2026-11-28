@@ -124,7 +124,8 @@ private[interflow] trait Opt { self: Interflow =>
                 doInline = false,
                 retTy = origRetTy,
                 parentScopeId = nir.ScopeId.TopLevel,
-                inOuterRegion = false
+                inOuterRegion = false,
+                frame = Frame.of(origdefn)
               )
             } finally {
               popBlockFresh()
@@ -184,7 +185,8 @@ private[interflow] trait Opt { self: Interflow =>
       doInline: Boolean,
       retTy: nir.Type,
       parentScopeId: nir.ScopeId,
-      inOuterRegion: Boolean
+      inOuterRegion: Boolean,
+      frame: Frame
   ): Seq[MergeBlock] = {
     val processor =
       MergeProcessor.fromEntry(
@@ -196,7 +198,8 @@ private[interflow] trait Opt { self: Interflow =>
         blockFresh = blockFresh,
         eval = this,
         parentScopeId = parentScopeId,
-        inOuterRegion = inOuterRegion
+        inOuterRegion = inOuterRegion,
+        frame = frame
       )
 
     try {

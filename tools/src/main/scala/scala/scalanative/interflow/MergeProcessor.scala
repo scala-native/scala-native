@@ -14,7 +14,8 @@ private[interflow] final class MergeProcessor(
     doInline: Boolean,
     scopeMapping: nir.ScopeId => nir.ScopeId,
     eval: Eval,
-    inOuterRegion: Boolean
+    inOuterRegion: Boolean,
+    val frame: Frame
 )(implicit analysis: ReachabilityAnalysis.Result) {
   import MergeProcessor.{IncomingBox, MergeBlockOffset}
   assert(
@@ -878,7 +879,8 @@ private[interflow] object MergeProcessor {
       blockFresh: nir.Fresh,
       eval: Eval,
       parentScopeId: nir.ScopeId,
-      inOuterRegion: Boolean
+      inOuterRegion: Boolean,
+      frame: Frame
   )(implicit analysis: ReachabilityAnalysis.Result): MergeProcessor = {
     val builder =
       new MergeProcessor(
@@ -888,6 +890,7 @@ private[interflow] object MergeProcessor {
         doInline = doInline,
         eval = eval,
         inOuterRegion = inOuterRegion,
+        frame = frame,
         scopeMapping = createScopeMapping(
           state = state,
           lexicalScopes = debugInfo.lexicalScopes,

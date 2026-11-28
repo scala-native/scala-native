@@ -39,16 +39,8 @@ private[interflow] trait Inline { self: Interflow =>
         def inlineDepthLimitExceeded = inliningBacktrace.size > maxInlineDepth
         // Debug builds do not evaluate exception handlers
         def hasHandlers = defn.hasUnwind && mode == build.Mode.Debug
-        /* A stack allocation of a fixed size is moved to the entry block
-         * when the caller is lowered (see codegen.StaticStackallocs). One of
-         * a dynamic size stays where it is inlined and makes the frame of
-         * the caller dynamically sized, which a continuation cannot relocate
-         * when a virtual thread is suspended in it. Evaluating exception
-         * handlers made it possible to inline into the methods that
-         * suspend, like the ones waiting in a synchronized block.
-         */
-        def dynamicStackalloc =
-          defn.hasDynamicStackalloc && mode != build.Mode.Debug
+        // See [[Frame]]
+        def stackallocWithHandlers = !mergeProcessor.frame.admits(defn)
         val shall = mode match {
           case build.Mode.Debug =>
             alwaysInline || isCtor
@@ -62,7 +54,7 @@ private[interflow] trait Inline { self: Interflow =>
         lazy val shallNot = {
           def hardLimits =
             isRecursive || isDenylisted || noInline || isExtern ||
-              hasHandlers || dynamicStackalloc
+              hasHandlers || stackallocWithHandlers
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded
 
@@ -87,8 +79,8 @@ private[interflow] trait Inline { self: Interflow =>
                 )
               if (isExtern) logger("* is an extern method")
               if (hasHandlers) logger("* has unwind")
-              if (dynamicStackalloc)
-                logger("* allocates on stack a memory of a dynamic size")
+              if (stackallocWithHandlers)
+                logger("* brings stack allocations and handlers together")
               if (inlineDepthLimitExceeded)
                 logger("* inline depth limit exceeded")
             }
@@ -167,6 +159,8 @@ private[interflow] trait Inline { self: Interflow =>
       // method or in one it is being inlined into
       val inTryRegion = state.inTryRegion
       val adaptedArgs = adapt(args, defn.ty)
+      val frame = mergeProcessor.frame
+      frame.inlined(defn)
       val blocks = inliningBacktrace.tracked(name) {
         process(
           insts = defn.insts.toArray,
@@ -176,7 +170,8 @@ private[interflow] trait Inline { self: Interflow =>
           doInline = true,
           retTy = origRetTy,
           parentScopeId = parentScopeId,
-          inOuterRegion = inTryRegion
+          inOuterRegion = inTryRegion,
+          frame = frame
         )
       }
 
