@@ -156,10 +156,10 @@ private[java] class WindowsThread(
       else if (isAbsolute) {
         val relTime = time - System.currentTimeMillis()
         if (relTime <= 0) return
-        else relTime.toUInt
+        else waitMillis(relTime)
       } else {
         val millis = time / NanosInMillisecond
-        millis.max(1).toUInt
+        waitMillis(millis.max(1))
       }
 
     if (thread.isInterrupted() ||
@@ -188,11 +188,13 @@ private[java] class WindowsThread(
   )
 
   override def sleep(millis: scala.Long): Unit = {
+    // Wraps for huge sleeps, the difference stays correct
     val deadline = System.currentTimeMillis() + millis
     @inline @tailrec def loop(millisRemaining: Long): Unit = {
       if (!thread.isInterrupted() && millisRemaining > 0L) {
-        val status = WaitForSingleObject(sleepEvent, millisRemaining.toUInt)
-        if (status == WAIT_TIMEOUT) ()
+        val status =
+          WaitForSingleObject(sleepEvent, waitMillis(millisRemaining))
+        if (status == WAIT_TIMEOUT && millisRemaining <= MaxWaitMillis) ()
         else loop(deadline - System.currentTimeMillis())
       }
     }
@@ -240,6 +242,13 @@ object WindowsThread extends NativeThread.Companion {
   private final val DuplicateSameAccess = 0x00000002
 
   @alwaysinline private def NanosInMillisecond = 1000000
+
+  // Longest finite wait, INFINITE (0xFFFFFFFF) never times out
+  @alwaysinline private def MaxWaitMillis = 0xfffffffeL
+
+  /** Saturates instead of truncating to the low 32 bits */
+  @alwaysinline private def waitMillis(millis: Long): UInt =
+    if (millis >= MaxWaitMillis) MaxWaitMillis.toUInt else millis.toUInt
 
   private def checkedHandle(label: => String)(handle: Handle): Handle = {
     if (handle == null)

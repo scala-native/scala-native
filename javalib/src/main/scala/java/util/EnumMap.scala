@@ -206,8 +206,10 @@ class EnumMap[K <: Enum[K], V] private (
       if (old == null) count += 1
       unmask[V](old)
     }
+    // Identity once removed. Not super.equals/hashCode: Scala 3.1 resolves
+    // them to the abstract Map.Entry members.
     override def equals(o: Any): Boolean =
-      if (index < 0) super.equals(o)
+      if (index < 0) this eq o.asInstanceOf[AnyRef]
       else
         o match {
           case e: Map.Entry[_, _] =>
@@ -216,7 +218,7 @@ class EnumMap[K <: Enum[K], V] private (
           case _ => false
         }
     override def hashCode(): Int =
-      if (index < 0) super.hashCode()
+      if (index < 0) System.identityHashCode(this)
       else Objects.hashCode(getKey()) ^ Objects.hashCode(getValue())
     override def toString(): String =
       if (index < 0) super.toString()

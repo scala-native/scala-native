@@ -414,8 +414,21 @@ private[monitor] class ObjectMonitor() {
           // Notify unparks the carrier; keep the VT park permit intact.
           vt.parkCarrierForMonitorWait(nanos)
         case _ =>
-          if (nanos == 0) LockSupport.park()
-          else LockSupport.parkNanos(nanos)
+          // Park until notified, interrupted or timed out. A pending
+          // LockSupport permit (e.g. restored after awaiting a module
+          // initialization) must not end the wait.
+          @alwaysinline def keepWaiting() =
+            node.state == WaiterNode.Waiting && !currentThread.isInterrupted()
+          if (nanos == 0) while (keepWaiting()) LockSupport.park()
+          else {
+            // Wraps for huge timeouts, the difference stays correct
+            val deadline = System.nanoTime() + nanos
+            var remaining = nanos
+            while (remaining > 0 && keepWaiting()) {
+              LockSupport.parkNanos(remaining)
+              remaining = deadline - System.nanoTime()
+            }
+          }
       }
     } catch { case ex: Throwable => blockFailure = ex }
     // The wait continuation is no longer needed after wait() has resumed. Clear
