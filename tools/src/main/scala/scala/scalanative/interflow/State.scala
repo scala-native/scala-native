@@ -175,9 +175,11 @@ private[interflow] final class State(
     site
   }
 
-  /** Emits a part of the allocation of a virtual instance. An allocation that
-   *  has been delayed is not attributed to the try region it was written in,
-   *  unlike a delayed operation.
+  /** Emits an allocation or an operation that has been delayed. It gets no
+   *  unwind edge: it is emitted where its value is needed, which may be under
+   *  another handler than the one it was written under. A delayed operation
+   *  that may throw is written outside of try regions, where Eval emits the
+   *  others in place.
    */
   def emitVirtual(
       addr: Addr
@@ -185,8 +187,7 @@ private[interflow] final class State(
     val instance = heap(addr)
     import instance.{srcPosition, scopeId}
 
-    val value =
-      emit(op, idempotent, mayThrow = instance.isInstanceOf[DelayedInstance])
+    val value = emit(op, idempotent, mayThrow = false)
     // there might be cases when virtualName for given address might be assigned to two different instances
     // It can happen when we deal with partially-evaluated instances, e.g. arrayalloc + arraystore
     // Don't emit local names for ops returning unit value
