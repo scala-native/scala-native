@@ -84,19 +84,24 @@ private[interflow] trait Visit { self: Interflow =>
       case build.Mode.Debug =>
         None
       case _: build.Mode.Release =>
-        val dup = duplicateName(name, argtys)
+        val origname = originalName(name)
+        def boxed(argtys: Seq[nir.Type]) =
+          argtys.zip(argumentTypes(origname)).map {
+            case (argty, origty) =>
+              // The type an allocation of the box has in a signature
+              unboxedArgClass(argty, origty).getOrElse(argty)
+          }
+        val dup = duplicateName(
+          name,
+          if (unboxedArgsDenied(origname)) boxed(argtys) else argtys
+        )
         if (shallVisit(dup)) {
           if (!isDone(dup)) {
             visitMethod(dup)
           }
-          val origtys = argumentTypes(originalName(name))
-          lazy val boxedArgtys = argumentTypes(dup).zip(origtys).map {
-            case (argty, origty) =>
-              unboxedArgClass(argty, origty).fold(argty) { boxty =>
-                nir.Type.Ref(boxty.name, exact = true, nullable = false)
-              }
-          }
-          def takesUnboxedArgs = boxedArgtys != argumentTypes(dup)
+          lazy val boxedArgtys = boxed(argumentTypes(dup))
+          def takesUnboxedArgs =
+            dup.sig.isDuplicate && boxedArgtys != argumentTypes(dup)
           maybeDone(dup) match {
             // Passing a box by value pays off only if the callee does not
             // need the object on every path. Otherwise the box would be
@@ -106,9 +111,20 @@ private[interflow] trait Visit { self: Interflow =>
               log(s"rejected ${dup.show}: allocates a box passed by value")
               dropDone(dup)
               visitDuplicate(name, boxedArgtys)
+            // A box passed by value saves an allocation, but each kind of
+            // an argument, a primitive or an object, needs its own duplicate
+            // of the method. It is not worth it for a method that grows big:
+            // none of its duplicates takes boxes by value from now on.
+            case Some(defn)
+                if defn.insts.size > optimizerConfig.maxCallerSize &&
+                  takesUnboxedArgs =>
+              log(s"rejected ${dup.show}: too big to take a box by value")
+              dropDone(dup)
+              denyUnboxedArgs(origname)
+              visitDuplicate(name, boxedArgtys)
             // Recursive call from the duplicate that is being visited,
             // or a duplicate that was rejected before
-            case None if dup.sig.isDuplicate && takesUnboxedArgs =>
+            case None if takesUnboxedArgs =>
               visitDuplicate(name, boxedArgtys)
             case res =>
               res
@@ -209,6 +225,14 @@ private[interflow] trait Visit { self: Interflow =>
       nir.Global.Member(top, nir.Sig.Duplicate(sig, dupargtys))
     }
   }
+
+  // Methods whose duplicates do not take boxes by value
+  private val unboxedArgsDeniedFor =
+    scala.collection.mutable.Set.empty[nir.Global.Member]
+  private def unboxedArgsDenied(name: nir.Global.Member): Boolean =
+    unboxedArgsDeniedFor.synchronized(unboxedArgsDeniedFor.contains(name))
+  private def denyUnboxedArgs(name: nir.Global.Member): Unit =
+    unboxedArgsDeniedFor.synchronized(unboxedArgsDeniedFor += name)
 
   /** Boxes that can be passed to a duplicate by value: the primitive type
    *  identifies the class of the box, so the callee can box it again if it
