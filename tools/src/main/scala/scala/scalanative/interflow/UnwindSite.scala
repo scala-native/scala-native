@@ -123,6 +123,7 @@ private[interflow] object UnwindSite {
     case nir.Op.Fieldstore(_, obj, _, _) => isNullable(obj)
     case nir.Op.Field(obj, _)            => isNullable(obj)
     case nir.Op.Arraylength(arr)         => isNullable(arr)
+    case nir.Op.Method(obj, _)           => isNullable(obj)
     // An LLVM intrinsic cannot be invoked with an unwind destination
     case nir.Op.Call(_, nir.Val.Global(nir.Global.Member(_, sig), _), _)
         if isLLVMIntrinsic(sig) =>

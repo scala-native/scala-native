@@ -308,7 +308,7 @@ private[interflow] trait Eval { self: Interflow =>
       case nir.Op.Field(rawObj, name) =>
         val obj = eval(rawObj)
         visitRoot(name)
-        delay(nir.Op.Field(materialize(obj), name))
+        delayOutsideTry(nir.Op.Field(materialize(obj), name))
 
       case nir.Op.Method(rawObj, sig) =>
         val obj = eval(rawObj)
@@ -349,7 +349,7 @@ private[interflow] trait Eval { self: Interflow =>
           nir.Val.Global(targets.head, nir.Type.Ptr)
         } else {
           targets.foreach(visitRoot)
-          delay(nir.Op.Method(materialize(obj), sig))
+          delayOutsideTry(nir.Op.Method(materialize(obj), sig))
         }
       case nir.Op.Dynmethod(obj, dynsig) =>
         analysis.dynimpls.foreach {
@@ -1052,6 +1052,19 @@ private[interflow] trait Eval { self: Interflow =>
   private def inBounds(values: Array[nir.Val], offset: Int): Boolean = {
     inBounds(values.length, offset)
   }
+
+  /* A delayed operation is emitted where its value is needed, which may be
+   * under another handler than the one it was written under, or under none.
+   * One that may throw and has a handler is emitted in place.
+   */
+  private def delayOutsideTry(op: nir.Op)(implicit
+      state: State,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): nir.Val =
+    if (state.inTryRegion && UnwindSite.mayThrow(op))
+      state.emit(op, idempotent = true)
+    else state.delay(op)
 
   /* Reaching it throws an UndefinedBehaviorError, which is handled as any
    * other exception thrown in a try region.
