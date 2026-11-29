@@ -176,6 +176,21 @@ class StringBufferTest {
     )
   }
 
+  @Test def codePointCountUnpairedHighSurrogateBeforePair(): Unit = {
+    // U+D800 (unpaired), then U+D800 U+DC00 (a pair): 2 code points
+    assertEquals(
+      "whole buffer",
+      2,
+      initBuf("\uD800\uD800\uDC00").codePointCount(0, 3)
+    )
+
+    // chars: a, U+D800 (unpaired), U+D800 U+DC00 (pair), b
+    val buf = initBuf("a\uD800\uD800\uDC00b")
+    assertEquals("whole buffer with a and b", 4, buf.codePointCount(0, 5))
+    // U+D800 (unpaired), then the pair
+    assertEquals("range 1 to 4", 2, buf.codePointCount(1, 4))
+  }
+
   /** Checks that modifying a StringBuffer, converted to a String using a
    *  `.toString` call, is not breaking String immutability. See:
    *  https://github.com/scala-native/scala-native/issues/2925
