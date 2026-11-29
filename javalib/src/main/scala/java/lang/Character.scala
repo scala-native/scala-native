@@ -439,7 +439,7 @@ object Character {
         }
         if (isLowSurrogate(seq(i))) {
           val prev = i - 1
-          if (prev > start && isHighSurrogate(seq(prev))) {
+          if (prev >= start && isHighSurrogate(seq(prev))) {
             i -= 1
           }
         }

@@ -168,6 +168,14 @@ class StringBufferTest {
     assertEquals("a\uD800\uDC00fixture\uDBFF\uDFFF", buf.toString)
   }
 
+  @Test def offsetByCodePointsBackwardOverPairAtStart(): Unit = {
+    assertEquals(
+      "step back over the pair at index 0",
+      0,
+      initBuf("\uD800\uDC00").offsetByCodePoints(2, -1)
+    )
+  }
+
   /** Checks that modifying a StringBuffer, converted to a String using a
    *  `.toString` call, is not breaking String immutability. See:
    *  https://github.com/scala-native/scala-native/issues/2925
