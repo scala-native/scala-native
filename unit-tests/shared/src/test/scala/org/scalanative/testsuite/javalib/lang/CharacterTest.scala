@@ -645,6 +645,26 @@ class CharacterTest {
     }
   }
 
+  @Test def offsetByCodePointsArrayCharBackwardOverPairAtRangeStart(): Unit = {
+    assertEquals(
+      1,
+      Character.offsetByCodePoints("a\uD800\uDC00".toCharArray, 1, 2, 3, -1)
+    )
+    assertEquals(
+      0,
+      Character.offsetByCodePoints("\uD800\uDC00".toCharArray, 0, 2, 2, -1)
+    )
+    assertEquals(
+      2,
+      Character.offsetByCodePoints("ab\uD800\uDC00c".toCharArray, 2, 3, 5, -2)
+    )
+    // the high surrogate before start is not part of the range
+    assertEquals(
+      1,
+      Character.offsetByCodePoints("\uD800\uDC00".toCharArray, 1, 1, 2, -1)
+    )
+  }
+
   @Test def offsetByCodePointsInvalidValues(): Unit = {
     val str1 = "<bad args>"
     val arr1 = str1.toArray

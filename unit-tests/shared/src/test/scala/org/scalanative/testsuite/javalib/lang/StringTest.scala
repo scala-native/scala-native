@@ -189,6 +189,14 @@ class StringTest {
 
     assertTrue("\uD800\uDC00".offsetByCodePoints(0, 1) == 2)
     assertTrue("\uD800\uDC00".offsetByCodePoints(1, -1) == 0)
+    assertTrue("\uD800\uDC00".offsetByCodePoints(2, -1) == 0)
+    assertTrue("a\uD800\uDC00".offsetByCodePoints(3, -1) == 1)
+    assertTrue("\uD800\uDC00a".offsetByCodePoints(3, -2) == 0)
+
+    // substring shares the char array, so the range does not start at 0
+    assertTrue("x\uD800\uDC00".substring(1).offsetByCodePoints(2, -1) == 0)
+    // the high surrogate before the range is not part of the range
+    assertTrue("\uD800\uDC00".substring(1).offsetByCodePoints(1, -1) == 0)
   }
 
   @Test def offsetByCodePointsUnpairedSurrogates(): Unit = {

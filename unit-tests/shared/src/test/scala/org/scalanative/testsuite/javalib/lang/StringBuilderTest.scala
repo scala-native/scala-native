@@ -295,6 +295,11 @@ class StringBuilderTest {
     assertEquals("a\uD800\uDC00fixture\uDBFF\uDFFF", b.toString)
   }
 
+  @Test def offsetByCodePointsBackwardOverPairAtStart(): Unit = {
+    val b = new java.lang.StringBuilder("\uD800\uDC00")
+    assertEquals(0, b.offsetByCodePoints(2, -1))
+  }
+
   /** Checks that modifying a StringBuilder, converted to a String using a
    *  `.toString` call, is not breaking String immutability.
    */
