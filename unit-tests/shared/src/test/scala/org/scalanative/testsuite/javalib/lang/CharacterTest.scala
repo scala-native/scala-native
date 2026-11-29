@@ -646,19 +646,24 @@ class CharacterTest {
   }
 
   @Test def offsetByCodePointsArrayCharBackwardOverPairAtRangeStart(): Unit = {
+    // range [1, 3) is the pair at indices 1 and 2, so step back from 3 to 1
     assertEquals(
       1,
       Character.offsetByCodePoints("a\uD800\uDC00".toCharArray, 1, 2, 3, -1)
     )
+    // range [0, 2) is the pair at indices 0 and 1, so step back from 2 to 0
     assertEquals(
       0,
       Character.offsetByCodePoints("\uD800\uDC00".toCharArray, 0, 2, 2, -1)
     )
+    // range [2, 5) is the pair at indices 2 and 3, then 'c' at index 4:
+    // step back over 'c' to 4, then over the pair to 2
     assertEquals(
       2,
       Character.offsetByCodePoints("ab\uD800\uDC00c".toCharArray, 2, 3, 5, -2)
     )
-    // the high surrogate before start is not part of the range
+    // range [1, 2) holds only the low surrogate at index 1. The high
+    // surrogate at index 0 is not in the range, so stop at 1
     assertEquals(
       1,
       Character.offsetByCodePoints("\uD800\uDC00".toCharArray, 1, 1, 2, -1)

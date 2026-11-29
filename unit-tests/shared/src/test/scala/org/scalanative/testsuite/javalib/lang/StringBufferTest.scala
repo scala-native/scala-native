@@ -169,7 +169,11 @@ class StringBufferTest {
   }
 
   @Test def offsetByCodePointsBackwardOverPairAtStart(): Unit = {
-    assertEquals(0, initBuf("\uD800\uDC00").offsetByCodePoints(2, -1))
+    assertEquals(
+      "step back over the pair at index 0",
+      0,
+      initBuf("\uD800\uDC00").offsetByCodePoints(2, -1)
+    )
   }
 
   /** Checks that modifying a StringBuffer, converted to a String using a
