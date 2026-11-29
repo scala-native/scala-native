@@ -1163,12 +1163,11 @@ private[interflow] trait Eval { self: Interflow =>
           true
         case nir.Inst.Let(_, op, _) if op.isPure =>
           true
-        case nir.Inst.Let(
-              _,
-              _: nir.Op.Classalloc | _: nir.Op.Arrayalloc | _: nir.Op.Box,
-              _
-            ) =>
+        case nir.Inst.Let(_, _: nir.Op.Classalloc | _: nir.Op.Box, _) =>
           true
+        // An array of a negative size throws, an unknown one may
+        case nir.Inst.Let(n, _: nir.Op.Arrayalloc, _) =>
+          arrayLength.get(n).exists(_ >= 0)
         case inst @ nir.Inst.Let(_, nir.Op.Module(name), _) =>
           if (!visiting.contains(name)) {
             isPureModule(name)
