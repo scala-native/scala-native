@@ -35,8 +35,10 @@ jobs:
         run: |
           cache_dir="$HOME/.cache/scala-native-termux"
           mkdir -p "$cache_dir"/{cache,sbt,ivy2}
+          SBT_OPTS='' scripts/ci/coursier-env.sh "$cache_dir/sbt" /data/data/com.termux/files/home/.sbt > "$RUNNER_TEMP/coursier.env"
           sudo chown -R 1000:1000 "$GITHUB_WORKSPACE" "$cache_dir"
           docker run --rm --hostname localhost --security-opt seccomp=unconfined \
+            --env-file "$RUNNER_TEMP/coursier.env" \
             --mount type=bind,source="$GITHUB_WORKSPACE",target=/workspace \
             --mount type=bind,source="$cache_dir/cache",target=/data/data/com.termux/files/home/.cache \
             --mount type=bind,source="$cache_dir/sbt",target=/data/data/com.termux/files/home/.sbt \
