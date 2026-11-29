@@ -236,6 +236,7 @@ more tests than the modified paths select:
 | `[test-termux]` | `ci:termux` | Termux (Android ARM64) |
 | `[test-sbt-plugin]` | `ci:sbt-plugin` | sbt plugin scripted tests, also platform-specific ones |
 | `[test-partest]` | `ci:partest` | all partests |
+| `[test-zig]` | `ci:zig` | runtime tests compiled and linked with `zig cc` |
 
 A marker runs its workflow at the extended level, every job it has. Markers
 can be combined, e.g. `[test-bsd] [test-termux]`, and are ignored on draft
