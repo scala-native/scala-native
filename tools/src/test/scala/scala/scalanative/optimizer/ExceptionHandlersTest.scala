@@ -366,6 +366,40 @@ class ExceptionHandlersTest extends OptimizerSpec {
       )
     }
 
+  /* A virtual call that is not inlined looks its method up under the handler
+   * of the call, where a null receiver throws.
+   */
+  @Test def methodLookupUnwindsToTheHandlerOfItsCall(): Unit = optimized(
+    """|object Test {
+       |  abstract class Shape { def area(x: Int): Int }
+       |  final class Square extends Shape { def area(x: Int): Int = x }
+       |  final class Circle extends Shape { def area(x: Int): Int = x + 1 }
+       |  final class Line extends Shape { def area(x: Int): Int = 0 }
+       |  @noinline def shape(x: Int): Shape =
+       |    if (x > 2) new Square
+       |    else if (x > 1) new Circle
+       |    else if (x > 0) new Line
+       |    else null
+       |  @noinline def run(x: Int): Int = {
+       |    val obj = shape(x)
+       |    try obj.area(x)
+       |    catch { case _: NullPointerException => -1 }
+       |  }
+       |  def main(args: Array[String]): Unit = println(run(args.length))
+       |}
+       |""".stripMargin
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    val lookups = run.insts.collect {
+      case inst @ nir.Inst.Let(_, _: nir.Op.Method, _) => inst
+    }
+    assertTrue(run.show, lookups.nonEmpty)
+    assertTrue(
+      run.show,
+      lookups.forall(_.unwind.isInstanceOf[nir.Next.Unwind])
+    )
+  }
+
   @Test def debugModeLeavesHandlersAlone(): Unit = optimized(
     """|object Test {
        |  def twice(x: Int): Int = x + x

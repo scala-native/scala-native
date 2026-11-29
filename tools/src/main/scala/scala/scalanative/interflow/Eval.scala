@@ -192,7 +192,20 @@ private[interflow] trait Eval { self: Interflow =>
           }
 
           def fallback = {
-            val mtarget = materialize(dtarget)
+            /* A delayed operation is emitted without an unwind edge, as it
+             * may be needed under another handler than the one it was
+             * written under. The lookup of a method that is called here is
+             * emitted here, so that the exception of a null receiver gets
+             * the handler of the call. It stays delayed until now for the
+             * targets to be inlined instead.
+             */
+            val mtarget = dtarget match {
+              case DelayedRef(op: nir.Op.Method)
+                  if state.inTryRegion && UnwindSite.mayThrow(op) =>
+                emit(op, idempotent = true)
+              case _ =>
+                materialize(dtarget)
+            }
             val margs = adapt(eargs, dsig).map(materialize)
 
             emit(nir.Op.Call(dsig, mtarget, margs))
@@ -353,7 +366,7 @@ private[interflow] trait Eval { self: Interflow =>
           nir.Val.Global(targets.head, nir.Type.Ptr)
         } else {
           targets.foreach(visitRoot)
-          delayOutsideTry(nir.Op.Method(materialize(obj), sig))
+          delay(nir.Op.Method(materialize(obj), sig))
         }
       case nir.Op.Dynmethod(obj, dynsig) =>
         analysis.dynimpls.foreach {
@@ -1056,20 +1069,6 @@ private[interflow] trait Eval { self: Interflow =>
   private def inBounds(values: Array[nir.Val], offset: Int): Boolean = {
     inBounds(values.length, offset)
   }
-
-  /* A delayed operation is emitted where its value is needed, without an
-   * unwind edge. One that may throw and has a handler is emitted in place.
-   * A method lookup without a handler stays delayed, in place it would
-   * be left behind when its call is inlined.
-   */
-  private def delayOutsideTry(op: nir.Op)(implicit
-      state: State,
-      pos: nir.SourcePosition,
-      scopeId: nir.ScopeId
-  ): nir.Val =
-    if (state.inTryRegion && UnwindSite.mayThrow(op))
-      state.emit(op, idempotent = true)
-    else state.delay(op)
 
   /* Reaching it throws an UndefinedBehaviorError, which is handled as any
    * other exception thrown in a try region.
