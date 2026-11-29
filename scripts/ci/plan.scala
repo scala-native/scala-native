@@ -14,7 +14,7 @@
  *    - `[test-extended]` or `ci:full`: every workflow extended, as nightly
  *    - `[test-<name>]` or `ci:<name>`: that workflow extended, names are
  *      toolchain, linux, gc, macos, windows, apple, multiarch, bsd, termux,
- *      sbt-plugin, partest, zig
+ *      sbt-plugin, partest
  *  Draft pull requests ignore them and run only the gates.
  *
  *  Environment: EVENT_NAME, REF, REF_TYPE, GH_REPO, SHA, GH_TOKEN,
@@ -189,13 +189,6 @@ enum Workflow(
         ),
         extended = Trigger.Never,
         requestName = "partest"
-      )
-  // `zig cc` as the C/C++ compiler, nightly or on request
-  case Zig
-      extends Workflow(
-        "zig",
-        base = Trigger.Never,
-        extended = Trigger.Never
       )
 
 enum Level:
