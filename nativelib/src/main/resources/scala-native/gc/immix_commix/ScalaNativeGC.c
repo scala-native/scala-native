@@ -143,6 +143,15 @@ static void ProxyThreadCleanup(void *unused) {
     if (currentMutatorThread != NULL)
         MutatorThread_delete(currentMutatorThread);
 }
+#ifdef __GLIBC__
+// glibc's pthread_cleanup_push requires __gcc_personality_v0 with -fexceptions
+static pthread_once_t proxyThreadKeyOnce = PTHREAD_ONCE_INIT;
+static pthread_key_t proxyThreadKey;
+static void ProxyThreadKey_init(void) {
+    if (pthread_key_create(&proxyThreadKey, ProxyThreadCleanup) != 0)
+        abort();
+}
+#endif
 #endif
 
 #ifdef _WIN32
@@ -163,9 +172,19 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
     originalFn(originalArgs);
     MutatorThread_delete(currentMutatorThread);
 #else
+#ifdef __GLIBC__
+    pthread_once(&proxyThreadKeyOnce, ProxyThreadKey_init);
+    // Destructors run only for non-NULL values
+    if (pthread_setspecific(proxyThreadKey, &proxyThreadKey) != 0)
+        abort();
+    originalFn(originalArgs);
+    pthread_setspecific(proxyThreadKey, NULL);
+    ProxyThreadCleanup(NULL);
+#else
     pthread_cleanup_push(ProxyThreadCleanup, NULL);
     originalFn(originalArgs);
     pthread_cleanup_pop(1);
+#endif
 #endif
     return (ThreadRoutineReturnType)0;
 }
