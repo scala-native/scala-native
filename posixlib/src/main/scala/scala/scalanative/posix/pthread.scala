@@ -159,6 +159,8 @@ object pthread {
 
   def pthread_equal(thread1: pthread_t, thread2: pthread_t): CInt = extern
 
+  // Unmanaged while unwinding and running key destructors
+  @blocking
   def pthread_exit(retval: CVoidPtr): Unit = extern
 
   def pthread_getconcurrency(): CInt = extern
