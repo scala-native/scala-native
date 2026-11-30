@@ -961,7 +961,10 @@ private[interflow] object MergeProcessor {
   ): Option[nir.LocalName] =
     names.iterator.map(extract(_)).collectFirst { case Some(v) => v }
 
-  private def distinctByIdentity[T <: AnyRef](values: Seq[T]): Seq[T] = {
+  /** Keeps one of the values that are the same object. The states of the unwind
+   *  sites of a block share the names of the block.
+   */
+  def distinctByIdentity[T <: AnyRef](values: Seq[T]): Seq[T] = {
     val seen = new java.util.IdentityHashMap[T, T]
     values.filter(value => seen.put(value, value) == null)
   }

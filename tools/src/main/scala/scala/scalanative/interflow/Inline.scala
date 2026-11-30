@@ -249,10 +249,14 @@ private[interflow] trait Inline { self: Interflow =>
         }
       }
       if (self.preserveDebugInfo) {
-        blocks.foreach { block =>
-          endState.localNames.addMissing(block.end.localNames)
-          endState.virtualNames.addMissing(block.end.virtualNames)
-        }
+        // Trampolines share the names of the block they leave
+        val ends = blocks.map(_.end)
+        MergeProcessor
+          .distinctByIdentity(ends.map(_.localNames))
+          .foreach(names => endState.localNames.addMissing(names))
+        MergeProcessor
+          .distinctByIdentity(ends.map(_.virtualNames))
+          .foreach(names => endState.virtualNames.addMissing(names))
 
         // Adapt result of inlined call
         // Replace the calle scopeId with the scopeId of caller function, to represent that result of this call is available in parent

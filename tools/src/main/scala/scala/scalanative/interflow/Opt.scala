@@ -146,12 +146,9 @@ private[interflow] trait Opt { self: Interflow =>
           }
           val debugInfo: DebugInfo = if (preserveDebugInfo) {
             val localNames = mutable.OpenHashMap.empty[nir.Local, nir.LocalName]
-            for {
-              block <- blocks
-              state = block.end
-            } {
-              localNames.addMissing(block.end.localNames)
-            }
+            MergeProcessor
+              .distinctByIdentity(blocks.map(_.end.localNames))
+              .foreach(names => localNames.addMissing(names))
             DebugInfo(
               localNames = localNames.toMap,
               lexicalScopes = currentLexicalScopes.get.toSeq
