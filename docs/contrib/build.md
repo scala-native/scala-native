@@ -225,7 +225,7 @@ more tests than the modified paths select:
 | Marker | Label | Runs |
 |--------|-------|------|
 | `[test-extended]` | `ci:full` | every workflow extended, as the nightly run |
-| `[test-toolchain]` | `ci:toolchain` | toolchain tests, also on Scala 2, and cross compilation |
+| `[test-toolchain]` | `ci:toolchain` | toolchain tests, also on Scala 2, cross compilation and runtime tests built with `zig cc` |
 | `[test-linux]` | `ci:linux` | Linux runtime tests, also on Scala 2, runtime extension tests and other LLVM versions |
 | `[test-gc]` | `ci:gc` | GC tests, also on macOS, Windows and the iOS simulator |
 | `[test-macos]` | `ci:macos` | macOS tests, also on Scala 2, runtime extension tests and other LLVM versions |
