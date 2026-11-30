@@ -236,7 +236,8 @@ private[interflow] trait Inline { self: Interflow =>
       // Instructions of the callee that have no handler in it unwind to
       // the handler of the call, or to the one of a caller of this method
       if (inTryRegion) {
-        lazy val callerState = state.fullClone(state.blockId)
+        lazy val callerState =
+          state.fullClone(state.blockId, shareNames = true)
         val roots = adaptedArgs ++ args
         blocks.foreach { block =>
           block.end.sites.foreach { site =>

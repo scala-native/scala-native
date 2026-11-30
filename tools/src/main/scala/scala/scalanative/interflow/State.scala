@@ -45,7 +45,14 @@ private[interflow] final class State(
   val sites = mutable.UnrolledBuffer.empty[UnwindSite]
   def inTryRegion: Boolean = (handler ne nir.Next.None) || inOuterRegion
 
-  // Delayed init
+  /* Names of the locals and of the virtual instances, kept when debug
+   * information is preserved. A name is added for a value that has just been
+   * defined and is never changed, so the copy of a state made for an unwind
+   * site uses the maps of its block rather than copies of them: the names
+   * added later belong to values the handler cannot refer to. A handler has
+   * a predecessor per site, and copying the names for each of them made the
+   * optimizer quadratic in the size of a try region.
+   */
   var localNames: mutable.OpenHashMap[nir.Local, String] = _
   var virtualNames: mutable.LongMap[String] = _
 
@@ -153,7 +160,7 @@ private[interflow] final class State(
       trampoline = trampoline,
       exc = nir.Val.Local(fresh(), nir.Rt.Throwable),
       origin =
-        if (handler ne nir.Next.None) fullClone(trampoline)
+        if (handler ne nir.Next.None) fullClone(trampoline, shareNames = true)
         else inheritableClone(trampoline),
       ownHandler = handler
     )
@@ -277,8 +284,10 @@ private[interflow] final class State(
 
     emitted ++= other.emitted
     if (preserveDebugInfo) {
-      localNames.addMissing(other.localNames)
-      virtualNames.addMissing(other.virtualNames)
+      if (localNames ne other.localNames)
+        localNames.addMissing(other.localNames)
+      if (virtualNames ne other.virtualNames)
+        virtualNames.addMissing(other.virtualNames)
     }
   }
   def heapClosure(roots: Seq[nir.Val]): mutable.Set[Addr] = {
@@ -355,7 +364,7 @@ private[interflow] final class State(
   /** A copy of this state to continue in another block. It starts without a
    *  handler and without unwind sites, which belong to this block.
    */
-  def fullClone(block: nir.Local): State = {
+  def fullClone(block: nir.Local, shareNames: Boolean = false): State = {
     val newstate =
       new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
     newstate.heap = heap.mapValuesNow(_.clone())
@@ -365,8 +374,13 @@ private[interflow] final class State(
     newstate.getClassCache = getClassCache.clone()
 
     if (preserveDebugInfo) {
-      newstate.virtualNames = virtualNames.mapValuesNow(identity)
-      newstate.localNames = localNames.clone()
+      if (shareNames) {
+        newstate.virtualNames = virtualNames
+        newstate.localNames = localNames
+      } else {
+        newstate.virtualNames = virtualNames.mapValuesNow(identity)
+        newstate.localNames = localNames.clone()
+      }
     }
     newstate
   }
@@ -382,8 +396,8 @@ private[interflow] final class State(
     newstate.heap = heap.mapValuesNow(_.clone())
     newstate.emitted = emitted.clone()
     if (preserveDebugInfo) {
-      newstate.virtualNames = virtualNames.mapValuesNow(identity)
-      newstate.localNames = localNames.clone()
+      newstate.virtualNames = virtualNames
+      newstate.localNames = localNames
     }
     newstate
   }

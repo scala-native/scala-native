@@ -312,18 +312,23 @@ private[interflow] final class MergeProcessor(
             param
           }
 
+        // The states of the unwind sites of a block share their names, so a
+        // handler looks a name up once per block rather than once per site
+        lazy val localNames =
+          MergeProcessor.distinctByIdentity(states.map(_.localNames))
+        lazy val virtualNames =
+          MergeProcessor.distinctByIdentity(states.map(_.virtualNames))
+
         def localNameOf(local: nir.Local) = if (eval.preserveDebugInfo) {
           debugInfo.localNames
             .get(local)
             .orElse(mergeLocalNames.get(local))
-            .orElse(
-              MergeProcessor.findNameOf(_.localNames.get(local))(states)
-            )
+            .orElse(MergeProcessor.findNameOf(localNames)(_.get(local)))
         } else None
 
         def virtualNameOf(addr: Addr): Option[nir.LocalName] =
           if (eval.preserveDebugInfo) {
-            MergeProcessor.findNameOf(_.virtualNames.get(addr))(states)
+            MergeProcessor.findNameOf(virtualNames)(_.get(addr))
           } else None
 
         /* A box allocated on some of the incoming edges, but not on the
@@ -505,10 +510,8 @@ private[interflow] final class MergeProcessor(
         if (eval.preserveDebugInfo) {
           mergeState.localNames = mergeLocalNames
           mergeState.virtualNames = mergeVirtualNames
-          states.foreach { s =>
-            mergeState.localNames.addMissing(s.localNames)
-            mergeState.virtualNames.addMissing(s.virtualNames)
-          }
+          localNames.foreach(mergeState.localNames.addMissing(_))
+          virtualNames.foreach(mergeState.virtualNames.addMissing(_))
         }
         mergeState.heap = mergeHeap
         mergeState.delayed = mergeDelayed
@@ -953,8 +956,13 @@ private[interflow] object MergeProcessor {
     }
   }
 
-  private def findNameOf(
-      extract: State => Option[nir.LocalName]
-  )(states: Seq[State]): Option[nir.LocalName] =
-    states.iterator.map(extract(_)).collectFirst { case Some(v) => v }
+  private def findNameOf[Names](names: Seq[Names])(
+      extract: Names => Option[nir.LocalName]
+  ): Option[nir.LocalName] =
+    names.iterator.map(extract(_)).collectFirst { case Some(v) => v }
+
+  private def distinctByIdentity[T <: AnyRef](values: Seq[T]): Seq[T] = {
+    val seen = new java.util.IdentityHashMap[T, T]
+    values.filter(value => seen.put(value, value) == null)
+  }
 }
