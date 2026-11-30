@@ -180,6 +180,28 @@ class StringTest {
     )
   }
 
+  @Test def codePointCountUnpairedHighSurrogateBeforePair(): Unit = {
+    // U+D800 (unpaired), then U+D800 U+DC00 (a pair): 2 code points
+    assertEquals("whole string", 2, "\uD800\uD800\uDC00".codePointCount(0, 3))
+
+    // chars: a, U+D800 (unpaired), U+D800 U+DC00 (pair), b
+    val s = "a\uD800\uD800\uDC00b"
+    assertEquals("whole string with a and b", 4, s.codePointCount(0, 5))
+    // U+D800 (unpaired), then the pair
+    assertEquals("range 1 to 4", 2, s.codePointCount(1, 4))
+    // the range ends inside the pair: U+D800, U+D800, both unpaired
+    assertEquals("range 1 to 3", 2, s.codePointCount(1, 3))
+
+    /* substring shares the char array of the original string, so the range
+     * in the char array starts after 0. U+D800 (unpaired), then the pair.
+     */
+    assertEquals(
+      "substring",
+      2,
+      "x\uD800\uD800\uDC00".substring(1).codePointCount(0, 3)
+    )
+  }
+
   @Test def offsetByCodePoints(): Unit = {
     assertTrue("abc".offsetByCodePoints(0, 3) == 3)
     assertTrue("abc".offsetByCodePoints(1, 2) == 3)

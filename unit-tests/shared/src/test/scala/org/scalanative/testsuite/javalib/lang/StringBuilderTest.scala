@@ -304,6 +304,21 @@ class StringBuilderTest {
     )
   }
 
+  @Test def codePointCountUnpairedHighSurrogateBeforePair(): Unit = {
+    // U+D800 (unpaired), then U+D800 U+DC00 (a pair): 2 code points
+    assertEquals(
+      "whole builder",
+      2,
+      initBuilder("\uD800\uD800\uDC00").codePointCount(0, 3)
+    )
+
+    // chars: a, U+D800 (unpaired), U+D800 U+DC00 (pair), b
+    val b = initBuilder("a\uD800\uD800\uDC00b")
+    assertEquals("whole builder with a and b", 4, b.codePointCount(0, 5))
+    // U+D800 (unpaired), then the pair
+    assertEquals("range 1 to 4", 2, b.codePointCount(1, 4))
+  }
+
   /** Checks that modifying a StringBuilder, converted to a String using a
    *  `.toString` call, is not breaking String immutability.
    */
