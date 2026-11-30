@@ -308,6 +308,8 @@ object pthread {
 
   def pthread_setspecific(key: pthread_key_t, value: CVoidPtr): CInt = extern
 
+  // Exits like pthread_exit when a cancellation is pending
+  @blocking
   def pthread_testcancel(): Unit = extern
 
   // symbolic constants
