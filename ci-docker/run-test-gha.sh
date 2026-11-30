@@ -55,15 +55,8 @@ mkdir -p $CacheDir $IvyDir $SbtDir
 # files written by the container are owned by root
 sudo find "$CacheDir/coursier" -name '*.error' -delete 2>/dev/null || true
 
-# Maven Central throttles generic User-Agents, see .github/actions/sbt-warmup
-CoursierAgent="Scala-Native-CI/1.0+https://github.com/scala-native/scala-native"
-ContainerSbtOpts="-Dsbt.log.noformat=false -Dcoursier.http.agent=$CoursierAgent -Dlmcoursier.internal.shaded.coursier.http.agent=$CoursierAgent"
-
-# Resolve the meta-build from the mirror too, see .github/actions/sbt-warmup
-if [ -n "$MAVEN_CENTRAL_MIRROR" ]; then
-  printf '[repositories]\n  local\n  maven-central-mirror: %s/\n' "${MAVEN_CENTRAL_MIRROR%/}" > "$SbtDir/ci-repositories"
-  ContainerSbtOpts="-Dsbt.repository.config=/root/.sbt/ci-repositories $ContainerSbtOpts"
-fi
+CoursierEnv=$(mktemp)
+SBT_OPTS="-Dsbt.log.noformat=false" scripts/ci/coursier-env.sh "$SbtDir" /root/.sbt > "$CoursierEnv"
 
 docker run --rm \
   --mount type=bind,source=$CacheDir,target=/root/.cache \
@@ -71,8 +64,7 @@ docker run --rm \
   --mount type=bind,source=$IvyDir,target=/root/.ivy2 \
   --mount type=bind,source=$PWD,target=/home/scala-native/scala-native \
   -e TEST_COMMAND="$TEST_COMMAND" \
-  -e COURSIER_REPOSITORIES \
-  -e MAVEN_CENTRAL_MIRROR \
+  --env-file "$CoursierEnv" \
   -e SCALANATIVE_MODE="$SCALANATIVE_MODE" \
   -e SCALANATIVE_GC="$SCALANATIVE_GC" \
   -e SCALANATIVE_LTO="${SCALANATIVE_LTO:-none}" \
@@ -81,5 +73,4 @@ docker run --rm \
   -e GC_MAXIMUM_HEAP_SIZE=1G \
   -e TERM=xterm-256color \
   -e JANSI_FORCE=true \
-  -e SBT_OPTS="$ContainerSbtOpts" \
   -i "${FULL_IMAGE_NAME}"

@@ -14,28 +14,6 @@ runs:
           fi
         done
 
-    # Maven Central rate limits CI: sbt, see project/MavenMirror.scala, coursier and scala-cli
-    - name: Use Maven Central mirror
-      shell: bash
-      run: |
-        mirror=https://maven-central.storage-download.googleapis.com/maven2
-        echo "MAVEN_CENTRAL_MIRROR=$mirror/" >> "$GITHUB_ENV"
-        echo "COURSIER_REPOSITORIES=ivy2Local|$mirror|central" >> "$GITHUB_ENV"
-        # The sbt launcher downloads sbt itself from repo1 otherwise
-        repos="$RUNNER_TEMP/sbt-launcher-repositories"
-        printf '[repositories]\n  local\n  maven-central-mirror: %s/\n  maven-central\n' "$mirror" > "$repos"
-        if [[ "$RUNNER_OS" == "Windows" ]]; then repos=$(cygpath -m "$repos"); fi
-        echo "SBT_OPTS=-Dsbt.repository.config=$repos ${SBT_OPTS:-}" >> "$GITHUB_ENV"
-
-    # Maven Central throttles generic User-Agents, https://central.sonatype.org/faq/429-error/
-    # The sbt launcher word-splits SBT_OPTS, so the value has no spaces.
-    # The build forwards it to forked JVMs, see project/CoursierUserAgent.scala.
-    - name: Set Coursier User-Agent
-      shell: bash
-      run: |
-        agent="Scala-Native-CI/1.0+https://github.com/scala-native/scala-native"
-        echo "SBT_OPTS=-Dcoursier.http.agent=$agent -Dlmcoursier.internal.shaded.coursier.http.agent=$agent ${SBT_OPTS:-}" >> "$GITHUB_ENV"
-
     # The build definition includes toolchain sources, see project/build.sbt
     - name: Restore compiled build definition
       id: restore

@@ -13,6 +13,10 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Avoid Maven Central rate limits
+      shell: bash
+      run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
     # Use the runner's sbt installation with an ARM64 JDK.
     - name: Setup Java
       uses: actions/setup-java@v5

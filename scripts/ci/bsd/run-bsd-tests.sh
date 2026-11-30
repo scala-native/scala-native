@@ -11,16 +11,12 @@ export GC_MAXIMUM_HEAP_SIZE=1G
 # Override -Xmx5G from .sbtopts; matches the Linux workflow.
 SBT_MEM_OPTS="-J-Xmx3G"
 
-# Maven Central rate limits CI, as in .github/actions/sbt-warmup: the build
-# (project/MavenMirror.scala), coursier and the sbt launcher use the mirror.
-mirror=https://maven-central.storage-download.googleapis.com/maven2
-export MAVEN_CENTRAL_MIRROR="$mirror/"
-export COURSIER_REPOSITORIES="ivy2Local|$mirror|central"
-printf '[repositories]\n  local\n  maven-central-mirror: %s/\n  maven-central\n' "$mirror" > /tmp/sbt-launcher-repositories
-export SBT_OPTS="-Dsbt.repository.config=/tmp/sbt-launcher-repositories ${SBT_OPTS:-}"
-# Maven Central throttles generic User-Agents, see .github/actions/sbt-warmup
-agent="Scala-Native-CI/1.0+https://github.com/scala-native/scala-native"
-export SBT_OPTS="-Dcoursier.http.agent=$agent -Dlmcoursier.internal.shaded.coursier.http.agent=$agent $SBT_OPTS"
+# Maven Central rate limits CI, see scripts/ci/coursier-env.sh
+coursier_env=$(sh scripts/ci/coursier-env.sh /tmp)
+# shellcheck disable=SC2163 # exports KEY=VALUE lines
+while IFS= read -r line; do export "$line"; done <<EOF
+$coursier_env
+EOF
 
 # Show which process the OOM killer picked if a run is killed.
 on_exit() {

@@ -26,8 +26,6 @@ concurrency:
 
 env:
   CI_SHARE_BUILD_OUTPUTS: ${{ vars.CI_SHARE_BUILD_OUTPUTS != 'false' }}
-  # Maven Central rate limits CI, used by coursier and scala-cli in jobs without sbt-warmup
-  COURSIER_REPOSITORIES: "ivy2Local|https://maven-central.storage-download.googleapis.com/maven2|central"
 
 jobs:
   plan:
@@ -60,6 +58,9 @@ jobs:
         # Only main saves, so PR caches don't evict main's
         with:
           cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+      - name: Avoid Maven Central rate limits
+        shell: bash
+        run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: VirtusLab/scala-cli-setup@v1.19
       - name: Select jobs
         id: plan
@@ -94,6 +95,9 @@ jobs:
         # Only main saves, so PR caches don't evict main's
         with:
           cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+      - name: Avoid Maven Central rate limits
+        shell: bash
+        run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: coursier/setup-action@v3
       # Formatting requires clang-format 14
       - name: Install clang-format
