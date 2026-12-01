@@ -45,6 +45,7 @@ object netdb {
   /* To comply with POSIX, GAI needs scalaNative C help with null hints arg.
    * One can not have executable code in an 'extern' object.
    */
+  @blocking
   @name("scalanative_getaddrinfo")
   def getaddrinfo(
       name: CString,
@@ -53,6 +54,7 @@ object netdb {
       res: Ptr[Ptr[addrinfo]]
   ): CInt = extern
 
+  @blocking
   def getnameinfo(
       addr: Ptr[socket.sockaddr],
       addrlen: socket.socklen_t,
