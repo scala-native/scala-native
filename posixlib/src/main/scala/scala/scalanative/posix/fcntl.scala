@@ -10,7 +10,6 @@ import scalanative.unsafe._
 @define("__SCALANATIVE_POSIX_FCNTL")
 object fcntl {
 
-  // open blocks on FIFOs until a peer opens, fcntl blocks on F_SETLKW.
   @blocking
   def open(pathname: CString, flags: CInt): CInt = extern
 

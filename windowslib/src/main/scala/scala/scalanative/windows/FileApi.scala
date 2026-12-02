@@ -67,7 +67,6 @@ object FileApi {
       templateFile: Handle
   ): Handle = extern
 
-  // May block on named pipes and remote file systems.
   @blocking
   def CreateFileW(
       filename: CWString,
