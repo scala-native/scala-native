@@ -5,6 +5,7 @@ package java.lang
 import java.util.concurrent.*
 import java.util.concurrent.ForkJoinPool.ForkJoinWorkerThreadFactory
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 
 import scala.scalanative.runtime.VirtualThreadScheduler
 
@@ -130,42 +131,115 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
 
   var mountedThread: VirtualThread = _
 
-  private var compensation: CompensationState = CompensationState.NotCompensating
+  private val state = new AtomicInteger(NotBlocking)
+  @volatile private var blockingSince: scala.Long = 0L
   private var compensationValue: scala.Long = 0L
 
+  override protected def onStart(): Unit = {
+    super.onStart()
+    CompensationMonitor.register(this)
+  }
+
+  override protected def onTermination(exception: Throwable): Unit = {
+    CompensationMonitor.deregister(this)
+    super.onTermination(exception)
+  }
+
+  /** Short calls end before the monitor compensates for them. */
   def beginBlocking(): scala.Boolean =
-    compensation match {
-      case CompensationState.NotCompensating =>
-        try {
-          compensation = CompensationState.CompensateInProgress
-          compensationValue = getPool().beginCompensatedBlock()
-          compensation = CompensationState.Compensating
-          true
-        } catch {
-          case ex: Throwable =>
-            compensation = CompensationState.NotCompensating
-            compensationValue = 0L
-            throw ex
-        }
-      case _ => false
+    if (state.get() != NotBlocking) false
+    else {
+      blockingSince = System.nanoTime()
+      state.set(Blocking)
+      CompensationMonitor.wakeup()
+      true
     }
 
   def endBlocking(): Unit =
-    compensation match {
-      case CompensationState.Compensating =>
+    if (!state.compareAndSet(Blocking, NotBlocking)) {
+      var current = state.get()
+      while (current == Compensating) {
+        Thread.onSpinWait()
+        current = state.get()
+      }
+      if (current == Compensated) {
         getPool().endCompensatedBlock(compensationValue)
-        compensation = CompensationState.NotCompensating
         compensationValue = 0L
-      case _ =>
-        ()
+        state.set(NotBlocking)
+      }
+    }
+
+  /** Called by the monitor. Returns false if the carrier is not blocking. */
+  private[lang] def compensateIfBlockedBefore(cutoff: scala.Long): scala.Boolean =
+    state.get() match {
+      case NotBlocking => false
+      case Blocking    =>
+        if (blockingSince - cutoff <= 0 && state.compareAndSet(Blocking, Compensating)) {
+          var value = 0L
+          try value = getPool().beginCompensatedBlock()
+          finally {
+            compensationValue = value
+            state.set(Compensated)
+          }
+        }
+        true
+      case _ => true
     }
 }
 
 object VirtualThreadCarrier {
-  opaque type CompensationState = Int
-  object CompensationState {
-    final val NotCompensating: CompensationState = 0
-    final val CompensateInProgress: CompensationState = 1
-    final val Compensating: CompensationState = 2
+  private final val NotBlocking = 0
+  private final val Blocking = 1
+  private final val Compensating = 2
+  private final val Compensated = 3
+
+  /** Compensates carriers blocked for longer than `DelayNanos`. */
+  private object CompensationMonitor {
+    final val DelayNanos = 1000000L
+    private final val IdleTicks = 100
+
+    private val carriers = new CopyOnWriteArrayList[VirtualThreadCarrier]()
+    @volatile private var parked = false
+    private val thread = {
+      val t = new Thread(() => run(), "VirtualThread-compensator")
+      t.setDaemon(true)
+      t.start()
+      t
+    }
+
+    def register(carrier: VirtualThreadCarrier): Unit = carriers.add(carrier)
+    def deregister(carrier: VirtualThreadCarrier): Unit = carriers.remove(carrier)
+
+    def wakeup(): Unit =
+      if (parked) {
+        parked = false
+        LockSupport.unpark(thread)
+      }
+
+    private def scan(): scala.Boolean = {
+      val cutoff = System.nanoTime() - DelayNanos
+      var blocking = false
+      val it = carriers.iterator()
+      while (it.hasNext()) {
+        if (it.next().compensateIfBlockedBefore(cutoff)) blocking = true
+      }
+      blocking
+    }
+
+    private def run(): Unit = {
+      var idle = 0
+      while (true) {
+        try {
+          if (scan()) idle = 0 else idle += 1
+          if (idle < IdleTicks) LockSupport.parkNanos(DelayNanos)
+          else {
+            parked = true
+            if (!scan()) LockSupport.park()
+            parked = false
+            idle = 0
+          }
+        } catch { case _: Exception => () }
+      }
+    }
   }
 }
