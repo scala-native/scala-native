@@ -144,4 +144,27 @@ class VirtualThreadBlockingExternTest {
         assertFalse("blocker did not terminate", blocker.isAlive())
       } finally pool.shutdown()
     }
+
+  @Test def defaultSchedulerCompensatesLongBlockingCalls(): Unit =
+    if (!isWindows) {
+      val blockMillis = 3000
+      val carriers = Runtime.getRuntime().availableProcessors()
+      val entering = new CountDownLatch(carriers)
+      val other = new CountDownLatch(1)
+      val blockers = Seq.fill(carriers) {
+        Thread.ofVirtual().start { () =>
+          entering.countDown()
+          sleepInSelect(blockMillis)
+        }
+      }
+      assertTrue(entering.await(10, TimeUnit.SECONDS))
+      Thread.sleep(100)
+      Thread.ofVirtual().start(() => other.countDown())
+      assertTrue(
+        "a virtual thread was starved by others blocked in select",
+        other.await(blockMillis / 3, TimeUnit.MILLISECONDS)
+      )
+      blockers.foreach(_.join(blockMillis * 3))
+      assertFalse(blockers.exists(_.isAlive()))
+    }
 }
