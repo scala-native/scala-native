@@ -10,18 +10,35 @@ import scala.scalanative.runtime.VirtualThreadScheduler
 
 /** Default VT scheduler: {@link ForkJoinPool} carriers plus fan-out {@link ScheduledThreadPoolExecutor} for delayed
  *  tasks.
+ *
+ *  Carriers are configured by `jdk.virtualThreadScheduler.parallelism` and `jdk.virtualThreadScheduler.maxPoolSize`, as
+ *  documented in {@link Thread}.
  */
 private[java] object DefaultVirtualThreadScheduler extends VirtualThreadScheduler {
+  private final val MaxCarriers = 0x7fff // ForkJoinPool limit
+
+  private def intProperty(name: String, default: Int): Int =
+    System.getProperty(name) match {
+      case null  => default
+      case value =>
+        try Integer.parseInt(value.trim())
+        catch { case _: NumberFormatException => default }
+    }
+
   private val pool: ForkJoinPool = {
     val factory: ForkJoinWorkerThreadFactory = new ForkJoinWorkerThreadFactory {
       override def newThread(p: ForkJoinPool): ForkJoinWorkerThread = new VirtualThreadCarrier(p)
     }
     val handler: Thread.UncaughtExceptionHandler = (_, _) => ()
-    val paralellism = Runtime.getRuntime().availableProcessors()
-    val maxPoolSize = paralellism max 256
-    val minRunnable = (paralellism / 2).max(1)
+    val parallelism = intProperty("jdk.virtualThreadScheduler.parallelism", Runtime.getRuntime().availableProcessors())
+      .max(1)
+      .min(MaxCarriers)
+    val maxPoolSize = intProperty("jdk.virtualThreadScheduler.maxPoolSize", parallelism.max(256))
+      .max(parallelism)
+      .min(MaxCarriers)
+    val minRunnable = (parallelism / 2).max(1)
     new ForkJoinPool(
-      paralellism,
+      parallelism,
       factory,
       handler,
       true,
