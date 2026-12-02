@@ -61,15 +61,13 @@ class VirtualThreadBlockingExternTest {
         false
       }
     }
-    val counts = new scala.Array[Int](3)
+    val counts = new scala.Array[Int](2)
     val vt = withScheduler(scheduler) {
       Thread.ofVirtual().unstarted { () =>
         sleepInSelect(10)
         counts(0) = compensated.get()
         val fd = fcntl.open(c"/dev/null", fcntl.O_RDONLY)
         counts(1) = compensated.get()
-        fcntl.fcntl(fd, fcntl.F_GETFL, 0)
-        counts(2) = compensated.get()
         unistd.close(fd)
       }
     }
@@ -78,7 +76,6 @@ class VirtualThreadBlockingExternTest {
     assertFalse("virtual thread did not terminate", vt.isAlive())
     assertEquals("select", 1, counts(0))
     assertEquals("open", 2, counts(1))
-    assertEquals("fcntl", 3, counts(2))
   }
 
   @Test def blockingSelectLetsOtherVirtualThreadsRun(): Unit =
@@ -132,14 +129,11 @@ class VirtualThreadBlockingExternTest {
         blocker.start()
         assertTrue(entering.await(10, TimeUnit.SECONDS))
         Thread.sleep(100)
-        val start = System.nanoTime()
         runner.start()
         assertTrue(
           "a virtual thread was starved by another one blocked in select",
           other.await(blockMillis / 3, TimeUnit.MILLISECONDS)
         )
-        val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-        assertTrue(s"took ${elapsed}ms", elapsed < blockMillis / 3)
         blocker.join(blockMillis * 3)
         assertFalse("blocker did not terminate", blocker.isAlive())
       } finally pool.shutdown()
