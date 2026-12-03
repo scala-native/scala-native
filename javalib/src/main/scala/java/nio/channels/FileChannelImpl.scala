@@ -11,6 +11,7 @@ import java.util.Objects
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
+import scala.scalanative.javalib.io.WindowsConsoleOutput
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.libc.{LibcExt, stdio}
 import scala.scalanative.meta.LinktimeInfo.isWindows
@@ -56,6 +57,9 @@ private[java] final class FileChannelImpl(
   private var kindCache = initialKind
   private var pipeBufCache = 0
   private var nonBlocking = false
+  // Set on the first write if the handle is a Windows console
+  private var consoleChecked = false
+  private var console: WindowsConsoleOutput = null
 
   // Held by operations that use or move the position, or change the size.
   private val positionLock = new ReentrantLock()
@@ -1063,36 +1067,57 @@ private[java] final class FileChannelImpl(
   ): Int =
     if (count == 0) 0
     else if (isWindows) {
-      val buf = array.at(offset) // no intermediate buffer
-      val n = stackalloc[DWord]()
-      // Loop until all is written or close() stops a channel operation.
-      var written = 0
-      var closed = false
-      while (!closed && written < count) {
-        if (closing(intr)) closed = true
-        else if (!WriteFile(
-              fd.handle,
-              buf + written,
-              (count - written).toUInt,
-              n,
-              null
-            )) {
-          val error = ErrorHandlingApi.GetLastError()
-          // Cancelled by close(): the loop rechecks closing.
-          if (error != ErrorCodes.ERROR_OPERATION_ABORTED)
-            throw WindowsException.onPathWithLastEror(
-              getFileName("<file descriptor>"),
-              error
-            )
-        } else {
-          written += (!n).toInt
-          // A full nonblocking pipe accepts nothing; wait for the reader.
-          if (!n == 0.toUInt) SynchApi.Sleep(1.toUInt)
-        }
-      }
-      if (closed && written == 0) throw new AsynchronousCloseException()
-      written
+      if (windowsConsole() != null) {
+        console.write(fd.handle, array, offset, count)
+        count
+      } else windowsWriteArray(array, offset, count, intr)
     } else unixWrite(array.at(offset), count, -1L, intr)
+
+  private def windowsWriteArray(
+      array: Array[Byte],
+      offset: Int,
+      count: Int,
+      intr: Boolean
+  ): Int = {
+    val buf = array.at(offset) // no intermediate buffer
+    val n = stackalloc[DWord]()
+    // Loop until all is written or close() stops a channel operation.
+    var written = 0
+    var closed = false
+    while (!closed && written < count) {
+      if (closing(intr)) closed = true
+      else if (!WriteFile(
+            fd.handle,
+            buf + written,
+            (count - written).toUInt,
+            n,
+            null
+          )) {
+        val error = ErrorHandlingApi.GetLastError()
+        // Cancelled by close(): the loop rechecks closing.
+        if (error != ErrorCodes.ERROR_OPERATION_ABORTED)
+          throw WindowsException.onPathWithLastEror(
+            getFileName("<file descriptor>"),
+            error
+          )
+      } else {
+        written += (!n).toInt
+        // A full nonblocking pipe accepts nothing; wait for the reader.
+        if (!n == 0.toUInt) SynchApi.Sleep(1.toUInt)
+      }
+    }
+    if (closed && written == 0) throw new AsynchronousCloseException()
+    written
+  }
+
+  private def windowsConsole(): WindowsConsoleOutput = {
+    if (!consoleChecked) {
+      if (WindowsConsoleOutput.isConsole(fd.handle))
+        console = new WindowsConsoleOutput()
+      consoleChecked = true
+    }
+    console
+  }
 
   // since all of Java packages can call this, be stricter with argument checks.
   private[java] def write(

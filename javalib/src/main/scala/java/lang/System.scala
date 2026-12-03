@@ -394,6 +394,9 @@ private[java] object SystemProperties {
       "Java Platform API Specification"
     )
     sysProps.setProperty("line.separator", System.lineSeparator())
+    // System.out and System.err encode as UTF-8, also on a Windows console
+    sysProps.setProperty("stdout.encoding", "UTF-8")
+    sysProps.setProperty("stderr.encoding", "UTF-8")
 
     if (isWindows) {
       sysProps.setProperty("file.separator", "\\")
