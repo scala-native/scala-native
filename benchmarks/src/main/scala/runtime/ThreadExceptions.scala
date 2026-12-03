@@ -4,9 +4,9 @@ import java.util.concurrent.TimeUnit
 
 import microbench.*
 
-/** Creating exceptions on the benchmark thread and on a virtual thread
- *  (#5474). Each operation creates 256 of them, so starting the virtual thread
- *  hardly counts.
+/** Creating exceptions on the benchmark thread and on a virtual thread (#5474).
+ *  Each operation creates 256 of them, so starting the virtual thread hardly
+ *  counts.
  */
 @State(Scope.Thread)
 @BenchmarkMode(Array(Mode.AverageTime))
@@ -24,8 +24,7 @@ class ThreadExceptions:
     if d > 0 then createAt(d - 1)
     else
       var i = 0
-      while i < 256 do
-        if new InterruptedException() ne null then i += 1
+      while i < 256 do if new InterruptedException() ne null then i += 1
     created += 1
 
   @Benchmark def create(): Int =
