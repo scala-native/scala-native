@@ -4,10 +4,9 @@ import java.util.concurrent.TimeUnit
 
 import microbench.*
 
-/** Creating exceptions, which captures a stack trace, on the benchmark thread
- *  and on a virtual thread (#5474). Each operation creates
- *  `ThreadExceptions.Batch` of them, so starting and joining the virtual thread
- *  hardly counts; divide by it for the cost of one.
+/** Creating exceptions on the benchmark thread and on a virtual thread
+ *  (#5474). Each operation creates 256 of them, so starting the virtual thread
+ *  hardly counts.
  */
 @State(Scope.Thread)
 @BenchmarkMode(Array(Mode.AverageTime))
@@ -18,27 +17,19 @@ import microbench.*
 class ThreadExceptions:
   @Param(Array("platform", "virtual")) var thread: String = ""
   @Param(Array("0", "32")) var depth: Int = 0
-  @volatile private var created = 0
+  private var created = 0
 
   // The store after the call keeps LLVM from turning the recursion into a loop
-  @noinline private def createAt(d: Int): Int =
-    if d <= 0 then
-      var i = 0
-      while i < ThreadExceptions.Batch do
-        if new InterruptedException() ne null then created += 1
-        i += 1
-      created
+  @noinline private def createAt(d: Int): Unit =
+    if d > 0 then createAt(d - 1)
     else
-      val result = createAt(d - 1)
-      created = result
-      result
+      var i = 0
+      while i < 256 do
+        if new InterruptedException() ne null then i += 1
+    created += 1
 
   @Benchmark def create(): Int =
     if thread == "virtual" then
-      var result = 0
-      Thread.ofVirtual().start(() => result = createAt(depth)).join()
-      result
+      Thread.ofVirtual().start(() => createAt(depth)).join()
     else createAt(depth)
-
-object ThreadExceptions:
-  final val Batch = 256
+    created

@@ -1978,36 +1978,24 @@ private:
   }
 
 #if defined(__APPLE__)
-  // A CPU feature flag read with sysctlbyname once and then cached: 0 is not
-  // read yet, 1 absent, 2 present. A race only repeats the query.
+  // 0 unknown, 1 absent, 2 present; a race only repeats the query.
   static bool cachedSysctlFlag(int *cache, const char *name) {
     int state = __atomic_load_n(cache, __ATOMIC_RELAXED);
     if (state == 0) {
       int has = 0;
       size_t size = sizeof(has);
-      bool present =
-          sysctlbyname(name, &has, &size, NULL, 0) == 0 && has != 0;
-      state = present ? 2 : 1;
+      state = sysctlbyname(name, &has, &size, NULL, 0) == 0 && has ? 2 : 1;
       __atomic_store_n(cache, state, __ATOMIC_RELAXED);
     }
     return state == 2;
-  }
-  // Function statics: constant initialized, one per program (C++11 has no
-  // inline variables).
-  static int *pauthLRFlag() {
-    static int flag = 0;
-    return &flag;
-  }
-  static int *smeFlag() {
-    static int flag = 0;
-    return &flag;
   }
 #endif
 
   // The sysctl is missing on CPUs that do not implement FEAT_PAuth_LR.
   static bool hasPAuthLR() {
 #if defined(__APPLE__)
-    return cachedSysctlFlag(pauthLRFlag(), "hw.optional.arm.FEAT_PAuth_LR");
+    static int cache;
+    return cachedSysctlFlag(&cache, "hw.optional.arm.FEAT_PAuth_LR");
 #else
     return false;
 #endif
@@ -2033,11 +2021,9 @@ private:
   }
 
 #if defined(__APPLE__)
-  // Every Registers_arm64, copies included, initializes __has_sme from this,
-  // several times per unwind step: a sysctl each time made stack walks on
-  // Apple Silicon cost microseconds per frame.
   static bool checkHasSME() {
-    return cachedSysctlFlag(smeFlag(), "hw.optional.arm.FEAT_SME");
+    static int cache;
+    return cachedSysctlFlag(&cache, "hw.optional.arm.FEAT_SME");
   }
 #elif defined(_LIBUNWIND_HAVE_GETAUXVAL)
   static bool checkHasSME() {
