@@ -390,16 +390,22 @@ object ScalaNativePluginInternal {
             .triggeredBy(loadedTestFrameworks)
             .value
         }
-      ) ++ testTaskKeys.flatMap { key =>
-        Project.inTask(key)(
-          testGrouping := Def.uncached {
-            rejectSubProcessGroups(
-              (Defaults.TaskZero / testGrouping).value,
-              configuration.value.name
-            )
-          }
-        )
-      } ++ PluginCompat.incrementalTestSettings
+      ) ++ rejectSubProcessTestGroupsSettings ++
+      PluginCompat.incrementalTestSettings
+
+  /* Checked in the scope of each test task, a config-level setting would be
+   * replaced by the user's own `Test / testGrouping`. */
+  private lazy val rejectSubProcessTestGroupsSettings: Seq[Setting[?]] =
+    testTaskKeys.flatMap { key =>
+      Project.inTask(key)(
+        testGrouping := Def.uncached {
+          rejectSubProcessGroups(
+            (Defaults.TaskZero / testGrouping).value,
+            configuration.value.name
+          )
+        }
+      )
+    }
 
   // Tests always run in a native process, sbt's forked JVM runner cannot load them.
   private def rejectSubProcessGroups(

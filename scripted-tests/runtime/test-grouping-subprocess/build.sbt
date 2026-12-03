@@ -10,12 +10,10 @@ scalaVersion := {
   else scalaVersion
 }
 
-import UncachedCompat._
-
 lazy val forkGroups = settingKey[Boolean]("Use Tests.SubProcess test groups")
 forkGroups := true
 
-Test / testGrouping := Def.uncached {
+Test / testGrouping := {
   val policy =
     if (forkGroups.value) Tests.SubProcess(ForkOptions()) else Tests.InProcess
   (Test / definedTests).value.map { test =>
@@ -23,7 +21,6 @@ Test / testGrouping := Def.uncached {
   }
 }
 
-@transient
 lazy val checkSubProcessRejected = taskKey[Unit](
   "Check that Tests.SubProcess test groups fail with a clear error"
 )

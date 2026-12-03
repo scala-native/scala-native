@@ -31,13 +31,13 @@ lazy val app = project
     Test / envVars += "SCALANATIVE_TEST_DEBUG_SIGNALS" -> "1"
   )
 
-@transient
 lazy val checkNoTestProcesses = taskKey[Unit](
   "Check that no test binary of this build is still running"
 )
 
 checkNoTestProcesses := {
-  val root = (ThisBuild / baseDirectory).value.getCanonicalPath + java.io.File.separator
+  val root =
+    (ThisBuild / baseDirectory).value.getCanonicalPath + java.io.File.separator
   def running(): List[ProcessHandle] =
     ProcessHandle
       .allProcesses()

@@ -19,7 +19,6 @@ workerArgsFile := target.value / "worker-args.txt"
 
 Test / envVars += "WORKER_ARGS_FILE" -> workerArgsFile.value.getAbsolutePath
 
-@transient
 lazy val checkRemoteArgs = taskKey[Unit](
   "Check that the controller's remoteArgs reach the worker runner"
 )
