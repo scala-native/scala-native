@@ -562,8 +562,17 @@ class ForkJoinPool private (
     } else if (total < maxTotal && total < MAX_CAP) { // expand pool
       val nc = ((c + TC_UNIT) & TC_MASK) | (c & ~TC_MASK)
       if (!compareAndSetCtl(c, nc)) -1
-      else if (!createWorker()) 0
-      else UNCOMPENSATE
+      else {
+        // A failed creation deregisters the new worker, which also takes the
+        // blocked worker's active unit: the caller restores it when unblocked.
+        try createWorker()
+        catch {
+          case ex: Throwable =>
+            getAndAddCtl(RC_UNIT)
+            throw ex
+        }
+        UNCOMPENSATE
+      }
     } else if (!compareAndSetCtl(c, c)) // validate
       -1
     else if (canSaturate || (saturate != null && saturate.test(this)))

@@ -44,6 +44,7 @@ object termios {
   def cfsetispeed(termios_p: Ptr[termios], speed: speed_t): CInt = extern
   @name("scalanative_termios_cfsetospeed")
   def cfsetospeed(termios_p: Ptr[termios], speed: speed_t): CInt = extern
+  @blocking
   def tcdrain(fd: CInt): CInt = extern
   def tcflow(fd: CInt, action: CInt): CInt = extern
   def tcflush(fd: CInt, queueSelector: CInt): CInt = extern
