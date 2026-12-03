@@ -23,6 +23,7 @@ class Strings:
   private var asciiCopy: String = uninitialized
   private var unicode: String = uninitialized
   private var csv: String = uninitialized
+  private var asciiUtf8: Array[Byte] = uninitialized
   private var utf8: Array[Byte] = uninitialized
   private var number = 0
   private var double = 0.0
@@ -32,6 +33,7 @@ class Strings:
     asciiCopy = new String(ascii.toCharArray)
     unicode = ("zażółć gęślą jaźń ∑ 😀 " * (length / 20 + 1)).take(length)
     csv = (0 until (length / 4 max 2)).mkString(",")
+    asciiUtf8 = ascii.getBytes(StandardCharsets.UTF_8)
     utf8 = unicode.getBytes(StandardCharsets.UTF_8)
     number = 123456789
     double = Math.PI * 1e7
@@ -67,3 +69,6 @@ class Strings:
     unicode.getBytes(StandardCharsets.UTF_8)
 
   @Benchmark def decodeUtf8(): String = new String(utf8, StandardCharsets.UTF_8)
+
+  @Benchmark def decodeAsciiUtf8(): String =
+    new String(asciiUtf8, StandardCharsets.UTF_8)

@@ -13,7 +13,7 @@ import java.nio.charset._
 
 import scala.annotation.tailrec
 
-import scala.scalanative.unsafe.UnsafeRichArray
+import scala.scalanative.unsafe.{Ptr, UnsafeRichArray}
 
 private[niocharset] object UTF_8
     extends Charset("UTF-8", Array("UTF8", "unicode-1-1-utf-8")) {
@@ -71,6 +71,21 @@ private[niocharset] object UTF_8
   }
 
   private class Decoder extends CharsetDecoder(UTF_8, 1.0f, 1.0f) {
+    @inline private def decodeAscii(
+        input: Ptr[Byte],
+        output: Ptr[Char],
+        limit: Int
+    ): Int = {
+      var i = 0
+      while (i < limit) {
+        val byte = input(i)
+        if (byte < 0) return i
+        output(i) = byte.toChar
+        i += 1
+      }
+      i
+    }
+
     def decodeLoop(in: ByteBuffer, out: CharBuffer): CoderResult = {
       val inPtr =
         if (in.hasPointer()) in.pointer()
@@ -105,6 +120,11 @@ private[niocharset] object UTF_8
             // US-ASCII repertoire
             if (outPos == outEnd) {
               finalize(CoderResult.OVERFLOW)
+            } else if (inPtr != null && outArray != null) {
+              val limit = Math.min(inEnd - inPos, outEnd - outPos)
+              val decoded =
+                decodeAscii(inPtr + inPos, outArray.at(outPos), limit)
+              loop(inPos + decoded, outPos + decoded)
             } else {
               if (outArray != null) {
                 outArray(outPos) = leading.toChar

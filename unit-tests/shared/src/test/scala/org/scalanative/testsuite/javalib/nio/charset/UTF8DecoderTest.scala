@@ -75,6 +75,37 @@ class UTF8DecoderTest {
       .onMalformedInput(CodingErrorAction.REPORT)
       .onUnmappableCharacter(CodingErrorAction.REPORT)
 
+  @Test def asciiRunWithSlicedBuffersAndOverflow(): Unit = {
+    val input = "XYZabc\u00e9de!".getBytes(StandardCharsets.UTF_8)
+    for (buffer <- Seq(
+          ByteBuffer.allocate(input.length),
+          ByteBuffer.allocateDirect(input.length)
+        )) {
+      buffer.put(input)
+      buffer.position(2)
+      buffer.limit(input.length - 1)
+      val in = buffer.slice()
+      in.position(1)
+
+      val chars = Array.fill(10)('!')
+      val out = CharBuffer.wrap(chars, 2, 7).slice()
+      out.position(1)
+      out.limit(3)
+      val decoder = reportDecoder()
+
+      assertTrue(decoder.decode(in, out, false).isOverflow())
+      assertEquals(3, in.position())
+      assertEquals(3, out.position())
+      assertEquals("!!!ab!!!!!", new String(chars))
+
+      out.limit(out.capacity())
+      assertTrue(decoder.decode(in, out, true).isUnderflow())
+      assertEquals(in.limit(), in.position())
+      assertEquals(7, out.position())
+      assertEquals("!!!abc\u00e9de!", new String(chars))
+    }
+  }
+
   @Test def malformedLengthsAtEndOfInput(): Unit = {
     for ((input, expected, _, _) <- cases) {
       val in = ByteBuffer.wrap(bytes(input))
