@@ -37,10 +37,9 @@ object RemoteArgsFingerprint extends SubclassFingerprint {
 }
 
 class RemoteArgsRunner(
-    runnerArgs: Array[String],
+    val args: Array[String],
     runnerRemoteArgs: Array[String]
 ) extends Runner {
-  def args: Array[String] = runnerArgs
   def remoteArgs(): Array[String] = runnerRemoteArgs
   def tasks(taskDefs: Array[TaskDef]): Array[Task] =
     taskDefs.map(new RemoteArgsTask(_))
@@ -59,9 +58,4 @@ class RemoteArgsTask(task: TaskDef) extends Task {
       eventHandler: EventHandler,
       loggers: Array[Logger]
   ): Array[Task] = Array.empty
-  def execute(
-      eventHandler: EventHandler,
-      loggers: Array[Logger],
-      continuation: Array[Task] => Unit
-  ): Unit = continuation(execute(eventHandler, loggers))
 }

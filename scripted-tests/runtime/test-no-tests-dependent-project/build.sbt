@@ -38,16 +38,12 @@ lazy val checkNoTestProcesses = taskKey[Unit](
 
 checkNoTestProcesses := {
   val root = (ThisBuild / baseDirectory).value.getCanonicalPath
-  def running(): List[ProcessHandle] = {
-    val processes = ProcessHandle.allProcesses().iterator()
-    var found = List.empty[ProcessHandle]
-    while (processes.hasNext) {
-      val p = processes.next()
-      val cmd = p.info().command()
-      if (cmd.isPresent && cmd.get.startsWith(root)) found ::= p
-    }
-    found
-  }
+  def running(): List[ProcessHandle] =
+    ProcessHandle
+      .allProcesses()
+      .filter(p => p.info().command().orElse("").startsWith(root))
+      .toArray[ProcessHandle](n => new Array[ProcessHandle](n))
+      .toList
   // Runners are terminated asynchronously after the command completes.
   val deadline = System.nanoTime() + 30L * 1000 * 1000 * 1000
   var leftovers = running()
