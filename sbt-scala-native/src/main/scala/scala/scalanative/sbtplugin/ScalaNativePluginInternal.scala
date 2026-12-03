@@ -390,7 +390,34 @@ object ScalaNativePluginInternal {
             .triggeredBy(loadedTestFrameworks)
             .value
         }
-      ) ++ PluginCompat.incrementalTestSettings
+      ) ++ testTaskKeys.flatMap { key =>
+        Project.inTask(key)(
+          testGrouping := Def.uncached {
+            rejectSubProcessGroups(
+              (Defaults.TaskZero / testGrouping).value,
+              configuration.value.name
+            )
+          }
+        )
+      } ++ PluginCompat.incrementalTestSettings
+
+  // Tests always run in a native process, sbt's forked JVM runner cannot load them.
+  private def rejectSubProcessGroups(
+      groups: Seq[Tests.Group],
+      configName: String
+  ): Seq[Tests.Group] = {
+    groups.foreach { group =>
+      group.runPolicy match {
+        case _: Tests.SubProcess =>
+          throw new MessageOnlyException(
+            s"Test group '${group.name}' in `$configName / testGrouping` uses Tests.SubProcess, " +
+              "which is not supported in Scala Native projects, use Tests.InProcess instead."
+          )
+        case _ => ()
+      }
+    }
+    groups
+  }
 
   /** Called by overridden method in plugin
    *

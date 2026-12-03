@@ -1,0 +1,6 @@
+> checkSubProcessRejected
+-> test
+-> testOnly test.LibTest
+> set forkGroups := false
+> test
+> testOnly test.LibTest

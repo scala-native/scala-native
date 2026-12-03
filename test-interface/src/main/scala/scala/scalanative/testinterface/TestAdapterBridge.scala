@@ -14,8 +14,19 @@ private[testinterface] class TestAdapterBridge(rpcClient: NativeRPC) {
 
   def start(): Unit = {
     rpcClient.attach(detectFrameworks)(detectFrameworksFun)
-    rpcClient.attach(createController)(createRunnerFun(isController = true))
-    rpcClient.attach(createWorker)(createRunnerFun(isController = false))
+    rpcClient.attach(createController) { (args: RunnerArgs) =>
+      val runner = createRunnerFun(isController = true)(args)
+      new RunnerArgs(
+        args.runID,
+        args.frameworkImpl,
+        runner.args.toList,
+        runner.remoteArgs().toList
+      )
+    }
+    rpcClient.attach(createWorker) { (args: RunnerArgs) =>
+      createRunnerFun(isController = false)(args)
+      ()
+    }
   }
 
   private def detectFrameworksFun = { (names: List[List[String]]) =>
@@ -60,6 +71,7 @@ private[testinterface] class TestAdapterBridge(rpcClient: NativeRPC) {
     } else {
       mux.attach(NativeEndpoints.msgWorker, runID)(runner.receiveMessage)
     }
+    runner
   }
 
   private def detachRunnerCommands(

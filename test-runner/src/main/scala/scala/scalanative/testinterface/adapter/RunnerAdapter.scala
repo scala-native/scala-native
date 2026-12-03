@@ -13,6 +13,8 @@ import scala.scalanative.testinterface.common.{
 }
 
 private final class RunnerAdapter private (
+    /* The controller's own args and remoteArgs, passed to workers like sbt
+     * passes them to a forked JVM runner. */
     runnerArgs: RunnerArgs,
     controller: ManagedRunner,
     testAdapter: TestAdapter
@@ -95,9 +97,11 @@ private[adapter] object RunnerAdapter {
       val runnerArgs =
         new RunnerArgs(runID, frameworkImplName, args.toList, remoteArgs.toList)
       val mRunner = testAdapter.getRunnerForThread()
-      mRunner.com.call(NativeEndpoints.createController)(runnerArgs).await()
+      val controllerArgs = mRunner.com
+        .call(NativeEndpoints.createController)(runnerArgs)
+        .await()
 
-      new RunnerAdapter(runnerArgs, mRunner, testAdapter)
+      new RunnerAdapter(controllerArgs, mRunner, testAdapter)
     } catch {
       case t: Throwable =>
         testAdapter.runDone(runID)
