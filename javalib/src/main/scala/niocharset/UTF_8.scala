@@ -120,11 +120,6 @@ private[niocharset] object UTF_8
             // US-ASCII repertoire
             if (outPos == outEnd) {
               finalize(CoderResult.OVERFLOW)
-            } else if (inPtr != null && outArray != null) {
-              val limit = Math.min(inEnd - inPos, outEnd - outPos)
-              val decoded =
-                decodeAscii(inPtr + inPos, outArray.at(outPos), limit)
-              loop(inPos + decoded, outPos + decoded)
             } else {
               if (outArray != null) {
                 outArray(outPos) = leading.toChar
@@ -209,7 +204,18 @@ private[niocharset] object UTF_8
         }
       }
 
-      loop(inStart, outStart)
+      val limit = Math.min(inEnd - inStart, outEnd - outStart)
+      // Check once per decodeLoop call. Short ASCII runs between multibyte
+      // sequences would otherwise pay the setup cost on every run.
+      val copied =
+        if (inPtr != null && outArray != null && limit >= 4 &&
+            ((inPtr(inStart) | inPtr(inStart + 1) |
+              inPtr(inStart + 2) | inPtr(inStart + 3)) >= 0)) {
+          decodeAscii(inPtr + inStart, outArray.at(outStart), limit)
+        } else {
+          0
+        }
+      loop(inStart + copied, outStart + copied)
     }
 
     @inline private def isInvalidNextByte(b: Int): Boolean =

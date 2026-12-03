@@ -76,7 +76,7 @@ class UTF8DecoderTest {
       .onUnmappableCharacter(CodingErrorAction.REPORT)
 
   @Test def asciiRunWithSlicedBuffersAndOverflow(): Unit = {
-    val input = "XYZabc\u00e9de!".getBytes(StandardCharsets.UTF_8)
+    val input = "XYZabcde\u00e9fg!".getBytes(StandardCharsets.UTF_8)
     for (buffer <- Seq(
           ByteBuffer.allocate(input.length),
           ByteBuffer.allocateDirect(input.length)
@@ -87,22 +87,22 @@ class UTF8DecoderTest {
       val in = buffer.slice()
       in.position(1)
 
-      val chars = Array.fill(10)('!')
-      val out = CharBuffer.wrap(chars, 2, 7).slice()
+      val chars = Array.fill(12)('!')
+      val out = CharBuffer.wrap(chars, 2, 9).slice()
       out.position(1)
-      out.limit(3)
+      out.limit(5)
       val decoder = reportDecoder()
 
       assertTrue(decoder.decode(in, out, false).isOverflow())
-      assertEquals(3, in.position())
-      assertEquals(3, out.position())
-      assertEquals("!!!ab!!!!!", new String(chars))
+      assertEquals(5, in.position())
+      assertEquals(5, out.position())
+      assertEquals("!!!abcd!!!!!", new String(chars))
 
       out.limit(out.capacity())
       assertTrue(decoder.decode(in, out, true).isUnderflow())
       assertEquals(in.limit(), in.position())
-      assertEquals(7, out.position())
-      assertEquals("!!!abc\u00e9de!", new String(chars))
+      assertEquals(9, out.position())
+      assertEquals("!!!abcde\u00e9fg!", new String(chars))
     }
   }
 
