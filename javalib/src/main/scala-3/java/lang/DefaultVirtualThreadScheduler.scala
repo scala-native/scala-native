@@ -204,6 +204,7 @@ object VirtualThreadCarrier {
       .ofPlatform()
       .daemon()
       .group(ThreadGroup.System)
+      .inheritInheritableThreadLocals(false)
       .name("VirtualThread-compensator")
       .startInternal(() => run())
 
@@ -221,7 +222,8 @@ object VirtualThreadCarrier {
         LockSupport.unpark(thread)
       }
 
-    private def scan(): scala.Boolean = {
+    /** Compensates blocks that began at least `lag` ticks ago. */
+    private def scan(lag: Int): scala.Boolean = {
       val previous = tick
       tick = previous + 1
       // Runs every tick: no closures or boxing.
@@ -229,7 +231,7 @@ object VirtualThreadCarrier {
       var blocked = false
       var i = 0
       while (i < snapshot.length) {
-        if (snapshot(i).compensateIfBlockedSince(previous - 1)) blocked = true
+        if (snapshot(i).compensateIfBlockedSince(previous - lag)) blocked = true
         i += 1
       }
       blocked
@@ -239,7 +241,7 @@ object VirtualThreadCarrier {
       var idle = IdleTicks // nothing blocks yet
       while (true) {
         try {
-          if (scan()) idle = 0
+          if (scan(lag = 1)) idle = 0
           else {
             idle += 1
             if (idle >= IdleTicks) {
@@ -254,7 +256,8 @@ object VirtualThreadCarrier {
 
     private def parkUntilBlocked(): Unit = {
       parked = true
-      try if (!scan()) LockSupport.park()
+      // Follows a scan with no wait in between, so it needs one more tick of age.
+      try if (!scan(lag = 2)) LockSupport.park()
       finally parked = false
     }
 
