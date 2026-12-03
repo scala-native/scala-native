@@ -289,11 +289,38 @@ private[interflow] trait Visit { self: Interflow =>
           case (param, origty) if isUnboxedArg(param.ty, origty) => param.id
         }
         .toSet
-      unboxed.nonEmpty && !comparesBoxes(origname) && defn.insts.exists {
-        case nir.Inst.Let(_, nir.Op.Box(_, nir.Val.Local(id, _)), _) =>
-          unboxed.contains(id)
-        case _ =>
-          false
+      unboxed.nonEmpty && !comparesBoxes(origname) && {
+        // The values of the boxes, also once merged with other values
+        val values = scala.collection.mutable.Set.empty[nir.Local] ++= unboxed
+        val labels = defn.insts.collect {
+          case nir.Inst.Label(id, params) => id -> params
+        }.toMap
+        val jumps =
+          scala.collection.mutable.UnrolledBuffer.empty[nir.Next.Label]
+        new nir.Traverse {
+          override def onNext(next: nir.Next): Unit = next match {
+            case next: nir.Next.Label => jumps += next
+            case _                    => super.onNext(next)
+          }
+        }.onInsts(defn.insts)
+        var changed = true
+        while (changed) {
+          changed = false
+          jumps.foreach {
+            case nir.Next.Label(id, args) =>
+              labels(id).zip(args).foreach {
+                case (param, nir.Val.Local(arg, _)) if values.contains(arg) =>
+                  changed ||= values.add(param.id)
+                case _ => ()
+              }
+          }
+        }
+        defn.insts.exists {
+          case nir.Inst.Let(_, nir.Op.Box(_, nir.Val.Local(id, _)), _) =>
+            values.contains(id)
+          case _ =>
+            false
+        }
       }
     }
 

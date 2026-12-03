@@ -35,6 +35,12 @@ class UnboxedArgumentsTest extends OptimizerSpec {
          |  // Needs the object on some paths, the caller may need it as well
          |  @noinline def maybeEscaping(x: Any, n: Int): Unit = if (n > 0) sink = x
          |  @noinline def callsMaybeEscaping(n: Int): Unit = maybeEscaping(n, n)
+         |  // Needs the object once merged with another value
+         |  @noinline def merging(x: Any, n: Int): Unit = {
+         |    val y: Any = if (n > 0) x else 5
+         |    sink = y
+         |  }
+         |  @noinline def callsMerging(n: Int): Unit = merging(n, n)
          |  // The same box in both arguments
          |  @noinline def callsComparedShared(d: Double): Boolean = {
          |    val x: Any = d
@@ -53,6 +59,7 @@ class UnboxedArgumentsTest extends OptimizerSpec {
          |    println(compared(args, n))
          |    callsEscaping(n)
          |    callsMaybeEscaping(n)
+         |    callsMerging(n)
          |    println(callsComparedShared(n.toDouble))
          |    println(callsChain(n))
          |    println(valueOnly("foo", n))
@@ -149,6 +156,14 @@ class UnboxedArgumentsTest extends OptimizerSpec {
   // than the one its caller allocates later.
   @Test def boxNeededByCalleeOnSomePaths(): Unit =
     checkAllocatedByCaller("callsMaybeEscaping")
+
+  // The box the callee allocates after a merge is the one of its caller
+  @Test def boxMergedByCallee(): Unit = releaseFull { defns =>
+    val caller = optimizedMethod(defns, "Test$", "callsMerging")
+    val Seq(call) = calls(caller): @unchecked
+    assertEquals(caller.show, 1, boxes(caller).size)
+    assertTrue(caller.show, call.ty.args(1).isInstanceOf[nir.Type.RefKind])
+  }
 
   @Test def boxPassedThroughRecursiveCalls(): Unit =
     checkAllocatedByCaller("callsChain")
