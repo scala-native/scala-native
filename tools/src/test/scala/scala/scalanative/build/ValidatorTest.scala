@@ -43,27 +43,6 @@ class ValidatorTest {
       }
   }
 
-  @Test def mainSymbolMustBeCIdentifier(): Unit = withMissingToolchain {
-    (clang, clangPP) =>
-      def issues(symbol: String) = {
-        val config = Config.empty
-          .withMainClass(Some("Main"))
-          .withLogger(Logger.nullLogger)
-          .withCompilerConfig(
-            _.withClang(clang).withClangPP(clangPP).withMainSymbol(symbol)
-          )
-        try { Validator.validate(config); "" }
-        catch { case ex: BuildException => ex.getMessage() }
-      }
-      for (valid <- Seq("main", "SDL_main", "_start2"))
-        assertFalse(valid, issues(valid).contains("mainSymbol"))
-      for (invalid <- Seq("", "2main", "SDL-main", "my main"))
-        assertTrue(
-          invalid,
-          issues(invalid).contains(s"mainSymbol '$invalid' is not a valid")
-        )
-  }
-
   private def withLlvmPrefix(test: (Path, Path) => Unit): Unit = {
     val root = Files.createTempDirectory("scalanative-llvm")
     try {

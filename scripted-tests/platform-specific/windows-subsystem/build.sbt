@@ -63,9 +63,14 @@ checkApp := {
   val exitCode = proc.exitValue()
   assert(exitCode == 7, s"exit code $exitCode")
   val expectedLines =
-    Seq("args: 7|hello world", "thread joined", "stderr works") ++
-      (if (gui) Seq("console: false") else Nil) ++
-      (if (config.mainSymbol != "main") Seq("custom main") else Nil)
+    Seq(
+      "args: 7|hello world",
+      "thread joined",
+      "stderr works",
+      s"subsystem: ${config.windowsSubsystem.name}",
+      s"gui: $gui"
+    ) ++
+      (if (gui) Seq("console: false") else Nil)
   expectedLines.foreach { line =>
     assert(output.linesIterator.contains(line), s"missing '$line'")
   }

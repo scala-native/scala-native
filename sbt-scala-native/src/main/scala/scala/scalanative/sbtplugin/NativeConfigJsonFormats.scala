@@ -591,7 +591,6 @@ object NativeConfigJsonFormats {
       final val ResourceExcludePatterns = "resourceExcludePatterns"
       final val ServiceProviders = "serviceProviders"
       final val BaseName = "baseName"
-      final val MainSymbol = "mainSymbol"
       final val WindowsSubsystem = "windowsSubsystem"
       final val OptimizerConfig = "optimizerConfig"
       final val SourceLevelDebuggingConfig = "sourceLevelDebuggingConfig"
@@ -627,7 +626,6 @@ object NativeConfigJsonFormats {
       builder.addField(Field.ResourceExcludePatterns, obj.resourceExcludePatterns)
       builder.addField(Field.ServiceProviders, obj.serviceProviders)
       builder.addField(Field.BaseName, obj.baseName)
-      builder.addField(Field.MainSymbol, obj.mainSymbol)
       builder.addField(Field.WindowsSubsystem, obj.windowsSubsystem)
       builder.addField(Field.OptimizerConfig, obj.optimizerConfig)
       builder.addField(Field.SourceLevelDebuggingConfig, obj.sourceLevelDebuggingConfig)
@@ -672,7 +670,6 @@ object NativeConfigJsonFormats {
             )
           )
           .withBaseName(unbuilder.readField[String](Field.BaseName))
-          .withMainSymbol(unbuilder.readField[String](Field.MainSymbol))
           .withWindowsSubsystem(unbuilder.readField[WindowsSubsystem](Field.WindowsSubsystem))
           .withOptimizerConfig(_ => unbuilder.readField[OptimizerConfig](Field.OptimizerConfig))
           .withSourceLevelDebuggingConfig(_ =>

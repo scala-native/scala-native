@@ -400,16 +400,7 @@ nativeConfig ~= { _.withBuildTarget(BuildTarget.libraryDynamic) }
     > they might not be able to be catched in the program using static
     > library. Building static library requires LLVM 14 or newer.
 
-### Entry point of an application
-
-An application starts in a generated C function named `main`. Libraries
-which define `main` themselves and call the program under another name,
-such as SDL2main calling `SDL_main`, need the generated function to be
-renamed:
-
-``` scala
-nativeConfig ~= { _.withMainSymbol("SDL_main") }
-```
+### Windows subsystem
 
 On Windows an application uses the console subsystem by default. A GUI
 application, started without a console window, uses the windows
@@ -421,7 +412,13 @@ nativeConfig ~= { _.withWindowsSubsystem(WindowsSubsystem.windows) }
 
 The program is still entered through `main(argc, argv)`, no `WinMain` is
 needed. Without a console, the standard streams are only usable when the
-parent process redirects them. The setting is ignored on other platforms.
+parent process redirects them. The setting is ignored on other platforms,
+`LinktimeInfo.isWindowsGuiApplication` tells whether it applies.
+
+Libraries such as SDL2 provide a `main` function calling the program under
+another name (SDL2main and `SDL_main`). Such a library is not needed:
+call `SDL_SetMainReady()` before `SDL_Init`, as bindings for other
+languages do.
 
 (sbt_publishing)=
 ## Publishing

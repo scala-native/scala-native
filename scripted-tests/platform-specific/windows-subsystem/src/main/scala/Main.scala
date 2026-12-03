@@ -9,6 +9,8 @@ object Kernel32 {
 object Main {
   def main(args: Array[String]): Unit = {
     println("args: " + args.mkString("|"))
+    println("subsystem: " + LinktimeInfo.windowsSubsystem)
+    println("gui: " + LinktimeInfo.isWindowsGuiApplication)
     if (LinktimeInfo.isWindows)
       println("console: " + (Kernel32.GetConsoleWindow() != null))
     var fromThread = ""
