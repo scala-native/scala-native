@@ -1,27 +1,19 @@
 package org.scalanative.testsuite.javalib.util
 
 import java.util._
-import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.Platform
 
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
+import CollectionsSynchronizedTest._
+
 class CollectionsSynchronizedTestOnJDK21 {
 
-  @Before def requireMultithreading(): Unit =
-    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
-
-  private def assertHolds(mutex: AnyRef): Unit =
-    assertTrue("mutex not held", Thread.holdsLock(mutex))
-
-  private def intMap(n: Int): TreeMap[Integer, Integer] = {
-    val m = new TreeMap[Integer, Integer]
-    for (i <- 0 until n) m.put(i, i)
-    m
-  }
+  @Before def requireMultithreading(): Unit = assumeMultithreadingIsEnabled()
 
   @Test def listReversedHoldsMutex(): Unit = {
     val backing = new ArrayList[Integer]
@@ -32,14 +24,7 @@ class CollectionsSynchronizedTestOnJDK21 {
     r.reversed().forEach(_ => assertHolds(l))
     assertEquals(List.of(3, 2, 1), r)
 
-    val done = new CountDownLatch(1)
-    val t = new Thread(() => { r.addFirst(9); done.countDown() })
-    l.synchronized {
-      t.start()
-      assertFalse(done.await(50, TimeUnit.MILLISECONDS))
-    }
-    assertTrue(done.await(10, TimeUnit.SECONDS))
-    t.join()
+    assertBlocksOn(l)(() => r.addFirst(9))
     assertEquals(Integer.valueOf(9), l.getLast())
   }
 

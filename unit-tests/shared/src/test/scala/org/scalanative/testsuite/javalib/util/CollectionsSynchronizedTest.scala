@@ -1,87 +1,28 @@
 package org.scalanative.testsuite.javalib.util
 
 import java.util._
-import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.function._
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.Test
 
-import org.scalanative.testsuite.utils.Platform
+import org.scalanative.testsuite.javalib.lang.ClassValueTest.runConcurrently
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 
 class CollectionsSynchronizedTest {
-
-  private def requireMultithreading(): Unit =
-    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
-
-  private def assertHolds(mutex: AnyRef): Unit =
-    assertTrue("mutex not held", Thread.holdsLock(mutex))
-
-  private def intList(n: Int): List[Integer] = {
-    val l = new ArrayList[Integer]
-    for (i <- 0 until n) l.add(i)
-    l
-  }
-
-  private def intMap(n: Int): TreeMap[Integer, Integer] = {
-    val m = new TreeMap[Integer, Integer]
-    for (i <- 0 until n) m.put(i, i)
-    m
-  }
-
-  /* Runs `op` in another thread while this thread holds `mutex`, and checks
-   * that `op` only completes after the mutex is released.
-   */
-  private def assertBlocksOn(mutex: AnyRef)(op: () => Unit): Unit = {
-    val started = new CountDownLatch(1)
-    val done = new CountDownLatch(1)
-    @volatile var failure: Throwable = null
-    val t = new Thread(() => {
-      started.countDown()
-      try op()
-      catch { case e: Throwable => failure = e }
-      done.countDown()
-    })
-    mutex.synchronized {
-      t.start()
-      assertTrue(started.await(10, TimeUnit.SECONDS))
-      assertFalse(
-        "operation completed while mutex was held",
-        done.await(50, TimeUnit.MILLISECONDS)
-      )
-    }
-    assertTrue(done.await(10, TimeUnit.SECONDS))
-    t.join()
-    if (failure != null) throw failure
-  }
-
-  private def runConcurrently(threads: Int)(body: Int => Unit): Unit = {
-    val start = new CountDownLatch(1)
-    @volatile var failure: Throwable = null
-    val ts = (0 until threads).map { id =>
-      val t = new Thread(() => {
-        start.await()
-        try body(id)
-        catch { case e: Throwable => failure = e }
-      })
-      t.start()
-      t
-    }
-    start.countDown()
-    ts.foreach(_.join())
-    if (failure != null) throw failure
-  }
+  import CollectionsSynchronizedTest._
 
   @Test def collectionCallbacksHoldMutex(): Unit = {
-    requireMultithreading()
+    assumeMultithreadingIsEnabled()
     val c = Collections.synchronizedCollection[Integer](intList(4))
     c.forEach(_ => assertHolds(c))
     c.removeIf { _ => assertHolds(c); false }
   }
 
   @Test def listCallbacksAndViewsHoldMutex(): Unit = {
-    requireMultithreading()
+    assumeMultithreadingIsEnabled()
     val l = Collections.synchronizedList[Integer](intList(4))
     l.forEach(_ => assertHolds(l))
     l.replaceAll { e => assertHolds(l); e }
@@ -93,7 +34,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def sortedAndNavigableSetViewsHoldMutex(): Unit = {
-    requireMultithreading()
+    assumeMultithreadingIsEnabled()
     val s = Collections.synchronizedNavigableSet[Integer](
       new TreeSet[Integer](intList(8))
     )
@@ -109,7 +50,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def mapCallbacksAndViewsHoldMutex(): Unit = {
-    requireMultithreading()
+    assumeMultithreadingIsEnabled()
     val m = Collections.synchronizedMap[Integer, Integer](intMap(4))
     m.forEach((_, _) => assertHolds(m))
     m.replaceAll { (_, v) => assertHolds(m); v }
@@ -124,7 +65,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def sortedAndNavigableMapViewsHoldMutex(): Unit = {
-    requireMultithreading()
+    assumeMultithreadingIsEnabled()
     val m = Collections.synchronizedNavigableMap[Integer, Integer](intMap(8))
     m.headMap(4).forEach((_, _) => assertHolds(m))
     m.tailMap(4, true).compute(5, (_, v) => { assertHolds(m); v })
@@ -138,7 +79,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def viewOperationsBlockWhileMutexIsHeld(): Unit = {
-    requireMultithreading()
+    assumeMultithreadingIsEnabled()
     val l = Collections.synchronizedList[Integer](intList(8))
     assertBlocksOn(l)(() => l.add(1))
     assertBlocksOn(l)(() => l.subList(0, 4).size())
@@ -160,7 +101,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def concurrentUpdatesAreNotLost(): Unit = {
-    requireMultithreading()
+    assumeMultithreadingIsEnabled()
     val threads = 4
     val iterations = 5000
 
@@ -186,10 +127,7 @@ class CollectionsSynchronizedTest {
 
   @Test def nullArgumentsThrowNPE(): Unit = {
     def assertNPE(op: => Any): Unit =
-      try {
-        op
-        fail("expected NullPointerException")
-      } catch { case _: NullPointerException => () }
+      assertThrows(classOf[NullPointerException], op)
 
     assertNPE(Collections.synchronizedCollection[Integer](null))
     assertNPE(Collections.synchronizedSet[Integer](null))
@@ -199,5 +137,45 @@ class CollectionsSynchronizedTest {
     assertNPE(Collections.synchronizedMap[Integer, Integer](null))
     assertNPE(Collections.synchronizedSortedMap[Integer, Integer](null))
     assertNPE(Collections.synchronizedNavigableMap[Integer, Integer](null))
+  }
+}
+
+object CollectionsSynchronizedTest {
+  def assertHolds(mutex: AnyRef): Unit =
+    assertTrue("mutex not held", Thread.holdsLock(mutex))
+
+  def intList(n: Int): List[Integer] = {
+    val l = new ArrayList[Integer]
+    for (i <- 0 until n) l.add(i)
+    l
+  }
+
+  def intMap(n: Int): TreeMap[Integer, Integer] = {
+    val m = new TreeMap[Integer, Integer]
+    for (i <- 0 until n) m.put(i, i)
+    m
+  }
+
+  /* Runs `op` in another thread while this thread holds `mutex`, and checks
+   * that `op` blocks on it until the mutex is released.
+   */
+  def assertBlocksOn(mutex: AnyRef)(op: () => Unit): Unit = {
+    @volatile var failure: Throwable = null
+    val t = new Thread(() =>
+      try op()
+      catch { case e: Throwable => failure = e }
+    )
+    mutex.synchronized {
+      t.start()
+      val deadline = System.nanoTime() + 10000000000L
+      while (t.getState() != Thread.State.BLOCKED) {
+        assertTrue("operation did not block on the mutex", t.isAlive())
+        assertTrue("timed out", System.nanoTime() < deadline)
+        Thread.`yield`()
+      }
+    }
+    t.join(10000)
+    assertFalse("timed out", t.isAlive())
+    if (failure != null) throw failure
   }
 }
