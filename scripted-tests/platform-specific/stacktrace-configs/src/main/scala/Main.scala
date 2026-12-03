@@ -11,20 +11,20 @@ import scala.scalanative.meta.LinktimeInfo
  *  Symbol resolution varies by configuration:
  *    - With source-level debugging: DWARF-based symbol lookup
  *    - Without source-level debugging: dladdr (POSIX); DbgHelp and the PDB
- *      emitted in debug mode (Windows)
+ *      (Windows)
  *
  *  In debug mode: all methods should be present in stack trace In release mode:
  *  LLVM may inline functions, so only key methods are required
  *
- *  Note: On Windows in release mode without debug symbols no PDB is emitted, so
- *  frames are named after their module and offset, e.g. `app+0x1a2b`.
+ *  Note: On Windows linked with /DEBUG:NONE no PDB is emitted, so frames are
+ *  named after their module and offset, e.g. `app+0x1a2b`. With full LTO the
+ *  PDB only names external symbols, so Scala methods are not resolved.
  */
 object Main {
-  // Windows in release mode without source-level debugging has limited symbol info
+  // Set by runStackTraceTest on Windows: "no-pdb" or "lto-full"
+  private val limitedSymbols = sys.env.get("STACKTRACE_TEST_LIMITED_SYMBOLS")
   private def hasLimitedSymbolInfo: Boolean =
-    LinktimeInfo.isWindows &&
-      LinktimeInfo.releaseMode &&
-      !LinktimeInfo.sourceLevelDebuging.generateFunctionSourcePositions
+    LinktimeInfo.isWindows && limitedSymbols.isDefined
   def main(args: Array[String]): Unit = {
     printConfiguration()
     testBasicStackTrace()
@@ -77,11 +77,20 @@ object Main {
         stacktrace.nonEmpty,
         "Expected non-empty stack trace"
       )
-      assert(
-        stacktrace.forall(_.getMethodName.nonEmpty) &&
-          stacktrace.exists(_.getMethodName.contains("+0x")),
-        s"Expected module+offset frames, got:\n${stacktrace.map(e => s"  ${e.getClassName}.${e.getMethodName}").mkString("\n")}"
-      )
+      val frames = stacktrace
+        .map(e => s"  ${e.getClassName}.${e.getMethodName}")
+        .mkString("\n")
+      if (limitedSymbols.contains("no-pdb"))
+        assert(
+          stacktrace.forall(_.getMethodName.nonEmpty) &&
+            stacktrace.exists(_.getMethodName.contains("+0x")),
+          s"Expected module+offset frames, got:\n$frames"
+        )
+      else
+        assert(
+          stacktrace.exists(_.getMethodName == "main"),
+          s"Expected at least 'main' in stack trace, got:\n$frames"
+        )
     } else {
       // Key test: Verify that frames with "Main" class have proper resolution
       // (not "<none>" which would indicate broken symbol lookup)

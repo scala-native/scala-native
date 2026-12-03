@@ -17,6 +17,12 @@
 > runStackTraceTest
 > checkWindowsDebugArtifacts
 
+# Test 3b: Release-fast mode without symbols, linked without a PDB on Windows
+> set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.releaseFast).withLinkingOptions(_ ++ withoutPdb.value)
+> clean
+> runStackTraceTest
+> checkWindowsDebugArtifacts
+
 # Test 4: Release-fast mode with symbols
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.enableAll).withMode(scala.scalanative.build.Mode.releaseFast)
 > clean
