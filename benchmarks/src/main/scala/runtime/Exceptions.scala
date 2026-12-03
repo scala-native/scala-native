@@ -18,14 +18,24 @@ import microbench.*
 @Measurement(iterations = 5, time = 1, timeUnit = TimeUnit.SECONDS)
 @Fork(1)
 class Exceptions:
-  @Param(Array("1", "16")) var depth: Int = 0
+  @Param(Array("1", "16", "64")) var depth: Int = 0
   private var seed = 0
+  private var frames = 0
 
+  // The store after the call keeps LLVM from turning the recursion into a loop
   private def throwFast(d: Int, v: Int): Int =
-    if d <= 0 then throw new Fast(v) else throwFast(d - 1, v) + 1
+    if d <= 0 then throw new Fast(v)
+    else
+      val r = throwFast(d - 1, v)
+      frames += 1
+      r
 
   private def throwSlow(d: Int, v: Int): Int =
-    if d <= 0 then throw new Slow(v) else throwSlow(d - 1, v) + 1
+    if d <= 0 then throw new Slow(v)
+    else
+      val r = throwSlow(d - 1, v)
+      frames += 1
+      r
 
   private def tryFinally(d: Int, v: Int, acc: Array[Int]): Int =
     if d <= 0 then throw new Fast(v)
@@ -69,7 +79,11 @@ class Exceptions:
       -1
 
   private def breakFrom(d: Int, v: Int)(using boundary.Label[Int]): Int =
-    if d <= 0 then break(v) else breakFrom(d - 1, v) + 1
+    if d <= 0 then break(v)
+    else
+      val r = breakFrom(d - 1, v)
+      frames += 1
+      r
 
   /** `break` from `depth` frames down: a non-local exit, implemented with an
    *  exception.
