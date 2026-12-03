@@ -27,6 +27,18 @@ object VirtualThreadBlockingExternTest {
     select.select(0, null, null, null, timeout)
     ()
   }
+
+  def daemon(task: Runnable): Thread =
+    Thread.ofPlatform().daemon().unstarted(task)
+
+  abstract class NoDelayScheduler extends VirtualThreadScheduler {
+    def schedule(
+        task: Runnable,
+        delay: Long,
+        unit: TimeUnit
+    ): VirtualThreadScheduler.Cancellable =
+      throw new UnsupportedOperationException()
+  }
 }
 
 class VirtualThreadBlockingExternTest {
@@ -44,105 +56,84 @@ class VirtualThreadBlockingExternTest {
 
   @Test def blockingExternsCompensateCarrier(): Unit = if (!isWindows) {
     val compensated = new AtomicInteger()
-    val scheduler = new VirtualThreadScheduler {
-      def execute(task: Runnable): Unit = {
-        val carrier = new Thread(task)
-        carrier.setDaemon(true)
-        carrier.start()
-      }
-      def schedule(
-          task: Runnable,
-          delay: Long,
-          unit: TimeUnit
-      ): VirtualThreadScheduler.Cancellable =
-        throw new UnsupportedOperationException()
+    val scheduler = new NoDelayScheduler {
+      def execute(task: Runnable): Unit = daemon(task).start()
       override def beginCarrierCompensatedBlock(carrier: Thread): Boolean = {
         compensated.incrementAndGet()
         false
       }
     }
-    val counts = new scala.Array[Int](2)
+    var afterSelect, afterOpen = -1
     val vt = withScheduler(scheduler) {
       Thread.ofVirtual().unstarted { () =>
         sleepInSelect(10)
-        counts(0) = compensated.get()
+        afterSelect = compensated.get()
         val fd = fcntl.open(c"/dev/null", fcntl.O_RDONLY)
-        counts(1) = compensated.get()
+        afterOpen = compensated.get()
         unistd.close(fd)
       }
     }
     vt.start()
     vt.join(10000)
     assertFalse("virtual thread did not terminate", vt.isAlive())
-    assertEquals("select", 1, counts(0))
-    assertEquals("open", 2, counts(1))
+    assertEquals("select", 1, afterSelect)
+    assertEquals("open", 2, afterOpen)
   }
 
-  @Test def blockingSelectLetsOtherVirtualThreadsRun(): Unit =
-    if (!isWindows) {
-      val pool = new ThreadPoolExecutor(
-        1,
-        Int.MaxValue,
-        30,
-        TimeUnit.SECONDS,
-        new LinkedBlockingQueue[Runnable](),
-        (task: Runnable) => {
-          val carrier = new Thread(task)
-          carrier.setDaemon(true)
-          carrier
-        }
-      )
-      val blockMillis = 3000
-      val entering = new CountDownLatch(1)
-      val other = new CountDownLatch(1)
-      def resize(delta: Int): Unit = pool.synchronized {
-        pool.setCorePoolSize(pool.getCorePoolSize() + delta)
-      }
-      val scheduler = new VirtualThreadScheduler {
-        def execute(task: Runnable): Unit = pool.execute(task)
-        def schedule(
-            task: Runnable,
-            delay: Long,
-            unit: TimeUnit
-        ): VirtualThreadScheduler.Cancellable =
-          throw new UnsupportedOperationException()
-        override def beginCarrierCompensatedBlock(carrier: Thread): Boolean = {
-          resize(1)
-          entering.countDown()
-          true
-        }
-        override def endCarrierCompensatedBlock(
-            carrier: Thread,
-            attempted: Boolean
-        ): Unit =
-          if (attempted) resize(-1)
-      }
-
-      try {
-        val (blocker, runner) = withScheduler(scheduler) {
-          val blocker =
-            Thread.ofVirtual().unstarted(() => sleepInSelect(blockMillis))
-          val runner = Thread.ofVirtual().unstarted(() => other.countDown())
-          (blocker, runner)
-        }
-        blocker.start()
-        assertTrue(
-          "blockers did not start",
-          entering.await(10, TimeUnit.SECONDS)
-        )
-        runner.start()
-        assertTrue(
-          "a virtual thread was starved by another one blocked in select",
-          other.await(blockMillis / 3, TimeUnit.MILLISECONDS)
-        )
-        assertTrue(
-          "blocker left select before the probe ran",
-          blocker.isAlive()
-        )
-        blocker.join(blockMillis * 3)
-        assertFalse("blocker did not terminate", blocker.isAlive())
-      } finally pool.shutdown()
+  @Test def blockingSelectLetsOtherVirtualThreadsRun(): Unit = if (!isWindows) {
+    val pool = new ThreadPoolExecutor(
+      1,
+      Int.MaxValue,
+      30,
+      TimeUnit.SECONDS,
+      new LinkedBlockingQueue[Runnable](),
+      daemon(_)
+    )
+    val blockMillis = 3000
+    val entering = new CountDownLatch(1)
+    val other = new CountDownLatch(1)
+    def resize(delta: Int): Unit = pool.synchronized {
+      pool.setCorePoolSize(pool.getCorePoolSize() + delta)
     }
+    val scheduler = new NoDelayScheduler {
+      def execute(task: Runnable): Unit = pool.execute(task)
+      override def beginCarrierCompensatedBlock(carrier: Thread): Boolean = {
+        resize(1)
+        entering.countDown()
+        true
+      }
+      override def endCarrierCompensatedBlock(
+          carrier: Thread,
+          attempted: Boolean
+      ): Unit =
+        if (attempted) resize(-1)
+    }
+
+    try {
+      val (blocker, runner) = withScheduler(scheduler) {
+        val blocker =
+          Thread.ofVirtual().unstarted(() => sleepInSelect(blockMillis))
+        val runner = Thread.ofVirtual().unstarted(() => other.countDown())
+        (blocker, runner)
+      }
+      blocker.start()
+      assertTrue(
+        "blocker did not start",
+        entering.await(10, TimeUnit.SECONDS)
+      )
+      runner.start()
+      assertTrue(
+        "a virtual thread was starved by another one blocked in select",
+        other.await(blockMillis / 3, TimeUnit.MILLISECONDS)
+      )
+      assertTrue(
+        "blocker left select before the probe ran",
+        blocker.isAlive()
+      )
+      blocker.join(blockMillis * 3)
+      assertFalse("blocker did not terminate", blocker.isAlive())
+    } finally pool.shutdown()
+  }
 
   @Test def defaultSchedulerCompensatesLongBlockingCalls(): Unit =
     if (!isWindows) {
@@ -168,6 +159,6 @@ class VirtualThreadBlockingExternTest {
         blockers.forall(_.isAlive())
       )
       blockers.foreach(_.join(blockMillis * 3))
-      assertFalse(blockers.exists(_.isAlive()))
+      assertFalse("blockers did not terminate", blockers.exists(_.isAlive()))
     }
 }

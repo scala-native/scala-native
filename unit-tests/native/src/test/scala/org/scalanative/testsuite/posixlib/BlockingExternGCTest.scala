@@ -30,7 +30,6 @@ class BlockingExternGCTest {
       select.FD_SET(readFd, readSet)
       val timeout = stackalloc[timeval]()
       timeout.tv_sec = 10.toSize
-      timeout.tv_usec = 0.toSize
       entering.countDown()
       ready.set(select.select(readFd + 1, readSet, null, null, timeout))
     })
