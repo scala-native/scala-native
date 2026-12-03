@@ -59,14 +59,20 @@ private[codegen] object ExternalThreadEntry {
       nir.Sig.Extern("scalanative_externalThread_release")
     )
 
+  def isBootstrapEntry(name: nir.Global, mainSymbol: String): Boolean =
+    name match {
+      case Extern(id) => id == "ScalaNativeInit" || id == mainSymbol
+      case _          => false
+    }
+
   def shouldGuard(
-      defn: nir.Defn.Define
+      defn: nir.Defn.Define,
+      mainSymbol: String
   ): Boolean =
     defn.attrs.isExtern && {
       val bootstrap = defn.name match {
-        case Extern("ScalaNativeInit" | "main")      => true
         case `AdoptThreadName` | `ReleaseThreadName` => true
-        case _                                       => false
+        case name => isBootstrapEntry(name, mainSymbol)
       }
       // GC, exception, module and continuation hooks already own their execution
       // context. A collector notification must never attempt GC admission.

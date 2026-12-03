@@ -204,7 +204,7 @@ private[codegen] object Generate {
       implicit val fresh = nir.Fresh()
       buf += nir.Defn.Define(
         nir.Attrs.None,
-        MainName,
+        Extern(meta.config.mainSymbol),
         MainSig,
         withExceptionHandler { unwindProvider =>
           val entryMainTy = nir.Type.Function(Seq(ObjectArray), nir.Type.Unit)
@@ -484,7 +484,6 @@ private[codegen] object Generate {
     val LibraryInitName = Extern("ScalaNativeInit")
     val LibraryInitSig = nir.Type.Function(Seq.empty, nir.Type.Int)
 
-    val MainName = Extern("main")
     val MainSig = nir.Type.Function(Seq(nir.Type.Int, nir.Type.Ptr), nir.Type.Int)
 
     val JavaThread = nir.Global.Top("java.lang.Thread")

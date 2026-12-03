@@ -64,6 +64,9 @@ private[build] object Validator {
     if (config.baseName.trim().isEmpty())
       issues += s"Provided baseName is blank, provide a name of target artifact without extensions to allow for determinstic builds"
 
+    if (!c.mainSymbol.matches("[A-Za-z_][A-Za-z0-9_]*"))
+      issues += s"Provided mainSymbol '${c.mainSymbol}' is not a valid C identifier"
+
     if (config.targetsApple && c.lto == LTO.thin)
       warn(
         "LTO.thin is unstable on MacOS, it can lead to compilation errors. Consider using LTO.full (legacy, slower) or LTO.none (disabled)"

@@ -155,6 +155,24 @@ class ExternalThreadEntryTest extends CodeGenSpec {
     }
   }
 
+  @Test def customMainSymbolIsEmittedAsBootstrap(): Unit =
+    lowered(
+      "Main",
+      sources,
+      _.withOptimize(false)
+        .withMultithreading(true)
+        .withMainSymbol("SDL_main")
+    ) { defs =>
+      val bootstrap = exported(defs, "SDL_main")
+      assertTrue(calls(bootstrap).contains(ThreadBootstrapCompleteName))
+      assertFalse(calls(bootstrap).contains(EnterManagedName))
+      assertFalse(calls(bootstrap).contains(Lower.GCYieldName))
+      assertFalse(
+        "Default main must not be emitted",
+        defs.exists(_.name == Extern("main"))
+      )
+    }
+
   @Test def libraryBootstrapDoesNotPollAfterReleasingManagedState(): Unit =
     for (gc <- Seq(build.GC.immix, build.GC.commix)) {
       lowered(
@@ -181,6 +199,8 @@ class ExternalThreadEntryTest extends CodeGenSpec {
       signature,
       Seq.empty
     )(nir.SourcePosition.NoPosition)
+    def shouldGuard(defn: nir.Defn.Define) =
+      ExternalThreadEntry.shouldGuard(defn, mainSymbol = "main")
     for (symbol <- Seq("ScalaNativeInit", "main")) {
       val global = Extern(symbol)
       assertFalse(
@@ -189,6 +209,11 @@ class ExternalThreadEntryTest extends CodeGenSpec {
       )
       assertTrue(symbol, shouldGuard(definition("User$", symbol)))
     }
+    val generatedSdlMain = definition(Extern("SDL_main").owner.id, "SDL_main")
+    assertTrue(shouldGuard(generatedSdlMain))
+    assertFalse(
+      ExternalThreadEntry.shouldGuard(generatedSdlMain, mainSymbol = "SDL_main")
+    )
     for (global <- Seq(AdoptThreadName, ReleaseThreadName)) {
       global.sig.unmangled match {
         case nir.Sig.Extern(symbol) =>

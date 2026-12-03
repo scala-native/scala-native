@@ -1,0 +1,17 @@
+# Default console application
+> checkApp
+
+# GUI application, still entered through main(argc, argv). Only changes the
+# executable on Windows.
+> set nativeConfig ~= { _.withWindowsSubsystem(scala.scalanative.build.WindowsSubsystem.windows) }
+> checkApp
+
+# Entry point renamed and called by a main defined in C, as SDL2main does
+> set nativeConfig ~= { c => c.withMainSymbol("app_main").withCompileOptions(c.compileOptions :+ "-DSCALANATIVE_TEST_CUSTOM_MAIN") }
+> checkApp
+
+> set nativeConfig ~= { _.withWindowsSubsystem(scala.scalanative.build.WindowsSubsystem.console) }
+> checkApp
+
+> set nativeConfig ~= { _.withMainSymbol("not-a-symbol") }
+-> nativeLink

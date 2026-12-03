@@ -177,7 +177,7 @@ private[scalanative] object Lower {
       // Native entry wrappers can box arguments or initialize their module
       // before calling the Scala method. Admission must precede all of that,
       // including the stack check below.
-      val entryScope = if (ExternalThreadEntry.shouldGuard(defn)) {
+      val entryScope = if (ExternalThreadEntry.shouldGuard(defn, meta.config.mainSymbol)) {
         Some(buf.call(EnterManagedSig, EnterManaged, Nil, nir.Next.None)(defn.pos, nir.ScopeId.TopLevel))
       } else None
       def leaveEntry()(implicit pos: nir.SourcePosition): Unit =
@@ -939,8 +939,8 @@ private[scalanative] object Lower {
           lastDefn = defn
           val nir.Global.Member(_, sig) = defn.name
           lastResult = defn.name match {
-            case Extern("ScalaNativeInit" | "main") => false
-            case _                                  =>
+            case name if ExternalThreadEntry.isBootstrapEntry(name, meta.config.mainSymbol) => false
+            case _                                                                          =>
               // Exclude accessors and generated methods
               def mayContainLoops =
                 defn.insts.exists {

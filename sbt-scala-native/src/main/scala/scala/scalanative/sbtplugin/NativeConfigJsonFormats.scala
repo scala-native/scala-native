@@ -68,6 +68,18 @@ object NativeConfigJsonFormats {
       fromJson(StringJsonFormat.read(jsOpt, unbuilder))
   }
 
+  implicit object WindowsSubsystemJsonFormat extends JsonFormat[WindowsSubsystem] {
+    private val all: Set[String] = Set(WindowsSubsystem.console.name, WindowsSubsystem.windows.name)
+
+    def write[J](obj: WindowsSubsystem, builder: Builder[J]): Unit =
+      StringJsonFormat.write(obj.name, builder)
+
+    def read[J](jsOpt: Option[J], unbuilder: Unbuilder[J]): WindowsSubsystem = {
+      val value = StringJsonFormat.read(jsOpt, unbuilder)
+      if (all(value)) WindowsSubsystem(value) else DeserializationError(value, all)
+    }
+  }
+
   // --- JVM memory model -----------------------------------------------------------------------
 
   implicit object JvmMemoryModelComplianceJsonFormat extends JsonFormat[JVMMemoryModelCompliance] {
@@ -579,6 +591,8 @@ object NativeConfigJsonFormats {
       final val ResourceExcludePatterns = "resourceExcludePatterns"
       final val ServiceProviders = "serviceProviders"
       final val BaseName = "baseName"
+      final val MainSymbol = "mainSymbol"
+      final val WindowsSubsystem = "windowsSubsystem"
       final val OptimizerConfig = "optimizerConfig"
       final val SourceLevelDebuggingConfig = "sourceLevelDebuggingConfig"
       final val SemanticsConfig = "semanticsConfig"
@@ -613,6 +627,8 @@ object NativeConfigJsonFormats {
       builder.addField(Field.ResourceExcludePatterns, obj.resourceExcludePatterns)
       builder.addField(Field.ServiceProviders, obj.serviceProviders)
       builder.addField(Field.BaseName, obj.baseName)
+      builder.addField(Field.MainSymbol, obj.mainSymbol)
+      builder.addField(Field.WindowsSubsystem, obj.windowsSubsystem)
       builder.addField(Field.OptimizerConfig, obj.optimizerConfig)
       builder.addField(Field.SourceLevelDebuggingConfig, obj.sourceLevelDebuggingConfig)
       builder.addField(Field.SemanticsConfig, obj.semanticsConfig)
@@ -656,6 +672,8 @@ object NativeConfigJsonFormats {
             )
           )
           .withBaseName(unbuilder.readField[String](Field.BaseName))
+          .withMainSymbol(unbuilder.readField[String](Field.MainSymbol))
+          .withWindowsSubsystem(unbuilder.readField[WindowsSubsystem](Field.WindowsSubsystem))
           .withOptimizerConfig(_ => unbuilder.readField[OptimizerConfig](Field.OptimizerConfig))
           .withSourceLevelDebuggingConfig(_ =>
             unbuilder.readField[SourceLevelDebuggingConfig](Field.SourceLevelDebuggingConfig)
