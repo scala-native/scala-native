@@ -16,29 +16,26 @@ void scalanative_raiseOpenFilesLimit(void) {
         return;
 
     rlim_t target = rl.rlim_max;
-#if defined(__APPLE__)
-    if (target == RLIM_INFINITY || target > MAX_FD_LIMIT)
-#else
     if (target == RLIM_INFINITY)
-#endif
         target = MAX_FD_LIMIT;
+#if defined(__APPLE__)
+    if (target > MAX_FD_LIMIT)
+        target = MAX_FD_LIMIT;
+#endif
 
     if (rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur >= target)
         return;
 
-    rlim_t current = rl.rlim_cur;
-    rl.rlim_cur = target;
-    if (setrlimit(RLIMIT_NOFILE, &rl) == 0)
+    struct rlimit raised = {target, rl.rlim_max};
+    if (setrlimit(RLIMIT_NOFILE, &raised) == 0)
         return;
 
 #if defined(__APPLE__) && defined(OPEN_MAX)
     // Older macOS versions reject values above OPEN_MAX.
-    if (current < OPEN_MAX && target > OPEN_MAX) {
-        rl.rlim_cur = OPEN_MAX;
-        (void)setrlimit(RLIMIT_NOFILE, &rl);
+    if (rl.rlim_cur < OPEN_MAX && target > OPEN_MAX) {
+        raised.rlim_cur = OPEN_MAX;
+        (void)setrlimit(RLIMIT_NOFILE, &raised);
     }
-#else
-    (void)current;
 #endif
 }
 
