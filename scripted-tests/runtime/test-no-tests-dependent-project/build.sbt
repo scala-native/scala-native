@@ -37,7 +37,7 @@ lazy val checkNoTestProcesses = taskKey[Unit](
 )
 
 checkNoTestProcesses := {
-  val root = (ThisBuild / baseDirectory).value.getCanonicalPath
+  val root = (ThisBuild / baseDirectory).value.getCanonicalPath + java.io.File.separator
   def running(): List[ProcessHandle] =
     ProcessHandle
       .allProcesses()
