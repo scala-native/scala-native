@@ -36,6 +36,12 @@ trait VirtualThreadScheduler {
    *  continuation segment (park, monitor block, yield, etc.)
    */
   def afterYieldOnCarrier(carrier: Thread): Unit = ()
+
+  /** Parks virtual threads of this scheduler on file-descriptor readiness.
+   *  Defaults to the built-in poller; an event-loop scheduler may drive
+   *  readiness from its own loop instead.
+   */
+  private[scalanative] def poller: IOPoller = IOPoller.builtin
 }
 
 object VirtualThreadScheduler {
