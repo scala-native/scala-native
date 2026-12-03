@@ -75,4 +75,53 @@ class ValidatorTest {
         )
       }
   }
+
+  private def windowsTarget(
+      configured: Option[String],
+      detected: String,
+      hostArch: Option[String]
+  ) = Validator.windowsTargetTriple(configured, detected, hostArch)
+
+  @Test def nonWindowsOr64BitTargetsAreKept(): Unit = {
+    for {
+      (configured, detected) <- Seq(
+        None -> "x86_64-pc-windows-msvc",
+        None -> "aarch64-pc-windows-msvc",
+        None -> "i686-unknown-linux-gnu",
+        Some("x86_64-pc-windows-msvc") -> "i686-pc-windows-msvc"
+      )
+      host <- Seq(None, Some("x86_64"))
+    } assertEquals(Right(None), windowsTarget(configured, detected, host))
+  }
+
+  @Test def default32BitWindowsTargetUsesHostArch(): Unit = {
+    assertEquals(
+      Right(Some("x86_64-pc-windows-msvc")),
+      windowsTarget(None, "i686-pc-windows-msvc", Some("x86_64"))
+    )
+    assertEquals(
+      Right(Some("x86_64-pc-windows-msvc19.37.32824")),
+      windowsTarget(None, "i686-pc-windows-msvc19.37.32824", Some("x86_64"))
+    )
+    assertEquals(
+      Right(Some("aarch64-w64-windows-gnu")),
+      windowsTarget(None, "i386-w64-windows-gnu", Some("aarch64"))
+    )
+  }
+
+  @Test def explicit32BitWindowsTargetFails(): Unit = {
+    for {
+      (configured, host) <- Seq(
+        Some("i686-pc-windows-msvc") -> Some("x86_64"),
+        None -> Some("i386"),
+        None -> None
+      )
+    } {
+      val result = windowsTarget(configured, "i686-pc-windows-msvc", host)
+      assertTrue(
+        result.toString,
+        result.left.exists(_.contains("32-bit Windows target"))
+      )
+    }
+  }
 }
