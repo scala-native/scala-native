@@ -51,6 +51,21 @@ private[scalanative] final class WindowsConsoleOutput {
       }
   }
 
+  /** Writes U+FFFD for a sequence left incomplete by the last write. */
+  def finish(handle: Handle): Unit =
+    if (pending.length > 0) {
+      val in = ByteBuffer.wrap(pending)
+      pending = WindowsConsoleOutput.NoBytes
+      try {
+        decoder.decode(in, chars, true)
+        decoder.flush(chars)
+        flush(handle)
+      } finally {
+        chars.clear()
+        decoder.reset()
+      }
+    }
+
   private def flush(handle: Handle): Unit = {
     val buf = chars.array().at(0).asInstanceOf[Ptr[CChar16]]
     val written = stackalloc[DWord]()

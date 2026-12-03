@@ -27,8 +27,11 @@ private[scalanative] final class WindowsConsoleOutputStream(
     if (len > 0) console.write(handle, b, off, len)
   }
 
-  override def close(): Unit = {
-    closed = true
-    underlying.close()
-  }
+  override def close(): Unit =
+    if (closed) underlying.close()
+    else {
+      closed = true
+      try console.finish(handle)
+      finally underlying.close()
+    }
 }

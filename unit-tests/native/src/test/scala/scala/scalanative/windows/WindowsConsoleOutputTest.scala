@@ -102,7 +102,16 @@ class WindowsConsoleOutputTest {
     if (isWindows) {
       val bytes = Array[Byte]('a', 0xff.toByte, 'b')
       val written = consoleText(3)(_.write(bytes, 0, bytes.length))
-      assertEquals("a�b", written)
+      assertEquals("a\uFFFDb", written)
+    }
+  }
+
+  @Test def replacesIncompleteSequenceOnClose(): Unit = {
+    assumeTrue("Windows only", isWindows)
+    if (isWindows) {
+      val bytes = Array[Byte]('a', 0xe2.toByte)
+      val written = consoleText(2)(_.write(bytes, 0, bytes.length))
+      assertEquals("a\uFFFD", written)
     }
   }
 }
