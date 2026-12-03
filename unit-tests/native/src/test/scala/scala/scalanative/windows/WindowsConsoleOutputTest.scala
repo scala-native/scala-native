@@ -1,4 +1,4 @@
-package org.scalanative.testsuite.javalib.io
+package scala.scalanative.windows
 
 import java.io.{OutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -12,9 +12,6 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.HandleApi.{CloseHandle, Handle}
 import scala.scalanative.windows.HandleApiExt.INVALID_HANDLE_VALUE
-import scala.scalanative.windows.{
-  DWord, WindowsConsoleOutput, WindowsConsoleOutputStream
-}
 
 object WindowsConsoleOutputTest {
   @extern

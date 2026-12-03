@@ -13,7 +13,7 @@ import scala.scalanative.windows.HandleApi.Handle
  *  output does not depend on the console code page. Sequences split between
  *  writes are completed by the next write.
  */
-final class WindowsConsoleOutput {
+private[scalanative] final class WindowsConsoleOutput {
   private val decoder = StandardCharsets.UTF_8
     .newDecoder()
     .onMalformedInput(CodingErrorAction.REPLACE)
@@ -67,7 +67,7 @@ final class WindowsConsoleOutput {
   }
 }
 
-object WindowsConsoleOutput {
+private[scalanative] object WindowsConsoleOutput {
   private final val ChunkSize = 4096
   private val NoBytes = new Array[Byte](0)
 

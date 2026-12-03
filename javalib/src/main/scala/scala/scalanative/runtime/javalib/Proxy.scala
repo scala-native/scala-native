@@ -2,10 +2,16 @@ package scala.scalanative
 package runtime
 package javalib
 
+import java.io.OutputStream
+
 import scala.concurrent.duration.FiniteDuration
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.runtime.Intrinsics
+import scala.scalanative.windows.HandleApi.Handle
+import scala.scalanative.windows.{
+  WindowsConsoleOutput, WindowsConsoleOutputStream
+}
 
 object Proxy {
   @alwaysinline
@@ -44,4 +50,15 @@ object Proxy {
 
   def defaultVirtualThreadScheduler: VirtualThreadScheduler =
     VirtualThread.defaultScheduler
+
+  /** `underlying`, or a stream writing UTF-8 to the Windows console `handle` as
+   *  UTF-16 if `handle` is a console.
+   */
+  def windowsConsoleOutputStream(
+      handle: Handle,
+      underlying: OutputStream
+  ): OutputStream =
+    if (WindowsConsoleOutput.isConsole(handle))
+      new WindowsConsoleOutputStream(handle, underlying)
+    else underlying
 }

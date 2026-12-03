@@ -20,9 +20,6 @@ import scala.scalanative.windows.UserEnvApi._
 import scala.scalanative.windows.WinBaseApi._
 import scala.scalanative.windows.WinNlsApi._
 import scala.scalanative.windows.winnt.AccessToken
-import scala.scalanative.windows.{
-  WindowsConsoleOutput, WindowsConsoleOutputStream
-}
 
 final class System private ()
 
@@ -298,11 +295,8 @@ private object Streams {
   // as UTF-16 instead.
   private def outputStream(fd: FileDescriptor): OutputStream = {
     val file = new FileOutputStream(fd)
-    if (isWindows) {
-      if (WindowsConsoleOutput.isConsole(fd.handle))
-        new WindowsConsoleOutputStream(fd.handle, file)
-      else file
-    } else file
+    if (isWindows) Proxy.windowsConsoleOutputStream(fd.handle, file)
+    else file
   }
 }
 

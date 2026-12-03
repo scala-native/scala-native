@@ -7,7 +7,7 @@ import scala.scalanative.windows.HandleApi.Handle
 /** Writes UTF-8 encoded bytes to the Windows console `handle`. Closing the
  *  stream closes `underlying`, the stream that owns the handle.
  */
-final class WindowsConsoleOutputStream(
+private[scalanative] final class WindowsConsoleOutputStream(
     handle: Handle,
     underlying: OutputStream
 ) extends OutputStream {
