@@ -42,9 +42,9 @@ private[niocharset] object UTF_8
     }
 
     def decodeLoop(in: ByteBuffer, out: CharBuffer): CoderResult = {
+      // Use indexed get for pointer-backed buffers so it accounts for slice offsets.
       val inPtr =
-        if (in.hasPointer()) in.pointer()
-        else if (in.hasArray() && in.arrayOffset() < in.array().size)
+        if (in.hasArray() && in.arrayOffset() < in.array().size)
           in.array().at(in.arrayOffset())
         else null
       val inStart = in.position()
