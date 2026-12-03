@@ -15,4 +15,6 @@ $ copy-file tests/TimeoutTest.scala Main.scala
 > run
 
 $ copy-file tests/InetAddressFirstUseTest.scala Main.scala
-> run
+> run getAllByName
+> run getByName
+> run getLocalHost
