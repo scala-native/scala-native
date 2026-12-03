@@ -59,9 +59,6 @@ static int loadDbgHelp(void) {
     HMODULE lib =
         LoadLibraryExW(L"dbghelp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (lib == NULL) {
-        lib = LoadLibraryW(L"dbghelp.dll");
-    }
-    if (lib == NULL) {
         return -1;
     }
     SymGetOptionsFn getOptions =
@@ -78,7 +75,8 @@ static int loadDbgHelp(void) {
     symGetLineFromAddr =
         SN_DBGHELP_FN(lib, SymGetLineFromAddr64Fn, "SymGetLineFromAddr64");
     if (getOptions == NULL || setOptions == NULL || initialize == NULL ||
-        symFromAddr == NULL) {
+        refreshModules == NULL || loadModule == NULL || symFromAddr == NULL ||
+        symGetLineFromAddr == NULL) {
         return -1;
     }
 
@@ -93,22 +91,23 @@ static int loadDbgHelp(void) {
     if (initialize(process, NULL, TRUE) == FALSE) {
         return -1;
     }
-    if (refreshModules != NULL) {
-        refreshModules(process);
-    }
-    if (loadModule != NULL) {
-        WCHAR path[MAX_PATH];
-        DWORD pathLen = GetModuleFileNameW(NULL, path, MAX_PATH);
-        if (pathLen > 0 && pathLen < MAX_PATH) {
-            loadModule(process, NULL, path, NULL, 0, 0, NULL, 0);
-        }
+    refreshModules(process);
+    WCHAR path[MAX_PATH];
+    DWORD pathLen = GetModuleFileNameW(NULL, path, MAX_PATH);
+    if (pathLen > 0 && pathLen < MAX_PATH) {
+        loadModule(process, NULL, path, NULL, 0, 0, NULL, 0);
     }
     return 1;
 }
 
 // Must be called with dbgHelpLock held.
-static int dbgHelpLookup(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
-                         char *buffer, size_t length, size_t *offset) {
+static int dbgHelpLookup(DWORD64 ip, DWORD64 module, char *buffer,
+                         size_t length, size_t *offset) {
+    struct {
+        SYMBOL_INFOW info;
+        wchar_t nameBuffer[MAX_LENGTH_OF_NAME + 1];
+    } symbol;
+    HANDLE process = GetCurrentProcess();
     DWORD64 displacement = 0;
     DWORD lineDisplacement = 0;
     IMAGEHLP_LINE64 line;
@@ -122,6 +121,8 @@ static int dbgHelpLookup(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
         return -1;
     }
 
+    symbol.info.MaxNameLen = MAX_LENGTH_OF_NAME;
+    symbol.info.SizeOfStruct = sizeof(SYMBOL_INFOW);
     addrs[0] = ip;
     addrs[1] = (ip > 0) ? (ip - 1) : 0;
     addrs[2] = (ip > 1) ? (ip - 2) : 0;
@@ -131,22 +132,22 @@ static int dbgHelpLookup(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
             continue;
         }
         displacement = 0;
-        if (symFromAddr(process, addrs[i], &displacement, symbol) == FALSE) {
+        if (symFromAddr(process, addrs[i], &displacement, &symbol.info) ==
+            FALSE) {
             continue;
         }
         // Without a PDB, DbgHelp falls back to the export table and names our
         // frames after the nearest exported scalanative_* function.
-        if ((symbol->Flags & SYMFLAG_EXPORT) && moduleOf(ip) == ownModule) {
+        if ((symbol.info.Flags & SYMFLAG_EXPORT) && module == ownModule) {
             return -1;
         }
-        int nameLen = snprintf(buffer, length, "%S", symbol->Name);
+        int nameLen = snprintf(buffer, length, "%S", symbol.info.Name);
         if (nameLen < 0) {
             continue;
         }
         line.SizeOfStruct = sizeof(line);
         lineDisplacement = 0;
-        if (symGetLineFromAddr != NULL &&
-            symGetLineFromAddr(process, addrs[i], &lineDisplacement, &line)) {
+        if (symGetLineFromAddr(process, addrs[i], &lineDisplacement, &line)) {
             int fileNameLen = (int)strlen(line.FileName);
             if (fileNameLen > 0 && nameLen < (int)length) {
                 snprintf(buffer + nameLen, length - (size_t)nameLen,
@@ -154,7 +155,7 @@ static int dbgHelpLookup(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
             }
         }
         if (offset != NULL) {
-            *offset = ip - (size_t)symbol->Address;
+            *offset = ip - (size_t)symbol.info.Address;
         }
         return 0;
     }
@@ -162,15 +163,14 @@ static int dbgHelpLookup(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
 }
 
 // Without symbols, name the frame `<module>+0x<rva>`.
-static int moduleOffsetName(DWORD64 ip, char *buffer, size_t length,
-                            size_t *offset) {
-    DWORD64 base = moduleOf(ip);
+static int moduleOffsetName(DWORD64 ip, DWORD64 module, char *buffer,
+                            size_t length, size_t *offset) {
     WCHAR path[MAX_PATH];
-    if (base == 0) {
+    if (module == 0) {
         return -1;
     }
     DWORD pathLen =
-        GetModuleFileNameW((HMODULE)(uintptr_t)base, path, MAX_PATH);
+        GetModuleFileNameW((HMODULE)(uintptr_t)module, path, MAX_PATH);
     if (pathLen == 0 || pathLen >= MAX_PATH) {
         return -1;
     }
@@ -191,7 +191,7 @@ static int moduleOffsetName(DWORD64 ip, char *buffer, size_t length,
         }
     }
     int len = snprintf(buffer, length, "%S+0x%llx", name,
-                       (unsigned long long)(ip - base));
+                       (unsigned long long)(ip - module));
     if (len < 0) {
         return -1;
     }
@@ -201,14 +201,14 @@ static int moduleOffsetName(DWORD64 ip, char *buffer, size_t length,
     return 0;
 }
 
-static int symLookupByIp(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
-                         char *buffer, size_t length, size_t *offset) {
-    symbol->MaxNameLen = MAX_LENGTH_OF_NAME;
-    symbol->SizeOfStruct = sizeof(SYMBOL_INFOW);
+static int symLookupByIp(DWORD64 ip, char *buffer, size_t length,
+                         size_t *offset) {
+    DWORD64 module = moduleOf(ip);
     AcquireSRWLockExclusive(&dbgHelpLock);
-    int result = dbgHelpLookup(process, ip, symbol, buffer, length, offset);
+    int result = dbgHelpLookup(ip, module, buffer, length, offset);
     ReleaseSRWLockExclusive(&dbgHelpLock);
-    if (result == 0 || moduleOffsetName(ip, buffer, length, offset) == 0) {
+    if (result == 0 ||
+        moduleOffsetName(ip, module, buffer, length, offset) == 0) {
         return 0;
     }
     buffer[0] = '\0';
@@ -219,12 +219,7 @@ typedef struct _UnwindContext {
     UNWIND_HISTORY_TABLE history;
     void *stack[MAX_LENGTH_OF_CALLSTACK];
     unsigned short frames;
-    HANDLE process;
     DWORD64 cursor;
-    struct {
-        SYMBOL_INFOW info;
-        wchar_t nameBuffer[MAX_LENGTH_OF_NAME + 1];
-    } symbol;
 } UnwindContext;
 
 static unsigned short capture_stack_rtl(UnwindContext *ucontext) {
@@ -289,7 +284,6 @@ int scalanative_unwind_init_local(void *cursor, void *context) {
     UnwindContext **ucontextRef = (UnwindContext **)cursor;
     *ucontextRef = ucontext;
     memset(&ucontext->history, 0, sizeof(ucontext->history));
-    ucontext->process = GetCurrentProcess();
     ucontext->cursor = 0;
     ucontext->frames = capture_stack_rtl(ucontext);
     if (ucontext->frames == 0) {
@@ -312,10 +306,9 @@ int scalanative_unwind_get_proc_name(void *cursor, char *buffer, size_t length,
     UnwindContext *ucontext = *(UnwindContext **)cursor;
     if (ucontext->cursor < ucontext->frames) {
         void *address = ucontext->stack[ucontext->cursor];
-        PSYMBOL_INFOW symbol = &ucontext->symbol.info;
         size_t unused = 0;
-        return symLookupByIp(ucontext->process, (DWORD64)address, symbol,
-                             buffer, length, offset != NULL ? &unused : NULL);
+        return symLookupByIp((DWORD64)address, buffer, length,
+                             offset != NULL ? &unused : NULL);
     }
     buffer[0] = '\0';
     return -1;
@@ -334,13 +327,7 @@ size_t scalanative_unwind_sizeof_cursor() { return sizeof(UnwindContext *); }
 
 int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
                                            size_t length, size_t *offset) {
-    struct {
-        SYMBOL_INFOW info;
-        wchar_t nameBuffer[MAX_LENGTH_OF_NAME + 1];
-    } symbol;
-
-    return symLookupByIp(GetCurrentProcess(), (DWORD64)ip, &symbol.info, buffer,
-                         length, offset);
+    return symLookupByIp((DWORD64)ip, buffer, length, offset);
 }
 
 #endif // _WIN32

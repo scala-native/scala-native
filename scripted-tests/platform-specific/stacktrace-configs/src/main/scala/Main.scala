@@ -23,8 +23,6 @@ import scala.scalanative.meta.LinktimeInfo
 object Main {
   // Set by runStackTraceTest on Windows: "no-pdb" or "lto-full"
   private val limitedSymbols = sys.env.get("STACKTRACE_TEST_LIMITED_SYMBOLS")
-  private def hasLimitedSymbolInfo: Boolean =
-    LinktimeInfo.isWindows && limitedSymbols.isDefined
   def main(args: Array[String]): Unit = {
     printConfiguration()
     testBasicStackTrace()
@@ -67,7 +65,7 @@ object Main {
     println(s"Captured ${ourMethods.length} frames from Main:")
     ourMethods.foreach(m => println(s"  $m"))
 
-    if (hasLimitedSymbolInfo) {
+    if (limitedSymbols.isDefined) {
       // On Windows release mode without debug symbols, we can only verify
       // that stack traces are captured, not that symbols are properly resolved
       println(
@@ -152,7 +150,7 @@ object Main {
         )
         ourMethods.foreach(m => println(s"  $m"))
 
-        if (hasLimitedSymbolInfo) {
+        if (limitedSymbols.isDefined) {
           // On Windows release mode without debug symbols, we can only verify
           // that stack traces are captured
           println(
