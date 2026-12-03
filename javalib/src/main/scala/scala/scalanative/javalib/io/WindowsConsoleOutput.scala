@@ -31,9 +31,18 @@ final class WindowsConsoleOutput {
         System.arraycopy(bytes, off, joined, pending.length, len)
         ByteBuffer.wrap(joined)
       }
-    while (decoder.decode(in, chars, false).isOverflow())
+    try {
+      while (decoder.decode(in, chars, false).isOverflow())
+        flush(handle)
       flush(handle)
-    flush(handle)
+    } catch {
+      case e: IOException =>
+        // Drop the failed write, so that a retry does not repeat its text
+        chars.clear()
+        decoder.reset()
+        pending = WindowsConsoleOutput.NoBytes
+        throw e
+    }
     pending =
       if (!in.hasRemaining()) WindowsConsoleOutput.NoBytes
       else {
