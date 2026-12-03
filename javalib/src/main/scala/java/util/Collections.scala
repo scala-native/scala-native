@@ -455,45 +455,31 @@ object Collections {
   def unmodifiableSortedSet[T](s: SortedSet[T]): SortedSet[T] =
     new UnmodifiableSortedSet[T](s)
 
-  def synchronizedCollection[T](c: Collection[T]): Collection[T] = {
-    new WrappedCollection[T, Collection[T]] {
-      override protected val inner: Collection[T] = c
-    }
-  }
+  def synchronizedCollection[T](c: Collection[T]): Collection[T] =
+    new SynchronizedCollection[T, Collection[T]](c, null)
 
-  def synchronizedSet[T](s: Set[T]): Set[T] = {
-    new WrappedSet[T, Set[T]] {
-      override protected val inner: Set[T] = s
-    }
-  }
+  def synchronizedSet[T](s: Set[T]): Set[T] =
+    new SynchronizedSet[T, Set[T]](s, null)
 
-  def synchronizedSortedSet[T](s: SortedSet[T]): SortedSet[T] = {
-    new WrappedSortedSet[T] {
-      override protected val inner: SortedSet[T] = s
-    }
-  }
+  def synchronizedSortedSet[T](s: SortedSet[T]): SortedSet[T] =
+    new SynchronizedSortedSet[T, SortedSet[T]](s, null)
 
-  def synchronizedList[T](list: List[T]): List[T] = {
-    class BasicSynchronizedList extends WrappedList[T] {
-      override protected val inner: List[T] = list
-    }
-    list match {
-      case _: RandomAccess => new BasicSynchronizedList with RandomAccess
-      case _               => new BasicSynchronizedList
-    }
-  }
+  def synchronizedNavigableSet[T](s: NavigableSet[T]): NavigableSet[T] =
+    new SynchronizedNavigableSet[T](s, null)
 
-  def synchronizedMap[K, V](m: Map[K, V]): Map[K, V] = {
-    new WrappedMap[K, V, Map[K, V]] {
-      override protected val inner: Map[K, V] = m
-    }
-  }
+  def synchronizedList[T](list: List[T]): List[T] =
+    SynchronizedList(list, null)
 
-  def synchronizedSortedMap[K, V](m: SortedMap[K, V]): SortedMap[K, V] = {
-    new WrappedSortedMap[K, V] {
-      override protected val inner: SortedMap[K, V] = m
-    }
-  }
+  def synchronizedMap[K, V](m: Map[K, V]): Map[K, V] =
+    new SynchronizedMap[K, V, Map[K, V]](m, null)
+
+  def synchronizedSortedMap[K, V](m: SortedMap[K, V]): SortedMap[K, V] =
+    new SynchronizedSortedMap[K, V, SortedMap[K, V]](m, null)
+
+  def synchronizedNavigableMap[K, V](
+      m: NavigableMap[K, V]
+  ): NavigableMap[K, V] =
+    new SynchronizedNavigableMap[K, V](m, null)
 
   def checkedCollection[E](c: Collection[E], typ: Class[E]): Collection[E] =
     new CheckedCollection[E, Collection[E]](c, typ)
@@ -903,6 +889,501 @@ object Collections {
 
     def add(e: E): Unit =
       inner.add(e)
+  }
+
+  /* Every operation locks `mutex`: the outermost synchronized wrapper unless
+   * one is given. Views share their creator's mutex. Iterators, spliterators
+   * and streams are not locked; callers must hold the mutex while using them.
+   */
+  private class SynchronizedCollection[E, Coll <: Collection[E]](
+      protected val inner: Coll,
+      mutex0: AnyRef
+  ) extends Collection[E]
+      with Serializable {
+
+    protected final val mutex: AnyRef = if (mutex0 == null) this else mutex0
+
+    def size(): Int = mutex.synchronized(inner.size())
+
+    def isEmpty(): Boolean = mutex.synchronized(inner.isEmpty())
+
+    def contains(o: Any): Boolean = mutex.synchronized(inner.contains(o))
+
+    def iterator(): Iterator[E] = inner.iterator()
+
+    override def spliterator(): Spliterator[E] = inner.spliterator()
+
+    override def stream(): java.util.stream.Stream[E] = inner.stream()
+
+    override def parallelStream(): java.util.stream.Stream[E] =
+      inner.parallelStream()
+
+    def toArray(): Array[AnyRef] = mutex.synchronized(inner.toArray())
+
+    def toArray[T <: AnyRef](a: Array[T]): Array[T] =
+      mutex.synchronized(inner.toArray[T](a))
+
+    override def toArray[T <: AnyRef](
+        generator: java.util.function.IntFunction[Array[T]]
+    ): Array[T] =
+      mutex.synchronized(inner.toArray[T](generator))
+
+    def add(e: E): Boolean = mutex.synchronized(inner.add(e))
+
+    def remove(o: Any): Boolean = mutex.synchronized(inner.remove(o))
+
+    def containsAll(c: Collection[_]): Boolean =
+      mutex.synchronized(inner.containsAll(c))
+
+    def addAll(c: Collection[_ <: E]): Boolean =
+      mutex.synchronized(inner.addAll(c))
+
+    def removeAll(c: Collection[_]): Boolean =
+      mutex.synchronized(inner.removeAll(c))
+
+    def retainAll(c: Collection[_]): Boolean =
+      mutex.synchronized(inner.retainAll(c))
+
+    override def removeIf(
+        filter: java.util.function.Predicate[_ >: E]
+    ): Boolean =
+      mutex.synchronized(inner.removeIf(filter))
+
+    def clear(): Unit = mutex.synchronized(inner.clear())
+
+    override def forEach(action: java.util.function.Consumer[_ >: E]): Unit =
+      mutex.synchronized(inner.forEach(action))
+
+    override def toString(): String = mutex.synchronized(inner.toString())
+  }
+
+  private class SynchronizedSet[E, Coll <: Set[E]](inner0: Coll, mutex0: AnyRef)
+      extends SynchronizedCollection[E, Coll](inner0, mutex0)
+      with Set[E] {
+
+    override def spliterator(): Spliterator[E] = inner.spliterator()
+
+    override def equals(o: Any): Boolean =
+      (this eq o.asInstanceOf[AnyRef]) || mutex.synchronized(inner.equals(o))
+
+    override def hashCode(): Int = mutex.synchronized(inner.hashCode())
+  }
+
+  private class SynchronizedSortedSet[E, Coll <: SortedSet[E]](
+      inner0: Coll,
+      mutex0: AnyRef
+  ) extends SynchronizedSet[E, Coll](inner0, mutex0)
+      with SortedSet[E] {
+
+    override def spliterator(): Spliterator[E] = inner.spliterator()
+
+    def comparator(): Comparator[_ >: E] = inner.comparator()
+
+    def first(): E = mutex.synchronized(inner.first())
+
+    def last(): E = mutex.synchronized(inner.last())
+
+    def subSet(fromElement: E, toElement: E): SortedSet[E] =
+      mutex.synchronized {
+        new SynchronizedSortedSet[E, SortedSet[E]](
+          inner.subSet(fromElement, toElement),
+          mutex
+        )
+      }
+
+    def headSet(toElement: E): SortedSet[E] =
+      mutex.synchronized {
+        new SynchronizedSortedSet[E, SortedSet[E]](
+          inner.headSet(toElement),
+          mutex
+        )
+      }
+
+    def tailSet(fromElement: E): SortedSet[E] =
+      mutex.synchronized {
+        new SynchronizedSortedSet[E, SortedSet[E]](
+          inner.tailSet(fromElement),
+          mutex
+        )
+      }
+
+    override def addFirst(e: E): Unit = mutex.synchronized(inner.addFirst(e))
+
+    override def addLast(e: E): Unit = mutex.synchronized(inner.addLast(e))
+
+    override def getFirst(): E = mutex.synchronized(inner.getFirst())
+
+    override def getLast(): E = mutex.synchronized(inner.getLast())
+
+    override def removeFirst(): E = mutex.synchronized(inner.removeFirst())
+
+    override def removeLast(): E = mutex.synchronized(inner.removeLast())
+  }
+
+  private class SynchronizedNavigableSet[E](
+      inner0: NavigableSet[E],
+      mutex0: AnyRef
+  ) extends SynchronizedSortedSet[E, NavigableSet[E]](inner0, mutex0)
+      with NavigableSet[E] {
+
+    private def wrap(s: NavigableSet[E]): NavigableSet[E] =
+      new SynchronizedNavigableSet[E](s, mutex)
+
+    override def iterator(): Iterator[E] = inner.iterator()
+
+    override def spliterator(): Spliterator[E] = inner.spliterator()
+
+    def descendingIterator(): Iterator[E] = inner.descendingIterator()
+
+    def ceiling(e: E): E = mutex.synchronized(inner.ceiling(e))
+
+    def floor(e: E): E = mutex.synchronized(inner.floor(e))
+
+    def higher(e: E): E = mutex.synchronized(inner.higher(e))
+
+    def lower(e: E): E = mutex.synchronized(inner.lower(e))
+
+    def pollFirst(): E = mutex.synchronized(inner.pollFirst())
+
+    def pollLast(): E = mutex.synchronized(inner.pollLast())
+
+    override def removeFirst(): E = mutex.synchronized(inner.removeFirst())
+
+    override def removeLast(): E = mutex.synchronized(inner.removeLast())
+
+    def descendingSet(): NavigableSet[E] =
+      mutex.synchronized(wrap(inner.descendingSet()))
+
+    override def subSet(fromElement: E, toElement: E): SortedSet[E] =
+      subSet(fromElement, true, toElement, false)
+
+    override def headSet(toElement: E): SortedSet[E] =
+      headSet(toElement, false)
+
+    override def tailSet(fromElement: E): SortedSet[E] =
+      tailSet(fromElement, true)
+
+    def subSet(
+        fromElement: E,
+        fromInclusive: Boolean,
+        toElement: E,
+        toInclusive: Boolean
+    ): NavigableSet[E] = mutex.synchronized {
+      wrap(inner.subSet(fromElement, fromInclusive, toElement, toInclusive))
+    }
+
+    def headSet(toElement: E, inclusive: Boolean): NavigableSet[E] =
+      mutex.synchronized(wrap(inner.headSet(toElement, inclusive)))
+
+    def tailSet(fromElement: E, inclusive: Boolean): NavigableSet[E] =
+      mutex.synchronized(wrap(inner.tailSet(fromElement, inclusive)))
+  }
+
+  private class SynchronizedList[E](inner0: List[E], mutex0: AnyRef)
+      extends SynchronizedCollection[E, List[E]](inner0, mutex0)
+      with List[E] {
+
+    override def spliterator(): Spliterator[E] = inner.spliterator()
+
+    override def equals(o: Any): Boolean =
+      (this eq o.asInstanceOf[AnyRef]) || mutex.synchronized(inner.equals(o))
+
+    override def hashCode(): Int = mutex.synchronized(inner.hashCode())
+
+    def get(index: Int): E = mutex.synchronized(inner.get(index))
+
+    def set(index: Int, element: E): E =
+      mutex.synchronized(inner.set(index, element))
+
+    def add(index: Int, element: E): Unit =
+      mutex.synchronized(inner.add(index, element))
+
+    def remove(index: Int): E = mutex.synchronized(inner.remove(index))
+
+    def indexOf(o: Any): Int = mutex.synchronized(inner.indexOf(o))
+
+    def lastIndexOf(o: Any): Int = mutex.synchronized(inner.lastIndexOf(o))
+
+    def addAll(index: Int, c: Collection[_ <: E]): Boolean =
+      mutex.synchronized(inner.addAll(index, c))
+
+    def listIterator(): ListIterator[E] = inner.listIterator()
+
+    def listIterator(index: Int): ListIterator[E] = inner.listIterator(index)
+
+    def subList(fromIndex: Int, toIndex: Int): List[E] =
+      mutex.synchronized {
+        SynchronizedList(inner.subList(fromIndex, toIndex), mutex)
+      }
+
+    override def replaceAll(
+        operator: java.util.function.UnaryOperator[E]
+    ): Unit =
+      mutex.synchronized(inner.replaceAll(operator))
+
+    override def sort(c: Comparator[_ >: E]): Unit =
+      mutex.synchronized(inner.sort(c))
+
+    override def addFirst(e: E): Unit = mutex.synchronized(inner.addFirst(e))
+
+    override def addLast(e: E): Unit = mutex.synchronized(inner.addLast(e))
+
+    override def getFirst(): E = mutex.synchronized(inner.getFirst())
+
+    override def getLast(): E = mutex.synchronized(inner.getLast())
+
+    override def removeFirst(): E = mutex.synchronized(inner.removeFirst())
+
+    override def removeLast(): E = mutex.synchronized(inner.removeLast())
+  }
+
+  private object SynchronizedList {
+    def apply[E](list: List[E], mutex: AnyRef): List[E] = list match {
+      case _: RandomAccess =>
+        new SynchronizedList[E](list, mutex) with RandomAccess
+      case _ =>
+        new SynchronizedList[E](list, mutex)
+    }
+  }
+
+  private class SynchronizedMap[K, V, M <: Map[K, V]](
+      protected val inner: M,
+      mutex0: AnyRef
+  ) extends Map[K, V]
+      with Serializable {
+
+    protected final val mutex: AnyRef = if (mutex0 == null) this else mutex0
+
+    private var keySetView: Set[K] = null
+    private var valuesView: Collection[V] = null
+    private var entrySetView: Set[Map.Entry[K, V]] = null
+
+    def size(): Int = mutex.synchronized(inner.size())
+
+    def isEmpty(): Boolean = mutex.synchronized(inner.isEmpty())
+
+    def containsKey(key: Any): Boolean =
+      mutex.synchronized(inner.containsKey(key))
+
+    def containsValue(value: Any): Boolean =
+      mutex.synchronized(inner.containsValue(value))
+
+    def get(key: Any): V = mutex.synchronized(inner.get(key))
+
+    def put(key: K, value: V): V = mutex.synchronized(inner.put(key, value))
+
+    def remove(key: Any): V = mutex.synchronized(inner.remove(key))
+
+    def putAll(m: Map[_ <: K, _ <: V]): Unit =
+      mutex.synchronized(inner.putAll(m))
+
+    def clear(): Unit = mutex.synchronized(inner.clear())
+
+    def keySet(): Set[K] = mutex.synchronized {
+      if (keySetView == null)
+        keySetView = new SynchronizedSet[K, Set[K]](inner.keySet(), mutex)
+      keySetView
+    }
+
+    def values(): Collection[V] = mutex.synchronized {
+      if (valuesView == null)
+        valuesView =
+          new SynchronizedCollection[V, Collection[V]](inner.values(), mutex)
+      valuesView
+    }
+
+    def entrySet(): Set[Map.Entry[K, V]] = mutex.synchronized {
+      if (entrySetView == null)
+        entrySetView = new SynchronizedSet[Map.Entry[K, V], Set[
+          Map.Entry[K, V]
+        ]](inner.entrySet(), mutex)
+      entrySetView
+    }
+
+    override def equals(o: Any): Boolean =
+      (this eq o.asInstanceOf[AnyRef]) || mutex.synchronized(inner.equals(o))
+
+    override def hashCode(): Int = mutex.synchronized(inner.hashCode())
+
+    override def toString(): String = mutex.synchronized(inner.toString())
+
+    override def getOrDefault(key: Any, defaultValue: V): V =
+      mutex.synchronized(inner.getOrDefault(key, defaultValue))
+
+    override def forEach(
+        action: java.util.function.BiConsumer[_ >: K, _ >: V]
+    ): Unit =
+      mutex.synchronized(inner.forEach(action))
+
+    override def replaceAll(
+        function: java.util.function.BiFunction[_ >: K, _ >: V, _ <: V]
+    ): Unit =
+      mutex.synchronized(inner.replaceAll(function))
+
+    override def putIfAbsent(key: K, value: V): V =
+      mutex.synchronized(inner.putIfAbsent(key, value))
+
+    override def remove(key: Any, value: Any): Boolean =
+      mutex.synchronized(inner.remove(key, value))
+
+    override def replace(key: K, oldValue: V, newValue: V): Boolean =
+      mutex.synchronized(inner.replace(key, oldValue, newValue))
+
+    override def replace(key: K, value: V): V =
+      mutex.synchronized(inner.replace(key, value))
+
+    override def computeIfAbsent(
+        key: K,
+        mappingFunction: java.util.function.Function[_ >: K, _ <: V]
+    ): V =
+      mutex.synchronized(inner.computeIfAbsent(key, mappingFunction))
+
+    override def computeIfPresent(
+        key: K,
+        remappingFunction: java.util.function.BiFunction[_ >: K, _ >: V, _ <: V]
+    ): V =
+      mutex.synchronized(inner.computeIfPresent(key, remappingFunction))
+
+    override def compute(
+        key: K,
+        remappingFunction: java.util.function.BiFunction[_ >: K, _ >: V, _ <: V]
+    ): V =
+      mutex.synchronized(inner.compute(key, remappingFunction))
+
+    override def merge(
+        key: K,
+        value: V,
+        remappingFunction: java.util.function.BiFunction[_ >: V, _ >: V, _ <: V]
+    ): V =
+      mutex.synchronized(inner.merge(key, value, remappingFunction))
+  }
+
+  private class SynchronizedSortedMap[K, V, M <: SortedMap[K, V]](
+      inner0: M,
+      mutex0: AnyRef
+  ) extends SynchronizedMap[K, V, M](inner0, mutex0)
+      with SortedMap[K, V] {
+
+    def comparator(): Comparator[_ >: K] = inner.comparator()
+
+    def firstKey(): K = mutex.synchronized(inner.firstKey())
+
+    def lastKey(): K = mutex.synchronized(inner.lastKey())
+
+    def subMap(fromKey: K, toKey: K): SortedMap[K, V] = mutex.synchronized {
+      new SynchronizedSortedMap[K, V, SortedMap[K, V]](
+        inner.subMap(fromKey, toKey),
+        mutex
+      )
+    }
+
+    def headMap(toKey: K): SortedMap[K, V] = mutex.synchronized {
+      new SynchronizedSortedMap[K, V, SortedMap[K, V]](
+        inner.headMap(toKey),
+        mutex
+      )
+    }
+
+    def tailMap(fromKey: K): SortedMap[K, V] = mutex.synchronized {
+      new SynchronizedSortedMap[K, V, SortedMap[K, V]](
+        inner.tailMap(fromKey),
+        mutex
+      )
+    }
+
+    override def firstEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.firstEntry())
+
+    override def lastEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.lastEntry())
+
+    override def pollFirstEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.pollFirstEntry())
+
+    override def pollLastEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.pollLastEntry())
+
+    override def putFirst(key: K, value: V): V =
+      mutex.synchronized(inner.putFirst(key, value))
+
+    override def putLast(key: K, value: V): V =
+      mutex.synchronized(inner.putLast(key, value))
+  }
+
+  private class SynchronizedNavigableMap[K, V](
+      inner0: NavigableMap[K, V],
+      mutex0: AnyRef
+  ) extends SynchronizedSortedMap[K, V, NavigableMap[K, V]](inner0, mutex0)
+      with NavigableMap[K, V] {
+
+    private def wrap(m: NavigableMap[K, V]): NavigableMap[K, V] =
+      new SynchronizedNavigableMap[K, V](m, mutex)
+
+    private def wrapKeys(s: NavigableSet[K]): NavigableSet[K] =
+      new SynchronizedNavigableSet[K](s, mutex)
+
+    def lowerEntry(key: K): Map.Entry[K, V] =
+      mutex.synchronized(inner.lowerEntry(key))
+
+    def lowerKey(key: K): K = mutex.synchronized(inner.lowerKey(key))
+
+    def floorEntry(key: K): Map.Entry[K, V] =
+      mutex.synchronized(inner.floorEntry(key))
+
+    def floorKey(key: K): K = mutex.synchronized(inner.floorKey(key))
+
+    def ceilingEntry(key: K): Map.Entry[K, V] =
+      mutex.synchronized(inner.ceilingEntry(key))
+
+    def ceilingKey(key: K): K = mutex.synchronized(inner.ceilingKey(key))
+
+    def higherEntry(key: K): Map.Entry[K, V] =
+      mutex.synchronized(inner.higherEntry(key))
+
+    def higherKey(key: K): K = mutex.synchronized(inner.higherKey(key))
+
+    override def firstEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.firstEntry())
+
+    override def lastEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.lastEntry())
+
+    override def pollFirstEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.pollFirstEntry())
+
+    override def pollLastEntry(): Map.Entry[K, V] =
+      mutex.synchronized(inner.pollLastEntry())
+
+    def descendingMap(): NavigableMap[K, V] =
+      mutex.synchronized(wrap(inner.descendingMap()))
+
+    def navigableKeySet(): NavigableSet[K] =
+      mutex.synchronized(wrapKeys(inner.navigableKeySet()))
+
+    def descendingKeySet(): NavigableSet[K] =
+      mutex.synchronized(wrapKeys(inner.descendingKeySet()))
+
+    override def subMap(fromKey: K, toKey: K): SortedMap[K, V] =
+      subMap(fromKey, true, toKey, false)
+
+    override def headMap(toKey: K): SortedMap[K, V] = headMap(toKey, false)
+
+    override def tailMap(fromKey: K): SortedMap[K, V] = tailMap(fromKey, true)
+
+    def subMap(
+        fromKey: K,
+        fromInclusive: Boolean,
+        toKey: K,
+        toInclusive: Boolean
+    ): NavigableMap[K, V] = mutex.synchronized {
+      wrap(inner.subMap(fromKey, fromInclusive, toKey, toInclusive))
+    }
+
+    def headMap(toKey: K, inclusive: Boolean): NavigableMap[K, V] =
+      mutex.synchronized(wrap(inner.headMap(toKey, inclusive)))
+
+    def tailMap(fromKey: K, inclusive: Boolean): NavigableMap[K, V] =
+      mutex.synchronized(wrap(inner.tailMap(fromKey, inclusive)))
   }
 
   private class UnmodifiableCollection[E, Coll <: Collection[E]](
