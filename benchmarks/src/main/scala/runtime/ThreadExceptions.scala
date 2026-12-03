@@ -28,7 +28,6 @@ class ThreadExceptions:
     created += 1
 
   @Benchmark def create(): Int =
-    if thread == "virtual" then
-      Thread.ofVirtual().start(() => createAt(depth)).join()
+    if thread == "virtual" then VirtualThreads.run(() => createAt(depth))
     else createAt(depth)
     created
