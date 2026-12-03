@@ -156,7 +156,7 @@ private[interflow] trait Eval { self: Interflow =>
 
         def nonIntrinsic = {
           val eargs = args.map(eval)
-          val argtys = eargs.map(duplicateArgumentType(_))
+          val argtys = duplicateArgumentTypes(eargs)
 
           val (dsig, dtarget) = emeth match {
             case nir.Val.Global(name: nir.Global.Member, _) =>

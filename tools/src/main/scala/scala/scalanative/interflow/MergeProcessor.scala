@@ -327,7 +327,8 @@ private[interflow] final class MergeProcessor(
         /* A box allocated on some of the incoming edges, but not on the
          * others. Merging it would allocate it on all the edges, although
          * it might not be used any more, e.g. a box that was passed by value
-         * to the method and is needed only to report an error. The liveness
+         * to an equality test and is needed only to call `equals` of the
+         * other operand. The liveness
          * of locals decides then what has to be merged.
          */
         def partiallyAllocatedBox(addr: Addr): Boolean =

@@ -32,6 +32,14 @@ class UnboxedArgumentsTest extends OptimizerSpec {
          |  @noinline def callsSame(n: Int, y: Any): Boolean = same(n, y)
          |  @noinline def callsSameTwice(n: Int): Boolean = same(n, n)
          |  @noinline def callsEscaping(n: Int): Unit = escaping(n)
+         |  // Needs the object on some paths, the caller may need it as well
+         |  @noinline def maybeEscaping(x: Any, n: Int): Unit = if (n > 0) sink = x
+         |  @noinline def callsMaybeEscaping(n: Int): Unit = maybeEscaping(n, n)
+         |  // The same box in both arguments
+         |  @noinline def callsComparedShared(d: Double): Boolean = {
+         |    val x: Any = d
+         |    compared(x, x)
+         |  }
          |  @noinline def callsChain(n: Long): Int = chain(n, 3)
          |  @noinline def chain(x: Any, n: Int): Int =
          |    if (n == 0) x.hashCode() else chain(x, n - 1) + 1
@@ -44,6 +52,8 @@ class UnboxedArgumentsTest extends OptimizerSpec {
          |    println(same(args, n))
          |    println(compared(args, n))
          |    callsEscaping(n)
+         |    callsMaybeEscaping(n)
+         |    println(callsComparedShared(n.toDouble))
          |    println(callsChain(n))
          |    println(valueOnly("foo", n))
          |    escaping("foo")
@@ -135,23 +145,21 @@ class UnboxedArgumentsTest extends OptimizerSpec {
   @Test def boxNeededByCallee(): Unit =
     checkAllocatedByCaller("callsEscaping")
 
-  // The box needed only on some paths is allocated there by the callee,
-  // and only once: the recursive calls take the allocated box.
-  @Test def boxPassedThroughRecursiveCalls(): Unit = releaseFull { defns =>
-    val caller = optimizedMethod(defns, "Test$", "callsChain")
+  // A box the callee allocates only on some paths would be another object
+  // than the one its caller allocates later.
+  @Test def boxNeededByCalleeOnSomePaths(): Unit =
+    checkAllocatedByCaller("callsMaybeEscaping")
+
+  @Test def boxPassedThroughRecursiveCalls(): Unit =
+    checkAllocatedByCaller("callsChain")
+
+  // The callee could tell two copies of the box apart
+  @Test def boxSharedByArguments(): Unit = releaseFull { defns =>
+    val caller = optimizedMethod(defns, "Test$", "callsComparedShared")
     val Seq(call) = calls(caller): @unchecked
-    val target = callee(defns, call)
-    assertEquals(caller.show, Nil, boxes(caller))
-    assertEquals(target.show, nir.Type.Long, target.ty.args(1))
-    assertEquals(target.show, 1, boxes(target).size)
-    val recursive = calls(target).filter { call =>
-      original(call.ptr.asInstanceOf[nir.Val.Global].name) ==
-        original(target.name)
-    }
-    assertEquals(target.show, 1, recursive.size)
-    recursive.foreach { call =>
-      assertTrue(target.show, call.ty.args(1).isInstanceOf[nir.Type.RefKind])
-    }
+    assertEquals(caller.show, 1, boxes(caller).size)
+    assertTrue(caller.show, call.ty.args(1).isInstanceOf[nir.Type.RefKind])
+    assertTrue(caller.show, call.ty.args(2).isInstanceOf[nir.Type.RefKind])
   }
 
   @Test def unspecializedInOtherModes(): Unit =

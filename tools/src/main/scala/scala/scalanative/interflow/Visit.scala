@@ -129,7 +129,7 @@ private[interflow] trait Visit { self: Interflow =>
             // Recursive call from the duplicate that is being visited,
             // or a duplicate that was rejected
             case None if takesUnboxedArgs =>
-              visitDuplicate(name, boxedArgtys)
+              visitDuplicate(origname, boxedArgtys)
             case res =>
               res
           }
@@ -274,49 +274,69 @@ private[interflow] trait Visit { self: Interflow =>
   def isUnboxedArg(argty: nir.Type, origty: nir.Type): Boolean =
     unboxedArgClass(argty, origty).isDefined
 
-  /** Does the duplicate allocate a box of an argument passed by value on each
-   *  path through its body? A box needed only on some of the paths, e.g. to
-   *  report an error, is still worth to be passed by value.
+  /** Does the duplicate allocate a box of an argument passed by value? The
+   *  caller still holds the box and may allocate it later as well, a single
+   *  boxing would then yield two objects. The box has to be allocated once, by
+   *  the caller, also not to be allocated by each callee it is passed through.
    */
   private def allocatesUnboxedArgs(defn: nir.Defn.Define): Boolean =
     defn.name.sig.isDuplicate && {
+      val origname = originalName(defn.name)
       val nir.Inst.Label(_, params) = defn.insts.head: @unchecked
-      val origtys = argumentTypes(originalName(defn.name))
       val unboxed = params
-        .zip(origtys)
+        .zip(argumentTypes(origname))
         .collect {
           case (param, origty) if isUnboxedArg(param.ty, origty) => param.id
         }
         .toSet
-      def allocatesBox(inst: nir.Inst): Boolean = inst match {
+      unboxed.nonEmpty && !comparesBoxes(origname) && defn.insts.exists {
         case nir.Inst.Let(_, nir.Op.Box(_, nir.Val.Local(id, _)), _) =>
           unboxed.contains(id)
         case _ =>
           false
       }
-      unboxed.nonEmpty && defn.insts.exists(allocatesBox) && {
-        val cfg = nir.ControlFlow.Graph(defn.insts)
-        val visited = scala.collection.mutable.Set.empty[nir.Local]
-        // Is there a way out of the method not allocating the box?
-        def leaves(block: nir.ControlFlow.Block): Boolean =
-          visited.add(block.id) &&
-            !block.insts.exists(allocatesBox) &&
-            (block.succ.isEmpty || block.succ.exists(leaves))
-        !leaves(cfg.entry)
-      }
     }
 
-  /** The type of an argument in the signature of a duplicate: an exact class of
-   *  a virtual allocation, or a primitive type when the argument is a box that
-   *  was not allocated yet and can be passed by value.
+  /** The equality tests of `BoxesRunTime` allocate a box only to pass it to
+   *  `equals` of the other operand when that is not a box of a primitive, where
+   *  its identity does not matter.
    */
-  def duplicateArgumentType(value: nir.Val)(implicit state: State): nir.Type =
-    value match {
-      case UnboxedArg(_, primty) => primty
-      case VirtualRef(_, cls, _) => cls.ty
-      case DelayedRef(op)        => op.resty
-      case value                 => value.ty
+  private def comparesBoxes(name: nir.Global.Member): Boolean = {
+    val nir.Global.Top(owner) = name.owner
+    (owner == "scala.runtime.BoxesRunTime" ||
+      owner == "scala.runtime.BoxesRunTime$") &&
+      (name.sig.unmangled match {
+        case nir.Sig.Method(id, _, _) => id.startsWith("equals")
+        case _                        => false
+      })
+  }
+
+  /** The types of the arguments in the signature of a duplicate: an exact class
+   *  of a virtual allocation, or a primitive type when the argument is a box
+   *  that was not allocated yet and can be passed by value. A box the callee
+   *  could reach also through another argument has to stay the same object as
+   *  there.
+   */
+  def duplicateArgumentTypes(
+      values: Seq[nir.Val]
+  )(implicit state: State): Seq[nir.Type] = {
+    def shared(idx: Int, addr: Addr): Boolean = {
+      val others = values.patch(idx, Nil, 1)
+      others.exists(_.isInstanceOf[nir.Val.Virtual]) &&
+        state.heapClosure(others).contains(addr)
     }
+    values.zipWithIndex.map {
+      case (value @ nir.Val.Virtual(addr), idx) =>
+        value match {
+          case UnboxedArg(_, primty) if !shared(idx, addr) => primty
+          case VirtualRef(_, cls, _)                       => cls.ty
+          case DelayedRef(op)                              => op.resty
+          case _                                           => value.ty
+        }
+      case (value, _) =>
+        value.ty
+    }
+  }
 
   /** The value of a box that can be passed by value, and its type */
   object UnboxedArg {

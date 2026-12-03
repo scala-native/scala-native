@@ -196,6 +196,9 @@ private[interflow] trait Intrinsics { self: Interflow =>
       // Skipping the identity test spares the allocation of the box.
       case BoxesRunTimeEquals(equals2) if hasOriginal(equals2) =>
         rawArgs.map(eval).takeRight(2) match {
+          // The same box, also when it holds a NaN
+          case Seq(nir.Val.Virtual(l), nir.Val.Virtual(r)) if l == r =>
+            Some(nir.Val.True)
           case Seq(UnboxedArg(_, _), _) | Seq(_, UnboxedArg(_, _)) =>
             Some(
               eval(
