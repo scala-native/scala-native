@@ -141,14 +141,29 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
     super.onTermination(exception)
   }
 
+  private[lang] var compensateImmediately = false
+
   def beginBlocking(): scala.Boolean =
     if (state.get() != NotBlocking) false
-    else {
+    else if (compensateImmediately) {
+      state.set(Compensating)
+      compensate()
+      true
+    } else {
       blockedAtTick = CompensationMonitor.tick
       state.set(Blocking)
       CompensationMonitor.wakeup()
       true
     }
+
+  private def compensate(): Unit = {
+    var value = 0L
+    try value = getPool().beginCompensatedBlock()
+    finally {
+      compensationValue = value
+      state.set(Compensated)
+    }
+  }
 
   def endBlocking(): Unit =
     if (!state.compareAndSet(Blocking, NotBlocking)) {
@@ -165,14 +180,8 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
 
   private[lang] def compensateIfBlockedSince(tick: Int): scala.Boolean = {
     val current = state.get()
-    if (current == Blocking && blockedAtTick - tick <= 0 && state.compareAndSet(Blocking, Compensating)) {
-      var value = 0L
-      try value = getPool().beginCompensatedBlock()
-      finally {
-        compensationValue = value
-        state.set(Compensated)
-      }
-    }
+    if (current == Blocking && blockedAtTick - tick <= 0 && state.compareAndSet(Blocking, Compensating))
+      compensate()
     current != NotBlocking
   }
 }
