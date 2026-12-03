@@ -96,34 +96,38 @@ private[interflow] trait Visit { self: Interflow =>
           if (unboxedArgsDenied(origname)) boxed(argtys) else argtys
         )
         if (shallVisit(dup)) {
-          if (!isDone(dup)) {
-            visitMethod(dup)
-          }
           lazy val boxedArgtys = boxed(argumentTypes(dup))
           def takesUnboxedArgs =
             dup.sig.isDuplicate && boxedArgtys != argumentTypes(dup)
+          def reject(reason: String): Unit = {
+            log(s"rejected ${dup.show}: $reason")
+            dropDone(dup)
+          }
+          if (!isDone(dup)) {
+            visitMethod(dup)
+            // A duplicate is judged once, when its visit completes
+            maybeDone(dup).foreach { defn =>
+              // Passing a box by value pays off only if the callee does not
+              // need the object on every path. Otherwise the box would be
+              // allocated by each callee it is passed through instead of
+              // once by the caller.
+              if (allocatesUnboxedArgs(defn))
+                reject("allocates a box passed by value")
+              // A box passed by value saves an allocation, but each kind of
+              // an argument, a primitive or an object, needs its own
+              // duplicate of the method. It is not worth it for a method
+              // that grows big: the duplicates of it requested from now on
+              // take boxes as objects.
+              else if (defn.insts.size > optimizerConfig.maxCallerSize &&
+                  takesUnboxedArgs) {
+                denyUnboxedArgs(origname)
+                reject("too big to take a box by value")
+              }
+            }
+          }
           maybeDone(dup) match {
-            // Passing a box by value pays off only if the callee does not
-            // need the object on every path. Otherwise the box would be
-            // allocated by each callee it is passed through instead of once
-            // by the caller.
-            case Some(defn) if allocatesUnboxedArgs(defn) =>
-              log(s"rejected ${dup.show}: allocates a box passed by value")
-              dropDone(dup)
-              visitDuplicate(name, boxedArgtys)
-            // A box passed by value saves an allocation, but each kind of
-            // an argument, a primitive or an object, needs its own duplicate
-            // of the method. It is not worth it for a method that grows big:
-            // none of its duplicates takes boxes by value from now on.
-            case Some(defn)
-                if defn.insts.size > optimizerConfig.maxCallerSize &&
-                  takesUnboxedArgs =>
-              log(s"rejected ${dup.show}: too big to take a box by value")
-              dropDone(dup)
-              denyUnboxedArgs(origname)
-              visitDuplicate(name, boxedArgtys)
             // Recursive call from the duplicate that is being visited,
-            // or a duplicate that was rejected before
+            // or a duplicate that was rejected
             case None if takesUnboxedArgs =>
               visitDuplicate(name, boxedArgtys)
             case res =>
@@ -284,25 +288,22 @@ private[interflow] trait Visit { self: Interflow =>
           case (param, origty) if isUnboxedArg(param.ty, origty) => param.id
         }
         .toSet
-      unboxed.nonEmpty && defn.insts.exists(allocatesBoxOf(unboxed)) && {
+      def allocatesBox(inst: nir.Inst): Boolean = inst match {
+        case nir.Inst.Let(_, nir.Op.Box(_, nir.Val.Local(id, _)), _) =>
+          unboxed.contains(id)
+        case _ =>
+          false
+      }
+      unboxed.nonEmpty && defn.insts.exists(allocatesBox) && {
         val cfg = nir.ControlFlow.Graph(defn.insts)
         val visited = scala.collection.mutable.Set.empty[nir.Local]
         // Is there a way out of the method not allocating the box?
         def leaves(block: nir.ControlFlow.Block): Boolean =
           visited.add(block.id) &&
-            !block.insts.exists(allocatesBoxOf(unboxed)) &&
+            !block.insts.exists(allocatesBox) &&
             (block.succ.isEmpty || block.succ.exists(leaves))
         !leaves(cfg.entry)
       }
-    }
-
-  /** Does the instruction allocate a box of one of the given arguments? */
-  def allocatesBoxOf(args: Set[nir.Local])(inst: nir.Inst): Boolean =
-    inst match {
-      case nir.Inst.Let(_, nir.Op.Box(_, nir.Val.Local(id, _)), _) =>
-        args.contains(id)
-      case _ =>
-        false
     }
 
   /** The type of an argument in the signature of a duplicate: an exact class of

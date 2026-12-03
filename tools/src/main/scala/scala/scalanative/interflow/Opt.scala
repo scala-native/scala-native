@@ -55,9 +55,10 @@ private[interflow] trait Opt { self: Interflow =>
       val nir.Type.Function(_, origRetTy) = origdefn.ty
 
       // Compute opaque fresh locals for the arguments. Argument types
-      // are always a subtype of the original declared type, but in
-      // some cases they might not be obviously related, despite
-      // having the same concrete allocated class inhabitants.
+      // are always a subtype of the original declared type or a primitive
+      // type of a box passed by value, but in some cases they might not be
+      // obviously related, despite having the same concrete allocated
+      // class inhabitants.
       val args = argtys.zip(origtys).zip(origargs).map {
         case ((argty, origty), origarg) =>
           val ty =

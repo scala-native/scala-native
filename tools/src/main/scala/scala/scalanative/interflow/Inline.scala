@@ -105,12 +105,10 @@ private[interflow] trait Inline { self: Interflow =>
       // A parameter of a duplicate taking the box by value
       case UnboxedArg(prim, primty) if primty == ty =>
         prim
+      case _ if !Sub.is(valuety, ty) =>
+        combine(nir.Conv.Bitcast, ty, value)
       case _ =>
-        if (!Sub.is(valuety, ty)) {
-          combine(nir.Conv.Bitcast, ty, value)
-        } else {
-          value
-        }
+        value
     }
   }
 

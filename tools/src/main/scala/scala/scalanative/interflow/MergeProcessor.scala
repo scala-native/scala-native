@@ -106,19 +106,18 @@ private[interflow] final class MergeProcessor(
         }
         val phis =
           if (id == -1 && !doInline) {
-            values.map {
-              case param: nir.Val.Local =>
-                MergePhi(param, Seq.empty[(nir.Local, nir.Val)])
-              // A box passed by value, the parameter is the boxed value
-              case nir.Val.Virtual(addr) =>
-                state.derefVirtual(addr).values match {
-                  case Array(param: nir.Val.Local) =>
-                    MergePhi(param, Seq.empty[(nir.Local, nir.Val)])
-                  case _ =>
-                    unreachable
-                }
-              case _ =>
-                unreachable
+            values.map { value =>
+              val param = value match {
+                case param: nir.Val.Local => param
+                // A box passed by value, the parameter is the boxed value
+                case nir.Val.Virtual(addr) =>
+                  state.derefVirtual(addr).values match {
+                    case Array(param: nir.Val.Local) => param
+                    case _                           => unreachable
+                  }
+                case _ => unreachable
+              }
+              MergePhi(param, Seq.empty[(nir.Local, nir.Val)])
             }
           } else Seq.empty
 
@@ -331,18 +330,17 @@ private[interflow] final class MergeProcessor(
          * to the method and is needed only to report an error. The liveness
          * of locals decides then what has to be merged.
          */
-        def isBox(addr: Addr): Boolean = states.forall { state =>
-          state.deref(addr) match {
-            case VirtualInstance(BoxKind, _, _, _) => true
-            case _: EscapedInstance                => true
-            case _                                 => false
-          }
-        }
         def partiallyAllocatedBox(addr: Addr): Boolean =
-          states.forall(_.heap.contains(addr)) &&
+          // Most of the heap is not a box: checked first
+          states.forall { state =>
+            state.heap.get(addr) match {
+              case Some(VirtualInstance(BoxKind, _, _, _)) => true
+              case Some(_: EscapedInstance)                => true
+              case _                                       => false
+            }
+          } &&
             states.exists(_.hasEscaped(addr)) &&
-            states.exists(!_.hasEscaped(addr)) &&
-            isBox(addr)
+            states.exists(!_.hasEscaped(addr))
         var liveOnly = false
 
         def computeMerge(): Unit = {
