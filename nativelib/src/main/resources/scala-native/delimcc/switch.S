@@ -9,6 +9,11 @@
  * coroutine itself, which lives at the high end of its stack. Passes it to
  * scalanative_continuation_main, which never returns. The frame pointer is
  * null, so stack walks end here.
+ *
+ * It enters scalanative_continuation_main with a null return address, which
+ * also ends a DWARF walk (libunwind) at that frame. A return address into
+ * this function, which has no unwind info, made libunwind scan all of
+ * .eh_frame for it on every stack trace taken on a coroutine.
  */
 
 #if defined(__APPLE__)
@@ -28,15 +33,15 @@
 SYMBOL(scalanative_continuation_entry):
     hint  #36 /* bti j */
     mov   x0, sp
-    bl    SYMBOL(scalanative_continuation_main)
-    brk   #1
+    mov   x30, xzr
+    b     SYMBOL(scalanative_continuation_main)
 
 #elif defined(__x86_64__)
     .balign 16
 SYMBOL(scalanative_continuation_entry):
     movq  %rsp, %rdi
-    callq SYMBOL(scalanative_continuation_main)
-    ud2
+    pushq $0
+    jmp   SYMBOL(scalanative_continuation_main)
 
 #elif defined(__i386__)
     .balign 16
@@ -44,8 +49,8 @@ SYMBOL(scalanative_continuation_entry):
     movl  %esp, %eax
     subl  $12, %esp
     pushl %eax
-    calll SYMBOL(scalanative_continuation_main)
-    ud2
+    pushl $0
+    jmp   SYMBOL(scalanative_continuation_main)
 
 #elif defined(__arm__)
     .arm
@@ -63,8 +68,8 @@ scalanative_continuation_entry:
     .balign 4
 scalanative_continuation_entry:
     mv    a0, sp
-    call  scalanative_continuation_main
-    unimp
+    li    ra, 0
+    tail  scalanative_continuation_main
 
 #endif
 
