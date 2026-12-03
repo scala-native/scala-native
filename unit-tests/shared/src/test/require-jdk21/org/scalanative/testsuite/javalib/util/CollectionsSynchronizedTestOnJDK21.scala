@@ -51,7 +51,11 @@ class CollectionsSynchronizedTestOnJDK21 {
     assertEquals(Integer.valueOf(3), s.reversed().getFirst())
 
     val ss = Collections.synchronizedSortedSet[Integer](backing)
-    ss.reversed().removeIf(e => e == 1)
+    // JDK does not lock reversed views of synchronized SortedSets.
+    ss.reversed().removeIf { e =>
+      if (!Platform.executingInJVM) assertHolds(ss)
+      e == 1
+    }
     assertEquals(Integer.valueOf(2), ss.reversed().getLast())
   }
 
