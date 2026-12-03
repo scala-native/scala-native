@@ -1,4 +1,4 @@
-package scala.scalanative.javalib.io
+package scala.scalanative.windows
 
 import java.io.IOException
 import java.nio.charset.{CodingErrorAction, StandardCharsets}
@@ -8,7 +8,6 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ConsoleApi._
 import scala.scalanative.windows.HandleApi.Handle
-import scala.scalanative.windows.{DWord, ErrorCodes, ErrorHandlingApi}
 
 /** Writes UTF-8 encoded bytes to a Windows console as UTF-16, so that the
  *  output does not depend on the console code page. Sequences split between
