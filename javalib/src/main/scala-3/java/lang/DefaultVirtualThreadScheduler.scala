@@ -185,9 +185,12 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
 
   private[lang] def compensateIfBlockedSince(tick: Int): scala.Boolean = {
     val current = state.get()
+    // Claim the state before reading `blockedAtTick`, so it belongs to the claimed block.
     // On failure the carrier stays `Blocking`, so the next scan retries.
-    if (current == Blocking && blockedAtTick - tick <= 0 && state.compareAndSet(Blocking, Compensating))
-      compensate(onFailure = Blocking)
+    if (current == Blocking && state.compareAndSet(Blocking, Compensating)) {
+      if (blockedAtTick - tick <= 0) compensate(onFailure = Blocking)
+      else state.set(Blocking)
+    }
     current == Blocking || current == Compensating
   }
 }
