@@ -8,12 +8,8 @@
  * The first switch to a coroutine jumps here with the stack pointer at the
  * coroutine itself, which lives at the high end of its stack. Passes it to
  * scalanative_continuation_main, which never returns. The frame pointer is
- * null, so stack walks end here.
- *
- * It enters scalanative_continuation_main with a null return address, which
- * also ends a DWARF walk (libunwind) at that frame. A return address into
- * this function, which has no unwind info, made libunwind scan all of
- * .eh_frame for it on every stack trace taken on a coroutine.
+ * null, so stack walks end here. So does the null return address: this code
+ * has no unwind info, and libunwind scans all of .eh_frame for one it misses.
  */
 
 #if defined(__APPLE__)

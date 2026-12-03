@@ -948,7 +948,6 @@ object Build {
       .settings(
         commonSettings,
         noPublishSettings,
-        // Virtual thread benchmarks need the JDK 21+ API
         noJavaReleaseSettings(Compile),
         // Built against the published runtime, use the local one instead
         libraryDependencies += ("io.github.wojciechmazur" %% "microbench" % "1.0.1")
