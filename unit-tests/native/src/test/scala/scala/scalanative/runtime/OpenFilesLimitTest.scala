@@ -5,7 +5,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.posix.stdlib.{setenv, unsetenv}
+import scala.scalanative.posix.stdlib.{getenv, setenv, unsetenv}
 import scala.scalanative.posix.sys.resource._
 import scala.scalanative.posix.sys.resourceOps._
 import scala.scalanative.unsafe._
@@ -70,10 +70,11 @@ class OpenFilesLimitTest {
   @Test def optOutKeepsSoftLimit(): Unit =
     if (!LinktimeInfo.isWindows) {
       val name = c"SCALANATIVE_NO_MAX_FD_LIMIT"
-      assertEquals(0, setenv(name, c"1", 1))
+      val inherited = getenv(name) != null
+      if (!inherited) assertEquals(0, setenv(name, c"1", 0))
       try {
         val (soft, _) = withLoweredLimit(OpenFilesLimitExterns.raiseOnStartup())
         assertEquals(lowered, soft)
-      } finally unsetenv(name)
+      } finally if (!inherited) unsetenv(name)
     }
 }
