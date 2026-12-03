@@ -998,6 +998,8 @@ object VirtualThread {
   private def ensureContinuationsLoaded(): Unit =
     if (!continuationsLoaded) {
       Continuations.boundary[Unit](())
+      // Only programs that run a virtual thread link the IO poller.
+      Proxy.installBuiltinIOPoller()
       continuationsLoaded = true
     }
 
