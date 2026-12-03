@@ -42,8 +42,9 @@ def runBinary(binary: String, optOut: Boolean): (Long, Long) = {
   if (exitCode != 0)
     throw new RuntimeException(s"Exit code $exitCode:\n$output")
   def parse(v: String) = if (v == "unlimited") Long.MaxValue else v.toLong
+  val Limits = """soft=(\S+) hard=(\S+)""".r
   output.trim match {
-    case s"soft=$soft hard=$hard" => (parse(soft), parse(hard))
+    case Limits(soft, hard) => (parse(soft), parse(hard))
     case other => throw new RuntimeException(s"Unexpected output: $other")
   }
 }
