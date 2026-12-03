@@ -80,13 +80,13 @@ class ValidatorTest {
 
   @Test def nonWindowsOr64BitTargetsAreKept(): Unit = {
     for {
-      (configured, detected) <- Seq(
+      (configured, detected) <- Seq[(Option[String], String)](
         None -> "x86_64-pc-windows-msvc",
         None -> "aarch64-pc-windows-msvc",
         None -> "i686-unknown-linux-gnu",
         Some("x86_64-pc-windows-msvc") -> "i686-pc-windows-msvc"
       )
-      host <- Seq(None, Some("x86_64"))
+      host <- Seq[Option[String]](None, Some("x86_64"))
     } assertEquals(Right(None), windowsTargetTriple(configured, detected, host))
   }
 
@@ -111,7 +111,7 @@ class ValidatorTest {
 
   @Test def unsupported32BitWindowsTargetFails(): Unit = {
     for {
-      (configured, host) <- Seq(
+      (configured, host) <- Seq[(Option[String], Option[String])](
         Some("i686-pc-windows-msvc") -> Some("x86_64"),
         None -> Some("i386"),
         None -> None
