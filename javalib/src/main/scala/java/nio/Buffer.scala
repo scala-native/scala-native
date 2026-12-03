@@ -116,11 +116,11 @@ abstract class Buffer private[nio] (
   // Extended API
   final def hasPointer(): Boolean = _rawDataPointer != null && !isReadOnly()
 
+  /** Pointer to the first element of this buffer, slice offset included. */
   final def pointer(): unsafe.Ptr[Byte] = {
-    val ptr = _rawDataPointer
-    if (ptr == null || isReadOnly())
+    if (_rawDataPointer == null || isReadOnly())
       throw new UnsupportedOperationException
-    ptr
+    address
   }
 
   /* Generic access to methods declared in subclasses.
