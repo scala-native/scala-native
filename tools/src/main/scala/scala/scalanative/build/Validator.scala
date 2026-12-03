@@ -26,8 +26,8 @@ private[build] object Validator {
     if (!Files.exists(c.clang)) config
     else
       windowsTargetTriple(
-        configured = c.targetTriple,
-        detected = Discover.targetTriple(c),
+        triple = c.targetTriple.getOrElse(Discover.targetTriple(c)),
+        configured = c.targetTriple.isDefined,
         hostArch = if (Platform.isWindows) Some(Platform.hostArch) else None
       ) match {
         case Right(None)         => config
@@ -50,17 +50,16 @@ private[build] object Validator {
    *    a target triple override, or an error message
    */
   private[build] def windowsTargetTriple(
-      configured: Option[String],
-      detected: => String,
+      triple: String,
+      configured: Boolean,
       hostArch: Option[String]
   ): Either[String, Option[String]] = {
     import TargetTriple.{Arch, OS}
-    val triple = configured.getOrElse(detected)
     val parsed = TargetTriple.parse(triple)
     if (parsed.os != OS.Win32 || parsed.arch != Arch.x86) Right(None)
     else
       hostArch match {
-        case Some(arch @ (Arch.x86_64 | Arch.aarch64)) if configured.isEmpty =>
+        case Some(arch @ (Arch.x86_64 | Arch.aarch64)) if !configured =>
           Right(Some(arch + triple.dropWhile(_ != '-')))
         case _ =>
           Left(
