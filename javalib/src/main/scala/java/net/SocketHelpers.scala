@@ -155,7 +155,7 @@ object SocketHelpers {
   // Return text translation of getaddrinfo (gai) error code.
   private[net] def getGaiErrorMessage(gaiErrorCode: CInt): String = {
     if (isWindows) {
-      "getAddrInfo error code: ${gaiErrorCode}"
+      s"getaddrinfo error code: ${gaiErrorCode}"
     } else {
       fromCString(gai_strerror(gaiErrorCode))
     }

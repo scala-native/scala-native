@@ -24,6 +24,7 @@ import scala.scalanative.posix.sys.socket._
 import scala.scalanative.posix.unistd
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
+import scala.scalanative.windows.WinSocketApiOps
 
 /* Design note:
  *    Much of java.net, both in JVM and Scala Native defines or assumes
@@ -196,6 +197,7 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
 }
 
 object InetAddress {
+  if (LinktimeInfo.isWindows) WinSocketApiOps.init()
 
   // cached host values are discarded after this amount of time (seconds)
   private val HostTimeout: Int =
@@ -544,10 +546,10 @@ object InetAddress {
         val lookupRequired =
           Character.isDigit(leadingCh) || "ABCDEF".contains(leadingCh)
 
-        if (!lookupRequired) {
-          false
-        } else if (host.contains(":")) {
+        if (host.contains(":")) {
           true
+        } else if (!lookupRequired) {
+          false
         } else {
           InetAddress.getByNumericName(host).isDefined
         }
