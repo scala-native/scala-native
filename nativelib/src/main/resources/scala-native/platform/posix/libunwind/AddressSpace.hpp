@@ -56,6 +56,8 @@ char *getFuncNameFromTBTable(uintptr_t pc, uint16_t &NameLen,
 #endif
 
 #ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
 
   struct dyld_unwind_sections
   {
@@ -505,12 +507,63 @@ static int findUnwindSectionsByPhdr(struct dl_phdr_info *pinfo,
 
 #endif  // defined(_LIBUNWIND_USE_DL_ITERATE_PHDR)
 
+#ifdef __APPLE__
+// _dyld_find_unwind_sections searches the images and their load commands on
+// every call. Each thread caches the image of the last lookup until dyld
+// unloads any image.
+inline unsigned *dyldUnloadGeneration() {
+  static unsigned generation;
+  return &generation;
+}
+
+inline void onDyldImageRemoved(const struct mach_header *, intptr_t) {
+  __atomic_fetch_add(dyldUnloadGeneration(), 1, __ATOMIC_RELAXED);
+}
+
+inline void watchDyldUnloads() {
+  static int registered;
+  if (!__atomic_load_n(&registered, __ATOMIC_RELAXED) &&
+      !__atomic_exchange_n(&registered, 1, __ATOMIC_RELAXED))
+    _dyld_register_func_for_remove_image(onDyldImageRemoved);
+}
+
+inline bool findDyldUnwindSectionsCached(uintptr_t pc,
+                                         dyld_unwind_sections *out) {
+  static __thread struct {
+    uintptr_t textEnd;
+    unsigned generation;
+    dyld_unwind_sections sections;
+  } cache;
+  unsigned generation =
+      __atomic_load_n(dyldUnloadGeneration(), __ATOMIC_RELAXED);
+  uintptr_t textStart = (uintptr_t)cache.sections.mh;
+  if (generation == cache.generation && pc >= textStart && pc < cache.textEnd) {
+    *out = cache.sections;
+    return true;
+  }
+  watchDyldUnloads();
+  if (!_dyld_find_unwind_sections((void *)pc, out))
+    return false;
+  // __TEXT starts at the mach header.
+  unsigned long textSize = 0;
+#if __LP64__
+  getsegmentdata((const struct mach_header_64 *)out->mh, SEG_TEXT, &textSize);
+#else
+  getsegmentdata(out->mh, SEG_TEXT, &textSize);
+#endif
+  cache.textEnd = (uintptr_t)out->mh + textSize;
+  cache.generation = generation;
+  cache.sections = *out;
+  return true;
+}
+#endif
+
 template <typename R>
 inline bool LocalAddressSpace::findUnwindSections(
     typename R::link_hardened_reg_arg_t targetAddr, UnwindInfoSections &info) {
 #ifdef __APPLE__
   dyld_unwind_sections dyldInfo;
-  if (_dyld_find_unwind_sections((void *)targetAddr, &dyldInfo)) {
+  if (findDyldUnwindSectionsCached((uintptr_t)targetAddr, &dyldInfo)) {
     info.dso_base                      = (uintptr_t)dyldInfo.mh;
  #if defined(_LIBUNWIND_SUPPORT_DWARF_UNWIND)
     info.dwarf_section                 = (uintptr_t)dyldInfo.dwarf_section;
