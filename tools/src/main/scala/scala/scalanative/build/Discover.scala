@@ -347,6 +347,22 @@ object Discover {
         }
       }
 
+    /** Compact unwind info for functions with a personality other than C++'s or
+     *  Objective-C's, which LLVM otherwise gives DWARF unwind info on Apple
+     *  platforms. Clang 17 added the flag.
+     */
+    def compactUnwindNonCanonical(implicit
+        config: NativeConfig
+    ): FeatureSupport =
+      cache("compact-unwind-non-canonical") { _ =>
+        try {
+          if (clangInfo.majorVersion < 17) Unavailable
+          else EnabledWithFlag("-femit-compact-unwind-non-canonical")
+        } catch {
+          case ex: Exception => Unavailable
+        }
+      }
+
     sealed trait FeatureSupport {
       def isAvailable: Boolean = this match {
         case Unavailable => false

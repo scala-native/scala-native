@@ -5,6 +5,7 @@ import scala.scalanative.build.{Config, Discover, TargetTriple}
 private[scalanative] case class PlatformInfo(
     targetTriple: Option[String],
     targetsWindows: Boolean,
+    targetsApple: Boolean,
     is32Bit: Boolean,
     isMultithreadingEnabled: Boolean,
     useOpaquePointers: Boolean,
@@ -19,6 +20,7 @@ private[scalanative] object PlatformInfo {
   def apply(config: Config): PlatformInfo = PlatformInfo(
     targetTriple = config.compilerConfig.targetTriple,
     targetsWindows = config.targetsWindows,
+    targetsApple = config.targetsApple,
     is32Bit = config.compilerConfig.is32BitPlatform,
     isMultithreadingEnabled = config.compilerConfig.multithreadingSupport,
     useOpaquePointers =

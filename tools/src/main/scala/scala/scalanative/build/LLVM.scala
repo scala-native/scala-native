@@ -90,6 +90,12 @@ private[scalanative] object LLVM {
     }
     val platformFlags = {
       if (config.targetsMsys) msysExtras
+      else if (config.targetsApple && isLl)
+        Discover.features
+          .compactUnwindNonCanonical(config.compilerConfig)
+          .requiredFlag
+          .toSeq
+          .flatMap(Seq("-Xclang", _))
       else Nil
     }
 
