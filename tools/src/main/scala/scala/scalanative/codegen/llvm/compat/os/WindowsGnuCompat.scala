@@ -35,7 +35,8 @@ private[codegen] class WindowsGnuCompat(codegen: AbstractCodeGen)
     ()
 
   def genLandingPad(
-      unwind: nir.Next.Unwind
+      unwind: nir.Next.Unwind,
+      cleanup: Boolean
   )(implicit
       fresh: nir.Fresh,
       pos: nir.SourcePosition,
