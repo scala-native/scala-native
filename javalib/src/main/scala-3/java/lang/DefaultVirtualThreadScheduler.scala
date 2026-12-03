@@ -147,7 +147,12 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
     if (state.get() != NotBlocking) false
     else if (compensateImmediately) {
       state.set(Compensating)
-      compensate()
+      try compensate()
+      catch {
+        case ex: Throwable =>
+          state.set(NotBlocking)
+          throw ex
+      }
       true
     } else {
       blockedAtTick = CompensationMonitor.tick
@@ -182,7 +187,7 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
     val current = state.get()
     if (current == Blocking && blockedAtTick - tick <= 0 && state.compareAndSet(Blocking, Compensating))
       compensate()
-    current != NotBlocking
+    current == Blocking || current == Compensating
   }
 }
 
