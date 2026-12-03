@@ -92,6 +92,9 @@ class VirtualThreadBlockingExternTest {
           carrier
         }
       )
+      val blockMillis = 3000
+      val entering = new CountDownLatch(1)
+      val other = new CountDownLatch(1)
       def resize(delta: Int): Unit = pool.synchronized {
         pool.setCorePoolSize(pool.getCorePoolSize() + delta)
       }
@@ -105,6 +108,7 @@ class VirtualThreadBlockingExternTest {
           throw new UnsupportedOperationException()
         override def beginCarrierCompensatedBlock(carrier: Thread): Boolean = {
           resize(1)
+          entering.countDown()
           true
         }
         override def endCarrierCompensatedBlock(
@@ -114,21 +118,18 @@ class VirtualThreadBlockingExternTest {
           if (attempted) resize(-1)
       }
 
-      val blockMillis = 3000
-      val entering = new CountDownLatch(1)
-      val other = new CountDownLatch(1)
       try {
         val (blocker, runner) = withScheduler(scheduler) {
-          val blocker = Thread.ofVirtual().unstarted { () =>
-            entering.countDown()
-            sleepInSelect(blockMillis)
-          }
+          val blocker =
+            Thread.ofVirtual().unstarted(() => sleepInSelect(blockMillis))
           val runner = Thread.ofVirtual().unstarted(() => other.countDown())
           (blocker, runner)
         }
         blocker.start()
-        assertTrue(entering.await(10, TimeUnit.SECONDS))
-        Thread.sleep(100)
+        assertTrue(
+          "blockers did not start",
+          entering.await(10, TimeUnit.SECONDS)
+        )
         runner.start()
         assertTrue(
           "a virtual thread was starved by another one blocked in select",
@@ -151,12 +152,16 @@ class VirtualThreadBlockingExternTest {
           sleepInSelect(blockMillis)
         }
       }
-      assertTrue(entering.await(10, TimeUnit.SECONDS))
+      assertTrue("blockers did not start", entering.await(10, TimeUnit.SECONDS))
       Thread.sleep(100)
       Thread.ofVirtual().start(() => other.countDown())
       assertTrue(
         "a virtual thread was starved by others blocked in select",
         other.await(blockMillis / 3, TimeUnit.MILLISECONDS)
+      )
+      assertTrue(
+        "blockers left select before the probe ran",
+        blockers.forall(_.isAlive())
       )
       blockers.foreach(_.join(blockMillis * 3))
       assertFalse(blockers.exists(_.isAlive()))
