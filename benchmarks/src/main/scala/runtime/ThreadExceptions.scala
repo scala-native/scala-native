@@ -5,9 +5,9 @@ import java.util.concurrent.TimeUnit
 import microbench.*
 
 /** Creating exceptions, which captures a stack trace, on the benchmark thread
- *  and on a virtual thread (#5474). Each operation creates `ThreadExceptions.Batch`
- *  of them, so starting and joining the virtual thread hardly counts; divide
- *  by it for the cost of one.
+ *  and on a virtual thread (#5474). Each operation creates
+ *  `ThreadExceptions.Batch` of them, so starting and joining the virtual thread
+ *  hardly counts; divide by it for the cost of one.
  */
 @State(Scope.Thread)
 @BenchmarkMode(Array(Mode.AverageTime))
