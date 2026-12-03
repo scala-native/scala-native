@@ -10,32 +10,34 @@ diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/
  
    struct dyld_unwind_sections
    {
-@@ -505,12 +507,81 @@ static int findUnwindSectionsByPhdr(struct dl_phdr_info *pinfo,
+@@ -505,12 +507,83 @@ static int findUnwindSectionsByPhdr(struct dl_phdr_info *pinfo,
  
  #endif  // defined(_LIBUNWIND_USE_DL_ITERATE_PHDR)
  
 +#ifdef __APPLE__
 +// _dyld_find_unwind_sections searches the images and their load commands on
 +// every call. Each thread caches the image of the last lookup until dyld
-+// unloads any image.
-+inline unsigned *dyldUnloadGeneration() {
++// adds or removes any image. A lookup made while an image is being removed can
++// still cache it; the image that later reuses its addresses is an add.
++inline unsigned *dyldImagesGeneration() {
 +  static unsigned generation;
 +  return &generation;
 +}
 +
-+inline void onDyldImageRemoved(const struct mach_header *, intptr_t) {
-+  __atomic_fetch_add(dyldUnloadGeneration(), 1, __ATOMIC_RELAXED);
++inline void onDyldImagesChanged(const struct mach_header *, intptr_t) {
++  __atomic_fetch_add(dyldImagesGeneration(), 1, __ATOMIC_RELAXED);
 +}
 +
-+// Unloads before the callback is in place go unseen, so cache only after.
-+inline bool watchingDyldUnloads() {
++// Changes before the callbacks are in place go unseen, so cache only after.
++inline bool watchingDyldImages() {
 +  enum { Unwatched, Registering, Watching };
 +  static int state;
 +  int seen = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
 +  if (seen == Unwatched &&
 +      __atomic_compare_exchange_n(&state, &seen, Registering, false,
 +                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-+    _dyld_register_func_for_remove_image(onDyldImageRemoved);
++    _dyld_register_func_for_add_image(onDyldImagesChanged);
++    _dyld_register_func_for_remove_image(onDyldImagesChanged);
 +    __atomic_store_n(&state, Watching, __ATOMIC_RELEASE);
 +    return true;
 +  }
@@ -57,11 +59,11 @@ diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/
 +
 +  bool found = true;
 +  unsigned generation =
-+      __atomic_load_n(dyldUnloadGeneration(), __ATOMIC_ACQUIRE);
++      __atomic_load_n(dyldImagesGeneration(), __ATOMIC_ACQUIRE);
 +  uintptr_t textStart = (uintptr_t)cache.sections.mh;
 +  if (generation == cache.generation && pc >= textStart && pc < cache.textEnd) {
 +    *out = cache.sections;
-+  } else if (!watchingDyldUnloads()) {
++  } else if (!watchingDyldImages()) {
 +    found = _dyld_find_unwind_sections((void *)pc, out);
 +  } else if ((found = _dyld_find_unwind_sections((void *)pc, out))) {
 +    // __TEXT starts at the mach header.
