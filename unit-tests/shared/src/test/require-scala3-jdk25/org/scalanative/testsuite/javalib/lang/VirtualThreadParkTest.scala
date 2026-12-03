@@ -262,6 +262,7 @@ class VirtualThreadParkTest {
     val allDone = new CountDownLatch(count)
     val threads = new Array[Thread](count)
 
+    val spawnStart = System.nanoTime()
     for (i <- 0 until count) {
       threads(i) = Thread.ofVirtual().start { () =>
         allParked.countDown()
@@ -270,16 +271,51 @@ class VirtualThreadParkTest {
       }
     }
 
-    assertTrue(
-      "all threads should park",
-      allParked.await(Timeout, TimeUnit.MILLISECONDS)
-    )
+    val spawnMillis =
+      TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - spawnStart)
+    if (!allParked.await(Timeout, TimeUnit.MILLISECONDS)) {
+      val stall = describeStall(threads, allParked, "parked")
+      for (t <- threads) LockSupport.unpark(t)
+      fail(
+        s"all threads should park; starting them took ${spawnMillis}ms; $stall"
+      )
+    }
     Thread.sleep(100)
     for (t <- threads) LockSupport.unpark(t)
-    assertTrue(
-      "all threads should resume after unpark",
-      allDone.await(Timeout, TimeUnit.MILLISECONDS)
-    )
+    if (!allDone.await(Timeout, TimeUnit.MILLISECONDS))
+      fail(
+        s"all threads should resume after unpark; ${describeStall(threads, allDone, "resumed")}"
+      )
     for (t <- threads) t.join(Timeout)
+  }
+
+  /** Watches a missed deadline for a while longer: a count that keeps dropping
+   *  means the threads were slow, one that stays put means they were stranded.
+   */
+  private def describeStall(
+      threads: Array[Thread],
+      remaining: CountDownLatch,
+      what: String
+  ): String = {
+    val samples = new StringBuilder
+    val start = System.nanoTime()
+    var done = false
+    var i = 0
+    while (!done && i < 50) { // up to 25s
+      samples.append(' ').append(remaining.getCount)
+      done = remaining.await(500, TimeUnit.MILLISECONDS)
+      i += 1
+    }
+    val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+    val states = threads
+      .filter(_.isAlive)
+      .groupBy(_.getState)
+      .map { case (state, ts) => s"$state=${ts.length}" }
+      .mkString(", ")
+    val outcome =
+      if (done) s"all $what ${elapsed}ms after the deadline"
+      else
+        s"${remaining.getCount} still not $what ${elapsed}ms after the deadline"
+    s"$outcome; remaining every 500ms:$samples; alive threads: [$states]"
   }
 }
