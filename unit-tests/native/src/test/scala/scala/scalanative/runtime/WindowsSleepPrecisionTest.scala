@@ -23,7 +23,7 @@ class WindowsSleepPrecisionTest {
   private def assertPrecise(name: String, minimumNanos: Long)(
       wait: => Unit
   ): Unit = {
-    val samples = Array.fill(Samples) {
+    val samples = scala.Array.fill(Samples) {
       val start = System.nanoTime()
       wait
       val elapsed = System.nanoTime() - start
