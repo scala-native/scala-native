@@ -43,6 +43,18 @@ class CollectionsSynchronizedTestOnJDK21 {
     assertEquals(Integer.valueOf(9), l.getLast())
   }
 
+  @Test def setReversedHoldsMutex(): Unit = {
+    val backing = new TreeSet[Integer]
+    for (i <- 0 until 4) backing.add(i)
+    val s = Collections.synchronizedNavigableSet[Integer](backing)
+    s.reversed().removeIf { e => assertHolds(s); e == 0 }
+    assertEquals(Integer.valueOf(3), s.reversed().getFirst())
+
+    val ss = Collections.synchronizedSortedSet[Integer](backing)
+    ss.reversed().removeIf(e => e == 1)
+    assertEquals(Integer.valueOf(2), ss.reversed().getLast())
+  }
+
   @Test def sequencedMapViewsHoldMutex(): Unit = {
     val m = Collections.synchronizedNavigableMap[Integer, Integer](intMap(4))
     m.sequencedKeySet().forEach(_ => assertHolds(m))

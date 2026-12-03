@@ -981,6 +981,10 @@ object Collections {
     def comparator(): Comparator[_ >: E] =
       mutex.synchronized(inner.comparator())
 
+    override def reversed(): SortedSet[E] = mutex.synchronized {
+      new SynchronizedSortedSet[E, SortedSet[E]](inner.reversed(), mutex)
+    }
+
     def first(): E = mutex.synchronized(inner.first())
 
     def last(): E = mutex.synchronized(inner.last())
@@ -1055,6 +1059,9 @@ object Collections {
 
     def descendingSet(): NavigableSet[E] =
       mutex.synchronized(wrap(inner.descendingSet()))
+
+    override def reversed(): NavigableSet[E] =
+      mutex.synchronized(wrap(inner.reversed()))
 
     override def subSet(fromElement: E, toElement: E): SortedSet[E] =
       subSet(fromElement, true, toElement, false)
