@@ -248,18 +248,28 @@ object VirtualThreadCarrier {
       while (true) {
         try {
           if (scan()) idle = 0 else idle += 1
-          if (idle < IdleTicks) LockSupport.parkNanos(TickNanos)
-          else {
+          if (idle >= IdleTicks) {
             parked = true
             if (!scan()) LockSupport.park()
             parked = false
             idle = 0
           }
+          waitTick()
         } catch {
           case _: Throwable =>
             parked = false
-            LockSupport.parkNanos(TickNanos)
+            waitTick()
         }
+      }
+    }
+
+    /** Waits a full tick: a stale unpark permit or a spurious wakeup must not shorten it. */
+    private def waitTick(): Unit = {
+      val deadline = System.nanoTime() + TickNanos
+      var remaining = TickNanos
+      while (remaining > 0) {
+        LockSupport.parkNanos(remaining)
+        remaining = deadline - System.nanoTime()
       }
     }
   }
