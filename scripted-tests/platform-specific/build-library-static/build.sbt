@@ -55,7 +55,7 @@ def compileAndTest(
     outFile: File
 ): Unit = {
   val platformLibs =
-    if (PlatformInfo.isWindows) Seq("advapi32", "userenv", "dbghelp")
+    if (PlatformInfo.isWindows) Seq("advapi32", "userenv")
     else Seq("pthread", "dl")
   val cmd: Seq[String] =
     Seq(

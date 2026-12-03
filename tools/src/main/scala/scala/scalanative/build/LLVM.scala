@@ -288,9 +288,8 @@ private[scalanative] object LLVM {
       // We need extra linking dependencies for:
       // * libdl for our vendored libunwind implementation.
       // * libpthread for process APIs and parallel garbage collection.
-      // * dbghelp for Windows symbol/line lookup (embedded DWARF is primary when it matches)
       val platformsLinks =
-        if (config.targetsWindows) Seq("dbghelp")
+        if (config.targetsWindows) Nil
         else if (config.targetsOpenBSD) Seq("pthread")
         else if (config.targetsNetBSD) Seq("pthread", "m")
         else Seq("pthread", "dl", "m")
@@ -484,16 +483,15 @@ private[scalanative] object LLVM {
     if (config.isDebuggerBuild) Seq("-mllvm", "-use-unknown-locations=Disable")
     else Nil
 
-  /** DWARF debug sections embedded in the binary (PE or ELF), used by stack
-   *  traces.
+  /** Debug info used by stack traces: embedded DWARF (PE or ELF) when
+   *  source-level debugging is enabled, otherwise a PDB in Windows debug mode.
    */
   private def sourceLevelDebugFlags(implicit config: Config): Seq[String] =
     if (config.compilerConfig.sourceLevelDebuggingConfig.enabled) {
       // newer LLVM defaults to DWARFv5 on some targets; runtime supports only v4 for now
       Seq("-gdwarf-4")
-    } else if (config.targetsWindows) {
-      // CodeView/PDB symbols are needed for DbgHelp stack traces even when
-      // source-level debugging (and embedded DWARF) is disabled.
+    } else if (config.targetsWindows && config.mode == Mode.debug) {
+      // PE has no symbol table, DbgHelp stack traces need a PDB
       Seq("-g")
     } else Nil
 

@@ -47,3 +47,27 @@ runStackTraceTest := {
   }
   log.info("Stack trace test passed!")
 }
+
+// Windows: binaries must not import dbghelp.dll (it is loaded at runtime) and
+// a PDB is emitted only when debug symbols are wanted.
+lazy val checkWindowsDebugArtifacts =
+  taskKey[Unit]("Check dbghelp import and PDB presence on Windows")
+checkWindowsDebugArtifacts := {
+  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+  val config = nativeConfig.value
+  val bin = nativeExecutable((Compile / nativeLink).value)
+  val isWindows = sys.props("os.name").toLowerCase.contains("windows")
+  if (isWindows) {
+    // Import names are ASCII, the runtime's LoadLibraryW argument is UTF-16
+    val content =
+      new String(java.nio.file.Files.readAllBytes(bin.toPath), "ISO-8859-1")
+    assert(
+      !content.toLowerCase.contains("dbghelp.dll"),
+      s"$bin imports dbghelp.dll"
+    )
+    val expectPdb = config.mode == scala.scalanative.build.Mode.debug ||
+      config.sourceLevelDebuggingConfig.enabled
+    val hasPdb = content.contains(".pdb")
+    assert(hasPdb == expectPdb, s"Expected PDB: $expectPdb, found: $hasPdb")
+  }
+}

@@ -10,15 +10,14 @@ import scala.scalanative.meta.LinktimeInfo
  *
  *  Symbol resolution varies by configuration:
  *    - With source-level debugging: DWARF-based symbol lookup
- *    - Without source-level debugging: dladdr (POSIX); Windows has no fallback
+ *    - Without source-level debugging: dladdr (POSIX); DbgHelp and the PDB
+ *      emitted in debug mode (Windows)
  *
  *  In debug mode: all methods should be present in stack trace In release mode:
  *  LLVM may inline functions, so only key methods are required
  *
- *  Note: On Windows in release mode without debug symbols, mangled symbol names
- *  are not preserved in the executable. Only C-level names like "main" are
- *  available, so we can only verify that stack traces are captured, not that
- *  they contain properly resolved Scala method names.
+ *  Note: On Windows in release mode without debug symbols no PDB is emitted, so
+ *  frames are named after their module and offset, e.g. `app+0x1a2b`.
  */
 object Main {
   // Windows in release mode without source-level debugging has limited symbol info
@@ -78,11 +77,10 @@ object Main {
         stacktrace.nonEmpty,
         "Expected non-empty stack trace"
       )
-      // Should at least have some frames with "main" method name
-      val hasMainFrames = stacktrace.exists(_.getMethodName == "main")
       assert(
-        hasMainFrames,
-        s"Expected at least 'main' in stack trace, got:\n${stacktrace.map(e => s"  ${e.getClassName}.${e.getMethodName}").mkString("\n")}"
+        stacktrace.forall(_.getMethodName.nonEmpty) &&
+          stacktrace.exists(_.getMethodName.contains("+0x")),
+        s"Expected module+offset frames, got:\n${stacktrace.map(e => s"  ${e.getClassName}.${e.getMethodName}").mkString("\n")}"
       )
     } else {
       // Key test: Verify that frames with "Main" class have proper resolution

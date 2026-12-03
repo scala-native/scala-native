@@ -4,6 +4,7 @@
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.debug)
 > clean
 > runStackTraceTest
+> checkWindowsDebugArtifacts
 
 # Test 2: Debug mode with source-level debugging (DWARF-based symbol lookup)
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.enableAll).withMode(scala.scalanative.build.Mode.debug)
@@ -14,6 +15,7 @@
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.releaseFast)
 > clean
 > runStackTraceTest
+> checkWindowsDebugArtifacts
 
 # Test 4: Release-fast mode with symbols
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.enableAll).withMode(scala.scalanative.build.Mode.releaseFast)
