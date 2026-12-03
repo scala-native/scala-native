@@ -17,25 +17,27 @@ private[build] object Validator {
   def validate(config: Config): Config =
     (validateMainClass(_))
       .andThen(validateClasspath)
-      .andThen(validateCompileConfig)
       .andThen(validateWindowsTarget)
+      .andThen(validateCompileConfig)
       .apply(config)
 
   private def validateWindowsTarget(config: Config): Config = {
     val c = config.compilerConfig
-    windowsTargetTriple(
-      configured = c.targetTriple,
-      detected = Discover.targetTriple(c.clang),
-      hostArch = if (Platform.isWindows) Some(Platform.hostArch) else None
-    ) match {
-      case Right(None)         => config
-      case Right(Some(triple)) =>
-        config.logger.info(
-          s"clang '${c.clang}' targets 32-bit Windows by default, using target triple '$triple' instead"
-        )
-        config.withCompilerConfig(_.withTargetTriple(triple))
-      case Left(msg) => throw new BuildException(msg)
-    }
+    if (!Files.exists(c.clang)) config
+    else
+      windowsTargetTriple(
+        configured = c.targetTriple,
+        detected = Discover.targetTriple(c),
+        hostArch = if (Platform.isWindows) Some(Platform.hostArch) else None
+      ) match {
+        case Right(None)         => config
+        case Right(Some(triple)) =>
+          config.logger.info(
+            s"clang '${c.clang}' targets 32-bit Windows by default, using target triple '$triple' instead"
+          )
+          config.withCompilerConfig(_.withTargetTriple(triple))
+        case Left(msg) => throw new BuildException(msg)
+      }
   }
 
   /** Scala Native does not support 32-bit x86 Windows targets: Win32 API uses
@@ -57,8 +59,8 @@ private[build] object Validator {
     val parsed = TargetTriple.parse(triple)
     if (parsed.os != OS.Win32 || parsed.arch != Arch.x86) Right(None)
     else
-      hostArch.filter(_ => configured.isEmpty) match {
-        case Some(arch @ (Arch.x86_64 | Arch.aarch64)) =>
+      hostArch match {
+        case Some(arch @ (Arch.x86_64 | Arch.aarch64)) if configured.isEmpty =>
           Right(Some(arch + triple.dropWhile(_ != '-')))
         case _ =>
           Left(
