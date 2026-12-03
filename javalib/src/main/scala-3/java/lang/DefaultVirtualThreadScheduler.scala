@@ -128,7 +128,9 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
   var mountedThread: VirtualThread = _
 
   private val state = new AtomicInteger(NotBlocking)
-  private var blockedAtTick = 0 // published by the write to `state`
+  // Published by the write to `state`
+  private var blockedAtTick = 0
+  private var attempts = 0
   private var compensationValue: scala.Long = 0L
 
   override protected def onStart(): Unit = {
@@ -151,6 +153,7 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
       true
     } else {
       blockedAtTick = CompensationMonitor.tick
+      attempts = 0
       state.set(Blocking)
       CompensationMonitor.wakeup()
       true
@@ -163,6 +166,7 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
       state.set(Compensated)
     } catch {
       case ex: Throwable =>
+        compensationValue = 0L
         state.set(onFailure)
         throw ex
     }
@@ -184,9 +188,11 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
 
   private[lang] def compensateIfBlockedSince(tick: Int): scala.Boolean = {
     val current = state.get()
-    // On failure the carrier stays `Blocking`, so the next scan retries.
-    if (current == Blocking && blockedAtTick - tick <= 0 && state.compareAndSet(Blocking, Compensating))
-      compensate(onFailure = Blocking)
+    // A failed attempt is retried on later scans, a few times only: each failure leaves the pool's active count lower.
+    if (current == Blocking && blockedAtTick - tick <= 0 && state.compareAndSet(Blocking, Compensating)) {
+      attempts += 1
+      compensate(onFailure = if (attempts < MaxAttempts) Blocking else Compensated)
+    }
     current == Blocking || current == Compensating
   }
 }
@@ -196,6 +202,7 @@ object VirtualThreadCarrier {
   private final val Blocking = 1
   private final val Compensating = 2
   private final val Compensated = 3
+  private final val MaxAttempts = 3
 
   /** Compensates carriers blocked for at least one full tick. */
   private object CompensationMonitor {
@@ -251,7 +258,11 @@ object VirtualThreadCarrier {
             parked = false
             idle = 0
           }
-        } catch { case _: Exception => () }
+        } catch {
+          case _: Throwable =>
+            parked = false
+            LockSupport.parkNanos(TickNanos)
+        }
       }
     }
   }
