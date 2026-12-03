@@ -147,12 +147,7 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
     if (state.get() != NotBlocking) false
     else if (compensateImmediately) {
       state.set(Compensating)
-      try compensate()
-      catch {
-        case ex: Throwable =>
-          state.set(NotBlocking)
-          throw ex
-      }
+      compensate(onFailure = NotBlocking)
       true
     } else {
       blockedAtTick = CompensationMonitor.tick
@@ -161,32 +156,37 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
       true
     }
 
-  private def compensate(): Unit = {
-    var value = 0L
-    try value = getPool().beginCompensatedBlock()
-    finally {
-      compensationValue = value
+  /** Moves from `Compensating` to `Compensated`, or to `onFailure` if no compensation could start. */
+  private def compensate(onFailure: Int): Unit =
+    try {
+      compensationValue = getPool().beginCompensatedBlock()
       state.set(Compensated)
+    } catch {
+      case ex: Throwable =>
+        state.set(onFailure)
+        throw ex
+    }
+
+  def endBlocking(): Unit = {
+    var done = false
+    while (!done) {
+      state.get() match {
+        case Blocking     => done = state.compareAndSet(Blocking, NotBlocking)
+        case Compensating => Thread.onSpinWait()
+        case Compensated  =>
+          getPool().endCompensatedBlock(compensationValue)
+          state.set(NotBlocking)
+          done = true
+        case _ => done = true
+      }
     }
   }
 
-  def endBlocking(): Unit =
-    if (!state.compareAndSet(Blocking, NotBlocking)) {
-      var current = state.get()
-      while (current == Compensating) {
-        Thread.onSpinWait()
-        current = state.get()
-      }
-      if (current == Compensated) {
-        getPool().endCompensatedBlock(compensationValue)
-        state.set(NotBlocking)
-      }
-    }
-
   private[lang] def compensateIfBlockedSince(tick: Int): scala.Boolean = {
     val current = state.get()
+    // On failure the carrier stays `Blocking`, so the next scan retries.
     if (current == Blocking && blockedAtTick - tick <= 0 && state.compareAndSet(Blocking, Compensating))
-      compensate()
+      compensate(onFailure = Blocking)
     current == Blocking || current == Compensating
   }
 }
