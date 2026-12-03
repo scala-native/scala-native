@@ -412,6 +412,32 @@ Exception scalanative_catch(_Unwind_Exception *unwindException) {
     return exception;
 }
 
+__attribute__((noreturn)) void scalanative_throw(Exception obj);
+
+/* Entry to a cleanup landing pad (a `finally`): the raise is still in
+ * progress, so the wrapper is kept until the cleanup resumes it. */
+Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
+    scalanative_GC_set_mutator_thread_state(GC_MutatorThreadState_Managed);
+    Exception exception = GetExceptionWrapper(unwindException)->obj;
+    Exception_cleanup(exception);
+    return exception;
+}
+
+/* Rethrow at the end of a cleanup. Without an unwind header the exception
+ * reached it from a throw in the same function and was never raised.
+ * A cleanup that ends otherwise leaves the wrapper in flight: later throws of
+ * the same object allocate a native wrapper instead. */
+__attribute__((noreturn)) void
+scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException) {
+    if (unwindException == NULL)
+        scalanative_throw(obj);
+    // Only the unwind header refers to the exception until a frame catches it
+    volatile Exception keepAlive = obj;
+    (void)keepAlive;
+    _Unwind_Resume(unwindException);
+    __builtin_unreachable();
+}
+
 /* The automatic wrapper has already caught this exception while managed.
  * Its native host may retain the foreign exception through further collections.
  * No Scala hook may execute after ownership has been relinquished. */

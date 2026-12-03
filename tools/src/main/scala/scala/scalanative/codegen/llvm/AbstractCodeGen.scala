@@ -46,6 +46,7 @@ private[codegen] abstract class AbstractCodeGen(
   private var currentBlockSplit: Int = _
 
   private val copies = mutable.Map.empty[nir.Local, nir.Val]
+  private var cleanupPads = CleanupLandingPads.empty
   private val deps = mutable.Set.empty[nir.Global.Member]
   deps.sizeHint(1024)
   private val generated = mutable.Set.empty[String]
@@ -358,6 +359,7 @@ private[codegen] abstract class AbstractCodeGen(
         }
         implicit val cfg: CFG = CFG(insts)
         implicit val _fresh: nir.Fresh = fresh
+        if (os.supportsCleanupLandingPads) cleanupPads = CleanupLandingPads(cfg)
         implicit val _debugInfo: DebugInfo = debugInfo
         str(" ")
         str(os.gxxPersonality)
@@ -377,6 +379,7 @@ private[codegen] abstract class AbstractCodeGen(
         else genBody()
 
         copies.clear()
+        cleanupPads = CleanupLandingPads.empty
       case _ => unreachable
     }
   }
@@ -514,6 +517,7 @@ private[codegen] abstract class AbstractCodeGen(
             }
             str("]")
           }
+          if (cleanupPads.tracked.contains(id)) genUnwindHeaderPhi(block, n, id)
       }
     }
     if (generateLocalVariables) {
@@ -535,6 +539,47 @@ private[codegen] abstract class AbstractCodeGen(
     }
   }
 
+  /** The unwind header carried with `v`, see [[CleanupLandingPads]]. */
+  private def unwindHeaderOf(v: nir.Val): Option[String] = v match {
+    case nir.Val.Local(id, _) if copies.contains(id) =>
+      unwindHeaderOf(copies(id))
+    case nir.Val.Local(id, _) if cleanupPads.tracked.contains(id) =>
+      Some(s"%_${id.id}.ehobj")
+    case _ => None
+  }
+
+  private def genUnwindHeaderPhi(block: Block, n: Int, param: nir.Local)(
+      implicit sb: ShowBuilder
+  ): Unit = {
+    import sb._
+    newline()
+    str(s"%_${param.id}.ehobj = phi $pointerType ")
+    rep(block.inEdges.toSeq, sep = ", ") { edge =>
+      str("[")
+      edge.next match {
+        case nir.Next.Unwind(exc @ nir.Val.Local(excId, _), _) =>
+          str(unwindHeaderOf(exc).getOrElse("null"))
+          str(", %")
+          genLocal(excId)
+          str(".landingpad.succ")
+        case nir.Next.Label(_, vals) =>
+          str(unwindHeaderOf(vals(n)).getOrElse("null"))
+          str(", %")
+          genLocal(edge.from.id)
+          str(".")
+          str(edge.from.splitCount)
+        case nir.Next.Case(_, nir.Next.Label(_, vals)) =>
+          str(unwindHeaderOf(vals(n)).getOrElse("null"))
+          str(", %")
+          genLocal(edge.from.id)
+          str(".")
+          str(edge.from.splitCount)
+        case _ => unreachable
+      }
+      str("]")
+    }
+  }
+
   private[codegen] def genBlockLandingPads(block: Block)(implicit
       cfg: CFG,
       fresh: nir.Fresh,
@@ -546,7 +591,8 @@ private[codegen] abstract class AbstractCodeGen(
     block.insts.foreach {
       case inst @ nir.Inst.Let(_, _, unwind: nir.Next.Unwind) =>
         import inst.{pos, scopeId}
-        os.genLandingPad(unwind)
+        val cleanup = cleanupPads.handlers.contains(unwind.next.id)
+        os.genLandingPad(unwind, cleanup)
       case _ => ()
     }
   }
@@ -861,6 +907,15 @@ private[codegen] abstract class AbstractCodeGen(
     op match {
       case _: nir.Op.Copy =>
         ()
+
+      case call @ nir.Op.Call(_, _, Seq(exc))
+          if (unwind eq nir.Next.None) && CleanupLandingPads.isThrow(call) &&
+            unwindHeaderOf(exc).isDefined =>
+        newline()
+        str(s"call void ${os.cleanupRethrow}($pointerType ")
+        genJustVal(exc)
+        str(s", $pointerType ${unwindHeaderOf(exc).get})")
+        dbg(",", toDILocation(inst.pos, inst.scopeId))
 
       case call: nir.Op.Call =>
         /* When a call points to an extern method with same mangled Sig as some already defined call

@@ -16,7 +16,8 @@ private[codegen] abstract class OsCompat(
 
   def genPrelude()(implicit sb: ShowBuilder): Unit
   def genLandingPad(
-      unwind: nir.Next.Unwind
+      unwind: nir.Next.Unwind,
+      cleanup: Boolean
   )(implicit
       fresh: nir.Fresh,
       pos: nir.SourcePosition,
@@ -25,6 +26,17 @@ private[codegen] abstract class OsCompat(
       metaCtx: MetadataCodeGen.Context,
       scopes: MetadataCodeGen.DefnScopes
   ): Unit
+
+  /** Whether `genLandingPad(_, cleanup = true)` emits a cleanup landing pad,
+   *  see [[CleanupLandingPads]].
+   */
+  def supportsCleanupLandingPads: Boolean = false
+
+  /** `void(ptr exc, ptr unwindHeader)`: throws `exc` received by a cleanup
+   *  landing pad again, resumes the raise if `unwindHeader` is not null.
+   */
+  def cleanupRethrow: String = util.unsupported("cleanup landing pads")
+
   def genBlockAlloca(block: nir.ControlFlow.Block)(implicit
       sb: ShowBuilder
   ): Unit
