@@ -901,6 +901,7 @@ object Collections {
   ) extends Collection[E]
       with Serializable {
 
+    Objects.requireNonNull(inner)
     protected final val mutex: AnyRef = if (mutex0 == null) this else mutex0
 
     def size(): Int = mutex.synchronized(inner.size())
@@ -977,7 +978,8 @@ object Collections {
 
     override def spliterator(): Spliterator[E] = inner.spliterator()
 
-    def comparator(): Comparator[_ >: E] = inner.comparator()
+    def comparator(): Comparator[_ >: E] =
+      mutex.synchronized(inner.comparator())
 
     def first(): E = mutex.synchronized(inner.first())
 
@@ -1079,6 +1081,52 @@ object Collections {
       mutex.synchronized(wrap(inner.tailSet(fromElement, inclusive)))
   }
 
+  private class SynchronizedSequencedCollection[E](
+      inner0: SequencedCollection[E],
+      mutex0: AnyRef
+  ) extends SynchronizedCollection[E, SequencedCollection[E]](inner0, mutex0)
+      with SequencedCollection[E] {
+
+    def reversed(): SequencedCollection[E] = mutex.synchronized {
+      new SynchronizedSequencedCollection[E](inner.reversed(), mutex)
+    }
+
+    override def addFirst(e: E): Unit = mutex.synchronized(inner.addFirst(e))
+
+    override def addLast(e: E): Unit = mutex.synchronized(inner.addLast(e))
+
+    override def getFirst(): E = mutex.synchronized(inner.getFirst())
+
+    override def getLast(): E = mutex.synchronized(inner.getLast())
+
+    override def removeFirst(): E = mutex.synchronized(inner.removeFirst())
+
+    override def removeLast(): E = mutex.synchronized(inner.removeLast())
+  }
+
+  private class SynchronizedSequencedSet[E](
+      inner0: SequencedSet[E],
+      mutex0: AnyRef
+  ) extends SynchronizedSet[E, SequencedSet[E]](inner0, mutex0)
+      with SequencedSet[E] {
+
+    def reversed(): SequencedSet[E] = mutex.synchronized {
+      new SynchronizedSequencedSet[E](inner.reversed(), mutex)
+    }
+
+    override def addFirst(e: E): Unit = mutex.synchronized(inner.addFirst(e))
+
+    override def addLast(e: E): Unit = mutex.synchronized(inner.addLast(e))
+
+    override def getFirst(): E = mutex.synchronized(inner.getFirst())
+
+    override def getLast(): E = mutex.synchronized(inner.getLast())
+
+    override def removeFirst(): E = mutex.synchronized(inner.removeFirst())
+
+    override def removeLast(): E = mutex.synchronized(inner.removeLast())
+  }
+
   private class SynchronizedList[E](inner0: List[E], mutex0: AnyRef)
       extends SynchronizedCollection[E, List[E]](inner0, mutex0)
       with List[E] {
@@ -1135,6 +1183,9 @@ object Collections {
     override def removeFirst(): E = mutex.synchronized(inner.removeFirst())
 
     override def removeLast(): E = mutex.synchronized(inner.removeLast())
+
+    override def reversed(): List[E] =
+      mutex.synchronized(SynchronizedList(inner.reversed(), mutex))
   }
 
   private object SynchronizedList {
@@ -1152,6 +1203,7 @@ object Collections {
   ) extends Map[K, V]
       with Serializable {
 
+    Objects.requireNonNull(inner)
     protected final val mutex: AnyRef = if (mutex0 == null) this else mutex0
 
     private var keySetView: Set[K] = null
@@ -1264,7 +1316,8 @@ object Collections {
   ) extends SynchronizedMap[K, V, M](inner0, mutex0)
       with SortedMap[K, V] {
 
-    def comparator(): Comparator[_ >: K] = inner.comparator()
+    def comparator(): Comparator[_ >: K] =
+      mutex.synchronized(inner.comparator())
 
     def firstKey(): K = mutex.synchronized(inner.firstKey())
 
@@ -1308,6 +1361,23 @@ object Collections {
 
     override def putLast(key: K, value: V): V =
       mutex.synchronized(inner.putLast(key, value))
+
+    override def sequencedKeySet(): SequencedSet[K] = mutex.synchronized {
+      new SynchronizedSequencedSet[K](inner.sequencedKeySet(), mutex)
+    }
+
+    override def sequencedValues(): SequencedCollection[V] =
+      mutex.synchronized {
+        new SynchronizedSequencedCollection[V](inner.sequencedValues(), mutex)
+      }
+
+    override def sequencedEntrySet(): SequencedSet[Map.Entry[K, V]] =
+      mutex.synchronized {
+        new SynchronizedSequencedSet[Map.Entry[K, V]](
+          inner.sequencedEntrySet(),
+          mutex
+        )
+      }
   }
 
   private class SynchronizedNavigableMap[K, V](

@@ -6,13 +6,13 @@ import java.util.function._
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{Before, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform
 
 class CollectionsSynchronizedTest {
 
-  @Before def requireMultithreading(): Unit =
+  private def requireMultithreading(): Unit =
     assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
 
   private def assertHolds(mutex: AnyRef): Unit =
@@ -74,12 +74,14 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def collectionCallbacksHoldMutex(): Unit = {
+    requireMultithreading()
     val c = Collections.synchronizedCollection[Integer](intList(4))
     c.forEach(_ => assertHolds(c))
     c.removeIf { _ => assertHolds(c); false }
   }
 
   @Test def listCallbacksAndViewsHoldMutex(): Unit = {
+    requireMultithreading()
     val l = Collections.synchronizedList[Integer](intList(4))
     l.forEach(_ => assertHolds(l))
     l.replaceAll { e => assertHolds(l); e }
@@ -91,6 +93,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def sortedAndNavigableSetViewsHoldMutex(): Unit = {
+    requireMultithreading()
     val s = Collections.synchronizedNavigableSet[Integer](
       new TreeSet[Integer](intList(8))
     )
@@ -106,6 +109,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def mapCallbacksAndViewsHoldMutex(): Unit = {
+    requireMultithreading()
     val m = Collections.synchronizedMap[Integer, Integer](intMap(4))
     m.forEach((_, _) => assertHolds(m))
     m.replaceAll { (_, v) => assertHolds(m); v }
@@ -120,6 +124,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def sortedAndNavigableMapViewsHoldMutex(): Unit = {
+    requireMultithreading()
     val m = Collections.synchronizedNavigableMap[Integer, Integer](intMap(8))
     m.headMap(4).forEach((_, _) => assertHolds(m))
     m.tailMap(4, true).compute(5, (_, v) => { assertHolds(m); v })
@@ -133,6 +138,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def viewOperationsBlockWhileMutexIsHeld(): Unit = {
+    requireMultithreading()
     val l = Collections.synchronizedList[Integer](intList(8))
     assertBlocksOn(l)(() => l.add(1))
     assertBlocksOn(l)(() => l.subList(0, 4).size())
@@ -154,6 +160,7 @@ class CollectionsSynchronizedTest {
   }
 
   @Test def concurrentUpdatesAreNotLost(): Unit = {
+    requireMultithreading()
     val threads = 4
     val iterations = 5000
 
@@ -175,5 +182,22 @@ class CollectionsSynchronizedTest {
     map.values().forEach(v => total += v)
     assertEquals(threads * iterations, total)
     assertEquals(threads * iterations / 2, set.size())
+  }
+
+  @Test def nullArgumentsThrowNPE(): Unit = {
+    def assertNPE(op: => Any): Unit =
+      try {
+        op
+        fail("expected NullPointerException")
+      } catch { case _: NullPointerException => () }
+
+    assertNPE(Collections.synchronizedCollection[Integer](null))
+    assertNPE(Collections.synchronizedSet[Integer](null))
+    assertNPE(Collections.synchronizedSortedSet[Integer](null))
+    assertNPE(Collections.synchronizedNavigableSet[Integer](null))
+    assertNPE(Collections.synchronizedList[Integer](null))
+    assertNPE(Collections.synchronizedMap[Integer, Integer](null))
+    assertNPE(Collections.synchronizedSortedMap[Integer, Integer](null))
+    assertNPE(Collections.synchronizedNavigableMap[Integer, Integer](null))
   }
 }
