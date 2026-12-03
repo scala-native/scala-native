@@ -135,6 +135,10 @@ class VirtualThreadBlockingExternTest {
           "a virtual thread was starved by another one blocked in select",
           other.await(blockMillis / 3, TimeUnit.MILLISECONDS)
         )
+        assertTrue(
+          "blocker left select before the probe ran",
+          blocker.isAlive()
+        )
         blocker.join(blockMillis * 3)
         assertFalse("blocker did not terminate", blocker.isAlive())
       } finally pool.shutdown()
