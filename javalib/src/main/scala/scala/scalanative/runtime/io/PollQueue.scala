@@ -31,7 +31,7 @@ private[io] final class PollQueue extends EventQueue {
   private var snapshotFds = new Array[Int](16)
   private var snapshotGenerations = new Array[Int](16)
   private var snapshotSize = 0
-  private var scanStart = 0 // first slot `collect` looks at
+  private var scanStart = 0 // where `collect` resumes; kept across rebuilds
   private var pollfds: Ptr[struct_pollfd] = _
 
   protected def arm(
@@ -98,7 +98,6 @@ private[io] final class PollQueue extends EventQueue {
       setPollfd(pollfds + (i + 1), fd, state.interest)
     }
     snapshotSize = size
-    scanStart = 0
     dirty = false
   }
 
