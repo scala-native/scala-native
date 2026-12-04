@@ -439,7 +439,10 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
     }
 
     if (optID == SocketOptions.SO_BINDADDR) {
-      return SocketHelpers.fetchFdLocalAddress(fd.fd)
+      // Without the "" host fetchFdLocalAddress sets: InetAddress.equals
+      // compares host names too.
+      val a = SocketHelpers.fetchFdLocalAddress(fd.fd)
+      return InetAddress.getByAddress(a.getAddress())
     }
 
     val level = optID match {
