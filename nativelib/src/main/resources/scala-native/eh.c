@@ -401,7 +401,7 @@ static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
     return nativeWrapper;
 }
 
-/* Enters a landing pad: releases the wrapper unless the raise continues. */
+/* Releases the wrapper only if the raise ends here. */
 static inline Exception enterLandingPad(_Unwind_Exception *unwindException,
                                         bool release) {
     /* An exception can return from a blocking native call, bypassing its
@@ -493,21 +493,19 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     abort();
 }
 
-/* Entry to a cleanup landing pad (a `finally`): the raise is still in
- * progress, so the wrapper is kept until the cleanup resumes it. */
+/* Entry to a cleanup landing pad: the raise goes on, keep the wrapper. */
 Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
     return enterLandingPad(unwindException, false);
 }
 
-/* Rethrow at the end of a cleanup. Without an unwind header the exception
- * reached it from a throw in the same function and was never raised.
- * A cleanup that ends otherwise leaves the wrapper in flight: later throws of
- * the same object allocate a native wrapper instead. */
+/* Ends a cleanup landing pad. A null header means a local throw, never raised.
+ * An abandoned cleanup leaves the wrapper in flight; later throws of the same
+ * object then use a native wrapper. */
 __attribute__((noreturn)) void
 scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException) {
     if (unwindException == NULL)
         scalanative_throw(obj);
-    // Only the unwind header refers to the exception until a frame catches it
+    // Keep the exception visible to the GC while unwinding
     volatile Exception keepAlive = obj;
     (void)keepAlive;
     _Unwind_Resume(unwindException);

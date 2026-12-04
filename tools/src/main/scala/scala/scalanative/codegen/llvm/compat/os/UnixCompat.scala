@@ -28,8 +28,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     if (usingCppExceptions) "@__gxx_personality_v0"
     else "@scalanative_personality"
 
-  // ARM EHABI resumes a raise from the registers at the `_Unwind_Resume` call,
-  // which must be made by the frame of the landing pad itself.
+  // ARM EHABI needs `_Unwind_Resume` called from the landing pad's own frame
   private val usingArmEHABI = {
     import scala.scalanative.build.TargetTriple.Arch
     val arch =
@@ -117,7 +116,6 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     else genScalaNativeLandingPad()
   }
 
-  // The unwind header stays with the exception, to resume the raise
   def genCleanupLandingPad(
       unwind: nir.Next.Unwind
   )(implicit
@@ -137,9 +135,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     )
   }
 
-  /** `clause` landing pad passing the unwind header `header` to `enter`, which
-   *  returns the exception.
-   */
+  /** Landing pad passing the unwind header to `enter`. */
   private def genUnixLandingPad(
       unwind: nir.Next.Unwind,
       clause: String,
