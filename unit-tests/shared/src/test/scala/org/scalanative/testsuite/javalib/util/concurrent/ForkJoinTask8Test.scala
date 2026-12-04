@@ -9,17 +9,62 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicReference
 
 import scala.util.control.Breaks._
 
 import org.junit.Assert._
 import org.junit._
 
-import scala.scalanative.junit.utils.AssumesHelper
-
 import JSR166Test._
 
 object ForkJoinTask8Test {
+  // The Native test runner may be a fork/join worker. Invoke the real task
+  // from a plain platform thread so its caller is independent of the runner.
+  private[concurrent] def withOrdinaryCaller(body: => Unit): Unit = {
+    val outcome = new AtomicReference[Either[Throwable, Unit]]()
+    val thread = new Thread(() =>
+      try {
+        body
+        outcome.set(Right(()))
+      } catch { case failure: Throwable => outcome.set(Left(failure)) }
+    )
+    thread.setDaemon(true)
+    def joinCaller(message: String): Unit = {
+      thread.join(LONG_DELAY_MS)
+      assertFalse(message, thread.isAlive())
+    }
+    try {
+      thread.start()
+      joinCaller("ordinary caller did not terminate")
+      outcome.get() match {
+        case Right(())   => ()
+        case Left(error) => throw error
+        case null        => fail("ordinary caller did not run")
+      }
+    } catch {
+      case failure: Throwable =>
+        if (thread.isAlive()) {
+          def cleanup(action: => Unit): Throwable =
+            try {
+              action
+              null
+            } catch {
+              case error: Throwable => error
+            }
+          val interruptFailure = cleanup(thread.interrupt())
+          val joinFailure =
+            cleanup(joinCaller("ordinary caller still alive after interrupt"))
+          if ((interruptFailure ne null) && (interruptFailure ne failure))
+            failure.addSuppressed(interruptFailure)
+          if ((joinFailure ne null) && (joinFailure ne failure) &&
+              (joinFailure ne interruptFailure))
+            failure.addSuppressed(joinFailure)
+        }
+        throw failure
+    }
+  }
+
   /*
    * Testing notes: This differs from ForkJoinTaskTest mainly by
    * defining a version of BinaryAsyncAction that uses JDK8 task
@@ -673,8 +718,7 @@ class ForkJoinTask8Test extends JSR166Test {
 
   /** getPool of non-FJ task returns null
    */
-  @Test def testGetPool2(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testGetPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertNull(getPool) }
     }
@@ -698,8 +742,7 @@ class ForkJoinTask8Test extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Test def testInForkJoinPool2(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testInForkJoinPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertFalse(inForkJoinPool) }
     }
