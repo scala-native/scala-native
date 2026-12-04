@@ -1,6 +1,7 @@
-> checkSubProcessRejected
--> test
--> testOnly test.LibTest
-> set forkGroups := false
 > test
-> testOnly test.LibTest
+> checkGroups
+> testOnly test.A1Test
+> checkOnlyA1
+> set duplicateTest := true
+> checkDuplicateRejected
+-> test

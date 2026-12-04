@@ -18,6 +18,16 @@ private[adapter] final class TaskAdapter(
   def execute(handler: EventHandler, loggers: Array[Logger]): Array[Task] = {
     val runner = runnerGetter()
 
+    // A process group runner is shared by threads, execute one task at a time.
+    runner.synchronized(executeOn(runner, handler, loggers))
+  }
+
+  private def executeOn(
+      runner: RunMuxRPC,
+      handler: EventHandler,
+      loggers: Array[Logger]
+  ): Array[Task] = {
+
     def log[T](level: Logger => (T => Unit))(log: LogElement[T]) =
       level(loggers(log.index))(log.x)
 

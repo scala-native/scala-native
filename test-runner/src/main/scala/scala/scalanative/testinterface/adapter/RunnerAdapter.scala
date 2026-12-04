@@ -35,7 +35,12 @@ private final class RunnerAdapter private (
   def remoteArgs(): Array[String] = runnerArgs.remoteArgs.toArray
 
   def tasks(taskDefs: Array[TaskDef]): Array[Task] = {
-    getRunnerRPC()
+    val rpcGetter = testAdapter.processGroupOf(taskDefs) match {
+      case Some(group) =>
+        () => getRunnerRPC(testAdapter.getRunnerForGroup(group))
+      case None => this.rpcGetter
+    }
+    rpcGetter()
       .call(NativeEndpoints.tasks, runID)(taskDefs.toList)
       .await()
       .map(new TaskAdapter(_, runID, rpcGetter))
@@ -62,9 +67,9 @@ private final class RunnerAdapter private (
     }
   }
 
-  private def getRunnerRPC(): RunMuxRPC = {
-    val mRunner = testAdapter.getRunnerForThread()
-
+  private def getRunnerRPC(
+      mRunner: ManagedRunner = testAdapter.getRunnerForThread()
+  ): RunMuxRPC = mRunner.synchronized {
     if (mRunner != controller && !workers.contains(mRunner.id)) {
       // Put the worker in the map so messages can be routed.
       workers.put(mRunner.id, mRunner)

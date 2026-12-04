@@ -2,7 +2,7 @@ package scala.scalanative.testinterface.adapter
 
 // Ported from Scala.js
 
-import sbt.testing.Framework
+import sbt.testing.{Framework, TaskDef}
 
 import java.io.File
 import java.nio.file.Paths
@@ -27,6 +27,11 @@ final class TestAdapter(config: TestAdapter.Config) {
   /** Map of ThreadId -> ManagedRunner */
   private val runners = TrieMap.empty[Long, ManagedRunner]
 
+  @volatile private var processGroups = Map.empty[String, ProcessGroup]
+
+  /** Started on first use, stopped once all runs are done. */
+  private val groupRunners = TrieMap.empty[ProcessGroup, ManagedRunner]
+
   /** State management. May only be accessed under synchronization. */
   private var closed = false
   private var nextRunID = 0
@@ -50,6 +55,13 @@ final class TestAdapter(config: TestAdapter.Config) {
       .call(NativeEndpoints.detectFrameworks)(frameworkNames)
       .map(_.map(_.map(info => new FrameworkAdapter(info, this))))
       .await()
+  }
+
+  /** Tests of each group run in a process of their own, like a test group using
+   *  `sbt.Tests.SubProcess` runs in its own JVM.
+   */
+  def setProcessGroups(groups: Seq[ProcessGroup]): Unit = {
+    processGroups = groups.flatMap(g => g.tests.map(_ -> g)).toMap
   }
 
   /** Releases all resources. All associated runs must be done. */
@@ -88,6 +100,7 @@ final class TestAdapter(config: TestAdapter.Config) {
       closed = true
       runners.values.foreach(_.com.close(cause))
       runners.clear()
+      stopGroupRunners(cause)
     }
   }
 
@@ -103,30 +116,68 @@ final class TestAdapter(config: TestAdapter.Config) {
   private[adapter] def runDone(runID: RunMux.RunID): Unit = synchronized {
     require(runs.contains(runID), s"Tried to remove nonexistent run $runID")
     runs -= runID
+    if (runs.isEmpty)
+      stopGroupRunners(new IllegalStateException("All runs have completed."))
   }
+
+  private def stopGroupRunners(cause: Throwable): Unit = synchronized {
+    groupRunners.values.foreach(_.com.close(cause))
+    groupRunners.clear()
+  }
+
+  /** The group all `taskDefs` belong to, if any. */
+  private[adapter] def processGroupOf(
+      taskDefs: Array[TaskDef]
+  ): Option[ProcessGroup] =
+    taskDefs
+      .map(t => processGroups.get(t.fullyQualifiedName()))
+      .distinct match {
+      case Array(group) => group
+      case _            => None
+    }
+
+  private[adapter] def getRunnerForGroup(group: ProcessGroup): ManagedRunner =
+    synchronized {
+      groupRunners.getOrElseUpdate(
+        group,
+        startManagedRunner(
+          id = -1L - groupRunners.size,
+          envVars = config.envVars ++ group.envVars,
+          workingDirectory = group.workingDirectory
+        )
+      )
+    }
 
   private[adapter] def getRunnerForThread(): ManagedRunner = {
     val threadId = Thread.currentThread().getId: @nowarn("cat=deprecation")
 
     // Note that this is thread safe, since each thread can only operate on
     // the value associated to its thread id.
-    runners.getOrElseUpdate(threadId, startManagedRunner(threadId))
+    runners.getOrElseUpdate(
+      threadId,
+      startManagedRunner(threadId, config.envVars, workingDirectory = None)
+    )
   }
 
-  private def startManagedRunner(threadId: Long): ManagedRunner = synchronized {
+  private def startManagedRunner(
+      id: Long,
+      envVars: Map[String, String],
+      workingDirectory: Option[File]
+  ): ManagedRunner = synchronized {
     // Prevent runners from being started after we are closed.
     // Otherwise we might leak runners.
     require(!closed, "We are closed. Cannot create new runner.")
 
     val com = new NativeRunnerRPC(
       executableFile = config.binaryFile,
-      envVars = config.envVars,
+      envVars = envVars,
+      workingDirectory = workingDirectory,
       args = Seq.empty,
       logger = config.logger
     )
     val mux = new RunMuxRPC(com)
 
-    new ManagedRunner(threadId, com, mux)
+    new ManagedRunner(id, com, mux)
   }
 }
 
@@ -161,6 +212,23 @@ object TestAdapter {
 
       override def withLogger(logger: Logger): Config = copy(logger = logger)
     }
+  }
+
+  /** Tests run in a process of their own, see [[TestAdapter.setProcessGroups]].
+   */
+  final class ProcessGroup(
+      val name: String,
+      val tests: Set[String],
+      val envVars: Map[String, String],
+      val workingDirectory: Option[File]
+  )
+
+  /** The adapter running tests of a framework from
+   *  [[TestAdapter.loadFrameworks]].
+   */
+  def of(framework: Framework): Option[TestAdapter] = framework match {
+    case framework: FrameworkAdapter => Some(framework.testAdapter)
+    case _                           => None
   }
 
   private[adapter] final class ManagedRunner(
