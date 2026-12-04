@@ -132,7 +132,8 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   /** Writes an event at `idx` if `fd` is still registered with the arm
    *  `generation` the kernel reported; returns whether it did. Events of an
-   *  older arm are dropped: that arm's token may already be replaced.
+   *  older arm are dropped: that arm's token may already be replaced. Under
+   *  `lock`, so the generation check and the token read see one registration.
    */
   protected final def emit(
       events: Events,
@@ -144,7 +145,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
     val table = handles
     val state = table.state(fd)
     state.isRegistered && state.generation == generation && {
-      events.set(idx, table.tokenAfterState(fd), fd, flags)
+      events.set(idx, table.token(fd), fd, flags)
       true
     }
   }

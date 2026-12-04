@@ -89,10 +89,12 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   private lazy val queue: EventQueue = {
     val q = EventQueue.open()
     try {
+      // Allocated here: a failure closes `q` and a later park retries.
+      val events = new EventQueue.Events(256)
       // No inherited thread locals: the first parking thread is arbitrary.
       val t = new Thread(
         null,
-        () => pollLoop(q),
+        () => pollLoop(q, events),
         "IOPoller-0",
         0L,
         /* inheritThreadLocals = */ false
@@ -234,8 +236,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   }
 
   // Must never die: parked threads would hang.
-  private def pollLoop(q: EventQueue): Unit = {
-    val events = new EventQueue.Events(256)
+  private def pollLoop(q: EventQueue, events: EventQueue.Events): Unit = {
     while (true) {
       val n =
         try q.poll(events, -1L)
