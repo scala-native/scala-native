@@ -422,7 +422,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
 
     while (!done) {
       var s =
-        if (root == this) stateAtomic.get()
+        if (root eq this) stateAtomic.get()
         else reconcileState()
 
       phase = (s >>> PHASE_SHIFT).toInt
@@ -441,7 +441,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
           if (unarrived == 1) {
             var n = s & PARTIES_MASK // base of next state
             val nextUnarrived = n.toInt >>> PARTIES_SHIFT
-            if (root == this) {
+            if (root eq this) {
               if (onAdvance(phase, nextUnarrived))
                 n |= TERMINATION_BIT
               else if (nextUnarrived == 0)
@@ -541,7 +541,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
     val root = this.root
     var s = stateAtomic.get()
 
-    if (root != this) {
+    if (root ne this) {
       var phase: Int = 0
       var p: Int = 0
 
@@ -756,7 +756,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
 
     while (!done) {
       var s =
-        if (root == this) stateAtomic.get()
+        if (root eq this) stateAtomic.get()
         else reconcileState()
 
       phase = (s >>> PHASE_SHIFT).toInt
@@ -775,7 +775,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
         if (stateAtomic.compareAndSet(s, { s -= ONE_ARRIVAL; s })) {
           if (unarrived > 1) {
             phase = root.internalAwaitAdvance(phase, null)
-          } else if (root != this) {
+          } else if (root ne this) {
             phase = parent.arriveAndAwaitAdvance()
           } else {
             var n = s & PARTIES_MASK // base of next state
@@ -819,7 +819,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
   def awaitAdvance(phase: Int): Int = {
     val root = this.root
     val s =
-      if (root == this) stateAtomic.get()
+      if (root eq this) stateAtomic.get()
       else reconcileState()
 
     var p = (s >>> PHASE_SHIFT).toInt
@@ -850,7 +850,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
   def awaitAdvanceInterruptibly(phase: Int): Int = {
     val root = this.root
     val s =
-      if (root == this) stateAtomic.get()
+      if (root eq this) stateAtomic.get()
       else reconcileState()
 
     var p = (s >>> PHASE_SHIFT).toInt
@@ -897,7 +897,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
     val nanos = unit.toNanos(timeout)
     val root = this.root
     val s =
-      if (root == this) stateAtomic.get()
+      if (root eq this) stateAtomic.get()
       else reconcileState()
 
     var p = (s >>> PHASE_SHIFT).toInt

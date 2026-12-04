@@ -312,6 +312,30 @@ class PhaserTest extends JSR166Test {
     }
   }
 
+  @Test def testValueEqualChildPropagatesArrival(): Unit = {
+    final class GroupPhaser(parent: Phaser, val group: Int)
+        extends Phaser(parent, 1) {
+      override def equals(other: Any): Boolean = other match {
+        case that: GroupPhaser => group == that.group
+        case _                 => false
+      }
+
+      override def hashCode(): Int = group
+    }
+
+    val root = new GroupPhaser(null, 7)
+    val child = new GroupPhaser(root, 7)
+    assertNotSame(root, child)
+    assertEquals(root, child)
+    assertEquals(child, root)
+
+    assertEquals(2, root.getUnarrivedParties())
+    assertEquals(0, child.arrive())
+    assertEquals(1, root.getUnarrivedParties())
+    assertEquals(0, root.arrive())
+    assertEquals(1, root.getPhase())
+  }
+
   /** arrive() on a registered phaser increments phase.
    */
   @Test def testArrive1(): Unit = {
