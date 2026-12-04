@@ -394,10 +394,10 @@ class SynchronousQueueTest extends JSR166Test {
   def testRetainAll(fair: Boolean): Unit = {
     val q = new SynchronousQueue[Any](fair)
     val empty = new Array[Integer](0)
-    assertFalse(q.retainAll(Arrays.asList(empty)))
+    assertFalse(q.retainAll(Arrays.asList(empty: _*)))
     val ints = new Array[Integer](1)
     ints(0) = zero
-    assertFalse(q.retainAll(Arrays.asList(ints)))
+    assertFalse(q.retainAll(Arrays.asList(ints: _*)))
   }
 
   @Test def testRemoveAll(): Unit = testRemoveAll(false)
@@ -405,10 +405,10 @@ class SynchronousQueueTest extends JSR166Test {
   def testRemoveAll(fair: Boolean): Unit = {
     val q = new SynchronousQueue[Any](fair)
     val empty = new Array[Integer](0)
-    assertFalse(q.removeAll(Arrays.asList(empty)))
+    assertFalse(q.removeAll(Arrays.asList(empty: _*)))
     val ints = new Array[Integer](1)
     ints(0) = zero
-    assertFalse(q.containsAll(Arrays.asList(ints)))
+    assertFalse(q.containsAll(Arrays.asList(ints: _*)))
   }
 
   @Test def testToArray(): Unit = testToArray(false)
