@@ -13,6 +13,7 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -481,6 +482,10 @@ class SocketChannelTest {
 
   @Test def shutdownInputWakesBlockedReader(): Unit = withPair { (_, b) =>
     assumeMultithreadingIsEnabled()
+    assumeFalse(
+      "Windows does not wake a blocked reader on shutdown",
+      Platform.isWindows
+    )
     val result = new AtomicInteger(42)
     val reader =
       new Blocked("reader")(result.set(b.read(ByteBuffer.allocate(4))))
