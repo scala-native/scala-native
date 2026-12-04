@@ -1,14 +1,19 @@
 package java.nio.channels
 
 import java.io.IOException
-import java.net.{InetSocketAddress, Socket, SocketAddress, SocketOption}
+import java.net.{
+  InetSocketAddress, Socket, SocketAddress, SocketException, SocketOption
+}
 import java.nio.ByteBuffer
 import java.nio.channels.spi.SelectorProvider
 import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.scalanative.libc.errno.errno
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
+import scala.scalanative.posix.sys.{socket => sock}
+import scala.scalanative.runtime.ByteArray
 import scala.scalanative.runtime.io.{EventQueue, IOWait}
 
 /* A TCP socket channel over the net core (scala.scalanative.nio.net).
@@ -187,10 +192,122 @@ private[channels] final class SocketChannelImpl private (
     this
   }
 
-  def socket(): Socket =
-    throw new UnsupportedOperationException(
-      "SocketChannel.socket() is not yet supported by Scala Native"
-    )
+  @volatile private var adapter: Socket = null
+
+  def socket(): Socket = {
+    var a = adapter
+    if (a == null) locked(stateLock) {
+      a = adapter
+      if (a == null) {
+        a = new SocketAdapter(this)
+        adapter = a
+      }
+    }
+    a
+  }
+
+  // For SocketAdapter (java.net view): state kept after close, and blocking
+  // operations with the Socket's timeouts.
+
+  private[channels] def local: InetSocketAddress = localAddr
+  private[channels] def remote: InetSocketAddress = remoteAddr
+  private[channels] def isInputShut: Boolean = inputShut
+  private[channels] def isOutputShut: Boolean = outputShut
+
+  private def ensureBlocking(): Unit =
+    if (!isBlocking()) throw new IllegalBlockingModeException()
+
+  /* connect() in blocking mode, giving up after `timeoutMillis` (0: never).
+   * A failed or timed-out attempt closes the channel.
+   */
+  private[channels] def timedConnect(
+      remote: SocketAddress,
+      timeoutMillis: Int
+  ): Unit = {
+    val target = Net.connectTarget(Net.checkAddress(remote, ipv6))
+    ensureOpen()
+    closeOnFailure {
+      blockingOp(readLock) {
+        locked(writeLock) {
+          locked(stateLock) {
+            ensureOpen()
+            ensureBlocking()
+            if (state == Connected) throw new AlreadyConnectedException()
+            if (state == Pending) throw new ConnectionPendingException()
+          }
+          val deadline = Net.deadline(timeoutMillis)
+          val connected = Net.startConnect(nfd, ipv6, target)
+          locked(stateLock) {
+            remoteAddr = target
+            state = Pending
+          }
+          if (!connected) Net.finishConnect(nfd, blocking = true, deadline)
+          onConnected()
+        }
+      }
+    }
+  }
+
+  /* A blocking read into `b`, giving up with SocketTimeoutException after
+   * `timeoutMillis` (0: never); the channel stays open.
+   */
+  private[channels] def timedRead(
+      b: Array[Byte],
+      off: Int,
+      len: Int,
+      timeoutMillis: Int
+  ): Int = {
+    ensureOpen()
+    ensureConnected()
+    ensureBlocking()
+    blockingOp(readLock) {
+      if (inputShut) -1
+      else {
+        val ptr = b.asInstanceOf[ByteArray].at(off)
+        Net.read(nfd, ptr, len, blocking = true, Net.deadline(timeoutMillis))
+      }
+    }
+  }
+
+  private[channels] def blockingWrite(
+      b: Array[Byte],
+      off: Int,
+      len: Int
+  ): Unit = {
+    ensureOpen()
+    ensureConnected()
+    ensureBlocking()
+    blockingOp(writeLock) {
+      if (outputShut) throw new SocketException("Socket output is shutdown")
+      Net.write(nfd, b.asInstanceOf[ByteArray].at(off), len, blocking = true)
+    }
+  }
+
+  private[channels] def available(): Int = {
+    ensureOpen()
+    if (inputShut) 0 else Net.available(nfd)
+  }
+
+  private[channels] def sendUrgent(data: Int): Unit = {
+    ensureOpen()
+    ensureConnected()
+    ensureBlocking()
+    blockingOp(writeLock)(Net.sendUrgent(nfd, data.toByte))
+  }
+
+  private[channels] def setOOBInline(on: Boolean): Unit = {
+    ensureOpen()
+    nfd.use { fd =>
+      val v = if (on) 1 else 0
+      if (!Net.setIntOption(fd, sock.SOL_SOCKET, sock.SO_OOBINLINE, v))
+        throw Net.socketException("setsockopt(SO_OOBINLINE)", errno)
+    }
+  }
+
+  private[channels] def getOOBInline(): Boolean = {
+    ensureOpen()
+    nfd.use(fd => Net.intOption(fd, sock.SOL_SOCKET, sock.SO_OOBINLINE) != 0)
+  }
 
   // Reading
 
