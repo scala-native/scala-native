@@ -80,7 +80,7 @@ private[io] final class EpollQueue extends EventQueue {
             collect(i + 1, if (emitted) written + 1 else written)
           }
         }
-      collect(0, 0)
+      locked(collect(0, 0))
     }
   }
 
