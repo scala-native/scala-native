@@ -38,6 +38,9 @@ typedef BOOL(WINAPI *SymGetLineFromAddr64Fn)(HANDLE, DWORD64, PDWORD,
 // DbgHelp is loaded at runtime, so no import library is needed at link time.
 // It is not thread-safe: every call into it holds dbgHelpLock.
 static SRWLOCK dbgHelpLock = SRWLOCK_INIT;
+// Thread holding dbgHelpLock, so a crash inside DbgHelp does not deadlock
+// when the crash handler prints a stack trace on the same thread.
+static volatile DWORD dbgHelpOwner = 0;
 static int dbgHelpState = 0; // 0: not loaded yet, 1: ready, -1: unavailable
 static SymFromAddrWFn symFromAddr = NULL;
 static SymGetLineFromAddr64Fn symGetLineFromAddr = NULL;
@@ -204,9 +207,15 @@ static int moduleOffsetName(DWORD64 ip, DWORD64 module, char *buffer,
 static int symLookupByIp(DWORD64 ip, char *buffer, size_t length,
                          size_t *offset) {
     DWORD64 module = moduleOf(ip);
-    AcquireSRWLockExclusive(&dbgHelpLock);
-    int result = dbgHelpLookup(ip, module, buffer, length, offset);
-    ReleaseSRWLockExclusive(&dbgHelpLock);
+    DWORD self = GetCurrentThreadId();
+    int result = -1;
+    if (dbgHelpOwner != self) {
+        AcquireSRWLockExclusive(&dbgHelpLock);
+        dbgHelpOwner = self;
+        result = dbgHelpLookup(ip, module, buffer, length, offset);
+        dbgHelpOwner = 0;
+        ReleaseSRWLockExclusive(&dbgHelpLock);
+    }
     if (result == 0 ||
         moduleOffsetName(ip, module, buffer, length, offset) == 0) {
         return 0;
