@@ -359,6 +359,28 @@ class ThreadPoolExecutorTest extends JSR166Test {
     }
   }
 
+  @Test def testExecuteRejectedTaskIdentityAfterTermination(): Unit = {
+    val p = defaltExecutor()
+    val rejectedTask = new AtomicReference[Runnable]()
+    val rejectedExecutor = new AtomicReference[ThreadPoolExecutor]()
+    val calls = new AtomicInteger()
+    p.setRejectedExecutionHandler((task, executor) => {
+      rejectedTask.set(task)
+      rejectedExecutor.set(executor)
+      calls.incrementAndGet()
+      ()
+    })
+    p.shutdown()
+    assertTrue(p.isTerminated())
+
+    val task = new TrackedNoOpRunnable
+    p.execute(task)
+    assertEquals(1, calls.get())
+    assertSame(task, rejectedTask.get())
+    assertSame(p, rejectedExecutor.get())
+    assertFalse(task.done)
+  }
+
   /** getLargestPoolSize increases, but doesn't overestimate, when multiple
    *  threads active
    */
