@@ -854,7 +854,7 @@ class LinkedBlockingDeque[E <: AnyRef](
   override def addAll(c: Collection[_ <: E]): Boolean = {
     Objects.requireNonNull(c, "c")
 
-    if (c == this)
+    if (c eq this)
       // As historically specified in AbstractQueue#addAll
       throw new IllegalArgumentException()
 
