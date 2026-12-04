@@ -46,6 +46,8 @@ typedef struct ExceptionWrapper {
     Exception obj;
     bool nativeAllocated;
     atomic_bool inFlight;
+    // Frame of the cleanup landing pad that may resume this raise
+    _Atomic(void *) cleanupFrame;
     _Unwind_Exception unwindException;
 } ExceptionWrapper;
 
@@ -70,8 +72,11 @@ static void releaseExceptionWrapper(ExceptionWrapper *wrapper) {
     if (wrapper->nativeAllocated) {
         scalanative_GC_remove_roots(&wrapper->obj, &wrapper->obj + 1);
         free(wrapper);
-    } else
+    } else {
+        atomic_store_explicit(&wrapper->cleanupFrame, NULL,
+                              memory_order_relaxed);
         atomic_store_explicit(&wrapper->inFlight, false, memory_order_release);
+    }
 }
 
 // Cleanup function for the exception
@@ -387,6 +392,8 @@ static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
     if (!atomic_exchange_explicit(&wrapper->inFlight, true,
                                   memory_order_acquire)) {
         wrapper->nativeAllocated = false;
+        atomic_store_explicit(&wrapper->cleanupFrame, NULL,
+                              memory_order_relaxed);
         return wrapper;
     }
     ExceptionWrapper *nativeWrapper = calloc(1, sizeof(ExceptionWrapper));
@@ -531,18 +538,26 @@ Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
     ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
     bool embedded =
         !wrapper->nativeAllocated && wrapper != &fallbackExceptionWrapper;
+    if (embedded)
+        atomic_store_explicit(&wrapper->cleanupFrame, __builtin_dwarf_cfa(),
+                              memory_order_relaxed);
     return enterLandingPad(unwindException, !embedded);
 }
 
-/* Ends a cleanup landing pad: resumes the raise if it still holds the embedded
- * wrapper, otherwise throws anew (local throw, or wrapper released on entry).
- * The header may be dangling: it is only compared, never read.
+/* Ends a cleanup landing pad: resumes the raise if this frame still owns the
+ * embedded wrapper, otherwise throws anew (local throw, wrapper released on
+ * entry, or a continuation replaying a finished cleanup). The header may be
+ * dangling: it is only compared, never read.
  * An abandoned cleanup leaves the embedded wrapper in flight; later throws of
  * the same object then use a native wrapper. */
 __attribute__((noreturn)) void
 scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException) {
     ExceptionWrapper *embedded = scalanative_Throwable_exceptionWrapper(obj);
-    if (embedded == NULL || unwindException != &embedded->unwindException)
+    void *frame = __builtin_dwarf_cfa();
+    if (embedded == NULL || unwindException != &embedded->unwindException ||
+        !atomic_compare_exchange_strong_explicit(
+            &embedded->cleanupFrame, &frame, NULL, memory_order_relaxed,
+            memory_order_relaxed))
         scalanative_throw(obj);
     // Keep the exception visible to the GC while unwinding
     volatile Exception keepAlive = obj;
