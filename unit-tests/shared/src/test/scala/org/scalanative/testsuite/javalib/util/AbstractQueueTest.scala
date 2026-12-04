@@ -7,6 +7,7 @@
 
 package org.scalanative.testsuite.javalib.util
 
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.{AbstractQueue, Arrays, Iterator, NoSuchElementException}
 
 import org.junit.Assert._
@@ -85,6 +86,33 @@ class AbstractQueueTest extends JSR166Test {
   @Test def testAddAllSelf(): Unit = {
     val q = new Succeed()
     assertThrows(classOf[IllegalArgumentException], q.addAll(q))
+  }
+
+  @Test def testAddAllAcceptsDistinctEqualQueue(): Unit = {
+    final class EqualQueue extends ArrayBlockingQueue[Item](2) {
+      override def equals(other: Any): Boolean =
+        other != null && (getClass() eq other.getClass())
+
+      override def hashCode(): Int = 1
+    }
+
+    val source = new EqualQueue
+    val target = new EqualQueue
+    val item = new Item(42)
+    assertTrue(source.offer(item))
+    assertNotSame(source, target)
+    assertTrue(source.equals(target))
+    assertTrue(target.equals(source))
+
+    assertTrue(target.addAll(source))
+    assertEquals(1, target.size())
+    assertSame(item, target.peek())
+    assertEquals(1, source.size())
+    assertSame(item, source.peek())
+
+    assertThrows(classOf[IllegalArgumentException], target.addAll(target))
+    assertEquals(1, target.size())
+    assertSame(item, target.peek())
   }
 
   @Test def testAddAll2(): Unit = {
