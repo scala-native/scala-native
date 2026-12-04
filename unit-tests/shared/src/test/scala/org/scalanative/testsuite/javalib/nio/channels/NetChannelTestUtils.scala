@@ -66,6 +66,13 @@ object NetChannelTestUtils {
     !t.isAlive()
   }
 
+  def consumer(
+      f: SelectionKey => Unit
+  ): java.util.function.Consumer[SelectionKey] =
+    new java.util.function.Consumer[SelectionKey] {
+      def accept(k: SelectionKey): Unit = f(k)
+    }
+
   def bytes(s: String): ByteBuffer = ByteBuffer.wrap(s.getBytes("UTF-8"))
 
   def string(buf: ByteBuffer): String = {
