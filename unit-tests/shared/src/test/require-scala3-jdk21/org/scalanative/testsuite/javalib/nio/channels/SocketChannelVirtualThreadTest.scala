@@ -6,10 +6,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
-import org.junit.Assume.assumeFalse
 import org.junit.{BeforeClass, Test}
-
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -161,36 +158,27 @@ class SocketChannelVirtualThreadTest {
 
   /* The same race while other VTs keep the poller busy with ping-pong
    * traffic, so registration often contends with the poller's own lock.
+   * Each noise read waits for the peer's reply, so the noise VTs park on
+   * the poller instead of holding carriers: noise that never blocks starves
+   * the readers under test on the JDK's scheduler.
    */
-  @Test def closeRacingWithVirtualReadUnderLoad(): Unit = {
-    /* On CI the JDK on Windows leaves a parked reader blocked after close
-     * when other VTs keep its poller busy (it hung at iteration 40 and 56);
-     * the unloaded race above passes there. Native runs everywhere.
-     */
-    assumeFalse(
-      "the JDK on Windows misses this wakeup under load",
-      Platform.executingInJVM && Platform.isWindows
-    )
-    closeRacingUnderLoad()
-  }
-
-  private def closeRacingUnderLoad(): Unit = withServer { server =>
+  @Test def closeRacingWithVirtualReadUnderLoad(): Unit = withServer { server =>
     val stop = new java.util.concurrent.atomic.AtomicBoolean()
     val pairs = (0 until 8).map(_ => connectedPair(server))
-    val noise = pairs.map {
-      case (x, y) =>
-        Thread.ofVirtual().start { () =>
-          val buf = ByteBuffer.allocate(1)
-          try
-            while (!stop.get()) {
-              buf.clear(); x.write(buf)
-              buf.clear(); y.read(buf)
-              // The read rarely parks; without yielding, these VTs could
-              // keep every carrier and starve the readers under test.
-              Thread.`yield`()
-            }
-          catch { case _: java.io.IOException => () }
-        }
+    def echo(ch: SocketChannel, first: Boolean): Thread =
+      Thread.ofVirtual().start { () =>
+        val buf = ByteBuffer.allocate(1)
+        try {
+          if (first) ch.write(buf)
+          while (!stop.get()) {
+            buf.clear()
+            if (ch.read(buf) < 0) stop.set(true)
+            buf.flip(); ch.write(buf)
+          }
+        } catch { case _: java.io.IOException => () }
+      }
+    val noise = pairs.flatMap {
+      case (x, y) => Seq(echo(x, true), echo(y, false))
     }
     try {
       var i = 0
