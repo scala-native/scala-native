@@ -95,11 +95,17 @@ object LinktimeInfo {
 
   /** `Continuations` and `Continuations.single`. */
   @resolvedAtLinktime()
-  def isContinuationsSupported: Boolean =
-    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
-      (target.arch == "x86_64" || target.arch == "aarch64" ||
-      target.arch == "i386" || target.arch == "arm" ||
-      target.arch == "thumb" || target.arch == "riscv64")
+  def isContinuationsSupported: Boolean = {
+    (
+      (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
+        (target.arch == "x86_64" || target.arch == "aarch64" ||
+        target.arch == "i386" || target.arch == "arm" ||
+        target.arch == "thumb" || target.arch == "riscv64")
+    ) || (
+      isWindows &&
+      (target.arch == "x86_64" || target.arch == "aarch64")
+    )
+  }
 
   @resolvedAtLinktime()
   def isVirtualThreadsSupported: Boolean =

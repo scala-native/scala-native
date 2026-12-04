@@ -1,4 +1,55 @@
-#if !defined(_WIN32) &&                                                        \
+#if defined(_WIN64) &&                                                         \
+    (defined(SCALANATIVE_COMPILE_ALWAYS) ||                                    \
+     defined(__SCALANATIVE_DELIMCC_ONESHOT))
+
+    .text
+    .globl scalanative_continuation_entry
+    .def scalanative_continuation_entry
+    .scl 2
+    .type 32
+    .endef
+
+#if defined(__x86_64__)
+/*
+ * Windows x64: entered with the coroutine 8 bytes above the stack pointer
+ * and a null return address in between, which ends stack walks. Reserves
+ * the home space of the call.
+ */
+    .p2align 4
+    .seh_proc scalanative_continuation_entry
+scalanative_continuation_entry:
+    subq  $40, %rsp
+    .seh_stackalloc 40
+    .seh_endprologue
+    leaq  48(%rsp), %rcx
+    callq scalanative_continuation_main
+    ud2
+    .seh_endproc
+
+#elif defined(__aarch64__)
+/*
+ * Windows ARM64: entered with the coroutine at the stack pointer. Saves a
+ * null frame pointer and return address, which end stack walks.
+ */
+    .p2align 2
+    .seh_proc scalanative_continuation_entry
+scalanative_continuation_entry:
+    hint  #36 /* bti j */
+    .seh_nop
+    mov   x29, xzr
+    .seh_nop
+    mov   x30, xzr
+    .seh_nop
+    stp   x29, x30, [sp, #-16]!
+    .seh_save_fplr_x 16
+    .seh_endprologue
+    add   x0, sp, #16
+    bl    scalanative_continuation_main
+    brk   #1
+    .seh_endproc
+#endif
+
+#elif !defined(_WIN32) &&                                                      \
     (defined(SCALANATIVE_COMPILE_ALWAYS) ||                                    \
      defined(__SCALANATIVE_DELIMCC_ONESHOT))
 

@@ -1,7 +1,8 @@
-#if !defined(_WIN32) &&                                                        \
-    (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__) ||       \
-     (defined(__arm__) && (!defined(__thumb__) || defined(__thumb2__))) ||     \
-     (defined(__riscv) && __riscv_xlen == 64))
+#if (!defined(_WIN32) &&                                                       \
+     (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__) ||      \
+      (defined(__arm__) && (!defined(__thumb__) || defined(__thumb2__))) ||    \
+      (defined(__riscv) && __riscv_xlen == 64))) ||                            \
+    (defined(_WIN64) && (defined(__x86_64__) || defined(__aarch64__)))
 #define DELIMCC_ONESHOT_SUPPORTED
 #endif
 
@@ -35,21 +36,43 @@
  * before a switch until the receiving side has taken over, and around every
  * change of what the callbacks read. None of this code has a safepoint, so
  * the pauses are no-ops for the other collectors.
+ *
+ * Windows: a stack is committed on demand below a PAGE_GUARD page, as the
+ * stack of a thread is. The stack fields of the TEB are switched with the
+ * stack, see TebStack.
  */
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include "delimcc_oneshot.h"
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
 #include "gc/shared/GCHooks.h"
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+#include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
+
+#ifdef _WIN32
+typedef SRWLOCK Lock;
+#define LOCK_INITIALIZER SRWLOCK_INIT
+#define lock(l) AcquireSRWLockExclusive(l)
+#define unlock(l) ReleaseSRWLockExclusive(l)
+#else
+typedef pthread_mutex_t Lock;
+#define LOCK_INITIALIZER PTHREAD_MUTEX_INITIALIZER
+#define lock(l) pthread_mutex_lock(l)
+#define unlock(l) pthread_mutex_unlock(l)
+#endif
 
 extern void scalanative_GC_collect(void);
 extern size_t scalanative_StackOverflowGuards_size(void);
@@ -149,6 +172,18 @@ typedef struct SuspendedStack {
     StackSlot *slot;
 } SuspendedStack;
 
+#ifdef _WIN32
+/* The stack fields of the TEB: exception dispatch and stack probes check
+ * frames against them, and the system commits the pages of the stack that
+ * the guard page below `limit` reaches. */
+typedef struct TebStack {
+    void *base;         // NT_TIB.StackBase, highest address
+    void *limit;        // NT_TIB.StackLimit, lowest committed address
+    void *deallocation; // TEB.DeallocationStack, start of the reservation
+} TebStack;
+#define TEB_DEALLOCATION_STACK 0x1478 // also in switchStacks
+#endif
+
 typedef struct Coroutine Coroutine;
 struct Coroutine {
     SuspendedStack captured; // first: a SuspendedStacks object points here
@@ -165,6 +200,9 @@ struct Coroutine {
     bool pendingOverflow;
     // ThreadInfo.stackGuardOpen while this stack does not run.
     bool guardOpen;
+#ifdef _WIN32
+    TebStack teb;
+#endif
 
     // Values handed over by a switch. No safepoint runs between the store
     // and the read on the other side.
@@ -190,14 +228,40 @@ typedef struct ThreadState {
 // On the heap: it has to outlive the thread-local block for the cleanup
 // that runs when the thread exits.
 static SN_ThreadLocal ThreadState *threadState;
+
+#ifdef _WIN32
+static void WINAPI releaseThreadState(void *state);
+static DWORD threadStateKey = FLS_OUT_OF_INDEXES;
+static INIT_ONCE threadStateKeyOnce = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK createThreadStateKey(PINIT_ONCE once, PVOID param,
+                                          PVOID *context) {
+    (void)once, (void)param, (void)context;
+    // The only thread local storage with a destructor.
+    threadStateKey = FlsAlloc(releaseThreadState);
+    return threadStateKey != FLS_OUT_OF_INDEXES;
+}
+
+static void registerThreadState(ThreadState *thread) {
+    if (!InitOnceExecuteOnce(&threadStateKeyOnce, createThreadStateKey, NULL,
+                             NULL))
+        FATAL("cannot register the thread exit handler");
+    FlsSetValue(threadStateKey, thread);
+}
+#else
+static void releaseThreadState(void *state);
 static pthread_key_t threadStateKey;
 static pthread_once_t threadStateKeyOnce = PTHREAD_ONCE_INIT;
-
-static void releaseThreadState(void *state);
 
 static void createThreadStateKey(void) {
     pthread_key_create(&threadStateKey, releaseThreadState);
 }
+
+static void registerThreadState(ThreadState *thread) {
+    pthread_once(&threadStateKeyOnce, createThreadStateKey);
+    pthread_setspecific(threadStateKey, thread);
+}
+#endif
 
 // Not inlined: a coroutine can continue on another thread, so the result
 // must not be used across a switch.
@@ -209,8 +273,7 @@ __attribute__((noinline)) static ThreadState *currentThread(void) {
             FATAL("out of memory");
         thread->info = scalanative_currentThreadInfo();
         threadState = thread;
-        pthread_once(&threadStateKeyOnce, createThreadStateKey);
-        pthread_setspecific(threadStateKey, thread);
+        registerThreadState(thread);
     }
     return thread;
 }
@@ -223,12 +286,12 @@ __attribute__((noinline)) static ThreadState *currentThread(void) {
  * linked through `returnTo`. */
 static Coroutine *sharedPool;
 static int sharedPoolSize;
-static pthread_mutex_t sharedPoolLock = PTHREAD_MUTEX_INITIALIZER;
+static Lock sharedPoolLock = LOCK_INITIALIZER;
 
 // Slots are never returned to the system; free ones are linked through
 // `bottom`, which is not read while `waitingTop` is unset.
 static StackSlot *freeSlots;
-static pthread_mutex_t slotsLock = PTHREAD_MUTEX_INITIALIZER;
+static Lock slotsLock = LOCK_INITIALIZER;
 
 // Skips the guard page: a frame larger than the room below the guard can
 // leave the stack pointer under it.
@@ -281,7 +344,7 @@ static void scanAnchoredStacks(void **fields, GC_ScanRangeFn *scan, void *ctx) {
 }
 
 static StackSlot *acquireSlot(void) {
-    pthread_mutex_lock(&slotsLock);
+    lock(&slotsLock);
     StackSlot *slot = freeSlots;
     if (slot != NULL) {
         freeSlots = slot->bottom;
@@ -299,17 +362,100 @@ static StackSlot *acquireSlot(void) {
         }
         slot = &block->slots[block->used++];
     }
-    pthread_mutex_unlock(&slotsLock);
+    unlock(&slotsLock);
     return slot;
 }
 
 static void releaseSlot(StackSlot *slot) {
-    pthread_mutex_lock(&slotsLock);
+    lock(&slotsLock);
     slot->bottom = freeSlots;
     freeSlots = slot;
-    pthread_mutex_unlock(&slotsLock);
+    unlock(&slotsLock);
 }
 
+#ifdef _WIN32
+static size_t pageSize(void) {
+    static size_t size;
+    if (size == 0) {
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        size = info.dwPageSize;
+    }
+    return size;
+}
+
+// Committed while a stack is free: the page of the coroutine and the one
+// below it.
+#define INITIAL_PAGES 2
+
+/* Decommits the stack below its initial pages and puts the guard page right
+ * below them, as for a new stack. Returns false when the system refuses. */
+static bool resetStack(Coroutine *coroutine) {
+    size_t page = pageSize();
+    char *low = coroutine->teb.deallocation;
+    char *limit = (char *)coroutine->teb.base - INITIAL_PAGES * page;
+    char *guard = limit - page;
+    if (!VirtualFree(low, (size_t)(limit - low), MEM_DECOMMIT) ||
+        VirtualAlloc(guard, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD) ==
+            NULL)
+        return false;
+    coroutine->teb.limit = limit;
+    return true;
+}
+
+/* Reserved as a whole, committed from the high end on demand like the
+ * stack of a thread: the system commits the page under the guard page that
+ * the stack reaches, and raises EXCEPTION_STACK_OVERFLOW when the guaranteed
+ * room at the low end (SetThreadStackGuarantee) is all that is left. The
+ * coroutine lives at the high end. Returns NULL when the system refuses. */
+static Coroutine *mapCoroutine(void) {
+    size_t page = pageSize();
+    char *low = VirtualAlloc(NULL, STACK_SIZE, MEM_RESERVE, PAGE_READWRITE);
+    if (low == NULL)
+        return NULL;
+    char *high = low + STACK_SIZE;
+    Coroutine *coroutine =
+        (Coroutine *)(((uintptr_t)high - sizeof(Coroutine)) & ~(uintptr_t)15);
+    if (VirtualAlloc(high - INITIAL_PAGES * page, INITIAL_PAGES * page,
+                     MEM_COMMIT, PAGE_READWRITE) == NULL) {
+        VirtualFree(low, 0, MEM_RELEASE);
+        return NULL;
+    }
+    coroutine->teb = (TebStack){.base = high, .deallocation = low};
+    if (!resetStack(coroutine)) {
+        VirtualFree(low, 0, MEM_RELEASE);
+        return NULL;
+    }
+    size_t usable = (size_t)((char *)coroutine - low);
+    coroutine->mapping = low;
+    // The bounds of a thread stack on Windows, see stackOverflowGuards.c.
+    coroutine->bounds =
+        (StackBounds){.top = low,
+                      .bottom = coroutine,
+                      .guardPage = low + scalanative_StackOverflowGuards_size(),
+                      .guardLow = NULL,
+                      .size = usable,
+                      .maxSize = usable};
+    coroutine->slot = acquireSlot();
+    return coroutine;
+}
+
+static void unmapCoroutine(Coroutine *coroutine) {
+    releaseSlot(coroutine->slot);
+    VirtualFree(coroutine->mapping, 0, MEM_RELEASE);
+}
+
+// A stack that overflowed has no guard page left.
+static bool overflowed(Coroutine *coroutine) {
+    return (char *)coroutine->teb.limit <
+           (char *)coroutine->bounds.guardPage +
+               scalanative_StackOverflowGuards_size();
+}
+
+static bool releasePages(Coroutine *coroutine) { return resetStack(coroutine); }
+
+static void reusePages(Coroutine *coroutine) { (void)coroutine; }
+#else
 static size_t pageSize(void) {
     static size_t size;
     if (size == 0)
@@ -377,41 +523,62 @@ static void adviseStack(Coroutine *coroutine, int advice) {
 #define RELEASE_PAGES MADV_FREE
 #endif
 
+static bool releasePages(Coroutine *coroutine) {
+    adviseStack(coroutine, RELEASE_PAGES);
+    return true;
+}
+
+static void reusePages(Coroutine *coroutine) {
+#if defined(__APPLE__)
+    // Without it the pages used again are not accounted to the process.
+    adviseStack(coroutine, MADV_FREE_REUSE);
+#else
+    (void)coroutine;
+#endif
+}
+#endif // _WIN32
+
 // Stacks in the shared pool hold no memory besides the coroutine.
 static bool giveShared(Coroutine *coroutine) {
-    pthread_mutex_lock(&sharedPoolLock);
+    lock(&sharedPoolLock);
     bool pooled = sharedPoolSize < SHARED_POOL_CAPACITY;
     if (pooled)
         sharedPoolSize++;
-    pthread_mutex_unlock(&sharedPoolLock);
+    unlock(&sharedPoolLock);
     if (!pooled)
         return false;
-    adviseStack(coroutine, RELEASE_PAGES);
-    pthread_mutex_lock(&sharedPoolLock);
+    if (!releasePages(coroutine)) {
+        lock(&sharedPoolLock);
+        sharedPoolSize--;
+        unlock(&sharedPoolLock);
+        return false;
+    }
+    lock(&sharedPoolLock);
     coroutine->returnTo = sharedPool;
     sharedPool = coroutine;
-    pthread_mutex_unlock(&sharedPoolLock);
+    unlock(&sharedPoolLock);
     return true;
 }
 
 static Coroutine *takeShared(void) {
-    pthread_mutex_lock(&sharedPoolLock);
+    lock(&sharedPoolLock);
     Coroutine *coroutine = sharedPool;
     if (coroutine != NULL) {
         sharedPool = coroutine->returnTo;
         sharedPoolSize--;
     }
-    pthread_mutex_unlock(&sharedPoolLock);
-#if defined(__APPLE__)
-    // Without it the pages used again are not accounted to the process.
+    unlock(&sharedPoolLock);
     if (coroutine != NULL)
-        adviseStack(coroutine, MADV_FREE_REUSE);
-#endif
+        reusePages(coroutine);
     return coroutine;
 }
 
 // Runs when a thread exits.
+#ifdef _WIN32
+static void WINAPI releaseThreadState(void *state) {
+#else
 static void releaseThreadState(void *state) {
+#endif
     ThreadState *thread = state;
     while (thread->pool != NULL) {
         Coroutine *coroutine = thread->pool;
@@ -441,6 +608,12 @@ static Coroutine *acquire(ThreadState *thread) {
 }
 
 static void destroy(ThreadState *thread, Coroutine *coroutine) {
+#ifdef _WIN32
+    if (overflowed(coroutine) && !resetStack(coroutine)) {
+        unmapCoroutine(coroutine);
+        return;
+    }
+#else
     // An overflow opened the guard and nothing closed it again.
     if (coroutine->guardOpen) {
         char *guardLow = coroutine->bounds.guardLow;
@@ -448,6 +621,7 @@ static void destroy(ThreadState *thread, Coroutine *coroutine) {
         mprotect(guardLow, (size_t)(guardEnd - guardLow), PROT_NONE);
         coroutine->guardOpen = false;
     }
+#endif
     coroutine->pendingOverflow = false;
     if (thread->poolSize < LOCAL_POOL_CAPACITY) {
         coroutine->returnTo = thread->pool;
@@ -478,7 +652,58 @@ static void destroy(ThreadState *thread, Coroutine *coroutine) {
  * FRAME_PC is the word of the saved stack pointer that holds the resume
  * address; prepareControlState fills in the control state.
  */
-#if defined(__aarch64__)
+#if defined(__aarch64__) && defined(_WIN32)
+/* As below, with the TEB, which x18 points to, switched as on x86_64
+ * Windows. */
+#define SWITCH_FRAME 144
+#define FRAME_PC 1
+static inline __attribute__((always_inline)) void
+switchStacks(void **saveSp, void *loadSp, TebStack *saveTeb,
+             TebStack *loadTeb) {
+    register void **save __asm__("x0") = saveSp;
+    register void *load __asm__("x1") = loadSp;
+    register TebStack *saveStack __asm__("x2") = saveTeb;
+    register TebStack *loadStack __asm__("x3") = loadTeb;
+    __asm__ volatile(
+        "adr x9, 1f\n"
+        "mrs x10, fpcr\n"
+        "stp x29, x9, [sp, #-144]!\n"
+        "str x10, [sp, #16]\n"
+        "ldr x11, [x18, #0x10]\n"
+        "str x11, [x2, #8]\n"
+        "mov x9, sp\n"
+        "str x9, [x0]\n"
+        "mov sp, x1\n"
+        "ldr x11, [x3]\n"
+        "str x11, [x18, #0x8]\n"
+        "ldr x11, [x3, #8]\n"
+        "str x11, [x18, #0x10]\n"
+        "ldr x11, [x3, #16]\n"
+        "str x11, [x18, #0x1478]\n"
+        "ldr x10, [sp, #16]\n"
+        "mrs x11, fpcr\n"
+        "cmp x10, x11\n"
+        "b.eq 2f\n"
+        "msr fpcr, x10\n"
+        "2: ldp x29, x9, [sp], #144\n"
+        "br x9\n"
+        "1: hint #36\n" // bti j
+        : "+r"(save), "+r"(load), "+r"(saveStack), "+r"(loadStack)
+        :
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14",
+          "x15", "x16", "x17", "x19", "x20", "x21", "x22", "x23", "x24", "x25",
+          "x26", "x27", "x28", "x30", "v0", "v1", "v2", "v3", "v4", "v5", "v6",
+          "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
+          "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26",
+          "v27", "v28", "v29", "v30", "v31", "cc", "memory");
+}
+
+static void prepareControlState(void **sp) {
+    uint64_t fpcr;
+    __asm__("mrs %0, fpcr" : "=r"(fpcr));
+    sp[2] = (void *)fpcr;
+}
+#elif defined(__aarch64__)
 #define SWITCH_FRAME 144
 #define FRAME_PC 1
 // x18 is reserved by the platform on Apple and Android (shadow call stack);
@@ -524,6 +749,65 @@ static void prepareControlState(void **sp) {
     __asm__("mrs %0, fpcr" : "=r"(fpcr));
     sp[2] = (void *)fpcr;
 }
+#elif defined(__x86_64__) && defined(_WIN32)
+/* As below; also saves the stack limit of the TEB, which the system lowers
+ * as the stack grows, to `saveTeb` and loads the stack fields of the TEB
+ * from `loadTeb` once on the new stack. Nothing touches memory between the
+ * switch of the stack pointer and that of the TEB: a stack that grows
+ * outside of the bounds of the TEB is not grown by the system. */
+#define SWITCH_FRAME 152
+#define FRAME_PC 2
+static inline __attribute__((always_inline)) void
+switchStacks(void **saveSp, void *loadSp, TebStack *saveTeb,
+             TebStack *loadTeb) {
+    register void **save __asm__("rdi") = saveSp;
+    register void *load __asm__("rsi") = loadSp;
+    register TebStack *saveStack __asm__("rcx") = saveTeb;
+    register TebStack *loadStack __asm__("rdx") = loadTeb;
+    __asm__ volatile("leaq -128(%%rsp), %%rsp\n"
+                     "leaq 1f(%%rip), %%rax\n"
+                     "pushq %%rax\n"
+                     "pushq %%rbp\n"
+                     "subq $8, %%rsp\n"
+                     "stmxcsr (%%rsp)\n"
+                     "fnstcw 4(%%rsp)\n"
+                     "movq %%gs:0x10, %%rax\n"
+                     "movq %%rax, 8(%%rcx)\n"
+                     "movq %%rsp, (%%rdi)\n"
+                     "movq %%rsi, %%rsp\n"
+                     "movq (%%rdx), %%rax\n"
+                     "movq %%rax, %%gs:0x8\n"
+                     "movq 8(%%rdx), %%rax\n"
+                     "movq %%rax, %%gs:0x10\n"
+                     "movq 16(%%rdx), %%rax\n"
+                     "movq %%rax, %%gs:0x1478\n"
+                     "ldmxcsr (%%rsp)\n"
+                     "fldcw 4(%%rsp)\n"
+                     "addq $8, %%rsp\n"
+                     "popq %%rbp\n"
+                     "popq %%rax\n"
+                     "leaq 128(%%rsp), %%rsp\n"
+                     "jmpq *%%rax\n"
+                     "1:\n"
+                     : "+r"(save), "+r"(load), "+r"(saveStack), "+r"(loadStack)
+                     :
+                     : "rax", "rbx", "r8", "r9", "r10", "r11", "r12", "r13",
+                       "r14", "r15", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4",
+                       "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11",
+                       "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
+}
+
+static void prepareControlState(void **sp) {
+    __asm__("stmxcsr (%0)\n"
+            "fnstcw 4(%0)"
+            :
+            : "r"(sp)
+            : "memory");
+}
+
+// scalanative_continuation_entry starts with a null return address above
+// it, where stack walks end.
+#define ENTRY_FRAME 8
 #elif defined(__x86_64__)
 #define SWITCH_FRAME 152
 #define FRAME_PC 2
@@ -736,9 +1020,12 @@ static void prepareControlState(void **sp) {
 // scalanative_continuation_entry, which finds the coroutine at the stack
 // pointer and calls scalanative_continuation_main, and the control state of
 // the creating context.
+#ifndef ENTRY_FRAME
+#define ENTRY_FRAME 0
+#endif
 static void prepareStack(Coroutine *coroutine) {
-    void **sp = (void **)((char *)coroutine - SWITCH_FRAME);
-    memset(sp, 0, SWITCH_FRAME);
+    void **sp = (void **)((char *)coroutine - ENTRY_FRAME - SWITCH_FRAME);
+    memset(sp, 0, SWITCH_FRAME + ENTRY_FRAME);
     sp[FRAME_PC] = (void *)scalanative_continuation_entry;
     prepareControlState(sp);
     coroutine->sp = sp;
@@ -848,7 +1135,11 @@ switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
     self->pendingOverflow = thread->info->pendingStackOverflowException;
     self->guardOpen = thread->info->stackGuardOpen;
     target->from = self;
+#ifdef _WIN32
+    switchStacks(&self->sp, target->sp, &self->teb, &target->teb);
+#else
     switchStacks(&self->sp, target->sp);
+#endif
     return arrive(self);
 }
 
@@ -861,6 +1152,13 @@ static Coroutine *currentCoroutine(ThreadState *thread) {
         self->thread = thread->info;
         self->threadBottom = scalanative_GC_current_stack_bottom();
         self->slot = acquireSlot();
+#ifdef _WIN32
+        NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+        self->teb = (TebStack){
+            .base = tib->StackBase,
+            .limit = tib->StackLimit,
+            .deallocation = *(void **)((char *)tib + TEB_DEALLOCATION_STACK)};
+#endif
         thread->current = self;
     }
     return thread->current;
@@ -931,7 +1229,7 @@ static void reclaimUnreachable(ThreadState *thread) {
     }
     Coroutine *unreachable = NULL;
     size_t count = 0;
-    pthread_mutex_lock(&slotsLock);
+    lock(&slotsLock);
     FOREACH_STACK_SLOT(slot) {
         // Another thread may resume this continuation and capture the stack
         // again meanwhile. The exchange fails then, as the number changed,
@@ -946,7 +1244,7 @@ static void reclaimUnreachable(ThreadState *thread) {
             count++;
         }
     }
-    pthread_mutex_unlock(&slotsLock);
+    unlock(&slotsLock);
     resumeCollections();
     size_t remaining = atomic_fetch_sub(&capturedCount, count) - count;
     atomic_store(&capturedLimit, remaining * 2 > MIN_CAPTURED_LIMIT
