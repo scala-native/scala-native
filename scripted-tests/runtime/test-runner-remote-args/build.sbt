@@ -1,3 +1,6 @@
+import scala.concurrent.duration.Duration
+import scala.concurrent.{Await, ExecutionContext, Future}
+
 enablePlugins(ScalaNativePlugin)
 
 scalaVersion := {
@@ -39,16 +42,9 @@ checkRemoteArgs := {
     Array.empty
   )
   // A worker runner is created for each thread other than the controller's.
-  var failure: Option[Throwable] = None
-  val worker = new Thread(new Runnable {
-    def run(): Unit =
-      try runner.tasks(Array(taskDef))
-      catch { case t: Throwable => failure = Some(t) }
-  })
-  worker.start()
-  worker.join()
-  runner.done()
-  failure.foreach(throw _)
+  val tasks = Future(runner.tasks(Array(taskDef)))(ExecutionContext.global)
+  try Await.result(tasks, Duration.Inf)
+  finally runner.done()
   val content = IO.read(out)
   val expected = "args=a,b\nremoteArgs=from-controller\n"
   assert(content == expected, s"worker received:\n$content")

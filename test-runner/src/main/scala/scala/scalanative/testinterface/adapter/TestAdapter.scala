@@ -25,19 +25,17 @@ final class TestAdapter(config: TestAdapter.Config) {
     "Attempted to create a TestAdapter with non existing binary file. "
   )
 
-  /** Map of ThreadId -> ManagedRunner */
+  /** Map of ThreadId -> ManagedRunner, process group runners use negative ids.
+   */
   private val runners = TrieMap.empty[Long, ManagedRunner]
 
   @volatile private var processGroups = Map.empty[String, ProcessGroup]
-
-  /** Map of id -> ManagedRunner of a process group. */
-  private val groupRunners = TrieMap.empty[Long, ManagedRunner]
-  private var nextGroupRunnerID = -1L
 
   /** State management. May only be accessed under synchronization. */
   private var closed = false
   private var nextRunID = 0
   private var runs = Set.empty[RunMux.RunID]
+  private var nextGroupRunnerID = -1L
 
   /** A custom execution context that delegates to the global one for execution,
    *  but handles failures internally.
@@ -59,8 +57,9 @@ final class TestAdapter(config: TestAdapter.Config) {
       .await()
   }
 
-  /** Tests of each group run in a process of their own, like a test group using
-   *  `sbt.Tests.SubProcess` runs in its own JVM.
+  /** Tests of each group run in a process of their own, started for the first
+   *  task of the group and stopped after its last, like `sbt.Tests.SubProcess`
+   *  groups run in a forked JVM.
    */
   def setProcessGroups(groups: Seq[ProcessGroup]): Unit = {
     processGroups = groups.flatMap(g => g.tests.map(_ -> g)).toMap
@@ -102,7 +101,6 @@ final class TestAdapter(config: TestAdapter.Config) {
       closed = true
       runners.values.foreach(_.com.close(cause))
       runners.clear()
-      stopGroupRunners(cause)
     }
   }
 
@@ -120,21 +118,19 @@ final class TestAdapter(config: TestAdapter.Config) {
     runs -= runID
   }
 
-  private def stopGroupRunners(cause: Throwable): Unit = synchronized {
-    groupRunners.values.foreach(_.com.close(cause))
-    groupRunners.clear()
-  }
-
   /** The group all `taskDefs` belong to, if any. */
   private[adapter] def processGroupOf(
       taskDefs: Array[TaskDef]
-  ): Option[ProcessGroup] =
-    taskDefs
-      .map(t => processGroups.get(t.fullyQualifiedName()))
-      .distinct match {
-      case Array(group) => group
-      case _            => None
+  ): Option[ProcessGroup] = {
+    val groups = processGroups
+    if (groups.isEmpty || taskDefs.isEmpty) None
+    else {
+      val group = groups.get(taskDefs.head.fullyQualifiedName())
+      if (taskDefs.forall(t => groups.get(t.fullyQualifiedName()) == group))
+        group
+      else None
     }
+  }
 
   private[adapter] def startGroupRunner(group: ProcessGroup): ManagedRunner =
     synchronized {
@@ -144,18 +140,17 @@ final class TestAdapter(config: TestAdapter.Config) {
         workingDirectory = group.workingDirectory
       )
       nextGroupRunnerID -= 1
-      groupRunners.put(runner.id, runner)
+      runners.put(runner.id, runner)
       runner
     }
 
   /** Waits for the process to exit, like sbt waits for a forked test JVM. */
   private[adapter] def stopGroupRunner(runner: ManagedRunner): Unit = {
-    synchronized(groupRunners.remove(runner.id))
-    runner.com.close(new IllegalStateException("Test group is done."))
-    try Await.ready(runner.com.processRunner.future, 10.seconds)
-    catch {
-      case _: TimeoutException => runner.com.processRunner.close()
-    }
+    runners.remove(runner.id)
+    runner.com.closeAndAwait(
+      new IllegalStateException("Test group is done."),
+      10.seconds
+    )
   }
 
   private[adapter] def getRunnerForThread(): ManagedRunner = {
@@ -224,14 +219,33 @@ object TestAdapter {
     }
   }
 
-  /** Tests run in a process of their own, see [[TestAdapter.setProcessGroups]].
-   */
-  final class ProcessGroup(
-      val name: String,
-      val tests: Set[String],
-      val envVars: Map[String, String],
-      val workingDirectory: Option[File]
-  )
+  /** See [[TestAdapter.setProcessGroups]]. */
+  sealed trait ProcessGroup {
+    def tests: Set[String]
+    def envVars: Map[String, String]
+    def workingDirectory: Option[File]
+
+    def withEnvVars(envVars: Map[String, String]): ProcessGroup
+    def withWorkingDirectory(workingDirectory: Option[File]): ProcessGroup
+  }
+
+  object ProcessGroup {
+    def apply(tests: Set[String]): ProcessGroup =
+      ProcessGroupImpl(tests, envVars = Map.empty, workingDirectory = None)
+
+    private case class ProcessGroupImpl(
+        tests: Set[String],
+        envVars: Map[String, String],
+        workingDirectory: Option[File]
+    ) extends ProcessGroup {
+      override def withEnvVars(envVars: Map[String, String]): ProcessGroup =
+        copy(envVars = envVars)
+
+      override def withWorkingDirectory(
+          workingDirectory: Option[File]
+      ): ProcessGroup = copy(workingDirectory = workingDirectory)
+    }
+  }
 
   /** The adapter running tests of a framework from
    *  [[TestAdapter.loadFrameworks]].

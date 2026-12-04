@@ -95,14 +95,14 @@ checkOnlyA1 := {
   IO.delete(dir)
 }
 
-lazy val checkDuplicateRejected = taskKey[Unit](
+lazy val checkDuplicateFails = taskKey[Unit](
   "Check that a test in a Tests.SubProcess group and another group fails"
 )
 
-checkDuplicateRejected := {
+checkDuplicateFails := {
   val result = (Test / test / testGrouping).result.value
   result.toEither match {
-    case Right(_)  => sys.error("duplicate test was not rejected")
+    case Right(_)  => sys.error("a test in two groups did not fail")
     case Left(inc) =>
       val messages = Incomplete.allExceptions(inc).map(_.getMessage)
       assert(

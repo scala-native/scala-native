@@ -417,50 +417,49 @@ object ScalaNativePluginInternal {
       configName: String,
       log: sbt.Logger
   ): Seq[Tests.Group] = {
-    val subProcessGroups = groups.flatMap { group =>
-      group.runPolicy match {
-        case Tests.SubProcess(options) => Some(group -> options)
-        case Tests.InProcess           => None
-      }
+    val subProcessGroups = groups.map(g => g -> g.runPolicy).collect {
+      case (group, Tests.SubProcess(options)) => group -> options
     }
-    val testGroupCount = groups
-      .flatMap(_.tests.map(_.name).distinct)
-      .groupBy(identity)
-      .map { case (name, names) => name -> names.size }
-    for {
-      (group, _) <- subProcessGroups
-      test <- group.tests.find(test => testGroupCount(test.name) > 1)
-    } throw new MessageOnlyException(
-      s"Test ${test.name} is in more than one group of `$configName / testGrouping`, " +
-        s"including group '${group.name}' using Tests.SubProcess."
-    )
-
-    if (subProcessGroups.exists {
-          case (_, options) =>
-            options.runJVMOptions.nonEmpty || options.bootJars.nonEmpty ||
-              options.javaHome.nonEmpty
-        })
-      log.warn(
-        s"JVM options of Tests.SubProcess groups in `$configName / testGrouping` are ignored in Scala Native projects."
+    if (subProcessGroups.isEmpty) groups
+    else {
+      val testNames = groups.flatMap(_.tests.map(_.name).distinct)
+      val duplicates = testNames.diff(testNames.distinct).toSet
+      for {
+        (group, _) <- subProcessGroups
+        test <- group.tests.find(test => duplicates(test.name))
+      } throw new MessageOnlyException(
+        s"Test ${test.name} is in more than one group of `$configName / testGrouping`, " +
+          s"including group '${group.name}' using Tests.SubProcess."
       )
-    val processGroups = subProcessGroups.map {
-      case (group, options) =>
-        new TestAdapter.ProcessGroup(
-          group.name,
-          group.tests.map(_.name).toSet,
-          options.envVars,
-          options.workingDirectory
+
+      val jvmOptionGroups = subProcessGroups.collect {
+        case (group, options)
+            if options.runJVMOptions.nonEmpty || options.bootJars.nonEmpty ||
+              options.javaHome.nonEmpty =>
+          group.name
+      }
+      if (jvmOptionGroups.nonEmpty)
+        log.warn(
+          s"JVM fork options of test groups ${jvmOptionGroups.mkString(", ")} in " +
+            s"`$configName / testGrouping` are ignored in Scala Native projects."
         )
-    }
-    adapters.foreach(_.setProcessGroups(processGroups))
-    groups.map { group =>
-      group.runPolicy match {
-        case _: Tests.SubProcess =>
-          // Limit concurrent groups like sbt limits forked JVMs.
+
+      val processGroups = subProcessGroups.map {
+        case (group, options) =>
+          TestAdapter
+            .ProcessGroup(group.tests.map(_.name).toSet)
+            .withEnvVars(options.envVars)
+            .withWorkingDirectory(options.workingDirectory)
+      }
+      adapters.foreach(_.setProcessGroups(processGroups))
+
+      // Limit concurrent groups like sbt limits forked JVMs.
+      groups.map { group =>
+        if (group.runPolicy.isInstanceOf[Tests.SubProcess])
           group
             .withRunPolicy(Tests.InProcess)
             .withTags((Tags.ForkedTestGroup, 1) +: group.tags)
-        case Tests.InProcess => group
+        else group
       }
     }
   }

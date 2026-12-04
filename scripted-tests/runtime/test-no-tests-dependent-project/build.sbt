@@ -13,7 +13,7 @@ ThisBuild / scalaVersion := {
 lazy val core = project
   .enablePlugins(ScalaNativePlugin, ScalaNativeJUnitPlugin)
 
-// No tests and no test framework, optimized like in the original report.
+// No tests and no test framework, release-fast with LTO.
 lazy val app = project
   .enablePlugins(ScalaNativePlugin)
   .dependsOn(core)

@@ -12,13 +12,10 @@ import scala.scalanative.testinterface.adapter.TestAdapter.{
   ManagedRunner, ProcessGroup
 }
 import scala.scalanative.testinterface.common.{
-  FrameworkMessage, JVMEndpoints, NativeEndpoints, RunMuxRPC, RunnerArgs,
-  TaskInfo
+  FrameworkMessage, JVMEndpoints, NativeEndpoints, RunMuxRPC, RunnerArgs
 }
 
 private final class RunnerAdapter private (
-    /* The controller's own args and remoteArgs, passed to workers like sbt
-     * passes them to a forked JVM runner. */
     runnerArgs: RunnerArgs,
     controller: ManagedRunner,
     testAdapter: TestAdapter
@@ -32,7 +29,8 @@ private final class RunnerAdapter private (
   /** Started for the first tasks of a group, stopped after its last task. */
   private val groupWorkers = mutable.Map.empty[ProcessGroup, GroupWorker]
 
-  private final class GroupWorker(val runner: ManagedRunner) {
+  private final class GroupWorker(val group: ProcessGroup) {
+    val runner = testAdapter.startGroupRunner(group)
     var pendingTasks = 0
   }
 
@@ -50,61 +48,82 @@ private final class RunnerAdapter private (
   def tasks(taskDefs: Array[TaskDef]): Array[Task] =
     testAdapter.processGroupOf(taskDefs) match {
       case Some(group) => groupTasks(group, taskDefs)
-      case None        =>
-        getRunnerRPC()
-          .call(NativeEndpoints.tasks, runID)(taskDefs.toList)
-          .await()
-          .map(new TaskAdapter(_, runID, rpcGetter, _ => ()))
-          .toArray
+      case None        => createTasks(taskDefs, rpcGetter)
     }
+
+  private def createTasks(
+      taskDefs: Array[TaskDef],
+      rpcGetter: () => RunMuxRPC
+  ): Array[Task] =
+    rpcGetter()
+      .call(NativeEndpoints.tasks, runID)(taskDefs.toList)
+      .await()
+      .map(new TaskAdapter(_, runID, rpcGetter))
+      .toArray
 
   private def groupTasks(
       group: ProcessGroup,
       taskDefs: Array[TaskDef]
   ): Array[Task] = {
     val worker = synchronized {
-      val worker = groupWorkers.getOrElseUpdate(
-        group,
-        new GroupWorker(testAdapter.startGroupRunner(group))
-      )
+      val worker = groupWorkers.getOrElseUpdate(group, new GroupWorker(group))
       // Keep it running until the tasks are created.
       worker.pendingTasks += 1
       worker
     }
-    val rpcGetter = () => getRunnerRPC(worker.runner)
-    val executed = (newTasks: Int) =>
-      groupTasksExecuted(group, worker, newTasks)
-    var tasks = List.empty[TaskInfo]
-    try {
-      tasks = rpcGetter()
-        .call(NativeEndpoints.tasks, runID)(taskDefs.toList)
-        .await()
-      tasks.map(new TaskAdapter(_, runID, rpcGetter, executed)).toArray
-    } finally executed(tasks.size)
+    val tasks = countingTasks(worker) {
+      createTasks(taskDefs, () => getRunnerRPC(worker.runner))
+    }
+    tasks.map(new GroupTask(_, worker))
   }
 
-  /** Called when a task of `group` is done, after creating `newTasks`. */
-  private def groupTasksExecuted(
-      group: ProcessGroup,
-      worker: GroupWorker,
-      newTasks: Int
-  ): Unit = {
+  /** Runs `body` as one pending task of `worker`, adding the tasks it returns.
+   */
+  private def countingTasks(worker: GroupWorker)(
+      body: => Array[Task]
+  ): Array[Task] = {
+    val tasks =
+      try body
+      catch {
+        case t: Throwable =>
+          pendingTasksDone(worker, newTasks = 0)
+          throw t
+      }
+    pendingTasksDone(worker, tasks.length)
+    tasks
+  }
+
+  private def pendingTasksDone(worker: GroupWorker, newTasks: Int): Unit = {
     val groupDone = synchronized {
       worker.pendingTasks += newTasks - 1
-      worker.pendingTasks == 0 && groupWorkers.remove(group).isDefined
+      worker.pendingTasks == 0 && groupWorkers.remove(worker.group).isDefined
     }
-    if (groupDone) stopGroupWorker(worker.runner)
+    if (groupDone) {
+      val mRunner = worker.runner
+      try {
+        if (!mRunner.com.isClosed)
+          mRunner.mux.call(NativeEndpoints.done, runID)(()).await()
+      } finally {
+        detachWorker(mRunner)
+        testAdapter.stopGroupRunner(mRunner)
+      }
+    }
   }
 
-  private def stopGroupWorker(mRunner: ManagedRunner): Unit = {
-    try {
-      if (workers.contains(mRunner.id) && !mRunner.com.isClosed)
-        mRunner.mux.call(NativeEndpoints.done, runID)(()).await()
-    } finally {
-      workers.remove(mRunner.id)
-      mRunner.mux.detach(JVMEndpoints.msgWorker, runID)
-      testAdapter.stopGroupRunner(mRunner)
-    }
+  /** Executes one task at a time on the group's process. */
+  private final class GroupTask(task: Task, worker: GroupWorker) extends Task {
+    def taskDef(): TaskDef = task.taskDef()
+    def tags(): Array[String] = task.tags()
+
+    def execute(handler: EventHandler, loggers: Array[Logger]): Array[Task] =
+      countingTasks(worker) {
+        worker.synchronized(task.execute(handler, loggers))
+      }.map(new GroupTask(_, worker))
+  }
+
+  private def detachWorker(mRunner: ManagedRunner): Unit = {
+    workers.remove(mRunner.id)
+    mRunner.mux.detach(JVMEndpoints.msgWorker, runID)
   }
 
   def done(): String = synchronized {
@@ -119,7 +138,7 @@ private final class RunnerAdapter private (
       if (controller.com.isClosed) ""
       else controller.mux.call(NativeEndpoints.done, runID)(()).await()
     } finally {
-      workers.foreach(_.mux.detach(JVMEndpoints.msgWorker, runID))
+      workers.foreach(detachWorker)
       controller.mux.detach(JVMEndpoints.msgController, runID)
 
       // Groups with tasks that never ran.

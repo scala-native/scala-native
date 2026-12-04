@@ -8,5 +8,4 @@
 > testOnly test.A1Test
 > checkOnlyA1
 > set duplicateTest := true
-> checkDuplicateRejected
--> test
+> checkDuplicateFails
