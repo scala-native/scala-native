@@ -170,6 +170,9 @@ class SocketChannelVirtualThreadTest {
             while (!stop.get()) {
               buf.clear(); x.write(buf)
               buf.clear(); y.read(buf)
+              // The read rarely parks; without yielding, these VTs could
+              // keep every carrier and starve the readers under test.
+              Thread.`yield`()
             }
           catch { case _: java.io.IOException => () }
         }
