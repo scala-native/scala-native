@@ -73,7 +73,9 @@ abstract class AbstractSelectableChannel protected (
       if (existing != null) {
         if (!existing.isValid()) throw new CancelledKeyException()
         existing.interestOps(ops)
-        // Replaced even by null, as the JDK does.
+        /* Replaced even by null: what JDK 25 does in our shared tests (the
+         * javadoc only promises it for a non-null attachment).
+         */
         existing.attach(att)
         existing
       } else {
