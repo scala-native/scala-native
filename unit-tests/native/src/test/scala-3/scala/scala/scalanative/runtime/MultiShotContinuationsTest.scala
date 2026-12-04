@@ -4,6 +4,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo.isMultiShotContinuationsSupported
+import scala.scalanative.unsafe.*
 
 import Continuations.multi._
 
@@ -49,4 +50,38 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       }
       assertEquals(3, result)
 
+  // The search phase stops at a frame without unwind info, so the exception
+  // escapes to the resumer without reaching a handler
+  @Test def finallyRunsWhenEscapingWithoutHandler(): Unit =
+    if isMultiShotContinuationsSupported then
+      import MultiShotContinuationsTest.*
+      finallies = 0
+      var resume: () => Unit = null
+      boundary[Unit] {
+        suspend[Unit] { k => resume = k }
+        NoUnwindInfo.call(throwThroughFinallies)
+      }
+      try
+        resume()
+        fail("Expected the exception to escape the resumed body")
+      catch
+        case e: IllegalStateException => assertEquals("escapes", e.getMessage)
+      assertEquals(3, finallies)
+
 end MultiShotContinuationsTest
+
+object MultiShotContinuationsTest:
+  var finallies = 0
+
+  @noinline def throwThrough(depth: Int): Unit =
+    if depth == 0 then throw new IllegalStateException("escapes")
+    else
+      try throwThrough(depth - 1)
+      finally finallies += 1
+
+  val throwThroughFinallies: CFuncPtr0[Unit] =
+    CFuncPtr0.fromScalaFunction(() => throwThrough(3))
+
+  @extern object NoUnwindInfo:
+    @name("scalanative_test_call_without_unwind_info")
+    def call(fn: CFuncPtr0[Unit]): Unit = extern

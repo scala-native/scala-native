@@ -270,6 +270,14 @@ scalanative_continuation_exception_handler() {
 
 extern void *scalanative_continuation_exception_to_failure(Exception exception);
 
+int scalanative_continuation_exception_can_escape(void) {
+    if (continuation_exception_handler.env != NULL &&
+        continuation_exception_handler.exception_slot != NULL)
+        return 1;
+    Handler *head = handlers_load();
+    return head != NULL && (head->stack_btm != NULL || head->result != NULL);
+}
+
 int scalanative_continuation_exception_escape(Exception exception) {
     Handler *head = handlers_load();
     if (head == NULL)

@@ -78,6 +78,9 @@ ContinuationExceptionHandler scalanative_continuation_exception_handler(void);
  */
 int scalanative_continuation_exception_escape(Exception exception);
 
+/* Whether an exception reaching end-of-stack can escape to a continuation. */
+int scalanative_continuation_exception_can_escape(void);
+
 /* Clear the exception escape handler. Called by resume on both return paths. */
 inline static void scalanative_continuation_exception_handler_clear(void) {
     ContinuationExceptionHandler handler = {NULL, NULL};
