@@ -16,6 +16,20 @@ private[scalanative] abstract class IOPoller {
    */
   def park(fd: Long, events: Int, deadlineNanos: Long): Boolean
 
+  /** Like [[park]], but also returns `false` once `cancel.isCancelled`. The
+   *  poller checks it after the waiter is registered and on every wake, so a
+   *  canceller that sets its flag and then calls [[wakeup]] always releases the
+   *  waiter, even one that has not parked yet. The default implementation only
+   *  checks before parking; pollers override it.
+   */
+  def park(
+      fd: Long,
+      events: Int,
+      deadlineNanos: Long,
+      cancel: IOPoller.Cancellation
+  ): Boolean =
+    if (cancel.isCancelled) false else park(fd, events, deadlineNanos)
+
   /** Releases every virtual thread parked on `fd` through this poller; their
    *  [[park]] returns `false`. Threads blocked in `poll(2)` (platform and
    *  pinned virtual threads) are not affected.
@@ -27,6 +41,12 @@ private[scalanative] object IOPoller {
   final val Read = 1
   final val Write = 2
   final val ReadWrite = Read | Write
+
+  /** A cancellation flag for [[IOPoller.park]]; must be cheap and non-blocking.
+   */
+  abstract class Cancellation {
+    def isCancelled: Boolean
+  }
 
   /** Deadline meaning "no time limit". */
   final val NoDeadline = Long.MaxValue
