@@ -113,6 +113,34 @@ abstract class Throwable @noinline protected (
     }
   }
 
+  /** `toString()`, optionally followed by the stack trace in the format of
+   *  [[showStackTrace]]. Used to describe exceptions leaving Scala code.
+   */
+  private[runtime] def describe(withStackTrace: scala.Boolean): String = {
+    val sb = new java.lang.StringBuilder(String.valueOf(this.toString()))
+    if (withStackTrace) {
+      val stacktrace = this.getStackTrace()
+      var i = 0
+      var duplicates = 0
+      while (i < stacktrace.length) {
+        val trace = stacktrace(i)
+        if (i > 0 && (trace eq stacktrace(i - 1))) duplicates += 1
+        else {
+          if (duplicates > 0)
+            sb.append("\n\tat ")
+              .append(stacktrace(i - 1))
+              .append(" (called recursively ")
+              .append(duplicates)
+              .append(" times)")
+          duplicates = 0
+          sb.append("\n\tat ").append(trace)
+        }
+        i += 1
+      }
+    }
+    sb.toString()
+  }
+
   // Candidate for being included in unsafe package
   // Can be implemented more efficently using Scala 3 inlines
   private def usingCString[T](
@@ -148,6 +176,34 @@ private object Throwable {
 
   @exported("scalanative_Throwable_showStackTrace")
   def showStackTrace(self: Throwable): Unit = self.showStackTrace()
+
+  /** Describes `self` as a malloc-allocated, NUL-terminated UTF-8 string that
+   *  the caller has to free. Returns null if no description can be produced.
+   *  Must be called while the current thread is in managed state.
+   */
+  @exported("scalanative_Throwable_describe")
+  def describe(self: Throwable, withStackTrace: CInt): CString =
+    try {
+      val bytes =
+        self.describe(withStackTrace != 0).getBytes(StandardCharsets.UTF_8)
+      val len = bytes.length
+      val rawSize = Intrinsics.castIntToRawSizeUnsigned(len + 1)
+      val cstr: CString = fromRawPtr(
+        scala.scalanative.runtime.ffi.malloc(rawSize)
+      )
+      if (cstr != null) {
+        if (len > 0)
+          scala.scalanative.runtime.ffi.memcpy(
+            toRawPtr(cstr),
+            toRawPtr(bytes.at(0)),
+            Intrinsics.castIntToRawSizeUnsigned(len)
+          )
+        cstr(len) = 0.toByte
+      }
+      cstr
+    } catch {
+      case _: java.lang.Throwable => null
+    }
 
   @exported("scalanative_Throwable_exceptionWrapper")
   def exceptionWrapper(self: Throwable): RawPtr =
