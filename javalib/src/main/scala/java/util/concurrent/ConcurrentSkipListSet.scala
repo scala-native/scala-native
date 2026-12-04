@@ -188,6 +188,9 @@ class ConcurrentSkipListSet[E] private[concurrent] (
     new ConcurrentSkipListSet[E](m.descendingMap())
   }
 
+  // The concurrent descending view supports both forms of subSet.
+  override def reversed(): NavigableSet[E] = descendingSet()
+
   override def spliterator(): Spliterator[E] = {
     if (m.isInstanceOf[ConcurrentSkipListMap[_, _]])
       m.asInstanceOf[ConcurrentSkipListMap[E, _]].keySpliterator()
