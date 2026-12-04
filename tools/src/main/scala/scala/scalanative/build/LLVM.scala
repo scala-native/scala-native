@@ -90,7 +90,7 @@ private[scalanative] object LLVM {
     }
     val platformFlags = {
       if (config.targetsMsys) msysExtras
-      else if (config.targetsApple && isLl)
+      else if (config.targetsApple && config.targetsAarch64 && isLl)
         Discover.features
           .compactUnwindNonCanonical(config.compilerConfig)
           .requiredFlag
