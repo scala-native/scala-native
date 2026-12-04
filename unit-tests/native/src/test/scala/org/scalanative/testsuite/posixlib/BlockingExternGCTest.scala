@@ -8,6 +8,7 @@ import org.junit.Test
 
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.posix.errno.{EINTR, errno}
 import scala.scalanative.posix.sys.select
 import scala.scalanative.posix.sys.time.timeval
 import scala.scalanative.posix.sys.timeOps._
@@ -31,7 +32,18 @@ class BlockingExternGCTest {
       val timeout = stackalloc[timeval]()
       timeout.tv_sec = 10.toSize
       entering.countDown()
-      ready.set(select.select(readFd + 1, readSet, null, null, timeout))
+      // Boehm stops the world with signals on Linux, which interrupt select
+      // with EINTR (it is never restarted). Linux updates the timeout to the
+      // remaining time, so retrying keeps the original deadline.
+      var res = -1
+      while ({
+        res = select.select(readFd + 1, readSet, null, null, timeout)
+        res == -1 && errno == EINTR
+      }) {
+        select.FD_ZERO(readSet)
+        select.FD_SET(readFd, readSet)
+      }
+      ready.set(res)
     })
     blocked.setDaemon(true)
     try {
