@@ -632,7 +632,7 @@ class ForkJoinTask8Test extends JSR166Test {
     testAbnormalForkGet(mainPool)
   }
   @Test def testAbnormalForkGet_Singleton(): Unit = {
-    testAbnormalForkJoin(singletonPool)
+    testAbnormalForkGet(singletonPool)
   }
   def testAbnormalForkGet(pool: ForkJoinPool): Unit = {
     val a = new CheckedRecursiveAction() {
