@@ -204,6 +204,25 @@ class SocketAdapterTest {
       } finally { a.close(); b.close() }
     }
 
+  @Test def nonBlockingAdapterAcceptsReadyConnection(): Unit =
+    withServer { server =>
+      server.configureBlocking(false)
+      val selector = Selector.open()
+      val client = SocketChannel.open(serverAddress(server))
+      try {
+        server.register(selector, SelectionKey.OP_ACCEPT)
+        assertEquals(1, selector.select(10000L))
+        val s = server.socket().accept()
+        try {
+          assertNotNull(s)
+          val ch = s.getChannel()
+          assertNotNull(ch)
+          assertTrue(ch.isBlocking())
+          assertTrue(s.isConnected())
+        } finally s.close()
+      } finally { client.close(); selector.close() }
+    }
+
   @Test def unresolvedConnect(): Unit = {
     val ch = SocketChannel.open()
     assertThrows(
