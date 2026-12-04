@@ -381,7 +381,8 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
       .compareExchangeStrong(
         expected.asInstanceOf[Ptr[V]],
         newValue,
-        memory_order_release
+        memory_order_release,
+        memory_order_relaxed
       )
     (!expected).asInstanceOf[V]
   }
@@ -447,7 +448,8 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
       .compareExchangeWeak(
         expected.asInstanceOf[Ptr[V]],
         newValue,
-        memory_order_release
+        memory_order_release,
+        memory_order_relaxed
       )
   }
 }
