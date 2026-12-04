@@ -70,27 +70,28 @@ class PointerBufferOffsetTest {
   }
 
   @Test def mappedSliceBulkGetAndPutUseOffset(): Unit = {
+    // Windows refuses to delete a file while it is still mapped, and the
+    // mapping is only released by its Cleaner, so delete it on exit.
     val file = Files.createTempFile("mapped-slice", ".bin")
+    file.toFile().deleteOnExit()
+    Files.write(file, Array.tabulate[Byte](8)(_.toByte))
+    val channel = FileChannel.open(
+      file,
+      StandardOpenOption.READ,
+      StandardOpenOption.WRITE
+    )
     try {
-      Files.write(file, Array.tabulate[Byte](8)(_.toByte))
-      val channel = FileChannel.open(
-        file,
-        StandardOpenOption.READ,
-        StandardOpenOption.WRITE
-      )
-      try {
-        val buf = channel.map(FileChannel.MapMode.READ_WRITE, 0, 8)
-        buf.position(3)
-        val slice = buf.slice()
+      val buf = channel.map(FileChannel.MapMode.READ_WRITE, 0, 8)
+      buf.position(3)
+      val slice = buf.slice()
 
-        val dst = new Array[Byte](3)
-        slice.get(dst)
-        assertArrayEquals(Array[Byte](3, 4, 5), dst)
+      val dst = new Array[Byte](3)
+      slice.get(dst)
+      assertArrayEquals(Array[Byte](3, 4, 5), dst)
 
-        slice.put(Array[Byte](-1, -2))
-        assertEquals(Seq[Byte](3, 4, 5, -1, -2), (3 until 8).map(buf.get(_)))
-      } finally channel.close()
-    } finally Files.delete(file)
+      slice.put(Array[Byte](-1, -2))
+      assertEquals(Seq[Byte](3, 4, 5, -1, -2), (3 until 8).map(buf.get(_)))
+    } finally channel.close()
   }
 
   @Test def decodesSlicedPointerBuffer(): Unit = {
