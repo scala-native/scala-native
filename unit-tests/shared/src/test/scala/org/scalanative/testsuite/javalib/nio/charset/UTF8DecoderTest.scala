@@ -75,6 +75,60 @@ class UTF8DecoderTest {
       .onMalformedInput(CodingErrorAction.REPORT)
       .onUnmappableCharacter(CodingErrorAction.REPORT)
 
+  @Test def asciiRunWithSlicedBuffersAndOverflow(): Unit = {
+    val input = "XYZabcde\u00e9fg!".getBytes(StandardCharsets.UTF_8)
+    for (buffer <- Seq(
+          ByteBuffer.allocate(input.length),
+          ByteBuffer.allocateDirect(input.length)
+        )) {
+      buffer.put(input)
+      buffer.position(2)
+      buffer.limit(input.length - 1)
+      val in = buffer.slice()
+      in.position(1)
+
+      val chars = Array.fill(12)('!')
+      val out = CharBuffer.wrap(chars, 2, 9).slice()
+      out.position(1)
+      out.limit(5)
+      val decoder = reportDecoder()
+
+      assertTrue(decoder.decode(in, out, false).isOverflow())
+      assertEquals(5, in.position())
+      assertEquals(5, out.position())
+      assertEquals("!!!abcd!!!!!", new String(chars))
+
+      out.limit(out.capacity())
+      assertTrue(decoder.decode(in, out, true).isUnderflow())
+      assertEquals(in.limit(), in.position())
+      assertEquals(9, out.position())
+      assertEquals("!!!abcde\u00e9fg!", new String(chars))
+    }
+  }
+
+  @Test def supplementaryCodePointRequiresTwoOutputChars(): Unit = {
+    val input = "A\u00e9\u4e2d\ud83d\ude00B".getBytes(StandardCharsets.UTF_8)
+    for (in <- Seq(
+          ByteBuffer.wrap(input),
+          ByteBuffer.wrap(input).asReadOnlyBuffer(),
+          ByteBuffer.allocateDirect(input.length).put(input).flip()
+        )) {
+      val out = ByteBuffer.allocateDirect(12).asCharBuffer()
+      out.limit(4)
+      val decoder = reportDecoder()
+
+      assertTrue(decoder.decode(in, out, false).isOverflow())
+      assertEquals(6, in.position())
+      assertEquals(3, out.position())
+      assertEquals(0.toChar, out.get(3))
+
+      out.limit(out.capacity())
+      assertTrue(decoder.decode(in, out, true).isUnderflow())
+      assertEquals(in.limit(), in.position())
+      assertEquals("A\u00e9\u4e2d\ud83d\ude00B", out.flip().toString())
+    }
+  }
+
   @Test def malformedLengthsAtEndOfInput(): Unit = {
     for ((input, expected, _, _) <- cases) {
       val in = ByteBuffer.wrap(bytes(input))

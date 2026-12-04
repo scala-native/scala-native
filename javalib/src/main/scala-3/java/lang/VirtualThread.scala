@@ -843,15 +843,25 @@ private[java] final class VirtualThread(
       case State.Running =>
         // Avoid unmounting on yield: if the VT currently owns a monitor, a
         // suspended yield can starve contenders.
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
       case s if isRecursiveSuspendState(s) =>
         // Recursive yield while suspension is in progress must not suspend again.
         state = State.Pinned
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
         state = s
       case _ =>
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
   }
+
+  /** The VT keeps its carrier, so compensate at once to let other VTs run. */
+  private def yieldCarrier(): Unit =
+    carrierThread match {
+      case carrier: VirtualThreadCarrier =>
+        carrier.compensateImmediately = true
+        try Thread.nativeCompanion.yieldThread()
+        finally carrier.compensateImmediately = false
+      case _ => Thread.nativeCompanion.yieldThread()
+    }
 
   // ---------------------------------------------------------------------------
   // Termination & join

@@ -13,3 +13,8 @@ $ copy-file tests/IsReachableTest.scala Main.scala
 > launchSilentServer
 $ copy-file tests/TimeoutTest.scala Main.scala
 > run
+
+$ copy-file tests/InetAddressFirstUseTest.scala Main.scala
+> run getAllByName
+> run getByName
+> run getLocalHost

@@ -71,6 +71,7 @@ object select {
    *   timespec is guarded by code in time.c (distinct from sys/time.c)
    */
 
+  @blocking
   def pselect(
       nfds: CInt,
       readfds: Ptr[fd_set],
@@ -81,6 +82,7 @@ object select {
   ): CInt = extern
 
   // select() is a excellent candidate to be changed to use direct call-thru.
+  @blocking
   @name("scalanative_select")
   def select(
       nfds: CInt,

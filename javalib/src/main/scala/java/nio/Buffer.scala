@@ -116,9 +116,9 @@ abstract class Buffer private[nio] (
   // Extended API
   final def hasPointer(): Boolean = _rawDataPointer != null && !isReadOnly()
 
-  /** Pointer to the first element of this buffer, slice offset included. */
+  /** Pointer to element zero of this buffer, including its slice offset. */
   final def pointer(): unsafe.Ptr[Byte] = {
-    if (_rawDataPointer == null || isReadOnly())
+    if (!hasPointer())
       throw new UnsupportedOperationException
     address
   }

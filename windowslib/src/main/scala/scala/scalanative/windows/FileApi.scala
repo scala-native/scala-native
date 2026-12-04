@@ -67,6 +67,7 @@ object FileApi {
       templateFile: Handle
   ): Handle = extern
 
+  @blocking
   def CreateFileW(
       filename: CWString,
       desiredAccess: DWord,
