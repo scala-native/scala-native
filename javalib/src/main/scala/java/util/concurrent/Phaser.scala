@@ -560,7 +560,10 @@ class Phaser(_parent: Phaser, _parties: Int) {
               else
                 (s & PARTIES_MASK) | p
             }
-            !stateAtomic.compareAndSet(s, newState)
+            if (stateAtomic.compareAndSet(s, newState)) {
+              s = newState
+              false
+            } else true
           }) {
         s = stateAtomic.get()
       }
