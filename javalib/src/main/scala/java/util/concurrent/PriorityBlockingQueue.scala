@@ -374,12 +374,13 @@ class PriorityBlockingQueue[E <: AnyRef] private (
 
   override def remainingCapacity() = Integer.MAX_VALUE
   private def indexOf(o: Any): Int = {
-    if (o != null) {
+    val key = o.asInstanceOf[AnyRef]
+    if (key ne null) {
       val es = queue
       var i = 0
       val n = curSize
       while ({ i < n }) {
-        if (o == es(i)) return i
+        if (key.equals(es(i))) return i
         i += 1
       }
     }
