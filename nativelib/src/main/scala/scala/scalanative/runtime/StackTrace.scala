@@ -38,6 +38,26 @@ private[runtime] object StackTrace {
   }
 
   private[runtime] type InstructionPointer = Long
+
+  // JVM limit stack trace to 1024 entries
+  private final val MaxFrames = 1024
+
+  @extern private object framePointers {
+
+    /** framePointerWalk.c: the number of return addresses above the caller
+     *  stored in a buffer of the current thread, or -1 when frame records
+     *  cannot be trusted.
+     */
+    @name("scalanative_frame_pointer_walk")
+    def walk(out: RawPtr): CInt = extern
+  }
+
+  // Stack fragments of multi-shot continuations are copied back to another
+  // address, but the frame records in them are not rebased.
+  @volatile private var framePointerWalkDisabled = false
+  private[runtime] def disableFramePointerWalk(): Unit =
+    framePointerWalkDisabled = true
+
   @noinline private[runtime] def currentRawStackTrace()
       : scala.Array[InstructionPointer] = {
     def emptyStackTrace = scala.Array.emptyLongArray
@@ -52,6 +72,19 @@ private[runtime] object StackTrace {
     if (LinktimeInfo.asanEnabled)
       return emptyStackTrace
 
+    // Must be called from this frame: it skips the frame of its caller, like
+    // the first unwind.step below.
+    if (LinktimeInfo.keepsFramePointers) {
+      if (!framePointerWalkDisabled) {
+        val frames = Intrinsics.stackalloc[RawPtr]()
+        val count = framePointers.walk(frames)
+        if (count >= 0)
+          return LongArray
+            .snapshot(count, Intrinsics.loadRawPtr(frames))
+            .asInstanceOf[scala.Array[Long]]
+      }
+    }
+
     implicit val tlContext: Context = ThreadLocalContext.get()
     val context = tlContext.unwindContext
     if (unwind.get_context(context) < 0)
@@ -64,20 +97,21 @@ private[runtime] object StackTrace {
     try {
       thread.isFillingStackTrace = true
 
-      val buffer = new mutable.ArrayBuilder.ofLong()
-      buffer.sizeHint(32) // at least
-
-      // JVM limit stack trace to 1024 entries
+      var buffer = new scala.Array[Long](32)
+      var count = 0
       var frames = 0
-      while (unwind.step(cursor) > 0 && frames < 1024) {
+      while (unwind.step(cursor) > 0 && frames < MaxFrames) {
         frames += 1
         if (unwind.get_reg(cursor, unwind.UNW_REG_IP, ip) == 0) {
-          buffer += Intrinsics.castRawSizeToLongUnsigned(
+          if (count == buffer.length)
+            buffer = Arrays.copyOf(buffer, count * 2)
+          buffer(count) = Intrinsics.castRawSizeToLongUnsigned(
             Intrinsics.loadRawSize(ip)
           )
+          count += 1
         }
       }
-      buffer.result()
+      Arrays.copyOf(buffer, count)
     } finally {
       thread.isFillingStackTrace = false
     }

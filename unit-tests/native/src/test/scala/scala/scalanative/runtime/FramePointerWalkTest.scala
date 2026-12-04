@@ -1,0 +1,118 @@
+package scala.scalanative.runtime
+
+import org.junit.Assert._
+import org.junit.{Before, Test}
+
+import scala.scalanative.junit.utils.AssumesHelper
+import scala.scalanative.libc.stdlib
+import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.unsafe._
+import scala.scalanative.unsigned._
+
+@extern
+object FramePointerWalkTestFFI {
+  @name("scalanative_frame_pointer_walk")
+  def walk(out: Ptr[Ptr[Long]]): CInt = extern
+}
+
+/** Stack traces are captured by walking frame pointers where they are kept
+ *  (StackTrace.currentRawStackTrace), and otherwise with libunwind. Both have
+ *  to find the same frames.
+ */
+class FramePointerWalkTest {
+  import FramePointerWalkTest._
+
+  @Before def assumeStackTraces(): Unit = {
+    AssumesHelper.assumeSupportsStackTraces()
+    failure = null
+  }
+
+  @Test def platformThread(): Unit = {
+    checkAt(0)
+    checkAt(50)
+    checkAt(1500) // more than the 1024 kept frames
+    assertNull(failure, failure)
+  }
+
+  @Test def startedThread(): Unit = {
+    val t = new Thread(() => { checkAt(0); checkAt(40) })
+    t.start()
+    t.join()
+    assertNull(failure, failure)
+  }
+
+  @Test def virtualThread(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+    val t = Thread.ofVirtual().start { () =>
+      checkAt(0)
+      Thread.sleep(5) // can continue on another carrier
+      checkAt(40)
+    }
+    t.join()
+    assertNull(failure, failure)
+  }
+
+  @Test def callbackFromC(): Unit = {
+    val data = stackalloc[Byte](4)
+    for (i <- 0 until 4) data(i) = (3 - i).toByte
+    stdlib.qsort(data, 4.toUSize, 1.toUSize, compareChecked)
+    assertNull(failure, failure)
+  }
+}
+
+object FramePointerWalkTest {
+  @volatile var failure: String = null
+  private var sink = 0
+
+  private val compareChecked: CFuncPtr2[CVoidPtr, CVoidPtr, CInt] =
+    (a: CVoidPtr, b: CVoidPtr) => {
+      checkAt(2)
+      !a.asInstanceOf[Ptr[Byte]] - !b.asInstanceOf[Ptr[Byte]]
+    }
+
+  def checkAt(depth: Int): Unit =
+    if (depth == 0) check()
+    else {
+      checkAt(depth - 1)
+      sink += 1 // keeps the recursion
+    }
+
+  @noinline private def check(): Unit = {
+    if (!LinktimeInfo.keepsFramePointers) return
+    val out = stackalloc[Ptr[Long]]()
+    val walkedCount = FramePointerWalkTestFFI.walk(out)
+    if (walkedCount < 0) return // libunwind is used then
+    val stored = !out
+    val walked = Seq.tabulate(walkedCount)(i => stored(i))
+
+    // libunwind from the same frame, like currentRawStackTrace
+    val context = stackalloc[Byte](unwind.sizeOfContext.toUSize)
+    val cursor = stackalloc[Byte](unwind.sizeOfCursor.toUSize)
+    val ip = stackalloc[CSize]()
+    unwind.get_context(context)
+    unwind.init_local(cursor, context)
+    val unwound = Seq.newBuilder[Long]
+    var frames = 0
+    while (unwind.step(cursor) > 0 && frames < 1024) {
+      frames += 1
+      if (unwind.get_reg(cursor, unwind.UNW_REG_IP, toRawPtr(ip)) == 0)
+        unwound += (!ip).toLong
+    }
+    // Without optimizations get_context is not a tail call, its caller is
+    // a frame too
+    val expected =
+      unwound.result().dropWhile(pc => !walked.headOption.contains(pc))
+
+    // On Apple platforms libunwind omits the outermost frame, start or
+    // thread_start, which has no unwind info
+    val compared =
+      if (LinktimeInfo.isApple) {
+        if (walked.size == expected.size + 1) walked.init else walked
+      } else walked
+
+    def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")
+    if (compared != expected && failure == null)
+      failure =
+        s"frame pointers: ${show(walked)}\nlibunwind:      ${show(expected)}"
+  }
+}

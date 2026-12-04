@@ -210,6 +210,14 @@ sealed trait Config {
       case _                                                        => false
     }
 
+  /** Generated and runtime C code keep frame pointers, and stack traces are
+   *  captured by walking them. Compact unwind info on Apple platforms needs
+   *  them as well. Not on x86_64: a stack overflow there faults on the frame
+   *  pointer push.
+   */
+  private[scalanative] lazy val keepsFramePointers: Boolean =
+    targetsAarch64 && !targetsWindows && !compilerConfig.is32BitPlatform
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 

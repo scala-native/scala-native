@@ -255,6 +255,9 @@ object Continuations {
 
     if isMultiShotContinuationsSupported then
       FFI.init(allocate)
+      // Resumed fragments keep the frame records of where they were copied
+      // from.
+      StackTrace.disableFramePointerWalk()
       if isContinuationsSupported then
         single.FFI.watchMultiShot(FFI.boundaryProbe())
         single.multiShotInUse = true

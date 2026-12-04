@@ -117,16 +117,25 @@ private[scalanative] object LLVM {
         else Nil
       val allowTargetOverrrides =
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
-      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
+      val framePointers =
+        if (config.keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
+        else Nil
+      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
+        framePointers
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
+    // framePointerWalk.c walks frame pointers where generated code keeps
+    // them, so every runtime frame between two Scala frames needs one too.
+    val framePointerFlags =
+      if (config.keepsFramePointers) Seq("-fno-omit-frame-pointer")
+      else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
         target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
-        Seq("-fomit-frame-pointer") ++
+        framePointerFlags ++
         config.compileOptions ++ fileOptions
     val compilec: Seq[String] =
       Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
