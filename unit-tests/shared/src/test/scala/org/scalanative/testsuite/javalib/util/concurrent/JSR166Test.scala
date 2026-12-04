@@ -71,17 +71,24 @@ abstract class JSR166Test {
 
   /** Triggers test case failure if any thread assertions have failed, by
    *  rethrowing, in the test harness thread, any exception recorded earlier by
-   *  threadRecordFailure.
+   *  threadRecordFailure. Clears the test harness thread's interrupt status and
+   *  reports it as a failure if it was set and no worker failure was recorded.
    */
-  // Ported 2026-12-04 from the worker-failure part of JSR166TestCase.tearDown,
-  // CVS 1.276 (2022-11-25). Joining a thread does not propagate a task failure.
-  @After final def rethrowWorkerFailure(): Unit =
-    threadFailure.getAndSet(null) match {
-      case null         => ()
+  // Ported 2026-12-04 from JSR166TestCase.tearDown, CVS 1.276 (2022-11-25).
+  // Joining a thread does not propagate a task failure.
+  @After final def rethrowWorkerFailure(): Unit = {
+    val workerFailure = threadFailure.getAndSet(null)
+    // Unlike CVS, clear even on worker failure: Native JUnit runs the next
+    // test method on this thread.
+    val interrupted = Thread.interrupted()
+    workerFailure match {
+      case null =>
+        if (interrupted) fail("interrupt status set in main thread")
       case t: Error     => throw t
       case t: Exception => throw t
       case t            => throw new AssertionError(t.toString, t)
     }
+  }
 
   /** Just like fail(reason), but additionally recording (using
    *  threadRecordFailure) any AssertionError thrown, so that the current
