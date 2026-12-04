@@ -259,6 +259,8 @@ class LinkedBlockingQueue[E <: AnyRef](
     if (count.getAndDecrement() == capacity) notFull.signal()
   }
 
+  // These lookups use the probe's Java equals method. Scala's == can match
+  // boxed numbers of different types, such as Integer(7) and Long(7L).
   override def remove(o: Any): Boolean = {
     if (o == null) return false
     fullyLock()
