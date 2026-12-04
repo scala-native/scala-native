@@ -68,6 +68,31 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
         case e: IllegalStateException => assertEquals("escapes", e.getMessage)
       assertEquals(3, finallies)
 
+  // A finalizer suspends while an exception passes through it: each replay
+  // must rethrow it, never resuming a raise that has ended
+  @Test def replayingSuspendedFinallyRethrows(): Unit =
+    if isMultiShotContinuationsSupported then
+      import MultiShotContinuationsTest.*
+      val e = new IllegalStateException("replayed")
+      var resume: () => Unit = null
+      boundary[Unit] {
+        try throwIt(e)
+        finally suspend[Unit] { k => resume = k }
+      }
+      def replay(): Unit =
+        try
+          resume()
+          fail("Expected the replay to rethrow")
+        catch case c: IllegalStateException => assertSame(e, c)
+      for _ <- 0 until 3 do replay()
+      // While another raise of `e` is in its finalizer
+      var caught = 0
+      try
+        try throwIt(e)
+        finally replay()
+      catch case c: IllegalStateException => caught += 1
+      assertEquals(1, caught)
+
 end MultiShotContinuationsTest
 
 object MultiShotContinuationsTest:
@@ -78,6 +103,8 @@ object MultiShotContinuationsTest:
     else
       try throwThrough(depth - 1)
       finally finallies += 1
+
+  @noinline def throwIt(e: java.lang.Throwable): Unit = throw e
 
   val throwThroughFinallies: CFuncPtr0[Unit] =
     CFuncPtr0.fromScalaFunction(() => throwThrough(3))
