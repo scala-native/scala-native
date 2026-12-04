@@ -679,7 +679,8 @@ class ConcurrentLinkedQueue[E <: AnyRef]
     while (restartFromHead) {
       restartFromHead = false
       var hops = MAX_HOPS
-      var p, c: Node[E] = head
+      var p = head
+      var c = p
       var pred, q: Node[E] = null
       // c will be CASed to collapse intervening dead nodes between
       // pred (or head if null) and p.
