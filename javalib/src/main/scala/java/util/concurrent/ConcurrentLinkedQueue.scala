@@ -80,8 +80,9 @@ class ConcurrentLinkedQueue[E <: AnyRef]
   def this(c: Collection[_ <: E]) = {
     this()
     var h, t: Node[E] = head
-    c.forEach { e =>
-      val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
       t.appendRelaxed(newNode)
       t = newNode
     }
@@ -354,8 +355,9 @@ class ConcurrentLinkedQueue[E <: AnyRef]
     // Copy c into a private chain of Nodes
     var beginningOfTheEnd: Node[E] = null
     var last: Node[E] = null
-    c.forEach { e =>
-      val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
       if (beginningOfTheEnd == null) beginningOfTheEnd = {
         last = newNode; last
       }
