@@ -9,7 +9,8 @@ package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.{
-  ArrayList, Arrays, Collection, Iterator, NoSuchElementException, Set
+  ArrayList, Arrays, Collection, Iterator, NoSuchElementException, Set,
+  Spliterator
 }
 
 import org.junit.Assert._
@@ -276,6 +277,52 @@ class CopyOnWriteArraySetTest extends JSR166Test {
     mustEqual(1, full.size())
     assertFalse(full.removeAll(Arrays.asList(one, two)))
     mustEqual(1, full.size())
+  }
+
+  @Test def testRetainAllPreservesSnapshots(): Unit = {
+    val first = new Item(3)
+    val removed = new Item(1)
+    val last = new Item(2)
+    val equalFirst = new Item(3)
+    val equalLast = new Item(2)
+    assertEquals(first, equalFirst)
+    assertEquals(last, equalLast)
+    assertNotSame(first, equalFirst)
+    assertNotSame(last, equalLast)
+
+    val set = new CopyOnWriteArraySet[Item]()
+    assertTrue(set.add(first))
+    assertTrue(set.add(removed))
+    assertTrue(set.add(last))
+    val oldIterator = set.iterator()
+    val oldSpliterator = set.spliterator()
+    val keep = Arrays.asList(equalLast, equalFirst)
+
+    assertTrue(set.retainAll(keep))
+    assertEquals(2, set.size())
+    assertFalse(set.retainAll(keep))
+    val currentIterator = set.iterator()
+    assertSame(first, currentIterator.next())
+    assertSame(last, currentIterator.next())
+    assertIteratorExhausted(currentIterator)
+
+    assertSame(first, oldIterator.next())
+    assertSame(removed, oldIterator.next())
+    assertSame(last, oldIterator.next())
+    assertIteratorExhausted(oldIterator)
+
+    assertTrue(
+      oldSpliterator.hasCharacteristics(
+        Spliterator.IMMUTABLE | Spliterator.DISTINCT | Spliterator.SIZED |
+          Spliterator.SUBSIZED
+      )
+    )
+    val snapshot = new ArrayList[Item]()
+    oldSpliterator.forEachRemaining((item: Item) => { snapshot.add(item); () })
+    assertEquals(3, snapshot.size())
+    assertSame(first, snapshot.get(0))
+    assertSame(removed, snapshot.get(1))
+    assertSame(last, snapshot.get(2))
   }
 
   /** remove removes an element
