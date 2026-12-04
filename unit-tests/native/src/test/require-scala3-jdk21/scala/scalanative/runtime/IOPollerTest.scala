@@ -50,7 +50,8 @@ object IOPollerTest {
 
   /** Releases any VT still parked on the fds (after a failure), interrupts and
    *  joins every recorded worker, then closes the fds, so a failing test cannot
-   *  leave waiters or late writers using closed or reused fds.
+   *  leave waiters or late writers using closed or reused fds. A worker that
+   *  outlives the bound stays recorded and its fds stay open.
    */
   def release(fds: Int*): Unit = {
     val p = IOPoller.builtin
@@ -66,6 +67,12 @@ object IOPollerTest {
       val left = (deadline - System.nanoTime()) / 1000000L
       t.join(Math.max(1L, left))
     }
+    val stuck = alive.filter(_.isAlive())
+    stuck.foreach(workers.add)
+    if (stuck.nonEmpty)
+      fail(
+        s"${stuck.size} worker(s) still running; fds ${fds.mkString(",")} left open"
+      )
     fds.foreach(close)
   }
 

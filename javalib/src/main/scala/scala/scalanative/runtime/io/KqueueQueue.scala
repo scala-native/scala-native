@@ -42,9 +42,15 @@ private[io] final class KqueueQueue extends EventQueue {
   ): Boolean = {
     val err = change(fd, current, next)
     if (err != 0) {
+      val failure = ioException("kevent", err)
       // Receipts apply changes one by one: undo the ones that succeeded.
-      change(fd, next.registered(inKernel = true), current)
-      throw ioException("kevent", err)
+      val undoErr = change(fd, next.registered(inKernel = true), current)
+      if (undoErr != 0) {
+        // Kernel filters no longer match the table: stop using the queue.
+        failure.addSuppressed(ioException("kevent rollback", undoErr))
+        close()
+      }
+      throw failure
     }
     next.isArmed
   }
@@ -77,7 +83,7 @@ private[io] final class KqueueQueue extends EventQueue {
             collect(i + 1, if (emitted) written + 1 else written)
           }
         }
-      collect(0, 0)
+      locked(collect(0, 0))
     }
   }
 
