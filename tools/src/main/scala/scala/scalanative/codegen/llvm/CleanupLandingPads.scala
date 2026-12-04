@@ -6,32 +6,19 @@ import scala.collection.mutable
 
 import scala.scalanative.nir.ControlFlow.{Block, Graph => CFG}
 
-/** Finds the exception handlers that can be emitted as cleanup landing pads.
+/** Finds `finally` handlers that can be emitted as cleanup landing pads.
  *
- *  A `finally` is lowered to a handler that catches every exception, runs the
- *  finalizer and throws the exception again. Caught that way, each frame with a
- *  `finally` restarts the raise: a new search phase and a new cleanup phase
- *  over the rest of the stack. A cleanup landing pad is skipped by the search
- *  phase and entered only in the cleanup phase, then the raise continues with
- *  `_Unwind_Resume`.
+ *  A catch-all `finally` restarts the raise in every frame it is in. A cleanup
+ *  landing pad is skipped by the search phase and resumes the raise instead.
  *
- *  A handler qualifies if the exception it receives, followed through copies
- *  and block arguments, is only thrown again to the caller, and no path from it
- *  returns. That rules out every handler that may keep the exception: catch
- *  cases test its type, and a finalizer that returns or jumps out never ends in
- *  a throw.
- *
- *  The exception reaching a rethrow site may also come from a throw in the same
- *  function, which jumps to the handler without raising: the code generator
- *  carries the unwind header next to the exception, null when there is none,
- *  and only resumes the raise when it is set.
+ *  A handler qualifies if its exception, through copies and block arguments, is
+ *  only rethrown to the caller and no path from it returns. A local throw
+ *  reaches the handler without a raise, so the unwind header is carried next to
+ *  the exception and is null in that case.
  */
 private[llvm] object CleanupLandingPads {
 
-  /** Values that carry the unwind header of the exception in flight: the
-   *  exceptions received by cleanup landing pads and the values derived from
-   *  them.
-   */
+  /** Exceptions of cleanup landing pads and the values derived from them. */
   type Tracked = collection.Set[nir.Local]
 
   val empty: Tracked = Set.empty
@@ -71,9 +58,7 @@ private[llvm] object CleanupLandingPads {
     tracked
   }
 
-  /** The values derived from the exception received by `handler`, if it can be
-   *  entered through a cleanup landing pad.
-   */
+  /** Values derived from the exception of `handler`, if it qualifies. */
   private def analyze(handler: Block): Option[collection.Set[nir.Local]] = {
     val onlyUnwindEdges = handler.inEdges.forall {
       case nir.ControlFlow.Edge(
@@ -86,8 +71,7 @@ private[llvm] object CleanupLandingPads {
     }
     if (!onlyUnwindEdges) return None
 
-    // Blocks reachable from the handler, by any edge. None of them may return:
-    // that is how a catch case or a finalizer keeps the exception.
+    // No block reachable from the handler may return
     val region = mutable.LinkedHashSet(handler)
     val worklist = mutable.Stack(handler)
     while (worklist.nonEmpty) {

@@ -120,9 +120,8 @@ private[scalanative] object LLVM {
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
     }
     val debugFlags = sourceLevelDebugFlags
-    // Apple platforms require frame pointers: without them, the runtime's
-    // functions (eh.c, libunwind) get slow DWARF unwind info instead of
-    // compact unwind info, used on every throw.
+    // On Apple, omitting frame pointers makes eh.c and libunwind use slow DWARF
+    // unwind info instead of compact unwind info.
     val omitFramePointer =
       if (config.targetsApple) Nil else Seq("-fomit-frame-pointer")
 

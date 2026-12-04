@@ -26,14 +26,10 @@ private[codegen] abstract class OsCompat(
       scopes: MetadataCodeGen.DefnScopes
   ): Unit
 
-  /** Whether `genCleanupLandingPad` and `cleanupRethrow` are supported, see
-   *  [[CleanupLandingPads]].
-   */
+  /** See [[CleanupLandingPads]]. */
   def supportsCleanupLandingPads: Boolean
 
-  /** A landing pad that keeps the raise in progress: the search phase skips it,
-   *  the unwind header is bound next to the exception.
-   */
+  /** A landing pad that binds the unwind header next to the exception. */
   def genCleanupLandingPad(
       unwind: nir.Next.Unwind
   )(implicit
@@ -45,9 +41,7 @@ private[codegen] abstract class OsCompat(
       scopes: MetadataCodeGen.DefnScopes
   ): Unit
 
-  /** `void(ptr exc, ptr unwindHeader)`: throws `exc` received by a cleanup
-   *  landing pad again, resumes the raise if `unwindHeader` is not null.
-   */
+  /** `void(ptr exc, ptr header)`: resumes the raise, or throws if no header. */
   def cleanupRethrow: String
 
   def genBlockAlloca(block: nir.ControlFlow.Block)(implicit
