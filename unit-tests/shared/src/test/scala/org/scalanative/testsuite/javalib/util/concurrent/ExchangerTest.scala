@@ -40,7 +40,9 @@ package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.{CountDownLatch, Exchanger, TimeoutException}
+import java.util.concurrent.{
+  CountDownLatch, Exchanger, FutureTask, TimeoutException
+}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -126,6 +128,70 @@ class ExchangerTest extends JSR166Test {
     ciAwaitTermination(t1, t1Success)
     ciAwaitTermination(t2, t2Success)
   }
+
+  private def assertNullExchangeDoesNotCallEquals(timed: Boolean): Unit = {
+    val exchanger = new Exchanger[AnyRef]()
+    val equalsCalled = new AtomicBoolean()
+    val payload = new Object() {
+      override def equals(other: Any): Boolean = {
+        equalsCalled.set(true)
+        super.equals(other)
+      }
+    }
+
+    val peer = new FutureTask[AnyRef](() =>
+      if (timed) exchanger.exchange(null, LONG_DELAY_MS, MILLISECONDS)
+      else exchanger.exchange(null)
+    )
+    val thread = new Thread(peer)
+    thread.setDaemon(true)
+    var bodyFailure: Throwable = null
+    try {
+      thread.start()
+      assertNull(exchanger.exchange(payload, LONG_DELAY_MS, MILLISECONDS))
+      assertSame(payload, peer.get(LONG_DELAY_MS, MILLISECONDS))
+      assertFalse("exchange should not call payload.equals", equalsCalled.get())
+    } catch {
+      case error: Throwable =>
+        bodyFailure = error
+        throw error
+    } finally {
+      var cancelFailure: Throwable = null
+      try {
+        val _ = peer.cancel(true)
+      } catch {
+        case error: Throwable => cancelFailure = error
+      }
+
+      // Still join if cancellation itself threw.
+      var joinFailure: Throwable = null
+      try {
+        if (thread.isAlive()) thread.join(LONG_DELAY_MS)
+        assertFalse("exchange peer did not terminate", thread.isAlive())
+      } catch {
+        case error: Throwable => joinFailure = error
+      }
+
+      val primary =
+        if (bodyFailure ne null) bodyFailure
+        else if (cancelFailure ne null) cancelFailure
+        else joinFailure
+      if (primary ne null) {
+        if ((cancelFailure ne null) && (cancelFailure ne primary))
+          primary.addSuppressed(cancelFailure)
+        if ((joinFailure ne null) && (joinFailure ne primary) &&
+            (joinFailure ne cancelFailure))
+          primary.addSuppressed(joinFailure)
+        if (bodyFailure eq null) throw primary
+      }
+    }
+  }
+
+  @Test def testExchangeWithNullDoesNotCallEquals(): Unit =
+    assertNullExchangeDoesNotCallEquals(timed = false)
+
+  @Test def testTimedExchangeWithNullDoesNotCallEquals(): Unit =
+    assertNullExchangeDoesNotCallEquals(timed = true)
 
   /** interrupt during wait for exchange throws InterruptedException
    */
