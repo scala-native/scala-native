@@ -7,25 +7,25 @@ import java.util.concurrent.locks.ReentrantLock
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket
 
-/* A listening TCP socket over the net core. accept() runs between begin()
- * and end() under acceptLock, like SocketChannelImpl's reads.
+/* A listening TCP socket over the net core. accept() runs in blockingOp
+ * under acceptLock, like SocketChannelImpl's reads.
  */
 private[channels] final class ServerSocketChannelImpl private (
     selectorProvider: SelectorProvider,
-    nfd: NetFd,
-    ipv6: Boolean
-) extends ServerSocketChannel(selectorProvider) {
+    protected val nfd: NetFd,
+    protected val ipv6: Boolean
+) extends ServerSocketChannel(selectorProvider)
+    with NetChannelSupport {
 
   private val acceptLock = new ReentrantLock()
   private val stateLock = new ReentrantLock()
   @volatile private var localAddr: InetSocketAddress = null
 
-  private def ensureOpen(): Unit =
-    if (!isOpen()) throw new ClosedChannelException()
+  protected def options: java.util.Set[SocketOption[_]] =
+    NetOptions.listenerOptions
 
   def bind(local: SocketAddress, backlog: Int): ServerSocketChannel = {
-    stateLock.lock()
-    try {
+    locked(stateLock) {
       ensureOpen()
       if (localAddr != null) throw new AlreadyBoundException()
       val isa =
@@ -37,7 +37,7 @@ private[channels] final class ServerSocketChannelImpl private (
         if (backlog < 1) ServerSocketChannelImpl.DefaultBacklog else backlog
       )
       localAddr = Net.localAddress(nfd)
-    } finally stateLock.unlock()
+    }
     this
   }
 
@@ -47,20 +47,9 @@ private[channels] final class ServerSocketChannelImpl private (
   }
 
   def setOption[T](name: SocketOption[T], value: T): ServerSocketChannel = {
-    NetOptions.checkSupported(name, NetOptions.listenerOptions)
-    ensureOpen()
-    NetOptions.set(nfd, ipv6, name, value)
+    setOptionImpl(name, value)
     this
   }
-
-  def getOption[T](name: SocketOption[T]): T = {
-    NetOptions.checkSupported(name, NetOptions.listenerOptions)
-    ensureOpen()
-    NetOptions.get(nfd, ipv6, name).asInstanceOf[T]
-  }
-
-  def supportedOptions(): java.util.Set[SocketOption[_]] =
-    NetOptions.listenerOptions
 
   def socket(): ServerSocket =
     throw new UnsupportedOperationException(
@@ -70,17 +59,9 @@ private[channels] final class ServerSocketChannelImpl private (
   def accept(): SocketChannel = {
     ensureOpen()
     if (localAddr == null) throw new NotYetBoundException()
-    var completed = false
-    begin()
-    try {
-      acceptLock.lock()
-      try {
-        val a = Net.accept(nfd, isBlocking())
-        completed = true
-        if (a == null) null
-        else SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
-      } finally acceptLock.unlock()
-    } finally end(completed)
+    val a = blockingOp(acceptLock)(Net.accept(nfd, isBlocking()))
+    if (a == null) null
+    else SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
   }
 
   protected def implCloseSelectableChannel(): Unit = nfd.close()

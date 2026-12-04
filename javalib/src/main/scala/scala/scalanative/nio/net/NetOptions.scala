@@ -4,7 +4,7 @@ import java.net.{SocketOption, StandardSocketOptions => SSO}
 import java.util.{Collections, HashSet, Objects, Set => JSet}
 
 import scala.scalanative.libc.errno.errno
-import scala.scalanative.meta.LinktimeInfo.{isLinux, isWindows}
+import scala.scalanative.meta.LinktimeInfo.isLinux
 import scala.scalanative.posix.netinet.{in, tcp}
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.socketOps._
@@ -37,11 +37,7 @@ object NetOptions {
 
   private def options(opts: SocketOption[_]*): JSet[SocketOption[_]] = {
     val set = new HashSet[SocketOption[_]]()
-    // SO_REUSEPORT exists on every POSIX platform we target.
-    val skipReusePort = if (isWindows) true else false
-    opts.foreach { o =>
-      if (!(skipReusePort && o == SSO.SO_REUSEPORT)) set.add(o)
-    }
+    opts.foreach(set.add)
     Collections.unmodifiableSet(set)
   }
 

@@ -39,7 +39,10 @@ private[channels] trait NetChannelSupport extends AbstractInterruptibleChannel {
     } finally end(completed)
   }
 
-  protected final def setOptionImpl[T](name: SocketOption[T], value: T): Unit = {
+  protected final def setOptionImpl[T](
+      name: SocketOption[T],
+      value: T
+  ): Unit = {
     NetOptions.checkSupported(name, options)
     ensureOpen()
     NetOptions.set(nfd, ipv6, name, value)
