@@ -13,10 +13,12 @@
 /*
  * Windows x64: entered with the coroutine 8 bytes above the stack pointer
  * and a null return address in between, which ends stack walks. Reserves
- * the home space of the call.
+ * the home space of the call. Its exception handler stands in for the one
+ * that ends the stack of a thread, see delimcc_oneshot.c.
  */
     .p2align 4
     .seh_proc scalanative_continuation_entry
+    .seh_handler scalanative_continuation_entry_handler, @except
 scalanative_continuation_entry:
     subq  $40, %rsp
     .seh_stackalloc 40
@@ -33,6 +35,7 @@ scalanative_continuation_entry:
  */
     .p2align 2
     .seh_proc scalanative_continuation_entry
+    .seh_handler scalanative_continuation_entry_handler, @except
 scalanative_continuation_entry:
     hint  #36 /* bti j */
     .seh_nop
@@ -46,6 +49,9 @@ scalanative_continuation_entry:
     add   x0, sp, #16
     bl    scalanative_continuation_main
     brk   #1
+    .seh_handlerdata
+    .long 0
+    .text
     .seh_endproc
 #endif
 

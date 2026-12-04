@@ -156,6 +156,31 @@ class ContinuationsTest extends ContinuationsApiTest:
       assertEquals(producers * perProducer, resumed.get())
       assertEquals(0, errors.get())
 
+  // A collection stops this thread at safepoints in code on a continuation
+  // stack; with trap-based safepoints (release modes) a trap is handled by the
+  // outermost frame of the stack on Windows.
+  @Test def collectionsStopThreadsOnContinuationStacks(): Unit =
+    if isContinuationsSupported && isMultithreadingEnabled then
+      @volatile var done = false
+      val collector = new Thread(() => while !done do System.gc())
+      collector.start()
+      try
+        var i = 0
+        while i < 200 do
+          val sum = boundary[Int] {
+            var s = 0
+            var j = 0
+            while j < 1000 do
+              s += Integer.valueOf(j).hashCode
+              j += 1
+            s
+          }
+          assertEquals(499500, sum)
+          i += 1
+      finally
+        done = true
+        collector.join()
+
   // What the inline `boundary` and `suspend` of 0.5.12 expanded to; libraries
   // compiled against it contain these calls.
   @nowarn("cat=deprecation")

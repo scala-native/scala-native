@@ -1164,6 +1164,30 @@ static Coroutine *currentCoroutine(ThreadState *thread) {
     return thread->current;
 }
 
+#ifdef _WIN32
+/* The exception handler of scalanative_continuation_entry. The outermost
+ * frame of a thread passes exceptions that nothing handled to the
+ * unhandled exception filter, which the collector uses to stop at
+ * safepoints; the outermost frame of a coroutine does the same. */
+__attribute__((visibility("hidden"))) EXCEPTION_DISPOSITION
+scalanative_continuation_entry_handler(EXCEPTION_RECORD *record, void *frame,
+                                       CONTEXT *context, void *dispatcher) {
+    (void)frame, (void)dispatcher;
+    if (record->ExceptionFlags & EXCEPTION_UNWIND)
+        return ExceptionContinueSearch;
+    EXCEPTION_POINTERS pointers = {record, context};
+    switch (UnhandledExceptionFilter(&pointers)) {
+    case EXCEPTION_CONTINUE_EXECUTION:
+        return ExceptionContinueExecution;
+    case EXCEPTION_EXECUTE_HANDLER:
+        TerminateProcess(GetCurrentProcess(), record->ExceptionCode);
+        return ExceptionContinueSearch;
+    default:
+        return ExceptionContinueSearch;
+    }
+}
+#endif
+
 // Entered through scalanative_continuation_entry.
 __attribute__((visibility("hidden"))) void
 scalanative_continuation_main(Coroutine *self) {
