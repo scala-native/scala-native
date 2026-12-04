@@ -9,7 +9,8 @@ import scala.util.control.NoStackTrace
 import microbench.*
 
 /** Throw/catch cost: with and without stack-trace capture, unwinding through
- *  `depth` frames, and `boundary`/`break` (Scala 3 non-local exit).
+ *  `depth` frames, and `boundary`/`break` (Scala 3 non-local exit). Also
+ *  exception creation at `depth`, on a platform and a virtual thread (#5474).
  */
 @State(Scope.Thread)
 @BenchmarkMode(Array(Mode.AverageTime))
@@ -18,14 +19,24 @@ import microbench.*
 @Measurement(iterations = 5, time = 1, timeUnit = TimeUnit.SECONDS)
 @Fork(1)
 class Exceptions:
-  @Param(Array("1", "16")) var depth: Int = 0
+  @Param(Array("1", "16", "64")) var depth: Int = 0
   private var seed = 0
+  private var frames = 0
 
+  // The store after the call keeps LLVM from turning the recursion into a loop
   private def throwFast(d: Int, v: Int): Int =
-    if d <= 0 then throw new Fast(v) else throwFast(d - 1, v) + 1
+    if d <= 0 then throw new Fast(v)
+    else
+      val r = throwFast(d - 1, v)
+      frames += 1
+      r
 
   private def throwSlow(d: Int, v: Int): Int =
-    if d <= 0 then throw new Slow(v) else throwSlow(d - 1, v) + 1
+    if d <= 0 then throw new Slow(v)
+    else
+      val r = throwSlow(d - 1, v)
+      frames += 1
+      r
 
   private def tryFinally(d: Int, v: Int, acc: Array[Int]): Int =
     if d <= 0 then throw new Fast(v)
@@ -50,6 +61,24 @@ class Exceptions:
     try tryFinally(depth, seed, acc)
     catch case e: Fast => e.value + acc(0)
 
+  private def createAt(d: Int): Unit =
+    if d > 0 then createAt(d - 1)
+    else
+      var i = 0
+      while i < Creations do if new Slow(i) ne null then i += 1
+    frames += 1
+
+  /** Creates exceptions, each capturing the stack trace; reported per one. */
+  @Benchmark @OperationsPerInvocation(Creations) def create(): Int =
+    createAt(depth)
+    frames
+
+  /** The same on a virtual thread: the batch makes its start negligible. */
+  @Benchmark @OperationsPerInvocation(Creations)
+  def createOnVirtualThread(): Int =
+    Thread.ofVirtual().start(() => createAt(depth)).join()
+    frames
+
   /** `try` that never throws: the cost of having a handler on the hot path. */
   @Benchmark def tryNoThrow(): Int =
     seed += 1
@@ -69,7 +98,11 @@ class Exceptions:
       -1
 
   private def breakFrom(d: Int, v: Int)(using boundary.Label[Int]): Int =
-    if d <= 0 then break(v) else breakFrom(d - 1, v) + 1
+    if d <= 0 then break(v)
+    else
+      val r = breakFrom(d - 1, v)
+      frames += 1
+      r
 
   /** `break` from `depth` frames down: a non-local exit, implemented with an
    *  exception.
@@ -78,6 +111,8 @@ class Exceptions:
     seed += 1
     boundary:
       breakFrom(depth, seed)
+
+private final val Creations = 256
 
 private final class Fast(val value: Int)
     extends RuntimeException

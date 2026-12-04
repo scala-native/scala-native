@@ -325,6 +325,12 @@ object Discover {
   private def getenv(key: String): Option[String] =
     Option(System.getenv.get(key))
 
+  /** `SCALANATIVE_COMPACT_UNWIND=0`: keep DWARF unwind info on Apple. Part of
+   *  the build's cache keys, like the settings of the garbage collector.
+   */
+  private[scalanative] def compactUnwindOptOut: Boolean =
+    getenv("SCALANATIVE_COMPACT_UNWIND").contains("0")
+
   private object cache extends ContextBasedCache[NativeConfig, String, AnyRef]
 
   private[scalanative] object features {
@@ -344,6 +350,25 @@ object Discover {
               "Failed to detect version of clang, assuming opaque-pointers are not supported"
             )
             Unavailable
+        }
+      }
+
+    /** Compact unwind info for functions with a personality other than C++'s or
+     *  Objective-C's, which LLVM otherwise gives DWARF unwind info on Apple
+     *  platforms. Clang 17 added the flag. Apple linkers fail when more than
+     *  three personalities get compact unwind info; building with
+     *  `SCALANATIVE_COMPACT_UNWIND=0` keeps DWARF unwind info instead.
+     */
+    def compactUnwindNonCanonical(implicit
+        config: NativeConfig
+    ): FeatureSupport =
+      cache("compact-unwind-non-canonical") { _ =>
+        try {
+          if (compactUnwindOptOut) Unavailable
+          else if (clangInfo.majorVersion < 17) Unavailable
+          else EnabledWithFlag("-femit-compact-unwind-non-canonical")
+        } catch {
+          case ex: Exception => Unavailable
         }
       }
 
@@ -369,7 +394,7 @@ object Discover {
     private var lastContext: Ctx = _
     def apply[T <: Value: ClassTag](
         key: Key
-    )(resolve: Ctx => T)(implicit context: Ctx): T = {
+    )(resolve: Ctx => T)(implicit context: Ctx): T = synchronized {
       lastContext match {
         case `context` =>
           val result = cachedValues.getOrElseUpdate(key, resolve(context))

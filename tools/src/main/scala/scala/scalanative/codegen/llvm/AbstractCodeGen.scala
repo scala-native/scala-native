@@ -343,6 +343,10 @@ private[codegen] abstract class AbstractCodeGen(
         genAttr(attrs.inlineHint)
       }
     }
+    // Compact unwind info, unlike DWARF, needs frame pointers. Apple's default.
+    // Not on x86_64: a stack overflow there faults on the frame pointer push.
+    if (platform.targetsAppleArm64 && !isDecl)
+      str(" \"frame-pointer\"=\"non-leaf\"")
 
     defn match {
       case _: nir.Defn.Declare   => ()
