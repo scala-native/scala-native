@@ -9,6 +9,7 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.function.Consumer
 
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
@@ -580,6 +581,30 @@ class LinkedBlockingDequeTest extends JSR166Test {
     assertFalse(q.addAll(Arrays.asList(empty: _*)))
     assertTrue(q.addAll(Arrays.asList(items: _*)))
     for (i <- 0 until SIZE) mustEqual(items(i), q.poll())
+  }
+
+  @Test def testAddAllUsesSourceIteratorOrder(): Unit = {
+    // For an unordered collection, forEach need not use the iterator's order.
+    val source = new AbstractCollection[String] {
+      override def size(): Int = 2
+
+      override def iterator(): Iterator[String] =
+        Arrays.asList("first", "second").iterator()
+
+      override def forEach(action: Consumer[_ >: String]): Unit = {
+        action.accept("second")
+        action.accept("first")
+      }
+    }
+
+    val deque = new LinkedBlockingDeque[String](2)
+    assertTrue(deque.addAll(source))
+    val copy = new LinkedBlockingDeque[String](source)
+    for (q <- Seq(deque, copy)) {
+      assertEquals("first", q.removeFirst())
+      assertEquals("second", q.removeFirst())
+      assertTrue(q.isEmpty())
+    }
   }
 
   /* all elements successfully put are contained */
