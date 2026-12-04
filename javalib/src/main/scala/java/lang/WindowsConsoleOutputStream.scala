@@ -1,6 +1,6 @@
-package scala.scalanative.windows
+package java.lang
 
-import java.io.IOException
+import java.io.{IOException, OutputStream}
 import java.nio.charset.{CodingErrorAction, StandardCharsets}
 import java.nio.{ByteBuffer, CharBuffer}
 
@@ -8,65 +8,94 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ConsoleApi._
 import scala.scalanative.windows.HandleApi.Handle
+import scala.scalanative.windows.{DWord, ErrorCodes, ErrorHandlingApi}
 
-/** Writes UTF-8 encoded bytes to a Windows console as UTF-16, so that the
- *  output does not depend on the console code page. Sequences split between
- *  writes are completed by the next write.
+/** Writes UTF-8 encoded bytes to the Windows console `handle` as UTF-16, so
+ *  that the output does not depend on the console code page. Closing the stream
+ *  closes `underlying`, the stream that owns the handle.
  */
-private[scalanative] final class WindowsConsoleOutput {
+private[lang] final class WindowsConsoleOutputStream(
+    handle: Handle,
+    underlying: OutputStream
+) extends OutputStream {
+  import WindowsConsoleOutputStream._
+
   private val decoder = StandardCharsets.UTF_8
     .newDecoder()
     .onMalformedInput(CodingErrorAction.REPLACE)
     .onUnmappableCharacter(CodingErrorAction.REPLACE)
-  private val chars = CharBuffer.allocate(WindowsConsoleOutput.ChunkSize)
-  private var pending = WindowsConsoleOutput.NoBytes
+  private val chars = CharBuffer.allocate(ChunkSize)
+  // Bytes of a sequence split between writes
+  private var pending = NoBytes
+  private var closed = false
 
-  def write(handle: Handle, bytes: Array[Byte], off: Int, len: Int): Unit = {
+  override def write(b: Int): Unit = {
+    val bytes = new Array[scala.Byte](1)
+    bytes(0) = b.toByte
+    write(bytes, 0, 1)
+  }
+
+  override def write(b: Array[scala.Byte], off: Int, len: Int): Unit = {
+    if (off < 0 || len < 0 || len > b.length - off)
+      throw new IndexOutOfBoundsException()
+    if (closed) throw new IOException("Stream Closed")
+    if (len > 0) decode(b, off, len)
+  }
+
+  override def close(): Unit =
+    if (closed) underlying.close()
+    else {
+      closed = true
+      try finish()
+      finally underlying.close()
+    }
+
+  private def decode(bytes: Array[scala.Byte], off: Int, len: Int): Unit = {
     val in =
       if (pending.length == 0) ByteBuffer.wrap(bytes, off, len)
       else {
-        val joined = new Array[Byte](pending.length + len)
+        val joined = new Array[scala.Byte](pending.length + len)
         System.arraycopy(pending, 0, joined, 0, pending.length)
         System.arraycopy(bytes, off, joined, pending.length, len)
         ByteBuffer.wrap(joined)
       }
     try {
       while (decoder.decode(in, chars, false).isOverflow())
-        flush(handle)
-      flush(handle)
+        writeChars()
+      writeChars()
     } catch {
       case e: IOException =>
         // Drop the failed write, so that a retry does not repeat its text
         chars.clear()
         decoder.reset()
-        pending = WindowsConsoleOutput.NoBytes
+        pending = NoBytes
         throw e
     }
     pending =
-      if (!in.hasRemaining()) WindowsConsoleOutput.NoBytes
+      if (!in.hasRemaining()) NoBytes
       else {
-        val rest = new Array[Byte](in.remaining())
+        val rest = new Array[scala.Byte](in.remaining())
         in.get(rest)
         rest
       }
   }
 
-  /** Writes U+FFFD for a sequence left incomplete by the last write. */
-  def finish(handle: Handle): Unit =
+  // Writes U+FFFD for a sequence left incomplete by the last write
+  private def finish(): Unit =
     if (pending.length > 0) {
       val in = ByteBuffer.wrap(pending)
-      pending = WindowsConsoleOutput.NoBytes
+      pending = NoBytes
       try {
         decoder.decode(in, chars, true)
         decoder.flush(chars)
-        flush(handle)
+        writeChars()
       } finally {
         chars.clear()
         decoder.reset()
       }
     }
 
-  private def flush(handle: Handle): Unit = {
+  private def writeChars(): Unit = {
     val buf = chars.array().at(0).asInstanceOf[Ptr[CChar16]]
     val written = stackalloc[DWord]()
     var pos = 0
@@ -82,12 +111,11 @@ private[scalanative] final class WindowsConsoleOutput {
   }
 }
 
-private[scalanative] object WindowsConsoleOutput {
+private[lang] object WindowsConsoleOutputStream {
   private final val ChunkSize = 4096
-  private val NoBytes = new Array[Byte](0)
+  private val NoBytes = new Array[scala.Byte](0)
 
-  /** True if `handle` is a console screen buffer. */
-  def isConsole(handle: Handle): Boolean = {
+  def isConsole(handle: Handle): scala.Boolean = {
     val mode = stackalloc[DWord]()
     // Fails with access denied for a console handle opened without read access
     GetConsoleMode(handle, mode) ||

@@ -291,12 +291,13 @@ private object Streams {
   var out: PrintStream = new PrintStream(outputStream(stdout))
   var err: PrintStream = new PrintStream(outputStream(stderr))
 
-  // A Windows console decodes bytes with its code page, so write to it
-  // as UTF-16 instead.
   private def outputStream(fd: FileDescriptor): OutputStream = {
     val file = new FileOutputStream(fd)
-    if (isWindows) Proxy.windowsConsoleOutputStream(fd.handle, file)
-    else file
+    if (isWindows) {
+      if (WindowsConsoleOutputStream.isConsole(fd.handle))
+        new WindowsConsoleOutputStream(fd.handle, file)
+      else file
+    } else file
   }
 }
 
