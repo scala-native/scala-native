@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import java.util.regex.Pattern
 
 import org.junit.Assert._
-import org.junit.BeforeClass
+import org.junit.{After, BeforeClass}
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -68,6 +68,20 @@ abstract class JSR166Test {
     System.err.println(t)
     if (threadFailure.compareAndSet(null, t)) () // dumpTestThreads()
   }
+
+  /** Triggers test case failure if any thread assertions have failed, by
+   *  rethrowing, in the test harness thread, any exception recorded earlier by
+   *  threadRecordFailure.
+   */
+  // Ported 2026-12-04 from the worker-failure part of JSR166TestCase.tearDown,
+  // CVS 1.276 (2022-11-25). Joining a thread does not propagate a task failure.
+  @After final def rethrowWorkerFailure(): Unit =
+    threadFailure.getAndSet(null) match {
+      case null         => ()
+      case t: Error     => throw t
+      case t: Exception => throw t
+      case t            => throw new AssertionError(t.toString, t)
+    }
 
   /** Just like fail(reason), but additionally recording (using
    *  threadRecordFailure) any AssertionError thrown, so that the current
