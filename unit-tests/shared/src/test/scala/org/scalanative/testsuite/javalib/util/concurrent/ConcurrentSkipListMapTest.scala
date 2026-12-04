@@ -6,6 +6,7 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.ConcurrentSkipListMap
+import java.util.function.BiFunction
 import java.util.{
   ArrayList, Arrays, BitSet, Map, NavigableMap, NavigableSet,
   NoSuchElementException, Random
@@ -365,6 +366,38 @@ class ConcurrentSkipListMapTest extends JSR166Test {
   @Test def testPutIfAbsent2(): Unit = {
     val map = map5()
     mustEqual("A", map.putIfAbsent(one, "Z"))
+  }
+
+  @Test def testComputeIfPresentWithEquivalentLookupKey(): Unit = {
+    val storedKey = new Item(1)
+    val lookupKey = new Item(1)
+    val original = new Item(2)
+    val replacement = new Item(2)
+    val map = new ConcurrentSkipListMap[Item, Item]()
+
+    assertNotSame(storedKey, lookupKey)
+    assertNotSame(original, replacement)
+    assertNull(map.put(storedKey, original))
+    assertSame(original, map.get(lookupKey))
+
+    val replace: BiFunction[Item, Item, Item] = (key, value) => {
+      assertSame(lookupKey, key)
+      assertSame(original, value)
+      replacement
+    }
+    assertSame(replacement, map.computeIfPresent(lookupKey, replace))
+    assertSame(replacement, map.get(storedKey))
+
+    var removalInvoked = false
+    val remove: BiFunction[Item, Item, Item] = (key, value) => {
+      assertSame(lookupKey, key)
+      assertSame(replacement, value)
+      removalInvoked = true
+      null
+    }
+    assertNull(map.computeIfPresent(lookupKey, remove))
+    assertTrue(removalInvoked)
+    assertFalse(map.containsKey(storedKey))
   }
 
   /** replace fails when the given key is not present
