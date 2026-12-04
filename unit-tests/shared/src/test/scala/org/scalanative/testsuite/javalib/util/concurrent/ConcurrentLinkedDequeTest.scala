@@ -107,6 +107,9 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     val expectedSize = SIZE // SIZE is defined in JSR166Test.scala as 20
 
     assertEquals(s"q.size() expect: ${expectedSize}", expectedSize, q.size())
+    for (i <- 0 until SIZE) {
+      mustEqual(items(i), q.poll())
+    }
   }
 
   /** isEmpty is true before add, false after
