@@ -304,7 +304,7 @@ static _Unwind_Reason_Code personality_impl(_Unwind_Action actions,
                                         func_start + call_site->landing_pad, 0);
                         have_cleanup = true;
                     }
-                } else {
+                } else if (!(actions & _UA_FORCE_UNWIND)) {
                     if (actions & _UA_SEARCH_PHASE) {
                         return _URC_HANDLER_FOUND;
                     } else if (actions & _UA_CLEANUP_PHASE) {
@@ -443,6 +443,52 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
     abort();
 }
 
+#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
+/* Escapes to the resumer of a continuation or to its boundary. Returns only if
+ * there is no escape target. */
+static void escapeToContinuation(ExceptionWrapper *exceptionWrapper,
+                                 Exception obj) {
+    /* If we're inside a resumed continuation, escape to the resumer instead
+     * of aborting. Unwinding already ran and found no handler (or could not
+     * traverse the copied stack); local try/catch in the continuation body
+     * would have been found first if present. */
+    ContinuationExceptionHandler ceh =
+        scalanative_continuation_exception_handler();
+    if (ceh.env != NULL && ceh.exception_slot != NULL) {
+        jmp_buf *env = ceh.env;
+        *ceh.exception_slot = obj;
+        scalanative_continuation_exception_handler_clear();
+        releaseExceptionWrapper(exceptionWrapper);
+        // Do not run exception cleanup; we're transferring to the resumer.
+        SN_CONTINUATION_LONGJMP(*env, 1);
+        __builtin_unreachable();
+    }
+    if (!exceptionWrapper->nativeAllocated)
+        releaseExceptionWrapper(exceptionWrapper);
+    if (scalanative_continuation_exception_escape(obj)) {
+        __builtin_unreachable();
+    }
+}
+
+/* Stop function of the forced unwind: cleanup landing pads of the frames
+ * left run first, then the exception escapes. */
+static _Unwind_Reason_Code
+escapeAtEndOfStack(int version, _Unwind_Action actions,
+                   _Unwind_Exception_Class exceptionClass,
+                   _Unwind_Exception *unwindException,
+                   struct _Unwind_Context *context, void *parameter) {
+    if (actions & _UA_END_OF_STACK) {
+        ExceptionWrapper *exceptionWrapper =
+            GetExceptionWrapper(unwindException);
+        escapeToContinuation(exceptionWrapper, exceptionWrapper->obj);
+        fprintf(stderr, "%s Failed to escape exception to continuation\n",
+                SN_FATAL_ERROR_PREFIX);
+        abort();
+    }
+    return _URC_NO_REASON;
+}
+#endif
+
 __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     ExceptionWrapper *exceptionWrapper = acquireExceptionWrapper(obj);
     exceptionWrapper->unwindException.exception_cleanup =
@@ -453,26 +499,11 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
 
     if (code == _URC_END_OF_STACK) {
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
-        /* If we're inside a resumed continuation, escape to the resumer instead
-         * of aborting. Unwinding already ran and found no handler (or could not
-         * traverse the copied stack); local try/catch in the continuation body
-         * would have been found first if present. */
-        ContinuationExceptionHandler ceh =
-            scalanative_continuation_exception_handler();
-        if (ceh.env != NULL && ceh.exception_slot != NULL) {
-            jmp_buf *env = ceh.env;
-            *ceh.exception_slot = obj;
-            scalanative_continuation_exception_handler_clear();
-            releaseExceptionWrapper(exceptionWrapper);
-            // Do not run exception cleanup; we're transferring to the resumer.
-            SN_CONTINUATION_LONGJMP(*env, 1);
-            __builtin_unreachable();
-        }
-        if (!exceptionWrapper->nativeAllocated)
-            releaseExceptionWrapper(exceptionWrapper);
-        if (scalanative_continuation_exception_escape(obj)) {
-            __builtin_unreachable();
-        }
+        /* The search phase skips cleanup landing pads: run them before
+         * escaping. Returns only if unwinding fails before the end. */
+        if (scalanative_continuation_exception_can_escape())
+            _Unwind_ForcedUnwind(unwindException, escapeAtEndOfStack, NULL);
+        escapeToContinuation(exceptionWrapper, obj);
 #endif
         generic_exception_cleanup(code, &exceptionWrapper->unwindException);
         fprintf(stderr,
