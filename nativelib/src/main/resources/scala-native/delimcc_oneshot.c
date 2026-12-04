@@ -1050,6 +1050,11 @@ static void *scanTop(Coroutine *coroutine) {
         void *limit = threadStackScanableLimit(&stack);
         return limit != NULL ? limit : stack.stackTop;
     }
+#ifdef _WIN32
+    // Only [teb.limit, bottom) is committed.
+    void *committed = coroutine->teb.limit;
+    return isInRange(sp, committed, coroutine->bounds.bottom) ? sp : committed;
+#else
     // The guard region, [guardLow, guardPage], is readable and can hold
     // frames only once an overflow opened it.
     void *low = coroutine->bounds.guardLow;
@@ -1058,6 +1063,7 @@ static void *scanTop(Coroutine *coroutine) {
     return coroutine->guardOpen ? low
                                 : (void *)((char *)coroutine->bounds.guardPage +
                                            resolvePageSize());
+#endif
 }
 
 // Read by the collector only while this thread is stopped at a safepoint.

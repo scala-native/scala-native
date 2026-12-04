@@ -160,9 +160,23 @@ class ContinuationsTest extends ContinuationsApiTest:
   @Test def collectionsStopThreadsOnContinuationStacks(): Unit =
     if isContinuationsSupported && isMultithreadingEnabled then
       @volatile var done = false
-      val collector = new Thread(() => while !done do System.gc())
+      val collections = new AtomicInteger
+      val collector = new Thread(() =>
+        while !done do
+          System.gc()
+          collections.incrementAndGet()
+      )
       collector.start()
       try
+        // A whole collection runs while this thread is on the stack.
+        val collected = boundary[Boolean] {
+          val target = collections.get() + 2
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+          while collections.get() < target && System.nanoTime() < deadline do
+            Integer.valueOf(collections.get()).hashCode
+          collections.get() >= target
+        }
+        assertTrue("no collection while on a continuation stack", collected)
         var i = 0
         while i < 200 do
           val sum = boundary[Int] {
