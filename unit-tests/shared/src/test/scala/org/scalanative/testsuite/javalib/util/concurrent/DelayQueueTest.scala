@@ -662,6 +662,26 @@ class DelayQueueTest extends JSR166Test {
     for (i <- 0 until 2) mustEqual(elems(i), l.get(i))
   }
 
+  @Test def testDrainToUsesTargetIdentity(): Unit = {
+    final class EqualQueue extends DelayQueue[PDelay] {
+      override def equals(other: Any): Boolean = other.isInstanceOf[EqualQueue]
+
+      override def hashCode(): Int = 1
+    }
+
+    val q = new EqualQueue
+    val sink = new EqualQueue
+    val item = new PDelay(1)
+    assertNotSame(q, sink)
+    assertTrue(sink.equals(q))
+    q.add(item)
+
+    assertEquals(1, q.drainTo(sink, 1))
+    assertTrue(q.isEmpty())
+    assertSame(item, sink.poll())
+    assertTrue(sink.isEmpty())
+  }
+
   /* drainTo empties queue */
   @Test def testDrainToWithActivePut(): Unit = {
     val q = populatedQueue(SIZE)
