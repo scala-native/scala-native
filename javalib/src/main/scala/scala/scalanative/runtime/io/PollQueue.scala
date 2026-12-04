@@ -31,6 +31,7 @@ private[io] final class PollQueue extends EventQueue {
   private var snapshotFds = new Array[Int](16)
   private var snapshotGenerations = new Array[Int](16)
   private var snapshotSize = 0
+  private var scanStart = 0 // first slot `collect` looks at
   private var pollfds: Ptr[struct_pollfd] = _
 
   protected def arm(
@@ -74,16 +75,18 @@ private[io] final class PollQueue extends EventQueue {
     signal()
   }
 
+  /** Clears `dirty` only once done, so a failed rebuild is retried. */
   private def rebuild(): Unit = locked {
-    dirty = false
     val size = armed.size
     pollfds = scratch
       .ensure((size + 1) * sizeOf[struct_pollfd].toInt)
       .asInstanceOf[Ptr[struct_pollfd]]
     if (size > snapshotFds.length) {
       val capacity = grownSize(snapshotFds.length, size)
-      snapshotFds = new Array[Int](capacity)
-      snapshotGenerations = new Array[Int](capacity)
+      val fds = new Array[Int](capacity)
+      val generations = new Array[Int](capacity)
+      snapshotFds = fds
+      snapshotGenerations = generations
     }
     setPollfd(pollfds, wake.readFd, Read)
     val table = handles
@@ -95,19 +98,26 @@ private[io] final class PollQueue extends EventQueue {
       setPollfd(pollfds + (i + 1), fd, state.interest)
     }
     snapshotSize = size
+    scanStart = 0
+    dirty = false
   }
 
-  /** Reports up to `ready` signalled pollfds. Under `lock`. */
+  /** Reports up to `ready` signalled pollfds, starting where the previous call
+   *  stopped so a full `events` buffer cannot starve later slots. Under `lock`.
+   */
   private def collect(events: Events, ready: Int): Int = {
-    @tailrec def loop(slot: Int, left: Int, written: Int): Int =
-      if (left == 0 || slot == snapshotSize || written == events.capacity)
+    val size = snapshotSize
+    @tailrec def loop(scanned: Int, left: Int, written: Int): Int =
+      if (left == 0 || scanned == size || written == events.capacity) {
+        if (size > 0) scanStart = (scanStart + scanned) % size
         written
-      else {
+      } else {
+        val slot = (scanStart + scanned) % size
         val revents = (pollfds + (slot + 1)).revents.toInt
-        if (revents == 0) loop(slot + 1, left, written)
+        if (revents == 0) loop(scanned + 1, left, written)
         else {
           val emitted = report(events, written, slot, revents)
-          loop(slot + 1, left - 1, if (emitted) written + 1 else written)
+          loop(scanned + 1, left - 1, if (emitted) written + 1 else written)
         }
       }
     loop(0, ready, 0)
@@ -128,7 +138,7 @@ private[io] final class PollQueue extends EventQueue {
     val current = state.isRegistered && state.inKernel &&
       state.generation == snapshotGenerations(slot)
     current && {
-      val emitted = emit(events, at, fd, pollFlags(revents))
+      val emitted = emit(events, at, fd, state.generation, pollFlags(revents))
       if (!state.isLevelTriggered || revents.hasAny(POLLNVAL)) {
         table(fd) = state.disarmed
         armed.remove(fd)
