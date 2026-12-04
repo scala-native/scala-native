@@ -601,7 +601,7 @@ class ThreadPoolExecutorTest extends JSR166Test {
     }
   }
 
-  /** isTerminating is not true when running or when terminated
+  /** isTerminating is true after shutdown while the pool still has a worker.
    */
   @throws[InterruptedException]
   @Test def testIsTerminating(): Unit = {
@@ -612,29 +612,60 @@ class ThreadPoolExecutorTest extends JSR166Test {
       MILLISECONDS,
       new ArrayBlockingQueue[Runnable](10)
     )
-    usingPoolCleaner(p) { p =>
-      val threadStarted = new CountDownLatch(1)
-      val done = new CountDownLatch(1)
+    val threadStarted = new CountDownLatch(1)
+    val done = new CountDownLatch(1)
+    var failure: Throwable = null
+
+    def cleanup(action: => Unit): Unit =
+      try action
+      catch {
+        case cleanupFailure: Throwable =>
+          if (failure eq null) failure = cleanupFailure
+          else if (failure ne cleanupFailure)
+            failure.addSuppressed(cleanupFailure)
+      }
+
+    try {
       assertFalse(p.isTerminating)
       p.execute(new CheckedRunnable() {
         @throws[InterruptedException]
         override def realRun(): Unit = {
           assertFalse(p.isTerminating)
           threadStarted.countDown()
-          await(done)
+          await(done, LONGER_DELAY_MS)
         }
       })
       await(threadStarted)
       assertFalse(p.isTerminating)
-      done.countDown()
-      try {
-        p.shutdown()
-        assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-        assertTrue(p.isTerminated)
-        assertFalse(p.isTerminating)
-      } catch { case ok: SecurityException => () }
 
+      try p.shutdown()
+      catch {
+        case denied: SecurityException =>
+          org.junit.Assume.assumeNoException(denied)
+      }
+      // A graceful shutdown has stopped accepting work, but the worker is held.
+      assertTrue(p.isTerminating)
+      done.countDown()
+      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+      assertTrue(p.isTerminated)
+      assertFalse(p.isTerminating)
+    } catch {
+      case t: Throwable => failure = t
+    } finally {
+      cleanup(done.countDown())
+      if (failure ne null) {
+        cleanup {
+          val _ = p.shutdownNow()
+        }
+        cleanup {
+          assertTrue(
+            "thread pool did not terminate during cleanup",
+            p.awaitTermination(LONG_DELAY_MS, MILLISECONDS)
+          )
+        }
+      }
     }
+    if (failure ne null) throw failure
   }
 
   /** getQueue returns the work queue, which contains queued tasks
