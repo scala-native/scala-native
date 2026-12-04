@@ -40,7 +40,10 @@ abstract class EventQueueSuite {
     // stopped before their fds are closed.
     if (queue != null) queue.close()
     workers.foreach(_.join(Bound))
+    val stuck = workers.filter(_.isAlive())
     workers = Nil
+    // Never close fds a running worker may still use; leak them instead.
+    if (stuck.nonEmpty) fail(s"${stuck.size} worker(s) still running")
     fds.foreach(close)
     fds = Nil
   }
@@ -71,9 +74,20 @@ abstract class EventQueueSuite {
     catch { case e: ExecutionException => throw e.getCause() }
 
   /** `pollAll(-1L)`, bounded by `Bound` when a worker thread can run it. */
+  /** `pollAll(-1L)` on a bounded worker; without threads, a poll bounded by
+   *  `Bound` that must return early.
+   */
   private def pollForever(): List[(Long, Int)] =
     if (LinktimeInfo.isMultithreadingEnabled) await(worker(pollAll(-1L)))
-    else pollAll(-1L)
+    else {
+      val start = System.nanoTime()
+      val result = pollAll(millis(Bound))
+      assertTrue(
+        "poll was not woken",
+        System.nanoTime() - start < millis(Bound)
+      )
+      result
+    }
 
   private def newPipe(): (Int, Int) = track(pipe())
   private def newSocketPair(): (Int, Int) = track(socketPair())
@@ -199,6 +213,21 @@ abstract class EventQueueSuite {
     queue.register(a, Write, LevelTriggered, 1L)
     queue.register(b, Write, LevelTriggered, 2L)
     val seen = (1 to 4).flatMap(_ => pollAll(millis(100), capacity = 1))
+    assertEquals(Set(1L, 2L), seen.map(_._1).toSet)
+  }
+
+  @Test def fullEventBufferDoesNotStarveAcrossRebuilds(): Unit = {
+    val (a, _) = newSocketPair()
+    val (b, _) = newSocketPair()
+    val (idle, _) = newPipe()
+    queue.register(a, Write, LevelTriggered, 1L)
+    queue.register(b, Write, LevelTriggered, 2L)
+    val seen = (1 to 4).flatMap { _ =>
+      // Changing another registration forces the poll set to be rebuilt.
+      queue.register(idle, Read, LevelTriggered, 3L)
+      queue.unregister(idle)
+      pollAll(millis(100), capacity = 1)
+    }
     assertEquals(Set(1L, 2L), seen.map(_._1).toSet)
   }
 
