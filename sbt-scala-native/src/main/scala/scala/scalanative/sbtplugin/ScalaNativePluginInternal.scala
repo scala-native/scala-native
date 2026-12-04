@@ -431,6 +431,12 @@ object ScalaNativePluginInternal {
         s"Test ${test.name} is in more than one group of `$configName / testGrouping`, " +
           s"including group '${group.name}' using Tests.SubProcess."
       )
+      for {
+        (group, options) <- subProcessGroups
+        dir <- options.workingDirectory if !dir.isDirectory
+      } throw new MessageOnlyException(
+        s"Working directory $dir of test group '${group.name}' in `$configName / testGrouping` does not exist."
+      )
 
       val jvmOptionGroups = subProcessGroups.collect {
         case (group, options)

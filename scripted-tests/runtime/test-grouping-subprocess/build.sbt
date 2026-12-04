@@ -12,14 +12,20 @@ scalaVersion := {
 
 Test / envVars += "RESULTS_DIR" -> (baseDirectory.value / "results").getAbsolutePath
 
-lazy val duplicateTest = settingKey[Boolean]("Put BTest in two test groups")
-duplicateTest := false
+// The GC fails to start in group "broken" with a too small heap.
+nativeConfig ~= (_.withGC(scala.scalanative.build.GC.immix))
 
-/* A1Test and A2Test share a process, BTest has one of its own, CTest runs in
- * the default workers. */
+lazy val variant = settingKey[String](
+  "Test grouping variant: ok, duplicate, missing-dir or broken"
+)
+variant := "ok"
+
+/* A1Test and A2Test share a process, BTest has one of its own, CTest and
+ * DTest run in the default workers. */
 Test / testGrouping := {
   val workingDir = baseDirectory.value / "wd-a"
-  IO.createDirectory(workingDir)
+  if (variant.value != "missing-dir") IO.createDirectory(workingDir)
+  else IO.delete(workingDir)
   val tests = (Test / definedTests).value.map(t => t.name -> t).toMap
   def subProcess(group: String, options: ForkOptions) =
     Tests.SubProcess(options.withEnvVars(Map("GROUP" -> group)))
@@ -33,10 +39,21 @@ Test / testGrouping := {
     Tests.Group(
       "default",
       Seq(tests("test.CTest")) ++
-        (if (duplicateTest.value) Seq(tests("test.BTest")) else Nil),
+        (if (variant.value == "duplicate") Seq(tests("test.BTest")) else Nil) ++
+        (if (variant.value == "broken") Nil else Seq(tests("test.DTest"))),
       Tests.InProcess
     )
-  )
+  ) ++ (if (variant.value == "broken")
+          Seq(
+            Tests.Group(
+              "broken",
+              Seq(tests("test.DTest")),
+              Tests.SubProcess(
+                ForkOptions().withEnvVars(Map("GC_MAXIMUM_HEAP_SIZE" -> "1k"))
+              )
+            )
+          )
+        else Nil)
 }
 
 lazy val checkGroups = taskKey[Unit]("Check where each test group ran")
@@ -95,20 +112,30 @@ checkOnlyA1 := {
   IO.delete(dir)
 }
 
-lazy val checkDuplicateFails = taskKey[Unit](
-  "Check that a test in a Tests.SubProcess group and another group fails"
+lazy val checkBrokenGroupIsolated = taskKey[Unit](
+  "Check that only the tests of a group whose process failed to start did not run"
 )
 
-checkDuplicateFails := {
+checkBrokenGroupIsolated := {
+  val dir = baseDirectory.value / "results"
+  val ran = IO.listFiles(dir).map(_.getName).toSet
+  assert(ran == Set("A1Test", "A2Test", "BTest", "CTest"), s"ran: $ran")
+  IO.delete(dir)
+}
+
+lazy val checkGroupingFails = inputKey[Unit](
+  "Check that test grouping fails with the given message"
+)
+
+checkGroupingFails := {
+  val expected = Def.spaceDelimited().parsed.mkString(" ")
   val result = (Test / test / testGrouping).result.value
   result.toEither match {
-    case Right(_)  => sys.error("a test in two groups did not fail")
+    case Right(_)  => sys.error(s"test grouping did not fail with: $expected")
     case Left(inc) =>
       val messages = Incomplete.allExceptions(inc).map(_.getMessage)
       assert(
-        messages.exists(m =>
-          m != null && m.contains("is in more than one group")
-        ),
+        messages.exists(m => m != null && m.contains(expected)),
         s"unexpected errors: $messages"
       )
   }

@@ -9,6 +9,7 @@ import java.nio.file.Paths
 
 import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
+import scala.collection.mutable
 import scala.concurrent._
 import scala.concurrent.duration._
 
@@ -36,6 +37,7 @@ final class TestAdapter(config: TestAdapter.Config) {
   private var nextRunID = 0
   private var runs = Set.empty[RunMux.RunID]
   private var nextGroupRunnerID = -1L
+  private val groupRunners = mutable.Map.empty[ProcessGroup, GroupRunner]
 
   /** A custom execution context that delegates to the global one for execution,
    *  but handles failures internally.
@@ -118,39 +120,80 @@ final class TestAdapter(config: TestAdapter.Config) {
     runs -= runID
   }
 
-  /** The group all `taskDefs` belong to, if any. */
-  private[adapter] def processGroupOf(
+  /** The runner of the group all `taskDefs` belong to, if any. */
+  private[adapter] def groupRunnerOf(
       taskDefs: Array[TaskDef]
-  ): Option[ProcessGroup] = {
+  ): Option[GroupRunner] = {
     val groups = processGroups
     if (groups.isEmpty || taskDefs.isEmpty) None
     else {
       val group = groups.get(taskDefs.head.fullyQualifiedName())
-      if (taskDefs.forall(t => groups.get(t.fullyQualifiedName()) == group))
-        group
-      else None
+      if (taskDefs.exists(t => groups.get(t.fullyQualifiedName()) != group))
+        None
+      else
+        group.map(group =>
+          synchronized(
+            groupRunners.getOrElseUpdate(group, new GroupRunner(group))
+          )
+        )
     }
   }
 
-  private[adapter] def startGroupRunner(group: ProcessGroup): ManagedRunner =
-    synchronized {
-      val runner = startManagedRunner(
-        id = nextGroupRunnerID,
-        envVars = config.envVars ++ group.envVars,
-        workingDirectory = group.workingDirectory
-      )
-      nextGroupRunnerID -= 1
-      runners.put(runner.id, runner)
-      runner
+  /** Runs the tasks of a process group, of all runs, one at a time in a process
+   *  started for the first task and stopped after the last one.
+   */
+  private[adapter] final class GroupRunner(group: ProcessGroup) {
+    private var pendingTasks = 0
+    private var runner: Option[ManagedRunner] = None
+    private var onStop = List.empty[() => Unit]
+
+    def taskCreated(): Unit = synchronized(pendingTasks += 1)
+
+    /** Runs one pending task, the tasks it returns are pending too. */
+    def runTask(
+        body: ManagedRunner => Array[sbt.testing.Task]
+    ): Array[sbt.testing.Task] = synchronized {
+      try {
+        val tasks = body(runner.getOrElse(start()))
+        pendingTasks += tasks.length
+        tasks
+      } finally {
+        pendingTasks -= 1
+        if (pendingTasks == 0) stop()
+      }
     }
 
-  /** Waits for the process to exit, like sbt waits for a forked test JVM. */
-  private[adapter] def stopGroupRunner(runner: ManagedRunner): Unit = {
-    runners.remove(runner.id)
-    runner.com.closeAndAwait(
-      new IllegalStateException("Test group is done."),
-      10.seconds
-    )
+    /** Called before the process is stopped. */
+    def beforeStop(action: () => Unit): Unit = synchronized(onStop ::= action)
+
+    private def start(): ManagedRunner = {
+      val started = TestAdapter.this.synchronized {
+        val runner = startManagedRunner(
+          id = nextGroupRunnerID,
+          envVars = config.envVars ++ group.envVars,
+          workingDirectory = group.workingDirectory
+        )
+        nextGroupRunnerID -= 1
+        runners.put(runner.id, runner)
+        runner
+      }
+      runner = Some(started)
+      started
+    }
+
+    // Waits for the process to exit, like sbt waits for a forked test JVM.
+    private def stop(): Unit = runner.foreach { runner =>
+      try onStop.foreach(_())
+      finally {
+        onStop = Nil
+        this.runner = None
+        runners.remove(runner.id)
+        runner.com.closeAndAwait(
+          new IllegalStateException("Test group is done."),
+          10.seconds
+        )
+      }
+    }
   }
 
   private[adapter] def getRunnerForThread(): ManagedRunner = {

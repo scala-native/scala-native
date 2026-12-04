@@ -7,5 +7,10 @@
 > checkGroupsStopped
 > testOnly test.A1Test
 > checkOnlyA1
-> set duplicateTest := true
-> checkDuplicateFails
+> set variant := "broken"
+-> testOnly
+> checkBrokenGroupIsolated
+> set variant := "duplicate"
+> checkGroupingFails is in more than one group
+> set variant := "missing-dir"
+> checkGroupingFails does not exist
