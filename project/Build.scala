@@ -873,7 +873,10 @@ object Build {
         val jar = (Test / target).value / "javalib-internals.jar"
         val files = (classes ** ("*.class" || "*.tasty"))
           .pair(Path.relativeTo(classes))
-          .filterNot { case (_, path) => path.startsWith("java/") }
+          .filterNot {
+            case (_, path) =>
+              path.replace('\\', '/').startsWith("java/")
+          }
         IO.zip(files, jar, None)
         Attributed.blank[xsbti.HashedVirtualFileRef](
           fileConverter.value.toVirtualFile(jar.toPath)
