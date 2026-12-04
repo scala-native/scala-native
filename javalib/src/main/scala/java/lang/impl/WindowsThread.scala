@@ -172,15 +172,20 @@ private[java] class WindowsThread(
       }
 
     if (thread.isInterrupted() ||
-        WaitForSingleObject(parkEvent, 0.toUInt) == WAIT_OBJECT_0)
+        withoutCarrierCompensation(
+          WaitForSingleObject(parkEvent, 0.toUInt)
+        ) == WAIT_OBJECT_0)
       ResetEvent(parkEvent)
     else
-      withState[Unit](
-        if (untimed) State.ParkedWaiting else State.ParkedWaitingTimed
-      ) {
-        if (untimed) WaitForSingleObject(parkEvent, Infinite)
-        else waitNanos(parkEvent, nanos)
-        ResetEvent(parkEvent)
+      // Compensation may unpark this thread: start it once, before the wait.
+      withCarrierCompensation[Unit] {
+        withState[Unit](
+          if (untimed) State.ParkedWaiting else State.ParkedWaitingTimed
+        ) {
+          if (untimed) WaitForSingleObject(parkEvent, Infinite)
+          else waitNanos(parkEvent, nanos)
+          ResetEvent(parkEvent)
+        }
       }
   }
 
