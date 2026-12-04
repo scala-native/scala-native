@@ -72,6 +72,19 @@ checkGroups := {
   IO.delete(dir)
 }
 
+lazy val checkGroupsStopped = taskKey[Unit](
+  "Check that a group's process stops once its tests are done"
+)
+
+checkGroupsStopped := {
+  val dir = baseDirectory.value / "results"
+  for (test <- Seq("BTest", "CTest")) {
+    val alive = IO.readLines(dir / test).find(_.startsWith("othersAlive="))
+    assert(alive == Some("othersAlive="), s"$test: $alive")
+  }
+  IO.delete(dir)
+}
+
 lazy val checkOnlyA1 = taskKey[Unit]("Check that only A1Test ran, in group a")
 
 checkOnlyA1 := {

@@ -1,5 +1,10 @@
 > test
 > checkGroups
+# Groups run in order a, b, default
+> set Test / parallelExecution := false
+# testOnly runs all tests, sbt 2 test only runs those that changed
+> testOnly
+> checkGroupsStopped
 > testOnly test.A1Test
 > checkOnlyA1
 > set duplicateTest := true

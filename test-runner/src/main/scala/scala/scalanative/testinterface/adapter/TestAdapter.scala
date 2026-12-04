@@ -10,6 +10,7 @@ import java.nio.file.Paths
 import scala.annotation.nowarn
 import scala.collection.concurrent.TrieMap
 import scala.concurrent._
+import scala.concurrent.duration._
 
 import scala.scalanative.build.Logger
 import scala.scalanative.testinterface.NativeRunnerRPC
@@ -29,8 +30,9 @@ final class TestAdapter(config: TestAdapter.Config) {
 
   @volatile private var processGroups = Map.empty[String, ProcessGroup]
 
-  /** Started on first use, stopped once all runs are done. */
-  private val groupRunners = TrieMap.empty[ProcessGroup, ManagedRunner]
+  /** Map of id -> ManagedRunner of a process group. */
+  private val groupRunners = TrieMap.empty[Long, ManagedRunner]
+  private var nextGroupRunnerID = -1L
 
   /** State management. May only be accessed under synchronization. */
   private var closed = false
@@ -116,8 +118,6 @@ final class TestAdapter(config: TestAdapter.Config) {
   private[adapter] def runDone(runID: RunMux.RunID): Unit = synchronized {
     require(runs.contains(runID), s"Tried to remove nonexistent run $runID")
     runs -= runID
-    if (runs.isEmpty)
-      stopGroupRunners(new IllegalStateException("All runs have completed."))
   }
 
   private def stopGroupRunners(cause: Throwable): Unit = synchronized {
@@ -136,17 +136,27 @@ final class TestAdapter(config: TestAdapter.Config) {
       case _            => None
     }
 
-  private[adapter] def getRunnerForGroup(group: ProcessGroup): ManagedRunner =
+  private[adapter] def startGroupRunner(group: ProcessGroup): ManagedRunner =
     synchronized {
-      groupRunners.getOrElseUpdate(
-        group,
-        startManagedRunner(
-          id = -1L - groupRunners.size,
-          envVars = config.envVars ++ group.envVars,
-          workingDirectory = group.workingDirectory
-        )
+      val runner = startManagedRunner(
+        id = nextGroupRunnerID,
+        envVars = config.envVars ++ group.envVars,
+        workingDirectory = group.workingDirectory
       )
+      nextGroupRunnerID -= 1
+      groupRunners.put(runner.id, runner)
+      runner
     }
+
+  /** Waits for the process to exit, like sbt waits for a forked test JVM. */
+  private[adapter] def stopGroupRunner(runner: ManagedRunner): Unit = {
+    synchronized(groupRunners.remove(runner.id))
+    runner.com.close(new IllegalStateException("Test group is done."))
+    try Await.ready(runner.com.processRunner.future, 10.seconds)
+    catch {
+      case _: TimeoutException => runner.com.processRunner.close()
+    }
+  }
 
   private[adapter] def getRunnerForThread(): ManagedRunner = {
     val threadId = Thread.currentThread().getId: @nowarn("cat=deprecation")
@@ -233,7 +243,7 @@ object TestAdapter {
 
   private[adapter] final class ManagedRunner(
       val id: Long,
-      val com: RPCCore,
+      val com: NativeRunnerRPC,
       val mux: RunMuxRPC
   )
 }

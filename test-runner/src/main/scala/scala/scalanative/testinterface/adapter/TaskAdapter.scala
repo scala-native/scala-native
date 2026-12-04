@@ -9,7 +9,9 @@ import scala.scalanative.testinterface.common._
 private[adapter] final class TaskAdapter(
     taskInfo: TaskInfo,
     runID: RunMux.RunID,
-    runnerGetter: () => RunMuxRPC
+    runnerGetter: () => RunMuxRPC,
+    /* Called after execution with the number of returned tasks. */
+    executed: Int => Unit
 ) extends Task {
 
   def taskDef: TaskDef = taskInfo.taskDef
@@ -18,8 +20,12 @@ private[adapter] final class TaskAdapter(
   def execute(handler: EventHandler, loggers: Array[Logger]): Array[Task] = {
     val runner = runnerGetter()
 
-    // A process group runner is shared by threads, execute one task at a time.
-    runner.synchronized(executeOn(runner, handler, loggers))
+    var tasks = Array.empty[Task]
+    try {
+      // A process group runner is shared by threads, execute one task at a time.
+      tasks = runner.synchronized(executeOn(runner, handler, loggers))
+      tasks
+    } finally executed(tasks.length)
   }
 
   private def executeOn(
@@ -45,7 +51,7 @@ private[adapter] final class TaskAdapter(
       runner
         .call(NativeEndpoints.execute, runID)(req)
         .await()
-        .map(new TaskAdapter(_, runID, runnerGetter))
+        .map(new TaskAdapter(_, runID, runnerGetter, executed))
         .toArray
     } finally {
       runner.detach(JVMEndpoints.event, runID)
