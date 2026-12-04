@@ -1,0 +1,577 @@
+package scala.scalanative.nio.net
+
+import java.io.IOException
+import java.net._
+import java.nio.channels.{
+  UnresolvedAddressException, UnsupportedAddressTypeException
+}
+import java.util.Objects
+
+import scala.scalanative.libc.LibcExt
+import scala.scalanative.libc.errno.errno
+import scala.scalanative.libc.string.memset
+import scala.scalanative.meta.LinktimeInfo._
+import scala.scalanative.posix.errno._
+import scala.scalanative.posix.netinet.in
+import scala.scalanative.posix.poll.{POLLERR, POLLHUP, POLLOUT, struct_pollfd}
+import scala.scalanative.posix.pollOps._
+import scala.scalanative.posix.sys.socket
+import scala.scalanative.posix.sys.socket.{sockaddr, socklen_t}
+import scala.scalanative.posix.sys.socketOps._
+import scala.scalanative.posix.sys.uio.iovec
+import scala.scalanative.posix.sys.uioOps._
+import scala.scalanative.posix.{fcntl, unistd}
+import scala.scalanative.runtime.Intrinsics.castLongToRawPtr
+import scala.scalanative.runtime.fromRawPtr
+import scala.scalanative.unsafe._
+import scala.scalanative.unsigned._
+
+/** Socket syscalls for the channel implementations (L2 net core): socket
+ *  creation (N1), the non-blocking IO loops (N2), addresses (N6) and errno
+ *  mapping. Descriptors are always non-blocking; a "blocking" operation waits
+ *  with [[NetFd.await]] after `EAGAIN` and retries.
+ *
+ *  Pointers into a thread's stack must not live across [[NetFd.await]]: a
+ *  virtual thread may resume on another carrier. Each attempt therefore builds
+ *  its native arguments in its own method.
+ *
+ *  Public only so `java.*` code can call it, like `runtime.io.IOWait`: javalib
+ *  ships NIR, not class files, so user code cannot compile against it.
+ */
+object Net {
+  import NetFd.{NoDeadline, Read, Write}
+
+  // ---------------------------------------------------------------------------
+  // Protocol families (N6)
+
+  private def preferIPv4Stack: Boolean =
+    java.lang.Boolean.parseBoolean(
+      System.getProperty("java.net.preferIPv4Stack", "false")
+    )
+
+  /** True when dual-stack IPv6 sockets work: `open()` without a family then
+   *  uses IPv6 and reaches IPv4 peers through mapped addresses. Probed by
+   *  binding `::1` and the IPv4-mapped loopback, since an AF_INET6 socket can
+   *  be created even where IPv6 is disabled (Linux `disable_ipv6`, containers)
+   *  and some systems refuse dual stack (OpenBSD).
+   */
+  lazy val ipv6Available: Boolean =
+    if (isWindows) false
+    else if (preferIPv4Stack) false
+    else canBindIPv6(mapped = false) && canBindIPv6(mapped = true)
+
+  private def canBindIPv6(mapped: Boolean): Boolean = {
+    val fd = socket.socket(socket.AF_INET6, socket.SOCK_STREAM, 0)
+    fd >= 0 && {
+      try {
+        setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0) && {
+          val lo =
+            if (mapped) InetAddress.getByAddress(Array[Byte](127, 0, 0, 1))
+            else
+              InetAddress.getByAddress(
+                Array.tabulate[Byte](16)(i => if (i == 15) 1 else 0)
+              )
+          val sa = stackalloc[Byte](SockaddrSize)
+          val len = encode(new InetSocketAddress(lo, 0), ipv6 = true, sa)
+          socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) == 0
+        }
+      } finally unistd.close(fd)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Descriptors (N1)
+
+  /** A new non-blocking, close-on-exec stream socket. */
+  def openStreamSocket(ipv6: Boolean): Int = {
+    val family = if (ipv6) socket.AF_INET6 else socket.AF_INET
+    val fd = socket.socket(family, socket.SOCK_STREAM, 0)
+    if (fd < 0) throw socketException("socket", errno)
+    try {
+      configure(fd)
+      if (ipv6 && !setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0))
+        throw socketException("setsockopt(IPV6_V6ONLY)", errno)
+    } catch {
+      case e: Throwable =>
+        unistd.close(fd)
+        throw e
+    }
+    fd
+  }
+
+  /** Non-blocking, close-on-exec, and no SIGPIPE where that is a socket option
+   *  (Apple); elsewhere sends pass MSG_NOSIGNAL.
+   */
+  def configure(fd: Int): Unit = {
+    def add(get: Int, set: Int, flag: Int): Unit = {
+      val flags = fcntl.fcntl(fd, get, 0)
+      if (flags == -1 || fcntl.fcntl(fd, set, flags | flag) == -1)
+        throw socketException("fcntl", errno)
+    }
+    add(fcntl.F_GETFD, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+    add(fcntl.F_GETFL, fcntl.F_SETFL, fcntl.O_NONBLOCK)
+    if (isApple) setIntOption(fd, socket.SOL_SOCKET, SO_NOSIGPIPE_APPLE, 1)
+  }
+
+  // <sys/socket.h> on Darwin; not in posixlib (not POSIX).
+  private final val SO_NOSIGPIPE_APPLE = 0x1022
+
+  private def sendFlags: Int = if (isApple) 0 else socket.MSG_NOSIGNAL
+
+  // ---------------------------------------------------------------------------
+  // Addresses (N6)
+
+  /** Checks a user-supplied address for a channel of the given family. */
+  def checkAddress(addr: SocketAddress, ipv6: Boolean): InetSocketAddress = {
+    Objects.requireNonNull(addr)
+    addr match {
+      case isa: InetSocketAddress =>
+        if (isa.isUnresolved) throw new UnresolvedAddressException()
+        if (!ipv6 && isa.getAddress.isInstanceOf[Inet6Address])
+          throw new UnsupportedAddressTypeException()
+        isa
+      case _ => throw new UnsupportedAddressTypeException()
+    }
+  }
+
+  /** The wildcard address of the family, with `port`. */
+  def anyAddress(ipv6: Boolean, port: Int): InetSocketAddress =
+    new InetSocketAddress(
+      InetAddress.getByAddress(new Array[Byte](if (ipv6) 16 else 4)),
+      port
+    )
+
+  /** Connecting to the wildcard address means the local host. */
+  def connectTarget(isa: InetSocketAddress): InetSocketAddress =
+    if (!isa.getAddress.isAnyLocalAddress()) isa
+    else {
+      val lo =
+        if (isa.getAddress.isInstanceOf[Inet6Address])
+          InetAddress.getByAddress(
+            Array.tabulate[Byte](16)(i => if (i == 15) 1 else 0)
+          )
+        else InetAddress.getByAddress(Array[Byte](127, 0, 0, 1))
+      new InetSocketAddress(lo, isa.getPort)
+    }
+
+  final val SockaddrSize = 128 // >= sizeof(sockaddr_in6), aligned storage
+
+  /** Encodes `isa` into `sa` (`SockaddrSize` bytes); returns its length. An
+   *  IPv4 address on an IPv6 socket becomes an IPv4-mapped address.
+   */
+  def encode(isa: InetSocketAddress, ipv6: Boolean, sa: Ptr[Byte]): Int = {
+    memset(sa, 0, SockaddrSize.toUSize)
+    val ia = isa.getAddress
+    val raw = ia.getAddress()
+    val port = isa.getPort
+    // sin_port and sin6_port are at offset 2, in network byte order.
+    sa(2) = (port >> 8).toByte
+    sa(3) = port.toByte
+    val len =
+      if (!ipv6) {
+        if (raw.length != 4) throw new UnsupportedAddressTypeException()
+        setFamily(sa, socket.AF_INET, 16)
+        var i = 0
+        while (i < 4) { sa(4 + i) = raw(i); i += 1 }
+        16
+      } else {
+        setFamily(sa, socket.AF_INET6, 28)
+        // sin6_flowinfo (4..7) stays 0; sin6_addr is at 8, sin6_scope_id at 24.
+        if (raw.length == 4) {
+          sa(18) = 0xff.toByte
+          sa(19) = 0xff.toByte
+          var i = 0
+          while (i < 4) { sa(20 + i) = raw(i); i += 1 }
+        } else {
+          var i = 0
+          while (i < 16) { sa(8 + i) = raw(i); i += 1 }
+          ia match {
+            case v6: Inet6Address if v6.getScopeId() > 0 =>
+              !(sa + 24).asInstanceOf[Ptr[CUnsignedInt]] =
+                v6.getScopeId().toUInt
+            case _ => ()
+          }
+        }
+        28
+      }
+    len
+  }
+
+  private def setFamily(sa: Ptr[Byte], family: Int, len: Int): Unit = {
+    val p = sa.asInstanceOf[Ptr[sockaddr]]
+    p.sa_family = family.toUShort
+    p.sa_len = len.toUByte
+  }
+
+  /** Decodes an AF_INET or AF_INET6 address; IPv4-mapped IPv6 addresses come
+   *  back as IPv4 ones.
+   */
+  def decode(sa: Ptr[Byte]): InetSocketAddress = {
+    val family = sa.asInstanceOf[Ptr[sockaddr]].sa_family.toInt
+    val port = ((sa(2) & 0xff) << 8) | (sa(3) & 0xff)
+    val ia =
+      if (family == socket.AF_INET) {
+        InetAddress.getByAddress(Array.tabulate[Byte](4)(i => sa(4 + i)))
+      } else if (family == socket.AF_INET6) {
+        val raw = Array.tabulate[Byte](16)(i => sa(8 + i))
+        val mapped = (0 until 10).forall(raw(_) == 0) &&
+          raw(10) == 0xff.toByte && raw(11) == 0xff.toByte
+        if (mapped) InetAddress.getByAddress(raw.drop(12))
+        else {
+          val scope = (!(sa + 24).asInstanceOf[Ptr[CUnsignedInt]]).toInt
+          if (scope != 0) Inet6Address.getByAddress(null, raw, scope)
+          else InetAddress.getByAddress(raw)
+        }
+      } else throw new SocketException(s"unexpected address family $family")
+    new InetSocketAddress(ia, port)
+  }
+
+  def localAddress(nfd: NetFd): InetSocketAddress =
+    nfd.use(fd => queryAddress(fd, local = true))
+
+  def remoteAddress(nfd: NetFd): InetSocketAddress =
+    nfd.use(fd => queryAddress(fd, local = false))
+
+  private def queryAddress(fd: Int, local: Boolean): InetSocketAddress = {
+    val sa = stackalloc[Byte](SockaddrSize)
+    val len = stackalloc[socklen_t]()
+    !len = SockaddrSize.toUInt
+    val p = sa.asInstanceOf[Ptr[sockaddr]]
+    val rc =
+      if (local) socket.getsockname(fd, p, len)
+      else socket.getpeername(fd, p, len)
+    if (rc != 0)
+      throw socketException(if (local) "getsockname" else "getpeername", errno)
+    decode(sa)
+  }
+
+  // ---------------------------------------------------------------------------
+  // bind, listen, connect, accept
+
+  def bind(nfd: NetFd, ipv6: Boolean, isa: InetSocketAddress): Unit =
+    nfd.use { fd =>
+      val sa = stackalloc[Byte](SockaddrSize)
+      val len = encode(isa, ipv6, sa)
+      if (socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) != 0)
+        throw bindException(errno)
+    }
+
+  def listen(nfd: NetFd, backlog: Int): Unit = nfd.use { fd =>
+    if (socket.listen(fd, backlog) != 0)
+      throw socketException("listen", errno)
+  }
+
+  /** Starts a connect; true when it completed at once, false when pending. */
+  def startConnect(
+      nfd: NetFd,
+      ipv6: Boolean,
+      isa: InetSocketAddress
+  ): Boolean = nfd.use { fd =>
+    val sa = stackalloc[Byte](SockaddrSize)
+    val len = encode(isa, ipv6, sa)
+    if (NonBlocking.connect(
+          fd,
+          sa.asInstanceOf[Ptr[sockaddr]],
+          len.toUInt
+        ) == 0)
+      true
+    else {
+      val err = errno
+      // After EINTR the connection is still being established.
+      if (err == EINPROGRESS || err == EINTR) false
+      else throw connectException(err)
+    }
+  }
+
+  /** Completes a pending connect: waits in blocking mode, otherwise only
+   *  checks. True once connected; throws when the attempt failed.
+   */
+  def finishConnect(nfd: NetFd, blocking: Boolean): Boolean = {
+    nfd.acquire()
+    try {
+      var done = connectOutcome(nfd.fd)
+      while (!done && blocking) {
+        nfd.checkNotClosed()
+        nfd.await(Write, NoDeadline)
+        nfd.checkNotClosed()
+        done = connectOutcome(nfd.fd)
+      }
+      done
+    } finally nfd.release()
+  }
+
+  /** False while the connect is pending; true or an exception once known. */
+  private def connectOutcome(fd: Int): Boolean = {
+    val pfd = stackalloc[struct_pollfd]()
+    pfd.fd = fd
+    pfd.events = POLLOUT.toShort
+    pfd.revents = 0.toShort
+    val rc = NonBlocking.poll(pfd, 1.toUSize, 0)
+    if (rc < 0) {
+      val err = errno
+      if (err == EINTR) false else throw socketException("poll", err)
+    } else if (rc == 0) false
+    else {
+      val err = intOption(fd, socket.SOL_SOCKET, socket.SO_ERROR)
+      if (err != 0) throw connectException(err)
+      if ((pfd.revents & (POLLERR | POLLHUP)) != 0 &&
+          (pfd.revents & POLLOUT) == 0)
+        throw new ConnectException("Connection failed")
+      true
+    }
+  }
+
+  /** Result of [[accept]]: the new descriptor and its peer. */
+  final class Accepted(val fd: Int, val remote: InetSocketAddress)
+
+  /** Accepts a connection; `null` in non-blocking mode when none is queued. The
+   *  new socket is configured like [[openStreamSocket]] ones.
+   */
+  def accept(nfd: NetFd, blocking: Boolean): Accepted = {
+    nfd.acquire()
+    try {
+      var result: Accepted = null
+      var again = true
+      while (again) {
+        nfd.checkNotClosed()
+        result = acceptOnce(nfd.fd)
+        if (result != null || !blocking) again = false
+        else nfd.await(Read, NoDeadline)
+      }
+      result
+    } finally nfd.release()
+  }
+
+  private def acceptOnce(fd: Int): Accepted = {
+    val sa = stackalloc[Byte](SockaddrSize)
+    val len = stackalloc[socklen_t]()
+    !len = SockaddrSize.toUInt
+    val newFd = NonBlocking.accept(fd, sa.asInstanceOf[Ptr[sockaddr]], len)
+    if (newFd >= 0) {
+      try {
+        configure(newFd)
+        new Accepted(newFd, decode(sa))
+      } catch {
+        case e: Throwable =>
+          unistd.close(newFd)
+          throw e
+      }
+    } else {
+      val err = errno
+      // The peer gave up before we took the connection: try the next one.
+      if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR ||
+          err == ECONNABORTED)
+        null
+      else throw socketException("accept", err)
+    }
+  }
+
+  def shutdown(nfd: NetFd, how: Int): Unit = nfd.use { fd =>
+    if (socket.shutdown(fd, how) != 0) {
+      val err = errno
+      if (err != ENOTCONN) throw socketException("shutdown", err)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // IO loops (N2)
+
+  /** Reads into `buf`; `len > 0`. Returns the count, -1 at end of stream, or 0
+   *  when non-blocking and nothing is available.
+   */
+  def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
+    nfd.acquire()
+    try {
+      var result = Int.MinValue
+      while (result == Int.MinValue) {
+        nfd.checkNotClosed()
+        val rc = NonBlocking.recv(nfd.fd, buf, len.toUSize, 0).toInt
+        if (rc > 0) result = rc
+        else if (rc == 0) result = -1
+        else {
+          val err = errno
+          if (err == EAGAIN || err == EWOULDBLOCK) {
+            if (blocking) nfd.await(Read, NoDeadline) else result = 0
+          } else if (err != EINTR) throw ioException(err)
+        }
+      }
+      result
+    } finally nfd.release()
+  }
+
+  /** Scatter read into `count` (address, length) pairs with total length > 0.
+   *  Same results as [[read]].
+   */
+  def readv(
+      nfd: NetFd,
+      addrs: Array[Long],
+      lens: Array[Int],
+      count: Int,
+      blocking: Boolean
+  ): Long = {
+    nfd.acquire()
+    try {
+      var result = Long.MinValue
+      while (result == Long.MinValue) {
+        nfd.checkNotClosed()
+        val rc = readvOnce(nfd.fd, addrs, lens, count)
+        if (rc > 0) result = rc
+        else if (rc == 0) result = -1
+        else {
+          val err = errno
+          if (err == EAGAIN || err == EWOULDBLOCK) {
+            if (blocking) nfd.await(Read, NoDeadline) else result = 0
+          } else if (err != EINTR) throw ioException(err)
+        }
+      }
+      result
+    } finally nfd.release()
+  }
+
+  private def readvOnce(
+      fd: Int,
+      addrs: Array[Long],
+      lens: Array[Int],
+      count: Int
+  ): Long = {
+    val iov = stackalloc[iovec](count)
+    var i = 0
+    while (i < count) {
+      val v = iov + i
+      v.iov_base = fromRawPtr[Byte](castLongToRawPtr(addrs(i)))
+      v.iov_len = lens(i).toUSize
+      i += 1
+    }
+    NonBlocking.readv(fd, iov, count).toLong
+  }
+
+  /** Writes from `buf`. Blocking mode writes all `len` bytes; non-blocking mode
+   *  returns what one send took (0 if the buffer is full).
+   */
+  def write(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
+    nfd.acquire()
+    try writeLoop(nfd, buf, len, blocking)
+    finally nfd.release()
+  }
+
+  /** The caller holds a lease. */
+  private def writeLoop(
+      nfd: NetFd,
+      buf: Ptr[Byte],
+      len: Int,
+      blocking: Boolean
+  ): Int = {
+    var written = 0
+    var stop = false
+    while (!stop && written < len) {
+      nfd.checkNotClosed()
+      val rc = NonBlocking
+        .send(nfd.fd, buf + written, (len - written).toUSize, sendFlags)
+        .toInt
+      if (rc >= 0) {
+        written += rc
+        if (!blocking) stop = true
+      } else {
+        val err = errno
+        if (err == EAGAIN || err == EWOULDBLOCK) {
+          if (blocking) nfd.await(Write, NoDeadline) else stop = true
+        } else if (err != EINTR) throw ioException(err)
+      }
+    }
+    written
+  }
+
+  /** Gather write: the pairs are sent in order, by one thread at a time (the
+   *  channel's write lock), so the byte stream is the same as a `writev`. Sends
+   *  carry MSG_NOSIGNAL, which `writev` cannot.
+   */
+  def writev(
+      nfd: NetFd,
+      addrs: Array[Long],
+      lens: Array[Int],
+      count: Int,
+      blocking: Boolean
+  ): Long = {
+    nfd.acquire()
+    try {
+      var total = 0L
+      var i = 0
+      var stop = false
+      while (!stop && i < count) {
+        val ptr = fromRawPtr[Byte](castLongToRawPtr(addrs(i)))
+        val n = writeLoop(nfd, ptr, lens(i), blocking)
+        total += n
+        if (n < lens(i)) stop = true // non-blocking and full
+        i += 1
+      }
+      total
+    } finally nfd.release()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Socket options (N5)
+
+  def setIntOption(fd: Int, level: Int, name: Int, value: Int): Boolean = {
+    val v = stackalloc[CInt]()
+    !v = value
+    socket.setsockopt(fd, level, name, v, sizeof[CInt].toUInt) == 0
+  }
+
+  def intOption(fd: Int, level: Int, name: Int): Int = {
+    val v = stackalloc[CInt]()
+    val len = stackalloc[socklen_t]()
+    !v = 0
+    !len = sizeof[CInt].toUInt
+    if (socket.getsockopt(fd, level, name, v, len) != 0)
+      throw socketException("getsockopt", errno)
+    !v
+  }
+
+  // ---------------------------------------------------------------------------
+  // errno mapping
+
+  def message(err: Int): String = LibcExt.strError(err)
+
+  def socketException(what: String, err: Int): SocketException =
+    new SocketException(s"$what failed: ${message(err)}")
+
+  def bindException(err: Int): IOException =
+    if (err == EADDRINUSE || err == EADDRNOTAVAIL || err == EACCES)
+      new BindException(message(err))
+    else socketException("bind", err)
+
+  def connectException(err: Int): IOException =
+    if (err == ECONNREFUSED) new ConnectException("Connection refused")
+    else if (err == ETIMEDOUT) new ConnectException("Connection timed out")
+    else if (err == EHOSTUNREACH || err == ENETUNREACH)
+      new NoRouteToHostException(message(err))
+    else new ConnectException(message(err))
+
+  def ioException(err: Int): IOException =
+    if (err == ECONNRESET) new SocketException("Connection reset")
+    else if (err == EPIPE) new SocketException("Broken pipe")
+    else new SocketException(message(err))
+
+  /** Same symbols as posixlib, without `@blocking`: on a non-blocking
+   *  descriptor these calls never wait, and parking happens in [[NetFd.await]].
+   *  (An extern's NIR name is its owner plus its C name, so the aliases need
+   *  their own object.)
+   */
+  @extern
+  private object NonBlocking {
+    def recv(fd: CInt, buf: CVoidPtr, len: CSize, flags: CInt): CSSize =
+      extern
+    def send(fd: CInt, buf: CVoidPtr, len: CSize, flags: CInt): CSSize =
+      extern
+    def readv(fd: CInt, iov: Ptr[iovec], iovcnt: CInt): CSSize = extern
+    def accept(fd: CInt, addr: Ptr[sockaddr], len: Ptr[socklen_t]): CInt =
+      extern
+    def connect(fd: CInt, addr: Ptr[sockaddr], len: socklen_t): CInt =
+      extern
+    def poll(
+        fds: Ptr[struct_pollfd],
+        nfds: scala.scalanative.posix.poll.nfds_t,
+        timeout: CInt
+    ): CInt = extern
+  }
+}
