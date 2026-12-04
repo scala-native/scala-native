@@ -1014,7 +1014,7 @@ class LinkedTransferQueueTest extends JSR166Test {
 
   private def populatedQueue(n: Int) = {
     val q = new LinkedTransferQueue[Item]()
-    // checkEmpty(q)
+    checkEmpty(q)
     for (i <- 0 until n) {
       mustEqual(i, q.size())
       mustOffer(q, i)
