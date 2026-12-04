@@ -31,18 +31,15 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
   protected def wakeUpBlockedConnect(): Unit
   protected def tryPollOnAccept(): Unit
 
-  protected[net] var fd = new FileDescriptor
-  protected[net] var localport = 0
-  protected[net] var address: InetAddress = _
-  protected[net] var port = 0
+  fd = new FileDescriptor
+  protected var shutInput = false
+  protected var shutOutput = false
 
   protected var timeout = 0
   private var listening = false
 
   private final val useIPv4Only = SocketHelpers.getUseIPv4Stack()
 
-  override def getInetAddress: InetAddress = address
-  override def getFileDescriptor: FileDescriptor = fd
   @volatile protected final var isClosed: Boolean =
     fd == InvalidSocketDescriptor
 
@@ -164,10 +161,11 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
     }
 
     val insAddr = SocketHelpers.sockaddrStorageToInetSocketAddress(address)
-    s.address = insAddr.getAddress
-    s.port = insAddr.getPort
-    s.localport = this.localport
-    s.fd = new FileDescriptor(newFd)
+    val target = s.asInstanceOf[AbstractPlainSocketImpl]
+    target.address = insAddr.getAddress
+    target.port = insAddr.getPort
+    target.localport = this.localport
+    target.fd = new FileDescriptor(newFd)
   }
 
   private def connect4(addr: InetAddress, port: Int, timeout: Int): Unit = {
@@ -290,7 +288,7 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
     }
   }
 
-  override def getOutputStream: OutputStream = {
+  override def getOutputStream(): OutputStream = {
     if (isClosed) {
       throw new SocketException("Socket is closed")
     }
@@ -300,7 +298,7 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
     new SocketOutputStream(this)
   }
 
-  override def getInputStream: InputStream = {
+  override def getInputStream(): InputStream = {
     if (isClosed) {
       throw new SocketException("Socket is closed")
     }
@@ -318,7 +316,7 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
     shutInput = true
   }
 
-  override def shutdownBoth(): Unit = shutdown(SHUT_RDWR) {
+  def shutdownBoth(): Unit = shutdown(SHUT_RDWR) {
     shutInput = true
     shutOutput = true
   }
@@ -395,6 +393,9 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
     }
   }
 
+  override def sendUrgentData(data: Int): Unit =
+    throw new SocketException("Urgent data not supported")
+
   override def available(): Int = {
     if (shutInput) {
       0
@@ -435,6 +436,10 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
 
     if (listening && optID == SocketOptions.SO_TIMEOUT) {
       return Integer.valueOf(this.timeout)
+    }
+
+    if (optID == SocketOptions.SO_BINDADDR) {
+      return SocketHelpers.fetchFdLocalAddress(fd.fd)
     }
 
     val level = optID match {
@@ -518,7 +523,10 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
         ptr.asInstanceOf[Ptr[Byte]]
       case SocketOptions.SO_LINGER =>
         val ptr = stackalloc[socket.linger]()
-        val linger = value.asInstanceOf[Int]
+        val linger = value match {
+          case b: java.lang.Boolean if !b.booleanValue() => -1
+          case v                                         => v.asInstanceOf[Int]
+        }
         if (linger == -1) {
           ptr.l_onoff = 0
           ptr.l_linger = 0
@@ -574,10 +582,6 @@ private[net] abstract class AbstractPlainSocketImpl extends SocketImpl {
 private[net] object AbstractPlainSocketImpl {
   final val InvalidSocketDescriptor = new FileDescriptor()
 
-  def apply(): AbstractPlainSocketImpl = {
-    if (isWindows)
-      new WindowsPlainSocketImpl()
-    else
-      new UnixPlainSocketImpl()
-  }
+  /* Windows only: POSIX systems use NetSocketImpl. */
+  def apply(): AbstractPlainSocketImpl = new WindowsPlainSocketImpl()
 }
