@@ -156,9 +156,7 @@ class ContinuationsTest extends ContinuationsApiTest:
       assertEquals(producers * perProducer, resumed.get())
       assertEquals(0, errors.get())
 
-  // A collection stops this thread at safepoints in code on a continuation
-  // stack; with trap-based safepoints (release modes) a trap is handled by the
-  // outermost frame of the stack on Windows.
+  // GC safepoints reached on a continuation stack (trap-based in release).
   @Test def collectionsStopThreadsOnContinuationStacks(): Unit =
     if isContinuationsSupported && isMultithreadingEnabled then
       @volatile var done = false

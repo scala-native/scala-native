@@ -177,7 +177,7 @@ private[java] class WindowsThread(
         ) == WAIT_OBJECT_0)
       ResetEvent(parkEvent)
     else
-      // Compensation may unpark this thread: start it once, before the wait.
+      // Compensate once per park, not per wait.
       withCarrierCompensation[Unit] {
         withState[Unit](
           if (untimed) State.ParkedWaiting else State.ParkedWaitingTimed

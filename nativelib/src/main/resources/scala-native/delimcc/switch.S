@@ -11,10 +11,9 @@
 
 #if defined(__x86_64__)
 /*
- * Windows x64: entered with the coroutine 8 bytes above the stack pointer
- * and a null return address in between, which ends stack walks. Reserves
- * the home space of the call. Its exception handler stands in for the one
- * that ends the stack of a thread, see delimcc_oneshot.c.
+ * Windows x64: the coroutine is 8 bytes above rsp, past a null return
+ * address that ends stack walks. The handler acts as a thread's outermost
+ * one, see delimcc_oneshot.c.
  */
     .p2align 4
     .seh_proc scalanative_continuation_entry
@@ -30,8 +29,7 @@ scalanative_continuation_entry:
 
 #elif defined(__aarch64__)
 /*
- * Windows ARM64: entered with the coroutine at the stack pointer. Saves a
- * null frame pointer and return address, which end stack walks.
+ * Windows ARM64: the coroutine is at sp; a null fp/lr pair ends stack walks.
  */
     .p2align 2
     .seh_proc scalanative_continuation_entry
