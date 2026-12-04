@@ -448,9 +448,11 @@ object Socket {
    * the IPv4 one.
    */
   private[net] def bindAddress(a: InetAddress): InetAddress =
-    if (isWindows && (a == null || a.isAnyLocalAddress()))
-      SocketHelpers.getWildcardAddressForBind()
-    else a
+    if (isWindows) {
+      if (a == null || a.isAnyLocalAddress())
+        SocketHelpers.getWildcardAddressForBind()
+      else a
+    } else a
 
   /* The streams returned by getInputStream/getOutputStream: closing one
    * closes the socket.
