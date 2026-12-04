@@ -8,6 +8,7 @@ import org.junit.Test
 
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.posix.errno.{EINTR, errno}
 import scala.scalanative.posix.sys.select
 import scala.scalanative.posix.sys.time.timeval
 import scala.scalanative.posix.sys.timeOps._
@@ -27,11 +28,22 @@ class BlockingExternGCTest {
     val entering = new CountDownLatch(1)
     val blocked = new Thread(() => {
       val readSet = stackalloc[select.fd_set]()
-      select.FD_SET(readFd, readSet)
       val timeout = stackalloc[timeval]()
-      timeout.tv_sec = 10.toSize
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       entering.countDown()
-      ready.set(select.select(readFd + 1, readSet, null, null, timeout))
+      // Boehm's stop-the-world signals interrupt select with EINTR on Linux.
+      var res = -1
+      while ({
+        val remainingUs = TimeUnit.NANOSECONDS
+          .toMicros(math.max(0L, deadline - System.nanoTime()))
+        timeout.tv_sec = (remainingUs / 1000000L).toInt.toSize
+        timeout.tv_usec = (remainingUs % 1000000L).toInt.toSize
+        select.FD_ZERO(readSet)
+        select.FD_SET(readFd, readSet)
+        res = select.select(readFd + 1, readSet, null, null, timeout)
+        res == -1 && errno == EINTR
+      }) ()
+      ready.set(res)
     })
     blocked.setDaemon(true)
     try {
