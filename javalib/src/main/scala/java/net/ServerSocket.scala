@@ -1,171 +1,242 @@
 package java.net
 
-import java.io.Closeable
+import java.io.{Closeable, IOException}
+import java.nio.channels.ServerSocketChannel
+import java.util.concurrent.locks.ReentrantLock
+import java.util.{Collections, Objects, Set => JSet}
 
-class ServerSocket(
-    private var port: Int,
-    private var backlog: Int,
-    private var bindAddr: InetAddress
+import scala.scalanative.meta.LinktimeInfo.isWindows
+
+/* A listening socket over a SocketImpl, like Socket. Sockets of
+ * ServerSocketChannels are a subclass in java.nio.channels.
+ */
+class ServerSocket private[java] (
+    private[net] val impl: SocketImpl,
+    marker: Unit
 ) extends Closeable {
 
-  private val impl = AbstractPlainSocketImpl()
+  private val lock = new ReentrantLock()
+  @volatile private var created = false
+  @volatile private var bound = false
+  @volatile private var closed = false
+  @volatile private var localAddr: InetAddress = null
+  @volatile private var localPort = -1
 
-  private var created = false
-  private var bound = false
-  private var closed = false
+  protected def this(impl: SocketImpl) =
+    this(Objects.requireNonNull(impl, "impl"), ())
 
-  if (port >= 0)
-    startup()
+  def this() = this(ServerSocket.newImpl(), ())
 
-  def this() =
-    this(-1, 50, null)
-
-  def this(port: Int) =
-    this(port, 50, null)
-
-  def this(port: Int, backlog: Int) =
-    this(port, backlog, null)
-
-  private def create(): Unit = {
-    impl.create(stream = true) // Sockets & ServerSockets always stream.
-    created = true
+  def this(port: Int, backlog: Int, bindAddr: InetAddress) = {
+    this(ServerSocket.newImpl(), ())
+    Socket.checkPort(port)
+    try bind(new InetSocketAddress(bindAddr, port), backlog)
+    catch {
+      case e: Throwable =>
+        try close()
+        catch { case c: IOException => e.addSuppressed(c) }
+        throw e
+    }
   }
 
-  private def startup(): Unit = {
-    this.create()
-    bind(new InetSocketAddress(bindAddr, port), backlog)
+  def this(port: Int, backlog: Int) = this(port, backlog, null)
+
+  def this(port: Int) = this(port, 50, null)
+
+  @inline private def locked[T](body: => T): T = {
+    lock.lock()
+    try body
+    finally lock.unlock()
   }
 
-  private def checkClosedAndCreate: Unit = {
-    if (closed)
-      throw new SocketException("Socket is closed")
-
-    if (!created)
-      this.create()
+  private def ensureCreated(): SocketImpl = locked {
+    if (isClosed()) throw new SocketException("Socket is closed")
+    if (!created) {
+      impl.implCreate()
+      created = true
+    }
+    impl
   }
 
-  def accept: Socket = {
-    val s = new Socket
-    implAccept(s)
-    s
-  }
-
-  protected[net] def implAccept(s: Socket): Unit = {
-    impl.accept(s.impl)
-
-    s.port = s.impl.port
-    s.localPort = s.impl.localport
-    s.addr = s.impl.address
-    s.localAddr = SocketHelpers.fetchFdLocalAddress(s.impl.fd.fd)
-
-    s.created = true
-    s.bound = true
-    s.connected = true
-  }
+  // ---------------------------------------------------------------------------
+  // Bind and accept
 
   def bind(endpoint: SocketAddress): Unit = bind(endpoint, 50)
 
   def bind(endpoint: SocketAddress, backlog: Int): Unit = {
-    if (endpoint != null && !endpoint.isInstanceOf[InetSocketAddress]) {
-      throw new IllegalArgumentException(
-        "Endpoint is of unsupported " +
-          "SocketAddress subclass"
-      )
+    val isa = endpoint match {
+      case null                   => new InetSocketAddress(Socket.anyLocal(), 0)
+      case isa: InetSocketAddress => isa
+      case _ => throw new IllegalArgumentException("Unsupported address type")
     }
+    val i = ensureCreated()
+    if (bound) throw new SocketException("Already bound")
+    if (isa.isUnresolved) throw new SocketException("Unresolved address")
+    i.implBind(Socket.bindAddress(isa.getAddress), isa.getPort)
+    i.implListen(if (backlog < 1) 50 else backlog)
+    val addr =
+      try
+        i.getOption(SocketOptions.SO_BINDADDR) match {
+          case a: InetAddress => Socket.displayAddress(a)
+          case _              => Socket.displayAddress(isa.getAddress)
+        }
+      catch {
+        case _: IOException => Socket.displayAddress(isa.getAddress)
+      }
+    locked {
+      localAddr = addr
+      localPort = i.implLocalPort()
+      bound = true
+    }
+  }
 
-    val ep = endpoint.asInstanceOf[InetSocketAddress]
-    val (addr, port, choseWildcardAddress) = {
-      val effectivePort = if (endpoint == null) 0 else ep.getPort
-      if ((endpoint == null) || ep.getAddress == null) {
-        (SocketHelpers.getWildcardAddressForBind(), effectivePort, true)
-      } else {
-        (ep.getAddress, effectivePort, false)
+  def accept(): Socket = {
+    if (isClosed()) throw new SocketException("Socket is closed")
+    if (!bound) throw new SocketException("Socket is not bound yet")
+    val s = new Socket(ServerSocket.acceptImplFor(impl))
+    implAccept(s)
+    s
+  }
+
+  protected final def implAccept(s: Socket): Unit = {
+    acceptInto(s)
+  }
+
+  /* Channel sockets override this; implAccept itself is final. */
+  private[java] def acceptInto(s: Socket): Unit = {
+    if (isClosed()) throw new SocketException("Socket is closed")
+    if (!bound) throw new SocketException("Socket is not bound yet")
+    if (s == null || !s.isUnconnectedForAccept)
+      throw new SocketException("Socket is not newly created and unbound")
+    impl.implAccept(s.impl)
+    s.postAccept()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Queries
+
+  def getChannel(): ServerSocketChannel = null
+
+  def getInetAddress(): InetAddress = if (bound) localAddr else null
+
+  def getLocalPort(): Int = if (bound) localPort else -1
+
+  def getLocalSocketAddress(): SocketAddress =
+    if (bound) new InetSocketAddress(localAddr, localPort) else null
+
+  def isBound(): Boolean = bound
+
+  /* An interrupt of a virtual thread closes a system-default impl without
+   * going through close().
+   */
+  def isClosed(): Boolean = closed || (!isWindows && (impl match {
+    case n: NetSocketImpl => n.isClosed
+    case _                => false
+  }))
+
+  def close(): Unit = {
+    val wasCreated = locked {
+      if (closed) false
+      else {
+        closed = true
+        created
       }
     }
-
-    checkClosedAndCreate
-
-    /* When presented with a true IPv6 wildcard address, Scala JVM on
-     * Linux & macOS will bind using an IPv6 address, so that the listen
-     * will happen for both IPv6 & IPv4.
-     *
-     * On macOS "netstat -a | grep LISTEN"" will show a tcp46 socket in
-     * use (example uses port 8090, your results may vary.):
-     *   "tcp46      0      0  *.8090 *.* LISTEN"
-     *
-     * Linux shows:
-     *    "tcp6       0      0 [::]:8090 [::]:* LISTEN"
-     * Shows "tcp6" but also listening on the IPv4 address is implied.
-     *
-     * The tricky part is that they display (toString()) the local
-     * InetAddress as IPv4 (0.0.0.0).
-     *   "LocalSocketAddress: |0.0.0.0/0.0.0.0:8090|"
-     */
-
-    val trickyAddr =
-      if (addr != SocketHelpers.getWildcardAddress()) addr
-      else SocketHelpers.getWildcardAddressForBind()
-
-    impl.bind(trickyAddr, port)
-
-    this.bindAddr = addr
-    this.port = impl.localport
-    bound = true
-    impl.listen(backlog)
+    if (wasCreated) impl.implClose()
   }
 
-  // def getChannel: ServerSocketChannel
-  def getInetAddress: InetAddress = bindAddr
-  def getLocalSocketAddress: SocketAddress =
-    new InetSocketAddress(bindAddr, port)
-  def getLocalPort: Int = port
+  override def toString(): String =
+    if (bound) s"ServerSocket[addr=$localAddr,localport=$localPort]"
+    else "ServerSocket[unbound]"
 
-  def getReceiveBufferSize: Int = {
-    checkClosedAndCreate
-    impl.getOption(SocketOptions.SO_RCVBUF).asInstanceOf[Int]
-  }
-
-  def getReuseAddress: Boolean = {
-    checkClosedAndCreate
-    impl.getOption(SocketOptions.SO_REUSEADDR).asInstanceOf[Boolean]
-  }
-
-  def getSoTimeout: Int = {
-    checkClosedAndCreate
-    impl.getOption(SocketOptions.SO_TIMEOUT).asInstanceOf[Int]
-  }
-
-  def isBound: Boolean = bound
-  def isClosed: Boolean = closed
-
-  // def setPerformancePreferences(connectionTime: Int, latency: Int, bandwith: Int): Unit
-
-  def setReceiveBufferSize(size: Int): Unit = {
-    checkClosedAndCreate
-    impl.setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size))
-  }
-
-  def setReuseAddress(on: Boolean): Unit = {
-    checkClosedAndCreate
-    impl.setOption(SocketOptions.SO_REUSEADDR, Boolean.box(on))
-  }
+  // ---------------------------------------------------------------------------
+  // Options
 
   def setSoTimeout(timeout: Int): Unit = {
-    checkClosedAndCreate
-    impl.setOption(SocketOptions.SO_TIMEOUT, Integer.valueOf(timeout))
+    if (timeout < 0)
+      throw new IllegalArgumentException("timeout can't be negative")
+    ensureCreated().setOption(
+      SocketOptions.SO_TIMEOUT,
+      Integer.valueOf(timeout)
+    )
   }
 
-  override def close(): Unit = {
-    impl.close()
-    closed = true
-  }
-
-  override def toString: String = {
-    if (bound) {
-      "ServerSocket[addr=" + bindAddr.toString + ",localport=" + port + "]"
-    } else {
-      "ServerSocket[unbound]"
+  def getSoTimeout(): Int =
+    ensureCreated().getOption(SocketOptions.SO_TIMEOUT) match {
+      case i: Integer => i.intValue()
+      case _          => 0
     }
+
+  def setReuseAddress(on: Boolean): Unit =
+    ensureCreated().setOption(
+      SocketOptions.SO_REUSEADDR,
+      java.lang.Boolean.valueOf(on)
+    )
+
+  def getReuseAddress(): Boolean =
+    ensureCreated().getOption(SocketOptions.SO_REUSEADDR) match {
+      case b: java.lang.Boolean => b.booleanValue()
+      case _                    => false
+    }
+
+  def setReceiveBufferSize(size: Int): Unit = {
+    if (size <= 0) throw new IllegalArgumentException("negative receive size")
+    ensureCreated().setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size))
   }
 
+  def getReceiveBufferSize(): Int =
+    ensureCreated().getOption(SocketOptions.SO_RCVBUF) match {
+      case i: Integer => i.intValue()
+      case _          => 0
+    }
+
+  def setOption[T](name: SocketOption[T], value: T): ServerSocket = {
+    Objects.requireNonNull(name)
+    ensureCreated().implSetOption(name, value)
+    this
+  }
+
+  def getOption[T](name: SocketOption[T]): T = {
+    Objects.requireNonNull(name)
+    ensureCreated().implGetOption(name)
+  }
+
+  def supportedOptions(): JSet[SocketOption[_]] =
+    if (impl == null) Collections.emptySet()
+    else impl.implSupportedOptions()
+
+  def setPerformancePreferences(
+      connectionTime: Int,
+      latency: Int,
+      bandwidth: Int
+  ): Unit = ()
+}
+
+object ServerSocket {
+  @volatile private var factory: SocketImplFactory = null
+
+  def setSocketFactory(fac: SocketImplFactory): Unit = synchronized {
+    if (factory != null) throw new SocketException("factory already defined")
+    factory = fac
+  }
+
+  private def newImpl(): SocketImpl = {
+    val f = factory
+    if (f != null) f.createSocketImpl()
+    else if (isWindows) AbstractPlainSocketImpl()
+    else new NetSocketImpl(server = true)
+  }
+
+  /* A system-default server accepts into a system-default impl whatever the
+   * client factory says; any other server gets what `new Socket()` gets.
+   */
+  private def acceptImplFor(server: SocketImpl): SocketImpl =
+    if (isWindows) {
+      if (server.isInstanceOf[AbstractPlainSocketImpl])
+        AbstractPlainSocketImpl()
+      else Socket.newImplForAccept()
+    } else {
+      if (server.isInstanceOf[NetSocketImpl]) new NetSocketImpl(server = false)
+      else Socket.newImplForAccept()
+    }
 }
