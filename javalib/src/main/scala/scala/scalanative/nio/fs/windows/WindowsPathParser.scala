@@ -59,7 +59,7 @@ object WindowsPathParser {
   private def getUNCRoot(rawPath: String): String = {
     val hostStartIdx = 2
     val hostEndIdx = rawPath.indexWhere(isSlash, hostStartIdx)
-    if (hostEndIdx < 0) {
+    if (hostEndIdx <= hostStartIdx) {
       throw new InvalidPathException(rawPath, "UNC path is missing host")
     }
     val shareStartIdx = hostEndIdx + 1

@@ -1,7 +1,7 @@
 package scala.scalanative.nio.fs.windows
 
 import java.io.File
-import java.net.URI
+import java.net.{URI, URISyntaxException}
 import java.nio.file.{
   FileSystem, Files, LinkOption, NoSuchFileException, Path,
   ProviderMismatchException, WatchEvent, WatchKey, WatchService
@@ -95,6 +95,7 @@ class WindowsPath private[windows] (
   }
 
   override def startsWith(other: Path): Boolean = other match {
+    case null               => throw new NullPointerException()
     case other: WindowsPath =>
       sameRoot(other) &&
         segments.length >= other.segments.length &&
@@ -106,6 +107,7 @@ class WindowsPath private[windows] (
     startsWith(WindowsPathParser(other))
 
   override def endsWith(other: Path): Boolean = other match {
+    case null               => throw new NullPointerException()
     case other: WindowsPath =>
       if (other.root.isDefined)
         sameRoot(other) &&
@@ -122,15 +124,17 @@ class WindowsPath private[windows] (
 
   private def sameRoot(other: WindowsPath): Boolean =
     (root, other.root) match {
-      case (Some(a), Some(b)) => a.equalsIgnoreCase(b)
+      case (Some(a), Some(b)) => compareIgnoringCase(a, b) == 0
       case (a, b)             => a.isEmpty && b.isEmpty
     }
 
   private def hasSameDrive(other: WindowsPath): Boolean =
-    root.exists(r => other.root.exists(_.take(2).equalsIgnoreCase(r.take(2))))
+    root.exists(r =>
+      other.root.exists(o => compareIgnoringCase(o.take(2), r.take(2)) == 0)
+    )
 
   private def sameNames(names: List[String], others: List[String]): Boolean =
-    names.zip(others).forall { case (a, b) => a.equalsIgnoreCase(b) }
+    names.zip(others).forall { case (a, b) => compareIgnoringCase(a, b) == 0 }
 
   private lazy val normalizedPath = WindowsPathParser(normalized(this))
 
@@ -235,16 +239,7 @@ class WindowsPath private[windows] (
 
   private lazy val uri = {
     val forwardSlashed = absPath.path.replace('\\', '/')
-    val (host, uriPath) =
-      if (forwardSlashed.startsWith("//")) {
-        val shareIdx = forwardSlashed.indexOf('/', 2)
-        (
-          forwardSlashed.substring(2, shareIdx),
-          forwardSlashed.substring(shareIdx)
-        )
-      } else if (forwardSlashed.startsWith("/")) ("", forwardSlashed)
-      else ("", "/" + forwardSlashed)
-    new URI(
+    def fileUri(host: String, uriPath: String) = new URI(
       scheme = "file",
       userInfo = null,
       host = host,
@@ -253,6 +248,16 @@ class WindowsPath private[windows] (
       query = null,
       fragment = null
     )
+    if (forwardSlashed.startsWith("//")) {
+      val shareIdx = forwardSlashed.indexOf('/', 2)
+      try
+        fileUri(
+          forwardSlashed.substring(2, shareIdx),
+          forwardSlashed.substring(shareIdx)
+        )
+      catch { case _: URISyntaxException => fileUri("", forwardSlashed) }
+    } else if (forwardSlashed.startsWith("/")) fileUri("", forwardSlashed)
+    else fileUri("", "/" + forwardSlashed)
   }
 
   override def toUri(): URI = uri
@@ -274,7 +279,7 @@ class WindowsPath private[windows] (
 
   override def compareTo(other: Path): Int =
     if (fs.provider() == other.getFileSystem().provider()) {
-      this.toString().compareToIgnoreCase(other.toString)
+      compareIgnoringCase(path, other.toString())
     } else {
       throw new ClassCastException()
     }
@@ -282,7 +287,7 @@ class WindowsPath private[windows] (
   override def equals(obj: Any): Boolean =
     obj match {
       case other: WindowsPath =>
-        this.fs == other.fs && this.path.equalsIgnoreCase(other.path)
+        this.fs == other.fs && compareIgnoringCase(path, other.path) == 0
       case _ => false
     }
 
@@ -290,7 +295,7 @@ class WindowsPath private[windows] (
     var h = 0
     var i = 0
     while (i < path.length) {
-      h = 31 * h + Character.toLowerCase(Character.toUpperCase(path.charAt(i)))
+      h = 31 * h + Character.toUpperCase(path.charAt(i))
       i += 1
     }
     h
@@ -312,6 +317,18 @@ private[windows] object WindowsPath {
   }
 
   private[windows] val emptyPathSegments: List[String] = "" :: Nil
+
+  private def compareIgnoringCase(a: String, b: String): Int = {
+    val len = a.length.min(b.length)
+    var i = 0
+    while (i < len) {
+      val ca = Character.toUpperCase(a.charAt(i))
+      val cb = Character.toUpperCase(b.charAt(i))
+      if (ca != cb) return ca - cb
+      i += 1
+    }
+    a.length - b.length
+  }
 
   def normalized(path: WindowsPath): String = {
     if (path.path.length < 2) return path.path

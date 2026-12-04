@@ -68,6 +68,13 @@ class WindowsPathTest {
     assertEquals("file://srv/share/a/b", uri.toString)
     assertEquals("srv", uri.getHost)
     assertEquals("/share/a/b", uri.getPath)
+    assertEquals(p, Paths.get(uri))
+
+    val odd = Paths.get("//my_server/share/a")
+    assertEquals("file:////my_server/share/a", odd.toUri.toString)
+    assertEquals(odd, Paths.get(odd.toUri))
+
+    assertThrows(classOf[InvalidPathException], Paths.get("///share"))
   }
 
   @Test def driveRelativePaths(): Unit = {
@@ -93,6 +100,15 @@ class WindowsPathTest {
     assertTrue(Paths.get("x:/a").endsWith(Paths.get("X:/a")))
     assertEquals("baz", p.relativize(Paths.get("c:/FOO/bar/baz")).toString)
     assertTrue(Paths.get("a").compareTo(Paths.get("B")) < 0)
+    assertTrue(Paths.get("A").compareTo(Paths.get("[")) < 0)
+    assertTrue(Paths.get("_").compareTo(Paths.get("b")) > 0)
+    assertNotEquals(Paths.get("i"), Paths.get("İ"))
+  }
+
+  @Test def nullArguments(): Unit = {
+    val p = Paths.get("C:/foo")
+    assertThrows(classOf[NullPointerException], p.startsWith(null: Path))
+    assertThrows(classOf[NullPointerException], p.endsWith(null: Path))
   }
 
   @Test def pathGetNameCount(): Unit = {
