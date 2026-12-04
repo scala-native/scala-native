@@ -374,6 +374,31 @@ abstract class EventQueueSuite {
     assertEquals(List(3L), await(got).map(_._1))
   }
 
+  @Test def readinessHandleFollowsPendingEvents(): Unit = {
+    val h = queue.readinessHandle
+    if (backend == Backend.Poll) assertEquals(-1, h)
+    else {
+      assertTrue(h >= 0)
+      val (r, w) = newPipe()
+      queue.register(r, Read, LevelTriggered, 7L)
+      assertFalse("nothing ready yet", hasPendingInput(h))
+      writeByte(w)
+      val deadline = System.currentTimeMillis() + Bound
+      while (!hasPendingInput(h) && System.currentTimeMillis() < deadline)
+        Thread.sleep(1)
+      assertTrue("readable with an event pending", hasPendingInput(h))
+      assertEquals(List(7L), pollAll(0L).map(_._1))
+      queue.unregister(r)
+      // A consumed wakeup leaves it quiet again, a pending one makes it ready.
+      while (pollAll(0L).nonEmpty) ()
+      assertFalse(hasPendingInput(h))
+      queue.wakeup()
+      assertTrue("readable with a wakeup pending", hasPendingInput(h))
+      assertEquals(Nil, pollAll(0L))
+      assertFalse("quiet after the wakeup is consumed", hasPendingInput(h))
+    }
+  }
+
   @Test def wakeupInterruptsBlockedPoll(): Unit = {
     val got = worker(pollAll(-1L))
     Thread.sleep(50)
