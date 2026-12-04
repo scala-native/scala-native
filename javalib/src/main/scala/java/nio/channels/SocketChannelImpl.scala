@@ -9,7 +9,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
-import scala.scalanative.runtime.io.IOWait
+import scala.scalanative.runtime.io.{EventQueue, IOWait}
 
 /* A TCP socket channel over the net core (scala.scalanative.nio.net).
  *
@@ -23,7 +23,8 @@ private[channels] final class SocketChannelImpl private (
     protected val ipv6: Boolean,
     acceptedFrom: InetSocketAddress
 ) extends SocketChannel(provider)
-    with NetChannelSupport {
+    with NetChannelSupport
+    with SelChImpl {
   import SocketChannelImpl._
 
   private val readLock = new ReentrantLock()
@@ -270,11 +271,46 @@ private[channels] final class SocketChannelImpl private (
 
   // Lifecycle
 
-  protected def implCloseSelectableChannel(): Unit = nfd.close()
+  protected def implCloseSelectableChannel(): Unit = {
+    SelectorImpl.channelClosing(this)
+    nfd.close()
+  }
 
   // Both modes work on a non-blocking fd; only blocking mode must end.
   protected def implConfigureBlocking(block: Boolean): Unit =
     if (!block) nfd.leaveBlockingModeIfOpen()
+
+  // Selection (K7)
+
+  private[channels] def selectorFd: Int = nfd.fd
+
+  private[channels] def eventInterest(ops: Int): Int = {
+    import SelectionKey._
+    (if ((ops & OP_READ) != 0) EventQueue.Read else 0) |
+      (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) EventQueue.Write else 0)
+  }
+
+  /* Write readiness completes a pending connect, or allows a write once
+   * connected; an error or hangup makes every operation ready, so the next
+   * call reports it.
+   */
+  private[channels] def readyOps(flags: Int): Int = {
+    import SelectionKey._
+    import EventQueue.{Error, HangUp, Readable, Writable}
+    if ((flags & (Error | HangUp)) != 0) OP_READ | OP_WRITE | OP_CONNECT
+    else {
+      val read = if ((flags & Readable) != 0) OP_READ else 0
+      val write =
+        if ((flags & Writable) == 0) 0
+        else
+          state match {
+            case Connected => OP_WRITE
+            case Pending   => OP_CONNECT
+            case _         => 0
+          }
+      read | write
+    }
+  }
 
   override def toString(): String = {
     val sb = new java.lang.StringBuilder(classOf[SocketChannel].getName())

@@ -6,6 +6,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket
+import scala.scalanative.runtime.io.EventQueue
 
 /* A listening TCP socket over the net core. accept() runs in blockingOp
  * under acceptLock, like SocketChannelImpl's reads.
@@ -15,7 +16,8 @@ private[channels] final class ServerSocketChannelImpl private (
     protected val nfd: NetFd,
     protected val ipv6: Boolean
 ) extends ServerSocketChannel(selectorProvider)
-    with NetChannelSupport {
+    with NetChannelSupport
+    with SelChImpl {
 
   private val acceptLock = new ReentrantLock()
   private val stateLock = new ReentrantLock()
@@ -64,9 +66,25 @@ private[channels] final class ServerSocketChannelImpl private (
     else SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
   }
 
-  protected def implCloseSelectableChannel(): Unit = nfd.close()
+  protected def implCloseSelectableChannel(): Unit = {
+    SelectorImpl.channelClosing(this)
+    nfd.close()
+  }
 
   protected def implConfigureBlocking(block: Boolean): Unit = ()
+
+  // Selection (K7): a queued connection makes a listener readable.
+
+  private[channels] def selectorFd: Int = nfd.fd
+
+  private[channels] def eventInterest(ops: Int): Int =
+    if ((ops & SelectionKey.OP_ACCEPT) != 0) EventQueue.Read else 0
+
+  private[channels] def readyOps(flags: Int): Int = {
+    import EventQueue.{Error, HangUp, Readable}
+    if ((flags & (Readable | Error | HangUp)) != 0) SelectionKey.OP_ACCEPT
+    else 0
+  }
 
   override def toString(): String = {
     val name = classOf[ServerSocketChannel].getName()

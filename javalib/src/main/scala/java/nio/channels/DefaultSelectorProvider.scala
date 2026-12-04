@@ -1,7 +1,7 @@
 package java.nio.channels
 
 import java.net.{ProtocolFamily, StandardProtocolFamily}
-import java.nio.channels.spi.SelectorProvider
+import java.nio.channels.spi.{AbstractSelector, SelectorProvider}
 import java.util.Objects
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
@@ -30,6 +30,10 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
         s"Protocol family not supported: $family"
       )
   }
+
+  def openSelector(): AbstractSelector =
+    if (isWindows) throw unsupportedOnWindows()
+    else new SelectorImpl(this)
 
   def openSocketChannel(): SocketChannel =
     SocketChannelImpl.open(this, Net.ipv6Available)
