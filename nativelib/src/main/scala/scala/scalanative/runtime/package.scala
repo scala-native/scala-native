@@ -77,6 +77,7 @@ package object runtime {
       stackSize = 0 /* detect */
     )
     StackOverflowGuards.setup(isMainThread = true)
+    OpenFilesLimit.raiseOnStartup()
 
     OutOfMemory.preallocateFallback()
 
@@ -395,6 +396,11 @@ package object runtime {
 
     @name("scalanative_StackOverflowGuards_close")
     def close(): Unit = extern
+  }
+
+  @extern private[runtime] object OpenFilesLimit {
+    @name("scalanative_raiseOpenFilesLimitOnStartup")
+    def raiseOnStartup(): Unit = extern
   }
 
   @extern private[runtime] object ModuleInitialization {

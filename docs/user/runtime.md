@@ -263,6 +263,18 @@ unless the setting is defined in `GarbageCollectorConfig` or in the
 environment of the build. Prefer `GarbageCollectorConfig`, which is
 validated. GC assertions are still enabled with `-DGC_ASSERTIONS`.
 
+## Open Files Limit
+
+On POSIX systems an executable raises its soft limit of open file
+descriptors (`RLIMIT_NOFILE`) to the hard limit when it starts, like the JVM
+does by default. On macOS, and wherever the hard limit is unlimited, the soft
+limit is raised to at most 1048576. The limit is never lowered, a failure to
+raise it is ignored, and child processes inherit the raised limit. Libraries
+built with Scala Native leave the limits of their host process unchanged.
+
+Set the environment variable `SCALANATIVE_NO_MAX_FD_LIMIT` (to any value) to
+keep the inherited limit, as `-XX:-MaxFDLimit` does on the JVM.
+
 ## Examples
 
 If you are developing in the Scala Native *sandbox*, the following are
