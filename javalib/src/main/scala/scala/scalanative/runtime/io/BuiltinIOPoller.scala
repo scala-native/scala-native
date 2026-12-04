@@ -88,10 +88,23 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
 
   private lazy val queue: EventQueue = {
     val q = EventQueue.open()
-    val t = new Thread(() => pollLoop(q), "IOPoller-0")
-    t.setDaemon(true)
-    t.start()
-    q
+    try {
+      // No inherited thread locals: the first parking thread is arbitrary.
+      val t = new Thread(
+        null,
+        () => pollLoop(q),
+        "IOPoller-0",
+        0L,
+        /* inheritThreadLocals = */ false
+      )
+      t.setDaemon(true)
+      t.start()
+      q
+    } catch {
+      case ex: Throwable =>
+        q.close()
+        throw ex
+    }
   }
 
   override def park(fd: Long, events: Int, deadlineNanos: Long): Boolean = {
@@ -173,11 +186,15 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
   }
 
-  /** Removes `waiter` if still queued, then re-arms or drops. Under `lock`. */
+  /** Removes `waiter` if still queued, re-arms for the others, and drops the
+   *  entry once nobody waits (also when `dispatch` already took the waiter).
+   *  Under `lock`.
+   */
   private def dequeue(q: EventQueue, fd: Int, waiter: Waiter): Unit = {
     val e = entry(fd)
-    if (e != null && e.remove(waiter)) {
-      if (e.isEmpty) dropIfEmpty(q, fd, e) else rearm(q, fd, e)
+    if (e != null) {
+      if (e.remove(waiter) && !e.isEmpty) rearm(q, fd, e)
+      else dropIfEmpty(q, fd, e)
     }
   }
 

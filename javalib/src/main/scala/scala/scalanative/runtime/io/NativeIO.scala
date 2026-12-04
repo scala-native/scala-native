@@ -22,11 +22,15 @@ private[io] object NativeIO {
 
   @inline def flagIf(cond: Boolean, flag: Int): Int = if (cond) flag else 0
 
-  /** Smallest power-of-two multiple of `length` greater than `index`. */
+  /** Power-of-two multiple of `length` greater than `index`, or `index + 1`
+   *  when doubling would overflow.
+   */
   def grownSize(length: Int, index: Int): Int = {
     var n = length
-    while (n <= index) n *= 2
-    n
+    while (n <= index && n <= Int.MaxValue / 2) n *= 2
+    if (n > index) n
+    else if (index < Int.MaxValue) index + 1
+    else throw new OutOfMemoryError(s"cannot grow past $index")
   }
 
   def ioException(what: String, err: Int): IOException =
