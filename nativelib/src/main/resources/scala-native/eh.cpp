@@ -11,10 +11,9 @@ extern "C" {
 bool scalanative_externalGC_addRoots(void *low, void *high);
 void scalanative_GC_remove_roots(void *low, void *high);
 void scalanative_externalGC_admit(void);
-// Both return a malloc-allocated string (or NULL) and must be called while the
-// current thread is in managed state.
+// Returns a malloc-allocated string (or NULL), never throws. Must be called
+// while the current thread is in managed state.
 char *scalanative_Throwable_describe(void *exception, int withStackTrace);
-void scalanative_Throwable_showStackTrace(void *exception);
 }
 #include <cstdio>
 
@@ -62,7 +61,7 @@ class ExceptionWrapper : public std::exception {
     }
     ExceptionWrapper(const ExceptionWrapper &other)
         : std::exception(other), obj(other.obj), rooted(other.rooted),
-          description(other.description) {
+          escaped(other.escaped), description(other.description) {
         addRoot();
     }
     ~ExceptionWrapper() override {
@@ -78,9 +77,11 @@ class ExceptionWrapper : public std::exception {
         return "scalanative::ExceptionWrapper (Scala exception)";
     }
 
-    // Captures the description of the wrapped Throwable. Must be called while
-    // the current thread is in managed state.
-    void describe() noexcept {
+    // Marks the exception as leaving Scala code and captures the description
+    // of the wrapped Throwable. Must be called while the current thread is
+    // still in managed state; afterwards Scala code must not be called for it.
+    void leaveManaged() noexcept {
+        escaped = true;
         if (description)
             return;
         try {
@@ -93,6 +94,9 @@ class ExceptionWrapper : public std::exception {
         }
     }
 
+    // True once the exception left Scala code through a guarded entry point
+    bool hasLeftManaged() const noexcept { return escaped; }
+
     const char *stackTrace() const noexcept {
         return description ? description->stackTrace : nullptr;
     }
@@ -101,6 +105,7 @@ class ExceptionWrapper : public std::exception {
 
   private:
     bool rooted = false;
+    bool escaped = false;
     std::shared_ptr<const ExceptionDescription> description;
     void addRoot() {
         if (rooted && !scalanative_externalGC_addRoots(&obj, &obj + 1)) {
@@ -146,15 +151,15 @@ static void report_uncaught_exception(scalanative::ExceptionWrapper &e) {
                                "execution stack.\n"));
     if (const char *trace = e.stackTrace())
         fprintf(stderr, "%s\n", trace);
-    else if (e.obj != nullptr) {
-        // Not described, so it never left Scala code: the stack was not
-        // unwound and the thread is still in the state it was thrown in.
-        if (char *trace = scalanative_Throwable_describe(e.obj, 1)) {
-            fprintf(stderr, "%s\n", trace);
-            free(trace);
-        } else
-            scalanative_Throwable_showStackTrace(e.obj);
-    }
+    else if (!e.hasLeftManaged() && e.obj != nullptr) {
+        // It never left Scala code: the stack was not unwound and the thread
+        // is still in the state it was thrown in. Describing never throws.
+        char *trace = scalanative_Throwable_describe(e.obj, 1);
+        fprintf(stderr, "%s\n", trace ? trace : e.what());
+        free(trace);
+    } else
+        // Left Scala code but could not be described: do not call into Scala
+        fprintf(stderr, "%s\n", e.what());
     fflush(stdout);
     fflush(stderr);
 }
@@ -213,7 +218,7 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
     scalanative::ExceptionWrapper exception(obj, true);
     // The exception leaves Scala code: describe it while still in managed
     // state, the host may only see it through what() or std::terminate.
-    exception.describe();
+    exception.leaveManaged();
     scalanative_leave_managed(scope);
     throw exception;
 }
