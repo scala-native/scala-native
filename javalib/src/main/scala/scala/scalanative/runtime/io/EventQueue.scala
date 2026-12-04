@@ -130,16 +130,21 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       if (!released) signalKernel()
     }
 
-  /** Writes an event at `idx` if `fd` is registered; returns whether it did. */
+  /** Writes an event at `idx` if `fd` is still registered with the arm
+   *  `generation` the kernel reported; returns whether it did. Events of an
+   *  older arm are dropped: that arm's token may already be replaced.
+   */
   protected final def emit(
       events: Events,
       idx: Int,
       fd: Int,
+      generation: Int,
       flags: Int
   ): Boolean = {
     val table = handles
-    table.state(fd).isRegistered && {
-      events.set(idx, table.token(fd), fd, flags)
+    val state = table.state(fd)
+    state.isRegistered && state.generation == generation && {
+      events.set(idx, table.tokenAfterState(fd), fd, flags)
       true
     }
   }

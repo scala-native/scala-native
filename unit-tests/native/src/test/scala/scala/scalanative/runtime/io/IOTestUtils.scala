@@ -1,9 +1,9 @@
 package scala.scalanative.runtime.io
 
-import scala.scalanative.libc.LibcExt
+import scala.scalanative.libc.{LibcExt, errno => libcErrno}
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.sys.{resource, socket}
-import scala.scalanative.posix.{fcntl, unistd}
+import scala.scalanative.posix.{errno => posixErrno, fcntl, unistd}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -50,18 +50,36 @@ object IOTestUtils {
     unistd.read(fd, b, 1.toUSize)
   }
 
-  /** Reads until the fd would block (fd must be non-blocking). */
+  /** Whether a failed read/write may be retried (`EINTR`); throws unless it
+   *  only reports that the fd would block.
+   */
+  private def retryAfterFailure(op: String): Boolean = {
+    val e = libcErrno.errno
+    if (e == posixErrno.EINTR) true
+    else if (e == posixErrno.EAGAIN || e == posixErrno.EWOULDBLOCK) false
+    else throw new RuntimeException(s"$op failed: ${LibcExt.strError()}")
+  }
+
+  /** Reads until the fd would block or hits EOF (fd must be non-blocking). */
   def drain(fd: Int): Unit = if (isWindows) posixOnly()
   else {
     val buf = stackalloc[Byte](4096)
-    while (unistd.read(fd, buf, 4096.toUSize) > 0) ()
+    var more = true
+    while (more) {
+      val n = unistd.read(fd, buf, 4096.toUSize)
+      more = n > 0 || (n < 0 && retryAfterFailure("read"))
+    }
   }
 
   /** Writes until the send buffer is full (fd must be non-blocking). */
   def fill(fd: Int): Unit = if (isWindows) posixOnly()
   else {
     val buf = stackalloc[Byte](4096)
-    while (unistd.write(fd, buf, 4096.toUSize) > 0) ()
+    var more = true
+    while (more) {
+      val n = unistd.write(fd, buf, 4096.toUSize)
+      more = n > 0 || (n < 0 && retryAfterFailure("write"))
+    }
   }
 
   def close(fd: Int): Unit = if (!isWindows) unistd.close(fd)
@@ -86,7 +104,11 @@ object IOTestUtils {
   def setNonBlocking(fd: Int): Unit = if (isWindows) posixOnly()
   else {
     val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
-    fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK)
+    if (flags == -1 ||
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
+      throw new RuntimeException(
+        s"setting O_NONBLOCK on fd $fd failed: ${LibcExt.strError()}"
+      )
   }
 
   def isCloseOnExec(fd: Int): Boolean = if (isWindows) posixOnly()
@@ -95,12 +117,15 @@ object IOTestUtils {
     flags != -1 && (flags & fcntl.FD_CLOEXEC) != 0
   }
 
-  /** Raises the soft RLIMIT_NOFILE towards `wanted`; returns the new limit. */
+  /** Raises the soft RLIMIT_NOFILE towards `wanted`; returns the new limit,
+   *  `Long.MaxValue` when it is unlimited (an unlimited limit is kept).
+   */
   def raiseFdLimit(wanted: Long): Long = if (isWindows) posixOnly()
   else {
     import resource._
     val rl = stackalloc[rlimit]()
     if (getrlimit(RLIMIT_NOFILE, rl) != 0) return 0L
+    if (rl._1 == RLIM_INFINITY || rl._1.toLong < 0) return Long.MaxValue
     val cur = rl._1.toLong
     val unlimitedMax = rl._2 == RLIM_INFINITY || rl._2.toLong < 0
     if (cur >= wanted && cur > 0) return cur
