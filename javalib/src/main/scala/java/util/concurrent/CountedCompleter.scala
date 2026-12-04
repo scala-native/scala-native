@@ -56,7 +56,7 @@ abstract class CountedCompleter[T] protected (
     var c = 0
     while ({
       c = pending
-      pending != 0 && !weakCompareAndSetPendingCount(c, c - 1)
+      c != 0 && !weakCompareAndSetPendingCount(c, c - 1)
     }) ()
     c
   }
