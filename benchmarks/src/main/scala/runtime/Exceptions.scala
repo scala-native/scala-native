@@ -9,7 +9,8 @@ import scala.util.control.NoStackTrace
 import microbench.*
 
 /** Throw/catch cost: with and without stack-trace capture, unwinding through
- *  `depth` frames, and `boundary`/`break` (Scala 3 non-local exit).
+ *  `depth` frames, and `boundary`/`break` (Scala 3 non-local exit). Also
+ *  exception creation at `depth`, on a platform and a virtual thread (#5474).
  */
 @State(Scope.Thread)
 @BenchmarkMode(Array(Mode.AverageTime))
@@ -59,6 +60,23 @@ class Exceptions:
     val acc = Array(0)
     try tryFinally(depth, seed, acc)
     catch case e: Fast => e.value + acc(0)
+
+  private def createAt(d: Int): Unit =
+    if d > 0 then createAt(d - 1)
+    else
+      var i = 0
+      while i < 256 do if new Slow(i) ne null then i += 1
+    frames += 1
+
+  /** Creates 256 exceptions, each capturing the stack trace. */
+  @Benchmark def create(): Int =
+    createAt(depth)
+    frames
+
+  /** The same on a virtual thread: 256 creations make its start negligible. */
+  @Benchmark def createOnVirtualThread(): Int =
+    Thread.ofVirtual().start(() => createAt(depth)).join()
+    frames
 
   /** `try` that never throws: the cost of having a handler on the hot path. */
   @Benchmark def tryNoThrow(): Int =

@@ -19,6 +19,5 @@ import microbench.{run, suite}
   suite[runtime.Dispatch],
   suite[runtime.Exceptions],
   suite[runtime.Monitors],
-  suite[runtime.Strings],
-  suite[runtime.ThreadExceptions]
+  suite[runtime.Strings]
 )
