@@ -198,7 +198,7 @@ class DelayQueue[E <: Delayed] extends AbstractQueue[E] with BlockingQueue[E] {
             try {
               available.awaitNanos(delay)
             } finally {
-              if (leader == thisThread)
+              if (leader eq thisThread)
                 leader = null
             }
           }
@@ -251,7 +251,7 @@ class DelayQueue[E <: Delayed] extends AbstractQueue[E] with BlockingQueue[E] {
               val timeLeft = available.awaitNanos(delay)
               nanos -= delay - timeLeft
             } finally {
-              if (leader == thisThread)
+              if (leader eq thisThread)
                 leader = null
             }
           }
