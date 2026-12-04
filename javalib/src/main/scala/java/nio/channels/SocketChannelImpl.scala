@@ -95,6 +95,8 @@ private[channels] final class SocketChannelImpl private (
             remoteAddr = target
             state = State.Pending
           }
+          // Its selectors may now arm the descriptor (see eventInterest).
+          SelectorImpl.refreshInterest(this)
           if (!connected && blocking)
             connected = Net.finishConnect(nfd, blocking = true)
           if (connected) onConnected()
@@ -284,31 +286,33 @@ private[channels] final class SocketChannelImpl private (
 
   private[channels] def selectorFd: Int = nfd.fd
 
-  private[channels] def eventInterest(ops: Int): Int = {
-    import SelectionKey._
-    (if ((ops & OP_READ) != 0) EventQueue.Read else 0) |
-      (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) EventQueue.Write else 0)
-  }
+  /* An unconnected socket stays out of the queue: Linux reports it as hung
+   * up, which would make a level-triggered selection return at once.
+   */
+  private[channels] def eventInterest(ops: Int): Int =
+    if (state == State.Unconnected) 0
+    else {
+      import SelectionKey._
+      (if ((ops & OP_READ) != 0) EventQueue.Read else 0) |
+        (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) EventQueue.Write else 0)
+    }
 
-  /* Write readiness completes a pending connect, or allows a write once
-   * connected; an error or hangup makes every operation ready, so the next
-   * call reports it.
+  /* While a connect is pending, write readiness, an error or a hangup
+   * complete it (OP_CONNECT). Once connected, an error or hangup makes every
+   * operation ready, so the next call reports it.
    */
   private[channels] def readyOps(flags: Int): Int = {
     import SelectionKey._
     import EventQueue.{Error, HangUp, Readable, Writable}
-    if ((flags & (Error | HangUp)) != 0) OP_READ | OP_WRITE | OP_CONNECT
-    else {
-      val read = if ((flags & Readable) != 0) OP_READ else 0
-      val write =
-        if ((flags & Writable) == 0) 0
+    state match {
+      case State.Pending =>
+        if ((flags & (Writable | Error | HangUp)) != 0) OP_CONNECT else 0
+      case State.Connected =>
+        if ((flags & (Error | HangUp)) != 0) OP_READ | OP_WRITE
         else
-          state match {
-            case State.Connected => OP_WRITE
-            case State.Pending   => OP_CONNECT
-            case _         => 0
-          }
-      read | write
+          (if ((flags & Readable) != 0) OP_READ else 0) |
+            (if ((flags & Writable) != 0) OP_WRITE else 0)
+      case _ => 0
     }
   }
 

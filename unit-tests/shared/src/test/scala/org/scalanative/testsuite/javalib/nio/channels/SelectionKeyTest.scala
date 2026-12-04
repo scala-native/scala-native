@@ -237,11 +237,8 @@ class SelectionKeyTest {
         a.register(sel, OP_READ)
         a.close() // no selection afterwards
         b.configureBlocking(true)
-        val got = new Blocked("read")({
-          assertEquals(-1, b.read(java.nio.ByteBuffer.allocate(1)))
-        })
-        got.awaitDone()
-        if (got.failure != null) throw got.failure
+        // In a bounded thread: a missing EOF would block the read.
+        inThread(assertEquals(-1, b.read(java.nio.ByteBuffer.allocate(1))))
       }
     }
 
@@ -274,6 +271,44 @@ class SelectionKeyTest {
       assertEquals(1, sel.selectNow())
       sel.selectedKeys().clear()
       assertTrue(sel.selectedKeys().isEmpty())
+    }
+  }
+
+  @Test def unconnectedChannelIsNeverSelected(): Unit = withSelector { sel =>
+    val ch = SocketChannel.open()
+    try {
+      ch.configureBlocking(false)
+      ch.register(sel, OP_READ | OP_WRITE | OP_CONNECT)
+      val start = System.nanoTime()
+      assertEquals(0, sel.select(100))
+      val tookMs = (System.nanoTime() - start) / 1000000
+      assertTrue(s"select(100) returned after $tookMs ms", tookMs >= 90)
+      assertTrue(sel.selectedKeys().isEmpty())
+    } finally ch.close()
+  }
+
+  @Test def connectAfterRegistrationIsSelected(): Unit = withServer { server =>
+    withSelector { sel =>
+      val ch = SocketChannel.open()
+      try {
+        ch.configureBlocking(false)
+        val key = ch.register(sel, OP_CONNECT)
+        assertEquals(0, sel.selectNow())
+        if (!ch.connect(serverAddress(server))) {
+          // Selected without a wakeup: the registration predates connect.
+          val deadline = System.currentTimeMillis() + Bound
+          while (!sel.selectedKeys().contains(key)) {
+            assertTrue(
+              "connect never selected",
+              System.currentTimeMillis() < deadline
+            )
+            sel.select(Bound)
+          }
+          assertTrue(key.isConnectable())
+          assertTrue(ch.finishConnect())
+        }
+        assertTrue(ch.isConnected())
+      } finally ch.close()
     }
   }
 }

@@ -202,12 +202,14 @@ class NonBlockingChannelTest {
     b.configureBlocking(false)
     assertEquals(0, b.read(ByteBuffer.allocate(1)))
     b.configureBlocking(true)
-    val t = daemon("writer") {
-      Thread.sleep(SettleMillis)
-      a.write(bytes("x"))
+    inThread {
+      val t = daemon("writer") {
+        Thread.sleep(SettleMillis)
+        a.write(bytes("x"))
+      }
+      assertEquals("x", string(readFully(b, 1)))
+      t.join(Bound)
     }
-    assertEquals("x", string(readFully(b, 1)))
-    t.join(Bound)
   }
 
   @Test def nonBlockingConnectAddressChecks(): Unit = withServer { _ =>
