@@ -182,28 +182,33 @@ private object Throwable {
    *  Must be called while the current thread is in managed state.
    */
   @exported("scalanative_Throwable_describe")
-  def describe(self: Throwable, withStackTrace: CInt): CString =
+  def describe(self: Throwable, withStackTrace: CInt): RawPtr = {
+    var result: RawPtr = null
     try {
       val bytes =
         self.describe(withStackTrace != 0).getBytes(StandardCharsets.UTF_8)
       val len = bytes.length
-      val rawSize = Intrinsics.castIntToRawSizeUnsigned(len + 1)
-      val cstr: CString = fromRawPtr(
-        scala.scalanative.runtime.ffi.malloc(rawSize)
+      val buf = scala.scalanative.runtime.ffi.malloc(
+        Intrinsics.castIntToRawSizeUnsigned(len + 1)
       )
-      if (cstr != null) {
-        if (len > 0)
+      if (Intrinsics.castRawPtrToLong(buf) != 0L) {
+        if (len > 0) {
+          // Discard the result: Scala 2 would merge a raw pointer with Unit
           scala.scalanative.runtime.ffi.memcpy(
-            toRawPtr(cstr),
-            toRawPtr(bytes.at(0)),
+            buf,
+            bytes.asInstanceOf[ByteArray].atRawUnsafe(0),
             Intrinsics.castIntToRawSizeUnsigned(len)
           )
-        cstr(len) = 0.toByte
+          ()
+        }
+        Intrinsics.storeByte(Intrinsics.elemRawPtr(buf, len), 0.toByte)
+        result = buf
       }
-      cstr
     } catch {
-      case _: java.lang.Throwable => null
+      case _: java.lang.Throwable => ()
     }
+    result
+  }
 
   @exported("scalanative_Throwable_exceptionWrapper")
   def exceptionWrapper(self: Throwable): RawPtr =
