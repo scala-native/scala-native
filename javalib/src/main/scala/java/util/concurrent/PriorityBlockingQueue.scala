@@ -262,7 +262,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
       val x = es(n).asInstanceOf[E]
       es(n) = null.asInstanceOf[E]
       if (n > 0) {
-        val cmp = comparator()
+        val cmp = elemComparator
         if (cmp == null)
           PriorityBlockingQueue.siftDownComparable(0, x, es, n)
         else
@@ -276,7 +276,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     val es = queue
     val n = curSize
     var i = (n >>> 1) - 1
-    val cmp = comparator()
+    val cmp = elemComparator
     if (cmp == null) while (i >= 0) {
       PriorityBlockingQueue.siftDownComparable(i, es(i).asInstanceOf[E], es, n)
       i -= 1
@@ -310,7 +310,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
       n >= cap
     }) tryGrow(es, cap)
     try {
-      val cmp = comparator()
+      val cmp = elemComparator
       if (cmp == null)
         PriorityBlockingQueue.siftUpComparable(n, e, es)
       else
@@ -395,7 +395,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     } else {
       val moved = es(n)
       es(n) = null.asInstanceOf[E]
-      val cmp = comparator()
+      val cmp = elemComparator
       if (cmp == null)
         PriorityBlockingQueue.siftDownComparable(i, moved, es, n)
       else
