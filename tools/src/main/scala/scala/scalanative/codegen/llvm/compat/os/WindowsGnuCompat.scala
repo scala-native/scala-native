@@ -34,6 +34,23 @@ private[codegen] class WindowsGnuCompat(codegen: AbstractCodeGen)
   ): Unit =
     ()
 
+  // Cleanup landing pads rely on the Scala Native personality (Unix only):
+  // finally handlers keep the catch-all lowering here.
+  def supportsCleanupLandingPads: Boolean = false
+
+  def genCleanupLandingPad(
+      unwind: nir.Next.Unwind
+  )(implicit
+      fresh: nir.Fresh,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId,
+      sb: ShowBuilder,
+      metaCtx: MetadataCodeGen.Context,
+      scopes: MetadataCodeGen.DefnScopes
+  ): Unit = util.unsupported("cleanup landing pads")
+
+  def cleanupRethrow: String = util.unsupported("cleanup landing pads")
+
   def genLandingPad(
       unwind: nir.Next.Unwind
   )(implicit

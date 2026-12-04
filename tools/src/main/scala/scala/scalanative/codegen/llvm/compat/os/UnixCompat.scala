@@ -38,10 +38,10 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       !codegen.meta.buildConfig.targetsApple
   }
 
-  override def supportsCleanupLandingPads: Boolean =
+  def supportsCleanupLandingPads: Boolean =
     !usingCppExceptions && !usingArmEHABI
 
-  override def cleanupRethrow: String = scalanativeRethrow
+  def cleanupRethrow: String = scalanativeRethrow
 
   override def genBlockAlloca(block: nir.ControlFlow.Block)(implicit
       sb: ShowBuilder
@@ -118,7 +118,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   }
 
   // The unwind header stays with the exception, to resume the raise
-  override def genCleanupLandingPad(
+  def genCleanupLandingPad(
       unwind: nir.Next.Unwind
   )(implicit
       fresh: nir.Fresh,
