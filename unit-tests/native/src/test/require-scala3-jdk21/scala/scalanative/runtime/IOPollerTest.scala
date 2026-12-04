@@ -38,8 +38,14 @@ object IOPollerTest {
   /** Threads started through `started`; `release` stops them. */
   private val workers = new ConcurrentLinkedQueue[Thread]()
 
-  /** Starts `t`, recording it so `release` can stop it before fds close. */
-  def started(t: Thread): Thread = {
+  private val workersLock = new Object
+  private var releasing = false // guarded by `workersLock`
+
+  /** Starts `t`, recording it so `release` can stop it before fds close.
+   *  Refused while `release` runs, so no worker escapes it.
+   */
+  def started(t: Thread): Thread = workersLock.synchronized {
+    if (releasing) throw new IllegalStateException("fixture is releasing")
     workers.add(t)
     t.start()
     t
@@ -48,18 +54,25 @@ object IOPollerTest {
   def startVirtual(body: => Unit): Thread =
     started(Thread.ofVirtual().unstarted(() => body))
 
-  /** Releases any VT still parked on the fds (after a failure), interrupts and
-   *  joins every recorded worker, then closes the fds, so a failing test cannot
-   *  leave waiters or late writers using closed or reused fds. A worker that
-   *  outlives the bound stays recorded and its fds stay open.
+  /** Releases any VT still parked on the fds (after a failure), stops new
+   *  workers, interrupts and joins every recorded one, then closes the fds, so
+   *  a failing test cannot leave waiters or late writers using closed or reused
+   *  fds. A worker that outlives the bound stays recorded and its fds stay
+   *  open.
    */
   def release(fds: Int*): Unit = {
+    workersLock.synchronized { releasing = true }
+    try releaseWorkers(fds)
+    finally workersLock.synchronized { releasing = false }
+  }
+
+  private def releaseWorkers(fds: Seq[Int]): Unit = {
     val p = IOPoller.builtin
     if (p != null) fds.foreach(fd => p.wakeup(fd))
+    // Every recorded worker was started under the lock; none can be added now.
     val alive = Iterator
       .continually(workers.poll())
       .takeWhile(_ != null)
-      .filter(_.isAlive())
       .toList
     alive.foreach(_.interrupt())
     val deadline = deadlineIn(Bound)
