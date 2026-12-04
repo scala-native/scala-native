@@ -29,7 +29,7 @@ private[codegen] abstract class OsCompat(
   /** Whether `genCleanupLandingPad` and `cleanupRethrow` are supported, see
    *  [[CleanupLandingPads]].
    */
-  def supportsCleanupLandingPads: Boolean = false
+  def supportsCleanupLandingPads: Boolean
 
   /** A landing pad that keeps the raise in progress: the search phase skips it,
    *  the unwind header is bound next to the exception.
@@ -43,12 +43,12 @@ private[codegen] abstract class OsCompat(
       sb: ShowBuilder,
       metaCtx: MetadataCodeGen.Context,
       scopes: MetadataCodeGen.DefnScopes
-  ): Unit = util.unsupported("cleanup landing pads")
+  ): Unit
 
   /** `void(ptr exc, ptr unwindHeader)`: throws `exc` received by a cleanup
    *  landing pad again, resumes the raise if `unwindHeader` is not null.
    */
-  def cleanupRethrow: String = util.unsupported("cleanup landing pads")
+  def cleanupRethrow: String
 
   def genBlockAlloca(block: nir.ControlFlow.Block)(implicit
       sb: ShowBuilder
