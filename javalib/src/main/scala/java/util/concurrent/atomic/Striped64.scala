@@ -34,7 +34,8 @@ private[atomic] object Striped64 {
       valueAtomic().compareExchangeWeak(
         cmp,
         `val`,
-        memory_order.memory_order_release
+        memory_order.memory_order_release,
+        memory_order.memory_order_relaxed
       )
 
     private[atomic] final def reset(): Unit =
@@ -102,7 +103,8 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
     baseAtomic().compareExchangeWeak(
       cmp,
       `val`,
-      memory_order.memory_order_release
+      memory_order.memory_order_release,
+      memory_order.memory_order_relaxed
     )
 
   private[atomic] final def getAndSetBase(`val`: Long) =
