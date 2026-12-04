@@ -5,10 +5,13 @@ import org.junit.Test
 
 import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test
 
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
 class CompletableFutureTimeoutCancellationTest extends JSR166Test {
   private def checkTimerCancellation(
       complete: CompletableFuture[String] => Unit
   ): Unit = {
+    assumeMultithreadingIsEnabled()
     usingPoolCleaner(new ScheduledThreadPoolExecutor(1)) { scheduler =>
       scheduler.setRemoveOnCancelPolicy(true)
       val task: Runnable = () => ()
