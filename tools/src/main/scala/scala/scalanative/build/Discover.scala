@@ -349,14 +349,17 @@ object Discover {
 
     /** Compact unwind info for functions with a personality other than C++'s or
      *  Objective-C's, which LLVM otherwise gives DWARF unwind info on Apple
-     *  platforms. Clang 17 added the flag.
+     *  platforms. Clang 17 added the flag. Apple linkers fail when more than
+     *  three personalities get compact unwind info; building with
+     *  `SCALANATIVE_COMPACT_UNWIND=0` keeps DWARF unwind info instead.
      */
     def compactUnwindNonCanonical(implicit
         config: NativeConfig
     ): FeatureSupport =
       cache("compact-unwind-non-canonical") { _ =>
         try {
-          if (clangInfo.majorVersion < 17) Unavailable
+          if (getenv("SCALANATIVE_COMPACT_UNWIND").contains("0")) Unavailable
+          else if (clangInfo.majorVersion < 17) Unavailable
           else EnabledWithFlag("-femit-compact-unwind-non-canonical")
         } catch {
           case ex: Exception => Unavailable
