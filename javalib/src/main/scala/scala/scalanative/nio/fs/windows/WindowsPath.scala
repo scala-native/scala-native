@@ -34,8 +34,8 @@ class WindowsPath private[windows] (
     val drivePrefix = (pathType, root) match {
       case (PathType.UNC, Some(root)) =>
         root.drop(2).split('\\') match {
-          case Array(host, share) => share + "\\"
-          case _                  => ""
+          case Array("?" | ".", device) => device + "\\"
+          case _                        => root
         }
       case (PathType.Absolute, Some(root))      => root
       case (PathType.DirectoryRelative, _)      => "\\"
@@ -50,28 +50,23 @@ class WindowsPath private[windows] (
 
   override def getFileSystem(): FileSystem = fs
 
-  override def isAbsolute(): Boolean = pathType == PathType.Absolute
+  override def isAbsolute(): Boolean =
+    pathType == PathType.Absolute || pathType == PathType.UNC
 
   override def getRoot(): Path =
     if (root.isEmpty) null
     else new WindowsPath(pathType, root, Nil)
 
-  override def getFileName(): Path = {
-    if (root.contains(path)) null
-    else if (segments.isEmpty) this
+  override def getFileName(): Path =
+    if (segments.isEmpty) null
     else new WindowsPath(segments.last)
-  }
 
   override def getParent(): Path = {
     val nameCount = getNameCount()
-    if (nameCount == 0)
-      null
-    else if (nameCount == 1 && pathType != PathType.Absolute && pathType != PathType.DirectoryRelative)
-      null
-    else if (root.isDefined)
-      new WindowsPath(pathType, root, segments.init)
-    else
-      subpath(0, getNameCount() - 1)
+    if (nameCount == 0) null
+    else if (root.isDefined) new WindowsPath(pathType, root, segments.init)
+    else if (nameCount == 1) null
+    else subpath(0, nameCount - 1)
   }
 
   override def getNameCount(): Int = segments.length
@@ -99,58 +94,71 @@ class WindowsPath private[windows] (
     new WindowsPath(segments.slice(beginIndex, endIndex))
   }
 
-  override def startsWith(other: Path): Boolean =
-    if (fs.provider() == other.getFileSystem().provider()) {
-      val otherLength = other.getNameCount()
-      val thisLength = getNameCount()
-
-      if (otherLength > thisLength) false
-      else if (isAbsolute() != other.isAbsolute()) false
-      else {
-        (0 until otherLength).forall(i => getName(i) == other.getName(i))
-      }
-    } else {
-      false
-    }
+  override def startsWith(other: Path): Boolean = other match {
+    case other: WindowsPath =>
+      sameRoot(other) &&
+        segments.length >= other.segments.length &&
+        sameNames(segments, other.segments)
+    case _ => false
+  }
 
   override def startsWith(other: String): Boolean =
     startsWith(WindowsPathParser(other))
 
-  override def endsWith(other: Path): Boolean =
-    if (fs.provider() == other.getFileSystem().provider()) {
-      val otherLength = other.getNameCount()
-      val thisLength = getNameCount()
-      if (otherLength > thisLength) false
-      else if (!other.isAbsolute()) {
-        (0 until otherLength).forall(i =>
-          getName(thisLength - 1 - i) == other.getName(otherLength - 1 - i)
-        )
-      } else if (isAbsolute()) {
-        this == other
-      } else {
-        false
-      }
-    } else {
-      false
-    }
+  override def endsWith(other: Path): Boolean = other match {
+    case other: WindowsPath =>
+      if (other.root.isDefined)
+        sameRoot(other) &&
+          segments.length == other.segments.length &&
+          sameNames(segments, other.segments)
+      else
+        segments.length >= other.segments.length &&
+          sameNames(segments.takeRight(other.segments.length), other.segments)
+    case _ => false
+  }
 
   override def endsWith(other: String): Boolean =
     endsWith(WindowsPathParser(other))
+
+  private def sameRoot(other: WindowsPath): Boolean =
+    (root, other.root) match {
+      case (Some(a), Some(b)) => a.equalsIgnoreCase(b)
+      case (a, b)             => a.isEmpty && b.isEmpty
+    }
+
+  private def hasSameDrive(other: WindowsPath): Boolean =
+    root.exists(r => other.root.exists(_.take(2).equalsIgnoreCase(r.take(2))))
+
+  private def sameNames(names: List[String], others: List[String]): Boolean =
+    names.zip(others).forall { case (a, b) => a.equalsIgnoreCase(b) }
 
   private lazy val normalizedPath = WindowsPathParser(normalized(this))
 
   override def normalize(): Path = normalizedPath
 
-  override def resolve(other: Path): Path = {
-    if (other.isAbsolute() || path.isEmpty()) other
-    else if (other.toString.isEmpty()) this
-    else
-      other match {
-        case winPath: WindowsPath =>
-          new WindowsPath(pathType, root, segments ++ winPath.segments)
-        case _ =>
-          WindowsPathParser(path.toString + separator + other.toString)
+  override def resolve(other: Path): Path = other match {
+    case null               => throw new NullPointerException()
+    case other: WindowsPath =>
+      other.pathType match {
+        case PathType.Absolute | PathType.UNC => other
+        case PathType.DirectoryRelative       =>
+          pathType match {
+            case PathType.Absolute | PathType.DriveRelative =>
+              val driveRoot = Some(root.get.take(2) + "\\")
+              new WindowsPath(PathType.Absolute, driveRoot, other.segments)
+            case PathType.UNC => new WindowsPath(pathType, root, other.segments)
+            case _            => other
+          }
+        case PathType.DriveRelative =>
+          if (pathType == PathType.Absolute && hasSameDrive(other))
+            new WindowsPath(pathType, root, segments ++ other.segments)
+          else other
+        case PathType.Relative =>
+          if (other.path.isEmpty()) this
+          else if (path.isEmpty()) other
+          else new WindowsPath(pathType, root, segments ++ other.segments)
       }
+    case _ => throw new ProviderMismatchException()
   }
 
   override def resolve(other: String): Path =
@@ -174,6 +182,8 @@ class WindowsPath private[windows] (
     }
     if (pathType != otherType) {
       throw new IllegalArgumentException("'other' is different type of Path")
+    } else if (!sameRoot(other.asInstanceOf[WindowsPath])) {
+      throw new IllegalArgumentException("'other' has different root")
     } else {
       val normThis = WindowsPathParser(WindowsPath.normalized(this))
       if (normThis.toString.isEmpty()) {
@@ -225,13 +235,19 @@ class WindowsPath private[windows] (
 
   private lazy val uri = {
     val forwardSlashed = absPath.path.replace('\\', '/')
-    val uriPath =
-      if (forwardSlashed.startsWith("/")) forwardSlashed
-      else "/" + forwardSlashed
+    val (host, uriPath) =
+      if (forwardSlashed.startsWith("//")) {
+        val shareIdx = forwardSlashed.indexOf('/', 2)
+        (
+          forwardSlashed.substring(2, shareIdx),
+          forwardSlashed.substring(shareIdx)
+        )
+      } else if (forwardSlashed.startsWith("/")) ("", forwardSlashed)
+      else ("", "/" + forwardSlashed)
     new URI(
       scheme = "file",
       userInfo = null,
-      host = "",
+      host = host,
       port = -1,
       path = uriPath,
       query = null,
@@ -258,7 +274,7 @@ class WindowsPath private[windows] (
 
   override def compareTo(other: Path): Int =
     if (fs.provider() == other.getFileSystem().provider()) {
-      this.toString().compareTo(other.toString)
+      this.toString().compareToIgnoreCase(other.toString)
     } else {
       throw new ClassCastException()
     }
@@ -266,12 +282,19 @@ class WindowsPath private[windows] (
   override def equals(obj: Any): Boolean =
     obj match {
       case other: WindowsPath =>
-        this.fs == other.fs && this.path == other.path
+        this.fs == other.fs && this.path.equalsIgnoreCase(other.path)
       case _ => false
     }
 
-  override def hashCode(): Int =
-    path.##
+  override def hashCode(): Int = {
+    var h = 0
+    var i = 0
+    while (i < path.length) {
+      h = 31 * h + Character.toLowerCase(Character.toUpperCase(path.charAt(i)))
+      i += 1
+    }
+    h
+  }
 
   override def toString(): String =
     path
@@ -295,9 +318,11 @@ private[windows] object WindowsPath {
     val components = path.segments
       .foldLeft(List.empty[String]) {
         case (acc, "..") =>
-          if (acc.isEmpty && path.isAbsolute()) Nil
-          else if (acc.isEmpty) List("..")
-          else if (acc.last == "..") acc :+ ".."
+          if (acc.isEmpty) {
+            if (path.root.isDefined && path.pathType != PathType.DriveRelative)
+              Nil
+            else List("..")
+          } else if (acc.head == "..") ".." :: acc
           else acc.tail
         case (acc, ".") => acc
         case (acc, "")  => acc
