@@ -35,6 +35,8 @@ private[io] final class KqueueQueue extends EventQueue {
 
   private[io] def internalHandles: List[Int] = List(kq)
 
+  private[scalanative] def readinessHandle: Int = kq
+
   protected def arm(
       fd: Int,
       current: HandleState,
