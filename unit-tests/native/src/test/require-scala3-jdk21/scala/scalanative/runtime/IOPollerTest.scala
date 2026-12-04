@@ -35,14 +35,44 @@ object IOPollerTest {
     IOPoller.builtin
   }
 
-  /** Releases any VT still parked on the fds (after a failure), then closes
-   *  them, so a failing test cannot leave waiters behind for later tests.
+  /** Threads started through `started`; `release` stops them. */
+  private val workers = new ConcurrentLinkedQueue[Thread]()
+
+  /** Starts `t`, recording it so `release` can stop it before fds close. */
+  def started(t: Thread): Thread = {
+    workers.add(t)
+    t.start()
+    t
+  }
+
+  def startVirtual(body: => Unit): Thread =
+    started(Thread.ofVirtual().unstarted(() => body))
+
+  /** Releases any VT still parked on the fds (after a failure), interrupts and
+   *  joins every recorded worker, then closes the fds, so a failing test cannot
+   *  leave waiters or late writers using closed or reused fds.
    */
   def release(fds: Int*): Unit = {
     val p = IOPoller.builtin
     if (p != null) fds.foreach(fd => p.wakeup(fd))
+    val alive = Iterator
+      .continually(workers.poll())
+      .takeWhile(_ != null)
+      .filter(_.isAlive())
+      .toList
+    alive.foreach(_.interrupt())
+    val deadline = deadlineIn(Bound)
+    alive.foreach { t =>
+      val left = (deadline - System.nanoTime()) / 1000000L
+      t.join(Math.max(1L, left))
+    }
     fds.foreach(close)
   }
+
+  /** Waits up to `Bound` for `f`; rethrows the failure it completed with. */
+  def await[T](f: CompletableFuture[T]): T =
+    try f.get(Bound, TimeUnit.MILLISECONDS)
+    catch { case e: ExecutionException => throw e.getCause() }
 
   def aliveThreads(): Int =
     NativeThread.Registry.aliveThreadsIterator.asScala.size
@@ -57,9 +87,14 @@ object IOPollerTest {
           case t: java.lang.Throwable => result.completeExceptionally(t); ()
         }
     }
-    Thread.ofVirtual().start(task)
-    try result.get(Bound, TimeUnit.MILLISECONDS)
-    catch { case e: ExecutionException => throw e.getCause() }
+    val vt = started(Thread.ofVirtual().unstarted(task))
+    try await(result)
+    catch {
+      case e: TimeoutException =>
+        vt.interrupt()
+        vt.join(Bound)
+        throw e
+    }
   }
 
   /** Minimal FJP-based scheduler for tests that need to observe the timer
@@ -115,7 +150,7 @@ class IOPollerTest {
       setNonBlocking(r)
       val parked = new CountDownLatch(1)
       val result = new CompletableFuture[java.lang.Boolean]()
-      Thread.ofVirtual().start { () =>
+      startVirtual {
         parked.countDown()
         result.complete(
           currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline)
@@ -145,7 +180,7 @@ class IOPollerTest {
       setNonBlocking(a); setNonBlocking(b)
       fill(a)
       val result = new CompletableFuture[java.lang.Boolean]()
-      Thread.ofVirtual().start { () =>
+      startVirtual {
         result.complete(
           currentPoller().park(a, IOPoller.Write, deadlineIn(Bound))
         )
@@ -182,7 +217,7 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       val result = new CompletableFuture[java.lang.Boolean]()
-      val vt = Thread.ofVirtual().start { () =>
+      val vt = startVirtual {
         result.complete(
           currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline)
         )
@@ -200,7 +235,7 @@ class IOPollerTest {
     try {
       val result = new CompletableFuture[java.lang.Boolean]()
       val interrupted = new AtomicBoolean()
-      val vt = Thread.ofVirtual().start { () =>
+      val vt = startVirtual {
         val ready =
           currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline)
         interrupted.set(Thread.currentThread().isInterrupted())
@@ -216,12 +251,13 @@ class IOPollerTest {
   @Test def parkDoesNotPinTheCarrier(): Unit = {
     val cores = Runtime.getRuntime().availableProcessors()
     val n = cores * 4
-    val pipes = (0 until n).map(_ => pipe())
+    val pipes = scala.collection.mutable.ArrayBuffer.empty[(Int, Int)]
     try {
+      for (_ <- 0 until n) pipes += pipe()
       val released = new CountDownLatch(n)
       pipes.foreach {
         case (r, _) =>
-          Thread.ofVirtual().start { () =>
+          startVirtual {
             currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
             released.countDown()
           }
@@ -248,8 +284,7 @@ class IOPollerTest {
     try {
       assertFalse(builtinPoller().park(r, IOPoller.Read, deadlineIn(30)))
       assertFalse(IOWait.await(r, IOPoller.Read, deadlineIn(30)))
-      val t = new Thread(() => { Thread.sleep(50); writeByte(w) })
-      t.start()
+      val t = started(new Thread(() => { Thread.sleep(50); writeByte(w) }))
       assertTrue(IOWait.await(r, IOPoller.Read, deadlineIn(Bound)))
       assertTrue(builtinPoller().park(r, IOPoller.Read, deadlineIn(Bound)))
       t.join(Bound)
@@ -260,7 +295,7 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       val result = new CompletableFuture[java.lang.Boolean]()
-      Thread.ofVirtual().start { () =>
+      startVirtual {
         result.complete(IOWait.await(r, IOPoller.Read, deadlineIn(Bound)))
       }
       Thread.sleep(50)
@@ -278,12 +313,12 @@ class IOPollerTest {
       fill(a)
       val reader = new CompletableFuture[java.lang.Boolean]()
       val writer = new CompletableFuture[java.lang.Boolean]()
-      Thread.ofVirtual().start { () =>
+      startVirtual {
         reader.complete(
           currentPoller().park(a, IOPoller.Read, deadlineIn(Bound))
         )
       }
-      Thread.ofVirtual().start { () =>
+      startVirtual {
         writer.complete(
           currentPoller().park(a, IOPoller.Write, deadlineIn(Bound))
         )
@@ -303,7 +338,7 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       val first = new CompletableFuture[java.lang.Boolean]()
-      Thread.ofVirtual().start { () =>
+      startVirtual {
         first.complete(
           currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
         )
@@ -348,19 +383,27 @@ class IOPollerTest {
       val rounds = 500
       val rnd = new java.util.Random(42)
       val delays = scala.Array.fill(rounds)(rnd.nextInt(200))
-      val vt = Thread.ofVirtual().start { () =>
-        var i = 0
-        while (i < rounds) {
-          val parkedAt = System.nanoTime()
-          var ready = false
-          while (!ready) {
-            ready = currentPoller().park(r, IOPoller.Read, deadlineIn(1))
-            if (System.nanoTime() - parkedAt > millis(Bound))
-              throw new AssertionError(s"round $i lost its wakeup")
+      val finished = new CompletableFuture[Unit]()
+      val vt = startVirtual {
+        try {
+          var i = 0
+          while (i < rounds) {
+            val parkedAt = System.nanoTime()
+            var ready = false
+            while (!ready) {
+              ready = currentPoller().park(r, IOPoller.Read, deadlineIn(1))
+              if (Thread.currentThread().isInterrupted())
+                throw new InterruptedException(s"round $i")
+              if (System.nanoTime() - parkedAt > millis(Bound))
+                throw new AssertionError(s"round $i lost its wakeup")
+            }
+            // exactly one byte per round: the next round's byte may already
+            // be there, and must not be consumed here
+            if (readByte(r) == 1) i += 1
           }
-          // exactly one byte per round: the next round's byte may already
-          // be there, and must not be consumed here
-          if (readByte(r) == 1) i += 1
+          finished.complete(())
+        } catch {
+          case t: java.lang.Throwable => finished.completeExceptionally(t)
         }
       }
       for (i <- 0 until rounds) {
@@ -368,10 +411,14 @@ class IOPollerTest {
         while (System.nanoTime() - spin < 0) ()
         writeByte(w)
         // give the reader a chance to consume before the next write
-        while (vt.isAlive() && hasPendingInput(r)) Thread.onSpinWait()
+        val consumeBy = deadlineIn(Bound)
+        while (vt.isAlive() && hasPendingInput(r)) {
+          if (System.nanoTime() - consumeBy > 0)
+            fail(s"round $i: byte not consumed within $Bound ms")
+          Thread.onSpinWait()
+        }
       }
-      vt.join(Bound)
-      assertFalse("reader hung", vt.isAlive())
+      await(finished)
     } finally { release(r, w) }
   }
 
@@ -380,7 +427,7 @@ class IOPollerTest {
       val (r, w) = pipe()
       try {
         val returns = new AtomicInteger()
-        val vt = Thread.ofVirtual().start { () =>
+        val vt = startVirtual {
           currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
           returns.incrementAndGet()
         }
@@ -390,7 +437,7 @@ class IOPollerTest {
           new Thread(() => IOPoller.builtin.wakeup(r)),
           new Thread(() => vt.interrupt())
         )
-        actors.foreach(_.start())
+        actors.foreach(started)
         actors.foreach(_.join(Bound))
         vt.join(Bound)
         assertFalse(s"round $round: VT hung", vt.isAlive())
@@ -402,14 +449,17 @@ class IOPollerTest {
   @Test def tenThousandParkedVTsUseFewThreads(): Unit = {
     val wanted = 10000
     val limit = raiseFdLimit(wanted + 512)
-    val n = Math.min(wanted, ((limit - 256) / 2 * 2).toInt)
+    val n = Math.min(wanted.toLong, (limit - 256) / 2 * 2).toInt
     assumeTrue(s"fd limit $limit too low", n >= 1000)
     if (n < wanted)
       System.err.println(s"IOPollerTest: scaled to $n VTs (fd limit $limit)")
-    val pairs = (0 until n / 2).map { _ =>
-      val p = socketPair(); setNonBlocking(p._1); setNonBlocking(p._2); p
-    }
+    val pairs = scala.collection.mutable.ArrayBuffer.empty[(Int, Int)]
     try {
+      for (_ <- 0 until n / 2) {
+        val p = socketPair()
+        pairs += p
+        setNonBlocking(p._1); setNonBlocking(p._2)
+      }
       inVirtual(()) // make sure the scheduler and poller exist
       val before = aliveThreads()
       val parked = new CountDownLatch(n)
@@ -417,7 +467,7 @@ class IOPollerTest {
       val done = new CountDownLatch(n)
       val fds = pairs.flatMap { case (a, b) => List(a, b) }
       fds.foreach { fd =>
-        Thread.ofVirtual().start { () =>
+        startVirtual {
           parked.countDown()
           if (currentPoller().park(fd, IOPoller.Read, deadlineIn(Bound * 3)))
             ready.incrementAndGet()
@@ -492,12 +542,11 @@ class IOPollerTest {
       withScheduler(scheduler) {
         inVirtual {
           for (_ <- 0 until 200) {
-            val t = new Thread(() => { Thread.sleep(1); writeByte(w) })
-            t.start()
+            val t = started(new Thread(() => { Thread.sleep(1); writeByte(w) }))
             assertTrue(
               currentPoller().park(r, IOPoller.Read, deadlineIn(60000))
             )
-            t.join()
+            t.join(Bound)
             drain(r)
           }
         }
