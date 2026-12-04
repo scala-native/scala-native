@@ -1,0 +1,221 @@
+package org.scalanative.testsuite.javalib.nio.channels
+
+import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels._
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+
+import org.junit.Assert._
+import org.junit.Test
+
+import scala.scalanative.junit.utils.AssumesHelper._
+
+/* N3/N4/S3: asynchronous close and interrupt of platform threads blocked in
+ * SocketChannel and ServerSocketChannel operations.
+ */
+class SocketChannelAsyncCloseTest {
+  import NetChannelTestUtils._
+
+  private def blockedRead(ch: SocketChannel): Blocked =
+    new Blocked("reader")(ch.read(ByteBuffer.allocate(16)))
+
+  // N3
+  @Test def closeWakesBlockedRead(): Unit = withPair { (_, b) =>
+    assumeMultithreadingIsEnabled()
+    val reader = blockedRead(b)
+    Thread.sleep(SettleMillis)
+    assertFalse(reader.done)
+    b.close()
+    reader.assertFailedWith(classOf[AsynchronousCloseException])
+    assertFalse(reader.failure.isInstanceOf[ClosedByInterruptException])
+  }
+
+  @Test def closeWakesBlockedWrite(): Unit = withPair { (a, _) =>
+    assumeMultithreadingIsEnabled()
+    val writer = new Blocked("writer")({
+      val buf = ByteBuffer.allocate(1024 * 1024)
+      while (true) { buf.clear(); a.write(buf) }
+    })
+    Thread.sleep(SettleMillis * 3)
+    assertFalse(writer.done)
+    a.close()
+    writer.assertFailedWith(classOf[AsynchronousCloseException])
+  }
+
+  @Test def closeWakesBlockedAccept(): Unit = withServer { server =>
+    assumeMultithreadingIsEnabled()
+    val acceptor = new Blocked("acceptor")(server.accept())
+    Thread.sleep(SettleMillis)
+    assertFalse(acceptor.done)
+    server.close()
+    acceptor.assertFailedWith(classOf[AsynchronousCloseException])
+  }
+
+  @Test def closeWakesBlockedConnect(): Unit = {
+    assumeChannelsSupported()
+    assumeMultithreadingIsEnabled()
+    // A non-routable address keeps connect pending; skip if it fails fast.
+    val ch = SocketChannel.open()
+    val target = new InetSocketAddress("10.255.255.1", 9)
+    val connector = new Blocked("connector")(ch.connect(target))
+    Thread.sleep(SettleMillis * 3)
+    if (!connector.done) {
+      ch.close()
+      connector.assertFailedWith(classOf[AsynchronousCloseException])
+    } else ch.close()
+  }
+
+  @Test def closedChannelReleasesItsPort(): Unit = withPair { (a, b) =>
+    assumeMultithreadingIsEnabled()
+    val reader = blockedRead(b)
+    Thread.sleep(SettleMillis)
+    b.close()
+    reader.awaitDone()
+    // The peer sees EOF once the deferred close has happened.
+    assertEquals(-1, a.read(ByteBuffer.allocate(4)))
+  }
+
+  // N4
+  @Test def interruptClosesChannelAndKeepsStatus(): Unit = withPair { (_, b) =>
+    assumeMultithreadingIsEnabled()
+    val reader = blockedRead(b)
+    Thread.sleep(SettleMillis)
+    reader.thread.interrupt()
+    reader.assertFailedWith(classOf[ClosedByInterruptException])
+    assertTrue("interrupt status must be kept", reader.interruptedAtEnd)
+    assertFalse(b.isOpen())
+  }
+
+  @Test def interruptWakesBlockedAccept(): Unit = withServer { server =>
+    assumeMultithreadingIsEnabled()
+    val acceptor = new Blocked("acceptor")(server.accept())
+    Thread.sleep(SettleMillis)
+    acceptor.thread.interrupt()
+    acceptor.assertFailedWith(classOf[ClosedByInterruptException])
+    assertTrue(acceptor.interruptedAtEnd)
+    assertFalse(server.isOpen())
+  }
+
+  @Test def pendingInterruptClosesAtOnce(): Unit = withPair { (a, b) =>
+    inThread {
+      Thread.currentThread().interrupt()
+      try {
+        b.read(ByteBuffer.allocate(4))
+        fail("read must throw")
+      } catch { case _: ClosedByInterruptException => () }
+      assertTrue(Thread.interrupted())
+      assertFalse(b.isOpen())
+    }
+    // The pending interrupt applies to write and accept as well.
+    inThread {
+      Thread.currentThread().interrupt()
+      try {
+        a.write(bytes("x"))
+        fail("write must throw")
+      } catch { case _: ClosedByInterruptException => () }
+      assertTrue(Thread.interrupted())
+    }
+  }
+
+  @Test def pendingInterruptOnAccept(): Unit = withServer { server =>
+    inThread {
+      Thread.currentThread().interrupt()
+      try {
+        server.accept()
+        fail("accept must throw")
+      } catch { case _: ClosedByInterruptException => () }
+      assertTrue(Thread.interrupted())
+      assertFalse(server.isOpen())
+    }
+  }
+
+  @Test def otherThreadsGetAsynchronousClose(): Unit = withPair { (a, b) =>
+    assumeMultithreadingIsEnabled()
+    // A reader and a writer on the same channel; interrupting the reader
+    // closes the channel, so the writer sees AsynchronousCloseException.
+    val reader = blockedRead(b)
+    val writer = new Blocked("writer")({
+      val buf = ByteBuffer.allocate(1024 * 1024)
+      while (true) { buf.clear(); b.write(buf) }
+    })
+    Thread.sleep(SettleMillis * 3)
+    reader.thread.interrupt()
+    reader.assertFailedWith(classOf[ClosedByInterruptException])
+    writer.assertFailedWith(classOf[AsynchronousCloseException])
+    assertFalse(
+      writer.failure.isInstanceOf[ClosedByInterruptException]
+    )
+    a.close()
+  }
+
+  // N1/N3: close racing with threads entering a blocking read or accept.
+  @Test def closeRacingWithReadNeverHangs(): Unit = withServer { server =>
+    assumeMultithreadingIsEnabled()
+    val rounds = 300
+    var i = 0
+    while (i < rounds) {
+      val (a, b) = connectedPair(server)
+      val started = new CountDownLatch(1)
+      val reader = new Blocked(s"reader-$i")({
+        started.countDown()
+        b.read(ByteBuffer.allocate(4))
+      })
+      started.await()
+      if ((i & 1) == 0) Thread.`yield`()
+      b.close()
+      reader.awaitDone()
+      a.close()
+      i += 1
+    }
+  }
+
+  @Test def closeRacingWithAcceptNeverHangs(): Unit = {
+    assumeChannelsSupported()
+    assumeMultithreadingIsEnabled()
+    var i = 0
+    while (i < 300) {
+      val server = newServer()
+      val started = new CountDownLatch(1)
+      val acceptor = new Blocked(s"acceptor-$i")({
+        started.countDown()
+        server.accept()
+      })
+      started.await()
+      if ((i & 1) == 0) Thread.`yield`()
+      server.close()
+      acceptor.awaitDone()
+      assertNotNull(acceptor.failure)
+      i += 1
+    }
+  }
+
+  @Test def interruptRacingWithReadNeverHangs(): Unit = withServer { server =>
+    assumeMultithreadingIsEnabled()
+    var i = 0
+    while (i < 300) {
+      val (a, b) = connectedPair(server)
+      val started = new CountDownLatch(1)
+      val reader = new Blocked(s"reader-$i")({
+        started.countDown()
+        b.read(ByteBuffer.allocate(4))
+      })
+      started.await()
+      reader.thread.interrupt()
+      reader.assertFailedWith(classOf[ClosedByInterruptException])
+      a.close()
+      b.close()
+      i += 1
+    }
+  }
+
+  @Test def blockedReadStillGetsData(): Unit = withPair { (a, b) =>
+    assumeMultithreadingIsEnabled()
+    val reader =
+      new Blocked("reader")(assertEquals("ping", string(readFully(b, 4))))
+    Thread.sleep(SettleMillis)
+    a.write(bytes("ping"))
+    reader.awaitDone()
+    assertNull(reader.failure)
+    assertTrue(TimeUnit.MILLISECONDS.toSeconds(Bound) > 0)
+  }
+}
