@@ -53,10 +53,33 @@ private[channels] final class ServerSocketChannelImpl private (
     this
   }
 
-  def socket(): ServerSocket =
-    throw new UnsupportedOperationException(
-      "ServerSocketChannel.socket() is not yet supported by Scala Native"
-    )
+  @volatile private var adapter: ServerSocket = null
+
+  def socket(): ServerSocket = {
+    var a = adapter
+    if (a == null) {
+      a = locked(stateLock) {
+        if (adapter == null) adapter = new ServerSocketAdapter(this)
+        adapter
+      }
+    }
+    a
+  }
+
+  // For ServerSocketAdapter: the bound address (kept after close), and a
+  // blocking accept with the ServerSocket's timeout (0: none).
+
+  private[channels] def local: InetSocketAddress = localAddr
+
+  private[channels] def timedAccept(timeoutMillis: Int): SocketChannel = {
+    ensureOpen()
+    if (localAddr == null) throw new NotYetBoundException()
+    if (!isBlocking()) throw new IllegalBlockingModeException()
+    val a = blockingOp(acceptLock) {
+      Net.accept(nfd, blocking = true, Net.deadline(timeoutMillis))
+    }
+    SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
+  }
 
   def accept(): SocketChannel = {
     ensureOpen()
