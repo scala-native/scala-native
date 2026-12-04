@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.{InetSocketAddress, Socket, SocketAddress, SocketOption}
 import java.nio.ByteBuffer
 import java.nio.channels.spi.SelectorProvider
+import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
@@ -11,19 +12,17 @@ import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
 
 /* A TCP socket channel over the net core (scala.scalanative.nio.net).
  *
- * Blocking operations run between begin() and end(), so an interrupt or
- * close() ends them; NetFd releases a waiting thread. At most one read and
- * one write run at a time (readLock, writeLock); connect and finishConnect
- * take both. begin() comes before the lock, so a thread waiting for the lock
- * is released by an interrupt as well: the interrupt closes the channel,
- * which wakes the lock holder.
+ * Blocking operations run in blockingOp, so an interrupt or close() ends
+ * them; NetFd releases a waiting thread. At most one read and one write run
+ * at a time (readLock, writeLock); connect and finishConnect take both.
  */
 private[channels] final class SocketChannelImpl private (
     provider: SelectorProvider,
-    nfd: NetFd,
-    ipv6: Boolean,
+    protected val nfd: NetFd,
+    protected val ipv6: Boolean,
     acceptedFrom: InetSocketAddress
-) extends SocketChannel(provider) {
+) extends SocketChannel(provider)
+    with NetChannelSupport {
   import SocketChannelImpl._
 
   private val readLock = new ReentrantLock()
@@ -38,25 +37,8 @@ private[channels] final class SocketChannelImpl private (
   @volatile private var inputShut = false
   @volatile private var outputShut = false
 
-  private def ensureOpen(): Unit =
-    if (!isOpen()) throw new ClosedChannelException()
-
-  @inline private def locked[T](lock: ReentrantLock)(body: => T): T = {
-    lock.lock()
-    try body
-    finally lock.unlock()
-  }
-
-  /* Runs `body` under `lock`, between begin() and end(). */
-  @inline private def blockingOp[T](lock: ReentrantLock)(body: => T): T = {
-    var completed = false
-    begin()
-    try {
-      val r = locked(lock)(body)
-      completed = true
-      r
-    } finally end(completed)
-  }
+  protected def options: java.util.Set[SocketOption[_]] =
+    NetOptions.streamOptions
 
   // NetworkChannel
 
@@ -85,20 +67,9 @@ private[channels] final class SocketChannelImpl private (
   }
 
   def setOption[T](name: SocketOption[T], value: T): SocketChannel = {
-    NetOptions.checkSupported(name, NetOptions.streamOptions)
-    ensureOpen()
-    NetOptions.set(nfd, ipv6, name, value)
+    setOptionImpl(name, value)
     this
   }
-
-  def getOption[T](name: SocketOption[T]): T = {
-    NetOptions.checkSupported(name, NetOptions.streamOptions)
-    ensureOpen()
-    NetOptions.get(nfd, ipv6, name).asInstanceOf[T]
-  }
-
-  def supportedOptions(): java.util.Set[SocketOption[_]] =
-    NetOptions.streamOptions
 
   // Connection
 
@@ -218,8 +189,8 @@ private[channels] final class SocketChannelImpl private (
       if (inputShut) -1
       else {
         val pos = dst.position()
-        val rem = dst.limit() - pos
-        if (rem <= 0) 0
+        val rem = dst.remaining()
+        if (rem == 0) 0
         else {
           val n = Net.read(nfd, dst.address + pos, rem, isBlocking())
           if (n > 0) dst.position(pos + n)
@@ -230,7 +201,7 @@ private[channels] final class SocketChannelImpl private (
   }
 
   def read(dsts: Array[ByteBuffer], offset: Int, length: Int): Long = {
-    checkBounds(dsts.length, offset, length)
+    checkBounds(dsts, offset, length)
     var i = offset
     while (i < offset + length) {
       if (dsts(i).isReadOnly())
@@ -261,8 +232,8 @@ private[channels] final class SocketChannelImpl private (
     blockingOp(writeLock) {
       if (outputShut) throw new ClosedChannelException()
       val pos = src.position()
-      val rem = src.limit() - pos
-      if (rem <= 0) 0
+      val rem = src.remaining()
+      if (rem == 0) 0
       else {
         val n = Net.write(nfd, src.address + pos, rem, isBlocking())
         if (n > 0) src.position(pos + n)
@@ -272,7 +243,7 @@ private[channels] final class SocketChannelImpl private (
   }
 
   def write(srcs: Array[ByteBuffer], offset: Int, length: Int): Long = {
-    checkBounds(srcs.length, offset, length)
+    checkBounds(srcs, offset, length)
     ensureOpen()
     ensureConnected()
     blockingOp(writeLock) {
@@ -338,9 +309,8 @@ private[channels] object SocketChannelImpl {
   ): SocketChannelImpl =
     new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
 
-  def checkBounds(size: Int, offset: Int, length: Int): Unit =
-    if (offset < 0 || length < 0 || offset > size - length)
-      throw new IndexOutOfBoundsException()
+  def checkBounds(bufs: Array[ByteBuffer], offset: Int, length: Int): Unit =
+    Objects.checkFromIndexSize(offset, length, bufs.length)
 
   /* The non-empty buffers of a scatter/gather call, as native addresses. A
    * buffer's memory does not move: heap arrays are not moved by the GC.
@@ -372,7 +342,7 @@ private[channels] object SocketChannelImpl {
     var i = offset
     while (i < offset + length && count < MaxBuffers) {
       val b = all(i)
-      val rem = b.limit() - b.position()
+      val rem = b.remaining()
       if (rem > 0) {
         bufs(count) = b
         addrs(count) = scala.scalanative.runtime.Intrinsics.castRawPtrToLong(
