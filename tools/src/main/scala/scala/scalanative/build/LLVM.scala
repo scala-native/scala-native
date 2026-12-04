@@ -121,9 +121,13 @@ private[scalanative] object LLVM {
     }
     val debugFlags = sourceLevelDebugFlags
     // On Apple, omitting frame pointers makes eh.c and libunwind use slow DWARF
-    // unwind info instead of compact unwind info.
+    // unwind info instead of compact unwind info. Continuations copy stacks,
+    // their frames must not keep frame pointers.
+    val isContinuationSource =
+      srcPath.getFileName.toString.startsWith("delimcc")
     val omitFramePointer =
-      if (config.targetsApple) Nil else Seq("-fomit-frame-pointer")
+      if (config.targetsApple && !isContinuationSource) Nil
+      else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
