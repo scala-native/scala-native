@@ -1847,6 +1847,41 @@ class LinkedBlockingDequeTest extends JSR166Test {
     for (i <- 0 until 2) mustEqual(l.get(i), i)
   }
 
+  @Test def testDrainToDistinctEqualDeque(): Unit = {
+    final class EqualDeque extends LinkedBlockingDeque[Item](3) {
+      override def equals(other: Any): Boolean =
+        other != null && (getClass() eq other.getClass())
+
+      override def hashCode(): Int = 1
+    }
+
+    val source = new EqualDeque
+    val target = new EqualDeque
+    val resident = new Item(11)
+    val first = new Item(22)
+    val second = new Item(33)
+    target.addLast(resident)
+    source.addLast(first)
+    source.addLast(second)
+    assertNotSame(source, target)
+    assertTrue(source.equals(target))
+    assertTrue(target.equals(source))
+
+    assertEquals(1, source.drainTo(target, 1))
+    assertEquals(1, source.size())
+    assertSame(second, source.peekFirst())
+    assertEquals(2, target.size())
+    assertSame(resident, target.peekFirst())
+    assertSame(first, target.peekLast())
+
+    assertEquals(1, source.drainTo(target))
+    assertTrue(source.isEmpty())
+    assertEquals(3, target.size())
+    assertSame(resident, target.removeFirst())
+    assertSame(first, target.removeFirst())
+    assertSame(second, target.removeFirst())
+  }
+
   /* drainTo empties full deque, unblocking a waiting put. */
   @Test def testDrainToWithActivePut(): Unit = {
     val q = populatedDeque(SIZE)
