@@ -82,7 +82,7 @@ private[net] final class NetSocketImpl(server: Boolean)
 
   private def ensureOpen(): NetFd = {
     val n = nfd
-    if (closed || n == null || !n.isOpen) throw closedException()
+    if (closed || n == null || n.isCancelled) throw closedException()
     n
   }
 
