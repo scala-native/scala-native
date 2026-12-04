@@ -422,8 +422,9 @@ class LinkedBlockingQueueTest extends JSR166Test {
     val q: LinkedBlockingQueue[Integer] =
       LinkedBlockingQueueTest.populatedQueue(SIZE)
     for (i <- 0 until SIZE) {
+      val expected: AnyRef = Integer.valueOf(i)
       val startTime: Long = System.nanoTime
-      assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+      assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
     val startTime: Long = System.nanoTime
@@ -443,7 +444,8 @@ class LinkedBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          val expected: AnyRef = Integer.valueOf(i)
+          assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
