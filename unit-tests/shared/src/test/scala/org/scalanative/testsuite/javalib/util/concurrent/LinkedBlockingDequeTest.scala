@@ -548,6 +548,42 @@ class LinkedBlockingDequeTest extends JSR166Test {
     }
   }
 
+  @Test def testAddAllDistinctEqualSourcePartiallyFillsDeque(): Unit = {
+    final class EqualDeque extends LinkedBlockingDeque[Item](2) {
+      override def equals(other: Any): Boolean =
+        other != null && (getClass() eq other.getClass())
+
+      override def hashCode(): Int = 1
+    }
+
+    val target = new EqualDeque
+    val source = new EqualDeque
+    val resident = new Item(11)
+    val first = new Item(22)
+    val second = new Item(33)
+    assertTrue(target.offerLast(resident))
+    assertTrue(source.offerLast(first))
+    assertTrue(source.offerLast(second))
+    assertNotSame(target, source)
+    assertTrue(source.equals(target))
+    assertTrue(target.equals(source))
+
+    assertThrows(classOf[IllegalArgumentException], () => target.addAll(target))
+    assertEquals(1, target.remainingCapacity())
+    assertSame(resident, target.peekFirst())
+
+    // The source is too large for the atomic append; the fallback can add one.
+    assertThrows(classOf[IllegalStateException], () => target.addAll(source))
+    assertEquals(2, target.size())
+    assertSame(resident, target.removeFirst())
+    assertSame(first, target.removeFirst())
+    assertTrue(target.isEmpty())
+
+    assertEquals(2, source.size())
+    assertSame(first, source.peekFirst())
+    assertSame(second, source.peekLast())
+  }
+
   /* addAll of a collection with any null elements throws NPE */
   @Test def testAddAll3(): Unit = {
     val q = new LinkedBlockingDeque[Item](SIZE)
