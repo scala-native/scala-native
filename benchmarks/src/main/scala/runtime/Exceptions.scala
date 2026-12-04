@@ -65,16 +65,17 @@ class Exceptions:
     if d > 0 then createAt(d - 1)
     else
       var i = 0
-      while i < 256 do if new Slow(i) ne null then i += 1
+      while i < Creations do if new Slow(i) ne null then i += 1
     frames += 1
 
-  /** Creates 256 exceptions, each capturing the stack trace. */
-  @Benchmark def create(): Int =
+  /** Creates exceptions, each capturing the stack trace; reported per one. */
+  @Benchmark @OperationsPerInvocation(Creations) def create(): Int =
     createAt(depth)
     frames
 
-  /** The same on a virtual thread: 256 creations make its start negligible. */
-  @Benchmark def createOnVirtualThread(): Int =
+  /** The same on a virtual thread: the batch makes its start negligible. */
+  @Benchmark @OperationsPerInvocation(Creations)
+  def createOnVirtualThread(): Int =
     Thread.ofVirtual().start(() => createAt(depth)).join()
     frames
 
@@ -110,6 +111,8 @@ class Exceptions:
     seed += 1
     boundary:
       breakFrom(depth, seed)
+
+private final val Creations = 256
 
 private final class Fast(val value: Int)
     extends RuntimeException
