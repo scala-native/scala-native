@@ -120,6 +120,27 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) { assertEquals(ints(i), q.poll) }
   }
 
+  @Test def testEmptyCollectionConstructor(): Unit = {
+    val cmp = new PriorityBlockingQueueTest.MyReverseComparator
+    val sources = Array[Collection[Integer]](
+      new ArrayList[Integer](),
+      Collections.emptyList[Integer](),
+      new TreeSet[Integer](cmp),
+      new PriorityBlockingQueue[Integer](1, cmp)
+    )
+    for ((source, i) <- sources.zipWithIndex) {
+      val q = new PriorityBlockingQueue[Integer](source)
+      val reverse = i >= 2
+      assertSame(if (reverse) cmp else null, q.comparator())
+      checkEmpty(q)
+      assertTrue(q.offer(one))
+      assertTrue(q.offer(two))
+      assertSame(if (reverse) two else one, q.poll())
+      assertSame(if (reverse) one else two, q.poll())
+      checkEmpty(q)
+    }
+  }
+
   @Test def testConstructor7(): Unit = {
     val cmp: PriorityBlockingQueueTest.MyReverseComparator =
       new PriorityBlockingQueueTest.MyReverseComparator
