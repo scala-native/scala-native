@@ -31,9 +31,10 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   // ARM EHABI resumes a raise from the registers at the `_Unwind_Resume` call,
   // which must be made by the frame of the landing pad itself.
   private val usingArmEHABI = {
-    val triple =
-      codegen.meta.buildConfig.compilerConfig.configuredOrDetectedTriple
-    (triple.arch.startsWith("arm") || triple.arch.startsWith("thumb")) &&
+    import scala.scalanative.build.TargetTriple.Arch
+    val arch =
+      codegen.meta.buildConfig.compilerConfig.configuredOrDetectedTriple.arch
+    Seq(Arch.arm, Arch.armeb, Arch.thumb, Arch.thumbeb).contains(arch) &&
       !codegen.meta.platform.targetsApple
   }
 
@@ -48,8 +49,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     ()
 
   def genLandingPad(
-      unwind: nir.Next.Unwind,
-      cleanup: Boolean
+      unwind: nir.Next.Unwind
   )(implicit
       fresh: nir.Fresh,
       pos: nir.SourcePosition,
@@ -70,42 +70,9 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
 
     def line(s: String) = { newline(); str(s) }
 
-    // The unwind header stays with the exception, to resume the raise
-    def genScalaNativeCleanupPad(): Unit = {
-      val header = exc + ".ehobj"
-      line(s"$excpad:")
-      indent()
-      line(s"$rec = landingpad $excRecTy cleanup")
-      line(s"$header = extractvalue $excRecTy $rec, 0")
-      line(s"br label %$excsucc")
-      unindent()
-
-      line(s"$excsucc:")
-      indent()
-      line(s"$exc = call $ptrT $scalanativeEnterCleanup($ptrT $header)")
-      codegen.dbg(",", codegen.toDILocation(pos, scopeId))
-      line("br ")
-      codegen.genNext(next)
-      unindent()
-    }
-
-    def genScalaNativeLandingPad(): Unit = {
-      line(s"$excpad:")
-      indent()
+    def genScalaNativeLandingPad(): Unit =
       // Catch all exception
-      line(s"$rec = landingpad $excRecTy catch $ptrT null")
-      line(s"$r0 = extractvalue $excRecTy $rec, 0")
-      line(s"br label %$excsucc")
-      unindent()
-
-      line(s"$excsucc:")
-      indent()
-      line(s"$exc = call $ptrT $scalanativeCatch($ptrT $r0)")
-      codegen.dbg(",", codegen.toDILocation(pos, scopeId))
-      line("br ")
-      codegen.genNext(next)
-      unindent()
-    }
+      genUnixLandingPad(unwind, s"catch $ptrT null", r0, scalanativeCatch)
 
     def genCppLandingPad(): Unit = {
       val catchSig =
@@ -147,8 +114,67 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     }
 
     if (usingCppExceptions) genCppLandingPad()
-    else if (cleanup) genScalaNativeCleanupPad()
     else genScalaNativeLandingPad()
+  }
+
+  // The unwind header stays with the exception, to resume the raise
+  override def genCleanupLandingPad(
+      unwind: nir.Next.Unwind
+  )(implicit
+      fresh: nir.Fresh,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId,
+      sb: ShowBuilder,
+      metaCtx: MetadataCodeGen.Context,
+      scopes: MetadataCodeGen.DefnScopes
+  ): Unit = {
+    val nir.Next.Unwind(nir.Val.Local(excname, _), _) = unwind: @unchecked
+    genUnixLandingPad(
+      unwind,
+      "cleanup",
+      codegen.unwindHeaderName(excname),
+      scalanativeEnterCleanup
+    )
+  }
+
+  /** `clause` landing pad passing the unwind header `header` to `enter`, which
+   *  returns the exception.
+   */
+  private def genUnixLandingPad(
+      unwind: nir.Next.Unwind,
+      clause: String,
+      header: String,
+      enter: String
+  )(implicit
+      fresh: nir.Fresh,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId,
+      sb: ShowBuilder,
+      metaCtx: MetadataCodeGen.Context,
+      scopes: MetadataCodeGen.DefnScopes
+  ): Unit = {
+    import sb._
+    val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind: @unchecked
+    val excpad = "_" + excname.id + ".landingpad"
+    val excsucc = excpad + ".succ"
+    val exc = "%_" + excname.id
+    val rec = "%_" + fresh().id
+    def line(s: String) = { newline(); str(s) }
+
+    line(s"$excpad:")
+    indent()
+    line(s"$rec = landingpad $excRecTy $clause")
+    line(s"$header = extractvalue $excRecTy $rec, 0")
+    line(s"br label %$excsucc")
+    unindent()
+
+    line(s"$excsucc:")
+    indent()
+    line(s"$exc = call $ptrT $enter($ptrT $header)")
+    codegen.dbg(",", codegen.toDILocation(pos, scopeId))
+    line("br ")
+    codegen.genNext(next)
+    unindent()
   }
 
   def genPrelude()(implicit builder: ShowBuilder): Unit = {
@@ -163,10 +189,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       )
     } else {
       line(s"declare $ptrT $scalanativeCatch($ptrT)")
-      if (supportsCleanupLandingPads) {
-        line(s"declare $ptrT $scalanativeEnterCleanup($ptrT)")
-        line(s"declare void $scalanativeRethrow($ptrT, $ptrT) noreturn")
-      }
+      line(s"declare $ptrT $scalanativeEnterCleanup($ptrT)")
+      line(s"declare void $scalanativeRethrow($ptrT, $ptrT) noreturn")
     }
   }
 

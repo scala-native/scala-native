@@ -16,8 +16,7 @@ private[codegen] abstract class OsCompat(
 
   def genPrelude()(implicit sb: ShowBuilder): Unit
   def genLandingPad(
-      unwind: nir.Next.Unwind,
-      cleanup: Boolean
+      unwind: nir.Next.Unwind
   )(implicit
       fresh: nir.Fresh,
       pos: nir.SourcePosition,
@@ -27,10 +26,24 @@ private[codegen] abstract class OsCompat(
       scopes: MetadataCodeGen.DefnScopes
   ): Unit
 
-  /** Whether `genLandingPad(_, cleanup = true)` emits a cleanup landing pad,
-   *  see [[CleanupLandingPads]].
+  /** Whether `genCleanupLandingPad` and `cleanupRethrow` are supported, see
+   *  [[CleanupLandingPads]].
    */
   def supportsCleanupLandingPads: Boolean = false
+
+  /** A landing pad that keeps the raise in progress: the search phase skips it,
+   *  the unwind header is bound next to the exception.
+   */
+  def genCleanupLandingPad(
+      unwind: nir.Next.Unwind
+  )(implicit
+      fresh: nir.Fresh,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId,
+      sb: ShowBuilder,
+      metaCtx: MetadataCodeGen.Context,
+      scopes: MetadataCodeGen.DefnScopes
+  ): Unit = util.unsupported("cleanup landing pads")
 
   /** `void(ptr exc, ptr unwindHeader)`: throws `exc` received by a cleanup
    *  landing pad again, resumes the raise if `unwindHeader` is not null.

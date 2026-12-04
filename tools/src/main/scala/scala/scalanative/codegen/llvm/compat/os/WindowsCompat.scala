@@ -52,8 +52,7 @@ private[codegen] class WindowsCompat(codegen: AbstractCodeGen)
   }
 
   override def genLandingPad(
-      unwind: nir.Next.Unwind,
-      cleanup: Boolean
+      unwind: nir.Next.Unwind
   )(implicit
       fresh: nir.Fresh,
       pos: nir.SourcePosition,

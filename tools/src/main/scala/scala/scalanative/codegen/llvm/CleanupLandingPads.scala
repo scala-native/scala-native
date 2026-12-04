@@ -28,16 +28,13 @@ import scala.scalanative.nir.ControlFlow.{Block, Graph => CFG}
  */
 private[llvm] object CleanupLandingPads {
 
-  final class Result(
-      /** Handlers entered through cleanup landing pads. */
-      val handlers: Set[nir.Local],
-      /** Values that carry the unwind header of the exception in flight. */
-      val tracked: Set[nir.Local]
-  ) {
-    def isEmpty: Boolean = handlers.isEmpty
-  }
+  /** Values that carry the unwind header of the exception in flight: the
+   *  exceptions received by cleanup landing pads and the values derived from
+   *  them.
+   */
+  type Tracked = collection.Set[nir.Local]
 
-  val empty = new Result(Set.empty, Set.empty)
+  val empty: Tracked = Set.empty
 
   def isThrow(op: nir.Op): Boolean = op match {
     case nir.Op.Call(_, nir.Val.Global(name, _), Seq(_)) =>
@@ -45,28 +42,33 @@ private[llvm] object CleanupLandingPads {
     case _ => false
   }
 
-  def apply(cfg: CFG): Result = {
-    val unwindEdges = cfg.all.flatMap(_.outEdges).collect {
-      case nir.ControlFlow.Edge(
-            _,
-            to,
-            nir.Next.Unwind(exc: nir.Val.Local, _)
-          ) =>
-        to -> exc
-    }
-    if (unwindEdges.isEmpty) return empty
+  /** The block arguments passed by `next`. */
+  def labelArgs(next: nir.Next): Seq[nir.Val] = next match {
+    case nir.Next.Label(_, args)                     => args
+    case nir.Next.Case(_, nir.Next.Label(_, args))   => args
+    case nir.Next.Unwind(_, nir.Next.Label(_, args)) => args
+    case _                                           => Nil
+  }
 
-    val handlers = mutable.Set.empty[nir.Local]
+  def apply(cfg: CFG): Tracked = {
+    val handlers = mutable.LinkedHashMap.empty[Block, List[nir.Local]]
+    cfg.all.foreach(_.outEdges.foreach {
+      case nir.ControlFlow
+            .Edge(_, to, nir.Next.Unwind(exc: nir.Val.Local, _)) =>
+        handlers(to) = exc.id :: handlers.getOrElse(to, Nil)
+      case _ => ()
+    })
+    if (handlers.isEmpty) return empty
+
     val tracked = mutable.Set.empty[nir.Local]
-    unwindEdges.groupBy(_._1).foreach {
-      case (handler, edges) =>
+    handlers.foreach {
+      case (handler, excs) =>
         analyze(handler).foreach { derived =>
-          handlers += handler.id
           tracked ++= derived
-          edges.foreach { case (_, exc) => tracked += exc.id }
+          tracked ++= excs
         }
     }
-    new Result(handlers.toSet, tracked.toSet)
+    tracked
   }
 
   /** The values derived from the exception received by `handler`, if it can be
@@ -82,13 +84,16 @@ private[llvm] object CleanupLandingPads {
         arg == exc
       case _ => false
     }
-    if (!onlyUnwindEdges || handler.params.size != 1) return None
+    if (!onlyUnwindEdges) return None
 
-    // Blocks reachable from the handler, by any edge
+    // Blocks reachable from the handler, by any edge. None of them may return:
+    // that is how a catch case or a finalizer keeps the exception.
     val region = mutable.LinkedHashSet(handler)
     val worklist = mutable.Stack(handler)
     while (worklist.nonEmpty) {
-      worklist.pop().succ.foreach { b =>
+      val block = worklist.pop()
+      if (block.insts.exists(_.isInstanceOf[nir.Inst.Ret])) return None
+      block.succ.foreach { b =>
         if (region.add(b)) worklist.push(b)
       }
     }
@@ -108,18 +113,12 @@ private[llvm] object CleanupLandingPads {
             changed |= derived.add(n)
           case _ => ()
         }
-        block.outEdges.foreach {
-          case nir.ControlFlow.Edge(_, to, next) =>
-            val args = next match {
-              case nir.Next.Label(_, args)                   => args
-              case nir.Next.Case(_, nir.Next.Label(_, args)) => args
-              case _                                         => Nil
-            }
-            args.zip(to.params).foreach {
-              case (arg, param) if isDerived(arg) =>
-                changed |= derived.add(param.id)
-              case _ => ()
-            }
+        block.outEdges.foreach { edge =>
+          labelArgs(edge.next).zip(edge.to.params).foreach {
+            case (arg, param) if isDerived(arg) =>
+              changed |= derived.add(param.id)
+            case _ => ()
+          }
         }
       }
     }
@@ -128,17 +127,20 @@ private[llvm] object CleanupLandingPads {
     var rethrows = 0
     val qualifies = region.forall { block =>
       block.insts.forall {
-        case _: nir.Inst.Ret                    => false
         case nir.Inst.Let(_, nir.Op.Copy(_), _) => true
         case nir.Inst.Let(_, op @ nir.Op.Call(_, _, Seq(arg)), unwind)
             if isThrow(op) && isDerived(arg) =>
           rethrows += 1
           unwind eq nir.Next.None
         // The null check before a throw
-        case nir.Inst.Let(_, nir.Op.Comp(_, _, l, r), _) =>
-          (isDerived(l) || l == nir.Val.Null) &&
-            (isDerived(r) || r == nir.Val.Null) ||
-            !isDerived(l) && !isDerived(r)
+        case nir.Inst.Let(
+              _,
+              nir.Op.Comp(nir.Comp.Ieq | nir.Comp.Ine, _, l, r),
+              _
+            )
+            if isDerived(l) && r == nir.Val.Null ||
+              l == nir.Val.Null && isDerived(r) =>
+          true
         case nir.Inst.Let(_, op, _)       => !uses(op)
         case nir.Inst.If(cond, _, _)      => !isDerived(cond)
         case nir.Inst.Switch(scrut, _, _) => !isDerived(scrut)
