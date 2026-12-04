@@ -562,6 +562,46 @@ class ScheduledExecutorTest extends JSR166Test {
     }
   }
 
+  /** A non-positive timeout does not wait for a task that is still delayed. It
+   *  can still return a task that is already ready.
+   */
+  @Test def testWorkQueueTimedPollWithNonPositiveTimeout(): Unit = {
+    val check = new FutureTask[Void](() => {
+      // Keep the real work queue free of competing executor workers.
+      val noWorkers: ThreadFactory = (_: Runnable) => null
+      val p = new ScheduledThreadPoolExecutor(1, noWorkers)
+      try {
+        val queue = p.getQueue()
+        val timeouts = Array(0L, -1L)
+        for (timeout <- timeouts)
+          assertNull(queue.poll(timeout, NANOSECONDS))
+
+        val noop: Runnable = () => ()
+        val delayed = p.schedule(noop, 1L, DAYS)
+        assertSame(delayed, queue.peek())
+        for (timeout <- timeouts) {
+          assertNull(queue.poll(timeout, NANOSECONDS))
+          assertSame(delayed, queue.peek())
+          val ready = p.schedule(noop, 0L, NANOSECONDS)
+          assertSame(ready, queue.poll(timeout, NANOSECONDS))
+          assertSame(delayed, queue.peek())
+        }
+        null
+      } finally {
+        p.shutdownNow()
+      }
+    })
+
+    // Bound the test even if timed poll unexpectedly blocks.
+    val thread = newStartedThread(check)
+    try {
+      check.get(LONG_DELAY_MS, MILLISECONDS)
+    } finally {
+      check.cancel(true)
+      awaitTermination(thread)
+    }
+  }
+
   /** remove(task) removes queued task, and fails to remove active task
    */
   @throws[InterruptedException]
