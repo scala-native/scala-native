@@ -42,9 +42,9 @@ private[niocharset] object UTF_8
     }
 
     def decodeLoop(in: ByteBuffer, out: CharBuffer): CoderResult = {
-      // Use indexed get for pointer-backed buffers so it accounts for slice offsets.
       val inPtr =
-        if (in.hasArray() && in.arrayOffset() < in.array().size)
+        if (in.hasPointer()) in.pointer()
+        else if (in.hasArray() && in.arrayOffset() < in.array().size)
           in.array().at(in.arrayOffset())
         else null
       val inStart = in.position()
@@ -135,12 +135,8 @@ private[niocharset] object UTF_8
               else {
                 val codePoint =
                   ((first & 0x7) << 18) | (suffix << 6) | (fourth & 0x3f)
-                val offsetCodePoint = codePoint - 0x10000
-                writeChar(outPos, ((offsetCodePoint >> 10) | 0xd800).toChar)
-                writeChar(
-                  outPos + 1,
-                  ((offsetCodePoint & 0x3ff) | 0xdc00).toChar
-                )
+                writeChar(outPos, highSurrogate(codePoint))
+                writeChar(outPos + 1, lowSurrogate(codePoint))
                 loop(inPos + 4, outPos + 2)
               }
             }
@@ -152,13 +148,9 @@ private[niocharset] object UTF_8
       // Check once per decodeLoop call. Short ASCII runs between multibyte
       // sequences would otherwise pay the setup cost on every run.
       val copied =
-        if (inPtr != null && outArray != null && limit >= 4 &&
-            ((inPtr(inStart) | inPtr(inStart + 1) |
-              inPtr(inStart + 2) | inPtr(inStart + 3)) >= 0)) {
+        if (inPtr != null && outArray != null && limit > 0)
           decodeAscii(inPtr + inStart, outArray.at(outStart), limit)
-        } else {
-          0
-        }
+        else 0
       loop(inStart + copied, outStart + copied)
     }
 

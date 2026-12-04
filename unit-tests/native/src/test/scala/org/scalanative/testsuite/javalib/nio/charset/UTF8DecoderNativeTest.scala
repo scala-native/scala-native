@@ -25,6 +25,7 @@ class UTF8DecoderNativeTest {
     val input = buffer.slice()
 
     assertTrue(input.hasPointer())
+    assertEquals(ptr + prefix.length, input.pointer())
     assertEquals(expected, UTF_8.newDecoder().decode(input).toString())
     assertEquals(input.limit(), input.position())
   }
