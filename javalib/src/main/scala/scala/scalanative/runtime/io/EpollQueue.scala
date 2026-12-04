@@ -37,6 +37,8 @@ private[io] final class EpollQueue extends EventQueue {
 
   private[io] def internalHandles: List[Int] = epfd :: wake.handles
 
+  private[scalanative] def readinessHandle: Int = epfd
+
   protected def arm(fd: Int, current: HandleState, next: HandleState): Boolean =
     if (!next.isArmed) {
       if (current.inKernel) ctl(EPOLL_CTL_DEL, fd, 0, generation = 0)

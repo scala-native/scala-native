@@ -104,6 +104,14 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   final def isClosed: Boolean = closed
 
+  /** A descriptor that polls readable while this queue has events to report or
+   *  a wakeup pending, so a waiter can park on its readiness (for example on an
+   *  [[scala.scalanative.runtime.IOPoller]]) and then call [[poll]] with a zero
+   *  timeout. `-1` when the backend has none (`poll(2)`). Valid until
+   *  [[close]].
+   */
+  private[scalanative] def readinessHandle: Int
+
   /** Kernel descriptors owned by this queue, for tests. */
   private[io] def internalHandles: List[Int]
 
