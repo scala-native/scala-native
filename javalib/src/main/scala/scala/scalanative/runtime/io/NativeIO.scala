@@ -104,7 +104,7 @@ private[io] object NonBlocking {
 /** Wakes a blocked wait: eventfd on Linux, a pipe elsewhere; non-blocking and
  *  close-on-exec.
  */
-private[io] final class Wakeup {
+private[scalanative] final class Wakeup {
   import NativeIO._
 
   val (readFd, writeFd) =
