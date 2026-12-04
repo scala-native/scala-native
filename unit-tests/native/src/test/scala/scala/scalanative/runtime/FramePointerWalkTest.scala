@@ -104,8 +104,17 @@ object FramePointerWalkTest {
         if (walked.size == expected.size + 1) walked.init else walked
       } else walked
 
+    // Both stop at MaxFrames, but the frames libunwind dropped above count
+    // towards its limit
+    val (left, right) =
+      if (walked.size < StackTrace.MaxFrames) (compared, expected)
+      else {
+        val common = math.min(walked.size, expected.size)
+        (walked.take(common), expected.take(common))
+      }
+
     def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")
-    if (compared != expected && failure == null)
+    if (left != right && failure == null)
       failure =
         s"frame pointers: ${show(walked)}\nlibunwind:      ${show(expected)}"
   }
