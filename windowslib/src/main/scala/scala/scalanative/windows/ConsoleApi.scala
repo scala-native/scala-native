@@ -10,6 +10,14 @@ object ConsoleApi {
   def SetStdHandle(stdHandle: DWord, handle: Handle): Boolean = extern
   def GetConsoleMode(consoleHandle: Handle, mode: Ptr[DWord]): Boolean = extern
   def SetConsoleMode(consoleHandle: Handle, mode: DWord): Boolean = extern
+  // Blocks while the console is paused, e.g. by a mouse selection
+  @blocking def WriteConsoleW(
+      consoleOutput: Handle,
+      buffer: Ptr[CChar16],
+      numberOfCharsToWrite: DWord,
+      numberOfCharsWritten: Ptr[DWord],
+      reserved: Ptr[Byte]
+  ): Boolean = extern
 
   @name("scalanative_std_input_handle")
   final def STD_INPUT_HANDLE: DWord = extern
