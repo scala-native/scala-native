@@ -1,7 +1,7 @@
 #ifdef SCALANATIVE_FRAME_POINTERS
 
-#if !defined(__aarch64__) && !defined(__x86_64__)
-#error "Frame pointer walk supports aarch64 and x86_64 only"
+#if !defined(__aarch64__)
+#error "Frame pointer walk supports aarch64 only"
 #endif
 
 #include <stddef.h>
@@ -13,8 +13,7 @@
 /*
  * Stack trace capture by walking frame pointers, where generated code and the
  * runtime keep them (Config.keepsFramePointers). A frame record is the saved
- * frame pointer of the caller followed by the return address, on aarch64 and
- * x86_64 alike.
+ * frame pointer of the caller followed by the return address.
  *
  * The walk reads only the running stack: it starts at its own frame on the
  * stack in ThreadInfo, which describes the coroutine stack on a virtual
@@ -35,16 +34,12 @@
 static SN_ThreadLocal uintptr_t frames[MAX_FRAMES];
 
 static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {
-#if defined(__aarch64__)
     // Return addresses can be signed, by distribution builds of glibc or by
     // libsystem on recent macOS. xpaclri is a hint, a no-op on cores without
     // pointer authentication.
     register uintptr_t x30 __asm__("x30") = pc;
     __asm__("hint #7" : "+r"(x30)); // xpaclri
     return x30;
-#else
-    return pc;
-#endif
 }
 
 /* Stores the return addresses of the frames above the caller of this
