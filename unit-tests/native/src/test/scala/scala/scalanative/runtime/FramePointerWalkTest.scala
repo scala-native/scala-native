@@ -9,12 +9,6 @@ import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
-@extern
-object FramePointerWalkTestFFI {
-  @name("scalanative_frame_pointer_walk")
-  def walk(out: Ptr[Ptr[Long]]): CInt = extern
-}
-
 /** Stack traces are captured by walking frame pointers where they are kept
  *  (StackTrace.currentRawStackTrace), and otherwise with libunwind. Both have
  *  to find the same frames.
@@ -80,7 +74,7 @@ object FramePointerWalkTest {
   @noinline private def check(): Unit = {
     if (!LinktimeInfo.keepsFramePointers) return
     val out = stackalloc[Ptr[Long]]()
-    val walkedCount = FramePointerWalkTestFFI.walk(out)
+    val walkedCount = StackTrace.framePointers.walk(toRawPtr(out))
     if (walkedCount < 0) return // libunwind is used then
     val stored = !out
     val walked = Seq.tabulate(walkedCount)(i => stored(i))
@@ -93,7 +87,7 @@ object FramePointerWalkTest {
     unwind.init_local(cursor, context)
     val unwound = Seq.newBuilder[Long]
     var frames = 0
-    while (unwind.step(cursor) > 0 && frames < 1024) {
+    while (unwind.step(cursor) > 0 && frames < StackTrace.MaxFrames) {
       frames += 1
       if (unwind.get_reg(cursor, unwind.UNW_REG_IP, toRawPtr(ip)) == 0)
         unwound += (!ip).toLong

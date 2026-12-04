@@ -127,8 +127,10 @@ private[scalanative] object LLVM {
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
     // framePointerWalk.c walks frame pointers where generated code keeps
     // them, so every runtime frame between two Scala frames needs one too.
+    // Sanitizers need them too.
     val framePointerFlags =
-      if (config.keepsFramePointers) Seq("-fno-omit-frame-pointer")
+      if (config.keepsFramePointers || config.compilerConfig.sanitizer.nonEmpty)
+        Seq("-fno-omit-frame-pointer")
       else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
@@ -528,7 +530,7 @@ private[scalanative] object LLVM {
   private def sanitizer(implicit config: Config): Seq[String] =
     config.compilerConfig.sanitizer match {
       case Some(sanitizer) =>
-        Seq(s"-fsanitize=${sanitizer.name}", "-fno-omit-frame-pointer")
+        Seq(s"-fsanitize=${sanitizer.name}")
       case _ => Seq.empty
     }
 

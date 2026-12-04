@@ -39,10 +39,11 @@ private[runtime] object StackTrace {
 
   private[runtime] type InstructionPointer = Long
 
-  // JVM limit stack trace to 1024 entries
-  private final val MaxFrames = 1024
+  // JVM limit stack trace to 1024 entries, so does MAX_FRAMES in
+  // framePointerWalk.c
+  private[runtime] final val MaxFrames = 1024
 
-  @extern private object framePointers {
+  @extern private[runtime] object framePointers {
 
     /** framePointerWalk.c: the number of return addresses above the caller
      *  stored in a buffer of the current thread, or -1 when frame records
@@ -62,13 +63,6 @@ private[runtime] object StackTrace {
       : scala.Array[InstructionPointer] = {
     def emptyStackTrace = scala.Array.emptyLongArray
 
-    val thread = NativeThread.currentNativeThread
-    if (null eq thread)
-      return emptyStackTrace
-
-    if (thread.isFillingStackTrace)
-      return emptyStackTrace
-
     if (LinktimeInfo.asanEnabled)
       return emptyStackTrace
 
@@ -85,6 +79,14 @@ private[runtime] object StackTrace {
       }
     }
 
+    val thread = NativeThread.currentNativeThread
+    if (null eq thread)
+      return emptyStackTrace
+
+    // libunwind might throw while filling the stack trace
+    if (thread.isFillingStackTrace)
+      return emptyStackTrace
+
     implicit val tlContext: Context = ThreadLocalContext.get()
     val context = tlContext.unwindContext
     if (unwind.get_context(context) < 0)
@@ -97,6 +99,7 @@ private[runtime] object StackTrace {
     try {
       thread.isFillingStackTrace = true
 
+      // Grown by hand: ArrayBuilder.ofLong += boxes every address
       var buffer = new scala.Array[Long](32)
       var count = 0
       var frames = 0
@@ -185,7 +188,7 @@ private[runtime] object StackTrace {
         return emptyStackTrace
       // JVM limit stack trace to 1024 entries
       var frames = 0
-      while (unwind.step(cursor) > 0 && frames < 1024) {
+      while (unwind.step(cursor) > 0 && frames < MaxFrames) {
         frames += 1
         if (unwind.get_reg(cursor, unwind.UNW_REG_IP, ip) == 0) {
           val addr =

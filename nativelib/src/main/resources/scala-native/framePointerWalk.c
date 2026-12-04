@@ -26,10 +26,12 @@
  * up, and the caller uses libunwind.
  */
 
-// The JVM keeps at most 1024 frames too.
+// The JVM keeps at most 1024 frames too, see StackTrace.MaxFrames.
 #define MAX_FRAMES 1024
 
-// Memory from stackalloc in Scala would be zeroed first.
+/* Walked into a buffer of the thread and copied to an array of the exact
+ * size: a Scala stackalloc of this size would be zeroed on every call, and
+ * counting the frames first doubles the walk. */
 static SN_ThreadLocal uintptr_t frames[MAX_FRAMES];
 
 static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {
@@ -51,8 +53,7 @@ static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {
  * Never inlined: the record it skips first is its own. */
 __attribute__((noinline)) int scalanative_frame_pointer_walk(uintptr_t **out) {
     uintptr_t *record = __builtin_frame_address(0);
-    if (currentThreadInfo.stackBottom == NULL ||
-        !isOnThreadStack(&currentThreadInfo, record))
+    if (!isOnThreadStack(&currentThreadInfo, record))
         return -1;
     uintptr_t bottom = (uintptr_t)currentThreadInfo.stackBottom;
 
