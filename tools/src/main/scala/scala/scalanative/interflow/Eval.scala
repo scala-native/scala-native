@@ -164,6 +164,7 @@ private[interflow] trait Eval { self: Interflow =>
                 .map { defn =>
                   (defn.ty, nir.Val.Global(defn.name, nir.Type.Ptr))
                 }
+                .orElse(duplicateInProgress(name, argtys))
                 .getOrElse {
                   visitRoot(name)
                   (sig, emeth)

@@ -139,6 +139,36 @@ private[interflow] trait Visit { self: Interflow =>
     }
   }
 
+  /** A recursive call from a duplicate that is being visited targets that
+   *  duplicate instead of the original method, so the specialization is not
+   *  lost below the first level of the recursion. The result type of the
+   *  duplicate is not known yet, the one of the original method is used.
+   */
+  def duplicateInProgress(
+      name: nir.Global.Member,
+      argtys: Seq[nir.Type]
+  ): Option[(nir.Type.Function, nir.Val)] = mode match {
+    case build.Mode.ReleaseFull =>
+      val origname = originalName(name)
+      val dup = duplicateName(name, argtys)
+      def takesUnboxedArgs =
+        argumentTypes(dup).zip(argumentTypes(origname)).exists {
+          case (argty, origty) => unboxedArgClass(argty, origty).isDefined
+        }
+      if (dup.sig.isDuplicate && hasStarted(dup) && !isDone(dup) &&
+          !isDenylisted(dup) && !takesUnboxedArgs) {
+        val nir.Type.Function(_, retty) = getOriginal(origname).ty
+        Some(
+          (
+            nir.Type.Function(argumentTypes(dup), retty),
+            nir.Val.Global(dup, nir.Type.Ptr)
+          )
+        )
+      } else None
+    case _ =>
+      None
+  }
+
   def visitLoop()(implicit ec: ExecutionContext): Future[Unit] = {
     def visit(name: nir.Global.Member): Unit = {
       if (!isDone(name)) {
