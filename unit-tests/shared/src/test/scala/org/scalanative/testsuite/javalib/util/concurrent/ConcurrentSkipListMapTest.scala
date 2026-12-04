@@ -431,6 +431,39 @@ class ConcurrentSkipListMapTest extends JSR166Test {
     assertFalse(map.containsKey(storedKey))
   }
 
+  @Test def testMergeRemappingOrderAndNullRemoval(): Unit = {
+    val map = new ConcurrentSkipListMap[Item, Item]()
+    val key = new Item(1)
+    // Equal values are distinct references: remapping must preserve identity.
+    val initial = new Item(2)
+    val supplied = new Item(2)
+    val replacement = new Item(2)
+
+    val notCalled: BiFunction[Item, Item, Item] = (_, _) =>
+      throw new AssertionError("merge called the remapper for an absent key")
+    assertSame(initial, map.merge(key, initial, notCalled))
+    assertSame(initial, map.get(key))
+
+    val replace: BiFunction[Item, Item, Item] = (oldValue, newValue) => {
+      assertSame(initial, oldValue)
+      assertSame(supplied, newValue)
+      replacement
+    }
+    assertSame(replacement, map.merge(key, supplied, replace))
+    assertSame(replacement, map.get(key))
+
+    var removalInvoked = false
+    val remove: BiFunction[Item, Item, Item] = (oldValue, newValue) => {
+      assertSame(replacement, oldValue)
+      assertSame(supplied, newValue)
+      removalInvoked = true
+      null
+    }
+    assertNull(map.merge(key, supplied, remove))
+    assertTrue(removalInvoked)
+    assertFalse(map.containsKey(key))
+  }
+
   /** replace fails when the given key is not present
    */
   @Test def testReplace(): Unit = {
