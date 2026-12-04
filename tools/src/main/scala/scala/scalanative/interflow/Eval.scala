@@ -378,6 +378,19 @@ private[interflow] trait Eval { self: Interflow =>
         val obj = eval(rawObj)
         def fallback =
           delay(nir.Op.Is(refty, obj))
+        // No instance of the static type of the value, or of its subclasses,
+        // is an instance of the tested type: classes have a single parent,
+        // so an unrelated class never matches, and a trait matches only if
+        // it is implemented by the class or one of its subclasses.
+        def neverIs(scope: ScopeInfo, ty: nir.Type.RefKind): Boolean =
+          (scope, ty) match {
+            case (cls: Class, ScopeRef(target: Class)) =>
+              !target.is(cls)
+            case (cls: Class, ScopeRef(target: Trait)) =>
+              cls.subclasses.isEmpty
+            case _ =>
+              false
+          }
         def objNotNull =
           delay(nir.Op.Comp(nir.Comp.Ine, nir.Rt.Object, obj, nir.Val.Null))
         val objty = obj match {
@@ -396,7 +409,7 @@ private[interflow] trait Eval { self: Interflow =>
               } else {
                 objNotNull
               }
-            } else if (scoperef.isExact) {
+            } else if (scoperef.isExact || neverIs(scope, refty)) {
               nir.Val.False
             } else {
               fallback
