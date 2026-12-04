@@ -493,17 +493,25 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     abort();
 }
 
-/* Entry to a cleanup landing pad: the raise goes on, keep the wrapper. */
+/* Entry to a cleanup landing pad. Only the wrapper embedded in the exception
+ * is kept for the resume: a native or fallback one would leak or be reused if
+ * the finalizer throws, so it is released and the rethrow raises anew. */
 Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
-    return enterLandingPad(unwindException, false);
+    ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
+    bool embedded =
+        !wrapper->nativeAllocated && wrapper != &fallbackExceptionWrapper;
+    return enterLandingPad(unwindException, !embedded);
 }
 
-/* Ends a cleanup landing pad. A null header means a local throw, never raised.
- * An abandoned cleanup leaves the wrapper in flight; later throws of the same
- * object then use a native wrapper. */
+/* Ends a cleanup landing pad: resumes the raise if it still holds the embedded
+ * wrapper, otherwise throws anew (local throw, or wrapper released on entry).
+ * The header may be dangling: it is only compared, never read.
+ * An abandoned cleanup leaves the embedded wrapper in flight; later throws of
+ * the same object then use a native wrapper. */
 __attribute__((noreturn)) void
 scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException) {
-    if (unwindException == NULL)
+    ExceptionWrapper *embedded = scalanative_Throwable_exceptionWrapper(obj);
+    if (embedded == NULL || unwindException != &embedded->unwindException)
         scalanative_throw(obj);
     // Keep the exception visible to the GC while unwinding
     volatile Exception keepAlive = obj;

@@ -168,6 +168,29 @@ class TryFinallyTest {
     }
   }
 
+  // The inner throw of `e` needs a native wrapper, the outer raise holds its own
+  @Test def sameInstanceThrownFromItsFinalizer(): Unit = {
+    val e = new IllegalStateException("nested")
+    for (replace <- Seq(false, true, true, false)) {
+      var inner = 0
+      try
+        rethrowThroughFinally(
+          e,
+          () =>
+            try
+              rethrowThroughFinally(
+                e,
+                () => if (replace) fails("replaced"),
+                depth = 2
+              )
+            catch { case _: IllegalStateException => inner += 1 },
+          depth = 2
+        )
+      catch { case c: IllegalStateException => assertSame(e, c) }
+      assertEquals(2, inner)
+    }
+  }
+
   @Test def finallyCatchesInsideFinalizer(): Unit = {
     val log = new java.lang.StringBuilder
     try

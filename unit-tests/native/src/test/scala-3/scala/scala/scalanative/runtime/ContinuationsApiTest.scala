@@ -217,6 +217,29 @@ abstract class ContinuationsApiTest:
       catch case EscapesBoundary => ()
     }
 
+  @Test def finallyRunsWhenThrowableEscapesResume(): Unit =
+    if supported then {
+      case object Escapes extends ControlThrowable
+      var finallies = 0
+      @noinline def throwThrough(depth: Int): Unit =
+        if depth == 0 then throw Escapes
+        else
+          try throwThrough(depth - 1)
+          finally finallies += 1
+
+      var resume: () => Unit = null
+      boundary[Unit] {
+        suspend[Unit] { k => resume = k }
+        throwThrough(3)
+      }
+      assertNotNull(resume)
+      try
+        resume()
+        fail("Expected Escapes to propagate from resume")
+      catch case Escapes => ()
+      assertEquals(3, finallies)
+    }
+
   @Test def resumePreservesLocalsAcrossSuspendResume(): Unit = {
     var clobberSink: Int = 0
 
