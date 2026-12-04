@@ -6,7 +6,10 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{BeforeClass, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -159,7 +162,19 @@ class SocketChannelVirtualThreadTest {
   /* The same race while other VTs keep the poller busy with ping-pong
    * traffic, so registration often contends with the poller's own lock.
    */
-  @Test def closeRacingWithVirtualReadUnderLoad(): Unit = withServer { server =>
+  @Test def closeRacingWithVirtualReadUnderLoad(): Unit = {
+    /* On CI the JDK on Windows leaves a parked reader blocked after close
+     * when other VTs keep its poller busy (it hung at iteration 40 and 56);
+     * the unloaded race above passes there. Native runs everywhere.
+     */
+    assumeFalse(
+      "the JDK on Windows misses this wakeup under load",
+      Platform.executingInJVM && Platform.isWindows
+    )
+    closeRacingUnderLoad()
+  }
+
+  private def closeRacingUnderLoad(): Unit = withServer { server =>
     val stop = new java.util.concurrent.atomic.AtomicBoolean()
     val pairs = (0 until 8).map(_ => connectedPair(server))
     val noise = pairs.map {
