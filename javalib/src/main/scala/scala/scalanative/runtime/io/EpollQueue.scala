@@ -28,7 +28,7 @@ private[io] final class EpollQueue extends EventQueue {
     catch { case t: Throwable => closeQuietly(epfd); throw t }
 
   locally {
-    val err = ctl(EPOLL_CTL_ADD, wake.readFd, EPOLLIN)
+    val err = ctl(EPOLL_CTL_ADD, wake.readFd, EPOLLIN, generation = 0)
     if (err != 0) {
       releaseKernel()
       throw ioException("epoll_ctl", err)
@@ -39,17 +39,18 @@ private[io] final class EpollQueue extends EventQueue {
 
   protected def arm(fd: Int, current: HandleState, next: HandleState): Boolean =
     if (!next.isArmed) {
-      if (current.inKernel) ctl(EPOLL_CTL_DEL, fd, 0)
+      if (current.inKernel) ctl(EPOLL_CTL_DEL, fd, 0, generation = 0)
       false
     } else {
       val events = epollEvents(next)
+      val gen = next.generation
       val op = if (current.inKernel) EPOLL_CTL_MOD else EPOLL_CTL_ADD
-      val err = ctl(op, fd, events) match {
+      val err = ctl(op, fd, events, gen) match {
         // The kernel dropped a closed descriptor, or still has a duplicate.
         case e if e == ENOENT && current.inKernel =>
-          ctl(EPOLL_CTL_ADD, fd, events)
+          ctl(EPOLL_CTL_ADD, fd, events, gen)
         case e if e == EEXIST && !current.inKernel =>
-          ctl(EPOLL_CTL_MOD, fd, events)
+          ctl(EPOLL_CTL_MOD, fd, events, gen)
         case e => e
       }
       if (err != 0) throw ioException("epoll_ctl", err)
@@ -74,7 +75,8 @@ private[io] final class EpollQueue extends EventQueue {
             wakeConsumed()
             collect(i + 1, written)
           } else {
-            val emitted = emit(events, written, ev.fd, eventFlags(ev.events))
+            val emitted =
+              emit(events, written, ev.fd, ev.generation, eventFlags(ev.events))
             collect(i + 1, if (emitted) written + 1 else written)
           }
         }
@@ -89,10 +91,11 @@ private[io] final class EpollQueue extends EventQueue {
     wake.close()
   }
 
-  /** Returns 0 or errno. */
-  private def ctl(op: Int, fd: Int, events: Int): Int = {
+  /** Returns 0 or errno. The event data carries the fd and arm generation. */
+  private def ctl(op: Int, fd: Int, events: Int, generation: Int): Int = {
     val ev = stackalloc[Byte](EventSize.toUSize)
-    scalanative_epoll_event_set(ev, 0, events.toUInt, fd.toULong)
+    val data = (generation.toLong << 32) | (fd.toLong & 0xffffffffL)
+    scalanative_epoll_event_set(ev, 0, events.toUInt, data.toULong)
     if (epoll_ctl(epfd, op, fd, ev) == 0) 0 else errno
   }
 }
@@ -101,13 +104,16 @@ private object EpollQueue {
   import EventQueue._
   import NativeIO._
 
-  /** Out-parameters of `scalanative_epoll_event_get`: events, data (the fd). */
+  /** Out-parameters of `scalanative_epoll_event_get`: events and data (arm
+   *  generation in the high half, fd in the low half).
+   */
   type EpollEvent = CStruct2[UInt, ULong]
 
   implicit final class EpollEventOps(private val p: Ptr[EpollEvent])
       extends AnyVal {
     def events: Int = p._1.toInt
     def fd: Int = p._2.toInt
+    def generation: Int = (p._2.toLong >>> 32).toInt
   }
 
   def epollEvents(state: HandleState): Int =
