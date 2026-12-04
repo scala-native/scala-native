@@ -35,7 +35,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     val arch =
       codegen.meta.buildConfig.compilerConfig.configuredOrDetectedTriple.arch
     Seq(Arch.arm, Arch.armeb, Arch.thumb, Arch.thumbeb).contains(arch) &&
-      !codegen.meta.platform.targetsApple
+      !codegen.meta.buildConfig.targetsApple
   }
 
   override def supportsCleanupLandingPads: Boolean =
