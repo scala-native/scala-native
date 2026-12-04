@@ -1081,7 +1081,8 @@ class ForkJoinPool private (
       },
       bounds = {
         val p = parallelism
-        val maxSpares = maximumPoolSize.min(MAX_CAP) - p
+        // Clip the spare count, not the maximum: parallelism can change.
+        val maxSpares = (maximumPoolSize - p).min(MAX_CAP)
         val minAvail = minimumRunnable.max(0).min(MAX_CAP)
         val corep = corePoolSize.max(p).min(MAX_CAP)
         (minAvail & SMASK).toLong |
