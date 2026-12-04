@@ -39,7 +39,8 @@ class SocketChannelAsyncCloseTest {
     Thread.sleep(SettleMillis * 3)
     assertFalse(writer.done)
     a.close()
-    writer.assertFailedWith(classOf[AsynchronousCloseException])
+    // The JDK may finish the blocked write short and fail the next one.
+    writer.assertFailedWith(classOf[ClosedChannelException])
   }
 
   @Test def closeWakesBlockedAccept(): Unit = withServer { server =>
@@ -141,7 +142,8 @@ class SocketChannelAsyncCloseTest {
     Thread.sleep(SettleMillis * 3)
     reader.thread.interrupt()
     reader.assertFailedWith(classOf[ClosedByInterruptException])
-    writer.assertFailedWith(classOf[AsynchronousCloseException])
+    // As in closeWakesBlockedWrite, the JDK may fail the next write instead.
+    writer.assertFailedWith(classOf[ClosedChannelException])
     assertFalse(
       writer.failure.isInstanceOf[ClosedByInterruptException]
     )
