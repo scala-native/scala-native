@@ -118,7 +118,7 @@ object ScheduledThreadPoolExecutor {
         val i = t.heapIndex
         // Sanity check; x could conceivably be a
         // ScheduledFutureTask from some other pool.
-        if (i >= 0 && i < _size && (queue(i) == x)) i
+        if (i >= 0 && i < _size && (queue(i) eq t)) i
         else -1
       case _ =>
         var i = 0
