@@ -32,9 +32,7 @@ class BlockingExternGCTest {
       val timeout = stackalloc[timeval]()
       timeout.tv_sec = 10.toSize
       entering.countDown()
-      // Boehm stops the world with signals on Linux, which interrupt select
-      // with EINTR (it is never restarted). Linux updates the timeout to the
-      // remaining time, so retrying keeps the original deadline.
+      // Boehm's stop-the-world signals interrupt select with EINTR on Linux.
       var res = -1
       while ({
         res = select.select(readFd + 1, readSet, null, null, timeout)
