@@ -679,6 +679,46 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     }
   }
 
+  @Test def testContainsUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val stored = new java.lang.Integer(7)
+    q.addLast(stored)
+
+    assertFalse(q.contains(new java.lang.Long(7L)))
+    assertTrue(q.contains(new java.lang.Integer(7)))
+    assertSame(stored, q.peekFirst())
+  }
+
+  @Test def testRemoveFirstOccurrenceUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val differentType = new java.lang.Long(7L)
+    val first = new java.lang.Integer(7)
+    val second = new java.lang.Integer(7)
+    q.addLast(differentType)
+    q.addLast(first)
+    q.addLast(second)
+
+    assertTrue(q.removeFirstOccurrence(new java.lang.Integer(7)))
+    assertSame(differentType, q.pollFirst())
+    assertSame(second, q.pollFirst())
+    assertNull(q.pollFirst())
+  }
+
+  @Test def testRemoveLastOccurrenceUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val first = new java.lang.Integer(7)
+    val second = new java.lang.Integer(7)
+    val differentType = new java.lang.Long(7L)
+    q.addLast(first)
+    q.addLast(second)
+    q.addLast(differentType)
+
+    assertTrue(q.removeLastOccurrence(new java.lang.Integer(7)))
+    assertSame(first, q.pollFirst())
+    assertSame(differentType, q.pollFirst())
+    assertNull(q.pollFirst())
+  }
+
   /** clear() removes all elements
    */
   @Test def testClear(): Unit = {
