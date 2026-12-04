@@ -1,13 +1,8 @@
 package scala.scalanative.runtime.io
 
-import scala.scalanative.libc.stdatomic.atomic_thread_fence
-import scala.scalanative.libc.stdatomic.memory_order.{
-  memory_order_acquire, memory_order_release
-}
-
-/** State of one handle packed in an `Int`, so the polling thread can read it
- *  without the lock: registered, in the kernel (or poll set), interest, mode
- *  and an arm generation that tells events of an older arm apart.
+/** State of one handle packed in an `Int`: registered, in the kernel (or poll
+ *  set), interest, mode and an arm generation that tells events of an older arm
+ *  apart.
  */
 private[io] final class HandleState(val bits: Int) extends AnyVal {
   import HandleState._
@@ -52,9 +47,7 @@ private[io] object HandleState {
   val Unknown: HandleState = new HandleState(0)
 }
 
-/** Token and state per fd. Written under the queue lock, read by `poll` without
- *  it; grows by replacement.
- */
+/** Token and state per fd, guarded by the queue lock; grows by replacement. */
 private[io] final class HandleTable private (
     tokens: Array[Long],
     states: Array[Int]
@@ -68,18 +61,8 @@ private[io] final class HandleTable private (
 
   def token(fd: Int): Long = tokens(fd)
 
-  /** The token of `fd` for a reader outside the lock that has just read its
-   *  state: pairs with the release in [[set]].
-   */
-  def tokenAfterState(fd: Int): Long = {
-    atomic_thread_fence(memory_order_acquire)
-    tokens(fd)
-  }
-
-  /** Token first: a reader that sees the new state sees its token. */
   def set(fd: Int, state: HandleState, token: Long): Unit = {
     tokens(fd) = token
-    atomic_thread_fence(memory_order_release)
     states(fd) = state.bits
   }
 
