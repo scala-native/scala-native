@@ -403,6 +403,35 @@ class PriorityBlockingQueueTest extends JSR166Test {
     }
   }
 
+  @Test def testLookupRejectsDifferentBoxedNumberType(): Unit = {
+    val q = new PriorityBlockingQueue[Integer]()
+    val stored = Integer.valueOf(7)
+    val query = java.lang.Long.valueOf(7L)
+    assertTrue(q.offer(stored))
+
+    val found = q.contains(query)
+    val removed = q.remove(query)
+    assertFalse(found)
+    assertFalse(removed)
+    assertEquals(1, q.size())
+    assertSame(stored, q.poll())
+    assertTrue(q.isEmpty())
+  }
+
+  @Test def testLookupAcceptsDistinctJavaEqualElement(): Unit = {
+    val q = new PriorityBlockingQueue[Item]()
+    val stored = new Item(7)
+    val query = new Item(7)
+    assertNotSame(stored, query)
+    assertTrue(query.equals(stored))
+    assertTrue(q.offer(stored))
+
+    assertTrue(q.contains(query))
+    assertSame(stored, q.peek())
+    assertTrue(q.remove(query))
+    assertTrue(q.isEmpty())
+  }
+
   @Test def testClear(): Unit = {
     val q =
       PriorityBlockingQueueTest.populatedQueue(SIZE)
