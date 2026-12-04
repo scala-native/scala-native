@@ -22,7 +22,7 @@ import scala.scalanative.posix.sys.uio.iovec
 import scala.scalanative.posix.sys.uioOps._
 import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.Intrinsics.castLongToRawPtr
-import scala.scalanative.runtime.fromRawPtr
+import scala.scalanative.runtime.{IOPoller, fromRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -39,7 +39,7 @@ import scala.scalanative.unsigned._
  *  ships NIR, not class files, so user code cannot compile against it.
  */
 object Net {
-  import NetFd.{NoDeadline, Read, Write}
+  import IOPoller.{NoDeadline, Read, Write}
 
   // ---------------------------------------------------------------------------
   // Protocol families (N6)
@@ -65,12 +65,7 @@ object Net {
     fd >= 0 && {
       try {
         setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0) && {
-          val lo =
-            if (mapped) InetAddress.getByAddress(Array[Byte](127, 0, 0, 1))
-            else
-              InetAddress.getByAddress(
-                Array.tabulate[Byte](16)(i => if (i == 15) 1 else 0)
-              )
+          val lo = loopback(ipv6 = !mapped)
           val sa = stackalloc[Byte](SockaddrSize)
           val len = encode(new InetSocketAddress(lo, 0), ipv6 = true, sa)
           socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) == 0
@@ -103,13 +98,13 @@ object Net {
    *  (Apple); elsewhere sends pass MSG_NOSIGNAL.
    */
   def configure(fd: Int): Unit = {
-    def add(get: Int, set: Int, flag: Int): Unit = {
-      val flags = fcntl.fcntl(fd, get, 0)
-      if (flags == -1 || fcntl.fcntl(fd, set, flags | flag) == -1)
-        throw socketException("fcntl", errno)
-    }
-    add(fcntl.F_GETFD, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
-    add(fcntl.F_GETFL, fcntl.F_SETFL, fcntl.O_NONBLOCK)
+    // FD_CLOEXEC is the only descriptor flag, so it can be set outright.
+    if (fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC) == -1)
+      throw socketException("fcntl", errno)
+    val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
+    if (flags == -1 ||
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
+      throw socketException("fcntl", errno)
     if (isApple) setIntOption(fd, socket.SOL_SOCKET, SO_NOSIGPIPE_APPLE, 1)
   }
 
@@ -144,15 +139,18 @@ object Net {
   /** Connecting to the wildcard address means the local host. */
   def connectTarget(isa: InetSocketAddress): InetSocketAddress =
     if (!isa.getAddress.isAnyLocalAddress()) isa
-    else {
-      val lo =
-        if (isa.getAddress.isInstanceOf[Inet6Address])
-          InetAddress.getByAddress(
-            Array.tabulate[Byte](16)(i => if (i == 15) 1 else 0)
-          )
-        else InetAddress.getByAddress(Array[Byte](127, 0, 0, 1))
-      new InetSocketAddress(lo, isa.getPort)
-    }
+    else
+      new InetSocketAddress(
+        loopback(isa.getAddress.isInstanceOf[Inet6Address]),
+        isa.getPort
+      )
+
+  private def loopback(ipv6: Boolean): InetAddress = {
+    val raw = new Array[Byte](if (ipv6) 16 else 4)
+    if (ipv6) raw(15) = 1
+    else { raw(0) = 127; raw(3) = 1 }
+    InetAddress.getByAddress(raw)
+  }
 
   final val SockaddrSize = 128 // >= sizeof(sockaddr_in6), aligned storage
 
@@ -167,34 +165,31 @@ object Net {
     // sin_port and sin6_port are at offset 2, in network byte order.
     sa(2) = (port >> 8).toByte
     sa(3) = port.toByte
-    val len =
-      if (!ipv6) {
-        if (raw.length != 4) throw new UnsupportedAddressTypeException()
-        setFamily(sa, socket.AF_INET, 16)
+    if (!ipv6) {
+      if (raw.length != 4) throw new UnsupportedAddressTypeException()
+      setFamily(sa, socket.AF_INET, 16)
+      var i = 0
+      while (i < 4) { sa(4 + i) = raw(i); i += 1 }
+      16
+    } else {
+      setFamily(sa, socket.AF_INET6, 28)
+      // sin6_flowinfo (4..7) stays 0; sin6_addr is at 8, sin6_scope_id at 24.
+      if (raw.length == 4) {
+        sa(18) = 0xff.toByte
+        sa(19) = 0xff.toByte
         var i = 0
-        while (i < 4) { sa(4 + i) = raw(i); i += 1 }
-        16
+        while (i < 4) { sa(20 + i) = raw(i); i += 1 }
       } else {
-        setFamily(sa, socket.AF_INET6, 28)
-        // sin6_flowinfo (4..7) stays 0; sin6_addr is at 8, sin6_scope_id at 24.
-        if (raw.length == 4) {
-          sa(18) = 0xff.toByte
-          sa(19) = 0xff.toByte
-          var i = 0
-          while (i < 4) { sa(20 + i) = raw(i); i += 1 }
-        } else {
-          var i = 0
-          while (i < 16) { sa(8 + i) = raw(i); i += 1 }
-          ia match {
-            case v6: Inet6Address if v6.getScopeId() > 0 =>
-              !(sa + 24).asInstanceOf[Ptr[CUnsignedInt]] =
-                v6.getScopeId().toUInt
-            case _ => ()
-          }
+        var i = 0
+        while (i < 16) { sa(8 + i) = raw(i); i += 1 }
+        ia match {
+          case v6: Inet6Address if v6.getScopeId() > 0 =>
+            !(sa + 24).asInstanceOf[Ptr[CUnsignedInt]] = v6.getScopeId().toUInt
+          case _ => ()
         }
-        28
       }
-    len
+      28
+    }
   }
 
   private def setFamily(sa: Ptr[Byte], family: Int, len: Int): Unit = {
@@ -210,13 +205,13 @@ object Net {
     val family = sa.asInstanceOf[Ptr[sockaddr]].sa_family.toInt
     val port = ((sa(2) & 0xff) << 8) | (sa(3) & 0xff)
     val ia =
-      if (family == socket.AF_INET) {
-        InetAddress.getByAddress(Array.tabulate[Byte](4)(i => sa(4 + i)))
-      } else if (family == socket.AF_INET6) {
-        val raw = Array.tabulate[Byte](16)(i => sa(8 + i))
-        val mapped = (0 until 10).forall(raw(_) == 0) &&
-          raw(10) == 0xff.toByte && raw(11) == 0xff.toByte
-        if (mapped) InetAddress.getByAddress(raw.drop(12))
+      if (family == socket.AF_INET) InetAddress.getByAddress(bytes(sa + 4, 4))
+      else if (family == socket.AF_INET6) {
+        val raw = bytes(sa + 8, 16)
+        var mapped = raw(10) == 0xff.toByte && raw(11) == 0xff.toByte
+        var i = 0
+        while (mapped && i < 10) { mapped = raw(i) == 0; i += 1 }
+        if (mapped) InetAddress.getByAddress(bytes(sa + 20, 4))
         else {
           val scope = (!(sa + 24).asInstanceOf[Ptr[CUnsignedInt]]).toInt
           if (scope != 0) Inet6Address.getByAddress(null, raw, scope)
@@ -226,22 +221,21 @@ object Net {
     new InetSocketAddress(ia, port)
   }
 
-  def localAddress(nfd: NetFd): InetSocketAddress =
-    nfd.use(fd => queryAddress(fd, local = true))
+  private def bytes(p: Ptr[Byte], n: Int): Array[Byte] = {
+    val a = new Array[Byte](n)
+    var i = 0
+    while (i < n) { a(i) = p(i); i += 1 }
+    a
+  }
 
-  def remoteAddress(nfd: NetFd): InetSocketAddress =
-    nfd.use(fd => queryAddress(fd, local = false))
+  def localAddress(nfd: NetFd): InetSocketAddress = nfd.use(localAddressOf)
 
-  private def queryAddress(fd: Int, local: Boolean): InetSocketAddress = {
+  private def localAddressOf(fd: Int): InetSocketAddress = {
     val sa = stackalloc[Byte](SockaddrSize)
     val len = stackalloc[socklen_t]()
     !len = SockaddrSize.toUInt
-    val p = sa.asInstanceOf[Ptr[sockaddr]]
-    val rc =
-      if (local) socket.getsockname(fd, p, len)
-      else socket.getpeername(fd, p, len)
-    if (rc != 0)
-      throw socketException(if (local) "getsockname" else "getpeername", errno)
+    if (socket.getsockname(fd, sa.asInstanceOf[Ptr[sockaddr]], len) != 0)
+      throw socketException("getsockname", errno)
     decode(sa)
   }
 
@@ -291,8 +285,7 @@ object Net {
     try {
       var done = connectOutcome(nfd.fd)
       while (!done && blocking) {
-        nfd.checkNotClosed()
-        nfd.await(Write, NoDeadline)
+        nfd.await(Write, NoDeadline) // throws once closed
         nfd.checkNotClosed()
         done = connectOutcome(nfd.fd)
       }
@@ -376,27 +369,46 @@ object Net {
   // ---------------------------------------------------------------------------
   // IO loops (N2)
 
+  /** [[attempt]]'s result when non-blocking and the call would block. */
+  private final val WouldBlock = -2L
+
+  /** Runs `op` on the fd until it returns a count (>= 0), retrying after
+   *  `EINTR`. After `EAGAIN` it waits for `events` in blocking mode and returns
+   *  [[WouldBlock]] otherwise. The caller holds a lease; `op` keeps its native
+   *  arguments in its own frame, which ends before any wait.
+   */
+  @inline private def attempt(nfd: NetFd, events: Int, blocking: Boolean)(
+      op: Int => Long
+  ): Long = {
+    var result = Long.MinValue
+    while (result == Long.MinValue) {
+      nfd.checkNotClosed()
+      val rc = op(nfd.fd)
+      if (rc >= 0) result = rc
+      else {
+        val err = errno
+        if (err == EAGAIN || err == EWOULDBLOCK) {
+          if (blocking) nfd.await(events, NoDeadline) else result = WouldBlock
+        } else if (err != EINTR) throw ioException(err)
+      }
+    }
+    result
+  }
+
+  /** A read result: -1 at end of stream, 0 when non-blocking and empty. */
+  private def readResult(rc: Long): Long =
+    if (rc == WouldBlock) 0L else if (rc == 0L) -1L else rc
+
   /** Reads into `buf`; `len > 0`. Returns the count, -1 at end of stream, or 0
    *  when non-blocking and nothing is available.
    */
   def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
-    try {
-      var result = Int.MinValue
-      while (result == Int.MinValue) {
-        nfd.checkNotClosed()
-        val rc = NonBlocking.recv(nfd.fd, buf, len.toUSize, 0).toInt
-        if (rc > 0) result = rc
-        else if (rc == 0) result = -1
-        else {
-          val err = errno
-          if (err == EAGAIN || err == EWOULDBLOCK) {
-            if (blocking) nfd.await(Read, NoDeadline) else result = 0
-          } else if (err != EINTR) throw ioException(err)
-        }
-      }
-      result
-    } finally nfd.release()
+    try
+      readResult(attempt(nfd, Read, blocking) { fd =>
+        NonBlocking.recv(fd, buf, len.toUSize, 0).toLong
+      }).toInt
+    finally nfd.release()
   }
 
   /** Scatter read into `count` (address, length) pairs with total length > 0.
@@ -410,22 +422,11 @@ object Net {
       blocking: Boolean
   ): Long = {
     nfd.acquire()
-    try {
-      var result = Long.MinValue
-      while (result == Long.MinValue) {
-        nfd.checkNotClosed()
-        val rc = readvOnce(nfd.fd, addrs, lens, count)
-        if (rc > 0) result = rc
-        else if (rc == 0) result = -1
-        else {
-          val err = errno
-          if (err == EAGAIN || err == EWOULDBLOCK) {
-            if (blocking) nfd.await(Read, NoDeadline) else result = 0
-          } else if (err != EINTR) throw ioException(err)
-        }
-      }
-      result
-    } finally nfd.release()
+    try
+      readResult(attempt(nfd, Read, blocking) { fd =>
+        readvOnce(fd, addrs, lens, count)
+      })
+    finally nfd.release()
   }
 
   private def readvOnce(
@@ -435,14 +436,30 @@ object Net {
       count: Int
   ): Long = {
     val iov = stackalloc[iovec](count)
-    var i = 0
+    fillIovecs(iov, addrs, lens, 0, 0, count)
+    NonBlocking.readv(fd, iov, count).toLong
+  }
+
+  /** Fills `iov` with the pairs from `first` on, skipping `skip` bytes of the
+   *  first one.
+   */
+  private def fillIovecs(
+      iov: Ptr[iovec],
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int
+  ): Unit = {
+    var i = first
+    var off = skip
     while (i < count) {
-      val v = iov + i
-      v.iov_base = fromRawPtr[Byte](castLongToRawPtr(addrs(i)))
-      v.iov_len = lens(i).toUSize
+      val v = iov + (i - first)
+      v.iov_base = fromRawPtr[Byte](castLongToRawPtr(addrs(i) + off))
+      v.iov_len = (lens(i) - off).toUSize
+      off = 0
       i += 1
     }
-    NonBlocking.readv(fd, iov, count).toLong
   }
 
   /** Writes from `buf`. Blocking mode writes all `len` bytes; non-blocking mode
@@ -450,40 +467,28 @@ object Net {
    */
   def write(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
-    try writeLoop(nfd, buf, len, blocking)
-    finally nfd.release()
-  }
-
-  /** The caller holds a lease. */
-  private def writeLoop(
-      nfd: NetFd,
-      buf: Ptr[Byte],
-      len: Int,
-      blocking: Boolean
-  ): Int = {
-    var written = 0
-    var stop = false
-    while (!stop && written < len) {
-      nfd.checkNotClosed()
-      val rc = NonBlocking
-        .send(nfd.fd, buf + written, (len - written).toUSize, sendFlags)
-        .toInt
-      if (rc >= 0) {
-        written += rc
-        if (!blocking) stop = true
-      } else {
-        val err = errno
-        if (err == EAGAIN || err == EWOULDBLOCK) {
-          if (blocking) nfd.await(Write, NoDeadline) else stop = true
-        } else if (err != EINTR) throw ioException(err)
+    try {
+      var written = 0
+      var stop = false
+      while (!stop && written < len) {
+        val from = buf + written
+        val n = (len - written).toUSize
+        val rc = attempt(nfd, Write, blocking) { fd =>
+          NonBlocking.send(fd, from, n, sendFlags).toLong
+        }
+        if (rc == WouldBlock) stop = true
+        else {
+          written += rc.toInt
+          if (!blocking) stop = true
+        }
       }
-    }
-    written
+      written
+    } finally nfd.release()
   }
 
-  /** Gather write: the pairs are sent in order, by one thread at a time (the
-   *  channel's write lock), so the byte stream is the same as a `writev`. Sends
-   *  carry MSG_NOSIGNAL, which `writev` cannot.
+  /** Gather write of `count` (address, length) pairs with one `sendmsg` per
+   *  attempt (it takes MSG_NOSIGNAL, which `writev` cannot). Same results as
+   *  [[write]].
    */
   def writev(
       nfd: NetFd,
@@ -495,17 +500,47 @@ object Net {
     nfd.acquire()
     try {
       var total = 0L
-      var i = 0
+      var i = 0 // first pair not fully written
+      var off = 0 // bytes of pair i already written
       var stop = false
       while (!stop && i < count) {
-        val ptr = fromRawPtr[Byte](castLongToRawPtr(addrs(i)))
-        val n = writeLoop(nfd, ptr, lens(i), blocking)
-        total += n
-        if (n < lens(i)) stop = true // non-blocking and full
-        i += 1
+        val first = i
+        val skip = off
+        val rc = attempt(nfd, Write, blocking) { fd =>
+          sendmsgOnce(fd, addrs, lens, first, skip, count)
+        }
+        if (rc == WouldBlock) stop = true
+        else {
+          total += rc
+          var left = rc
+          while (left > 0) {
+            val step = Math.min(left, (lens(i) - off).toLong).toInt
+            off += step
+            left -= step
+            if (off == lens(i)) { i += 1; off = 0 }
+          }
+          if (!blocking) stop = true
+        }
       }
       total
     } finally nfd.release()
+  }
+
+  private def sendmsgOnce(
+      fd: Int,
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int
+  ): Long = {
+    val n = count - first
+    val iov = stackalloc[iovec](n)
+    fillIovecs(iov, addrs, lens, first, skip, count)
+    val msg = stackalloc[socket.msghdr]()
+    msg.msg_iov = iov
+    msg.msg_iovlen = n
+    NonBlocking.sendmsg(fd, msg, sendFlags).toLong
   }
 
   // ---------------------------------------------------------------------------
@@ -564,6 +599,9 @@ object Net {
     def send(fd: CInt, buf: CVoidPtr, len: CSize, flags: CInt): CSSize =
       extern
     def readv(fd: CInt, iov: Ptr[iovec], iovcnt: CInt): CSSize = extern
+    @name("scalanative_sendmsg")
+    def sendmsg(fd: CInt, msg: Ptr[socket.msghdr], flags: CInt): CSSize =
+      extern
     def accept(fd: CInt, addr: Ptr[sockaddr], len: Ptr[socklen_t]): CInt =
       extern
     def connect(fd: CInt, addr: Ptr[sockaddr], len: socklen_t): CInt =
