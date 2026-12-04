@@ -7,34 +7,23 @@ trait SocketOptions {
 
 }
 
+/* Values from the Java SE "Constant Field Values" page: code compiled against
+ * the JDK inlines them, so they must match.
+ */
 object SocketOptions {
-
-  val IP_MULTICAST_IF: Int = 0
-
-  val IP_MULTICAST_IF2: Int = 1
-
-  val IP_MULTICAST_LOOP: Int = 2
-
-  val IP_TOS: Int = 3
-
-  val SO_BINDADDR: Int = 4
-
-  val SO_BROADCAST: Int = 5
-
-  val SO_KEEPALIVE: Int = 6
-
-  val SO_LINGER: Int = 7
-
-  val SO_OOBINLINE: Int = 8
-
-  val SO_RCVBUF: Int = 9
-
-  val SO_REUSEADDR: Int = 10
-
-  val SO_SNDBUF: Int = 11
-
-  val SO_TIMEOUT: Int = 12
-
-  val TCP_NODELAY: Int = 13
-
+  final val IP_MULTICAST_IF = 16
+  final val IP_MULTICAST_IF2 = 31
+  final val IP_MULTICAST_LOOP = 18
+  final val IP_TOS = 3
+  final val SO_BINDADDR = 15
+  final val SO_BROADCAST = 32
+  final val SO_KEEPALIVE = 8
+  final val SO_LINGER = 128
+  final val SO_OOBINLINE = 4099
+  final val SO_RCVBUF = 4098
+  final val SO_REUSEADDR = 4
+  final val SO_REUSEPORT = 14
+  final val SO_SNDBUF = 4097
+  final val SO_TIMEOUT = 4102
+  final val TCP_NODELAY = 1
 }
