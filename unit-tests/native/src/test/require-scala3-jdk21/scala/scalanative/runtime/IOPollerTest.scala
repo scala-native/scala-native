@@ -833,4 +833,122 @@ class IOPollerTest {
       )
     } finally { release(r, w); scheduler.shutdown() }
   }
+
+  // Cancellation (used by channel close) -------------------------------------
+
+  private def flag(): (AtomicBoolean, IOPoller.Cancellation) = {
+    val f = new AtomicBoolean()
+    (f, new IOPoller.Cancellation { def isCancelled: Boolean = f.get() })
+  }
+
+  @Test def cancelledBeforeParkReturnsFalse(): Unit = {
+    val (r, w) = pipe()
+    try {
+      val (f, c) = flag()
+      f.set(true)
+      assertFalse(
+        inVirtual(
+          currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+        )
+      )
+      assertFalse(
+        builtinPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+      )
+    } finally { release(r, w) }
+  }
+
+  @Test def cancelThenWakeupReleasesParkedVT(): Unit = {
+    val (r, w) = pipe()
+    try {
+      val (f, c) = flag()
+      val result = new CompletableFuture[java.lang.Boolean]()
+      Thread.ofVirtual().start { () =>
+        result.complete(
+          currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+        )
+      }
+      Thread.sleep(50)
+      assertFalse(result.isDone())
+      f.set(true)
+      builtinPoller().wakeup(r)
+      assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
+    } finally { release(r, w) }
+  }
+
+  /* The canceller may run between a waiter's own "not cancelled" check and
+   * its registration; flag-then-wakeup must still release it. Other VTs keep
+   * the poller's lock busy meanwhile.
+   */
+  @Test def cancelRacingWithParkNeverHangs(): Unit = {
+    // One waiter per fd and direction: each noise VT has its own socket.
+    val busy = (0 until 4).map { _ =>
+      val p = socketPair(); setNonBlocking(p._1); setNonBlocking(p._2); p
+    }
+    val stop = new AtomicBoolean()
+    val noise = busy.map {
+      case (b, _) =>
+        Thread.ofVirtual().start { () =>
+          while (!stop.get())
+            currentPoller().park(b, IOPoller.Write, deadlineIn(1))
+          ()
+        }
+    }
+    try {
+      for (i <- 0 until 2000) {
+        val (r, w) = pipe()
+        try {
+          val (f, c) = flag()
+          val started = new CountDownLatch(1)
+          val result = new CompletableFuture[java.lang.Boolean]()
+          Thread.ofVirtual().start { () =>
+            started.countDown()
+            result.complete(
+              currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+            )
+          }
+          started.await()
+          if ((i & 1) == 0) Thread.`yield`()
+          f.set(true)
+          builtinPoller().wakeup(r)
+          assertFalse(s"round $i", result.get(Bound, TimeUnit.MILLISECONDS))
+        } finally { release(r, w) }
+      }
+    } finally {
+      stop.set(true)
+      noise.foreach(_.join(Bound))
+      busy.foreach { case (a, b) => release(a, b) }
+    }
+  }
+
+  @Test def blockingWaitIsCancelledByCancelFd(): Unit = {
+    val (r, w) = pipe()
+    val (cr, cw) = pipe()
+    try {
+      setNonBlocking(cr)
+      val result = new CompletableFuture[java.lang.Boolean]()
+      val t = new Thread(() => {
+        result.complete(
+          IOWait.blockingWait(r, IOPoller.Read, IOPoller.NoDeadline, cr)
+        );
+        ()
+      })
+      t.setDaemon(true)
+      t.start()
+      Thread.sleep(50)
+      assertFalse(result.isDone())
+      writeByte(cw)
+      assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
+      // A ready fd still wins when the cancel fd is quiet.
+      drain(cr)
+      writeByte(w)
+      assertTrue(
+        IOWait.blockingWait(r, IOPoller.Read, deadlineIn(Bound), cr)
+      )
+    } finally { release(r, w); release(cr, cw) }
+  }
+
+  @Test def currentPollerIsNullOutsideVirtualThreads(): Unit = {
+    assertNull(IOWait.currentPoller())
+    assertNotNull(inVirtual(IOWait.currentPoller()))
+  }
 }
