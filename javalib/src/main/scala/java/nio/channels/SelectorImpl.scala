@@ -62,6 +62,8 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   private var nextSeq = 0
 
   private val wakeupPending = new AtomicBoolean(false)
+  // A selection is in progress (set before it applies the queued updates).
+  @volatile private var selecting = false
 
   // Owned by the selecting thread (under the selector monitor).
   private var events = new EventQueue.Events(InitialEvents)
@@ -127,6 +129,16 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
       }
     }
 
+  /** The channel's readiness mapping changed (a connect started): re-applies
+   *  `key`'s interest set, waking a selection in progress so it re-arms.
+   */
+  private[channels] def refreshInterest(key: SelectionKeyImpl): Unit =
+    if (key.isValid()) {
+      interestChanged(key)
+      // A selection that has not applied its updates yet sees this one.
+      if (selecting) wakeup()
+    }
+
   /** The channel of `key` is closing: removes its descriptor from the queue
    *  before the descriptor is released and its number reused. The key itself
    *  stays in the key set until the next selection deregisters it.
@@ -180,11 +192,14 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
     ensureOpen()
     publicSelected.synchronized {
       processCancelled()
-      applyUpdates()
-      val n = waitForEvents(timeoutNanos)
-      val count = if (n > 0) processEvents(n, action) else 0
-      processCancelled()
-      count
+      selecting = true
+      try {
+        applyUpdates()
+        val n = waitForEvents(timeoutNanos)
+        val count = if (n > 0) processEvents(n, action) else 0
+        processCancelled()
+        count
+      } finally selecting = false
     }
   }
 
@@ -364,6 +379,19 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
 }
 
 private[channels] object SelectorImpl {
+
+  /** Called by a [[SelChImpl]] channel whose readiness mapping changed. */
+  def refreshInterest(ch: AbstractSelectableChannel): Unit = {
+    val ks = ch.keysSnapshot()
+    var i = 0
+    while (i < ks.length) {
+      ks(i) match {
+        case k: SelectionKeyImpl => k.sel.refreshInterest(k)
+        case _                   => ()
+      }
+      i += 1
+    }
+  }
 
   /** Called by a closing [[SelChImpl]] channel before it releases its
    *  descriptor: removes the descriptor from every selector's queue.
