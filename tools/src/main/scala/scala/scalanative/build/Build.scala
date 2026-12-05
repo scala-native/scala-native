@@ -173,7 +173,7 @@ object Build {
         .sequence {
           irGenerators.map(irGenerator =>
             irGenerator.flatMap(generatedIR =>
-              LLVM.compile(config, analysis, generatedIR, configChanged)
+              LLVM.compile(config, analysis, generatedIR, configChanged, Nil)
             )
           )
         }
