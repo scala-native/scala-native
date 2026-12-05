@@ -56,64 +56,72 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       sb: ShowBuilder,
       metaCtx: MetadataCodeGen.Context,
       scopes: MetadataCodeGen.DefnScopes
+  ): Unit =
+    if (usingCppExceptions) genCppLandingPad(unwind)
+    else // catch-all
+      genUnixLandingPad(
+        unwind,
+        s"catch $ptrT null",
+        "%_" + fresh().id,
+        scalanativeCatch
+      )
+
+  private def genCppLandingPad(
+      unwind: nir.Next.Unwind
+  )(implicit
+      fresh: nir.Fresh,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId,
+      sb: ShowBuilder,
+      metaCtx: MetadataCodeGen.Context,
+      scopes: MetadataCodeGen.DefnScopes
   ): Unit = {
     import sb._
-    val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind
+    val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind: @unchecked
 
     val excpad = "_" + excname.id + ".landingpad"
     val excsucc = excpad + ".succ"
+    val excfail = excpad + ".fail"
 
     val exc = "%_" + excname.id
-    val rec, r0, id = "%_" + fresh().id
+    val rec, r0, r1, id, cmp = "%_" + fresh().id
     val w0, w1, w2 = "%_" + fresh().id
+    val catchSig =
+      if (useOpaquePointers) s"$ptrT $cppExceptionWrapperTy"
+      else s"i8* bitcast ({ i8*, i8*, i8* }* $cppExceptionWrapperTy to i8*)"
 
     def line(s: String) = { newline(); str(s) }
 
-    def genScalaNativeLandingPad(): Unit =
-      // Catch all exception
-      genUnixLandingPad(unwind, s"catch $ptrT null", r0, scalanativeCatch)
+    line(s"$excpad:")
+    indent()
+    line(s"$rec = landingpad $excRecTy catch $catchSig")
+    line(s"$r0 = extractvalue $excRecTy $rec, 0")
+    line(s"$r1 = extractvalue $excRecTy $rec, 1")
+    line(s"$id = call i32 @llvm.eh.typeid.for($catchSig)")
+    line(s"$cmp = icmp eq i32 $r1, $id")
+    line(s"br i1 $cmp, label %$excsucc, label %$excfail")
+    unindent()
 
-    def genCppLandingPad(): Unit = {
-      val catchSig =
-        if (useOpaquePointers) s"$ptrT $cppExceptionWrapperTy"
-        else s"i8* bitcast ({ i8*, i8*, i8* }* $cppExceptionWrapperTy to i8*)"
-      val r1, cmp = "%_" + fresh().id
-      val excfail = excpad + ".fail"
-
-      line(s"$excpad:")
-      indent()
-      line(s"$rec = landingpad $excRecTy catch $catchSig")
-      line(s"$r0 = extractvalue $excRecTy $rec, 0")
-      line(s"$r1 = extractvalue $excRecTy $rec, 1")
-      line(s"$id = call i32 @llvm.eh.typeid.for($catchSig)")
-      line(s"$cmp = icmp eq i32 $r1, $id")
-      line(s"br i1 $cmp, label %$excsucc, label %$excfail")
-      unindent()
-
-      line(s"$excsucc:")
-      indent()
-      line(s"$w0 = call $ptrT $cxaBeginCatch($ptrT $r0)")
-      if (useOpaquePointers) {
-        line(s"$w2 = getelementptr ptr, ptr $w0, i32 1")
-        line(s"$exc = load ptr, ptr $w2")
-      } else {
-        line(s"$w1 = bitcast i8* $w0 to i8**")
-        line(s"$w2 = getelementptr i8*, i8** $w1, i32 1")
-        line(s"$exc = load i8*, i8** $w2")
-      }
-      line(s"call void $cxaEndCatch()")
-      str("br ")
-      codegen.genNext(next)
-      unindent()
-
-      line(s"$excfail:")
-      indent()
-      line(s"resume $excRecTy $rec")
-      unindent()
+    line(s"$excsucc:")
+    indent()
+    line(s"$w0 = call $ptrT $cxaBeginCatch($ptrT $r0)")
+    if (useOpaquePointers) {
+      line(s"$w2 = getelementptr ptr, ptr $w0, i32 1")
+      line(s"$exc = load ptr, ptr $w2")
+    } else {
+      line(s"$w1 = bitcast i8* $w0 to i8**")
+      line(s"$w2 = getelementptr i8*, i8** $w1, i32 1")
+      line(s"$exc = load i8*, i8** $w2")
     }
+    line(s"call void $cxaEndCatch()")
+    str("br ")
+    codegen.genNext(next)
+    unindent()
 
-    if (usingCppExceptions) genCppLandingPad()
-    else genScalaNativeLandingPad()
+    line(s"$excfail:")
+    indent()
+    line(s"resume $excRecTy $rec")
+    unindent()
   }
 
   def genCleanupLandingPad(
@@ -135,7 +143,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     )
   }
 
-  /** Landing pad passing the unwind header to `enter`. */
+  /** Landing pad calling `enter` with the unwind header. */
   private def genUnixLandingPad(
       unwind: nir.Next.Unwind,
       clause: String,

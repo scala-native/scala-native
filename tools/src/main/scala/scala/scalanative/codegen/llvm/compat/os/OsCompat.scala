@@ -41,7 +41,9 @@ private[codegen] abstract class OsCompat(
       scopes: MetadataCodeGen.DefnScopes
   ): Unit
 
-  /** `void(ptr exc, ptr header)`: resumes the raise, or throws if no header. */
+  /** `void(ptr exc, ptr header)`: resumes the raise if still owned, else
+   *  throws.
+   */
   def cleanupRethrow: String
 
   def genBlockAlloca(block: nir.ControlFlow.Block)(implicit

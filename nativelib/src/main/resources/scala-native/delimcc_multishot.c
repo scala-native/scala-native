@@ -270,6 +270,7 @@ scalanative_continuation_exception_handler() {
 
 extern void *scalanative_continuation_exception_to_failure(Exception exception);
 
+// Keep in sync with the escape paths of eh.c and the function below
 int scalanative_continuation_exception_can_escape(void) {
     if (continuation_exception_handler.env != NULL &&
         continuation_exception_handler.exception_slot != NULL)
