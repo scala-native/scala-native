@@ -24,6 +24,8 @@ private[io] final class PollQueue extends EventQueue {
 
   private[io] def internalHandles: List[Int] = wake.handles
 
+  private[scalanative] def readinessHandle: Int = -1
+
   private val armed = new FdSet // guarded by `lock`
   @volatile private var dirty = true
 
