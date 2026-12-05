@@ -686,4 +686,51 @@ class ExceptionHandlersTest extends OptimizerSpec {
       )
     }
   }
+
+  private val detachedAlias =
+    """|final class Node(var next: Node, var value: Int)
+       |object Test {
+       |  @noinline def mayThrow(x: Int): Unit =
+       |    if (x > 0) throw new IllegalStateException
+       |  @inline def update(a: Node, x: Int): Unit = {
+       |    val b = a.next
+       |    a.next = null
+       |    b.next = new Node(null, x)
+       |    THROW
+       |  }
+       |  @noinline def run(x: Int): Int = {
+       |    val b = new Node(null, 1)
+       |    val a = new Node(b, 2)
+       |    BODY
+       |  }
+       |  def main(args: Array[String]): Unit = println(run(args.length))
+       |}
+       |""".stripMargin
+
+  /* The callee reaches an object of the caller, detaches it from the argument
+   * and attaches a new object to it. The caller still refers to the object,
+   * and has to find the new one.
+   */
+  @Test def calleeAttachesObjectToDetachedAliasOfCaller(): Unit = optimized(
+    detachedAlias
+      .replace("THROW", "()")
+      .replace("BODY", "update(a, x); b.next.value")
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    assertFalse(run.show, allocates(run, "Node"))
+  }
+
+  @Test def handlerSeesObjectAttachedToDetachedAliasOfCaller(): Unit =
+    optimized(
+      detachedAlias
+        .replace("THROW", "mayThrow(x)")
+        .replace(
+          "BODY",
+          "try { update(a, x); 0 } " +
+            "catch { case _: IllegalStateException => b.next.value }"
+        )
+    ) { defns =>
+      val run = optimizedMethod(defns, "Test$", "run")
+      assertFalse(run.show, allocates(run, "Node"))
+    }
 }

@@ -274,7 +274,13 @@ private[interflow] final class State(
     locals(local) = value
   }
   def inherit(other: State, roots: Seq[nir.Val]): Unit = {
-    val closure = heapClosure(roots) ++ other.heapClosure(roots)
+    // Besides what the other state reaches from the roots, it may have
+    // attached new objects to one this state reaches and the other one has
+    // detached from them
+    val own = heapClosure(roots)
+    val closure = own ++ other.heapClosure(
+      roots ++ own.iterator.map(nir.Val.Virtual(_))
+    )
 
     for {
       addr <- closure
