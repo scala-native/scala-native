@@ -280,7 +280,11 @@ private[interflow] trait Eval { self: Interflow =>
         }
       case nir.Op.Classalloc(ClassRef(cls), zone) =>
         val zonePtr = zone.map(instance => materialize(eval(instance)))
-        nir.Val.Virtual(state.allocClass(cls, zonePtr))
+        // An allocation in a zone throws when the zone is closed, under a
+        // handler it is done where it was written
+        if (zonePtr.isDefined && state.inTryRegion)
+          emit(nir.Op.Classalloc(cls.name, zonePtr))
+        else nir.Val.Virtual(state.allocClass(cls, zonePtr))
       case nir.Op.Fieldload(ty, rawObj, name @ FieldRef(cls, fld)) =>
         eval(rawObj) match {
           case VirtualRef(_, _, values)   => values(fld.index)
@@ -473,9 +477,13 @@ private[interflow] trait Eval { self: Interflow =>
             emit(nir.Op.Unbox(boxty, materialize(value)))
         }
       case nir.Op.Arrayalloc(ty, init, zone) =>
+        // As an allocation of an object in a zone, see Classalloc
+        def throwsInPlace(zone: Option[nir.Val]) =
+          zone.isDefined && state.inTryRegion
         eval(init) match {
           // An array of a negative size is not allocated, but throws
-          case nir.Val.Int(count) if count >= 0 && count <= 128 =>
+          case nir.Val.Int(count)
+              if count >= 0 && count <= 128 && !throwsInPlace(zone) =>
             nir.Val.Virtual(
               state.allocArray(
                 ty,
@@ -483,7 +491,8 @@ private[interflow] trait Eval { self: Interflow =>
                 zone.map(instance => materialize(eval(instance)))
               )
             )
-          case nir.Val.ArrayValue(_, values) if values.size <= 128 =>
+          case nir.Val.ArrayValue(_, values)
+              if values.size <= 128 && !throwsInPlace(zone) =>
             val addr =
               state.allocArray(
                 ty,
