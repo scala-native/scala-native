@@ -422,29 +422,36 @@ class ForkJoinPool19Test extends JSR166Test {
   @Test def testTimedQuietlyJoinInterrupts(): Unit = {
     val a: RecursiveAction = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = {
-        var f: FibAction = null
-        val currentThread = Thread.currentThread
-        f = new FibAction(8)
-        assertSame(f, f.fork)
+        val currentThread = Thread.currentThread()
+        val pending = new FibAction(8)
         currentThread.interrupt()
-        try f.quietlyJoin(LONG_DELAY_MS, MILLISECONDS)
-        catch {
-          case success: InterruptedException =>
-
+        try {
+          pending.quietlyJoin(LONG_DELAY_MS, MILLISECONDS)
+          fail("an interrupted timed join on a pending task must throw")
+        } catch {
+          case _: InterruptedException =>
+            assertFalse(currentThread.isInterrupted())
+        } finally {
+          val _ = Thread.interrupted()
         }
-        Thread.interrupted
-        f.quietlyJoin
-        f = new FibAction(8)
-        f.cancel(true)
-        assertSame(f, f.fork)
+        assertSame(pending, pending.fork())
+        pending.quietlyJoin()
+
+        val cancelled = new FibAction(8)
+        cancelled.cancel(true)
+        assertSame(cancelled, cancelled.fork())
         currentThread.interrupt()
-        try f.quietlyJoin(LONG_DELAY_MS, MILLISECONDS)
-        catch {
-          case success: InterruptedException =>
-
+        try {
+          assertTrue(cancelled.quietlyJoin(LONG_DELAY_MS, MILLISECONDS))
+        } catch {
+          case _: InterruptedException =>
+            assertFalse(currentThread.isInterrupted())
+        } finally {
+          // A terminal task may return without consuming the interrupt.
+          val _ = Thread.interrupted()
         }
-        f.quietlyJoin
-        checkCancelled(f)
+        cancelled.quietlyJoin()
+        checkCancelled(cancelled)
       }
     }
     checkInvoke(a)
