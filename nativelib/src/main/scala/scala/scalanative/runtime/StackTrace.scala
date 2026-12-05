@@ -39,22 +39,18 @@ private[runtime] object StackTrace {
 
   private[runtime] type InstructionPointer = Long
 
-  // JVM limit stack trace to 1024 entries, so does MAX_FRAMES in
-  // framePointerWalk.c
+  // The JVM limit, also MAX_FRAMES in framePointerWalk.c
   private[runtime] final val MaxFrames = 1024
 
   @extern private[runtime] object framePointers {
 
-    /** framePointerWalk.c: the number of return addresses above the caller
-     *  stored in a buffer of the current thread, or -1 when frame records
-     *  cannot be trusted.
-     */
+    /** See framePointerWalk.c */
     @name("scalanative_frame_pointer_walk")
     def walk(out: RawPtr): CInt = extern
   }
 
-  // Stack fragments of multi-shot continuations are copied back to another
-  // address, but the frame records in them are not rebased.
+  // Multi-shot continuations resume stack fragments at another address
+  // without rebasing their frame records.
   @volatile private var framePointerWalkDisabled = false
   private[runtime] def disableFramePointerWalk(): Unit =
     framePointerWalkDisabled = true
@@ -66,8 +62,8 @@ private[runtime] object StackTrace {
     if (LinktimeInfo.asanEnabled)
       return emptyStackTrace
 
-    // Must be called from this frame: it skips the frame of its caller, like
-    // the first unwind.step below.
+    // Called directly from here: like the first unwind.step below, the walk
+    // skips its caller's frame.
     if (LinktimeInfo.keepsFramePointers) {
       if (!framePointerWalkDisabled) {
         val frames = Intrinsics.stackalloc[RawPtr]()
@@ -83,7 +79,6 @@ private[runtime] object StackTrace {
     if (null eq thread)
       return emptyStackTrace
 
-    // libunwind might throw while filling the stack trace
     if (thread.isFillingStackTrace)
       return emptyStackTrace
 
@@ -99,7 +94,7 @@ private[runtime] object StackTrace {
     try {
       thread.isFillingStackTrace = true
 
-      // Grown by hand: ArrayBuilder.ofLong += boxes every address
+      // Not ArrayBuilder.ofLong: its += boxes every address
       var buffer = new scala.Array[Long](32)
       var count = 0
       var frames = 0
@@ -186,7 +181,6 @@ private[runtime] object StackTrace {
         return emptyStackTrace
       if (unwind.init_local(cursor, context) < 0)
         return emptyStackTrace
-      // JVM limit stack trace to 1024 entries
       var frames = 0
       while (unwind.step(cursor) > 0 && frames < MaxFrames) {
         frames += 1

@@ -68,7 +68,7 @@ object FramePointerWalkTest {
     if (depth == 0) check()
     else {
       checkAt(depth - 1)
-      sink += 1 // keeps the recursion
+      sink += 1 // not a tail call
     }
 
   @noinline private def check(): Unit = {
@@ -92,25 +92,23 @@ object FramePointerWalkTest {
       if (unwind.get_reg(cursor, unwind.UNW_REG_IP, toRawPtr(ip)) == 0)
         unwound += (!ip).toLong
     }
-    // Without optimizations get_context is not a tail call, its caller is
-    // a frame too
+    // In debug builds get_context is not a tail call, so libunwind starts a
+    // frame earlier
     val expected =
       unwound.result().dropWhile(pc => !walked.headOption.contains(pc))
 
-    // On Apple platforms libunwind omits the outermost frame, start or
-    // thread_start, which has no unwind info
+    // Apple's libunwind omits the outermost frame, start or thread_start
     val compared =
       if (LinktimeInfo.isApple) {
         if (walked.size == expected.size + 1) walked.init else walked
       } else walked
 
-    // Both stop at MaxFrames, but the frames libunwind dropped above count
-    // towards its limit
+    // At MaxFrames the frames dropped above shift libunwind's window
     val (left, right) =
       if (walked.size < StackTrace.MaxFrames) (compared, expected)
       else {
-        val common = math.min(walked.size, expected.size)
-        (walked.take(common), expected.take(common))
+        val common = math.min(compared.size, expected.size)
+        (compared.take(common), expected.take(common))
       }
 
     def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")

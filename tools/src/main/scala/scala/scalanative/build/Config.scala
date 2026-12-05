@@ -210,10 +210,9 @@ sealed trait Config {
       case _                                                        => false
     }
 
-  /** Generated and runtime C code keep frame pointers, and stack traces are
-   *  captured by walking them. Compact unwind info on Apple platforms needs
-   *  them as well. Not on x86_64: a stack overflow there faults on the frame
-   *  pointer push.
+  /** Generated code and the runtime keep frame pointers, and stack traces walk
+   *  them. Compact unwind info on Apple needs them too. Not on x86_64, where a
+   *  stack overflow faults on the frame pointer push.
    */
   private[scalanative] lazy val keepsFramePointers: Boolean =
     targetsAarch64 && !targetsWindows && !compilerConfig.is32BitPlatform
