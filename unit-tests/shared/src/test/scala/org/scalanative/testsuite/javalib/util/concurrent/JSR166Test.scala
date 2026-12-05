@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import java.util.regex.Pattern
 
 import org.junit.Assert._
-import org.junit.BeforeClass
+import org.junit.{After, BeforeClass}
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -67,6 +67,27 @@ abstract class JSR166Test {
   def threadRecordFailure(t: Throwable) = {
     System.err.println(t)
     if (threadFailure.compareAndSet(null, t)) () // dumpTestThreads()
+  }
+
+  /** Triggers test case failure if any thread assertions have failed, by
+   *  rethrowing, in the test harness thread, any exception recorded earlier by
+   *  threadRecordFailure. Clears the test harness thread's interrupt status and
+   *  reports it as a failure if it was set and no worker failure was recorded.
+   */
+  // Ported 2026-12-04 from JSR166TestCase.tearDown, CVS 1.276 (2022-11-25).
+  // Joining a thread does not propagate a task failure.
+  @After final def rethrowWorkerFailure(): Unit = {
+    val workerFailure = threadFailure.getAndSet(null)
+    // Unlike CVS, clear even on worker failure: Native JUnit runs the next
+    // test method on this thread.
+    val interrupted = Thread.interrupted()
+    workerFailure match {
+      case null =>
+        if (interrupted) fail("interrupt status set in main thread")
+      case t: Error     => throw t
+      case t: Exception => throw t
+      case t            => throw new AssertionError(t.toString, t)
+    }
   }
 
   /** Just like fail(reason), but additionally recording (using
@@ -482,28 +503,29 @@ abstract class JSR166Test {
       extends Thread {
     protected def realRun(): Unit
     override final def run(): Unit = {
-      try {
-        realRun()
-        threadShouldThrow(exceptionClass.getSimpleName())
-      } catch {
+      try realRun()
+      catch {
         case t: Throwable =>
           if (!exceptionClass.isInstance(t)) threadUnexpectedException(t)
+          return
       }
+      threadShouldThrow(exceptionClass.getSimpleName())
     }
   }
 
   abstract class CheckedInterruptedRunnable extends Runnable {
     protected def realRun(): Unit
 
+    // Ported from JSR166TestCase.java, CVS 1.276 (2022-11-25).
     final def run(): Unit = {
-      try
-        assertThrows(classOf[InterruptedException], () => realRun())
+      try realRun()
       catch {
-        case success: InterruptedException =>
+        case _: InterruptedException =>
           threadAssertFalse(Thread.interrupted())
+          return
         case fail: Throwable => threadUnexpectedException(fail)
       }
-
+      threadShouldThrow("InterruptedException")
     }
   }
 
@@ -776,7 +798,7 @@ abstract class JSR166Test {
     )
 
   def shuffle[T](array: Array[T]) = {
-    Collections.shuffle(Arrays.asList(array), ThreadLocalRandom.current())
+    Collections.shuffle(Arrays.asList(array: _*), ThreadLocalRandom.current())
   }
 
   /** Returns the same String as would be returned by {@link Object#toString},

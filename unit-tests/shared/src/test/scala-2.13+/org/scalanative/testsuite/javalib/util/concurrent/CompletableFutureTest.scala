@@ -429,10 +429,7 @@ object CompletableFutureTest {
     }
     object EXECUTOR extends EXECUTOR
     abstract class EXECUTOR extends ExecutionMode {
-      def checkExecutionMode(): Unit = {
-        // Invalid on Scala Native, requires https://github.com/scala-native/scala-native/pull/4116
-        // assertTrue(ThreadExecutor.startedCurrentThread())
-      }
+      def checkExecutionMode(): Unit = assertTrue(ThreadExecutor.startedCurrentThread())
       def runAsync(a: Runnable): CompletableFuture[Void] = CompletableFuture.runAsync(a, new ThreadExecutor())
       def supplyAsync[U <: AnyRef](a: Supplier[U]): CompletableFuture[U] =
         CompletableFuture.supplyAsync(a, new ThreadExecutor())
@@ -868,6 +865,20 @@ class CompletableFutureTest extends JSR166Test {
     checkCompletedExceptionally(f, ex)
   }
 
+  @Test def testGetRetainsCompletionExceptionWithoutCause(): Unit = {
+    def check(failure: CompletionException, expected: Throwable): Unit = {
+      val f = new CompletableFuture[Item]
+      assertTrue(f.completeExceptionally(failure))
+      assertSame(expected, assertThrows(classOf[ExecutionException], () => f.get()).getCause)
+      assertSame(expected, assertThrows(classOf[ExecutionException], () => f.get(0L, MILLISECONDS)).getCause)
+    }
+
+    val noCause = new CompletionException(null: Throwable)
+    check(noCause, noCause)
+    val cause = new CFException
+    check(new CompletionException(cause), cause)
+  }
+
   /** cancel completes exceptionally and reports cancelled, as indicated by methods isDone, isCancelled,.join(), get(),
    *  and getNow
    */
@@ -1109,6 +1120,19 @@ class CompletableFutureTest extends JSR166Test {
           assertEquals(1, ran.get())
         }
       }
+    }
+  }
+
+  @Test def testWhenCompleteRetainsCompletionExceptionThrownByAction(): Unit = {
+    for (value <- Array[Item](one, null); completeFirst <- Array(true, false)) {
+      val source = new CompletableFuture[Item]
+      val failure = new CompletionException(new CFException)
+      if (completeFirst) assertTrue(source.complete(value))
+      val dependent = source.whenComplete((_: Item, _: Throwable) => throw failure)
+      if (!completeFirst) assertTrue(source.complete(value))
+
+      assertTrue(dependent.isCompletedExceptionally)
+      assertSame(failure, assertThrows(classOf[CompletionException], () => dependent.join()))
     }
   }
 
@@ -3503,6 +3527,32 @@ class CompletableFutureTest extends JSR166Test {
         checkCompletedWithWrappedCFException(CompletableFuture.anyOf(fs: _*))
       }
     }
+  }
+
+  @Test def testAnyOf_mixedNormalFirst(): Unit = {
+    val success = new CompletableFuture[AnyRef]
+    val failure = new CompletableFuture[AnyRef]
+    val f = CompletableFuture.anyOf(success, failure)
+    val value = new Object
+    assertFalse(f.isDone)
+    assertTrue(success.complete(value))
+    assertSame(value, f.getNow(null))
+    assertTrue(failure.completeExceptionally(new CFException))
+    assertSame(value, f.getNow(null))
+  }
+
+  @Test def testAnyOf_mixedExceptionalFirst(): Unit = {
+    val success = new CompletableFuture[AnyRef]
+    val failure = new CompletableFuture[AnyRef]
+    val f = CompletableFuture.anyOf(success, failure)
+    val ex = new CFException
+    assertFalse(f.isDone)
+    assertTrue(failure.completeExceptionally(ex))
+    val first = assertThrows(classOf[CompletionException], () => f.getNow(null))
+    assertSame(ex, first.getCause())
+    assertTrue(success.complete(new Object))
+    val after = assertThrows(classOf[CompletionException], () => f.getNow(null))
+    assertSame(ex, after.getCause())
   }
 
   /** Completion methods throw NullPointerException with null arguments

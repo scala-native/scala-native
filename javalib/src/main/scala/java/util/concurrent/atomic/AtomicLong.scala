@@ -468,7 +468,12 @@ class AtomicLong(private var value: Long) extends Number with Serializable {
   ): Long = {
     val expected = stackalloc[Long]()
     !expected = expectedValue
-    valueRef.compareExchangeStrong(expected, newValue, memory_order_release)
+    valueRef.compareExchangeStrong(
+      expected,
+      newValue,
+      memory_order_release,
+      memory_order_relaxed
+    )
     !expected
   }
 
@@ -528,6 +533,11 @@ class AtomicLong(private var value: Long) extends Number with Serializable {
       newValue: Long
   ): Boolean = {
     valueRef
-      .compareExchangeWeak(expectedValue, newValue, memory_order_release)
+      .compareExchangeWeak(
+        expectedValue,
+        newValue,
+        memory_order_release,
+        memory_order_relaxed
+      )
   }
 }

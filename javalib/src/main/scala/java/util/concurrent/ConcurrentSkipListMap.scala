@@ -260,6 +260,8 @@ object ConcurrentSkipListMap {
       new KeySet(m.descendingMap())
     }
 
+    override def reversed(): NavigableSet[K] = descendingSet()
+
     override def spliterator(): Spliterator[K] = {
       if (m.isInstanceOf[ConcurrentSkipListMap[_, _]])
         (m.asInstanceOf[ConcurrentSkipListMap[K, V]]).keySpliterator()

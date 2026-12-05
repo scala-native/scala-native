@@ -2677,3 +2677,51 @@ class JEP431_ReverseOrderTreeSetTestOnJDK21
    * a NavigableSet, which does not declare clone().
    */
 }
+
+class JEP431_ReverseOrderConcurrentSkipListSetTestOnJDK21 {
+  @Test def subSet_FromReversedBoundedView(): Unit = {
+    val set = new ju.concurrent.ConcurrentSkipListSet[jl.Integer]()
+    for (i <- 1 to 7) set.add(i)
+
+    val reversed = set.subSet(2, true, 7, false).reversed()
+    val subset = reversed.subSet(5, 2)
+    assertEquals(
+      ju.Arrays.asList[jl.Integer](5, 4, 3),
+      new ju.ArrayList[jl.Integer](subset)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      reversed.subSet(7, 2)
+    )
+
+    assertEquals(jl.Integer.valueOf(5), subset.getFirst())
+    assertEquals(jl.Integer.valueOf(3), subset.getLast())
+    assertEquals(jl.Integer.valueOf(5), subset.removeFirst())
+    assertEquals(jl.Integer.valueOf(3), subset.removeLast())
+    assertEquals(
+      ju.Arrays.asList[jl.Integer](1, 2, 4, 6, 7),
+      new ju.ArrayList[jl.Integer](set)
+    )
+  }
+}
+
+class JEP431_ReverseOrderConcurrentSkipListMapKeySetTestOnJDK21 {
+  @Test def subSet_FromReversedBoundedMapKeySet(): Unit = {
+    val map = new ju.concurrent.ConcurrentSkipListMap[jl.Integer, String]()
+    for (key <- Array(4, 1, 6, 3, 2, 5)) map.put(key, key.toString)
+
+    val reversed = map.subMap(1, false, 6, false).navigableKeySet().reversed()
+    val subset = reversed.subSet(5, 3)
+    val iterator = subset.iterator()
+    assertEquals(jl.Integer.valueOf(5), iterator.next())
+    assertEquals(jl.Integer.valueOf(4), iterator.next())
+    assertFalse(iterator.hasNext())
+    assertThrows(classOf[IllegalArgumentException], reversed.subSet(6, 3))
+
+    assertTrue(subset.remove(4))
+    assertEquals(
+      ju.Arrays.asList[jl.Integer](1, 2, 3, 5, 6),
+      new ju.ArrayList[jl.Integer](map.navigableKeySet())
+    )
+  }
+}

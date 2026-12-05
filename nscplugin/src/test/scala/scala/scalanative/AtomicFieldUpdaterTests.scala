@@ -179,6 +179,30 @@ class AtomicFieldUpdaterTests {
     }
   }
 
+  @Test def rejectsPrimitiveFieldForReferenceUpdater(): Unit = {
+    def target(field: String): String =
+      s"""|import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+          |final class Item
+          |class Target {
+          |  @volatile var reference: Item = null
+          |  @volatile var primitive: Int = 0
+          |  val updater = AtomicReferenceFieldUpdater.newUpdater(
+          |    classOf[Target], classOf[Item], "$field"
+          |  )
+          |}
+          |"""
+
+    compile(target("reference"))
+
+    val error = compilationError(target("primitive"))
+    assertTrue(
+      error,
+      error.startsWith(
+        "Atomic field updater type does not match field primitive"
+      )
+    )
+  }
+
   @Test def rejectsInaccessibleField(): Unit = {
     val error = compilationError(
       """|
@@ -190,6 +214,43 @@ class AtomicFieldUpdaterTests {
          |"""
     )
     assertFalse(error.isEmpty)
+  }
+
+  @Test def rejectsPrivateReferenceFieldFromUnrelatedClass(): Unit =
+    checkPrivateReferenceFieldAccess("class Caller")
+
+  @Test def rejectsPrivateReferenceFieldFromSubclass(): Unit =
+    checkPrivateReferenceFieldAccess("class Caller extends Target")
+
+  private def checkPrivateReferenceFieldAccess(caller: String): Unit = {
+    val newUpdater =
+      """AtomicReferenceFieldUpdater.newUpdater(
+        |    classOf[Target], classOf[Integer], "privateField"
+        |  )""".stripMargin
+    val target =
+      s"""|import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+          |class Target {
+          |  @volatile private var privateField: Integer = null
+          |  def current: Integer = privateField
+          |  val ownerUpdater = $newUpdater
+          |}
+          |""".stripMargin
+
+    // The same declaration and factory call must compile from the owning class.
+    compile(target)
+    val error = compilationError(
+      s"""|$target
+          |$caller {
+          |  val callerUpdater = $newUpdater
+          |}
+          |"""
+    )
+    assertTrue(
+      error,
+      error.contains(
+        "Atomic field updater cannot access field privateField: it is private to"
+      ) && error.trim.endsWith(" Caller")
+    )
   }
 
   @Test def rejectsStaticField(): Unit = {

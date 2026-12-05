@@ -5,7 +5,11 @@
  */
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.ConcurrentSkipListMap
+import java.util.concurrent.{
+  Callable, ConcurrentNavigableMap, ConcurrentSkipListMap, CountDownLatch,
+  FutureTask, TimeUnit
+}
+import java.util.function.{BiFunction, Function}
 import java.util.{
   ArrayList, Arrays, BitSet, Map, NavigableMap, NavigableSet,
   NoSuchElementException, Random
@@ -365,6 +369,218 @@ class ConcurrentSkipListMapTest extends JSR166Test {
   @Test def testPutIfAbsent2(): Unit = {
     val map = map5()
     mustEqual("A", map.putIfAbsent(one, "Z"))
+  }
+
+  @Test def testComputeIfAbsentMappingResultAndExistingValue(): Unit = {
+    val presentKey = new Item(1)
+    val absentKey = new Item(2)
+    val existing = new Item(3)
+    val inserted = new Item(3)
+    val map = new ConcurrentSkipListMap[Item, Item]()
+
+    assertNotSame(existing, inserted)
+    assertNull(map.put(presentKey, existing))
+    val unexpected: Function[Item, Item] = _ =>
+      throw new AssertionError("mapping called for a present key")
+    assertSame(existing, map.computeIfAbsent(presentKey, unexpected))
+
+    var nullMappingInvoked = false
+    val noValue: Function[Item, Item] = key => {
+      assertSame(absentKey, key)
+      nullMappingInvoked = true
+      null
+    }
+    assertNull(map.computeIfAbsent(absentKey, noValue))
+    assertTrue(nullMappingInvoked)
+    assertFalse(map.containsKey(absentKey))
+
+    val insert: Function[Item, Item] = key => {
+      assertSame(absentKey, key)
+      inserted
+    }
+    assertSame(inserted, map.computeIfAbsent(absentKey, insert))
+    assertSame(inserted, map.get(absentKey))
+  }
+
+  @Test def testComputeIfPresentWithEquivalentLookupKey(): Unit = {
+    val storedKey = new Item(1)
+    val lookupKey = new Item(1)
+    val original = new Item(2)
+    val replacement = new Item(2)
+    val map = new ConcurrentSkipListMap[Item, Item]()
+
+    assertNotSame(storedKey, lookupKey)
+    assertNotSame(original, replacement)
+    assertNull(map.put(storedKey, original))
+    assertSame(original, map.get(lookupKey))
+
+    val replace: BiFunction[Item, Item, Item] = (key, value) => {
+      assertSame(lookupKey, key)
+      assertSame(original, value)
+      replacement
+    }
+    assertSame(replacement, map.computeIfPresent(lookupKey, replace))
+    assertSame(replacement, map.get(storedKey))
+
+    var removalInvoked = false
+    val remove: BiFunction[Item, Item, Item] = (key, value) => {
+      assertSame(lookupKey, key)
+      assertSame(replacement, value)
+      removalInvoked = true
+      null
+    }
+    assertNull(map.computeIfPresent(lookupKey, remove))
+    assertTrue(removalInvoked)
+    assertFalse(map.containsKey(storedKey))
+  }
+
+  @Test def testMergeRemappingOrderAndNullRemoval(): Unit = {
+    val map = new ConcurrentSkipListMap[Item, Item]()
+    val key = new Item(1)
+    // Equal values are distinct references: remapping must preserve identity.
+    val initial = new Item(2)
+    val supplied = new Item(2)
+    val replacement = new Item(2)
+
+    val notCalled: BiFunction[Item, Item, Item] = (_, _) =>
+      throw new AssertionError("merge called the remapper for an absent key")
+    assertSame(initial, map.merge(key, initial, notCalled))
+    assertSame(initial, map.get(key))
+
+    val replace: BiFunction[Item, Item, Item] = (oldValue, newValue) => {
+      assertSame(initial, oldValue)
+      assertSame(supplied, newValue)
+      replacement
+    }
+    assertSame(replacement, map.merge(key, supplied, replace))
+    assertSame(replacement, map.get(key))
+
+    var removalInvoked = false
+    val remove: BiFunction[Item, Item, Item] = (oldValue, newValue) => {
+      assertSame(replacement, oldValue)
+      assertSame(supplied, newValue)
+      removalInvoked = true
+      null
+    }
+    assertNull(map.merge(key, supplied, remove))
+    assertTrue(removalInvoked)
+    assertFalse(map.containsKey(key))
+  }
+
+  private def withRacingViewUpdate(
+      update: ConcurrentSkipListMap[Item, String] => Unit,
+      operation: (ConcurrentNavigableMap[Item, String], () => Unit) => String,
+      initialValue: Option[String] = Some("initial")
+  ): (String, String) = {
+    val map = new ConcurrentSkipListMap[Item, String]()
+    initialValue.foreach(value => assertNull(map.put(one, value)))
+    val view = map.subMap(zero, true, two, false)
+    val remappingStarted = new CountDownLatch(1)
+    val timeout = JSR166Test.LONG_DELAY_MS
+    val unit = TimeUnit.MILLISECONDS
+    val mutate: Callable[Void] = () => {
+      assertTrue(
+        "remapper did not start",
+        remappingStarted.await(timeout, unit)
+      )
+      update(map)
+      null
+    }
+    val writer = new FutureTask[Void](mutate)
+    val invoke: Callable[String] = () =>
+      operation(
+        view,
+        () => {
+          remappingStarted.countDown()
+          val _ = writer.get(timeout, unit)
+        }
+      )
+    val caller = new FutureTask[String](invoke)
+    // The runner only observes bounded futures; it does not join or
+    // interrupt either worker on failure.
+    def startDaemon(task: Runnable): Unit = {
+      val thread = new Thread(task)
+      thread.setDaemon(true)
+      thread.start()
+    }
+    startDaemon(writer)
+    startDaemon(caller)
+    val result = caller.get(timeout, unit)
+    val _ = writer.get(timeout, unit)
+    (result, map.get(one))
+  }
+
+  @Test def testSubMapComputeRetriesAfterCompetingInsert(): Unit = {
+    val (result, stored) = withRacingViewUpdate(
+      map => assertNull(map.put(one, "winner")),
+      (view, afterFirstRead) => {
+        var first = true
+        val remapping: BiFunction[Item, String, String] = (_, value) => {
+          if (first) {
+            assertNull(value)
+            first = false
+            // Let the writer install its value before compute tries to insert.
+            afterFirstRead()
+            "discarded"
+          } else {
+            assertEquals("winner", value)
+            "computed"
+          }
+        }
+        view.compute(one, remapping)
+      },
+      initialValue = None
+    )
+    assertEquals("computed", result)
+    assertEquals("computed", stored)
+  }
+
+  @Test def testSubMapComputeRefreshesAfterCompetingReplace(): Unit = {
+    // A retry may either update or remove the mapping it actually observes.
+    for (expected <- List[String]("computed", null)) {
+      val (result, stored) = withRacingViewUpdate(
+        map => assertEquals("initial", map.put(one, "concurrent")),
+        (view, afterFirstRead) => {
+          var raced = false
+          val remapping: BiFunction[Item, String, String] = (_, value) => {
+            if (!raced) {
+              assertEquals("initial", value)
+              raced = true
+              afterFirstRead()
+              "discarded"
+            } else {
+              assertEquals("concurrent", value)
+              expected
+            }
+          }
+          view.compute(one, remapping)
+        }
+      )
+      assertEquals(expected, result)
+      assertEquals(expected, stored)
+    }
+  }
+
+  @Test def testSubMapMergeRefreshesAfterCompetingRemoval(): Unit = {
+    val (result, stored) = withRacingViewUpdate(
+      map => assertEquals("initial", map.remove(one)),
+      (view, afterFirstRead) => {
+        var raced = false
+        val remapping: BiFunction[String, String, String] =
+          (value, supplied) => {
+            if (raced)
+              throw new AssertionError("merge retried the retired mapping")
+            assertEquals("initial", value)
+            assertEquals("supplied", supplied)
+            raced = true
+            afterFirstRead()
+            "discarded"
+          }
+        view.merge(one, "supplied", remapping)
+      }
+    )
+    assertEquals("supplied", result)
+    assertEquals("supplied", stored)
   }
 
   /** replace fails when the given key is not present

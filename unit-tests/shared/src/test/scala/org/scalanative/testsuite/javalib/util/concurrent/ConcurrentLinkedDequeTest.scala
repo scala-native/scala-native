@@ -12,11 +12,20 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util
-import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.atomic.LongAdder
+import java.util.concurrent.{
+  CompletableFuture, ConcurrentLinkedDeque, ThreadLocalRandom
+}
 import java.util.{Arrays, Collection, NoSuchElementException, Random}
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Assume.assumeFalse
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform
+
+import scala.scalanative.junit.utils.AssumesHelper
 
 class ConcurrentLinkedDequeTest extends JSR166Test {
   import JSR166Test._
@@ -101,6 +110,9 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     val expectedSize = SIZE // SIZE is defined in JSR166Test.scala as 20
 
     assertEquals(s"q.size() expect: ${expectedSize}", expectedSize, q.size())
+    for (i <- 0 until SIZE) {
+      mustEqual(items(i), q.poll())
+    }
   }
 
   /** isEmpty is true before add, false after
@@ -215,31 +227,37 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   /** offer(x) succeeds
    */
   @Test def testOffer(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.offer(zero))
     assertTrue(q.offer(one))
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** offerFirst(x) succeeds
    */
   @Test def testOfferFirst(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.offerFirst(zero))
     assertTrue(q.offerFirst(one))
-    assertSame(one, q.peekFirst().intValue)
-    assertSame(zero, q.peekLast().intValue)
+    assertSame(one, q.peekFirst())
+    assertSame(zero, q.peekLast())
   }
 
   /** offerLast(x) succeeds
    */
   @Test def testOfferLast(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.offerLast(zero))
     assertTrue(q.offerLast(one))
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** add(null) throws NPE
@@ -281,31 +299,37 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   /** add(x) succeeds
    */
   @Test def testAdd(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.add(zero))
     assertTrue(q.add(one))
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** addFirst(x) succeeds
    */
   @Test def testAddFirst(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     q.addFirst(zero)
     q.addFirst(one)
-    assertSame(one, q.peekFirst().intValue)
-    assertSame(zero, q.peekLast().intValue)
+    assertSame(one, q.peekFirst())
+    assertSame(zero, q.peekLast())
   }
 
   /** addLast(x) succeeds
    */
   @Test def testAddLast(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     q.addLast(zero)
     q.addLast(one)
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** addAll(null) throws NPE
@@ -374,6 +398,36 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
       assertEquals(items(i), q.poll)
       i += 1
     }
+  }
+
+  @Test def testCollectionTraversalUsesIteratorOrder(): Unit = {
+    val first = new Item(1)
+    val second = new Item(2)
+    val resident = new Item(3)
+
+    // This collection does not promise an encounter order.
+    val source = new util.AbstractCollection[Item] {
+      override def size(): Int = 2
+      override def iterator(): util.Iterator[Item] =
+        Arrays.asList(first, second).iterator()
+      override def forEach(action: util.function.Consumer[_ >: Item]): Unit = {
+        action.accept(second)
+        action.accept(first)
+      }
+    }
+
+    val constructed = new ConcurrentLinkedDeque[Item](source)
+    assertSame(first, constructed.poll())
+    assertSame(second, constructed.poll())
+    assertNull(constructed.poll())
+
+    val appended = new ConcurrentLinkedDeque[Item]
+    assertTrue(appended.offer(resident))
+    assertTrue(appended.addAll(source))
+    assertSame(resident, appended.poll())
+    assertSame(first, appended.poll())
+    assertSame(second, appended.poll())
+    assertNull(appended.poll())
   }
 
   /** pollFirst() succeeds unless empty
@@ -643,6 +697,46 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     }
   }
 
+  @Test def testContainsUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val stored = new java.lang.Integer(7)
+    q.addLast(stored)
+
+    assertFalse(q.contains(new java.lang.Long(7L)))
+    assertTrue(q.contains(new java.lang.Integer(7)))
+    assertSame(stored, q.peekFirst())
+  }
+
+  @Test def testRemoveFirstOccurrenceUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val differentType = new java.lang.Long(7L)
+    val first = new java.lang.Integer(7)
+    val second = new java.lang.Integer(7)
+    q.addLast(differentType)
+    q.addLast(first)
+    q.addLast(second)
+
+    assertTrue(q.removeFirstOccurrence(new java.lang.Integer(7)))
+    assertSame(differentType, q.pollFirst())
+    assertSame(second, q.pollFirst())
+    assertNull(q.pollFirst())
+  }
+
+  @Test def testRemoveLastOccurrenceUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val first = new java.lang.Integer(7)
+    val second = new java.lang.Integer(7)
+    val differentType = new java.lang.Long(7L)
+    q.addLast(first)
+    q.addLast(second)
+    q.addLast(differentType)
+
+    assertTrue(q.removeLastOccurrence(new java.lang.Integer(7)))
+    assertSame(first, q.pollFirst())
+    assertSame(differentType, q.pollFirst())
+    assertNull(q.pollFirst())
+  }
+
   /** clear() removes all elements
    */
   @Test def testClear(): Unit = {
@@ -713,9 +807,11 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   @Test def testToArray(): Unit = {
     val q = populatedDeque(SIZE)
     val o = q.toArray
+    assertSame(classOf[Array[Object]], o.getClass())
     for (i <- 0 until o.length) {
       assertSame(o(i), q.poll)
     }
+    assertTrue(q.isEmpty)
   }
 
   /** toArray(a) contains all elements in FIFO order
@@ -728,6 +824,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     for (i <- 0 until ints.length) {
       assertSame(ints(i), q.poll)
     }
+    assertTrue(q.isEmpty)
   }
 
   /** toArray(null) throws NullPointerException
@@ -744,9 +841,11 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
 
   /** toArray(incompatible array type) throws ArrayStoreException
    */
-  // Lack of ArrayStoreExeption in Scala Native is a known defect/insufficiency
-  @Ignore("No distinguishment in Array component types in Scala Native")
-  @Test def testToArray1_BadArg(): Unit = {
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = populatedDeque(SIZE)
     try {
       q.toArray(new Array[String](10))
@@ -975,6 +1074,149 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
         case success: NullPointerException =>
       }
     }
+  }
+
+  private def runAsync(r1: Runnable, r2: Runnable): Unit = {
+    val swap = randomBoolean()
+    val f1 = CompletableFuture.runAsync(if (swap) r1 else r2)
+    val f2 = CompletableFuture.runAsync(if (swap) r2 else r1)
+    val _ = CompletableFuture
+      .allOf(f1, f2)
+      .get(LONG_DELAY_MS, MILLISECONDS)
+  }
+
+  /** Non-traversing deque operations are linearizable (JDK-8188900).
+   */
+  @Test def testBug8188900(): Unit =
+    checkEndpointOrdering(fromFirst = true)
+
+  /** Reverse direction variant of testBug8188900.
+   */
+  @Test def testBug8188900_reverse(): Unit =
+    checkEndpointOrdering(fromFirst = false)
+
+  private def checkEndpointOrdering(fromFirst: Boolean): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val rnd = ThreadLocalRandom.current()
+    val nulls = new LongAdder
+    val zeros = new LongAdder
+    val zeroItem = itemFor(0)
+    val iterations = if (expensiveTests) 100000 else 10
+    for (_ <- 0 until iterations) {
+      val d = new ConcurrentLinkedDeque[Item]()
+      val peek = rnd.nextBoolean()
+      val getter: Runnable = () => {
+        val x =
+          if (fromFirst) {
+            if (peek) d.peekFirst() else d.pollFirst()
+          } else {
+            if (peek) d.peekLast() else d.pollLast()
+          }
+        if (x == null) nulls.increment()
+        else if (x.value == 0) zeros.increment()
+        else
+          fail(
+            s"unexpected value $x after ${nulls.sum()} nulls and ${zeros.sum()} zeros"
+          )
+      }
+
+      val adder: Runnable = () => {
+        if (fromFirst) {
+          d.addFirst(zeroItem)
+          d.addLast(fortytwo)
+        } else {
+          d.addLast(zeroItem)
+          d.addFirst(fortytwo)
+        }
+      }
+      runAsync(getter, adder)
+    }
+  }
+
+  /** Non-traversing deque operations must not return null when the deque is
+   *  observably never empty (JDK-8189387).
+   */
+  @Test def testBug8189387(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val x = new Object
+    val iterations = if (expensiveTests) 100000 else 10
+    for (_ <- 0 until iterations) {
+      val d = new ConcurrentLinkedDeque[Object]()
+      val add = chooseRandomly(
+        Array[Runnable](
+          () => d.addFirst(x),
+          () => {
+            val _ = d.offerFirst(x)
+          },
+          () => d.addLast(x),
+          () => {
+            val _ = d.offerLast(x)
+          }
+        )
+      )
+
+      val get = chooseRandomly(
+        Array[Runnable](
+          () => assertFalse(d.isEmpty()),
+          () => assertSame(x, d.peekFirst()),
+          () => assertSame(x, d.peekLast()),
+          () => assertSame(x, d.pollFirst()),
+          () => assertSame(x, d.pollLast())
+        )
+      )
+
+      val addRemove = chooseRandomly(
+        Array[Runnable](
+          () => {
+            d.addFirst(x)
+            val _ = d.pollLast()
+          },
+          () => {
+            assertTrue(d.offerFirst(x))
+            val _ = d.removeFirst()
+          },
+          () => {
+            assertTrue(d.offerLast(x))
+            val _ = d.removeLast()
+          },
+          () => {
+            d.addLast(x)
+            val _ = d.pollFirst()
+          }
+        )
+      )
+
+      add.run()
+      runAsync(get, addRemove)
+    }
+  }
+
+  @Test def testOrderedSpliteratorSplitRetainsSuffix(): Unit = {
+    val q = new ConcurrentLinkedDeque[AnyRef]()
+    val a = new Object()
+    val b = new Object()
+    val c = new Object()
+    assertTrue(q.offerLast(a))
+    assertTrue(q.offerLast(b))
+    assertTrue(q.offerLast(c))
+
+    val parent = q.spliterator()
+    assertTrue(parent.hasCharacteristics(util.Spliterator.ORDERED))
+    val firstChild = parent.trySplit()
+    val secondChild = parent.trySplit()
+    assertNotNull(firstChild)
+    assertNotNull(secondChild)
+
+    assertTrue(
+      "an ordered split must leave the terminal element in the parent",
+      parent.tryAdvance((e: AnyRef) => assertSame(c, e))
+    )
+    assertFalse(parent.tryAdvance((_: AnyRef) => fail()))
+
+    assertTrue(firstChild.tryAdvance((e: AnyRef) => assertSame(a, e)))
+    assertFalse(firstChild.tryAdvance((_: AnyRef) => fail()))
+    assertTrue(secondChild.tryAdvance((e: AnyRef) => assertSame(b, e)))
+    assertFalse(secondChild.tryAdvance((_: AnyRef) => fail()))
   }
 
   /** spliterator stays exhausted after elements are added */

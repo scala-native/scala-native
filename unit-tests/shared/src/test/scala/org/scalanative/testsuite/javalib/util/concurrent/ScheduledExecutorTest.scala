@@ -562,6 +562,109 @@ class ScheduledExecutorTest extends JSR166Test {
     }
   }
 
+  /** A non-positive timeout does not wait for a task that is still delayed. It
+   *  can still return a task that is already ready.
+   */
+  @Test def testWorkQueueTimedPollWithNonPositiveTimeout(): Unit = {
+    val check = new FutureTask[Void](() => {
+      // Keep the real work queue free of competing executor workers.
+      val noWorkers: ThreadFactory = (_: Runnable) => null
+      val p = new ScheduledThreadPoolExecutor(1, noWorkers)
+      try {
+        val queue = p.getQueue()
+        val timeouts = Array(0L, -1L)
+        for (timeout <- timeouts)
+          assertNull(queue.poll(timeout, NANOSECONDS))
+
+        val noop: Runnable = () => ()
+        val delayed = p.schedule(noop, 1L, DAYS)
+        assertSame(delayed, queue.peek())
+        for (timeout <- timeouts) {
+          assertNull(queue.poll(timeout, NANOSECONDS))
+          assertSame(delayed, queue.peek())
+          val ready = p.schedule(noop, 0L, NANOSECONDS)
+          assertSame(ready, queue.poll(timeout, NANOSECONDS))
+          assertSame(delayed, queue.peek())
+        }
+        null
+      } finally {
+        p.shutdownNow()
+      }
+    })
+
+    // Bound the test even if timed poll unexpectedly blocks.
+    val thread = newStartedThread(check)
+    try {
+      check.get(LONG_DELAY_MS, MILLISECONDS)
+    } finally {
+      check.cancel(true)
+      awaitTermination(thread)
+    }
+  }
+
+  /** A null time unit is rejected without clearing a pending interrupt. */
+  @Test def testWorkQueueTimedPollValidatesUnitBeforeInterrupt(): Unit =
+    usingPoolCleaner(new ScheduledThreadPoolExecutor(1)) { p =>
+      val queue = p.getQueue()
+      val current = Thread.currentThread()
+      current.interrupt()
+      try {
+        assertThrows(
+          classOf[NullPointerException],
+          { () =>
+            val _ = queue.poll(0L, null)
+          }: ThrowingRunnable
+        )
+        assertTrue(current.isInterrupted())
+
+        assertThrows(
+          classOf[InterruptedException],
+          { () =>
+            val _ = queue.poll(0L, NANOSECONDS)
+          }: ThrowingRunnable
+        )
+        assertFalse(current.isInterrupted())
+      } finally {
+        val _ = Thread.interrupted()
+      }
+    }
+
+  @Test def testWorkQueueEmptinessTracksSizeTransitions(): Unit = {
+    val noWorkers: ThreadFactory = (_: Runnable) => null
+    val p = new ScheduledThreadPoolExecutor(1, noWorkers)
+    try {
+      val q = p.getQueue()
+      val noop: Runnable = () => ()
+
+      assertTrue(q.isEmpty())
+      assertFalse(q.remove(noop))
+      assertTrue(q.isEmpty())
+
+      val delayed = p.schedule(noop, 1L, DAYS)
+      assertFalse(q.isEmpty())
+      assertNull(q.poll())
+      assertFalse(q.isEmpty())
+
+      val ready = p.schedule(noop, 0L, NANOSECONDS)
+      assertSame(ready, q.poll())
+      assertFalse(q.isEmpty())
+      assertTrue(p.remove(delayed.asInstanceOf[Runnable]))
+      assertTrue(q.isEmpty())
+
+      val lastReady = p.schedule(noop, 0L, NANOSECONDS)
+      assertFalse(q.isEmpty())
+      assertSame(lastReady, q.poll())
+      assertTrue(q.isEmpty())
+
+      val _ = p.schedule(noop, 1L, DAYS)
+      assertFalse(q.isEmpty())
+      q.clear()
+      assertTrue(q.isEmpty())
+    } finally {
+      val _ = p.shutdownNow()
+    }
+  }
+
   /** remove(task) removes queued task, and fails to remove active task
    */
   @throws[InterruptedException]
@@ -917,7 +1020,7 @@ class ScheduledExecutorTest extends JSR166Test {
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
       val future = e.submit(new StringTask)
       val result = future.get
-      assertEquals(TEST_STRING, result)
+      assertSame(TEST_STRING, result)
     }
 
   /** completed submit of runnable returns successfully
@@ -937,7 +1040,7 @@ class ScheduledExecutorTest extends JSR166Test {
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
       val future = e.submit(new NoOpRunnable, TEST_STRING)
       val result = future.get
-      assertEquals(TEST_STRING, result)
+      assertSame(TEST_STRING, result)
     }
 
   /** invokeAny(null) throws NullPointerException
@@ -1000,11 +1103,12 @@ class ScheduledExecutorTest extends JSR166Test {
   @throws[Exception]
   @Test def testInvokeAny5(): Unit =
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]
-      l.add(new StringTask)
-      l.add(new StringTask)
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
     }
 
   /** invokeAll(null) throws NPE
@@ -1069,7 +1173,7 @@ class ScheduledExecutorTest extends JSR166Test {
       l.add(new StringTask)
       val futures = e.invokeAll(l)
       assertEquals(2, futures.size)
-      futures.forEach { future => assertEquals(TEST_STRING, future.get) }
+      futures.forEach { future => assertSame(TEST_STRING, future.get) }
     }
 
   /** timed invokeAny(null) throws NPE
@@ -1152,11 +1256,12 @@ class ScheduledExecutorTest extends JSR166Test {
   @Test def testTimedInvokeAny5(): Unit =
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
       val startTime = System.nanoTime
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]
-      l.add(new StringTask)
-      l.add(new StringTask)
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l, LONG_DELAY_MS, MILLISECONDS)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
 
@@ -1241,7 +1346,7 @@ class ScheduledExecutorTest extends JSR166Test {
       l.add(new StringTask)
       val futures = e.invokeAll(l, LONG_DELAY_MS, MILLISECONDS)
       assertEquals(2, futures.size)
-      futures.forEach { future => assertEquals(TEST_STRING, future.get) }
+      futures.forEach { future => assertSame(TEST_STRING, future.get) }
     }
 
   /** timed invokeAll(c) cancels tasks not completed by timeout

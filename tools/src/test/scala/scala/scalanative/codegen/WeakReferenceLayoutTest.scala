@@ -92,4 +92,58 @@ class WeakReferenceLayoutTest extends CodeGenSpec {
           referenceMap(meta, "Holder").drop(1)
         )
     }
+
+  @Test def arrayBlockingQueueIteratorRegistrationIsWeak(): Unit = {
+    val queueSources = Map(
+      "Test.scala" ->
+        """|object Test {
+           |  def main(args: Array[String]): Unit = {
+           |    val queue = new java.util.concurrent.ArrayBlockingQueue[AnyRef](1)
+           |    queue.add(args)
+           |    println(queue.iterator().hasNext())
+           |  }
+           |}
+           |""".stripMargin
+    )
+    // Observe the library's actual emitted layout without an optimizer being
+    // able to remove an otherwise unaccessed strong field.
+    optimize("Test", queueSources, _.withOptimize(false)) {
+      case (config, linked) =>
+        implicit val platform: PlatformInfo = PlatformInfo(config)
+        val proxies =
+          GenerateReflectiveProxies(linked.dynimpls, linked.defns)
+        val meta = new Metadata(linked, config, proxies)
+
+        val queue = "java.util.concurrent.ArrayBlockingQueue"
+        val nodeName = queue + "$Itrs$Node"
+        val node = linked.infos(nir.Global.Top(nodeName)).asInstanceOf[Class]
+        assertTrue(
+          "The queue must allocate an iterator tracker",
+          node.allocated
+        )
+        val layout = meta.layout(node)
+        val marked = referenceMap(meta, nodeName).takeWhile(_ != -1)
+        def marksType(className: String): Boolean =
+          layout.entries.exists { field =>
+            field.ty match {
+              case nir.Type.Ref(name, _, _) =>
+                name.id == className &&
+                  marked.contains(
+                    layout.layout.tys(layout.index(field)).offset.toInt
+                  )
+              case _ => false
+            }
+          }
+
+        assertFalse(
+          "The inherited iterator referent must be weak",
+          marked.contains(referentOffset(meta, nodeName))
+        )
+        assertTrue("The tracker link must remain strong", marksType(nodeName))
+        assertFalse(
+          "The iterator tracker must not mark its iterator strongly",
+          marksType(queue + "$Itr")
+        )
+    }
+  }
 }

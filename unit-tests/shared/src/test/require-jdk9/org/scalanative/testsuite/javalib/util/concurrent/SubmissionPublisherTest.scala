@@ -1084,7 +1084,10 @@ class SubmissionPublisherTest extends JSR166Test {
       override def onComplete(): Unit = {}
     }
     pub.subscribe(new Sub)
-    CompletableFuture.runAsync(() => pub.submit(true))
+    checkTimedGet(
+      CompletableFuture.runAsync(() => pub.submit(true)),
+      null: Void
+    )
     await(finished)
   }
 }

@@ -9,10 +9,12 @@ import scala.collection.mutable
 import scala.reflect.ClassTag
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import org.scalanative.testsuite.javalib.util.{MapTest => UtilMapTest}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 class ConcurrentHashMapTest extends UtilMapTest {
 
@@ -218,6 +220,45 @@ class ConcurrentHashMapTest extends UtilMapTest {
       42,
       map.get("ONE")
     )
+  }
+
+  @Test def addAllOnEntrySetUsesIteratorOrder(): Unit = {
+    // The CVS-derived Scala Native path follows the source iterator.
+    // This is not a portable winning-value guarantee for unordered sources.
+    assumeTrue(Platform.executingInScalaNative)
+
+    type Entry = ju.Map.Entry[String, AnyRef]
+    val key = "key"
+    val firstValue = new Object()
+    val lastValue = new Object()
+    val entries = new ju.ArrayList[Entry]()
+    entries.add(
+      new ju.AbstractMap.SimpleImmutableEntry[String, AnyRef](key, firstValue)
+    )
+    entries.add(
+      new ju.AbstractMap.SimpleImmutableEntry[String, AnyRef](key, lastValue)
+    )
+    val source = new ju.AbstractCollection[Entry]() {
+      override def size(): Int = entries.size()
+
+      override def iterator(): ju.Iterator[Entry] = entries.iterator()
+
+      // This collection has no encounter-order guarantee. Visit both entries
+      // via forEach in the opposite order from this iterator.
+      override def forEach(action: ju.function.Consumer[_ >: Entry]): Unit = {
+        ju.Objects.requireNonNull(action)
+        var i = entries.size() - 1
+        while (i >= 0) {
+          action.accept(entries.get(i))
+          i -= 1
+        }
+      }
+    }
+    val map = factory.empty[String, AnyRef]
+
+    assertTrue(map.entrySet().addAll(source))
+    assertEquals(1, map.size())
+    assertSame(lastValue, map.get(key))
   }
 
   @Test def toStringOnKeySetView(): Unit = {

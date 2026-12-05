@@ -703,7 +703,7 @@ class CopyOnWriteArrayListTest_JSR166 extends JSR166Test {
       () => x.subList(start, start - 1)
     )
     val subList: List[Item] = x.subList(start, end)
-    testIndexOutOfBoundsException(x)
+    testIndexOutOfBoundsException(subList)
   }
 
   // /**

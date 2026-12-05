@@ -483,7 +483,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       .compareExchangeStrong(
         expectedAny.asInstanceOf[Ptr[E]],
         newValue,
-        memory_order_release
+        memory_order_release,
+        memory_order_relaxed
       )
     (!expectedAny).asInstanceOf[E]
   }
@@ -568,7 +569,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       .compareExchangeWeak(
         expected.asInstanceOf[Ptr[E]],
         newValue,
-        memory_order_release
+        memory_order_release,
+        memory_order_relaxed
       )
   }
 }

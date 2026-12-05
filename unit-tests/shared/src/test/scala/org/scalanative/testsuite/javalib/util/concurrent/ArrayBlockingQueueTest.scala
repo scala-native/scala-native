@@ -13,7 +13,10 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -51,7 +54,7 @@ object ArrayBlockingQueueTest {
     val rnd: ThreadLocalRandom = ThreadLocalRandom.current
     val capacity: Int = rnd.nextInt(minCapacity, maxCapacity + 1)
     val q: ArrayBlockingQueue[Integer] =
-      new ArrayBlockingQueue[Integer](capacity)
+      new ArrayBlockingQueue[Integer](capacity, fair)
     assertTrue(q.isEmpty)
 // shuffle circular array elements so they wrap
     val n: Int = rnd.nextInt(capacity)
@@ -521,7 +524,8 @@ class ArrayBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          val expected: AnyRef = Integer.valueOf(i)
+          assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
@@ -604,6 +608,26 @@ class ArrayBlockingQueueTest extends JSR166Test {
       assertEquals(i, q.poll)
       assertFalse(q.contains(Integer.valueOf(i)))
     }
+  }
+
+  @Test def testContainsAndRemoveUseJavaEquality(): Unit = {
+    val q = new ArrayBlockingQueue[AnyRef](2)
+    val resident = Integer.valueOf(7)
+    val probe = java.lang.Long.valueOf(7L)
+    assertTrue(q.offer(resident))
+
+    val crossTypeMatches = (q.contains(probe), q.remove(probe))
+    assertEquals((false, false), crossTypeMatches)
+    assertSame(resident, q.peek())
+
+    val value = new String("queue element")
+    val equalValue = new String("queue element")
+    assertNotSame(value, equalValue)
+    assertTrue(q.offer(value))
+    assertTrue(q.contains(equalValue))
+    assertTrue(q.remove(equalValue))
+    assertSame(resident, q.poll())
+    assertTrue(q.isEmpty())
   }
 
   /** clear removes all elements
@@ -720,8 +744,11 @@ class ArrayBlockingQueueTest extends JSR166Test {
 
   /** toArray(incompatible array type) throws ArrayStoreException
    */
-  @Ignore("No support for Array component type checks in SN")
   @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q: BlockingQueue[Integer] = ArrayBlockingQueueTest.populatedQueue(SIZE)
     try {
       q.toArray(new Array[String](10))
@@ -783,6 +810,34 @@ class ArrayBlockingQueueTest extends JSR166Test {
     assertSame(it.next, one)
     assertSame(it.next, three)
     assertFalse(it.hasNext)
+  }
+
+  @Test def testIteratorRemoveAcrossWrappedArray(): Unit = {
+    for (fair <- Array(false, true)) {
+      val q = new ArrayBlockingQueue[AnyRef](5, fair)
+      val padding = new Object
+      // Advance the empty queue so that removing the second of four elements
+      // must shift its successors across the end of the backing array.
+      for (_ <- 0 until 3) {
+        assertTrue(q.add(padding))
+        assertSame(padding, q.remove())
+      }
+
+      val elements = Array.fill[AnyRef](4)(new Object)
+      elements.foreach(e => assertTrue(q.add(e)))
+      val it = q.iterator()
+      assertSame(elements(0), it.next())
+      assertSame(elements(1), it.next())
+      it.remove()
+      assertSame(elements(2), it.next())
+      assertSame(elements(3), it.next())
+      assertIteratorExhausted(it)
+
+      assertSame(elements(0), q.poll())
+      assertSame(elements(2), q.poll())
+      assertSame(elements(3), q.poll())
+      assertNull(q.poll())
+    }
   }
 
   /** iterator ordering is FIFO

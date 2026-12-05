@@ -855,11 +855,14 @@ class StampedLockTestOnJDK10 extends JSR166Test {
       val s = assertValid(lock, writeLocker.apply(lock))
       assertEquals(0L, lock.tryOptimisticRead())
       releaseWriteLock(lock, s)
+      val p = assertValid(lock, lock.tryOptimisticRead())
+      assertTrue(isOptimisticReadStamp(p))
     })
 
     readLockers().forEach(readLocker => {
       val s = assertValid(lock, readLocker.apply(lock))
       val p = assertValid(lock, lock.tryOptimisticRead())
+      assertTrue(isOptimisticReadStamp(p))
       releaseReadLock(lock, s)
       assertTrue(lock.validate(p))
     })
@@ -1453,37 +1456,26 @@ class StampedLockTestOnJDK10 extends JSR166Test {
         Math.hypot(currentX, currentY)
       }
 
-      /* SN: This method is highly modified. The Java original example used,
-       *     and was proud of using, a 'continue' statement with a label.
-       *     OK  for Java but Yeech! for Scala.
-       */
-      def distanceFromOrigin2(): scala.Double = {
-        if (true)
-          distanceFromOrigin()
-        else {
-          var currentX = 0.0
-          var currentY = 0.0
-          var stamp = sl.tryOptimisticRead()
-          try {
-            var done = false
-            while (!done) {
+      def distanceFromOriginValidate(): scala.Double = {
+        var stamp = sl.tryOptimisticRead()
+        var currentX = 0.0
+        var currentY = 0.0
+        var valid = false
+        try {
+          while (!valid) {
+            if (stamp != 0L) {
               // possibly racy reads
               currentX = x
               currentY = y
-
-              if (sl.validate(stamp))
-                done = true
-              else {
-                stamp = sl.readLock()
-              }
+              valid = sl.validate(stamp)
             }
-
-            Math.hypot(currentX, currentY)
-
-          } finally {
-            if (StampedLock.isReadLockStamp(stamp))
-              sl.unlockRead(stamp)
+            if (!valid)
+              stamp = sl.readLock()
           }
+          Math.hypot(currentX, currentY)
+        } finally {
+          if (StampedLock.isReadLockStamp(stamp))
+            sl.unlockRead(stamp)
         }
       }
 
@@ -1515,7 +1507,7 @@ class StampedLockTestOnJDK10 extends JSR166Test {
     p.move(3.0, 4.0)
     assertEquals("a1", 5.0, p.distanceFromOrigin(), 0.0)
     p.moveIfAtOrigin(5.0, 12.0)
-    assertEquals("a2", 5.0, p.distanceFromOrigin2(), 0.0)
+    assertEquals("a2", 5.0, p.distanceFromOriginValidate(), 0.0)
   }
 
   /* Stamp inspection methods work as expected, and do not inspect the state of
