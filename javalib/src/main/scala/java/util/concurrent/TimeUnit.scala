@@ -153,6 +153,7 @@ object TimeUnit {
   def values(): Array[TimeUnit] = _values.clone()
 
   def valueOf(name: String): TimeUnit = {
+    Objects.requireNonNull(name, "name")
     _values.find(_.name() == name).getOrElse {
       throw new IllegalArgumentException("No enum const TimeUnit." + name)
     }
