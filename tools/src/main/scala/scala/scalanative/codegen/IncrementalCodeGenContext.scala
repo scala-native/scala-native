@@ -97,9 +97,13 @@ private[codegen] class IncrementalCodeGenContext(
               cls.parent.map(_.name),
               cls.traits.map(_.name)
             ).##
-            layout.foreach(_.entries.foreach { field =>
-              key += (field.name, field.ty, field.position).##
-            })
+            // Offsets too, aligned fields are reordered by their group
+            layout.foreach { layout =>
+              layout.entries.zip(layout.layout.fieldOffsets(meta)).foreach {
+                case (field, offset) =>
+                  key += (field.name, field.ty, field.position, offset).##
+              }
+            }
           }
           key
         case trt: linker.Trait =>

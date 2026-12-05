@@ -348,6 +348,22 @@ class IncCompilationTest extends codegen.CodeGenSpec {
       changedFields = "val y: Long = 1L"
     )
 
+  // Aligned fields are ordered by their group, so are their debug offsets
+  @Test def alignedFieldsReorderRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig
+        .withOptimize(false)
+        .withSourceLevelDebuggingConfig(_.enableAll),
+      fields = """|
+                  |  @scala.scalanative.annotation.align(64, "a") var x: Long = 1L
+                  |  @scala.scalanative.annotation.align(64, "b") var y: Long = 2L
+                  |""".stripMargin,
+      changedFields = """|
+                         |  @scala.scalanative.annotation.align(64, "b") var x: Long = 1L
+                         |  @scala.scalanative.annotation.align(64, "a") var y: Long = 2L
+                         |""".stripMargin
+    )
+
   @Test def wholeProgramFactsRegenerateIR(): Unit =
     withNativeLibBuild { implicit in => (config, compiler) =>
       def withFramePointers(): Int =
