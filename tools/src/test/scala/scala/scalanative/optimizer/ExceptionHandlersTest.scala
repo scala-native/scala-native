@@ -223,6 +223,43 @@ class ExceptionHandlersTest extends OptimizerSpec {
     )
   }
 
+  /* The handler needs an object that refers to itself. It is allocated once
+   * on the way to the handler, although its fields are written while it is
+   * being materialized.
+   */
+  @Test def cyclicObjectNeededByHandlerIsAllocatedOnce(): Unit = optimized(
+    """|object Test {
+       |  final class Node(val value: Int) { var self: Node = null }
+       |  @noinline def mayThrow(x: Int): Int = {
+       |    if (x < 0) throw new IllegalStateException
+       |    x
+       |  }
+       |  @noinline def escape(node: Node): Int = node.value
+       |  @noinline def run(x: Int): Int = {
+       |    val node = new Node(x)
+       |    node.self = node
+       |    try mayThrow(x) + mayThrow(x + 1)
+       |    catch { case _: IllegalStateException => escape(node) }
+       |  }
+       |  def main(args: Array[String]): Unit = println(run(args.length))
+       |}
+       |""".stripMargin
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    val cfg = nir.ControlFlow.Graph(run.insts)
+    def allocations(block: nir.ControlFlow.Block): Int = block.insts.count {
+      case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) =>
+        name.id == "Test$Node"
+      case _ => false
+    }
+    assertEquals(run.show, 2, unwinds(run).size)
+    assertEquals(
+      "no block allocates the object twice\n" + run.show,
+      Set(0, 1),
+      cfg.all.map(allocations).toSet
+    )
+  }
+
   /* A stack allocation outside of the entry block makes a frame dynamically
    * sized, and such a frame cannot be relocated when a virtual thread is
    * suspended in it. Methods with handlers were not inlined into, so they keep
