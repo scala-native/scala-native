@@ -21,16 +21,6 @@ __attribute__((used)) static void *const scalanative_unwind_api =
 #include <setjmp.h>
 #endif
 
-#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
-#include "delimcc_multishot.h"
-#include <setjmp.h>
-#endif
-
-// Recover the containing wrapper without assumptions about struct padding.
-#define GetExceptionWrapper(exceptionPointer)                                  \
-    ((ExceptionWrapper *)((char *)(exceptionPointer)-offsetof(                 \
-        ExceptionWrapper, unwindException)))
-
 typedef void *Exception;
 typedef void (*OnCatchHandler)(Exception);
 
@@ -51,10 +41,19 @@ typedef struct ExceptionWrapper {
     _Unwind_Exception unwindException;
 } ExceptionWrapper;
 
+// Recover the containing wrapper without assumptions about struct padding.
+static inline ExceptionWrapper *
+GetExceptionWrapper(_Unwind_Exception *unwindException) {
+    char *base = (char *)unwindException;
+    return (ExceptionWrapper *)(base -
+                                offsetof(ExceptionWrapper, unwindException));
+}
+
 static _Thread_local ExceptionWrapper fallbackExceptionWrapper;
 
 extern OnCatchHandler scalanative_Throwable_onCatchHandler(Exception exception);
-extern void scalanative_Throwable_showStackTrace(Exception exception);
+extern char *scalanative_Throwable_describe(Exception exception,
+                                            int withStackTrace);
 extern ExceptionWrapper *
 scalanative_Throwable_exceptionWrapper(Exception exception);
 
@@ -428,6 +427,35 @@ Exception scalanative_catch(_Unwind_Exception *unwindException) {
     return enterLandingPad(unwindException, true);
 }
 
+/* Reports a Scala exception no handler was found for, with its stack trace,
+ * on stderr (#3595). The caller keeps obj reachable. describe must run in
+ * managed state: enterManaged re-enters it for an exception that has already
+ * left managed code. */
+static void reportUnhandledException(Exception obj, bool enterManaged,
+                                     _Unwind_Reason_Code code) {
+    scalanative_thread_scope_t scope =
+        enterManaged ? scalanative_enter_managed_automatic() : 0;
+    char *trace = scalanative_Throwable_describe(obj, 1);
+    if (enterManaged)
+        scalanative_leave_managed(scope);
+
+    fflush(stdout);
+    if (code == _URC_END_OF_STACK)
+        fprintf(stderr,
+                SN_FATAL_ERROR_MSG("Failed to throw exception, not found a "
+                                   "valid catch handler for exception when "
+                                   "unwinding execution stack.\n"));
+    else
+        fprintf(stderr,
+                SN_FATAL_ERROR_MSG("Unhandled exception: "
+                                   "_Unwind_RaiseException returned %d\n"),
+                code);
+    fprintf(stderr, "%s\n",
+            trace ? trace : "Scala exception (description unavailable)");
+    fflush(stderr);
+    free(trace);
+}
+
 /* The automatic wrapper has already caught this exception while managed.
  * Its native host may retain the foreign exception through further collections.
  * No Scala hook may execute after ownership has been relinquished. */
@@ -446,9 +474,10 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
     wrapper->nativeAllocated = true;
     wrapper->unwindException.exception_cleanup = generic_exception_cleanup;
     scalanative_leave_managed(scope);
-    _Unwind_RaiseException(&wrapper->unwindException);
-    fprintf(stderr, "%s Unhandled exception escaping native callback\n",
-            SN_FATAL_ERROR_PREFIX);
+    _Unwind_Reason_Code code =
+        _Unwind_RaiseException(&wrapper->unwindException);
+    // No host frame caught it, the wrapper still roots obj
+    reportUnhandledException(wrapper->obj, true, code);
     abort();
 }
 
@@ -486,14 +515,8 @@ unhandledException(ExceptionWrapper *exceptionWrapper) {
 #endif
     generic_exception_cleanup(_URC_END_OF_STACK,
                               &exceptionWrapper->unwindException);
-    fprintf(stderr,
-            "%s Failed to throw exception, not found "
-            "a valid catch handler for exception when unwinding execution "
-            "stack.\n",
-            SN_FATAL_ERROR_PREFIX);
-    scalanative_Throwable_showStackTrace(obj);
-    fflush(stderr);
-    fflush(stdout);
+    // Thrown from Scala code, still in managed state
+    reportUnhandledException(obj, false, _URC_END_OF_STACK);
     abort();
 }
 
@@ -524,11 +547,7 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
         _Unwind_ForcedUnwind(unwindException, unhandledAtEndOfStack, NULL);
         unhandledException(exceptionWrapper);
     }
-    scalanative_Throwable_showStackTrace(obj);
-    fprintf(stderr,
-            "%s Unhandled exception: "
-            "_Unwind_RaiseException returned %d\n",
-            SN_FATAL_ERROR_PREFIX, code);
+    reportUnhandledException(obj, false, code);
     abort();
 }
 
