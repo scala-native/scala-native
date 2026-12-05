@@ -556,7 +556,7 @@ class LinkedTransferQueueTest extends JSR166Test {
   @Test def testOfferInExecutor(): Unit = {
     val q = new LinkedTransferQueue[Item]()
     val threadsStarted = new CheckedBarrier(2)
-    usingPoolCleaner(new ForkJoinPool()) { executor =>
+    usingPoolCleaner(Executors.newFixedThreadPool(2)) { executor =>
       executor.execute(new CheckedRunnable() {
         override def realRun() = {
           threadsStarted.await()
@@ -581,7 +581,7 @@ class LinkedTransferQueueTest extends JSR166Test {
   @Test def testPollInExecutor(): Unit = {
     val q = new LinkedTransferQueue[Item]()
     val threadsStarted = new CheckedBarrier(2)
-    usingPoolCleaner(new ForkJoinPool()) { executor =>
+    usingPoolCleaner(Executors.newFixedThreadPool(2)) { executor =>
       executor.execute(new CheckedRunnable() {
         override def realRun() = {
           assertNull(q.poll())
