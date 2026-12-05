@@ -1,0 +1,661 @@
+package scala.scalanative.runtime.io
+
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.{CompletableFuture, ExecutionException, TimeUnit}
+
+import org.junit.Assert._
+import org.junit.Assume._
+import org.junit.{After, Before, Test}
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
+import scala.scalanative.meta.LinktimeInfo
+
+import EventQueue._
+import IOTestUtils._
+
+/** Backend-independent `EventQueue` suite. Every backend runs it through one
+ *  subclass that opens the queue with the explicit factory.
+ */
+abstract class EventQueueSuite {
+  def backend: Backend
+
+  private val Bound = 10000L // ms, upper bound for anything that must happen
+  private var queue: EventQueue = _
+  private var fds: List[Int] = Nil
+  private var workers: List[Thread] = Nil
+
+  @Before def setUp(): Unit = {
+    assumeFalse("POSIX only", LinktimeInfo.isWindows)
+    assumeTrue(
+      s"$backend is not available here",
+      availableBackends.contains(backend)
+    )
+    queue = EventQueue.open(backend)
+  }
+
+  @After def tearDown(): Unit = {
+    // Closing the queue releases any worker still blocked in poll, without
+    // relying on the wakeup path a test may be exercising; the workers are
+    // stopped before their fds are closed.
+    if (queue != null) queue.close()
+    workers.foreach(_.join(Bound))
+    val stuck = workers.filter(_.isAlive())
+    workers = Nil
+    // Never close fds a running worker may still use; leak them instead.
+    if (stuck.nonEmpty) fail(s"${stuck.size} worker(s) still running")
+    fds.foreach(close)
+    fds = Nil
+  }
+
+  private def requireThreads(): Unit =
+    assumeTrue(
+      "requires multithreading",
+      LinktimeInfo.isMultithreadingEnabled
+    )
+
+  /** Runs `body` on a new thread that teardown joins; see `await`. */
+  private def worker[T](body: => T): CompletableFuture[T] = {
+    requireThreads()
+    val result = new CompletableFuture[T]()
+    val t = new Thread(() => {
+      try { result.complete(body); () }
+      catch { case e: Throwable => result.completeExceptionally(e); () }
+    })
+    t.setDaemon(true)
+    workers = t :: workers
+    t.start()
+    result
+  }
+
+  /** Waits up to `Bound` for a worker's result; rethrows its failure. */
+  private def await[T](f: CompletableFuture[T]): T =
+    try f.get(Bound, TimeUnit.MILLISECONDS)
+    catch { case e: ExecutionException => throw e.getCause() }
+
+  /** `pollAll(-1L)`, bounded by `Bound` when a worker thread can run it. */
+  /** `pollAll(-1L)` on a bounded worker; without threads, a poll bounded by
+   *  `Bound` that must return early.
+   */
+  private def pollForever(): List[(Long, Int)] =
+    if (LinktimeInfo.isMultithreadingEnabled) await(worker(pollAll(-1L)))
+    else {
+      val start = System.nanoTime()
+      val result = pollAll(millis(Bound))
+      assertTrue(
+        "poll was not woken",
+        System.nanoTime() - start < millis(Bound)
+      )
+      result
+    }
+
+  private def newPipe(): (Int, Int) = track(pipe())
+  private def newSocketPair(): (Int, Int) = track(socketPair())
+
+  /** Closes a tracked fd early, so teardown does not close it again. */
+  private def closeTracked(fd: Int): Unit = {
+    fds = fds.filterNot(_ == fd)
+    close(fd)
+  }
+
+  private def track(p: (Int, Int)): (Int, Int) = {
+    fds = p._1 :: p._2 :: fds
+    setNonBlocking(p._1)
+    setNonBlocking(p._2)
+    p
+  }
+
+  private def pollAll(
+      timeoutNanos: Long,
+      capacity: Int = 16
+  ): List[(Long, Int)] = {
+    val events = new Events(capacity)
+    val n = queue.poll(events, timeoutNanos)
+    assertTrue(s"poll returned $n", n >= 0 && n <= capacity)
+    (0 until n).map(i => (events.token(i), events.flags(i))).toList
+  }
+
+  /** Polls until `token` shows up or the bound passes; returns its flags. */
+  private def awaitToken(token: Long): Int = {
+    val deadline = System.nanoTime() + millis(Bound)
+    var flags = 0
+    while (flags == 0 && System.nanoTime() - deadline < 0) {
+      pollAll(millis(100)).foreach {
+        case (t, f) if t == token => flags |= f
+        case _                    => ()
+      }
+    }
+    assertTrue(s"token $token was not reported", flags != 0)
+    flags
+  }
+
+  @Test def reportsItsBackend(): Unit =
+    assertEquals(backend, queue.backend)
+
+  @Test def nothingReadyMeansNoEvents(): Unit = {
+    val (r, _) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    assertEquals(Nil, pollAll(0L))
+  }
+
+  @Test def readableReportsTheToken(): Unit = {
+    val (r, w) = newPipe()
+    val token = 0x123456789abcdef0L
+    queue.register(r, Read, OneShot, token)
+    writeByte(w)
+    val flags = awaitToken(token)
+    assertTrue("Readable flag", (flags & Readable) != 0)
+  }
+
+  @Test def tokensUseAll64Bits(): Unit = {
+    val (r1, w1) = newPipe()
+    val (r2, w2) = newPipe()
+    queue.register(r1, Read, LevelTriggered, -1L)
+    queue.register(r2, Read, LevelTriggered, Long.MinValue)
+    writeByte(w1)
+    writeByte(w2)
+    awaitToken(-1L)
+    awaitToken(Long.MinValue)
+  }
+
+  @Test def writableReportsTheToken(): Unit = {
+    val (_, w) = newPipe()
+    queue.register(w, Write, OneShot, 7L)
+    val flags = awaitToken(7L)
+    assertTrue("Writable flag", (flags & Writable) != 0)
+  }
+
+  @Test def oneShotDisarmsUntilModified(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, OneShot, 5L)
+    writeByte(w)
+    awaitToken(5L)
+    // Data is still unread, but the registration is disarmed.
+    assertFalse(pollAll(millis(50)).exists(_._1 == 5L))
+    queue.modify(r, Read, OneShot, 6L)
+    awaitToken(6L)
+    assertFalse(pollAll(millis(50)).exists(_._1 == 6L))
+  }
+
+  @Test def levelTriggeredReportsWhileReady(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, LevelTriggered, 9L)
+    writeByte(w)
+    awaitToken(9L)
+    awaitToken(9L)
+    drain(r)
+    assertFalse(pollAll(millis(50)).exists(_._1 == 9L))
+    writeByte(w)
+    awaitToken(9L)
+  }
+
+  @Test def modifyToLevelTriggeredBeforeAnEventKeepsReporting(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    queue.modify(r, Read, LevelTriggered, 2L)
+    writeByte(w)
+    awaitToken(2L)
+    awaitToken(2L)
+  }
+
+  @Test def modifyToOneShotBeforeAnEventReportsOnce(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, LevelTriggered, 1L)
+    queue.modify(r, Read, OneShot, 2L)
+    writeByte(w)
+    awaitToken(2L)
+    assertFalse(pollAll(millis(50)).exists(_._1 == 2L))
+  }
+
+  @Test def fullEventBufferDoesNotStarveOtherHandles(): Unit = {
+    val (a, _) = newSocketPair()
+    val (b, _) = newSocketPair()
+    queue.register(a, Write, LevelTriggered, 1L)
+    queue.register(b, Write, LevelTriggered, 2L)
+    val seen = (1 to 4).flatMap(_ => pollAll(millis(100), capacity = 1))
+    assertEquals(Set(1L, 2L), seen.map(_._1).toSet)
+  }
+
+  @Test def fullEventBufferDoesNotStarveAcrossRebuilds(): Unit = {
+    val (a, _) = newSocketPair()
+    val (b, _) = newSocketPair()
+    val (idle, _) = newPipe()
+    queue.register(a, Write, LevelTriggered, 1L)
+    queue.register(b, Write, LevelTriggered, 2L)
+    val seen = (1 to 4).flatMap { _ =>
+      // Changing another registration forces the poll set to be rebuilt.
+      queue.register(idle, Read, LevelTriggered, 3L)
+      queue.unregister(idle)
+      pollAll(millis(100), capacity = 1)
+    }
+    assertEquals(Set(1L, 2L), seen.map(_._1).toSet)
+  }
+
+  @Test def modifyChangesInterestAndToken(): Unit = {
+    val (a, b) = newSocketPair()
+    queue.register(a, Read, LevelTriggered, 1L)
+    assertFalse(pollAll(millis(20)).exists(_._1 == 1L))
+    queue.modify(a, Write, LevelTriggered, 2L)
+    val flags = awaitToken(2L)
+    assertTrue((flags & Writable) != 0)
+    queue.modify(a, ReadWrite, LevelTriggered, 3L)
+    writeByte(b)
+    val deadline = System.nanoTime() + millis(Bound)
+    var seen = 0
+    while ((seen & (Readable | Writable)) != (Readable | Writable) &&
+        System.nanoTime() - deadline < 0) {
+      pollAll(millis(100)).foreach {
+        case (3L, f) => seen |= f
+        case (t, _)  => assertNotEquals("stale token", 2L, t)
+      }
+    }
+    assertEquals(Readable | Writable, seen & (Readable | Writable))
+  }
+
+  @Test def registeringTwiceThrows(): Unit = {
+    val (r, _) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    assertThrows(
+      classOf[IllegalStateException],
+      queue.register(r, Write, OneShot, 2L)
+    )
+  }
+
+  @Test def modifyUnknownThrows(): Unit = {
+    val (r, _) = newPipe()
+    assertThrows(
+      classOf[IllegalStateException],
+      queue.modify(r, Read, OneShot, 2L)
+    )
+  }
+
+  @Test def unregisterStopsEvents(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, LevelTriggered, 4L)
+    writeByte(w)
+    awaitToken(4L)
+    queue.unregister(r)
+    assertFalse(pollAll(millis(50)).exists(_._1 == 4L))
+    // and the fd can be registered again
+    queue.register(r, Read, LevelTriggered, 5L)
+    awaitToken(5L)
+  }
+
+  @Test def unregisterUnknownIsNoop(): Unit = {
+    val (r, _) = newPipe()
+    queue.unregister(r)
+  }
+
+  @Test def unregisterAfterFdCloseDoesNotCrash(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, LevelTriggered, 4L)
+    closeTracked(r)
+    queue.unregister(r)
+    closeTracked(w)
+    assertFalse(pollAll(millis(20)).exists(_._1 == 4L))
+  }
+
+  @Test def hangupIsReported(): Unit = {
+    val (a, b) = newSocketPair()
+    queue.register(a, Read, OneShot, 11L)
+    closeTracked(b)
+    val flags = awaitToken(11L)
+    assertTrue(
+      s"flags $flags",
+      (flags & HangUp) != 0 || (flags & Readable) != 0
+    )
+  }
+
+  @Test def interestZeroIsDisarmed(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, 0, LevelTriggered, 12L)
+    writeByte(w)
+    assertFalse(pollAll(millis(50)).exists(_._1 == 12L))
+    queue.modify(r, Read, LevelTriggered, 12L)
+    awaitToken(12L)
+  }
+
+  @Test def manyFds(): Unit = {
+    val n = 64
+    val pipes = (0 until n).map(_ => newPipe())
+    pipes.zipWithIndex.foreach {
+      case ((r, _), i) => queue.register(r, Read, OneShot, i.toLong)
+    }
+    pipes.zipWithIndex.foreach {
+      case ((_, w), i) => if (i % 2 == 0) writeByte(w)
+    }
+    val expected = (0 until n by 2).map(_.toLong).toSet
+    val seen = scala.collection.mutable.Set.empty[Long]
+    val deadline = System.nanoTime() + millis(Bound)
+    while (seen.size < expected.size && System.nanoTime() - deadline < 0) {
+      // A small buffer forces several calls.
+      pollAll(millis(100), capacity = 5).foreach {
+        case (t, f) =>
+          assertTrue(s"unexpected token $t", expected.contains(t))
+          assertTrue((f & Readable) != 0)
+          seen += t
+      }
+    }
+    assertEquals(expected, seen.toSet)
+  }
+
+  @Test def zeroTimeoutDoesNotBlock(): Unit = {
+    val (r, _) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    val start = System.nanoTime()
+    for (_ <- 0 until 100) assertEquals(Nil, pollAll(0L))
+    assertTrue(System.nanoTime() - start < millis(1000))
+  }
+
+  @Test def timeoutIsHonoured(): Unit = {
+    val (r, _) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    val start = System.nanoTime()
+    assertEquals(Nil, pollAll(millis(100)))
+    val elapsed = System.nanoTime() - start
+    assertTrue(s"returned early: $elapsed ns", elapsed >= millis(95))
+    assertTrue(s"returned late: $elapsed ns", elapsed < millis(Bound))
+  }
+
+  @Test def subMillisecondTimeoutWaits(): Unit = {
+    // Must not be rounded down to a non-blocking call.
+    val start = System.nanoTime()
+    assertEquals(Nil, pollAll(10000L))
+    assertTrue(System.nanoTime() - start >= 10000L)
+  }
+
+  @Test def negativeTimeoutWaitsForEvent(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, OneShot, 3L)
+    val got = worker(pollAll(-1L))
+    Thread.sleep(50)
+    assertFalse("returned before any event", got.isDone())
+    writeByte(w)
+    assertEquals(List(3L), await(got).map(_._1))
+  }
+
+  @Test def wakeupInterruptsBlockedPoll(): Unit = {
+    val got = worker(pollAll(-1L))
+    Thread.sleep(50)
+    assertFalse("returned before the wakeup", got.isDone())
+    queue.wakeup()
+    assertEquals(Nil, await(got))
+  }
+
+  @Test def wakeupBeforePollMakesNextPollReturn(): Unit = {
+    queue.wakeup()
+    assertEquals(Nil, pollForever())
+  }
+
+  @Test def repeatedWakeupsCollapse(): Unit = {
+    for (_ <- 0 until 10) queue.wakeup()
+    assertEquals(Nil, pollForever())
+    val start = System.nanoTime()
+    assertEquals(Nil, pollAll(millis(100)))
+    assertTrue(
+      "second poll should not be woken",
+      System.nanoTime() - start >= millis(95)
+    )
+  }
+
+  @Test def wakeupFromManyThreads(): Unit = {
+    requireThreads()
+    val rounds = 200
+    val stop = new AtomicBoolean()
+    val wakers = (0 until 4).map { _ =>
+      val t = new Thread(() => {
+        while (!stop.get()) queue.wakeup()
+      })
+      t.start()
+      t
+    }
+    try {
+      // Wakeups may coalesce; each round only needs to observe one of them.
+      for (i <- 0 until rounds) {
+        val start = System.nanoTime()
+        assertEquals(Nil, pollAll(millis(Bound)))
+        assertTrue(
+          s"round $i: poll timed out instead of being woken",
+          System.nanoTime() - start < millis(Bound)
+        )
+      }
+    } finally {
+      stop.set(true)
+      wakers.foreach(_.join(Bound))
+    }
+    wakers.foreach(t => assertFalse(t.isAlive()))
+  }
+
+  @Test def wakeupDoesNotLoseEvents(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, LevelTriggered, 8L)
+    writeByte(w)
+    queue.wakeup()
+    awaitToken(8L)
+  }
+
+  @Test def registerDuringBlockedPollTakesEffect(): Unit = {
+    val (r, w) = newPipe()
+    writeByte(w) // ready before registration
+    val got = worker(pollAll(millis(Bound)))
+    Thread.sleep(50)
+    val start = System.nanoTime()
+    queue.register(r, Read, OneShot, 21L)
+    assertEquals(List(21L), await(got).map(_._1))
+    assertTrue(System.nanoTime() - start < millis(Bound / 2))
+  }
+
+  @Test def modifyDuringBlockedPollTakesEffect(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, 0, OneShot, 22L)
+    writeByte(w)
+    val got = worker(pollAll(millis(Bound)))
+    Thread.sleep(50)
+    queue.modify(r, Read, OneShot, 23L)
+    assertEquals(List(23L), await(got).map(_._1))
+  }
+
+  @Test def unregisterDuringBlockedPollTakesEffect(): Unit = {
+    val (r, w) = newPipe()
+    queue.register(r, Read, LevelTriggered, 24L)
+    val got = worker(pollAll(millis(300)))
+    Thread.sleep(50)
+    queue.unregister(r)
+    writeByte(w)
+    assertEquals(Nil, await(got))
+  }
+
+  @Test def registerOfReadyFdRacingWithPollIsNeverLost(): Unit = {
+    requireThreads()
+    val (r, w) = newPipe()
+    writeByte(w) // always ready
+    val rounds = 300
+    val seen = new AtomicInteger()
+    val stop = new AtomicBoolean()
+    val poller = new Thread(() => {
+      val events = new Events(4)
+      while (!stop.get()) {
+        val n = queue.poll(events, millis(5))
+        for (i <- 0 until n) if (events.token(i) == 77L) seen.incrementAndGet()
+      }
+    })
+    poller.start()
+    try {
+      for (i <- 0 until rounds) {
+        queue.register(r, Read, OneShot, 77L)
+        assertTrue(
+          s"round $i: event lost",
+          eventually(Bound)(seen.get() == i + 1)
+        )
+        queue.unregister(r)
+      }
+    } finally {
+      stop.set(true)
+      poller.join(Bound)
+    }
+  }
+
+  @Test def concurrentPollIsRejected(): Unit = {
+    val got = worker(pollAll(millis(Bound)))
+    Thread.sleep(50)
+    assertThrows(classOf[IllegalStateException], pollAll(0L))
+    queue.wakeup()
+    assertEquals(Nil, await(got))
+  }
+
+  @Test def closeIsIdempotent(): Unit = {
+    queue.close()
+    queue.close()
+    assertTrue(queue.isClosed)
+  }
+
+  @Test def closeWakesBlockedPoll(): Unit = {
+    val got = worker(pollAll(-1L))
+    Thread.sleep(50)
+    queue.close()
+    assertNotNull("poll must return normally", await(got))
+  }
+
+  @Test def useAfterCloseThrows(): Unit = {
+    val (r, _) = newPipe()
+    queue.close()
+    assertThrows(
+      classOf[IllegalStateException],
+      queue.register(r, Read, OneShot, 1L)
+    )
+    assertThrows(
+      classOf[IllegalStateException],
+      queue.modify(r, Read, OneShot, 1L)
+    )
+    assertThrows(classOf[IllegalStateException], queue.unregister(r))
+    assertThrows(classOf[IllegalStateException], pollAll(0L))
+    queue.wakeup() // documented no-op
+  }
+
+  @Test def closeReleasesKernelHandles(): Unit = {
+    val handles = queue.internalHandles
+    assertTrue(handles.nonEmpty)
+    queue.close()
+    handles.foreach { fd =>
+      assertFalse(s"fd $fd still open", isOpen(fd))
+    }
+  }
+
+  @Test def kernelObjectsAreCloseOnExec(): Unit = {
+    val handles = queue.internalHandles
+    assertTrue(handles.nonEmpty)
+    handles.foreach { fd =>
+      assertTrue(s"fd $fd is not close-on-exec", isCloseOnExec(fd))
+    }
+  }
+
+  // External event loop --------------------------------------------------
+
+  /** Drives the queue the way an external event loop would: callbacks keyed by
+   *  token, a timer heap realised as a deadline, a non-blocking poll when work
+   *  is pending, and cross-thread task submission through `wakeup`.
+   */
+  @Test def drivesAnExternalEventLoop(): Unit = {
+    requireThreads()
+    val pending = new java.util.concurrent.ConcurrentLinkedQueue[Runnable]()
+    val callbacks = scala.collection.mutable.Map.empty[Long, Int => Unit]
+    var nextToken = 0L
+    def watch(fd: Int, interest: Int)(cb: Int => Unit): Unit = {
+      nextToken += 1
+      callbacks(nextToken) = cb
+      queue.register(fd, interest, OneShot, nextToken)
+    }
+
+    val (a, b) = newSocketPair()
+    var pings = 0
+    var timerFired = false
+    val timerDeadline = System.nanoTime() + millis(30)
+    var done = false
+    def stop = done && timerFired
+
+    // echo: every byte read on `a` is counted; the loop stops after 3
+    def onReadable(flags: Int): Unit = {
+      while (readByte(a) == 1) pings += 1
+      if (pings >= 3) done = true
+      else queue.modify(a, Read, OneShot, nextToken)
+    }
+    watch(a, Read)(onReadable)
+
+    val external = new Thread(() => {
+      for (_ <- 0 until 3) {
+        pending.add(() => writeByte(b))
+        queue.wakeup()
+        Thread.sleep(10)
+      }
+    })
+    external.start()
+
+    val events = new Events(8)
+    val loopDeadline = System.nanoTime() + millis(Bound)
+    while (!stop && System.nanoTime() - loopDeadline < 0) {
+      val timeout =
+        if (!pending.isEmpty()) 0L
+        else if (!timerFired) Math.max(0L, timerDeadline - System.nanoTime())
+        else millis(100)
+      val n = queue.poll(events, timeout)
+      for (i <- 0 until n) callbacks(events.token(i))(events.flags(i))
+      if (!timerFired && System.nanoTime() - timerDeadline >= 0)
+        timerFired = true
+      var task = pending.poll()
+      while (task != null) { task.run(); task = pending.poll() }
+    }
+    external.join(Bound)
+    assertTrue("loop did not finish", stop)
+    assertTrue(timerFired)
+    assertEquals(3, pings)
+  }
+}
+
+class EventQueueEpollTest extends EventQueueSuite {
+  def backend: Backend = Backend.Epoll
+}
+
+class EventQueueKqueueTest extends EventQueueSuite {
+  def backend: Backend = Backend.Kqueue
+}
+
+class EventQueuePollTest extends EventQueueSuite {
+  def backend: Backend = Backend.Poll
+}
+
+class EventQueueTest {
+  @Test def defaultBackendMatchesPlatform(): Unit = {
+    assumeFalse(LinktimeInfo.isWindows)
+    val q = EventQueue.open()
+    try {
+      val expected =
+        if (LinktimeInfo.isLinux) Backend.Epoll
+        else if (LinktimeInfo.isMac || LinktimeInfo.isFreeBSD) Backend.Kqueue
+        else q.backend
+      assertEquals(expected, q.backend)
+      assertTrue(availableBackends.contains(q.backend))
+      assertTrue(availableBackends.contains(Backend.Poll))
+    } finally q.close()
+  }
+
+  @Test def unavailableBackendThrows(): Unit = {
+    val missing = List(Backend.Epoll, Backend.Kqueue, Backend.Poll)
+      .filterNot(availableBackends.contains)
+    missing.foreach { b =>
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        EventQueue.open(b)
+      )
+    }
+  }
+
+  @Test def windowsIsUnsupported(): Unit = {
+    assumeTrue(LinktimeInfo.isWindows)
+    assertTrue(availableBackends.isEmpty)
+    assertThrows(classOf[UnsupportedOperationException], EventQueue.open())
+  }
+
+  @Test def eventsBufferRejectsBadCapacity(): Unit = {
+    assertThrows(classOf[IllegalArgumentException], new Events(0))
+  }
+}
