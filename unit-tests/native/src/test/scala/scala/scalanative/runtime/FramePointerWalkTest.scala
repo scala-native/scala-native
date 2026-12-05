@@ -1,6 +1,7 @@
 package scala.scalanative.runtime
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.{Before, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
@@ -18,6 +19,7 @@ class FramePointerWalkTest {
 
   @Before def assumeStackTraces(): Unit = {
     AssumesHelper.assumeSupportsStackTraces()
+    assumeTrue("frame pointers not kept", LinktimeInfo.keepsFramePointers)
     failure = null
   }
 
@@ -72,10 +74,10 @@ object FramePointerWalkTest {
     }
 
   @noinline private def check(): Unit = {
-    if (!LinktimeInfo.keepsFramePointers) return
+    if (!LinktimeInfo.keepsFramePointers) return // not linked otherwise
     val out = stackalloc[Ptr[Long]]()
     val walkedCount = StackTrace.framePointers.walk(toRawPtr(out))
-    if (walkedCount < 0) return // libunwind is used then
+    if (walkedCount < 0) return // the caller falls back to libunwind
     val stored = !out
     val walked = Seq.tabulate(walkedCount)(i => stored(i))
 

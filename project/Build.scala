@@ -871,6 +871,25 @@ object Build {
           )
       }
     )
+    .settings(
+      // Multi-shot continuations disable the frame pointer stack walk for
+      // the rest of the process, see StackTrace.disableFramePointerWalk
+      Test / testGrouping := Def.uncached {
+        val (multiShot, others) = (Test / definedTests).value
+          .partition(_.name.startsWith("scala.scalanative.runtime.MultiShot"))
+        val default = Tests.Group("default", others, Tests.InProcess)
+        if (multiShot.isEmpty) Seq(default)
+        else
+          Seq(
+            default,
+            Tests.Group(
+              "multi-shot-continuations",
+              multiShot,
+              Tests.SubProcess(ForkOptions())
+            )
+          )
+      }
+    )
     .withBuildInfo(Test)
     .withNativeCompilerPlugin
     .withJUnitPlugin

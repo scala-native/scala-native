@@ -53,7 +53,14 @@ private[runtime] object StackTrace {
   // without rebasing their frame records.
   @volatile private var framePointerWalkDisabled = false
   private[runtime] def disableFramePointerWalk(): Unit =
-    framePointerWalkDisabled = true
+    if (LinktimeInfo.keepsFramePointers) synchronized {
+      if (!framePointerWalkDisabled) {
+        framePointerWalkDisabled = true
+        System.err.println(
+          "[scala-native] warning: multi-shot continuations are in use, stack traces fall back to the slower libunwind"
+        )
+      }
+    }
 
   @noinline private[runtime] def currentRawStackTrace()
       : scala.Array[InstructionPointer] = {
@@ -62,8 +69,7 @@ private[runtime] object StackTrace {
     if (LinktimeInfo.asanEnabled)
       return emptyStackTrace
 
-    // Called directly from here: like the first unwind.step below, the walk
-    // skips its caller's frame.
+    // Like the first unwind.step below, the walk skips this frame
     if (LinktimeInfo.keepsFramePointers) {
       if (!framePointerWalkDisabled) {
         val frames = Intrinsics.stackalloc[RawPtr]()
@@ -94,7 +100,6 @@ private[runtime] object StackTrace {
     try {
       thread.isFillingStackTrace = true
 
-      // Not ArrayBuilder.ofLong: its += boxes every address
       var buffer = new scala.Array[Long](32)
       var count = 0
       var frames = 0

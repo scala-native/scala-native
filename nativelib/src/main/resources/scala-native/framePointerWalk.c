@@ -11,8 +11,8 @@
 #include "stackOverflowGuards.h"
 
 /*
- * Stack trace capture by walking frame records, {caller's frame pointer,
- * return address}, kept where Config.keepsFramePointers holds.
+ * Stack trace capture by walking frame records {caller's frame pointer,
+ * return address}.
  *
  * The walk stays on the stack described by ThreadInfo, the coroutine stack on
  * a virtual thread: each record must be above the previous one and below the
@@ -23,7 +23,7 @@
 
 #define MAX_FRAMES 1024 // StackTrace.MaxFrames
 
-// Scala stackalloc would zero it on every call; the caller copies `count` out
+// The caller copies the first `count` entries out
 static SN_ThreadLocal uintptr_t frames[MAX_FRAMES];
 
 static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {

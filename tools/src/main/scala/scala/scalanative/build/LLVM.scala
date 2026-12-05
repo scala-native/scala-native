@@ -125,8 +125,7 @@ private[scalanative] object LLVM {
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
-    // The stack walk needs a frame pointer in every runtime frame too, and
-    // so do sanitizers
+    // See Config.keepsFramePointers; sanitizers need them too
     val framePointerFlags =
       if (config.keepsFramePointers || config.compilerConfig.sanitizer.nonEmpty)
         Seq("-fno-omit-frame-pointer")
