@@ -1,5 +1,6 @@
 #if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -104,14 +105,16 @@ extern "C" {
  * resume in case the host replaced it.
  */
 static void scalanative_terminate_handler();
-static std::terminate_handler previous_terminate_handler = nullptr;
+static std::atomic<std::terminate_handler> previous_terminate_handler{nullptr};
 
-// Idempotent: chains whatever handler is installed when called
+// Idempotent: chains whatever handler is installed when called. The chained
+// handler is recorded before ours is published.
 void scalanative_terminate_handler_install(void) {
-    std::terminate_handler current =
-        std::set_terminate(scalanative_terminate_handler);
-    if (current != scalanative_terminate_handler)
-        previous_terminate_handler = current;
+    std::terminate_handler current = std::get_terminate();
+    if (current == scalanative_terminate_handler)
+        return;
+    previous_terminate_handler.store(current);
+    std::set_terminate(scalanative_terminate_handler);
 }
 
 namespace {
@@ -162,8 +165,13 @@ static void scalanative_terminate_handler() {
             /* not our exception, fall through */
         }
     }
-    if (previous_terminate_handler)
-        previous_terminate_handler();
+    // A chained handler may chain back to us, do not loop
+    static thread_local bool chaining = false;
+    std::terminate_handler previous = previous_terminate_handler.load();
+    if (previous && !chaining) {
+        chaining = true;
+        previous();
+    }
     std::abort();
 }
 
