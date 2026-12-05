@@ -2,7 +2,7 @@
 #ifndef WIN_FREQ_H
 #define WIN_FREQ_H
 
-int winFreqQuadPart(int *quad);
+int winFreqQuadPart(long long *quad);
 
 #endif // WIN_FREQ_H
 #endif
