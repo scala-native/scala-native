@@ -47,12 +47,23 @@ private[build] object PerFileOptions {
   }
 
   /** Splits on `,` except where escaped as `\,`, as Bazel does. */
-  private def splitList(value: String): Seq[String] =
-    value
-      .split("(?<!\\\\),")
-      .map(_.trim().replace("\\,", ","))
-      .filter(_.nonEmpty)
-      .toSeq
+  private def splitList(value: String): Seq[String] = {
+    // No regex lookbehind: the native regex engine lacks it
+    val items = Seq.newBuilder[String]
+    val item = new StringBuilder
+    def add(): Unit = {
+      val trimmed = item.toString.trim
+      if (trimmed.nonEmpty) items += trimmed.replace("\\,", ",")
+      item.clear()
+    }
+    for (i <- 0 until value.length) {
+      val c = value.charAt(i)
+      if (c == ',' && (i == 0 || value.charAt(i - 1) != '\\')) add()
+      else item += c
+    }
+    add()
+    items.result()
+  }
 
   /** Options of the rules matching `file`, relative to `root`, in order. */
   def optionsFor(
