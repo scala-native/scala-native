@@ -7,9 +7,17 @@ import scalanative.codegen.Lower
 import scalanative.linker._
 import scalanative.util.unreachable
 
-private[interflow] final class State(val blockId: nir.Local)(
-    preserveDebugInfo: Boolean
-) {
+/** @param inOuterRegion
+ *    this is a state of a callee inlined at an instruction with a handler,
+ *    either in its direct caller or further up
+ *  @param blockFresh
+ *    names the blocks of the method being optimized
+ */
+private[interflow] final class State(
+    val blockId: nir.Local,
+    val inOuterRegion: Boolean,
+    blockFresh: nir.Fresh
+)(preserveDebugInfo: Boolean) {
   var fresh = nir.Fresh(blockId.id)
   /* Performance Note: nir.OpenHashMap/LongMap/AnyRefMap have a faster clone()
    * operation. This really makes a difference on fullClone() */
@@ -24,7 +32,27 @@ private[interflow] final class State(val blockId: nir.Local)(
   // re-emit a getClass call (and subsequent icmp eq's can be CSE'd by LLVM).
   var getClassCache = mutable.AnyRefMap.empty[nir.Val, nir.Val]
 
-  // Delayed init
+  /* Exception handling context, see [[UnwindSite]].
+   *
+   * `handler` is the handler of the instruction being evaluated,
+   * `nir.Next.None` if it has none. Eval sets it for every instruction and
+   * clears it when it is done with the block, so that what is emitted when
+   * states are merged has no handler. An instruction that may throw is
+   * emitted with an unwind edge if it has a handler here or in a caller, and
+   * `sites` collects those edges.
+   */
+  var handler: nir.Next = nir.Next.None
+  val sites = mutable.UnrolledBuffer.empty[UnwindSite]
+  def inTryRegion: Boolean = (handler ne nir.Next.None) || inOuterRegion
+
+  /* Names of the locals and of the virtual instances, kept when debug
+   * information is preserved. A name is added for a value that has just been
+   * defined and is never changed, so the copy of a state made for an unwind
+   * site uses the maps of its block rather than copies of them: the names
+   * added later belong to values the handler cannot refer to. A handler has
+   * a predecessor per site, and copying the names for each of them made the
+   * optimizer quadratic in the size of a try region.
+   */
   var localNames: mutable.OpenHashMap[nir.Local, String] = _
   var virtualNames: mutable.LongMap[String] = _
 
@@ -99,28 +127,74 @@ private[interflow] final class State(val blockId: nir.Local)(
       }
     )
   }
-  def emit(op: nir.Op, idempotent: Boolean = false)(implicit
+  def emit(
+      op: nir.Op,
+      idempotent: Boolean = false,
+      mayThrow: Boolean = true
+  )(implicit
       srcPosition: nir.SourcePosition,
       scopeId: nir.ScopeId
   ): nir.Val.Local = {
+    def let(): nir.Val.Local =
+      if (mayThrow && inTryRegion && UnwindSite.mayThrow(op)) {
+        emit.let(op, newUnwindSite().unwind)
+      } else emit.let(op, nir.Next.None)
+
     if (op.isIdempotent || idempotent) {
       if (emitted.contains(op)) {
         emitted(op)
       } else {
-        val value = emit.let(op, nir.Next.None)
+        val value = let()
         emitted(op) = value
         value
       }
-    } else emit.let(op, nir.Next.None)
+    } else let()
   }
 
+  /** Records an unwind edge leaving this state at the current point. The
+   *  handler will see the state as it is now.
+   */
+  def newUnwindSite(): UnwindSite.Unwinding = {
+    val trampoline = MergeProcessor.newBlockId(blockFresh)
+    val site = new UnwindSite.Unwinding(
+      trampoline = trampoline,
+      exc = nir.Val.Local(fresh(), nir.Rt.Throwable),
+      origin =
+        if (handler ne nir.Next.None) fullClone(trampoline, shareNames = true)
+        else inheritableClone(trampoline),
+      ownHandler = handler
+    )
+    sites += site
+    site
+  }
+
+  /** Records a throw of an inlined callee, which the handler of a caller will
+   *  take without unwinding. This state, the one at the end of the block that
+   *  throws, is not changed afterwards.
+   */
+  def newThrownSite(value: nir.Val): UnwindSite.Thrown = {
+    val site = new UnwindSite.Thrown(
+      trampoline = MergeProcessor.newBlockId(blockFresh),
+      value = value,
+      origin = this
+    )
+    sites += site
+    site
+  }
+
+  /** Emits an allocation or an operation that has been delayed. It gets no
+   *  unwind edge: it is emitted where its value is needed, which may be under
+   *  another handler than the one it was written under. A delayed operation
+   *  that may throw is written outside of try regions, where Eval emits the
+   *  others in place.
+   */
   def emitVirtual(
       addr: Addr
   )(op: nir.Op, idempotent: Boolean = false): nir.Val.Local = {
     val instance = heap(addr)
     import instance.{srcPosition, scopeId}
 
-    val value = emit(op, idempotent)
+    val value = emit(op, idempotent, mayThrow = false)
     // there might be cases when virtualName for given address might be assigned to two different instances
     // It can happen when we deal with partially-evaluated instances, e.g. arrayalloc + arraystore
     // Don't emit local names for ops returning unit value
@@ -210,8 +284,10 @@ private[interflow] final class State(val blockId: nir.Local)(
 
     emitted ++= other.emitted
     if (preserveDebugInfo) {
-      localNames.addMissing(other.localNames)
-      virtualNames.addMissing(other.virtualNames)
+      if (localNames ne other.localNames)
+        localNames.addMissing(other.localNames)
+      if (virtualNames ne other.virtualNames)
+        virtualNames.addMissing(other.virtualNames)
     }
   }
   def heapClosure(roots: Seq[nir.Val]): mutable.Set[Addr] = {
@@ -284,8 +360,13 @@ private[interflow] final class State(val blockId: nir.Local)(
 
     reachable
   }
-  def fullClone(block: nir.Local): State = {
-    val newstate = new State(block)(preserveDebugInfo)
+
+  /** A copy of this state to continue in another block. It starts without a
+   *  handler and without unwind sites, which belong to this block.
+   */
+  def fullClone(block: nir.Local, shareNames: Boolean = false): State = {
+    val newstate =
+      new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
     newstate.heap = heap.mapValuesNow(_.clone())
     newstate.locals = locals.clone()
     newstate.delayed = delayed.clone()
@@ -293,8 +374,30 @@ private[interflow] final class State(val blockId: nir.Local)(
     newstate.getClassCache = getClassCache.clone()
 
     if (preserveDebugInfo) {
-      newstate.virtualNames = virtualNames.mapValuesNow(identity)
-      newstate.localNames = localNames.clone()
+      if (shareNames) {
+        newstate.virtualNames = virtualNames
+        newstate.localNames = localNames
+      } else {
+        newstate.virtualNames = virtualNames.mapValuesNow(identity)
+        newstate.localNames = localNames.clone()
+      }
+    }
+    newstate
+  }
+
+  /** A copy of what `inherit` reads from this state. It is enough for a state
+   *  that is only passed to a caller, which is much cheaper than `fullClone`
+   *  when most of the instructions of a callee inlined in a try region are
+   *  unwind sites.
+   */
+  private def inheritableClone(block: nir.Local): State = {
+    val newstate =
+      new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
+    newstate.heap = heap.mapValuesNow(_.clone())
+    newstate.emitted = emitted.clone()
+    if (preserveDebugInfo) {
+      newstate.virtualNames = virtualNames
+      newstate.localNames = localNames
     }
     newstate
   }
