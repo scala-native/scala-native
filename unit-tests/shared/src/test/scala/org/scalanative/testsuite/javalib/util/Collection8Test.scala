@@ -373,6 +373,9 @@ class Collection8Test extends JSR166Test {
         () => c.removeAll(null),
         () => c.removeIf(null),
         () => c.forEach(null),
+        () => c.iterator().forEachRemaining(null),
+        () => c.spliterator().forEachRemaining(null),
+        () => c.spliterator().tryAdvance(null),
         () => c.toArray(null.asInstanceOf[Array[Object]])
       )
       if (!impl.permitsNulls())
