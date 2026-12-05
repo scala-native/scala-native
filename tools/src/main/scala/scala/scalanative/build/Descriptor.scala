@@ -15,7 +15,8 @@ private[build] final case class Descriptor(
     defines: Seq[String],
     includes: Seq[String],
     cOptions: Seq[String],
-    cppOptions: Seq[String]
+    cppOptions: Seq[String],
+    perFileOptions: Seq[PerFileOptions]
 )
 
 private[build] object Descriptor {
@@ -34,7 +35,10 @@ private[build] object Descriptor {
         parseStrings("preprocessor.defines", props),
         parseStrings("compile.include.paths", props),
         parseStrings("compile.c.options", props),
-        parseStrings("compile.cpp.options", props)
+        parseStrings("compile.cpp.options", props),
+        PerFileOptions.parseAll(
+          props.getProperty("compile.per_file_options", "")
+        )
       )
     } finally {
       if (reader != null) {

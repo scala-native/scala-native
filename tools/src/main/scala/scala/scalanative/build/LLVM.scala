@@ -48,6 +48,8 @@ private[scalanative] object LLVM {
    *    recompilation. Determined by the caller, as only it knows what to
    *    compare `config` against (e.g. native libraries compile with per-library
    *    options that the user config hash does not cover).
+   *  @param fileOptions
+   *    Options for this file only, added last.
    *  @return
    *    The paths of the `.o` files.
    */
@@ -55,7 +57,8 @@ private[scalanative] object LLVM {
       config: Config,
       analysis: ReachabilityAnalysis.Result,
       path: Path,
-      configChanged: Boolean
+      configChanged: Boolean,
+      fileOptions: Seq[String] = Nil
   )(implicit
       ec: ExecutionContext
   ): Future[Path] = {
@@ -67,11 +70,15 @@ private[scalanative] object LLVM {
     val objPath = Paths.get(outpath)
     // compile if out of date or no object file
     if (needsCompiling(path, objPath, configChanged))
-      compileFile(path, objPath)
+      compileFile(path, objPath, fileOptions)
     else Future.successful(objPath)
   }
 
-  private def compileFile(srcPath: Path, objPath: Path)(implicit
+  private def compileFile(
+      srcPath: Path,
+      objPath: Path,
+      fileOptions: Seq[String]
+  )(implicit
       config: Config,
       analysis: ReachabilityAnalysis.Result,
       ec: ExecutionContext
@@ -119,7 +126,7 @@ private[scalanative] object LLVM {
         target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
         Seq("-fomit-frame-pointer") ++
-        config.compileOptions
+        config.compileOptions ++ fileOptions
     val compilec: Seq[String] =
       Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
 

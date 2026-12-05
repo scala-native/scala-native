@@ -211,6 +211,22 @@ compile.c.options = -std=c17
 compile.cpp.options = -std=c++17, -fcxx-exceptions
 ```
 
+## Add compiler settings for some files only
+
+Options for some of your sources only, in the format of Bazel's
+`--per_file_copt`. Each rule is `patterns@options`, rules are separated by
+`;`. A source matches if its path, relative to the `scala-native` directory and
+with `/` separators, fully matches one of the regular expressions and none of
+those prefixed with `-`. Options of matching rules are added after all other
+compile options, in rule order. Properties files treat `\` as an escape, so
+write `[.]` (or `\\.`) for a literal dot.
+
+``` properties
+compile.per_file_options = \
+  fast/.*[.]c,-fast/debug[.]c@-O3 ; \
+  vendored/.*@-w
+```
+
 
 
 
