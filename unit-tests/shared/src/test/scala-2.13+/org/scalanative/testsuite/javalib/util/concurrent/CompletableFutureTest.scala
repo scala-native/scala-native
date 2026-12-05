@@ -429,10 +429,7 @@ object CompletableFutureTest {
     }
     object EXECUTOR extends EXECUTOR
     abstract class EXECUTOR extends ExecutionMode {
-      def checkExecutionMode(): Unit = {
-        // Invalid on Scala Native, requires https://github.com/scala-native/scala-native/pull/4116
-        // assertTrue(ThreadExecutor.startedCurrentThread())
-      }
+      def checkExecutionMode(): Unit = assertTrue(ThreadExecutor.startedCurrentThread())
       def runAsync(a: Runnable): CompletableFuture[Void] = CompletableFuture.runAsync(a, new ThreadExecutor())
       def supplyAsync[U <: AnyRef](a: Supplier[U]): CompletableFuture[U] =
         CompletableFuture.supplyAsync(a, new ThreadExecutor())
