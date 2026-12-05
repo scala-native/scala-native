@@ -115,26 +115,26 @@ static bool isTrapFault(const void *faultAddress, MutatorThread *self) {
 }
 
 #ifdef _WIN32
+// Vectored: runs before any frame-based handler, whatever the stack.
 static LONG WINAPI SafepointTrapHandler(EXCEPTION_POINTERS *ex) {
-    if (ex->ExceptionRecord->ExceptionFlags != 0) {
-        return EXCEPTION_CONTINUE_SEARCH;
+    EXCEPTION_RECORD *record = ex->ExceptionRecord;
+    if (record->ExceptionFlags == 0 &&
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        isTrapFault((void *)(uintptr_t)record->ExceptionInformation[1],
+                    currentMutatorThread)) {
+        Synchronizer_yield();
+        return EXCEPTION_CONTINUE_EXECUTION;
     }
-    switch (ex->ExceptionRecord->ExceptionCode) {
-    case EXCEPTION_ACCESS_VIOLATION: {
-        void *faultAddress =
-            (void *)(uintptr_t)ex->ExceptionRecord->ExceptionInformation[1];
-        if (isTrapFault(faultAddress, currentMutatorThread)) {
-            Synchronizer_yield();
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI UnhandledAccessViolationFilter(EXCEPTION_POINTERS *ex) {
+    if (ex->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
         GC_LOG_WARN("Caught exception code %p in GC exception handler",
                     (void *)(uintptr_t)ex->ExceptionRecord->ExceptionCode);
         StackTrace_PrintStackTrace();
-        return EXCEPTION_CONTINUE_SEARCH;
     }
-    default:
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
 static struct sigaction previousSigsegvHandler = {};
@@ -215,8 +215,11 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
 
 static void SetupYieldPointTrapHandler(void) {
 #ifdef _WIN32
-    // Call it as first exception handler
-    SetUnhandledExceptionFilter(&SafepointTrapHandler);
+    if (AddVectoredExceptionHandler(1, &SafepointTrapHandler) == NULL) {
+        GC_LOG_ERROR("Cannot setup safepoint synchronization handler");
+        exit(GetLastError());
+    }
+    SetUnhandledExceptionFilter(&UnhandledAccessViolationFilter);
 #else
     struct sigaction sa;
     memset(&sa, 0, sizeof(struct sigaction));
