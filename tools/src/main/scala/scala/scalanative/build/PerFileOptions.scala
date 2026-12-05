@@ -32,8 +32,8 @@ private[build] object PerFileOptions {
         s"Invalid per-file options '$rule': expected patterns@options"
       )
     val (excludes, includes) =
-      Descriptor.splitList(rule.substring(0, at)).partition(_.startsWith("-"))
-    val options = Descriptor.splitList(rule.substring(at + 1))
+      splitList(rule.substring(0, at)).partition(_.startsWith("-"))
+    val options = splitList(rule.substring(at + 1))
     if (includes.isEmpty || options.isEmpty)
       throw new BuildException(
         s"Invalid per-file options '$rule': no pattern or no options"
@@ -45,6 +45,12 @@ private[build] object PerFileOptions {
       options
     )
   }
+
+  /** Splits on `,` except where escaped as `\,`, as Bazel does. */
+  private def splitList(value: String): Seq[String] =
+    Descriptor
+      .splitList(value.replace("\\,", "\u0000"))
+      .map(_.replace('\u0000', ','))
 
   /** Options of the rules matching `file`, relative to `root`, in order. */
   def optionsFor(

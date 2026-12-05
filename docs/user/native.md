@@ -231,6 +231,7 @@ compile.per_file_options = \
 ```
 
 A properties file treats `\` as an escape, so match a literal dot with `[.]`.
+A comma inside an option is written `\\,`, for example `-Wa\\,--noexecstack`.
 
 ## Add unique identity to your library for debugging
 
