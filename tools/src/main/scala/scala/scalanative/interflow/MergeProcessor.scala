@@ -757,8 +757,33 @@ private[interflow] final class MergeProcessor(
           .isInstanceOf[nir.Inst.Throw])
     }
 
+    /* A trampoline comes right before its handler. When the method is
+     * inlined its blocks are visited in this order, and a handler that
+     * preceded a trampoline would be visited before that predecessor is
+     * known, as the header of a loop is, and once more afterwards.
+     */
+    val trampolinesTo =
+      mutable.Map.empty[nir.Local, mutable.UnrolledBuffer[MergeBlock]]
+    sortedBlocks.foreach(_.trampolines.foreach { trampoline =>
+      trampoline.cf match {
+        case nir.Inst.Jump(nir.Next.Label(handler, _)) =>
+          trampolinesTo.getOrElseUpdate(
+            handler,
+            mutable.UnrolledBuffer.empty[MergeBlock]
+          ) += trampoline
+        case _ => unreachable
+      }
+    })
+    def withTrampolines(blocks: Seq[MergeBlock]): Seq[MergeBlock] =
+      blocks.flatMap { block =>
+        trampolinesTo.remove(block.label.id) match {
+          case Some(trampolines) => trampolines.toSeq :+ block
+          case None              => Seq(block)
+        }
+      }
+
     val orderedBlocks = mutable.UnrolledBuffer.empty[MergeBlock]
-    orderedBlocks ++= sortedBlocks.filterNot(isExceptional)
+    orderedBlocks ++= withTrampolines(sortedBlocks.filterNot(isExceptional))
 
     // Inlining expects at most one block that returns.
     // If the discovered blocks contain more than one,
@@ -810,8 +835,8 @@ private[interflow] final class MergeProcessor(
       )
     }
 
-    orderedBlocks ++= sortedBlocks.filter(isExceptional)
-    orderedBlocks ++= sortedBlocks.flatMap(_.trampolines)
+    orderedBlocks ++= withTrampolines(sortedBlocks.filter(isExceptional))
+    assert(trampolinesTo.isEmpty, "a trampoline jumps to a handler")
     orderedBlocks.toList
   }
 }
