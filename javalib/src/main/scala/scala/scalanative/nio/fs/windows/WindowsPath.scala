@@ -136,6 +136,12 @@ class WindowsPath private[windows] (
   private def sameNames(names: List[String], others: List[String]): Boolean =
     names.zip(others).forall { case (a, b) => a.equalsIgnoreCase(b) }
 
+  private def hasPrefixNames(p: WindowsPath, prefix: WindowsPath): Boolean =
+    p.segments.length >= prefix.segments.length &&
+      p.segments.zip(prefix.segments).forall {
+        case (a, b) => compareIgnoringCase(a, b) == 0
+      }
+
   private lazy val normalizedPath = WindowsPathParser(normalized(this))
 
   override def normalize(): Path = normalizedPath
@@ -192,7 +198,7 @@ class WindowsPath private[windows] (
       val normThis = WindowsPathParser(WindowsPath.normalized(this))
       if (normThis.toString.isEmpty()) {
         other
-      } else if (other.startsWith(normThis)) {
+      } else if (hasPrefixNames(other.asInstanceOf[WindowsPath], normThis)) {
         val prefixCount = normThis.getNameCount()
         if (prefixCount >= other.getNameCount()) new WindowsPath(Nil)
         else other.subpath(prefixCount, other.getNameCount())
