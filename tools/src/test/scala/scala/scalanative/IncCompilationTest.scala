@@ -289,7 +289,10 @@ class IncCompilationTest extends codegen.CodeGenSpec {
               .contains("\"frame-pointer\"=\"non-leaf\"")
           }
       buildAwait(config)
-      assumeTrue("frame pointers not kept on this target", withFramePointers() > 0)
+      assumeTrue(
+        "frame pointers not kept on this target",
+        withFramePointers() > 0
+      )
 
       // Unchanged files are generated again without frame pointers once the
       // program links multi-shot continuations, see Metadata.emissionFacts.
