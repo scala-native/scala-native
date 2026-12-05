@@ -60,4 +60,133 @@ class BypassTrampolinesTest {
     assertEquals((10L, Seq(value(2))), unwinds(1L))
     assertEquals((30L, Seq(value(11), value(17))), unwinds(16L))
   }
+
+  private def labels(insts: Seq[nir.Inst]): Seq[Long] =
+    insts.collect { case nir.Inst.Label(id, _) => id.id }
+  private def unwinds(insts: Seq[nir.Inst]): Map[Long, (Long, Seq[nir.Val])] =
+    insts.collect {
+      case nir.Inst.Let(id, _, nir.Next.Unwind(_, nir.Next.Label(to, args))) =>
+        id.id -> ((to.id, args))
+    }.toMap
+  private def show(insts: Seq[nir.Inst]): String =
+    insts.map(_.show).mkString("\n")
+
+  @Test def redirectsUnwindEdgeToTheHandler(): Unit = {
+    val insts = Seq[nir.Inst](
+      nir.Inst.Label(local(0), Seq.empty),
+      call(1, exc = 2, handler = 10, value(2)),
+      nir.Inst.Ret(nir.Val.Unit),
+      nir.Inst.Label(local(10), Seq(value(11))),
+      nir.Inst.Jump(nir.Next.Label(local(30), Seq(value(11)))),
+      nir.Inst.Label(local(30), Seq(value(31))),
+      nir.Inst.Ret(nir.Val.Unit)
+    )
+    val result = UnwindSite.bypassTrampolines(insts)
+    assertEquals(show(result), Seq(0L, 30L), labels(result))
+    assertEquals((30L, Seq(value(2))), unwinds(result)(1L))
+  }
+
+  /* Values a trampoline passes besides the exception are defined before the
+   * instruction that unwinds, so they are passed by it as they are.
+   */
+  @Test def keepsOtherArgumentsOfTheTrampoline(): Unit = {
+    val int = nir.Val.Int(7)
+    val insts = Seq[nir.Inst](
+      nir.Inst.Label(local(0), Seq(value(5, nir.Type.Int))),
+      call(1, exc = 2, handler = 10, value(2)),
+      nir.Inst.Ret(nir.Val.Unit),
+      nir.Inst.Label(local(10), Seq(value(11))),
+      nir.Inst.Jump(
+        nir.Next.Label(
+          local(30),
+          Seq(int, value(11), value(5, nir.Type.Int))
+        )
+      ),
+      nir.Inst.Label(
+        local(30),
+        Seq(value(31, nir.Type.Int), value(32), value(33, nir.Type.Int))
+      ),
+      nir.Inst.Ret(nir.Val.Unit)
+    )
+    val result = UnwindSite.bypassTrampolines(insts)
+    assertEquals(show(result), Seq(0L, 30L), labels(result))
+    assertEquals(
+      (30L, Seq(int, value(2), value(5, nir.Type.Int))),
+      unwinds(result)(1L)
+    )
+  }
+
+  /* The trampoline may pass its parameter with a type other than the one it
+   * was declared with, it is the same value nevertheless.
+   */
+  @Test def replacesParameterWhateverItsType(): Unit = {
+    val insts = Seq[nir.Inst](
+      nir.Inst.Label(local(0), Seq.empty),
+      call(1, exc = 2, handler = 10, value(2)),
+      nir.Inst.Ret(nir.Val.Unit),
+      nir.Inst.Label(local(10), Seq(value(11))),
+      nir.Inst.Jump(nir.Next.Label(local(30), Seq(value(11, nir.Rt.Object)))),
+      nir.Inst.Label(local(30), Seq(value(31, nir.Rt.Object))),
+      nir.Inst.Ret(nir.Val.Unit)
+    )
+    val result = UnwindSite.bypassTrampolines(insts)
+    assertEquals(show(result), Seq(0L, 30L), labels(result))
+    assertEquals((30L, Seq(value(2))), unwinds(result)(1L))
+  }
+
+  @Test def redirectsUnwindEdgeOfUnreachable(): Unit = {
+    val insts = Seq[nir.Inst](
+      nir.Inst.Label(local(0), Seq.empty),
+      nir.Inst.Unreachable(
+        nir.Next.Unwind(value(2), nir.Next.Label(local(10), Seq(value(2))))
+      ),
+      nir.Inst.Label(local(10), Seq(value(11))),
+      nir.Inst.Jump(nir.Next.Label(local(30), Seq(value(11)))),
+      nir.Inst.Label(local(30), Seq(value(31))),
+      nir.Inst.Ret(nir.Val.Unit)
+    )
+    val result = UnwindSite.bypassTrampolines(insts)
+    assertEquals(show(result), Seq(0L, 30L), labels(result))
+    val unwind = result.collectFirst {
+      case nir.Inst.Unreachable(nir.Next.Unwind(_, next)) => next
+    }
+    assertEquals(
+      Some(nir.Next.Label(local(30), Seq(value(2)))),
+      unwind
+    )
+  }
+
+  /* A trampoline that is also reached by a jump, as the one of a throw of an
+   * inlined callee is, cannot be left out.
+   */
+  @Test def keepsTrampolineReachedByJump(): Unit = {
+    val insts = Seq[nir.Inst](
+      nir.Inst.Label(local(0), Seq(value(5))),
+      call(1, exc = 2, handler = 10, value(2)),
+      nir.Inst.Jump(nir.Next.Label(local(10), Seq(value(5)))),
+      nir.Inst.Label(local(10), Seq(value(11))),
+      nir.Inst.Jump(nir.Next.Label(local(30), Seq(value(11)))),
+      nir.Inst.Label(local(30), Seq(value(31))),
+      nir.Inst.Ret(nir.Val.Unit)
+    )
+    val result = UnwindSite.bypassTrampolines(insts)
+    assertEquals(show(result), insts, result)
+  }
+
+  /* A handler that uses the parameter of its trampoline needs the block that
+   * defines it.
+   */
+  @Test def keepsTrampolineWhoseParameterIsUsed(): Unit = {
+    val insts = Seq[nir.Inst](
+      nir.Inst.Label(local(0), Seq.empty),
+      call(1, exc = 2, handler = 10, value(2)),
+      nir.Inst.Ret(nir.Val.Unit),
+      nir.Inst.Label(local(10), Seq(value(11))),
+      nir.Inst.Jump(nir.Next.Label(local(30), Seq.empty)),
+      nir.Inst.Label(local(30), Seq.empty),
+      nir.Inst.Throw(value(11), nir.Next.None)
+    )
+    val result = UnwindSite.bypassTrampolines(insts)
+    assertEquals(show(result), insts, result)
+  }
 }

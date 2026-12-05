@@ -216,6 +216,16 @@ private[interflow] object UnwindSite {
 
     if (forwarders.isEmpty) insts
     else {
+      // The parameter of a forwarder is told by its id, as it is where the
+      // forwarders that may be bypassed are chosen
+      def redirected(id: nir.Local, exc: nir.Val.Local): nir.Next.Unwind = {
+        val (param, nir.Next.Label(handler, args)) = forwarders(id)
+        val handlerArgs = args.map {
+          case nir.Val.Local(arg, _) if arg == param.id => exc
+          case arg                                      => arg
+        }
+        nir.Next.Unwind(exc, nir.Next.Label(handler, handlerArgs))
+      }
       val result = Seq.newBuilder[nir.Inst]
       var dropped = false
       insts.foreach {
@@ -228,19 +238,14 @@ private[interflow] object UnwindSite {
               _,
               nir.Next.Unwind(exc, nir.Next.Label(id, _))
             ) if forwarders.contains(id) =>
-          val (param, nir.Next.Label(handler, args)) = forwarders(id)
-          val handlerArgs = args.map(arg => if (arg == param) exc else arg)
-          val unwind =
-            nir.Next.Unwind(exc, nir.Next.Label(handler, handlerArgs))
-          result += inst.copy(unwind = unwind)(inst.pos, inst.scopeId)
+          result += inst.copy(unwind = redirected(id, exc))(
+            inst.pos,
+            inst.scopeId
+          )
         case inst @ nir.Inst.Unreachable(
               nir.Next.Unwind(exc, nir.Next.Label(id, _))
             ) if forwarders.contains(id) =>
-          val (param, nir.Next.Label(handler, args)) = forwarders(id)
-          val handlerArgs = args.map(arg => if (arg == param) exc else arg)
-          val unwind =
-            nir.Next.Unwind(exc, nir.Next.Label(handler, handlerArgs))
-          result += nir.Inst.Unreachable(unwind)(inst.pos)
+          result += nir.Inst.Unreachable(redirected(id, exc))(inst.pos)
         case inst =>
           result += inst
       }
