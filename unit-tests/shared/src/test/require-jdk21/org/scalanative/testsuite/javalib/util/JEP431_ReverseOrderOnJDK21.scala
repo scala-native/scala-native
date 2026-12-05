@@ -1,5 +1,6 @@
 package org.scalanative.testsuite.javalib.util
 
+import java.util.{concurrent => juc}
 import java.{lang => jl, util => ju}
 
 import org.junit.Assert._
@@ -2140,6 +2141,39 @@ trait JEP431_ReverseOrderNavigableSetTestTraitOnJDK21
       )
     }
   }
+
+  /* Exercises fix for issue described in he-pin's SN PR #5517.
+   * Code used by kind permission in that PR.
+   */
+  @Test def subSet_FromReversedBoundedView(): Unit = {
+    val set = navigableSetFactory[jl.Integer]()
+    for (i <- 1 to 7) set.add(i)
+
+    assumeTrue(
+      "See Scala Native Issue #4321",
+      !set.isInstanceOf[ju.TreeSet[jl.Integer]] || Platform.executingInJVM
+    )
+
+    val reversed = set.subSet(2, true, 7, false).reversed()
+    val subset = reversed.subSet(5, 2)
+    assertEquals(
+      ju.Arrays.asList[jl.Integer](5, 4, 3),
+      new ju.ArrayList[jl.Integer](subset)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      reversed.subSet(7, 2)
+    )
+
+    assertEquals(jl.Integer.valueOf(5), subset.getFirst())
+    assertEquals(jl.Integer.valueOf(3), subset.getLast())
+    assertEquals(jl.Integer.valueOf(5), subset.removeFirst())
+    assertEquals(jl.Integer.valueOf(3), subset.removeLast())
+    assertEquals(
+      ju.Arrays.asList[jl.Integer](1, 2, 4, 6, 7),
+      new ju.ArrayList[jl.Integer](set)
+    )
+  }
 }
 
 // ReverseOrderSequencedCollection --------------------------------------
@@ -2667,13 +2701,29 @@ class JEP431_ReverseOrderTreeSetTestOnJDK21
   def navigableSetFactory[E](): ju.NavigableSet[E] =
     (new ju.TreeSet[E]())
 
-  def treeSetFactory[E](): ju.TreeSet[E] =
-    new ju.TreeSet[E]()
-
   /* Most of the TreeSet reversed methods are tested by the inherited
    * trait hierarchy with the given factory methods using TreeSet.
    *
    * There is no "@Test def clone_TreeSet()" because treeSet.reversed() returns
-   * a NavigableSet, which does not declare clone().
+   * a NavigableSet, where 'protected' clone() is not visible here.
    */
+}
+
+// ReverseOrderConcurrentSkipListSet  -----------------------------------
+
+class JEP431_ReverseOrderConcurrentSkipListSetTestOnJDK21
+    extends JEP431_ReverseOrderNavigableSetTestTraitOnJDK21 {
+
+  def sequencedCollectionFactory[E](): java.util.SequencedCollection[E] =
+    new juc.ConcurrentSkipListSet[E]()
+
+  def sequencedSetFactory[E](): java.util.SequencedSet[E] =
+    new juc.ConcurrentSkipListSet[E]()
+
+  def sortedSetFactory[E](): ju.SortedSet[E] =
+    (new juc.ConcurrentSkipListSet[E]())
+
+  def navigableSetFactory[E](): ju.NavigableSet[E] =
+    (new juc.ConcurrentSkipListSet[E]())
+
 }

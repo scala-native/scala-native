@@ -48,6 +48,13 @@ class TreeSet[E] private (tree: RB.Tree[E, Any])(implicit
     )
   }
 
+  /* Ugly & partial workaround. Remove in favor of NavigableSet#reversed
+   * when TreeSet is eventually fixed.
+   * Not the obvious underlying.descendingSet(); See Scala Native Issue #4321.
+   */
+  override def reversed(): NavigableSet[E] =
+    new ReverseOrderNavigableSetView[E](this)
+
   def iterator(): Iterator[E] =
     RB.keysIterator(tree)
 
