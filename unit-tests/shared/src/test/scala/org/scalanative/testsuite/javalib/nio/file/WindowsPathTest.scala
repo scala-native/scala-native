@@ -75,6 +75,10 @@ class WindowsPathTest {
     assertEquals(odd, Paths.get(odd.toUri))
 
     assertThrows(classOf[InvalidPathException], Paths.get("///share"))
+
+    val ipv6 = Paths.get(java.net.URI.create("file://[::1]/share/x"))
+    assertEquals("\\\\--1.ipv6-literal.net\\share\\x", ipv6.toString)
+    assertEquals("file://[::1]/share/x", ipv6.toUri.toString)
   }
 
   @Test def driveRelativePaths(): Unit = {
@@ -102,7 +106,10 @@ class WindowsPathTest {
     assertTrue(Paths.get("a").compareTo(Paths.get("B")) < 0)
     assertTrue(Paths.get("A").compareTo(Paths.get("[")) < 0)
     assertTrue(Paths.get("_").compareTo(Paths.get("b")) > 0)
-    assertNotEquals(Paths.get("i"), Paths.get("İ"))
+    val dottedI = "İ"
+    assertNotEquals(Paths.get("i"), Paths.get(dottedI))
+    assertTrue(Paths.get("i/file").startsWith(Paths.get(dottedI)))
+    assertTrue(Paths.get("file/i").endsWith(Paths.get(dottedI)))
   }
 
   @Test def nullArguments(): Unit = {

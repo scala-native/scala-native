@@ -124,7 +124,7 @@ class WindowsPath private[windows] (
 
   private def sameRoot(other: WindowsPath): Boolean =
     (root, other.root) match {
-      case (Some(a), Some(b)) => compareIgnoringCase(a, b) == 0
+      case (Some(a), Some(b)) => a.equalsIgnoreCase(b)
       case (a, b)             => a.isEmpty && b.isEmpty
     }
 
@@ -134,7 +134,7 @@ class WindowsPath private[windows] (
     )
 
   private def sameNames(names: List[String], others: List[String]): Boolean =
-    names.zip(others).forall { case (a, b) => compareIgnoringCase(a, b) == 0 }
+    names.zip(others).forall { case (a, b) => a.equalsIgnoreCase(b) }
 
   private lazy val normalizedPath = WindowsPathParser(normalized(this))
 
@@ -250,11 +250,13 @@ class WindowsPath private[windows] (
     )
     if (forwardSlashed.startsWith("//")) {
       val shareIdx = forwardSlashed.indexOf('/', 2)
-      try
-        fileUri(
-          forwardSlashed.substring(2, shareIdx),
-          forwardSlashed.substring(shareIdx)
-        )
+      val host = forwardSlashed.substring(2, shareIdx)
+      val ipv6Suffix = ".ipv6-literal.net"
+      val uriHost =
+        if (host.toLowerCase().endsWith(ipv6Suffix))
+          "[" + host.dropRight(ipv6Suffix.length).replace('-', ':') + "]"
+        else host
+      try fileUri(uriHost, forwardSlashed.substring(shareIdx))
       catch { case _: URISyntaxException => fileUri("", forwardSlashed) }
     } else if (forwardSlashed.startsWith("/")) fileUri("", forwardSlashed)
     else fileUri("", "/" + forwardSlashed)
