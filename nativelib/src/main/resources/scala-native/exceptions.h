@@ -20,9 +20,14 @@ extern "C" {
 #endif
 
 /* Returns the Scala exception (a java.lang.Throwable) being handled on the
- * current thread by the innermost host catch block, or NULL if that exception
- * did not come from Scala. The pointer is opaque and stays valid until the
- * catch block ends: keep its description, not the pointer. */
+ * current thread by a host catch block, or NULL. The pointer is opaque and
+ * stays valid until the catch block ends: keep its description, not the
+ * pointer. Call it directly in the catch (...) block handling the Scala
+ * exception. With C++ exceptions, it returns NULL when the innermost handled
+ * exception is not a Scala exception. The default unwinder cannot see which
+ * exception the host handles: it returns the Scala exception most recently
+ * thrown into the host on this thread that is not released yet, also before
+ * the catch block is entered or within a nested catch of a C++ exception. */
 void *scalanative_current_exception(void);
 
 /* Describes a Scala exception as its toString(), followed by its stack trace

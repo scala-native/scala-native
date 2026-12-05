@@ -75,8 +75,9 @@ rooted. Arbitrary C++ exceptions must not propagate through Scala frames.
 
 The header `scala-native/exceptions.h`, shipped in the resources of
 `nativelib`, lets a C++ host find out which Scala exception it caught. After
-linking, it can be found in the build's working directory under
-`native/dependencies/nativelib_*/scala-native/`. Catch Scala exceptions with
+linking, it can be found under `dependencies/nativelib_*/scala-native/` in the
+linker's working directory, which sbt places at `native/` in the project's
+`crossTarget`. Catch Scala exceptions with
 `catch (...)`: their C++ type is an implementation detail, and with the default
 exception backend they are not C++ exceptions at all.
 
@@ -100,9 +101,15 @@ int main() {
 ```
 
 -   `scalanative_current_exception()` returns the Scala `Throwable` handled
-    by the innermost `catch` block on the current thread, or `NULL` when that
-    exception did not come from Scala. The pointer is opaque and valid only
-    until the `catch` block ends.
+    by the `catch` block on the current thread, or `NULL`. The pointer is
+    opaque and valid only until the `catch` block ends. Call it directly in
+    the `catch (...)` block handling the Scala exception. With the C++
+    exception backend, it returns `NULL` when the innermost handled exception
+    is not a Scala exception. The default backend cannot see which exception
+    the host is handling: it returns the Scala exception most recently thrown
+    into the host on this thread that the host has not finished handling,
+    also from a destructor running before the `catch` block is entered, or
+    from a nested `catch` block handling a C++ exception.
 -   `scalanative_exception_describe(exception, withStackTrace)` returns its
     `toString()`, followed by its stack trace when `withStackTrace` is
     nonzero, as a UTF-8 string allocated with `malloc`. Release it with
@@ -111,8 +118,9 @@ int main() {
 
 With the C++ exception backend, `what()` of a caught `std::exception` also
 returns the `toString()` of the Scala exception. A Scala exception that is not
-caught by the host terminates the process, printing its stack trace to the
-standard error stream.
+caught by the host terminates the process. It prints the description and stack
+trace of the exception to the standard error stream, or a generic message if
+describing it fails.
 
 Native storage retaining Scala object pointers is not automatically a GC root.
 Register stable storage with `scalanative_GC_add_roots(low, high)` before
