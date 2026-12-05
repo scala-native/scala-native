@@ -25,6 +25,27 @@ private[codegen] abstract class OsCompat(
       metaCtx: MetadataCodeGen.Context,
       scopes: MetadataCodeGen.DefnScopes
   ): Unit
+
+  /** See [[CleanupLandingPads]]. */
+  def supportsCleanupLandingPads: Boolean
+
+  /** A landing pad that binds the unwind header next to the exception. */
+  def genCleanupLandingPad(
+      unwind: nir.Next.Unwind
+  )(implicit
+      fresh: nir.Fresh,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId,
+      sb: ShowBuilder,
+      metaCtx: MetadataCodeGen.Context,
+      scopes: MetadataCodeGen.DefnScopes
+  ): Unit
+
+  /** `void(ptr exc, ptr header)`: resumes the raise if still owned, else
+   *  throws.
+   */
+  def cleanupRethrow: String
+
   def genBlockAlloca(block: nir.ControlFlow.Block)(implicit
       sb: ShowBuilder
   ): Unit
