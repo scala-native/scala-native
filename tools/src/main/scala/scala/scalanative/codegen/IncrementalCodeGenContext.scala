@@ -95,12 +95,15 @@ private[codegen] class IncrementalCodeGenContext(
         }
         super.onDefn(defn)
       }
-      override def onType(ty: nir.Type): Unit = {
-        ty match {
-          case ty: nir.Type.RefKind => onScope(ty.className)
-          case _                    => ()
-        }
-        super.onType(ty)
+      override def onType(ty: nir.Type): Unit = ty match {
+        // Sized as the array class, only debug metadata describes components
+        case ty: nir.Type.Array if !describesClasses =>
+          onScope(ty.className)
+        case ty: nir.Type.RefKind =>
+          onScope(ty.className)
+          super.onType(ty)
+        case _ =>
+          super.onType(ty)
       }
     }
 
