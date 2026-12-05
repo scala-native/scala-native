@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 #include <math.h>
+#include <string.h>
 #include "Generations.h"
 #include "Block.h"
 #include "LargeAllocator.h"
@@ -111,8 +112,18 @@ static void Generations_markCards(Heap *heap, Stack *stack,
     uint8_t *cards = WriteBarrier_cards;
     word_t **elements = (word_t **)(array + 1);
     word_t **end = elements + array->length;
-    cards[WriteBarrier_CardIndex(array)] &= ~WRITE_BARRIER_CARD_QUEUED;
+    size_t header = WriteBarrier_CardIndex(array);
     size_t last = WriteBarrier_CardIndex(end - 1);
+    ObjectMeta *meta = Bytemap_Get(heap->bytemap, (word_t *)array);
+    // A copy spanning every card can promote this entry to a whole-array
+    // scan. Its large-object cards are exclusive to this array.
+    if (ObjectMeta_IsOldLogged(meta)) {
+        memset(cards + header, 0, last - header + 1);
+        ObjectMeta_SetOldUnlogged(meta);
+        Marker_MarkRemembered(heap, stack, (Object *)array);
+        return;
+    }
+    cards[header] &= ~WRITE_BARRIER_CARD_QUEUED;
     for (size_t card = WriteBarrier_CardIndex(elements); card <= last; card++) {
         if (!(cards[card] & WRITE_BARRIER_CARD_DIRTY))
             continue;
@@ -135,12 +146,17 @@ static void Generations_markRemembered(Heap *heap, Stack *stack,
             continue;
         }
         Object *object = (Object *)entry;
+        ObjectMeta *meta = Bytemap_Get(heap->bytemap, (word_t *)object);
+        // A tagged entry takes care of any array also remembered as a whole
+        // object. Once an entry is processed, its object is unlogged again.
+        if (!ObjectMeta_IsOldLogged(meta) ||
+            (WriteBarrier_cards[WriteBarrier_CardIndex(object)] &
+             WRITE_BARRIER_CARD_QUEUED))
+            continue;
         // The sweep skips blocks nothing was allocated into, so it may not
         // see this object: forget it here, so that the barrier remembers it
         // again on its next store of a young reference.
-        ObjectMeta *meta = Bytemap_Get(heap->bytemap, (word_t *)object);
-        if (ObjectMeta_IsOld(meta))
-            ObjectMeta_SetOldUnlogged(meta);
+        ObjectMeta_SetOldUnlogged(meta);
         Marker_MarkRemembered(heap, stack, object);
     }
     RememberedSet_Clear(set);
