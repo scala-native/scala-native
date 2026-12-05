@@ -813,12 +813,15 @@ class ProcessTest {
     val startGate = new java.util.concurrent.CountDownLatch(1)
     val finished = new java.util.concurrent.CountDownLatch(threads)
 
+    val cancelled = new java.util.concurrent.atomic.AtomicBoolean(false)
+
     val workers = for (t <- 0 until threads) yield {
       val worker = new Thread(new Runnable {
         def run(): Unit = {
           try {
             startGate.await()
-            for (i <- 0 until iterations) {
+            var i = 0
+            while (i < iterations && !cancelled.get()) {
               longLived.add(startLongLived())
               val proc = processForScript(Scripts.hello)
                 .redirectErrorStream((t + i) % 2 == 0)
@@ -827,6 +830,7 @@ class ProcessTest {
               val out = readInputStream(proc.getInputStream())
               assertEquals("hello", out.trim)
               assertTrue(proc.waitFor(timeoutSeconds, TimeUnit.SECONDS))
+              i += 1
             }
           } catch {
             case e: Throwable => failures.add(e); ()
@@ -840,9 +844,26 @@ class ProcessTest {
 
     startGate.countDown()
     val completed = finished.await(timeoutSeconds, TimeUnit.SECONDS)
+    cancelled.set(true)
 
-    longLived.forEach { p =>
-      p.getOutputStream().close()
+    // Workers blocked on a leaked pipe stop only once the long-lived children
+    // exit, so keep releasing children until every worker has finished.
+    val released = new java.util.ArrayList[Process]()
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+    def releaseNext(): Boolean = {
+      val p = longLived.poll()
+      if (p != null) {
+        p.getOutputStream().close()
+        released.add(p)
+      }
+      p != null
+    }
+    while ((finished.getCount() > 0 || !longLived.isEmpty()) &&
+        System.nanoTime() < deadline) {
+      if (!releaseNext()) Thread.sleep(10)
+    }
+    while (releaseNext()) ()
+    released.forEach { p =>
       if (!p.waitFor(timeoutSeconds, TimeUnit.SECONDS)) p.destroyForcibly()
       ()
     }
