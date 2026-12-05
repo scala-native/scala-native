@@ -65,8 +65,25 @@ static int symLookupByIp(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
     return -1;
 }
 
-static int ensureSymInitialized(void) {
-    static int symInitialized = 0;
+// DbgHelp is single-threaded: every Sym* call must hold dbgHelpLock.
+// Holders stay in C: no GC allocation or safepoint while it is held.
+static CRITICAL_SECTION dbgHelpLock;
+static INIT_ONCE dbgHelpLockOnce = INIT_ONCE_STATIC_INIT;
+static int symInitialized = 0;
+
+static BOOL CALLBACK initDbgHelpLock(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    InitializeCriticalSection(&dbgHelpLock);
+    return TRUE;
+}
+
+static void dbgHelpAcquire(void) {
+    InitOnceExecuteOnce(&dbgHelpLockOnce, initDbgHelpLock, NULL, NULL);
+    EnterCriticalSection(&dbgHelpLock);
+}
+
+static void dbgHelpRelease(void) { LeaveCriticalSection(&dbgHelpLock); }
+
+static int ensureSymInitializedLocked(void) {
     if (!symInitialized) {
         DWORD options = SymGetOptions();
         options &= ~SYMOPT_UNDNAME;
@@ -88,6 +105,27 @@ static int ensureSymInitialized(void) {
         symInitialized = 1;
     }
     return 0;
+}
+
+static int ensureSymInitialized(void) {
+    dbgHelpAcquire();
+    int result = ensureSymInitializedLocked();
+    dbgHelpRelease();
+    return result;
+}
+
+static int symLookupByIpSync(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
+                             char *buffer, size_t length, size_t *offset) {
+    int result = -1;
+    dbgHelpAcquire();
+    if (ensureSymInitializedLocked() == 0) {
+        result = symLookupByIp(process, ip, symbol, buffer, length, offset);
+    }
+    dbgHelpRelease();
+    if (result != 0) {
+        buffer[0] = '\0';
+    }
+    return result;
 }
 
 typedef struct _UnwindContext {
@@ -193,8 +231,9 @@ int scalanative_unwind_get_proc_name(void *cursor, char *buffer, size_t length,
         void *address = ucontext->stack[ucontext->cursor];
         PSYMBOL_INFOW symbol = &ucontext->symbol.info;
         size_t unused = 0;
-        return symLookupByIp(ucontext->process, (DWORD64)address, symbol,
-                             buffer, length, offset != NULL ? &unused : NULL);
+        return symLookupByIpSync(ucontext->process, (DWORD64)address, symbol,
+                                 buffer, length,
+                                 offset != NULL ? &unused : NULL);
     }
     buffer[0] = '\0';
     return -1;
@@ -213,11 +252,6 @@ size_t scalanative_unwind_sizeof_cursor() { return sizeof(UnwindContext *); }
 
 int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
                                            size_t length, size_t *offset) {
-    if (ensureSymInitialized() != 0) {
-        buffer[0] = '\0';
-        return -1;
-    }
-
     struct {
         SYMBOL_INFOW info;
         wchar_t nameBuffer[MAX_LENGTH_OF_NAME + 1];
@@ -225,8 +259,8 @@ int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
     symbol.info.MaxNameLen = MAX_LENGTH_OF_NAME;
     symbol.info.SizeOfStruct = sizeof(symbol.info);
 
-    return symLookupByIp(GetCurrentProcess(), (DWORD64)ip, &symbol.info, buffer,
-                         length, offset);
+    return symLookupByIpSync(GetCurrentProcess(), (DWORD64)ip, &symbol.info,
+                             buffer, length, offset);
 }
 
 #endif // _WIN32
