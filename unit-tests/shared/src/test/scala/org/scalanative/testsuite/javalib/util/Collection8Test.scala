@@ -25,7 +25,9 @@ import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.javalib.util.concurrent.DelayQueueTest.PDelay
-import org.scalanative.testsuite.javalib.util.concurrent.{Item, JSR166Test}
+import org.scalanative.testsuite.javalib.util.concurrent.{
+  Item, JSR166Test, PriorityBlockingQueueTest
+}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
@@ -155,6 +157,16 @@ class Collection8Test extends JSR166Test {
         new ju.PriorityQueue[AnyRef]()
     },
     new ItemCollectionImplementation(
+      "PriorityQueue (reverse comparator)",
+      classOf[ju.PriorityQueue[_]],
+      concurrent = false,
+      nulls = false
+    ) {
+      override def emptyCollection(): ju.Collection[AnyRef] =
+        new ju.PriorityQueue[Item](new PriorityQueueTest.MyReverseComparator)
+          .asInstanceOf[ju.Collection[AnyRef]]
+    },
+    new ItemCollectionImplementation(
       "ConcurrentLinkedQueue",
       classOf[juc.ConcurrentLinkedQueue[_]],
       concurrent = true,
@@ -216,6 +228,20 @@ class Collection8Test extends JSR166Test {
     ) {
       override def emptyCollection(): ju.Collection[AnyRef] =
         new juc.PriorityBlockingQueue[AnyRef]()
+    },
+    new ItemCollectionImplementation(
+      "PriorityBlockingQueue (reverse comparator)",
+      classOf[juc.PriorityBlockingQueue[_]],
+      concurrent = true,
+      nulls = false
+    ) {
+      override def emptyCollection(): ju.Collection[AnyRef] = {
+        val initialCapacity = juc.ThreadLocalRandom.current().nextInt(1, 10)
+        new juc.PriorityBlockingQueue[AnyRef](
+          initialCapacity,
+          new PriorityBlockingQueueTest.MyReverseComparator
+        )
+      }
     },
     copyOnWriteArrayListImpl,
     new ItemCollectionImplementation(
