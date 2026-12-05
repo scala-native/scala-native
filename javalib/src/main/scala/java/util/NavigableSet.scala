@@ -38,9 +38,7 @@ trait NavigableSet[E] extends SortedSet[E] {
     pollLast()
   }
 
-  // Not the obvious underlying.descendingSet(); See Scala Native Issue #4321.
-  override def reversed(): NavigableSet[E] =
-    new ReverseOrderNavigableSetView[E](this)
+  override def reversed(): NavigableSet[E] = descendingSet()
 
   def subSet(fromElement: E, toElement: E): SortedSet[E]
 
