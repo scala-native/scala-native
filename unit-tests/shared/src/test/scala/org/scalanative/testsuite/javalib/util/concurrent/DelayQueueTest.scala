@@ -17,7 +17,10 @@ import java.util.concurrent.atomic.{
 import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Assume.assumeFalse
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform
 
 object DelayQueueTest {
   import JSR166Test._
@@ -570,10 +573,11 @@ class DelayQueueTest extends JSR166Test {
   }
 
   /* toArray(incompatible array type) throws ArrayStoreException */
-  @Ignore(
-    "Scala Native reference arrays do not preserve runtime component types"
-  )
   @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = populatedQueue(SIZE)
     try {
       q.toArray(new Array[String](10))
