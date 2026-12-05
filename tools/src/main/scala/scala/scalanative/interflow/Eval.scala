@@ -160,11 +160,11 @@ private[interflow] trait Eval { self: Interflow =>
 
           val (dsig, dtarget) = emeth match {
             case nir.Val.Global(name: nir.Global.Member, _) =>
-              visitDuplicate(name, argtys)
-                .map { defn =>
-                  (defn.ty, nir.Val.Global(defn.name, nir.Type.Ptr))
+              visitDuplicateTarget(name, argtys)
+                .map {
+                  case (target, ty) =>
+                    (ty, nir.Val.Global(target, nir.Type.Ptr))
                 }
-                .orElse(duplicateInProgress(name, argtys))
                 .getOrElse {
                   visitRoot(name)
                   (sig, emeth)
@@ -379,18 +379,14 @@ private[interflow] trait Eval { self: Interflow =>
         val obj = eval(rawObj)
         def fallback =
           delay(nir.Op.Is(refty, obj))
-        // No instance of the static type of the value, or of its subclasses,
-        // is an instance of the tested type: classes have a single parent,
-        // so an unrelated class never matches, and a trait matches only if
-        // it is implemented by the class or one of its subclasses.
-        def neverIs(scope: ScopeInfo, ty: nir.Type.RefKind): Boolean =
-          (scope, ty) match {
-            case (cls: Class, ScopeRef(target: Class)) =>
-              !target.is(cls)
-            case (cls: Class, ScopeRef(target: Trait)) =>
-              cls.subclasses.isEmpty
-            case _ =>
-              false
+        // Whether no subclass of a class that is not an instance of the
+        // tested type can be one: classes have a single parent, and only a
+        // subclass could implement a trait the class does not.
+        def neverIs(scope: ScopeInfo): Boolean =
+          (scope, refty) match {
+            case (cls: Class, ScopeRef(target: Class)) => !target.is(cls)
+            case (cls: Class, _)                       => cls.subclasses.isEmpty
+            case _                                     => false
           }
         def objNotNull =
           delay(nir.Op.Comp(nir.Comp.Ine, nir.Rt.Object, obj, nir.Val.Null))
@@ -410,7 +406,7 @@ private[interflow] trait Eval { self: Interflow =>
               } else {
                 objNotNull
               }
-            } else if (scoperef.isExact || neverIs(scope, refty)) {
+            } else if (scoperef.isExact || neverIs(scope)) {
               nir.Val.False
             } else {
               fallback

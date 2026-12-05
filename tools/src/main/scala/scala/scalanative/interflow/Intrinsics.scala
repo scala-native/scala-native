@@ -52,9 +52,8 @@ private[interflow] trait Intrinsics { self: Interflow =>
       }
   }
 
-  /** `ClassTag.apply(Class)` of the module, yields the name of the module */
+  /** `ClassTag.apply(Class)` of the module, yields the module */
   private object ClassTagApply {
-    val primitivePrefix = "scala.scalanative.runtime.Primitive"
     private val module = nir.Global.Top("scala.reflect.ClassTag$")
     def unapply(name: nir.Global.Member): Option[nir.Global.Top] =
       name match {
@@ -66,6 +65,14 @@ private[interflow] trait Intrinsics { self: Interflow =>
           }
         case _ => None
       }
+  }
+
+  /** Names of the predefined tags of `ClassTag`, by the class of a primitive */
+  private val primitiveClassTags: Map[nir.Global.Top, String] = {
+    val prefix = "scala.scalanative.runtime.Primitive"
+    nir.Rt.PrimitiveTypes.collect {
+      case cls if cls.id.startsWith(prefix) => cls -> cls.id.stripPrefix(prefix)
+    }.toMap
   }
 
   def intrinsic(
@@ -244,37 +251,34 @@ private[interflow] trait Intrinsics { self: Interflow =>
       // ClassTag(classOf[<primitive>]) yields the predefined tag of the
       // primitive, found at runtime through a cache of tags. Resolving it here
       // makes the tag, and so the arrays it creates, known to the optimizer.
+      // The getter of the tag is found by name, its result type depends on
+      // the version of Scala.
       case ClassTagApply(module) =>
-        rawArgs.lastOption
-          .map(eval)
-          .collect {
-            case nir.Val.ClassOf(nir.Global.Top(cls))
-                if cls.startsWith(ClassTagApply.primitivePrefix) =>
-              cls.stripPrefix(ClassTagApply.primitivePrefix)
+        val Seq(self, cls) = rawArgs
+        for {
+          id <- eval(cls) match {
+            case nir.Val.ClassOf(name: nir.Global.Top) =>
+              primitiveClassTags.get(name)
+            case _ => None
           }
-          .flatMap { id =>
-            analysis.infos
-              .get(module)
-              .collect { case info: Class => info }
-              .flatMap(_.methods.find { sig =>
-                sig.unmangled match {
-                  case nir.Sig.Method(`id`, Seq(_), _) => true
-                  case _                               => false
-                }
-              })
-              .map(module.member(_))
-              .filter(hasOriginal(_))
-              .map { getter =>
-                val getterTy = analysis.infos(getter).asInstanceOf[Method].ty
-                eval(
-                  nir.Op.Call(
-                    getterTy,
-                    nir.Val.Global(getter, nir.Type.Ptr),
-                    Seq(rawArgs.head)
-                  )
-                )
-              }
-          }
+          getter <- analysis
+            .infos(module)
+            .asInstanceOf[Class]
+            .members
+            .collectFirst {
+              case meth: Method if (meth.name.sig.unmangled match {
+                    case nir.Sig.Method(`id`, Seq(_), _) => true
+                    case _                               => false
+                  }) && hasOriginal(meth.name) =>
+                meth
+            }
+        } yield eval(
+          nir.Op.Call(
+            getter.ty,
+            nir.Val.Global(getter.name, nir.Type.Ptr),
+            Seq(self)
+          )
+        )
       case nir.Global.Member(nir.Global.Top(className), method) =>
         method.unmangled match {
           case nir.Sig.Method(methodName, _, _) =>
