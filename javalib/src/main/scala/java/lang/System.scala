@@ -14,7 +14,6 @@ import scala.scalanative.runtime.{Intrinsics, Platform}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.FileApi._
-import scala.scalanative.windows.FileApiExt.MAX_PATH
 import scala.scalanative.windows.ProcessEnvApi._
 import scala.scalanative.windows.UserEnvApi._
 import scala.scalanative.windows.WinBaseApi._
@@ -410,13 +409,7 @@ private[java] object SystemProperties {
     if (isWindows) {
       sysProps.setProperty("file.separator", "\\")
       sysProps.setProperty("path.separator", ";")
-      sysProps.setProperty(
-        "java.io.tmpdir", {
-          val buffer: Ptr[scala.Byte] = stackalloc[scala.Byte](MAX_PATH)
-          GetTempPathA(MAX_PATH, buffer)
-          fromCString(buffer)
-        }
-      )
+      getTempDirectory().foreach(sysProps.setProperty("java.io.tmpdir", _))
     } else {
       sysProps.setProperty("file.separator", "/")
       sysProps.setProperty("path.separator", ":")
@@ -452,11 +445,15 @@ private[java] object SystemProperties {
     if (isWindows) {
       WindowsHelperMethods.withUserToken(AccessToken.TOKEN_QUERY) { token =>
         val bufSize = stackalloc[UInt]()
-        !bufSize = 256.toUInt
-        val buf: Ptr[CChar16] = stackalloc[CChar16](!bufSize)
-        if (GetUserProfileDirectoryW(token, buf, bufSize))
-          Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
-        else None
+        !bufSize = 0.toUInt
+        GetUserProfileDirectoryW(token, null, bufSize)
+        if (!bufSize == 0.toUInt) None
+        else {
+          val buf: Ptr[CChar16] = stackalloc[CChar16](!bufSize)
+          if (GetUserProfileDirectoryW(token, buf, bufSize))
+            Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
+          else None
+        }
       }
     } else {
       val buf = stackalloc[pwd.passwd]()
@@ -468,6 +465,23 @@ private[java] object SystemProperties {
         // No usable password database entry, e.g. in sandboxed iOS apps
         Option(getenv("HOME")).filter(_.nonEmpty)
     }
+  }
+
+  private def getTempDirectory(): Option[String] = {
+    // Returns the required size, terminator included, when buf is too small
+    var bufSize = GetTempPathW(0.toUInt, null)
+    var result: Option[String] = None
+    var attempts = 0
+    while (result.isEmpty && bufSize != 0.toUInt && attempts < 3) {
+      val buf: Ptr[CChar16] = stackalloc[CChar16](bufSize)
+      val len = GetTempPathW(bufSize, buf)
+      if (len == 0.toUInt) bufSize = 0.toUInt
+      else if (len < bufSize)
+        result = Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
+      else bufSize = len
+      attempts += 1
+    }
+    result
   }
 
   private def getUserLocaleInfo(
@@ -482,13 +496,13 @@ private[java] object SystemProperties {
       bufSize
     ) match {
       case 0 => None
-      case _ => Some(fromCWideString(buf, StandardCharsets.UTF_16))
+      case _ => Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
     }
   }
 
   private def getUserLanguage(): Option[String] = {
     if (isWindows) {
-      getUserLocaleInfo(LOCALE_SISO639LANGNAME2, bufSize = 9.toUInt)
+      getUserLocaleInfo(LOCALE_SISO639LANGNAME, bufSize = 9.toUInt)
     } else {
       Option(getenv("LANG")).map(_.takeWhile(_ != '_'))
     }
@@ -496,7 +510,7 @@ private[java] object SystemProperties {
 
   private def getUserCountry(): Option[String] = {
     if (isWindows) {
-      getUserLocaleInfo(LOCALE_SISO3166CTRYNAME2, bufSize = 9.toUInt)
+      getUserLocaleInfo(LOCALE_SISO3166CTRYNAME, bufSize = 9.toUInt)
     } else {
       Option(getenv("LANG")).map(
         _.dropWhile(_ != '_')
@@ -509,16 +523,28 @@ private[java] object SystemProperties {
   private def getUserName(): Option[String] = {
     def nonEmptyEnv(env: String) =
       Option(getenv(env)).map(_.trim()).filterNot(_.isEmpty())
-    nonEmptyEnv("USER")
-      .orElse(nonEmptyEnv("LOGNAME"))
-      .orElse {
-        if (isWindows) None
+    if (isWindows) {
+      nonEmptyEnv("USERNAME").orElse {
+        val bufSize = stackalloc[UInt]()
+        !bufSize = 0.toUInt
+        GetUserNameW(null, bufSize)
+        if (!bufSize == 0.toUInt) None
         else {
+          val buf: Ptr[CChar16] = stackalloc[CChar16](!bufSize)
+          if (GetUserNameW(buf, bufSize))
+            Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
+          else None
+        }
+      }
+    } else {
+      nonEmptyEnv("USER")
+        .orElse(nonEmptyEnv("LOGNAME"))
+        .orElse {
           val passwd = stackalloc[pwd.passwd]()
           if (pwd.getpwuid(unistd.geteuid(), passwd) != 0) None
           else Option(passwd.pw_name).map(fromCString(_))
         }
-      }
+    }
   }
 }
 
