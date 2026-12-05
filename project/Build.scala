@@ -463,6 +463,11 @@ object Build {
           )
         }
         copy(externalThreads / "external-thread-host.h", runtimeSources / "main/native/external-thread-host.h")
+        // Hosts include the public header as shipped
+        copy(
+          (nativelib.v2_12 / Compile / resourceDirectory).value / "scala-native/exceptions.h",
+          runtimeSources / "main/native/exceptions.h"
+        )
 
         Seq("runtime", "shared-library").foreach { name =>
           val fixture = externalThreads / s"external-threads-$name"

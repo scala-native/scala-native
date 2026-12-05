@@ -29,11 +29,27 @@ static void exception_lifetime(void) {
 #ifdef __cplusplus
 
     bool caught = false;
+    CHECK(scalanative_current_exception() == NULL);
     try {
         external_throw();
     } catch (...) {
         caught = true;
         milestone("callback-unwound");
+        /* Public exceptions.h API, under both exception backends. */
+        void *exception = scalanative_current_exception();
+        CHECK(exception != NULL);
+        char *description = scalanative_exception_describe(exception, 0);
+        CHECK(description != NULL &&
+              strcmp(description, "java.lang.IllegalStateException: "
+                                  "external callback unwind") == 0);
+        free(description);
+        const char traced[] =
+            "java.lang.IllegalStateException: external callback unwind\n\tat ";
+        description = scalanative_exception_describe(exception, 1);
+        CHECK(description != NULL &&
+              strncmp(description, traced, sizeof(traced) - 1) == 0);
+        free(description);
+        milestone("exception-described");
         /* The native catch owns the exception while another OS thread collects.
          */
         worker_join(worker_start(raw_callback, NULL));
@@ -41,8 +57,21 @@ static void exception_lifetime(void) {
         callback_pressure();
         external_exception_check();
         milestone("exception-retained");
+#ifdef EXTERNAL_CPP_EXCEPTIONS
+        /* libc++abi terminates on a foreign exception caught while another
+         * one is handled, nest only C++ exceptions. Last, as it replaces the
+         * exception checked above. */
+        try {
+            external_throw();
+        } catch (...) {
+            void *nested = scalanative_current_exception();
+            CHECK(nested != NULL && nested != exception);
+        }
+        CHECK(scalanative_current_exception() == exception);
+#endif
     }
     CHECK(caught);
+    CHECK(scalanative_current_exception() == NULL);
 #ifdef EXTERNAL_RECLAIMING_GC
     /* Exclude stale pointers on the collecting host's suspended native stack.
      * Boehm scans conservatively and may legitimately retain the exception.
@@ -117,7 +146,7 @@ static void entry_wrappers(void) {
     cpp_worker.join();
 #endif
     worker_join(worker_start(raw_callback, NULL));
-    int64_t (*fn)(void) = (int64_t(*)(void))external_function_pointer();
+    int64_t (*fn)(void) = (int64_t (*)(void))external_function_pointer();
     CHECK(fn && fn() == external_identity());
     external_set_value(51);
     CHECK(external_get_value() == 51);

@@ -8,6 +8,7 @@
 #include "unwind.h"
 #include "externalThreads.h"
 #include "externalThreadGC.h"
+#include "exceptions.h"
 #include <stddef.h>
 #include <stdatomic.h>
 
@@ -35,6 +36,8 @@ typedef void (*OnCatchHandler)(Exception);
 typedef struct ExceptionWrapper {
     Exception obj;
     bool nativeAllocated;
+    // Allocated as a HostException
+    bool hostException;
     atomic_bool inFlight;
     // Frame of the cleanup landing pad that may resume this raise
     _Atomic(void *) cleanupFrame;
@@ -50,6 +53,34 @@ GetExceptionWrapper(_Unwind_Exception *unwindException) {
 }
 
 static _Thread_local ExceptionWrapper fallbackExceptionWrapper;
+
+/* An exception thrown into host code by scalanative_leave_managed_and_throw.
+ * Each thread keeps those in flight or handled by a host catch block, the
+ * innermost first, for scalanative_current_exception. One is released when
+ * the host catch block ends, through its exception_cleanup, or when Scala
+ * code catches it again, on the thread that raised it. */
+typedef struct HostException {
+    ExceptionWrapper wrapper; // First, shares the address of the HostException
+    struct HostException *next;
+} HostException;
+
+static _Thread_local HostException *hostExceptions = NULL;
+
+static void unlinkHostException(HostException *exception) {
+    for (HostException **link = &hostExceptions; *link != NULL;
+         link = &(*link)->next) {
+        if (*link == exception) {
+            *link = exception->next;
+            return;
+        }
+    }
+}
+
+// Part of the public API (exceptions.h), visible from shared libraries
+__attribute__((visibility("default"))) void *
+scalanative_current_exception(void) {
+    return hostExceptions != NULL ? hostExceptions->wrapper.obj : NULL;
+}
 
 extern OnCatchHandler scalanative_Throwable_onCatchHandler(Exception exception);
 extern char *scalanative_Throwable_describe(Exception exception,
@@ -69,6 +100,8 @@ static void Exception_cleanup(Exception *self) {
 
 static void releaseExceptionWrapper(ExceptionWrapper *wrapper) {
     if (wrapper->nativeAllocated) {
+        if (wrapper->hostException)
+            unlinkHostException((HostException *)wrapper);
         scalanative_GC_remove_roots(&wrapper->obj, &wrapper->obj + 1);
         free(wrapper);
     } else {
@@ -433,11 +466,8 @@ Exception scalanative_catch(_Unwind_Exception *unwindException) {
  * exception that left managed code but was not caught by the host. */
 static void reportUnhandledException(Exception obj, bool enterManaged,
                                      _Unwind_Reason_Code code) {
-    scalanative_thread_scope_t scope =
-        enterManaged ? scalanative_enter_managed_automatic() : 0;
-    char *trace = scalanative_Throwable_describe(obj, 1);
-    if (enterManaged)
-        scalanative_leave_managed(scope);
+    char *trace = enterManaged ? scalanative_exception_describe(obj, 1)
+                               : scalanative_Throwable_describe(obj, 1);
 
     fflush(stdout);
     if (code == _URC_END_OF_STACK)
@@ -464,7 +494,9 @@ static void reportUnhandledException(Exception obj, bool enterManaged,
 __attribute__((noreturn)) void
 scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
                                     Exception obj) {
-    ExceptionWrapper *wrapper = calloc(1, sizeof(ExceptionWrapper));
+    HostException *hostException = calloc(1, sizeof(HostException));
+    ExceptionWrapper *wrapper =
+        hostException != NULL ? &hostException->wrapper : NULL;
     if (wrapper != NULL)
         wrapper->obj = obj;
     if (wrapper == NULL ||
@@ -474,7 +506,10 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
         abort();
     }
     wrapper->nativeAllocated = true;
+    wrapper->hostException = true;
     wrapper->unwindException.exception_cleanup = generic_exception_cleanup;
+    hostException->next = hostExceptions;
+    hostExceptions = hostException;
     scalanative_leave_managed(scope);
     _Unwind_Reason_Code code =
         _Unwind_RaiseException(&wrapper->unwindException);

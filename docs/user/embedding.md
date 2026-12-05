@@ -71,6 +71,49 @@ restored when a Scala exception escapes a guarded callback. With the C++
 exception backend, a retained `std::exception_ptr` keeps the Scala exception
 rooted. Arbitrary C++ exceptions must not propagate through Scala frames.
 
+### Inspecting Scala exceptions in C++ hosts
+
+The header `scala-native/exceptions.h`, shipped in the resources of
+`nativelib`, lets a C++ host find out which Scala exception it caught. After
+linking, it can be found in the build's working directory under
+`native/dependencies/nativelib_*/scala-native/`. Catch Scala exceptions with
+`catch (...)`: their C++ type is an implementation detail, and with the default
+exception backend they are not C++ exceptions at all.
+
+``` cpp
+#include <cstdio>
+#include <cstdlib>
+#include "exceptions.h"
+
+extern "C" int mylib_run(void); // @exported("mylib_run")
+
+int main() {
+    try {
+        mylib_run();
+    } catch (...) {
+        void *exception = scalanative_current_exception();
+        char *description = scalanative_exception_describe(exception, 1);
+        fprintf(stderr, "%s\n", description ? description : "unknown error");
+        free(description);
+    }
+}
+```
+
+-   `scalanative_current_exception()` returns the Scala `Throwable` handled
+    by the innermost `catch` block on the current thread, or `NULL` when that
+    exception did not come from Scala. The pointer is opaque and valid only
+    until the `catch` block ends.
+-   `scalanative_exception_describe(exception, withStackTrace)` returns its
+    `toString()`, followed by its stack trace when `withStackTrace` is
+    nonzero, as a UTF-8 string allocated with `malloc`. Release it with
+    `free`. It returns `NULL` if `exception` is `NULL` or the description
+    failed. It can be called from any thread.
+
+With the C++ exception backend, `what()` of a caught `std::exception` also
+returns the `toString()` of the Scala exception. A Scala exception that is not
+caught by the host terminates the process, printing its stack trace to the
+standard error stream.
+
 Native storage retaining Scala object pointers is not automatically a GC root.
 Register stable storage with `scalanative_GC_add_roots(low, high)` before
 publishing a Scala pointer there, and remove it with
