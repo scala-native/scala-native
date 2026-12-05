@@ -270,6 +270,12 @@ private[interflow] final class State(
     locals(local) = value
   }
   def inherit(other: State, roots: Seq[nir.Val]): Unit = {
+    inheritHeap(other, roots)
+    emitted ++= other.emitted
+    inheritNames(other)
+  }
+
+  private def inheritHeap(other: State, roots: Seq[nir.Val]): Unit = {
     // Besides what the other state reaches from the roots, it may have
     // attached new objects to one this state reaches and the other one has
     // detached from them
@@ -292,15 +298,15 @@ private[interflow] final class State(
       }
       heap(addr) = clone
     }
+  }
 
-    emitted ++= other.emitted
+  private def inheritNames(other: State): Unit =
     if (preserveDebugInfo) {
       if (localNames ne other.localNames)
         localNames.addMissing(other.localNames)
       if (virtualNames ne other.virtualNames)
         virtualNames.addMissing(other.virtualNames)
     }
-  }
   def heapClosure(roots: Seq[nir.Val]): mutable.Set[Addr] = {
     val reachable = mutable.Set.empty[Addr]
 
@@ -375,7 +381,14 @@ private[interflow] final class State(
   /** A copy of this state to continue in another block. It starts without a
    *  handler and without unwind sites, which belong to this block.
    */
-  def fullClone(block: nir.Local, shareNames: Boolean = false): State = {
+  def fullClone(block: nir.Local, shareNames: Boolean = false): State =
+    fullClone(block, shareNames, emitted)
+
+  private def fullClone(
+      block: nir.Local,
+      shareNames: Boolean,
+      emitted: mutable.AnyRefMap[nir.Op, nir.Val.Local]
+  ): State = {
     val newstate =
       new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
     newstate.heap = heap.mapValuesNow(_.clone())
@@ -392,6 +405,29 @@ private[interflow] final class State(
         newstate.virtualNames = virtualNames.mapValuesNow(identity)
         newstate.localNames = localNames.clone()
       }
+    }
+    newstate
+  }
+
+  /** A copy of this state, the one of a caller at a call, for the handler of an
+   *  unwind site of the callee.
+   *
+   *  @param frames
+   *    states at the site in the inlined callees, outermost first, each with
+   *    the values that link it to the state of its caller
+   */
+  def siteClone(
+      block: nir.Local,
+      frames: List[(State, Seq[nir.Val])]
+  ): State = {
+    /* A callee starts with the operations emitted by its caller and only
+     * adds to them, so the innermost frame has the ones of all the others.
+     */
+    val newstate = fullClone(block, shareNames = true, frames.last._1.emitted)
+    frames.foreach {
+      case (frame, roots) =>
+        newstate.inheritHeap(frame, roots)
+        newstate.inheritNames(frame)
     }
     newstate
   }

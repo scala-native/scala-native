@@ -76,11 +76,7 @@ private[interflow] sealed abstract class UnwindSite(
   /** State at the site, as seen by the method that handles it. */
   final def state(): State =
     if (inlined.isEmpty) outermost
-    else {
-      val state = outermost.fullClone(trampoline, shareNames = true)
-      inlined.foreach { case (frame, roots) => state.inherit(frame, roots) }
-      state
-    }
+    else outermost.siteClone(trampoline, inlined)
 }
 
 private[interflow] object UnwindSite {
