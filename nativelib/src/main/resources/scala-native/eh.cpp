@@ -100,11 +100,25 @@ extern "C" {
  * With multishot continuations, an exception not caught in a resumed body
  * reaches std::terminate, as the C++ unwinder cannot cross the longjmp
  * boundary of the copied stack. It is then passed on to the resumer, or to
- * the enclosing boundary handler, instead.
+ * the enclosing boundary handler, instead. The handler is reinstalled on each
+ * resume in case the host replaced it.
  */
 static void scalanative_terminate_handler();
-static const std::terminate_handler previous_terminate_handler =
-    std::set_terminate(scalanative_terminate_handler);
+static std::terminate_handler previous_terminate_handler = nullptr;
+
+// Idempotent: chains whatever handler is installed when called
+void scalanative_terminate_handler_install(void) {
+    std::terminate_handler current =
+        std::set_terminate(scalanative_terminate_handler);
+    if (current != scalanative_terminate_handler)
+        previous_terminate_handler = current;
+}
+
+namespace {
+struct TerminateHandlerInstaller {
+    TerminateHandlerInstaller() { scalanative_terminate_handler_install(); }
+} terminate_handler_installer;
+} // namespace
 
 static void report_uncaught_exception(scalanative::ExceptionWrapper &e) {
     // The stack was not unwound, describe it in managed state

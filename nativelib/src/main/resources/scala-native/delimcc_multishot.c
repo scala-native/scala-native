@@ -298,6 +298,10 @@ int scalanative_continuation_exception_escape(Exception exception) {
 // Assigned allocation function. Should not be modified after `init`.
 static ContinuationAllocFn *continuation_alloc_fn;
 
+#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
+extern void scalanative_terminate_handler_install(void);
+#endif
+
 void scalanative_continuation_multishot_init(ContinuationAllocFn *alloc_f) {
     if (alloc_f == NULL)
         DELIMCC_ERROR_ABORT(
@@ -845,6 +849,9 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
             previous_exception_handler);
         return scalanative_continuation_exception_to_failure(caught);
     }
+#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
+    scalanative_terminate_handler_install();
+#endif
     ContinuationExceptionHandler exception_handler = {
         .env = &exception_env, .exception_slot = (Exception *)&caught};
     scalanative_continuation_exception_handler_set(exception_handler);
