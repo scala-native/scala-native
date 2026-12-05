@@ -1,5 +1,6 @@
 package scala.scalanative.nio.fs.windows
 
+import java.net.URI
 import java.nio.file.FileSystem
 import java.nio.file.attribute._
 
@@ -24,4 +25,11 @@ class WindowsFileSystemProvider extends GenericFileSystemProvider {
     )
   }
 
+  override protected def pathOf(uri: URI): String = uri.getHost() match {
+    case null | ""                    => uri.getPath()
+    case host if host.startsWith("[") =>
+      val literal = host.substring(1, host.length - 1).replace(':', '-')
+      "//" + literal + ".ipv6-literal.net" + uri.getPath()
+    case host => "//" + host + uri.getPath()
+  }
 }
