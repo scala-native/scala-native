@@ -30,38 +30,25 @@ object ForkJoinTask8Test {
       } catch { case failure: Throwable => outcome.set(Left(failure)) }
     )
     thread.setDaemon(true)
-    def joinCaller(message: String): Unit = {
-      thread.join(LONG_DELAY_MS)
-      assertFalse(message, thread.isAlive())
+    thread.start()
+
+    // A timed join can first block on the caller's monitor on Native.
+    // Observe the daemon's state without joining or interrupting it.
+    val runner = Thread.currentThread()
+    val end = System.nanoTime() + MILLISECONDS.toNanos(LONG_DELAY_MS)
+    def beforeEnd: Boolean = end - System.nanoTime() > 0L
+    while (thread.isAlive() && !runner.isInterrupted() && beforeEnd) {
+      Thread.`yield`()
     }
-    try {
-      thread.start()
-      joinCaller("ordinary caller did not terminate")
-      outcome.get() match {
-        case Right(())   => ()
-        case Left(error) => throw error
-        case null        => fail("ordinary caller did not run")
-      }
-    } catch {
-      case failure: Throwable =>
-        if (thread.isAlive()) {
-          def cleanup(action: => Unit): Throwable =
-            try {
-              action
-              null
-            } catch {
-              case error: Throwable => error
-            }
-          val interruptFailure = cleanup(thread.interrupt())
-          val joinFailure =
-            cleanup(joinCaller("ordinary caller still alive after interrupt"))
-          if ((interruptFailure ne null) && (interruptFailure ne failure))
-            failure.addSuppressed(interruptFailure)
-          if ((joinFailure ne null) && (joinFailure ne failure) &&
-              (joinFailure ne interruptFailure))
-            failure.addSuppressed(joinFailure)
-        }
-        throw failure
+    if (Thread.interrupted()) throw new InterruptedException()
+
+    // The target may have exited since the loop last saw it alive.
+    val alive = thread.isAlive()
+    outcome.get() match {
+      case Left(error) => throw error
+      case result      =>
+        assertFalse("ordinary caller did not terminate", alive)
+        assertNotNull("ordinary caller did not run", result)
     }
   }
 
