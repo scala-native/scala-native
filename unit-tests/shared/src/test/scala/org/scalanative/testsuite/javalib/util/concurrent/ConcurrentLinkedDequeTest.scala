@@ -224,31 +224,37 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   /** offer(x) succeeds
    */
   @Test def testOffer(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.offer(zero))
     assertTrue(q.offer(one))
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** offerFirst(x) succeeds
    */
   @Test def testOfferFirst(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.offerFirst(zero))
     assertTrue(q.offerFirst(one))
-    assertSame(one, q.peekFirst().intValue)
-    assertSame(zero, q.peekLast().intValue)
+    assertSame(one, q.peekFirst())
+    assertSame(zero, q.peekLast())
   }
 
   /** offerLast(x) succeeds
    */
   @Test def testOfferLast(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.offerLast(zero))
     assertTrue(q.offerLast(one))
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** add(null) throws NPE
@@ -290,31 +296,37 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   /** add(x) succeeds
    */
   @Test def testAdd(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.add(zero))
     assertTrue(q.add(one))
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** addFirst(x) succeeds
    */
   @Test def testAddFirst(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     q.addFirst(zero)
     q.addFirst(one)
-    assertSame(one, q.peekFirst().intValue)
-    assertSame(zero, q.peekLast().intValue)
+    assertSame(one, q.peekFirst())
+    assertSame(zero, q.peekLast())
   }
 
   /** addLast(x) succeeds
    */
   @Test def testAddLast(): Unit = {
+    val zero = itemFor(0)
+    val one = itemFor(1)
     val q = new ConcurrentLinkedDeque[Item]
     q.addLast(zero)
     q.addLast(one)
-    assertSame(zero, q.peekFirst().intValue)
-    assertSame(one, q.peekLast().intValue)
+    assertSame(zero, q.peekFirst())
+    assertSame(one, q.peekLast())
   }
 
   /** addAll(null) throws NPE
