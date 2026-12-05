@@ -279,6 +279,75 @@ class IncCompilationTest extends codegen.CodeGenSpec {
       )
     }
 
+  /* Builds A, which takes a B defined in another directory, so in another
+   * generated file, without reading its fields: its definitions do not change
+   * with them. Then changes the fields of B and checks that A is generated
+   * again.
+   */
+  private def assertDependentIRRegenerated(
+      nativeConfig: NativeConfig,
+      fields: String,
+      changedFields: String
+  ): Unit = withOutDir { outDir =>
+    Scope { implicit in =>
+      val classesDir = Files.createDirectory(outDir.resolve("classes"))
+      val compiler = NIRCompiler.getCompiler(classesDir)
+      // Compiled again from the same paths, which the positions of A include
+      val sourcesDir = NIRCompiler.writeSources(
+        Map(
+          "a/A.scala" ->
+            """|object A {
+               |  @noinline def use(b: B): Boolean = b eq null
+               |  def main(args: Array[String]): Unit = println(use(B.make()))
+               |}""".stripMargin,
+          "b/B.scala" -> ""
+        )
+      )
+      def compileB(fields: String): Unit = {
+        IO.write(
+          sourcesDir.resolve("b").resolve("B.scala"),
+          s"""|class B { $fields }
+              |object B { def make(): B = new B }""".stripMargin
+        )
+        compiler.compile(sourcesDir)
+      }
+      val config = makeConfig(classesDir, "out3", "A", nativeConfig)
+        .withBaseDir(outDir.resolve("build"))
+      def irOfA(): String =
+        IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
+          .map(p => new String(Files.readAllBytes(p)))
+          .find(_.contains("D3use"))
+          .get
+
+      try {
+        compileB(fields)
+        buildAwait(config)
+        val before = irOfA()
+        compileB(changedFields)
+        buildAwait(config)
+        assertTrue("IR of A reused", before != irOfA())
+      } finally IO.deleteRecursive(sourcesDir)
+    }
+  }
+
+  // The size of B is in the dereferenceable attributes of A
+  @Test def classSizeChangeRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig.withOptimize(false),
+      fields = "val x: Long = 1L",
+      changedFields = "val x: Long = 1L; val y: Long = 2L"
+    )
+
+  // The fields of B are in the debug metadata of A
+  @Test def classFieldsChangeRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig
+        .withOptimize(false)
+        .withSourceLevelDebuggingConfig(_.enableAll),
+      fields = "val x: Long = 1L",
+      changedFields = "val y: Long = 1L"
+    )
+
   private def makeChanged(outDir: Path, changedTop: Set[String])(implicit
       in: Scope
   ): Unit = {
