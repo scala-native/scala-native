@@ -11,14 +11,14 @@ import scala.language.implicitConversions
 
 import scala.scalanative.build.Build
 
-/** @param salt
- *    settings, other than the definitions, that the emitted code depends on.
- *    Any change to it regenerates every file.
+/** Decides which generated files are reused: those whose definitions and
+ *  `meta.emissionFacts` did not change since the previous build.
  */
 private[codegen] class IncrementalCodeGenContext(
     config: build.Config,
-    salt: Long = 0L
+    meta: Metadata
 ) {
+  private val seed: Long = meta.emissionFacts.##.toLong
   private val package2hash: TrieMap[String, Long] = TrieMap[String, Long]()
   private val pack2hashPrev: TrieMap[String, Long] = TrieMap[String, Long]()
   private val changed: TrieMap[String, Long] = TrieMap[String, Long]()
@@ -43,7 +43,7 @@ private[codegen] class IncrementalCodeGenContext(
   }
 
   def addEntry(packageName: String, defns: Seq[nir.Defn]): Unit = {
-    val hash = defns.foldLeft(salt)(_ + _.hashCode())
+    val hash = defns.foldLeft(seed)(_ + _.hashCode())
     val prevHash = pack2hashPrev.get(packageName)
     package2hash.put(packageName, hash)
     if (prevHash.forall(_ != hash)) {

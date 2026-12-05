@@ -9,6 +9,7 @@ import scala.concurrent.{Await, duration}
 import scala.util.Try
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import scala.scalanative.build._
@@ -277,6 +278,31 @@ class IncCompilationTest extends codegen.CodeGenSpec {
         Set(Paths.get(source.toString + ".o")),
         recompiled.keySet
       )
+    }
+
+  @Test def wholeProgramFactsRegenerateIR(): Unit =
+    withNativeLibBuild { implicit in => (config, compiler) =>
+      def withFramePointers(): Int =
+        IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
+          .count { p =>
+            new String(Files.readAllBytes(p))
+              .contains("\"frame-pointer\"=\"non-leaf\"")
+          }
+      buildAwait(config)
+      assumeTrue("frame pointers not kept on this target", withFramePointers() > 0)
+
+      // Unchanged files are generated again without frame pointers once the
+      // program links multi-shot continuations, see Metadata.emissionFacts.
+      compiler.compile(
+        """|import scala.scalanative.unsafe._
+           |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
+           |object multiShot { def getpid(): CInt = extern }
+           |object A {
+           |  def main(args: Array[String]): Unit = println(multiShot.getpid())
+           |}""".stripMargin
+      )
+      buildAwait(config)
+      assertEquals("files with frame pointers", 0, withFramePointers())
     }
 
   private def makeChanged(outDir: Path, changedTop: Set[String])(implicit

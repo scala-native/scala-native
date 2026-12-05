@@ -24,6 +24,12 @@ private[scalanative] class Metadata(
         _.name == "__SCALANATIVE_DELIMCC_MULTISHOT"
       )
 
+  /** Whole-program facts that code generation reads besides the definitions
+   *  emitted to a file. Files generated with other facts are not reused, see
+   *  IncrementalCodeGenContext.
+   */
+  def emissionFacts: Seq[Any] = Seq(keepFramePointers)
+
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
