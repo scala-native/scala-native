@@ -13,6 +13,17 @@ private[scalanative] class Metadata(
   def config: build.NativeConfig = buildConfig.compilerConfig
   private implicit def self: Metadata = this
 
+  /** Frame pointers, which compact unwind info needs, on Apple arm64. Not when
+   *  multi-shot continuations are linked: resuming one copies its frames to
+   *  another address and leaves the frame records in them pointing at the old
+   *  one.
+   */
+  final val keepFramePointers: Boolean =
+    platform.targetsAppleArm64 &&
+      !analysis.preprocessorDefinitions.exists(
+        _.name == "__SCALANATIVE_DELIMCC_MULTISHOT"
+      )
+
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList

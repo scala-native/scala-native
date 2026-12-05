@@ -95,7 +95,12 @@ object CodeGen {
 
       // Incremental compilation code generation
       def separateIncrementally(): IRGenerators = {
-        val ctx = new IncrementalCodeGenContext(config)
+        // Whether functions keep frame pointers depends on the whole program,
+        // see Metadata.keepFramePointers.
+        val ctx = new IncrementalCodeGenContext(
+          config,
+          salt = if (meta.keepFramePointers) 1L else 0L
+        )
         ctx.collectFromPreviousState()
 
         // Partition into multiple LLVM IR files per Scala source file originated from.
