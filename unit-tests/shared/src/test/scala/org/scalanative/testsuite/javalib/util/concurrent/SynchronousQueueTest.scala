@@ -411,7 +411,7 @@ class SynchronousQueueTest extends JSR166Test {
     assertFalse(q.removeAll(Arrays.asList(empty: _*)))
     val ints = new Array[Integer](1)
     ints(0) = zero
-    assertFalse(q.containsAll(Arrays.asList(ints: _*)))
+    assertFalse(q.removeAll(Arrays.asList(ints: _*)))
   }
 
   @Test def testToArray(): Unit = testToArray(false)
