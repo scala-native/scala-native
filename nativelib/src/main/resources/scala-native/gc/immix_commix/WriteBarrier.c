@@ -48,6 +48,16 @@ static inline bool WriteBarrier_isCardedArray(Object *object) {
            ((ArrayHeader *)object)->length >=
                WRITE_BARRIER_CARD_ARRAY_MIN_LENGTH;
 }
+
+static inline void WriteBarrier_queueCardedArray(word_t *object,
+                                                 uint8_t *header) {
+    if (!(__atomic_fetch_or(header, WRITE_BARRIER_CARD_QUEUED,
+                            __ATOMIC_RELAXED) &
+          WRITE_BARRIER_CARD_QUEUED))
+        RememberedSet_Push(
+            &currentMutatorThread->rememberedSet,
+            (word_t *)((word_t)object | WRITE_BARRIER_CARDED_TAG));
+}
 #endif
 
 void RememberedSet_Push(RememberedSet *set, word_t *object) {
@@ -62,7 +72,16 @@ void RememberedSet_Push(RememberedSet *set, word_t *object) {
     set->items[set->size++] = object;
 }
 
-void RememberedSet_Clear(RememberedSet *set) { set->size = 0; }
+void RememberedSet_Clear(RememberedSet *set) {
+    set->size = 0;
+#ifdef SCALANATIVE_GC_STICKY
+    set->copyRanges[0].size = 0;
+    set->copyRanges[1].size = 0;
+    set->copies[0].size = 0;
+    set->copies[1].size = 0;
+    set->nextCopy = 0;
+#endif
+}
 
 // Remembers a heap object that is old and not remembered yet. Racing stores
 // from two threads may both remember the object; the collector tolerates
@@ -100,17 +119,166 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
         if (__atomic_load_n(card, __ATOMIC_RELAXED) & WRITE_BARRIER_CARD_DIRTY)
             return;
         __atomic_fetch_or(card, WRITE_BARRIER_CARD_DIRTY, __ATOMIC_RELAXED);
-        uint8_t *header = &WriteBarrier_cards[WriteBarrier_CardIndex(object)];
-        if (!(__atomic_fetch_or(header, WRITE_BARRIER_CARD_QUEUED,
-                                __ATOMIC_RELAXED) &
-              WRITE_BARRIER_CARD_QUEUED))
-            RememberedSet_Push(
-                &currentMutatorThread->rememberedSet,
-                (word_t *)((word_t)object | WRITE_BARRIER_CARDED_TAG));
+        WriteBarrier_queueCardedArray(
+            object, &WriteBarrier_cards[WriteBarrier_CardIndex(object)]);
         return;
     }
 #endif
     WriteBarrier_remember(object, meta);
+}
+
+#ifdef SCALANATIVE_GC_STICKY
+static inline bool WriteBarrier_isDirtyCard(size_t card) {
+    return __atomic_load_n(&WriteBarrier_cards[card], __ATOMIC_RELAXED) &
+           WRITE_BARRIER_CARD_DIRTY;
+}
+
+static inline bool
+WriteBarrier_copyRangeContains(const RememberedCopyRange *range, word_t dest,
+                               size_t size) {
+    size_t offset = dest - range->start;
+    size_t span = range->size;
+    return size <= span && offset <= span - size;
+}
+
+static inline bool WriteBarrier_copyRangeIsCached(void *dest, size_t size) {
+    RememberedSet *set = &currentMutatorThread->rememberedSet;
+    return WriteBarrier_copyRangeContains(&set->copyRanges[0], (word_t)dest,
+                                          size) ||
+           WriteBarrier_copyRangeContains(&set->copyRanges[1], (word_t)dest,
+                                          size);
+}
+
+static inline bool WriteBarrier_copyIsCached(void *dest, size_t size) {
+    RememberedSet *set = &currentMutatorThread->rememberedSet;
+    word_t address = (word_t)dest;
+    return (set->copies[0].dest == address && set->copies[0].size == size) ||
+           (set->copies[1].dest == address && set->copies[1].size == size);
+}
+
+static inline void WriteBarrier_rememberCopy(void *dest, size_t size) {
+    RememberedSet *set = &currentMutatorThread->rememberedSet;
+    set->copies[set->nextCopy] = (RememberedCopy){(word_t)dest, size};
+    set->nextCopy ^= 1;
+}
+#endif
+
+// For a length between chunk and 2 * chunk, the first and last chunks cover
+// the range. Read both before writing either so overlap is safe.
+static INLINE void WriteBarrier_moveShort(void *dest, const void *src,
+                                          size_t size, size_t chunk) {
+    // Four words suffice for either chunk. Fixed fields let the compiler use
+    // registers without adding stack protection to the entire copy path.
+    struct {
+        word_t first, second, third, fourth;
+    } prefix, suffix;
+    __builtin_memcpy(&prefix, src, chunk);
+    __builtin_memcpy(&suffix, (const ubyte_t *)src + size - chunk, chunk);
+    __builtin_memcpy(dest, &prefix, chunk);
+    __builtin_memcpy((ubyte_t *)dest + size - chunk, &suffix, chunk);
+}
+
+static inline void *WriteBarrier_moveReferences(void *dest, const void *src,
+                                                size_t size) {
+    if (size > 8 * sizeof(word_t))
+        return memmove(dest, src, size);
+    if (size > 4 * sizeof(word_t))
+        WriteBarrier_moveShort(dest, src, size, 4 * sizeof(word_t));
+    else if (size > 2 * sizeof(word_t))
+        WriteBarrier_moveShort(dest, src, size, 2 * sizeof(word_t));
+    else if (size > sizeof(word_t))
+        WriteBarrier_moveShort(dest, src, size, sizeof(word_t));
+    else if (size == sizeof(word_t))
+        __builtin_memmove(dest, src, sizeof(word_t));
+    else
+        return memmove(dest, src, size);
+    return dest;
+}
+
+static NOINLINE void *WriteBarrier_copySlow(void *dest, const void *src,
+                                            size_t size, word_t *object) {
+    ObjectMeta *meta = Bytemap_Get(heap.bytemap, object);
+#ifdef SCALANATIVE_GC_STICKY
+    size_t heapBytes = scalanative_GC_barrier_heap_size;
+    size_t start = (word_t)dest - (word_t)scalanative_GC_barrier_heap_start;
+    if (start >= heapBytes || size > heapBytes - start) {
+        WriteBarrier_remember(object, meta);
+        return memmove(dest, src, size);
+    }
+    size_t first = start >> WRITE_BARRIER_CARD_SHIFT;
+    size_t last = (start + size - 1) >> WRITE_BARRIER_CARD_SHIFT;
+    RememberedSet *set = &currentMutatorThread->rememberedSet;
+    if (ObjectMeta_IsOldUnlogged(meta) &&
+        WriteBarrier_isCardedArray((Object *)object)) {
+        ArrayHeader *array = (ArrayHeader *)object;
+        word_t **elements = (word_t **)(array + 1);
+        size_t header = WriteBarrier_CardIndex(object);
+        uint8_t *headerCard = &WriteBarrier_cards[header];
+        bool queued = __atomic_load_n(headerCard, __ATOMIC_RELAXED) &
+                      WRITE_BARRIER_CARD_QUEUED;
+        // Promote the carded entry to a whole-array scan. The queue bit
+        // ensures partial and full copies use the same remembered entry.
+        if (first == WriteBarrier_CardIndex(elements) &&
+            last == WriteBarrier_CardIndex(elements + array->length - 1)) {
+            ObjectMeta_SetOldLogged(meta);
+            if (!queued)
+                WriteBarrier_queueCardedArray(object, headerCard);
+            return memmove(dest, src, size);
+        }
+        size_t firstWrittenCard = first;
+        if (first == header) {
+            // This card also carries the queue bit, which must be preserved.
+            if (!WriteBarrier_isDirtyCard(header))
+                __atomic_fetch_or(headerCard, WRITE_BARRIER_CARD_DIRTY,
+                                  __ATOMIC_RELAXED);
+            first++;
+        }
+        // Other cards hold only the dirty bit. All racing stores set it.
+        for (size_t card = first; card <= last; card++) {
+            if (!WriteBarrier_isDirtyCard(card))
+                __atomic_store_n(&WriteBarrier_cards[card],
+                                 WRITE_BARRIER_CARD_DIRTY, __ATOMIC_RELAXED);
+        }
+        if (!queued)
+            WriteBarrier_queueCardedArray(object, headerCard);
+        // These cards belong to this old array until the next collection,
+        // when the collector clears both cache entries.
+        set->copyRanges[1] = set->copyRanges[0];
+        set->copyRanges[0] = (RememberedCopyRange){
+            (word_t)WriteBarrier_CardStart(firstWrittenCard),
+            (last - firstWrittenCard + 1) << WRITE_BARRIER_CARD_SHIFT};
+        WriteBarrier_rememberCopy(dest, size);
+        return memmove(dest, src, size);
+    }
+#endif
+    WriteBarrier_remember(object, meta);
+    return memmove(dest, src, size);
+}
+
+// Keep the barrier and the copy in one managed call. When no work is needed,
+// use the same argument order as memmove so the compiler can tail call it.
+void *scalanative_GC_copy_object_array(void *dest, const void *src, size_t size,
+                                       word_t *object) {
+#ifdef SCALANATIVE_GC_STICKY
+    // Repeated copies can bypass the metadata lookup after their card range
+    // has been remembered by this mutator.
+    if (size != 0) {
+        if (WriteBarrier_copyIsCached(dest, size))
+            return WriteBarrier_moveReferences(dest, src, size);
+        if (WriteBarrier_copyRangeIsCached(dest, size)) {
+            WriteBarrier_rememberCopy(dest, size);
+            return WriteBarrier_moveReferences(dest, src, size);
+        }
+    }
+#endif
+    // The reserved range is fixed at initialization, including during growth.
+    size_t offset = (word_t)object - (word_t)scalanative_GC_barrier_heap_start;
+    if (size != 0 && offset < scalanative_GC_barrier_heap_size &&
+        ObjectMeta_IsOldUnlogged(scalanative_GC_barrier_bytemap +
+                                 offset / ALLOCATION_ALIGNMENT)) {
+        return WriteBarrier_copySlow(dest, src, size, object);
+    }
+    return WriteBarrier_moveReferences(dest, src, size);
 }
 
 // Finds the last object that starts at or before `slot`, a heap address, or
@@ -136,7 +304,7 @@ static word_t *WriteBarrier_objectBefore(word_t *slot) {
         current = (word_t *)((word_t)slot & ALLOCATION_ALIGNMENT_INVERSE_MASK);
     }
     ObjectMeta *meta = Bytemap_Get(heap.bytemap, current);
-    while (ObjectMeta_IsFree(meta)) {
+    while (__atomic_load_n(meta, __ATOMIC_RELAXED) == om_free) {
         current -= ALLOCATION_ALIGNMENT_WORDS * stride;
         if (current < blockStart)
             return NULL;

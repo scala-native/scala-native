@@ -857,7 +857,7 @@ private[scalanative] object Lower {
       }
       val bytemap = load(nir.Type.Ptr, GCBarrierBytemap, unwind)
       val metaPtr = elem(nir.Type.Byte, bytemap, Seq(index), unwind)
-      val meta = load(nir.Type.Byte, metaPtr, unwind)
+      val meta = load(nir.Type.Byte, metaPtr, unwind, Some(nir.MemoryOrder.Monotonic))
       val isOldUnlogged = comp(
         nir.Comp.Ieq,
         nir.Type.Byte,
@@ -1258,6 +1258,7 @@ private[scalanative] object Lower {
         "scalanative_GC_alloc_large",
         "scalanative_GC_alloc_array",
         "memcpy",
+        "memmove",
         "errno"
       ).map(nir.Sig.Extern(_).mangled)
       nonBlocking ++= Set(
@@ -1336,6 +1337,11 @@ private[scalanative] object Lower {
         case nir.Val.Global(GCWriteBarrier.name, _) =>
           // Returns Unit, so genLet defines the result.
           if (platform.useGCWriteBarrier) genWriteBarrier(buf, genVal(buf, args.head))
+
+        case nir.Val.Global(GCObjectArrayCopy.name, _) =>
+          // The barrier and raw write must stay in the same managed call.
+          if (platform.useGCWriteBarrier) genCall()
+          else buf.let(n, nir.Op.Call(memmoveSig, memmove, args.take(3).map(genVal(buf, _))), unwind)
 
         case nir.Val.Global(global: nir.Global.Member, _) =>
           if (platform.useGCWriteBarrier) {
@@ -2773,6 +2779,10 @@ private[scalanative] object Lower {
     GC.member(nir.Sig.Extern("scalanative_GC_write_barrier")),
     nir.Type.Ptr
   )
+  val GCObjectArrayCopy = nir.Val.Global(
+    GC.member(nir.Sig.Extern("scalanative_GC_copy_object_array")),
+    nir.Type.Ptr
+  )
   // Set by the GC once, before any Scala code runs.
   val GCBarrierConstants: Seq[nir.Global] =
     Seq(GCBarrierHeapStart.name, GCBarrierHeapSize.name, GCBarrierBytemap.name)
@@ -2821,6 +2831,11 @@ private[scalanative] object Lower {
   val memsetName = Extern("memset")
   val memset = nir.Val.Global(memsetName, nir.Type.Ptr)
 
+  val memmoveSig =
+    nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Ptr, nir.Type.Size), nir.Type.Ptr)
+  val memmoveName = Extern("memmove")
+  val memmove = nir.Val.Global(memmoveName, nir.Type.Ptr)
+
   val RuntimeNull = nir.Type.Ref(nir.Global.Top("scala.runtime.Null$"))
   val RuntimeNothing = nir.Type.Ref(nir.Global.Top("scala.runtime.Nothing$"))
 
@@ -2845,6 +2860,7 @@ private[scalanative] object Lower {
     buf += externDecl(ItableFindName, ItableFindSig)
     buf += externDecl(throwName, throwSig)
     buf += externDecl(memsetName, memsetSig)
+    buf += externDecl(memmoveName, memmoveSig)
     buf += externDecl(ExceptionOnCatchName, ExceptionOnCatchSig)
     buf += externDecl(CheckStackOverflowGuardsName, CheckStackOverflowGuardsSig)
     buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), StackOverflowPendingCountName, nir.Type.Int, nir.Val.Int(0))

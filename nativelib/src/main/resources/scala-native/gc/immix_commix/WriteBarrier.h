@@ -47,10 +47,30 @@ extern word_t *scalanative_GC_barrier_heap_start;
 extern size_t scalanative_GC_barrier_heap_size;
 extern ObjectMeta *scalanative_GC_barrier_bytemap;
 
+#ifdef SCALANATIVE_GC_STICKY
+typedef struct {
+    word_t start;
+    size_t size;
+} RememberedCopyRange;
+
+typedef struct {
+    word_t dest;
+    size_t size;
+} RememberedCopy;
+#endif
+
 typedef struct {
     word_t **items;
     size_t size;
     size_t capacity;
+#ifdef SCALANATIVE_GC_STICKY
+    // Two recently marked array ranges, valid until the set is cleared at a
+    // collection. Keeps alternating copies into two ranges on the fast path.
+    RememberedCopyRange copyRanges[2];
+    // Exact destinations let a repeated copy skip the card-range arithmetic.
+    RememberedCopy copies[2];
+    uint8_t nextCopy;
+#endif
 } RememberedSet;
 
 // The slow paths keep the caller's registers.
@@ -69,11 +89,17 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_slot(word_t *slot);
 WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
                                                                word_t *slot);
 
+// Remembers the destination range and copies it without a safepoint in between.
+void *scalanative_GC_copy_object_array(void *dest, const void *src, size_t size,
+                                       word_t *object);
+
 #ifdef SCALANATIVE_GC_STICKY
 // Sticky Immix remembers stores into a large object array by card: it keeps
 // the array unlogged, so that every store into it takes the slow path, which
 // marks the card of the written slot dirty, and remembers the array, tagged,
 // once per collection. A minor collection then scans only its dirty cards.
+// A copy covering every card sets om_old_logged while retaining the tagged
+// entry, which makes the collector scan the whole array once.
 #define WRITE_BARRIER_CARD_SHIFT 9
 #define WRITE_BARRIER_CARD_ARRAY_MIN_LENGTH 2048
 #define WRITE_BARRIER_CARD_DIRTY 1

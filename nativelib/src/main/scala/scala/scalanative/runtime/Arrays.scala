@@ -110,12 +110,22 @@ object Array {
     } else if (toPos < 0 || len > to.length - toPos) {
       throwOutOfBounds(toPos, to.length)
     } else {
-      val fromPtr = from.atRawUnsafe(fromPos)
-      val toPtr   = to.atRawUnsafe(toPos)
-      val size    = to.stride * len
-      if (to.isInstanceOf[ObjectArray] || to.isInstanceOf[BlobArray])
-        GC.writeBarrier(to)
-      ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
+      to match {
+        case dest: ObjectArray =>
+          val src = from.asInstanceOf[ObjectArray]
+          GC.copyObjectArray(
+            dest.atRawUnsafe(toPos),
+            src.atRawUnsafe(fromPos),
+            castIntToRawSizeUnsigned(dest.stride * len),
+            dest
+          )
+        case _ =>
+          val fromPtr = from.atRawUnsafe(fromPos)
+          val toPtr   = to.atRawUnsafe(toPos)
+          val size    = castIntToRawSizeUnsigned(to.stride * len)
+          if (to.isInstanceOf[BlobArray]) GC.writeBarrier(to)
+          ffi.memmove(toPtr, fromPtr, size)
+      }
     }
   }
 

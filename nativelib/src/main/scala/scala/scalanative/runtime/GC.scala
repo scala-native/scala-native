@@ -158,10 +158,19 @@ object GC {
   private[runtime] def writeBarrierElem(obj: RawPtr, slot: RawPtr): Unit =
     extern
 
+  /** Copies references and applies the write barrier when the GC uses it. */
+  @name("scalanative_GC_copy_object_array")
+  private[runtime] def copyObjectArray(
+      dest: RawPtr,
+      src: RawPtr,
+      size: RawSize,
+      array: Object
+  ): RawPtr = extern
+
   /** Write barrier for reference stores that code generation cannot see, such
-   *  as a `memmove` into an object array, or a store of an object address that
-   *  was passed around as an integer. Code generation inlines it, or drops it
-   *  when the GC is built without the write barrier.
+   *  as a `memmove` into a blob array, or a store of an object address that was
+   *  passed around as an integer. Code generation inlines it, or drops it when
+   *  the GC is built without the write barrier.
    */
   @name("scalanative_GC_write_barrier")
   def writeBarrier(obj: Object): Unit = extern
