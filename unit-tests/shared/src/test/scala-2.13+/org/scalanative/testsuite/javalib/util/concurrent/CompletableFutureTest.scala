@@ -1123,6 +1123,19 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
+  @Test def testWhenCompleteRetainsCompletionExceptionThrownByAction(): Unit = {
+    for (value <- Array[Item](one, null); completeFirst <- Array(true, false)) {
+      val source = new CompletableFuture[Item]
+      val failure = new CompletionException(new CFException)
+      if (completeFirst) assertTrue(source.complete(value))
+      val dependent = source.whenComplete((_: Item, _: Throwable) => throw failure)
+      if (!completeFirst) assertTrue(source.complete(value))
+
+      assertTrue(dependent.isCompletedExceptionally)
+      assertSame(failure, assertThrows(classOf[CompletionException], () => dependent.join()))
+    }
+  }
+
   /** If a whenComplete action throws an exception when triggered by a source completion that also throws an exception,
    *  the source exception takes precedence (unlike handle)
    */
