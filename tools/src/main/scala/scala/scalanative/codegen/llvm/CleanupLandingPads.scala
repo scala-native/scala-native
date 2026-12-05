@@ -8,8 +8,9 @@ import scala.scalanative.nir.ControlFlow.{Block, Graph => CFG}
 
 /** Finds `finally` handlers that can be emitted as cleanup landing pads.
  *
- *  A catch-all `finally` restarts the raise in every frame it is in. A cleanup
- *  landing pad is skipped by the search phase and resumes the raise instead.
+ *  A catch-all `finally` catches and throws anew, restarting the raise in every
+ *  frame. A cleanup landing pad is skipped by the search phase and resumes the
+ *  raise instead.
  *
  *  A handler qualifies if its exception, through copies and block arguments, is
  *  only rethrown to the caller and no path from it returns. A local throw
@@ -76,7 +77,7 @@ private[llvm] object CleanupLandingPads {
     val worklist = mutable.Stack(handler)
     while (worklist.nonEmpty) {
       val block = worklist.pop()
-      if (block.insts.exists(_.isInstanceOf[nir.Inst.Ret])) return None
+      if (block.insts.last.isInstanceOf[nir.Inst.Ret]) return None
       block.succ.foreach { b =>
         if (region.add(b)) worklist.push(b)
       }
@@ -108,13 +109,13 @@ private[llvm] object CleanupLandingPads {
     }
 
     val uses = new UsesOf(derived)
-    var rethrows = 0
+    var rethrown = false
     val qualifies = region.forall { block =>
       block.insts.forall {
         case nir.Inst.Let(_, nir.Op.Copy(_), _) => true
         case nir.Inst.Let(_, op @ nir.Op.Call(_, _, Seq(arg)), unwind)
             if isThrow(op) && isDerived(arg) =>
-          rethrows += 1
+          rethrown = true
           unwind eq nir.Next.None
         // The null check before a throw
         case nir.Inst.Let(
@@ -132,7 +133,7 @@ private[llvm] object CleanupLandingPads {
         case _                            => true
       }
     }
-    if (qualifies && rethrows > 0) Some(derived) else None
+    if (qualifies && rethrown) Some(derived) else None
   }
 
   private final class UsesOf(locals: collection.Set[nir.Local])

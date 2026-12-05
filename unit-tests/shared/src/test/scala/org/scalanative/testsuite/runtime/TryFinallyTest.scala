@@ -227,11 +227,15 @@ class TryFinallyTest {
     val e = new IllegalStateException("shared")
     val finallies = new java.util.concurrent.atomic.AtomicInteger(0)
     val failures = new java.util.concurrent.atomic.AtomicInteger(0)
-    val threads = Seq.fill(4)(
+    val threadCount = 4
+    val iterations = 500
+    val depth = 4
+    val threads = Seq.fill(threadCount)(
       new Thread(() =>
         {
-          for (_ <- 0 until 500) {
-            try rethrowThroughFinally(e, () => finallies.incrementAndGet(), 4)
+          for (_ <- 0 until iterations) {
+            try
+              rethrowThroughFinally(e, () => finallies.incrementAndGet(), depth)
             catch {
               case c: Throwable => if (c ne e) failures.incrementAndGet()
             }
@@ -242,7 +246,7 @@ class TryFinallyTest {
     threads.foreach(_.start())
     threads.foreach(_.join())
     assertEquals(0, failures.get())
-    assertEquals(4 * 500 * 4, finallies.get())
+    assertEquals(threadCount * iterations * depth, finallies.get())
   }
 
   @Test def exceptionSurvivesGCInFinalizer(): Unit = {
@@ -254,7 +258,7 @@ class TryFinallyTest {
     for (_ <- 0 until 3) {
       try
         rethrowThroughFinally(
-          new IllegalStateException("x" * 3),
+          new IllegalStateException("x" * 3), // heap-allocated message
           () => allocate(),
           depth = 8
         )

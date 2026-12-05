@@ -479,32 +479,25 @@ private[codegen] abstract class AbstractCodeGen(
       params.foreach {
         case (nir.Val.Local(_, nir.Type.Unit), n) => () // skip
         case (nir.Val.Local(id, ty), n)           =>
+          def genIncoming(genValue: nir.Val => Unit): Unit =
+            rep(block.inEdges, sep = ", ") { edge =>
+              str("[")
+              genValue(CleanupLandingPads.labelArgs(edge.next)(n))
+              str(", %")
+              genPredecessor(edge)
+              str("]")
+            }
           newline()
           str("%")
           genLocal(id)
           str(" = phi ")
           genType(ty)
           str(" ")
-          rep(block.inEdges, sep = ", ") { edge =>
-            str("[")
-            genJustVal(CleanupLandingPads.labelArgs(edge.next)(n))
-            str(", %")
-            genPredecessor(edge)
-            str("]")
-          }
+          genIncoming(genJustVal)
           if (cleanupPads.contains(id)) {
             newline()
             str(s"${unwindHeaderName(id)} = phi $pointerType ")
-            rep(block.inEdges, sep = ", ") { edge =>
-              str("[")
-              str(
-                unwindHeaderOf(CleanupLandingPads.labelArgs(edge.next)(n))
-                  .getOrElse("null")
-              )
-              str(", %")
-              genPredecessor(edge)
-              str("]")
-            }
+            genIncoming(v => str(unwindHeaderOf(v).getOrElse("null")))
           }
       }
     }

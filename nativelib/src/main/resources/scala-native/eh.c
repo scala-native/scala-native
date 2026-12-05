@@ -309,7 +309,7 @@ static _Unwind_Reason_Code personality_impl(_Unwind_Action actions,
                                         func_start + call_site->landing_pad, 0);
                         have_cleanup = true;
                     }
-                } else if (!(actions & _UA_FORCE_UNWIND)) {
+                } else if (!(actions & _UA_FORCE_UNWIND)) { // cleanups only
                     if (actions & _UA_SEARCH_PHASE) {
                         return _URC_HANDLER_FOUND;
                     } else if (actions & _UA_CLEANUP_PHASE) {
@@ -453,12 +453,9 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
 /* Escapes to the resumer of a continuation or to its boundary. Returns only if
  * there is no escape target. */
-static void escapeToContinuation(ExceptionWrapper *exceptionWrapper,
-                                 Exception obj) {
-    /* If we're inside a resumed continuation, escape to the resumer instead
-     * of aborting. Unwinding already ran and found no handler (or could not
-     * traverse the copied stack); local try/catch in the continuation body
-     * would have been found first if present. */
+static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
+    Exception obj = exceptionWrapper->obj;
+    /* Inside a resumed continuation: hand the exception to the resumer. */
     ContinuationExceptionHandler ceh =
         scalanative_continuation_exception_handler();
     if (ceh.env != NULL && ceh.exception_slot != NULL) {
@@ -477,8 +474,7 @@ static void escapeToContinuation(ExceptionWrapper *exceptionWrapper,
     }
 }
 
-/* Stop function of the forced unwind: cleanup landing pads of the frames
- * left run first, then the exception escapes. */
+/* Forced unwind stop function: escapes once all cleanup pads ran. */
 static _Unwind_Reason_Code
 escapeAtEndOfStack(int version, _Unwind_Action actions,
                    _Unwind_Exception_Class exceptionClass,
@@ -487,7 +483,7 @@ escapeAtEndOfStack(int version, _Unwind_Action actions,
     if (actions & _UA_END_OF_STACK) {
         ExceptionWrapper *exceptionWrapper =
             GetExceptionWrapper(unwindException);
-        escapeToContinuation(exceptionWrapper, exceptionWrapper->obj);
+        escapeToContinuation(exceptionWrapper);
         fprintf(stderr, "%s Failed to escape exception to continuation\n",
                 SN_FATAL_ERROR_PREFIX);
         abort();
@@ -510,7 +506,7 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
          * escaping. Returns only if unwinding fails before the end. */
         if (scalanative_continuation_exception_can_escape())
             _Unwind_ForcedUnwind(unwindException, escapeAtEndOfStack, NULL);
-        escapeToContinuation(exceptionWrapper, obj);
+        escapeToContinuation(exceptionWrapper);
 #endif
         generic_exception_cleanup(code, &exceptionWrapper->unwindException);
         fprintf(stderr,
@@ -531,9 +527,8 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     abort();
 }
 
-/* Entry to a cleanup landing pad. Only the wrapper embedded in the exception
- * is kept for the resume: a native or fallback one would leak or be reused if
- * the finalizer throws, so it is released and the rethrow raises anew. */
+/* Enters a cleanup landing pad. Only an embedded wrapper is kept for the
+ * resume; native and fallback ones are released, so the rethrow raises anew. */
 Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
     ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
     bool embedded =
@@ -544,12 +539,9 @@ Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
     return enterLandingPad(unwindException, !embedded);
 }
 
-/* Ends a cleanup landing pad: resumes the raise if this frame still owns the
- * embedded wrapper, otherwise throws anew (local throw, wrapper released on
- * entry, or a continuation replaying a finished cleanup). The header may be
- * dangling: it is only compared, never read.
- * An abandoned cleanup leaves the embedded wrapper in flight; later throws of
- * the same object then use a native wrapper. */
+/* Ends a cleanup landing pad: resumes the raise if this frame owns the
+ * embedded wrapper, otherwise throws anew. The header may dangle: it is only
+ * compared. An abandoned cleanup leaves the embedded wrapper in flight. */
 __attribute__((noreturn)) void
 scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException) {
     ExceptionWrapper *embedded = scalanative_Throwable_exceptionWrapper(obj);
