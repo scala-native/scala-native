@@ -108,45 +108,31 @@ class ForkJoinPoolInvokeAnyIterationTest extends JSR166Test {
           )
         } catch {
           case t: Throwable =>
-            val _ = failure.compareAndSet(null, t)
+            val primary = failure.get()
+            if (primary eq null) failure.set(t)
+            else if (t ne primary) primary.addSuppressed(t)
         }
       }
     }
-    // Retain the handle even if start fails after launching the checker.
     val checker = new Thread(action)
     checker.setDaemon(true)
-    var restoreInterrupt = false
-    def joinChecker(timeout: Long): Unit = {
-      try checker.join(timeout)
-      catch {
-        case e: InterruptedException =>
-          restoreInterrupt = true
-          throw e
-      }
-    }
-    try {
-      checker.start()
-      joinChecker(4L * LONG_DELAY_MS)
-      val timedOut = checker.isAlive()
-      val primary = failure.get()
-      if (primary != null) throw primary
-      assertFalse("invokeAny check or cleanup timed out", timedOut)
-    } catch {
-      case primary: Throwable =>
-        def suppress(cleanup: Throwable): Unit =
-          if (cleanup ne primary) primary.addSuppressed(cleanup)
+    checker.start()
 
-        try {
-          if (checker.isAlive()) {
-            try checker.interrupt()
-            catch { case cleanup: Throwable => suppress(cleanup) }
-            joinChecker(LONG_DELAY_MS)
-            assertFalse("invokeAny checker did not exit", checker.isAlive())
-          }
-        } catch { case cleanup: Throwable => suppress(cleanup) }
-        throw primary
-    } finally {
-      if (restoreInterrupt) Thread.currentThread().interrupt()
+    // This daemon owns pool cleanup. Do not join or interrupt it from
+    // the runner: either operation can block before the deadline on Native.
+    val runner = Thread.currentThread()
+    val end = System.nanoTime() + MILLISECONDS.toNanos(4L * LONG_DELAY_MS)
+    def beforeEnd: Boolean = end - System.nanoTime() > 0L
+    while (checker.isAlive() && !runner.isInterrupted() && beforeEnd) {
+      Thread.`yield`()
     }
+    // Keep the runner's interrupt status without a second interrupt call.
+    if (runner.isInterrupted()) throw new InterruptedException()
+
+    // The target may have exited since the loop last saw it alive.
+    val alive = checker.isAlive()
+    val primary = failure.get()
+    if (primary ne null) throw primary
+    assertFalse("invokeAny check or cleanup timed out", alive)
   }
 }
