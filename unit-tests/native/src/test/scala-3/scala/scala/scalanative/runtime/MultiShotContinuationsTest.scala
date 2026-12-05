@@ -3,8 +3,9 @@ package scala.scalanative.runtime
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.annotation.nooptimize
 import scala.scalanative.meta.LinktimeInfo.{
-  isMultiShotContinuationsSupported, isMultithreadingEnabled
+  isMultiShotContinuationsSupported, isMultithreadingEnabled, isWindows
 }
 import scala.scalanative.unsafe.*
 
@@ -25,18 +26,30 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       assertEquals(2, resume(1))
       assertEquals(3, resume(2))
 
-  @noinline private def suspendDeep(depth: Int, store: (Int => Int) => Unit)(
-      using BoundaryLabel[Int]
+  @noinline @nooptimize
+  private def suspendDeep(depth: Int, store: (Int => Int) => Unit)(using
+      BoundaryLabel[Int]
   ): Int =
     if depth == 0 then suspend[Int, Int] { k => store(k); -1 }
     else suspendDeep(depth - 1, store) + 1
 
   private val depth = 5000
 
-  private def deepContinuation(): Int => Int =
+  private def deepContinuation(frames: Int = depth): Int => Int =
     var resume: Int => Int = null
-    assertEquals(-1, boundary[Int](suspendDeep(depth, resume = _)))
+    assertEquals(-1, boundary[Int](suspendDeep(frames, resume = _)))
     resume
+
+  private def onThread(stackSize: Long)(body: => Any): Any =
+    @volatile var result: Any = null
+    val run: Runnable = () =>
+      result =
+        try body
+        catch case ex: java.lang.Throwable => ex
+    val thread = new Thread(null, run, "continuations", stackSize)
+    thread.start()
+    thread.join()
+    result
 
   // Stacks of new threads and of `single` boundaries are committed on demand.
   @Test def resumesLargeContinuationsOnFreshStacks(): Unit =
@@ -49,24 +62,19 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       assertEquals(depth + 1, result)
       assertEquals(depth + 2, Continuations.single.boundary[Int](resume(2)))
 
-  @Test def resumesLargeContinuationsOnSmallStacks(): Unit =
+  // At least 1.6 MB of frames, more than the default stack of a thread.
+  @Test def resumesContinuationsLargerThanTheStack(): Unit =
     if isMultiShotContinuationsSupported && isMultithreadingEnabled then
-      val resume = deepContinuation()
-      @volatile var result: Any = null
-      val thread = new Thread(
-        null,
-        () =>
-          result =
-            try resume(1)
-            catch case ex: StackOverflowError => ex,
-        "small-stack",
-        64 * 1024
-      )
-      thread.start()
-      thread.join()
-      result match
-        case _: StackOverflowError => ()
-        case value                 => assertEquals(depth + 1, value)
+      val depth = 100000
+      val large = 64L * 1024 * 1024
+      val resume = onThread(large)(deepContinuation(depth))
+        .asInstanceOf[Int => Int]
+      val result = onThread(0L)(resume(1))
+      // Refused before resuming; elsewhere it resumes on the heap.
+      if isWindows then
+        assertTrue(s"$result", result.isInstanceOf[StackOverflowError])
+      else assertEquals(depth + 1, result)
+      assertEquals(depth + 2, onThread(large)(resume(2)))
 
   @Test def cannotCaptureAcrossOneShotBoundary(): Unit =
     if isMultiShotContinuationsSupported then

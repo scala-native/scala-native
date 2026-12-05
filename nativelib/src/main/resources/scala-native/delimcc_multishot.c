@@ -596,7 +596,8 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
 // which Windows frames with exception handlers always use. The saved ones
 // that point into the fragment are moved with it. The unwind info tells where
 // each frame saved them, starting from the point of suspend in `buf`, up to
-// the bottom frame, which returns to `stop`.
+// the bottom frame, which returns to `stop`. It does not tell their types: as
+// in jmpbuf_fix, an integer equal to an address of the fragment moves too.
 static void rebase_saved_registers(lh_jmp_buf buf, void *old_top,
                                    ptrdiff_t size, void *new_top, void *stop) {
     uintptr_t old_lo = (uintptr_t)old_top, old_hi = old_lo + size;
