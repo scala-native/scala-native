@@ -542,6 +542,15 @@ class LinkedTransferQueueTest extends JSR166Test {
     mustEqual(0, q.size())
   }
 
+  /** toString contains toStrings of elements
+   */
+  @Test def testToString(): Unit = {
+    val q = populatedQueue(SIZE)
+    val s = q.toString()
+    for (i <- 0 until SIZE)
+      assertTrue(s.contains(String.valueOf(i)))
+  }
+
   /** offer transfers elements across Executor tasks
    */
   @Test def testOfferInExecutor(): Unit = {
