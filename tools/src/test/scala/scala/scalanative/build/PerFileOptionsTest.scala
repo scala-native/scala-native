@@ -42,11 +42,16 @@ class PerFileOptionsTest {
     )
   }
 
-  @Test def keepsEscapedCommas(): Unit =
+  @Test def keepsEscapedCommas(): Unit = {
     assertEquals(
       Seq("-Wa,--noexecstack", "-O1"),
       PerFileOptions.parse(".*[.]S@-Wa\\,--noexecstack,-O1").options
     )
+    assertEquals(
+      Seq("-DSEP=,"),
+      PerFileOptions.parse(".*[.]c@-DSEP=\\,").options
+    )
+  }
 
   @Test def rejectsInvalidRules(): Unit = {
     for (rule <- Seq("eh.c", "@-O1", "eh.c@", "-eh.c@-O1"))

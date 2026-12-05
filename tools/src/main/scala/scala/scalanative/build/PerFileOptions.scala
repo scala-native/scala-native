@@ -48,9 +48,11 @@ private[build] object PerFileOptions {
 
   /** Splits on `,` except where escaped as `\,`, as Bazel does. */
   private def splitList(value: String): Seq[String] =
-    Descriptor
-      .splitList(value.replace("\\,", "\u0000"))
-      .map(_.replace('\u0000', ','))
+    value
+      .split("(?<!\\\\),")
+      .map(_.trim().replace("\\,", ","))
+      .filter(_.nonEmpty)
+      .toSeq
 
   /** Options of the rules matching `file`, relative to `root`, in order. */
   def optionsFor(
