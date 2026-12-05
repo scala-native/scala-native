@@ -120,21 +120,12 @@ private[scalanative] object LLVM {
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
     }
     val debugFlags = sourceLevelDebugFlags
-    // On Apple, the unwinder sources need frame pointers to get compact unwind
-    // info instead of slow DWARF. Elsewhere they slow down GC allocation and
-    // break continuations, which copy stacks.
-    def isUnwindingSource =
-      unwindingSources.contains(srcPath.getFileName.toString) ||
-        isVendoredUnwind(inpath)
-    val omitFramePointer =
-      if (config.targetsApple && isUnwindingSource) Nil
-      else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
         target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
-        omitFramePointer ++
+        Seq("-fomit-frame-pointer") ++
         config.compileOptions ++ fileOptions
     val compilec: Seq[String] =
       Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
@@ -451,11 +442,6 @@ private[scalanative] object LLVM {
       // source-level debugging (and embedded DWARF) is disabled.
       Seq("-g")
     } else Nil
-
-  private val unwindingSources = Set("eh.c", "unwind.c", "StackTrace.c")
-
-  private def isVendoredUnwind(path: String): Boolean =
-    path.contains(s"${File.separator}libunwind${File.separator}")
 
   /** LTO flags for compiling `compiledFile`, or for linking if `None`. */
   private def flto(compiledFile: Option[String] = None)(implicit
