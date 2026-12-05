@@ -20,7 +20,10 @@ import java.util.concurrent.{
 import java.util.{Arrays, Collection, NoSuchElementException, Random}
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Assume.assumeFalse
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -838,9 +841,11 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
 
   /** toArray(incompatible array type) throws ArrayStoreException
    */
-  // Lack of ArrayStoreExeption in Scala Native is a known defect/insufficiency
-  @Ignore("No distinguishment in Array component types in Scala Native")
-  @Test def testToArray1_BadArg(): Unit = {
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = populatedDeque(SIZE)
     try {
       q.toArray(new Array[String](10))
