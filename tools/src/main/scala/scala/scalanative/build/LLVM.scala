@@ -49,7 +49,7 @@ private[scalanative] object LLVM {
    *    compare `config` against (e.g. native libraries compile with per-library
    *    options that the user config hash does not cover).
    *  @param fileOptions
-   *    Options for this file only, added last.
+   *    Extra options for this file, appended last.
    *  @return
    *    The paths of the `.o` files.
    */
@@ -58,7 +58,7 @@ private[scalanative] object LLVM {
       analysis: ReachabilityAnalysis.Result,
       path: Path,
       configChanged: Boolean,
-      fileOptions: Seq[String] = Nil
+      fileOptions: Seq[String]
   )(implicit
       ec: ExecutionContext
   ): Future[Path] = {
@@ -449,9 +449,6 @@ private[scalanative] object LLVM {
       analysis: ReachabilityAnalysis.Result
   ): Seq[String] = {
     def isNativeSource = compiledFile.exists(!_.endsWith(llExt))
-    def isVendoredUnwind = compiledFile.exists(
-      _.contains(s"${File.separator}libunwind${File.separator}")
-    )
     def usesContinuations = analysis.preprocessorDefinitions
       .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
     config.compilerConfig.lto match {
@@ -461,8 +458,6 @@ private[scalanative] object LLVM {
       case _
           if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
         Seq("-fno-lto")
-      // Apple ld does not materialize unw_* symbols that exist only in bitcode.
-      case _ if config.targetsApple && isVendoredUnwind => Seq("-fno-lto")
       case lto => Seq(s"-flto=${lto.name}")
     }
   }

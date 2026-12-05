@@ -52,19 +52,14 @@ private[scalanative] object NativeLib {
     val descriptor = loadDescriptor(nativeCodePath)
     val projConfig =
       configureNativeLibrary(config, analysis, nativeCodePath, descriptor)
-    val perFileOptions = descriptor.fold(Seq.empty[PerFileOptions])(
-      _.perFileOptions
-    )
+    val perFileOptions = descriptor.toSeq.flatMap(_.perFileOptions)
     /* `projConfig` extends the user's config with flags derived from the
      * linked program (e.g. `@define`s) and the environment, so it is
      * compared against what this library was last compiled with rather
      * than against the user config hash.
      */
     val configHash =
-      (
-        projConfig.compilerConfig,
-        perFileOptions.map(_.toString())
-      ).##.toString()
+      (projConfig.compilerConfig, perFileOptions.map(_.rule)).##.toString()
     val configHashPath = destPath.resolve(compileConfigHashFile)
     val configChanged =
       IO.readFully(configHashPath).forall(_.trim() != configHash)
@@ -77,13 +72,8 @@ private[scalanative] object NativeLib {
      * object is still being written once the result is reported.
      */
     val compilations = paths.map { path =>
-      val fileOptions = PerFileOptions.optionsFor(
-        perFileOptions,
-        nativeCodePath
-          .relativize(path)
-          .toString
-          .replace(File.separatorChar, '/')
-      )
+      val fileOptions =
+        PerFileOptions.optionsFor(perFileOptions, nativeCodePath, path)
       LLVM
         .compile(projConfig, analysis, path, configChanged, fileOptions)
         .transform(Success(_))

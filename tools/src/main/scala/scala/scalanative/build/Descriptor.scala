@@ -52,9 +52,10 @@ private[build] object Descriptor {
   }
 
   private def parseStrings(prop: String, props: Properties): Seq[String] =
-    Option(props.getProperty(prop)) match {
-      case Some(value) => value.split(',').map(_.trim()).toSeq
-      case None        => Seq.empty
-    }
+    Option(props.getProperty(prop)).fold(Seq.empty[String])(splitList)
+
+  /** Splits a comma-separated list, dropping empty items. */
+  def splitList(value: String): Seq[String] =
+    value.split(',').map(_.trim()).filter(_.nonEmpty).toSeq
 
 }

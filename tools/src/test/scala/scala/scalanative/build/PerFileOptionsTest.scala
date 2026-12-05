@@ -1,6 +1,6 @@
 package scala.scalanative.build
 
-import java.nio.file.Files
+import java.nio.file.{Files, Paths}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -17,16 +17,18 @@ class PerFileOptionsTest {
     assertEquals(2, rules.size)
     assertEquals(
       "eh.c,platform/posix/libunwind/.*@-fno-omit-frame-pointer",
-      rules(0).toString()
+      rules(0).rule
     )
     assertEquals(
-      "platform/posix/libunwind/.*,-.*\\.S@-fno-lto,-O1",
-      rules(1).toString()
+      "platform/posix/libunwind/.*,-.*\\.S@-fno-lto, -O1",
+      rules(1).rule
     )
   }
 
   @Test def matchesWholeRelativePath(): Unit = {
-    def optionsFor(path: String) = PerFileOptions.optionsFor(rules, path)
+    val root = Paths.get("lib", "scala-native")
+    def optionsFor(path: String) =
+      PerFileOptions.optionsFor(rules, root, root.resolve(path))
     assertEquals(Seq("-fno-omit-frame-pointer"), optionsFor("eh.c"))
     assertEquals(Nil, optionsFor("gc/eh.c"))
     assertEquals(Nil, optionsFor("eh.cpp"))
@@ -62,10 +64,12 @@ class PerFileOptionsTest {
       val rules = Descriptor.load(file).get.perFileOptions
       assertEquals(
         Seq("a/.*[.]c,-a/b\\.c@-O3", "c.c@-w"),
-        rules.map(_.toString())
+        rules.map(_.rule)
       )
-      assertEquals(Nil, PerFileOptions.optionsFor(rules, "a/b.c"))
-      assertEquals(Seq("-O3"), PerFileOptions.optionsFor(rules, "a/bc.c"))
+      def optionsFor(path: String) =
+        PerFileOptions.optionsFor(rules, dir, dir.resolve(path))
+      assertEquals(Nil, optionsFor("a/b.c"))
+      assertEquals(Seq("-O3"), optionsFor("a/bc.c"))
     } finally IO.deleteRecursive(dir)
   }
 }
