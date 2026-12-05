@@ -260,7 +260,9 @@ object Build {
     // Since the NIR code is shipped in jars, we should be able to detect the changes in NIRs.
     // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
     // - settings of the garbage collector and unwind info in the environment of the build
+    // - the toolchain version
     (
+      nir.Versions.current,
       config,
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
       Discover.compactUnwindOptOut,
