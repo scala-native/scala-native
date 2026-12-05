@@ -1243,18 +1243,38 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
    */
   @Test def testDefaultExceptionallyComposeAsyncExecutor_actionFailed(): Unit = {
     for (createIncomplete <- Array[Boolean](true, false)) {
-      val ex = new CFException
+      val sourceFailure = new CFException
       val f = new CompletableFuture[Item]
+      // Observe the callback itself, not just a scheduled continuation.
+      val inExecutor = new ThreadLocal[java.lang.Boolean]
+      val worker = new ThreadExecutor
+      val executor: Executor = task =>
+        worker.execute(() => {
+          inExecutor.set(java.lang.Boolean.TRUE)
+          try task.run()
+          finally inExecutor.remove()
+        })
       val r = new FailingExceptionalCompletableFutureFunction(
         ExecutionMode.EXECUTOR
-      )
+      ) {
+        override def apply(cause: Throwable): CompletableFuture[Item] = {
+          assertSame(
+            "fallback must run inside the supplied executor",
+            java.lang.Boolean.TRUE,
+            inExecutor.get()
+          )
+          assertSame("fallback must receive the source exception", sourceFailure, cause)
+          super.apply(cause)
+        }
+      }
       val d = new DelegatedCompletionStage[Item](f)
-      if (!createIncomplete) f.completeExceptionally(ex)
-      val g = d.exceptionallyComposeAsync(r, new ThreadExecutor)
-      if (createIncomplete) f.completeExceptionally(ex)
-      checkCompletedExceptionally(f, ex)
+      if (!createIncomplete) f.completeExceptionally(sourceFailure)
+      val g = d.exceptionallyComposeAsync(r, executor)
+      if (createIncomplete) f.completeExceptionally(sourceFailure)
+      checkCompletedExceptionally(f, sourceFailure)
       checkCompletedWithWrappedException(g.toCompletableFuture, r.ex)
       r.assertinvoked()
+      assertEquals(1, worker.count.get())
     }
   }
 }
