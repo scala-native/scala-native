@@ -669,6 +669,39 @@ class ExceptionHandlersTest extends OptimizerSpec {
     }
   }
 
+  /* An allocation written before a try region and first needed inside it
+   * does not unwind to the handler of the region, which the program would not
+   * enter.
+   */
+  @Test def zoneAllocationBeforeTryDoesNotUnwindToItsHandler(): Unit = {
+    assumeSafeZones()
+    optimized(
+      """|import scala.language.experimental.captureChecking
+         |import scala.scalanative.memory.SafeZone
+         |import scala.scalanative.runtime.SafeZoneAllocator.allocate
+         |
+         |class A(val x: Int)
+         |object Test {
+         |  @noinline def sink(a: AnyRef^): Int = a.hashCode()
+         |  @noinline def run(sz: SafeZone^, x: Int): Int = {
+         |    val a = allocate(sz, new A(x))
+         |    try sink(a)
+         |    catch { case _: IllegalStateException => -1 }
+         |  }
+         |  def main(args: Array[String]): Unit =
+         |    println(SafeZone { sz ?=> run(sz, args.length) })
+         |}
+         |""".stripMargin
+    ) { defns =>
+      val run = optimizedMethod(defns, "Test$", "run")
+      val allocations = run.insts.collect {
+        case inst @ nir.Inst.Let(_, nir.Op.Classalloc(_, Some(_)), _) => inst
+      }
+      assertEquals(run.show, 1, allocations.size)
+      assertTrue(run.show, allocations.forall(_.unwind == nir.Next.None))
+    }
+  }
+
   /* Inlining the method that opens a zone tells the class of the zone, and
    * may leave the allocation the only user of the method that allocates.
    */

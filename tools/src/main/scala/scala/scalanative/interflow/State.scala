@@ -188,9 +188,10 @@ private[interflow] final class State(
    *  that may throw is written outside of try regions, where Eval emits the
    *  others in place.
    *
-   *  The exception is an allocation in a zone, which throws when the zone is
-   *  closed. One written outside of try regions may still be needed first in
-   *  one, where it has to unwind as any other instruction there.
+   *  That holds for an allocation in a zone as well, which throws when the zone
+   *  is closed: the handler of the region where it is first needed is not one
+   *  the program would enter, and unwinding there would also create an unwind
+   *  site in the middle of materialization.
    */
   def emitVirtual(
       addr: Addr
@@ -198,12 +199,7 @@ private[interflow] final class State(
     val instance = heap(addr)
     import instance.{srcPosition, scopeId}
 
-    val inZone = op match {
-      case nir.Op.Classalloc(_, zone)    => zone.isDefined
-      case nir.Op.Arrayalloc(_, _, zone) => zone.isDefined
-      case _                             => false
-    }
-    val value = emit(op, idempotent, mayThrow = inZone)
+    val value = emit(op, idempotent, mayThrow = false)
     // there might be cases when virtualName for given address might be assigned to two different instances
     // It can happen when we deal with partially-evaluated instances, e.g. arrayalloc + arraystore
     // Don't emit local names for ops returning unit value
