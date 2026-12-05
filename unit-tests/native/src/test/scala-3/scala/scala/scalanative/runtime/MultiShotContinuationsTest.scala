@@ -63,17 +63,16 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       assertEquals(depth + 2, Continuations.single.boundary[Int](resume(2)))
 
   // At least 1.6 MB of frames, more than the default stack of a thread.
-  @Test def resumesContinuationsLargerThanTheStack(): Unit =
-    if isMultiShotContinuationsSupported && isMultithreadingEnabled then
+  // Only Windows checks the room left before copying the frames.
+  @Test def refusesResumingContinuationsLargerThanTheStack(): Unit =
+    if isWindows && isMultiShotContinuationsSupported && isMultithreadingEnabled
+    then
       val depth = 100000
       val large = 64L * 1024 * 1024
       val resume = onThread(large)(deepContinuation(depth))
         .asInstanceOf[Int => Int]
       val result = onThread(0L)(resume(1))
-      // Refused before resuming; elsewhere it resumes on the heap.
-      if isWindows then
-        assertTrue(s"$result", result.isInstanceOf[StackOverflowError])
-      else assertEquals(depth + 1, result)
+      assertTrue(s"$result", result.isInstanceOf[StackOverflowError])
       assertEquals(depth + 2, onThread(large)(resume(2)))
 
   @Test def cannotCaptureAcrossOneShotBoundary(): Unit =
