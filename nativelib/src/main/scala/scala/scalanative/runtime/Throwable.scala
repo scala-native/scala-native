@@ -14,7 +14,7 @@ abstract class Throwable @noinline protected (
   private var rawStackTrace: scala.Array[Long] = _
   private[runtime] var onCatchHandler: CFuncPtr1[Throwable, Unit] = null
   private val exceptionWrapper: BlobArray =
-    Throwable.ffi.sizeOfExceptionWrapper match {
+    Throwable.exceptionWrapperFfi.sizeOfExceptionWrapper match {
       case 0    => null // unused
       case size =>
         // Not null only when we use custom exception handling without C++
@@ -82,34 +82,41 @@ abstract class Throwable @noinline protected (
 
   // Variation of Throwable.printStackTrace that prints using printf (System.out requires synchronization)
   def showStackTrace(): Unit = {
-    val stacktrace = this.getStackTrace()
-
-    usingCString(this.toString()) {
-      ffi.printf(c"%s\n", _)
+    var lines = 0
+    foreachStackTraceLine { line =>
+      usingCString(line)(ffi.printf(c"%s\n", _))
+      lines += 1
     }
-    if (stacktrace.isEmpty) ffi.printf(c"\n")
+    if (lines == 1) ffi.printf(c"\n")
+  }
+
+  /** `toString()`, optionally followed by the stack trace as printed by
+   *  [[showStackTrace]]
+   */
+  private[runtime] def describe(withStackTrace: scala.Boolean): String =
+    if (!withStackTrace) String.valueOf(this.toString())
     else {
-      var i = 0
-      var duplicates = 0
-      while (i < stacktrace.length) {
-        val trace = stacktrace(i)
-        if (i > 0 && (trace eq stacktrace(i - 1))) duplicates += 1
-        else {
-          if (duplicates > 0)
-            usingCString(stacktrace(i - 1).toString()) { trace =>
-              ffi.printf(
-                c"\tat %s (called recursively %d times)\n",
-                trace,
-                duplicates
-              )
-            }
-          duplicates = 0
-          usingCString(trace.toString()) { trace =>
-            ffi.printf(c"\tat %s\n", trace)
-          }
-        }
-        i += 1
+      val sb = new java.lang.StringBuilder()
+      foreachStackTraceLine(sb.append(_).append('\n'))
+      sb.setLength(sb.length() - 1)
+      sb.toString()
+    }
+
+  private def foreachStackTraceLine(f: String => Unit): Unit = {
+    val stacktrace = this.getStackTrace()
+    f(String.valueOf(this.toString()))
+    var i = 0
+    var duplicates = 0
+    while (i < stacktrace.length) {
+      val trace = stacktrace(i)
+      if (i > 0 && (trace eq stacktrace(i - 1))) duplicates += 1
+      else {
+        if (duplicates > 0)
+          f(s"\tat ${stacktrace(i - 1)} (called recursively $duplicates times)")
+        duplicates = 0
+        f(s"\tat $trace")
       }
+      i += 1
     }
   }
 
@@ -141,13 +148,36 @@ private object Throwable {
   @resolvedAtLinktime
   private def usingCxxExceptions: Boolean = LinktimeInfo.isWindows
 
-  @extern private object ffi {
+  @extern private object exceptionWrapperFfi {
     @name("scalanative_Throwable_sizeOfExceptionWrapper")
     def sizeOfExceptionWrapper: Int = extern
   }
 
   @exported("scalanative_Throwable_showStackTrace")
   def showStackTrace(self: Throwable): Unit = self.showStackTrace()
+
+  /** Describes `self` as a NUL-terminated UTF-8 string allocated with `malloc`,
+   *  or null on failure. Never throws, must be called in managed state.
+   */
+  @exported("scalanative_Throwable_describe")
+  def describe(self: Throwable, withStackTrace: CInt): RawPtr =
+    try toMallocCString(self.describe(withStackTrace != 0))
+    catch { case _: java.lang.Throwable => null }
+
+  private def toMallocCString(str: String): RawPtr = {
+    val bytes = str.getBytes(StandardCharsets.UTF_8)
+    val len = bytes.length
+    val cstr = ffi.malloc(Intrinsics.castIntToRawSizeUnsigned(len + 1))
+    if (Intrinsics.castRawPtrToLong(cstr) != 0L) {
+      ffi.memcpy(
+        cstr,
+        bytes.asInstanceOf[ByteArray].atRawUnsafe(0),
+        Intrinsics.castIntToRawSizeUnsigned(len)
+      )
+      Intrinsics.storeByte(Intrinsics.elemRawPtr(cstr, len), 0.toByte)
+    }
+    cstr
+  }
 
   @exported("scalanative_Throwable_exceptionWrapper")
   def exceptionWrapper(self: Throwable): RawPtr =

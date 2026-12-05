@@ -156,6 +156,43 @@ class ContinuationsTest extends ContinuationsApiTest:
       assertEquals(producers * perProducer, resumed.get())
       assertEquals(0, errors.get())
 
+  // GC safepoints reached on a continuation stack (trap-based in release).
+  @Test def collectionsStopThreadsOnContinuationStacks(): Unit =
+    if isContinuationsSupported && isMultithreadingEnabled then
+      @volatile var done = false
+      val collections = new AtomicInteger
+      val collector = new Thread(() =>
+        while !done do
+          System.gc()
+          collections.incrementAndGet()
+      )
+      collector.start()
+      try
+        // A whole collection runs while this thread is on the stack.
+        val collected = boundary[Boolean] {
+          val target = collections.get() + 2
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+          while collections.get() < target && System.nanoTime() < deadline do
+            Integer.valueOf(collections.get()).hashCode
+          collections.get() >= target
+        }
+        assertTrue("no collection while on a continuation stack", collected)
+        var i = 0
+        while i < 200 do
+          val sum = boundary[Int] {
+            var s = 0
+            var j = 0
+            while j < 1000 do
+              s += Integer.valueOf(j).hashCode
+              j += 1
+            s
+          }
+          assertEquals(499500, sum)
+          i += 1
+      finally
+        done = true
+        collector.join()
+
   // What the inline `boundary` and `suspend` of 0.5.12 expanded to; libraries
   // compiled against it contain these calls.
   @nowarn("cat=deprecation")

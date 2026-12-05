@@ -173,7 +173,7 @@ object Build {
         .sequence {
           irGenerators.map(irGenerator =>
             irGenerator.flatMap(generatedIR =>
-              LLVM.compile(config, analysis, generatedIR, configChanged)
+              LLVM.compile(config, analysis, generatedIR, configChanged, Nil)
             )
           )
         }
@@ -260,7 +260,9 @@ object Build {
     // Since the NIR code is shipped in jars, we should be able to detect the changes in NIRs.
     // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
     // - settings of the garbage collector and unwind info in the environment of the build
+    // - the toolchain version
     (
+      nir.Versions.current,
       config,
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
       Discover.compactUnwindOptOut,
@@ -324,9 +326,11 @@ object Build {
 
   /* Includes the settings of the garbage collector and unwind info taken from
    * the environment of the build, which are built into the program like the
-   * ones of the config.
+   * ones of the config, and the toolchain version, whose code generation may
+   * differ for the same definitions.
    */
   private def userConfigHash(config: Config): String = (
+    nir.Versions.current,
     config.compilerConfig,
     GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
     Discover.compactUnwindOptOut

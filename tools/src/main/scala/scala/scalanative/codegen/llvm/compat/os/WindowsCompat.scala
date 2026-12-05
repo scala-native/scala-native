@@ -51,6 +51,22 @@ private[codegen] class WindowsCompat(codegen: AbstractCodeGen)
     )
   }
 
+  // Cleanup landing pads need the Scala Native personality
+  def supportsCleanupLandingPads: Boolean = false
+
+  def genCleanupLandingPad(
+      unwind: nir.Next.Unwind
+  )(implicit
+      fresh: nir.Fresh,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId,
+      sb: ShowBuilder,
+      metaCtx: MetadataCodeGen.Context,
+      scopes: MetadataCodeGen.DefnScopes
+  ): Unit = util.unsupported("cleanup landing pads")
+
+  def cleanupRethrow: String = util.unsupported("cleanup landing pads")
+
   override def genLandingPad(
       unwind: nir.Next.Unwind
   )(implicit

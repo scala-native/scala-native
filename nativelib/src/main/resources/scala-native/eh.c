@@ -46,6 +46,8 @@ typedef struct ExceptionWrapper {
     Exception obj;
     bool nativeAllocated;
     atomic_bool inFlight;
+    // Frame of the cleanup landing pad that may resume this raise
+    _Atomic(void *) cleanupFrame;
     _Unwind_Exception unwindException;
 } ExceptionWrapper;
 
@@ -70,8 +72,11 @@ static void releaseExceptionWrapper(ExceptionWrapper *wrapper) {
     if (wrapper->nativeAllocated) {
         scalanative_GC_remove_roots(&wrapper->obj, &wrapper->obj + 1);
         free(wrapper);
-    } else
+    } else {
+        atomic_store_explicit(&wrapper->cleanupFrame, NULL,
+                              memory_order_relaxed);
         atomic_store_explicit(&wrapper->inFlight, false, memory_order_release);
+    }
 }
 
 // Cleanup function for the exception
@@ -215,6 +220,8 @@ void LSDA_init(LSDA *lsda, _Unwind_Context *context) {
     lsda->lsda += 2;
     if (lsda->type_encoding != 0xff) {
         lsda->type_table_offset = read_uleb_128(&lsda->lsda);
+    } else {
+        lsda->type_table_offset = 0;
     }
     lsda->types_table_start =
         ((const int *)(lsda->lsda + lsda->type_table_offset));
@@ -304,7 +311,7 @@ static _Unwind_Reason_Code personality_impl(_Unwind_Action actions,
                                         func_start + call_site->landing_pad, 0);
                         have_cleanup = true;
                     }
-                } else {
+                } else if (!(actions & _UA_FORCE_UNWIND)) { // cleanups only
                     if (actions & _UA_SEARCH_PHASE) {
                         return _URC_HANDLER_FOUND;
                     } else if (actions & _UA_CLEANUP_PHASE) {
@@ -387,6 +394,8 @@ static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
     if (!atomic_exchange_explicit(&wrapper->inFlight, true,
                                   memory_order_acquire)) {
         wrapper->nativeAllocated = false;
+        atomic_store_explicit(&wrapper->cleanupFrame, NULL,
+                              memory_order_relaxed);
         return wrapper;
     }
     ExceptionWrapper *nativeWrapper = calloc(1, sizeof(ExceptionWrapper));
@@ -401,15 +410,22 @@ static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
     return nativeWrapper;
 }
 
-Exception scalanative_catch(_Unwind_Exception *unwindException) {
+/* Releases the wrapper only if the raise ends here. */
+static inline Exception enterLandingPad(_Unwind_Exception *unwindException,
+                                        bool release) {
     /* An exception can return from a blocking native call, bypassing its
      * normal managed-state restoration. Admit before invoking Scala hooks. */
     scalanative_GC_set_mutator_thread_state(GC_MutatorThreadState_Managed);
     ExceptionWrapper *exceptionWrapper = GetExceptionWrapper(unwindException);
     Exception exception = exceptionWrapper->obj;
-    releaseExceptionWrapper(exceptionWrapper);
+    if (release)
+        releaseExceptionWrapper(exceptionWrapper);
     Exception_cleanup(exception);
     return exception;
+}
+
+Exception scalanative_catch(_Unwind_Exception *unwindException) {
+    return enterLandingPad(unwindException, true);
 }
 
 /* The automatic wrapper has already caught this exception while managed.
@@ -436,6 +452,63 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
     abort();
 }
 
+#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
+/* Escapes to the resumer of a continuation or to its boundary. Returns only if
+ * there is no escape target. */
+static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
+    Exception obj = exceptionWrapper->obj;
+    /* Inside a resumed continuation: hand the exception to the resumer. */
+    ContinuationExceptionHandler ceh =
+        scalanative_continuation_exception_handler();
+    if (ceh.env != NULL && ceh.exception_slot != NULL) {
+        jmp_buf *env = ceh.env;
+        *ceh.exception_slot = obj;
+        scalanative_continuation_exception_handler_clear();
+        releaseExceptionWrapper(exceptionWrapper);
+        // Do not run exception cleanup; we're transferring to the resumer.
+        SN_CONTINUATION_LONGJMP(*env, 1);
+        __builtin_unreachable();
+    }
+    if (!exceptionWrapper->nativeAllocated)
+        releaseExceptionWrapper(exceptionWrapper);
+    if (scalanative_continuation_exception_escape(obj)) {
+        __builtin_unreachable();
+    }
+}
+#endif
+
+/* Escapes to a continuation, if there is one, or aborts. */
+__attribute__((noreturn)) static void
+unhandledException(ExceptionWrapper *exceptionWrapper) {
+    Exception obj = exceptionWrapper->obj;
+#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
+    escapeToContinuation(exceptionWrapper);
+#endif
+    generic_exception_cleanup(_URC_END_OF_STACK,
+                              &exceptionWrapper->unwindException);
+    fprintf(stderr,
+            "%s Failed to throw exception, not found "
+            "a valid catch handler for exception when unwinding execution "
+            "stack.\n",
+            SN_FATAL_ERROR_PREFIX);
+    scalanative_Throwable_showStackTrace(obj);
+    fflush(stderr);
+    fflush(stdout);
+    abort();
+}
+
+/* Forced unwind stop function: gives up on the exception once all cleanup
+ * pads ran. */
+static _Unwind_Reason_Code
+unhandledAtEndOfStack(int version, _Unwind_Action actions,
+                      _Unwind_Exception_Class exceptionClass,
+                      _Unwind_Exception *unwindException,
+                      struct _Unwind_Context *context, void *parameter) {
+    if (actions & _UA_END_OF_STACK)
+        unhandledException(GetExceptionWrapper(unwindException));
+    return _URC_NO_REASON;
+}
+
 __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     ExceptionWrapper *exceptionWrapper = acquireExceptionWrapper(obj);
     exceptionWrapper->unwindException.exception_cleanup =
@@ -445,38 +518,11 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     _Unwind_Reason_Code code = _Unwind_RaiseException(unwindException);
 
     if (code == _URC_END_OF_STACK) {
-#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
-        /* If we're inside a resumed continuation, escape to the resumer instead
-         * of aborting. Unwinding already ran and found no handler (or could not
-         * traverse the copied stack); local try/catch in the continuation body
-         * would have been found first if present. */
-        ContinuationExceptionHandler ceh =
-            scalanative_continuation_exception_handler();
-        if (ceh.env != NULL && ceh.exception_slot != NULL) {
-            jmp_buf *env = ceh.env;
-            *ceh.exception_slot = obj;
-            scalanative_continuation_exception_handler_clear();
-            releaseExceptionWrapper(exceptionWrapper);
-            // Do not run exception cleanup; we're transferring to the resumer.
-            SN_CONTINUATION_LONGJMP(*env, 1);
-            __builtin_unreachable();
-        }
-        if (!exceptionWrapper->nativeAllocated)
-            releaseExceptionWrapper(exceptionWrapper);
-        if (scalanative_continuation_exception_escape(obj)) {
-            __builtin_unreachable();
-        }
-#endif
-        generic_exception_cleanup(code, &exceptionWrapper->unwindException);
-        fprintf(stderr,
-                "%s Failed to throw exception, not found "
-                "a valid catch handler for exception when unwinding execution "
-                "stack.\n",
-                SN_FATAL_ERROR_PREFIX);
-        scalanative_Throwable_showStackTrace(obj);
-        fflush(stderr);
-        fflush(stdout);
-        abort();
+        /* No handler: run the cleanup landing pads, which the search phase
+         * skipped, before escaping or aborting. Returns only if unwinding
+         * fails before the end. */
+        _Unwind_ForcedUnwind(unwindException, unhandledAtEndOfStack, NULL);
+        unhandledException(exceptionWrapper);
     }
     scalanative_Throwable_showStackTrace(obj);
     fprintf(stderr,
@@ -484,5 +530,36 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
             "_Unwind_RaiseException returned %d\n",
             SN_FATAL_ERROR_PREFIX, code);
     abort();
+}
+
+/* Enters a cleanup landing pad. Only an embedded wrapper is kept for the
+ * resume; native and fallback ones are released, so the rethrow raises anew. */
+Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
+    ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
+    bool embedded =
+        !wrapper->nativeAllocated && wrapper != &fallbackExceptionWrapper;
+    if (embedded)
+        atomic_store_explicit(&wrapper->cleanupFrame, __builtin_dwarf_cfa(),
+                              memory_order_relaxed);
+    return enterLandingPad(unwindException, !embedded);
+}
+
+/* Ends a cleanup landing pad: resumes the raise if this frame owns the
+ * embedded wrapper, otherwise throws anew. The header may dangle: it is only
+ * compared. An abandoned cleanup leaves the embedded wrapper in flight. */
+__attribute__((noreturn)) void
+scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException) {
+    ExceptionWrapper *embedded = scalanative_Throwable_exceptionWrapper(obj);
+    void *frame = __builtin_dwarf_cfa();
+    if (embedded == NULL || unwindException != &embedded->unwindException ||
+        !atomic_compare_exchange_strong_explicit(
+            &embedded->cleanupFrame, &frame, NULL, memory_order_relaxed,
+            memory_order_relaxed))
+        scalanative_throw(obj);
+    // Keep the exception visible to the GC while unwinding
+    volatile Exception keepAlive = obj;
+    (void)keepAlive;
+    _Unwind_Resume(unwindException);
+    __builtin_unreachable();
 }
 #endif

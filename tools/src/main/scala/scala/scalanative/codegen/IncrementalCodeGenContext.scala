@@ -12,14 +12,15 @@ import scala.language.implicitConversions
 
 import scala.scalanative.build.Build
 
-/** Decides which generated files are reused: those whose definitions, and the
- *  class layouts that code generation reads for them, did not change since the
- *  previous build.
+/** Decides which generated files are reused: those whose definitions,
+ *  `meta.emissionFacts`, and the class layouts that code generation reads for
+ *  them did not change since the previous build.
  */
 private[codegen] class IncrementalCodeGenContext(
     config: build.Config,
     meta: Metadata
 ) {
+  private val seed: Long = meta.emissionFacts.##.toLong
   private val package2hash: TrieMap[String, Long] = TrieMap[String, Long]()
   private val pack2hashPrev: TrieMap[String, Long] = TrieMap[String, Long]()
   private val changed: TrieMap[String, Long] = TrieMap[String, Long]()
@@ -44,7 +45,7 @@ private[codegen] class IncrementalCodeGenContext(
   }
 
   def addEntry(packageName: String, defns: Seq[nir.Defn]): Unit = {
-    val hash = defns.foldLeft(layoutsKey(defns))(_ + _.hashCode())
+    val hash = defns.foldLeft(seed + layoutsKey(defns))(_ + _.hashCode())
     val prevHash = pack2hashPrev.get(packageName)
     package2hash.put(packageName, hash)
     if (prevHash.forall(_ != hash)) {
