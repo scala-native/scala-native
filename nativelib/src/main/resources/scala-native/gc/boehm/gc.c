@@ -18,6 +18,7 @@
 #include "shared/Parsing.h"
 #include "shared/Time.h"
 #include "shared/jmx.h"
+#include "shared/AllocationCounter.h"
 #include "nativeThreadTLS.h"
 #include "externalThreadGC.h"
 
@@ -216,24 +217,29 @@ void scalanative_GC_init() {
     GC_set_on_collection_event(handleOnCollectionEvent);
     // Drive Java-side weak reference processing through Boehm finalizers.
     GC_set_java_finalization(1);
+    AllocationCounter_init();
+}
+
+// Two words, the alignment of Immix and Commix and Boehm's granule
+#define ALLOCATION_ALIGNMENT (2 * sizeof(void *))
+static inline void countAllocation(size_t size) {
+    AllocationCounter_add((size + ALLOCATION_ALIGNMENT - 1) &
+                          ~(ALLOCATION_ALIGNMENT - 1));
 }
 
 void *scalanative_GC_alloc(Rtti *info, size_t size) {
     Object *alloc = (Object *)GC_malloc(size);
+    countAllocation(size);
     alloc->rtti = info;
     return (void *)alloc;
 }
 
 void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
-    Object *alloc = (Object *)GC_malloc(size);
-    alloc->rtti = info;
-    return (void *)alloc;
+    return scalanative_GC_alloc(info, size);
 }
 
 void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
-    Object *alloc = (Object *)GC_malloc(size);
-    alloc->rtti = info;
-    return (void *)alloc;
+    return scalanative_GC_alloc(info, size);
 }
 
 void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
@@ -244,6 +250,7 @@ void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
     else
         alloc = (ArrayHeader *)GC_malloc_atomic(size);
     memset(alloc, 0, size);
+    countAllocation(size);
     alloc->rtti = info;
     alloc->length = length;
     alloc->stride = stride;
@@ -372,14 +379,17 @@ HANDLE scalanative_GC_CreateThread(LPSECURITY_ATTRIBUTES threadAttributes,
                                    SIZE_T stackSize, ThreadStartRoutine routine,
                                    RoutineArgs args, DWORD creationFlags,
                                    DWORD *threadId) {
-    return GC_CreateThread(threadAttributes, stackSize, routine, args,
-                           creationFlags, threadId);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)GC_CreateThread, threadAttributes,
+        stackSize, routine, args, creationFlags, threadId);
 }
 #else
 int scalanative_GC_pthread_create(pthread_t *thread, pthread_attr_t *attr,
                                   ThreadStartRoutine routine,
                                   RoutineArgs args) {
-    return GC_pthread_create(thread, attr, routine, args);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)GC_pthread_create, thread, attr,
+        routine, args);
 }
 #endif
 #endif // SCALANATIVE_MULTITHREADING_ENABLED
@@ -399,6 +409,7 @@ bool scalanative_externalGC_register(void) {
     base.mem_base = currentThreadInfo.stackBottom;
     int status = GC_register_my_thread(&base);
     executionState = GC_MutatorThreadState_Unmanaged;
+    AllocationCounter_register();
     return status == GC_SUCCESS || status == GC_DUPLICATE;
 }
 bool scalanative_externalGC_rebind(void) {
@@ -407,7 +418,10 @@ bool scalanative_externalGC_rebind(void) {
     return scalanative_externalGC_isRegistered() ||
            scalanative_externalGC_register();
 }
-void scalanative_externalGC_unregister(void) { GC_unregister_my_thread(); }
+void scalanative_externalGC_unregister(void) {
+    AllocationCounter_unregister();
+    GC_unregister_my_thread();
+}
 void *scalanative_externalGC_saveContext(ThreadInfo *info) {
     (void)info;
     return (void *)(uintptr_t)1;

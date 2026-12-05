@@ -60,6 +60,15 @@ size_t scalanative_GC_stats_collection_total();
 // The total (accumulated) elapsed time in nanos of GC runs
 size_t scalanative_GC_stats_collection_duration_total();
 
+// Allocated bytes: object sizes with header and alignment, collected or not.
+// Handle of the calling thread, valid until it ends
+void *scalanative_GC_get_current_thread_handle();
+uint64_t scalanative_GC_get_current_thread_allocated_bytes();
+// -1 if the thread ended, approximate while it runs. Waits for a collection.
+int64_t scalanative_GC_get_thread_allocated_bytes(void *threadHandle);
+// Including ended threads. Waits for a collection.
+uint64_t scalanative_GC_get_total_allocated_bytes();
+
 // Functions used to create a new thread supporting multithreading support in
 // the garbage collector. Would execute a proxy startup routine to register
 // newly created thread upon startup and unregister it from the GC upon

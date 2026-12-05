@@ -264,6 +264,7 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         done:
             assert(object != NULL);
             assert(Heap_IsWordInHeap(heap, (word_t *)object));
+            Allocator_addAllocatedBytes(&currentMutatorThread->allocator, size);
             return object;
         }
 

@@ -122,6 +122,11 @@ void MutatorThreads_init(void);
 bool MutatorThreads_add(MutatorThread *node);
 void MutatorThreads_remove(MutatorThread *node);
 
+// Bytes of the threads removed from the list, updated under its lock
+extern atomic_uint_least64_t MutatorThreads_exitedAllocatedBytes;
+// Adds the thread's bytes to that total, with the list lock held
+void MutatorThread_retireAllocatedBytes(MutatorThread *thread);
+
 #define MutatorThreads_foreach(list, node)                                     \
     for (MutatorThreads node = list; node != NULL; node = node->next)
 

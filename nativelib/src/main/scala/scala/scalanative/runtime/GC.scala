@@ -63,6 +63,26 @@ object GC {
   @name("scalanative_GC_stats_collection_duration_total")
   def getStatsCollectionDurationTotal(): CSize = extern
 
+  /** Handle of the calling thread for [[getThreadAllocatedBytes]]. */
+  @name("scalanative_GC_get_current_thread_handle")
+  def getCurrentThreadHandle(): RawPtr = extern
+
+  /** Bytes allocated by the calling thread: object sizes with header and
+   *  alignment, collected or not.
+   */
+  @name("scalanative_GC_get_current_thread_allocated_bytes")
+  def getCurrentThreadAllocatedBytes(): Long = extern
+
+  /** Bytes allocated by the handle's thread, -1 if it ended. */
+  @blocking
+  @name("scalanative_GC_get_thread_allocated_bytes")
+  def getThreadAllocatedBytes(threadHandle: RawPtr): Long = extern
+
+  /** Bytes allocated by all threads, including ended ones. */
+  @blocking
+  @name("scalanative_GC_get_total_allocated_bytes")
+  def getTotalAllocatedBytes(): Long = extern
+
   /*  Multithreading awareness for GC Every implementation of GC supported in
    *  ScalaNative needs to register a given thread The main thread is
    *  automatically registered. Every additional thread needs to explicitly

@@ -289,6 +289,7 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         if (object != NULL) {
             assert(Heap_IsWordInHeap(heap, object));
             largeAllocator->blocksTaken++;
+            Allocator_addAllocatedBytes(&currentMutatorThread->allocator, size);
             return object;
         }
         // Asking counts as allocating, as in Allocator_allocSlow.
