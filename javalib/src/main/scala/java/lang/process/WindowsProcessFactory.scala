@@ -92,7 +92,19 @@ private[process] object WindowsProcessFactory {
     addInherited(outWrite)
     addInherited(errWrite)
 
-    val attributeList = createHandleListAttribute(inherited, inheritedCount)
+    def closePipesAndThrow(exception: Throwable): Nothing = {
+      CloseHandle(inRead)
+      CloseHandle(inWrite)
+      CloseHandle(outRead)
+      CloseHandle(outWrite)
+      if (errWrite != outWrite) CloseHandle(errWrite)
+      if (errRead != INVALID_HANDLE_VALUE) CloseHandle(errRead)
+      throw exception
+    }
+
+    val attributeList =
+      try createHandleListAttribute(inherited, inheritedCount)
+      catch { case e: Throwable => closePipesAndThrow(e) }
     startupInfoEx.attributeList = attributeList
 
     val created =
@@ -135,7 +147,9 @@ private[process] object WindowsProcessFactory {
           toFileDescriptor(errRead, readOnly = true)
       }
     } else {
-      throw WindowsException(s"Failed to create process for command: $cmd")
+      closePipesAndThrow(
+        WindowsException(s"Failed to create process for command: $cmd")
+      )
     }
   }
 
