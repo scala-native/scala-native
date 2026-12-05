@@ -428,9 +428,9 @@ Exception scalanative_catch(_Unwind_Exception *unwindException) {
 }
 
 /* Reports a Scala exception no handler was found for, with its stack trace,
- * on stderr (#3595). The caller keeps obj reachable. describe must run in
- * managed state: enterManaged re-enters it for an exception that has already
- * left managed code. */
+ * on stderr (#3595). The caller keeps obj reachable and aborts afterwards.
+ * describe must run in managed state: enterManaged re-enters it for an
+ * exception that left managed code but was not caught by the host. */
 static void reportUnhandledException(Exception obj, bool enterManaged,
                                      _Unwind_Reason_Code code) {
     scalanative_thread_scope_t scope =
@@ -458,7 +458,9 @@ static void reportUnhandledException(Exception obj, bool enterManaged,
 
 /* The automatic wrapper has already caught this exception while managed.
  * Its native host may retain the foreign exception through further collections.
- * No Scala hook may execute after ownership has been relinquished. */
+ * No Scala hook may execute after ownership has been relinquished. The one
+ * exception is the fatal path: when no host frame catches it, ownership never
+ * passed to the host, and the process aborts after describing it. */
 __attribute__((noreturn)) void
 scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
                                     Exception obj) {
