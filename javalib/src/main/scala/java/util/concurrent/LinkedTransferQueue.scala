@@ -494,7 +494,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
     while (restartFromHead) {
       restartFromHead = false
 
-      var h = head
+      val h = head
       var p = h
       var innerBreak = false
       while (p != null && !innerBreak) {
@@ -515,6 +515,8 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
           if (!innerBreak) p = q
         }
       }
+      if (!restartFromHead && (p ne h) && casHead(h, p))
+        h.selfLink()
     }
     first
   }
