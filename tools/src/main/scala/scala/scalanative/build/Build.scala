@@ -324,9 +324,11 @@ object Build {
 
   /* Includes the settings of the garbage collector and unwind info taken from
    * the environment of the build, which are built into the program like the
-   * ones of the config.
+   * ones of the config, and the toolchain version, whose code generation may
+   * differ for the same definitions.
    */
   private def userConfigHash(config: Config): String = (
+    nir.Versions.current,
     config.compilerConfig,
     GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
     Discover.compactUnwindOptOut
