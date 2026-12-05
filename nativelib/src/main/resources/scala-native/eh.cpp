@@ -108,13 +108,19 @@ static void scalanative_terminate_handler();
 static std::atomic<std::terminate_handler> previous_terminate_handler{nullptr};
 
 // Idempotent: chains whatever handler is installed when called. The chained
-// handler is recorded before ours is published.
+// handler is recorded before ours is published, and corrected if the host
+// replaced it meanwhile. Host calls to std::set_terminate cannot be
+// synchronized with, so a termination racing with both may still forward to
+// the handler the host just replaced.
 void scalanative_terminate_handler_install(void) {
     std::terminate_handler current = std::get_terminate();
     if (current == scalanative_terminate_handler)
         return;
     previous_terminate_handler.store(current);
-    std::set_terminate(scalanative_terminate_handler);
+    std::terminate_handler displaced =
+        std::set_terminate(scalanative_terminate_handler);
+    if (displaced != current && displaced != scalanative_terminate_handler)
+        previous_terminate_handler.store(displaced);
 }
 
 namespace {
