@@ -137,6 +137,11 @@ class IncCompilationTest extends codegen.CodeGenSpec {
   private def nativeLibObjects(config: Config): Map[Path, FileTime] =
     objects(config.workDir.resolve("dependencies"))
 
+  /** Contents of the generated LLVM IR files. */
+  private def generatedIR(config: Config): Seq[String] =
+    IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
+      .map(p => new String(Files.readAllBytes(p)))
+
   private def generatedIRObjects(config: Config): Map[Path, FileTime] = {
     val dependencies = config.workDir.resolve("dependencies")
     objects(config.workDir).filter {
@@ -294,40 +299,34 @@ class IncCompilationTest extends codegen.CodeGenSpec {
       val classesDir = Files.createDirectory(outDir.resolve("classes"))
       val compiler = NIRCompiler.getCompiler(classesDir)
       // Compiled again from the same paths, which the positions of A include
-      val sourcesDir = NIRCompiler.writeSources(
-        Map(
-          "a/A.scala" ->
-            """|object A {
-               |  @noinline def use(b: B): Boolean = b eq null
-               |  def main(args: Array[String]): Unit = println(use(B.make()))
-               |}""".stripMargin,
-          "b/B.scala" -> ""
-        )
+      val sources = Map(
+        "a/A.scala" ->
+          """|object A {
+             |  @noinline def use(b: B): Boolean = b eq null
+             |  def main(args: Array[String]): Unit = println(use(B.make()))
+             |}""".stripMargin,
+        "b/B.scala" -> ""
       )
-      def compileB(fields: String): Unit = {
-        IO.write(
-          sourcesDir.resolve("b").resolve("B.scala"),
-          s"""|class B { $fields }
-              |object B { def make(): B = new B }""".stripMargin
-        )
-        compiler.compile(sourcesDir)
-      }
-      val config = makeConfig(classesDir, "out3", "A", nativeConfig)
-        .withBaseDir(outDir.resolve("build"))
-      def irOfA(): String =
-        IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
-          .map(p => new String(Files.readAllBytes(p)))
-          .find(_.contains("D3use"))
-          .get
+      NIRCompiler.withSourceDir(sources) { sourcesDir =>
+        def compileB(fields: String): Unit = {
+          IO.write(
+            sourcesDir.resolve("b").resolve("B.scala"),
+            s"""|class B { $fields }
+                |object B { def make(): B = new B }""".stripMargin
+          )
+          compiler.compile(sourcesDir)
+        }
+        val config = makeConfig(classesDir, "out3", "A", nativeConfig)
+          .withBaseDir(outDir.resolve("build"))
+        def irOfA(): String = generatedIR(config).find(_.contains("D3use")).get
 
-      try {
         compileB(fields)
         buildAwait(config)
         val before = irOfA()
         compileB(changedFields)
         buildAwait(config)
         assertTrue("IR of A reused", before != irOfA())
-      } finally IO.deleteRecursive(sourcesDir)
+      }
     }
   }
 
@@ -352,11 +351,7 @@ class IncCompilationTest extends codegen.CodeGenSpec {
   @Test def wholeProgramFactsRegenerateIR(): Unit =
     withNativeLibBuild { implicit in => (config, compiler) =>
       def withFramePointers(): Int =
-        IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
-          .count { p =>
-            new String(Files.readAllBytes(p))
-              .contains("\"frame-pointer\"=\"non-leaf\"")
-          }
+        generatedIR(config).count(_.contains("\"frame-pointer\"=\"non-leaf\""))
       buildAwait(config)
       assumeTrue(
         "frame pointers not kept on this target",

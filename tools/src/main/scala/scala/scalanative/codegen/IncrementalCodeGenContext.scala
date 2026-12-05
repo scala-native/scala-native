@@ -73,10 +73,39 @@ private[codegen] class IncrementalCodeGenContext(
     package2hash.clear()
     pack2hashPrev.clear()
     changed.clear()
+    ownKeys.clear()
   }
 
+  // As MetadataCodeGen.generateDebugMetadata
   private val describesClasses =
-    config.compilerConfig.sourceLevelDebuggingConfig.enabled
+    meta.config.sourceLevelDebuggingConfig.enabled
+
+  /** Key of what code generation reads of a class or trait itself, shared by
+   *  the files referring to it.
+   */
+  private val ownKeys = TrieMap.empty[nir.Global.Top, Long]
+  private def ownKey(info: linker.ScopeInfo): Long =
+    ownKeys.getOrElseUpdate(
+      info.name,
+      info match {
+        case cls: linker.Class =>
+          val layout = meta.layout.get(cls)
+          var key = (cls.name, layout.map(_.size)).##.toLong
+          if (describesClasses) {
+            key += (
+              cls.position,
+              cls.parent.map(_.name),
+              cls.traits.map(_.name)
+            ).##
+            layout.foreach(_.entries.foreach { field =>
+              key += (field.name, field.ty, field.position).##
+            })
+          }
+          key
+        case trt: linker.Trait =>
+          (trt.name, trt.position, trt.traits.map(_.name)).##.toLong
+      }
+    )
 
   /** Key of the class layouts that code emitted for `defns` reads besides them:
    *  the size of each referenced class, see AbstractCodeGen.toDereferenceable,
@@ -88,7 +117,7 @@ private[codegen] class IncrementalCodeGenContext(
     val seen = mutable.Set.empty[nir.Global.Top]
     var key = 0L
 
-    lazy val traverse: nir.Traverse = new nir.Traverse {
+    val traverse = new nir.Traverse {
       override def onDefn(defn: nir.Defn): Unit = {
         defn match {
           case defn: nir.Defn.Define => onType(defn.ty)
@@ -97,40 +126,32 @@ private[codegen] class IncrementalCodeGenContext(
         super.onDefn(defn)
       }
       override def onType(ty: nir.Type): Unit = ty match {
-        // Sized as the array class, only debug metadata describes components
-        case ty: nir.Type.Array if !describesClasses =>
-          onScope(ty.className)
         case ty: nir.Type.RefKind =>
           onScope(ty.className)
-          super.onType(ty)
+          // Arrays are sized as the array class, only debug metadata
+          // describes their components
+          if (describesClasses) super.onType(ty)
         case _ =>
           super.onType(ty)
       }
-    }
 
-    def onScope(name: nir.Global.Top): Unit =
-      if (seen.add(name)) meta.analysis.infos.get(name).foreach {
-        case cls: linker.Class =>
-          val layout = meta.layout.get(cls)
-          key += (name, layout.map(_.size)).##
-          if (describesClasses) {
-            key += (
-              cls.position,
-              cls.parent.map(_.name),
-              cls.traits.map(_.name)
-            ).##
-            layout.foreach(_.entries.foreach { field =>
-              key += (field.name, field.ty, field.position).##
-              traverse.onType(field.ty)
-            })
-            cls.parent.foreach(parent => onScope(parent.name))
-            cls.traits.foreach(trt => onScope(trt.name))
-          }
-        case trt: linker.Trait if describesClasses =>
-          key += (name, trt.position, trt.traits.map(_.name)).##
-          trt.traits.foreach(parent => onScope(parent.name))
-        case _ => ()
-      }
+      def onScope(name: nir.Global.Top): Unit =
+        if (seen.add(name)) meta.analysis.infos.get(name).foreach {
+          case cls: linker.Class =>
+            key += ownKey(cls)
+            if (describesClasses) {
+              meta.layout.get(cls).foreach(_.entries.foreach { field =>
+                onType(field.ty)
+              })
+              cls.parent.foreach(parent => onScope(parent.name))
+              cls.traits.foreach(trt => onScope(trt.name))
+            }
+          case trt: linker.Trait if describesClasses =>
+            key += ownKey(trt)
+            trt.traits.foreach(parent => onScope(parent.name))
+          case _ => ()
+        }
+    }
 
     traverse.onDefns(defns)
     key
