@@ -40,6 +40,7 @@ void scalanative_continuation_multishot_handlers_reset(void);
 bool scalanative_continuation_multishot_on_current_stack(
     ContinuationBoundaryLabel label);
 void *scalanative_continuation_multishot_boundary_probe(void);
+bool scalanative_continuation_multishot_fits(Continuation *continuation);
 
 /* Exception type compatible with eh.c (void* = Scala object). */
 typedef void *Exception;
