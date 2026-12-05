@@ -81,6 +81,20 @@ class WindowsPathTest {
     assertEquals("file://[::1]/share/x", ipv6.toUri.toString)
   }
 
+  @Test def uriWithInvalidAuthority(): Unit = {
+    def check(uri: String) = assertThrows(
+      classOf[IllegalArgumentException],
+      Paths.get(java.net.URI.create(uri))
+    )
+    check("file://my_server/share/x")
+    check("file://user@server/share/x")
+    check("file://server:123/share/x")
+    assertEquals(
+      "C:\\a",
+      Paths.get(java.net.URI.create("file:///C:/a")).toString
+    )
+  }
+
   @Test def driveRelativePaths(): Unit = {
     assertEquals("x:", Paths.get("x:foo").getParent.toString)
     assertEquals("foo", Paths.get("x:foo").getFileName.toString)
@@ -110,6 +124,11 @@ class WindowsPathTest {
     assertNotEquals(Paths.get("i"), Paths.get(dottedI))
     assertTrue(Paths.get("i/file").startsWith(Paths.get(dottedI)))
     assertTrue(Paths.get("file/i").endsWith(Paths.get(dottedI)))
+    assertEquals(
+      "..\\" + dottedI,
+      Paths.get("i").relativize(Paths.get(dottedI)).toString
+    )
+    assertEquals("c", Paths.get("a/b").relativize(Paths.get("A/B/c")).toString)
   }
 
   @Test def nullArguments(): Unit = {
