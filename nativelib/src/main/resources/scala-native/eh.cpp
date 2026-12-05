@@ -1,9 +1,9 @@
 #if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
 
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <memory>
-#include <mutex>
 #include "externalThreads.h"
 #include "string_constants.h"
 extern "C" {
@@ -11,11 +11,8 @@ extern "C" {
 bool scalanative_externalGC_addRoots(void *low, void *high);
 void scalanative_GC_remove_roots(void *low, void *high);
 void scalanative_externalGC_admit(void);
-// Returns a malloc-allocated string (or NULL), never throws. Must be called
-// while the current thread is in managed state.
 char *scalanative_Throwable_describe(void *exception, int withStackTrace);
 }
-#include <cstdio>
 
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
 #include "delimcc_multishot.h"
@@ -42,17 +39,6 @@ __attribute__((used)) static void *const scalanative_unwind_api =
 #endif
 
 namespace scalanative {
-// Text describing a Scala exception, produced while the throwing thread was
-// still in managed state, so that it can be read from code that is not.
-struct ExceptionDescription {
-    char *message = nullptr;    // Throwable.toString()
-    char *stackTrace = nullptr; // toString() followed by the stack trace
-    ~ExceptionDescription() {
-        free(message);
-        free(stackTrace);
-    }
-};
-
 class ExceptionWrapper : public std::exception {
   public:
     ExceptionWrapper(Exception _obj) : obj(_obj) {}
@@ -61,7 +47,7 @@ class ExceptionWrapper : public std::exception {
     }
     ExceptionWrapper(const ExceptionWrapper &other)
         : std::exception(other), obj(other.obj), rooted(other.rooted),
-          escaped(other.escaped), description(other.description) {
+          message(other.message) {
         addRoot();
     }
     ~ExceptionWrapper() override {
@@ -69,44 +55,29 @@ class ExceptionWrapper : public std::exception {
             scalanative_GC_remove_roots(&obj, &obj + 1);
     }
 
-    // Describes the Scala exception for C++ code, e.g. a host catching
-    // std::exception or the default std::terminate handler (#3595).
+    // The Throwable's toString() once the exception left Scala code (#3595)
     const char *what() const noexcept override {
-        if (description && description->message)
-            return description->message;
-        return "scalanative::ExceptionWrapper (Scala exception)";
+        return message ? message.get()
+                       : "scalanative::ExceptionWrapper (Scala exception)";
     }
 
-    // Marks the exception as leaving Scala code and captures the description
-    // of the wrapped Throwable. Must be called while the current thread is
-    // still in managed state; afterwards Scala code must not be called for it.
-    void leaveManaged() noexcept {
-        escaped = true;
-        if (description)
-            return;
+    // Must be called in managed state, what() may be called outside of it
+    void captureMessage() noexcept {
         try {
-            auto desc = std::make_shared<ExceptionDescription>();
-            desc->message = scalanative_Throwable_describe(obj, 0);
-            desc->stackTrace = scalanative_Throwable_describe(obj, 1);
-            description = desc;
+            message.reset(scalanative_Throwable_describe(obj, 0), free);
         } catch (...) {
-            // Out of memory: keep the generic description
+            // Out of memory, what() stays generic
         }
     }
 
-    // True once the exception left Scala code through a guarded entry point
-    bool hasLeftManaged() const noexcept { return escaped; }
-
-    const char *stackTrace() const noexcept {
-        return description ? description->stackTrace : nullptr;
-    }
+    // Only exceptions leaving Scala code through a guarded entry are rooted
+    bool leftManaged() const noexcept { return rooted; }
 
     Exception obj;
 
   private:
     bool rooted = false;
-    bool escaped = false;
-    std::shared_ptr<const ExceptionDescription> description;
+    std::shared_ptr<const char> message;
     void addRoot() {
         if (rooted && !scalanative_externalGC_addRoots(&obj, &obj + 1)) {
             fprintf(stderr, "Scala Native external thread: exception root "
@@ -119,49 +90,39 @@ class ExceptionWrapper : public std::exception {
 
 extern "C" {
 /*
- * Process-wide std::terminate handler, installed once when the runtime is
- * loaded. It only acts on scalanative::ExceptionWrapper and otherwise defers
- * to the handler that was installed before it.
+ * Process-wide std::terminate handler, installed when the runtime is loaded.
+ * It handles scalanative::ExceptionWrapper and defers everything else to the
+ * previously installed handler.
  *
- * An uncaught Scala exception reaches std::terminate without the stack being
- * unwound: either no C++ handler was found while it was thrown from Scala
- * code (the thread is still in managed state), or it left Scala through a
- * guarded entry point and was never caught by the host (its description was
- * captured before leaving managed state). Report it like the C unwinder does
- * instead of the opaque "std::exception" message (#3595).
+ * An uncaught Scala exception is reported with its stack trace, like the C
+ * unwinder does, instead of the opaque "std::exception" (#3595).
  *
- * With multishot continuations (C++): when a resumed body throws
- * scalanative::ExceptionWrapper and no handler in the continuation catches it,
- * the C++ unwinder cannot cross the longjmp boundary (resumed code runs on a
- * copied stack), so it runs out of frames and calls std::terminate(). When
- * we're in a continuation-resume context
- * (scalanative_continuation_exception_handler set by delimcc.c), the handler
- * longjmps to the resumer instead of terminating; otherwise it tries
- * scalanative_continuation_exception_escape, which longjmps to the enclosing
- * boundary handler if one exists.
+ * With multishot continuations, an exception not caught in a resumed body
+ * reaches std::terminate, as the C++ unwinder cannot cross the longjmp
+ * boundary of the copied stack. It is then passed on to the resumer, or to
+ * the enclosing boundary handler, instead.
  */
-static std::terminate_handler previous_terminate_handler = nullptr;
-static std::once_flag terminate_handler_once;
+static void scalanative_terminate_handler();
+static const std::terminate_handler previous_terminate_handler =
+    std::set_terminate(scalanative_terminate_handler);
 
 static void report_uncaught_exception(scalanative::ExceptionWrapper &e) {
+    // The stack was not unwound, describe it in managed state
+    bool enter = e.leftManaged();
+    scalanative_thread_scope_t scope =
+        enter ? scalanative_enter_managed_automatic() : 0;
+    char *trace = scalanative_Throwable_describe(e.obj, 1);
+    if (enter)
+        scalanative_leave_managed(scope);
+
     fflush(stdout);
     fprintf(stderr,
-            SN_FATAL_ERROR_MSG("Uncaught Scala exception, not found a valid "
+            SN_FATAL_ERROR_MSG("Failed to throw exception, not found a valid "
                                "catch handler for exception when unwinding "
                                "execution stack.\n"));
-    if (const char *trace = e.stackTrace())
-        fprintf(stderr, "%s\n", trace);
-    else if (!e.hasLeftManaged() && e.obj != nullptr) {
-        // It never left Scala code: the stack was not unwound and the thread
-        // is still in the state it was thrown in. Describing never throws.
-        char *trace = scalanative_Throwable_describe(e.obj, 1);
-        fprintf(stderr, "%s\n", trace ? trace : e.what());
-        free(trace);
-    } else
-        // Left Scala code but could not be described: do not call into Scala
-        fprintf(stderr, "%s\n", e.what());
-    fflush(stdout);
+    fprintf(stderr, "%s\n", trace ? trace : e.what());
     fflush(stderr);
+    free(trace);
 }
 
 static void scalanative_terminate_handler() {
@@ -192,33 +153,12 @@ static void scalanative_terminate_handler() {
     std::abort();
 }
 
-static void scalanative_terminate_handler_install() {
-    std::call_once(terminate_handler_once, []() {
-        previous_terminate_handler =
-            std::set_terminate(scalanative_terminate_handler);
-    });
-}
-
-namespace {
-struct TerminateHandlerInstaller {
-    TerminateHandlerInstaller() { scalanative_terminate_handler_install(); }
-} terminate_handler_installer;
-} // namespace
-
-#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
-void scalanative_continuation_exception_terminate_handler_install(void) {
-    scalanative_terminate_handler_install();
-}
-#endif
-
 void scalanative_throw(void *obj) { throw scalanative::ExceptionWrapper(obj); }
 [[noreturn]] void
 scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
                                     void *obj) {
     scalanative::ExceptionWrapper exception(obj, true);
-    // The exception leaves Scala code: describe it while still in managed
-    // state, the host may only see it through what() or std::terminate.
-    exception.leaveManaged();
+    exception.captureMessage();
     scalanative_leave_managed(scope);
     throw exception;
 }
