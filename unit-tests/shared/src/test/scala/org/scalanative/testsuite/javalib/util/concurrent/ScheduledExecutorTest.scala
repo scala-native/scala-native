@@ -984,7 +984,7 @@ class ScheduledExecutorTest extends JSR166Test {
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
       val future = e.submit(new StringTask)
       val result = future.get
-      assertEquals(TEST_STRING, result)
+      assertSame(TEST_STRING, result)
     }
 
   /** completed submit of runnable returns successfully
@@ -1004,7 +1004,7 @@ class ScheduledExecutorTest extends JSR166Test {
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
       val future = e.submit(new NoOpRunnable, TEST_STRING)
       val result = future.get
-      assertEquals(TEST_STRING, result)
+      assertSame(TEST_STRING, result)
     }
 
   /** invokeAny(null) throws NullPointerException
@@ -1137,7 +1137,7 @@ class ScheduledExecutorTest extends JSR166Test {
       l.add(new StringTask)
       val futures = e.invokeAll(l)
       assertEquals(2, futures.size)
-      futures.forEach { future => assertEquals(TEST_STRING, future.get) }
+      futures.forEach { future => assertSame(TEST_STRING, future.get) }
     }
 
   /** timed invokeAny(null) throws NPE
@@ -1310,7 +1310,7 @@ class ScheduledExecutorTest extends JSR166Test {
       l.add(new StringTask)
       val futures = e.invokeAll(l, LONG_DELAY_MS, MILLISECONDS)
       assertEquals(2, futures.size)
-      futures.forEach { future => assertEquals(TEST_STRING, future.get) }
+      futures.forEach { future => assertSame(TEST_STRING, future.get) }
     }
 
   /** timed invokeAll(c) cancels tasks not completed by timeout
