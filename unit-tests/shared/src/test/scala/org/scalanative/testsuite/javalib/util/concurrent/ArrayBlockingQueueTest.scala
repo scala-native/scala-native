@@ -805,6 +805,34 @@ class ArrayBlockingQueueTest extends JSR166Test {
     assertFalse(it.hasNext)
   }
 
+  @Test def testIteratorRemoveAcrossWrappedArray(): Unit = {
+    for (fair <- Array(false, true)) {
+      val q = new ArrayBlockingQueue[AnyRef](5, fair)
+      val padding = new Object
+      // Advance the empty queue so that removing the second of four elements
+      // must shift its successors across the end of the backing array.
+      for (_ <- 0 until 3) {
+        assertTrue(q.add(padding))
+        assertSame(padding, q.remove())
+      }
+
+      val elements = Array.fill[AnyRef](4)(new Object)
+      elements.foreach(e => assertTrue(q.add(e)))
+      val it = q.iterator()
+      assertSame(elements(0), it.next())
+      assertSame(elements(1), it.next())
+      it.remove()
+      assertSame(elements(2), it.next())
+      assertSame(elements(3), it.next())
+      assertIteratorExhausted(it)
+
+      assertSame(elements(0), q.poll())
+      assertSame(elements(2), q.poll())
+      assertSame(elements(3), q.poll())
+      assertNull(q.poll())
+    }
+  }
+
   /** iterator ordering is FIFO
    */
   @Test def testIteratorOrdering(): Unit = {
