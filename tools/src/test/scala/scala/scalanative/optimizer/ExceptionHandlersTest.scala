@@ -621,4 +621,69 @@ class ExceptionHandlersTest extends OptimizerSpec {
     val run = optimizedMethod(defns, "Test$", "run")
     assertNotEquals(run.show, nir.Attr.DidOpt, run.attrs.opt)
   }
+
+  private def assumeSafeZones(): Unit = {
+    val Version = """3\.(\d+)\..*""".r
+    val supported = buildinfo.ScalaNativeBuildInfo.scalaVersion match {
+      case Version(minor) => minor.toInt >= 9
+      case _              => false
+    }
+    Assume.assumeTrue("safe zones need Scala 3.9", supported)
+  }
+
+  private val zoneAllocation =
+    """|import scala.language.experimental.captureChecking
+       |import scala.scalanative.memory.SafeZone
+       |import scala.scalanative.runtime.SafeZoneAllocator.allocate
+       |
+       |class A(val x: Int)
+       |object Test {
+       |  @noinline def run(x: Int): Int =
+       |    SafeZone { sz ?=>
+       |      try allocate(sz, new A(x)).hashCode()
+       |      catch { case _: IllegalStateException => -1 }
+       |    }
+       |  def main(args: Array[String]): Unit = println(run(args.length))
+       |}
+       |""".stripMargin
+
+  /* An allocation in a zone throws when the zone is closed, which a handler
+   * next to it has to see.
+   */
+  @Test def zoneAllocationUnwindsToItsHandler(): Unit = {
+    assumeSafeZones()
+    optimized(zoneAllocation, mode = build.Mode.releaseFull) { defns =>
+      val allocations = defns.flatMap {
+        case defn: nir.Defn.Define if defn.name.show.contains("Test") =>
+          defn.insts.collect {
+            case inst @ nir.Inst.Let(_, nir.Op.Classalloc(_, Some(_)), _) =>
+              inst
+          }
+        case _ => Nil
+      }
+      assertEquals(allocations.map(_.show).toString, 1, allocations.size)
+      assertTrue(
+        allocations.map(_.show).toString,
+        allocations.forall(_.unwind.isInstanceOf[nir.Next.Unwind])
+      )
+    }
+  }
+
+  /* Inlining the method that opens a zone tells the class of the zone, and
+   * may leave the allocation the only user of the method that allocates.
+   */
+  @Test def zoneAllocationKeepsItsAllocator(): Unit = {
+    assumeSafeZones()
+    optimized(zoneAllocation, mode = build.Mode.releaseFull) { defns =>
+      val allocators = defns.collect {
+        case defn @ nir.Defn.Define(_, nir.Global.Member(_, sig), _, _, _)
+            if sig == codegen.Lower.safeZoneAllocImpl.sig =>
+          defn
+      }
+      assertTrue(
+        "the method allocating in a zone is not linked",
+        allocators.nonEmpty
+      )
+    }
+  }
 }
