@@ -9,6 +9,7 @@ import scala.scalanative.build.Logger
 private[testinterface] class ProcessRunner(
     executableFile: File,
     envVars: Map[String, String],
+    workingDirectory: Option[File],
     args: Seq[String],
     logger: Logger,
     port: Int
@@ -28,6 +29,7 @@ private[testinterface] class ProcessRunner(
           args: _*
       )
         .redirectInput(ProcessBuilder.Redirect.INHERIT)
+    workingDirectory.foreach(builder.directory(_))
 
     envVars.foreach {
       case (k, v) =>
