@@ -140,9 +140,11 @@ private[codegen] class IncrementalCodeGenContext(
           case cls: linker.Class =>
             key += ownKey(cls)
             if (describesClasses) {
-              meta.layout.get(cls).foreach(_.entries.foreach { field =>
-                onType(field.ty)
-              })
+              meta.layout
+                .get(cls)
+                .foreach(_.entries.foreach { field =>
+                  onType(field.ty)
+                })
               cls.parent.foreach(parent => onScope(parent.name))
               cls.traits.foreach(trt => onScope(trt.name))
             }
