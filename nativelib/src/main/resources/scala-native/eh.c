@@ -220,6 +220,8 @@ void LSDA_init(LSDA *lsda, _Unwind_Context *context) {
     lsda->lsda += 2;
     if (lsda->type_encoding != 0xff) {
         lsda->type_table_offset = read_uleb_128(&lsda->lsda);
+    } else {
+        lsda->type_table_offset = 0;
     }
     lsda->types_table_start =
         ((const int *)(lsda->lsda + lsda->type_table_offset));
@@ -473,24 +475,39 @@ static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
         __builtin_unreachable();
     }
 }
+#endif
 
-/* Forced unwind stop function: escapes once all cleanup pads ran. */
+/* Escapes to a continuation, if there is one, or aborts. */
+__attribute__((noreturn)) static void
+unhandledException(ExceptionWrapper *exceptionWrapper) {
+    Exception obj = exceptionWrapper->obj;
+#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
+    escapeToContinuation(exceptionWrapper);
+#endif
+    generic_exception_cleanup(_URC_END_OF_STACK,
+                              &exceptionWrapper->unwindException);
+    fprintf(stderr,
+            "%s Failed to throw exception, not found "
+            "a valid catch handler for exception when unwinding execution "
+            "stack.\n",
+            SN_FATAL_ERROR_PREFIX);
+    scalanative_Throwable_showStackTrace(obj);
+    fflush(stderr);
+    fflush(stdout);
+    abort();
+}
+
+/* Forced unwind stop function: gives up on the exception once all cleanup
+ * pads ran. */
 static _Unwind_Reason_Code
-escapeAtEndOfStack(int version, _Unwind_Action actions,
-                   _Unwind_Exception_Class exceptionClass,
-                   _Unwind_Exception *unwindException,
-                   struct _Unwind_Context *context, void *parameter) {
-    if (actions & _UA_END_OF_STACK) {
-        ExceptionWrapper *exceptionWrapper =
-            GetExceptionWrapper(unwindException);
-        escapeToContinuation(exceptionWrapper);
-        fprintf(stderr, "%s Failed to escape exception to continuation\n",
-                SN_FATAL_ERROR_PREFIX);
-        abort();
-    }
+unhandledAtEndOfStack(int version, _Unwind_Action actions,
+                      _Unwind_Exception_Class exceptionClass,
+                      _Unwind_Exception *unwindException,
+                      struct _Unwind_Context *context, void *parameter) {
+    if (actions & _UA_END_OF_STACK)
+        unhandledException(GetExceptionWrapper(unwindException));
     return _URC_NO_REASON;
 }
-#endif
 
 __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     ExceptionWrapper *exceptionWrapper = acquireExceptionWrapper(obj);
@@ -501,23 +518,11 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     _Unwind_Reason_Code code = _Unwind_RaiseException(unwindException);
 
     if (code == _URC_END_OF_STACK) {
-#if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
-        /* The search phase skips cleanup landing pads: run them before
-         * escaping. Returns only if unwinding fails before the end. */
-        if (scalanative_continuation_exception_can_escape())
-            _Unwind_ForcedUnwind(unwindException, escapeAtEndOfStack, NULL);
-        escapeToContinuation(exceptionWrapper);
-#endif
-        generic_exception_cleanup(code, &exceptionWrapper->unwindException);
-        fprintf(stderr,
-                "%s Failed to throw exception, not found "
-                "a valid catch handler for exception when unwinding execution "
-                "stack.\n",
-                SN_FATAL_ERROR_PREFIX);
-        scalanative_Throwable_showStackTrace(obj);
-        fflush(stderr);
-        fflush(stdout);
-        abort();
+        /* No handler: run the cleanup landing pads, which the search phase
+         * skipped, before escaping or aborting. Returns only if unwinding
+         * fails before the end. */
+        _Unwind_ForcedUnwind(unwindException, unhandledAtEndOfStack, NULL);
+        unhandledException(exceptionWrapper);
     }
     scalanative_Throwable_showStackTrace(obj);
     fprintf(stderr,
