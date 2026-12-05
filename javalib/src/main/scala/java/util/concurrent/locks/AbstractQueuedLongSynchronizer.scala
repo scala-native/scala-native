@@ -73,7 +73,7 @@ object AbstractQueuedLongSynchronizer { // Node status bits, also used as argume
       status <= 1 || Thread.currentThread().isInterrupted()
 
     override final def block(): Boolean = {
-      while (!isReleasable()) LockSupport.park(this)
+      while (!isReleasable()) LockSupport.park()
       true
     }
   }
