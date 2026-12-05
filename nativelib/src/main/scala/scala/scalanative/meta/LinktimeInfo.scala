@@ -132,6 +132,21 @@ object LinktimeInfo {
     @resolvedAtLinktime def isNone: Boolean = garbageCollector == "none"
   }
 
+  /** `NativeConfig.windowsSubsystem`: `console` or `windows`, used only when
+   *  linking an application for Windows.
+   */
+  @resolvedAtLinktime(
+    "scala.scalanative.meta.linktimeinfo.windowsSubsystem"
+  )
+  def windowsSubsystem: String = resolved
+
+  /** True for a Windows executable started without a console, its standard
+   *  streams are usable only when redirected by the parent process.
+   */
+  @resolvedAtLinktime()
+  def isWindowsGuiApplication: Boolean =
+    isWindows && windowsSubsystem == "windows"
+
   object target {
     @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.target.arch")
     def arch: String = resolved
