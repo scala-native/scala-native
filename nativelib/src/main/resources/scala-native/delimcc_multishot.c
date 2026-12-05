@@ -299,7 +299,7 @@ int scalanative_continuation_exception_escape(Exception exception) {
 static ContinuationAllocFn *continuation_alloc_fn;
 
 #if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
-extern void scalanative_continuation_exception_terminate_handler_install(void);
+extern void scalanative_terminate_handler_install(void);
 #endif
 
 void scalanative_continuation_multishot_init(ContinuationAllocFn *alloc_f) {
@@ -309,9 +309,6 @@ void scalanative_continuation_multishot_init(ContinuationAllocFn *alloc_f) {
 
     continuation_alloc_fn = alloc_f;
     atomic_init(&label_count, 0);
-#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
-    scalanative_continuation_exception_terminate_handler_install();
-#endif
 }
 
 void scalanative_continuation_multishot_handlers_reset(void) {
@@ -853,7 +850,7 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
         return scalanative_continuation_exception_to_failure(caught);
     }
 #if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
-    scalanative_continuation_exception_terminate_handler_install();
+    scalanative_terminate_handler_install();
 #endif
     ContinuationExceptionHandler exception_handler = {
         .env = &exception_env, .exception_slot = (Exception *)&caught};
