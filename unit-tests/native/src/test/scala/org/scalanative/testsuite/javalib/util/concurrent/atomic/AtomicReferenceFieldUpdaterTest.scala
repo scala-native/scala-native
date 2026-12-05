@@ -20,6 +20,9 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
   @volatile var x: Integer = null
   @volatile protected var protectedField: Integer = null
 
+  // Use the original Item fixture for unrelated-class access without changing the Integer cases.
+  @volatile private[atomic] var packageAccessItem: Item = null
+
   def updaterForX =
     AtomicReferenceFieldUpdater.newUpdater(
       classOf[AtomicReferenceFieldUpdaterTest],
