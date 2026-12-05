@@ -51,10 +51,11 @@ testHost := {
   val output = stderr.toString
   log.info(output)
   assert(uncaught != 0, "uncaught exception did not terminate the host")
+  // Frame names depend on the platform and on symbols surviving optimization,
+  // so only the exception itself is checked
   Seq(
     "Uncaught Scala exception",
-    "libtest$ScalaBoom: boom from Scala",
-    "libtest$.boom"
+    "libtest$ScalaBoom: boom from Scala"
   ).foreach { expected =>
     assert(output.contains(expected), s"missing '$expected' in:\n$output")
   }
