@@ -21,9 +21,18 @@ jobs:
           load: true
           tags: scala-native-termux
           cache-from: type=gha,scope=termux-arm64
-          cache-to: type=gha,scope=termux-arm64,mode=max
-    
+          # Only main saves, PR copies would evict main's caches
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=termux-arm64,mode=max' || '' }}
+
       - uses: actions/cache@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: ~/.cache/scala-native-termux
+          key: termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-${{ hashFiles('project/*.scala', 'project/*.sbt') }}
+          restore-keys: |
+            termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-
+      - uses: actions/cache/restore@v5
+        if: github.ref != 'refs/heads/main'
         with:
           path: ~/.cache/scala-native-termux
           key: termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-${{ hashFiles('project/*.scala', 'project/*.sbt') }}

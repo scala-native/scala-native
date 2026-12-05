@@ -17,6 +17,20 @@ Compile / unmanagedSourceDirectories ++= {
   }
 }
 
+// MavenMirror.scala for the build definition itself
+fullResolvers := Def.uncached {
+  val resolvers = fullResolvers.value
+  sys.env.get("MAVEN_CENTRAL_MIRROR").filter(_.nonEmpty) match {
+    case Some(url) =>
+      val (central, others) = resolvers.partition {
+        case repo: MavenRepository => repo.root.contains("repo1.maven.org")
+        case _                     => false
+      }
+      (others :+ MavenRepository("maven-central-mirror", url)) ++ central
+    case None => resolvers
+  }
+}
+
 addSbtPlugin("com.typesafe" % "sbt-mima-plugin" % "1.2.1")
 addSbtPlugin("com.eed3si9n" % "sbt-buildinfo" % "0.14.0")
 addSbtPlugin("com.github.sbt" % "sbt-pgp" % "2.4.0")
