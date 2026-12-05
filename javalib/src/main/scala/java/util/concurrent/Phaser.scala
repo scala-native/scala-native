@@ -1197,10 +1197,9 @@ class Phaser(_parent: Phaser, _parties: Int) {
       if ((p == phase) && ({
             p = (stateAtomic.get() >>> PHASE_SHIFT).toInt; p
           } == phase))
-        p = abortWait(phase) // possibly clean up on abort
-    } else {
-      releaseWaiters(phase)
+        return abortWait(phase) // possibly clean up on abort
     }
+    releaseWaiters(phase)
 
     p
   }
