@@ -96,10 +96,12 @@ object CodeGen {
       // Incremental compilation code generation
       def separateIncrementally(): IRGenerators = {
         // Whether functions keep frame pointers depends on the whole program,
-        // see Metadata.keepFramePointers.
+        // see Metadata.keepFramePointers. Neither salt is 0, the one used by
+        // earlier versions, which kept frame pointers with multi-shot
+        // continuations: their files are not reused.
         val ctx = new IncrementalCodeGenContext(
           config,
-          salt = if (meta.keepFramePointers) 1L else 0L
+          salt = if (meta.keepFramePointers) 1L else 2L
         )
         ctx.collectFromPreviousState()
 
