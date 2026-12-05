@@ -130,9 +130,10 @@ size_t scalanative_GC_get_free_heapsize() {
 // The heap grows by mapping new chunks for as long as the system allows it
 size_t scalanative_GC_get_heap_limit() { return SIZE_MAX; }
 
-size_t scalanative_GC_stats_collection_total() { return -1L; }
+// Nothing is ever collected
+size_t scalanative_GC_stats_collection_total() { return 0; }
 
-size_t scalanative_GC_stats_collection_duration_total() { return -1L; }
+size_t scalanative_GC_stats_collection_duration_total() { return 0; }
 
 void Prealloc_Or_Default() {
 
