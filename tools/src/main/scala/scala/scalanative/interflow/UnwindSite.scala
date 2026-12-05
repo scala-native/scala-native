@@ -254,9 +254,14 @@ private[interflow] object UnwindSite {
     case _                    => true
   }
 
-  private def isLLVMIntrinsic(sig: nir.Sig): Boolean =
-    sig.isExtern && (sig.unmangled match {
-      case nir.Sig.Extern(id) => id.startsWith("llvm.")
-      case _                  => false
-    })
+  /* An extern signature is mangled as `C`, the length of its name and the
+   * name. It is tested as it is, for every extern call in a try region:
+   * unmangling parses the signature and is not cached.
+   */
+  private def isLLVMIntrinsic(sig: nir.Sig): Boolean = {
+    val mangled = sig.mangle
+    var idx = 1
+    while (idx < mangled.length && mangled.charAt(idx).isDigit) idx += 1
+    sig.isExtern && idx > 1 && mangled.startsWith("llvm.", idx)
+  }
 }
