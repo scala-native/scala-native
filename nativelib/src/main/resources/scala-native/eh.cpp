@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include "externalThreads.h"
 #include "string_constants.h"
 extern "C" {
@@ -107,12 +108,15 @@ extern "C" {
 static void scalanative_terminate_handler();
 static std::atomic<std::terminate_handler> previous_terminate_handler{nullptr};
 
+static std::mutex terminate_handler_install_lock;
+
 // Idempotent: chains whatever handler is installed when called. The chained
 // handler is recorded before ours is published, and corrected if the host
-// replaced it meanwhile. Host calls to std::set_terminate cannot be
-// synchronized with, so a termination racing with both may still forward to
-// the handler the host just replaced.
+// replaced it meanwhile. Installers are serialized, but host calls to
+// std::set_terminate cannot be synchronized with, so a termination racing
+// with both may still forward to the handler the host just replaced.
 void scalanative_terminate_handler_install(void) {
+    std::lock_guard<std::mutex> guard(terminate_handler_install_lock);
     std::terminate_handler current = std::get_terminate();
     if (current == scalanative_terminate_handler)
         return;
