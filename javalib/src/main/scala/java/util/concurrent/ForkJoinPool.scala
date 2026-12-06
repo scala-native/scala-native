@@ -1771,7 +1771,7 @@ object ForkJoinPool {
       val k = (cap - 1) & s
       if (task != null && base != p && cap > 0 && (a(k) eq task)) {
         if (owned || getAndSetAccess(1) == 0) {
-          if (top != p || a(k) != task || getAndClearSlot(a, k) == null)
+          if (top != p || (a(k) ne task) || getAndClearSlot(a, k) == null)
             access = 0
           else {
             top = s
