@@ -68,7 +68,8 @@ class AtomicReferenceCasThreadTest {
       )
       assertTrue(ai.compareAndSet(one, two))
       completion.get(remainingNanos(), NANOSECONDS)
-      NANOSECONDS.timedJoin(worker, remainingNanos())
+      // The task can complete before its worker exits.
+      SECONDS.timedJoin(worker, 5L)
       assertFalse("CAS worker did not terminate", worker.isAlive())
       assertSame(three, ai.get())
     } finally {
