@@ -23,8 +23,8 @@ import scala.scalanative.runtime.io.EventQueue
 private[channels] final class SocketChannelImpl private (
     provider: SelectorProvider,
     protected val nfd: NetFd,
-    protected val ipv6: Boolean,
-    acceptedFrom: InetSocketAddress
+    family: Int,
+    acceptedFrom: SocketAddress
 ) extends SocketChannel(provider)
     with NetChannelSupport
     with SelChImpl {
@@ -36,9 +36,11 @@ private[channels] final class SocketChannelImpl private (
 
   @volatile private var state: State =
     if (acceptedFrom != null) State.Connected else State.Unconnected
-  @volatile private var localAddr: InetSocketAddress =
+  @volatile private var localAddr: SocketAddress =
     if (acceptedFrom != null) Net.localAddress(nfd) else null
-  @volatile private var remoteAddr: InetSocketAddress = acceptedFrom
+  @volatile private var remoteAddr: SocketAddress = acceptedFrom
+
+  protected def ipv6: Boolean = family == Net.INET6
   @volatile private var inputShut = false
 
   protected def options: java.util.Set[SocketOption[_]] =
@@ -216,8 +218,11 @@ private[channels] final class SocketChannelImpl private (
   // For SocketAdapter (java.net view): state kept after close, and blocking
   // operations with the Socket's timeouts.
 
-  private[channels] def local: InetSocketAddress = localAddr
-  private[channels] def remote: InetSocketAddress = remoteAddr
+  // Adapters exist only for IP channels (see socket()).
+  private[channels] def local: InetSocketAddress =
+    localAddr.asInstanceOf[InetSocketAddress]
+  private[channels] def remote: InetSocketAddress =
+    remoteAddr.asInstanceOf[InetSocketAddress]
   private[channels] def isInputShut: Boolean = inputShut
   private[channels] def isOutputShut: Boolean = nfd.isOutputShut
 
@@ -460,19 +465,19 @@ private[channels] object SocketChannelImpl {
     final val Connected = 2
   }
 
-  def open(provider: SelectorProvider, ipv6: Boolean): SocketChannelImpl =
+  def open(provider: SelectorProvider, family: Int): SocketChannelImpl =
     new SocketChannelImpl(
       provider,
-      new NetFd(Net.openStreamSocket(ipv6)),
-      ipv6,
+      new NetFd(Net.openStreamSocket(family)),
+      family,
       null
     )
 
   def accepted(
       provider: SelectorProvider,
       fd: Int,
-      ipv6: Boolean,
-      remote: InetSocketAddress
+      family: Int,
+      remote: SocketAddress
   ): SocketChannelImpl =
-    new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
+    new SocketChannelImpl(provider, new NetFd(fd), family, remote)
 }
