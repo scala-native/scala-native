@@ -409,7 +409,8 @@ private[java] object SystemProperties {
     if (isWindows) {
       sysProps.setProperty("file.separator", "\\")
       sysProps.setProperty("path.separator", ";")
-      getTempDirectory().foreach(sysProps.setProperty("java.io.tmpdir", _))
+      readWideString(GetTempPathW(_, _))
+        .foreach(sysProps.setProperty("java.io.tmpdir", _))
     } else {
       sysProps.setProperty("file.separator", "/")
       sysProps.setProperty("path.separator", ":")
@@ -427,14 +428,48 @@ private[java] object SystemProperties {
     sysProps
   }
 
-  private def getCurrentDirectory(): Option[String] = {
-    val bufSize = 1024.toUInt
-    if (isWindows) {
-      val buf: Ptr[CChar16] = stackalloc[CChar16](bufSize)
-      if (GetCurrentDirectoryW(bufSize, buf) != 0)
-        Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
+  // For Win32 calls returning the string length, or the required buffer size
+  // (terminator included) when the buffer is too small
+  private def readWideString(
+      get: (UInt, Ptr[CChar16]) => UInt
+  ): Option[String] = {
+    def attempt(size: UInt): Either[UInt, Option[String]] = {
+      val buf: Ptr[CChar16] = stackalloc[CChar16](size)
+      val len = get(size, buf)
+      if (len == 0.toUInt) Right(None)
+      else if (len < size)
+        Right(Some(fromCWideString(buf, StandardCharsets.UTF_16LE)))
+      else Left(len)
+    }
+    attempt(InitialWideBufferSize) match {
+      case Right(result) => result
+      case Left(size)    => attempt(size).toOption.flatten
+    }
+  }
+
+  // For Win32 calls taking the buffer size by pointer and updating it to the
+  // required size on failure
+  private def readWideStringWithSize(
+      get: (Ptr[CChar16], Ptr[UInt]) => Boolean
+  ): Option[String] = {
+    val size = stackalloc[UInt]()
+    def attempt(): Option[String] = {
+      val buf: Ptr[CChar16] = stackalloc[CChar16](!size)
+      if (get(buf, size)) Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
       else None
-    } else {
+    }
+    !size = InitialWideBufferSize
+    attempt().orElse {
+      if (!size > InitialWideBufferSize) attempt() else None
+    }
+  }
+
+  private def InitialWideBufferSize = 261.toUInt // MAX_PATH + 1
+
+  private def getCurrentDirectory(): Option[String] = {
+    if (isWindows) readWideString(GetCurrentDirectoryW(_, _))
+    else {
+      val bufSize = 1024.toUInt
       val buf: Ptr[scala.Byte] = stackalloc[scala.Byte](bufSize)
       val cwd = unistd.getcwd(buf, bufSize)
       Option(cwd).map(fromCString(_))
@@ -444,16 +479,7 @@ private[java] object SystemProperties {
   private def getUserHomeDirectory(): Option[String] = {
     if (isWindows) {
       WindowsHelperMethods.withUserToken(AccessToken.TOKEN_QUERY) { token =>
-        val bufSize = stackalloc[UInt]()
-        !bufSize = 0.toUInt
-        GetUserProfileDirectoryW(token, null, bufSize)
-        if (!bufSize == 0.toUInt) None
-        else {
-          val buf: Ptr[CChar16] = stackalloc[CChar16](!bufSize)
-          if (GetUserProfileDirectoryW(token, buf, bufSize))
-            Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
-          else None
-        }
+        readWideStringWithSize(GetUserProfileDirectoryW(token, _, _))
       }
     } else {
       val buf = stackalloc[pwd.passwd]()
@@ -465,23 +491,6 @@ private[java] object SystemProperties {
         // No usable password database entry, e.g. in sandboxed iOS apps
         Option(getenv("HOME")).filter(_.nonEmpty)
     }
-  }
-
-  private def getTempDirectory(): Option[String] = {
-    // Returns the required size, terminator included, when buf is too small
-    var bufSize = GetTempPathW(0.toUInt, null)
-    var result: Option[String] = None
-    var attempts = 0
-    while (result.isEmpty && bufSize != 0.toUInt && attempts < 3) {
-      val buf: Ptr[CChar16] = stackalloc[CChar16](bufSize)
-      val len = GetTempPathW(bufSize, buf)
-      if (len == 0.toUInt) bufSize = 0.toUInt
-      else if (len < bufSize)
-        result = Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
-      else bufSize = len
-      attempts += 1
-    }
-    result
   }
 
   private def getUserLocaleInfo(
@@ -521,22 +530,13 @@ private[java] object SystemProperties {
   }
 
   private def getUserName(): Option[String] = {
-    def nonEmptyEnv(env: String) =
-      Option(getenv(env)).map(_.trim()).filterNot(_.isEmpty())
     if (isWindows) {
-      Option(getenv("USERNAME")).filterNot(_.isEmpty()).orElse {
-        val bufSize = stackalloc[UInt]()
-        !bufSize = 0.toUInt
-        GetUserNameW(null, bufSize)
-        if (!bufSize == 0.toUInt) None
-        else {
-          val buf: Ptr[CChar16] = stackalloc[CChar16](!bufSize)
-          if (GetUserNameW(buf, bufSize))
-            Some(fromCWideString(buf, StandardCharsets.UTF_16LE))
-          else None
-        }
-      }
+      Option(getenv("USERNAME"))
+        .filterNot(_.isEmpty())
+        .orElse(readWideStringWithSize(GetUserNameW(_, _)))
     } else {
+      def nonEmptyEnv(env: String) =
+        Option(getenv(env)).map(_.trim()).filterNot(_.isEmpty())
       nonEmptyEnv("USER")
         .orElse(nonEmptyEnv("LOGNAME"))
         .orElse {

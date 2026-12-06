@@ -89,6 +89,11 @@ class SystemTest {
     assertTrue("os.name should not be empty", osName.nonEmpty)
     if (isMacOs) {
       assertEquals("Mac OS X", osName)
+    } else if (isWindows) {
+      assertTrue(
+        s"os.name '$osName'",
+        osName.matches("""Windows( Server)? \d+( R2)?|Windows (Vista|8\.1)""")
+      )
     }
   }
 
@@ -114,15 +119,6 @@ class SystemTest {
         osVersion.matches("""\d+\.\d+.*""")
       )
     }
-  }
-
-  @Test def propertyOsNameOnWindows(): Unit = {
-    assumeTrue("Windows only", isWindows)
-    val osName = System.getProperty("os.name")
-    assertTrue(
-      s"os.name '$osName'",
-      osName.matches("""Windows( Server)? \d+( R2)?|Windows (Vista|8\.1)""")
-    )
   }
 
   @Test def propertyOsArchOnWindows(): Unit = {
