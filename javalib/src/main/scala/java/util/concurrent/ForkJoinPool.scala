@@ -974,14 +974,14 @@ class ForkJoinPool private (
     VarHandle.storeStoreFence()
     if (task == null) throw new NullPointerException()
 
-    val q = Thread.currentThread() match {
+    Thread.currentThread() match {
       case wt: ForkJoinWorkerThread if wt.pool eq this =>
-        wt.workQueue
+        wt.workQueue.push(task, this, signalIfEmpty)
       case _ =>
         task.markPoolSubmission()
         submissionQueue(true)
+          .push(task, this, signalIfEmpty, externalSubmission = true)
     }
-    q.push(task, this, signalIfEmpty)
     task
   }
 
@@ -1694,10 +1694,19 @@ object ForkJoinPool {
       0.max(top - base) // ignore transient negative
     }
 
+    @alwaysinline
     final def push(
         _task: ForkJoinTask[_],
         pool: ForkJoinPool,
         signalIfEmpty: Boolean
+    ): Unit =
+      push(_task, pool, signalIfEmpty, externalSubmission = false)
+
+    private[concurrent] final def push(
+        _task: ForkJoinTask[_],
+        pool: ForkJoinPool,
+        signalIfEmpty: Boolean,
+        externalSubmission: Boolean
     ): Unit = {
       var task = _task
       var resize = false
@@ -1736,8 +1745,12 @@ object ForkJoinPool {
           a(m & s) = task
         }
         getAndSetAccess(0)
-        if ((resize || (a(m & (s - 1)) == null && signalIfEmpty)) &&
-            pool != null)
+        // An eager external submit can follow a lazy submit on a queue with
+        // no released worker. Try to wake it only after publishing the task.
+        if (pool != null &&
+            (resize || (a(m & (s - 1)) == null && signalIfEmpty) ||
+            (externalSubmission && signalIfEmpty &&
+            (pool.ctl >>> RC_SHIFT).toShort == 0 && pool.runState >= 0)))
           pool.signalWork()
       }
     }
