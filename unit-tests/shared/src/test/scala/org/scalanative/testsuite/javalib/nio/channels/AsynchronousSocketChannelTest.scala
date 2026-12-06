@@ -462,18 +462,27 @@ class AsynchronousSocketChannelTest {
   @Test def groupShutdownNowClosesChannels(): Unit = {
     assumeSupported()
     val group = newGroup(2, "shutdown-now")
-    val (a, b) = pair(group)
-    val r = new Recorder[Integer]
-    b.read(ByteBuffer.allocate(1), null, r)
-    group.shutdownNow()
-    assertFalse(a.isOpen())
-    assertFalse(b.isOpen())
-    assertTrue(
-      s"got ${r.awaitFailure()}",
-      r.error.get().isInstanceOf[AsynchronousCloseException]
-    )
-    assertTrue(group.awaitTermination(Bound, TimeUnit.MILLISECONDS))
-    assertTrue(group.isTerminated())
+    // Only the reading end is in the group: closing its peer first would let
+    // the read see end of stream instead.
+    val server = newListener(group)
+    val a = AsynchronousSocketChannel.open()
+    try {
+      val accepted = server.accept()
+      a.connect(server.getLocalAddress()).get(Bound, TimeUnit.MILLISECONDS)
+      val b = accepted.get(Bound, TimeUnit.MILLISECONDS)
+      val r = new Recorder[Integer]
+      b.read(ByteBuffer.allocate(1), null, r)
+      group.shutdownNow()
+      assertFalse(server.isOpen())
+      assertFalse(b.isOpen())
+      assertTrue(a.isOpen())
+      assertTrue(
+        s"got ${r.awaitFailure()}",
+        r.error.get().isInstanceOf[AsynchronousCloseException]
+      )
+      assertTrue(group.awaitTermination(Bound, TimeUnit.MILLISECONDS))
+      assertTrue(group.isTerminated())
+    } finally a.close()
   }
 
   @Test def defaultGroup(): Unit = {
