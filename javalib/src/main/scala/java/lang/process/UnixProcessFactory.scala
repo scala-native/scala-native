@@ -30,12 +30,8 @@ private[process] object UnixProcessFactory {
     LinktimeInfo.isLinux || LinktimeInfo.isFreeBSD ||
       LinktimeInfo.isOpenBSD || LinktimeInfo.isNetBSD
 
-  /* A start running concurrently with this one could otherwise:
-   *  - inherit its pipes, where they cannot be created close-on-exec
-   *    atomically (no pipe2),
-   *  - have its child reaped by the watcher's waitpid(-1) before the process
-   *    is registered there, losing the exit status.
-   */
+  // Without pipe2 a concurrent start can inherit the pipes. A watcher using
+  // waitpid(-1) can reap the child before it is registered.
   private val serializeStarts =
     LinktimeInfo.isMultithreadingEnabled &&
       (!hasPipe2 || ProcessExitChecker.unixFactoryOpt.isEmpty)

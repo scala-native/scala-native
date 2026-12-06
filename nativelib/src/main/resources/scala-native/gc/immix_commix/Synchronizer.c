@@ -65,9 +65,8 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
    It can happen when thread executing GC would be suspended by signal handler.
    Function executing handler might allocate new objects using GC, but when
    doing so it would be stopped in Synchronizer_yield.
-   Blocked only in the collecting thread, using pthread_sigmask. On Darwin
-   sigprocmask applies to the whole process, a signal sent meanwhile is left
-   pending on a thread that might never return from the kernel to take it. */
+   Use pthread_sigmask: sigprocmask is process-wide on Darwin and a signal
+   sent meanwhile might never be delivered. */
 static sigset_t signalsBlockedDuringGC;
 #endif
 

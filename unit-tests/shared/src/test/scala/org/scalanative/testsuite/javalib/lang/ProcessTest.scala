@@ -810,8 +810,7 @@ class ProcessTest {
       if (isWindows) new ProcessBuilder("findstr", "x").start()
       else new ProcessBuilder(s"$unixBinDir/cat").start()
 
-    // hello.sh has no shebang and the shell fallback it would need cannot
-    // be detected in emulated runs, so name the shell.
+    // hello.sh has no shebang, the shell fallback does not work under qemu
     def helloProcess(): ProcessBuilder =
       if (isWindows) processForScript(Scripts.hello)
       else

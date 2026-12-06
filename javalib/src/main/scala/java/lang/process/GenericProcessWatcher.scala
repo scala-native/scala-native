@@ -15,9 +15,7 @@ private[process] object GenericProcessWatcher {
 
   import ju.concurrent._
 
-  /** Held by a start that must be registered here before its child is reaped,
-   *  see UnixProcessFactory.
-   */
+  // Held until a started process is registered, see UnixProcessFactory
   val startLock = new locks.ReentrantLock()
 
   @alwaysinline def watchForTermination(handle: GenericProcessHandle): Unit =
@@ -62,7 +60,7 @@ private[process] object GenericProcessWatcher {
           override def completeWith(pid: Long)(ec: Int): Boolean = {
             var ref = remove(pid)
             if (ref eq null) {
-              // May have been reaped before its start registered it.
+              // Not registered yet, wait for its start
               startLock.lock()
               startLock.unlock()
               ref = remove(pid)

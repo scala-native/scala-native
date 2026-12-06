@@ -59,7 +59,6 @@ def checkThreadsJoin(cmd: String, joinInMain: Boolean): Unit = {
   assert(proc.isAlive(), s"exited too early, stderr: $stderr")
   proc.destroy()
   if (!proc.waitFor(1, TimeUnit.SECONDS)) {
-    // Tell a slow shutdown from one that never ends
     val exitedLate = proc.waitFor(30, TimeUnit.SECONDS)
     if (!exitedLate) proc.destroyForcibly()
     throw new AssertionError(
