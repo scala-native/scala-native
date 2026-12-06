@@ -573,7 +573,7 @@ class StampedLock extends Serializable {
    */
   def tryOptimisticRead(): Long = {
     val s = state
-    if ((state & WBIT) == 0L) (s & SBITS)
+    if ((s & WBIT) == 0L) (s & SBITS)
     else 0L
   }
 
