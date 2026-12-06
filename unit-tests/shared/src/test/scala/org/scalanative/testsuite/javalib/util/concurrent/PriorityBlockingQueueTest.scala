@@ -152,6 +152,64 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- SIZE - 1 to 0 by -1) { assertEquals(ints(i), q.poll) }
   }
 
+  @Test def testCopyConstructorReadsSourceComparatorOnce(): Unit = {
+    val cmp = new PriorityBlockingQueueTest.MyReverseComparator
+    val calls = new ArrayList[String]()
+    val sorted = new TreeSet[Integer](cmp) {
+      override def comparator(): Comparator[_ >: Integer] = {
+        calls.add("comparator")
+        super.comparator()
+      }
+
+      override def toArray(): Array[AnyRef] = {
+        calls.add("toArray")
+        super.toArray()
+      }
+    }
+    // This subclass advertises a comparator different from its own heap order.
+    val queue = new PriorityBlockingQueue[Integer](3) {
+      override def comparator(): Comparator[_ >: Integer] = {
+        calls.add("comparator")
+        cmp
+      }
+
+      override def toArray(): Array[AnyRef] = {
+        calls.add("toArray")
+        super.toArray()
+      }
+    }
+
+    for (source <- Array[Collection[Integer]](sorted, queue)) {
+      assertTrue(source.add(two))
+      assertTrue(source.add(three))
+      assertTrue(source.add(one))
+      calls.clear()
+
+      val copy = new PriorityBlockingQueue[Integer](source)
+      assertEquals(Arrays.asList("comparator", "toArray"), calls)
+      assertSame(cmp, copy.comparator())
+      assertSame(three, copy.remove())
+      assertSame(two, copy.remove())
+      assertSame(one, copy.remove())
+      assertTrue(copy.isEmpty())
+    }
+  }
+
+  @Test def testCopyConstructorRejectsNullFromSortedSet(): Unit = {
+    val cmp = Comparator.nullsLast[Integer](
+      new PriorityBlockingQueueTest.MyReverseComparator
+    )
+    val sorted = new TreeSet[Integer](cmp)
+    assertTrue(sorted.add(one))
+    assertTrue(sorted.add(null))
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        val _ = new PriorityBlockingQueue[Integer](sorted)
+      }
+    )
+  }
+
   @Test def testHeapUsesConstructorComparator(): Unit = {
     val cmp = new PriorityBlockingQueueTest.MyReverseComparator
     var accessorReads = 0
