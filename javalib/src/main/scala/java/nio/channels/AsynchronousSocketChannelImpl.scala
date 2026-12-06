@@ -170,6 +170,14 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
     protected def onDone(): Unit = ()
 
+    override protected def rejected(): Unit =
+      locked {
+        if (state == Pending) {
+          state = Unconnected
+          remoteAddr = null
+        }
+      }
+
     // A connection that cannot be established closes the channel.
     override protected def failure(t: Throwable): Throwable = {
       val wasOpen = isOpen()
