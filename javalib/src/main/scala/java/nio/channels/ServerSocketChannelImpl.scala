@@ -1,7 +1,12 @@
 package java.nio.channels
 
-import java.net.{InetSocketAddress, ServerSocket, SocketAddress, SocketOption}
+import java.net.{
+  BindException, InetSocketAddress, ServerSocket, SocketAddress, SocketOption,
+  UnixDomainSocketAddress
+}
 import java.nio.channels.spi.SelectorProvider
+import java.nio.file.Paths
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
@@ -25,24 +30,62 @@ private[channels] final class ServerSocketChannelImpl private (
 
   protected def ipv6: Boolean = family == Net.INET6
 
+  private def unix: Boolean = family == Net.UNIX
+
   protected def options: java.util.Set[SocketOption[_]] =
-    NetOptions.listenerOptions
+    if (unix) NetOptions.unixListenerOptions else NetOptions.listenerOptions
 
   def bind(local: SocketAddress, backlog: Int): ServerSocketChannel = {
     locked(stateLock) {
       ensureOpen()
       if (localAddr != null) throw new AlreadyBoundException()
-      val isa =
-        if (local == null) Net.anyAddress(ipv6, 0)
-        else Net.checkAddress(local, ipv6)
-      Net.bind(nfd, ipv6, isa)
+      if (unix) bindUnix(local)
+      else {
+        val isa =
+          if (local == null) Net.anyAddress(ipv6, 0)
+          else Net.checkAddress(local, ipv6)
+        Net.bind(nfd, ipv6, isa)
+      }
       Net.listen(
         nfd,
         if (backlog < 1) ServerSocketChannelImpl.DefaultBacklog else backlog
       )
-      localAddr = Net.localAddress(nfd)
+      localAddr = Net.localAddress(nfd, family)
     }
     this
+  }
+
+  /* U3: null binds to a new name in the temporary directory; the file is
+   * left in place on close, like any bound UNIX socket's.
+   */
+  private def bindUnix(local: SocketAddress): Unit =
+    if (local == null) autoBind()
+    else {
+      val u = Net.checkUnixAddress(local)
+      if (u.getPath().toString().isEmpty())
+        throw new BindException("Cannot bind a listener to an unnamed address")
+      Net.bind(nfd, family, u)
+    }
+
+  private def autoBind(): Unit = {
+    val dir = {
+      val d = System.getProperty("jdk.net.unixdomain.tmpdir")
+      if (d != null && d.nonEmpty) d else System.getProperty("java.io.tmpdir")
+    }
+    val rnd = ThreadLocalRandom.current()
+    var attempts = 0
+    var done = false
+    while (!done) {
+      // Short names: macOS temporary directories already take ~50 bytes.
+      val name = "sn" + java.lang.Long.toHexString(rnd.nextLong() >>> 16)
+      val u = UnixDomainSocketAddress.of(Paths.get(dir, Array(name)))
+      try {
+        Net.bind(nfd, family, u)
+        done = true
+      } catch {
+        case e: BindException if attempts < 16 => attempts += 1
+      }
+    }
   }
 
   def getLocalAddress(): SocketAddress = {
@@ -58,6 +101,8 @@ private[channels] final class ServerSocketChannelImpl private (
   @volatile private var adapter: ServerSocket = null
 
   def socket(): ServerSocket = {
+    if (unix)
+      throw new UnsupportedOperationException("Not supported by UNIX channels")
     var a = adapter
     if (a == null) {
       a = locked(stateLock) {
@@ -130,7 +175,8 @@ private[channels] object ServerSocketChannelImpl {
   ): ServerSocketChannelImpl = {
     val fd = Net.openStreamSocket(family)
     // Like other runtimes, a listener can rebind a port in TIME_WAIT.
-    Net.setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if (family != Net.UNIX)
+      Net.setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     new ServerSocketChannelImpl(provider, new NetFd(fd), family)
   }
 }
