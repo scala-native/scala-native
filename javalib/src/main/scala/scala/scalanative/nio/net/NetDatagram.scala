@@ -132,9 +132,9 @@ object NetDatagram {
       blocking: Boolean
   ): Received = receive(nfd, buf, len, blocking, NoDeadline)
 
-  /** [[receive]] that, in blocking mode, gives up with
-   *  `SocketTimeoutException` once `deadlineNanos` passes (see `Net.deadline`).
-   *  The descriptor stays usable.
+  /** [[receive]] that, in blocking mode, gives up with `SocketTimeoutException`
+   *  once `deadlineNanos` passes (see `Net.deadline`). The descriptor stays
+   *  usable.
    */
   def receive(
       nfd: NetFd,
@@ -509,9 +509,9 @@ object NetDatagram {
   final val Unblock = 6
 
   /** Applies membership operation `op` for `group` on `ni` (and `source`, for
-   *  the source operations). A null `ni` lets the system choose the
-   *  interface. Throws `UnsupportedOperationException` when the
-   *  system has no source filtering.
+   *  the source operations). A null `ni` lets the system choose the interface.
+   *  Throws `UnsupportedOperationException` when the system has no source
+   *  filtering.
    */
   def membership(
       nfd: NetFd,
