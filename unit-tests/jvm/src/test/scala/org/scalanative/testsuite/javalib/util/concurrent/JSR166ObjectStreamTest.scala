@@ -16,7 +16,8 @@ import java.io.{
 }
 import java.util.Arrays
 import java.util.concurrent.{
-  ArrayBlockingQueue, ConcurrentLinkedQueue, SynchronousQueue, TimeUnit
+  ArrayBlockingQueue, ConcurrentLinkedQueue, CopyOnWriteArraySet,
+  SynchronousQueue, TimeUnit
 }
 
 import org.junit.Assert._
@@ -119,6 +120,30 @@ class JSR166ObjectStreamTest {
     }
     assertTrue(original.isEmpty)
     assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: CopyOnWriteArraySetTest.java r1.44, testSerialization.
+  @Test def copyOnWriteArraySetSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new CopyOnWriteArraySet[Item]()
+    assertTrue(original.isEmpty)
+    for (i <- 0 until size) assertTrue(original.add(new Item(i)))
+    assertFalse(original.isEmpty)
+    assertEquals(size, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertArrayEquals(original.toArray(), copy.toArray())
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+
+    assertArrayEquals(
+      Array.tabulate[Object](size)(i => new Item(i)),
+      copy.toArray()
+    )
+    assertEquals((0 until size).mkString("[", ", ", "]"), copy.toString)
   }
 
   // JSR-166 CVS: TimeUnitTest.java r1.37, testSerialization.
