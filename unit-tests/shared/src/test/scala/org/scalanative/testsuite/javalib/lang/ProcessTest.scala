@@ -794,6 +794,10 @@ class ProcessTest {
 
   @Test def concurrentStartDoesNotLeakPipesToOtherChildren(): Unit = {
     assumeMultithreadingIsEnabled()
+    assumeFalse(
+      "Android starts processes with fork, whose child can hang when other threads run",
+      isAndroid
+    )
 
     val threads = 8
     val iterations = 6
@@ -863,11 +867,15 @@ class ProcessTest {
       if (!releaseNext()) Thread.sleep(10)
     }
     while (releaseNext()) ()
+    val cleanupDeadline =
+      System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+    def remainingNanos() = Math.max(0L, cleanupDeadline - System.nanoTime())
     released.forEach { p =>
-      if (!p.waitFor(timeoutSeconds, TimeUnit.SECONDS)) p.destroyForcibly()
+      if (!p.waitFor(remainingNanos(), TimeUnit.NANOSECONDS))
+        p.destroyForcibly()
       ()
     }
-    workers.foreach(_.join(timeoutSeconds * 1000))
+    workers.foreach(_.join(Math.max(1L, remainingNanos() / 1000000L)))
 
     assertTrue(
       s"children did not reach EOF within $timeoutSeconds seconds",

@@ -45,6 +45,7 @@ object Platform {
   final val isOpenBSD = osNameProp.equals("OpenBSD")
   final val isNetBSD = osNameProp.equals("NetBSD")
   final val isLinux = osNameProp.toLowerCase.contains("linux")
+  final val isAndroid = false
   final val isMacOs = osNameProp.toLowerCase.contains("mac")
   final val isApple = isMacOs
   final val isAppleEmbedded = false

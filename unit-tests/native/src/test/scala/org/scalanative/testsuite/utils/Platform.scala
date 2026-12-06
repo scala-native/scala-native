@@ -40,6 +40,7 @@ object Platform {
   final val isOpenBSD = runtime.Platform.isOpenBSD()
   final val isNetBSD = runtime.Platform.isNetBSD()
   final val isLinux = runtime.Platform.isLinux()
+  final val isAndroid = scala.scalanative.meta.LinktimeInfo.isAndroid
   final val isMacOs = runtime.Platform.isMac()
   // Any of Apple platforms, isMacOs is true only for macOS
   final val isApple = runtime.Platform.isApple()
