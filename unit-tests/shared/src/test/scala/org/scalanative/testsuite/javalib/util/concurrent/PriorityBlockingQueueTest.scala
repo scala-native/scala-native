@@ -13,7 +13,10 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -612,8 +615,11 @@ class PriorityBlockingQueueTest extends JSR166Test {
     assertTrue(q.isEmpty)
   }
 
-  @Ignore("Runtime limitation - issue #209")
-  @Test def testToArray1_BadArg(): Unit = {
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q =
       PriorityBlockingQueueTest.populatedQueue(SIZE)
     try {
