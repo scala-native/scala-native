@@ -258,10 +258,10 @@ private[interflow] object UnwindSite {
    * name. It is tested as it is, for every extern call in a try region:
    * unmangling parses the signature and is not cached.
    */
-  private def isLLVMIntrinsic(sig: nir.Sig): Boolean = {
+  private def isLLVMIntrinsic(sig: nir.Sig): Boolean = sig.isExtern && {
     val mangled = sig.mangle
     var idx = 1
     while (idx < mangled.length && mangled.charAt(idx).isDigit) idx += 1
-    sig.isExtern && idx > 1 && mangled.startsWith("llvm.", idx)
+    mangled.startsWith("llvm.", idx)
   }
 }

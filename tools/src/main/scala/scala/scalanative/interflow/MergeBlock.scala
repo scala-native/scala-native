@@ -31,22 +31,15 @@ private[interflow] final class MergeBlock(
    * looking the values of each of them up in every phi is quadratic in the
    * number of sites.
    */
-  private var indexedPhis: Seq[MergePhi] = _
-  private var phiValues: mutable.Map[nir.Local, mutable.ArrayBuffer[nir.Val]] =
-    null
-  private def phiValuesFrom(pred: nir.Local): Seq[nir.Val] = {
-    if (indexedPhis ne phis) {
-      val values = mutable.Map.empty[nir.Local, mutable.ArrayBuffer[nir.Val]]
-      phis.foreach { phi =>
-        phi.incoming.foreach {
-          case (id, value) =>
-            values.getOrElseUpdate(id, mutable.ArrayBuffer.empty) += value
-        }
+  private lazy val phiValues: mutable.Map[nir.Local, List[nir.Val]] = {
+    val values = mutable.Map.empty[nir.Local, List[nir.Val]]
+    phis.reverseIterator.foreach { phi =>
+      phi.incoming.reverseIterator.foreach {
+        case (id, value) =>
+          values(id) = value :: values.getOrElse(id, Nil)
       }
-      phiValues = values
-      indexedPhis = phis
     }
-    phiValues.get(pred).fold(Seq.empty[nir.Val])(_.toSeq)
+    values
   }
 
   def toInsts(): Seq[nir.Inst] = toInstsCached
@@ -57,7 +50,10 @@ private[interflow] final class MergeBlock(
 
     def mergeNext(next: nir.Next.Label): nir.Next.Label = {
       val nextBlock = outgoing(next.id)
-      nir.Next.Label(nextBlock.id, nextBlock.phiValuesFrom(block.label.id))
+      nir.Next.Label(
+        nextBlock.id,
+        nextBlock.phiValues.getOrElse(block.label.id, Nil)
+      )
     }
     val params = block.phis.map(_.param)
     result.label(block.id, params)

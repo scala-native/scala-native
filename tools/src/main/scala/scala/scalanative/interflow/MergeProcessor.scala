@@ -380,19 +380,19 @@ private[interflow] final class MergeProcessor(
 
           // 1. Merge locals
           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
-            val values = new Array[nir.Val](lastFirst.length)
+            var values = List.empty[nir.Val]
             var idx = 0
             var inAll = true
             while (inAll && idx < lastFirst.length) {
               lastFirst(idx).locals.get(local) match {
-                case Some(value) => values(values.length - 1 - idx) = value
-                case None        => inAll = false
+                case Some(incoming) => values = incoming :: values
+                case None           => inAll = false
               }
               idx += 1
             }
             if (inAll) {
               mergeLocals(local) = mergePhi(
-                values.toSeq,
+                values,
                 Some(value.ty),
                 localNameOf(local)
               )
@@ -774,16 +774,14 @@ private[interflow] final class MergeProcessor(
         case _ => unreachable
       }
     })
-    def withTrampolines(blocks: Seq[MergeBlock]): Seq[MergeBlock] =
-      blocks.flatMap { block =>
-        trampolinesTo.remove(block.label.id) match {
-          case Some(trampolines) => trampolines.toSeq :+ block
-          case None              => Seq(block)
-        }
+    val orderedBlocks = mutable.UnrolledBuffer.empty[MergeBlock]
+    def addWithTrampolines(blocks: Seq[MergeBlock]): Unit =
+      blocks.foreach { block =>
+        trampolinesTo.remove(block.label.id).foreach(orderedBlocks ++= _)
+        orderedBlocks += block
       }
 
-    val orderedBlocks = mutable.UnrolledBuffer.empty[MergeBlock]
-    orderedBlocks ++= withTrampolines(sortedBlocks.filterNot(isExceptional))
+    addWithTrampolines(sortedBlocks.filterNot(isExceptional))
 
     // Inlining expects at most one block that returns.
     // If the discovered blocks contain more than one,
@@ -835,7 +833,7 @@ private[interflow] final class MergeProcessor(
       )
     }
 
-    orderedBlocks ++= withTrampolines(sortedBlocks.filter(isExceptional))
+    addWithTrampolines(sortedBlocks.filter(isExceptional))
     assert(trampolinesTo.isEmpty, "a trampoline jumps to a handler")
     orderedBlocks.toList
   }
