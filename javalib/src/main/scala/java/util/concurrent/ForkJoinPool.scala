@@ -1247,24 +1247,23 @@ class ForkJoinPool private (
   @throws[InterruptedException]
   @throws[ExecutionException]
   override def invokeAny[T](tasks: Collection[_ <: Callable[T]]): T = {
-    if (tasks.isEmpty()) throw new IllegalArgumentException()
     val n = tasks.size()
+    if (n <= 0) throw new IllegalArgumentException()
     val root = new InvokeAnyRoot[T](n, this)
     val fs = new ArrayList[InvokeAnyTask[T]](n)
-    var break = false
-    val it = tasks.iterator()
-    while (!break && it.hasNext()) {
-      it.next() match {
-        case null => throw new NullPointerException()
-        case c    =>
-          val f = new InvokeAnyTask[T](root, c)
-          fs.add(f)
-          poolSubmit(true, f)
-          if (root.isDone()) break = true
+    try {
+      var done = false
+      val it = tasks.iterator()
+      while (!done && it.hasNext()) {
+        val c = it.next()
+        if (c == null) throw new NullPointerException()
+        val f = new InvokeAnyTask[T](root, c)
+        fs.add(f)
+        poolSubmit(true, f)
+        done = root.isDone()
       }
-    }
-    try root.get()
-    finally {
+      root.get()
+    } finally {
       fs.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
     }
   }
@@ -1282,20 +1281,19 @@ class ForkJoinPool private (
     if (n <= 0) throw new IllegalArgumentException()
     val root = new InvokeAnyRoot[T](n, this)
     val fs = new ArrayList[InvokeAnyTask[T]](n)
-    var break = false
-    val it = tasks.iterator()
-    while (it.hasNext()) {
-      it.next() match {
-        case null => throw new NullPointerException()
-        case c    =>
-          val f = new InvokeAnyTask(root, c)
-          fs.add(f)
-          poolSubmit(true, f)
-          if (root.isDone()) break = true
+    try {
+      var done = false
+      val it = tasks.iterator()
+      while (!done && it.hasNext()) {
+        val c = it.next()
+        if (c == null) throw new NullPointerException()
+        val f = new InvokeAnyTask[T](root, c)
+        fs.add(f)
+        poolSubmit(true, f)
+        done = root.isDone()
       }
-    }
-    try root.get(nanos, TimeUnit.NANOSECONDS)
-    finally {
+      root.get(nanos, TimeUnit.NANOSECONDS)
+    } finally {
       fs.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
     }
   }
