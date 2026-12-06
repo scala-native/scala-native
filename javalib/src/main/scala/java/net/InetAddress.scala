@@ -62,7 +62,10 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
        * Currently the looser comparison of InetAddress instances must be done
        * manually.
        */
-      this.hashCode() == obj.asInstanceOf[InetAddress].hashCode()
+      val that = obj.asInstanceOf[InetAddress]
+      // Equal hash codes alone are not enough: distinct addresses collide.
+      ju.Arrays.equals(this.getAddress(), that.getAddress()) &&
+        this.hashCode() == that.hashCode()
     }
   }
 
