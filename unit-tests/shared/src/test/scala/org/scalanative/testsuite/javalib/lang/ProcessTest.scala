@@ -896,6 +896,10 @@ class ProcessTest {
   @Test def startWaitingForFifoDoesNotBlockOtherStarts(): Unit = {
     assumeFalse("No FIFO files on Windows", isWindows)
     assumeMultithreadingIsEnabled()
+    assumeFalse(
+      "Android starts processes with fork, whose child can hang when other threads run",
+      isAndroid
+    )
     val fifo = Files.createTempDirectory("fifo-").resolve("fifo")
     assertEquals(
       0,
@@ -916,14 +920,21 @@ class ProcessTest {
           .start()
       )
     )
+    // A reader left waiting could block the starts of the following tests.
+    // Opening the FIFO waits as well, when there is no reader anymore.
+    val releaseThread =
+      new Thread(() => new FileOutputStream(fifo.toFile()).close())
+    Seq(readerThread, writerThread, releaseThread).foreach(_.setDaemon(true))
     readerThread.start()
     Thread.sleep(500)
     writerThread.start()
     writerThread.join(30000)
     readerThread.join(30000)
     val started = !writerThread.isAlive() && !readerThread.isAlive()
-    // A reader left waiting could block the starts of the following tests
-    if (readerThread.isAlive()) new FileOutputStream(fifo.toFile()).close()
+    if (!started) {
+      releaseThread.start()
+      releaseThread.join(5000)
+    }
     assertTrue("start waiting for a FIFO blocked another start", started)
 
     assertEquals("hello", readInputStream(reader.get().getInputStream()).trim)
