@@ -1999,13 +1999,36 @@ def _reads_address(frame, address):
     instructions = target.ReadInstructions(frame.GetPCAddress(), 1)
     if instructions.GetSize() != 1:
         return False
-    operands = instructions.GetInstructionAtIndex(0).GetOperands(target) or ''
-    # The memory operand: `[x8]` on AArch64, `(%rax)` or `[rax]` on x86-64
-    for name in re.findall(r'[\[(]\s*%?(\w+)\s*[\])]', operands):
-        register = frame.FindRegister(name)
-        if register.IsValid() and register.GetValueAsUnsigned(0) == address:
-            return True
-    return False
+    instruction = instructions.GetInstructionAtIndex(0)
+    name = loaded_through(instruction.GetMnemonic(target), instruction.GetOperands(target))
+    if name is None:
+        return False
+    register = frame.FindRegister(name)
+    return register.IsValid() and register.GetValueAsUnsigned(0) == address
+
+
+# A load of a word into a register, from the address in another one: all a
+# poll is. By mnemonic, the operands with the register read through.
+_PLAIN_LOADS = (
+    # AArch64: ldr x16, [x8]
+    (('ldr',), re.compile(r'^\w+,\s*\[(\w+)\]$')),
+    # x86-64, as AT&T and as Intel write it: movq (%rax), %rcx; mov rcx, qword ptr [rax]
+    (('mov', 'movq'), re.compile(r'^\(%(\w+)\),\s*%\w+$')),
+    (('mov', 'movq'), re.compile(r'^\w+,\s*(?:qword ptr )?\[(\w+)\]$')),
+)
+
+
+def loaded_through(mnemonic, operands):
+    '''The register an instruction loads a word through, None when it is
+    anything but such a load: one that also writes memory, or reads it at an
+    offset, can fault for a reason of its own.'''
+    mnemonic = (mnemonic or '').strip().lower()
+    operands = (operands or '').strip()
+    for mnemonics, pattern in _PLAIN_LOADS:
+        match = pattern.match(operands) if mnemonic in mnemonics else None
+        if match:
+            return match.group(1)
+    return None
 
 
 # How many stops were only safepoint polls, which the program was resumed from
@@ -2309,6 +2332,15 @@ def evaluate_path(frame, path):
     walked = steps[0]
     for step in steps[1:]:
         child = value.GetChildMemberWithName(step)
+        if step.endswith(' #1]') and not child.IsValid():
+            # The first of the entries whose keys are shown alike
+            child = value.GetChildMemberWithName(step[:-4] + ']')
+        elif step.startswith('[') and child.IsValid():
+            if value.GetChildMemberWithName(step[:-1] + ' #2]').IsValid():
+                key = step[1:-1]
+                raise CommandError(
+                    '%s has several entries whose key is shown as %s: select one with '
+                    '(%s #1), (%s #2), ...' % (walked, key, key, key))
         if not child.IsValid():
             names = [value.GetChildAtIndex(i).GetName()
                      for i in range(min(value.GetNumChildren(), 12))]

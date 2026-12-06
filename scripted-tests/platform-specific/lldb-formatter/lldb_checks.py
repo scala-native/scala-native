@@ -46,6 +46,16 @@ class Checks(object):
             return None
         return result.GetOutput() or ''
 
+    def expect_failure(self, text, *fragments):
+        '''The command fails, with an error that has every fragment.'''
+        result = lldb.SBCommandReturnObject()
+        context = lldb.SBExecutionContext(self.frame)
+        self.harness.debugger.GetCommandInterpreter().HandleCommand(text, context, result)
+        error = result.GetError() or ''
+        self.expect_true(not result.Succeeded() and all(f in error for f in fragments),
+                         '`%s`: expected an error with %r, got: %s%s' % (
+                             text, fragments, error, result.GetOutput() or ''))
+
     def expect_command(self, text, *fragments):
         '''The command succeeds and prints every fragment, in that order.'''
         output = self.command(text)
@@ -300,7 +310,9 @@ def check_handlers(c):
         values = sorted(c.shown(child) for child in children)
         c.expect_true(names == ['[1 #2]', '[1]'] and values == ['"int"', '"long"'],
                       'alikeKeys: children %r, shown as %r' % (names, values))
-        first = c.command('sn print alikeKeys(1)') or ''
+        # The key alone does not say which one
+        c.expect_failure('sn print alikeKeys(1)', 'several entries', '(1 #1), (1 #2)')
+        first = c.command('sn print alikeKeys(1 #1)') or ''
         second = c.command('sn print alikeKeys(1 #2)') or ''
         c.expect_true(('"int"' in first) != ('"int"' in second) and
                       ('"long"' in first) != ('"long"' in second),
@@ -431,6 +443,17 @@ def check_safepoints(c):
     c.expect_command('frame info', 'Test$.safepoints(n=0)')
     # The stops for these faults were recognized, and there were none to
     # mistake for them when the collector stops the threads otherwise
+    # Where LLDB does not say which address a fault is at, only the load of
+    # a poll is taken for one: (mnemonic, operands) -> register read through
+    loads = {('ldr', 'x16, [x8]'): 'x8', ('movq', '(%rax), %rcx'): 'rax',
+             ('mov', 'rcx, qword ptr [rax]'): 'rax',
+             # Reads at an offset, writes, or does both
+             ('ldr', 'x16, [x8, #8]'): None, ('str', 'x16, [x8]'): None,
+             ('pushq', '(%rax)'): None, ('movq', '%rcx, (%rax)'): None,
+             ('addq', '(%rax), %rcx'): None, ('movq', '8(%rax), %rcx'): None}
+    for module in formatter_modules():
+        found = dict((inst, module.loaded_through(*inst)) for inst in loads)
+        c.expect_true(found == loads, 'instructions taken for polls: %r' % found)
     resumed = sum(getattr(module, 'safepoint_stops_resumed', 0)
                   for module in formatter_modules())
     if TRAPS == 'true':
