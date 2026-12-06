@@ -25,7 +25,8 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
       if (!Net.ipv6Available)
         throw new UnsupportedOperationException("IPv6 not available")
       Net.INET6
-    } else
+    } else if (family == StandardProtocolFamily.UNIX) Net.UNIX
+    else
       throw new UnsupportedOperationException(
         s"Protocol family not supported: $family"
       )
