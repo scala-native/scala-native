@@ -555,6 +555,26 @@ class LinkedBlockingQueueTest extends JSR166Test {
     assertSame(element, q.poll())
   }
 
+  @Test def testContainsAndRemoveEqualButDistinctElements(): Unit = {
+    val q = new LinkedBlockingQueue[Item](2)
+    val kept = new Item(9)
+    val stored = new Item(7)
+    val probe = new Item(7)
+    assertNotSame(stored, probe)
+    assertEquals(stored, probe)
+
+    assertTrue(q.offer(kept))
+    assertTrue(q.offer(stored))
+    assertTrue(q.contains(probe))
+    assertEquals(0, q.remainingCapacity())
+
+    assertTrue(q.remove(probe))
+    assertEquals(1, q.remainingCapacity())
+    assertSame(kept, q.poll())
+    assertNull(q.poll())
+    assertEquals(2, q.remainingCapacity())
+  }
+
   /** clear removes all elements
    */
   @Test def testClear(): Unit = {
