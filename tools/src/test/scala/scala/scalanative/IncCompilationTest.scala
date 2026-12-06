@@ -137,6 +137,11 @@ class IncCompilationTest extends codegen.CodeGenSpec {
   private def nativeLibObjects(config: Config): Map[Path, FileTime] =
     objects(config.workDir.resolve("dependencies"))
 
+  /** Contents of the generated LLVM IR files. */
+  private def generatedIR(config: Config): Seq[String] =
+    IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
+      .map(p => new String(Files.readAllBytes(p)))
+
   private def generatedIRObjects(config: Config): Map[Path, FileTime] = {
     val dependencies = config.workDir.resolve("dependencies")
     objects(config.workDir).filter {
@@ -280,14 +285,91 @@ class IncCompilationTest extends codegen.CodeGenSpec {
       )
     }
 
+  /* Builds A, which takes a B defined in another directory, so in another
+   * generated file, without reading its fields: its definitions do not change
+   * with them. Then changes the fields of B and checks that A is generated
+   * again.
+   */
+  private def assertDependentIRRegenerated(
+      nativeConfig: NativeConfig,
+      fields: String,
+      changedFields: String
+  ): Unit = withOutDir { outDir =>
+    Scope { implicit in =>
+      val classesDir = Files.createDirectory(outDir.resolve("classes"))
+      val compiler = NIRCompiler.getCompiler(classesDir)
+      // Compiled again from the same paths, which the positions of A include
+      val sources = Map(
+        "a/A.scala" ->
+          """|object A {
+             |  @noinline def use(b: B): Boolean = b eq null
+             |  def main(args: Array[String]): Unit = println(use(B.make()))
+             |}""".stripMargin,
+        "b/B.scala" -> ""
+      )
+      NIRCompiler.withSourceDir(sources) { sourcesDir =>
+        def compileB(fields: String): Unit = {
+          IO.write(
+            sourcesDir.resolve("b").resolve("B.scala"),
+            s"""|class B { $fields }
+                |object B { def make(): B = new B }""".stripMargin
+          )
+          compiler.compile(sourcesDir)
+        }
+        val config = makeConfig(classesDir, "out3", "A", nativeConfig)
+          .withBaseDir(outDir.resolve("build"))
+        def irOfA(): String = generatedIR(config).find(_.contains("D3use")).get
+
+        compileB(fields)
+        buildAwait(config)
+        val before = irOfA()
+        compileB(changedFields)
+        buildAwait(config)
+        assertTrue("IR of A reused", before != irOfA())
+      }
+    }
+  }
+
+  // The size of B is in the dereferenceable attributes of A
+  @Test def classSizeChangeRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig.withOptimize(false),
+      fields = "val x: Long = 1L",
+      changedFields = "val x: Long = 1L; val y: Long = 2L"
+    )
+
+  // The fields of B are in the debug metadata of A
+  @Test def classFieldsChangeRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig
+        .withOptimize(false)
+        .withSourceLevelDebuggingConfig(_.enableAll),
+      fields = "val x: Long = 1L",
+      changedFields = "val y: Long = 1L"
+    )
+
+  // Aligned fields are ordered by their group, so are their debug offsets
+  @Test def alignedFieldsReorderRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig
+        .withOptimize(false)
+        .withSourceLevelDebuggingConfig(_.enableAll),
+      fields =
+        """|
+           |  @scala.scalanative.annotation.align(64, "a") var x: Long = 1L
+           |  @scala.scalanative.annotation.align(64, "b") var y: Long = 2L
+           |""".stripMargin,
+      changedFields =
+        """|
+           |  @scala.scalanative.annotation.align(64, "b") var x: Long = 1L
+           |  @scala.scalanative.annotation.align(64, "a") var y: Long = 2L
+           |""".stripMargin
+    )
+
   @Test def wholeProgramFactsRegenerateIR(): Unit =
     withNativeLibBuild { implicit in => (config, compiler) =>
       def withFramePointers(): Int =
-        IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
-          .count { p =>
-            new String(Files.readAllBytes(p))
-              .contains("\"frame-pointer\"=\"non-leaf\"")
-          }
+        generatedIR(config).count(_.contains("\"frame-pointer\"=\"non-leaf\""))
       buildAwait(config)
       assumeTrue(
         "frame pointers not kept on this target",
