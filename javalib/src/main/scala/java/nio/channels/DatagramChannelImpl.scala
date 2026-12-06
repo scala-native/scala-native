@@ -157,6 +157,9 @@ private[channels] final class DatagramChannelImpl private (
     } else locked(lock)(body)
   }
 
+  @inline private def arrayPtr(b: Array[Byte], off: Int, len: Int): Ptr[Byte] =
+    if (len == 0) null else b.asInstanceOf[ByteArray].at(off)
+
   /** Receives one datagram into `b(off until off + len)`, waiting at most
    *  `timeoutMillis` (0: no limit). A connected channel skips datagrams of
    *  other sources still queued from before the connect.
@@ -170,15 +173,13 @@ private[channels] final class DatagramChannelImpl private (
   ): NetDatagram.Received = socketOp(readLock, channelRules) {
     ensureBound()
     val deadline = Net.deadline(timeoutMillis)
-    val ptr =
-      if (len == 0) null.asInstanceOf[Ptr[Byte]]
-      else b.asInstanceOf[ByteArray].at(off)
+    val ptr = arrayPtr(b, off, len)
     var r: NetDatagram.Received = null
     while (r == null) {
       r = NetDatagram.receive(nfd, ptr, len, blocking = true, deadline)
       val peer = remoteAddr
       if (peer != null &&
-          !DatagramChannelImpl.sameEndpoint(
+          !InetSocketAddress.sameEndpoint(
             r.source.asInstanceOf[InetSocketAddress],
             peer
           ))
@@ -201,9 +202,7 @@ private[channels] final class DatagramChannelImpl private (
       if (target == null) null else NetDatagram.checkTarget(target, family)
     socketOp(writeLock, channelRules) {
       ensureBound()
-      val ptr =
-        if (len == 0) null.asInstanceOf[Ptr[Byte]]
-        else b.asInstanceOf[ByteArray].at(off)
+      val ptr = arrayPtr(b, off, len)
       val dest = if (to == null) null else withMulticastScope(to)
       NetDatagram.send(nfd, ptr, len, dest, family, blocking = true)
     }
@@ -295,7 +294,7 @@ private[channels] final class DatagramChannelImpl private (
       val peer = remoteAddr
       val to =
         if (peer == null) withMulticastScope(isa)
-        else if (DatagramChannelImpl.sameEndpoint(Net.connectTarget(isa), peer))
+        else if (InetSocketAddress.sameEndpoint(Net.connectTarget(isa), peer))
           null // to the peer, via send(2)
         else throw new AlreadyConnectedException()
       // Connected, an empty send is an empty write: nothing is sent.
@@ -634,14 +633,6 @@ private[channels] final class DatagramChannelImpl private (
 }
 
 private[channels] object DatagramChannelImpl {
-
-  /** The same address and port. InetAddress equality also compares host names,
-   *  which addresses from the kernel never have.
-   */
-  def sameEndpoint(a: InetSocketAddress, b: InetSocketAddress): Boolean =
-    a.getPort == b.getPort &&
-      java.util.Arrays
-        .equals(a.getAddress.getAddress(), b.getAddress.getAddress())
 
   def open(provider: SelectorProvider, family: Int): DatagramChannelImpl =
     new DatagramChannelImpl(

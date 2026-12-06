@@ -102,9 +102,7 @@ object NetDatagram {
         val err = errno
         if (err == EAGAIN || err == EWOULDBLOCK) {
           if (blocking) {
-            if (deadlineNanos != NoDeadline &&
-                System.nanoTime() - deadlineNanos >= 0)
-              throw new SocketTimeoutException("Receive timed out")
+            Net.checkDeadline(deadlineNanos, "Receive timed out")
             nfd.await(events, deadlineNanos)
           } else result = WouldBlock
         } else if (err != EINTR) throw ioException(err)
@@ -123,25 +121,16 @@ object NetDatagram {
   final class Received(var count: Int, var source: SocketAddress)
 
   /** Receives one datagram into `buf` (`len` may be 0: the datagram is then
-   *  consumed and dropped). `null` when non-blocking and none is queued.
-   */
-  def receive(
-      nfd: NetFd,
-      buf: Ptr[Byte],
-      len: Int,
-      blocking: Boolean
-  ): Received = receive(nfd, buf, len, blocking, NoDeadline)
-
-  /** [[receive]] that, in blocking mode, gives up with `SocketTimeoutException`
-   *  once `deadlineNanos` passes (see `Net.deadline`). The descriptor stays
-   *  usable.
+   *  consumed and dropped). `null` when non-blocking and none is queued. In
+   *  blocking mode it gives up with `SocketTimeoutException` once
+   *  `deadlineNanos` passes (see `Net.deadline`); the descriptor stays usable.
    */
   def receive(
       nfd: NetFd,
       buf: Ptr[Byte],
       len: Int,
       blocking: Boolean,
-      deadlineNanos: Long
+      deadlineNanos: Long = NoDeadline
   ): Received = {
     val out = new Received(0, null)
     nfd.acquire()
