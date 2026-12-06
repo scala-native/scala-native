@@ -1010,10 +1010,10 @@ class BoxHandler(LeafHandler):
 
 class UnsignedHandler(LeafHandler):
     '''scala.scalanative.unsigned.UInt and its siblings.'''
-    requires = (('underlyingValue', 'underlying'),)
+    requires = (('underlyingValue', 'underlying', 'rawSize'),)
 
     def summary(self, obj, depth):
-        field = obj.field('underlyingValue', 'underlying')
+        field = obj.field('underlyingValue', 'underlying', 'rawSize')
         if field is None:
             return obj.info.simple_name
         size = field.type.GetByteSize()

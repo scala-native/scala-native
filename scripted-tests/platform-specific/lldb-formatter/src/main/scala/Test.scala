@@ -1,5 +1,5 @@
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
+import java.util.concurrent.{ConcurrentHashMap, CountDownLatch, TimeUnit}
 import java.{util => ju}
 
 import scala.collection.mutable
@@ -23,6 +23,11 @@ class Dog(name: String, val breed: String) extends Animal(name, 4)
 // Fields whose static type says little about the object they refer to
 class Holder(val any: Any, val shape: Shape, val missing: String)
 
+// Keys that all land in one bucket of a hash trie
+final case class Colliding(id: Int) {
+  override def hashCode(): Int = 42
+}
+
 object Registry {
   var counter: Int = 42
   val label: String = "registry"
@@ -37,6 +42,7 @@ object Test {
     primitives(args.length)
     objects(args.length)
     collections(args.length)
+    handlers(args.length)
     outer(args.length)
     breakTarget(args.length)
     stepping(args.length)
@@ -265,6 +271,76 @@ object Test {
       builder
     )
     pause() // break: objects
+  }
+
+  // The classes the script has a summary of its own for that the other
+  // functions do not use: lldb_checks.py fails when one of them has no value
+  // anywhere in this program.
+  @noinline def handlers(n: Int): Unit = {
+    val boxedShort: Any = (300 + n).toShort
+    val boxedByte: Any = (7 + n).toByte
+    val boxedFloat: Any = 2.5f + n
+    val ubyte = (200 + n).toUByte
+    val ushort = (60000 + n).toUShort
+    val ulong = (-1L - n).toULong
+    val usize = (5 + n).toUSize
+    val unitHolder = new Holder((), null, null)
+    val intPair = (1 + n, 2)
+    val wide = (1 + n, "b", 'c', 4.0, 5L)
+    val exclusive = 0 until (10 + n)
+    val stepped = 1 to (9 + n) by 2
+    val deepVector = (1 to 2000).toVector
+    val emptySet = Set.empty[Int]
+    val arraySeq = mutable.ArraySeq(1 + n, 2, 3)
+    val indexed = Array("x", "y").toIndexedSeq
+    val wrapped = Predef.wrapRefArray(Array("p", "q"))
+    val concurrent = new ConcurrentHashMap[String, Integer]()
+    concurrent.put("c", 3)
+    val scalaBuilder = new mutable.StringBuilder("xyz")
+    val thread = Thread.currentThread()
+    val enumValue = TimeUnit.SECONDS
+    val collidingMap = (1 to 5).map(i => Colliding(i) -> i).toMap
+    val collidingSet = (1 to 5).map(i => Colliding(i)).toSet
+    val bools = Array(n == 0, n != 0)
+    val chars = Array('a', '\n', '\'')
+    val shorts = Array[Short](1, 2)
+    val longs = Array(1L + n, 2L)
+    val floats = Array(0.1f + n, 1.0f)
+    val doubles = Array(Double.NaN, Double.PositiveInfinity, -0.5 - n)
+    val longString = "ab" * 1000
+    sink(
+      boxedShort,
+      boxedByte,
+      boxedFloat,
+      ubyte,
+      ushort,
+      ulong,
+      usize,
+      unitHolder,
+      intPair,
+      wide,
+      exclusive,
+      stepped,
+      deepVector,
+      emptySet,
+      arraySeq,
+      indexed,
+      wrapped,
+      concurrent,
+      scalaBuilder,
+      thread,
+      enumValue,
+      collidingMap,
+      collidingSet,
+      bools,
+      chars,
+      shorts,
+      longs,
+      floats,
+      doubles,
+      longString
+    )
+    pause() // break: handlers
   }
 
   @noinline def collections(n: Int): Unit = {

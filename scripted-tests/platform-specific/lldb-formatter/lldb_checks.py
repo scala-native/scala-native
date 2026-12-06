@@ -8,6 +8,8 @@
 # list of failed checks.
 
 import os
+import re
+import sys
 import traceback
 
 import lldb
@@ -275,6 +277,52 @@ def check_collections(c):
         c.expect_child_count('mset', 2)
 
 
+def check_handlers(c):
+    c.expect('boxedShort', '300')
+    c.expect('boxedByte', '7')
+    c.expect('boxedFloat', '2.5')
+    c.expect('ubyte', '200')
+    c.expect('ushort', '60000')
+    c.expect('ulong', '18446744073709551615')
+    c.expect('usize', '5')
+    c.expect('unitHolder', 'Holder(any = (), shape = null, missing = null)')
+    # Specialized: the values are in fields of their own
+    c.expect('intPair', '(1, 2)')
+    c.expect_children('intPair', [('_1', '1'), ('_2', '2')])
+    c.expect('wide', '(1, "b", \'c\', 4.0, 5)')
+    c.expect('exclusive', 'Range(0 until 10)')
+    c.expect('stepped', 'Range(1 to 9 by 2)')
+    c.expect('concurrent', 'ConcurrentHashMap("c" -> 3)')
+    c.expect_children('concurrent', [('["c"]', '3')])
+    c.expect('scalaBuilder', 'StringBuilder("xyz")')
+    c.expect('thread', 'Thread("main", #0)')
+    c.expect('enumValue', 'SECONDS')
+    c.expect('bools', 'Array(true, false)')
+    c.expect('chars', "Array('a', '\\n', '\\'')")
+    c.expect('shorts', 'Array(1, 2)')
+    c.expect('longs', 'Array(1, 2)')
+    c.expect('floats', 'Array(0.1, 1.0)')
+    c.expect('doubles', 'Array(NaN, Infinity, -0.5)')
+    # Cut where a summary would get too long
+    c.expect_contains('longString', 'abab..."')
+    if MODERN_COLLECTIONS:
+        c.expect('arraySeq', 'ArraySeq(1, 2, 3)')
+        c.expect_children('arraySeq', [('[0]', '1'), ('[1]', '2'), ('[2]', '3')])
+        c.expect('indexed', 'ArraySeq("x", "y")')
+        c.expect('wrapped', 'ArraySeq("p", "q")')
+        c.expect('emptySet', 'Set()')
+        # Too deep a tree to walk for a summary
+        c.expect('deepVector', 'Vector(2000 elements)')
+        # Hash collisions: the entries of a bucket are in a list of their own
+        c.expect_contains('collidingMap', 'HashMap(Colliding(')
+        c.expect_children('collidingMap',
+                          [('[Colliding(%d)]' % i, '%d' % i) for i in range(1, 6)], ordered=False)
+        c.expect_contains('collidingSet', 'HashSet(Colliding(')
+        c.expect_child_count('collidingSet', 5)
+    else:
+        c.expect('wrapped', 'WrappedArray("p", "q")')
+
+
 def breakpoint_id(output):
     '''The breakpoint a command reported as `Breakpoint <id>: ...`.'''
     for line in (output or '').splitlines():
@@ -446,6 +494,7 @@ CHECKS = [
     ('objects', check_print_objects),
     ('collections', check_collections),
     ('collections', check_print_collections),
+    ('handlers', check_handlers),
     ('frames', check_frames),
     ('stepping', check_stepping),
     ('exceptions', check_exceptions),
@@ -455,6 +504,40 @@ CHECKS = [
     ('deadlock', check_deadlock),
     ('virtual', check_virtual),
 ]
+
+
+def formatter_modules():
+    '''The script under test: it is loaded under the name of its file, or of
+    the program when LLDB took it from the debug symbols.'''
+    return [module for module in list(sys.modules.values())
+            if hasattr(module, '_HANDLERS') and hasattr(module, '_runtimes')]
+
+
+def unchecked_handlers():
+    '''The classes the script has a summary of its own for that no value
+    shown by the checks is an instance of.
+
+    A summary reads the fields of a class of the runtime or of the libraries.
+    When such a class changes, its instances fall back to the summary of a
+    plain object: the checks tell, but only for the classes they show.
+    '''
+    def family(name):
+        # Tuple1 to Tuple22, Map1 to Map4, Set1 to Set4 share a summary
+        return re.sub(r'[0-9]+$', '#', name)
+
+    expected, used = set(), set()
+    for module in formatter_modules():
+        expected.update(family(name) for name in module._HANDLERS)
+        # What the script learned about each class it met in the program
+        for runtime in module._runtimes.values():
+            for info in runtime.classes.values():
+                for name in info.ancestors:
+                    if module._HANDLERS.get(name) is info.handler:
+                        used.add(family(name))
+                        break
+    # Only in the collections of Scala 2.12
+    expected.discard('scala.collection.mutable.WrappedArray')
+    return sorted(expected - used)
 
 
 class Harness(object):
@@ -480,6 +563,8 @@ class Harness(object):
 def run_checks(debugger):
     harness = Harness(debugger)
     failures = harness.failures
+    if not formatter_modules():
+        return 0, ['ScalaNativeLLDBFormatter.py is not loaded']
     target = debugger.GetSelectedTarget()
     if not target.IsValid():
         return 0, ['no target']
@@ -531,6 +616,13 @@ def run_checks(debugger):
     for name in harness.expected:
         if name not in harness.visited:
             failures.append('%s: breakpoint was not reached' % name)
+    # The collections of Scala 2.12 are not known to the script
+    if MODERN_COLLECTIONS and not failures:
+        missing = unchecked_handlers()
+        if missing:
+            failures.append(
+                'no value in Test.scala is an instance of: %s. Add one, and a check of '
+                'what is shown for it' % ', '.join(missing))
     if process.GetState() == lldb.eStateExited and process.GetExitStatus() != 0:
         failures.append('the program exited with status %d' % process.GetExitStatus())
     return harness.passed, failures
