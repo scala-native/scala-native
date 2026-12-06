@@ -1,0 +1,499 @@
+package org.scalanative.testsuite.javalib.net
+
+import java.io.{FileDescriptor, IOException}
+import java.net._
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+
+import org.junit.Assert._
+import org.junit.Assume._
+import org.junit.{BeforeClass, Test}
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
+
+/* DatagramSocket as the Java SE javadoc specifies it: timeouts, close from
+ * another thread, connect/disconnect, packet addressing, the state kept after
+ * close, and sockets over a user DatagramSocketImpl.
+ */
+object DatagramSocketBehaviourTest {
+  final val Bound = 20000L
+  final val SettleMillis = 200L
+
+  @BeforeClass def checkRuntime(): Unit =
+    assumeFalse(
+      "Windows keeps the legacy datagram implementation",
+      Platform.executingInScalaNative && Platform.isWindows
+    )
+
+  def loopback: InetAddress = InetAddress.getLoopbackAddress()
+
+  def bound(): DatagramSocket =
+    new DatagramSocket(new InetSocketAddress(loopback, 0))
+
+  def withSockets[T](n: Int)(body: Array[DatagramSocket] => T): T = {
+    val ss = Array.fill(n)(bound())
+    try {
+      ss.foreach(_.setSoTimeout(Bound.toInt))
+      body(ss)
+    } finally ss.foreach(_.close())
+  }
+
+  def packet(s: String, to: SocketAddress): DatagramPacket = {
+    val b = s.getBytes("UTF-8")
+    val p = new DatagramPacket(b, b.length)
+    if (to != null) p.setSocketAddress(to)
+    p
+  }
+
+  def receiveString(ds: DatagramSocket, size: Int = 64): String = {
+    val p = new DatagramPacket(new Array[Byte](size), size)
+    ds.receive(p)
+    new String(p.getData(), p.getOffset(), p.getLength(), "UTF-8")
+  }
+
+  /** Runs `op` on a new platform thread. */
+  final class Outcome(op: => Any) {
+    @volatile var failure: Throwable = _
+    @volatile var result: Any = _
+    val started = new CountDownLatch(1)
+    val thread: Thread = new Thread(() => {
+      started.countDown()
+      try result = op
+      catch { case e: Throwable => failure = e }
+    })
+    thread.setDaemon(true)
+    thread.start()
+
+    def finish(): Unit = {
+      thread.join(Bound)
+      assertFalse("still blocked", thread.isAlive())
+    }
+
+    def assertFailed(cls: Class[_]): Unit = {
+      finish()
+      assertNotNull(s"returned $result", failure)
+      if (!cls.isInstance(failure))
+        throw new AssertionError(
+          s"expected ${cls.getName}, got $failure",
+          failure
+        )
+    }
+  }
+
+  /** A DatagramSocketImpl that only records what it was asked to do. */
+  class RecordingImpl extends DatagramSocketImpl {
+    val calls = new java.util.ArrayList[String]()
+    private def log(s: String): Unit = calls.synchronized(calls.add(s))
+    def called(s: String): Boolean = calls.synchronized(calls.contains(s))
+
+    protected def create(): Unit = log("create")
+    protected def bind(lport: Int, laddr: InetAddress): Unit = {
+      log("bind")
+      localPort = if (lport == 0) 40000 else lport
+    }
+    protected def send(p: DatagramPacket): Unit = log("send")
+    protected def peek(i: InetAddress): Int = 0
+    protected def peekData(p: DatagramPacket): Int = 0
+    protected def receive(p: DatagramPacket): Unit = {
+      log("receive")
+      val msg = "impl".getBytes("UTF-8")
+      System.arraycopy(msg, 0, p.getData(), p.getOffset(), msg.length)
+      p.setLength(msg.length)
+      p.setAddress(InetAddress.getLoopbackAddress())
+      p.setPort(4242)
+    }
+    protected def setTimeToLive(ttl: Int): Unit = log(s"ttl=$ttl")
+    protected def getTimeToLive(): Int = 7
+    // Abstract in JDK 25, gone in Java SE 27.
+    protected def setTTL(ttl: Byte): Unit = ()
+    protected def getTTL(): Byte = 7
+    protected def join(inetaddr: InetAddress): Unit = log("join")
+    protected def leave(inetaddr: InetAddress): Unit = log("leave")
+    protected def joinGroup(m: SocketAddress, ni: NetworkInterface): Unit =
+      log("joinGroup")
+    protected def leaveGroup(m: SocketAddress, ni: NetworkInterface): Unit =
+      log("leaveGroup")
+    protected def close(): Unit = log("close")
+    def setOption(optID: Int, value: Object): Unit = log(s"setOption=$optID")
+    def getOption(optID: Int): Object = optID match {
+      case SocketOptions.SO_TIMEOUT => Integer.valueOf(0)
+      case SocketOptions.SO_RCVBUF  => Integer.valueOf(1234)
+      case _                        => null
+    }
+    def localPortField: Int = localPort
+    def fdField: FileDescriptor = fd
+  }
+
+  class ImplSocket(impl: DatagramSocketImpl) extends DatagramSocket(impl)
+}
+
+class DatagramSocketBehaviourTest {
+  import DatagramSocketBehaviourTest._
+
+  // ---------------------------------------------------------------------------
+  // Timeouts and close
+
+  @Test def receiveTimeoutKeepsSocketValid(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    a.setSoTimeout(100)
+    assertEquals(100, a.getSoTimeout())
+    val start = System.nanoTime()
+    assertThrows(
+      classOf[SocketTimeoutException],
+      a.receive(new DatagramPacket(new Array[Byte](8), 8))
+    )
+    assertTrue(
+      "timed out early",
+      System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(90)
+    )
+    assertFalse(a.isClosed())
+    a.setSoTimeout(Bound.toInt)
+    b.send(packet("after", a.getLocalSocketAddress()))
+    assertEquals("after", receiveString(a))
+  }
+
+  @Test def negativeTimeoutIsRejected(): Unit = withSockets(1) { ss =>
+    assertThrows(classOf[IllegalArgumentException], ss(0).setSoTimeout(-1))
+  }
+
+  @Test def closeReleasesBlockedReceiver(): Unit = withSockets(1) { ss =>
+    val ds = ss(0)
+    ds.setSoTimeout(0)
+    val r = new Outcome(ds.receive(new DatagramPacket(new Array[Byte](8), 8)))
+    r.started.await()
+    Thread.sleep(SettleMillis)
+    ds.close()
+    r.assertFailed(classOf[SocketException])
+  }
+
+  @Test def platformInterruptDoesNotDisturbReceive(): Unit =
+    withSockets(2) { ss =>
+      val Array(a, b) = ss
+      val r = new Outcome(receiveString(a))
+      r.started.await()
+      Thread.sleep(SettleMillis)
+      r.thread.interrupt()
+      Thread.sleep(SettleMillis)
+      assertTrue("receive returned after interrupt", r.thread.isAlive())
+      assertFalse(a.isClosed())
+      b.send(packet("still", a.getLocalSocketAddress()))
+      r.finish()
+      assertNull(r.failure)
+      assertEquals("still", r.result)
+    }
+
+  @Test def closedSocketState(): Unit = {
+    val a = bound()
+    val b = bound()
+    try {
+      a.connect(b.getLocalSocketAddress())
+      val port = a.getLocalPort()
+      assertTrue(port > 0)
+      a.close()
+      assertTrue(a.isClosed())
+      assertTrue("isBound kept", a.isBound())
+      assertTrue("isConnected kept", a.isConnected())
+      assertEquals(loopback, a.getInetAddress())
+      assertEquals(b.getLocalPort(), a.getPort())
+      assertEquals(b.getLocalSocketAddress(), a.getRemoteSocketAddress())
+      assertNull(a.getLocalAddress())
+      assertEquals(-1, a.getLocalPort())
+      assertNull(a.getLocalSocketAddress())
+      a.close() // idempotent
+      assertThrows(
+        classOf[SocketException],
+        a.send(packet("x", b.getLocalSocketAddress()))
+      )
+      assertThrows(
+        classOf[SocketException],
+        a.receive(new DatagramPacket(new Array[Byte](1), 1))
+      )
+      assertThrows(classOf[SocketException], a.getSoTimeout())
+      assertThrows(classOf[SocketException], a.setSoTimeout(1))
+      assertThrows(classOf[SocketException], a.getReceiveBufferSize())
+      // "if the socket is closed": an IOException (JDK 25 throws
+      // ClosedChannelException here).
+      assertThrows(
+        classOf[IOException],
+        a.getOption(StandardSocketOptions.SO_SNDBUF)
+      )
+      assertThrows(classOf[SocketException], a.bind(null))
+    } finally b.close()
+  }
+
+  @Test def unboundSocketState(): Unit = {
+    val ds = new DatagramSocket(null: SocketAddress)
+    try {
+      assertFalse(ds.isBound())
+      assertEquals(0, ds.getLocalPort())
+      assertNull(ds.getLocalSocketAddress())
+      assertTrue(ds.getLocalAddress().isAnyLocalAddress())
+      assertNull(ds.getChannel())
+      ds.bind(new InetSocketAddress(loopback, 0))
+      assertTrue(ds.isBound())
+      assertThrows(classOf[SocketException], ds.bind(null))
+    } finally ds.close()
+  }
+
+  @Test def sendBindsImplicitly(): Unit = withSockets(1) { ss =>
+    val ds = new DatagramSocket(null: SocketAddress)
+    try {
+      ds.send(packet("implicit", ss(0).getLocalSocketAddress()))
+      assertTrue(ds.isBound())
+      assertTrue(ds.getLocalPort() > 0)
+      assertEquals("implicit", receiveString(ss(0)))
+    } finally ds.close()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Packets and addressing
+
+  @Test def packetSourceAndLength(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    b.send(packet("hello", a.getLocalSocketAddress()))
+    val buf = new Array[Byte](16)
+    val p = new DatagramPacket(buf, 2, 10)
+    a.receive(p)
+    assertEquals(5, p.getLength())
+    assertEquals(2, p.getOffset())
+    assertEquals("hello", new String(buf, 2, 5, "UTF-8"))
+    assertEquals(b.getLocalSocketAddress(), p.getSocketAddress())
+  }
+
+  @Test def longDatagramIsTruncated(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    b.send(packet("0123456789", a.getLocalSocketAddress()))
+    b.send(packet("next", a.getLocalSocketAddress()))
+    val p = new DatagramPacket(new Array[Byte](4), 4)
+    a.receive(p)
+    assertEquals(4, p.getLength())
+    assertEquals("0123", new String(p.getData(), 0, 4, "UTF-8"))
+    // The rest of the long datagram is discarded.
+    assertEquals("next", receiveString(a))
+  }
+
+  @Test def reusedPacketKeepsItsRoom(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    b.send(packet("abc", a.getLocalSocketAddress()))
+    b.send(packet("abcdefgh", a.getLocalSocketAddress()))
+    val p = new DatagramPacket(new Array[Byte](10), 10)
+    a.receive(p)
+    assertEquals(3, p.getLength())
+    a.receive(p)
+    assertEquals(8, p.getLength())
+    assertEquals("abcdefgh", new String(p.getData(), 0, 8, "UTF-8"))
+  }
+
+  @Test def setDataWithOffset(): Unit = {
+    val p = new DatagramPacket(new Array[Byte](2), 2)
+    val big = new Array[Byte](16)
+    p.setData(big, 4, 8)
+    assertSame(big, p.getData())
+    assertEquals(4, p.getOffset())
+    assertEquals(8, p.getLength())
+    assertThrows(classOf[IllegalArgumentException], p.setData(big, 10, 8))
+    assertThrows(classOf[NullPointerException], p.setData(null, 0, 0))
+  }
+
+  @Test def emptyDatagram(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    b.send(new DatagramPacket(new Array[Byte](0), 0, a.getLocalSocketAddress()))
+    val p = new DatagramPacket(new Array[Byte](8), 8)
+    a.receive(p)
+    assertEquals(0, p.getLength())
+    assertEquals(b.getLocalSocketAddress(), p.getSocketAddress())
+  }
+
+  @Test def unconnectedSendNeedsAddress(): Unit = withSockets(1) { ss =>
+    val p = new DatagramPacket(new Array[Byte](1), 1)
+    assertThrows(classOf[IllegalArgumentException], ss(0).send(p))
+  }
+
+  @Test def connectedSendAndReceive(): Unit = withSockets(3) { ss =>
+    val Array(a, b, c) = ss
+    a.connect(b.getLocalSocketAddress())
+    assertTrue(a.isConnected())
+    assertEquals(b.getLocalSocketAddress(), a.getRemoteSocketAddress())
+    assertEquals(b.getLocalAddress(), a.getInetAddress())
+    assertEquals(b.getLocalPort(), a.getPort())
+
+    // A packet without an address goes to the peer.
+    a.send(packet("to-peer", null))
+    assertEquals("to-peer", receiveString(b))
+    // The peer's own address is accepted.
+    a.send(packet("again", b.getLocalSocketAddress()))
+    assertEquals("again", receiveString(b))
+    // Another address is not.
+    assertThrows(
+      classOf[IllegalArgumentException],
+      a.send(packet("x", c.getLocalSocketAddress()))
+    )
+
+    // Only the peer's datagrams are received.
+    c.send(packet("stranger", a.getLocalSocketAddress()))
+    b.send(packet("friend", a.getLocalSocketAddress()))
+    val p = new DatagramPacket(new Array[Byte](16), 16)
+    a.receive(p)
+    assertEquals("friend", new String(p.getData(), 0, p.getLength(), "UTF-8"))
+    assertEquals(b.getLocalSocketAddress(), p.getSocketAddress())
+
+    a.disconnect()
+    assertFalse(a.isConnected())
+    assertNull(a.getInetAddress())
+    assertEquals(-1, a.getPort())
+    assertNull(a.getRemoteSocketAddress())
+    assertTrue("port kept after disconnect", a.getLocalPort() > 0)
+    c.send(packet("open", a.getLocalSocketAddress()))
+    assertEquals("open", receiveString(a))
+  }
+
+  @Test def connectedToNamedAddress(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    // The same peer under a host name: equality must not depend on it.
+    val named = new InetSocketAddress(
+      InetAddress.getByAddress("peer", Array[Byte](127, 0, 0, 1)),
+      b.getLocalPort()
+    )
+    a.connect(named)
+    b.send(packet("named", a.getLocalSocketAddress()))
+    assertEquals("named", receiveString(a))
+    a.send(packet("hostless", b.getLocalSocketAddress()))
+    assertEquals("hostless", receiveString(b))
+    val ch = java.nio.channels.DatagramChannel.open()
+    try {
+      ch.bind(new InetSocketAddress(loopback, 0))
+      ch.connect(named)
+      b.send(packet("chan", ch.getLocalAddress()))
+      ch.socket().setSoTimeout(Bound.toInt)
+      ch.socket().receive(new DatagramPacket(new Array[Byte](16), 16))
+      ch.send(
+        java.nio.ByteBuffer.wrap("ch".getBytes("UTF-8")),
+        b.getLocalSocketAddress()
+      )
+      assertEquals("ch", receiveString(b))
+    } finally ch.close()
+  }
+
+  @Test def connectArguments(): Unit = withSockets(1) { ss =>
+    val ds = ss(0)
+    assertThrows(
+      classOf[IllegalArgumentException],
+      ds.connect(null: SocketAddress)
+    )
+    assertThrows(
+      classOf[SocketException],
+      ds.connect(InetSocketAddress.createUnresolved("localhost", 8080))
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      ds.connect(null: InetAddress, 1)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      ds.connect(loopback, -1)
+    )
+    assertFalse(ds.isConnected())
+  }
+
+  @Test def connectBindsImplicitly(): Unit = withSockets(1) { ss =>
+    val ds = new DatagramSocket(null: SocketAddress)
+    try {
+      ds.connect(ss(0).getLocalSocketAddress())
+      assertTrue(ds.isBound())
+      assertTrue(ds.getLocalPort() > 0)
+      assertEquals(loopback, ds.getLocalAddress())
+    } finally ds.close()
+  }
+
+  @Test def disconnectWhenClosedOrUnconnected(): Unit = {
+    val ds = bound()
+    ds.disconnect() // not connected: no-op
+    ds.close()
+    ds.disconnect() // closed: no-op
+  }
+
+  // ---------------------------------------------------------------------------
+  // Options
+
+  @Test def bufferAndTrafficOptions(): Unit = withSockets(1) { ss =>
+    val ds = ss(0)
+    ds.setReceiveBufferSize(32768)
+    assertTrue(ds.getReceiveBufferSize() >= 32768 / 2)
+    ds.setSendBufferSize(16384)
+    assertTrue(ds.getSendBufferSize() >= 16384 / 2)
+    assertThrows(classOf[IllegalArgumentException], ds.setSendBufferSize(0))
+    assertThrows(classOf[IllegalArgumentException], ds.setReceiveBufferSize(-1))
+    ds.setBroadcast(true)
+    assertTrue(ds.getBroadcast())
+    ds.setBroadcast(false)
+    assertFalse(ds.getBroadcast())
+    ds.setReuseAddress(true)
+    assertTrue(ds.getReuseAddress())
+    assertThrows(classOf[IllegalArgumentException], ds.setTrafficClass(256))
+    ds.setTrafficClass(0x10)
+    // The traffic class is a hint: it may read back differently.
+    ds.getTrafficClass()
+  }
+
+  @Test def multicastOptionsOnDatagramSocket(): Unit = withSockets(1) { ss =>
+    val ds = ss(0)
+    ds.setOption(StandardSocketOptions.IP_MULTICAST_TTL, Integer.valueOf(9))
+    assertEquals(
+      9,
+      ds.getOption(StandardSocketOptions.IP_MULTICAST_TTL).intValue
+    )
+    ds.setOption(
+      StandardSocketOptions.IP_MULTICAST_LOOP,
+      java.lang.Boolean.FALSE
+    )
+    assertFalse(
+      ds.getOption(StandardSocketOptions.IP_MULTICAST_LOOP).booleanValue()
+    )
+    val opts = ds.supportedOptions()
+    assertTrue(opts.contains(StandardSocketOptions.SO_SNDBUF))
+    assertTrue(opts.contains(StandardSocketOptions.IP_MULTICAST_IF))
+    assertFalse(opts.contains(StandardSocketOptions.TCP_NODELAY))
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      ds.setOption(StandardSocketOptions.TCP_NODELAY, java.lang.Boolean.TRUE)
+    )
+  }
+
+  // ---------------------------------------------------------------------------
+  // DatagramSocket(DatagramSocketImpl)
+
+  @Test def userImplIsUsed(): Unit = {
+    val impl = new RecordingImpl
+    val ds = new ImplSocket(impl)
+    try {
+      assertFalse(ds.isBound())
+      assertNull(ds.getChannel())
+      ds.bind(new InetSocketAddress(loopback, 0))
+      assertTrue(impl.called("create"))
+      assertTrue(impl.called("bind"))
+      assertEquals(40000, ds.getLocalPort())
+      ds.send(packet("x", new InetSocketAddress(loopback, 9)))
+      assertTrue(impl.called("send"))
+      val p = new DatagramPacket(new Array[Byte](8), 8)
+      ds.receive(p)
+      assertTrue(impl.called("receive"))
+      assertEquals("impl", new String(p.getData(), 0, p.getLength(), "UTF-8"))
+      assertEquals(1234, ds.getReceiveBufferSize())
+    } finally ds.close()
+    assertTrue(impl.called("close"))
+    assertTrue(ds.isClosed())
+  }
+
+  @Test def userImplWithoutConnect(): Unit = {
+    val impl = new RecordingImpl
+    val ds = new ImplSocket(impl)
+    try {
+      ds.bind(new InetSocketAddress(loopback, 0))
+      // DatagramSocketImpl.connect's default throws SocketException.
+      assertThrows(
+        classOf[SocketException],
+        ds.connect(new InetSocketAddress(loopback, 9))
+      )
+    } finally ds.close()
+  }
+}

@@ -31,7 +31,9 @@ final class Inet6Address private (
 
   override def equals(that: Any): Boolean = that match {
     case that: Inet6Address =>
-      (that != null) && (this.hashCode() == that.hashCode())
+      // Equal hash codes alone are not enough: distinct addresses collide.
+      ju.Arrays.equals(this.rawAddress, that.rawAddress) &&
+        this.hashCode() == that.hashCode()
     case _ => false
   }
 

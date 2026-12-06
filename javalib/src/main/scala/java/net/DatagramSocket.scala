@@ -1,442 +1,163 @@
 package java.net
 
-import java.io.Closeable
-import java.nio.channels.DatagramChannel
-import java.{util => ju}
+import java.io.{Closeable, IOException}
+import java.nio.channels.{DatagramChannel, DatagramSocketAdapters}
+import java.util.{Objects, Set => JSet}
 
-class DatagramSocket protected (
-    private[net] var impl: DatagramSocketImpl,
-    private[net] var localPort: Int,
-    private[net] var localAddr: InetAddress,
-    shouldStartup: Boolean
-) extends Closeable {
-  import DatagramSocket._
+import scala.scalanative.meta.LinktimeInfo.isWindows
 
-  private[net] var connectState: Int = ST_NOT_CONNECTED
-  private[net] var connectedAddress: InetAddress = _
-  private[net] var connectedPort: Int = -1
+/* A datagram socket is a front for a delegate that does the work:
+ *   - on POSIX, the system default is a socket of a private DatagramChannel
+ *     (java.nio.channels.DatagramSocketAdapter) with java.net rules for
+ *     interrupts;
+ *   - a socket over a DatagramSocketImpl (ImplDatagramSocket): the factory's,
+ *     a user's through the protected constructor, or the legacy impl on
+ *     Windows.
+ * DatagramChannel.socket() returns an adapter directly. Delegates are
+ * DatagramSocket subclasses that override every public method, so they have
+ * no delegate of their own.
+ */
+class DatagramSocket private[java] (private[java] val delegate: DatagramSocket)
+    extends Closeable {
 
-  private[net] var created = false
-  private[net] var bound = false
-  private[net] var closed = false
+  def this() = this(DatagramSocket.open(new InetSocketAddress(0), false))
 
-  private var explicitFilter = false
-  private var bytesLeftToFilter = 0
+  protected def this(impl: DatagramSocketImpl) =
+    this(new ImplDatagramSocket(Objects.requireNonNull(impl)))
 
-  if (shouldStartup) {
-    this.startup()
-  }
-
-  def this() =
-    this(
-      AbstractPlainDatagramSocketImpl(),
-      0,
-      SocketHelpers.getWildcardAddress(),
-      true
-    )
-  protected[net] def this(impl: DatagramSocketImpl) =
-    this(impl, 0, null, false)
-
-  def this(bindaddr: SocketAddress) = {
-    this(
-      AbstractPlainDatagramSocketImpl(),
-      0,
-      SocketHelpers.getWildcardAddress(),
-      false
-    )
-    if (bindaddr != null) {
-      this.bind(bindaddr)
-    }
-  }
+  def this(bindaddr: SocketAddress) =
+    this(DatagramSocket.open(bindaddr, false))
 
   def this(port: Int) =
-    this(
-      AbstractPlainDatagramSocketImpl(),
-      port,
-      SocketHelpers.getWildcardAddress(),
-      true
-    )
+    this(DatagramSocket.open(DatagramSocket.wildcard(port), false))
 
   def this(port: Int, laddr: InetAddress) =
-    this(AbstractPlainDatagramSocketImpl(), port, laddr, true)
+    this(
+      DatagramSocket.open(
+        new InetSocketAddress(laddr, Socket.checkPort(port)),
+        false
+      )
+    )
 
-  private def create(): Unit = {
-    impl.create()
-    created = true
-  }
+  def bind(addr: SocketAddress): Unit = delegate.bind(addr)
 
-  private def startup() = {
-    this.create()
-    try {
-      this.bind(new InetSocketAddress(localAddr, localPort))
-      bound = true
-    } catch {
-      case e: Exception =>
-        this.close()
-        throw e
-    }
-  }
+  def connect(address: InetAddress, port: Int): Unit =
+    delegate.connect(address, port)
 
-  private def checkClosedAndCreate(): Unit = {
-    if (closed)
-      throw new SocketException("Socket is closed")
+  def connect(addr: SocketAddress): Unit = delegate.connect(addr)
 
-    if (!created)
-      this.create()
-  }
+  def disconnect(): Unit = delegate.disconnect()
 
-  def bind(addr: SocketAddress): Unit = {
-    if (isBound()) {
-      throw new SocketException("already bound")
-    }
+  def isBound(): Boolean = delegate.isBound()
 
-    val insAddr = addr match {
-      case null =>
-        new InetSocketAddress(SocketHelpers.getWildcardAddressForBind(), 0)
-      case insAddr: InetSocketAddress =>
-        insAddr
-      case _ =>
-        throw new IllegalArgumentException(
-          "Endpoint is of unsupported SocketAddress subclass"
-        )
-    }
+  def isConnected(): Boolean = delegate.isConnected()
 
-    if (insAddr.isUnresolved)
-      throw new SocketException("Unresolved address")
+  def getInetAddress(): InetAddress = delegate.getInetAddress()
 
-    checkClosedAndCreate()
+  def getPort(): Int = delegate.getPort()
 
-    impl.bind(insAddr.getPort, insAddr.getAddress)
-    this.localAddr = insAddr.getAddress
-    this.localPort = impl.localport
-    bound = true
-  }
+  def getRemoteSocketAddress(): SocketAddress =
+    delegate.getRemoteSocketAddress()
 
-  private[net] def checkAddress(addr: InetAddress, op: String) = addr match {
-    case null =>
-      throw new IllegalArgumentException(op + ": null address")
-    case _: Inet4Address | _: Inet6Address =>
-      ()
-    case _ =>
-      throw new IllegalArgumentException(op + ": invalid address type")
-  }
+  def getLocalSocketAddress(): SocketAddress = delegate.getLocalSocketAddress()
 
-  def connect(address: InetAddress, port: Int): Unit = {
-    checkAddress(address, "connect")
-    impl.connect(address, port)
+  def send(p: DatagramPacket): Unit = delegate.send(p)
 
-    connectState = ST_CONNECTED
-    connectedAddress = address
-    connectedPort = port
+  def receive(p: DatagramPacket): Unit = delegate.receive(p)
 
-    // Do we need to filter some packets?
-    val avail = impl.dataAvailable()
-    if (avail == -1) {
-      throw new SocketException();
-    }
-    explicitFilter = avail > 0;
-    if (explicitFilter) {
-      bytesLeftToFilter = getReceiveBufferSize();
-    }
-  }
+  def getLocalAddress(): InetAddress = delegate.getLocalAddress()
 
-  def connect(address: SocketAddress): Unit = {
-    if (address == null)
-      throw new IllegalArgumentException("Address can't be null")
+  def getLocalPort(): Int = delegate.getLocalPort()
 
-    val inetAddr = address match {
-      case inetAddr: InetSocketAddress => inetAddr
-      case _ => throw new IllegalArgumentException("Unsupported address type")
-    }
+  def setSoTimeout(timeout: Int): Unit = delegate.setSoTimeout(timeout)
 
-    if (inetAddr.isUnresolved)
-      throw new SocketException("Unresolved address")
+  def getSoTimeout(): Int = delegate.getSoTimeout()
 
-    connect(inetAddr.getAddress, inetAddr.getPort)
-  }
+  def setSendBufferSize(size: Int): Unit = delegate.setSendBufferSize(size)
 
-  def disconnect(): Unit = {
-    if (!isClosed()) {
-      impl.disconnect()
-      connectState = ST_NOT_CONNECTED
-      connectedAddress = null
-      connectedPort = -1
-      explicitFilter = false
-      bytesLeftToFilter = 0
-    }
-  }
+  def getSendBufferSize(): Int = delegate.getSendBufferSize()
 
-  def isBound(): Boolean = bound
+  def setReceiveBufferSize(size: Int): Unit =
+    delegate.setReceiveBufferSize(size)
 
-  def isConnected(): Boolean = connectState != ST_NOT_CONNECTED
+  def getReceiveBufferSize(): Int = delegate.getReceiveBufferSize()
 
-  def getInetAddress(): InetAddress = connectedAddress
+  def setReuseAddress(on: Boolean): Unit = delegate.setReuseAddress(on)
 
-  def getPort(): Int = connectedPort
+  def getReuseAddress(): Boolean = delegate.getReuseAddress()
 
-  def getRemoteSocketAddress(): SocketAddress = {
-    if (!isConnected()) null
-    else new InetSocketAddress(connectedAddress, connectedPort)
-  }
+  def setBroadcast(on: Boolean): Unit = delegate.setBroadcast(on)
 
-  def getLocalSocketAddress(): SocketAddress = {
-    if (isClosed()) null
-    else if (!bound) null
-    else new InetSocketAddress(localAddr, localPort)
-  }
+  def getBroadcast(): Boolean = delegate.getBroadcast()
 
-  def send(p: DatagramPacket): Unit = {
-    if (isClosed())
-      throw new SocketException("Socket is closed")
+  def setTrafficClass(tc: Int): Unit = delegate.setTrafficClass(tc)
 
-    checkAddress(p.getAddress(), "send")
+  def getTrafficClass(): Int = delegate.getTrafficClass()
 
-    if (connectState == ST_NOT_CONNECTED) {
-      // TODO security manager ?
-    } else {
-      val packetAddress = p.getAddress()
-      if (packetAddress == null) {
-        p.setAddress(connectedAddress);
-        p.setPort(connectedPort);
-      } else if (packetAddress != connectedAddress ||
-          p.getPort() != connectedPort) {
-        throw new IllegalArgumentException(
-          "connected address and packet address differ"
-        )
-      }
-    }
+  def close(): Unit = delegate.close()
 
-    // Check whether the socket is bound
-    if (!isBound())
-      this.bind(new InetSocketAddress(0))
-    // call the  method to send
-    impl.send(p)
-  }
+  def isClosed(): Boolean = delegate.isClosed()
 
-  def receive(p: DatagramPacket): Unit = {
-    if (!isBound())
-      bind(new InetSocketAddress(0))
+  def getChannel(): DatagramChannel = delegate.getChannel()
 
-    var tmp: DatagramPacket = null
-    if (explicitFilter) {
-      // "explicitFilter" may be set when
-      // a socket is bound but not connected for a period of time,
-      // packets from other sources might be queued on socket.
-      var stop = false
-      while (!stop) {
-        // peek at the packet to see who it is from.
-        val peekPacket = new DatagramPacket(new Array[Byte](1), 1)
-        val peekPort = impl.peekData(peekPacket)
-        val peekAddress = peekPacket.getAddress()
-
-        if (connectedAddress != peekAddress || connectedPort != peekPort) {
-          // throw the packet away and silently continue
-          tmp = new DatagramPacket(new Array[Byte](1024), 1024)
-          impl.receive(tmp)
-          if (explicitFilter) {
-            if (checkFiltering(tmp)) {
-              stop = true
-            }
-          }
-        } else {
-          stop = true
-        }
-      }
-    }
-
-    impl.receive(p)
-  }
-
-  private def checkFiltering(p: DatagramPacket): Boolean = {
-    bytesLeftToFilter = bytesLeftToFilter - p.getLength()
-    val done = bytesLeftToFilter <= 0 || impl.dataAvailable() <= 0
-    if (done) explicitFilter = false
-    done
-  }
-
-  def getLocalAddress(): InetAddress = localAddr
-
-  def getLocalPort(): Int = localPort
-
-  def setSoTimeout(timeout: Int): Unit = {
-    checkClosedAndCreate()
-    impl.setOption(SocketOptions.SO_TIMEOUT, Integer.valueOf(timeout))
-  }
-
-  def getSoTimeout(): Int = {
-    checkClosedAndCreate()
-    impl.getOption(SocketOptions.SO_TIMEOUT).asInstanceOf[Int]
-  }
-
-  def setSendBufferSize(size: Int): Unit = {
-    checkClosedAndCreate()
-    impl.setOption(SocketOptions.SO_SNDBUF, Integer.valueOf(size))
-  }
-
-  def getSendBufferSize(): Int = {
-    checkClosedAndCreate()
-    impl.getOption(SocketOptions.SO_SNDBUF).asInstanceOf[Int]
-  }
-
-  def setReceiveBufferSize(size: Int): Unit = {
-    checkClosedAndCreate()
-    impl.setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size))
-  }
-
-  def getReceiveBufferSize(): Int = {
-    checkClosedAndCreate()
-    impl.getOption(SocketOptions.SO_RCVBUF).asInstanceOf[Int]
-  }
-
-  def setReuseAddress(on: Boolean): Unit = {
-    checkClosedAndCreate()
-    impl.setOption(SocketOptions.SO_REUSEADDR, Boolean.box(on))
-  }
-
-  def getReuseAddress(): Boolean = {
-    checkClosedAndCreate()
-    impl.getOption(SocketOptions.SO_REUSEADDR).asInstanceOf[Boolean]
-  }
-
-  def setBroadcast(on: Boolean): Unit = {
-    checkClosedAndCreate()
-    impl.setOption(SocketOptions.SO_BROADCAST, Boolean.box(on))
-  }
-
-  def getBroadcast(): Boolean = {
-    checkClosedAndCreate()
-    impl.getOption(SocketOptions.SO_BROADCAST).asInstanceOf[Boolean]
-  }
-
-  def setTrafficClass(tc: Int): Unit = {
-    checkClosedAndCreate()
-    impl.setOption(SocketOptions.IP_TOS, Integer.valueOf(tc))
-  }
-
-  def getTrafficClass(): Int = {
-    checkClosedAndCreate()
-    impl.getOption(SocketOptions.IP_TOS).asInstanceOf[Int]
-  }
-
-  // Since: Java 9
   def setOption[T](name: SocketOption[T], value: T): DatagramSocket = {
-    checkSupportedOption(name)
-    checkClosedAndCreate()
-    if (value == null)
-      throw new IllegalArgumentException("Invalid value 'null'")
-    if (!name.`type`.isInstance(value))
-      throw new IllegalArgumentException(s"Invalid value '$value'")
-
-    def intValue(): Int = value.asInstanceOf[Integer].intValue()
-    def checkRange(min: Int, max: Int, what: String): Unit = {
-      val v = intValue()
-      if (v < min || v > max)
-        throw new IllegalArgumentException(s"Invalid $what value: $v")
-    }
-
-    import StandardSocketOptions._
-    name match {
-      case SO_SNDBUF =>
-        checkRange(0, Int.MaxValue, "send buffer size")
-        impl.setOption(SocketOptions.SO_SNDBUF, value.asInstanceOf[AnyRef])
-      case SO_RCVBUF =>
-        checkRange(0, Int.MaxValue, "receive buffer size")
-        impl.setOption(SocketOptions.SO_RCVBUF, value.asInstanceOf[AnyRef])
-      case SO_REUSEADDR =>
-        impl.setOption(SocketOptions.SO_REUSEADDR, value.asInstanceOf[AnyRef])
-      case SO_BROADCAST =>
-        impl.setOption(SocketOptions.SO_BROADCAST, value.asInstanceOf[AnyRef])
-      case IP_TOS =>
-        checkRange(0, 255, "IP_TOS")
-        impl.setOption(SocketOptions.IP_TOS, value.asInstanceOf[AnyRef])
-      case IP_MULTICAST_IF =>
-        impl.setOption(
-          SocketOptions.IP_MULTICAST_IF2,
-          value.asInstanceOf[AnyRef]
-        )
-      case IP_MULTICAST_TTL =>
-        checkRange(0, 255, "TTL")
-        impl.setTimeToLive(intValue())
-      case IP_MULTICAST_LOOP =>
-        impl.setOption(
-          SocketOptions.IP_MULTICAST_LOOP,
-          value.asInstanceOf[AnyRef]
-        )
-    }
+    delegate.setOption(name, value)
     this
   }
 
-  // Since: Java 9
-  def getOption[T](name: SocketOption[T]): T = {
-    checkSupportedOption(name)
-    checkClosedAndCreate()
+  def getOption[T](name: SocketOption[T]): T = delegate.getOption(name)
 
-    import StandardSocketOptions._
-    val result: AnyRef = name match {
-      case SO_SNDBUF         => impl.getOption(SocketOptions.SO_SNDBUF)
-      case SO_RCVBUF         => impl.getOption(SocketOptions.SO_RCVBUF)
-      case SO_REUSEADDR      => impl.getOption(SocketOptions.SO_REUSEADDR)
-      case SO_BROADCAST      => impl.getOption(SocketOptions.SO_BROADCAST)
-      case IP_TOS            => impl.getOption(SocketOptions.IP_TOS)
-      case IP_MULTICAST_IF   => impl.getOption(SocketOptions.IP_MULTICAST_IF2)
-      case IP_MULTICAST_TTL  => Integer.valueOf(impl.getTimeToLive())
-      case IP_MULTICAST_LOOP =>
-        impl.getOption(SocketOptions.IP_MULTICAST_LOOP)
-    }
-    result.asInstanceOf[T]
-  }
+  def supportedOptions(): JSet[SocketOption[_]] = delegate.supportedOptions()
 
-  // Since: Java 9
-  def supportedOptions(): ju.Set[SocketOption[_]] = SupportedOptions
+  def joinGroup(mcastaddr: SocketAddress, netIf: NetworkInterface): Unit =
+    delegate.joinGroup(mcastaddr, netIf)
 
-  private def checkSupportedOption(name: SocketOption[_]): Unit = {
-    if (name == null)
-      throw new NullPointerException()
-    if (!SupportedOptions.contains(name))
-      throw new UnsupportedOperationException(s"'$name' not supported")
-  }
+  def leaveGroup(mcastaddr: SocketAddress, netIf: NetworkInterface): Unit =
+    delegate.leaveGroup(mcastaddr, netIf)
 
-  // Since: Java 17
-  def joinGroup(
-      mcastaddr: SocketAddress,
-      netIf: NetworkInterface
-  ): Unit = impl.joinGroup(mcastaddr, netIf)
-
-  // Since: Java 17
-  def leaveGroup(
-      mcastaddr: SocketAddress,
-      netIf: NetworkInterface
-  ): Unit = impl.leaveGroup(mcastaddr, netIf)
-
-  override def close(): Unit = {
-    localAddr = null
-    localPort = -1
-    closed = true
-    impl.close()
-  }
-
-  def isClosed(): Boolean = closed
-
-  def getChannel(): DatagramChannel = null
-
+  override def toString(): String = delegate.toString()
 }
 
 object DatagramSocket {
-  private[net] val ST_NOT_CONNECTED = 0
-  private[net] val ST_CONNECTED = 1
-  private[net] val ST_CONNECTED_NO_IMPL = 2
+  @volatile private var factory: DatagramSocketImplFactory = null
 
-  private val SupportedOptions: ju.Set[SocketOption[_]] = {
-    import StandardSocketOptions._
-    val set = new ju.HashSet[SocketOption[_]]()
-    set.add(SO_SNDBUF)
-    set.add(SO_RCVBUF)
-    set.add(SO_REUSEADDR)
-    set.add(SO_BROADCAST)
-    set.add(IP_TOS)
-    set.add(IP_MULTICAST_IF)
-    set.add(IP_MULTICAST_TTL)
-    set.add(IP_MULTICAST_LOOP)
-    ju.Collections.unmodifiableSet(set)
+  @deprecated("Use DatagramChannel, or subclass DatagramSocket", "17")
+  def setDatagramSocketImplFactory(fac: DatagramSocketImplFactory): Unit =
+    synchronized {
+      if (factory != null)
+        throw new SocketException("factory already defined")
+      factory = fac
+    }
+
+  /** The system-default delegate, unbound. */
+  private def newDelegate(): DatagramSocket = {
+    val f = factory
+    if (f != null) new ImplDatagramSocket(f.createDatagramSocketImpl())
+    else if (isWindows)
+      new ImplDatagramSocket(new WindowsPlainDatagramSocketImpl())
+    else DatagramSocketAdapters.systemDefault()
   }
+
+  /** A new delegate bound to `bindaddr` (unbound when null). A multicast socket
+   *  enables SO_REUSEADDR before binding.
+   */
+  private[net] def open(
+      bindaddr: SocketAddress,
+      multicast: Boolean
+  ): DatagramSocket = {
+    val d = newDelegate()
+    try {
+      if (multicast) d.setReuseAddress(true)
+      if (bindaddr != null) d.bind(bindaddr)
+    } catch {
+      case e: Throwable =>
+        try d.close()
+        catch { case c: IOException => e.addSuppressed(c) }
+        throw e
+    }
+    d
+  }
+
+  private[net] def wildcard(port: Int): InetSocketAddress =
+    new InetSocketAddress(Socket.checkPort(port))
 }
