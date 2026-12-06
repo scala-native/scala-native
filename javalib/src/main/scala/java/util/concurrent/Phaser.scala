@@ -514,7 +514,7 @@ class Phaser(_parent: Phaser, _parties: Int) {
 
               while (!stateAtomic.compareAndSet(
                     s,
-                    (phase << PHASE_SHIFT).toLong | adjust
+                    (phase.toLong << PHASE_SHIFT) | adjust
                   )) {
                 s = stateAtomic.get()
                 phase = (root.stateAtomic.get() >>> PHASE_SHIFT).toInt
