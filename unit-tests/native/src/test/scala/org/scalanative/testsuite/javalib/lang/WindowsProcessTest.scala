@@ -31,16 +31,18 @@ object WindowsProcessTest {
       extern
   }
 
-  private def handleCount(): Int = {
-    val count = stackalloc[DWord]()
-    assertTrue(
-      Kernel32.GetProcessHandleCount(
-        ProcessThreadsApi.GetCurrentProcess(),
-        count
+  private def handleCount(): Int =
+    if (!isWindows) 0
+    else {
+      val count = stackalloc[DWord]()
+      assertTrue(
+        Kernel32.GetProcessHandleCount(
+          ProcessThreadsApi.GetCurrentProcess(),
+          count
+        )
       )
-    )
-    (!count).toInt
-  }
+      (!count).toInt
+    }
 }
 
 class WindowsProcessTest {
@@ -99,15 +101,19 @@ class WindowsProcessTest {
   }
 
   private def withStdHandles(handle: Handle, stds: DWord*)(body: => Process) = {
-    import ConsoleApi._
-    val saved = stds.map(GetStdHandle(_))
-    try {
-      stds.foreach(SetStdHandle(_, handle))
-      body
-    } finally stds.zip(saved).foreach { case (std, h) => SetStdHandle(std, h) }
+    if (!isWindows) body
+    else {
+      import ConsoleApi._
+      val saved = stds.map(GetStdHandle(_))
+      try {
+        stds.foreach(SetStdHandle(_, handle))
+        body
+      } finally
+        stds.zip(saved).foreach { case (std, h) => SetStdHandle(std, h) }
+    }
   }
 
-  @Test def inheritWithoutParentStdHandle(): Unit = {
+  @Test def inheritWithoutParentStdHandle(): Unit = if (isWindows) {
     import ConsoleApi._
     for (missing <- Seq[Handle](null, HandleApiExt.INVALID_HANDLE_VALUE)) {
       val proc = withStdHandles(missing, STD_INPUT_HANDLE) {
