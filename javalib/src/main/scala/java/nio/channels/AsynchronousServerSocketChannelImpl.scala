@@ -15,13 +15,12 @@ import scala.scalanative.runtime.io.EventQueue
  */
 private[channels] final class AsynchronousServerSocketChannelImpl private (
     provider: AsynchronousChannelProvider,
-    protected val group: AsynchronousChannelGroupImpl,
-    protected val nfd: NetFd,
+    private[channels] val group: AsynchronousChannelGroupImpl,
+    private[channels] val nfd: NetFd,
     protected val family: Int
 ) extends AsynchronousServerSocketChannel(provider)
     with AsyncNetChannelSupport {
 
-  @volatile private var localAddr: SocketAddress = null
   private val accepting = new AtomicBoolean(false)
 
   protected def options: java.util.Set[SocketOption[_]] =
@@ -34,22 +33,13 @@ private[channels] final class AsynchronousServerSocketChannelImpl private (
     locked {
       ensureOpen()
       if (localAddr != null) throw new AlreadyBoundException()
-      val isa =
-        if (local == null) Net.anyAddress(ipv6, 0)
-        else Net.checkAddress(local, ipv6)
-      Net.bind(nfd, ipv6, isa)
+      bindLocal(local)
       Net.listen(
         nfd,
         if (backlog < 1) ServerSocketChannelImpl.DefaultBacklog else backlog
       )
-      localAddr = Net.localAddress(nfd, family)
     }
     this
-  }
-
-  def getLocalAddress(): SocketAddress = {
-    ensureOpen()
-    localAddr
   }
 
   def setOption[T](
@@ -69,18 +59,19 @@ private[channels] final class AsynchronousServerSocketChannelImpl private (
 
   private def acceptOp(): AsyncOp[AsynchronousSocketChannel] = {
     if (isOpen() && localAddr == null) throw new NotYetBoundException()
-    if (!accepting.compareAndSet(false, true))
-      throw new AcceptPendingException()
     new AcceptOp
   }
 
   private final class AcceptOp
       extends AsyncOp[AsynchronousSocketChannel](
         AsynchronousServerSocketChannelImpl.this,
-        group,
-        nfd,
         EventQueue.Read
       ) {
+    protected def claim(): Unit =
+      if (!accepting.compareAndSet(false, true))
+        throw new AcceptPendingException()
+    protected def release(): Unit = accepting.set(false)
+
     protected def attempt(): AnyRef = {
       val a = Net.accept(nfd, blocking = false)
       if (a == null) AsyncOp.WouldBlock
@@ -93,7 +84,6 @@ private[channels] final class AsynchronousServerSocketChannelImpl private (
           case e: ShutdownChannelGroupException => throw new IOException(e)
         }
     }
-    protected def onDone(): Unit = accepting.set(false)
     override protected def directFromInitiator: Boolean = false
   }
 

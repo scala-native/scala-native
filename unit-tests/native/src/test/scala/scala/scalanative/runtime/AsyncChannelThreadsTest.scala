@@ -4,16 +4,19 @@ import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.util.concurrent._
-import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import java.util.concurrent.atomic.{
+  AtomicBoolean, AtomicInteger, AtomicReference
+}
 
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
-import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils.daemons
+import org.scalanative.testsuite.javalib.nio.channels.AsynchronousSocketChannelTest.assumeSupported
+import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils.{
+  daemon, daemons
+}
 
-import scala.scalanative.junit.utils.AssumesHelper
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
 /* Pending asynchronous socket operations occupy no thread: thousands of idle
@@ -22,10 +25,7 @@ import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
  * start a thread per completion.
  */
 object AsyncChannelThreadsTest {
-  @BeforeClass def checkRuntime(): Unit = {
-    AssumesHelper.assumeMultithreadingIsEnabled()
-    assumeFalse("no asynchronous socket channels on Windows yet", isWindows)
-  }
+  @BeforeClass def checkRuntime(): Unit = assumeSupported()
 
   final val Bound = 60000L // ms
 
@@ -107,17 +107,15 @@ class AsyncChannelThreadsTest {
 
       // Complete them all at once, sampling the thread count meanwhile.
       val peak = new AtomicInteger(idle)
-      val sampling = new java.util.concurrent.atomic.AtomicBoolean(true)
-      val sampler = new Thread(() => {
+      val sampling = new AtomicBoolean(true)
+      val sampler = daemon("thread-sampler") {
         while (sampling.get()) {
           val now = aliveThreads()
           var p = peak.get()
           while (now > p && !peak.compareAndSet(p, now)) p = peak.get()
           Thread.sleep(1)
         }
-      })
-      sampler.setDaemon(true)
-      sampler.start()
+      }
       val one = scala.Array[Byte](1)
       clients.foreach(
         _.write(ByteBuffer.wrap(one)).get(Bound, TimeUnit.MILLISECONDS)

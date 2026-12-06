@@ -2,10 +2,7 @@ package java.nio.channels
 
 import java.nio.channels.spi.AsynchronousChannelProvider
 import java.util.Objects
-import java.util.concurrent.{
-  ExecutorService, Executors, SynchronousQueue, ThreadFactory,
-  ThreadPoolExecutor, TimeUnit
-}
+import java.util.concurrent.{ExecutorService, Executors, ThreadFactory}
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
 
@@ -19,8 +16,6 @@ private[channels] object DefaultAsynchronousChannelProvider
     new UnsupportedOperationException(
       "Asynchronous socket channels are not yet supported on Windows"
     )
-
-  private def cores: Int = Runtime.getRuntime().availableProcessors()
 
   def openAsynchronousChannelGroup(
       nThreads: Int,
@@ -56,41 +51,37 @@ private[channels] object DefaultAsynchronousChannelProvider
    * of drainers, so a burst of completions does not start a thread each.
    */
   private def drainersFor(initialSize: Int): Int =
-    Math.max(initialSize, 2 * cores)
+    Math.max(initialSize, 2 * Runtime.getRuntime().availableProcessors())
 
   def openAsynchronousServerSocketChannel(
       group: AsynchronousChannelGroup
   ): AsynchronousServerSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else AsynchronousServerSocketChannelImpl.open(this, groupOf(group))
+    AsynchronousServerSocketChannelImpl.open(this, groupOf(group))
 
   def openAsynchronousSocketChannel(
       group: AsynchronousChannelGroup
   ): AsynchronousSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else AsynchronousSocketChannelImpl.open(this, groupOf(group))
+    AsynchronousSocketChannelImpl.open(this, groupOf(group))
 
+  // The group of a new socket channel.
   private def groupOf(
       group: AsynchronousChannelGroup
-  ): AsynchronousChannelGroupImpl = group match {
-    case null                                                    => defaultGroup
-    case g: AsynchronousChannelGroupImpl if g.provider() eq this =>
-      if (g.isShutdown()) throw new ShutdownChannelGroupException()
-      g
-    case _ => throw new IllegalChannelGroupException()
-  }
+  ): AsynchronousChannelGroupImpl = if (isWindows) throw unsupportedOnWindows()
+  else
+    group match {
+      case null => defaultGroup
+      case g: AsynchronousChannelGroupImpl if g.provider() eq this =>
+        if (g.isShutdown()) throw new ShutdownChannelGroupException()
+        g
+      case _ => throw new IllegalChannelGroupException()
+    }
 
   /* The default thread pool: daemon threads created as needed. The
    * java.nio.channels.DefaultThreadPool.threadFactory property names a class
    * to instantiate reflectively, which Scala Native cannot do; it is ignored.
    */
   lazy val defaultExecutor: ExecutorService =
-    new ThreadPoolExecutor(
-      0,
-      Integer.MAX_VALUE,
-      60L,
-      TimeUnit.SECONDS,
-      new SynchronousQueue[Runnable](),
+    Executors.newCachedThreadPool(
       AsynchronousChannelGroupImpl.daemonThreads("async-channel-pool")
     )
 
