@@ -83,7 +83,7 @@ bool scalanative_GC_memory_pool_usage(int pool, int kind, int64_t *usage) {
     atomic_store_explicit(&active, true, memory_order_relaxed);
     uint64_t used, committed;
     if (kind == GC_MemoryPoolUsage_AfterCollection) {
-        // Unknown until a collection ends after the first read
+        // Tracking starts on the first read; null until a collection ends
         if (!atomic_load_explicit(&collected, memory_order_acquire))
             return false;
         used = atomic_load(&collectionUsed[pool]);
@@ -91,11 +91,14 @@ bool scalanative_GC_memory_pool_usage(int pool, int kind, int64_t *usage) {
     } else if (kind == GC_MemoryPoolUsage_Current ||
                kind == GC_MemoryPoolUsage_Peak) {
         PoolUsage current[MEMORY_POOLS_MAX];
-        measure(current, true);
-        bool peak = kind == GC_MemoryPoolUsage_Peak;
-        used = peak ? atomic_load(&peakUsed[pool]) : current[pool].used;
-        committed =
-            peak ? atomic_load(&peakCommitted[pool]) : current[pool].committed;
+        measure(current, true); // updates the peaks too
+        if (kind == GC_MemoryPoolUsage_Peak) {
+            used = atomic_load(&peakUsed[pool]);
+            committed = atomic_load(&peakCommitted[pool]);
+        } else {
+            used = current[pool].used;
+            committed = current[pool].committed;
+        }
     } else
         return false;
     size_t limit = scalanative_GC_get_heap_limit();

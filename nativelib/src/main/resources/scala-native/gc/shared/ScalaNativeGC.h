@@ -60,13 +60,13 @@ size_t scalanative_GC_stats_collection_total();
 // The total (accumulated) elapsed time in nanos of GC runs
 size_t scalanative_GC_stats_collection_duration_total();
 
-// Allocated bytes: object sizes with header and alignment, collected or not.
-// Handle of the calling thread, valid until it ends
+// Allocated bytes include header and alignment, collected or not.
+// Calling thread's handle, valid until it ends
 void *scalanative_GC_get_current_thread_handle();
 uint64_t scalanative_GC_get_current_thread_allocated_bytes();
-// -1 if the thread ended, approximate while it runs. Waits for a collection.
+// -1 if the thread ended; approximate while it runs. May block on a collection.
 int64_t scalanative_GC_get_thread_allocated_bytes(void *threadHandle);
-// Including ended threads. Waits for a collection.
+// Including ended threads. May block on a collection.
 uint64_t scalanative_GC_get_total_allocated_bytes();
 
 // Logs once if the metrics were disabled in the build

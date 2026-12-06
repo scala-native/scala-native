@@ -54,7 +54,7 @@
 #error                                                                         \
     "SCALANATIVE_GC_CONFIG_METRICS_ENABLED has to be defined by the Scala Native build tools"
 #endif
-// Allocated bytes and memory pools; without them nothing is counted
+// Allocated bytes and memory pools
 #define GC_METRICS_ENABLED (SCALANATIVE_GC_CONFIG_METRICS_ENABLED != 0)
 
 #if defined(SCALANATIVE_GC_NONE) &&                                            \

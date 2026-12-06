@@ -1,8 +1,8 @@
 #ifndef GC_SHARED_ALLOCATION_COUNTER_H
 #define GC_SHARED_ALLOCATION_COUNTER_H
 
-// Per-thread allocated bytes for Boehm and none, which have no thread
-// records: a thread-local counter, listed while its thread is registered.
+// Per-thread allocated bytes for Boehm and none: a thread-local counter,
+// listed while its thread is registered.
 
 #include <stdatomic.h>
 #include <stdbool.h>

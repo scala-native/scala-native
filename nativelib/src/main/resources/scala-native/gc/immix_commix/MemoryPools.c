@@ -5,6 +5,7 @@
 #include "immix_commix/CollectorState.h"
 #include "immix_commix/MutatorThread.h"
 #include "immix_commix/metadata/BlockMeta.h"
+#include <string.h>
 
 enum { SmallObjectSpace = 0, LargeObjectSpace = 1 };
 
@@ -12,8 +13,7 @@ atomic_uint_least64_t MemoryPools_liveSmallLines = 0;
 atomic_uint_least64_t MemoryPools_liveLargeBytes = 0;
 atomic_uint_least64_t MemoryPools_largeAllocatedBytes = 0;
 
-// The state of the heap after a collection: live bytes and the allocated
-// bytes when it started. Double-buffered, readers take the published one.
+// Heap state at the last collection, double-buffered for readers
 typedef struct {
     uint64_t live[MEMORY_POOLS_MAX];
     uint64_t allocated[MEMORY_POOLS_MAX];
@@ -53,8 +53,7 @@ void MemoryPools_endCollection(void) {
         LINE_SIZE;
     s->live[LargeObjectSpace] =
         atomic_load_explicit(&MemoryPools_liveLargeBytes, memory_order_relaxed);
-    for (int i = 0; i < MEMORY_POOLS_MAX; i++)
-        s->allocated[i] = startAllocated[i];
+    memcpy(s->allocated, startAllocated, sizeof startAllocated);
     atomic_store_explicit(&published, next, memory_order_release);
 }
 

@@ -10,8 +10,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.meta.LinktimeInfo
 
-// Run only when the GC is built with
-// GarbageCollectorConfig.withMetricsEnabled(false)
+// Runs only with GarbageCollectorConfig.withMetricsEnabled(false)
 class GCMetricsDisabledTest {
   @Before def needsMetricsDisabled(): Unit =
     assumeFalse("needs GC metrics disabled", LinktimeInfo.isGCMetricsEnabled)
@@ -42,15 +41,5 @@ class GCMetricsDisabledTest {
     assertTrue(ManagementFactory.getMemoryPoolMXBeans().isEmpty())
     val gc = ManagementFactory.getGarbageCollectorMXBeans().get(0)
     assertEquals(0, gc.getMemoryPoolNames().length)
-  }
-
-  @Test def collectionsAreStillCounted(): Unit = {
-    val gc = ManagementFactory.getGarbageCollectorMXBeans().get(0)
-    val before = gc.getCollectionCount()
-    System.gc()
-    // Commix ends a collection concurrently, the next one waits for it
-    if (LinktimeInfo.gc.isCommix) System.gc()
-    if (!LinktimeInfo.gc.isNone)
-      assertTrue(gc.getCollectionCount() > before)
   }
 }

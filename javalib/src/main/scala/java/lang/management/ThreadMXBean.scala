@@ -112,7 +112,7 @@ object ThreadMXBean {
     new Impl
 
   private class Impl extends com.sun.management.ThreadMXBean {
-    // Unsupported when the GC was built without metrics
+    // Always false without GC metrics
     @volatile private var allocatedMemoryEnabled =
       LinktimeInfo.isGCMetricsEnabled
 
@@ -230,20 +230,17 @@ object ThreadMXBean {
       if (current.isVirtual()) -1L else GC.getCurrentThreadAllocatedBytes()
 
     private def allocatedBytesOf(id: Long, current: Thread): Long = {
-      if (current.threadId() == id) currentThreadBytes(current)
-      else {
-        // The main thread, id 0, is not in the registry
-        val nativeThread =
-          if (id == 0L) Thread.MainThread.platformCtx.nativeThread
-          else NativeThread.Registry.getByIdOrNull(id)
-        val handle =
-          if (nativeThread == null) 0L else nativeThread.gcThreadHandle
-        if (handle == 0L) -1L
-        else GC.getThreadAllocatedBytes(castLongToRawPtr(handle))
-      }
+      if (current.threadId() == id) return currentThreadBytes(current)
+      // The main thread is not in the registry
+      val nativeThread =
+        if (id == 0L) Thread.MainThread.platformCtx.nativeThread
+        else NativeThread.Registry.getByIdOrNull(id)
+      val handle = if (nativeThread == null) 0L else nativeThread.gcThreadHandle
+      if (handle == 0L) -1L
+      else GC.getThreadAllocatedBytes(castLongToRawPtr(handle))
     }
 
-    // Unlike on the JVM, the main thread's id is 0
+    // The main thread has id 0, unlike on the JVM
     private def checkAllocatedThreadId(id: Long): Unit =
       if (id < 0)
         throw new IllegalArgumentException(s"Invalid thread ID parameter: $id")

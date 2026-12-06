@@ -24,8 +24,7 @@ object ThreadAllocatedBytesTest {
   def alignment: Int = if (LinktimeInfo.gc.isNone) 8 else 2 * ptrSize
   def aligned(size: Long): Long = (size + alignment - 1) & ~(alignment - 1L)
 
-  // The header: the class, the lock word with multithreading, and for
-  // arrays the length and the stride
+  // Header: class, lock word if multithreaded; arrays add length and stride
   private def objectHeader =
     if (isMultithreadingEnabled) 2 * ptrSize else ptrSize
   def arraySize(length: Int, stride: Int): Long =
@@ -33,7 +32,6 @@ object ThreadAllocatedBytesTest {
   def longPairSize: Long = arraySize(2, 8)
   def twoLongsSize: Long = aligned(objectHeader + 16L)
 
-  // Allocates n arrays of two longs
   def allocLongPairs(n: Int): Unit = {
     var i = 0
     while (i < n) { sink = new Array[Long](2); i += 1 }
@@ -213,12 +211,11 @@ class ThreadAllocatedBytesTest {
     }
     threads.foreach(_.start())
     ready.await()
-    // The threads wait, so their counters are exact from this thread too
+    // The threads are waiting, so their counters are exact
+    val slack = 16 * 1024 // waiting on the latch may allocate
     val byIds = b.getThreadAllocatedBytes(threads.map(_.getId()).toArray)
     for (i <- counts.indices) {
       assertEquals(s"thread $i", counts(i) * longPairSize, measured(i))
-      // Slack for the allocations of waiting on the latch
-      val slack = 16 * 1024
       val byId = b.getThreadAllocatedBytes(threads(i).getId())
       assertEquals(s"thread $i is waiting", byIds(i), byId)
       assertTrue(

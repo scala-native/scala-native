@@ -33,7 +33,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         .resolve(conf)
         .values
         .metricsEnabled
-        .getOrElse(true),
+        .orElse(GarbageCollectorConfig.Settings.metricsEnabled.default)
+        .get,
       s"$linktimeInfo.is32BitPlatform" -> conf.is32BitPlatform,
       s"$linktimeInfo.enabledSanitizer" -> conf.sanitizer
         .map(_.name)

@@ -19,6 +19,7 @@
 #include "shared/Time.h"
 #include "shared/jmx.h"
 #include "shared/AllocationCounter.h"
+#include "immix_commix/CommonConstants.h"
 #include "nativeThreadTLS.h"
 #include "externalThreadGC.h"
 
@@ -220,11 +221,10 @@ void scalanative_GC_init() {
     AllocationCounter_init();
 }
 
-// Two words, the alignment of Immix and Commix and Boehm's granule
-#define ALLOCATION_ALIGNMENT (2 * sizeof(void *))
+// Counted like Immix and Commix; also Boehm's granule
 static inline void countAllocation(size_t size) {
     AllocationCounter_add((size + ALLOCATION_ALIGNMENT - 1) &
-                          ~(ALLOCATION_ALIGNMENT - 1));
+                          ALLOCATION_ALIGNMENT_INVERSE_MASK);
 }
 
 void *scalanative_GC_alloc(Rtti *info, size_t size) {

@@ -1,17 +1,16 @@
 #ifndef IMMIX_COMMIX_ALLOCATED_BYTES_H
 #define IMMIX_COMMIX_ALLOCATED_BYTES_H
 
-// Per-thread allocated bytes, counted like HotSpot counts TLABs: the fast path
-// only bumps `cursor`, the slow path adds [spanStart, cursor) when it replaces
-// the span. Overflow and large objects are added directly.
-// Include after the GC's Allocator. Counts nothing without metrics.
+// Per-thread allocated bytes, counted like HotSpot TLABs: the fast path only
+// bumps `cursor`, the slow path adds [spanStart, cursor) when replacing the
+// span. Overflow and large objects are added directly. Include after Allocator.
 
 #include <stdatomic.h>
 #include <stdint.h>
 #include "shared/GCTypes.h"
 #include "shared/GCConfig.h"
 
-// Only the owner, or the collector while it is stopped, writes the counter
+// Single writer: the owner, or the collector while it is stopped
 static inline void Allocator_addAllocatedBytes(Allocator *allocator,
                                                uint64_t bytes) {
     if (!GC_METRICS_ENABLED)

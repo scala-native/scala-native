@@ -123,9 +123,9 @@ void *scalanative_GC_get_current_thread_handle() {
 
 uint64_t scalanative_GC_get_current_thread_allocated_bytes() {
     MutatorThread *self = currentMutatorThread;
-    return !GC_METRICS_ENABLED || self == NULL
-               ? 0
-               : Allocator_getAllocatedBytes(&self->allocator);
+    if (!GC_METRICS_ENABLED || self == NULL)
+        return 0;
+    return Allocator_getAllocatedBytes(&self->allocator);
 }
 
 static uint64_t allocatedBytesOf(MutatorThread *thread) {

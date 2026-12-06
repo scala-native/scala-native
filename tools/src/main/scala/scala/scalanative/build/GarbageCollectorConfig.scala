@@ -163,8 +163,8 @@ sealed trait GarbageCollectorConfig {
    */
   def statsEnabled: Option[Boolean]
 
-  /** Compiles the allocated bytes and memory pools of `java.lang.management`
-   *  into the garbage collector. Collection counts and times are always on.
+  /** Counts per-thread allocated bytes and memory pools for
+   *  `java.lang.management`. Collection counts and times are always available.
    *
    *  Environment variable: none, it cannot be changed when the program starts
    *

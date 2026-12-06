@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include "shared/GCConfig.h"
 
-// Live bytes after a collection are counted by the sweep, the bytes since by
-// the allocators: used = live + allocated since the collection started.
+// used = live after the last collection (counted by the sweep)
+//        + allocated since it started (counted by the allocators)
 extern atomic_uint_least64_t MemoryPools_liveSmallLines;
 extern atomic_uint_least64_t MemoryPools_liveLargeBytes;
 extern atomic_uint_least64_t MemoryPools_largeAllocatedBytes;

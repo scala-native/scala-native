@@ -11,24 +11,19 @@ static AllocationCounter *counters = NULL;
 static atomic_uint_least64_t exitedThreadsBytes = 0;
 
 // Unregisters a thread ending through pthread_exit or ExitThread
-#ifdef _WIN32
-static DWORD exitSlot;
 static void WINAPI onThreadExit(void *unused) {
     (void)unused;
     AllocationCounter_unregister();
 }
+#ifdef _WIN32
+static DWORD exitSlot;
 #define setExitCallback(value) FlsSetValue(exitSlot, value)
 #else
 static pthread_key_t exitSlot;
-static void onThreadExit(void *unused) {
-    (void)unused;
-    AllocationCounter_unregister();
-}
-// Called only for non-NULL values
+// The destructor runs only for non-NULL values
 #define setExitCallback(value) pthread_setspecific(exitSlot, value)
 #endif
 
-// Without metrics nothing is registered and threads are created directly
 void AllocationCounter_init(void) {
     if (!GC_METRICS_ENABLED)
         return;
@@ -168,6 +163,7 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
     return result;
 }
 
+#ifdef SCALANATIVE_GC_BOEHM // none counts it in the heap
 uint64_t scalanative_GC_get_total_allocated_bytes() {
     if (!GC_METRICS_ENABLED)
         return 0;
@@ -176,12 +172,13 @@ uint64_t scalanative_GC_get_total_allocated_bytes() {
         atomic_load_explicit(&exitedThreadsBytes, memory_order_relaxed);
     for (AllocationCounter *it = counters; it != NULL; it = it->next)
         total += atomic_load_explicit(&it->bytes, memory_order_relaxed);
-    // An unregistered thread, e.g. not yet asked for its handle
+    // The caller, if not registered yet
     if (!AllocationCounter_current.registered)
         total += atomic_load_explicit(&AllocationCounter_current.bytes,
                                       memory_order_relaxed);
     mutex_unlock(&countersLock);
     return total;
 }
+#endif
 
 #endif // SCALANATIVE_GC_BOEHM || SCALANATIVE_GC_NONE

@@ -35,7 +35,7 @@ trait MemoryPoolMXBean {
 
 object MemoryPoolMXBean {
   private[management] lazy val all: java.util.List[MemoryPoolMXBean] = {
-    GC.warnMetricsDisabled() // no pools without metrics
+    GC.warnMetricsDisabled()
     java.util.Collections.unmodifiableList(
       java.util.Arrays.asList[MemoryPoolMXBean](
         Array.tabulate[MemoryPoolMXBean](GC.getMemoryPoolCount())(new Impl(_))
@@ -43,11 +43,8 @@ object MemoryPoolMXBean {
     )
   }
 
-  private lazy val names: Array[String] = {
-    val result = new Array[String](all.size())
-    for (i <- 0 until all.size()) result(i) = all.get(i).getName()
-    result
-  }
+  private lazy val names: Array[String] =
+    Array.tabulate(all.size())(all.get(_).getName())
   private[management] def poolNames: Array[String] = names.clone()
 
   private class Impl(pool: Int) extends MemoryPoolMXBean {

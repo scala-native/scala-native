@@ -67,9 +67,7 @@ object GC {
   @name("scalanative_GC_get_current_thread_handle")
   def getCurrentThreadHandle(): RawPtr = extern
 
-  /** Bytes allocated by the calling thread: object sizes with header and
-   *  alignment, collected or not.
-   */
+  /** Bytes allocated by the calling thread, with header and alignment. */
   @name("scalanative_GC_get_current_thread_allocated_bytes")
   def getCurrentThreadAllocatedBytes(): Long = extern
 
@@ -91,7 +89,7 @@ object GC {
   @name("scalanative_GC_memory_pool_count")
   def getMemoryPoolCount(): CInt = extern
 
-  /** The name of a pool, from 0 to [[getMemoryPoolCount]]. */
+  /** Name of pool `0 until getMemoryPoolCount`. */
   @name("scalanative_GC_memory_pool_name")
   def getMemoryPoolName(pool: CInt): CString = extern
 
@@ -103,7 +101,7 @@ object GC {
     final val AfterCollection = 2
   }
 
-  /** Writes the init, used, committed and max bytes of a usage of the pool;
+  /** Writes init, used, committed and max bytes of the pool's `kind` usage;
    *  false if unknown.
    */
   @blocking

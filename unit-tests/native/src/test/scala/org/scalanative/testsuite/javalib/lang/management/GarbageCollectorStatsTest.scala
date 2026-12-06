@@ -29,8 +29,8 @@ class GarbageCollectorStatsTest {
     for (_ <- 1 to 3) System.gc()
     val count1 = count()
     val nanos1 = nanos()
-    // Other threads may collect too. Commix counts a collection when its
-    // concurrent sweep ends, which the next collection waits for.
+    // Other threads may collect too; Commix counts a collection when its
+    // sweep ends
     val counted = if (LinktimeInfo.gc.isCommix) 2 else 3
     assertTrue(s"$count0 -> $count1", count1 >= count0 + counted)
     assertTrue(s"$nanos0 -> $nanos1", nanos1 > nanos0)

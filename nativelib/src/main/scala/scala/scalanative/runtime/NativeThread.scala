@@ -26,7 +26,7 @@ trait NativeThread {
 
   private[runtime] var isFillingStackTrace: scala.Boolean = false
 
-  /** The GC's handle of this thread while it runs, 0 otherwise */
+  /** GC handle of this thread while it runs, else 0. */
   @volatile private var _gcThreadHandle: scala.Long = 0L
   def gcThreadHandle: scala.Long = _gcThreadHandle
   private[runtime] def bindGCThreadHandle(): Unit =

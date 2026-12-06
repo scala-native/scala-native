@@ -233,13 +233,10 @@ Default: false
 
 #### `metricsEnabled`
 
-Compiles the runtime metrics into the garbage collector: the bytes allocated
-by each thread (`com.sun.management.ThreadMXBean`) and the memory pools
-(`ManagementFactory.getMemoryPoolMXBeans`). Without them nothing is counted
-when allocating or sweeping: `isThreadAllocatedMemorySupported` is false, the
-allocated bytes are `-1`, there are no memory pools, and the first attempt to
-read them logs a warning. The number and the time of collections are always
-available.
+Counts the bytes allocated by each thread (`com.sun.management.ThreadMXBean`)
+and the memory pools (`ManagementFactory.getMemoryPoolMXBeans`). When disabled,
+allocated bytes are `-1`, there are no pools, and the first read logs a
+warning. Collection counts and times are always available.
 
 Environment variable: none, it cannot be changed when the program starts
 

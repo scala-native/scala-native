@@ -20,13 +20,13 @@ const char *MemoryPools_name(int pool);
 // The current usage of every pool, MemoryPools_count() elements. `lock` takes
 // the mutator list lock, false if it is held or the world is stopped.
 void MemoryPools_measure(PoolUsage *usage, bool lock);
-// Called by every collection, the start with the world stopped
+// Per-GC collection hooks; start runs with the world stopped
 void MemoryPools_startCollection(void);
 void MemoryPools_endCollection(void);
 // The usage right after the last collection
 void MemoryPools_collectionUsage(PoolUsage *usage);
 
-// Called by the collector, before with the world stopped
+// Collection hooks; before runs with the world stopped
 void MemoryPools_beforeCollection(void);
 void MemoryPools_afterCollection(void);
 

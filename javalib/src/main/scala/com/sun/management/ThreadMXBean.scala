@@ -1,9 +1,7 @@
 package com.sun.management
 
-/** Platform extension of [[java.lang.management.ThreadMXBean]], implemented by
- *  `ManagementFactory.getThreadMXBean()`. Only the measurement of allocated
- *  memory is supported: the sizes of allocated objects, with header and
- *  alignment, collected or not.
+/** Allocated-memory extension of [[java.lang.management.ThreadMXBean]]: object
+ *  sizes with header and alignment, collected or not.
  */
 trait ThreadMXBean extends java.lang.management.ThreadMXBean {
 

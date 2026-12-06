@@ -135,6 +135,11 @@ size_t scalanative_GC_stats_collection_total() { return 0; }
 
 size_t scalanative_GC_stats_collection_duration_total() { return 0; }
 
+// Nothing is freed, so the heap's usage is the total allocated
+uint64_t scalanative_GC_get_total_allocated_bytes() {
+    return GC_METRICS_ENABLED ? TOTAL_ALLOCATED : 0;
+}
+
 void Prealloc_Or_Default() {
 
     if (TO_NORMAL_MMAP == 1L) { // Check if we have prealloc env varible

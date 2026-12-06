@@ -69,10 +69,9 @@ class MemoryPoolTest {
   }
 
   @Test def smallObjectsAreInTheSmallObjectSpace(): Unit = {
-    val small = pools.head // or the single heap pool
+    val small = pools.head // Small Object Space, or Heap
     collect()
     val before = small.getUsage().getUsed()
-    // Many small objects, kept alive
     val retained = Array.fill(512 * 1024)(new Array[Byte](8))
     val during = small.getUsage().getUsed()
     assertTrue(s"$before -> $during", during - before >= 8 * MiB)
@@ -117,7 +116,7 @@ class MemoryPoolTest {
   }
 
   @Test def peakIsKeptUntilReset(): Unit = {
-    val p = pools.last // or the single heap pool
+    val p = pools.last // Large Object Space, or Heap
     p.resetPeakUsage()
     val high = allocateAndMeasure(p)
     collect()

@@ -11,7 +11,7 @@ const char *MemoryPools_name(int pool) {
     return "Heap";
 }
 
-// Counted in the heap blocks of Boehm GC
+// The whole heap, as the GC reports it
 void MemoryPools_measure(PoolUsage *usage, bool lock) {
     (void)lock;
     size_t total = scalanative_GC_get_total_heapsize();
