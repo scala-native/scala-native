@@ -81,6 +81,15 @@ object DelayQueueTest {
   }
 }
 
+class DelayQueueBlockingQueueTest extends BlockingQueueTest {
+  import DelayQueueTest.PDelay
+
+  override protected def emptyCollection(): BlockingQueue[Any] =
+    new DelayQueue[PDelay]().asInstanceOf[BlockingQueue[Any]]
+
+  override protected def makeElement(i: Int): PDelay = new PDelay(i)
+}
+
 class DelayQueueTest extends JSR166Test {
   import DelayQueueTest._
   import JSR166Test._
