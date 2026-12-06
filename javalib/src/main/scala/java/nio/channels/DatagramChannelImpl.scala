@@ -261,8 +261,9 @@ private[channels] final class DatagramChannelImpl private (
     }
 
   /* After the association is dissolved the socket is bound to the wildcard
-   * address again. Linux also unbinds the port unless bind(2) named one;
-   * the channel's port is then bound again, so its address is kept.
+   * address again, and Apple and the BSDs drop a bound address. Linux also
+   * unbinds the port unless bind(2) named one; the port is then bound again.
+   * Either way the channel keeps the address it had before the connect.
    */
   def disconnect(): DatagramChannel = {
     locked(readLock) {
@@ -273,11 +274,9 @@ private[channels] final class DatagramChannelImpl private (
             remoteAddr = null
             val now = Net.localAddress(nfd)
             val before = boundBeforeConnect
-            if (now.getPort == 0 && before != null) bindTo(before)
-            else if (before != null && now.getPort == before.getPort &&
-                now.getAddress.isAnyLocalAddress())
-              localAddr = before // Apple and the BSDs drop a bound address
-            else localAddr = now
+            if (before == null) localAddr = now
+            else if (now.getPort == 0) bindTo(before)
+            else localAddr = before
           }
         }
       }
