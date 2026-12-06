@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.{
 import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
-  CopyOnWriteArraySet, LinkedBlockingQueue, SynchronousQueue, ThreadLocalRandom,
-  TimeUnit
+  CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingQueue,
+  PriorityBlockingQueue, SynchronousQueue, ThreadLocalRandom, TimeUnit
 }
 
 import org.junit.Assert._
@@ -127,6 +127,29 @@ class JSR166ObjectStreamTest {
     assertTrue(copy.isEmpty)
   }
 
+  // JSR-166 CVS: CopyOnWriteArrayListTest.java r1.52, testSerialization.
+  @Test def copyOnWriteArrayListSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new CopyOnWriteArrayList[Item]()
+    assertTrue(original.isEmpty)
+    for (i <- 0 until size) assertTrue(original.add(new Item(i)))
+    assertFalse(original.isEmpty)
+    assertEquals(size, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertTrue(Arrays.equals(original.toArray(), copy.toArray()))
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+    while (!original.isEmpty) {
+      assertFalse(copy.isEmpty)
+      assertEquals(original.remove(0).intValue(), copy.remove(0).intValue())
+    }
+    assertTrue(copy.isEmpty)
+  }
+
   // JSR-166 CVS: CopyOnWriteArraySetTest.java r1.44, testSerialization.
   @Test def copyOnWriteArraySetSerialization(): Unit = {
     val size = 32 // JSR166TestCase.SIZE
@@ -170,6 +193,29 @@ class JSR166ObjectStreamTest {
     while (!original.isEmpty) {
       assertFalse(copy.isEmpty)
       assertEquals(original.remove(), copy.remove())
+    }
+    assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: PriorityBlockingQueueTest.java r1.87, testSerialization.
+  @Test def priorityBlockingQueueSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new PriorityBlockingQueue[Item](size)
+    assertTrue(original.isEmpty)
+    for (i <- (size - 1) to 0 by -2) assertTrue(original.offer(new Item(i)))
+    for (i <- (size & 1) until size by 2)
+      assertTrue(original.offer(new Item(i)))
+    assertFalse(original.isEmpty)
+    assertEquals(Integer.MAX_VALUE, original.remainingCapacity())
+    assertEquals(size, original.size())
+    assertEquals(0, original.peek().intValue())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    while (!original.isEmpty) {
+      assertFalse(copy.isEmpty)
+      assertEquals(original.remove().intValue(), copy.remove().intValue())
     }
     assertTrue(copy.isEmpty)
   }
