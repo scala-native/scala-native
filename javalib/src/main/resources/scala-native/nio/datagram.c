@@ -40,6 +40,14 @@ int scalanative_nio_ipv6_multicast_loop() { return IPV6_MULTICAST_LOOP; }
 /* Result when the system cannot do the operation (source filtering). */
 #define SN_MCAST_UNSUPPORTED -2
 
+static int sn_is_v4mapped(const unsigned char *a) {
+    int i;
+    for (i = 0; i < 10; i++)
+        if (a[i] != 0)
+            return 0;
+    return a[10] == 0xff && a[11] == 0xff;
+}
+
 #ifdef MCAST_JOIN_GROUP
 static void sn_fill(struct sockaddr_storage *ss, const unsigned char *addr,
                     int len) {
@@ -75,6 +83,21 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
                           const unsigned char *source, int addrLen,
                           unsigned int ifIndex, const unsigned char *ifAddr4) {
     int level = ipv6Level ? IPPROTO_IPV6 : IPPROTO_IP;
+    /* An IPv4 group on an IPv6 socket, given IPv4-mapped (Apple, BSDs): only
+     * IPV6_JOIN_GROUP takes it, and there is no source filtering.
+     */
+    if (ipv6Level && addrLen == 16 && sn_is_v4mapped(group)) {
+        struct ipv6_mreq mreq;
+        if (op != SN_MCAST_JOIN && op != SN_MCAST_LEAVE)
+            return SN_MCAST_UNSUPPORTED;
+        memset(&mreq, 0, sizeof(mreq));
+        memcpy(&mreq.ipv6mr_multiaddr, group, 16);
+        mreq.ipv6mr_interface = ifIndex;
+        return setsockopt(fd, IPPROTO_IPV6,
+                          op == SN_MCAST_JOIN ? IPV6_JOIN_GROUP
+                                              : IPV6_LEAVE_GROUP,
+                          &mreq, sizeof(mreq));
+    }
 #ifdef MCAST_JOIN_GROUP
     (void)ifAddr4;
     if (op == SN_MCAST_JOIN || op == SN_MCAST_LEAVE) {
