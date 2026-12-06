@@ -18,12 +18,29 @@ object Atomic8Test {
   def addInt17(x: Int): Int = x + 17
   def addInteger17(x: Integer): Integer = x.intValue + 17
   def sumInteger(x: Integer, y: Integer): Integer = x.intValue + y.intValue
+  private def addItem17(x: Item): Item = new Item(x.intValue + 17)
+  private def sumItem(x: Item, y: Item): Item = new Item(
+    x.intValue + y.intValue
+  )
 }
 
 /** Tests of atomic class methods accepting lambdas introduced in JDK8.
  */
 class Atomic8Test extends JSR166Test {
   import JSR166Test._
+
+  @volatile var anIntField: Int = 0
+  @volatile var anItemField: Item = null
+
+  private def anIntFieldUpdater() =
+    AtomicIntegerFieldUpdater.newUpdater(classOf[Atomic8Test], "anIntField")
+
+  private def anItemFieldUpdater() =
+    AtomicReferenceFieldUpdater.newUpdater(
+      classOf[Atomic8Test],
+      classOf[Item],
+      "anItemField"
+    )
 
   /** AtomicLong getAndUpdate returns previous value and updates result of
    *  supplied function
@@ -320,19 +337,107 @@ class Atomic8Test extends JSR166Test {
     )
   }
 
-  // Tests not ported, FieldUpdated is reflection based
+  // The long field updater tests are not ported here yet.
   // @Test def testLongFieldUpdaterGetAndUpdate(): Unit = {}
   // @Test def testLongFieldUpdaterUpdateAndGet(): Unit = {}
   // @Test def testLongFieldUpdaterGetAndAccumulate(): Unit = {}
   // @Test def testLongFieldUpdaterAccumulateAndGet(): Unit = {}
-  // @Test def testIntegerFieldUpdaterGetAndUpdate(): Unit = {}
-  // @Test def testIntegerFieldUpdaterUpdateAndGet(): Unit = {}
-  // @Test def testIntegerFieldUpdaterGetAndAccumulate(): Unit = {}
-  // @Test def testIntegerFieldUpdaterAccumulateAndGet(): Unit = {}
-  // @Test def testReferenceFieldUpdaterGetAndUpdate(): Unit = {}
-  // @Test def testReferenceFieldUpdaterUpdateAndGet(): Unit = {}
-  // @Test def testReferenceFieldUpdaterGetAndAccumulate(): Unit = {}
-  // @Test def testReferenceFieldUpdaterAccumulateAndGet(): Unit = {}
+
+  /** AtomicIntegerFieldUpdater getAndUpdate returns previous value and updates
+   *  result of supplied function
+   */
+  @Test def testIntegerFieldUpdaterGetAndUpdate(): Unit = {
+    val a = anIntFieldUpdater()
+    a.set(this, 1)
+    mustEqual(1, a.getAndUpdate(this, Atomic8Test.addInt17))
+    mustEqual(18, a.getAndUpdate(this, Atomic8Test.addInt17))
+    mustEqual(35, a.get(this))
+    mustEqual(35, anIntField)
+  }
+
+  /** AtomicIntegerFieldUpdater updateAndGet updates with supplied function and
+   *  returns result.
+   */
+  @Test def testIntegerFieldUpdaterUpdateAndGet(): Unit = {
+    val a = anIntFieldUpdater()
+    a.set(this, 1)
+    mustEqual(18, a.updateAndGet(this, Atomic8Test.addInt17))
+    mustEqual(35, a.updateAndGet(this, Atomic8Test.addInt17))
+    mustEqual(35, a.get(this))
+    mustEqual(35, anIntField)
+  }
+
+  /** AtomicIntegerFieldUpdater getAndAccumulate returns previous value and
+   *  updates with supplied function.
+   */
+  @Test def testIntegerFieldUpdaterGetAndAccumulate(): Unit = {
+    val a = anIntFieldUpdater()
+    a.set(this, 1)
+    mustEqual(1, a.getAndAccumulate(this, 2, Integer.sum))
+    mustEqual(3, a.getAndAccumulate(this, 3, Integer.sum))
+    mustEqual(6, a.get(this))
+    mustEqual(6, anIntField)
+  }
+
+  /** AtomicIntegerFieldUpdater accumulateAndGet updates with supplied function
+   *  and returns result.
+   */
+  @Test def testIntegerFieldUpdaterAccumulateAndGet(): Unit = {
+    val a = anIntFieldUpdater()
+    a.set(this, 1)
+    mustEqual(7, a.accumulateAndGet(this, 6, Integer.sum))
+    mustEqual(10, a.accumulateAndGet(this, 3, Integer.sum))
+    mustEqual(10, a.get(this))
+    mustEqual(10, anIntField)
+  }
+
+  /** AtomicReferenceFieldUpdater getAndUpdate returns previous value and
+   *  updates result of supplied function
+   */
+  @Test def testReferenceFieldUpdaterGetAndUpdate(): Unit = {
+    val a = anItemFieldUpdater()
+    a.set(this, itemFor(1))
+    mustEqual(1, a.getAndUpdate(this, Atomic8Test.addItem17))
+    mustEqual(18, a.getAndUpdate(this, Atomic8Test.addItem17))
+    mustEqual(35, a.get(this))
+    mustEqual(35, anItemField)
+  }
+
+  /** AtomicReferenceFieldUpdater updateAndGet updates with supplied function
+   *  and returns result.
+   */
+  @Test def testReferenceFieldUpdaterUpdateAndGet(): Unit = {
+    val a = anItemFieldUpdater()
+    a.set(this, itemFor(1))
+    mustEqual(18, a.updateAndGet(this, Atomic8Test.addItem17))
+    mustEqual(35, a.updateAndGet(this, Atomic8Test.addItem17))
+    mustEqual(35, a.get(this))
+    mustEqual(35, anItemField)
+  }
+
+  /** AtomicReferenceFieldUpdater returns previous value and updates with
+   *  supplied function.
+   */
+  @Test def testReferenceFieldUpdaterGetAndAccumulate(): Unit = {
+    val a = anItemFieldUpdater()
+    a.set(this, itemFor(1))
+    mustEqual(1, a.getAndAccumulate(this, itemFor(2), Atomic8Test.sumItem))
+    mustEqual(3, a.getAndAccumulate(this, itemFor(3), Atomic8Test.sumItem))
+    mustEqual(6, a.get(this))
+    mustEqual(6, anItemField)
+  }
+
+  /** AtomicReferenceFieldUpdater accumulateAndGet updates with supplied
+   *  function and returns result.
+   */
+  @Test def testReferenceFieldUpdaterAccumulateAndGet(): Unit = {
+    val a = anItemFieldUpdater()
+    a.set(this, itemFor(1))
+    mustEqual(7, a.accumulateAndGet(this, itemFor(6), Atomic8Test.sumItem))
+    mustEqual(10, a.accumulateAndGet(this, itemFor(3), Atomic8Test.sumItem))
+    mustEqual(10, a.get(this))
+    mustEqual(10, anItemField)
+  }
 
   /** All Atomic getAndUpdate methods throw NullPointerException on null
    *  function argument
