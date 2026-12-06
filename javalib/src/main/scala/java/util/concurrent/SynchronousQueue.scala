@@ -344,7 +344,7 @@ object SynchronousQueue {
       }
       override final def isReleasable(): Boolean = {
         val x = item
-        isData == (item == null) || (x eq this) || Thread
+        isData == (x == null) || (x eq this) || Thread
           .currentThread()
           .isInterrupted()
       }
