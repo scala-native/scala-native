@@ -678,12 +678,36 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           ),
           List(fieldPtr)
         )
+        // Scope the null check to the public Java field on the literal class.
+        // Cross-package protected access has a different receiver contract.
+        val publicJavaLong = factory == AtomicLongFieldUpdaterFactory &&
+          field.isJavaDefined && field.isPublic &&
+          field.owner == targetType.typeSymbol && (args.head match {
+            case Literal(Constant(_: Type)) => true
+            case _                          => false
+          })
+        val body =
+          if (publicJavaLong)
+            Block(
+              List(
+                If(
+                  Apply(
+                    Select(Ident(paramName), nme.eq),
+                    List(Literal(Constant(null)))
+                  ),
+                  Throw(New(ClassCastExceptionClass)),
+                  Literal(Constant(()))
+                )
+              ),
+              binding
+            )
+          else binding
         typer
           .atOwner(currentOwner)
           .typed(
             Apply(
               gen.mkAttributedRef(factory),
-              List(Function(param :: Nil, binding))
+              List(Function(param :: Nil, body))
             )
           )
       }
