@@ -6,7 +6,7 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.ConcurrentSkipListMap
-import java.util.function.BiFunction
+import java.util.function.{BiFunction, Function}
 import java.util.{
   ArrayList, Arrays, BitSet, Map, NavigableMap, NavigableSet,
   NoSuchElementException, Random
@@ -366,6 +366,37 @@ class ConcurrentSkipListMapTest extends JSR166Test {
   @Test def testPutIfAbsent2(): Unit = {
     val map = map5()
     mustEqual("A", map.putIfAbsent(one, "Z"))
+  }
+
+  @Test def testComputeIfAbsentMappingResultAndExistingValue(): Unit = {
+    val presentKey = new Item(1)
+    val absentKey = new Item(2)
+    val existing = new Item(3)
+    val inserted = new Item(3)
+    val map = new ConcurrentSkipListMap[Item, Item]()
+
+    assertNotSame(existing, inserted)
+    assertNull(map.put(presentKey, existing))
+    val unexpected: Function[Item, Item] = _ =>
+      throw new AssertionError("mapping called for a present key")
+    assertSame(existing, map.computeIfAbsent(presentKey, unexpected))
+
+    var nullMappingInvoked = false
+    val noValue: Function[Item, Item] = key => {
+      assertSame(absentKey, key)
+      nullMappingInvoked = true
+      null
+    }
+    assertNull(map.computeIfAbsent(absentKey, noValue))
+    assertTrue(nullMappingInvoked)
+    assertFalse(map.containsKey(absentKey))
+
+    val insert: Function[Item, Item] = key => {
+      assertSame(absentKey, key)
+      inserted
+    }
+    assertSame(inserted, map.computeIfAbsent(absentKey, insert))
+    assertSame(inserted, map.get(absentKey))
   }
 
   @Test def testComputeIfPresentWithEquivalentLookupKey(): Unit = {
