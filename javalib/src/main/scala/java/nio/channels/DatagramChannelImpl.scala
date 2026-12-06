@@ -412,11 +412,11 @@ private[channels] final class DatagramChannelImpl private (
     Objects.requireNonNull(source, "source")
     if (key.sourceAddress() != null)
       throw new IllegalStateException("Key is source-specific")
+    if (!key.isValid()) throw new IllegalStateException("Key is not valid")
+    checkSource(key.group(), source)
     // macOS accepts MCAST_BLOCK_SOURCE but still delivers looped datagrams.
     if (isMac)
       throw new UnsupportedOperationException("Source filtering not supported")
-    if (!key.isValid()) throw new IllegalStateException("Key is not valid")
-    checkSource(key.group(), source)
     locked(stateLock) {
       if (!key.isValid()) throw new IllegalStateException("Key is not valid")
       if (!key.blocked.contains(source)) {
