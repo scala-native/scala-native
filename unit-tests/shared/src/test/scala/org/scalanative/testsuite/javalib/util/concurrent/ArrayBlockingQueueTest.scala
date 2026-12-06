@@ -606,6 +606,26 @@ class ArrayBlockingQueueTest extends JSR166Test {
     }
   }
 
+  @Test def testContainsAndRemoveUseJavaEquality(): Unit = {
+    val q = new ArrayBlockingQueue[AnyRef](2)
+    val resident = Integer.valueOf(7)
+    val probe = java.lang.Long.valueOf(7L)
+    assertTrue(q.offer(resident))
+
+    val crossTypeMatches = (q.contains(probe), q.remove(probe))
+    assertEquals((false, false), crossTypeMatches)
+    assertSame(resident, q.peek())
+
+    val value = new String("queue element")
+    val equalValue = new String("queue element")
+    assertNotSame(value, equalValue)
+    assertTrue(q.offer(value))
+    assertTrue(q.contains(equalValue))
+    assertTrue(q.remove(equalValue))
+    assertSame(resident, q.poll())
+    assertTrue(q.isEmpty())
+  }
+
   /** clear removes all elements
    */
   @Test def testClear(): Unit = {
