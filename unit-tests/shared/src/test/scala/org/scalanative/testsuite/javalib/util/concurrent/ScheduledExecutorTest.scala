@@ -629,6 +629,42 @@ class ScheduledExecutorTest extends JSR166Test {
       }
     }
 
+  @Test def testWorkQueueEmptinessTracksSizeTransitions(): Unit = {
+    val noWorkers: ThreadFactory = (_: Runnable) => null
+    val p = new ScheduledThreadPoolExecutor(1, noWorkers)
+    try {
+      val q = p.getQueue()
+      val noop: Runnable = () => ()
+
+      assertTrue(q.isEmpty())
+      assertFalse(q.remove(noop))
+      assertTrue(q.isEmpty())
+
+      val delayed = p.schedule(noop, 1L, DAYS)
+      assertFalse(q.isEmpty())
+      assertNull(q.poll())
+      assertFalse(q.isEmpty())
+
+      val ready = p.schedule(noop, 0L, NANOSECONDS)
+      assertSame(ready, q.poll())
+      assertFalse(q.isEmpty())
+      assertTrue(p.remove(delayed.asInstanceOf[Runnable]))
+      assertTrue(q.isEmpty())
+
+      val lastReady = p.schedule(noop, 0L, NANOSECONDS)
+      assertFalse(q.isEmpty())
+      assertSame(lastReady, q.poll())
+      assertTrue(q.isEmpty())
+
+      val _ = p.schedule(noop, 1L, DAYS)
+      assertFalse(q.isEmpty())
+      q.clear()
+      assertTrue(q.isEmpty())
+    } finally {
+      val _ = p.shutdownNow()
+    }
+  }
+
   /** remove(task) removes queued task, and fails to remove active task
    */
   @throws[InterruptedException]
