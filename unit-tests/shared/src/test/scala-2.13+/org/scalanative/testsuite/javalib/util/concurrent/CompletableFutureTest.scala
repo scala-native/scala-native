@@ -1356,6 +1356,14 @@ class CompletableFutureTest extends JSR166Test {
     assertEquals(1, e.count.get())
   }
 
+  @Test def testSupplyAsync_defaultExecutionPool(): Unit = {
+    val observed = CompletableFuture.supplyAsync[ForkJoinPool](() => ForkJoinTask.getPool())
+    // Since JDK 25 the JVM uses the common pool even at parallelism one.
+    val alwaysUsesCommonPool = Platform.executingInJVM && !Platform.executingInJVMOnLowerThanJDK(25)
+    val expected = if (alwaysUsesCommonPool || defaultExecutorIsCommonPool) ForkJoinPool.commonPool() else null
+    assertSame(expected, observed.get(LONG_DELAY_MS, MILLISECONDS))
+  }
+
   /** supplyAsync completes with result of supplier
    */
   @Test def testSupplyAsync_normalCompletion(): Unit = {
