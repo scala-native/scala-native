@@ -326,6 +326,88 @@ class IOPollerTest {
 
   // Two waiters on one fd ----------------------------------------------------
 
+  /** A scheduler whose `execute` throws once `reject` is set. */
+  class RejectingScheduler extends TestScheduler {
+    val reject = new AtomicBoolean()
+    override def execute(task: Runnable): Unit =
+      if (reject.get()) throw new RejectedExecutionException("rejected")
+      else super.execute(task)
+  }
+
+  /** Parks a reader (on a scheduler that will reject its unpark) and a writer
+   *  (on the default scheduler) on `a`, a socket with a full send buffer, then
+   *  runs `trigger`. The writer must resume even though unparking the reader
+   *  throws. The reader's VT never resumes, so it is not a fixture worker.
+   */
+  private def unparkFailureKeepsOtherWaiter(
+      expectWriterReady: Boolean
+  )(trigger: (Int, Int, RejectingScheduler) => Unit): Unit = {
+    val (a, b) = socketPair()
+    val rejecting = new RejectingScheduler
+    try {
+      setNonBlocking(a); setNonBlocking(b)
+      fill(a)
+      val readerParked = new CountDownLatch(1)
+      withScheduler(rejecting) {
+        Thread.ofVirtual().start { () =>
+          readerParked.countDown()
+          IOPoller.builtin.park(a, IOPoller.Read, IOPoller.NoDeadline)
+          ()
+        }
+      }
+      val writer = new CompletableFuture[java.lang.Boolean]()
+      startVirtual {
+        writer.complete(
+          builtinPoller().park(a, IOPoller.Write, IOPoller.NoDeadline)
+        )
+      }
+      assertTrue(readerParked.await(Bound, TimeUnit.MILLISECONDS))
+      Thread.sleep(50)
+      assertFalse(writer.isDone())
+      rejecting.reject.set(true)
+      trigger(a, b, rejecting)
+      assertEquals(expectWriterReady, writer.get(Bound, TimeUnit.MILLISECONDS))
+    } finally {
+      release(a, b)
+      rejecting.shutdown()
+    }
+  }
+
+  @Test def wakeupUnparksOthersWhenOneUnparkFails(): Unit =
+    unparkFailureKeepsOtherWaiter(expectWriterReady = false) { (a, _, _) =>
+      assertThrows(
+        classOf[RejectedExecutionException],
+        builtinPoller().wakeup(a)
+      )
+    }
+
+  @Test def eventUnparksOthersWhenOneUnparkFails(): Unit =
+    // Shutting down the peer hangs up `a`: one event for both waiters.
+    unparkFailureKeepsOtherWaiter(expectWriterReady = true) { (_, b, _) =>
+      shutdownPeer(b)
+    }
+
+  @Test def ioWaitRejectsInvalidArguments(): Unit = {
+    def check(await: (Int, Int) => Boolean): Unit = {
+      val (r, w) = pipe()
+      try {
+        assertThrows(
+          classOf[IllegalArgumentException],
+          await(-1, IOPoller.Read)
+        )
+        assertThrows(classOf[IllegalArgumentException], await(r, 0))
+        assertThrows(classOf[IllegalArgumentException], await(r, 4))
+        assertThrows(classOf[IllegalArgumentException], await(r, -1))
+      } finally { close(r); close(w) }
+    }
+    // Platform thread, and blockingWait directly: `poll(2)` would ignore a
+    // negative fd and never return.
+    check(IOWait.await(_, _, IOPoller.NoDeadline))
+    check(IOWait.blockingWait(_, _, IOPoller.NoDeadline))
+    // Virtual thread (poller path).
+    inVirtual(check(IOWait.await(_, _, IOPoller.NoDeadline)))
+  }
+
   @Test def readerAndWriterOnSameFd(): Unit = {
     val (a, b) = socketPair()
     try {
