@@ -21,7 +21,8 @@ import java.io.{
   ObjectOutputStream
 }
 import java.util.concurrent.atomic.{
-  AtomicIntegerArray, AtomicLongArray, AtomicReference, AtomicReferenceArray
+  AtomicBoolean, AtomicIntegerArray, AtomicLongArray, AtomicReference,
+  AtomicReferenceArray
 }
 import java.util.concurrent.locks.{
   AbstractQueuedLongSynchronizer, AbstractQueuedSynchronizer, ReentrantLock,
@@ -469,6 +470,17 @@ class JSR166ObjectStreamTest {
       assertEquals(original.remove().intValue(), copy.remove().intValue())
     }
     assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: AtomicBooleanTest.java r1.30, testSerialization.
+  @Test def atomicBooleanSerialization(): Unit = {
+    val original = new AtomicBoolean()
+    val falseSnapshot = serialClone(original)
+    original.set(true)
+    val trueSnapshot = serialClone(original)
+    assertTrue(original.get())
+    assertFalse(falseSnapshot.get())
+    assertTrue(trueSnapshot.get())
   }
 
   // JSR-166 CVS: AtomicIntegerArrayTest.java r1.39, testSerialization.
