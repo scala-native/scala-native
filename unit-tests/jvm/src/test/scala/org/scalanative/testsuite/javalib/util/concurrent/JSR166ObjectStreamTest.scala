@@ -30,9 +30,10 @@ import java.util.concurrent.locks.{
 }
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
-  CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingDeque,
-  LinkedBlockingQueue, LinkedTransferQueue, PriorityBlockingQueue, Semaphore,
-  SynchronousQueue, ThreadLocalRandom, TimeUnit
+  ConcurrentSkipListMap, CopyOnWriteArrayList, CopyOnWriteArraySet,
+  LinkedBlockingDeque, LinkedBlockingQueue, LinkedTransferQueue,
+  PriorityBlockingQueue, Semaphore, SynchronousQueue, ThreadLocalRandom,
+  TimeUnit
 }
 import java.util.{ArrayDeque, Arrays, HashSet, PriorityQueue}
 
@@ -293,6 +294,59 @@ class JSR166ObjectStreamTest {
     }
     assertTrue(original.isEmpty)
     assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: ConcurrentSkipListSubMapTest.java r1.28, testSerialization.
+  @Test def concurrentSkipListSubMapSerialization(): Unit = {
+    val map = new ConcurrentSkipListMap[Item, String]()
+    def put(key: Item, value: String): Unit = {
+      val _ = map.put(key, value)
+    }
+    val one = new Item(1)
+    val seven = new Item(7)
+    assertTrue(map.isEmpty())
+    put(new Item(0), "Z")
+    put(one, "A")
+    put(new Item(5), "E")
+    put(new Item(3), "C")
+    put(new Item(2), "B")
+    put(new Item(4), "D")
+    put(seven, "F")
+    assertFalse(map.isEmpty())
+    assertEquals(7, map.size())
+    val original = map.subMap(one, true, seven, false)
+    val copy = serialClone(original)
+
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+  }
+
+  // JSR-166 CVS: ConcurrentSkipListSubMapTest.java r1.28,
+  // testDescendingSerialization.
+  @Test def concurrentSkipListSubMapDescendingSerialization(): Unit = {
+    val map = new ConcurrentSkipListMap[Item, String]()
+    def put(key: Item, value: String): Unit = {
+      val _ = map.put(key, value)
+    }
+    assertTrue(map.isEmpty())
+    put(new Item(-1), "A")
+    put(new Item(-5), "E")
+    put(new Item(-3), "C")
+    put(new Item(-2), "B")
+    put(new Item(-4), "D")
+    assertFalse(map.isEmpty())
+    assertEquals(5, map.size())
+    val original = map.descendingMap()
+    val copy = serialClone(original)
+
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(original, copy)
+    assertEquals(copy, original)
   }
 
   // JSR-166 CVS: CopyOnWriteArrayListTest.java r1.52, testSerialization.
