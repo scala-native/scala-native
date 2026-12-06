@@ -184,6 +184,19 @@ class ProcessTest {
     }
   }
 
+  @Test def redirectInputFromMissingFile(): Unit = {
+    assumeTrue("Not tested on Unix", isWindows)
+    withScriptDir { dir =>
+      val missing = new File(dir, "missing")
+      val pb =
+        new ProcessBuilder("cmd.exe", "/c", "exit 0").redirectInput(missing)
+      val msg = assertThrows(classOf[IOException], pb.start()).getMessage
+      assertTrue(msg, msg.startsWith("Cannot run program \"cmd.exe\": "))
+      assertTrue(msg, msg.contains(missing.getPath()))
+      assertFalse("redirect created the file", missing.exists())
+    }
+  }
+
   @Test def inputAndErrorStream(): Unit = {
     val proc = processForScript(Scripts.err).start()
 

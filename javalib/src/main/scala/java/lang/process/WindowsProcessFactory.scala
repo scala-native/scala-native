@@ -1,6 +1,6 @@
 package java.lang.process
 
-import java.io.{FileDescriptor, IOException}
+import java.io.{FileDescriptor, FileNotFoundException, IOException}
 import java.lang.ProcessBuilder._
 import java.nio.file.WindowsException
 import java.util.ScalaOps._
@@ -14,6 +14,7 @@ import scala.scalanative.windows._
 
 import winnt.AccessRights._
 
+import ErrorHandlingApi.GetLastError
 import FileApiExt._
 import HandleApi._
 import HandleApiExt._
@@ -62,7 +63,11 @@ private[process] object WindowsProcessFactory {
               opened
             )
         (inRead, inWrite, outRead, outWrite, errRead, errWrite)
-      } catch { case e: Throwable => closePipesAndThrow(e) }
+      } catch {
+        case e: FileNotFoundException =>
+          closePipesAndThrow(cannotRun(builder.command(), e.getMessage(), e))
+        case e: Throwable => closePipesAndThrow(e)
+      }
 
     val cmd = builder.command()
     val dir = toCWideStringUTF16LE(builder.directory().getAbsolutePath())
@@ -120,7 +125,7 @@ private[process] object WindowsProcessFactory {
           startupInfo = startupInfo,
           processInformation = processInfo
         )
-        if (!ok) error = ErrorHandlingApi.GetLastError()
+        if (!ok) error = GetLastError()
         ok
       } finally DeleteProcThreadAttributeList(attributeList)
 
@@ -151,8 +156,15 @@ private[process] object WindowsProcessFactory {
     }
   }
 
-  private def cannotRun(cmd: java.util.List[String], detail: String) =
-    new IOException("Cannot run program \"" + cmd.get(0) + "\": " + detail)
+  private def cannotRun(
+      cmd: java.util.List[String],
+      detail: String,
+      cause: Throwable = null
+  ) =
+    new IOException(
+      "Cannot run program \"" + cmd.get(0) + "\": " + detail,
+      cause
+    )
 
   private def systemMessage(error: DWord): String =
     ErrorHandlingApiOps.errorMessage(error).trim().stripSuffix(".")
@@ -252,7 +264,9 @@ private[process] object WindowsProcessFactory {
         )
       }
       if (handle == INVALID_HANDLE_VALUE)
-        throw WindowsException.onPath(redirect.file().toString())
+        throw new FileNotFoundException(
+          s"${redirect.file().getPath()} (${systemMessage(GetLastError())})"
+        )
       try duplicateInheritable(handle, kind)
       finally CloseHandle(handle)
     }
@@ -278,7 +292,7 @@ private[process] object WindowsProcessFactory {
         withoutParentEnd(duplicateInheritable(stdHandle, "inherit"))
 
       case Redirect.Type.READ =>
-        withoutParentEnd(openFile(FILE_GENERIC_READ, OPEN_ALWAYS, "read"))
+        withoutParentEnd(openFile(FILE_GENERIC_READ, OPEN_EXISTING, "read"))
 
       case Redirect.Type.WRITE =>
         withoutParentEnd(openFile(FILE_GENERIC_WRITE, CREATE_ALWAYS, "write"))
