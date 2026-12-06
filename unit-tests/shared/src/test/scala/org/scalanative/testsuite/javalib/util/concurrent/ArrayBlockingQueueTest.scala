@@ -51,7 +51,7 @@ object ArrayBlockingQueueTest {
     val rnd: ThreadLocalRandom = ThreadLocalRandom.current
     val capacity: Int = rnd.nextInt(minCapacity, maxCapacity + 1)
     val q: ArrayBlockingQueue[Integer] =
-      new ArrayBlockingQueue[Integer](capacity)
+      new ArrayBlockingQueue[Integer](capacity, fair)
     assertTrue(q.isEmpty)
 // shuffle circular array elements so they wrap
     val n: Int = rnd.nextInt(capacity)
