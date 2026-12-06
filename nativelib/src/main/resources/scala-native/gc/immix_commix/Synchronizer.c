@@ -473,6 +473,17 @@ void Synchronizer_init(void) {
 void Synchronizer_yield(void) {
     SpillCalleeSavedRegisters();
     MutatorThread *self = currentMutatorThread;
+#ifndef _WIN32
+    /* A shutdown signal handler runs managed code and does not return. It
+     * must not interrupt this thread while it holds a suspension lock. */
+    sigset_t previousSignals, blockedSignals;
+    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, &previousSignals);
+    sigemptyset(&blockedSignals);
+    if (!sigismember(&previousSignals, SIGINT))
+        sigaddset(&blockedSignals, SIGINT);
+    if (!sigismember(&previousSignals, SIGTERM))
+        sigaddset(&blockedSignals, SIGTERM);
+#endif
     // An unmanaged thread's published snapshot may be under scan already.
     if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
         GC_MutatorThreadState_Unmanaged)
@@ -496,6 +507,10 @@ void Synchronizer_yield(void) {
     atomic_fetch_sub_explicit(&Synchronizer_lifecycleWaiters, 1,
                               memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
+#ifndef _WIN32
+    // Not SIG_SETMASK, other signals might have been unblocked meanwhile
+    pthread_sigmask(SIG_UNBLOCK, &blockedSignals, NULL);
+#endif
 }
 
 /* Let mutators resumed by the previous collection, or waiting to register or
