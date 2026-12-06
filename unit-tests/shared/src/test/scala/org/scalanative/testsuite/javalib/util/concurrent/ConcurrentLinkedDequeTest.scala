@@ -12,11 +12,17 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util
-import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.atomic.LongAdder
+import java.util.concurrent.{
+  CompletableFuture, ConcurrentLinkedDeque, ThreadLocalRandom
+}
 import java.util.{Arrays, Collection, NoSuchElementException, Random}
 
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
+
+import scala.scalanative.junit.utils.AssumesHelper
 
 class ConcurrentLinkedDequeTest extends JSR166Test {
   import JSR166Test._
@@ -974,6 +980,121 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
       } catch {
         case success: NullPointerException =>
       }
+    }
+  }
+
+  private def runAsync(r1: Runnable, r2: Runnable): Unit = {
+    val swap = randomBoolean()
+    val f1 = CompletableFuture.runAsync(if (swap) r1 else r2)
+    val f2 = CompletableFuture.runAsync(if (swap) r2 else r1)
+    val _ = CompletableFuture
+      .allOf(f1, f2)
+      .get(LONG_DELAY_MS, MILLISECONDS)
+  }
+
+  /** Non-traversing deque operations are linearizable (JDK-8188900).
+   */
+  @Test def testBug8188900(): Unit =
+    checkEndpointOrdering(fromFirst = true)
+
+  /** Reverse direction variant of testBug8188900.
+   */
+  @Test def testBug8188900_reverse(): Unit =
+    checkEndpointOrdering(fromFirst = false)
+
+  private def checkEndpointOrdering(fromFirst: Boolean): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val rnd = ThreadLocalRandom.current()
+    val nulls = new LongAdder
+    val zeros = new LongAdder
+    val zeroItem = itemFor(0)
+    val iterations = if (expensiveTests) 100000 else 10
+    for (_ <- 0 until iterations) {
+      val d = new ConcurrentLinkedDeque[Item]()
+      val peek = rnd.nextBoolean()
+      val getter: Runnable = () => {
+        val x =
+          if (fromFirst) {
+            if (peek) d.peekFirst() else d.pollFirst()
+          } else {
+            if (peek) d.peekLast() else d.pollLast()
+          }
+        if (x == null) nulls.increment()
+        else if (x.value == 0) zeros.increment()
+        else
+          fail(
+            s"unexpected value $x after ${nulls.sum()} nulls and ${zeros.sum()} zeros"
+          )
+      }
+
+      val adder: Runnable = () => {
+        if (fromFirst) {
+          d.addFirst(zeroItem)
+          d.addLast(fortytwo)
+        } else {
+          d.addLast(zeroItem)
+          d.addFirst(fortytwo)
+        }
+      }
+      runAsync(getter, adder)
+    }
+  }
+
+  /** Non-traversing deque operations must not return null when the deque is
+   *  observably never empty (JDK-8189387).
+   */
+  @Test def testBug8189387(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val x = new Object
+    val iterations = if (expensiveTests) 100000 else 10
+    for (_ <- 0 until iterations) {
+      val d = new ConcurrentLinkedDeque[Object]()
+      val add = chooseRandomly(
+        Array[Runnable](
+          () => d.addFirst(x),
+          () => {
+            val _ = d.offerFirst(x)
+          },
+          () => d.addLast(x),
+          () => {
+            val _ = d.offerLast(x)
+          }
+        )
+      )
+
+      val get = chooseRandomly(
+        Array[Runnable](
+          () => assertFalse(d.isEmpty()),
+          () => assertSame(x, d.peekFirst()),
+          () => assertSame(x, d.peekLast()),
+          () => assertSame(x, d.pollFirst()),
+          () => assertSame(x, d.pollLast())
+        )
+      )
+
+      val addRemove = chooseRandomly(
+        Array[Runnable](
+          () => {
+            d.addFirst(x)
+            val _ = d.pollLast()
+          },
+          () => {
+            val _ = d.offerFirst(x)
+            val _ = d.removeFirst()
+          },
+          () => {
+            val _ = d.offerLast(x)
+            val _ = d.removeLast()
+          },
+          () => {
+            d.addLast(x)
+            val _ = d.pollFirst()
+          }
+        )
+      )
+
+      add.run()
+      runAsync(get, addRemove)
     }
   }
 

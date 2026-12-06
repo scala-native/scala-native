@@ -843,23 +843,43 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   }
 
   override def peekFirst(): E = {
-    var p = first
-    while (p != null) {
-      val item = p.item
-      if (item != null) return item
-      p = succ(p)
+    while (true) {
+      val start = first
+      var p = start
+      var item = p.item
+      var restart = false
+      while (item == null && p != null && !restart) {
+        val next = p.next
+        restart = p eq next
+        if (!restart) {
+          p = next
+          if (p != null) item = p.item
+        }
+      }
+      // A concurrent prepend can make this scan miss a new first element.
+      if (!restart && start.prev == null) return item
     }
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   override def peekLast(): E = {
-    var p = last
-    while (p != null) {
-      val item = p.item
-      if (item != null) return item
-      p = pred(p)
+    while (true) {
+      val start = last
+      var p = start
+      var item = p.item
+      var restart = false
+      while (item == null && p != null && !restart) {
+        val prev = p.prev
+        restart = p eq prev
+        if (!restart) {
+          p = prev
+          if (p != null) item = p.item
+        }
+      }
+      // A concurrent append can make this scan miss a new last element.
+      if (!restart && start.next == null) return item
     }
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   /** throws NoSuchElementException
@@ -871,36 +891,59 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   override def getLast(): E = screenNullResult(peekLast())
 
   override def pollFirst(): E = {
-    var p = first
-
-    while (p != null) {
-      val item = p.item
-
-      if (item != null && p.casItem(item, null.asInstanceOf[E])) {
-        unlink(p)
-        return item
+    while (true) {
+      val start = first
+      var p = start
+      var restart = false
+      while (!restart) {
+        val item = p.item
+        if (item != null) {
+          // Recheck that this scan still starts at the first node.
+          if (start.prev != null) restart = true
+          else if (p.casItem(item, null.asInstanceOf[E])) {
+            unlink(p)
+            return item
+          }
+        }
+        if (!restart) {
+          val next = p.next
+          if (p eq next) restart = true
+          else if (next == null) {
+            if (start.prev == null) return null.asInstanceOf[E]
+            restart = true
+          } else p = next
+        }
       }
-
-      p = succ(p)
     }
-
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   override def pollLast(): E = {
-    var p = last
-
-    while (p != null) {
-      val item = p.item
-      if (item != null && p.casItem(item, null.asInstanceOf[E])) {
-        unlink(p)
-        return item
+    while (true) {
+      val start = last
+      var p = start
+      var restart = false
+      while (!restart) {
+        val item = p.item
+        if (item != null) {
+          // Recheck that this scan still starts at the last node.
+          if (start.next != null) restart = true
+          else if (p.casItem(item, null.asInstanceOf[E])) {
+            unlink(p)
+            return item
+          }
+        }
+        if (!restart) {
+          val prev = p.prev
+          if (p eq prev) restart = true
+          else if (prev == null) {
+            if (start.next == null) return null.asInstanceOf[E]
+            restart = true
+          } else p = prev
+        }
       }
-
-      p = pred(p)
     }
-
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   /** throws NoSuchElementException
