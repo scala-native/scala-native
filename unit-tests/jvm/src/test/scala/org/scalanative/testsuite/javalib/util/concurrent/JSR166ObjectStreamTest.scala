@@ -3,7 +3,7 @@
  * Expert Group and released to the public domain, as explained at
  * http://creativecommons.org/publicdomain/zero/1.0/
  * Other contributors include Andrew Wright, Jeffrey Hayes,
- * Pat Fisher, Mike Judd.
+ * Pat Fisher, Mike Judd, John Vint.
  *
  * The object-stream helpers (JSR166TestCase.java r1.276) and ArrayDeque
  * case (ArrayDequeTest.java r1.61) are adapted from work by Doug Lea and
@@ -27,8 +27,8 @@ import java.util.concurrent.locks.{
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
   CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingDeque,
-  LinkedBlockingQueue, PriorityBlockingQueue, Semaphore, SynchronousQueue,
-  ThreadLocalRandom, TimeUnit
+  LinkedBlockingQueue, LinkedTransferQueue, PriorityBlockingQueue, Semaphore,
+  SynchronousQueue, ThreadLocalRandom, TimeUnit
 }
 import java.util.{ArrayDeque, Arrays, HashSet}
 
@@ -335,6 +335,66 @@ class JSR166ObjectStreamTest {
       assertEquals(original.remove(), copy.remove())
     }
     assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: LinkedTransferQueueTest.java r1.89, testSerialization.
+  @Test def linkedTransferQueueSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new LinkedTransferQueue[Item]()
+    assertTrue(original.isEmpty())
+    assertEquals(0, original.size())
+    assertNull(original.peek())
+    assertNull(original.poll())
+    val random = ThreadLocalRandom.current()
+    val expiredTimeouts = Array(Long.MinValue, -1L, 0L)
+    val units = TimeUnit.values()
+    assertNull(
+      original.poll(
+        expiredTimeouts(random.nextInt(expiredTimeouts.length)),
+        units(random.nextInt(units.length))
+      )
+    )
+    assertEquals("[]", original.toString)
+    assertTrue(Arrays.equals(original.toArray(), Array.empty[Object]))
+    assertFalse(original.iterator().hasNext())
+    assertThrows(
+      classOf[java.util.NoSuchElementException],
+      () => {
+        original.element()
+        ()
+      }
+    )
+    assertThrows(
+      classOf[java.util.NoSuchElementException],
+      () => {
+        original.iterator().next()
+        ()
+      }
+    )
+    assertThrows(
+      classOf[java.util.NoSuchElementException],
+      () => {
+        original.remove()
+        ()
+      }
+    )
+    for (i <- 0 until size) {
+      assertEquals(i, original.size())
+      assertTrue(original.offer(new Item(i)))
+      assertEquals(Integer.MAX_VALUE, original.remainingCapacity())
+    }
+    assertFalse(original.isEmpty())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertTrue(Arrays.equals(original.toArray(), copy.toArray()))
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      assertEquals(original.remove().intValue(), copy.remove().intValue())
+    }
+    assertTrue(copy.isEmpty())
   }
 
   // JSR-166 CVS: PriorityBlockingQueueTest.java r1.87, testSerialization.
