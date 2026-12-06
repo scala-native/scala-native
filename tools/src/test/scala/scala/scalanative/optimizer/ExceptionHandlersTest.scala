@@ -42,11 +42,12 @@ class ExceptionHandlersTest extends OptimizerSpec {
       case inst @ nir.Inst.Let(_, _, _: nir.Next.Unwind) => inst
     }
 
+  private def allocates(inst: nir.Inst, cls: String): Boolean = inst match {
+    case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) => name.id == cls
+    case _                                              => false
+  }
   private def allocates(defn: nir.Defn.Define, cls: String): Boolean =
-    defn.insts.exists {
-      case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) => name.id == cls
-      case _                                              => false
-    }
+    defn.insts.exists(allocates(_, cls))
 
   private def stackallocs(defn: nir.Defn.Define): Boolean =
     defn.insts.exists {
@@ -204,11 +205,8 @@ class ExceptionHandlersTest extends OptimizerSpec {
   ) { defns =>
     val run = optimizedMethod(defns, "Test$", "run")
     val cfg = nir.ControlFlow.Graph(run.insts)
-    val allocating = cfg.all.filter(_.insts.exists {
-      case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) =>
-        name.id == "Test$Box"
-      case _ => false
-    })
+    val allocating =
+      cfg.all.filter(_.insts.exists(allocates(_, "Test$Box")))
     assertEquals(run.show, 1, allocating.size)
     assertFalse(
       "the entry block does not allocate\n" + run.show,
@@ -247,16 +245,11 @@ class ExceptionHandlersTest extends OptimizerSpec {
   ) { defns =>
     val run = optimizedMethod(defns, "Test$", "run")
     val cfg = nir.ControlFlow.Graph(run.insts)
-    def allocations(block: nir.ControlFlow.Block): Int = block.insts.count {
-      case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) =>
-        name.id == "Test$Node"
-      case _ => false
-    }
     assertEquals(run.show, 2, unwinds(run).size)
     assertEquals(
-      "no block allocates the object twice\n" + run.show,
-      Set(0, 1),
-      cfg.all.map(allocations).toSet
+      "a block allocates the object at most once\n" + run.show,
+      1,
+      cfg.all.map(_.insts.count(allocates(_, "Test$Node"))).max
     )
   }
 

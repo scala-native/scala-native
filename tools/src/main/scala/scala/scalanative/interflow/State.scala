@@ -381,20 +381,17 @@ private[interflow] final class State(
   /** A copy of this state to continue in another block. It starts without a
    *  handler and without unwind sites, which belong to this block.
    */
-  def fullClone(block: nir.Local, shareNames: Boolean = false): State =
-    fullClone(block, shareNames, emitted)
-
-  private def fullClone(
+  def fullClone(
       block: nir.Local,
-      shareNames: Boolean,
-      emitted: mutable.AnyRefMap[nir.Op, nir.Val.Local]
+      shareNames: Boolean = false,
+      emittedOps: mutable.AnyRefMap[nir.Op, nir.Val.Local] = emitted
   ): State = {
     val newstate =
       new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
     newstate.heap = heap.mapValuesNow(_.clone())
     newstate.locals = locals.clone()
     newstate.delayed = delayed.clone()
-    newstate.emitted = emitted.clone()
+    newstate.emitted = emittedOps.clone()
     newstate.getClassCache = getClassCache.clone()
 
     if (preserveDebugInfo) {
