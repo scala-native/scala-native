@@ -12,9 +12,12 @@ import java.util._
 import java.util.concurrent.TimeUnit.{MILLISECONDS, NANOSECONDS}
 import java.util.concurrent._
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -576,28 +579,104 @@ class SynchronousQueueTest extends JSR166Test {
   }
 
   @throws[InterruptedException]
-  @Test def testDrainToN(): Unit = {
-    val q = new SynchronousQueue[Any]
-    val t1 = newStartedThread(new CheckedRunnable() {
-      @throws[InterruptedException]
-      override def realRun(): Unit = { q.put(one) }
-    })
-    val t2 = newStartedThread(new CheckedRunnable() {
-      @throws[InterruptedException]
-      override def realRun(): Unit = { q.put(two) }
-    })
-    val l = new ArrayList[Any]()
-    var drained = 0
-    while ({ drained = q.drainTo(l, 1); drained == 0 }) Thread.`yield`()
-    assertEquals(1, drained)
-    assertEquals(1, l.size)
-    while ({ drained = q.drainTo(l, 1); drained == 0 }) Thread.`yield`()
-    assertEquals(1, drained)
-    assertEquals(2, l.size)
-    assertTrue(l.contains(one))
-    assertTrue(l.contains(two))
-    awaitTermination(t1)
-    awaitTermination(t2)
+  @Test def testDrainToN(): Unit =
+    testDrainToN(new SynchronousQueue[AnyRef]())
+
+  @throws[InterruptedException]
+  @Test def testDrainToN_fair(): Unit =
+    testDrainToN(new SynchronousQueue[AnyRef](true))
+
+  private def testDrainToN(q: SynchronousQueue[AnyRef]): Unit = {
+    val first = new Object()
+    val second = new Object()
+    def putTask(value: AnyRef): FutureTask[Void] =
+      new FutureTask[Void](() => q.put(value), null)
+
+    val firstPut = putTask(first)
+    val secondPut = putTask(second)
+    val t1 = new Thread(firstPut)
+    val t2 = new Thread(secondPut)
+    t1.setDaemon(true)
+    t2.setDaemon(true)
+    val l = new ArrayList[AnyRef]()
+    var failure: Throwable = null
+    try {
+      t1.start()
+      t2.start()
+      // Both puts must be pending, or drainTo could ignore the limit and pass.
+      if (Platform.executingInJVM) {
+        // The Java API does not specify a blocker for the JVM queue.
+        assertThreadBlocks(t1, Thread.State.WAITING)
+        assertThreadBlocks(t2, Thread.State.WAITING)
+      } else {
+        // On Native the transferer sets its blocker only after linking the
+        // node. WAITING can also mean a runtime module initialization wait.
+        var transfererBlocker: AnyRef = null
+        waitForThreadToEnterWaitState(
+          t1,
+          () => {
+            transfererBlocker = LockSupport.getBlocker(t1)
+            transfererBlocker ne null
+          }
+        )
+        waitForThreadToEnterWaitState(
+          t2,
+          () => LockSupport.getBlocker(t2) eq transfererBlocker
+        )
+      }
+      assertEquals(1, q.drainTo(l, 1))
+      assertEquals(1, l.size)
+      assertEquals(1, q.drainTo(l, 1))
+      assertEquals(2, l.size)
+
+      val firstDrained = l.get(0)
+      val secondDrained = l.get(1)
+      if (firstDrained eq first) assertSame(second, secondDrained)
+      else {
+        assertSame(second, firstDrained)
+        assertSame(first, secondDrained)
+      }
+
+      awaitTermination(t1)
+      awaitTermination(t2)
+      assertNull(firstPut.get(0L, MILLISECONDS))
+      assertNull(secondPut.get(0L, MILLISECONDS))
+    } catch {
+      case error: Throwable =>
+        failure = error
+        throw error
+    } finally {
+      val bodyFailed = failure ne null
+      def cleanup(operation: => Unit): Unit =
+        try operation
+        catch {
+          case error: Throwable =>
+            if (failure eq null) failure = error
+            else if (failure ne error) failure.addSuppressed(error)
+        }
+
+      // Signal both producers before using the shared deadline to join either.
+      cleanup { val _ = firstPut.cancel(true) }
+      cleanup { val _ = secondPut.cancel(true) }
+      cleanup { if (t1.isAlive()) t1.interrupt() }
+      cleanup { if (t2.isAlive()) t2.interrupt() }
+
+      val deadline = System.nanoTime() + MILLISECONDS.toNanos(LONG_DELAY_MS)
+      def joinPut(worker: Thread): Unit = {
+        if (worker.isAlive()) {
+          val remaining = deadline - System.nanoTime()
+          if (remaining > 0L) {
+            val millis = NANOSECONDS.toMillis(remaining)
+            val nanos = (remaining - MILLISECONDS.toNanos(millis)).toInt
+            worker.join(millis, nanos)
+          }
+        }
+        assertFalse(s"producer did not terminate: $worker", worker.isAlive())
+      }
+      cleanup { joinPut(t1) }
+      cleanup { joinPut(t2) }
+      if (!bodyFailed && (failure ne null)) throw failure
+    }
   }
 
   @Test def testNeverContainsNull(): Unit = {
