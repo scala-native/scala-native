@@ -4,7 +4,6 @@ import java.net.{SocketAddress, SocketOption}
 import java.nio.ByteBuffer
 import java.nio.channels.spi.AsynchronousChannelProvider
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.{Future, TimeUnit}
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
@@ -14,19 +13,18 @@ import scala.scalanative.runtime.io.EventQueue
 /* An asynchronous TCP channel over the net core. Operations are AsyncOps:
  * non-blocking attempts on the channel's NetFd, retried on the group's
  * threads when the builtin IOPoller reports readiness. At most one read and
- * one write are outstanding (the `reading` and `writing` flags).
+ * one write are outstanding (Direction.pending).
  */
 private[channels] final class AsynchronousSocketChannelImpl private (
     provider: AsynchronousChannelProvider,
-    group: AsynchronousChannelGroupImpl,
-    nfd: NetFd,
-    family: Int,
+    protected val group: AsynchronousChannelGroupImpl,
+    protected val nfd: NetFd,
+    protected val family: Int,
     acceptedFrom: SocketAddress
-) extends AsynchronousSocketChannel(provider) {
+) extends AsynchronousSocketChannel(provider)
+    with AsyncNetChannelSupport {
   import AsynchronousSocketChannelImpl._
 
-  private val stateLock = new ReentrantLock()
-  @volatile private var closed = false
   @volatile private var state =
     if (acceptedFrom != null) Connected else Unconnected
   @volatile private var localAddr: SocketAddress =
@@ -35,42 +33,27 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   @volatile private var inputShut = false
   @volatile private var outputShut = false
 
-  private val reading = new AtomicBoolean(false)
-  private val writing = new AtomicBoolean(false)
-  // Set when a cancelled operation may have moved bytes (javadoc error state).
-  @volatile private var readBroken = false
-  @volatile private var writeBroken = false
+  protected def options: java.util.Set[SocketOption[_]] =
+    NetOptions.streamOptions
 
-  private def ipv6: Boolean = family == Net.INET6
-
-  private def locked[T](body: => T): T = {
-    stateLock.lock()
-    try body
-    finally stateLock.unlock()
-  }
-
-  private def ensureOpen(): Unit =
-    if (closed) throw new ClosedChannelException()
-
-  // Channel
-
-  def isOpen(): Boolean = !closed
-
-  /* Pending operations complete with AsynchronousCloseException: closing the
-   * NetFd releases their poller registrations, and their retry finds the fd
-   * closed.
+  /* One direction: its pending flag, and the javadoc's error state, set when
+   * a cancelled operation may have moved bytes.
    */
-  def close(): Unit = {
-    val first = locked {
-      val wasOpen = !closed
-      closed = true
-      wasOpen
-    }
-    if (first) {
-      nfd.close()
-      group.unregister(this)
+  private final class Direction(what: String, val events: Int) {
+    val pending = new AtomicBoolean(false)
+    @volatile var broken = false
+
+    def begin(pendingException: => IllegalStateException): Unit = {
+      if (isOpen()) ensureConnected()
+      if (broken)
+        throw new IllegalStateException(
+          s"$what not allowed due to cancellation"
+        )
+      if (!pending.compareAndSet(false, true)) throw pendingException
     }
   }
+  private val reads = new Direction("Reading", EventQueue.Read)
+  private val writes = new Direction("Writing", EventQueue.Write)
 
   // NetworkChannel
 
@@ -103,20 +86,9 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       name: SocketOption[T],
       value: T
   ): AsynchronousSocketChannel = {
-    NetOptions.checkSupported(name, NetOptions.streamOptions)
-    ensureOpen()
-    NetOptions.set(nfd, ipv6, name, value)
+    setOptionImpl(name, value)
     this
   }
-
-  def getOption[T](name: SocketOption[T]): T = {
-    NetOptions.checkSupported(name, NetOptions.streamOptions)
-    ensureOpen()
-    NetOptions.get(nfd, ipv6, name).asInstanceOf[T]
-  }
-
-  def supportedOptions(): java.util.Set[SocketOption[_]] =
-    NetOptions.streamOptions
 
   // Shutdown
 
@@ -153,19 +125,15 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       remote: SocketAddress,
       attachment: A,
       handler: CompletionHandler[Void, _ >: A]
-  ): Unit = {
-    group.checkNotTerminated()
-    val op = connectOp(remote)
-    op.start(attachment, handler, 0L, TimeUnit.MILLISECONDS, isOpen())
-  }
+  ): Unit = connectOp(remote).start(attachment, handler)
 
   def connect(remote: SocketAddress): Future[Void] =
-    connectOp(remote).startFuture(isOpen())
+    connectOp(remote).startFuture()
 
   private def connectOp(remote: SocketAddress): AsyncOp[Void] = {
     val target = Net.connectTarget(Net.checkAddress(remote, ipv6))
     locked {
-      if (!closed) {
+      if (isOpen()) {
         if (state == Connected) throw new AlreadyConnectedException()
         if (state == Pending) throw new ConnectionPendingException()
         remoteAddr = target
@@ -176,7 +144,12 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   }
 
   private final class ConnectOp(target: SocketAddress)
-      extends AsyncOp[Void](group, nfd, EventQueue.Write) {
+      extends AsyncOp[Void](
+        AsynchronousSocketChannelImpl.this,
+        group,
+        nfd,
+        EventQueue.Write
+      ) {
     private var started = false
 
     protected def attempt(): AnyRef = {
@@ -204,8 +177,21 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       catch { case e: java.io.IOException => t.addSuppressed(e) }
       if (wasOpen) super.failure(t) else new AsynchronousCloseException()
     }
+  }
 
-    protected def closeChannel(): Unit = close()
+  /** A read or write: what every one of them does besides its attempt. */
+  private abstract class TransferOp[V <: AnyRef](dir: Direction)
+      extends AsyncOp[V](
+        AsynchronousSocketChannelImpl.this,
+        group,
+        nfd,
+        dir.events
+      ) {
+    protected def onDone(): Unit = dir.pending.set(false)
+    override protected def onLostResult(): Unit = dir.broken = true
+    // Output shutdown is not an asynchronous close.
+    override protected def failure(t: Throwable): Throwable =
+      if ((dir eq writes) && outputShut && isOpen()) t else super.failure(t)
   }
 
   // Reading
@@ -216,36 +202,21 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       unit: TimeUnit,
       attachment: A,
       handler: CompletionHandler[Integer, _ >: A]
-  ): Unit = {
-    group.checkNotTerminated()
-    readOp(dst).start(attachment, handler, timeout, unit, isOpen())
-  }
+  ): Unit = readOp(dst).start(attachment, handler, timeout, unit)
 
-  def read(dst: ByteBuffer): Future[Integer] =
-    readOp(dst).startFuture(isOpen())
+  def read(dst: ByteBuffer): Future[Integer] = readOp(dst).startFuture()
+
+  private def checkWritable(dst: ByteBuffer): Unit =
+    if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
 
   private def readOp(dst: ByteBuffer): AsyncOp[Integer] = {
-    if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
-    beginRead()
+    checkWritable(dst)
+    reads.begin(new ReadPendingException())
     new ReadOp(dst)
   }
 
-  private def beginRead(): Unit = {
-    if (isOpen()) ensureConnected()
-    if (readBroken)
-      throw new IllegalStateException(
-        "Reading not allowed due to cancellation"
-      )
-    if (!reading.compareAndSet(false, true)) throw new ReadPendingException()
-  }
-
-  private abstract class ChannelOp[V <: AnyRef](events: Int)
-      extends AsyncOp[V](group, nfd, events) {
-    protected def closeChannel(): Unit = close()
-  }
-
   private final class ReadOp(dst: ByteBuffer)
-      extends ChannelOp[Integer](EventQueue.Read) {
+      extends TransferOp[Integer](reads) {
     protected def attempt(): AnyRef =
       if (inputShut) Integer.valueOf(-1)
       else {
@@ -261,8 +232,6 @@ private[channels] final class AsynchronousSocketChannelImpl private (
           }
         }
       }
-    protected def onDone(): Unit = reading.set(false)
-    override protected def onLostResult(): Unit = readBroken = true
   }
 
   def read[A](
@@ -277,21 +246,19 @@ private[channels] final class AsynchronousSocketChannelImpl private (
     SocketChannelImpl.checkBounds(dsts, offset, length)
     var i = offset
     while (i < offset + length) {
-      if (dsts(i).isReadOnly())
-        throw new IllegalArgumentException("Read-only buffer")
+      checkWritable(dsts(i))
       i += 1
     }
-    group.checkNotTerminated()
-    beginRead()
+    reads.begin(new ReadPendingException())
     new ScatterOp(dsts, offset, length)
-      .start(attachment, handler, timeout, unit, isOpen())
+      .start(attachment, handler, timeout, unit)
   }
 
   private final class ScatterOp(
       dsts: Array[ByteBuffer],
       offset: Int,
       length: Int
-  ) extends ChannelOp[java.lang.Long](EventQueue.Read) {
+  ) extends TransferOp[java.lang.Long](reads) {
     protected def attempt(): AnyRef =
       if (inputShut) java.lang.Long.valueOf(-1L)
       else {
@@ -306,8 +273,6 @@ private[channels] final class AsynchronousSocketChannelImpl private (
           }
         }
       }
-    protected def onDone(): Unit = reading.set(false)
-    override protected def onLostResult(): Unit = readBroken = true
   }
 
   // Writing
@@ -318,28 +283,17 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       unit: TimeUnit,
       attachment: A,
       handler: CompletionHandler[Integer, _ >: A]
-  ): Unit = {
-    group.checkNotTerminated()
-    beginWrite()
-    new WriteOp(src).start(attachment, handler, timeout, unit, isOpen())
-  }
+  ): Unit = writeOp(src).start(attachment, handler, timeout, unit)
 
-  def write(src: ByteBuffer): Future[Integer] = {
-    beginWrite()
-    new WriteOp(src).startFuture(isOpen())
-  }
+  def write(src: ByteBuffer): Future[Integer] = writeOp(src).startFuture()
 
-  private def beginWrite(): Unit = {
-    if (isOpen()) ensureConnected()
-    if (writeBroken)
-      throw new IllegalStateException(
-        "Writing not allowed due to cancellation"
-      )
-    if (!writing.compareAndSet(false, true)) throw new WritePendingException()
+  private def writeOp(src: ByteBuffer): AsyncOp[Integer] = {
+    writes.begin(new WritePendingException())
+    new WriteOp(src)
   }
 
   private final class WriteOp(src: ByteBuffer)
-      extends ChannelOp[Integer](EventQueue.Write) {
+      extends TransferOp[Integer](writes) {
     protected def attempt(): AnyRef =
       if (outputShut) throw new ClosedChannelException()
       else {
@@ -355,11 +309,6 @@ private[channels] final class AsynchronousSocketChannelImpl private (
           }
         }
       }
-    protected def onDone(): Unit = writing.set(false)
-    override protected def onLostResult(): Unit = writeBroken = true
-    // Output shutdown is not an asynchronous close.
-    override protected def failure(t: Throwable): Throwable =
-      if (outputShut && !closed) t else super.failure(t)
   }
 
   def write[A](
@@ -372,17 +321,16 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       handler: CompletionHandler[java.lang.Long, _ >: A]
   ): Unit = {
     SocketChannelImpl.checkBounds(srcs, offset, length)
-    group.checkNotTerminated()
-    beginWrite()
+    writes.begin(new WritePendingException())
     new GatherOp(srcs, offset, length)
-      .start(attachment, handler, timeout, unit, isOpen())
+      .start(attachment, handler, timeout, unit)
   }
 
   private final class GatherOp(
       srcs: Array[ByteBuffer],
       offset: Int,
       length: Int
-  ) extends ChannelOp[java.lang.Long](EventQueue.Write) {
+  ) extends TransferOp[java.lang.Long](writes) {
     protected def attempt(): AnyRef =
       if (outputShut) throw new ClosedChannelException()
       else {
@@ -397,16 +345,12 @@ private[channels] final class AsynchronousSocketChannelImpl private (
           }
         }
       }
-    protected def onDone(): Unit = writing.set(false)
-    override protected def onLostResult(): Unit = writeBroken = true
-    override protected def failure(t: Throwable): Throwable =
-      if (outputShut && !closed) t else super.failure(t)
   }
 
   override def toString(): String = {
     val sb = new java.lang.StringBuilder(getClass().getName())
     sb.append('[')
-    if (closed) sb.append("closed")
+    if (!isOpen()) sb.append("closed")
     else {
       state match {
         case Connected =>
@@ -436,24 +380,15 @@ private[channels] object AsynchronousSocketChannelImpl {
     create(provider, group, Net.openStreamSocket(family), family, null)
   }
 
-  /** A channel for an accepted connection; closes `fd` if that fails. */
+  /** A channel over `fd` (an accepted connection when `remote` is set). */
   def create(
       provider: AsynchronousChannelProvider,
       group: AsynchronousChannelGroupImpl,
       fd: Int,
       family: Int,
       remote: SocketAddress
-  ): AsynchronousSocketChannelImpl = {
-    val nfd = new NetFd(fd)
-    try {
-      val ch =
-        new AsynchronousSocketChannelImpl(provider, group, nfd, family, remote)
-      group.register(ch)
-      ch
-    } catch {
-      case t: Throwable =>
-        nfd.close()
-        throw t
+  ): AsynchronousSocketChannelImpl =
+    AsyncNetChannelSupport.bound(group, fd) { nfd =>
+      new AsynchronousSocketChannelImpl(provider, group, nfd, family, remote)
     }
-  }
 }
