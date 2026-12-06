@@ -210,6 +210,34 @@ private[java] final class FileChannelImpl(
     lock
   }
 
+  // For AsynchronousFileChannelImpl: the checks and the overlap test run on
+  // the caller (their exceptions are thrown directly), the wait on a pool
+  // thread, which becomes the lock's waiter.
+
+  private[channels] def newLockFor(
+      owner: Channel,
+      position: Long,
+      size: Long,
+      shared: Boolean
+  ): FileLockImpl = newLock(position, size, shared, null, owner)
+
+  private[channels] def acquireLock(lock: FileLockImpl): Unit = {
+    lock.waiter = Thread.currentThread()
+    try awaitLock(lock)
+    finally FileLockTable.cancel(lock) // no-op once granted
+  }
+
+  private[channels] def tryLockFor(
+      owner: Channel,
+      position: Long,
+      size: Long,
+      shared: Boolean
+  ): FileLock = {
+    val lock = newLock(position, size, shared, null, owner)
+    try if (attemptLock(lock)) lock else null
+    finally FileLockTable.cancel(lock)
+  }
+
   /* Retries a non-blocking attempt with capped backoff: no carrier thread
    * blocks in the OS, and no lease is held while parked. close() and an
    * interrupt (which closes the channel) unpark the waiter. Unlike a
@@ -235,7 +263,8 @@ private[java] final class FileChannelImpl(
       position: Long,
       size: Long,
       shared: Boolean,
-      waiter: Thread
+      waiter: Thread,
+      owner: Channel = this
   ): FileLockImpl = {
     if (shared) ensureOpenForRead() else ensureOpenForWrite()
     if (position < 0) throw new IllegalArgumentException("Negative position")
@@ -245,7 +274,15 @@ private[java] final class FileChannelImpl(
     // Like JDK 25, size 0 means to the end of any file.
     val length = if (size == 0) Long.MaxValue - position else size
     val lock =
-      new FileLockImpl(this, position, length, shared, fileKey(), waiter)
+      new FileLockImpl(
+        this,
+        owner,
+        position,
+        length,
+        shared,
+        fileKey(),
+        waiter
+      )
     FileLockTable.add(lock)
     lock
   }
@@ -361,7 +398,10 @@ private[java] final class FileChannelImpl(
         if (lock.state == FileLockImpl.Releasing)
           try unlock(lock)
           catch { case _: IOException => () }
-        else if (lock.waiter != null) LockSupport.unpark(lock.waiter)
+        else {
+          val w = lock.waiter
+          if (w != null) LockSupport.unpark(w)
+        }
         i += 1
       }
     }

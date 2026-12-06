@@ -2,7 +2,7 @@ package java.nio.channels
 
 import java.util.Objects
 
-abstract class FileLock private (
+abstract class FileLock private[channels] (
     _channel: Channel,
     final val position: Long,
     final val size: Long,

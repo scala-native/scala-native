@@ -7,6 +7,8 @@ import java.io.{
 }
 import java.nio.charset.{Charset, CharsetDecoder, CharsetEncoder}
 import java.util.Objects
+import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.{ExecutionException, Future}
 
 object Channels {
   private def writeFully(channel: WritableByteChannel, src: ByteBuffer) =
@@ -56,8 +58,74 @@ object Channels {
     }
   }
 
-  // def newInputStream(ch: AsynchronousByteChannel): InputStream
-  // def newOutputStream(ch: AsynchronousByteChannel): OutputStream
+  /* Stream views of an asynchronous channel: each call starts one operation
+   * and waits for it. An interrupt while waiting closes the channel (the
+   * operation cannot be left running into the caller's buffer) and throws
+   * ClosedByInterruptException with the interrupt status kept.
+   */
+  private def await[T](ch: AsynchronousByteChannel, f: Future[T]): T =
+    try f.get()
+    catch {
+      case _: InterruptedException =>
+        ch.close()
+        Thread.currentThread().interrupt()
+        throw new ClosedByInterruptException()
+      case e: ExecutionException =>
+        e.getCause() match {
+          case io: java.io.IOException => throw io
+          case t                       => throw new java.io.IOException(t)
+        }
+    }
+
+  def newInputStream(ch: AsynchronousByteChannel): InputStream = {
+    Objects.requireNonNull(ch, "ch")
+    new InputStream {
+      private val lock = new ReentrantLock()
+
+      override def read(buf: Array[Byte], offset: Int, count: Int): Int = {
+        Objects.checkFromIndexSize(offset, count, buf.length)
+        if (count == 0) 0
+        else {
+          lock.lock()
+          try {
+            val bb = ByteBuffer.wrap(buf, offset, count)
+            var n = 0
+            // A read completes with 0 only for an empty buffer; loop anyway.
+            while (n == 0) n = await(ch, ch.read(bb)).intValue()
+            n
+          } finally lock.unlock()
+        }
+      }
+
+      override def read(): Int = {
+        val one = new Array[Byte](1)
+        if (read(one, 0, 1) < 0) -1 else one(0) & 0xff
+      }
+
+      override def close(): Unit = ch.close()
+    }
+  }
+
+  def newOutputStream(ch: AsynchronousByteChannel): OutputStream = {
+    Objects.requireNonNull(ch, "ch")
+    new OutputStream {
+      private val lock = new ReentrantLock()
+
+      override def write(b: Int): Unit =
+        write(Array[Byte](b.toByte), 0, 1)
+
+      override def write(b: Array[Byte], off: Int, len: Int): Unit = {
+        Objects.checkFromIndexSize(off, len, b.length)
+        lock.lock()
+        try {
+          val bb = ByteBuffer.wrap(b, off, len)
+          while (bb.hasRemaining()) await(ch, ch.write(bb))
+        } finally lock.unlock()
+      }
+
+      override def close(): Unit = ch.close()
+    }
+  }
 
   def newChannel(in: InputStream): ReadableByteChannel = {
     Objects.requireNonNull(in, "in")

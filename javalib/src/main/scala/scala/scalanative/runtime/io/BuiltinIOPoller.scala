@@ -23,13 +23,24 @@ import scala.scalanative.runtime.{IOPoller, VirtualThread}
  *  between `EAGAIN` and the park is not lost. A flag may be stale (the owner
  *  read the data without parking); that only makes a park return early, which
  *  [[IOPoller.park]] allows.
+ *
+ *  A waiter may also be a [[ReadyCallback]] ([[awaitAsync]], for asynchronous
+ *  channels): it takes a slot like a parked thread, but "unparking" it drops
+ *  its registration and runs the callback, so no thread waits for it.
  */
 private[scalanative] object BuiltinIOPoller extends IOPoller {
   import EventQueue.{EdgeTriggered, Error, HangUp, OneShot, Readable, Writable}
   import IOPoller.{Read, ReadWrite, Write}
   import NativeIO._
 
-  private final class Waiter(val thread: Thread) {
+  /** A parked thread, or (with `callback`) an [[awaitAsync]] registration of
+   *  `fd`, which no thread waits for.
+   */
+  private final class Waiter(
+      val thread: Thread,
+      val callback: ReadyCallback,
+      fd: Int
+  ) {
     @volatile private var outcome = Waiter.Pending
 
     def isPending: Boolean = outcome == Waiter.Pending
@@ -39,7 +50,16 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     def resolve(ready: Boolean): Unit =
       outcome = if (ready) Waiter.Ready else Waiter.Cancelled
 
-    def unpark(): Unit = LockSupport.unpark(thread)
+    /** Wakes the thread, or drops the registration and runs the callback. Not
+     *  under `lock`: every resolved waiter ends up here exactly once.
+     */
+    def unpark(): Unit =
+      if (callback == null) LockSupport.unpark(thread)
+      else {
+        // What a woken thread does in parkVirtual's finally.
+        unparkQuietly(locked(dequeue(fd, this)))
+        callback.ready(isReady)
+      }
   }
   private object Waiter {
     final val Pending = 0
@@ -173,6 +193,58 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       }
   }
 
+  /** Registers `callback` to run once when `fd` may be ready for `events`,
+   *  without a waiting thread: the asynchronous counterpart of a one-shot
+   *  [[park]], for a caller that saw `EAGAIN`. At most one registration (or
+   *  parked thread) per fd and direction. Returns false when the caller should
+   *  retry at once instead (the poller restarted); the callback then never
+   *  runs. There is no deadline: callers time out on their own and call
+   *  [[cancelAsync]].
+   */
+  private[scalanative] def awaitAsync(
+      fd: Int,
+      events: Int,
+      callback: ReadyCallback
+  ): Boolean = {
+    IOWait.checkArgs(fd, events)
+    if (callback == null) throw new NullPointerException("callback")
+    val waiter = new Waiter(null, callback, fd)
+    val outcome =
+      try locked(enqueue(activeQueue(), fd, events, waiter, owned = false))
+      finally unparkRetired()
+    outcome == Enqueued
+  }
+
+  /** Drops the [[awaitAsync]] registration of `callback` on `fd`. True if it
+   *  was still pending: its callback will not run. False if it already ran, is
+   *  about to, or was never registered.
+   */
+  private[scalanative] def cancelAsync(
+      fd: Int,
+      callback: ReadyCallback
+  ): Boolean =
+    if (fd < 0) false
+    else {
+      var other: Waiter = null
+      val removed = locked {
+        val e = entry(fd)
+        val w =
+          if (e == null) null
+          else if (e.reader != null && (e.reader.callback eq callback))
+            e.reader
+          else if (e.writer != null && (e.writer.callback eq callback))
+            e.writer
+          else null
+        w != null && {
+          w.resolve(ready = false)
+          other = dequeue(fd, w)
+          true
+        }
+      }
+      unparkQuietly(other)
+      removed
+    }
+
   private object NotCancelled extends IOPoller.Cancellation {
     def isCancelled: Boolean = false
   }
@@ -223,7 +295,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     val timed = deadline != IOPoller.NoDeadline
     if (timed && deadline - System.nanoTime() <= 0) false
     else {
-      val waiter = new Waiter(vt.asInstanceOf[Thread])
+      val waiter = new Waiter(vt.asInstanceOf[Thread], null, fd)
       val outcome =
         try locked(enqueue(activeQueue(), fd, events, waiter, owned))
         finally unparkRetired()

@@ -5,7 +5,9 @@ import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.posix.unistd
 import scala.scalanative.runtime.IOPoller
-import scala.scalanative.runtime.io.{IOWait, Wakeup}
+import scala.scalanative.runtime.io.{
+  BuiltinIOPoller, IOWait, ReadyCallback, Wakeup
+}
 
 /** Owns one non-blocking socket descriptor (N1, N3).
  *
@@ -123,6 +125,32 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
     unistd.close(fd)
     if (c != null) c.close()
   }
+
+  /** Registers `callback` with the builtin poller for one readiness of `events`
+   *  (asynchronous channels: no thread waits). Like [[await]], call it only
+   *  after `EAGAIN`, at most once per direction at a time. The poller is
+   *  released at close like one parked on, and its [[IOPoller.release]] runs
+   *  every registration still pending with `ok = false`, so none outlives the
+   *  fd. Returns false when the caller should retry at once; throws
+   *  `AsynchronousCloseException` once closed.
+   */
+  def awaitAsync(
+      events: Int,
+      callback: ReadyCallback
+  ): Boolean = {
+    lock.lock()
+    try {
+      if (closing) throw new AsynchronousCloseException()
+      if (!owners.exists(_ eq BuiltinIOPoller)) owners ::= BuiltinIOPoller
+      BuiltinIOPoller.awaitAsync(fd, events, callback)
+    } finally lock.unlock()
+  }
+
+  /** Drops a pending [[awaitAsync]] registration; true if its callback will not
+   *  run.
+   */
+  def cancelAsync(callback: ReadyCallback): Boolean =
+    BuiltinIOPoller.cancelAsync(fd, callback)
 
   /** Waits until the fd may be ready for `events` (`IOPoller.Read` or
    *  `IOPoller.Write`), the deadline passes, or the fd is closed; spurious
