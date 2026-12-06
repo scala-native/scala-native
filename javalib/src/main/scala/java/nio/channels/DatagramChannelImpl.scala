@@ -177,7 +177,12 @@ private[channels] final class DatagramChannelImpl private (
     while (r == null) {
       r = NetDatagram.receive(nfd, ptr, len, blocking = true, deadline)
       val peer = remoteAddr
-      if (peer != null && r.source != peer) r = null
+      if (peer != null &&
+          !DatagramChannelImpl.sameEndpoint(
+            r.source.asInstanceOf[InetSocketAddress],
+            peer
+          ))
+        r = null
     }
     r
   }
