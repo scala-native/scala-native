@@ -291,7 +291,7 @@ private[channels] final class DatagramChannelImpl private (
       val peer = remoteAddr
       val to =
         if (peer == null) withMulticastScope(isa)
-        else if (Net.connectTarget(isa) == peer)
+        else if (DatagramChannelImpl.sameEndpoint(Net.connectTarget(isa), peer))
           null // to the peer, via send(2)
         else throw new AlreadyConnectedException()
       // Connected, an empty send is an empty write: nothing is sent.
@@ -630,6 +630,15 @@ private[channels] final class DatagramChannelImpl private (
 }
 
 private[channels] object DatagramChannelImpl {
+
+  /** The same address and port. InetAddress equality also compares host names,
+   *  which addresses from the kernel never have.
+   */
+  def sameEndpoint(a: InetSocketAddress, b: InetSocketAddress): Boolean =
+    a.getPort == b.getPort &&
+      java.util.Arrays
+        .equals(a.getAddress.getAddress(), b.getAddress.getAddress())
+
   def open(provider: SelectorProvider, family: Int): DatagramChannelImpl =
     new DatagramChannelImpl(
       provider,
