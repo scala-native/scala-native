@@ -7,7 +7,7 @@
  */
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeUnit.{MILLISECONDS, NANOSECONDS}
 import java.util.concurrent._
 
 import org.junit.Assert._
@@ -152,6 +152,47 @@ class CountDownLatchTest extends JSR166Test {
     }: CheckedRunnable)
     awaitTermination(t)
     assertEquals(1, l.getCount)
+  }
+
+  /** A nonpositive timeout still checks the count, but an existing interrupt
+   *  takes precedence even after the latch has opened.
+   */
+  @Test def testTimedAwait_NonPositiveTimeout(): Unit = {
+    val worker = newStartedThread(new CheckedRunnable {
+      override def realRun(): Unit = {
+        val current = Thread.currentThread()
+        for {
+          timeout <- Seq(0L, -1L)
+          (count, expected) <- Seq((0, true), (1, false))
+        } {
+          val latch = new CountDownLatch(count)
+          val label = s"count=$count, timeout=$timeout ns"
+          assertEquals(label, expected, latch.await(timeout, NANOSECONDS))
+          assertFalse(label, current.isInterrupted())
+          assertEquals(label, count.toLong, latch.getCount())
+
+          try {
+            current.interrupt()
+            val _ = assertThrows(
+              label,
+              classOf[InterruptedException],
+              () => { val _ = latch.await(timeout, NANOSECONDS) }
+            )
+            assertFalse(label, current.isInterrupted())
+          } finally {
+            val _ = Thread.interrupted()
+          }
+          assertEquals(label, count.toLong, latch.getCount())
+        }
+      }
+    })
+
+    // A bad wait must not tie up the test runner in join or interrupt.
+    val budgetNanos = LONG_DELAY_MS * 1000000L
+    val start = System.nanoTime()
+    while (worker.isAlive() && System.nanoTime() - start < budgetNanos)
+      Thread.sleep(1L)
+    assertFalse("timed latch await did not finish", worker.isAlive())
   }
 
   /** toString indicates current count
