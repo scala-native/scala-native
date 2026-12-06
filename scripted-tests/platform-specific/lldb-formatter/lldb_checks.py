@@ -18,6 +18,9 @@ import lldb
 # Scala 2.12 are laid out differently and are shown as plain objects.
 SCALA = os.environ.get('LLDB_CHECKS_SCALA', '3')
 MODERN_COLLECTIONS = SCALA != '2.12'
+# Whether the collector stops the threads of the program by making them
+# fault: `true` or `false`, anything else when that is not known.
+TRAPS = os.environ.get('LLDB_CHECKS_TRAPS')
 
 
 class Checks(object):
@@ -57,6 +60,15 @@ class Checks(object):
             position = found + len(fragment)
         self.passed += 1
         return output
+
+    def expect_line(self, text, *fragments):
+        '''The command prints a line with every fragment, in that order.'''
+        output = self.command(text)
+        if output is None:
+            return
+        pattern = '.*'.join(re.escape(fragment) for fragment in fragments)
+        self.expect_true(any(re.search(pattern, line) for line in output.splitlines()),
+                         '`%s`: expected a line with %r in:\n%s' % (text, fragments, output))
 
     def expect_no_output(self, text, *fragments):
         output = self.command(text)
@@ -277,6 +289,22 @@ def check_handlers(c):
     c.expect('stepped', 'Range(1 to 9 by 2)')
     c.expect('concurrent', 'ConcurrentHashMap("c" -> 3)')
     c.expect_children('concurrent', [('["c"]', '3')])
+    # More keys in one bucket than it keeps in a list: a tree of them
+    c.expect_children('treeBins',
+                      [('[Colliding(%d)]' % i, '%d' % i) for i in range(1, 13)], ordered=False)
+    # Keys shown alike are still children of different names
+    alike = c.lookup('alikeKeys')
+    if alike is not None:
+        children = [alike.GetChildAtIndex(index) for index in range(alike.GetNumChildren())]
+        names = sorted(child.GetName() for child in children)
+        values = sorted(c.shown(child) for child in children)
+        c.expect_true(names == ['[1 #2]', '[1]'] and values == ['"int"', '"long"'],
+                      'alikeKeys: children %r, shown as %r' % (names, values))
+        first = c.command('sn print alikeKeys(1)') or ''
+        second = c.command('sn print alikeKeys(1 #2)') or ''
+        c.expect_true(('"int"' in first) != ('"int"' in second) and
+                      ('"long"' in first) != ('"long"' in second),
+                      'alikeKeys: each key selects its own value:\n%s%s' % (first, second))
     c.expect('scalaBuilder', 'StringBuilder("xyz")')
     c.expect('thread', 'Thread("main", #0)')
     c.expect('enumValue', 'SECONDS')
@@ -401,6 +429,14 @@ def check_safepoints(c):
     # Reached without stopping for the faults of the safepoint polls: the
     # harness fails on any stop that is not one of its breakpoints
     c.expect_command('frame info', 'Test$.safepoints(n=0)')
+    # The stops for these faults were recognized, and there were none to
+    # mistake for them when the collector stops the threads otherwise
+    resumed = sum(getattr(module, 'safepoint_stops_resumed', 0)
+                  for module in formatter_modules())
+    if TRAPS == 'true':
+        c.expect_true(resumed > 0, 'no stop was taken for a safepoint poll')
+    elif TRAPS == 'false':
+        c.expect_true(resumed == 0, '%d stops were taken for safepoint polls' % resumed)
 
 
 def check_threads(c):
@@ -435,11 +471,12 @@ def check_threads(c):
 def check_deadlock(c):
     c.expect_command('sn threads', 'Found a deadlock:',
                      'is waiting to lock java.lang.Object@0x', 'held by "deadlock-')
-    output = c.command('sn monitors') or ''
-    c.expect_true('"deadlock-a" is waiting to lock' in output and 'held by "deadlock-b"' in output,
-                  'deadlock-a is not reported to wait for deadlock-b:\n' + output)
-    c.expect_true('"deadlock-b" is waiting to lock' in output and 'held by "deadlock-a"' in output,
-                  'deadlock-b is not reported to wait for deadlock-a:\n' + output)
+    # Each one waits for the lock the other one holds
+    for waiting, owner in (('a', 'b'), ('b', 'a')):
+        c.expect_line('sn monitors', '"deadlock-%s" #' % waiting, ' is waiting to lock ',
+                      'held by "deadlock-%s"' % owner)
+        c.expect_line('sn threads', '"deadlock-%s" is waiting to lock ' % waiting,
+                      'held by "deadlock-%s"' % owner)
 
 
 def check_virtual(c):
@@ -470,6 +507,21 @@ def check_virtual(c):
                      '2 suspended continuations')
 
 
+def check_continuation_threads_switch(c):
+    setting = 'settings show target.process.python-os-plugin-path'
+    # LLDB loads the script anew when the setting changes: what it knew about
+    # the classes of the program goes with it
+    c.harness.used_handlers |= used_handlers()
+    c.expect_command('sn vthreads off', 'no longer shown')
+    c.expect_no_output(setting, '.py"')
+    if SCALA == '3':
+        c.expect_no_output('thread list', 'virtual "virtual-a" #')
+    c.expect_command('sn vthreads on', 'are shown as threads')
+    c.expect_command(setting, '.py"')
+    if SCALA == '3':
+        c.expect_command('thread list', 'virtual "virtual-a" #')
+
+
 # Checks by the name of the `// break: <name>` line they run at.
 CHECKS = [
     ('primitives', check_primitives),
@@ -486,6 +538,7 @@ CHECKS = [
     ('threads', check_threads),
     ('deadlock', check_deadlock),
     ('virtual', check_virtual),
+    ('virtual', check_continuation_threads_switch),
 ]
 
 
@@ -496,7 +549,27 @@ def formatter_modules():
             if hasattr(module, '_HANDLERS') and hasattr(module, '_runtimes')]
 
 
-def unchecked_handlers():
+def _handler_family(name):
+    # Tuple1 to Tuple22, Map1 to Map4, Set1 to Set4 share a summary
+    return re.sub(r'[0-9]+$', '#', name)
+
+
+def used_handlers():
+    '''The classes with a summary of their own that the script has met an
+    instance of, since it was last loaded.'''
+    used = set()
+    for module in formatter_modules():
+        # What the script learned about each class it met in the program
+        for runtime in module._runtimes.values():
+            for info in runtime.classes.values():
+                for name in info.ancestors:
+                    if module._HANDLERS.get(name) is info.handler:
+                        used.add(_handler_family(name))
+                        break
+    return used
+
+
+def unchecked_handlers(used):
     '''The classes the script has a summary of its own for that no value
     shown by the checks is an instance of.
 
@@ -504,20 +577,9 @@ def unchecked_handlers():
     When such a class changes, its instances fall back to the summary of a
     plain object: the checks tell, but only for the classes they show.
     '''
-    def family(name):
-        # Tuple1 to Tuple22, Map1 to Map4, Set1 to Set4 share a summary
-        return re.sub(r'[0-9]+$', '#', name)
-
-    expected, used = set(), set()
+    expected = set()
     for module in formatter_modules():
-        expected.update(family(name) for name in module._HANDLERS)
-        # What the script learned about each class it met in the program
-        for runtime in module._runtimes.values():
-            for info in runtime.classes.values():
-                for name in info.ancestors:
-                    if module._HANDLERS.get(name) is info.handler:
-                        used.add(family(name))
-                        break
+        expected.update(_handler_family(name) for name in module._HANDLERS)
     # Only in the collections of Scala 2.12
     expected.discard('scala.collection.mutable.WrappedArray')
     return sorted(expected - used)
@@ -532,6 +594,8 @@ class Harness(object):
         self.checks = {}
         self.expected = []
         self.visited = set()
+        # Handlers seen in use before the script was loaded again
+        self.used_handlers = set()
 
     def on_breakpoint(self, breakpoint, name, check):
         '''Runs `check` when the breakpoint is hit; with a name, it has to be.'''
@@ -601,7 +665,7 @@ def run_checks(debugger):
             failures.append('%s: breakpoint was not reached' % name)
     # The collections of Scala 2.12 are not known to the script
     if MODERN_COLLECTIONS and not failures:
-        missing = unchecked_handlers()
+        missing = unchecked_handlers(harness.used_handlers | used_handlers())
         if missing:
             failures.append(
                 'no value in Test.scala is an instance of: %s. Add one, and a check of '

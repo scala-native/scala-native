@@ -296,6 +296,13 @@ object Test {
     val wrapped = Predef.wrapRefArray(Array("p", "q"))
     val concurrent = new ConcurrentHashMap[String, Integer]()
     concurrent.put("c", 3)
+    // More keys in one bucket than it keeps in a list
+    val treeBins = new ConcurrentHashMap[Colliding, Integer](128)
+    (1 to 12).foreach(i => treeBins.put(Colliding(i), i))
+    // Keys of different classes that are shown alike
+    val alikeKeys = new ju.HashMap[Any, String]()
+    alikeKeys.put(Integer.valueOf(1 + n), "int")
+    alikeKeys.put(java.lang.Long.valueOf(1L + n), "long")
     val scalaBuilder = new mutable.StringBuilder("xyz")
     val thread = Thread.currentThread()
     val enumValue = TimeUnit.SECONDS
@@ -327,6 +334,8 @@ object Test {
       indexed,
       wrapped,
       concurrent,
+      treeBins,
+      alikeKeys,
       scalaBuilder,
       thread,
       enumValue,

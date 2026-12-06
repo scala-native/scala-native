@@ -161,13 +161,18 @@ thread of its own, named after the virtual thread, so `thread list`, `bt` and
 
 ```text
 (lldb) thread list
-  thread #7: tid = 0x5ca1a00000000, app`java.lang.VirtualThread.park() at VirtualThread.scala:563, name = 'virtual "fetcher" #14 PARKED'
+  thread #7: tid = 0x5ca1a00000040, app`java.lang.VirtualThread.park() at VirtualThread.scala:563, name = 'virtual "fetcher" #14 PARKED'
 ```
 
 `sn vthreads` lists them together with the virtual threads that are mounted,
 and `sn vthreads off` removes them from the thread list. The same goes for any
 suspended one-shot continuation, whether a virtual thread runs on it or not.
-Up to 256 of them become threads; `sn vthreads` lists more.
+Up to 256 of them become threads; `sn vthreads` lists more. Such a thread
+keeps its identifier for as long as the continuation stays suspended.
+
+They are shown through the operating system plug-in of LLDB
+(`target.process.python-os-plugin-path`). When another plug-in is already
+configured the script leaves it in place; `sn vthreads on` replaces it.
 
 ### Garbage collector safepoints
 

@@ -1158,6 +1158,16 @@ class MapHandler(CollectionHandler):
         value.name = '[%s]' % rt.slot_summary(key.addr, key.type, MAX_SUMMARY_DEPTH)
         return value
 
+    def children(self, obj):
+        # Keys of different classes can be shown alike, as the boxes of 1 and
+        # of 1L are: a child is found by its name, which has to tell them apart
+        seen = {}
+        for slot in CollectionHandler.children(self, obj):
+            count = seen[slot.name] = seen.get(slot.name, 0) + 1
+            if count > 1:
+                slot.name = '%s #%d]' % (slot.name[:-1], count)
+            yield slot
+
 
 class ArrayHandler(SequenceHandler):
     name = 'Array'
@@ -1427,6 +1437,45 @@ class ChainedMapHandler(ChainedTableMixin, MapHandler):
                 yield key, value
 
 
+class ConcurrentHashMapHandler(ChainedMapHandler):
+    '''A bucket of it can also be a tree, or forward to the table that
+    replaces this one while the map grows.'''
+
+    def _nodes(self, obj):
+        rt = obj.rt
+        table = rt.array(obj.ptr('table'))
+        if table is None:
+            return
+        budget = [MAX_CHILDREN]
+        for index in range(table.length):
+            for node in self._bucket(rt, table, index, budget, 0):
+                yield node
+
+    def _bucket(self, rt, table, index, budget, moves):
+        node = rt.object(table.elem_ptr(index))
+        if node is None:
+            return
+        kind = node.info.name.rsplit('$', 1)[-1]
+        if kind == 'ForwardingNode':
+            # Split between the bucket of the same index in the next table
+            # and the one a length of this table further
+            following = rt.array(node.ptr('nextTable'))
+            if following is not None and moves < 32:
+                for moved in (index, index + table.length):
+                    if moved < following.length:
+                        for node in self._bucket(rt, following, moved, budget, moves + 1):
+                            yield node
+            return
+        if kind == 'ReservationNode':
+            return  # holds the place of a value being computed
+        if kind == 'TreeBin':
+            node = node.obj('first')
+        while node is not None and budget[0] > 0:
+            budget[0] -= 1
+            yield node
+            node = node.obj('next')
+
+
 class RangeHandler(LeafHandler):
     requires = (('start',), ('end',))
 
@@ -1472,7 +1521,7 @@ _HANDLERS = {
         'HashSet', ('_key', 'key'), next_field=('_next', 'next')),
     'java.util.ArrayList': ArrayBackedHandler('ArrayList', ('inner',), ('_size',)),
     'java.util.HashMap': ChainedMapHandler('HashMap', ('key',), ('value',)),
-    'java.util.concurrent.ConcurrentHashMap': ChainedMapHandler(
+    'java.util.concurrent.ConcurrentHashMap': ConcurrentHashMapHandler(
         'ConcurrentHashMap', ('key',), ('val',), size=('baseCount',)),
 }
 
@@ -1935,21 +1984,32 @@ def is_safepoint_fault(thread, trap):
             return False
     else:
         return False
-    page = 0x4000
+    # A poll reads the word at the trap address, nothing next to it
     fault = _fault_address(thread)
     if fault is not None:
-        return trap <= fault < trap + page
-    # The fault address is not reported: the poll reads through a register
-    frame = thread.GetFrameAtIndex(0)
-    pointer_size = thread.GetProcess().GetAddressByteSize()
-    for register_set in frame.GetRegisters():
-        for register in register_set:
-            if register.GetByteSize() == pointer_size:
-                value = register.GetValueAsUnsigned(0)
-                if trap <= value < trap + page:
-                    return True
-        break  # general purpose registers only
+        return fault == trap
+    # The fault address is not reported: what the instruction reads
+    return _reads_address(thread.GetFrameAtIndex(0), trap)
+
+
+def _reads_address(frame, address):
+    '''Whether the instruction a frame is at reads memory through a register
+    that holds the address. False when that cannot be told.'''
+    target = frame.GetThread().GetProcess().GetTarget()
+    instructions = target.ReadInstructions(frame.GetPCAddress(), 1)
+    if instructions.GetSize() != 1:
+        return False
+    operands = instructions.GetInstructionAtIndex(0).GetOperands(target) or ''
+    # The memory operand: `[x8]` on AArch64, `(%rax)` or `[rax]` on x86-64
+    for name in re.findall(r'[\[(]\s*%?(\w+)\s*[\])]', operands):
+        register = frame.FindRegister(name)
+        if register.IsValid() and register.GetValueAsUnsigned(0) == address:
+            return True
     return False
+
+
+# How many stops were only safepoint polls, which the program was resumed from
+safepoint_stops_resumed = 0
 
 
 class SafepointStopHook(object):
@@ -1975,8 +2035,12 @@ class SafepointStopHook(object):
             trap = safepoint_trap_address(process)
             if trap is None:
                 return True
+            if not all(is_safepoint_fault(thread, trap) for thread in stopped):
+                return True
             # Only safepoint polls: nothing the user asked to stop for
-            return not all(is_safepoint_fault(thread, trap) for thread in stopped)
+            global safepoint_stops_resumed
+            safepoint_stops_resumed += 1
+            return False
         except Exception as e:
             log.exception('%s', e)
             return True
@@ -2120,6 +2184,8 @@ def cmd_break(debugger, args, exe_ctx, result):
         result.AppendMessage('  ... %d more' % (len(found) - 20))
 
 
+# The class `sn catch` stops for, by breakpoint: (target, class) for each
+# target that has a breakpoint of that identifier
 _throw_filters = {}
 
 
@@ -2150,7 +2216,11 @@ def thrown_exception(frame):
 def on_throw(frame, location, *unused):
     '''Breakpoint callback of `sn catch`: stops for the requested classes.'''
     try:
-        wanted = _throw_filters.get(location.GetBreakpoint().GetID())
+        target = frame.GetThread().GetProcess().GetTarget()
+        wanted = None
+        for owner, name in _throw_filters.get(location.GetBreakpoint().GetID(), ()):
+            if owner == target:
+                wanted = name
         exception = thrown_exception(frame)
         if exception is None:
             return True
@@ -2171,9 +2241,13 @@ def cmd_catch(debugger, args, exe_ctx, result):
     and those of its subclasses: `sn catch IllegalStateException`. The frame
     that throws is frame #1. Remove with `breakpoint delete`.'''
     wanted = args.strip() or None
-    breakpoint = _target(debugger, exe_ctx).BreakpointCreateByName('scalanative_throw')
+    target = _target(debugger, exe_ctx)
+    breakpoint = target.BreakpointCreateByName('scalanative_throw')
     breakpoint.SetScriptCallbackFunction(MODULE + '.on_throw')
-    _throw_filters[breakpoint.GetID()] = wanted
+    filters = _throw_filters.setdefault(breakpoint.GetID(), [])
+    filters[:] = [(owner, name) for owner, name in filters
+                  if owner.IsValid() and owner != target]
+    filters.append((target, wanted))
     result.AppendMessage('Breakpoint %d: stops when %s is thrown' % (
         breakpoint.GetID(), wanted or 'an exception'))
 
@@ -2245,17 +2319,29 @@ def evaluate_path(frame, path):
     return value
 
 
-def format_value(value, name, depth, indent=''):
+# Lines `sn print` shows of a value and its children
+MAX_PRINTED_LINES = 2000
+
+
+def format_value(value, name, depth, indent='', enclosing=()):
+    '''The lines showing a value and `depth` levels of its children, one at a
+    time. An object is not shown again inside of itself.'''
     shown = value.GetSummary() or value.GetValue() or ''
-    lines = ['%s%s = %s' % (indent, name, shown)]
+    addr = object_address(value)
+    if addr and addr in enclosing:
+        yield '%s%s = %s (shown above)' % (indent, name, shown)
+        return
+    yield '%s%s = %s' % (indent, name, shown)
     if depth > 0:
+        if addr:
+            enclosing += (addr,)
         count = value.GetNumChildren()
         for index in range(min(count, 100)):
             child = value.GetChildAtIndex(index)
-            lines.extend(format_value(child, child.GetName(), depth - 1, indent + '  '))
+            for line in format_value(child, child.GetName(), depth - 1, indent + '  ', enclosing):
+                yield line
         if count > 100:
-            lines.append('%s  ... %d more' % (indent, count - 100))
-    return lines
+            yield '%s  ... %d more' % (indent, count - 100)
 
 
 def cmd_print(debugger, args, exe_ctx, result):
@@ -2273,8 +2359,11 @@ def cmd_print(debugger, args, exe_ctx, result):
         depth = int(parts[1])
         path = parts[2]
     value = evaluate_path(_require_frame(exe_ctx), path)
-    for line in format_value(value, '(%s) %s' % (value.GetTypeName(), path), depth):
+    lines = format_value(value, '(%s) %s' % (value.GetTypeName(), path), depth)
+    for line in itertools.islice(lines, MAX_PRINTED_LINES):
         result.AppendMessage(line)
+    if next(lines, None) is not None:
+        result.AppendMessage('... cut after %d lines' % MAX_PRINTED_LINES)
 
 
 def cmd_demangle(debugger, args, exe_ctx, result):
@@ -2925,10 +3014,18 @@ def virtual_thread_state(thread):
     return _VIRTUAL_THREAD_STATES.get(thread.int('state'), '?')
 
 
+def continuation_thread_id(capture, index):
+    '''The identifier, as a thread of the debugger, of a stack of a suspended
+    continuation. Captures are numbered: it stands for the same stack at every
+    stop, and for no other one later.'''
+    return CONTINUATION_THREAD_ID + ((capture & 0xffffffffff) << 6) + index
+
+
 class Continuation(object):
     '''A suspended continuation: its stacks, the innermost first.'''
 
-    def __init__(self, stacks, thread, label):
+    def __init__(self, capture, stacks, thread, label):
+        self.capture = capture
         self.stacks = stacks
         # The java.lang.VirtualThread that runs on it, if any
         self.thread = thread
@@ -2985,7 +3082,7 @@ def suspended_continuations(rt, layout):
         if key not in known:
             thread = _virtual_thread_of(rt, stacks[-1])
             known[key] = thread, virtual_thread_label(thread) if thread is not None else None
-        yield Continuation(stacks, *known[key])
+        yield Continuation(capture, stacks, *known[key])
     # Every one has been seen: the others have been resumed
     for key in [key for key in known if key not in seen]:
         del known[key]
@@ -3103,7 +3200,7 @@ class ContinuationThreads(object):
                     break
                 name = continuation.describe()
                 for index, stack in enumerate(continuation.stacks):
-                    tid = CONTINUATION_THREAD_ID + len(threads)
+                    tid = continuation_thread_id(continuation.capture, index)
                     self.stacks[tid] = stack
                     threads.append({
                         'tid': tid,
@@ -3140,20 +3237,27 @@ def _script_path():
     return path[:-1] if path.endswith('.pyc') else path
 
 
-def enable_continuation_threads(debugger, enabled=True):
-    '''Shows suspended continuations as threads, or stops doing so.'''
+def enable_continuation_threads(debugger, enabled=True, replace=False):
+    '''Shows suspended continuations as threads, or stops doing so. The
+    plug-in of someone else is left alone unless it is to be replaced; False
+    when that is why they are not shown.'''
     # LLDB loads this file again as the plug-in, which runs its initialization
     # again: nothing to do when it is already set
     if continuation_threads_enabled(debugger) == enabled:
-        return
-    if not enabled and _plugin_path(debugger):
-        return  # another plug-in is in use
+        return True
+    if enabled and _plugin_path(debugger) and not replace:
+        return False
     instance = debugger.GetInstanceName()
     # The plug-in only knows about continuations, not about every thread
     lldb.SBDebugger.SetInternalVariable(
         'target.process.plugin-reports-all-threads', 'false', instance)
-    lldb.SBDebugger.SetInternalVariable(
-        'target.process.python-os-plugin-path', _script_path() if enabled else '', instance)
+    if enabled:
+        lldb.SBDebugger.SetInternalVariable(
+            'target.process.python-os-plugin-path', _script_path(), instance)
+    else:
+        # A path cannot be set to nothing
+        debugger.HandleCommand('settings clear target.process.python-os-plugin-path')
+    return True
 
 
 def cmd_vthreads(debugger, args, exe_ctx, result):
@@ -3165,7 +3269,8 @@ def cmd_vthreads(debugger, args, exe_ctx, result):
     work on them.'''
     option = args.strip()
     if option in ('on', 'off'):
-        enable_continuation_threads(debugger, option == 'on')
+        # Asked for by name: in place of another plug-in, if there is one
+        enable_continuation_threads(debugger, option == 'on', replace=True)
         result.AppendMessage('suspended continuations are %s as threads' % (
             'shown' if option == 'on' else 'no longer shown'))
         return
@@ -3182,13 +3287,12 @@ def cmd_vthreads(debugger, args, exe_ctx, result):
             'or newer Scala Native, or without continuations')
     total = sum(1 for _ in suspended_slots(rt, layout))
     by_tid = dict((thread.GetThreadID(), thread) for thread in rt.process)
-    shown = ordinal = 0
+    shown = 0
     for continuation in itertools.islice(suspended_continuations(rt, layout), 4096):
         shown += 1
         line = continuation.describe() + ', suspended'
-        native = by_tid.get(CONTINUATION_THREAD_ID + ordinal)
-        ordinal += len(continuation.stacks)
-        if native is None or ordinal > MAX_CONTINUATION_THREADS:
+        native = by_tid.get(continuation_thread_id(continuation.capture, 0))
+        if native is None:
             result.AppendMessage(line)
             continue
         result.AppendMessage('%s, thread #%d' % (line, native.GetIndexID()))

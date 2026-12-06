@@ -218,8 +218,10 @@ private[scalanative] object LLVM {
           symbols.resolve("Contents").resolve("Resources").resolve("Python")
         Files.createDirectories(dir)
         // As LLDB derives the name of the module from the one of the program
-        val module =
+        val sanitized =
           name.map(c => if (c == '.' || c == '-' || c == ' ') '_' else c)
+        val module =
+          if (PythonKeywords.contains(sanitized)) "_" + sanitized else sanitized
         Files.copy(
           script,
           dir.resolve(module + ".py"),
@@ -234,6 +236,44 @@ private[scalanative] object LLVM {
   }
   private final val LLDBScriptResource =
     "/scala-native/lldb/ScalaNativeLLDBFormatter.py"
+  // No module can be named after one of them
+  private val PythonKeywords = Set(
+    "False",
+    "None",
+    "True",
+    "and",
+    "as",
+    "assert",
+    "async",
+    "await",
+    "break",
+    "class",
+    "continue",
+    "def",
+    "del",
+    "elif",
+    "else",
+    "except",
+    "finally",
+    "for",
+    "from",
+    "global",
+    "if",
+    "import",
+    "in",
+    "is",
+    "lambda",
+    "nonlocal",
+    "not",
+    "or",
+    "pass",
+    "raise",
+    "return",
+    "try",
+    "while",
+    "with",
+    "yield"
+  )
 
   /** This function allows a project to have multiple `main` files by copying
    *  the one selected to the same parent directory as the `workDir` which is by

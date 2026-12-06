@@ -50,9 +50,20 @@ lldbCheck := {
       )
     )
   val lldb = sys.env.getOrElse("LLDB", "lldb")
+  // Off by default in a debug build, unless the environment says otherwise
+  val trapBasedYieldPoints =
+    nativeConfig.value.garbageCollectorConfig.trapBasedYieldPoints
+      .map(_.toString)
+      .getOrElse {
+        if (sys.env.contains("SCALANATIVE_GC_TRAP_BASED_YIELDPOINTS")) "unknown"
+        else "false"
+      }
   val osName = System.getProperty("os.name").toLowerCase
 
   def silent = ProcessLogger(_ => (), _ => ())
+  // A path as one argument of an LLDB command, whatever characters it has
+  def quoted(path: String): String =
+    "\"" + path.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
   def output(cmd: Seq[String]): Option[String] =
     try Some(Process(cmd).!!(silent))
     catch { case _: Exception => None }
@@ -92,10 +103,11 @@ lldbCheck := {
       val loadFormatter =
         if (embedded.exists())
           Seq("-O", "settings set target.load-script-from-symbol-file true")
-        else Seq("-o", s"command script import $formatter")
+        else Seq("-o", s"command script import ${quoted(formatter)}")
+      val checks = (baseDirectory.value / "lldb_checks.py").getAbsolutePath
       val cmd = Seq(lldb, "--batch") ++ loadFormatter ++ Seq(
         "-o",
-        s"command script import ${baseDirectory.value / "lldb_checks.py"}",
+        s"command script import ${quoted(checks)}",
         binary.getAbsolutePath
       )
       val args = new java.util.ArrayList[String]()
@@ -105,6 +117,9 @@ lldbCheck := {
         .inheritIO()
       builder.environment().put("LLDB_CHECKS_RESULT", result.getAbsolutePath)
       builder.environment().put("LLDB_CHECKS_SCALA", scalaBinaryVersion.value)
+      builder
+        .environment()
+        .put("LLDB_CHECKS_TRAPS", trapBasedYieldPoints)
       val process = builder.start()
       // LLDB waits forever when it is not allowed to debug
       if (!process.waitFor(10, TimeUnit.MINUTES)) {
