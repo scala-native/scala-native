@@ -59,7 +59,7 @@ private[io] final class EpollQueue extends EventQueue {
 
   protected def waitKernel(events: Events, timeoutNanos: Long): Int = {
     val max = events.capacity
-    val buf = scratch.ensure(max * EventSize)
+    val buf = scratch.ensure(max, EventSize)
     val n =
       if (timeoutNanos == 0L) NonBlocking.epoll_wait(epfd, buf, max, 0)
       else epoll_wait(epfd, buf, max, timeoutMillis(timeoutNanos))

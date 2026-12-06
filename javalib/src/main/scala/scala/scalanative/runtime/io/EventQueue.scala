@@ -269,8 +269,10 @@ object EventQueue {
 
   /** Reusable, caller-owned result buffer. Not thread-safe. */
   final class Events(val capacity: Int) {
-    if (capacity <= 0)
-      throw new IllegalArgumentException(s"capacity must be > 0: $capacity")
+    if (capacity <= 0 || capacity > Events.MaxCapacity)
+      throw new IllegalArgumentException(
+        s"capacity must be in 1..${Events.MaxCapacity}: $capacity"
+      )
     private val tokens = new Array[Long](capacity)
     private val handles = new Array[Long](capacity)
     private val flagsArray = new Array[Int](capacity)
@@ -284,6 +286,14 @@ object EventQueue {
       handles(i) = fd.toLong
       flagsArray(i) = flags
     }
+  }
+
+  object Events {
+
+    /** Largest capacity: its kernel event buffer (at most 64 bytes per event)
+     *  must stay addressable with `Int` sizes.
+     */
+    final val MaxCapacity = Int.MaxValue / 64
   }
 
   /** Backends usable on this platform, best first. Empty on Windows. */
