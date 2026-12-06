@@ -9,7 +9,8 @@
  * case (ArrayDequeTest.java r1.61) are adapted from work by Doug Lea and
  * Martin Buchholz under the same dedication.
  *
- * The long mutex and its serialization case are adapted from
+ * The mutexes and their serialization cases are adapted from
+ * AbstractQueuedSynchronizerTest.java r1.73 and
  * AbstractQueuedLongSynchronizerTest.java r1.53 under the same dedication.
  */
 package org.scalanative.testsuite.javalib.util.concurrent
@@ -22,7 +23,8 @@ import java.util.concurrent.atomic.{
   AtomicIntegerArray, AtomicLongArray, AtomicReference, AtomicReferenceArray
 }
 import java.util.concurrent.locks.{
-  AbstractQueuedLongSynchronizer, ReentrantLock, ReentrantReadWriteLock
+  AbstractQueuedLongSynchronizer, AbstractQueuedSynchronizer, ReentrantLock,
+  ReentrantReadWriteLock
 }
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
@@ -41,6 +43,54 @@ object JSR166ObjectStreamTest {
       extends Semaphore(0, fair) {
     def hasQueuedThread(thread: Thread): Boolean =
       getQueuedThreads().contains(thread)
+  }
+
+  // Preserve the sign bit of the original 32-bit AQS locked state.
+  private final val IntMutexLocked = (1 << 31) | (1 << 15)
+  private final val IntMutexUnlocked = 0
+
+  private final class IntStateMutex extends AbstractQueuedSynchronizer {
+    override def isHeldExclusively(): Boolean = {
+      val state = getState()
+      assertTrue(state == IntMutexUnlocked || state == IntMutexLocked)
+      state == IntMutexLocked
+    }
+
+    override protected def tryAcquire(acquires: Int): Boolean = {
+      assertEquals(IntMutexLocked, acquires)
+      compareAndSetState(IntMutexUnlocked, IntMutexLocked)
+    }
+
+    override protected def tryRelease(releases: Int): Boolean = {
+      if (getState() != IntMutexLocked)
+        throw new IllegalMonitorStateException()
+      assertEquals(IntMutexLocked, releases)
+      setState(IntMutexUnlocked)
+      true
+    }
+
+    def acquire(): Unit = acquire(IntMutexLocked)
+    def acquireInterruptibly(): Unit = acquireInterruptibly(IntMutexLocked)
+    def release(): Unit = {
+      val _ = release(IntMutexLocked)
+    }
+
+    def assertHasExclusiveQueuedThreads(expected: Thread*): Unit = {
+      val queued = getQueuedThreads()
+      val expectedThreads = new HashSet[Thread]()
+      expected.foreach(expectedThreads.add(_))
+      assertEquals(expected.nonEmpty, hasQueuedThreads())
+      assertEquals(expected.size, getQueueLength())
+      assertEquals(expected.size, queued.size())
+      assertEquals(expected.isEmpty, queued.isEmpty())
+      assertEquals(expectedThreads, new HashSet[Thread](queued))
+      assertEquals(
+        new HashSet[Thread](queued),
+        new HashSet[Thread](getExclusiveQueuedThreads())
+      )
+      assertEquals(0, getSharedQueuedThreads().size())
+      assertTrue(getSharedQueuedThreads().isEmpty())
+    }
   }
 
   // Keep the serialized state in AQLS and retain the original state > 32 bits.
@@ -605,6 +655,71 @@ class JSR166ObjectStreamTest {
         waiter.join(timeoutMillis)
       }
     }
+  }
+
+  // JSR-166 CVS: AbstractQueuedSynchronizerTest.java r1.73, testSerialization.
+  @Test def abstractQueuedSynchronizerSerialization(): Unit = {
+    val original = new JSR166ObjectStreamTest.IntStateMutex
+    val unlockedCopy = serialClone(original)
+    assertNotSame(original, unlockedCopy)
+    assertFalse(unlockedCopy.isHeldExclusively())
+
+    val workerFailure = new AtomicReference[Throwable]()
+    val waiter = new Thread(
+      () =>
+        try {
+          original.acquireInterruptibly()
+          fail("expected InterruptedException")
+        } catch {
+          case _: InterruptedException => assertFalse(Thread.interrupted())
+        },
+      "jsr166-aqs-serialization"
+    )
+    val timeoutMillis = 10000L
+    waiter.setDaemon(true)
+    waiter.setUncaughtExceptionHandler((_, failure) =>
+      workerFailure.set(failure)
+    )
+
+    original.acquire()
+    val copy =
+      try {
+        waiter.start()
+        val deadline =
+          System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        while (!original.isQueued(waiter) && waiter.isAlive() &&
+            System.nanoTime() - deadline < 0L) Thread.`yield`()
+        assertTrue("waiter did not enter the queue", original.isQueued(waiter))
+        assertTrue(waiter.isAlive())
+        assertTrue(original.isHeldExclusively())
+
+        val lockedCopy = serialClone(original)
+        assertNotSame(original, lockedCopy)
+        assertTrue(lockedCopy.isHeldExclusively())
+        original.assertHasExclusiveQueuedThreads(waiter)
+        lockedCopy.assertHasExclusiveQueuedThreads()
+
+        waiter.interrupt()
+        waiter.join(timeoutMillis)
+        assertFalse(
+          "waiter did not finish after interruption",
+          waiter.isAlive()
+        )
+        assertNull("waiter failed", workerFailure.get())
+        lockedCopy
+      } finally {
+        try {
+          if (waiter.isAlive()) {
+            waiter.interrupt()
+            waiter.join(timeoutMillis)
+          }
+        } finally original.release()
+      }
+
+    assertFalse(original.isHeldExclusively())
+    assertTrue(copy.isHeldExclusively())
+    original.assertHasExclusiveQueuedThreads()
+    copy.assertHasExclusiveQueuedThreads()
   }
 
   // JSR-166 CVS: AbstractQueuedLongSynchronizerTest.java r1.53, testSerialization.
