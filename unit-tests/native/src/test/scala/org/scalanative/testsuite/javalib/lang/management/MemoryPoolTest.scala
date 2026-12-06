@@ -95,9 +95,9 @@ class MemoryPoolTest {
       }
       val allocated = bean.getCurrentThreadAllocatedBytes() - allocatedBefore
       val grown = small.getUsage().getUsed() - before
-      // Plus the objects of the measurement itself
+      // Plus the measurement itself and what other threads allocate meanwhile
       assertTrue(s"$grown < $allocated", grown >= allocated)
-      assertTrue(s"$grown >> $allocated", grown <= allocated + 4096)
+      assertTrue(s"$grown >> $allocated", grown <= allocated + 64 * 1024)
       assertEquals(4096, retained.size)
     }
   }
