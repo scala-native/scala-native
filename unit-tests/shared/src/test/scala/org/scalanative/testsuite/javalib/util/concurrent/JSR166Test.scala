@@ -503,13 +503,13 @@ abstract class JSR166Test {
       extends Thread {
     protected def realRun(): Unit
     override final def run(): Unit = {
-      try {
-        realRun()
-        threadShouldThrow(exceptionClass.getSimpleName())
-      } catch {
+      try realRun()
+      catch {
         case t: Throwable =>
           if (!exceptionClass.isInstance(t)) threadUnexpectedException(t)
+          return
       }
+      threadShouldThrow(exceptionClass.getSimpleName())
     }
   }
 
