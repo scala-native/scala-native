@@ -23,7 +23,7 @@ import scala.scalanative.windows.winnt.AccessToken
 final class System private ()
 
 object System {
-  import EnvVars.envVars
+  import EnvVars.{envVars, envVarsByFoldedName}
 
   def arraycopy(
       src: Object,
@@ -79,7 +79,8 @@ object System {
   def getenv(): ju.Map[String, String] = envVars
   def getenv(key: String): String = {
     ju.Objects.requireNonNull(key)
-    envVars.get(if (isWindows) key.toUpperCase() else key)
+    if (isWindows) envVarsByFoldedName.get(key)
+    else envVars.get(key)
   }
 
   /** The console attached to the process, or null if standard input or standard
@@ -582,8 +583,7 @@ private object EnvVars {
         blockPtr += env.size + 1
         /// Some Windows internal variables start with =
         val eqIdx = env.indexOf('=', 1)
-        // Env variables in Windows are case insenstive - normalize them
-        val name = env.substring(0, eqIdx).toUpperCase()
+        val name = env.substring(0, eqIdx)
         val value = env.substring(eqIdx + 1)
         envsMap.put(name, value)
       }
@@ -595,5 +595,11 @@ private object EnvVars {
       if (isWindows) getEnvsWindows()
       else getEnvsUnix()
     }
+  }
+
+  lazy val envVarsByFoldedName: ju.Map[String, String] = {
+    val map = new ju.TreeMap[String, String](WindowsEnvNameOrder)
+    envVars.forEach((k, v) => map.putIfAbsent(k, v))
+    map
   }
 }

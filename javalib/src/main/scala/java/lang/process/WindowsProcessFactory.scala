@@ -60,7 +60,7 @@ private[process] object WindowsProcessFactory {
     val cmd = builder.command()
     val dir = toCWideStringUTF16LE(builder.directory().getAbsolutePath())
     val argv = toCWideStringUTF16LE(WindowsUtils.argvToCommand(cmd.iterator()))
-    val envp = nullTerminatedBlock(builder.getEnvironmentAsList())
+    val envp = nullTerminatedBlock(builder.getWindowsEnvironmentAsList())
 
     // stackalloc is documented as returning zeroed memory
     val processInfo = stackalloc[ProcessInformation]()

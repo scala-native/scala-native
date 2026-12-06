@@ -95,4 +95,11 @@ object Platform {
   final val isMultithreadingEnabled = true
   final val supportsVirtualThreads = jdkVersion >= 19
   final val isWeakReferenceSupported = true
+
+  def withDefaultLocale[T](languageTag: String)(body: => T): T = {
+    val saved = Locale.getDefault()
+    Locale.setDefault(Locale.forLanguageTag(languageTag))
+    try body
+    finally Locale.setDefault(saved)
+  }
 }
