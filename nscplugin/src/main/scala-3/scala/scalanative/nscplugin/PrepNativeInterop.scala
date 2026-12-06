@@ -116,7 +116,9 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
       case app: Apply =>
         val sym = dd.symbol
         val target = app.symbol
-        target.exists && target != sym && target.owner.isExternType &&
+        // An export forwarder stays an alias of its extern target
+        !sym.is(Exported) &&
+          target.exists && target != sym && target.owner.isExternType &&
           !target.hasAnnotation(defnNir.NonExternClass) &&
           externName(target) == externName(sym)
       case _ => false
