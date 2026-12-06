@@ -965,7 +965,7 @@ object CompletableFuture {
   private[concurrent] final class Canceller(private[concurrent] val f: Future[_ <: AnyRef])
       extends BiConsumer[AnyRef, Throwable] {
     override def accept(ignore: AnyRef, ex: Throwable): Unit = {
-      if (ex == null && f != null && !f.isDone()) f.cancel(false)
+      if (f != null && !f.isDone()) f.cancel(false)
     }
   }
 
