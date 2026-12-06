@@ -626,12 +626,14 @@ static void destroy(ThreadState *thread, Coroutine *coroutine) {
  *
  * SWITCH_FRAME bytes are used below the stack pointer, past any red zone.
  * FRAME_PC is the word of the saved stack pointer that holds the resume
- * address; prepareControlState fills in the control state.
+ * address and FRAME_FP the one that holds the frame pointer;
+ * prepareControlState fills in the control state.
  */
 #if defined(__aarch64__) && defined(_WIN32)
 // As below, also switching the TEB stack fields (x18 is the TEB).
 #define SWITCH_FRAME 32
 #define FRAME_PC 1
+#define FRAME_FP 0
 static inline __attribute__((always_inline)) void
 switchStacks(void **saveSp, void *loadSp, TebStack *saveTeb,
              TebStack *loadTeb) {
@@ -681,6 +683,7 @@ static void prepareControlState(void **sp) {
 #elif defined(__aarch64__)
 #define SWITCH_FRAME 144
 #define FRAME_PC 1
+#define FRAME_FP 0
 // x18 is reserved by the platform on Apple and Android (shadow call stack);
 // elsewhere it is an ordinary register that the switch does not preserve.
 #if defined(__APPLE__) || defined(__ANDROID__)
@@ -730,6 +733,7 @@ static void prepareControlState(void **sp) {
  * and the TEB: the system grows only the stack the TEB describes. */
 #define SWITCH_FRAME 24
 #define FRAME_PC 2
+#define FRAME_FP 1
 static inline __attribute__((always_inline)) void
 switchStacks(void **saveSp, void *loadSp, TebStack *saveTeb,
              TebStack *loadTeb) {
@@ -781,6 +785,7 @@ static void prepareControlState(void **sp) {
 #elif defined(__x86_64__)
 #define SWITCH_FRAME 152
 #define FRAME_PC 2
+#define FRAME_FP 1
 static inline __attribute__((always_inline)) void switchStacks(void **saveSp,
                                                                void *loadSp) {
     register void **save __asm__("rdi") = saveSp;
@@ -824,6 +829,7 @@ static void prepareControlState(void **sp) {
 // clobbered as well.
 #define SWITCH_FRAME 16
 #define FRAME_PC 3
+#define FRAME_FP 2
 #if defined(__SSE__)
 #define SAVE_MXCSR "stmxcsr (%%esp)\n"
 #define LOAD_MXCSR "ldmxcsr (%%esp)\n"
@@ -869,6 +875,12 @@ static void prepareControlState(void **sp) {
 // the compiler does not allow clobbering the one it uses.
 #define SWITCH_FRAME 16
 #define FRAME_PC 0
+// r7 is the frame pointer of Thumb code, r11 the one of ARM code
+#if defined(__thumb__)
+#define FRAME_FP 2
+#else
+#define FRAME_FP 3
+#endif
 #if defined(__thumb__)
 #define RESUME_ADDRESS "adr r2, 1f\n orr r2, r2, #1\n"
 #else
@@ -928,6 +940,7 @@ static void prepareControlState(void **sp) {
 // not preserved across calls.
 #define SWITCH_FRAME 32
 #define FRAME_PC 1
+#define FRAME_FP 0
 #if defined(__riscv_flen)
 #define SAVE_FRM "frrm t1\n"
 #define LOAD_FRM                                                               \
@@ -1000,6 +1013,53 @@ static void prepareStack(Coroutine *coroutine) {
     prepareControlState(sp);
     coroutine->sp = sp;
 }
+
+// =============================
+// Debuggers
+
+/* What a debugger needs to find the stacks of the suspended continuations
+ * and to unwind them: ScalaNativeLLDBFormatter.py reads it from the memory of
+ * the process and shows each of them as a thread. Described by offsets, so
+ * that it does not take debug metadata of this file, and with a version to
+ * increase whenever the meaning of anything described here changes. */
+typedef struct ContinuationsDebugInfo {
+    uint32_t version;
+    uint32_t size; // of this structure
+    StackSlotBlock **slots;
+    uint32_t slotsPerBlock;
+    // Offsets in StackSlotBlock
+    uint32_t blockNext, blockUsed, blockSlots;
+    uint32_t slotSize;
+    // Offsets in StackSlot
+    uint32_t slotWaitingTop, slotBottom, slotCapture, slotCaptured;
+    // Offsets in SuspendedStack, which a captured coroutine starts with
+    uint32_t stackTop, stackBottom, stackNext;
+    // A parked stack: bytes below its stack pointer once it resumes, and the
+    // words at the saved one that hold the resume address and frame pointer
+    uint32_t switchFrameSize, framePc, frameFp;
+} ContinuationsDebugInfo;
+
+__attribute__((used))
+const ContinuationsDebugInfo scalanative_continuations_debug_info = {
+    .version = 1,
+    .size = sizeof(ContinuationsDebugInfo),
+    .slots = &stackSlots,
+    .slotsPerBlock = STACK_SLOTS_PER_BLOCK,
+    .blockNext = offsetof(StackSlotBlock, next),
+    .blockUsed = offsetof(StackSlotBlock, used),
+    .blockSlots = offsetof(StackSlotBlock, slots),
+    .slotSize = sizeof(StackSlot),
+    .slotWaitingTop = offsetof(StackSlot, waitingTop),
+    .slotBottom = offsetof(StackSlot, bottom),
+    .slotCapture = offsetof(StackSlot, capture),
+    .slotCaptured = offsetof(StackSlot, captured),
+    .stackTop = offsetof(SuspendedStack, top),
+    .stackBottom = offsetof(SuspendedStack, bottom),
+    .stackNext = offsetof(SuspendedStack, next),
+    .switchFrameSize = SWITCH_FRAME,
+    .framePc = FRAME_PC,
+    .frameFp = FRAME_FP,
+};
 
 // =============================
 // Switching

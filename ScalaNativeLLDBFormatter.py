@@ -18,19 +18,23 @@
 #
 # Backtraces and the thread list show Scala names instead of mangled symbols,
 # `step` does not enter the runtime, and the faults that the GC uses to stop
-# threads at a safepoint do not stop the debugger. The `sn` command adds:
+# threads at a safepoint do not stop the debugger. A virtual thread that is
+# not mounted, like any suspended continuation, is listed as a thread of its
+# own. The `sn` command adds:
 #
 #     sn bt                 backtrace without the frames of the runtime
 #     sn break Foo.bar      breakpoint on a method by its Scala name
 #     sn catch [Class]      stop when an exception is thrown
 #     sn print a.b(2).c     follow fields and elements as written in Scala
 #     sn threads            Java threads: state, what each waits for, deadlocks
+#     sn vthreads           virtual threads and other suspended continuations
 #     sn monitors           who waits for which monitor, and who holds it
 #     sn gc                 heap and threads as the garbage collector sees them
 #     sn obj <address>      class, size, monitor and fields of an object
 #     sn help               the full list
 
 import logging
+import os
 import re
 import struct
 
@@ -772,13 +776,9 @@ class Runtime(object):
     @property
     def class_rtti(self):
         '''Address of the runtime type information of `java.lang.Class` itself.'''
-        if self._class_rtti is None:
-            self._class_rtti = 0
-            for context in self.target.FindSymbols(CLASS_RTTI_SYMBOL):
-                addr = context.GetSymbol().GetStartAddress().GetLoadAddress(self.target)
-                if addr != lldb.LLDB_INVALID_ADDRESS:
-                    self._class_rtti = addr
-                    break
+        if not self._class_rtti:
+            # Unknown until the program is loaded
+            self._class_rtti = find_symbol_address(self.target, CLASS_RTTI_SYMBOL) or 0
         return self._class_rtti
 
     def is_rtti(self, addr):
@@ -1762,6 +1762,25 @@ def is_runtime_frame(frame):
     return name.lstrip('_').startswith('scalanative_')
 
 
+_LIBRARY_PREFIXES = ('java.', 'javax.', 'scala.')
+
+
+def innermost_user_frame(thread):
+    '''The frame that tells most about what a thread does: the innermost one
+    outside of the Java and Scala libraries, else of Scala code at all.'''
+    fallback = None
+    for index in range(min(thread.GetNumFrames(), 96)):
+        frame = thread.GetFrameAtIndex(index)
+        demangled = demangle(frame_symbol_name(frame) or '')
+        if demangled is None or demangled.owner is None or is_runtime_frame(frame):
+            continue
+        if not demangled.owner.startswith(_LIBRARY_PREFIXES):
+            return frame
+        if fallback is None:
+            fallback = frame
+    return fallback
+
+
 def describe_frame(frame, index=None):
     line = frame.GetLineEntry()
     text = 'frame #%d: ' % (frame.GetFrameID() if index is None else index)
@@ -2579,16 +2598,23 @@ def cmd_threads(debugger, args, exe_ctx, result):
                     result.AppendMessage('    ' + describe_frame(frame))
             result.AppendMessage('')
         else:
-            for frame in native:
-                if not is_runtime_frame(frame) and demangle(frame_symbol_name(frame) or ''):
-                    result.AppendMessage('    at ' + describe_frame(frame).split(': ', 1)[1])
-                    break
-    others = [t for t in rt.process if t.GetThreadID() not in known]
+            where = innermost_user_frame(native)
+            if where is not None:
+                result.AppendMessage('    at ' + describe_frame(where).split(': ', 1)[1])
+    others = [t for t in rt.process
+              if t.GetThreadID() not in known and t.GetThreadID() < CONTINUATION_THREAD_ID]
     if others:
         result.AppendMessage('')
         result.AppendMessage('Threads not started by the program:')
         for thread in others:
             result.AppendMessage('  ' + describe_thread(thread))
+    if continuations_layout(rt) is not None:
+        suspended = suspended_continuations(rt, 0)[1]
+        if suspended:
+            result.AppendMessage('')
+            result.AppendMessage(
+                '%d suspended continuation%s, virtual threads among them: see `sn vthreads`' % (
+                    suspended, '' if suspended == 1 else 's'))
     _append_deadlocks(result, threads)
 
 
@@ -2781,6 +2807,399 @@ register_command(cmd_gc, 'gc')
 register_command(cmd_obj, 'obj')
 
 
+# ----- Continuations and virtual threads -----
+# A suspended continuation keeps its frames on a stack of its own, which no
+# thread of the system runs: a debugger does not see it. The runtime describes
+# where these stacks are, see `ContinuationsDebugInfo` in delimcc_oneshot.c.
+
+CONTINUATIONS_DEBUG_INFO = 'scalanative_continuations_debug_info'
+CONTINUATIONS_DEBUG_VERSION = 1
+VIRTUAL_THREAD_CLASS = 'java.lang.VirtualThread'
+# Shown as threads of the debugger; `sn vthreads` lists all of them
+MAX_CONTINUATION_THREADS = 256
+# First identifier of the threads standing for continuations
+CONTINUATION_THREAD_ID = 0x5ca1a00000000
+
+_VIRTUAL_THREAD_STATES = {
+    0: 'NEW', 1: 'STARTED', 2: 'RUNNABLE', 3: 'RUNNING', 4: 'PARKING', 5: 'PARKED',
+    6: 'PINNED', 7: 'TIMED_PARKING', 8: 'TIMED_PARKED', 9: 'TIMED_PINNED',
+    10: 'UNPARKED', 11: 'YIELDING', 12: 'YIELDED', 13: 'BLOCKING', 14: 'WAITING',
+    15: 'TIMED_WAITING', 16: 'UNBLOCKED', 17: 'BLOCKING', 18: 'BLOCKED',
+    99: 'TERMINATED',
+}
+
+_DEBUG_INFO_FIELDS = (
+    'slots_per_block', 'block_next', 'block_used', 'block_slots', 'slot_size',
+    'slot_waiting_top', 'slot_bottom', 'slot_capture', 'slot_captured',
+    'stack_top', 'stack_bottom', 'stack_next', 'switch_frame_size', 'frame_pc',
+    'frame_fp')
+
+
+class ContinuationsLayout(object):
+    '''The description the runtime gives of its continuation stacks.'''
+
+    @staticmethod
+    def load(rt):
+        addr = find_symbol_address(rt.target, CONTINUATIONS_DEBUG_INFO)
+        if addr is None:
+            return None
+        pointer = 'Q' if rt.ptr_size == 8 else 'I'
+        fmt = '<II' + pointer + '%dI' % len(_DEBUG_INFO_FIELDS)
+        data = rt.read_bytes(addr, struct.calcsize(fmt))
+        if data is None or len(data) != struct.calcsize(fmt):
+            return None
+        values = struct.unpack(fmt, data)
+        layout = ContinuationsLayout()
+        layout.version, layout.size, layout.slots = values[:3]
+        for name, value in zip(_DEBUG_INFO_FIELDS, values[3:]):
+            setattr(layout, name, value)
+        return layout if layout.version == CONTINUATIONS_DEBUG_VERSION else None
+
+
+class ParkedStack(object):
+    '''One stack of a suspended continuation, with the registers to unwind it.'''
+
+    def __init__(self, rt, layout, key, saved_sp, bottom):
+        self.key = key
+        self.saved_sp = saved_sp
+        self.bottom = bottom
+        ps = rt.ptr_size
+        self.pc = rt.read_ptr(saved_sp + layout.frame_pc * ps) or 0
+        self.fp = rt.read_ptr(saved_sp + layout.frame_fp * ps) or 0
+        self.sp = saved_sp + layout.switch_frame_size
+        self.valid = self.pc != 0 and saved_sp < bottom
+        if self.valid and rt.target.GetTriple().startswith(('arm64', 'aarch64')):
+            self._skip_switch_frame(rt)
+
+    def _skip_switch_frame(self, rt):
+        '''Starts from the caller of the function that switched stacks.
+
+        LLDB derives how to unwind the first frame from its instructions, and
+        gets it wrong for a function that loads another stack pointer in its
+        middle. Where functions keep frame records, as they do on AArch64,
+        the record of that function leads to its caller.
+        '''
+        ps = rt.ptr_size
+        if not self.sp <= self.fp < self.bottom or self.fp % ps:
+            return
+        caller_fp = rt.read_ptr(self.fp)
+        return_address = rt.read_ptr(self.fp + ps)
+        if not return_address or caller_fp is None:
+            return
+        if caller_fp and not self.fp < caller_fp <= self.bottom:
+            return
+        address = rt.target.ResolveLoadAddress(return_address)
+        if not address.IsValid() or not address.GetSection().IsValid():
+            return
+        if not address.GetFunction().IsValid() and not address.GetSymbol().IsValid():
+            return
+        self.pc, self.sp, self.fp = return_address, self.fp + 2 * ps, caller_fp
+
+
+class Continuation(object):
+    '''A suspended continuation: its stacks, the innermost first.'''
+
+    def __init__(self, key, stacks):
+        self.key = key
+        self.stacks = stacks
+        self.thread = None  # the java.lang.VirtualThread that runs on it, if any
+
+    def describe(self, rt):
+        thread = self.thread
+        if thread is None:
+            return 'continuation'
+        name = thread.ptr('name')
+        text = rt.read_string(name) if name else ''
+        state = _VIRTUAL_THREAD_STATES.get(thread.int('state'), '?')
+        return 'virtual "%s" #%s %s' % (text or '', thread.int('tid'), state)
+
+
+def continuations_layout(rt):
+    # Read anew every time: while the program is being loaded the pointer in
+    # it is not relocated yet
+    if not hasattr(rt, '_continuation_threads'):
+        rt._continuation_threads = {}
+    return ContinuationsLayout.load(rt)
+
+
+def suspended_continuations(rt, limit=None):
+    '''The continuations waiting to be resumed, and how many there are.'''
+    layout = continuations_layout(rt)
+    if layout is None:
+        return [], 0
+    ps = rt.ptr_size
+    found = []
+    total = 0
+    block = rt.read_ptr(layout.slots)
+    index = 0
+    while block and index < 1 << 20:
+        used = rt.read_int(block + layout.block_used, ps, signed=False) or 0
+        for i in range(min(used, layout.slots_per_block)):
+            slot = block + layout.block_slots + i * layout.slot_size
+            capture = rt.read_int(slot + layout.slot_capture, 8, signed=False)
+            if not capture:
+                continue
+            total += 1
+            if limit is not None and len(found) >= limit:
+                continue
+            stacks = []
+            node = rt.read_ptr(slot + layout.slot_captured)
+            while node and len(stacks) < 64:
+                top = rt.read_ptr(node + layout.stack_top)
+                bottom = rt.read_ptr(node + layout.stack_bottom)
+                if not top or not bottom:
+                    break
+                stack = ParkedStack(rt, layout, (slot, capture, len(stacks)), top, bottom)
+                if stack.valid:
+                    stacks.append(stack)
+                node = rt.read_ptr(node + layout.stack_next)
+            if stacks:
+                continuation = Continuation((slot, capture), stacks)
+                continuation.thread = _virtual_thread_of(rt, continuation)
+                found.append(continuation)
+        index += 1
+        block = rt.read_ptr(block + layout.block_next)
+    return found, total
+
+
+def _virtual_thread_of(rt, continuation):
+    '''The virtual thread whose frames are at the bottom of a continuation.'''
+    cache = rt._continuation_threads
+    if continuation.key in cache:
+        return cache[continuation.key]
+    thread = None
+    rtti = find_symbol_address(rt.target, '_SM%sG4type' % mangle_ident(VIRTUAL_THREAD_CLASS))
+    if rtti is not None:
+        stack = continuation.stacks[-1]
+        ps = rt.ptr_size
+        size = min(stack.bottom - stack.saved_sp, 4096)
+        data = rt.read_bytes(stack.bottom - size, size) or b''
+        seen = set()
+        # The frames that run the thread are the outermost ones
+        for offset in range(len(data) - ps, -1, -ps):
+            word = int.from_bytes(data[offset:offset + ps], 'little')
+            if word < 0x1000 or word % ps or word in seen:
+                continue
+            if stack.saved_sp <= word <= stack.bottom:
+                continue
+            seen.add(word)
+            if rt.read_ptr(word) == rtti:
+                thread = rt.object(word)
+                break
+    if len(cache) > 65536:
+        cache.clear()
+    cache[continuation.key] = thread
+    return thread
+
+
+def mounted_virtual_threads(rt):
+    '''Virtual threads running on a thread of the debugger, as (thread, object).'''
+    mounted = []
+    for thread in rt.process:
+        if thread.GetThreadID() >= CONTINUATION_THREAD_ID:
+            continue
+        for index in range(min(thread.GetNumFrames(), 96)):
+            frame = thread.GetFrameAtIndex(index)
+            demangled = demangle(frame_symbol_name(frame) or '')
+            if demangled is not None and demangled.owner == VIRTUAL_THREAD_CLASS:
+                this = frame.FindVariable('this')
+                obj = rt.object(object_address(this)) if this.IsValid() else None
+                if obj is not None:
+                    mounted.append((thread, obj))
+                    break
+    return mounted
+
+
+# --- as threads of the debugger
+
+def _register(name, offset, number, generic=None, alt=None, bits=64):
+    info = {'name': name, 'bitsize': bits, 'offset': offset, 'encoding': 'uint',
+            'format': 'hex', 'set': 0, 'gcc': number, 'dwarf': number}
+    if generic:
+        info['generic'] = generic
+    if alt:
+        info['alt-name'] = alt
+    return info
+
+
+def _arm64_registers():
+    registers = []
+    for i in range(29):
+        registers.append(_register('x%d' % i, i * 8, i, 'arg%d' % (i + 1) if i < 8 else None))
+    registers.append(_register('fp', 29 * 8, 29, 'fp', 'x29'))
+    registers.append(_register('lr', 30 * 8, 30, 'lr', 'x30'))
+    registers.append(_register('sp', 31 * 8, 31, 'sp'))
+    registers.append(_register('pc', 32 * 8, 32, 'pc'))
+    registers.append(_register('cpsr', 33 * 8, 33, 'flags', bits=32))
+    return registers
+
+
+def _x86_64_registers():
+    names = (('rax', 0, None), ('rbx', 3, None), ('rcx', 2, 'arg4'), ('rdx', 1, 'arg3'),
+             ('rdi', 5, 'arg1'), ('rsi', 4, 'arg2'), ('rbp', 6, 'fp'), ('rsp', 7, 'sp'),
+             ('r8', 8, 'arg5'), ('r9', 9, 'arg6'), ('r10', 10, None), ('r11', 11, None),
+             ('r12', 12, None), ('r13', 13, None), ('r14', 14, None), ('r15', 15, None),
+             ('rip', 16, 'pc'), ('rflags', 49, 'flags'))
+    return [_register(name, index * 8, number, generic)
+            for index, (name, number, generic) in enumerate(names)]
+
+
+def _register_layout(triple):
+    '''Register descriptions, and the names of pc, sp and fp among them.'''
+    if triple.startswith(('arm64', 'aarch64')):
+        return _arm64_registers(), ('pc', 'sp', 'fp')
+    if triple.startswith('x86_64'):
+        return _x86_64_registers(), ('rip', 'rsp', 'rbp')
+    return None, None
+
+
+class ContinuationThreads(object):
+    '''Operating system plug-in of LLDB: every stack of a suspended
+    continuation is a thread, with a backtrace and variables like any other.
+    A virtual thread that is not mounted is one of them.'''
+
+    def __init__(self, process):
+        self.process = process
+        self.registers, self.special = _register_layout(process.GetTarget().GetTriple())
+        self.stacks = {}
+
+    def create_thread(self, tid, context):
+        return None
+
+    def get_register_info(self):
+        if self.registers is None:
+            return None
+        return {'sets': ['General Purpose Registers'], 'registers': self.registers}
+
+    def get_thread_info(self):
+        self.stacks = {}
+        threads = []
+        try:
+            if self.registers is None or self.process.GetState() != lldb.eStateStopped:
+                return threads
+            rt = runtime_for(self.process.GetTarget())
+            if rt is None or continuations_layout(rt) is None:
+                return threads
+            continuations, _ = suspended_continuations(rt, MAX_CONTINUATION_THREADS)
+            ordinal = 0
+            for continuation in continuations:
+                name = continuation.describe(rt)
+                for index, stack in enumerate(continuation.stacks):
+                    tid = CONTINUATION_THREAD_ID + ordinal
+                    ordinal += 1
+                    self.stacks[tid] = stack
+                    threads.append({
+                        'tid': tid,
+                        'name': name if index == 0 else '%s, outer stack %d' % (name, index),
+                        'queue': '', 'state': 'stopped', 'stop_reason': 'none'})
+        except Exception as e:
+            log.exception('%s', e)
+        return threads
+
+    def get_register_data(self, tid):
+        stack = self.stacks.get(tid)
+        if stack is None or self.registers is None:
+            return None
+        pc, sp, fp = self.special
+        values = {pc: stack.pc, sp: stack.sp, fp: stack.fp}
+        data = bytearray()
+        for register in self.registers:
+            # Every register has a slot of 8 bytes, see the offsets above
+            data += values.get(register['name'], 0).to_bytes(8, 'little')
+        return bytes(data)
+
+
+def _plugin_path(debugger):
+    value = lldb.SBDebugger.GetInternalVariableValue(
+        'target.process.python-os-plugin-path', debugger.GetInstanceName())
+    if value is None or value.GetSize() == 0:
+        return ''
+    return (value.GetStringAtIndex(0) or '').strip().strip('"')
+
+
+def continuation_threads_enabled(debugger):
+    path = _plugin_path(debugger)
+    return bool(path) and os.path.realpath(path) == _script_path()
+
+
+def _script_path():
+    path = os.path.realpath(__file__)
+    return path[:-1] if path.endswith('.pyc') else path
+
+
+def enable_continuation_threads(debugger, enabled=True):
+    '''Shows suspended continuations as threads, or stops doing so.'''
+    # LLDB loads this file again as the plug-in, which runs its initialization
+    # again: nothing to do when it is already set
+    if continuation_threads_enabled(debugger) == enabled:
+        return
+    if not enabled and _plugin_path(debugger):
+        return  # another plug-in is in use
+    instance = debugger.GetInstanceName()
+    # The plug-in only knows about continuations, not about every thread
+    lldb.SBDebugger.SetInternalVariable(
+        'target.process.plugin-reports-all-threads', 'false', instance)
+    lldb.SBDebugger.SetInternalVariable(
+        'target.process.python-os-plugin-path', _script_path() if enabled else '', instance)
+
+
+def cmd_vthreads(debugger, args, exe_ctx, result):
+    '''sn vthreads [on | off]
+    Virtual threads and other continuations: the ones mounted on a thread,
+    and the suspended ones with the frame they wait in. `on` and `off`
+    control whether suspended ones also appear as threads of the debugger,
+    which they do by default: `thread list`, `bt` and `frame variable` then
+    work on them.'''
+    option = args.strip()
+    if option in ('on', 'off'):
+        enable_continuation_threads(debugger, option == 'on')
+        result.AppendMessage('suspended continuations are %s as threads' % (
+            'shown' if option == 'on' else 'no longer shown'))
+        return
+    if option:
+        raise CommandError('usage: sn vthreads [on | off]')
+    rt = _runtime(exe_ctx)
+    for thread, obj in mounted_virtual_threads(rt):
+        name = obj.ptr('name')
+        result.AppendMessage('virtual "%s" #%s %s, mounted on thread #%d' % (
+            (rt.read_string(name) if name else '') or '', obj.int('tid'),
+            _VIRTUAL_THREAD_STATES.get(obj.int('state'), '?'), thread.GetIndexID()))
+    if continuations_layout(rt) is None:
+        raise CommandError(
+            'the program does not describe its continuations: it was built with an older '
+            'or newer Scala Native, or without continuations')
+    continuations, total = suspended_continuations(rt, 4096)
+    by_tid = {}
+    for thread in rt.process:
+        by_tid[thread.GetThreadID()] = thread
+    ordinal = 0
+    for continuation in continuations:
+        line = continuation.describe(rt) + ', suspended'
+        native = by_tid.get(CONTINUATION_THREAD_ID + ordinal)
+        ordinal += len(continuation.stacks)
+        if native is not None and ordinal <= MAX_CONTINUATION_THREADS:
+            line += ', thread #%d' % native.GetIndexID()
+            result.AppendMessage(line)
+            where = innermost_user_frame(native)
+            if where is not None:
+                result.AppendMessage('    at ' + describe_frame(where).split(': ', 1)[1])
+        else:
+            result.AppendMessage(line)
+    if total > len(continuations):
+        result.AppendMessage('... %d more' % (total - len(continuations)))
+    if not total:
+        result.AppendMessage('No continuation is suspended.')
+    elif not continuation_threads_enabled(debugger):
+        result.AppendMessage('`sn vthreads on` shows them as threads, with backtraces.')
+
+
+register_command(cmd_vthreads, 'vthreads')
+
+
+# The name under which LLDB looks for the operating system plug-in of a file
+OperatingSystemPlugIn = ContinuationThreads
+
+
 def initialize_category(debugger):
     category = debugger.CreateCategory('Scala')
     category.SetEnabled(True)
@@ -2810,4 +3229,5 @@ def __lldb_init_module(debugger, internal_dict):
     install_frame_formats(debugger)
     install_step_filters(debugger)
     install_stop_hook(debugger)
+    enable_continuation_threads(debugger)
     debugger.HandleCommand('command script add -o -f %s.sn_command sn' % MODULE)

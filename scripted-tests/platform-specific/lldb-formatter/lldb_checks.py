@@ -403,6 +403,34 @@ def check_deadlock(c):
                   'deadlock-b is not reported to wait for deadlock-a:\n' + output)
 
 
+def check_virtual(c):
+    if SCALA != '3':
+        return
+    c.expect_command('sn vthreads', 'virtual "virtual-a" #', 'PARKED, suspended, thread #',
+                     'at Test$.parkedDeep(latch=CountDownLatch(', 'depth=2) at Test.scala')
+    c.expect_command('sn vthreads', 'virtual "virtual-b" #')
+    # Like any thread of the debugger: listed, with frames and their variables
+    c.expect_command('thread list', 'virtual "virtual-a" #')
+    c.expect_command('thread list', 'virtual "virtual-b" #')
+    thread = None
+    for candidate in c.thread.GetProcess():
+        if 'virtual-a' in (candidate.GetName() or ''):
+            thread = candidate
+    c.expect_true(thread is not None, 'no thread stands for the virtual thread')
+    if thread is None:
+        return
+    frames = [frame for frame in thread if 'parkedDeep' in (frame.GetFunctionName() or '')]
+    c.expect_true(len(frames) == 3, 'expected 3 frames of parkedDeep, found %d' % len(frames))
+    markers = [frame.FindVariable('marker').GetValue() for frame in frames]
+    c.expect_true(markers == ['42', '41', '40'], 'variables of the frames: %r' % markers)
+    names = [frame.GetFunctionName() or '' for frame in thread]
+    c.expect_true(any('VirtualThread' in name for name in names),
+                  'the backtrace does not reach the code running the thread: %r' % names)
+    # The platform threads are still there
+    c.expect_command('sn threads', '"main" #0 RUNNABLE, thread #1',
+                     '2 suspended continuations')
+
+
 # Checks by the name of the `// break: <name>` line they run at.
 CHECKS = [
     ('primitives', check_primitives),
@@ -416,6 +444,7 @@ CHECKS = [
     ('safepoints', check_safepoints),
     ('threads', check_threads),
     ('deadlock', check_deadlock),
+    ('virtual', check_virtual),
 ]
 
 

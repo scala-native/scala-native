@@ -44,7 +44,34 @@ object Test {
     safepoints(args.length)
     threads(args.length)
     deadlock(args.length)
+    virtualThreads(args.length)
     println("done")
+  }
+
+  @noinline def parkedDeep(latch: CountDownLatch, depth: Int): Int = {
+    val marker = 40 + depth
+    // Not a tail call: three frames
+    if (depth < 2) parkedDeep(latch, depth + 1) + marker
+    else {
+      latch.await()
+      marker
+    }
+  }
+
+  // An unmounted virtual thread has its frames on a stack that no thread of
+  // the system runs. Virtual threads need Scala 3.
+  @noinline def virtualThreads(n: Int): Unit = {
+    val latch = new CountDownLatch(1)
+    val threads =
+      try
+        Seq("virtual-a", "virtual-b").map { name =>
+          Thread.ofVirtual().name(name).start(() => sink(parkedDeep(latch, n)))
+        }
+      catch { case _: UnsupportedOperationException => Nil }
+    while (threads.exists(_.getState() != Thread.State.WAITING)) Thread.sleep(1)
+    pause() // break: virtual
+    latch.countDown()
+    threads.foreach(_.join())
   }
 
   @noinline def threads(n: Int): Unit = {
