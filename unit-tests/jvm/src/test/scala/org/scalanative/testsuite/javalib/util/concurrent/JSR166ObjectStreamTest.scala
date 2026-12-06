@@ -15,7 +15,9 @@ import java.io.{
   ObjectOutputStream
 }
 import java.util.Arrays
-import java.util.concurrent.{ArrayBlockingQueue, SynchronousQueue, TimeUnit}
+import java.util.concurrent.{
+  ArrayBlockingQueue, ConcurrentLinkedQueue, SynchronousQueue, TimeUnit
+}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -92,6 +94,31 @@ class JSR166ObjectStreamTest {
       assertTrue(original.isEmpty)
       assertTrue(copy.isEmpty)
     }
+  }
+
+  // JSR-166 CVS: ConcurrentLinkedQueueTest.java r1.52, testSerialization.
+  @Test def concurrentLinkedQueueSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new ConcurrentLinkedQueue[Item]()
+    assertTrue(original.isEmpty)
+    for (i <- 0 until size) assertTrue(original.offer(new Item(i)))
+    assertFalse(original.isEmpty)
+    assertEquals(size, original.size())
+    assertEquals(new Item(0), original.peek())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertArrayEquals(original.toArray(), copy.toArray())
+    for (i <- 0 until size) {
+      assertFalse(copy.isEmpty)
+      val next = original.remove()
+      assertEquals(i, next.intValue)
+      assertEquals(next, copy.remove())
+    }
+    assertTrue(original.isEmpty)
+    assertTrue(copy.isEmpty)
   }
 
   // JSR-166 CVS: TimeUnitTest.java r1.37, testSerialization.
