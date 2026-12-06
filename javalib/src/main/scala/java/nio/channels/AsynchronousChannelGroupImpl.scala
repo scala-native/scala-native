@@ -41,10 +41,14 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   private val drainer: Runnable = () => drain()
 
+  // The default group never terminates: it tracks neither channels nor
+  // operations.
+  private val tracked = ownsExecutor
+
   // Channels
 
   /** Binds a new channel; throws if the group is shut down. */
-  def register(ch: Closeable): Unit = {
+  def register(ch: Closeable): Unit = if (tracked) {
     channels.add(ch)
     // After the add, so a concurrent shutdownNow either sees the channel or
     // this sees the flag.
@@ -54,17 +58,17 @@ private[channels] final class AsynchronousChannelGroupImpl(
     }
   }
 
-  def unregister(ch: Closeable): Unit = {
+  def unregister(ch: Closeable): Unit = if (tracked) {
     channels.remove(ch)
     tryTerminate()
   }
 
   // Operations
 
-  def opStarted(): Unit = outstanding.incrementAndGet()
+  def opStarted(): Unit = if (tracked) outstanding.incrementAndGet()
 
   def opFinished(): Unit =
-    if (outstanding.decrementAndGet() == 0) tryTerminate()
+    if (tracked && outstanding.decrementAndGet() == 0) tryTerminate()
 
   /** For handler forms: they throw once the group has terminated. */
   def checkNotTerminated(): Unit =
@@ -78,17 +82,18 @@ private[channels] final class AsynchronousChannelGroupImpl(
     signal()
   }
 
-  /** Runs `task` (a completion handler) here when this is one of the group's
-   *  threads below the depth limit and `direct` allows, otherwise queues it.
+  /** Whether a completion handler may run here, now: on one of the group's
+   *  threads below the depth limit. If so, the caller runs it and then calls
+   *  [[exitDirect]]; otherwise it [[execute]]s it.
    */
-  def dispatch(task: Runnable, direct: Boolean): Unit = {
-    val ctx = if (direct) context.get() else null
-    if (ctx != null && (ctx.group eq this) && ctx.depth < MaxDirectDepth) {
-      ctx.depth += 1
-      try runTask(task)
-      finally ctx.depth -= 1
-    } else execute(task)
+  def enterDirect(): Boolean = {
+    val ctx = context.get()
+    val ok = ctx != null && (ctx.group eq this) && ctx.depth < MaxDirectDepth
+    if (ok) ctx.depth += 1
+    ok
   }
+
+  def exitDirect(): Unit = context.get().depth -= 1
 
   private def signal(): Unit = {
     var started = false
@@ -108,7 +113,11 @@ private[channels] final class AsynchronousChannelGroupImpl(
   }
 
   private def drain(): Unit = {
-    val ctx = context.get()
+    var ctx = context.get()
+    if (ctx == null) {
+      ctx = new Context
+      context.set(ctx)
+    }
     val outer = ctx.group
     val outerDepth = ctx.depth
     ctx.group = this
@@ -132,15 +141,7 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   private def runTask(task: Runnable): Unit =
     try task.run()
-    catch {
-      case t: Throwable =>
-        // A handler failed: report it like an uncaught exception, but keep
-        // the pooled thread serving the group.
-        val h = Thread.getDefaultUncaughtExceptionHandler()
-        if (h != null)
-          try h.uncaughtException(Thread.currentThread(), t)
-          catch { case _: Throwable => () }
-    }
+    catch { case t: Throwable => reportHandlerFailure(t) }
 
   // Lifecycle
 
@@ -160,12 +161,9 @@ private[channels] final class AsynchronousChannelGroupImpl(
     shutdownNowLock.lock()
     try {
       shut = true
-      val open = channels.toArray()
-      var i = 0
-      while (i < open.length) {
-        try open(i).asInstanceOf[Closeable].close()
+      channels.forEach { ch =>
+        try ch.close()
         catch { case _: java.io.IOException => () }
-        i += 1
       }
       tryTerminate()
     } finally shutdownNowLock.unlock()
@@ -203,18 +201,23 @@ private[channels] object AsynchronousChannelGroupImpl {
     var depth = 0
   }
 
-  private val context: ThreadLocal[Context] =
-    ThreadLocal.withInitial(() => new Context)
+  // Set on threads that ran a drainer; null elsewhere.
+  private val context = new ThreadLocal[Context]
+
+  /** A failed completion handler: reported like an uncaught exception, while
+   *  the thread goes on serving its pool.
+   */
+  def reportHandlerFailure(t: Throwable): Unit = {
+    val thread = Thread.currentThread()
+    val h = thread.getUncaughtExceptionHandler()
+    if (h != null)
+      try h.uncaughtException(thread, t)
+      catch { case _: Throwable => () }
+  }
 
   /** A factory of daemon threads named `prefix-N`. */
-  def daemonThreads(prefix: String): ThreadFactory = {
-    val count = new AtomicInteger(0)
-    (r: Runnable) => {
-      val t = new Thread(r, prefix + "-" + count.incrementAndGet())
-      t.setDaemon(true)
-      t
-    }
-  }
+  def daemonThreads(prefix: String): ThreadFactory =
+    Thread.ofPlatform().daemon().name(prefix + "-", 1).factory()
 
   /** Runs timeouts of every asynchronous channel: one daemon thread. */
   lazy val timer: ScheduledThreadPoolExecutor = {
