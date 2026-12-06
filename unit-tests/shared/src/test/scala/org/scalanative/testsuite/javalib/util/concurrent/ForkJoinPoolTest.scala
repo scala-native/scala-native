@@ -629,12 +629,13 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testInvokeAll5(): Unit = usingPoolCleaner(new ForkJoinPool(1)) {
     (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val futures = e.invokeAll(l)
       assertEquals(2, futures.size())
-      futures.forEach(f => assertEquals(TEST_STRING, f.get()))
+      futures.forEach(f => assertSame(expected, f.get()))
   }
 
   /** timed invokeAny(null) throws NullPointerException
