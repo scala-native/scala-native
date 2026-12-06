@@ -762,6 +762,17 @@ class PhaserTest extends JSR166Test {
     })
   }
 
+  @Test def testChildUnarrivedPartiesAfterParentAdvance(): Unit = {
+    val root = new Phaser(1)
+    val child = new Phaser(root, 1)
+    assertEquals(2, root.getRegisteredParties())
+    assertEquals(0, child.arrive())
+    assertEquals(0, root.arrive())
+    assertEquals(1, root.getPhase())
+    // The first read must return the child state reconciled to phase 1.
+    assertEquals(1, child.getUnarrivedParties())
+  }
+
   /** awaitAdvance returns when the phaser is externally terminated
    */
   @Test def testAwaitAdvance6(): Unit = {
