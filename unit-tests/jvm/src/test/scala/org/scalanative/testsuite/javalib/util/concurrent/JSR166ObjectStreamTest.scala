@@ -29,14 +29,14 @@ import java.util.concurrent.locks.{
   ReentrantReadWriteLock, StampedLock
 }
 import java.util.concurrent.{
-  ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
-  ConcurrentSkipListMap, ConcurrentSkipListSet, CopyOnWriteArrayList,
-  CopyOnWriteArraySet, LinkedBlockingDeque, LinkedBlockingQueue,
-  LinkedTransferQueue, PriorityBlockingQueue, Semaphore, SynchronousQueue,
-  ThreadLocalRandom, TimeUnit
+  ArrayBlockingQueue, CompletableFuture, ConcurrentHashMap,
+  ConcurrentLinkedQueue, ConcurrentSkipListMap, ConcurrentSkipListSet,
+  CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingDeque,
+  LinkedBlockingQueue, LinkedTransferQueue, PriorityBlockingQueue, Semaphore,
+  SynchronousQueue, ThreadLocalRandom, TimeUnit
 }
 import java.util.{
-  ArrayDeque, Arrays, HashSet, NavigableSet, PriorityQueue, TreeMap
+  ArrayDeque, Arrays, HashSet, NavigableSet, PriorityQueue, TreeMap, TreeSet
 }
 
 import org.junit.Assert._
@@ -271,6 +271,44 @@ class JSR166ObjectStreamTest {
       assertEquals(original.remove().intValue(), copy.remove().intValue())
     }
     assertTrue(copy.isEmpty())
+  }
+
+  // JSR-166 CVS: ConcurrentHashMapTest.java r1.66, testSerialization.
+  @Test def concurrentHashMapSerialization(): Unit = {
+    val original = new ConcurrentHashMap[Item, String](5)
+    def put(key: Int, value: String): Unit = {
+      val _ = original.put(new Item(key), value)
+    }
+    assertTrue(original.isEmpty())
+    put(1, "A")
+    put(2, "B")
+    put(3, "C")
+    put(4, "D")
+    put(5, "E")
+    assertFalse(original.isEmpty())
+    assertEquals(5, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+  }
+
+  // JSR-166 CVS: ConcurrentHashMap8Test.java r1.39, testSerialization.
+  @Test def concurrentHashMapKeySetSerialization(): Unit = {
+    val size = 20
+    val original = ConcurrentHashMap.newKeySet[Item]()
+    assertTrue(original.isEmpty())
+    for (i <- 0 until size) assertTrue(original.add(new Item(i)))
+    assertEquals(size == 0, original.isEmpty())
+    assertEquals(size, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original, copy)
+    assertEquals(copy, original)
   }
 
   // JSR-166 CVS: ConcurrentLinkedQueueTest.java r1.52, testSerialization.
@@ -1055,6 +1093,59 @@ class JSR166ObjectStreamTest {
     assertEquals(original.toString, copy.toString)
     assertEquals(original, copy)
     assertEquals(copy, original)
+  }
+
+  // JSR-166 CVS: TreeSubSetTest.java r1.40, testSerialization.
+  @Test def treeSubSetSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val items = Array.tabulate(size)(i => new Item(i))
+    val set = new TreeSet[Item]()
+    assertTrue(set.isEmpty())
+    for (i <- (size - 1) to 0 by -2) assertTrue(set.add(items(i)))
+    for (i <- (size & 1) until size by 2) assertTrue(set.add(items(i)))
+    assertTrue(set.add(new Item(-size)))
+    assertTrue(set.add(new Item(size)))
+    val original = set.subSet(items(0), true, new Item(size), false)
+    assertFalse(original.isEmpty())
+    assertEquals(size, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      val first = original.pollFirst()
+      val copyFirst = copy.pollFirst()
+      if (first ne copyFirst) assertEquals(first.value, copyFirst.value)
+    }
+    assertTrue(copy.isEmpty())
+  }
+
+  // JSR-166 CVS: TreeSubSetTest.java r1.40, testDescendingSerialization.
+  @Test def treeSubSetDescendingSerialization(): Unit = {
+    val set = new TreeSet[Item]()
+    assertTrue(set.isEmpty())
+    for (i <- 1 to 5) {
+      val _ = set.add(new Item(-i))
+    }
+    val original = set.descendingSet()
+    assertEquals(5, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      val first = original.pollFirst()
+      val copyFirst = copy.pollFirst()
+      if (first ne copyFirst) assertEquals(first.value, copyFirst.value)
+    }
+    assertTrue(copy.isEmpty())
   }
 
   // JSR-166 CVS: TimeUnitTest.java r1.37, testSerialization.
