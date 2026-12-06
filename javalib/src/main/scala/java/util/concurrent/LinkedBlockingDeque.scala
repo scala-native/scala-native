@@ -863,8 +863,9 @@ class LinkedBlockingDeque[E <: AnyRef](
     var end = beg
     var n = 0
 
-    c.forEach(e => {
-      Objects.requireNonNull(e)
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val e = Objects.requireNonNull(it.next())
       n += 1
       val newNode = new Node[E](e)
       if (beg == null) {
@@ -875,7 +876,7 @@ class LinkedBlockingDeque[E <: AnyRef](
         newNode.prev = end
         end = newNode
       }
-    })
+    }
 
     if (beg == null)
       return false
