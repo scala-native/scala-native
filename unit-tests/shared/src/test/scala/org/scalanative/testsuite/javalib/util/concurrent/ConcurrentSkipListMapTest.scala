@@ -1184,7 +1184,7 @@ class ConcurrentSkipListMapTest extends JSR166Test {
     e = ei.next()
     mustEqual(five, e.getKey)
     mustEqual("E", e.getValue)
-    assertFalse(i.hasNext)
+    assertFalse(ei.hasNext)
 
     val ssm = sm.tailMap(four, true)
     mustEqual(four, ssm.firstKey)
