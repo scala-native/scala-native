@@ -208,11 +208,12 @@ class PriorityBlockingQueue[E <: AnyRef] private (
         if (screen && (n == 1 || hasComparator)) {
           if (es.contains(null)) throw new NullPointerException()
         }
-        PriorityBlockingQueue.ensureNonEmpty(es.asInstanceOf[Array[E]])
+        es.asInstanceOf[Array[E]]
       }
     )
 
     this.curSize = this.queue.length
+    this.queue = PriorityBlockingQueue.ensureNonEmpty(this.queue)
     val heapify = c match {
       case s: SortedSet[_]             => false
       case p: PriorityBlockingQueue[_] =>
