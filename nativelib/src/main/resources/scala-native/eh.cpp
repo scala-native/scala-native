@@ -6,6 +6,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#define SCALANATIVE_EXCEPTIONS_EXPORT
 #include "exceptions.h"
 #include "externalThreads.h"
 #include "string_constants.h"
@@ -195,13 +196,8 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
     scalanative_leave_managed(scope);
     throw exception;
 }
-// Part of the public API (exceptions.h), visible from shared libraries
-#if defined(_WIN32)
-#define SN_EXPORT __declspec(dllexport)
-#else
-#define SN_EXPORT __attribute__((visibility("default")))
-#endif
-SN_EXPORT void *scalanative_current_exception(void) {
+// Part of the public API (exceptions.h), exported by its declaration
+void *scalanative_current_exception(void) {
     std::exception_ptr eptr = std::current_exception();
     if (eptr == nullptr)
         return nullptr;
