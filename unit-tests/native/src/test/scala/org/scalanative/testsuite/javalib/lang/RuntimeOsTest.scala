@@ -11,6 +11,11 @@ import org.junit.Test
 import scala.scalanative.junit.utils.AssumesHelper._
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.unistd.{_SC_NPROCESSORS_CONF, sysconf}
+import scala.scalanative.unsafe._
+import scala.scalanative.unsigned._
+import scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcess
+import scala.scalanative.windows.WinBaseApi._
+import scala.scalanative.windows.WinBaseApiExt.ALL_PROCESSOR_GROUPS
 
 class RuntimeOsTest {
 
@@ -40,5 +45,38 @@ class RuntimeOsTest {
         available <= nprocConf
       )
     }
+
+    if (LinktimeInfo.isWindows) {
+      val total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS).toInt
+      assertTrue(s"${available} > ${total}", available <= total)
+    }
+  }
+
+  @Test def availableProcessorsFollowsWindowsAffinity(): Unit = {
+    assumeTrue("Windows only", LinktimeInfo.isWindows)
+    if (LinktimeInfo.isWindows) checkAffinity()
+  }
+
+  private def checkAffinity(): Unit = {
+    val process = GetCurrentProcess()
+    val processMask = stackalloc[CSize]()
+    val systemMask = stackalloc[CSize]()
+    assertTrue(GetProcessAffinityMask(process, processMask, systemMask))
+    val original = !processMask
+    assumeTrue("process spans several processor groups", original != 0.toUSize)
+    val before = Runtime.getRuntime().availableProcessors()
+
+    val lowest = original & (~original + 1.toUSize)
+    val rest = original & ~lowest
+    val twoCpus = lowest | (rest & (~rest + 1.toUSize))
+    try {
+      assertTrue(SetProcessAffinityMask(process, lowest))
+      assertEquals(1, Runtime.getRuntime().availableProcessors())
+      if (rest != 0.toUSize) {
+        assertTrue(SetProcessAffinityMask(process, twoCpus))
+        assertEquals(2, Runtime.getRuntime().availableProcessors())
+      }
+    } finally SetProcessAffinityMask(process, original)
+    assertEquals(before, Runtime.getRuntime().availableProcessors())
   }
 }
