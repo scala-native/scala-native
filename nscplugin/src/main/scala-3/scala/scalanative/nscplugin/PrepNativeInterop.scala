@@ -104,9 +104,10 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
   }
 
   /** A method of an extern type implemented by a call of another extern method
-   *  of the same extern name and a different signature. It is a Scala method,
-   *  and has to be known as one before pickling for other compilation units to
-   *  call it. With the signature of its target it is an alias of the extern.
+   *  of the same extern name and a different erased signature. It is a Scala
+   *  method, and has to be known as one before pickling for other compilation
+   *  units to call it. With the erased signature of its target it is an alias
+   *  of the extern, whatever its Scala types are.
    */
   private def isExternOverload(dd: DefDef)(using Context): Boolean = {
     def externName(sym: Symbol): String = sym
@@ -122,7 +123,7 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
           target.exists && target != sym && target.owner.isExternType &&
           !target.hasAnnotation(defnNir.NonExternClass) &&
           externName(target) == externName(sym) &&
-          !sym.info.matches(target.info)
+          sym.signature != target.signature
       case _ => false
     }
   }

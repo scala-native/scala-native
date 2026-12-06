@@ -72,20 +72,30 @@ class ExternOverloadTest extends LinkerSpec {
            |  def puts(s: CString): CInt = extern
            |  @name("puts") def print(s: CString): CInt = puts(s)
            |  def printf(format: CString, args: Any*): CInt = extern
+           |  def free(ptr: Ptr[Byte]): Unit = extern
            |}
            |@extern object Alias {
            |  def printf(format: CString, args: Any*): CInt =
            |    Lib.printf(format, args: _*)
            |}
+           |// Other Scala types, the same erased signature
+           |@extern object Typed {
+           |  def printf(format: CString, args: CInt*): CInt =
+           |    Lib.printf(format, args: _*)
+           |  def free(ptr: Ptr[CInt]): Unit =
+           |    Lib.free(ptr.asInstanceOf[Ptr[Byte]])
+           |}
            |object Test {
            |  def main(args: Array[String]): Unit = {
            |    Lib.print(null)
            |    Alias.printf(null)
+           |    Typed.printf(null)
+           |    Typed.free(null)
            |  }
            |}
            |""".stripMargin
     )
-    val externObjects = Set("Lib$", "Alias$")
+    val externObjects = Set("Lib$", "Alias$", "Typed$")
     link("Test", sources) {
       case (_, result) =>
         val scalaMethods = result.defns.collect {

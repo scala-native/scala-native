@@ -487,10 +487,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             resultType.name.toTermName == sym.name
 
           // A method implemented by a call of another extern method of the
-          // same extern name and a different signature. It is a Scala method,
-          // and has to be known as one before pickling for other compilation
-          // units to call it. With the signature of its target it is an alias
-          // of the extern.
+          // same extern name and a different erased signature. It is a Scala
+          // method, and has to be known as one before pickling for other
+          // compilation units to call it. With the erased signature of its
+          // target it is an alias of the extern, whatever its Scala types are.
+          def erased(sym: Symbol): Type = erasure.erasure(sym)(sym.info)
           def externName(sym: Symbol): String = sym
             .getAnnotation(NameClass)
             .flatMap(_.stringArg(0))
@@ -502,7 +503,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
                 isExternType(target.owner) &&
                 !target.hasAnnotation(NonExternClass) &&
                 externName(target) == externName(sym) &&
-                !sym.info.matches(target.info)
+                !(erased(sym) =:= erased(target))
             case _ => false
           }
 
