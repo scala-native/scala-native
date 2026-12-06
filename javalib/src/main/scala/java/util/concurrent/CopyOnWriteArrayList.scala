@@ -830,6 +830,38 @@ class CopyOnWriteArrayList[E <: AnyRef]() extends List[E] with RandomAccess with
     if (getClass() != classOf[CopyOnWriteArrayList[_]]) super.reversed()
     else
       new ReverseOrderListView[E](this) {
+        override def addAll(c: Collection[_ <: E]): Boolean =
+          insertAll(c, 0, append = true)
+
+        override def addAll(index: Int, c: Collection[_ <: E]): Boolean =
+          insertAll(c, index, append = false)
+
+        private def insertAll(c: Collection[_ <: E], index: Int, append: Boolean): Boolean = {
+          // Materialize arbitrary source collections before taking the backing list's lock.
+          val src = c.toArray()
+          val n = src.length
+          lock.synchronized {
+            val es = getArray()
+            if (index < 0 || index > es.length)
+              throw new IndexOutOfBoundsException(outOfBounds(index, es.length))
+            if (n == 0) false
+            else {
+              // Map the position on this snapshot. Appending to the view means prepending to the backing list.
+              val at = if (append) 0 else es.length - index
+              val dst = new Array[Object](es.length + n)
+              System.arraycopy(es, 0, dst, 0, at)
+              var i = 0
+              while (i < n) {
+                dst(at + i) = src(n - 1 - i)
+                i += 1
+              }
+              System.arraycopy(es, at, dst, at + n, es.length - at)
+              setArray(dst)
+              true
+            }
+          }
+        }
+
         override def iterator(): Iterator[E] = listIterator(0)
 
         override def listIterator(index: Int): ListIterator[E] = {
