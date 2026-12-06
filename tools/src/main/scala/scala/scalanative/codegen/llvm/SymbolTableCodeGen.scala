@@ -2,14 +2,14 @@ package scala.scalanative
 package codegen
 package llvm
 
-import java.io.StringWriter
-import java.nio.charset.StandardCharsets
+import java.io.{ByteArrayOutputStream, StringWriter}
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 
+import scala.collection.immutable.SortedMap
 import scala.collection.mutable
 
 import scala.scalanative.codegen.{GlobalSections, Metadata => CodeGenMetadata}
-import scala.scalanative.util.ShowBuilder
 import scala.scalanative.util.ShowBuilder.FileShowBuilder
 
 /** Names of all defined methods, used to symbolicate stack traces without debug
@@ -26,6 +26,11 @@ private[codegen] object SymbolTableCodeGen {
   final val Magic = 0x54534e53 // "SNST"
   final val Version = 1
   final val FileName = "__symbolTable.ll"
+
+  private final val HeaderSize = 16
+  private final val EntrySize = 12
+  private final val EntryType = "<{ i32, i32, i32 }>"
+  private final val Table = "@__scalanative_symbol_table"
 
   def methodName(sig: nir.Sig): String = sig.unmangled match {
     case nir.Sig.Method(id, _, _) => id
@@ -45,7 +50,7 @@ private[codegen] object SymbolTableCodeGen {
   )(implicit meta: CodeGenMetadata): Path = {
     val writer = new StringWriter()
     new Impl(env, assembly).render(writer)
-    val content = writer.toString.getBytes(StandardCharsets.UTF_8)
+    val content = writer.toString.getBytes(UTF_8)
     val path = outputDir.resolve(FileName)
     def unchanged =
       Files.exists(path) &&
@@ -60,98 +65,74 @@ private[codegen] object SymbolTableCodeGen {
       assembly: Seq[nir.Defn]
   )(implicit meta: CodeGenMetadata)
       extends AbstractCodeGen(env, Nil) {
-    import meta.platform
+    import meta.platform._
 
     override def sourceCodeCache: SourceCodeCache =
       throw new UnsupportedOperationException()
 
     def render(writer: java.io.Writer): Unit = {
-      val functions = assembly
-        .collect {
-          // Inlined at every direct call, so rarely a frame of its own
-          case nir.Defn.Define(attrs, name: nir.Global.Member, _, _, _)
-              if attrs.inlineHint ne nir.Attr.AlwaysInline =>
-            mangled(name) -> name
-        }
-        .toMap
-        .toSeq
-        .sortBy(_._1)
+      val functions = SortedMap(assembly.collect {
+        // Inlined at every direct call, so rarely a frame of its own
+        case nir.Defn.Define(attrs, name: nir.Global.Member, _, _, _)
+            if attrs.inlineHint ne nir.Attr.AlwaysInline =>
+          mangled(name) -> name
+      }: _*)
 
-      val strings = new java.io.ByteArrayOutputStream()
-      val stringOffsets = mutable.HashMap.empty[String, Int]
-      def stringOffset(s: String): Int =
-        stringOffsets.getOrElseUpdate(
-          s, {
-            val offset = strings.size()
-            strings.write(s.getBytes(StandardCharsets.UTF_8))
-            strings.write(0)
-            offset
-          }
-        )
-      val entries = functions.map {
+      val strings = new ByteArrayOutputStream()
+      val offsets = mutable.HashMap.empty[String, Int]
+      def offsetOf(s: String): Int = offsets.getOrElseUpdate(
+        s, {
+          val offset = strings.size()
+          strings.write(s.getBytes(UTF_8))
+          strings.write(0)
+          offset
+        }
+      )
+      val entries = functions.toSeq.map {
         case (symbol, name) =>
           // Functions with C names (e.g. main) have no owner, as with dladdr
           val owner = if (symbol.startsWith("_S")) name.owner.id else ""
-          (
-            symbol,
-            stringOffset(owner),
-            stringOffset(methodName(name.sig))
-          )
+          (symbol, offsetOf(owner), offsetOf(methodName(name.sig)))
       }
       val bytes = strings.toByteArray()
 
-      val headerSize = 16
-      val entrySize = 12
-      val stringsOffset = headerSize + entries.size * entrySize
-      val entryTy = "<{ i32, i32, i32 }>"
-      val entriesTy = s"[${entries.size} x $entryTy]"
-      val stringsTy = s"[${bytes.length} x i8]"
-      val tableTy = s"<{ i32, i32, i32, i32, $entriesTy, $stringsTy }>"
-      val ptrTy = if (platform.useOpaquePointers) "ptr" else "void ()*"
-      val intPtrTy = s"i${platform.sizeOfPtrBits}"
-      val table = "@__scalanative_symbol_table"
-      val tableAsInt =
-        if (platform.useOpaquePointers) s"ptrtoint (ptr $table to $intPtrTy)"
-        else s"ptrtoint ($tableTy* $table to $intPtrTy)"
+      val entriesType = s"[${entries.size} x $EntryType]"
+      val tableType =
+        s"<{ i32, i32, i32, i32, $entriesType, [${bytes.length} x i8] }>"
+      val intPtr = s"i$sizeOfPtrBits"
+      def asInt(ref: String, tpe: String) =
+        if (useOpaquePointers) s"ptrtoint (ptr $ref to $intPtr)"
+        else s"ptrtoint ($tpe* $ref to $intPtr)"
       def relative(symbol: String) = {
-        val diff =
-          s"sub ($intPtrTy ptrtoint ($ptrTy @\"$symbol\" to $intPtrTy), $intPtrTy $tableAsInt)"
-        if (platform.is32Bit) s"$intPtrTy $diff"
-        else s"i32 trunc ($intPtrTy $diff to i32)"
+        val diff = s"sub ($intPtr ${asInt(s"""@"$symbol"""", "void ()")}, " +
+          s"$intPtr ${asInt(Table, tableType)})"
+        if (is32Bit) s"i32 $diff" else s"i32 trunc ($intPtr $diff to i32)"
       }
 
-      val sb = new FileShowBuilder(writer)
+      implicit val sb: FileShowBuilder = new FileShowBuilder(writer)
       import sb._
-      platform.targetTriple.foreach { target =>
-        line(s"""target triple = "$target"""")
-      }
-      functions.foreach {
-        case (symbol, _) => line(s"""declare void @"$symbol"()""")
-      }
-      val section = GlobalSections.SymbolTable.llvmName(meta.buildConfig)
-      str(s"$table = private global $tableTy <{ ")
+      targetTriple.foreach(target => line(s"""target triple = "$target""""))
+      functions.keys.foreach(symbol => line(s"""declare void @"$symbol"()"""))
+      str(s"$Table = private global $tableType <{ ")
       str(s"i32 $Magic, i32 $Version, i32 ${entries.size}, ")
-      str(s"i32 $stringsOffset, $entriesTy [")
+      str(s"i32 ${HeaderSize + entries.size * EntrySize}, $entriesType [")
       rep(entries, sep = ",") {
         case (symbol, owner, method) =>
           newline()
           str(
-            s"  $entryTy <{ ${relative(symbol)}, i32 $owner, i32 $method }>"
+            s"  $EntryType <{ ${relative(symbol)}, i32 $owner, i32 $method }>"
           )
       }
-      str(s"], $stringsTy c\"")
-      bytes.foreach { b =>
-        val c = b & 0xff
-        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') str(c.toChar)
-        else str(f"\\$c%02X")
-      }
-      line(s"""\" }>, section "$section", align 4""")
-      val usedTy = if (platform.useOpaquePointers) "ptr" else "i8*"
-      val usedVal =
-        if (platform.useOpaquePointers) table
-        else s"bitcast ($tableTy* $table to i8*)"
+      str("], ")
+      // genByteString adds the last NUL itself
+      genByteString(bytes.toSeq.init)
+      val section = GlobalSections.SymbolTable.llvmName(meta.buildConfig)
+      line(s""" }>, section "$section", align 4""")
+      val used =
+        if (useOpaquePointers) Table
+        else s"bitcast ($tableType* $Table to i8*)"
       line(
-        s"""@llvm.used = appending global [1 x $usedTy] [$usedTy $usedVal], section "llvm.metadata""""
+        s"""@llvm.used = appending global [1 x $pointerType] [$pointerType $used], section "llvm.metadata""""
       )
     }
   }
