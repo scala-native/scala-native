@@ -442,7 +442,10 @@ class Atomic8Test extends JSR166Test {
   /** All Atomic getAndUpdate methods throw NullPointerException on null
    *  function argument
    */
-  @Test def testGetAndUpdateNPE(): Unit =
+  @Test def testGetAndUpdateNPE(): Unit = {
+    val intUpdater = anIntFieldUpdater()
+    val itemUpdater = anItemFieldUpdater()
+
     assertEachThrows(
       classOf[NullPointerException],
       () => new AtomicLong().getAndUpdate(null),
@@ -450,16 +453,19 @@ class Atomic8Test extends JSR166Test {
       () => new AtomicReference[Any]().getAndUpdate(null),
       () => new AtomicLongArray(1).getAndUpdate(0, null),
       () => new AtomicIntegerArray(1).getAndUpdate(0, null),
-      () => new AtomicReferenceArray[Any](1).getAndUpdate(0, null)
-      // () => aLongFieldUpdater.getAndUpdate(this, null),
-      // () => anIntFieldUpdater.getAndUpdate(this, null),
-      // () => anIntegerFieldUpdater.getAndUpdate(this, null)
+      () => new AtomicReferenceArray[Any](1).getAndUpdate(0, null),
+      () => intUpdater.getAndUpdate(this, null),
+      () => itemUpdater.getAndUpdate(this, null)
     )
+  }
 
   /** All Atomic updateAndGet methods throw NullPointerException on null
    *  function argument
    */
-  @Test def testUpdateAndGetNPE(): Unit =
+  @Test def testUpdateAndGetNPE(): Unit = {
+    val intUpdater = anIntFieldUpdater()
+    val itemUpdater = anItemFieldUpdater()
+
     assertEachThrows(
       classOf[NullPointerException],
       () => new AtomicLong().updateAndGet(null),
@@ -467,16 +473,20 @@ class Atomic8Test extends JSR166Test {
       () => new AtomicReference[Any]().updateAndGet(null),
       () => new AtomicLongArray(1).updateAndGet(0, null),
       () => new AtomicIntegerArray(1).updateAndGet(0, null),
-      () => new AtomicReferenceArray[Any](1).updateAndGet(0, null)
-      // () => aLongFieldUpdater.updateAndGet(this, null),
-      // () => anIntFieldUpdater.updateAndGet(this, null),
-      // () => anIntegerFieldUpdater.updateAndGet(this, null)
+      () => new AtomicReferenceArray[Any](1).updateAndGet(0, null),
+      () => intUpdater.updateAndGet(this, null),
+      () => itemUpdater.updateAndGet(this, null)
     )
+  }
 
   /** All Atomic getAndAccumulate methods throw NullPointerException on null
    *  function argument
    */
-  @Test def testGetAndAccumulateNPE(): Unit =
+  @Test def testGetAndAccumulateNPE(): Unit = {
+    val intUpdater = anIntFieldUpdater()
+    val itemUpdater = anItemFieldUpdater()
+    val operand = itemFor(1)
+
     assertEachThrows(
       classOf[NullPointerException],
       () => new AtomicLong().getAndAccumulate(1L, null),
@@ -484,16 +494,20 @@ class Atomic8Test extends JSR166Test {
       () => new AtomicReference[Any]().getAndAccumulate(one, null),
       () => new AtomicLongArray(1).getAndAccumulate(0, 1L, null),
       () => new AtomicIntegerArray(1).getAndAccumulate(0, 1, null),
-      () => new AtomicReferenceArray[Any](1).getAndAccumulate(0, one, null)
-      // () => aLongFieldUpdater.getAndAccumulate(this, 1L, null),
-      // () => anIntFieldUpdater.getAndAccumulate(this, 1, null),
-      // () => anIntegerFieldUpdater.getAndAccumulate(this, one, null)
+      () => new AtomicReferenceArray[Any](1).getAndAccumulate(0, one, null),
+      () => intUpdater.getAndAccumulate(this, 1, null),
+      () => itemUpdater.getAndAccumulate(this, operand, null)
     )
+  }
 
   /** All Atomic accumulateAndGet methods throw NullPointerException on null
    *  function argument
    */
-  @Test def testAccumulateAndGetNPE(): Unit =
+  @Test def testAccumulateAndGetNPE(): Unit = {
+    val intUpdater = anIntFieldUpdater()
+    val itemUpdater = anItemFieldUpdater()
+    val operand = itemFor(1)
+
     assertEachThrows(
       classOf[NullPointerException],
       () => new AtomicLong().accumulateAndGet(1L, null),
@@ -501,11 +515,11 @@ class Atomic8Test extends JSR166Test {
       () => new AtomicReference[Any]().accumulateAndGet(one, null),
       () => new AtomicLongArray(1).accumulateAndGet(0, 1L, null),
       () => new AtomicIntegerArray(1).accumulateAndGet(0, 1, null),
-      () => new AtomicReferenceArray[Any](1).accumulateAndGet(0, one, null)
-      // () => aLongFieldUpdater.accumulateAndGet(this, 1L, null),
-      // () => anIntFieldUpdater.accumulateAndGet(this, 1, null),
-      // () => anIntegerFieldUpdater.accumulateAndGet(this, one, null)
+      () => new AtomicReferenceArray[Any](1).accumulateAndGet(0, one, null),
+      () => intUpdater.accumulateAndGet(this, 1, null),
+      () => itemUpdater.accumulateAndGet(this, operand, null)
     )
+  }
 
   /** Object arguments for parameters of type T that are not instances of the
    *  class passed to the newUpdater call will result in a ClassCastException
