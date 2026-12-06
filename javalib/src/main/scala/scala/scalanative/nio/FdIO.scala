@@ -36,49 +36,17 @@ import scala.scalanative.unsigned._
  */
 object FdIO {
 
-  /** Reads into `buf` (`len > 0`), waiting until data or end of stream. Returns
-   *  the count, or -1 at end of stream.
+  /** Reads into `buf` (`len > 0`). Returns the count, or -1 at end of stream;
+   *  when nothing is there, waits if `blocking`, else returns 0.
    */
-  def read(nfd: NetFd, buf: Ptr[Byte], len: Int): Int = {
+  def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
     try {
-      var result = -2L
-      var interrupted = false
-      try
-        while (result == -2L) {
-          nfd.checkNotClosed()
-          val rc = NonBlocking.read(nfd.fd, buf, len.toUSize).toLong
-          if (rc > 0) result = rc
-          else if (rc == 0) result = -1L
-          else {
-            val err = errno
-            if (err == EAGAIN || err == EWOULDBLOCK) {
-              if (Thread.interrupted()) interrupted = true
-              nfd.await(IOPoller.Read, IOPoller.NoDeadline)
-            } else if (err != EINTR) throw ioException(err)
-          }
-        }
-      finally if (interrupted) Thread.currentThread().interrupt()
-      result.toInt
-    } finally nfd.release()
-  }
-
-  /** Reads into `buf` (`len > 0`) without waiting. Returns the count, 0 when
-   *  nothing is available, or -1 at end of stream.
-   */
-  def readNow(nfd: NetFd, buf: Ptr[Byte], len: Int): Int = nfd.use { fd =>
-    var result = -2L
-    while (result == -2L) {
-      val rc = NonBlocking.read(fd, buf, len.toUSize).toLong
-      if (rc > 0) result = rc
-      else if (rc == 0) result = -1L
-      else {
-        val err = errno
-        if (err == EAGAIN || err == EWOULDBLOCK) result = 0L
-        else if (err != EINTR) throw ioException(err)
+      val rc = attempt(nfd, IOPoller.Read, blocking) { fd =>
+        NonBlocking.read(fd, buf, len.toUSize).toLong
       }
-    }
-    result.toInt
+      if (rc == WouldBlock) 0 else if (rc == 0L) -1 else rc.toInt
+    } finally nfd.release()
   }
 
   /** Writes all `len` bytes of `buf`, waiting for space as needed. */
@@ -86,22 +54,48 @@ object FdIO {
     nfd.acquire()
     try {
       var written = 0
-      var interrupted = false
-      try
-        while (written < len) {
-          nfd.checkNotClosed()
-          val rc = writeOnce(nfd.fd, buf + written, len - written)
-          if (rc >= 0) written += rc.toInt
-          else {
-            val err = errno
-            if (err == EAGAIN || err == EWOULDBLOCK) {
-              if (Thread.interrupted()) interrupted = true
-              nfd.await(IOPoller.Write, IOPoller.NoDeadline)
-            } else if (err != EINTR) throw ioException(err)
-          }
-        }
-      finally if (interrupted) Thread.currentThread().interrupt()
+      while (written < len) {
+        val from = buf + written
+        val n = len - written
+        written += attempt(nfd, IOPoller.Write, blocking = true) { fd =>
+          writeOnce(fd, from, n)
+        }.toInt
+      }
     } finally nfd.release()
+  }
+
+  private final val WouldBlock = -2L
+
+  /** Runs `op` (a syscall returning -1 with `errno` on failure) until it
+   *  succeeds, retrying `EINTR`. After `EAGAIN` it waits for `events` if
+   *  `blocking`, else returns [[WouldBlock]]. The caller holds a lease.
+   *
+   *  `BuiltinIOPoller` returns at once for an interrupted virtual thread, so
+   *  the interrupt status is cleared for each wait and restored at the end.
+   */
+  @inline private def attempt(nfd: NetFd, events: Int, blocking: Boolean)(
+      op: Int => Long
+  ): Long = {
+    var result = Long.MinValue
+    var interrupted = false
+    try
+      while (result == Long.MinValue) {
+        nfd.checkNotClosed()
+        val rc = op(nfd.fd)
+        if (rc >= 0) result = rc
+        else {
+          val err = errno
+          if (err == EAGAIN || err == EWOULDBLOCK) {
+            if (!blocking) result = WouldBlock
+            else {
+              if (Thread.interrupted()) interrupted = true
+              nfd.await(events, IOPoller.NoDeadline)
+            }
+          } else if (err != EINTR) throw ioException(err)
+        }
+      }
+    finally if (interrupted) Thread.currentThread().interrupt()
+    result
   }
 
   /** Bytes that can be read without waiting (`FIONREAD`). */
@@ -115,17 +109,16 @@ object FdIO {
 
   /** Prepares `fd` for [[write]]: on Apple, a failed write must not raise
    *  `SIGPIPE` for the process (`F_SETNOSIGPIPE`). Elsewhere nothing to do.
+   *  Returns false with `errno` set on failure.
    */
-  def noSigpipe(fd: Int): Unit =
-    if (isApple) {
-      if (fcntl.fcntl(fd, F_SETNOSIGPIPE_APPLE, 1) == -1)
-        throw ioException(errno)
-    }
+  def noSigpipe(fd: Int): Boolean =
+    if (isApple) fcntl.fcntl(fd, F_SETNOSIGPIPE_APPLE, 1) != -1
+    else true
 
   // <sys/fcntl.h> on Darwin; not in posixlib (not POSIX).
   private final val F_SETNOSIGPIPE_APPLE = 73
 
-  def ioException(err: Int): IOException =
+  private def ioException(err: Int): IOException =
     new IOException(LibcExt.strError(err))
 
   // Large enough for every sigset_t we target (glibc and musl: 128 bytes).
@@ -143,28 +136,29 @@ object FdIO {
     import signal._
     val block = stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[sigset_t]]
     val saved = stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[sigset_t]]
-    val pending = stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[sigset_t]]
     sigemptyset(block)
     sigaddset(block, SIGPIPE)
     pthread_sigmask(SIG_BLOCK, block, saved)
-    // Only if the caller had it blocked can a SIGPIPE be pending already; that
-    // one is not ours to consume.
-    val pendingBefore = sigismember(saved, SIGPIPE) == 1 && {
-      sigpending(pending)
-      sigismember(pending, SIGPIPE) == 1
-    }
+    // If the caller had SIGPIPE blocked, the mask needs no change or restore,
+    // and a SIGPIPE already pending is not ours to consume.
+    val wasBlocked = sigismember(saved, SIGPIPE) == 1
+    val pendingBefore = wasBlocked && sigpipePending()
     val rc = NonBlocking.write(fd, buf, len.toUSize).toLong
     val err = errno
-    if (rc < 0 && err == EPIPE && !pendingBefore) {
-      sigpending(pending)
-      if (sigismember(pending, SIGPIPE) == 1) {
-        val sig = stackalloc[CInt]()
-        NonBlocking.sigwait(block, sig) // returns at once: it is pending
-      }
+    if (rc < 0 && err == EPIPE && !pendingBefore && sigpipePending()) {
+      val sig = stackalloc[CInt]()
+      NonBlocking.sigwait(block, sig) // returns at once: it is pending
     }
-    pthread_sigmask(SIG_SETMASK, saved, null)
+    if (!wasBlocked) pthread_sigmask(SIG_SETMASK, saved, null)
     errno = err
     rc
+  }
+
+  private def sigpipePending(): Boolean = {
+    val pending =
+      stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[signal.sigset_t]]
+    signal.sigpending(pending)
+    signal.sigismember(pending, signal.SIGPIPE) == 1
   }
 
   /** Same symbols as posixlib, without `@blocking`: on a non-blocking

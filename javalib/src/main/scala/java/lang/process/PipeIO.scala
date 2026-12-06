@@ -2,19 +2,13 @@ package java.lang.process
 
 import java.io._
 
-import scala.scalanative.annotation.stub
 import scala.scalanative.meta.LinktimeInfo.isWindows
-import scala.scalanative.posix.sys.ioctl._
-import scala.scalanative.unsafe._
-import scala.scalanative.unsigned._
-import scala.scalanative.windows.DWord
-import scala.scalanative.windows.NamedPipeApi.PeekNamedPipe
 
 /* Used to set up input/output streams for a child process spawned by
  * a ProcessBuilder using the Redirect info for the stream.
  */
 
-/* Design Note:
+/* Design Note (StreamImpl, used on Windows; POSIX uses UnixPipeStreams):
  *
  *   Making the changes required to resolve Issue 4023 was hard;
  *   describing the underlying logic of PipeIO.scala is even harder.
@@ -175,7 +169,7 @@ private[process] object PipeIO {
         else new UnixPipeOutputStream(fd.fd)
     )
 
-  private object NullInput extends Stream {
+  private[process] object NullInput extends Stream {
     override def available(): Int = 0
     override def close(): Unit = {}
     override def read(): Int = -1

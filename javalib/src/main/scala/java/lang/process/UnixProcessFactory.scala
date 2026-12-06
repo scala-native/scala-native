@@ -7,6 +7,7 @@ import scala.annotation.tailrec
 
 import scalanative.libc.LibcExt
 import scalanative.meta.LinktimeInfo
+import scalanative.nio.FdIO
 import scalanative.posix.errno._
 import scalanative.posix.spawn._
 import scalanative.posix.{fcntl, unistd}
@@ -395,7 +396,8 @@ private[process] object UnixProcessFactory {
       val parent = fds(parentEnd)
       val flags = fcntl.fcntl(parent, fcntl.F_GETFL, 0)
       if (flags == -1 ||
-          fcntl.fcntl(parent, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1) {
+          fcntl.fcntl(parent, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1 ||
+          (parentEnd == 1 && !FdIO.noSigpipe(parent))) {
         val err = errno
         unistd.close(fds(0))
         unistd.close(fds(1))

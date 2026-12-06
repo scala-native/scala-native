@@ -1,6 +1,6 @@
 package java.lang.process
 
-import java.io.{IOException, OutputStream}
+import java.io.{ByteArrayInputStream, IOException, InputStream, OutputStream}
 import java.nio.channels.{AsynchronousCloseException, ClosedChannelException}
 import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
@@ -21,16 +21,17 @@ import scala.scalanative.runtime.ByteArray
  */
 private[process] final class UnixPipeInputStream(fd: Int)
     extends PipeIO.Stream {
+  import UnixPipeStreams.streamClosed
+
   private val nfd = new NetFd(fd)
-  // Serializes reads and the switch to drained output.
+  // Serializes reads and the switch away from the descriptor.
   private val lock = new ReentrantLock()
   @volatile private var closed = false
-  // Written under `lock`; `available` reads them without it.
-  @volatile private var atEof = false
-  @volatile private var drained: Array[Byte] = null
-  private var drainedPos = 0
-
-  private def streamClosed() = new IOException("Stream closed")
+  /* Null while reads go to the descriptor. Once it is released: the output
+   * kept by `drain`, or NullInput at end of stream. Written under `lock`;
+   * `available` reads it without.
+   */
+  @volatile private var rest: InputStream = null
 
   private def ensureOpen(): Unit = if (closed) throw streamClosed()
 
@@ -47,12 +48,13 @@ private[process] final class UnixPipeInputStream(fd: Int)
       lock.lock()
       try {
         ensureOpen()
-        if (drained != null) readDrained(buf, off, len)
-        else if (atEof) -1
+        val r = rest
+        if (r != null) r.read(buf, off, len)
         else
           try {
-            val n = FdIO.read(nfd, buf.asInstanceOf[ByteArray].at(off), len)
-            if (n < 0) reachedEof()
+            val ptr = buf.asInstanceOf[ByteArray].at(off)
+            val n = FdIO.read(nfd, ptr, len, blocking = true)
+            if (n < 0) release(PipeIO.NullInput)
             n
           } catch {
             // Closed while this read waited (or just before): end of stream.
@@ -63,31 +65,22 @@ private[process] final class UnixPipeInputStream(fd: Int)
     }
   }
 
-  private def readDrained(buf: Array[Byte], off: Int, len: Int): Int = {
-    val left = drained.length - drainedPos
-    if (left == 0) -1
-    else {
-      val n = Math.min(left, len)
-      System.arraycopy(drained, drainedPos, buf, off, n)
-      drainedPos += n
-      n
-    }
-  }
-
-  /** The descriptor is no longer needed once the child's end is gone. */
-  private def reachedEof(): Unit = {
-    atEof = true
+  /** Under `lock`: reads come from `next` from now on. */
+  private def release(next: InputStream): Unit = {
+    rest = next
     nfd.close()
   }
 
   override def available(): Int = {
     ensureOpen()
-    val d = drained
-    if (d != null) Math.max(0, d.length - drainedPos)
-    else if (atEof) 0
+    val r = rest
+    if (r != null) r.available()
     else
       try FdIO.available(nfd)
-      catch { case _: ClosedChannelException => ensureOpen(); 0 }
+      catch {
+        // Released meanwhile; `rest` was set first.
+        case _: ClosedChannelException => ensureOpen(); rest.available()
+      }
   }
 
   override def close(): Unit = {
@@ -102,11 +95,8 @@ private[process] final class UnixPipeInputStream(fd: Int)
   override def drain(): Unit =
     if (lock.tryLock()) {
       try
-        if (!closed && !atEof && drained == null) {
-          drained = readAvailable()
-          drainedPos = 0
-          nfd.close()
-        }
+        if (!closed && rest == null)
+          release(new ByteArrayInputStream(readAvailable()))
       catch { case _: IOException => () } // keep what the stream has
       finally lock.unlock()
     }
@@ -120,8 +110,8 @@ private[process] final class UnixPipeInputStream(fd: Int)
     var got = 0
     var more = limit > 0
     while (more) {
-      val n =
-        FdIO.readNow(nfd, out.asInstanceOf[ByteArray].at(got), limit - got)
+      val ptr = out.asInstanceOf[ByteArray].at(got)
+      val n = FdIO.read(nfd, ptr, limit - got, blocking = false)
       if (n > 0) got += n
       more = n > 0 && got < limit
     }
@@ -129,21 +119,14 @@ private[process] final class UnixPipeInputStream(fd: Int)
   }
 }
 
+/* The write end gets its SIGPIPE policy (FdIO.noSigpipe) in createPipe. */
 private[process] final class UnixPipeOutputStream(fd: Int)
     extends OutputStream {
-  private val nfd = {
-    try FdIO.noSigpipe(fd)
-    catch {
-      case e: IOException =>
-        scala.scalanative.posix.unistd.close(fd)
-        throw e
-    }
-    new NetFd(fd)
-  }
+  import UnixPipeStreams.streamClosed
+
+  private val nfd = new NetFd(fd)
   private val lock = new ReentrantLock()
   @volatile private var closed = false
-
-  private def streamClosed() = new IOException("Stream closed")
 
   override def write(b: Int): Unit =
     write(Array[Byte](b.toByte), 0, 1)
@@ -164,4 +147,8 @@ private[process] final class UnixPipeOutputStream(fd: Int)
     closed = true
     nfd.close()
   }
+}
+
+private object UnixPipeStreams {
+  def streamClosed(): IOException = new IOException("Stream closed")
 }
