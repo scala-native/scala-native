@@ -84,8 +84,8 @@ private[interflow] trait Visit { self: Interflow =>
       case (target, _) => maybeDone(target)
     }
 
-  /** The method to call for the given types of arguments, and its type. Unlike
-   *  [[visitDuplicate]] it also yields a duplicate that is still being visited.
+  /** The method to call for the given argument types, and its type. Unlike
+   *  [[visitDuplicate]], also yields a duplicate that is still being visited.
    */
   def visitDuplicateTarget(
       name: nir.Global.Member,
@@ -139,15 +139,14 @@ private[interflow] trait Visit { self: Interflow =>
           maybeDone(dup) match {
             case Some(defn) =>
               Some((defn.name, defn.ty))
-            // A duplicate that was rejected, or a recursive call from one
-            // that is being visited and may be rejected yet
+            // A duplicate that was rejected, or one that is still being
+            // visited and may be rejected yet
             case None if takesUnboxedArgs =>
               visitDuplicateTarget(origname, boxedArgtys)
-            // Recursive call from the duplicate that is being visited. It
-            // targets the duplicate, otherwise the specialization would be
-            // lost below the first level of the recursion. The result type
-            // of the duplicate is not known yet: the one of the original
-            // method is used, it is never more specific.
+            // Recursive call from the duplicate being visited: keep targeting
+            // it, so the specialization is not lost below the first level of
+            // recursion. Its result type is not known yet, the one of the
+            // original method is used instead.
             case None if dup.sig.isDuplicate =>
               val retty = originalFunctionType(dup).ret
               Some((dup, nir.Type.Function(argumentTypes(dup), retty)))
