@@ -117,7 +117,7 @@ private[process] object WindowsProcessFactory {
           commandLine = argv,
           processAttributres = null,
           threadAttributes = null,
-          inheritHandle = true,
+          inheritHandle = inheritedCount > 0,
           creationFlags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
             EXTENDED_STARTUPINFO_PRESENT,
           environment = envp.asInstanceOf[Ptr[Byte]],
@@ -183,18 +183,20 @@ private[process] object WindowsProcessFactory {
           size
         ))
       throw WindowsException("Couldn't initialize process attribute list")
-    val updated = UpdateProcThreadAttribute(
-      attributeList,
-      0.toUInt,
-      PROC_THREAD_ATTRIBUTE_HANDLE_LIST.toUSize,
-      handles,
-      sizeof[Handle] * count.toUSize,
-      null,
-      null
-    )
-    if (!updated) {
-      DeleteProcThreadAttributeList(attributeList)
-      throw WindowsException("Couldn't set inherited handles of the process")
+    if (count > 0) {
+      val updated = UpdateProcThreadAttribute(
+        attributeList,
+        0.toUInt,
+        PROC_THREAD_ATTRIBUTE_HANDLE_LIST.toUSize,
+        handles,
+        sizeof[Handle] * count.toUSize,
+        null,
+        null
+      )
+      if (!updated) {
+        DeleteProcThreadAttributeList(attributeList)
+        throw WindowsException("Couldn't set inherited handles of the process")
+      }
     }
     attributeList
   }
@@ -289,7 +291,9 @@ private[process] object WindowsProcessFactory {
         (read, write)
 
       case Redirect.Type.INHERIT =>
-        withoutParentEnd(duplicateInheritable(stdHandle, "inherit"))
+        if (stdHandle == null || stdHandle == INVALID_HANDLE_VALUE)
+          withoutParentEnd(null)
+        else withoutParentEnd(duplicateInheritable(stdHandle, "inherit"))
 
       case Redirect.Type.READ =>
         withoutParentEnd(openFile(FILE_GENERIC_READ, OPEN_EXISTING, "read"))

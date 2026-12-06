@@ -98,4 +98,29 @@ class WindowsProcessTest {
     assertTrue(s"leaked $leaked handles", leaked < iterations / 2)
   }
 
+  private def withStdHandles(handle: Handle, stds: DWord*)(body: => Process) = {
+    import ConsoleApi._
+    val saved = stds.map(GetStdHandle(_))
+    try {
+      stds.foreach(SetStdHandle(_, handle))
+      body
+    } finally stds.zip(saved).foreach { case (std, h) => SetStdHandle(std, h) }
+  }
+
+  @Test def inheritWithoutParentStdHandle(): Unit = {
+    import ConsoleApi._
+    for (missing <- Seq[Handle](null, HandleApiExt.INVALID_HANDLE_VALUE)) {
+      val proc = withStdHandles(missing, STD_INPUT_HANDLE) {
+        cmd("exit 3").redirectInput(Redirect.INHERIT).start()
+      }
+      assertEquals(3, proc.waitFor())
+
+      val all = Seq(STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE)
+      val inheritAll = withStdHandles(missing, all: _*) {
+        cmd("exit 4").inheritIO().start()
+      }
+      assertEquals(4, inheritAll.waitFor())
+    }
+  }
+
 }
