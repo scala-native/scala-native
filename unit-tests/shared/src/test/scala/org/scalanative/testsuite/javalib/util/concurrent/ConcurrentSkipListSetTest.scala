@@ -63,6 +63,28 @@ class ConcurrentSkipListSetTest {
     assertTrue(csls.isEmpty)
   }
 
+  @Test def clonePreservesSubclassAndCopiesBackingMap(): Unit = {
+    val descending = ju.Collections.reverseOrder[String]()
+    class TaggedSet extends ConcurrentSkipListSet[String](descending) {
+      val tag = new Object
+    }
+    val original = new TaggedSet
+    val last = new String(Array('z'))
+    original.add("a")
+    original.add(last)
+
+    val copy = original.clone()
+    assertEquals(original.getClass, copy.getClass)
+    assertSame(original.tag, copy.asInstanceOf[TaggedSet].tag)
+    assertSame(descending, copy.comparator())
+    assertSame(last, copy.first())
+
+    assertTrue(copy.remove("a"))
+    assertTrue(original.contains("a"))
+    assertTrue(original.remove(last))
+    assertTrue(copy.contains(last))
+  }
+
   @Test def addCustomObjectsWithComparator(): Unit = {
     case class Rect(x: Int, y: Int)
 
