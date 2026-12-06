@@ -3,7 +3,9 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.{ExecutionException, FutureTask}
 
-import org.junit.Assert.{assertSame, assertThrows}
+import org.junit.Assert.{
+  assertEquals, assertFalse, assertSame, assertThrows, assertTrue
+}
 import org.junit.Test
 
 import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
@@ -28,13 +30,41 @@ class JSR166WorkerFailureTest {
     assertSame(first, captured.getCause)
 
     fixture.threadRecordFailure(later)
-    val reported =
-      assertThrows(
-        classOf[AssertionError],
-        () => fixture.rethrowWorkerFailure()
-      )
-    assertSame(first, reported)
+    val current = Thread.currentThread()
+    try {
+      current.interrupt()
+      assertTrue(current.isInterrupted())
+      val reported =
+        assertThrows(
+          classOf[AssertionError],
+          () => fixture.rethrowWorkerFailure()
+        )
+      assertSame(first, reported)
+      assertFalse(current.isInterrupted())
+    } finally {
+      val _ = Thread.interrupted()
+    }
     fixture.rethrowWorkerFailure()
+  }
+
+  @Test def rejectsAndClearsMainThreadInterrupt(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val fixture = new JSR166Test {}
+    val current = Thread.currentThread()
+    try {
+      current.interrupt()
+      assertTrue(current.isInterrupted())
+      val reported =
+        assertThrows(
+          classOf[AssertionError],
+          () => fixture.rethrowWorkerFailure()
+        )
+      assertEquals("interrupt status set in main thread", reported.getMessage())
+      assertFalse(current.isInterrupted())
+      fixture.rethrowWorkerFailure()
+    } finally {
+      val _ = Thread.interrupted()
+    }
   }
 
   @Test def rethrowCheckedExceptionsAndPreserveOtherCauses(): Unit = {
