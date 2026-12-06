@@ -192,34 +192,35 @@ class PriorityBlockingQueue[E <: AnyRef] private (
         case _                                      => null
       },
       queue = {
-        var screen = true // true if must screen for nulls
-        val hasComparator = c match {
-          case s: SortedSet[_] =>
-            s.comparator() != null
-          case p: PriorityBlockingQueue[_] =>
-            screen = false
-            p.comparator() != null
-          case _ => false
-        }
-        var es = c.toArray()
+        val es = c.toArray()
         val n = es.length
-        if (c.getClass() != classOf[java.util.ArrayList[_]])
-          es = Arrays.copyOf(es, n)
-        if (screen && (n == 1 || hasComparator)) {
-          if (es.contains(null)) throw new NullPointerException()
-        }
-        es.asInstanceOf[Array[E]]
+        (if (c.getClass() == classOf[java.util.ArrayList[_]]) es
+         else Arrays.copyOf(es, n)).asInstanceOf[Array[E]]
       }
     )
 
-    this.curSize = this.queue.length
-    this.queue = PriorityBlockingQueue.ensureNonEmpty(this.queue)
-    val heapify = c match {
-      case s: SortedSet[_]             => false
+    var heapify = true
+    val screen = c match {
+      case _: SortedSet[_] =>
+        heapify = false
+        true
       case p: PriorityBlockingQueue[_] =>
-        p.getClass() != classOf[PriorityBlockingQueue[_]]
+        heapify = p.getClass() != classOf[PriorityBlockingQueue[_]]
+        false
       case _ => true
     }
+    val es = this.queue
+    val n = es.length
+    // Screen using the same comparator captured before copying the elements.
+    if (screen && (n == 1 || (elemComparator ne null))) {
+      var i = 0
+      while (i < n) {
+        if (es(i) eq null) throw new NullPointerException()
+        i += 1
+      }
+    }
+    this.curSize = n
+    this.queue = PriorityBlockingQueue.ensureNonEmpty(es)
     if (heapify) this.heapify()
   }
 
