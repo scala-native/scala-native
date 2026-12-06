@@ -657,5 +657,39 @@ class EventQueueTest {
 
   @Test def eventsBufferRejectsBadCapacity(): Unit = {
     assertThrows(classOf[IllegalArgumentException], new Events(0))
+    assertThrows(classOf[IllegalArgumentException], new Events(-1))
+    assertThrows(
+      classOf[IllegalArgumentException],
+      new Events(Events.MaxCapacity + 1)
+    )
+    assertThrows(classOf[IllegalArgumentException], new Events(Int.MaxValue))
+  }
+
+  @Test def nativeBufferSizesDoNotOverflow(): Unit = {
+    assertEquals(0, NativeBuffer.wordsFor(0, 32))
+    assertEquals(1, NativeBuffer.wordsFor(1, 1))
+    assertEquals(4, NativeBuffer.wordsFor(1, 32))
+    assertEquals(3, NativeBuffer.wordsFor(3, 7)) // 21 bytes round up
+    // Int arithmetic would wrap: 2^26 * 64 = 2^32 bytes.
+    assertEquals(1 << 29, NativeBuffer.wordsFor(1 << 26, 64))
+    assertEquals(
+      Int.MaxValue,
+      NativeBuffer.wordsFor(Int.MaxValue, 8)
+    )
+    // Largest capacity a backend can ask for stays addressable.
+    assertTrue(NativeBuffer.wordsFor(Events.MaxCapacity, 64) > 0)
+    assertThrows(
+      classOf[IllegalArgumentException],
+      NativeBuffer.wordsFor(Int.MaxValue, 9)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      NativeBuffer.wordsFor(Int.MaxValue, Int.MaxValue)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      NativeBuffer.wordsFor(-1, 8)
+    )
+    assertThrows(classOf[IllegalArgumentException], NativeBuffer.wordsFor(1, 0))
   }
 }
