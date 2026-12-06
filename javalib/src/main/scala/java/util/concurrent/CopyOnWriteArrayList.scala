@@ -17,7 +17,7 @@ import java.util.function.{Consumer, Predicate, UnaryOperator}
 import java.util.{
   ArrayList, Arrays, Collection, Comparator, ConcurrentModificationException,
   Iterator, List, ListIterator, NoSuchElementException, Objects, RandomAccess,
-  Spliterator, Spliterators
+  ReverseOrderListView, Spliterator, Spliterators
 }
 
 // scalafmt: { maxColumn = 120}
@@ -149,6 +149,41 @@ object CopyOnWriteArrayList {
         i += 1
       }
     }
+  }
+
+  private final class COWReversedListIterator[E](
+      snapshot: Array[Object],
+      private var cursor: Int
+  ) extends ListIterator[E] {
+    private val size = snapshot.length
+
+    def hasNext(): Boolean = cursor < size
+
+    def hasPrevious(): Boolean = cursor > 0
+
+    def next(): E = {
+      if (!hasNext())
+        throw new NoSuchElementException()
+      cursor += 1
+      elementAt(snapshot, size - cursor)
+    }
+
+    def previous(): E = {
+      if (!hasPrevious())
+        throw new NoSuchElementException()
+      cursor -= 1
+      elementAt(snapshot, size - 1 - cursor)
+    }
+
+    def nextIndex(): Int = cursor
+
+    def previousIndex(): Int = cursor - 1
+
+    override def remove(): Unit = throw new UnsupportedOperationException()
+
+    def set(e: E): Unit = throw new UnsupportedOperationException()
+
+    def add(e: E): Unit = throw new UnsupportedOperationException()
   }
 
   private class COWSubListIterator[E](
@@ -786,6 +821,25 @@ class CopyOnWriteArrayList[E <: AnyRef]() extends List[E] with RandomAccess with
 
   override def spliterator(): Spliterator[E] = {
     Spliterators.spliterator(getArray(), Spliterator.IMMUTABLE | Spliterator.ORDERED)
+  }
+
+  override def reversed(): List[E] = {
+    // Preserve the original view's virtual iterator dispatch for subclasses.
+    if (getClass() != classOf[CopyOnWriteArrayList[_]]) super.reversed()
+    else
+      new ReverseOrderListView[E](this) {
+        override def iterator(): Iterator[E] = listIterator(0)
+
+        override def listIterator(index: Int): ListIterator[E] = {
+          // Take the array and its size from the same snapshot and keep the
+          // cursor in the reverse view's coordinate system.
+          val es = getArray()
+          val len = es.length
+          if (index < 0 || index > len)
+            throw new IndexOutOfBoundsException(outOfBounds(index, len))
+          new COWReversedListIterator[E](es, index)
+        }
+      }
   }
 
   def subList(fromIndex: Int, toIndex: Int): List[E] = {
