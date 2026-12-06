@@ -521,7 +521,8 @@ class ArrayBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          val expected: AnyRef = Integer.valueOf(i)
+          assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
