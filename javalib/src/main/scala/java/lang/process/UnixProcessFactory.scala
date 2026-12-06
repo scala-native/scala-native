@@ -25,12 +25,36 @@ private[process] object UnixProcessFactory {
       else s"$prefix/bin/sh"
     } else "/bin/sh"
 
-  def apply(pb: ProcessBuilder): GenericProcess = Zone.acquire { implicit z =>
-    // Bionic reports spawn success and child exit 127 for ENOEXEC, which
-    // prevents the shell fallback for scripts without a shebang.
-    if (LinktimeInfo.isAndroid) forkChild(pb)
-    else if (haveSpawnAddChdir || pb.isCwd) spawnChild(pb)
-    else forkChild(pb)
+  @resolvedAtLinktime
+  private def hasPipe2: Boolean =
+    LinktimeInfo.isLinux || LinktimeInfo.isFreeBSD ||
+      LinktimeInfo.isOpenBSD || LinktimeInfo.isNetBSD
+
+  /* A start running concurrently with this one could otherwise:
+   *  - inherit its pipes, where they cannot be created close-on-exec
+   *    atomically (no pipe2),
+   *  - have its child reaped by the watcher's waitpid(-1) before the process
+   *    is registered there, losing the exit status.
+   */
+  private val serializeStarts =
+    LinktimeInfo.isMultithreadingEnabled &&
+      (!hasPipe2 || ProcessExitChecker.unixFactoryOpt.isEmpty)
+
+  def apply(pb: ProcessBuilder): GenericProcess =
+    if (serializeStarts) {
+      val lock = GenericProcessWatcher.startLock
+      lock.lock()
+      try start(pb)
+      finally lock.unlock()
+    } else start(pb)
+
+  private def start(pb: ProcessBuilder): GenericProcess = Zone.acquire {
+    implicit z =>
+      // Bionic reports spawn success and child exit 127 for ENOEXEC, which
+      // prevents the shell fallback for scripts without a shebang.
+      if (LinktimeInfo.isAndroid) forkChild(pb)
+      else if (haveSpawnAddChdir || pb.isCwd) spawnChild(pb)
+      else forkChild(pb)
   }
 
   /* forkChild supports 32 bit systems and/or older operating systems when
@@ -329,8 +353,7 @@ private[process] object UnixProcessFactory {
       val fds = alloc[CInt](2)
       // Close-on-exec keeps children spawned concurrently by other threads
       // from inheriting this pipe; dup2 into the child's std fds clears it.
-      if (LinktimeInfo.isLinux || LinktimeInfo.isFreeBSD ||
-          LinktimeInfo.isOpenBSD || LinktimeInfo.isNetBSD)
+      if (hasPipe2)
         UnixProcess.throwOnError(
           unistd.pipe2(fds, fcntl.O_CLOEXEC),
           s"Couldn't create $what pipe."
