@@ -30,10 +30,11 @@ import java.util.concurrent.locks.{
 }
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentHashMap,
-  ConcurrentLinkedQueue, ConcurrentSkipListMap, ConcurrentSkipListSet,
-  CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingDeque,
-  LinkedBlockingQueue, LinkedTransferQueue, PriorityBlockingQueue, Semaphore,
-  SynchronousQueue, ThreadLocalRandom, TimeUnit
+  ConcurrentLinkedDeque, ConcurrentLinkedQueue, ConcurrentSkipListMap,
+  ConcurrentSkipListSet, CopyOnWriteArrayList, CopyOnWriteArraySet,
+  LinkedBlockingDeque, LinkedBlockingQueue, LinkedTransferQueue,
+  PriorityBlockingQueue, Semaphore, SynchronousQueue, ThreadLocalRandom,
+  TimeUnit
 }
 import java.util.{
   ArrayDeque, Arrays, HashSet, NavigableSet, PriorityQueue, TreeMap, TreeSet
@@ -311,6 +312,31 @@ class JSR166ObjectStreamTest {
     assertEquals(copy, original)
   }
 
+  // JSR-166 CVS: ConcurrentLinkedDequeTest.java r1.40, testSerialization.
+  @Test def concurrentLinkedDequeSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new ConcurrentLinkedDeque[Item]()
+    assertTrue(original.isEmpty())
+    for (i <- 0 until size) assertTrue(original.offer(new Item(i)))
+    assertFalse(original.isEmpty())
+    assertEquals(size, original.size())
+    assertEquals(0, original.peekFirst().value)
+    assertEquals(size - 1, original.peekLast().value)
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertTrue(Arrays.equals(original.toArray(), copy.toArray()))
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      val first = original.remove()
+      val copyFirst = copy.remove()
+      if (first ne copyFirst) assertEquals(first.value, copyFirst.value)
+    }
+    assertTrue(copy.isEmpty())
+  }
+
   // JSR-166 CVS: ConcurrentLinkedQueueTest.java r1.52, testSerialization.
   @Test def concurrentLinkedQueueSerialization(): Unit = {
     val size = 32 // JSR166TestCase.SIZE
@@ -334,6 +360,32 @@ class JSR166ObjectStreamTest {
     }
     assertTrue(original.isEmpty)
     assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: ConcurrentSkipListMapTest.java r1.44, testSerialization.
+  @Test def concurrentSkipListMapSerialization(): Unit = {
+    val original = new ConcurrentSkipListMap[Item, String]()
+    def put(key: Int, value: String): Unit = {
+      val _ = original.put(new Item(key), value)
+    }
+    assertTrue(original.isEmpty())
+    put(1, "A")
+    put(5, "E")
+    put(3, "C")
+    put(2, "B")
+    put(4, "D")
+    assertFalse(original.isEmpty())
+    assertEquals(5, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+    copy.clear()
+    assertTrue(copy.isEmpty())
+    assertFalse(original.equals(copy))
   }
 
   // JSR-166 CVS: ConcurrentSkipListSubMapTest.java r1.28, testSerialization.
@@ -389,6 +441,19 @@ class JSR166ObjectStreamTest {
     assertEquals(copy, original)
   }
 
+  // JSR-166 CVS: ConcurrentSkipListSetTest.java r1.52, testSerialization.
+  @Test def concurrentSkipListSetSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new ConcurrentSkipListSet[Item]()
+    assertTrue(original.isEmpty())
+    for (i <- (size - 1) to 0 by -2) assertTrue(original.add(new Item(i)))
+    for (i <- (size & 1) until size by 2) assertTrue(original.add(new Item(i)))
+    assertFalse(original.isEmpty())
+    assertEquals(size, original.size())
+
+    checkSkipListSetSerialization(original)
+  }
+
   // JSR-166 CVS: ConcurrentSkipListSubSetTest.java r1.41, testSerialization.
   @Test def concurrentSkipListSubSetSerialization(): Unit = {
     val size = 32 // JSR166TestCase.SIZE
@@ -403,7 +468,7 @@ class JSR166ObjectStreamTest {
     assertFalse(original.isEmpty())
     assertEquals(size, original.size())
 
-    checkSkipListSetViewSerialization(original)
+    checkSkipListSetSerialization(original)
   }
 
   // JSR-166 CVS: ConcurrentSkipListSubSetTest.java r1.41,
@@ -417,10 +482,10 @@ class JSR166ObjectStreamTest {
     val original = set.descendingSet()
     assertEquals(5, original.size())
 
-    checkSkipListSetViewSerialization(original)
+    checkSkipListSetSerialization(original)
   }
 
-  private def checkSkipListSetViewSerialization(
+  private def checkSkipListSetSerialization(
       original: NavigableSet[Item]
   ): Unit = {
     val copy = serialClone(original)
