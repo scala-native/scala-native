@@ -139,7 +139,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       unwind,
       "cleanup",
       codegen.unwindHeaderName(excname),
-      scalanativeEnterCleanup
+      scalanativeEnterCleanup,
+      s", $ptrT ${codegen.cleanupFrameName}"
     )
   }
 
@@ -148,7 +149,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       unwind: nir.Next.Unwind,
       clause: String,
       header: String,
-      enter: String
+      enter: String,
+      extraArgs: String = ""
   )(implicit
       fresh: nir.Fresh,
       pos: nir.SourcePosition,
@@ -174,7 +176,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
 
     line(s"$excsucc:")
     indent()
-    line(s"$exc = call $ptrT $enter($ptrT $header)")
+    line(s"$exc = call $ptrT $enter($ptrT $header$extraArgs)")
     codegen.dbg(",", codegen.toDILocation(pos, scopeId))
     line("br ")
     codegen.genNext(next)
@@ -193,8 +195,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       )
     } else {
       line(s"declare $ptrT $scalanativeCatch($ptrT)")
-      line(s"declare $ptrT $scalanativeEnterCleanup($ptrT)")
-      line(s"declare void $scalanativeRethrow($ptrT, $ptrT) noreturn")
+      line(s"declare $ptrT $scalanativeEnterCleanup($ptrT, $ptrT)")
+      line(s"declare void $scalanativeRethrow($ptrT, $ptrT, $ptrT) noreturn")
     }
   }
 
