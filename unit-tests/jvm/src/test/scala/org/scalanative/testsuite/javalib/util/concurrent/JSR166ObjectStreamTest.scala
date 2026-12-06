@@ -21,9 +21,9 @@ import java.util.concurrent.atomic.{
 import java.util.concurrent.locks.{ReentrantLock, ReentrantReadWriteLock}
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
-  CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingQueue,
-  PriorityBlockingQueue, Semaphore, SynchronousQueue, ThreadLocalRandom,
-  TimeUnit
+  CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingDeque,
+  LinkedBlockingQueue, PriorityBlockingQueue, Semaphore, SynchronousQueue,
+  ThreadLocalRandom, TimeUnit
 }
 import java.util.{ArrayDeque, Arrays}
 
@@ -236,6 +236,30 @@ class JSR166ObjectStreamTest {
       copy.toArray()
     )
     assertEquals((0 until size).mkString("[", ", ", "]"), copy.toString)
+  }
+
+  // JSR-166 CVS: LinkedBlockingDequeTest.java r1.90, testSerialization.
+  @Test def linkedBlockingDequeSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new LinkedBlockingDeque[Item](size)
+    assertTrue(original.isEmpty())
+    for (i <- 0 until size) assertTrue(original.offer(new Item(i)))
+    assertFalse(original.isEmpty())
+    assertEquals(0, original.remainingCapacity())
+    assertEquals(size, original.size())
+    assertEquals(0, original.peekFirst().intValue())
+    assertEquals(size - 1, original.peekLast().intValue())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertTrue(Arrays.equals(original.toArray(), copy.toArray()))
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      assertEquals(original.remove().intValue(), copy.remove().intValue())
+    }
+    assertTrue(copy.isEmpty())
   }
 
   // JSR-166 CVS: LinkedBlockingQueueTest.java r1.84, testSerialization.
