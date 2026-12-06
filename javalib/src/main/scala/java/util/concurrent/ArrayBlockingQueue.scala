@@ -279,7 +279,7 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
           else items.length
         while (true) {
           while ({ i < to }) {
-            if (o == items(i)) {
+            if (o.equals(items(i))) {
               removeAt(i)
               return true
             }
@@ -309,7 +309,7 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
           else items.length
         while ({ true }) {
           while ({ i < to }) {
-            if (o == items(i)) return true
+            if (o.equals(items(i))) return true
             i += 1
           }
           if (to == end) return false
