@@ -15,6 +15,7 @@ import java.io.{
   ObjectOutputStream
 }
 import java.util.Arrays
+import java.util.concurrent.atomic.AtomicReferenceArray
 import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.{
   ArrayBlockingQueue, ConcurrentLinkedQueue, CopyOnWriteArraySet,
@@ -168,6 +169,21 @@ class JSR166ObjectStreamTest {
       assertEquals(original.remove(), copy.remove())
     }
     assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: AtomicReferenceArrayTest.java r1.40, testSerialization.
+  @Test def atomicReferenceArraySerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val minusOne = new Item(-1)
+    val original = new AtomicReferenceArray[Item](size)
+    for (i <- 0 until size) original.set(i, minusOne)
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.length(), copy.length())
+    for (i <- 0 until size) {
+      assertEquals(original.get(i), copy.get(i))
+    }
   }
 
   // JSR-166 CVS: ReentrantLockTest.java r1.71, testSerialization.
