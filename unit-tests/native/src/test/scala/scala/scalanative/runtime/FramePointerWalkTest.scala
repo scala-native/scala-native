@@ -31,6 +31,7 @@ class FramePointerWalkTest {
   }
 
   @Test def startedThread(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
     val t = new Thread(() => { checkAt(0); checkAt(40) })
     t.start()
     t.join()
@@ -97,10 +98,17 @@ object FramePointerWalkTest {
       if (unwind.get_reg(cursor, unwind.UNW_REG_IP, toRawPtr(ip)) == 0)
         unwound += (!ip).toLong
     }
+    def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")
+    def fail(msg: String) = if (failure == null) failure = msg
+
     // In debug builds get_context is not a tail call, so libunwind starts a
     // frame earlier
-    val expected =
-      unwound.result().dropWhile(pc => !walked.headOption.contains(pc))
+    val all = unwound.result()
+    if (walked.isEmpty || !all.contains(walked.head))
+      return fail(
+        s"frame pointers: ${show(walked)}\nnot in libunwind: ${show(all)}"
+      )
+    val expected = all.dropWhile(_ != walked.head)
 
     // Apple's libunwind omits the outermost frame, start or thread_start
     val compared =
@@ -116,9 +124,9 @@ object FramePointerWalkTest {
         (compared.take(common), expected.take(common))
       }
 
-    def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")
-    if (left != right && failure == null)
-      failure =
+    if (left != right)
+      fail(
         s"frame pointers: ${show(walked)}\nlibunwind:      ${show(expected)}"
+      )
   }
 }
