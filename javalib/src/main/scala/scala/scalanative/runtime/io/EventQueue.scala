@@ -71,11 +71,15 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   final def poll(events: Events, timeoutNanos: Long): Int = {
     if (events == null) throw new NullPointerException("events")
-    ensureOpen()
-    if (!polling.compareAndSet(false, true))
-      throw new IllegalStateException("another thread is polling")
+    // Open check and claim under the lock `close` takes: a close either
+    // comes first (this throws) or sees the claim and leaves releasing the
+    // kernel objects to this poll's `finally`.
+    locked {
+      ensureOpen()
+      if (!polling.compareAndSet(false, true))
+        throw new IllegalStateException("another thread is polling")
+    }
     try {
-      // A close from here on makes the wait return at once.
       val deadline =
         if (timeoutNanos > 0) System.nanoTime() + timeoutNanos else 0L
       pollUntil(events, timeoutNanos, deadline)
