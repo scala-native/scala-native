@@ -248,38 +248,45 @@ bool DwarfInstructions<A, R>::cacheRules(const CIE_Info &cieInfo,
   return true;
 }
 
-// The same steps as stepWithDwarf, for the rules cacheRules accepts.
+// The same steps as stepWithDwarf, for the rules cacheRules accepts. Every
+// new value is read from memory, or from the CFA or return address register
+// before any register is written, so the registers are updated in place
+// instead of through a copy.
 template <typename A, typename R>
 int DwarfInstructions<A, R>::stepWithCachedRules(A &addressSpace,
                                                  const CachedRules &rules,
                                                  R &registers,
                                                  bool &isSignalFrame) {
+  bool returnAddressSaved = false;
+  for (int k = 0; k < (int)rules.count; ++k) {
+    int i = (int)rules.saved[k].reg;
+    if (i == (int)rules.returnAddressRegister)
+      returnAddressSaved = true;
+    else if (!registers.validFloatRegister(i) &&
+             !registers.validVectorRegister(i) && !registers.validRegister(i))
+      return UNW_EBADREG;
+  }
   pint_t cfa = (pint_t)(registers.getRegister((int)rules.cfaRegister) +
                         rules.cfaRegisterOffset);
-  R newRegisters = registers;
-  newRegisters.setSP(cfa);
-  typename R::reg_t returnAddress = 0;
-  bool returnAddressSaved = false;
+  // A leaf function keeps the return address in its register.
+  typename R::reg_t returnAddress =
+      returnAddressSaved ? 0
+                         : registers.getRegister(rules.returnAddressRegister);
+  registers.setSP(cfa);
   for (int k = 0; k < (int)rules.count; ++k) {
     int i = (int)rules.saved[k].reg;
     pint_t addr = cfa + (pint_t)(sint_t)rules.saved[k].offset;
     if (registers.validFloatRegister(i))
-      newRegisters.setFloatRegister(i, addressSpace.getDouble(addr));
+      registers.setFloatRegister(i, addressSpace.getDouble(addr));
     else if (registers.validVectorRegister(i))
-      newRegisters.setVectorRegister(i, addressSpace.getVector(addr));
-    else if (i == (int)rules.returnAddressRegister) {
+      registers.setVectorRegister(i, addressSpace.getVector(addr));
+    else if (i == (int)rules.returnAddressRegister)
       returnAddress = (typename R::reg_t)addressSpace.getRegister(addr);
-      returnAddressSaved = true;
-    } else if (registers.validRegister(i))
-      newRegisters.setRegister(i, (pint_t)addressSpace.getRegister(addr));
     else
-      return UNW_EBADREG;
+      registers.setRegister(i, (pint_t)addressSpace.getRegister(addr));
   }
-  if (!returnAddressSaved)
-    returnAddress = registers.getRegister(rules.returnAddressRegister);
   isSignalFrame = rules.isSignalFrame;
-  newRegisters.setIP(returnAddress);
-  registers = newRegisters;
+  registers.setIP(returnAddress);
   return UNW_STEP_SUCCESS;
 }
 #endif
