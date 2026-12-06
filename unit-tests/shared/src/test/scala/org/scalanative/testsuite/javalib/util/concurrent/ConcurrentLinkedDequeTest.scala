@@ -1168,6 +1168,34 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     }
   }
 
+  @Test def testOrderedSpliteratorSplitRetainsSuffix(): Unit = {
+    val q = new ConcurrentLinkedDeque[AnyRef]()
+    val a = new Object()
+    val b = new Object()
+    val c = new Object()
+    assertTrue(q.offerLast(a))
+    assertTrue(q.offerLast(b))
+    assertTrue(q.offerLast(c))
+
+    val parent = q.spliterator()
+    assertTrue(parent.hasCharacteristics(util.Spliterator.ORDERED))
+    val firstChild = parent.trySplit()
+    val secondChild = parent.trySplit()
+    assertNotNull(firstChild)
+    assertNotNull(secondChild)
+
+    assertTrue(
+      "an ordered split must leave the terminal element in the parent",
+      parent.tryAdvance((e: AnyRef) => assertSame(c, e))
+    )
+    assertFalse(parent.tryAdvance((_: AnyRef) => fail()))
+
+    assertTrue(firstChild.tryAdvance((e: AnyRef) => assertSame(a, e)))
+    assertFalse(firstChild.tryAdvance((_: AnyRef) => fail()))
+    assertTrue(secondChild.tryAdvance((e: AnyRef) => assertSame(b, e)))
+    assertFalse(secondChild.tryAdvance((_: AnyRef) => fail()))
+  }
+
   /** spliterator stays exhausted after elements are added */
   @Test def testSpliteratorStaysExhausted(): Unit = {
     val q = new ConcurrentLinkedDeque[Item]()
