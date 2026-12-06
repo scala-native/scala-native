@@ -42,11 +42,12 @@ class ExceptionHandlersTest extends OptimizerSpec {
       case inst @ nir.Inst.Let(_, _, _: nir.Next.Unwind) => inst
     }
 
+  private def allocates(inst: nir.Inst, cls: String): Boolean = inst match {
+    case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) => name.id == cls
+    case _                                              => false
+  }
   private def allocates(defn: nir.Defn.Define, cls: String): Boolean =
-    defn.insts.exists {
-      case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) => name.id == cls
-      case _                                              => false
-    }
+    defn.insts.exists(allocates(_, cls))
 
   private def stackallocs(defn: nir.Defn.Define): Boolean =
     defn.insts.exists {
@@ -204,11 +205,8 @@ class ExceptionHandlersTest extends OptimizerSpec {
   ) { defns =>
     val run = optimizedMethod(defns, "Test$", "run")
     val cfg = nir.ControlFlow.Graph(run.insts)
-    val allocating = cfg.all.filter(_.insts.exists {
-      case nir.Inst.Let(_, nir.Op.Classalloc(name, _), _) =>
-        name.id == "Test$Box"
-      case _ => false
-    })
+    val allocating =
+      cfg.all.filter(_.insts.exists(allocates(_, "Test$Box")))
     assertEquals(run.show, 1, allocating.size)
     assertFalse(
       "the entry block does not allocate\n" + run.show,
@@ -220,6 +218,38 @@ class ExceptionHandlersTest extends OptimizerSpec {
         case nir.Inst.Let(_, _: nir.Op.Call, _: nir.Next.Unwind) => true
         case _                                                   => false
       }
+    )
+  }
+
+  /* The handler needs an object that refers to itself. It is allocated once
+   * on the way to the handler, although its fields are written while it is
+   * being materialized.
+   */
+  @Test def cyclicObjectNeededByHandlerIsAllocatedOnce(): Unit = optimized(
+    """|object Test {
+       |  final class Node(val value: Int) { var self: Node = null }
+       |  @noinline def mayThrow(x: Int): Int = {
+       |    if (x < 0) throw new IllegalStateException
+       |    x
+       |  }
+       |  @noinline def escape(node: Node): Int = node.value
+       |  @noinline def run(x: Int): Int = {
+       |    val node = new Node(x)
+       |    node.self = node
+       |    try mayThrow(x) + mayThrow(x + 1)
+       |    catch { case _: IllegalStateException => escape(node) }
+       |  }
+       |  def main(args: Array[String]): Unit = println(run(args.length))
+       |}
+       |""".stripMargin
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    val cfg = nir.ControlFlow.Graph(run.insts)
+    assertEquals(run.show, 2, unwinds(run).size)
+    assertEquals(
+      "a block allocates the object at most once\n" + run.show,
+      1,
+      cfg.all.map(_.insts.count(allocates(_, "Test$Node"))).max
     )
   }
 

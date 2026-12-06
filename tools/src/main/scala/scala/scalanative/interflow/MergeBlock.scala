@@ -26,6 +26,22 @@ private[interflow] final class MergeBlock(
   private[interflow] var emitStackSaveOp = false
   private[interflow] var emitStackRestoreFromBlocks: List[MergeBlock] = Nil
 
+  /* Values that each predecessor passes to the phis of this block, in the
+   * order of the phis. A handler has a predecessor per unwind site, and
+   * looking the values of each of them up in every phi is quadratic in the
+   * number of sites.
+   */
+  private lazy val phiValues: mutable.Map[nir.Local, List[nir.Val]] = {
+    val values = mutable.Map.empty[nir.Local, List[nir.Val]]
+    phis.reverseIterator.foreach { phi =>
+      phi.incoming.reverseIterator.foreach {
+        case (id, value) =>
+          values(id) = value :: values.getOrElse(id, Nil)
+      }
+    }
+    values
+  }
+
   def toInsts(): Seq[nir.Inst] = toInstsCached
   private lazy val toInstsCached: Seq[nir.Inst] = {
     import Interflow.LLVMIntrinsics._
@@ -34,13 +50,10 @@ private[interflow] final class MergeBlock(
 
     def mergeNext(next: nir.Next.Label): nir.Next.Label = {
       val nextBlock = outgoing(next.id)
-      val mergeValues = nextBlock.phis.flatMap {
-        case MergePhi(_, incoming) =>
-          incoming.collect {
-            case (id, value) if id == block.label.id => value
-          }
-      }
-      nir.Next.Label(nextBlock.id, mergeValues)
+      nir.Next.Label(
+        nextBlock.id,
+        nextBlock.phiValues.getOrElse(block.label.id, Nil)
+      )
     }
     val params = block.phis.map(_.param)
     result.label(block.id, params)
