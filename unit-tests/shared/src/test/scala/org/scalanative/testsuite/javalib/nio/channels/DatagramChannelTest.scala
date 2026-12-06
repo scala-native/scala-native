@@ -709,13 +709,12 @@ class DatagramChannelTest {
     } finally { sel.close(); ch.close() }
   }
 
-  @Test def socketAdapterIsUnsupportedOrWorks(): Unit = {
+  @Test def socketAdapter(): Unit = {
     val ch = open4()
     try {
-      // Native defers the DatagramSocket adapter; the JDK provides one.
-      if (Platform.executingInScalaNative)
-        assertThrows(classOf[UnsupportedOperationException], ch.socket())
-      else assertNotNull(ch.socket())
+      val s = ch.socket()
+      assertNotNull(s)
+      assertSame(ch, s.getChannel())
     } finally ch.close()
   }
 
