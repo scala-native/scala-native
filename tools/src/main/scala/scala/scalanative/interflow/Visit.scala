@@ -84,9 +84,7 @@ private[interflow] trait Visit { self: Interflow =>
       case (target, _) => maybeDone(target)
     }
 
-  /** The method to call for the given argument types, and its type. Unlike
-   *  [[visitDuplicate]], also yields a duplicate that is still being visited.
-   */
+  /** Like [[visitDuplicate]], also yields a duplicate still being visited */
   def visitDuplicateTarget(
       name: nir.Global.Member,
       argtys: Seq[nir.Type]
@@ -139,14 +137,11 @@ private[interflow] trait Visit { self: Interflow =>
           maybeDone(dup) match {
             case Some(defn) =>
               Some((defn.name, defn.ty))
-            // A duplicate that was rejected, or one that is still being
-            // visited and may be rejected yet
+            // Rejected, or being visited and may be rejected yet
             case None if takesUnboxedArgs =>
               visitDuplicateTarget(origname, boxedArgtys)
-            // Recursive call from the duplicate being visited: keep targeting
-            // it, so the specialization is not lost below the first level of
-            // recursion. Its result type is not known yet, the one of the
-            // original method is used instead.
+            // Recursive call from the duplicate being visited, its result
+            // type is not known yet
             case None if dup.sig.isDuplicate =>
               val retty = originalFunctionType(dup).ret
               Some((dup, nir.Type.Function(argumentTypes(dup), retty)))
@@ -217,10 +212,8 @@ private[interflow] trait Visit { self: Interflow =>
       }
     }
 
-  /** A definition of the duplicate `name` that calls `target`, the method it is
-   *  a duplicate of. A duplicate that failed to optimize needs one: the methods
-   *  visited in the meantime may call it already. None if the arguments of the
-   *  duplicate can not be passed to `target` as they are.
+  /** Defines the duplicate `name` as a call of `target`. Needed when it fails
+   *  to optimize, as it may be called already.
    */
   private def forwarder(
       name: nir.Global.Member,

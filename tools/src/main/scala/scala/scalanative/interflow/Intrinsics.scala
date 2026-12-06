@@ -52,7 +52,7 @@ private[interflow] trait Intrinsics { self: Interflow =>
       }
   }
 
-  /** `ClassTag.apply(Class)`, yields the `ClassTag` module */
+  /** `ClassTag.apply(Class)` */
   private object ClassTagApply {
     private val module = nir.Global.Top("scala.reflect.ClassTag$")
     def unapply(name: nir.Global.Member): Option[nir.Global.Top] =
@@ -67,7 +67,7 @@ private[interflow] trait Intrinsics { self: Interflow =>
       }
   }
 
-  /** Names of the predefined `ClassTag`s, by the class of the primitive */
+  /** Getter of the predefined `ClassTag`, by primitive class */
   private val primitiveClassTags: Map[nir.Global.Top, String] = {
     val prefix = "scala.scalanative.runtime.Primitive"
     nir.Rt.PrimitiveTypes.collect {
@@ -248,10 +248,7 @@ private[interflow] trait Intrinsics { self: Interflow =>
       case nir.Global.Member(nir.Rt.Runtime.name, nir.Rt.ToRawPtrSig) =>
         val Seq(_, value) = rawArgs
         Some(eval(nir.Op.Unbox(nir.Rt.BoxedPtr, value)))
-      // ClassTag(classOf[<primitive>]) returns the predefined tag of the
-      // primitive. Calling its getter instead makes the exact tag, and so
-      // the arrays it creates, known to the optimizer. The getter is found
-      // by name, as its result type depends on the version of Scala.
+      // ClassTag(classOf[<primitive>]) => ClassTag.<Primitive>
       case ClassTagApply(module) =>
         val Seq(self, cls) = rawArgs
         for {

@@ -379,9 +379,7 @@ private[interflow] trait Eval { self: Interflow =>
         val obj = eval(rawObj)
         def fallback =
           delay(nir.Op.Is(refty, obj))
-        // A value of a class that is not a subtype of the tested type can be
-        // an instance of it only through a subclass: one that extends the
-        // tested class, or implements the tested trait.
+        // Only a subclass could still be an instance of the tested type
         def neverIs(scope: ScopeInfo): Boolean =
           (scope, refty) match {
             case (cls: Class, ScopeRef(target: Class)) => !target.is(cls)
