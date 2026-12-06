@@ -15,6 +15,7 @@ import java.io.{
   ObjectOutputStream
 }
 import java.util.Arrays
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.{
   ArrayBlockingQueue, ConcurrentLinkedQueue, CopyOnWriteArraySet,
   LinkedBlockingQueue, SynchronousQueue, TimeUnit
@@ -167,6 +168,38 @@ class JSR166ObjectStreamTest {
       assertEquals(original.remove(), copy.remove())
     }
     assertTrue(copy.isEmpty)
+  }
+
+  // JSR-166 CVS: ReentrantLockTest.java r1.71, testSerialization.
+  @Test def reentrantLockSerialization(): Unit =
+    checkReentrantLockSerialization(fair = false)
+
+  @Test def reentrantLockSerializationFair(): Unit =
+    checkReentrantLockSerialization(fair = true)
+
+  private def checkReentrantLockSerialization(fair: Boolean): Unit = {
+    val original = new ReentrantLock(fair)
+    original.lock()
+    try {
+      val copy = serialClone(original)
+      assertEquals(fair, original.isFair())
+      assertEquals(original.isFair(), copy.isFair())
+      assertTrue(original.isLocked())
+      assertFalse(copy.isLocked())
+      assertEquals(1, original.getHoldCount())
+      assertEquals(0, copy.getHoldCount())
+      copy.lock()
+      try {
+        copy.lock()
+        try {
+          assertTrue(copy.isLocked())
+          assertEquals(2, copy.getHoldCount())
+          assertEquals(1, original.getHoldCount())
+        } finally copy.unlock()
+      } finally copy.unlock()
+      assertTrue(original.isLocked())
+      assertFalse(copy.isLocked())
+    } finally original.unlock()
   }
 
   // JSR-166 CVS: TimeUnitTest.java r1.37, testSerialization.
