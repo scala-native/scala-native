@@ -108,24 +108,27 @@ class FileTest {
   @Test def driveRelativePathResolvesAgainstUserDir(): Unit = {
     val userDir = windowsDriveUserDir()
     val drive = userDir.substring(0, 2)
+    def under(dir: String, name: String) =
+      if (dir.endsWith(File.separator)) dir + name
+      else dir + File.separator + name
     val file = new File(drive + "temp")
     assertFalse(file.isAbsolute())
-    assertEquals(userDir + raw"\temp", file.getAbsolutePath())
+    assertEquals(under(userDir, "temp"), file.getAbsolutePath())
     assertEquals(userDir, new File(drive).getAbsolutePath())
     assertEquals(
-      drive.toLowerCase() + userDir.substring(2) + raw"\temp",
+      under(drive.toLowerCase() + userDir.substring(2), "temp"),
       new File(drive.toLowerCase() + "temp").getAbsolutePath()
     )
     assertEquals(
-      userDir + raw"\a\..\b",
+      under(userDir, raw"a\..\b"),
       new File(drive + raw"a\..\b").getAbsolutePath()
     )
     assertEquals(
-      (userDir + raw"\b").toLowerCase(),
+      under(userDir, "b").toLowerCase(),
       new File(drive + raw"a\..\b").getCanonicalPath().toLowerCase()
     )
     assertEquals(
-      (userDir + raw"\temp").toLowerCase(),
+      under(userDir, "temp").toLowerCase(),
       java.nio.file.Paths
         .get(drive + "temp")
         .toAbsolutePath()
