@@ -382,6 +382,36 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     }
   }
 
+  @Test def testCollectionTraversalUsesIteratorOrder(): Unit = {
+    val first = new Item(1)
+    val second = new Item(2)
+    val resident = new Item(3)
+
+    // This collection does not promise an encounter order.
+    val source = new util.AbstractCollection[Item] {
+      override def size(): Int = 2
+      override def iterator(): util.Iterator[Item] =
+        Arrays.asList(first, second).iterator()
+      override def forEach(action: util.function.Consumer[_ >: Item]): Unit = {
+        action.accept(second)
+        action.accept(first)
+      }
+    }
+
+    val constructed = new ConcurrentLinkedDeque[Item](source)
+    assertSame(first, constructed.poll())
+    assertSame(second, constructed.poll())
+    assertNull(constructed.poll())
+
+    val appended = new ConcurrentLinkedDeque[Item]
+    assertTrue(appended.offer(resident))
+    assertTrue(appended.addAll(source))
+    assertSame(resident, appended.poll())
+    assertSame(first, appended.poll())
+    assertSame(second, appended.poll())
+    assertNull(appended.poll())
+  }
+
   /** pollFirst() succeeds unless empty
    */
   @Test def testPollFirst(): Unit = {
