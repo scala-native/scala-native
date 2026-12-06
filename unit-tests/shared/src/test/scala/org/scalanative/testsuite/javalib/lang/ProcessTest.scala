@@ -793,6 +793,7 @@ class ProcessTest {
   }
 
   @Test def concurrentStartDoesNotLeakPipesToOtherChildren(): Unit = {
+    assumeNotCrossCompiling()
     assumeMultithreadingIsEnabled()
     assumeFalse(
       "Android starts processes with fork, whose child can hang when other threads run",

@@ -68,10 +68,4 @@ To achive (almost) no-overhead for stopping threads during garbage collection, S
 To mittigate this issue you can replace default yield points mechanism with a conservative, but slower mechanism checking for a global flag to be set using `SCALANATIVE_GC_TRAP_BASED_YIELDPOINTS=0` env variable when building or `nativeConfig ~= { _.withGarbageCollectorConfig(_.withTrapBasedYieldPoints(false)) }` in the build.
 Trap based yieldpoint mechanism is used by default in release modes, while the debug mode uses conventional approach.
 
-## Debugging signals
-
-In case of problems with unexpected signals crashing the test (SIGSEGV, SIGBUS) you can set the environment variable `SCALANATIVE_TEST_DEBUG_SIGNALS=1` to enable debug signal handlers in the test runner.
-When enabled test runner would set up signal handlers printing stack trace for most of the available signals
-for a given platform.
-
 Continue to [profiling](profiling.md).

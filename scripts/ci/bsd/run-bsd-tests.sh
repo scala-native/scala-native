@@ -2,7 +2,6 @@
 set -eu
 
 export SCALANATIVE_TEST_PREFETCH_DEBUG_INFO=1
-export SCALANATIVE_TEST_DEBUG_SIGNALS=1
 # The test adapter starts one native test process per sbt test thread, and
 # each Immix/Commix process defaults its max heap to physical memory. Cap it
 # (as the Docker-based CI does) so several test processes and the sbt JVM fit
