@@ -160,9 +160,10 @@ private[interflow] trait Eval { self: Interflow =>
 
           val (dsig, dtarget) = emeth match {
             case nir.Val.Global(name: nir.Global.Member, _) =>
-              visitDuplicate(name, argtys)
-                .map { defn =>
-                  (defn.ty, nir.Val.Global(defn.name, nir.Type.Ptr))
+              visitDuplicateTarget(name, argtys)
+                .map {
+                  case (target, ty) =>
+                    (ty, nir.Val.Global(target, nir.Type.Ptr))
                 }
                 .getOrElse {
                   visitRoot(name)
@@ -378,6 +379,13 @@ private[interflow] trait Eval { self: Interflow =>
         val obj = eval(rawObj)
         def fallback =
           delay(nir.Op.Is(refty, obj))
+        // Only a subclass could still be an instance of the tested type
+        def neverIs(scope: ScopeInfo): Boolean =
+          (scope, refty) match {
+            case (cls: Class, ScopeRef(target: Class)) => !target.is(cls)
+            case (cls: Class, _)                       => cls.subclasses.isEmpty
+            case _                                     => false
+          }
         def objNotNull =
           delay(nir.Op.Comp(nir.Comp.Ine, nir.Rt.Object, obj, nir.Val.Null))
         val objty = obj match {
@@ -396,7 +404,7 @@ private[interflow] trait Eval { self: Interflow =>
               } else {
                 objNotNull
               }
-            } else if (scoperef.isExact) {
+            } else if (scoperef.isExact || neverIs(scope)) {
               nir.Val.False
             } else {
               fallback

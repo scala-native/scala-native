@@ -79,7 +79,16 @@ private[interflow] trait Visit { self: Interflow =>
   def visitDuplicate(
       name: nir.Global.Member,
       argtys: Seq[nir.Type]
-  ): Option[nir.Defn.Define] = {
+  ): Option[nir.Defn.Define] =
+    visitDuplicateTarget(name, argtys).flatMap {
+      case (target, _) => maybeDone(target)
+    }
+
+  /** Like [[visitDuplicate]], also yields a duplicate still being visited */
+  def visitDuplicateTarget(
+      name: nir.Global.Member,
+      argtys: Seq[nir.Type]
+  ): Option[(nir.Global.Member, nir.Type.Function)] = {
     mode match {
       case build.Mode.Debug =>
         None
@@ -126,12 +135,18 @@ private[interflow] trait Visit { self: Interflow =>
             }
           }
           maybeDone(dup) match {
-            // Recursive call from the duplicate that is being visited,
-            // or a duplicate that was rejected
+            case Some(defn) =>
+              Some((defn.name, defn.ty))
+            // Rejected, or being visited and may be rejected yet
             case None if takesUnboxedArgs =>
-              visitDuplicate(origname, boxedArgtys)
-            case res =>
-              res
+              visitDuplicateTarget(origname, boxedArgtys)
+            // Recursive call from the duplicate being visited, its result
+            // type is not known yet
+            case None if dup.sig.isDuplicate =>
+              val retty = originalFunctionType(dup).ret
+              Some((dup, nir.Type.Function(argumentTypes(dup), retty)))
+            case None =>
+              None
           }
         } else {
           None
@@ -190,12 +205,56 @@ private[interflow] trait Visit { self: Interflow =>
               origdefn.pos
             )
           noOpt(origdefn)
-          setDone(name, baildefn)
+          setDone(name, forwarder(name, baildefn).getOrElse(baildefn))
           setDone(origname, baildefn)
           markDenylisted(name)
           markDenylisted(origname)
       }
     }
+
+  /** Defines the duplicate `name` as a call of `target`. Needed when it fails
+   *  to optimize, as it may be called already.
+   */
+  private def forwarder(
+      name: nir.Global.Member,
+      target: nir.Defn.Define
+  ): Option[nir.Defn.Define] = {
+    val argtys = argumentTypes(name)
+    val nir.Type.Function(targetArgtys, retty) = target.ty
+    def conforms = argtys.zip(targetArgtys).forall {
+      case (argty, targetArgty) => Sub.is(argty, targetArgty)
+    }
+    if (name == target.name || !conforms) None
+    else {
+      implicit val pos: nir.SourcePosition = target.pos
+      implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+      val fresh = nir.Fresh()
+      val params = argtys.map(nir.Val.Local(fresh(), _))
+      val result = nir.Val.Local(fresh(), retty)
+      val call = nir.Inst.Let(
+        result.id,
+        nir.Op.Call(
+          target.ty,
+          nir.Val.Global(target.name, nir.Type.Ptr),
+          params
+        ),
+        nir.Next.None
+      )
+      val exit = retty match {
+        case nir.Type.Nothing => nir.Inst.Unreachable(nir.Next.None)
+        case nir.Type.Unit    => nir.Inst.Ret(nir.Val.Unit)
+        case _                => nir.Inst.Ret(result)
+      }
+      Some(
+        nir.Defn.Define(
+          target.attrs,
+          name,
+          nir.Type.Function(argtys, retty),
+          Seq(nir.Inst.Label(fresh(), params), call, exit)
+        )
+      )
+    }
+  }
 
   def originalName(name: nir.Global.Member): nir.Global.Member = name match {
     case nir.Global.Member(owner, sig) if sig.isDuplicate =>
