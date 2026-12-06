@@ -179,6 +179,30 @@ class AtomicFieldUpdaterTests {
     }
   }
 
+  @Test def rejectsPrimitiveFieldForReferenceUpdater(): Unit = {
+    def target(field: String): String =
+      s"""|import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+          |final class Item
+          |class Target {
+          |  @volatile var reference: Item = null
+          |  @volatile var primitive: Int = 0
+          |  val updater = AtomicReferenceFieldUpdater.newUpdater(
+          |    classOf[Target], classOf[Item], "$field"
+          |  )
+          |}
+          |"""
+
+    compile(target("reference"))
+
+    val error = compilationError(target("primitive"))
+    assertTrue(
+      error,
+      error.startsWith(
+        "Atomic field updater type does not match field primitive"
+      )
+    )
+  }
+
   @Test def rejectsInaccessibleField(): Unit = {
     val error = compilationError(
       """|
