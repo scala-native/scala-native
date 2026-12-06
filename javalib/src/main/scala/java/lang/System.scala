@@ -524,7 +524,7 @@ private[java] object SystemProperties {
     def nonEmptyEnv(env: String) =
       Option(getenv(env)).map(_.trim()).filterNot(_.isEmpty())
     if (isWindows) {
-      nonEmptyEnv("USERNAME").orElse {
+      Option(getenv("USERNAME")).filterNot(_.isEmpty()).orElse {
         val bufSize = stackalloc[UInt]()
         !bufSize = 0.toUInt
         GetUserNameW(null, bufSize)

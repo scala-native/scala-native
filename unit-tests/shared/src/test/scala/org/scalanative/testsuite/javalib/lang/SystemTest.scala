@@ -158,8 +158,11 @@ class SystemTest {
       new java.io.File(tmpDir).isDirectory()
     )
     val tmpEnv = System.getenv("TMP")
-    if (tmpEnv != null && tmpEnv.nonEmpty && !tmpEnv.endsWith("\\"))
-      assertEquals(tmpEnv.toLowerCase() + "\\", tmpDir.toLowerCase())
+    if (tmpEnv != null && tmpEnv.nonEmpty) {
+      val resolved = Paths.get(tmpEnv).toAbsolutePath().normalize().toString()
+      val expected = if (resolved.endsWith("\\")) resolved else resolved + "\\"
+      assertEquals(expected.toLowerCase(), tmpDir.toLowerCase())
+    }
   }
 
   @Test def propertyUserHomeShouldBeSet(): Unit = {
