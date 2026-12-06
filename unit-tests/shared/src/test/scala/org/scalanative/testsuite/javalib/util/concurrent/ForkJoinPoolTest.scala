@@ -577,11 +577,12 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testInvokeAny6(): Unit = usingPoolCleaner(new ForkJoinPool(1)) {
     (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
   }
 
   /** invokeAll(null) throws NullPointerException
@@ -703,12 +704,13 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testTimedInvokeAny5(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val startTime = System.nanoTime()
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l, LONG_DELAY_MS, MILLISECONDS)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
 
