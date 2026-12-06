@@ -2359,7 +2359,11 @@ def format_value(value, name, depth, indent='', enclosing=()):
     '''The lines showing a value and `depth` levels of its children, one at a
     time. An object is not shown again inside of itself.'''
     shown = value.GetSummary() or value.GetValue() or ''
-    addr = object_address(value)
+    # Only a reference can lead back to an object it is in; a structure held
+    # by value starts where its first field does
+    sbtype = value.GetNonSyntheticValue().GetType()
+    by_reference = sbtype.IsPointerType() or sbtype.IsReferenceType()
+    addr = object_address(value) if by_reference else 0
     if addr and addr in enclosing:
         yield '%s%s = %s (shown above)' % (indent, name, shown)
         return

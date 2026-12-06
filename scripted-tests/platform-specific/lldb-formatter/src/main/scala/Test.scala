@@ -128,18 +128,23 @@ object Test {
   @noinline def safepoints(n: Int): Long = {
     val running = new AtomicBoolean(true)
     val allocated = new AtomicLong(0)
+    val started = new CountDownLatch(4)
     val threads = (0 until 4).map { i =>
       val thread = new Thread(
-        () =>
+        () => {
+          started.countDown()
           while (running.get()) {
             sink(new Array[Byte](1024 + i))
             allocated.incrementAndGet()
-          },
+          }
+        },
         s"allocator-$i"
       )
       thread.start()
       thread
     }
+    // The collector only stops the threads that are already running
+    started.await()
     var collections = n
     while (collections < 20) {
       System.gc()
