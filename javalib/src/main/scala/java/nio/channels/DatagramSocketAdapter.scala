@@ -6,7 +6,7 @@ import java.net._
 import java.nio.channels.spi.SelectorProvider
 import java.util.{ArrayList, Set => JSet}
 
-import scala.scalanative.nio.net.Net
+import scala.scalanative.nio.net.{Net, NetOptions}
 
 private[java] object DatagramSocketAdapters {
 
@@ -48,7 +48,7 @@ private[channels] final class DatagramSocketAdapter(
     channelRules: Boolean
 ) extends DatagramSocket(null: DatagramSocket)
     with Interruptible {
-  import DatagramSocketAdapter._
+  import SocketAdapters.{anyLocal, display}
 
   @volatile private var timeout = 0
   @volatile private var closedByInterrupt = false
@@ -70,12 +70,8 @@ private[channels] final class DatagramSocketAdapter(
     case _: ClosedByInterruptException if channelRules => e
     case _: AsynchronousCloseException if channelRules => e
     case _: ClosedChannelException                     => closedException()
-    case _: AlreadyBoundException      => new SocketException("Already bound")
-    case _: UnresolvedAddressException =>
-      new SocketException("Unresolved address")
-    case _: UnsupportedAddressTypeException =>
-      new IllegalArgumentException("Unsupported address type")
-    case _ => e
+    case r: RuntimeException => SocketAdapters.translate(r)
+    case _                   => e
   }
 
   /* State and option calls. */
@@ -123,9 +119,7 @@ private[channels] final class DatagramSocketAdapter(
   override def connect(address: InetAddress, port: Int): Unit = {
     if (address == null)
       throw new IllegalArgumentException("Address can't be null")
-    if (port < 0 || port > 65535)
-      throw new IllegalArgumentException(s"Port out of range: $port")
-    try connectTo(new InetSocketAddress(address, port))
+    try connectTo(new InetSocketAddress(address, Socket.checkPort(port)))
     catch { case e: SocketException => throw new UncheckedIOException(e) }
   }
 
@@ -175,8 +169,7 @@ private[channels] final class DatagramSocketAdapter(
     if (!ch.isOpen()) null
     else {
       val l = ch.boundAddress
-      if (l == null || l.getAddress.isAnyLocalAddress()) anyLocal
-      else l.getAddress
+      if (l == null) anyLocal() else display(l.getAddress)
     }
 
   override def getLocalPort(): Int =
@@ -205,7 +198,7 @@ private[channels] final class DatagramSocketAdapter(
         } else {
           val to = new InetSocketAddress(p.getAddress(), p.getPort())
           if (peer != null) {
-            if (!DatagramChannelImpl.sameEndpoint(Net.connectTarget(to), peer))
+            if (!InetSocketAddress.sameEndpoint(Net.connectTarget(to), peer))
               throw new IllegalArgumentException(
                 "Connected address and packet address differ"
               )
@@ -302,9 +295,7 @@ private[channels] final class DatagramSocketAdapter(
     get(StandardSocketOptions.IP_TOS).intValue()
 
   override def setOption[T](name: SocketOption[T], value: T): DatagramSocket = {
-    if (name == null) throw new NullPointerException()
-    if (!ch.supportedOptions().contains(name))
-      throw new UnsupportedOperationException(s"'$name' not supported")
+    NetOptions.checkSupported(name, ch.supportedOptions())
     ensureOpen()
     if (value == null)
       throw new IllegalArgumentException(s"Invalid value 'null' for $name")
@@ -313,9 +304,7 @@ private[channels] final class DatagramSocketAdapter(
   }
 
   override def getOption[T](name: SocketOption[T]): T = {
-    if (name == null) throw new NullPointerException()
-    if (!ch.supportedOptions().contains(name))
-      throw new UnsupportedOperationException(s"'$name' not supported")
+    NetOptions.checkSupported(name, ch.supportedOptions())
     get(name)
   }
 
@@ -398,9 +387,4 @@ private[channels] final class DatagramSocketAdapter(
 
   override def toString(): String =
     s"DatagramSocket[local=${getLocalSocketAddress()},remote=${ch.peerAddress}]"
-}
-
-private object DatagramSocketAdapter {
-  private lazy val anyLocal: InetAddress =
-    InetAddress.getByAddress("0.0.0.0", new Array[Byte](4))
 }

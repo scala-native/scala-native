@@ -34,7 +34,7 @@ class DatagramSocket private[java] (private[java] val delegate: DatagramSocket)
   def this(port: Int, laddr: InetAddress) =
     this(
       DatagramSocket.open(
-        new InetSocketAddress(laddr, DatagramSocket.checkPort(port)),
+        new InetSocketAddress(laddr, Socket.checkPort(port)),
         false
       )
     )
@@ -115,8 +115,7 @@ class DatagramSocket private[java] (private[java] val delegate: DatagramSocket)
   def leaveGroup(mcastaddr: SocketAddress, netIf: NetworkInterface): Unit =
     delegate.leaveGroup(mcastaddr, netIf)
 
-  override def toString(): String =
-    if (delegate != null) delegate.toString() else super.toString()
+  override def toString(): String = delegate.toString()
 }
 
 object DatagramSocket {
@@ -135,7 +134,7 @@ object DatagramSocket {
     val f = factory
     if (f != null) new ImplDatagramSocket(f.createDatagramSocketImpl())
     else if (isWindows)
-      new ImplDatagramSocket(AbstractPlainDatagramSocketImpl())
+      new ImplDatagramSocket(new WindowsPlainDatagramSocketImpl())
     else DatagramSocketAdapters.systemDefault()
   }
 
@@ -159,11 +158,6 @@ object DatagramSocket {
     d
   }
 
-  private[net] def checkPort(port: Int): Int =
-    if (port < 0 || port > 65535)
-      throw new IllegalArgumentException(s"Port out of range: $port")
-    else port
-
   private[net] def wildcard(port: Int): InetSocketAddress =
-    new InetSocketAddress(checkPort(port))
+    new InetSocketAddress(Socket.checkPort(port))
 }
