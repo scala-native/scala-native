@@ -63,6 +63,11 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   /** Whether the handler may run on the initiating thread (not for accept). */
   protected def directFromInitiator: Boolean = true
 
+  /** The operation was refused before it started: undo what its channel claimed
+   *  for it.
+   */
+  protected def rejected(): Unit = onDone()
+
   /** For a result that was taken although the future was cancelled. */
   protected def onLostResult(): Unit = ()
 
@@ -75,8 +80,15 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
       timeout: Long = 0L,
       unit: TimeUnit = TimeUnit.MILLISECONDS
   ): Unit = {
-    if (handler == null) throw new NullPointerException("handler")
-    group.checkNotTerminated()
+    try {
+      if (handler == null) throw new NullPointerException("handler")
+      if (timeout > 0 && unit == null) throw new NullPointerException("unit")
+      group.checkNotTerminated()
+    } catch {
+      case t: Throwable =>
+        rejected()
+        throw t
+    }
     this.handler = handler.asInstanceOf[CompletionHandler[V, Any]]
     this.attachment = attachment
     begin(timeout, unit)
@@ -96,7 +108,6 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
       deliver(null.asInstanceOf[V], new ClosedChannelException())
     } else {
       if (timeout > 0) {
-        if (unit == null) throw new NullPointerException("unit")
         timer = AsynchronousChannelGroupImpl.timer.schedule(
           (() => onTimeout()): Runnable,
           timeout,
