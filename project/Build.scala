@@ -863,6 +863,26 @@ object Build {
       testInterface,
       junitRuntime
     )
+    // javalib ships NIR only; let tests compile against its non-java.*
+    // internals (classes and TASTy only, NIR still comes from javalib).
+    // Unmanaged entries come last, so nativelib's stubs keep precedence.
+    .zippedSettings("javalib") { javalib =>
+      Test / unmanagedClasspath += Def.uncached {
+        val _ = (javalib / Compile / compile).value
+        val classes = (javalib / Compile / classDirectory).value
+        val jar = (Test / target).value / "javalib-internals.jar"
+        val files = (classes ** ("*.class" || "*.tasty"))
+          .pair(Path.relativeTo(classes))
+          .filterNot {
+            case (_, path) =>
+              path.replace('\\', '/').startsWith("java/")
+          }
+        IO.zip(files, jar, None)
+        Attributed.blank[xsbti.HashedVirtualFileRef](
+          fileConverter.value.toVirtualFile(jar.toPath)
+        )
+      }
+    }
 
   lazy val testsJVM =
     MultiScalaProject("tests", base = "unit-tests", platform = MultiScalaProject.JVM, nameSuffix = true)
