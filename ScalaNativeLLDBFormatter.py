@@ -877,7 +877,8 @@ class Runtime(object):
         obj = self.object(addr)
         if obj is None:
             return '0x%x' % addr
-        if depth > MAX_SUMMARY_DEPTH:
+        # Strings, boxes and the like are short at any depth
+        if depth > MAX_SUMMARY_DEPTH and not isinstance(obj.info.handler, LeafHandler):
             return obj.info.simple_name
         try:
             return obj.info.handler.summary(obj, depth)
