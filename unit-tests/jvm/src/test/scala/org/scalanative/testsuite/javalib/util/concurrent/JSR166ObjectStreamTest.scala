@@ -22,7 +22,7 @@ import java.io.{
 }
 import java.util.concurrent.atomic.{
   AtomicBoolean, AtomicInteger, AtomicIntegerArray, AtomicLong, AtomicLongArray,
-  AtomicReference, AtomicReferenceArray
+  AtomicReference, AtomicReferenceArray, DoubleAdder, LongAdder
 }
 import java.util.concurrent.locks.{
   AbstractQueuedLongSynchronizer, AbstractQueuedSynchronizer, ReentrantLock,
@@ -37,7 +37,8 @@ import java.util.concurrent.{
   TimeUnit
 }
 import java.util.{
-  ArrayDeque, Arrays, HashSet, NavigableSet, PriorityQueue, TreeMap, TreeSet
+  ArrayDeque, Arrays, HashSet, NavigableSet, PriorityQueue, TreeMap, TreeSet,
+  Vector
 }
 
 import org.junit.Assert._
@@ -737,6 +738,32 @@ class JSR166ObjectStreamTest {
     assertEquals(-22L, updated.get())
   }
 
+  // JSR-166 CVS: LongAdderTest.java r1.9, testSerialization.
+  @Test def longAdderSerialization(): Unit = {
+    val original = new LongAdder()
+    val initial = serialClone(original)
+    assertNotSame(original, initial)
+    original.add(-22L)
+    val updated = serialClone(original)
+    assertNotSame(initial, updated)
+    assertEquals(-22L, original.sum())
+    assertEquals(0L, initial.sum())
+    assertEquals(-22L, updated.sum())
+  }
+
+  // JSR-166 CVS: DoubleAdderTest.java r1.8, testSerialization.
+  @Test def doubleAdderSerialization(): Unit = {
+    val original = new DoubleAdder()
+    val initial = serialClone(original)
+    assertNotSame(original, initial)
+    original.add(-22.0)
+    val updated = serialClone(original)
+    // The CVS JUnit 3 overload compares boxed doubles.
+    assertEquals(Double.box(-22.0), Double.box(original.sum()))
+    assertEquals(Double.box(0.0), Double.box(initial.sum()))
+    assertEquals(Double.box(-22.0), Double.box(updated.sum()))
+  }
+
   // JSR-166 CVS: AtomicReferenceTest.java r1.31, testSerialization.
   @Test def atomicReferenceSerialization(): Unit = {
     val original = new AtomicReference[Item]()
@@ -1107,6 +1134,29 @@ class JSR166ObjectStreamTest {
     }
   }
 
+  // JSR-166 CVS: TreeMapTest.java r1.37, testSerialization.
+  @Test def treeMapSerialization(): Unit = {
+    val original = new TreeMap[Item, String]()
+    def put(key: Int, value: String): Unit = {
+      val _ = original.put(new Item(key), value)
+    }
+    assertTrue(original.isEmpty())
+    put(1, "A")
+    put(5, "E")
+    put(3, "C")
+    put(2, "B")
+    put(4, "D")
+    assertFalse(original.isEmpty())
+    assertEquals(5, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+  }
+
   // JSR-166 CVS: TreeSubMapTest.java r1.26, testSerialization.
   @Test def treeSubMapSerialization(): Unit = {
     val map = new TreeMap[Item, String]()
@@ -1158,6 +1208,30 @@ class JSR166ObjectStreamTest {
     assertEquals(original.toString, copy.toString)
     assertEquals(original, copy)
     assertEquals(copy, original)
+  }
+
+  // JSR-166 CVS: TreeSetTest.java r1.50, testSerialization.
+  @Test def treeSetSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new TreeSet[Item]()
+    assertTrue(original.isEmpty())
+    for (i <- (size - 1) to 0 by -2) assertTrue(original.add(new Item(i)))
+    for (i <- (size & 1) until size by 2) assertTrue(original.add(new Item(i)))
+    assertFalse(original.isEmpty())
+    assertEquals(size, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      val first = original.pollFirst()
+      val copyFirst = copy.pollFirst()
+      if (first ne copyFirst) assertEquals(first.value, copyFirst.value)
+    }
+    assertTrue(copy.isEmpty())
   }
 
   // JSR-166 CVS: TreeSubSetTest.java r1.40, testSerialization.
@@ -1216,5 +1290,30 @@ class JSR166ObjectStreamTest {
   // JSR-166 CVS: TimeUnitTest.java r1.37, testSerialization.
   @Test def timeUnitSerialization(): Unit = {
     for (unit <- TimeUnit.values()) assertSame(unit, serialClone(unit))
+  }
+
+  // JSR-166 CVS: VectorTest.java r1.13, testSerialization (Doug Lea and Martin Buchholz).
+  @Test def vectorSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new Vector[Item]()
+    assertTrue(original.isEmpty())
+    for (i <- 0 until size) assertTrue(original.add(new Item(i)))
+    assertFalse(original.isEmpty())
+    assertEquals(size, original.size())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertTrue(Arrays.equals(original.toArray(), copy.toArray()))
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      val first = original.remove(0)
+      val copyFirst = copy.remove(0)
+      if (first ne copyFirst) assertEquals(first.value, copyFirst.value)
+    }
+    assertTrue(copy.isEmpty())
   }
 }
