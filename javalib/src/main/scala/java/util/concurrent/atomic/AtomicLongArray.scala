@@ -572,7 +572,12 @@ class AtomicLongArray extends Serializable {
     !expected = expectedValue
     nativeArray
       .at(i)
-      .compareExchangeStrong(expected, newValue, memory_order_release)
+      .compareExchangeStrong(
+        expected,
+        newValue,
+        memory_order_release,
+        memory_order_relaxed
+      )
     !expected
   }
 
@@ -643,6 +648,11 @@ class AtomicLongArray extends Serializable {
   ): Boolean = {
     (nativeArray
       .at(i))
-      .compareExchangeWeak(expectedValue, newValue, memory_order_release)
+      .compareExchangeWeak(
+        expectedValue,
+        newValue,
+        memory_order_release,
+        memory_order_relaxed
+      )
   }
 }

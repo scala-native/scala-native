@@ -192,33 +192,35 @@ class PriorityBlockingQueue[E <: AnyRef] private (
         case _                                      => null
       },
       queue = {
-        var screen = true // true if must screen for nulls
-        val hasComparator = c match {
-          case s: SortedSet[_] =>
-            s.comparator() != null
-          case p: PriorityBlockingQueue[_] =>
-            screen = false
-            p.comparator() != null
-          case _ => false
-        }
-        var es = c.toArray()
+        val es = c.toArray()
         val n = es.length
-        if (c.getClass() != classOf[java.util.ArrayList[_]])
-          es = Arrays.copyOf(es, n)
-        if (screen && (n == 1 || hasComparator)) {
-          if (es.contains(null)) throw new NullPointerException()
-        }
-        PriorityBlockingQueue.ensureNonEmpty(es.asInstanceOf[Array[E]])
+        (if (c.getClass() == classOf[java.util.ArrayList[_]]) es
+         else Arrays.copyOf(es, n)).asInstanceOf[Array[E]]
       }
     )
 
-    this.curSize = this.queue.length
-    val heapify = c match {
-      case s: SortedSet[_]             => false
+    var heapify = true
+    val screen = c match {
+      case _: SortedSet[_] =>
+        heapify = false
+        true
       case p: PriorityBlockingQueue[_] =>
-        p.getClass() != classOf[PriorityBlockingQueue[_]]
+        heapify = p.getClass() != classOf[PriorityBlockingQueue[_]]
+        false
       case _ => true
     }
+    val es = this.queue
+    val n = es.length
+    // Screen using the same comparator captured before copying the elements.
+    if (screen && (n == 1 || (elemComparator ne null))) {
+      var i = 0
+      while (i < n) {
+        if (es(i) eq null) throw new NullPointerException()
+        i += 1
+      }
+    }
+    this.curSize = n
+    this.queue = PriorityBlockingQueue.ensureNonEmpty(es)
     if (heapify) this.heapify()
   }
 
@@ -261,7 +263,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
       val x = es(n).asInstanceOf[E]
       es(n) = null.asInstanceOf[E]
       if (n > 0) {
-        val cmp = comparator()
+        val cmp = elemComparator
         if (cmp == null)
           PriorityBlockingQueue.siftDownComparable(0, x, es, n)
         else
@@ -275,7 +277,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     val es = queue
     val n = curSize
     var i = (n >>> 1) - 1
-    val cmp = comparator()
+    val cmp = elemComparator
     if (cmp == null) while (i >= 0) {
       PriorityBlockingQueue.siftDownComparable(i, es(i).asInstanceOf[E], es, n)
       i -= 1
@@ -309,7 +311,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
       n >= cap
     }) tryGrow(es, cap)
     try {
-      val cmp = comparator()
+      val cmp = elemComparator
       if (cmp == null)
         PriorityBlockingQueue.siftUpComparable(n, e, es)
       else
@@ -373,12 +375,13 @@ class PriorityBlockingQueue[E <: AnyRef] private (
 
   override def remainingCapacity() = Integer.MAX_VALUE
   private def indexOf(o: Any): Int = {
-    if (o != null) {
+    val key = o.asInstanceOf[AnyRef]
+    if (key ne null) {
       val es = queue
       var i = 0
       val n = curSize
       while ({ i < n }) {
-        if (o == es(i)) return i
+        if (key.equals(es(i))) return i
         i += 1
       }
     }
@@ -393,7 +396,7 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     } else {
       val moved = es(n)
       es(n) = null.asInstanceOf[E]
-      val cmp = comparator()
+      val cmp = elemComparator
       if (cmp == null)
         PriorityBlockingQueue.siftDownComparable(i, moved, es, n)
       else

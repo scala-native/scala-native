@@ -429,6 +429,12 @@ object Settings {
   )
 
   lazy val testsExtCommonSettings = Def.settings(
+    Test / unmanagedSourceDirectories ++= {
+      val root = baseDirectory.value.getParentFile.getParentFile
+      if ((Global / javaVersion).value >= 11)
+        Seq(root / "shared/src/test/require-jdk11")
+      else Nil
+    },
     Test / testOptions ++= Seq(
       Tests.Argument(TestFrameworks.JUnit, "-a", "-s")
     )

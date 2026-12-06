@@ -92,13 +92,14 @@ class LongAccumulator(
    */
   def accumulate(x: scala.Long): Unit = {
     val cs: Array[Cell] = cells
-    var b: scala.Long = base
-    var r: scala.Long = function.applyAsLong(b, x)
     var m: scala.Int = -1
     var c: Cell = null
 
-    if (cs != null
-        || ((r != b) && !casBase(b, r))) {
+    if (cs != null || {
+          val b = base
+          val r = function.applyAsLong(b, x)
+          r != b && !casBase(b, r)
+        }) {
       val index = getProbe()
       var uncontended = true
       if (cs == null
@@ -106,9 +107,9 @@ class LongAccumulator(
           || ({ c = cs(index & m); c }) == null
           || {
             val v: scala.Long = c.value
-            r = function.applyAsLong(v, x)
-            uncontended = !((r == v) || c.cas(v, r))
-            uncontended
+            val r = function.applyAsLong(v, x)
+            uncontended = (r == v) || c.cas(v, r)
+            !uncontended
           })
 
         longAccumulate(x, function, uncontended, index)

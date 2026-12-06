@@ -266,8 +266,9 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
         if (timed && nanos <= 0L) return s
         q = new WaitNode
       } else if (!queued) {
-        q.next = waiters
-        queued = atomicWaiters.compareExchangeWeak(waiters, q)
+        val head = waiters
+        q.next = head
+        queued = atomicWaiters.compareExchangeWeak(head, q)
       } else if (timed) {
         var parkNanos = 0L
         if (startTime == 0L) { // first time
@@ -292,28 +293,27 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
   private def removeWaiter(node: WaitNode): Unit = {
     if (node != null) {
       node.thread = null
-      var break = false
-      while (!break) { // restart on removeWaiter race
+      var restart = true
+      while (restart) { // restart on removeWaiter race
+        restart = false
         var pred = null.asInstanceOf[WaitNode]
         var s = null.asInstanceOf[WaitNode]
         var q = waiters
-        while (q != null) {
-          var continue = false
+        while (q != null && !restart) {
           s = q.next
           if (q.thread != null) pred = q
           else if (pred != null) {
             pred.next = s
             if (pred.thread == null) { // check for race
-              continue = true
+              restart = true
             }
           } else if (!atomicWaiters.compareExchangeStrong(q, s)) {
-            continue = true
+            restart = true
           }
-          if (!continue) {
+          if (!restart) {
             q = s
           }
         }
-        break = true
       }
     }
   }

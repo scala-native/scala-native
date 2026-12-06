@@ -13,7 +13,10 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -120,6 +123,27 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) { assertEquals(ints(i), q.poll) }
   }
 
+  @Test def testEmptyCollectionConstructor(): Unit = {
+    val cmp = new PriorityBlockingQueueTest.MyReverseComparator
+    val sources = Array[Collection[Integer]](
+      new ArrayList[Integer](),
+      Collections.emptyList[Integer](),
+      new TreeSet[Integer](cmp),
+      new PriorityBlockingQueue[Integer](1, cmp)
+    )
+    for ((source, i) <- sources.zipWithIndex) {
+      val q = new PriorityBlockingQueue[Integer](source)
+      val reverse = i >= 2
+      assertSame(if (reverse) cmp else null, q.comparator())
+      checkEmpty(q)
+      assertTrue(q.offer(one))
+      assertTrue(q.offer(two))
+      assertSame(if (reverse) two else one, q.poll())
+      assertSame(if (reverse) one else two, q.poll())
+      checkEmpty(q)
+    }
+  }
+
   @Test def testConstructor7(): Unit = {
     val cmp: PriorityBlockingQueueTest.MyReverseComparator =
       new PriorityBlockingQueueTest.MyReverseComparator
@@ -129,6 +153,92 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) { ints(i) = Integer.valueOf(i) }
     q.addAll(Arrays.asList(ints: _*))
     for (i <- SIZE - 1 to 0 by -1) { assertEquals(ints(i), q.poll) }
+  }
+
+  @Test def testCopyConstructorReadsSourceComparatorOnce(): Unit = {
+    val cmp = new PriorityBlockingQueueTest.MyReverseComparator
+    val calls = new ArrayList[String]()
+    val sorted = new TreeSet[Integer](cmp) {
+      override def comparator(): Comparator[_ >: Integer] = {
+        calls.add("comparator")
+        super.comparator()
+      }
+
+      override def toArray(): Array[AnyRef] = {
+        calls.add("toArray")
+        super.toArray()
+      }
+    }
+    // This subclass advertises a comparator different from its own heap order.
+    val queue = new PriorityBlockingQueue[Integer](3) {
+      override def comparator(): Comparator[_ >: Integer] = {
+        calls.add("comparator")
+        cmp
+      }
+
+      override def toArray(): Array[AnyRef] = {
+        calls.add("toArray")
+        super.toArray()
+      }
+    }
+
+    for (source <- Array[Collection[Integer]](sorted, queue)) {
+      assertTrue(source.add(two))
+      assertTrue(source.add(three))
+      assertTrue(source.add(one))
+      calls.clear()
+
+      val copy = new PriorityBlockingQueue[Integer](source)
+      assertEquals(Arrays.asList("comparator", "toArray"), calls)
+      assertSame(cmp, copy.comparator())
+      assertSame(three, copy.remove())
+      assertSame(two, copy.remove())
+      assertSame(one, copy.remove())
+      assertTrue(copy.isEmpty())
+    }
+  }
+
+  @Test def testCopyConstructorRejectsNullFromSortedSet(): Unit = {
+    val cmp = Comparator.nullsLast[Integer](
+      new PriorityBlockingQueueTest.MyReverseComparator
+    )
+    val sorted = new TreeSet[Integer](cmp)
+    assertTrue(sorted.add(one))
+    assertTrue(sorted.add(null))
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        val _ = new PriorityBlockingQueue[Integer](sorted)
+      }
+    )
+  }
+
+  @Test def testHeapUsesConstructorComparator(): Unit = {
+    val cmp = new PriorityBlockingQueueTest.MyReverseComparator
+    var accessorReads = 0
+    val q = new PriorityBlockingQueue[Integer](5, cmp) {
+      override def comparator(): Comparator[_ >: Integer] = {
+        accessorReads += 1
+        super.comparator()
+      }
+    }
+
+    assertSame(cmp, q.comparator())
+    assertTrue(q.offer(one))
+    assertTrue(q.offer(five))
+    assertTrue(q.offer(three))
+    assertTrue(q.offer(two))
+    assertTrue(q.offer(four))
+
+    assertSame(five, q.peek())
+    assertTrue(q.remove(five))
+    assertTrue(q.removeIf((value: Integer) => value.intValue() == 2))
+    assertSame(four, q.poll())
+    assertSame(three, q.poll())
+    assertSame(one, q.poll())
+    assertNull(q.poll())
+
+    assertEquals("heap operations must not call comparator()", 1, accessorReads)
   }
 
   @Test def testEmpty(): Unit = {
@@ -307,7 +417,7 @@ class PriorityBlockingQueueTest extends JSR166Test {
       PriorityBlockingQueueTest.populatedQueue(SIZE)
     for (i <- 0 until SIZE) {
       val startTime: Long = System.nanoTime
-      assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+      assertEquals(Integer.valueOf(i), q.poll(LONG_DELAY_MS, MILLISECONDS))
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
     val startTime: Long = System.nanoTime
@@ -325,7 +435,7 @@ class PriorityBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          assertEquals(Integer.valueOf(i), q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
@@ -403,6 +513,35 @@ class PriorityBlockingQueueTest extends JSR166Test {
     }
   }
 
+  @Test def testLookupRejectsDifferentBoxedNumberType(): Unit = {
+    val q = new PriorityBlockingQueue[Integer]()
+    val stored = Integer.valueOf(7)
+    val query = java.lang.Long.valueOf(7L)
+    assertTrue(q.offer(stored))
+
+    val found = q.contains(query)
+    val removed = q.remove(query)
+    assertFalse(found)
+    assertFalse(removed)
+    assertEquals(1, q.size())
+    assertSame(stored, q.poll())
+    assertTrue(q.isEmpty())
+  }
+
+  @Test def testLookupAcceptsDistinctJavaEqualElement(): Unit = {
+    val q = new PriorityBlockingQueue[Item]()
+    val stored = new Item(7)
+    val query = new Item(7)
+    assertNotSame(stored, query)
+    assertTrue(query.equals(stored))
+    assertTrue(q.offer(stored))
+
+    assertTrue(q.contains(query))
+    assertSame(stored, q.peek())
+    assertTrue(q.remove(query))
+    assertTrue(q.isEmpty())
+  }
+
   @Test def testClear(): Unit = {
     val q =
       PriorityBlockingQueueTest.populatedQueue(SIZE)
@@ -422,7 +561,7 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) {
       assertTrue(q.containsAll(p))
       assertFalse(p.containsAll(q))
-      p.add(Integer.valueOf(i))
+      assertTrue(p.add(Integer.valueOf(i)))
     }
     assertTrue(p.containsAll(q))
   }
@@ -476,8 +615,11 @@ class PriorityBlockingQueueTest extends JSR166Test {
     assertTrue(q.isEmpty)
   }
 
-  @Ignore("Runtime limitation - issue #209")
-  @Test def testToArray1_BadArg(): Unit = {
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q =
       PriorityBlockingQueueTest.populatedQueue(SIZE)
     try {

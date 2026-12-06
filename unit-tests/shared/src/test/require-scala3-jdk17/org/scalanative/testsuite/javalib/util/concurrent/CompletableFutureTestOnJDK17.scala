@@ -1,6 +1,5 @@
 // scalafmt: { maxColumn = 120}
-// Compiled only on Scala 2.13 and Scala 3
-// Type inference under Scala 2.12 reports ~90 errors, mostly becouse Java types are not covariant (by-design)
+// Compiled only on Scala 3 with JDK 17 or later.
 // Revision 1.226, Committed 	Mar 22 2022
 
 /*
@@ -356,43 +355,9 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
       () => CompletableFuture.delayedExecutor(1L, null, exec),
       () => CompletableFuture.delayedExecutor(1L, null),
       () => f.orTimeout(1L, null),
-      () => f.completeOnTimeout(fortytwo, 1L, null),
-      () => CompletableFuture.failedFuture(null),
-      () => CompletableFuture.failedStage(null)
+      () => f.completeOnTimeout(fortytwo, 1L, null)
     )
     assertEquals(0, exec.count.get())
-  }
-
-  /** newIncompleteFuture returns an incomplete CompletableFuture
-   */
-  // jdk9
-  @Test def testNewIncompleteFuture(): Unit = {
-    for (v1 <- Array[Item](one, null)) {
-      val f = new CompletableFuture[Item]
-      val g = f.newIncompleteFuture[Item]
-      checkIncomplete(f)
-      checkIncomplete(g)
-      f.complete(v1)
-      checkCompletedNormally(f, v1)
-      checkIncomplete(g)
-      g.complete(v1)
-      checkCompletedNormally(g, v1)
-      assertSame(g.getClass(), classOf[CompletableFuture[_ <: AnyRef]])
-    }
-  }
-
-  /** completedStage returns a completed CompletionStage
-   */
-  @Test def testCompletedStage(): Unit = {
-    val x = new AtomicInteger(0)
-    val r = new AtomicReference[Throwable]
-    val f = CompletableFuture.completedStage(one: Item)
-    f.whenComplete((v: Item, e: Throwable) => {
-      if (e != null) r.set(e)
-      else x.set(v.value)
-    })
-    assertEquals(x.get(), 1)
-    assertNull(r.get())
   }
 
   /** defaultExecutor by default returns the commonPool if it supports more than one thread.
@@ -403,119 +368,6 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
     val c = ForkJoinPool.commonPool
     if (ForkJoinPool.getCommonPoolParallelism() > 1) assertSame(e, c)
     else assertNotSame(e, c)
-  }
-
-  /** failedFuture returns a CompletableFuture completed exceptionally with the given Exception
-   */
-  @Test def testFailedFuture(): Unit = {
-    val ex = new CFException
-    val f = CompletableFuture.failedFuture(ex)
-    checkCompletedExceptionally(f, ex)
-  }
-
-  /** copy returns a CompletableFuture that is completed normally, with the same value, when source is.
-   */
-  @Test def testCopy_normalCompletion(): Unit = {
-    for (createIncomplete <- Array[Boolean](true, false)) {
-      for (v1 <- Array[Item](one, null)) {
-        val f = new CompletableFuture[Item]
-        if (!createIncomplete) assertTrue(f.complete(v1))
-        val g = f.copy
-        if (createIncomplete) {
-          checkIncomplete(f)
-          checkIncomplete(g)
-          assertTrue(f.complete(v1))
-        }
-        checkCompletedNormally(f, v1)
-        checkCompletedNormally(g, v1)
-      }
-    }
-  }
-
-  /** copy returns a CompletableFuture that is completed exceptionally when source is.
-   */
-  @Test def testCopy_exceptionalCompletion(): Unit = {
-    for (createIncomplete <- Array[Boolean](true, false)) {
-      val ex = new CFException
-      val f = new CompletableFuture[Item]
-      if (!createIncomplete) f.completeExceptionally(ex)
-      val g = f.copy
-      if (createIncomplete) {
-        checkIncomplete(f)
-        checkIncomplete(g)
-        f.completeExceptionally(ex)
-      }
-      checkCompletedExceptionally(f, ex)
-      checkCompletedWithWrappedException(g, ex)
-    }
-  }
-
-  /** Completion of a copy does not complete its source.
-   */
-  @Test def testCopy_oneWayPropagation(): Unit = {
-    val f = new CompletableFuture[Item]
-    assertTrue(f.copy.complete(one))
-    assertTrue(f.copy.complete(null))
-    assertTrue(f.copy.cancel(true))
-    assertTrue(f.copy.cancel(false))
-    assertTrue(f.copy.completeExceptionally(new CFException))
-    checkIncomplete(f)
-  }
-
-  /** minimalCompletionStage returns a CompletableFuture that is completed normally, with the same value, when source
-   *  is.
-   */
-  @Test def testMinimalCompletionStage(): Unit = {
-    val f = new CompletableFuture[Item]
-    val g = f.minimalCompletionStage
-    val x = new AtomicInteger(0)
-    val r = new AtomicReference[Throwable]
-    checkIncomplete(f)
-    g.whenComplete((v: Item, e: Throwable) => {
-      if (e != null) r.set(e)
-      else x.set(v.value)
-
-    })
-    f.complete(one)
-    checkCompletedNormally[Item](f, one)
-    assertEquals(x.get(), 1)
-    assertNull(r.get())
-  }
-
-  /** minimalCompletionStage returns a CompletableFuture that is completed exceptionally when source is.
-   */
-  @Test def testMinimalCompletionStage2(): Unit = {
-    val f = new CompletableFuture[Item]
-    val g = f.minimalCompletionStage
-    val x = new AtomicInteger(0)
-    val r = new AtomicReference[Throwable]
-    g.whenComplete((v: Item, e: Throwable) => {
-      if (e != null) r.set(e)
-      else x.set(v.value)
-
-    })
-    checkIncomplete(f)
-    val ex = new CFException
-    f.completeExceptionally(ex)
-    checkCompletedExceptionally(f, ex)
-    assertEquals(x.get(), 0)
-    assertEquals(r.get().getCause(), ex)
-  }
-
-  /** failedStage returns a CompletionStage completed exceptionally with the given Exception
-   */
-  @Test def testFailedStage(): Unit = {
-    val ex = new CFException
-    val f = CompletableFuture.failedStage[Item](ex)
-    val x = new AtomicInteger(0)
-    val r = new AtomicReference[Throwable]
-    f.whenComplete((v: Item, e: Throwable) => {
-      if (e != null) r.set(e)
-      else x.set(v.value)
-
-    })
-    assertEquals(x.get(), 0)
-    assertEquals(r.get(), ex)
   }
 
   /** completeAsync completes with value of given supplier
@@ -686,111 +538,6 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
     checkCompletedNormally(f, v)
     checkIncomplete(g)
     assertTrue(g.cancel(true))
-  }
-
-  /** minimalStage.toCompletableFuture() returns a CompletableFuture that is completed normally, with the same value,
-   *  when source is.
-   */
-  @Test def testMinimalCompletionStage_toCompletableFuture_normalCompletion(): Unit = {
-    for (createIncomplete <- Array[Boolean](true, false)) {
-      for (v1 <- Array[Item](one, null)) {
-        val f = new CompletableFuture[Item]
-        val minimal = f.minimalCompletionStage
-        if (!createIncomplete) assertTrue(f.complete(v1))
-        val g = minimal.toCompletableFuture
-        if (createIncomplete) {
-          checkIncomplete(f)
-          checkIncomplete(g)
-          assertTrue(f.complete(v1))
-        }
-        checkCompletedNormally(f, v1)
-        checkCompletedNormally(g, v1)
-      }
-    }
-  }
-
-  /** minimalStage.toCompletableFuture() returns a CompletableFuture that is completed exceptionally when source is.
-   */
-  @Test def testMinimalCompletionStage_toCompletableFuture_exceptionalCompletion(): Unit = {
-    for (createIncomplete <- Array[Boolean](true, false)) {
-      val ex = new CFException
-      val f = new CompletableFuture[Item]
-      val minimal = f.minimalCompletionStage
-      if (!createIncomplete) f.completeExceptionally(ex)
-      val g = minimal.toCompletableFuture
-      if (createIncomplete) {
-        checkIncomplete(f)
-        checkIncomplete(g)
-        f.completeExceptionally(ex)
-      }
-      checkCompletedExceptionally(f, ex)
-      checkCompletedWithWrappedException(g, ex)
-    }
-  }
-
-  /** minimalStage.toCompletableFuture() gives mutable CompletableFuture
-   */
-  @Test def testMinimalCompletionStage_toCompletableFuture_mutable(): Unit = {
-    for (v1 <- Array[Item](one, null)) {
-      val f = new CompletableFuture[Item]
-      val minimal = f.minimalCompletionStage
-      val g = minimal.toCompletableFuture
-      assertTrue(g.complete(v1))
-      checkCompletedNormally(g, v1)
-      checkIncomplete(f)
-      checkIncomplete(minimal.toCompletableFuture)
-    }
-  }
-
-  /** minimalStage.toCompletableFuture().join() awaits completion
-   */
-  @throws[Exception]
-  @Test def testMinimalCompletionStage_toCompletableFutureJoin(): Unit = {
-    for (createIncomplete <- Array[Boolean](true, false)) {
-      for (v1 <- Array[Item](one, null)) {
-        val f = new CompletableFuture[Item]
-        if (!createIncomplete) assertTrue(f.complete(v1))
-        val minimal = f.minimalCompletionStage
-        if (createIncomplete) assertTrue(f.complete(v1))
-        assertEquals(v1, minimal.toCompletableFuture.join())
-        assertEquals(v1, minimal.toCompletableFuture.get())
-        checkCompletedNormally(minimal.toCompletableFuture, v1)
-      }
-    }
-  }
-
-  /** Completion of a toCompletableFuture copy of a minimal stage does not complete its source.
-   */
-  @Test def testMinimalCompletionStage_toCompletableFuture_oneWayPropagation(): Unit = {
-    val f = new CompletableFuture[Item]
-    val g = f.minimalCompletionStage
-    assertTrue(g.toCompletableFuture.complete(one))
-    assertTrue(g.toCompletableFuture.complete(null))
-    assertTrue(g.toCompletableFuture.cancel(true))
-    assertTrue(g.toCompletableFuture.cancel(false))
-    assertTrue(g.toCompletableFuture.completeExceptionally(new CFException))
-    checkIncomplete[Item](g.toCompletableFuture)
-    f.complete(one)
-    checkCompletedNormally[Item](g.toCompletableFuture, one)
-  }
-
-  /** joining a minimal stage "by hand" works
-   */
-  @Test def testMinimalCompletionStage_join_by_hand(): Unit = {
-    for (createIncomplete <- Array[Boolean](true, false)) {
-      for (v1 <- Array[Item](one, null)) {
-        val f = new CompletableFuture[Item]
-        val minimal = f.minimalCompletionStage
-        val g = new CompletableFuture[Item]
-        if (!createIncomplete) assertTrue(f.complete(v1))
-        minimal.thenAccept((x: Item) => g.complete(x))
-        if (createIncomplete) assertTrue(f.complete(v1))
-        g.join()
-        checkCompletedNormally(g, v1)
-        checkCompletedNormally(f, v1)
-        assertEquals(v1, join(minimal))
-      }
-    }
   }
 
   /** CompletableFuture is an additive monad - sort of.
@@ -1243,18 +990,38 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
    */
   @Test def testDefaultExceptionallyComposeAsyncExecutor_actionFailed(): Unit = {
     for (createIncomplete <- Array[Boolean](true, false)) {
-      val ex = new CFException
+      val sourceFailure = new CFException
       val f = new CompletableFuture[Item]
+      // Observe the callback itself, not just a scheduled continuation.
+      val inExecutor = new ThreadLocal[java.lang.Boolean]
+      val worker = new ThreadExecutor
+      val executor: Executor = task =>
+        worker.execute(() => {
+          inExecutor.set(java.lang.Boolean.TRUE)
+          try task.run()
+          finally inExecutor.remove()
+        })
       val r = new FailingExceptionalCompletableFutureFunction(
         ExecutionMode.EXECUTOR
-      )
+      ) {
+        override def apply(cause: Throwable): CompletableFuture[Item] = {
+          assertSame(
+            "fallback must run inside the supplied executor",
+            java.lang.Boolean.TRUE,
+            inExecutor.get()
+          )
+          assertSame("fallback must receive the source exception", sourceFailure, cause)
+          super.apply(cause)
+        }
+      }
       val d = new DelegatedCompletionStage[Item](f)
-      if (!createIncomplete) f.completeExceptionally(ex)
-      val g = d.exceptionallyComposeAsync(r, new ThreadExecutor)
-      if (createIncomplete) f.completeExceptionally(ex)
-      checkCompletedExceptionally(f, ex)
+      if (!createIncomplete) f.completeExceptionally(sourceFailure)
+      val g = d.exceptionallyComposeAsync(r, executor)
+      if (createIncomplete) f.completeExceptionally(sourceFailure)
+      checkCompletedExceptionally(f, sourceFailure)
       checkCompletedWithWrappedException(g.toCompletableFuture, r.ex)
       r.assertinvoked()
+      assertEquals(1, worker.count.get())
     }
   }
 }

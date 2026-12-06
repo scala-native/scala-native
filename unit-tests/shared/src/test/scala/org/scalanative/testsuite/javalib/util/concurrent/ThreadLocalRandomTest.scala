@@ -347,6 +347,38 @@ class ThreadLocalRandomTest extends JSR166Test {
     }
   }
 
+  /** Invoking sized ints, longs, and doubles with negative sizes throws
+   *  IllegalArgumentException
+   */
+  @Test def testBadStreamSize(): Unit = {
+    val r = ThreadLocalRandom.current()
+    assertEachThrows(
+      classOf[IllegalArgumentException],
+      () => r.ints(-1L),
+      () => r.ints(-1L, 2, 3),
+      () => r.longs(-1L),
+      () => r.longs(-1L, -1L, 1L),
+      () => r.doubles(-1L),
+      () => r.doubles(-1L, 0.5, 0.6)
+    )
+  }
+
+  /** Invoking bounded ints, longs, and doubles with illegal bounds throws
+   *  IllegalArgumentException
+   */
+  @Test def testBadStreamBounds(): Unit = {
+    val r = ThreadLocalRandom.current()
+    assertEachThrows(
+      classOf[IllegalArgumentException],
+      () => r.ints(2, 1),
+      () => r.ints(10L, 42, 42),
+      () => r.longs(-1L, -1L),
+      () => r.longs(10L, 1L, -2L),
+      () => r.doubles(0.0, 0.0),
+      () => r.doubles(10L, 0.5, 0.4)
+    )
+  }
+
   /** Different threads produce different pseudo-random sequences
    */
   @Test def testDifferentSequences()
@@ -355,26 +387,28 @@ class ThreadLocalRandomTest extends JSR166Test {
     val threadLocalRandom =
       new AtomicReference[ThreadLocalRandom]
     val rand = new AtomicLong
-    var firstRand = 0L
-    var firstThreadLocalRandom: ThreadLocalRandom = null
     val getRandomState = new CheckedRunnable() {
       override def realRun(): Unit = {
         val current = ThreadLocalRandom.current
         assertSame(current, ThreadLocalRandom.current)
-        // test bug: the following is not guaranteed and not true in JDK8
-        //                assertNotSame(current, threadLocalRandom.get());
         rand.set(current.nextLong)
         threadLocalRandom.set(current)
       }
     }
     val first = newStartedThread(getRandomState)
     awaitTermination(first)
-    firstRand = rand.get
-    firstThreadLocalRandom = threadLocalRandom.get
+    val firstRand = rand.get
+    val firstThreadLocalRandom = threadLocalRandom.get
+    assertNotNull(firstThreadLocalRandom)
+    // As in the upstream TCK, the JVM singleton is an opt-in implementation check.
+    val checkSingleton = executingInJVM &&
+      java.lang.Boolean.getBoolean("jsr166.testImplementationDetails")
     var i = 0
     while (i < ThreadLocalRandomTest.NCALLS) {
       val t = newStartedThread(getRandomState)
       awaitTermination(t)
+      if (checkSingleton)
+        assertSame(firstThreadLocalRandom, threadLocalRandom.get)
       if (firstRand != rand.get) return
       i += 1
     }
@@ -385,21 +419,19 @@ class ThreadLocalRandomTest extends JSR166Test {
    *  every byte
    */
   @Test def testNextBytes(): Unit = {
-    import scala.util.control.Breaks._
     val rnd = ThreadLocalRandom.current
     val n = rnd.nextInt(1, 20)
     val bytes = new Array[Byte](n)
-    breakable {
-      for (i <- 0 until n) {
-        var tries = ThreadLocalRandomTest.NCALLS
-        while ({ { tries -= 1; tries + 1 } > 0 }) {
-          val before = bytes(i)
-          rnd.nextBytes(bytes)
-          val after = bytes(i)
-          if (after * before < 0) break()
-        }
-        fail("not enough variation in random bytes")
+    for (i <- 0 until n) {
+      var tries = ThreadLocalRandomTest.NCALLS
+      var changedSign = false
+      while (tries > 0 && !changedSign) {
+        val before = bytes(i)
+        rnd.nextBytes(bytes)
+        changedSign = bytes(i) * before < 0
+        tries -= 1
       }
+      assertTrue("not enough variation in random bytes", changedSign)
     }
   }
 

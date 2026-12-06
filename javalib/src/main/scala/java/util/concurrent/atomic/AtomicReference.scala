@@ -148,7 +148,7 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
       if (weakCompareAndSetVolatile(prev, newNext)) prev
       else {
         val newPrev = get()
-        loop(newPrev, newNext, prev == newPrev)
+        loop(newPrev, newNext, prev eq newPrev)
       }
     }
     loop(get(), null.asInstanceOf[V], false)
@@ -175,7 +175,7 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
       if (weakCompareAndSetVolatile(prev, newNext)) newNext
       else {
         val newPrev = get()
-        loop(newPrev, newNext, prev == newPrev)
+        loop(newPrev, newNext, prev eq newPrev)
       }
     }
     loop(get(), null.asInstanceOf[V], false)
@@ -207,7 +207,7 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
       if (weakCompareAndSetVolatile(prev, newNext)) prev
       else {
         val newPrev = get()
-        loop(newPrev, newNext, prev == newPrev)
+        loop(newPrev, newNext, prev eq newPrev)
       }
     }
     loop(get(), null.asInstanceOf[V], false)
@@ -381,7 +381,8 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
       .compareExchangeStrong(
         expected.asInstanceOf[Ptr[V]],
         newValue,
-        memory_order_release
+        memory_order_release,
+        memory_order_relaxed
       )
     (!expected).asInstanceOf[V]
   }
@@ -447,7 +448,8 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
       .compareExchangeWeak(
         expected.asInstanceOf[Ptr[V]],
         newValue,
-        memory_order_release
+        memory_order_release,
+        memory_order_relaxed
       )
   }
 }

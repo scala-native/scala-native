@@ -271,7 +271,12 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
   ): Boolean = {
     val expected = stackalloc[Byte]()
     !expected = expectedValue.toByte
-    valueRef.compareExchangeStrong(expected, newValue, memory_order_release)
+    valueRef.compareExchangeStrong(
+      expected,
+      newValue,
+      memory_order_release,
+      memory_order_relaxed
+    )
     !expected
   }
 
@@ -327,5 +332,10 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean =
-    valueRef.compareExchangeWeak(expectedValue, newValue, memory_order_release)
+    valueRef.compareExchangeWeak(
+      expectedValue,
+      newValue,
+      memory_order_release,
+      memory_order_relaxed
+    )
 }

@@ -11,6 +11,8 @@ import java.util
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
@@ -422,8 +424,9 @@ class LinkedBlockingQueueTest extends JSR166Test {
     val q: LinkedBlockingQueue[Integer] =
       LinkedBlockingQueueTest.populatedQueue(SIZE)
     for (i <- 0 until SIZE) {
+      val expected: AnyRef = Integer.valueOf(i)
       val startTime: Long = System.nanoTime
-      assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+      assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
     val startTime: Long = System.nanoTime
@@ -443,7 +446,8 @@ class LinkedBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          val expected: AnyRef = Integer.valueOf(i)
+          assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
@@ -539,6 +543,42 @@ class LinkedBlockingQueueTest extends JSR166Test {
     }
   }
 
+  /** Equal numeric values in different Java box classes are not equal elements.
+   */
+  @Test def testContainsAndRemoveUseJavaEquality(): Unit = {
+    val q = new LinkedBlockingQueue[AnyRef](1)
+    val element = java.lang.Integer.valueOf(7)
+    val differentBox = java.lang.Long.valueOf(7L)
+    assertTrue(q.offer(element))
+
+    val contained = q.contains(differentBox)
+    val removed = q.remove(differentBox)
+    assertFalse(contained)
+    assertFalse(removed)
+    assertEquals(0, q.remainingCapacity())
+    assertSame(element, q.poll())
+  }
+
+  @Test def testContainsAndRemoveEqualButDistinctElements(): Unit = {
+    val q = new LinkedBlockingQueue[Item](2)
+    val kept = new Item(9)
+    val stored = new Item(7)
+    val probe = new Item(7)
+    assertNotSame(stored, probe)
+    assertEquals(stored, probe)
+
+    assertTrue(q.offer(kept))
+    assertTrue(q.offer(stored))
+    assertTrue(q.contains(probe))
+    assertEquals(0, q.remainingCapacity())
+
+    assertTrue(q.remove(probe))
+    assertEquals(1, q.remainingCapacity())
+    assertSame(kept, q.poll())
+    assertNull(q.poll())
+    assertEquals(2, q.remainingCapacity())
+  }
+
   /** clear removes all elements
    */
   @Test def testClear(): Unit = {
@@ -562,7 +602,7 @@ class LinkedBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) {
       assertTrue(q.containsAll(p))
       assertFalse(p.containsAll(q))
-      p.add(Integer.valueOf(i))
+      assertTrue(p.add(Integer.valueOf(i)))
     }
     assertTrue(p.containsAll(q))
   }
@@ -813,6 +853,99 @@ class LinkedBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) { assertEquals(l.get(i), Integer.valueOf(i)) }
     t.join()
     assertTrue(q.size + l.size >= SIZE)
+  }
+
+  /** Unlike testDrainToWithActivePut, this observes a parked put before freeing
+   *  capacity via the bounded overload of drainTo.
+   */
+  @Test def testDrainToReleasesWaitingPut(): Unit = {
+    val deadline = System.nanoTime() + MILLISECONDS.toNanos(LONG_DELAY_MS)
+    val cancelled = new Object()
+    // null -> running putter or cancelled; no registration after cancellation.
+    val producerSlot = new AtomicReference[AnyRef]()
+    val driverPassed = new AtomicBoolean()
+
+    def awaitUntil(reached: => Boolean): Boolean = {
+      var done = reached
+      while (!done && deadline - System.nanoTime() > 0L) {
+        Thread.sleep(1L)
+        done = reached
+      }
+      done
+    }
+
+    // Keep all queue operations off the test thread, including drainTo itself.
+    val driver = newStartedThread(new CheckedRunnable() {
+      override def realRun(): Unit = {
+        val q = new LinkedBlockingQueue[AnyRef](1)
+        val oldElement = new Object()
+        val newElement = new Object()
+        assertTrue(q.offer(oldElement))
+        val putter = newStartedThread(new CheckedRunnable() {
+          override def realRun(): Unit = {
+            // Register from inside run so rescue only targets a started thread.
+            if (producerSlot.compareAndSet(null, Thread.currentThread())) {
+              try q.put(newElement)
+              catch {
+                case _: InterruptedException
+                    if producerSlot.get() eq cancelled =>
+                  ()
+              }
+            }
+          }
+        })
+
+        assertTrue(
+          "put did not wait on the full queue",
+          awaitUntil {
+            val state = putter.getState()
+            assertFalse(
+              "putter exited before drainTo freed space",
+              state == Thread.State.TERMINATED
+            )
+            // offer has released its lock. This is the only producer and,
+            // before the drain, its only blocking operation is awaiting space.
+            (producerSlot.get() eq putter) &&
+              state == Thread.State.WAITING &&
+              LockSupport.getBlocker(putter) != null
+          }
+        )
+
+        val target = new ArrayList[AnyRef]()
+        assertEquals(1, q.drainTo(target, 1))
+        assertEquals(1, target.size())
+        assertSame(oldElement, target.get(0))
+        assertTrue(
+          "draining did not complete the blocked put",
+          awaitUntil(putter.getState() == Thread.State.TERMINATED)
+        )
+        assertEquals(1, q.size())
+        assertSame(newElement, q.poll())
+        assertTrue(q.isEmpty())
+        driverPassed.set(true)
+      }
+    })
+
+    try {
+      assertTrue(
+        "drain driver did not terminate",
+        awaitUntil(driver.getState() == Thread.State.TERMINATED)
+      )
+    } finally {
+      if (!driverPassed.get()) {
+        // A timeout or a CheckedRunnable failure has already failed the test.
+        // Never join or interrupt a stuck worker on the test thread itself.
+        producerSlot.getAndSet(cancelled) match {
+          case putter: Thread =>
+            val rescue = new Thread(() => {
+              if (putter.isAlive()) putter.interrupt()
+            })
+            rescue.setDaemon(true)
+            rescue.start()
+          case _ => ()
+        }
+      }
+    }
   }
 
   /** drainTo(c, n) empties first min(n, size) elements of queue into c

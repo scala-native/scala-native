@@ -6,6 +6,7 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
+import java.security.{PrivilegedAction, PrivilegedExceptionAction}
 import java.util._
 import java.util.concurrent.TimeUnit._
 import java.util.concurrent._
@@ -370,7 +371,7 @@ class ForkJoinPoolTest extends JSR166Test {
   @Test def testSubmitCallable(): Unit = usingPoolCleaner(new ForkJoinPool(1)) {
     (e: ExecutorService) =>
       val future = e.submit(new StringTask())
-      assertEquals(TEST_STRING, future.get())
+      assertSame(TEST_STRING, future.get())
       assertTrue(future.isDone())
       assertFalse(future.isCancelled())
   }
@@ -390,15 +391,47 @@ class ForkJoinPoolTest extends JSR166Test {
   @Test def testSubmitRunnable2(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
       val future = e.submit(new NoOpRunnable(), TEST_STRING)
-      assertEquals(TEST_STRING, future.get())
+      assertSame(TEST_STRING, future.get())
       assertTrue(future.isDone())
       assertFalse(future.isCancelled())
     }
 
-  // tests not making sense in Scala Native due to java.lang.security.PrivilagedAction
-  // @Test def testSubmitPrivilegedAction(): Unit = ()
-  // @Test def testSubmitPrivilegedExceptionAction(): Unit = ()
-  // @Test def testSubmitFailedPrivilegedExceptionAction(): Unit = ()
+  // Port the default CVS TCK path without the optional SecurityManager checks.
+
+  /** A submitted privileged action runs to completion
+   */
+  @Test def testSubmitPrivilegedAction(): Unit = {
+    val action: PrivilegedAction[AnyRef] = () => TEST_STRING
+    val callable = Executors.callable(action)
+    usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val future = e.submit(callable)
+      assertSame(TEST_STRING, future.get().asInstanceOf[AnyRef])
+    }
+  }
+
+  /** A submitted privileged exception action runs to completion
+   */
+  @Test def testSubmitPrivilegedExceptionAction(): Unit = {
+    val action: PrivilegedExceptionAction[AnyRef] = () => TEST_STRING
+    val callable = Executors.callable(action)
+    usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val future = e.submit(callable)
+      assertSame(TEST_STRING, future.get().asInstanceOf[AnyRef])
+    }
+  }
+
+  /** A submitted failed privileged exception action reports exception
+   */
+  @Test def testSubmitFailedPrivilegedExceptionAction(): Unit = {
+    val action: PrivilegedExceptionAction[AnyRef] = () =>
+      throw new IndexOutOfBoundsException()
+    val callable = Executors.callable(action)
+    usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val future = e.submit(callable)
+      val failure = assertThrows(classOf[ExecutionException], future.get())
+      assertTrue(failure.getCause().isInstanceOf[IndexOutOfBoundsException])
+    }
+  }
 
   @Test def testExecuteNullRunnable(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
@@ -503,6 +536,64 @@ class ForkJoinPoolTest extends JSR166Test {
     }
   }
 
+  private def checkInvokeAnyCancelsOnNullTask(timed: Boolean): Unit =
+    usingPoolCleaner(new ForkJoinPool(2)) { (e: ExecutorService) =>
+      val started = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val interrupted = new CountDownLatch(1)
+      val first = new Callable[String] {
+        override def call(): String = {
+          started.countDown()
+          try {
+            // A successful watchdog result also bounds the untimed call if it
+            // regresses and never tries to submit the second task.
+            if (release.await(LONGER_DELAY_MS, MILLISECONDS)) TEST_STRING
+            else "test release deadline expired"
+          } catch {
+            case ex: InterruptedException =>
+              interrupted.countDown()
+              throw ex
+          }
+        }
+      }
+      val tasks = new AbstractCollection[Callable[String]] {
+        override def size(): Int = 2
+        override def iterator(): Iterator[Callable[String]] =
+          new Iterator[Callable[String]] {
+            private var index = 0
+
+            override def hasNext(): Boolean = index < 2
+
+            override def next(): Callable[String] = {
+              if (!hasNext()) throw new NoSuchElementException()
+              index += 1
+              if (index == 1) first
+              else {
+                await(started)
+                null
+              }
+            }
+          }
+      }
+      try {
+        assertThrows(
+          classOf[NullPointerException], {
+            if (timed) e.invokeAny(tasks, LONG_DELAY_MS, MILLISECONDS)
+            else e.invokeAny(tasks)
+          }
+        )
+        await(interrupted)
+      } finally {
+        release.countDown()
+      }
+    }
+
+  @Test def testInvokeAnyCancelsOnNullTask(): Unit =
+    checkInvokeAnyCancelsOnNullTask(timed = false)
+
+  @Test def testTimedInvokeAnyCancelsOnNullTask(): Unit =
+    checkInvokeAnyCancelsOnNullTask(timed = true)
+
   @Test def testInvokeAny5(): Unit = {
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
       val l = new ArrayList[Callable[String]]()
@@ -519,11 +610,12 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testInvokeAny6(): Unit = usingPoolCleaner(new ForkJoinPool(1)) {
     (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
   }
 
   /** invokeAll(null) throws NullPointerException
@@ -570,12 +662,13 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testInvokeAll5(): Unit = usingPoolCleaner(new ForkJoinPool(1)) {
     (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val futures = e.invokeAll(l)
       assertEquals(2, futures.size())
-      futures.forEach(f => assertEquals(TEST_STRING, f.get()))
+      futures.forEach(f => assertSame(expected, f.get()))
   }
 
   /** timed invokeAny(null) throws NullPointerException
@@ -645,12 +738,13 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testTimedInvokeAny5(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val startTime = System.nanoTime()
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l, LONG_DELAY_MS, MILLISECONDS)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
 
@@ -718,12 +812,13 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testTimedInvokeAll5(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val futures = e.invokeAll(l, LONG_DELAY_MS, MILLISECONDS)
       assertEquals(2, futures.size())
-      futures.forEach(f => assertEquals(TEST_STRING, f.get()))
+      futures.forEach(f => assertSame(expected, f.get()))
     }
 
 }

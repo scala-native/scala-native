@@ -1040,8 +1040,10 @@ class ArrayDequeJSR166Test {
   def mustNotContain(d: ArrayDeque[Integer], t: Int) =
     assertFalse(d.contains(t))
   def itemFor(x: Int): Int = x
-  def assertIteratorExhausted[T](it: Iterator[T]) =
+  def assertIteratorExhausted[T](it: Iterator[T]): Unit = {
     assertThrows(classOf[NoSuchElementException], it.next())
+    assertFalse(it.hasNext())
+  }
   val defaultItems = Array.tabulate(SIZE)(i => i)
 
   /** Returns a new deque of given size containing consecutive Items 0 ... n -

@@ -13,7 +13,7 @@ import java.util.concurrent.atomic._
 import java.util.function._
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Test
 
 import JSR166Test._
 
@@ -28,9 +28,12 @@ object CountedCompleterTest {
     null,
     true
   )
-  final class FJException() extends RuntimeException {}
+  // As in the CVS fixture, do not offer ForkJoinTask a constructor it can
+  // use to recreate the exception across workers.
+  final class FJException(message: String) extends RuntimeException(message)
 }
 class CountedCompleterTest extends JSR166Test {
+  import ForkJoinTask8Test.withOrdinaryCaller
   private def testInvokeOnPool(pool: ForkJoinPool, a: ForkJoinTask[_]): Unit =
     usingPoolCleaner(pool) { pool =>
       assertFalse(a.isDone)
@@ -185,12 +188,13 @@ class CountedCompleterTest extends JSR166Test {
       case fail: Throwable =>
         threadUnexpectedException(fail)
     }
-    try {
-      a.invoke
-      shouldThrow()
+    val thrown = try {
+      val _ = a.invoke()
+      null
     } catch {
-      case success: Throwable => t.getClass == success.getClass
+      case cause: Throwable => cause
     }
+    assertSame(t, thrown)
   }
 
   abstract class CheckedCC(p: CountedCompleter[Any], n: Int)
@@ -299,9 +303,9 @@ class CountedCompleterTest extends JSR166Test {
    */
   @Test def testCompleteExceptionally(): Unit = {
     new NoopCC()
-      .checkCompletesExceptionally(new CountedCompleterTest.FJException)
+      .checkCompletesExceptionally(new CountedCompleterTest.FJException(null))
     new NoopCC(new NoopCC)
-      .checkCompletesExceptionally(new CountedCompleterTest.FJException)
+      .checkCompletesExceptionally(new CountedCompleterTest.FJException(null))
   }
 
   /** completeExceptionally(null) surprisingly has the same effect as
@@ -570,7 +574,7 @@ class CountedCompleterTest extends JSR166Test {
       extends FailingCCF(parent, n) {
     override final def onCompletion(caller: CountedCompleter[_]): Unit = {
       super.onCompletion(caller)
-      completeExceptionally(new CountedCompleterTest.FJException)
+      completeExceptionally(new CountedCompleterTest.FJException(null))
     }
   }
 
@@ -934,10 +938,7 @@ class CountedCompleterTest extends JSR166Test {
 
   /** getPool of non-FJ task returns null
    */
-  @Ignore(
-    "Test-infrastructure limitation, all tests are executed in ForkJoinPool due to usage of Future in RPCCore"
-  )
-  @Test def testGetPool2(): Unit = {
+  @Test def testGetPool2(): Unit = withOrdinaryCaller {
     import ForkJoinTask._
     val a = new CheckedRecursiveAction() {
       override protected def realCompute(): Unit = { assertNull(getPool) }
@@ -959,10 +960,7 @@ class CountedCompleterTest extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Ignore(
-    "Test-infrastructure limitation, all tests are executed in ForkJoinPool due to usage of Future in RPCCore"
-  )
-  @Test def testInForkJoinPool2(): Unit = {
+  @Test def testInForkJoinPool2(): Unit = withOrdinaryCaller {
     import ForkJoinTask._
     val a = new CheckedRecursiveAction() {
       override protected def realCompute(): Unit = {
@@ -993,7 +991,7 @@ class CountedCompleterTest extends JSR166Test {
       override protected def realCompute(): Unit = {
         val n = new LCCF(8)
         val f = new LCCF(n, 8)
-        val ex = new CountedCompleterTest.FJException
+        val ex = new CountedCompleterTest.FJException(null)
         f.completeExceptionally(ex)
         f.checkCompletedExceptionally(ex)
         n.checkCompletedExceptionally(ex)
@@ -1658,7 +1656,7 @@ class CountedCompleterTest extends JSR166Test {
       override protected def realCompute(): Unit = {
         val n = new LCCF(8)
         val f = new LCCF(n, 8)
-        val ex = new CountedCompleterTest.FJException
+        val ex = new CountedCompleterTest.FJException(null)
         f.completeExceptionally(ex)
         f.checkCompletedExceptionally(ex)
         n.checkCompletedExceptionally(ex)

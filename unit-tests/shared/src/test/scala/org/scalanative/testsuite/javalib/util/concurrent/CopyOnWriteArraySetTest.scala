@@ -9,11 +9,15 @@ package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.{
-  ArrayList, Arrays, Collection, Iterator, NoSuchElementException, Set
+  ArrayList, Arrays, Collection, Iterator, NoSuchElementException, Set,
+  Spliterator
 }
 
 import org.junit.Assert._
-import org.junit._
+import org.junit.Assume.assumeFalse
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform
 
 object CopyOnWriteArraySetTest extends ConcurrentSkipListItems {
   import JSR166Test.{mustAdd, mustEqual}
@@ -278,6 +282,52 @@ class CopyOnWriteArraySetTest extends JSR166Test {
     mustEqual(1, full.size())
   }
 
+  @Test def testRetainAllPreservesSnapshots(): Unit = {
+    val first = new Item(3)
+    val removed = new Item(1)
+    val last = new Item(2)
+    val equalFirst = new Item(3)
+    val equalLast = new Item(2)
+    assertEquals(first, equalFirst)
+    assertEquals(last, equalLast)
+    assertNotSame(first, equalFirst)
+    assertNotSame(last, equalLast)
+
+    val set = new CopyOnWriteArraySet[Item]()
+    assertTrue(set.add(first))
+    assertTrue(set.add(removed))
+    assertTrue(set.add(last))
+    val oldIterator = set.iterator()
+    val oldSpliterator = set.spliterator()
+    val keep = Arrays.asList(equalLast, equalFirst)
+
+    assertTrue(set.retainAll(keep))
+    assertEquals(2, set.size())
+    assertFalse(set.retainAll(keep))
+    val currentIterator = set.iterator()
+    assertSame(first, currentIterator.next())
+    assertSame(last, currentIterator.next())
+    assertIteratorExhausted(currentIterator)
+
+    assertSame(first, oldIterator.next())
+    assertSame(removed, oldIterator.next())
+    assertSame(last, oldIterator.next())
+    assertIteratorExhausted(oldIterator)
+
+    assertTrue(
+      oldSpliterator.hasCharacteristics(
+        Spliterator.IMMUTABLE | Spliterator.DISTINCT | Spliterator.SIZED |
+          Spliterator.SUBSIZED
+      )
+    )
+    val snapshot = new ArrayList[Item]()
+    oldSpliterator.forEachRemaining((item: Item) => { snapshot.add(item); () })
+    assertEquals(3, snapshot.size())
+    assertSame(first, snapshot.get(0))
+    assertSame(removed, snapshot.get(1))
+    assertSame(last, snapshot.get(2))
+  }
+
   /** remove removes an element
    */
   @Test def testRemove(): Unit = {
@@ -382,8 +432,11 @@ class CopyOnWriteArraySetTest extends JSR166Test {
   /** toArray throws an ArrayStoreException when the given array can not store
    *  the objects inside the set
    */
-  @Ignore("No array object exact element type information in SN runtime")
   @Test def testToArray_ArrayStoreException(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val c = new CopyOnWriteArraySet[Item]()
     c.add(one)
     c.add(two)

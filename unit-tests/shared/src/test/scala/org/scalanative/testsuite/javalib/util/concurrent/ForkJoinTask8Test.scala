@@ -9,17 +9,49 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicReference
 
 import scala.util.control.Breaks._
 
 import org.junit.Assert._
 import org.junit._
 
-import scala.scalanative.junit.utils.AssumesHelper
-
 import JSR166Test._
 
 object ForkJoinTask8Test {
+  // The Native test runner may be a fork/join worker. Invoke the real task
+  // from a plain platform thread so its caller is independent of the runner.
+  private[concurrent] def withOrdinaryCaller(body: => Unit): Unit = {
+    val outcome = new AtomicReference[Either[Throwable, Unit]]()
+    val thread = new Thread(() =>
+      try {
+        body
+        outcome.set(Right(()))
+      } catch { case failure: Throwable => outcome.set(Left(failure)) }
+    )
+    thread.setDaemon(true)
+    thread.start()
+
+    // A timed join can first block on the caller's monitor on Native.
+    // Observe the daemon's state without joining or interrupting it.
+    val runner = Thread.currentThread()
+    val end = System.nanoTime() + MILLISECONDS.toNanos(LONG_DELAY_MS)
+    def beforeEnd: Boolean = end - System.nanoTime() > 0L
+    while (thread.isAlive() && !runner.isInterrupted() && beforeEnd) {
+      Thread.`yield`()
+    }
+    if (Thread.interrupted()) throw new InterruptedException()
+
+    // The target may have exited since the loop last saw it alive.
+    val alive = thread.isAlive()
+    outcome.get() match {
+      case Left(error) => throw error
+      case result      =>
+        assertFalse("ordinary caller did not terminate", alive)
+        assertNotNull("ordinary caller did not run", result)
+    }
+  }
+
   /*
    * Testing notes: This differs from ForkJoinTaskTest mainly by
    * defining a version of BinaryAsyncAction that uses JDK8 task
@@ -587,7 +619,7 @@ class ForkJoinTask8Test extends JSR166Test {
     testAbnormalForkGet(mainPool)
   }
   @Test def testAbnormalForkGet_Singleton(): Unit = {
-    testAbnormalForkJoin(singletonPool)
+    testAbnormalForkGet(singletonPool)
   }
   def testAbnormalForkGet(pool: ForkJoinPool): Unit = {
     val a = new CheckedRecursiveAction() {
@@ -673,8 +705,7 @@ class ForkJoinTask8Test extends JSR166Test {
 
   /** getPool of non-FJ task returns null
    */
-  @Test def testGetPool2(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testGetPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertNull(getPool) }
     }
@@ -698,8 +729,7 @@ class ForkJoinTask8Test extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Test def testInForkJoinPool2(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testInForkJoinPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertFalse(inForkJoinPool) }
     }

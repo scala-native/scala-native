@@ -26,6 +26,18 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
+object PhaserTest {
+  private final class GroupPhaser(parent: Phaser, val group: Int)
+      extends Phaser(parent, 1) {
+    override def equals(other: Any): Boolean = other match {
+      case that: GroupPhaser => group == that.group
+      case _                 => false
+    }
+
+    override def hashCode(): Int = group
+  }
+}
+
 class PhaserTest extends JSR166Test {
   import JSR166Test._
 
@@ -238,6 +250,24 @@ class PhaserTest extends JSR166Test {
     assertTerminated(child2, 1)
   }
 
+  @Test def testBulkRegisterEmptySubPhaserAtHighPhase(): Unit = {
+    val root = new Phaser(1)
+    val phase = 65536
+    var i = 0
+    while (i < phase) {
+      root.arrive()
+      i += 1
+    }
+    assertEquals(phase, root.getPhase())
+
+    val child = new Phaser(root, 0)
+    assertEquals(phase, child.bulkRegister(2))
+    // Read registered parties before any call that reconciles the child state.
+    assertEquals(2, child.getRegisteredParties())
+    assertEquals(2, child.getUnarrivedParties())
+    assertEquals(2, root.getRegisteredParties())
+  }
+
   /** Invoking bulkRegister with a negative parameter throws an
    *  IllegalArgumentException
    */
@@ -292,6 +322,20 @@ class PhaserTest extends JSR166Test {
         )
       }
     }
+  }
+
+  @Test def testValueEqualChildPropagatesArrival(): Unit = {
+    val root = new PhaserTest.GroupPhaser(null, 7)
+    val child = new PhaserTest.GroupPhaser(root, 7)
+    assertNotSame(root, child)
+    assertEquals(root, child)
+    assertEquals(child, root)
+
+    assertEquals(2, root.getUnarrivedParties())
+    assertEquals(0, child.arrive())
+    assertEquals(1, root.getUnarrivedParties())
+    assertEquals(0, root.arrive())
+    assertEquals(1, root.getPhase())
   }
 
   /** arrive() on a registered phaser increments phase.
@@ -762,6 +806,17 @@ class PhaserTest extends JSR166Test {
     })
   }
 
+  @Test def testChildUnarrivedPartiesAfterParentAdvance(): Unit = {
+    val root = new Phaser(1)
+    val child = new Phaser(root, 1)
+    assertEquals(2, root.getRegisteredParties())
+    assertEquals(0, child.arrive())
+    assertEquals(0, root.arrive())
+    assertEquals(1, root.getPhase())
+    // The first read must return the child state reconciled to phase 1.
+    assertEquals(1, child.getUnarrivedParties())
+  }
+
   /** awaitAdvance returns when the phaser is externally terminated
    */
   @Test def testAwaitAdvance6(): Unit = {
@@ -790,6 +845,28 @@ class PhaserTest extends JSR166Test {
     threads.forEach(awaitTermination(_))
 
     assertEquals(3, phaser.getRegisteredParties())
+  }
+
+  @Test def testForceTerminationFromDescendant(): Unit = {
+    val root = new Phaser(1)
+    // Terminate at a nonzero phase so resetting the phase would fail the test.
+    assertEquals(0, root.arrive())
+    val parent = new Phaser(root, 1)
+    val descendant = new Phaser(parent, 1)
+    val otherBranch = new Phaser(root, 4)
+    val phasers = Seq(root -> 3, parent -> 2, descendant -> 1, otherBranch -> 4)
+    phasers.foreach {
+      case (phaser, parties) =>
+        assertState(phaser, 1, parties, parties)
+    }
+
+    descendant.forceTermination()
+
+    phasers.foreach {
+      case (phaser, parties) =>
+        assertSame(root, phaser.getRoot())
+        assertTerminated(phaser, 1, parties)
+    }
   }
 
   /** arriveAndAwaitAdvance throws IllegalStateException with no unarrived

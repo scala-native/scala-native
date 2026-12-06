@@ -393,7 +393,8 @@ class PriorityQueueTest extends JSR166Test with CollectionTest {
     assertEquals(5, pq1.size())
     assertEquals(5, pq2.size())
     for (i <- 1 to 5) {
-      assertEquals(pq2.poll(), pq1.poll())
+      assertEquals(i, pq1.poll())
+      assertEquals(i, pq2.poll())
     }
     assertTrue(pq1.isEmpty)
     assertTrue(pq2.isEmpty)
@@ -408,7 +409,8 @@ class PriorityQueueTest extends JSR166Test with CollectionTest {
     assertEquals(5, pq1.size())
     assertEquals(5, pq2.size())
     for (i <- 1 to 5) {
-      assertEquals(pq2.poll(), pq1.poll())
+      assertEquals(i, pq1.poll())
+      assertEquals(i, pq2.poll())
     }
     assertTrue(pq1.isEmpty)
     assertTrue(pq2.isEmpty)

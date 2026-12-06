@@ -1251,10 +1251,10 @@ object ConcurrentHashMap {
   ) extends Traverser[K, V](tab, size, index, limit)
       with Spliterator[K] {
     override def trySplit(): KeySpliterator[K, V] = {
-      var i = 0
-      var f = 0
-      var h = 0
-      if (({ h = { i = baseIndex; i } + { f = baseLimit; f }; h } >>> 1) <= i) null
+      val i = baseIndex
+      val f = baseLimit
+      val h = (i + f) >>> 1
+      if (h <= i) null
       else
         new KeySpliterator[K, V](
           tab,
@@ -1297,8 +1297,8 @@ object ConcurrentHashMap {
     override def trySplit(): ValueSpliterator[K, V] = {
       val i = baseIndex
       val f = baseLimit
-      val h = i + f
-      if ((h >>> 1) <= i) null
+      val h = (i + f) >>> 1
+      if (h <= i) null
       else
         new ValueSpliterator[K, V](
           tab,
@@ -1340,10 +1340,10 @@ object ConcurrentHashMap {
   ) extends Traverser[K, V](tab, size, index, limit)
       with Spliterator[util.Map.Entry[K, V]] {
     override def trySplit(): EntrySpliterator[K, V] = {
-      var i = 0
-      var f = 0
-      var h = 0
-      if (({ h = { i = baseIndex; i } + { f = baseLimit; f }; h } >>> 1) <= i) null
+      val i = baseIndex
+      val f = baseLimit
+      val h = (i + f) >>> 1
+      if (h <= i) null
       else
         new EntrySpliterator[K, V](
           tab,
@@ -1723,7 +1723,8 @@ object ConcurrentHashMap {
 
     override def addAll(c: Collection[_ <: util.Map.Entry[K, V]]): Boolean = {
       var added = false
-      c.forEach { e => if (add(e)) added = true }
+      val it = c.iterator()
+      while (it.hasNext()) if (add(it.next())) added = true
       added
     }
 
@@ -1898,7 +1899,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachKeyTask[K, V](
             this,
@@ -1930,7 +1931,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachValueTask[K, V](
             this,
@@ -1962,7 +1963,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachEntryTask[K, V](
             this,
@@ -1997,7 +1998,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachMappingTask[K, V](
             this,
@@ -2035,7 +2036,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachTransformedKeyTask[K, V, U](
             this,
@@ -2077,7 +2078,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachTransformedValueTask[K, V, U](
             this,
@@ -2122,7 +2123,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachTransformedEntryTask[K, V, U](
             this,
@@ -2164,7 +2165,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           new ForEachTransformedMappingTask[K, V, U](
             this,
@@ -2209,7 +2210,7 @@ object ConcurrentHashMap {
         var f = 0
         var h = 0
 
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           if (result.get() != null)
             return
 
@@ -2264,7 +2265,7 @@ object ConcurrentHashMap {
         var f = 0
         var h = 0
 
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           if (result.get() != null)
             return
 
@@ -2322,7 +2323,7 @@ object ConcurrentHashMap {
         var f = 0
         var h = 0
 
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           if (result.get() != null)
             return
 
@@ -2381,7 +2382,7 @@ object ConcurrentHashMap {
         var f = 0
         var h = 0
 
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           if (result.get() != null)
             return
 
@@ -2433,7 +2434,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new ReduceKeysTask[K, V](
             this,
@@ -2501,7 +2502,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new ReduceValuesTask[K, V](
             this,
@@ -2580,7 +2581,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new ReduceEntriesTask[K, V](
             this,
@@ -2653,7 +2654,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceKeysTask[K, V, U](
             this,
@@ -2730,7 +2731,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceValuesTask[K, V, U](
             this,
@@ -2810,7 +2811,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceEntriesTask[K, V, U](
             this,
@@ -2887,7 +2888,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceMappingsTask[K, V, U](
             this,
@@ -2964,7 +2965,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceKeysToDoubleTask[K, V](
             this,
@@ -3031,7 +3032,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceValuesToDoubleTask[K, V](
             this,
@@ -3100,7 +3101,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceEntriesToDoubleTask[K, V](
             this,
@@ -3167,7 +3168,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceMappingsToDoubleTask[K, V](
             this,
@@ -3234,7 +3235,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceKeysToLongTask[K, V](
             this,
@@ -3301,7 +3302,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceValuesToLongTask[K, V](
             this,
@@ -3368,7 +3369,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceEntriesToLongTask[K, V](
             this,
@@ -3435,7 +3436,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceMappingsToLongTask[K, V](
             this,
@@ -3502,7 +3503,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceKeysToIntTask[K, V](
             this,
@@ -3569,7 +3570,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceValuesToIntTask[K, V](
             this,
@@ -3633,7 +3634,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceEntriesToIntTask[K, V](
             this,
@@ -3700,7 +3701,7 @@ object ConcurrentHashMap {
         val i = baseIndex
         var f = 0
         var h = 0
-        while (batch > 0 && { h = ({ f = baseLimit; f } + i); h >>> 1 } > i) {
+        while (batch > 0 && { h = ({ f = baseLimit; f } + i) >>> 1; h } > i) {
           addToPendingCount(1)
           rights = new MapReduceMappingsToIntTask[K, V](
             this,
