@@ -30,6 +30,26 @@ private[scalanative] abstract class IOPoller {
   ): Boolean =
     if (cancel.isCancelled) false else park(fd, events, deadlineNanos)
 
+  /** Like [[park]] with `cancel`, for a caller that owns `fd`: it parks only
+   *  after a read or write returned `EAGAIN`, and calls [[release]] before it
+   *  closes `fd`. The poller may then keep `fd` registered between parks
+   *  (edge-triggered) instead of registering it for every wait. The default
+   *  implementation is the plain [[park]].
+   */
+  def parkOwned(
+      fd: Long,
+      events: Int,
+      deadlineNanos: Long,
+      cancel: IOPoller.Cancellation
+  ): Boolean = park(fd, events, deadlineNanos, cancel)
+
+  /** Called by the owner of `fd` before `close(2)`, once no operation on it is
+   *  in flight: drops what [[parkOwned]] kept registered, so the fd number can
+   *  be reused, and releases any waiter like [[wakeup]]. Never throws. The
+   *  default implementation is [[wakeup]].
+   */
+  def release(fd: Long): Unit = wakeup(fd)
+
   /** Releases every virtual thread parked on `fd` through this poller; their
    *  [[park]] returns `false`. Threads blocked in `poll(2)` (platform and
    *  pinned virtual threads) are not affected.

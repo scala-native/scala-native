@@ -152,7 +152,7 @@ private[io] final class KqueueQueue extends EventQueue {
   ): Int = {
     val inKernel = current.inKernel && current.wants(direction)
     val recreate = inKernel && next.wants(direction) &&
-      current.isLevelTriggered != next.isLevelTriggered
+      current.mode != next.mode
     val afterDelete =
       if (recreate) {
         setKevent(
@@ -233,7 +233,9 @@ private object KqueueQueue {
       next: HandleState
   ): Int =
     if (next.wants(direction))
-      EV_ADD | EV_ENABLE | flagIf(!next.isLevelTriggered, EV_ONESHOT)
+      EV_ADD | EV_ENABLE |
+        flagIf(next.mode == OneShot, EV_ONESHOT) |
+        flagIf(next.mode == EdgeTriggered, EV_CLEAR)
     else if (current.inKernel && current.wants(direction)) EV_DELETE
     else 0
 

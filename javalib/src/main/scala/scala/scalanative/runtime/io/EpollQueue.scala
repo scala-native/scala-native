@@ -121,7 +121,8 @@ private object EpollQueue {
   def epollEvents(state: HandleState): Int =
     flagIf(state.wants(Read), EPOLLIN | EPOLLRDHUP) |
       flagIf(state.wants(Write), EPOLLOUT) |
-      flagIf(!state.isLevelTriggered, EPOLLONESHOT)
+      flagIf(state.mode == OneShot, EPOLLONESHOT) |
+      flagIf(state.mode == EdgeTriggered, EPOLLET)
 
   def eventFlags(events: Int): Int =
     flagIf(events.hasAny(EPOLLIN | EPOLLPRI), Readable) |
