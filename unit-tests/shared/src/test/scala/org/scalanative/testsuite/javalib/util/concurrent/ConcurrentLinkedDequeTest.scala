@@ -1109,11 +1109,11 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
             val _ = d.pollLast()
           },
           () => {
-            val _ = d.offerFirst(x)
+            assertTrue(d.offerFirst(x))
             val _ = d.removeFirst()
           },
           () => {
-            val _ = d.offerLast(x)
+            assertTrue(d.offerLast(x))
             val _ = d.removeLast()
           },
           () => {
