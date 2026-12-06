@@ -2,13 +2,13 @@ package scala.scalanative
 package codegen
 package llvm
 
+import java.io.StringWriter
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Path, Paths}
+import java.nio.file.{Files, Path}
 
 import scala.collection.mutable
 
 import scala.scalanative.codegen.{GlobalSections, Metadata => CodeGenMetadata}
-import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.util.ShowBuilder
 import scala.scalanative.util.ShowBuilder.FileShowBuilder
 
@@ -41,9 +41,19 @@ private[codegen] object SymbolTableCodeGen {
   def apply(
       env: Map[nir.Global, nir.Defn],
       assembly: Seq[nir.Defn],
-      dir: VirtualDirectory
-  )(implicit meta: CodeGenMetadata): Path =
-    new Impl(env, assembly).gen(FileName, dir)
+      outputDir: Path
+  )(implicit meta: CodeGenMetadata): Path = {
+    val writer = new StringWriter()
+    new Impl(env, assembly).render(writer)
+    val content = writer.toString.getBytes(StandardCharsets.UTF_8)
+    val path = outputDir.resolve(FileName)
+    def unchanged =
+      Files.exists(path) &&
+        java.util.Arrays.equals(Files.readAllBytes(path), content)
+    // Keep the timestamp of unchanged IR, so it is not recompiled
+    if (!unchanged) Files.write(path, content)
+    path
+  }
 
   private class Impl(
       env: Map[nir.Global, nir.Defn],
@@ -55,7 +65,7 @@ private[codegen] object SymbolTableCodeGen {
     override def sourceCodeCache: SourceCodeCache =
       throw new UnsupportedOperationException()
 
-    override def gen(unused: String, dir: VirtualDirectory): Path = {
+    def render(writer: java.io.Writer): Unit = {
       val functions = assembly
         .collect {
           // Inlined at every direct call, so rarely a frame of its own
@@ -110,41 +120,39 @@ private[codegen] object SymbolTableCodeGen {
         else s"i32 trunc ($intPtrTy $diff to i32)"
       }
 
-      dir.write(Paths.get(unused)) { writer =>
-        val sb = new FileShowBuilder(writer)
-        import sb._
-        platform.targetTriple.foreach { target =>
-          line(s"""target triple = "$target"""")
-        }
-        functions.foreach {
-          case (symbol, _) => line(s"""declare void @"$symbol"()""")
-        }
-        val section = GlobalSections.SymbolTable.llvmName(meta.buildConfig)
-        str(s"$table = private global $tableTy <{ ")
-        str(s"i32 $Magic, i32 $Version, i32 ${entries.size}, ")
-        str(s"i32 $stringsOffset, $entriesTy [")
-        rep(entries, sep = ",") {
-          case (symbol, owner, method) =>
-            newline()
-            str(
-              s"  $entryTy <{ ${relative(symbol)}, i32 $owner, i32 $method }>"
-            )
-        }
-        str(s"], $stringsTy c\"")
-        bytes.foreach { b =>
-          val c = b & 0xff
-          if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') str(c.toChar)
-          else str(f"\\$c%02X")
-        }
-        line(s"""\" }>, section "$section", align 4""")
-        val usedTy = if (platform.useOpaquePointers) "ptr" else "i8*"
-        val usedVal =
-          if (platform.useOpaquePointers) table
-          else s"bitcast ($tableTy* $table to i8*)"
-        line(
-          s"""@llvm.used = appending global [1 x $usedTy] [$usedTy $usedVal], section "llvm.metadata""""
-        )
+      val sb = new FileShowBuilder(writer)
+      import sb._
+      platform.targetTriple.foreach { target =>
+        line(s"""target triple = "$target"""")
       }
+      functions.foreach {
+        case (symbol, _) => line(s"""declare void @"$symbol"()""")
+      }
+      val section = GlobalSections.SymbolTable.llvmName(meta.buildConfig)
+      str(s"$table = private global $tableTy <{ ")
+      str(s"i32 $Magic, i32 $Version, i32 ${entries.size}, ")
+      str(s"i32 $stringsOffset, $entriesTy [")
+      rep(entries, sep = ",") {
+        case (symbol, owner, method) =>
+          newline()
+          str(
+            s"  $entryTy <{ ${relative(symbol)}, i32 $owner, i32 $method }>"
+          )
+      }
+      str(s"], $stringsTy c\"")
+      bytes.foreach { b =>
+        val c = b & 0xff
+        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') str(c.toChar)
+        else str(f"\\$c%02X")
+      }
+      line(s"""\" }>, section "$section", align 4""")
+      val usedTy = if (platform.useOpaquePointers) "ptr" else "i8*"
+      val usedVal =
+        if (platform.useOpaquePointers) table
+        else s"bitcast ($tableTy* $table to i8*)"
+      line(
+        s"""@llvm.used = appending global [1 x $usedTy] [$usedTy $usedVal], section "llvm.metadata""""
+      )
     }
   }
 }

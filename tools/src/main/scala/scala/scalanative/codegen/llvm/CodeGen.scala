@@ -156,7 +156,7 @@ object CodeGen {
       // PE has no symbol table: without it stack traces would need a PDB
       val maybeSymbolTableGenerator =
         if (config.targetsWindows)
-          Some(Future(SymbolTableCodeGen(env, assembly, outputDir)))
+          Some(Future(SymbolTableCodeGen(env, assembly, outputDirPath)))
         else None
 
       llvmIRGenerators ++ maybeBuildInfoGenerator ++ maybeSymbolTableGenerator
