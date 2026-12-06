@@ -3505,6 +3505,32 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
+  @Test def testAnyOf_mixedNormalFirst(): Unit = {
+    val success = new CompletableFuture[AnyRef]
+    val failure = new CompletableFuture[AnyRef]
+    val f = CompletableFuture.anyOf(success, failure)
+    val value = new Object
+    assertFalse(f.isDone)
+    assertTrue(success.complete(value))
+    assertSame(value, f.getNow(null))
+    assertTrue(failure.completeExceptionally(new CFException))
+    assertSame(value, f.getNow(null))
+  }
+
+  @Test def testAnyOf_mixedExceptionalFirst(): Unit = {
+    val success = new CompletableFuture[AnyRef]
+    val failure = new CompletableFuture[AnyRef]
+    val f = CompletableFuture.anyOf(success, failure)
+    val ex = new CFException
+    assertFalse(f.isDone)
+    assertTrue(failure.completeExceptionally(ex))
+    val first = assertThrows(classOf[CompletionException], () => f.getNow(null))
+    assertSame(ex, first.getCause())
+    assertTrue(success.complete(new Object))
+    val after = assertThrows(classOf[CompletionException], () => f.getNow(null))
+    assertSame(ex, after.getCause())
+  }
+
   /** Completion methods throw NullPointerException with null arguments
    */
   @SuppressWarnings(Array("FutureReturnValueIgnored")) @Test def testNPE(): Unit = {
