@@ -13,15 +13,22 @@ import scala.scalanative.posix.errno.EINTR
  *
  *  Handles carry an interest set (`0` = disarmed), a mode and a token reported
  *  with their events. [[EventQueue.OneShot]] reports once (on kqueue once per
- *  direction), [[EventQueue.LevelTriggered]] on every [[poll]] while ready. On
- *  `poll(2)` a closed registered handle is reported once as
- *  [[EventQueue.Error]]. [[poll]] is single-consumer; the rest is thread-safe.
+ *  direction), [[EventQueue.LevelTriggered]] on every [[poll]] while ready,
+ *  [[EventQueue.EdgeTriggered]] when a direction becomes ready (and once at
+ *  registration if it already is); the owner must then read or write until
+ *  `EAGAIN` before relying on another event. `poll(2)` has no edge mode
+ *  ([[supportsEdgeTriggered]]). On `poll(2)` a closed registered handle is
+ *  reported once as [[EventQueue.Error]]. [[poll]] is single-consumer; the rest
+ *  is thread-safe.
  */
 abstract class EventQueue private[io] () extends AutoCloseable {
   import EventQueue._
   import NativeIO._
 
   def backend: Backend
+
+  /** Whether [[EventQueue.EdgeTriggered]] is accepted. */
+  final def supportsEdgeTriggered: Boolean = backend != Backend.Poll
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
   protected final val lock = new ReentrantLock()
@@ -252,8 +259,12 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   private def checkArgs(interest: Int, mode: Int): Unit = {
     if (interest.hasAny(~ReadWrite))
       throw new IllegalArgumentException(s"invalid interest set: $interest")
-    if (mode != OneShot && mode != LevelTriggered)
+    if (mode != OneShot && mode != LevelTriggered && mode != EdgeTriggered)
       throw new IllegalArgumentException(s"invalid mode: $mode")
+    if (mode == EdgeTriggered && !supportsEdgeTriggered)
+      throw new UnsupportedOperationException(
+        s"$backend does not support edge-triggered handles"
+      )
   }
 }
 
@@ -270,6 +281,7 @@ object EventQueue {
   // Modes
   final val OneShot = 0
   final val LevelTriggered = 1
+  final val EdgeTriggered = 2
 
   // Event flags
   final val Readable = 1

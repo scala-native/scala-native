@@ -189,6 +189,66 @@ abstract class EventQueueSuite {
     awaitToken(9L)
   }
 
+  private def assumeEdge(): Unit =
+    assumeTrue(s"$backend has no edge mode", queue.supportsEdgeTriggered)
+
+  @Test def edgeTriggeredReportsOncePerEdge(): Unit = {
+    assumeEdge()
+    val (r, w) = newPipe()
+    queue.register(r, Read, EdgeTriggered, 3L)
+    writeByte(w)
+    awaitToken(3L)
+    // Still readable, but no new edge.
+    assertFalse(pollAll(millis(50)).exists(_._1 == 3L))
+    writeByte(w)
+    awaitToken(3L)
+    drain(r)
+    assertFalse(pollAll(millis(50)).exists(_._1 == 3L))
+  }
+
+  @Test def edgeTriggeredRegistrationReportsCurrentReadiness(): Unit = {
+    assumeEdge()
+    val (r, w) = newPipe()
+    writeByte(w)
+    queue.register(r, Read, EdgeTriggered, 4L)
+    awaitToken(4L)
+  }
+
+  @Test def edgeTriggeredStaysArmedForBothDirections(): Unit = {
+    assumeEdge()
+    val (a, b) = newSocketPair()
+    queue.register(a, ReadWrite, EdgeTriggered, 5L)
+    awaitToken(5L) // writable at registration
+    writeByte(b)
+    awaitToken(5L)
+    drain(a)
+    writeByte(b)
+    awaitToken(5L)
+  }
+
+  @Test def modifyBetweenOneShotAndEdgeTriggered(): Unit = {
+    assumeEdge()
+    val (r, w) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    queue.modify(r, Read, EdgeTriggered, 2L)
+    writeByte(w)
+    awaitToken(2L)
+    writeByte(w)
+    awaitToken(2L) // not disarmed like a one-shot
+    queue.modify(r, Read, OneShot, 3L)
+    awaitToken(3L) // re-arming reports the unread data
+    assertFalse(pollAll(millis(50)).exists(_._1 == 3L))
+  }
+
+  @Test def edgeTriggeredIsRejectedWithoutKernelSupport(): Unit = {
+    assumeFalse(queue.supportsEdgeTriggered)
+    val (r, _) = newPipe()
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      queue.register(r, Read, EdgeTriggered, 1L)
+    )
+  }
+
   @Test def modifyToLevelTriggeredBeforeAnEventKeepsReporting(): Unit = {
     val (r, w) = newPipe()
     queue.register(r, Read, OneShot, 1L)
