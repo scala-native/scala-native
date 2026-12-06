@@ -21,11 +21,56 @@ MODERN_COLLECTIONS = SCALA != '2.12'
 class Checks(object):
     '''Assertions about the variables of a stopped frame.'''
 
-    def __init__(self, name, frame, failures):
+    def __init__(self, name, frame, harness):
         self.name = name
         self.frame = frame
-        self.failures = failures
+        self.thread = frame.GetThread()
+        self.harness = harness
+        self.failures = harness.failures
         self.passed = 0
+
+    def command(self, text):
+        '''Output of an LLDB command, None when it failed.'''
+        result = lldb.SBCommandReturnObject()
+        # This script runs inside a command: the interpreter still has the
+        # context from before the program was launched
+        context = lldb.SBExecutionContext(self.frame)
+        self.harness.debugger.GetCommandInterpreter().HandleCommand(text, context, result)
+        if not result.Succeeded():
+            self.fail('`%s` failed: %s' % (text, result.GetError()))
+            return None
+        return result.GetOutput() or ''
+
+    def expect_command(self, text, *fragments):
+        '''The command succeeds and prints every fragment, in that order.'''
+        output = self.command(text)
+        if output is None:
+            return None
+        position = 0
+        for fragment in fragments:
+            found = output.find(fragment, position)
+            if found < 0:
+                self.fail('`%s`: expected %r in:\n%s' % (text, fragment, output))
+                return output
+            position = found + len(fragment)
+        self.passed += 1
+        return output
+
+    def expect_no_output(self, text, *fragments):
+        output = self.command(text)
+        if output is None:
+            return
+        for fragment in fragments:
+            if fragment in output:
+                self.fail('`%s`: unexpected %r in:\n%s' % (text, fragment, output))
+                return
+        self.passed += 1
+
+    def expect_true(self, condition, message):
+        if condition:
+            self.passed += 1
+        else:
+            self.fail(message)
 
     def fail(self, message):
         self.failures.append('%s: %s' % (self.name, message))
@@ -230,38 +275,154 @@ def check_collections(c):
         c.expect_child_count('mset', 2)
 
 
+def breakpoint_id(output):
+    '''The breakpoint a command reported as `Breakpoint <id>: ...`.'''
+    for line in (output or '').splitlines():
+        if line.startswith('Breakpoint '):
+            return int(line.split()[1].rstrip(':'))
+    return None
+
+
+def check_frames(c):
+    # Scala names instead of mangled symbols, arguments by their summary
+    c.expect_command('bt',
+                     'Test$.inner(n=1, label="deep") at Test.scala',
+                     'Test$.outer(n=0) at Test.scala',
+                     'Test$.main(args=Array()) at Test.scala')
+    c.expect_no_output('bt', '_SM5Test')
+    c.expect_command('thread list', 'Test$.inner(n=1, label="deep")')
+    c.expect_command('frame info', 'Test$.inner(n=1, label="deep")')
+    # Without the frames of the runtime below `main`
+    c.expect_command('sn bt', 'Test$.inner(n=1, label="deep") at Test.scala:',
+                     'Test$.outer(n=0)', 'Test$.main(args=Array())')
+    c.expect_no_output('sn bt', 'scalanative_', 'scala.scalanative.runtime')
+    c.expect_command('sn bt -f', 'Test$.inner', 'Test$.main', 'main')
+    c.expect_command('sn bt 1', 'Test$.inner')
+    c.expect_no_output('sn bt 1', 'Test$.outer')
+    c.expect_command('sn demangle _SM5Test$D4mainLAL16java.lang.String_uEO',
+                     'Test$.main(Array[java.lang.String]): Unit')
+    c.expect_command('sn help', 'sn bt', 'sn break', 'sn catch', 'sn print')
+    # Fields and elements as written in Scala, references need no `->`
+    c.expect_command('sn print label', '(java.lang.String *) label = "deep"')
+    c.expect_command('sn print result', '= 4')
+
+    # By source name: the object without its `$`, no package, no signature
+    output = c.expect_command('sn break Test.breakTarget', '1 location',
+                              'Test$.breakTarget(Int): Int')
+    c.harness.on_breakpoint(breakpoint_id(output), 'sn break', check_break_target)
+
+
+def check_break_target(c):
+    c.expect_command('frame info', 'Test$.breakTarget(n=0)')
+
+
+def check_stepping(c):
+    # The call boxes its argument before it reaches the method: none of
+    # that is of interest
+    c.thread.StepInto()
+    c.frame = c.thread.GetFrameAtIndex(0)
+    c.expect_command('frame info', 'Test$.stepTarget(value=1)')
+
+
+def check_exceptions(c):
+    output = c.expect_command('sn catch IllegalArgumentException',
+                              'IllegalArgumentException')
+    c.harness.on_breakpoint(breakpoint_id(output), 'sn catch', check_thrown)
+    # Not for other classes
+    output = c.expect_command('sn catch IllegalStateException', 'IllegalStateException')
+    c.harness.on_breakpoint(breakpoint_id(output), None, check_not_thrown)
+
+
+def check_thrown(c):
+    c.expect_command('bt', 'scalanative_throw', 'Test$.thrower(n=0)',
+                     'Test$.exceptions(n=0)')
+    c.expect_command('sn bt', 'Test$.thrower(n=0)')
+
+
+def check_not_thrown(c):
+    c.fail('`sn catch IllegalStateException` stopped for another exception')
+
+
+def check_print_objects(c):
+    c.expect_command('sn print person.nick.value', 'person.nick.value = "ada"')
+    c.expect_command('sn print holder.any', 'holder.any = Point(5, 6)', 'x = 5', 'y = 6')
+    c.expect_command('sn print -d 2 holder', 'any = Point(5, 6)', 'x = 5',
+                     'shape = Circle(radius = 1.0)', 'radius = 1')
+    c.expect_command('sn p tuple._2', '= "two"')
+
+
+def check_print_collections(c):
+    c.expect_command('sn print objs(2).x', '= 3')
+    c.expect_command('sn print list(1)', '= 2')
+    c.expect_command('sn print smallMap("a")', '= 1')
+    c.expect_command('sn print jlist(0)', '= "x"')
+
+
+def check_safepoints(c):
+    # Reached without stopping for the faults of the safepoint polls: the
+    # harness fails on any stop that is not one of its breakpoints
+    c.expect_command('frame info', 'Test$.safepoints(n=0)')
+
+
 # Checks by the name of the `// break: <name>` line they run at.
 CHECKS = [
     ('primitives', check_primitives),
     ('objects', check_objects),
+    ('objects', check_print_objects),
     ('collections', check_collections),
+    ('collections', check_print_collections),
+    ('frames', check_frames),
+    ('stepping', check_stepping),
+    ('exceptions', check_exceptions),
+    ('safepoints', check_safepoints),
 ]
 
 
+class Harness(object):
+    def __init__(self, debugger):
+        self.debugger = debugger
+        self.failures = []
+        self.passed = 0
+        # Breakpoint id -> checks to run when it is hit, as (name, function)
+        self.checks = {}
+        self.expected = []
+        self.visited = set()
+
+    def on_breakpoint(self, breakpoint, name, check):
+        '''Runs `check` when the breakpoint is hit; with a name, it has to be.'''
+        if breakpoint is None:
+            self.failures.append('%s: no breakpoint was created' % name)
+            return
+        self.checks.setdefault(breakpoint, []).append((name, check))
+        if name is not None and name not in self.expected:
+            self.expected.append(name)
+
+
 def run_checks(debugger):
-    failures = []
-    passed = 0
+    harness = Harness(debugger)
+    failures = harness.failures
     target = debugger.GetSelectedTarget()
     if not target.IsValid():
         return 0, ['no target']
     debugger.SetAsync(False)
 
     source = lldb.SBFileSpec('Test.scala')
-    checks_by_breakpoint = {}
+    breakpoints = {}
     for name, check in CHECKS:
-        breakpoint = target.BreakpointCreateBySourceRegex('// break: %s' % name, source)
-        if breakpoint.GetNumLocations() == 0:
-            failures.append('%s: no location for the breakpoint' % name)
-        checks_by_breakpoint[breakpoint.GetID()] = (name, check)
+        if name not in breakpoints:
+            breakpoint = target.BreakpointCreateBySourceRegex('// break: %s' % name, source)
+            if breakpoint.GetNumLocations() == 0:
+                failures.append('%s: no location for the breakpoint' % name)
+            breakpoints[name] = breakpoint.GetID()
+        harness.on_breakpoint(breakpoints[name], name, check)
 
     launch_info = lldb.SBLaunchInfo(None)
     launch_info.SetWorkingDirectory(os.getcwd())
     error = lldb.SBError()
     process = target.Launch(launch_info, error)
     if not error.Success():
-        return passed, failures + ['cannot launch the program: %s' % error.GetCString()]
+        return 0, failures + ['cannot launch the program: %s' % error.GetCString()]
 
-    visited = set()
     while process.GetState() == lldb.eStateStopped:
         thread = None
         for candidate in process:
@@ -273,25 +434,23 @@ def run_checks(debugger):
             failures.append('unexpected stop: %s' % stopped.GetStopDescription(200))
             process.Kill()
             break
-        name, check = checks_by_breakpoint.get(
-            thread.GetStopReasonDataAtIndex(0), (None, None))
-        if check is not None:
-            process.SetSelectedThread(thread)
-            checks = Checks(name, thread.GetFrameAtIndex(0), failures)
+        process.SetSelectedThread(thread)
+        for name, check in harness.checks.get(thread.GetStopReasonDataAtIndex(0), []):
+            checks = Checks(name or 'unexpected', thread.GetFrameAtIndex(0), harness)
             try:
                 check(checks)
             except Exception:
                 checks.fail('exception:\n%s' % traceback.format_exc())
-            passed += checks.passed
-            visited.add(name)
+            harness.passed += checks.passed
+            harness.visited.add(name)
         process.Continue()
 
-    for name, _ in CHECKS:
-        if name not in visited:
+    for name in harness.expected:
+        if name not in harness.visited:
             failures.append('%s: breakpoint was not reached' % name)
     if process.GetState() == lldb.eStateExited and process.GetExitStatus() != 0:
         failures.append('the program exited with status %d' % process.GetExitStatus())
-    return passed, failures
+    return harness.passed, failures
 
 
 def __lldb_init_module(debugger, internal_dict):

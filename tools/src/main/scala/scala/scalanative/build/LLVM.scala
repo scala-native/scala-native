@@ -119,7 +119,7 @@ private[scalanative] object LLVM {
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
     }
-    val debugFlags = sourceLevelDebugFlags
+    val debugFlags = sourceLevelDebugFlags ++ steppingFlags
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
@@ -433,6 +433,19 @@ private[scalanative] object LLVM {
   /** DWARF debug sections embedded in the binary (PE or ELF), used by stack
    *  traces.
    */
+  /* Without optimizations the backend reloads values at the start of a basic
+   * block with instructions that have no source position. LLVM marks these
+   * as line 0, and a debugger stepping over a statement that spans several
+   * blocks, as most do with their null and bounds checks, then stops in the
+   * middle of it. Left unmarked they belong to the line before them.
+   */
+  private def steppingFlags(implicit config: Config): Seq[String] = {
+    val debugging = config.compilerConfig.sourceLevelDebuggingConfig
+    if (debugging.generateLocalVariables && config.mode == Mode.Debug)
+      Seq("-mllvm", "-use-unknown-locations=Disable")
+    else Nil
+  }
+
   private def sourceLevelDebugFlags(implicit config: Config): Seq[String] =
     if (config.compilerConfig.sourceLevelDebuggingConfig.enabled) {
       // newer LLVM defaults to DWARFv5 on some targets; runtime supports only v4 for now

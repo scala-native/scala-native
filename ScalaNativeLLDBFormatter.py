@@ -15,10 +15,20 @@
 # common Scala and Java collections have dedicated summaries and children.
 #
 # `frame variable -R` shows the raw value, without any of the above.
+#
+# Backtraces and the thread list show Scala names instead of mangled symbols,
+# `step` does not enter the runtime, and the faults that the GC uses to stop
+# threads at a safepoint do not stop the debugger. The `sn` command adds:
+#
+#     sn bt                 backtrace without the frames of the runtime
+#     sn break Foo.bar      breakpoint on a method by its Scala name
+#     sn catch [Class]      stop when an exception is thrown
+#     sn print a.b(2).c     follow fields and elements as written in Scala
+#     sn help               the full list
 
 import logging
+import re
 import struct
-import sys
 
 import lldb
 
@@ -70,6 +80,250 @@ def short_field_name(name):
         if short:
             return short
     return name
+
+
+# ----- Name demangling -----
+# Port of nir.Unmangle, see docs/contrib/mangling.md.
+
+
+class DemangleError(Exception):
+    pass
+
+
+class Demangled(object):
+    '''A demangled Scala Native symbol.
+
+    kind: 'method', 'ctor', 'clinit', 'field', 'extern', 'generated', 'proxy',
+          'duplicate' or 'top'
+    owner: fully qualified name of the class, None for extern symbols
+    name: member name, None for top-level names
+    params, result: rendered types of a method, None when not a method
+    '''
+
+    def __init__(self, kind, owner, name=None, params=None, result=None):
+        self.kind = kind
+        self.owner = owner
+        self.name = name
+        self.params = params
+        self.result = result
+
+    @property
+    def qualified_name(self):
+        if self.kind == 'extern' or self.owner is None:
+            return self.name
+        if self.name is None:
+            return self.owner
+        return '%s.%s' % (self.owner, self.name)
+
+    def signature(self, short_types=True):
+        if self.params is None:
+            return self.qualified_name
+        params = [short_type_name(p) if short_types else p for p in self.params]
+        text = '%s(%s)' % (self.qualified_name, ', '.join(params))
+        if self.result is not None and self.kind != 'ctor':
+            result = short_type_name(self.result) if short_types else self.result
+            text += ': ' + result
+        return text
+
+    def __str__(self):
+        return self.signature()
+
+
+_PRIMITIVE_TYPES = {
+    'v': '...', 'z': 'Boolean', 'c': 'Char', 'b': 'Byte', 's': 'Short',
+    'i': 'Int', 'j': 'Long', 'w': 'Size', 'f': 'Float', 'd': 'Double',
+    'u': 'Unit', 'l': 'Null', 'n': 'Nothing',
+}
+
+
+def short_type_name(name):
+    '''Drops the packages of every class name in a rendered type.'''
+    out = []
+    token = ''
+    for ch in name:
+        if ch in '[],() ':
+            out.append(token.rsplit('.', 1)[-1])
+            out.append(ch)
+            token = ''
+        else:
+            token += ch
+    out.append(token.rsplit('.', 1)[-1])
+    return ''.join(out)
+
+
+class _Demangler(object):
+    def __init__(self, text):
+        self.s = text
+        self.pos = 0
+
+    def error(self, msg):
+        raise DemangleError('at %d: %s in %r' % (self.pos, msg, self.s))
+
+    def peek(self):
+        if self.pos >= len(self.s):
+            self.error('unexpected end')
+        return self.s[self.pos]
+
+    def read(self):
+        ch = self.peek()
+        self.pos += 1
+        return ch
+
+    def accept(self, expected):
+        if self.read() != expected:
+            self.pos -= 1
+            self.error('expected %r' % expected)
+
+    def at_end(self):
+        return self.pos >= len(self.s)
+
+    def read_number(self):
+        start = self.pos
+        while self.pos < len(self.s) and self.s[self.pos].isdigit():
+            self.pos += 1
+        if start == self.pos:
+            self.error('expected a number')
+        return int(self.s[start:self.pos])
+
+    def read_ident(self):
+        length = self.read_number()
+        if self.pos < len(self.s) and self.s[self.pos] == '-':
+            self.pos += 1
+        start = self.pos
+        self.pos += length
+        if self.pos > len(self.s):
+            self.error('identifier is too long')
+        return self.s[start:self.pos]
+
+    def read_types(self):
+        types = []
+        while self.peek() != 'E':
+            types.append(self.read_type())
+        self.pos += 1
+        return types
+
+    def read_type(self):
+        ch = self.peek()
+        if ch == 'R':
+            self.pos += 1
+            if self.peek() == '_':
+                self.pos += 1
+                return 'Ptr'
+            types = self.read_types()
+            return 'CFuncPtr[%s]' % ', '.join(types)
+        if ch == 'A':
+            self.pos += 1
+            elem = self.read_type()
+            if self.peek() == '_':
+                self.pos += 1
+                return 'Array[%s]' % elem
+            size = self.read_number()
+            self.accept('_')
+            return 'CArray[%s, %d]' % (elem, size)
+        if ch == 'S':
+            self.pos += 1
+            return 'CStruct[%s]' % ', '.join(self.read_types())
+        if ch == 'L':
+            self.pos += 1
+            return self.read_type()
+        if ch == 'X':
+            self.pos += 1
+            return self.read_ident()
+        if ch.isdigit():
+            return self.read_ident()
+        if ch in _PRIMITIVE_TYPES:
+            self.pos += 1
+            return _PRIMITIVE_TYPES[ch]
+        self.error('expected a type')
+
+    def read_scope(self):
+        ch = self.read()
+        if ch in 'Pp':
+            self.read_global()
+        elif ch not in 'Oo':
+            self.pos -= 1
+            self.error('expected a scope')
+
+    def read_sig(self, owner):
+        ch = self.read()
+        if ch == 'F':
+            name = self.read_ident()
+            self.read_scope()
+            return Demangled('field', owner, name)
+        if ch == 'R':
+            return Demangled('ctor', owner, '<init>', self.read_types())
+        if ch == 'I':
+            return Demangled('clinit', owner, '<clinit>')
+        if ch == 'D':
+            name = self.read_ident()
+            types = self.read_types()
+            self.read_scope()
+            return Demangled('method', owner, name, types[:-1], types[-1] if types else None)
+        if ch == 'P':
+            name = self.read_ident()
+            types = self.read_types()
+            return Demangled('proxy', owner, name, types[:-1], types[-1] if types else None)
+        if ch == 'C':
+            return Demangled('extern', owner, self.read_ident())
+        if ch == 'G':
+            return Demangled('generated', owner, '<%s>' % self.read_ident())
+        if ch == 'K':
+            of = self.read_sig(owner)
+            types = self.read_types()
+            return Demangled('duplicate', owner, of.name, types[:-1], types[-1] if types else None)
+        self.pos -= 1
+        self.error('expected a signature')
+
+    def read_global(self):
+        ch = self.read()
+        if ch == 'T':
+            return Demangled('top', self.read_ident())
+        if ch == 'M':
+            return self.read_sig(self.read_ident())
+        self.pos -= 1
+        self.error('expected a global')
+
+
+def mangled_body(symbol):
+    '''The part of a symbol after `_S`, or None when it is not a Scala Native name.'''
+    if not symbol:
+        return None
+    stripped = symbol.lstrip('_')
+    if len(stripped) == len(symbol) or not stripped.startswith('S'):
+        return None
+    if len(stripped) < 2 or stripped[1] not in 'MT':
+        return None
+    return stripped[1:]
+
+
+_demangle_cache = {}
+
+
+def demangle(symbol):
+    '''Demangles a symbol name, returns None when it is not a Scala Native name.'''
+    try:
+        return _demangle_cache[symbol]
+    except KeyError:
+        pass
+    result = None
+    body = mangled_body(symbol)
+    if body is not None:
+        try:
+            parser = _Demangler(body)
+            result = parser.read_global()
+            if not parser.at_end():
+                result = None
+        except (DemangleError, IndexError, ValueError):
+            result = None
+    if len(_demangle_cache) > 50000:
+        _demangle_cache.clear()
+    _demangle_cache[symbol] = result
+    return result
+
+
+def mangle_ident(name):
+    sep = '-' if name[:1].isdigit() or name[:1] == '-' else ''
+    return '%d%s%s' % (len(name), sep, name)
 
 
 # ----- Values -----
@@ -1408,6 +1662,619 @@ class ScalaObjectProvider(object):
         return child
 
 
+# ----- Frames -----
+
+MAX_ARGUMENT_LENGTH = 48
+
+# Functions of the runtime that are of no interest when following user code.
+# Matched against mangled names, with any number of leading underscores.
+_RUNTIME_FRAME_PREFIXES = (
+    'scala.scalanative.runtime.',
+    'scala.runtime.',
+)
+
+
+def _is_runtime_owner(owner):
+    return owner is not None and owner.startswith(_RUNTIME_FRAME_PREFIXES)
+
+
+def frame_symbol_name(frame):
+    '''The linkage name of the function of a frame.'''
+    function = frame.GetFunction()
+    if function.IsValid():
+        name = function.GetMangledName() or function.GetName()
+        if name:
+            return name
+    symbol = frame.GetSymbol()
+    if symbol.IsValid():
+        return symbol.GetMangledName() or symbol.GetName()
+    return None
+
+
+def frame_arguments(frame):
+    '''`name=value` for the arguments of a frame, without the receiver.'''
+    parts = []
+    try:
+        arguments = frame.GetVariables(True, False, False, True)
+    except Exception:
+        return None
+    for index in range(arguments.GetSize()):
+        value = arguments.GetValueAtIndex(index)
+        name = value.GetName()
+        if name == 'this':
+            continue
+        shown = value.GetSummary() or value.GetValue() or '?'
+        if len(shown) > MAX_ARGUMENT_LENGTH:
+            shown = shown[:MAX_ARGUMENT_LENGTH - 3] + '...'
+        parts.append('%s=%s' % (name, shown))
+    return ', '.join(parts)
+
+
+def frame_function_name(frame, internal_dict=None):
+    '''Name of the function of a frame, as shown in backtraces.
+
+    Used by the frame and thread formats in place of
+    `${function.name-with-args}`: Scala names are demangled.
+    '''
+    try:
+        name = frame_symbol_name(frame)
+        demangled = demangle(name) if name else None
+        if demangled is None:
+            # Not a Scala function: what LLDB would have shown
+            shown = frame.GetDisplayFunctionName() or frame.GetFunctionName() or name
+            return shown or '???'
+        text = demangled.qualified_name
+        if demangled.params is not None:
+            arguments = frame_arguments(frame) if frame.GetFunction().IsValid() else None
+            if arguments is None:
+                arguments = ', '.join(short_type_name(p) for p in demangled.params)
+            text += '(%s)' % arguments
+        return text
+    except Exception as e:
+        log.exception('%s', e)
+        return frame.GetFunctionName() or '???'
+
+
+def is_runtime_frame(frame):
+    '''Frames of the Scala Native runtime, hidden from `sn bt` by default.'''
+    name = frame_symbol_name(frame)
+    if not name:
+        return False
+    demangled = demangle(name)
+    if demangled is not None:
+        return _is_runtime_owner(demangled.owner) or demangled.kind == 'generated'
+    return name.lstrip('_').startswith('scalanative_')
+
+
+def describe_frame(frame, index=None):
+    line = frame.GetLineEntry()
+    text = 'frame #%d: ' % (frame.GetFrameID() if index is None else index)
+    text += frame_function_name(frame)
+    if line.IsValid() and line.GetFileSpec().GetFilename():
+        text += ' at %s:%d' % (line.GetFileSpec().GetFilename(), line.GetLine())
+    else:
+        module = frame.GetModule().GetFileSpec().GetFilename()
+        if module:
+            text += ' in %s' % module
+    return text
+
+
+def install_frame_formats(debugger):
+    '''Demangled function names in backtraces and in the thread list.'''
+    replacement = '${script.frame:%s.frame_function_name}' % MODULE
+    for setting in ('frame-format', 'frame-format-unique', 'thread-format'):
+        current = lldb.SBDebugger.GetInternalVariableValue(
+            setting, debugger.GetInstanceName())
+        if current is None or current.GetSize() == 0:
+            continue
+        value = current.GetStringAtIndex(0)
+        updated = value
+        for variable in ('${function.name-with-args}', '${function.name-without-args}'):
+            updated = updated.replace(variable, replacement)
+        if updated != value:
+            lldb.SBDebugger.SetInternalVariable(setting, updated, debugger.GetInstanceName())
+
+
+# ----- Stepping -----
+
+# Stepping into these would lead through the boxing of values, the
+# initialization of objects and other runtime support code.
+_STEP_AVOID = (
+    r'_+SM[0-9]+-?scala\.scalanative\.runtime\.',
+    r'_+SM[0-9]+-?scala\.runtime\.',
+    # Accessors of objects: `Foo$.<load>`
+    r'_+SM[^ ]*G4load$',
+    r'scalanative_',
+)
+
+
+def install_step_filters(debugger, extra=()):
+    setting = 'target.process.thread.step-avoid-regexp'
+    patterns = ['std::'] + list(_STEP_AVOID) + list(extra)
+    lldb.SBDebugger.SetInternalVariable(
+        setting, '^(%s)' % '|'.join(patterns), debugger.GetInstanceName())
+
+
+# ----- GC safepoints -----
+
+SAFEPOINT_TRAP_SYMBOL = 'scalanative_GC_yieldpoint_trap'
+_FAULT_SIGNALS = ('SIGSEGV', 'SIGBUS')
+
+
+def find_symbol_address(target, name):
+    for context in target.FindSymbols(name):
+        addr = context.GetSymbol().GetStartAddress().GetLoadAddress(target)
+        if addr != lldb.LLDB_INVALID_ADDRESS:
+            return addr
+    return None
+
+
+def safepoint_trap_address(process):
+    '''Address the mutator threads read to reach a safepoint, None without traps.'''
+    symbol = find_symbol_address(process.GetTarget(), SAFEPOINT_TRAP_SYMBOL)
+    if symbol is None:
+        return None
+    error = lldb.SBError()
+    trap = process.ReadPointerFromMemory(symbol, error)
+    return trap if error.Success() and trap else None
+
+
+def _fault_address(thread):
+    '''Address of the memory access a thread faulted on, None when unknown.'''
+    reason = thread.GetStopReason()
+    if reason == lldb.eStopReasonException:
+        # Mach exception: type, code, address
+        if thread.GetStopReasonDataCount() >= 3:
+            return thread.GetStopReasonDataAtIndex(2)
+        return None
+    if reason == lldb.eStopReasonSignal and hasattr(thread, 'GetSiginfo'):
+        siginfo = thread.GetSiginfo()
+        if siginfo.IsValid():
+            for path in ('._sifields._sigfault.si_addr', '.si_addr'):
+                addr = siginfo.GetValueForExpressionPath(path)
+                if addr.IsValid():
+                    return addr.GetValueAsUnsigned(0)
+    return None
+
+
+def is_safepoint_fault(thread, trap):
+    '''Whether a thread stopped because it polled an armed GC safepoint.'''
+    reason = thread.GetStopReason()
+    if reason == lldb.eStopReasonSignal:
+        signals = thread.GetProcess().GetUnixSignals()
+        name = signals.GetSignalAsCString(thread.GetStopReasonDataAtIndex(0))
+        if name not in _FAULT_SIGNALS:
+            return False
+    elif reason == lldb.eStopReasonException:
+        if 'EXC_BAD_ACCESS' not in (thread.GetStopDescription(128) or ''):
+            return False
+    else:
+        return False
+    page = 0x4000
+    fault = _fault_address(thread)
+    if fault is not None:
+        return trap <= fault < trap + page
+    # The fault address is not reported: the poll reads through a register
+    frame = thread.GetFrameAtIndex(0)
+    pointer_size = thread.GetProcess().GetAddressByteSize()
+    for register_set in frame.GetRegisters():
+        for register in register_set:
+            if register.GetByteSize() == pointer_size:
+                value = register.GetValueAsUnsigned(0)
+                if trap <= value < trap + page:
+                    return True
+        break  # general purpose registers only
+    return False
+
+
+class SafepointStopHook(object):
+    '''Resumes the program when it only stopped to let the GC run.
+
+    With trap-based yieldpoints the GC stops the threads by making a page
+    inaccessible; each thread then faults on it and waits in its signal
+    handler. A debugger sees these faults as crashes.
+    '''
+
+    def __init__(self, target, extra_args, internal_dict):
+        pass
+
+    def handle_stop(self, exe_ctx, stream):
+        try:
+            process = exe_ctx.GetProcess()
+            trap = safepoint_trap_address(process)
+            if trap is None:
+                return True
+            polls = 0
+            for thread in process:
+                reason = thread.GetStopReason()
+                if reason in (lldb.eStopReasonNone, lldb.eStopReasonInvalid):
+                    continue
+                if not is_safepoint_fault(thread, trap):
+                    return True
+                polls += 1
+            # Only safepoint polls: nothing the user asked to stop for
+            return polls == 0
+        except Exception as e:
+            log.exception('%s', e)
+            return True
+
+
+def install_stop_hook(debugger):
+    interpreter = debugger.GetCommandInterpreter()
+    listing = lldb.SBCommandReturnObject()
+    interpreter.HandleCommand('target stop-hook list', listing)
+    if 'SafepointStopHook' in (listing.GetOutput() or ''):
+        return
+    result = lldb.SBCommandReturnObject()
+    interpreter.HandleCommand('target stop-hook add -P %s.SafepointStopHook' % MODULE, result)
+
+
+# ----- Commands -----
+
+class CommandError(Exception):
+    pass
+
+
+def _require_process(exe_ctx):
+    process = exe_ctx.GetProcess()
+    if process is None or not process.IsValid() or process.GetState() != lldb.eStateStopped:
+        raise CommandError('the program has to be stopped in the debugger')
+    return process
+
+
+def _runtime(exe_ctx):
+    _require_process(exe_ctx)
+    rt = runtime_for(exe_ctx.GetTarget())
+    if rt is None:
+        raise CommandError('no Scala Native debug metadata found, build with '
+                           'nativeConfig ~= { _.withSourceLevelDebuggingConfig(_.enableAll) }')
+    return rt
+
+
+def describe_thread(thread):
+    text = 'thread #%d' % thread.GetIndexID()
+    name = thread.GetName()
+    if name:
+        text += ", name = '%s'" % name
+    description = thread.GetStopDescription(128)
+    if description and thread.GetStopReason() != lldb.eStopReasonNone:
+        text += ', stop reason = %s' % description
+    return text
+
+
+def cmd_bt(debugger, args, exe_ctx, result):
+    '''sn bt [-a] [-f] [<count>]
+    Backtrace of the selected thread with Scala names, without the frames of
+    the runtime. -a: all threads; -f: every frame; <count>: frames to show.'''
+    process = _require_process(exe_ctx)
+    all_threads = full = False
+    count = None
+    for arg in args.split():
+        if arg in ('-a', '--all'):
+            all_threads = True
+        elif arg in ('-f', '--full'):
+            full = True
+        elif arg.isdigit():
+            count = int(arg)
+        else:
+            raise CommandError('unknown argument: %s' % arg)
+    selected = exe_ctx.GetThread()
+    if not selected.IsValid():
+        selected = process.GetSelectedThread()
+    threads = list(process) if all_threads else [selected]
+    for thread in threads:
+        marker = '*' if thread.GetThreadID() == selected.GetThreadID() else ' '
+        result.AppendMessage('%s %s' % (marker, describe_thread(thread)))
+        shown = hidden = 0
+        for frame in thread:
+            if count is not None and shown >= count:
+                break
+            if not full and is_runtime_frame(frame):
+                hidden += 1
+                continue
+            result.AppendMessage('    ' + describe_frame(frame))
+            shown += 1
+        if hidden:
+            result.AppendMessage('    (%d runtime frames hidden, `sn bt -f` shows them)' % hidden)
+
+
+def _breakpoint_matches(spec, demangled):
+    '''Whether a demangled function is what `sn break <spec>` names.'''
+    if demangled.kind not in ('method', 'ctor', 'duplicate', 'clinit'):
+        return False
+    owner, _, method = spec.rpartition('.')
+    if method != demangled.name:
+        return False
+    if not owner:
+        return True
+    actual = demangled.owner or ''
+    for candidate in (actual, actual.rstrip('$')):
+        if candidate == owner or candidate.endswith('.' + owner):
+            return True
+    return False
+
+
+def find_functions(target, spec):
+    '''Mangled names of the functions matching `Class.method`.'''
+    method = spec.rpartition('.')[2]
+    if method == '<init>':
+        pattern = r'^_*SM[0-9].*R'
+    elif method == '<clinit>':
+        pattern = r'^_*SM[0-9].*I$'
+    else:
+        pattern = r'^_*SM[0-9].*D%s' % re.escape(mangle_ident(method))
+    found = {}
+    for context in target.FindGlobalFunctions(pattern, 100000, lldb.eMatchTypeRegex):
+        function = context.GetFunction()
+        symbol = context.GetSymbol()
+        name = None
+        if function.IsValid():
+            name = function.GetMangledName() or function.GetName()
+        if not name and symbol.IsValid():
+            name = symbol.GetMangledName() or symbol.GetName()
+        demangled = demangle(name) if name else None
+        if demangled is not None and _breakpoint_matches(spec, demangled):
+            found[name.lstrip('_')] = demangled
+    return found
+
+
+def cmd_break(debugger, args, exe_ctx, result):
+    '''sn break <Class.method>
+    Breakpoint on a Scala method by its source name: `Test.main`,
+    `scala.Option.map`, `Point.<init>` for a constructor. The class may be
+    given without its package, an object with or without its `$`.'''
+    spec = args.strip()
+    if not spec:
+        raise CommandError('usage: sn break <Class.method>')
+    target = exe_ctx.GetTarget()
+    if not target.IsValid():
+        target = debugger.GetSelectedTarget()
+    found = find_functions(target, spec)
+    if not found:
+        raise CommandError('no Scala method matches %s' % spec)
+    pattern = '^_*(%s)$' % '|'.join(re.escape(name) for name in sorted(found))
+    breakpoint = target.BreakpointCreateByRegex(pattern)
+    result.AppendMessage('Breakpoint %d: %d location%s' % (
+        breakpoint.GetID(), breakpoint.GetNumLocations(),
+        '' if breakpoint.GetNumLocations() == 1 else 's'))
+    for name in sorted(found)[:20]:
+        result.AppendMessage('  ' + found[name].signature())
+    if len(found) > 20:
+        result.AppendMessage('  ... %d more' % (len(found) - 20))
+
+
+_throw_filters = {}
+
+
+def _argument_register(target, frame):
+    triple = target.GetTriple()
+    if triple.startswith(('arm64', 'aarch64')):
+        name = 'x0'
+    elif triple.startswith('x86_64'):
+        name = 'rcx' if 'windows' in triple else 'rdi'
+    elif triple.startswith(('riscv', 'loongarch')):
+        name = 'a0'
+    else:
+        return None
+    register = frame.FindRegister(name)
+    return register.GetValueAsUnsigned(0) if register.IsValid() else None
+
+
+def thrown_exception(frame):
+    '''The exception being thrown by the `scalanative_throw` of a frame.'''
+    target = frame.GetThread().GetProcess().GetTarget()
+    rt = runtime_for(target)
+    addr = _argument_register(target, frame)
+    if rt is None or not addr:
+        return None
+    return rt.object(addr)
+
+
+def on_throw(frame, location, *unused):
+    '''Breakpoint callback of `sn catch`: stops for the requested classes.'''
+    try:
+        wanted = _throw_filters.get(location.GetBreakpoint().GetID())
+        exception = thrown_exception(frame)
+        if exception is None:
+            return True
+        if wanted:
+            names = exception.info.ancestors
+            if not any(n == wanted or n.endswith('.' + wanted) for n in names):
+                return False
+        print('Scala exception thrown: %s' % exception.rt.summary(exception.addr))
+        return True
+    except Exception as e:
+        log.exception('%s', e)
+        return True
+
+
+def cmd_catch(debugger, args, exe_ctx, result):
+    '''sn catch [<Class>]
+    Stops when an exception is thrown; with a class, only for its instances
+    and those of its subclasses: `sn catch IllegalStateException`. The frame
+    that throws is frame #1. Remove with `breakpoint delete`.'''
+    wanted = args.strip() or None
+    target = exe_ctx.GetTarget()
+    if not target.IsValid():
+        target = debugger.GetSelectedTarget()
+    breakpoint = target.BreakpointCreateByName('scalanative_throw')
+    breakpoint.SetScriptCallbackFunction(MODULE + '.on_throw')
+    _throw_filters[breakpoint.GetID()] = wanted
+    result.AppendMessage('Breakpoint %d: stops when %s is thrown' % (
+        breakpoint.GetID(), wanted or 'an exception'))
+
+
+def _path_steps(path):
+    '''Splits `a.b(2).c("k")` into the names of the children to follow.'''
+    steps = []
+    token = ''
+    index = 0
+    while index < len(path):
+        ch = path[index]
+        if ch == '.':
+            if token:
+                steps.append(token)
+            token = ''
+        elif ch in '([':
+            if token:
+                steps.append(token)
+            token = ''
+            close = ')' if ch == '(' else ']'
+            depth = 1
+            end = index + 1
+            quoted = False
+            while end < len(path) and depth:
+                c = path[end]
+                if c == '"' and path[end - 1] != '\\':
+                    quoted = not quoted
+                elif not quoted and c == ch:
+                    depth += 1
+                elif not quoted and c == close:
+                    depth -= 1
+                end += 1
+            if depth:
+                raise CommandError('unbalanced %s in %s' % (ch, path))
+            steps.append('[%s]' % path[index + 1:end - 1].strip())
+            index = end - 1
+        else:
+            token += ch
+        index += 1
+    if token:
+        steps.append(token)
+    return steps
+
+
+def evaluate_path(frame, path):
+    '''The value a Scala-like path refers to: `person.nick.value`, `list(1)`,
+    `map("key")`. Unlike `frame variable`, references need no `->`.'''
+    steps = _path_steps(path.strip())
+    if not steps:
+        raise CommandError('usage: sn print <variable>[.field | (index)]...')
+    value = frame.FindVariable(steps[0])
+    if not value.IsValid():
+        # A field of the enclosing object
+        this = frame.FindVariable('this')
+        if this.IsValid():
+            value = this.GetChildMemberWithName(steps[0])
+    if not value.IsValid():
+        raise CommandError('no variable named %s in the selected frame' % steps[0])
+    walked = steps[0]
+    for step in steps[1:]:
+        child = value.GetChildMemberWithName(step)
+        if not child.IsValid():
+            names = [value.GetChildAtIndex(i).GetName()
+                     for i in range(min(value.GetNumChildren(), 12))]
+            raise CommandError('%s has no child %s; it has: %s' % (
+                walked, step, ', '.join(n for n in names if n) or 'no children'))
+        value = child
+        walked += step if step.startswith('[') else '.' + step
+    return value
+
+
+def format_value(value, name, depth, indent=''):
+    shown = value.GetSummary() or value.GetValue() or ''
+    lines = ['%s%s = %s' % (indent, name, shown)]
+    if depth > 0:
+        count = value.GetNumChildren()
+        for index in range(min(count, 100)):
+            child = value.GetChildAtIndex(index)
+            lines.extend(format_value(child, child.GetName(), depth - 1, indent + '  '))
+        if count > 100:
+            lines.append('%s  ... %d more' % (indent, count - 100))
+    return lines
+
+
+def cmd_print(debugger, args, exe_ctx, result):
+    '''sn print [-d <depth>] <path>
+    Shows a value reached from a variable of the selected frame, following
+    fields and elements as in Scala: `person.nick.value`, `list(1)`,
+    `map("key").name`. -d: levels of children to show, 1 by default.'''
+    _require_process(exe_ctx)
+    depth = 1
+    path = args.strip()
+    if path.startswith('-d'):
+        parts = path.split(None, 2)
+        if len(parts) < 3 or not parts[1].isdigit():
+            raise CommandError('usage: sn print [-d <depth>] <path>')
+        depth = int(parts[1])
+        path = parts[2]
+    frame = exe_ctx.GetFrame()
+    if not frame.IsValid():
+        raise CommandError('no frame selected')
+    value = evaluate_path(frame, path)
+    for line in format_value(value, '(%s) %s' % (value.GetTypeName(), path), depth):
+        result.AppendMessage(line)
+
+
+def cmd_demangle(debugger, args, exe_ctx, result):
+    '''sn demangle <symbol>...
+    Shows the Scala names of mangled symbols.'''
+    names = args.split()
+    if not names:
+        raise CommandError('usage: sn demangle <symbol>...')
+    for name in names:
+        demangled = demangle(name)
+        result.AppendMessage('%s -> %s' % (
+            name,
+            demangled.signature(short_types=False) if demangled else 'not a Scala Native symbol'))
+
+
+def cmd_step_avoid(debugger, args, exe_ctx, result):
+    '''sn step-avoid [<package or class prefix>...]
+    Makes `step` skip the functions of the given packages in addition to
+    those of the runtime, for example `sn step-avoid scala. java.`. Without
+    arguments only the runtime is skipped.'''
+    prefixes = args.split()
+    extra = [r'_+SM[0-9]+-?' + re.escape(prefix) for prefix in prefixes]
+    install_step_filters(debugger, extra)
+    result.AppendMessage('step skips the runtime%s' % (
+        ' and ' + ', '.join(prefixes) if prefixes else ''))
+
+
+_COMMANDS = {}
+
+
+def register_command(function, *names):
+    for name in names:
+        _COMMANDS[name] = function
+
+
+def sn_command(debugger, command, exe_ctx, result, internal_dict):
+    name, _, args = command.strip().partition(' ')
+    if not name or name == 'help':
+        topic = _COMMANDS.get(args.strip())
+        if topic is not None:
+            result.AppendMessage(topic.__doc__)
+            return
+        result.AppendMessage('Scala Native commands:')
+        seen = []
+        for function in _COMMANDS.values():
+            if function not in seen:
+                seen.append(function)
+                result.AppendMessage('  ' + function.__doc__.split('\n')[0])
+        result.AppendMessage('`sn help <command>` describes a command.')
+        return
+    function = _COMMANDS.get(name)
+    if function is None:
+        result.SetError('unknown command `sn %s`, see `sn help`' % name)
+        return
+    try:
+        function(debugger, args, exe_ctx, result)
+    except CommandError as e:
+        result.SetError(str(e))
+    except Exception as e:
+        log.exception('%s', e)
+        result.SetError('sn %s failed: %s' % (name, e))
+
+
+register_command(cmd_bt, 'bt', 'backtrace')
+register_command(cmd_break, 'break', 'b')
+register_command(cmd_catch, 'catch')
+register_command(cmd_print, 'print', 'p')
+register_command(cmd_demangle, 'demangle')
+register_command(cmd_step_avoid, 'step-avoid')
+
+
 def initialize_category(debugger):
     category = debugger.CreateCategory('Scala')
     category.SetEnabled(True)
@@ -1434,3 +2301,7 @@ def initialize_category(debugger):
 
 def __lldb_init_module(debugger, internal_dict):
     initialize_category(debugger)
+    install_frame_formats(debugger)
+    install_step_filters(debugger)
+    install_stop_hook(debugger)
+    debugger.HandleCommand('command script add -o -f %s.sn_command sn' % MODULE)

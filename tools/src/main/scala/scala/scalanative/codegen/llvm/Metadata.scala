@@ -56,7 +56,8 @@ private[codegen] object Metadata {
       line: DILine,
       tpe: DISubroutineType,
       unit: DICompileUnit,
-      flags: DIFlags = DIFlags()
+      flags: DIFlags = DIFlags(),
+      scopeLine: Option[DILine] = None
   ) extends Scope
       with CanBeRecursive {
     val retainedNodes: mutable.Buffer[Node] = mutable.UnrolledBuffer.empty

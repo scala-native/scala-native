@@ -443,6 +443,7 @@ private[codegen] abstract class AbstractCodeGen(
     val Block(name, params, insts, isEntry) = block
     currentBlockName = name
     currentBlockSplit = 0
+    currentScopeId = nir.ScopeId.TopLevel
 
     genBlockHeader()
     indent()
@@ -769,6 +770,23 @@ private[codegen] abstract class AbstractCodeGen(
     }
   }
 
+  // Lexical scope of the last instruction generated in the current block:
+  // control-flow instructions do not carry one of their own.
+  private var currentScopeId: nir.ScopeId = nir.ScopeId.TopLevel
+
+  /** Source position of an instruction that is not a call. A call always has
+   *  one, for stack traces; the others only serve a debugger, which can then
+   *  stop at and step through every line, so they come with the metadata of
+   *  local variables.
+   */
+  private def genDbgLine(pos: nir.SourcePosition, scopeId: nir.ScopeId)(implicit
+      sb: ShowBuilder,
+      defnScopes: DefnScopes,
+      metaCtx: MetadataCodeGen.Context
+  ): Unit =
+    if (generateLocalVariables && pos.isDefined)
+      dbg(",", toDILocation(pos, scopeId))
+
   private[codegen] def genInst(inst: nir.Inst)(implicit
       fresh: nir.Fresh,
       sb: ShowBuilder,
@@ -779,6 +797,7 @@ private[codegen] abstract class AbstractCodeGen(
     import sb._
     inst match {
       case inst: nir.Inst.Let =>
+        currentScopeId = inst.scopeId
         genLet(inst)
 
       case nir.Inst.Unreachable(unwind) =>
@@ -790,11 +809,13 @@ private[codegen] abstract class AbstractCodeGen(
         newline()
         str("ret ")
         genVal(value)
+        genDbgLine(inst.pos, currentScopeId)
 
       case nir.Inst.Jump(next) =>
         newline()
         str("br ")
         genNext(next)
+        genDbgLine(inst.pos, currentScopeId)
 
       // LLVM Phis can not express two different if branches pointing at the
       // same target basic block. In those cases we replace branching with
@@ -832,6 +853,7 @@ private[codegen] abstract class AbstractCodeGen(
         genNext(thenp)
         str(", ")
         genNext(elsep)
+        genDbgLine(inst.pos, currentScopeId)
 
       case nir.Inst.Switch(scrut, default, cases) =>
         newline()
@@ -848,6 +870,7 @@ private[codegen] abstract class AbstractCodeGen(
         unindent()
         newline()
         str("]")
+        genDbgLine(inst.pos, currentScopeId)
 
       case cf =>
         unsupported(cf)
@@ -971,6 +994,7 @@ private[codegen] abstract class AbstractCodeGen(
               ()
           }
         }
+        genDbgLine(inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
       case nir.Op.Store(ty, ptr, value, memoryOrder) =>
@@ -1008,6 +1032,7 @@ private[codegen] abstract class AbstractCodeGen(
         }
         str(", align ")
         str(MemoryLayout.accessAlignmentOf(ty))
+        genDbgLine(inst.pos, inst.scopeId)
 
       case nir.Op.Elem(ty, ptr, indexes) =>
         val pointee = fresh()
@@ -1090,6 +1115,7 @@ private[codegen] abstract class AbstractCodeGen(
         newline()
         genBind()
         genOp(op)
+        genDbgLine(inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
     }
@@ -1142,7 +1168,9 @@ private[codegen] abstract class AbstractCodeGen(
         val nir.Sig.Extern(safepointTrapField) =
           Lower.GCYieldPointTrapName.sig.unmangled: @unchecked
         touch(Lower.GCYieldPointTrapName)
-        // The aarch64 safepoint trampoline resumes through x16
+        // The aarch64 safepoint trampoline resumes through x16, which the poll
+        // also loads into: LLDB takes a load into xzr for one into sp, and
+        // then unwinds the rest of the function from a wrong frame.
         val pollClobbersX16 = meta.buildConfig.targetsAarch64 &&
           (meta.buildConfig.targetsLinux || meta.buildConfig.targetsApple)
         val trapPtrType = if (useOpaquePointers) "ptr" else "i8**"
@@ -1150,7 +1178,7 @@ private[codegen] abstract class AbstractCodeGen(
           if (pollClobbersX16)
             s"""|
                 |  %_${trap.id} = load $pointerType, $trapPtrType @${safepointTrapField}
-                |  call void asm sideeffect "ldr xzr, [$$0]", "r,~{x16}"($pointerType %_${trap.id})""".stripMargin
+                |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($pointerType %_${trap.id})""".stripMargin
           else if (useOpaquePointers)
             s"""|
                 |  %_${trap.id} = load ptr, ptr @${safepointTrapField}

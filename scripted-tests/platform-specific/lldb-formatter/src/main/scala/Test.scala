@@ -1,3 +1,4 @@
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 import java.{util => ju}
 
 import scala.collection.mutable
@@ -35,7 +36,66 @@ object Test {
     primitives(args.length)
     objects(args.length)
     collections(args.length)
+    outer(args.length)
+    breakTarget(args.length)
+    stepping(args.length)
+    exceptions(args.length)
+    safepoints(args.length)
     println("done")
+  }
+
+  // With trap-based yieldpoints the GC stops these threads by making them
+  // fault, which a debugger would report as a crash of each of them.
+  @noinline def safepoints(n: Int): Long = {
+    val running = new AtomicBoolean(true)
+    val allocated = new AtomicLong(0)
+    val threads = (0 until 4).map { i =>
+      val thread = new Thread(
+        () =>
+          while (running.get()) {
+            sink(new Array[Byte](1024 + i))
+            allocated.incrementAndGet()
+          },
+        s"allocator-$i"
+      )
+      thread.start()
+      thread
+    }
+    var collections = n
+    while (collections < 20) {
+      System.gc()
+      collections += 1
+    }
+    running.set(false)
+    threads.foreach(_.join())
+    pause() // break: safepoints
+    allocated.get()
+  }
+
+  @noinline def outer(n: Int): Int = inner(n + 1, "deep")
+  @noinline def inner(n: Int, label: String): Int = {
+    val result = n * label.length
+    pause() // break: frames
+    result
+  }
+
+  // Stopped at with `sn break`
+  @noinline def breakTarget(n: Int): Int = n + 1
+
+  @noinline def stepTarget(value: Any): Int = value.hashCode()
+  @noinline def stepping(n: Int): Int = {
+    // Boxes the argument first: `step` must not stop in the runtime
+    val stepped = stepTarget(n + 1) // break: stepping
+    stepped
+  }
+
+  @noinline def thrower(n: Int): Int =
+    if (n >= 0) throw new IllegalArgumentException("not negative")
+    else n
+  @noinline def exceptions(n: Int): Int = {
+    pause() // break: exceptions
+    try thrower(n)
+    catch { case _: IllegalArgumentException => -1 }
   }
 
   @noinline def primitives(n: Int): Unit = {

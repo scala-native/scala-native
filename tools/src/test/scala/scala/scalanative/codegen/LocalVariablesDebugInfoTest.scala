@@ -85,4 +85,17 @@ class LocalVariablesDebugInfoTest extends CodeGenSpec {
       ir.contains(SlotAlloca)
     )
   }
+
+  // Only calls need a position for stack traces; a debugger stops at and
+  // steps through the other instructions as well
+  @Test def everyInstructionHasPosition(): Unit = {
+    val ir = llvmIR(Mode.debug)
+    val arithmetic = ir.linesIterator.filter(_.contains(" = mul i32 ")).toSeq
+    assertTrue("no multiplication found", arithmetic.nonEmpty)
+    arithmetic.foreach(line => assertTrue(line, line.contains("!dbg ")))
+    assertTrue(
+      "the prologue of a function has no line",
+      ir.contains("scopeLine: ")
+    )
+  }
 }

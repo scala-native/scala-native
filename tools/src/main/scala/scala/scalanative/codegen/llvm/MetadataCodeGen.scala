@@ -770,6 +770,9 @@ private[codegen] object MetadataCodeGen {
         file = file,
         unit = unit,
         line = pos.line.toDILine,
+        // For a debugger: the line of the prologue, where a breakpoint on
+        // the function stops
+        scopeLine = if (generateLocalVariables) Some(pos.line.toDILine) else None,
         flags = flags,
         tpe = DISubroutineType(
           DITypes(
@@ -1095,6 +1098,7 @@ private[codegen] object MetadataCodeGen {
           .field("scope", v.scope)
           .field("file", v.file)
           .field("line", v.line)
+          .field("scopeLine", v.scopeLine)
           .field("type", v.tpe)
           .field("unit", v.unit)
           .field("flags", if (v.flags.nonEmpty) Some(v.flags) else None)
