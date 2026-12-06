@@ -5,8 +5,9 @@
  * Other contributors include Andrew Wright, Jeffrey Hayes,
  * Pat Fisher, Mike Judd, John Vint.
  *
- * The object-stream helpers (JSR166TestCase.java r1.276) and ArrayDeque
- * case (ArrayDequeTest.java r1.61) are adapted from work by Doug Lea and
+ * The object-stream helpers (JSR166TestCase.java r1.276), ArrayDeque
+ * case (ArrayDequeTest.java r1.61), and StampedLock case
+ * (StampedLockTest.java r1.47) are adapted from work by Doug Lea and
  * Martin Buchholz under the same dedication.
  *
  * The mutexes and their serialization cases are adapted from
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.{
 }
 import java.util.concurrent.locks.{
   AbstractQueuedLongSynchronizer, AbstractQueuedSynchronizer, ReentrantLock,
-  ReentrantReadWriteLock
+  ReentrantReadWriteLock, StampedLock
 }
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
@@ -579,6 +580,26 @@ class JSR166ObjectStreamTest {
         assertEquals(0, copy.getReadLockCount())
       } finally original.readLock().unlock()
     } finally original.writeLock().unlock()
+  }
+
+  // JSR-166 CVS: StampedLockTest.java r1.47, testSerialization.
+  // A serialized lock deserializes as unlocked.
+  @Test def stampedLockSerialization(): Unit = {
+    val original = new StampedLock()
+    val originalStamp = original.writeLock()
+    try {
+      val copy = serialClone(original)
+      assertTrue(original.isWriteLocked())
+      assertFalse(copy.isWriteLocked())
+
+      // A bad deserialized state must fail rather than block the test.
+      val copyStamp = copy.tryWriteLock()
+      assertTrue(copyStamp != 0L)
+      try assertTrue(copy.isWriteLocked())
+      finally copy.unlockWrite(copyStamp)
+
+      assertFalse(copy.isWriteLocked())
+    } finally original.unlockWrite(originalStamp)
   }
 
   // JSR-166 CVS: SemaphoreTest.java r1.45, testSerialization.
