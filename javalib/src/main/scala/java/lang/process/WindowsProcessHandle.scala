@@ -34,10 +34,11 @@ private[process] class WindowsProcessHandle(
 
   override protected def getExitCodeImpl: Option[Int] = {
     val exitCode: Ptr[DWord] = stackalloc[DWord]()
-    if (ProcessThreadsApi.GetExitCodeProcess(handle, exitCode)) {
-      val code = !exitCode
-      if (code != ProcessThreadsApiExt.STILL_ACTIVE) Some(code.toInt) else None
-    } else None
+    val exited =
+      SynchApi.WaitForSingleObject(handle, 0.toUInt) == SynchApiExt.WAIT_OBJECT_0
+    if (exited && ProcessThreadsApi.GetExitCodeProcess(handle, exitCode))
+      Some((!exitCode).toInt)
+    else None
   }
 
 }
