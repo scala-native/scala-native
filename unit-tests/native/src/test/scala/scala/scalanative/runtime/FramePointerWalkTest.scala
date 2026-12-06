@@ -59,7 +59,7 @@ class FramePointerWalkTest {
 object FramePointerWalkTest {
   @volatile var failure: String = null
 
-  // Not where multi-shot continuations are linked, see Config.keepsFramePointers
+  // See Config.keepsFramePointers
   lazy val framePointersKept: Boolean =
     StackTrace.framePointers.walk(toRawPtr(stackalloc[Ptr[Long]]())) >= 0
   private var sink = 0

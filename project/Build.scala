@@ -909,7 +909,18 @@ object Build {
           _.withLinkStubs(true)
         },
         testsExtCommonSettings,
-        sharedTestSource(withDenylist = false)
+        sharedTestSource(withDenylist = false),
+        // Multi-shot continuations keep frame pointers out of the binary
+        // linking them (see build.Config.keepsFramePointers), so their tests
+        // live here, apart from the frame pointer walk tests in tests.
+        // They share ContinuationsApiTest with tests.
+        Test / unmanagedSources ++= {
+          val root = (ThisBuild / baseDirectory).value
+          val runtimeTests = "unit-tests/native/src/test/scala-3/scala/scala/scalanative/runtime"
+          if (scalaVersion.value.startsWith("3."))
+            Seq(root / runtimeTests / "ContinuationsApiTest.scala")
+          else Nil
+        }
       )
       .withNativeCompilerPlugin
       .withJUnitPlugin
