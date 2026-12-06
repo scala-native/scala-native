@@ -88,6 +88,14 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   /** The current queue, or null before the first park; for tests. */
   private[scalanative] def currentQueue: EventQueue = locked(queue)
 
+  /** Whether a waiter is registered on `fd` for all of `events`; for tests. */
+  private[scalanative] def hasWaiter(fd: Int, events: Int): Boolean =
+    locked {
+      val e = entry(fd)
+      e != null && (!events.hasAny(Read) || e.reader != null) &&
+        (!events.hasAny(Write) || e.writer != null)
+    }
+
   override def park(fd: Long, events: Int, deadlineNanos: Long): Boolean = {
     IOWait.checkArgs(fd, events)
     Thread.currentThread() match {
@@ -130,7 +138,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       if (!enqueued) true
       else {
         try awaitCompletion(waiter, timed, deadline)
-        finally unparkAll(locked(dequeue(fd, waiter)), null)
+        // Another waiter's unpark failing is not this park's outcome.
+        finally unparkQuietly(locked(dequeue(fd, waiter)))
         waiter.isReady
       }
     }
@@ -204,11 +213,19 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
   }
 
-  /** Unparks what [[retire]] resolved. Not under `lock`. */
+  /** Unparks what [[retire]] resolved, each on its own. Not under `lock`. */
   private def unparkRetired(): Unit = {
     val ws = locked { val ws = retired; retired = Nil; ws }
-    ws.foreach(w => unparkAll(w, null))
+    ws.foreach(unparkQuietly)
   }
+
+  /** Unparks `w` for a caller whose own outcome must not change: a failure (a
+   *  scheduler rejecting the task) cannot be acted on here.
+   */
+  private def unparkQuietly(w: Waiter): Unit =
+    if (w != null)
+      try w.unpark()
+      catch { case _: Throwable => () }
 
   /** Adds `waiter` to the entry of `fd` and arms it; returns false if `q`
    *  closed meanwhile. Under `lock`.
