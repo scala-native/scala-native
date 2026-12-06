@@ -267,6 +267,48 @@ class AsynchronousSocketChannelTest {
     } finally { a.close(); b.close() }
   }
 
+  @Test def rejectedArgumentsLeaveNothingPending(): Unit =
+    withGroup(1, "rejected") { group =>
+      val server = newListener(group)
+      val client = AsynchronousSocketChannel.open(group)
+      try {
+        type H[V] = CompletionHandler[V, Null]
+        assertThrows(
+          classOf[NullPointerException],
+          server.accept(null, null.asInstanceOf[H[AsynchronousSocketChannel]])
+        )
+        val accepted = server.accept()
+        assertThrows(
+          classOf[NullPointerException],
+          client.connect(
+            server.getLocalAddress(),
+            null,
+            null.asInstanceOf[H[Void]]
+          )
+        )
+        client
+          .connect(server.getLocalAddress())
+          .get(Bound, TimeUnit.MILLISECONDS)
+        val b = accepted.get(Bound, TimeUnit.MILLISECONDS)
+        try {
+          val buf = ByteBuffer.allocate(1)
+          assertThrows(
+            classOf[NullPointerException],
+            b.read(buf, null, null.asInstanceOf[H[Integer]])
+          )
+          assertThrows(
+            classOf[NullPointerException],
+            client.write(bytes("x"), null, null.asInstanceOf[H[Integer]])
+          )
+          client.write(bytes("x")).get(Bound, TimeUnit.MILLISECONDS)
+          assertEquals(
+            1,
+            b.read(buf).get(Bound, TimeUnit.MILLISECONDS).intValue()
+          )
+        } finally b.close()
+      } finally { client.close(); server.close() }
+    }
+
   @Test def notYetConnected(): Unit = withGroup(1, "unconnected") { group =>
     val ch = AsynchronousSocketChannel.open(group)
     try {
