@@ -893,6 +893,46 @@ class ProcessTest {
     if (!failures.isEmpty()) throw failures.peek()
   }
 
+  @Test def startWaitingForFifoDoesNotBlockOtherStarts(): Unit = {
+    assumeFalse("No FIFO files on Windows", isWindows)
+    assumeMultithreadingIsEnabled()
+    val fifo = Files.createTempDirectory("fifo-").resolve("fifo")
+    assertEquals(
+      0,
+      new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor()
+    )
+
+    val reader = new java.util.concurrent.atomic.AtomicReference[Process]()
+    val writer = new java.util.concurrent.atomic.AtomicReference[Process]()
+    // Does not return from start() until the FIFO is opened for writing
+    val readerThread = new Thread(() =>
+      reader.set(
+        new ProcessBuilder("cat").redirectInput(fifo.toFile()).start()
+      )
+    )
+    val writerThread = new Thread(() =>
+      writer.set(
+        new ProcessBuilder(shellCommand, "-c", s"echo hello > '$fifo'")
+          .start()
+      )
+    )
+    readerThread.start()
+    Thread.sleep(500)
+    writerThread.start()
+    writerThread.join(30000)
+    readerThread.join(30000)
+    val started = !writerThread.isAlive() && !readerThread.isAlive()
+    // A reader left waiting could block the starts of the following tests
+    if (readerThread.isAlive()) new FileOutputStream(fifo.toFile()).close()
+    assertTrue("start waiting for a FIFO blocked another start", started)
+
+    assertEquals("hello", readInputStream(reader.get().getInputStream()).trim)
+    assertTrue(reader.get().waitFor(30, TimeUnit.SECONDS))
+    assertTrue(writer.get().waitFor(30, TimeUnit.SECONDS))
+    assertEquals(0, reader.get().exitValue())
+    assertEquals(0, writer.get().exitValue())
+  }
+
   @Test def redirectOutputAccess() = {
     // Regression test for com-lihaoyi/os-lib
     val dir = Files.createTempDirectory("test-")
