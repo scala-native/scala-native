@@ -111,10 +111,11 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
    *  lock's mutual exclusion, only for its visibility.
    */
   private def closeFd(): Unit = {
+    var c: Wakeup = null
+    var pollers: List[IOPoller] = Nil
     lock.lock()
-    val (c, pollers) =
-      try (cancel, owners)
-      finally lock.unlock()
+    try { c = cancel; pollers = owners }
+    finally lock.unlock()
     pollers.foreach { p =>
       try p.release(fd.toLong)
       catch { case _: Throwable => () } // the fd is closed regardless
