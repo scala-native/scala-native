@@ -434,6 +434,11 @@ static bool Synchronizer_reapTerminated(MutatorThread *self) {
 // =============================================================================
 void Synchronizer_init(void) {
     mutex_init(&synchronizerLock);
+#ifndef _WIN32
+    sigemptyset(&signalsBlockedDuringGC);
+    sigaddset(&signalsBlockedDuringGC, SIGINT);
+    sigaddset(&signalsBlockedDuringGC, SIGTERM);
+#endif
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
     scalanative_GC_yieldpoint_trap = YieldPointTrap_init();
     if (scalanative_GC_yieldpoint_trap == NULL)
@@ -449,9 +454,6 @@ void Synchronizer_init(void) {
         exit(1);
     }
 #else
-    sigemptyset(&signalsBlockedDuringGC);
-    sigaddset(&signalsBlockedDuringGC, SIGINT);
-    sigaddset(&signalsBlockedDuringGC, SIGTERM);
     if (pthread_mutex_init(&threadSuspension.lock, NULL) != 0 ||
         pthread_cond_init(&threadSuspension.resume, NULL) != 0) {
         GC_LOG_ERROR("Failed to setup synchronizer lock: %s", strerror(errno));
