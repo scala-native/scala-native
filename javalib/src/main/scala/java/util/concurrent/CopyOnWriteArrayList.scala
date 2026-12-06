@@ -405,23 +405,25 @@ class CopyOnWriteArrayList[E <: AnyRef]() extends List[E] with RandomAccess with
     }
   }
 
-  def remove(index: Int): E = {
-    lock.synchronized {
-      val es = getArray()
-      val len = es.length
-      val oldValue: E = elementAt(es, index)
-      val numMoved = len - index - 1
-      var newElements: Array[Object] = null
-      if (numMoved == 0)
-        newElements = Arrays.copyOf(es, len - 1)
-      else {
-        newElements = new Array[Object](len - 1)
-        System.arraycopy(es, 0, newElements, 0, index)
-        System.arraycopy(es, index + 1, newElements, index, numMoved)
-      }
-      setArray(newElements)
-      oldValue
+  def remove(index: Int): E = lock.synchronized {
+    removeAt(getArray(), index)
+  }
+
+  // The caller holds lock, and es is still the current array.
+  private def removeAt(es: Array[Object], index: Int): E = {
+    val len = es.length
+    val oldValue: E = elementAt(es, index)
+    val numMoved = len - index - 1
+    var newElements: Array[Object] = null
+    if (numMoved == 0)
+      newElements = Arrays.copyOf(es, len - 1)
+    else {
+      newElements = new Array[Object](len - 1)
+      System.arraycopy(es, 0, newElements, 0, index)
+      System.arraycopy(es, index + 1, newElements, index, numMoved)
     }
+    setArray(newElements)
+    oldValue
   }
 
   override def remove(o: Any): Boolean = {
@@ -838,6 +840,31 @@ class CopyOnWriteArrayList[E <: AnyRef]() extends List[E] with RandomAccess with
           if (index < 0 || index > len)
             throw new IndexOutOfBoundsException(outOfBounds(index, len))
           new COWReversedListIterator[E](es, index)
+        }
+
+        override def remove(o: Any): Boolean = {
+          val snapshot = getArray()
+          val found = lastIndexOfRange(o, snapshot, 0, snapshot.length)
+          if (found < 0) false
+          else
+            lock.synchronized {
+              val current = getArray()
+              // Reverse encounter order selects the last match in the backing array.
+              val index =
+                if (current eq snapshot) found
+                else {
+                  val updated = lastIndexOfRange(o, current, 0, current.length)
+                  // equals can reenter the list even while we hold its lock.
+                  if (current ne getArray())
+                    throw new ConcurrentModificationException()
+                  updated
+                }
+              if (index < 0) false
+              else {
+                val _ = removeAt(current, index)
+                true
+              }
+            }
         }
       }
   }
