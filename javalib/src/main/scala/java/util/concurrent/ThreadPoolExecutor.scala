@@ -313,8 +313,9 @@ class ThreadPoolExecutor(
 
     var workerStarted = false
     var workerAdded = false
-    lazy val w = new Worker(firstTask)
+    var w: Worker = null
     try {
+      w = new Worker(firstTask)
       val t = w.thread
       if (t != null) {
         val mainLock = this.mainLock
