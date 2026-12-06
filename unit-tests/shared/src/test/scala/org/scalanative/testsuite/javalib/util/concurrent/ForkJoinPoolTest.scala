@@ -370,7 +370,7 @@ class ForkJoinPoolTest extends JSR166Test {
   @Test def testSubmitCallable(): Unit = usingPoolCleaner(new ForkJoinPool(1)) {
     (e: ExecutorService) =>
       val future = e.submit(new StringTask())
-      assertEquals(TEST_STRING, future.get())
+      assertSame(TEST_STRING, future.get())
       assertTrue(future.isDone())
       assertFalse(future.isCancelled())
   }
@@ -390,7 +390,7 @@ class ForkJoinPoolTest extends JSR166Test {
   @Test def testSubmitRunnable2(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
       val future = e.submit(new NoOpRunnable(), TEST_STRING)
-      assertEquals(TEST_STRING, future.get())
+      assertSame(TEST_STRING, future.get())
       assertTrue(future.isDone())
       assertFalse(future.isCancelled())
     }
