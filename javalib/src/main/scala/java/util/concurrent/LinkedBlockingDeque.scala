@@ -740,7 +740,7 @@ class LinkedBlockingDeque[E <: AnyRef](
    */
   def drainTo(c: Collection[_ >: E], maxElements: Int): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     if (maxElements <= 0)
       return 0
