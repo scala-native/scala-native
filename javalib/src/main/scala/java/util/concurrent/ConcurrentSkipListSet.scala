@@ -12,17 +12,22 @@
 package java.util.concurrent
 
 import java.io.Serializable
+import java.lang.invoke.VarHandle
 import java.util._
-
-import scala.scalanative.annotation.safePublish
 
 @SerialVersionUID(-2479143111061671589L)
 class ConcurrentSkipListSet[E] private[concurrent] (
-    @safePublish private val m: ConcurrentNavigableMap[E, AnyRef]
+    // Native cannot reset a final field on a clone. Only constructors and
+    // clone write this reference, before the set is published.
+    @volatile private var m: ConcurrentNavigableMap[E, AnyRef]
 ) extends AbstractSet[E]
     with NavigableSet[E]
     with Cloneable
     with Serializable {
+
+  // Keep the final-field publication fence after initialization, including
+  // constructors that populate the set and clones that replace its map.
+  VarHandle.releaseFence()
 
   def this() = {
     this(new ConcurrentSkipListMap[E, AnyRef]())
@@ -35,17 +40,24 @@ class ConcurrentSkipListSet[E] private[concurrent] (
   def this(c: Collection[_ <: E]) = {
     this(new ConcurrentSkipListMap[E, AnyRef]())
     addAll(c)
+    VarHandle.releaseFence()
   }
 
   def this(s: SortedSet[E]) = {
     this(new ConcurrentSkipListMap[E, AnyRef](s.comparator()))
     addAll(s)
+    VarHandle.releaseFence()
   }
 
-  // Java clone() uses reflection to overwrite the final m after super.clone().
-  // SN does not allow mutating vals; construct a fresh set with a map copy.
   override def clone(): ConcurrentSkipListSet[E] = {
-    new ConcurrentSkipListSet[E](new ConcurrentSkipListMap[E, AnyRef](m))
+    try {
+      val copy = super.clone().asInstanceOf[ConcurrentSkipListSet[E]]
+      copy.m = new ConcurrentSkipListMap[E, AnyRef](m)
+      VarHandle.releaseFence()
+      copy
+    } catch {
+      case _: CloneNotSupportedException => throw new InternalError()
+    }
   }
 
   /* ---------------- Set operations -------------- */
@@ -189,10 +201,11 @@ class ConcurrentSkipListSet[E] private[concurrent] (
   }
 
   override def spliterator(): Spliterator[E] = {
-    if (m.isInstanceOf[ConcurrentSkipListMap[_, _]])
-      m.asInstanceOf[ConcurrentSkipListMap[E, _]].keySpliterator()
+    val map = m
+    if (map.isInstanceOf[ConcurrentSkipListMap[_, _]])
+      map.asInstanceOf[ConcurrentSkipListMap[E, _]].keySpliterator()
     else {
-      val _o = m.asInstanceOf[ConcurrentSkipListMap.SubMap[E, _]]
+      val _o = map.asInstanceOf[ConcurrentSkipListMap.SubMap[E, _]]
       new _o.SubMapKeyIterator()
     }
   }
