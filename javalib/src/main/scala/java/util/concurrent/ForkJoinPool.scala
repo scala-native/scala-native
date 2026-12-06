@@ -488,7 +488,10 @@ class ForkJoinPool private (
       qs(i) match {
         case null => ()
         case q    =>
-          if (q.owner != null && (q.phase & INACTIVE) == 0)
+          // Idle trim sets TRIMMED before the run loop publishes STOP.
+          // STOP alone can also be written by worker creation failure cleanup.
+          if (q.owner != null && (q.phase & INACTIVE) == 0 &&
+              (q.access != STOP || (q.config & TRIMMED) == 0))
             return true
       }
       i += 2
