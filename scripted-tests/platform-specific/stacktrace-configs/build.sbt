@@ -54,7 +54,7 @@ runStackTraceTest := {
   log.info("Stack trace test passed!")
 }
 
-// Windows: binaries must not import dbghelp.dll (it is loaded at runtime) and
+// Windows: binaries must not depend on dbghelp.dll and
 // reference a PDB only in debug mode, unless linked with /DEBUG:NONE.
 lazy val checkWindowsDebugArtifacts =
   taskKey[Unit]("Check dbghelp import and PDB presence on Windows")

@@ -491,7 +491,7 @@ private[scalanative] object LLVM {
       // newer LLVM defaults to DWARFv5 on some targets; runtime supports only v4 for now
       Seq("-gdwarf-4")
     } else if (config.targetsWindows && config.mode == Mode.debug) {
-      // A PDB for debuggers, and names of C frames in stack traces
+      // A PDB for debuggers and for resolving `module+0xrva` frames
       Seq("-g")
     } else Nil
 
