@@ -1076,7 +1076,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
 
   override def drainTo(c: Collection[_ >: E]): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     var n = 0
     var e = poll()
@@ -1090,7 +1090,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
 
   override def drainTo(c: Collection[_ >: E], maxElements: Int): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     var n = 0
     var innerBreak = false
