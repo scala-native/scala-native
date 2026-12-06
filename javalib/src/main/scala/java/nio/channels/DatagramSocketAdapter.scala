@@ -205,7 +205,7 @@ private[channels] final class DatagramSocketAdapter(
         } else {
           val to = new InetSocketAddress(p.getAddress(), p.getPort())
           if (peer != null) {
-            if (to != peer && Net.connectTarget(to) != peer)
+            if (!DatagramChannelImpl.sameEndpoint(Net.connectTarget(to), peer))
               throw new IllegalArgumentException(
                 "Connected address and packet address differ"
               )
