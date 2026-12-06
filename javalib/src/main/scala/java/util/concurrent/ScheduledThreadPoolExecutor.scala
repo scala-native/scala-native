@@ -41,7 +41,7 @@ object ScheduledThreadPoolExecutor {
         DelayedWorkQueue.INITIAL_CAPACITY
       )
     private final val lock = new ReentrantLock
-    private var _size = 0
+    @volatile private var _size = 0
 
     /** Thread designated to wait for the task at the head of the queue. This
      *  variant of the Leader-Follower pattern
