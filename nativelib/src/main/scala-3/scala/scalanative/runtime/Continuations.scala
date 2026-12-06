@@ -295,6 +295,7 @@ object Continuations {
         blob.atUnsafe(0)
 
       def apply(value: R): T =
+        if !FFI.fits(native) then throw new StackOverflowError()
         try FFI.resume[R, T](native, value).get
         finally GC.reachabilityFence(this)
     }
@@ -333,6 +334,9 @@ object Continuations {
 
       @name("scalanative_continuation_multishot_boundary_probe")
       def boundaryProbe(): Ptr[?] = extern
+
+      @name("scalanative_continuation_multishot_fits")
+      def fits(continuation: NativeContinuation): Boolean = extern
     }
   }
 
