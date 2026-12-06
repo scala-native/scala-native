@@ -333,11 +333,12 @@ object Net {
     pfd.fd = fd
     pfd.events = POLLOUT.toShort
     pfd.revents = 0.toShort
-    val rc = NonBlocking.poll(pfd, 1.toUSize, 0)
-    if (rc < 0) {
-      val err = errno
-      if (err == EINTR) false else throw socketException("poll", err)
-    } else if (rc == 0) false
+    // EINTR is retried here: a false result makes the caller park, and
+    // parks must follow a real "not yet" (IOPoller.parkOwned).
+    var rc = NonBlocking.poll(pfd, 1.toUSize, 0)
+    while (rc < 0 && errno == EINTR) rc = NonBlocking.poll(pfd, 1.toUSize, 0)
+    if (rc < 0) throw socketException("poll", errno)
+    else if (rc == 0) false
     else {
       val err = intOption(fd, socket.SOL_SOCKET, socket.SO_ERROR)
       if (err != 0) throw connectException(err)
@@ -368,7 +369,8 @@ object Net {
       while (again) {
         nfd.checkNotClosed()
         result = acceptOnce(nfd.fd)
-        if (result != null || !blocking) again = false
+        if (result eq RetryAccept) result = null // try again at once
+        else if (result != null || !blocking) again = false
         else {
           checkDeadline(deadlineNanos, "Accept timed out")
           nfd.await(Read, deadlineNanos)
@@ -378,6 +380,10 @@ object Net {
     } finally nfd.release()
   }
 
+  /** [[acceptOnce]]'s result when the call should be repeated at once. */
+  private val RetryAccept = new Accepted(-1, null)
+
+  /** The accepted connection, `null` after `EAGAIN`, or [[RetryAccept]]. */
   private def acceptOnce(fd: Int): Accepted = {
     val sa = stackalloc[Byte](SockaddrSize)
     val len = stackalloc[socklen_t]()
@@ -394,10 +400,10 @@ object Net {
       }
     } else {
       val err = errno
-      // The peer gave up before we took the connection: try the next one.
-      if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR ||
-          err == ECONNABORTED)
-        null
+      if (err == EAGAIN || err == EWOULDBLOCK) null
+      // The peer gave up before we took the connection: try the next one
+      // without waiting, since waits only follow EAGAIN (IOPoller.parkOwned).
+      else if (err == EINTR || err == ECONNABORTED) RetryAccept
       else throw socketException("accept", err)
     }
   }

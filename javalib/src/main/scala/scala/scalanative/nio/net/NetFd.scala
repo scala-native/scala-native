@@ -28,6 +28,11 @@ import scala.scalanative.runtime.io.{IOWait, Wakeup}
  *  Registration and the closed check happen under the same lock as the close
  *  decision, so no wakeup can fall between them. Interrupts reach this class as
  *  a close: the channel closes itself from `onInterrupt`.
+ *
+ *  This object owns the fd, so it parks with [[IOPoller.parkOwned]] (callers
+ *  wait only after `EAGAIN`), and the poller may keep the fd registered between
+ *  waits. Every poller it parked on gets [[IOPoller.release]] right before the
+ *  `close(2)`, so a reused fd number never inherits that registration.
  */
 final class NetFd(val fd: Int) extends IOPoller.Cancellation {
   private val lock = new ReentrantLock()
@@ -38,6 +43,7 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
   private var readerPoller: IOPoller = _
   private var writerPoller: IOPoller = _
   private var cancel: Wakeup = _
+  private var owners: List[IOPoller] = Nil // every poller parked on, to release
 
   /** Leases the fd; throws `ClosedChannelException` once closed. */
   def acquire(): Unit = {
@@ -53,14 +59,12 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
    */
   def release(): Unit = {
     var closeNow = false
-    var c: Wakeup = null
     lock.lock()
     try {
       inFlight -= 1
       closeNow = closing && inFlight == 0
-      c = cancel
     } finally lock.unlock()
-    if (closeNow) closeFd(c)
+    if (closeNow) closeFd()
   }
 
   @inline def use[T](body: Int => T): T = {
@@ -81,30 +85,41 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
   /** Marks the fd closed and releases its waiters. Never blocks. */
   def close(): Unit = {
     var closeNow = false
-    var c: Wakeup = null
     lock.lock()
     try {
       if (!closing) {
         closing = true
-        c = cancel
         if (inFlight == 0) closeNow = true
         else {
           /* Under the lock, so the fd (and the cancel fd) cannot be closed
            * and reused before the wakeups reach them.
            */
-          if (c != null) c.signal()
+          if (cancel != null) cancel.signal()
           wake(readerPoller)
           wake(writerPoller)
         }
       }
     } finally lock.unlock()
-    if (closeNow) closeFd(c)
+    if (closeNow) closeFd()
   }
 
   private def wake(poller: IOPoller): Unit =
     if (poller != null) poller.wakeup(fd.toLong)
 
-  private def closeFd(c: Wakeup): Unit = {
+  /** Runs once, after the closing decision with no lease left: no thread can
+   *  park or register a poller any more, so the fields are read without the
+   *  lock's mutual exclusion, only for its visibility.
+   */
+  private def closeFd(): Unit = {
+    var c: Wakeup = null
+    var pollers: List[IOPoller] = Nil
+    lock.lock()
+    try { c = cancel; pollers = owners }
+    finally lock.unlock()
+    pollers.foreach { p =>
+      try p.release(fd.toLong)
+      catch { case _: Throwable => () } // the fd is closed regardless
+    }
     unistd.close(fd)
     if (c != null) c.close()
   }
@@ -123,11 +138,15 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
       if (poller == null) {
         if (cancel == null) cancel = new Wakeup()
         cancelFd = cancel.readFd
-      } else if (events == IOPoller.Read) readerPoller = poller
-      else writerPoller = poller
+      } else {
+        if (events == IOPoller.Read) readerPoller = poller
+        else writerPoller = poller
+        if (!owners.exists(_ eq poller)) owners ::= poller
+      }
     } finally lock.unlock()
     try {
-      if (poller != null) poller.park(fd.toLong, events, deadlineNanos, this)
+      if (poller != null)
+        poller.parkOwned(fd.toLong, events, deadlineNanos, this)
       else IOWait.blockingWait(fd, events, deadlineNanos, cancelFd)
     } finally {
       if (poller != null) {
