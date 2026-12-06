@@ -460,7 +460,8 @@ object NetDatagram {
     }
 
   /** Dissolves the association: a connect to an `AF_UNSPEC` address. The BSDs
-   *  disconnect and then report `EAFNOSUPPORT`, which is success here.
+   *  disconnect and then report `EAFNOSUPPORT`, which is success here; macOS
+   *  reports `EADDRNOTAVAIL` instead for an IPv6 socket with an IPv4 peer.
    */
   def disconnect(nfd: NetFd, family: Int): Unit = nfd.use { fd =>
     val sa = stackalloc[Byte](Net.SockaddrSize)
@@ -471,7 +472,7 @@ object NetDatagram {
     p.sa_len = len.toUByte
     if (Calls.connect(fd, p, len.toUInt) != 0) {
       val err = errno
-      if (err != EAFNOSUPPORT && err != EINVAL)
+      if (err != EAFNOSUPPORT && err != EINVAL && err != EADDRNOTAVAIL)
         throw Net.socketException("disconnect", err)
     }
   }
