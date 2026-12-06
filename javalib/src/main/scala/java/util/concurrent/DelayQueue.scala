@@ -312,7 +312,7 @@ class DelayQueue[E <: Delayed] extends AbstractQueue[E] with BlockingQueue[E] {
    */
   def drainTo(c: Collection[? >: E], maxElements: Int): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     if (maxElements <= 0)
       return 0
