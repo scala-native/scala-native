@@ -2039,22 +2039,31 @@ object ForkJoinPool {
     new DefaultForkJoinWorkerThreadFactory()
 
   private object commonPoolConfig {
-    def prop(sysProp: String) = scala.sys.Prop.IntProp(sysProp)
-
-    private val parallelismOpt = prop(
-      "java.util.concurrent.ForkJoinPool.common.parallelism"
-    )
-    val parallelism = parallelismOpt.option
-      .getOrElse(
-        1.max(Runtime.getRuntime().availableProcessors() - 1)
-      )
-      .min(MAX_CAP)
-    val presetParallelism = if (parallelismOpt.isSet) PRESET_SIZE else 0
-
-    val maximumSpares =
-      prop("java.util.concurrent.ForkJoinPool.common.maximumSpares").option
-        .map(_.min(MAX_CAP).max(0))
-        .getOrElse(DEFAULT_COMMON_MAX_SPARES)
+    val (parallelism, presetParallelism, maximumSpares) = {
+      var p = 0
+      var preset = 0
+      var spares = DEFAULT_COMMON_MAX_SPARES
+      // As in JSR-166, stop at the first invalid property, keeping prior values.
+      try {
+        val pp = System.getProperty(
+          "java.util.concurrent.ForkJoinPool.common.parallelism"
+        )
+        if (pp != null) {
+          p = Integer.parseInt(pp).max(0)
+          preset = PRESET_SIZE
+        }
+        val ms = System.getProperty(
+          "java.util.concurrent.ForkJoinPool.common.maximumSpares"
+        )
+        if (ms != null)
+          spares = Integer.parseInt(ms).min(MAX_CAP).max(0)
+      } catch {
+        case _: Exception => ()
+      }
+      if (preset == 0)
+        p = 1.max(Runtime.getRuntime().availableProcessors() - 1)
+      (p.min(MAX_CAP), preset, spares)
+    }
   }
 
   private[concurrent] object common
