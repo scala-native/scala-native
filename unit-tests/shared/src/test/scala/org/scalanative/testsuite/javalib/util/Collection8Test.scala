@@ -1161,7 +1161,7 @@ class Collection8Test extends JSR166Test {
       () => {
         assertTrue(c.add(e))
         assertTrue(c.contains(e))
-        assertTrue(c.removeIf((x: AnyRef) => x == e))
+        assertTrue(c.removeIf((x: AnyRef) => x eq e))
         assertFalse(c.contains(e))
       },
       () => {
@@ -1170,7 +1170,7 @@ class Collection8Test extends JSR166Test {
         val it = c.iterator()
         var removed = false
         while (!removed)
-          if (it.next() == e) {
+          if (it.next() eq e) {
             try it.remove()
             catch { case _: UnsupportedOperationException => c.remove(e) }
             assertFalse(c.contains(e))
