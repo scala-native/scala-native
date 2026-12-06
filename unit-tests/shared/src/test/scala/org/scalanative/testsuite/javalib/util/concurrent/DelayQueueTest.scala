@@ -54,6 +54,12 @@ object DelayQueueTest {
     override def toString(): String = String.valueOf(trigger)
   }
 
+  private final class EqualQueue extends DelayQueue[PDelay] {
+    override def equals(other: Any): Boolean = other.isInstanceOf[EqualQueue]
+
+    override def hashCode(): Int = 1
+  }
+
   def populatedQueue(n: Int): DelayQueue[PDelay] = {
     val q = new DelayQueue[PDelay]()
     assertTrue(q.isEmpty())
@@ -663,14 +669,8 @@ class DelayQueueTest extends JSR166Test {
   }
 
   @Test def testDrainToUsesTargetIdentity(): Unit = {
-    final class EqualQueue extends DelayQueue[PDelay] {
-      override def equals(other: Any): Boolean = other.isInstanceOf[EqualQueue]
-
-      override def hashCode(): Int = 1
-    }
-
-    val q = new EqualQueue
-    val sink = new EqualQueue
+    val q = new DelayQueueTest.EqualQueue
+    val sink = new DelayQueueTest.EqualQueue
     val item = new PDelay(1)
     assertNotSame(q, sink)
     assertTrue(sink.equals(q))
