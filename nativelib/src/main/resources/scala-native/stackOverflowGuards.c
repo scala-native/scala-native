@@ -43,26 +43,86 @@ size_t scalanative_StackOverflowGuards_size() {
 }
 
 #ifdef _WIN32
+// Pages left below the last resort guard to report an overflow from.
+#define LAST_RESORT_RESERVE_PAGES 3
+
+/* Armed on an overflow, in the room it opened. The system reports reaching it
+ * as another overflow. While the first one is still pending, the code running
+ * has not reached a polled method entry, e.g. it is foreign code or is not
+ * self-recursive, and would otherwise run out of stack silently. */
+static SN_ThreadLocal void *lastResortGuard;
+
+static void armLastResortGuard(void *sp) {
+    size_t page = resolvePageSize();
+    // The lowest committed page of the stack running.
+    char *limit = ((NT_TIB *)NtCurrentTeb())->StackLimit;
+    char *guard = limit + LAST_RESORT_RESERVE_PAGES * page;
+    DWORD previous;
+    if (guard + page < (char *)sp &&
+        VirtualProtect(guard, page, PAGE_READWRITE | PAGE_GUARD, &previous))
+        lastResortGuard = guard;
+}
+
+static void disarmLastResortGuard() {
+    DWORD previous;
+    if (lastResortGuard != NULL)
+        VirtualProtect(lastResortGuard, resolvePageSize(), PAGE_READWRITE,
+                       &previous);
+    lastResortGuard = NULL;
+}
+
+static void writeStderr(const char *msg) {
+    DWORD written;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), msg, (DWORD)strlen(msg), &written,
+              NULL);
+}
+
 static LONG WINAPI stackOverflowHandler(PEXCEPTION_POINTERS ex) {
-    switch (ex->ExceptionRecord->ExceptionCode) {
-    case EXCEPTION_STACK_OVERFLOW:
-        /* Do not throw from VEH: C++ unwind from this context skips
-         * synchronized/finally cleanup (nested PrintStream monitors). The OS
-         * has already committed the guarantee pages, so CONTINUE_EXECUTION
-         * lets the faulting access succeed; StackOverflowGuards_check throws
-         * on the next polled method entry with a normal call stack. */
-        setPendingStackOverflow(true);
-        return EXCEPTION_CONTINUE_EXECUTION;
-    default:
+    if (ex->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW)
+        return EXCEPTION_CONTINUE_SEARCH;
+    bool pending = currentThreadInfo.pendingStackOverflowException;
+    if (lastResortGuard != NULL || pending) {
+        lastResortGuard = NULL;
+        // The error is being thrown: let it use the room left.
+        if (!pending)
+            return EXCEPTION_CONTINUE_EXECUTION;
+        writeStderr(currentThreadInfo.isMainThread
+                        ? SN_ERROR_PREFIX " Unrecoverable StackOverflow in "
+                                          "main thread, in code not checking "
+                                          "for it (e.g. native code)\n"
+                        : SN_ERROR_PREFIX " Unrecoverable StackOverflow in "
+                                          "user thread, in code not checking "
+                                          "for it (e.g. native code)\n");
+        TerminateProcess(GetCurrentProcess(), EXCEPTION_STACK_OVERFLOW);
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    /* Do not throw from VEH: C++ unwind from this context skips
+     * synchronized/finally cleanup (nested PrintStream monitors). The OS
+     * has already committed the guarantee pages, so CONTINUE_EXECUTION
+     * lets the faulting access succeed; StackOverflowGuards_check throws
+     * on the next polled method entry with a normal call stack. */
+    setPendingStackOverflow(true);
+#if defined(_M_X64) || defined(__x86_64__)
+    armLastResortGuard((void *)ex->ContextRecord->Rsp);
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    armLastResortGuard((void *)ex->ContextRecord->Sp);
+#endif
+    return EXCEPTION_CONTINUE_EXECUTION;
 }
+
+static BOOL CALLBACK installStackOverflowHandler(PINIT_ONCE once, PVOID arg,
+                                                 PVOID *context) {
+    (void)once;
+    (void)arg;
+    (void)context;
+    return AddVectoredExceptionHandler(0, &stackOverflowHandler) != NULL;
+}
+
 void scalanative_StackOverflowGuards_setup(bool isMainThread) {
-    static bool isHandlerConfigured = false;
-    if (isMainThread && !isHandlerConfigured) {
-        AddVectoredExceptionHandler(0, &stackOverflowHandler);
-        isHandlerConfigured = true;
-    }
+    (void)isMainThread;
+    // Process wide: the first thread set up installs it for all of them.
+    static INIT_ONCE handlerOnce = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&handlerOnce, installStackOverflowHandler, NULL, NULL);
     ULONG stackOverflowStackSize = scalanative_StackOverflowGuards_size();
     currentThreadInfo.stackGuardPage =
         (void *)((uintptr_t)currentThreadInfo.stackTop +
@@ -77,14 +137,19 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread) {
     }
 }
 
+static bool rearmStackGuard(void *sp) {
+    if (inStackPageBound(currentThreadInfo.stackGuardPage, sp))
+        return false; // still unwinding
+    disarmLastResortGuard();
+    return _resetstkoflw() != 0;
+}
+
 void scalanative_StackOverflowGuards_reset() {
     int dummy;
-    void *curStackTop = &dummy;
-    ThreadInfo info = currentThreadInfo;
     setPendingStackOverflow(false);
-    if (inStackPageBound(info.stackGuardPage, curStackTop))
-        return; // still unwinding
-    _resetstkoflw();
+    // Otherwise check retries once the stack is above the guard.
+    bool rearmed = rearmStackGuard(&dummy);
+    scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, !rearmed);
 }
 
 #else // Unix
@@ -394,7 +459,14 @@ void scalanative_StackOverflowGuards_check() {
         setPendingStackOverflow(false);
         scalanative_throwStackOverflowError();
     }
-#ifndef _WIN32
+#ifdef _WIN32
+    else if (currentThreadInfo.stackGuardOpen) {
+        int dummy;
+        if (rearmStackGuard(&dummy))
+            scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo,
+                                                         false);
+    }
+#else
     // `reset` leaves the guard open when the error is caught by a frame that
     // is still inside it. Close it once this stack is back above the guard;
     // code running elsewhere, as a multi-shot continuation resumed from a
@@ -415,7 +487,8 @@ void scalanative_StackOverflowGuards_close() {
     // the count raised.
     setPendingStackOverflow(false);
 #ifdef _WIN32
-// noop
+    scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
+    disarmLastResortGuard();
 #else
     unprotectStackGuardPage();
     // No guard left to protect again.
