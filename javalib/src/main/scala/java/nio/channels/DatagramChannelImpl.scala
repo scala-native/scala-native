@@ -187,7 +187,7 @@ private[channels] final class DatagramChannelImpl private (
       ensureBound()
       val peer = remoteAddr
       val to =
-        if (peer == null) isa
+        if (peer == null) withMulticastScope(isa)
         else if (Net.connectTarget(isa) == peer)
           null // to the peer, via send(2)
         else throw new AlreadyConnectedException()
@@ -195,6 +195,24 @@ private[channels] final class DatagramChannelImpl private (
       if (to == null && !src.hasRemaining()) 0 else sendFrom(src, to)
     }
   }
+
+  /* A link- or node-local IPv6 group without a scope goes out on the
+   * IP_MULTICAST_IF interface; macOS needs that interface as the scope id.
+   */
+  private def withMulticastScope(isa: InetSocketAddress): InetSocketAddress =
+    isa.getAddress match {
+      case v6: Inet6Address
+          if v6.getScopeId() == 0 &&
+            (v6.isMCLinkLocal() || v6.isMCNodeLocal()) =>
+        val ni = multicastIf
+        if (ni == null) isa
+        else
+          new InetSocketAddress(
+            Inet6Address.getByAddress(null, v6.getAddress(), ni.getIndex()),
+            isa.getPort
+          )
+      case _ => isa
+    }
 
   private def sendFrom(src: ByteBuffer, to: InetSocketAddress): Int = {
     val pos = src.position()
