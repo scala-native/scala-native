@@ -1,0 +1,157 @@
+package java.nio.channels
+
+import java.nio.ByteBuffer
+import java.nio.channels.spi.SelectorProvider
+import java.util.concurrent.locks.ReentrantLock
+
+import scala.scalanative.nio.net.{Net, NetFd}
+import scala.scalanative.runtime.io.EventQueue
+
+/* The default Pipe: a connected pair of AF_UNIX stream sockets over the net
+ * core, so both ends share the socket channels' IO loops, close/interrupt
+ * handling and selector support. A socket pair rather than pipe(2): sends
+ * pass MSG_NOSIGNAL (SO_NOSIGPIPE on Apple), so writing after the source
+ * closed fails with an IOException instead of raising SIGPIPE.
+ */
+private[channels] final class PipeImpl private (
+    sourceCh: Pipe.SourceChannel,
+    sinkCh: Pipe.SinkChannel
+) extends Pipe {
+  def source(): Pipe.SourceChannel = sourceCh
+  def sink(): Pipe.SinkChannel = sinkCh
+}
+
+private[channels] object PipeImpl {
+  import SocketChannelImpl.{checkBounds, vectorOf}
+
+  def open(provider: SelectorProvider): Pipe = {
+    val (r, w) = Net.openSocketPair()
+    new PipeImpl(
+      new SourceImpl(provider, new NetFd(r)),
+      new SinkImpl(provider, new NetFd(w))
+    )
+  }
+
+  private final class SourceImpl(provider: SelectorProvider, nfd: NetFd)
+      extends Pipe.SourceChannel(provider)
+      with BlockingChannelSupport
+      with SelChImpl {
+    // At most one read at a time (the ReadableByteChannel contract).
+    private val readLock = new ReentrantLock()
+
+    def read(dst: ByteBuffer): Int = {
+      if (dst.isReadOnly())
+        throw new IllegalArgumentException("Read-only buffer")
+      ensureOpen()
+      blockingOp(readLock) {
+        val pos = dst.position()
+        val rem = dst.remaining()
+        if (rem == 0) 0
+        else {
+          val n = Net.read(nfd, dst.address + pos, rem, isBlocking())
+          if (n > 0) dst.position(pos + n)
+          n
+        }
+      }
+    }
+
+    def read(dsts: Array[ByteBuffer]): Long = read(dsts, 0, dsts.length)
+
+    def read(dsts: Array[ByteBuffer], offset: Int, length: Int): Long = {
+      checkBounds(dsts, offset, length)
+      var i = offset
+      while (i < offset + length) {
+        if (dsts(i).isReadOnly())
+          throw new IllegalArgumentException("Read-only buffer")
+        i += 1
+      }
+      ensureOpen()
+      blockingOp(readLock) {
+        val v = vectorOf(dsts, offset, length)
+        if (v.count == 0) 0L
+        else {
+          val n = Net.readv(nfd, v.addrs, v.lens, v.count, isBlocking())
+          if (n > 0) v.advance(n)
+          n
+        }
+      }
+    }
+
+    protected def implCloseSelectableChannel(): Unit = {
+      SelectorImpl.channelClosing(this)
+      nfd.close()
+    }
+
+    protected def implConfigureBlocking(block: Boolean): Unit = ()
+
+    private[channels] def selectorFd: Int = nfd.fd
+
+    private[channels] def eventInterest(ops: Int): Int =
+      if ((ops & SelectionKey.OP_READ) != 0) EventQueue.Read else 0
+
+    // EOF (the sink closed) and errors make the source readable: the next
+    // read reports them.
+    private[channels] def readyOps(flags: Int): Int = {
+      import EventQueue.{Error, HangUp, Readable}
+      if ((flags & (Readable | Error | HangUp)) != 0) SelectionKey.OP_READ
+      else 0
+    }
+  }
+
+  private final class SinkImpl(provider: SelectorProvider, nfd: NetFd)
+      extends Pipe.SinkChannel(provider)
+      with BlockingChannelSupport
+      with SelChImpl {
+    // At most one write at a time (the WritableByteChannel contract).
+    private val writeLock = new ReentrantLock()
+
+    def write(src: ByteBuffer): Int = {
+      ensureOpen()
+      blockingOp(writeLock) {
+        val pos = src.position()
+        val rem = src.remaining()
+        if (rem == 0) 0
+        else {
+          val n = Net.write(nfd, src.address + pos, rem, isBlocking())
+          if (n > 0) src.position(pos + n)
+          n
+        }
+      }
+    }
+
+    def write(srcs: Array[ByteBuffer]): Long = write(srcs, 0, srcs.length)
+
+    def write(srcs: Array[ByteBuffer], offset: Int, length: Int): Long = {
+      checkBounds(srcs, offset, length)
+      ensureOpen()
+      blockingOp(writeLock) {
+        val v = vectorOf(srcs, offset, length)
+        if (v.count == 0) 0L
+        else {
+          val n = Net.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
+          if (n > 0) v.advance(n)
+          n
+        }
+      }
+    }
+
+    protected def implCloseSelectableChannel(): Unit = {
+      SelectorImpl.channelClosing(this)
+      nfd.close()
+    }
+
+    protected def implConfigureBlocking(block: Boolean): Unit = ()
+
+    private[channels] def selectorFd: Int = nfd.fd
+
+    private[channels] def eventInterest(ops: Int): Int =
+      if ((ops & SelectionKey.OP_WRITE) != 0) EventQueue.Write else 0
+
+    // A closed source makes the sink writable: the next write fails.
+    private[channels] def readyOps(flags: Int): Int = {
+      import EventQueue.{Error, HangUp, Writable}
+      if ((flags & (Writable | Error | HangUp)) != 0) SelectionKey.OP_WRITE
+      else 0
+    }
+  }
+}
