@@ -44,8 +44,8 @@ private[java] final class FileChannelImpl(
     fd: FileDescriptor,
     file: Option[File],
     deleteFileOnClose: Boolean,
-    openForReading: Boolean,
-    openForWriting: Boolean,
+    private[channels] val openForReading: Boolean,
+    private[channels] val openForWriting: Boolean,
     openForAppending: Boolean = false,
     initialKind: Int = FileChannelImpl.KindUnknown
 ) extends FileChannel {
@@ -200,7 +200,7 @@ private[java] final class FileChannelImpl(
   ): FileLock = tryLockFor(this, position, size, shared)
 
   override def lock(position: Long, size: Long, shared: Boolean): FileLock = {
-    val lock = newLockFor(this, position, size, shared)
+    val lock = newLock(position, size, shared, this)
     acquireLock(lock)
     lock
   }
@@ -209,13 +209,6 @@ private[java] final class FileChannelImpl(
   // the checks and the overlap test run on the caller, so their exceptions
   // are thrown directly; acquireLock waits on the calling thread, which
   // becomes the lock's waiter.
-
-  private[channels] def newLockFor(
-      owner: Channel,
-      position: Long,
-      size: Long,
-      shared: Boolean
-  ): FileLockImpl = newLock(position, size, shared, owner)
 
   private[channels] def acquireLock(lock: FileLockImpl): Unit = {
     lock.waiter = Thread.currentThread()
@@ -255,7 +248,7 @@ private[java] final class FileChannelImpl(
     }
 
   // Checks, then registers a pending lock; throws on overlap.
-  private def newLock(
+  private[channels] def newLock(
       position: Long,
       size: Long,
       shared: Boolean,

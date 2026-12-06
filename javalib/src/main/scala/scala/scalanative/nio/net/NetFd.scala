@@ -141,15 +141,20 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
     lock.lock()
     try {
       if (closing) throw new AsynchronousCloseException()
-      if (!owners.exists(_ eq BuiltinIOPoller)) owners ::= BuiltinIOPoller
+      addOwner(BuiltinIOPoller)
       BuiltinIOPoller.awaitAsync(fd, events, callback)
     } finally lock.unlock()
   }
 
-  /** Drops a pending [[awaitAsync]] registration; its callback then never runs.
+  /** Drops a pending [[awaitAsync]] registration for `events`; its callback
+   *  then never runs.
    */
-  def cancelAsync(callback: ReadyCallback): Unit =
-    BuiltinIOPoller.cancelAsync(fd, callback)
+  def cancelAsync(events: Int, callback: ReadyCallback): Unit =
+    BuiltinIOPoller.cancelAsync(fd, events, callback)
+
+  // Under `lock`: a poller to release at close.
+  private def addOwner(p: IOPoller): Unit =
+    if (!owners.exists(_ eq p)) owners ::= p
 
   /** Waits until the fd may be ready for `events` (`IOPoller.Read` or
    *  `IOPoller.Write`), the deadline passes, or the fd is closed; spurious
@@ -168,7 +173,7 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
       } else {
         if (events == IOPoller.Read) readerPoller = poller
         else writerPoller = poller
-        if (!owners.exists(_ eq poller)) owners ::= poller
+        addOwner(poller)
       }
     } finally lock.unlock()
     try {

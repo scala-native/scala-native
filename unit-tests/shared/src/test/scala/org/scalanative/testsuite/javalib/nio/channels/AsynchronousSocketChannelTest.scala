@@ -17,8 +17,6 @@ import scala.scalanative.junit.utils.AssumesHelper._
 object AsynchronousSocketChannelTest {
   import NetChannelTestUtils._
 
-  final val Bound = NetChannelTestUtils.Bound
-
   def assumeSupported(): Unit = {
     assumeChannelsSupported()
     assumeMultithreadingIsEnabled()
@@ -65,7 +63,7 @@ object AsynchronousSocketChannelTest {
   /** A handler that records its outcome and the thread it ran on. */
   final class Recorder[V] extends CompletionHandler[V, Any] {
     val done = new CountDownLatch(1)
-    val result = new AtomicReference[Any]()
+    val result = new AtomicReference[V]()
     val error = new AtomicReference[Throwable]()
     val thread = new AtomicReference[Thread]()
 
@@ -89,7 +87,7 @@ object AsynchronousSocketChannelTest {
       error.get()
     }
 
-    def awaitResult(): Any = {
+    def awaitResult(): V = {
       await()
       if (error.get() != null) throw new AssertionError(error.get())
       result.get()
@@ -99,7 +97,7 @@ object AsynchronousSocketChannelTest {
 
 class AsynchronousSocketChannelTest {
   import AsynchronousSocketChannelTest._
-  import NetChannelTestUtils.{bytes, loopback, string}
+  import NetChannelTestUtils.{Bound, bytes, loopback, string}
 
   @Test def echoWithCompletionHandlerChains(): Unit =
     withGroup(2, "echo-group") { group =>
@@ -204,13 +202,13 @@ class AsynchronousSocketChannelTest {
         null,
         w
       )
-      assertEquals(5L, w.awaitResult())
+      assertEquals(5L, w.awaitResult().longValue())
       val bufs = Array(ByteBuffer.allocate(2), ByteBuffer.allocate(3))
       var total = 0L
       while (total < 5) {
         val r = new Recorder[java.lang.Long]
         b.read(bufs, 0, 2, 0L, TimeUnit.MILLISECONDS, null, r)
-        total += r.awaitResult().asInstanceOf[java.lang.Long].longValue()
+        total += r.awaitResult().longValue()
       }
       assertEquals("ab", string(bufs(0)))
       assertEquals("cde", string(bufs(1)))
@@ -246,7 +244,7 @@ class AsynchronousSocketChannelTest {
             def failed(t: Throwable, x: Null): Unit = done.failed(t, null)
           }
         )
-        assertEquals(n, done.awaitResult())
+        assertEquals(n, done.awaitResult().intValue())
       } finally { a.close(); b.close() }
     }
 
@@ -391,7 +389,7 @@ class AsynchronousSocketChannelTest {
         client.connect(server.getLocalAddress()).get()
         val r = new Recorder[AsynchronousSocketChannel]
         server.accept(null, r)
-        val ch = r.awaitResult().asInstanceOf[AsynchronousSocketChannel]
+        val ch = r.awaitResult()
         assertTrue(r.thread.get().getName().startsWith("acceptor-"))
         assertThrows(
           classOf[NotYetBoundException], {
@@ -490,7 +488,7 @@ class AsynchronousSocketChannelTest {
       val r = new Recorder[Integer]
       ch.read(ByteBuffer.allocate(4), null, r)
       client.write(bytes("ping")).get()
-      assertEquals(4, r.awaitResult())
+      assertEquals(4, r.awaitResult().intValue())
       assertTrue(r.thread.get().isDaemon())
       ch.close()
     } finally { client.close(); server.close() }

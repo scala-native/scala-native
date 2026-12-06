@@ -216,21 +216,23 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     outcome == Enqueued
   }
 
-  /** Drops the [[awaitAsync]] registration of `callback` on `fd`, if still
-   *  pending; its callback then never runs.
+  /** Drops the [[awaitAsync]] registration of `callback` on `fd` for `events`,
+   *  if still pending; its callback then never runs.
    */
-  private[scalanative] def cancelAsync(fd: Int, callback: ReadyCallback): Unit =
+  private[scalanative] def cancelAsync(
+      fd: Int,
+      events: Int,
+      callback: ReadyCallback
+  ): Unit =
     if (fd >= 0) {
       val other = locked {
         val e = entry(fd)
         val w =
           if (e == null) null
-          else if (e.reader != null && (e.reader.callback eq callback))
-            e.reader
-          else if (e.writer != null && (e.writer.callback eq callback))
-            e.writer
-          else null
-        if (w == null) null else dequeue(fd, resolved(w, ready = false))
+          else if (events == Read) e.reader
+          else e.writer
+        if (w == null || !(w.callback eq callback)) null
+        else dequeue(fd, resolved(w, ready = false))
       }
       unparkQuietly(other)
     }
