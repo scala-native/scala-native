@@ -255,7 +255,6 @@ object Continuations {
 
     if isMultiShotContinuationsSupported then
       FFI.init(allocate)
-      StackTrace.disableFramePointerWalk()
       if isContinuationsSupported then
         single.FFI.watchMultiShot(FFI.boundaryProbe())
         single.multiShotInUse = true

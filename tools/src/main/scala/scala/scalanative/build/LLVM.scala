@@ -88,6 +88,7 @@ private[scalanative] object LLVM {
     val isCpp = inpath.endsWith(cppExt)
     val isLl = inpath.endsWith(llExt)
     val workDir = config.workDir
+    val keepsFramePointers = config.keepsFramePointers(analysis)
 
     val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
     val langOptions = {
@@ -118,7 +119,7 @@ private[scalanative] object LLVM {
       val allowTargetOverrrides =
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
       val framePointers =
-        if (config.keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
+        if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
         else Nil
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
         framePointers
@@ -127,7 +128,7 @@ private[scalanative] object LLVM {
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
     // See Config.keepsFramePointers; sanitizers need them too
     val framePointerFlags =
-      if (config.keepsFramePointers || config.compilerConfig.sanitizer.nonEmpty)
+      if (keepsFramePointers || config.compilerConfig.sanitizer.nonEmpty)
         Seq("-fno-omit-frame-pointer")
       else Seq("-fomit-frame-pointer")
 

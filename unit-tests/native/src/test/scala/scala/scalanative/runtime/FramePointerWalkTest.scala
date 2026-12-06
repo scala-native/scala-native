@@ -19,7 +19,7 @@ class FramePointerWalkTest {
 
   @Before def assumeStackTraces(): Unit = {
     AssumesHelper.assumeSupportsStackTraces()
-    assumeTrue("frame pointers not kept", LinktimeInfo.keepsFramePointers)
+    assumeTrue("frame pointers not kept", framePointersKept)
     failure = null
   }
 
@@ -58,6 +58,10 @@ class FramePointerWalkTest {
 
 object FramePointerWalkTest {
   @volatile var failure: String = null
+
+  // Not where multi-shot continuations are linked, see Config.keepsFramePointers
+  lazy val framePointersKept: Boolean =
+    StackTrace.framePointers.walk(toRawPtr(stackalloc[Ptr[Long]]())) >= 0
   private var sink = 0
 
   private val compareChecked: CFuncPtr2[CVoidPtr, CVoidPtr, CInt] =
@@ -74,7 +78,6 @@ object FramePointerWalkTest {
     }
 
   @noinline private def check(): Unit = {
-    if (!LinktimeInfo.keepsFramePointers) return // not linked otherwise
     val out = stackalloc[Ptr[Long]]()
     val walkedCount = StackTrace.framePointers.walk(toRawPtr(out))
     if (walkedCount < 0) return // the caller falls back to libunwind

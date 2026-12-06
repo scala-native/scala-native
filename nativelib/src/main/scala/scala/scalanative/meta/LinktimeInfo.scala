@@ -75,10 +75,6 @@ object LinktimeInfo {
   @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.is32BitPlatform")
   def is32BitPlatform: Boolean = resolved
 
-  /** See `Config.keepsFramePointers` */
-  @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.keepsFramePointers")
-  def keepsFramePointers: Boolean = resolved
-
   @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.enabledSanitizer")
   def enabledSanitizer: String = resolved
 

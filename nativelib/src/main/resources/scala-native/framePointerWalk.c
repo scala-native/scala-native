@@ -61,4 +61,11 @@ __attribute__((noinline)) int scalanative_frame_pointer_walk(uintptr_t **out) {
     return count;
 }
 
+#else
+
+#include <stdint.h>
+
+// Frame pointers are not kept, see Config.keepsFramePointers
+int scalanative_frame_pointer_walk(uintptr_t **out) { return -1; }
+
 #endif

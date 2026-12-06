@@ -44,23 +44,10 @@ private[runtime] object StackTrace {
 
   @extern private[runtime] object framePointers {
 
-    /** See framePointerWalk.c */
+    /** See framePointerWalk.c, -1 where frame pointers are not kept */
     @name("scalanative_frame_pointer_walk")
     def walk(out: RawPtr): CInt = extern
   }
-
-  // Multi-shot continuations resume stack fragments at another address
-  // without rebasing their frame records.
-  @volatile private var framePointerWalkDisabled = false
-  private[runtime] def disableFramePointerWalk(): Unit =
-    if (LinktimeInfo.keepsFramePointers) synchronized {
-      if (!framePointerWalkDisabled) {
-        framePointerWalkDisabled = true
-        System.err.println(
-          "[scala-native] warning: multi-shot continuations are in use, stack traces fall back to the slower libunwind"
-        )
-      }
-    }
 
   @noinline private[runtime] def currentRawStackTrace()
       : scala.Array[InstructionPointer] = {
@@ -70,16 +57,12 @@ private[runtime] object StackTrace {
       return emptyStackTrace
 
     // Like the first unwind.step below, the walk skips this frame
-    if (LinktimeInfo.keepsFramePointers) {
-      if (!framePointerWalkDisabled) {
-        val frames = Intrinsics.stackalloc[RawPtr]()
-        val count = framePointers.walk(frames)
-        if (count >= 0)
-          return LongArray
-            .snapshot(count, Intrinsics.loadRawPtr(frames))
-            .asInstanceOf[scala.Array[Long]]
-      }
-    }
+    val frames = Intrinsics.stackalloc[RawPtr]()
+    val count = framePointers.walk(frames)
+    if (count >= 0)
+      return LongArray
+        .snapshot(count, Intrinsics.loadRawPtr(frames))
+        .asInstanceOf[scala.Array[Long]]
 
     val thread = NativeThread.currentNativeThread
     if (null eq thread)
