@@ -1067,15 +1067,20 @@ class ForkJoinPool private (
       factory = factory,
       ueh = handler,
       saturate = saturate,
-      keepAlive = unit.toMillis(keepAliveTime).max(TIMEOUT_SLOP),
+      keepAlive = {
+        // Validate before converting the time unit or allocating pool state.
+        val p = parallelism
+        if (p <= 0 || p > MAX_CAP || p > maximumPoolSize || keepAliveTime <= 0L)
+          throw new IllegalArgumentException
+        if (factory == null || unit == null) throw new NullPointerException
+        unit.toMillis(keepAliveTime).max(TIMEOUT_SLOP)
+      },
       workerNamePrefix = {
         val pid: String = Integer.toString(getAndAddPoolIds(1) + 1)
         s"ForkJoinPool-$pid-worker-"
       },
       bounds = {
         val p = parallelism
-        if (p <= 0 || p > MAX_CAP || p > maximumPoolSize || keepAliveTime <= 0L)
-          throw new IllegalArgumentException
         val maxSpares = maximumPoolSize.min(MAX_CAP) - p
         val minAvail = minimumRunnable.max(0).min(MAX_CAP)
         val corep = corePoolSize.max(p).min(MAX_CAP)
@@ -1085,7 +1090,6 @@ class ForkJoinPool private (
       },
       config = if (asyncMode) FIFO else 0
     )
-    if (factory == null || unit == null) throw new NullPointerException
     val p = parallelism
     val size: Int = 1 << (33 - Integer.numberOfLeadingZeros(p - 1))
     this.parallelism = p
