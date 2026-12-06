@@ -11,11 +11,11 @@ private[java] final class FileLockImpl(
     position: Long,
     size: Long,
     shared: Boolean,
-    private[channels] val key: FileLockTable.Key,
-    // The thread waiting in lock(), woken by close(); null for tryLock and
-    // until an asynchronous lock's task starts waiting.
-    @volatile private[channels] var waiter: Thread
+    private[channels] val key: FileLockTable.Key
 ) extends FileLock(owner, position, size, shared) {
+  // The thread waiting in lock(), woken by close(); null for tryLock and
+  // until the waiting starts.
+  @volatile private[channels] var waiter: Thread = null
   @volatile private[channels] var state: Int = FileLockImpl.Pending
   // Pending and inside an OS attempt; under the table's lock.
   private[channels] var attempting = false
