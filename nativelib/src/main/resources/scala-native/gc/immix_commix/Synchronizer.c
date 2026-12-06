@@ -64,7 +64,10 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
 /* Receiving and handling SIGINT/SIGTERM during GC would lead to deadlocks
    It can happen when thread executing GC would be suspended by signal handler.
    Function executing handler might allocate new objects using GC, but when
-   doing so it would be stopped in Synchronizer_yield */
+   doing so it would be stopped in Synchronizer_yield.
+   Blocked only in the collecting thread, using pthread_sigmask. On Darwin
+   sigprocmask applies to the whole process, a signal sent meanwhile is left
+   pending on a thread that might never return from the kernel to take it. */
 static sigset_t signalsBlockedDuringGC;
 #endif
 
@@ -524,7 +527,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
     }
     Synchronizer_awaitLifecycleWaiters();
 #ifndef _WIN32
-    sigprocmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
+    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
 #endif
 
     // Don't allow for registration of any new threads
@@ -619,7 +622,7 @@ void Synchronizer_release(void) {
     MutatorThreads_unlockRead();
     mutex_unlock(&synchronizerLock);
 #ifndef _WIN32
-    sigprocmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
+    pthread_sigmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
 #endif
 }
 
