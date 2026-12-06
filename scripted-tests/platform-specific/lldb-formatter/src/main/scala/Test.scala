@@ -59,15 +59,10 @@ object Test {
   }
 
   // An unmounted virtual thread has its frames on a stack that no thread of
-  // the system runs. Virtual threads need Scala 3.
+  // the system runs. There are none with Scala 2.
   @noinline def virtualThreads(n: Int): Unit = {
     val latch = new CountDownLatch(1)
-    val threads =
-      try
-        Seq("virtual-a", "virtual-b").map { name =>
-          Thread.ofVirtual().name(name).start(() => sink(parkedDeep(latch, n)))
-        }
-      catch { case _: UnsupportedOperationException => Nil }
+    val threads = VirtualThreads.start(latch, n)
     while (threads.exists(_.getState() != Thread.State.WAITING)) Thread.sleep(1)
     pause() // break: virtual
     latch.countDown()
@@ -172,8 +167,12 @@ object Test {
     else n
   @noinline def exceptions(n: Int): Int = {
     pause() // break: exceptions
+    val first =
+      try thrower(n)
+      catch { case _: IllegalArgumentException => -1 }
+    pause() // break: thrown again
     try thrower(n)
-    catch { case _: IllegalArgumentException => -1 }
+    catch { case _: IllegalArgumentException => first }
   }
 
   @noinline def primitives(n: Int): Unit = {

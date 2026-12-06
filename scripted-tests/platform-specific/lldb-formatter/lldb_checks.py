@@ -306,6 +306,8 @@ def check_frames(c):
     c.expect_command('sn print label', '(java.lang.String *) label = "deep"')
     c.expect_command('sn print result', '= 4')
 
+    # LLDB itself only knows the name of the method, in whatever class
+    c.expect_command('breakpoint set -n breakTarget', 'Breakpoint ', 'where = ')
     # By source name: the object without its `$`, no package, no signature
     output = c.expect_command('sn break Test.breakTarget', '1 location',
                               'Test$.breakTarget(Int): Int')
@@ -325,12 +327,18 @@ def check_stepping(c):
 
 
 def check_exceptions(c):
-    output = c.expect_command('sn catch IllegalArgumentException',
-                              'IllegalArgumentException')
-    c.harness.on_breakpoint(breakpoint_id(output), 'sn catch', check_thrown)
-    # Not for other classes
+    # Only for the class asked for: the next throw is of another one
     output = c.expect_command('sn catch IllegalStateException', 'IllegalStateException')
-    c.harness.on_breakpoint(breakpoint_id(output), None, check_not_thrown)
+    c.harness.other_exception = breakpoint_id(output)
+    c.harness.on_breakpoint(c.harness.other_exception, None, check_not_thrown)
+
+
+def check_thrown_again(c):
+    c.command('breakpoint delete %d' % c.harness.other_exception)
+    del c.harness.checks[c.harness.other_exception]
+    # By the simple name of a superclass
+    output = c.expect_command('sn catch RuntimeException', 'RuntimeException')
+    c.harness.on_breakpoint(breakpoint_id(output), 'sn catch', check_thrown)
 
 
 def check_thrown(c):
@@ -441,6 +449,7 @@ CHECKS = [
     ('frames', check_frames),
     ('stepping', check_stepping),
     ('exceptions', check_exceptions),
+    ('thrown again', check_thrown_again),
     ('safepoints', check_safepoints),
     ('threads', check_threads),
     ('deadlock', check_deadlock),
@@ -505,7 +514,11 @@ def run_checks(debugger):
             process.Kill()
             break
         process.SetSelectedThread(thread)
-        for name, check in harness.checks.get(thread.GetStopReasonDataAtIndex(0), []):
+        # Pairs of breakpoint and location: several can be at one address
+        hit = [thread.GetStopReasonDataAtIndex(index)
+               for index in range(0, thread.GetStopReasonDataCount(), 2)]
+        for name, check in [entry for breakpoint in hit
+                            for entry in harness.checks.get(breakpoint, [])]:
             checks = Checks(name or 'unexpected', thread.GetFrameAtIndex(0), harness)
             try:
                 check(checks)

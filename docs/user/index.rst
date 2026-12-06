@@ -13,6 +13,7 @@ User's Guide
   embedding
   native
   testing
+  debugging
   profiling
   runtime
   release-types

@@ -429,10 +429,6 @@ def primitive_kind(sbtype):
     return None
 
 
-class Truncated(Exception):
-    pass
-
-
 class SummaryBuilder(object):
     '''Joins the summaries of elements until the summary gets too long.'''
 

@@ -199,8 +199,42 @@ private[scalanative] object LLVM {
       } else Success(())
     } match {
       case Failure(e) => config.logger.warn(e.getMessage())
-      case Success(_) =>
+      case Success(_) => embedLLDBScript(config, path)
     }
+
+  /* LLDB looks for a script named after a program among its debug symbols,
+   * in `<name>.dSYM/Contents/Resources/Python/<name>.py`, and loads it when
+   * `target.load-script-from-symbol-file` allows it to. The formatter ships
+   * with the build tools; builds of the tools from sources do without it.
+   */
+  private def embedLLDBScript(config: Config, binary: Path): Unit = {
+    val name = binary.getFileName().toString()
+    val symbols = binary.resolveSibling(name + ".dSYM")
+    val script = getClass().getResourceAsStream(LLDBScriptResource)
+    if (script != null)
+      try
+        if (Files.isDirectory(symbols)) {
+          val dir =
+            symbols.resolve("Contents").resolve("Resources").resolve("Python")
+          Files.createDirectories(dir)
+          // As LLDB derives the name of the module from the one of the program
+          val module =
+            name.map(c => if (c == '.' || c == '-' || c == ' ') '_' else c)
+          Files.copy(
+            script,
+            dir.resolve(module + ".py"),
+            StandardCopyOption.REPLACE_EXISTING
+          )
+        }
+      catch {
+        case e: IOException =>
+          config.logger.warn(
+            s"Failed to add the LLDB script to the debug symbols: ${e.getMessage()}"
+          )
+      } finally script.close()
+  }
+  private final val LLDBScriptResource =
+    "/scala-native/lldb/ScalaNativeLLDBFormatter.py"
 
   /** This function allows a project to have multiple `main` files by copying
    *  the one selected to the same parent directory as the `workDir` which is by

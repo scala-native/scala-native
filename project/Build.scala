@@ -1407,7 +1407,15 @@ object Build {
         .settings(
           toolSettings,
           // Running tests in parallel results in `FileSystemAlreadyExistsException`
-          Test / parallelExecution := false
+          Test / parallelExecution := false,
+          // Added to the debug symbols of the programs built, see `build.LLVM.embedLLDBScript`
+          Compile / resourceGenerators += Def.task {
+            val script = (ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py"
+            val resource =
+              (Compile / resourceManaged).value / "scala-native" / "lldb" / script.getName
+            IO.copyFile(script, resource)
+            Seq(resource)
+          }.taskValue
         )
 
   }

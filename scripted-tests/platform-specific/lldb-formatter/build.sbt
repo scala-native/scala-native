@@ -78,11 +78,22 @@ lldbCheck := {
       val result =
         java.nio.file.Files.createTempFile("lldb-checks", ".result").toFile()
       IO.delete(result)
-      val cmd = Seq(
-        lldb,
-        "--batch",
-        "-o",
-        s"command script import $formatter",
+      // On macOS the build adds the script to the debug symbols, where LLDB
+      // finds it by itself once allowed to load scripts from there
+      val module = binary.getName.map(c => if ("-. ".contains(c)) '_' else c)
+      val embedded = new File(
+        binary.getParentFile,
+        s"${binary.getName}.dSYM/Contents/Resources/Python/$module.py"
+      )
+      if (osName.contains("mac") && !embedded.exists())
+        throw new RuntimeException(
+          s"The LLDB script was not added as $embedded"
+        )
+      val loadFormatter =
+        if (embedded.exists())
+          Seq("-O", "settings set target.load-script-from-symbol-file true")
+        else Seq("-o", s"command script import $formatter")
+      val cmd = Seq(lldb, "--batch") ++ loadFormatter ++ Seq(
         "-o",
         s"command script import ${baseDirectory.value / "lldb_checks.py"}",
         binary.getAbsolutePath
