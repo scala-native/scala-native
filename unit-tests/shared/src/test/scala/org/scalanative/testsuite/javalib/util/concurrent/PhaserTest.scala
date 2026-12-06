@@ -847,6 +847,28 @@ class PhaserTest extends JSR166Test {
     assertEquals(3, phaser.getRegisteredParties())
   }
 
+  @Test def testForceTerminationFromDescendant(): Unit = {
+    val root = new Phaser(1)
+    // Terminate at a nonzero phase so resetting the phase would fail the test.
+    assertEquals(0, root.arrive())
+    val parent = new Phaser(root, 1)
+    val descendant = new Phaser(parent, 1)
+    val otherBranch = new Phaser(root, 4)
+    val phasers = Seq(root -> 3, parent -> 2, descendant -> 1, otherBranch -> 4)
+    phasers.foreach {
+      case (phaser, parties) =>
+        assertState(phaser, 1, parties, parties)
+    }
+
+    descendant.forceTermination()
+
+    phasers.foreach {
+      case (phaser, parties) =>
+        assertSame(root, phaser.getRoot())
+        assertTerminated(phaser, 1, parties)
+    }
+  }
+
   /** arriveAndAwaitAdvance throws IllegalStateException with no unarrived
    *  parties
    */
