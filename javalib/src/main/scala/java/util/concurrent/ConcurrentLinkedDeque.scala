@@ -167,6 +167,7 @@ object ConcurrentLinkedDeque {
 
     override def trySplit(): Spliterator[E] = {
       var p: Node[E] = null
+      var next: Node[E] = null
       val q = this.queue
       val b = batch
       val n =
@@ -179,14 +180,16 @@ object ConcurrentLinkedDeque {
         if (p.item == null && (p eq { p = p.next; p })) current = {
           p = q.first; p
         }
-        if (p != null && p.next != null) {
+        if (p != null && { next = p.next; next } != null) {
           val a = new Array[AnyRef](n)
           var i = 0
 
-          while (p != null && i < n) {
+          // An ordered split must leave a suffix for the parent.
+          while ({
             if ({ a(i) = p.item; a(i) } != null) i += 1
-            if (p eq { p = p.next; p }) p = q.first
-          }
+            if (p eq { p = next; p }) p = q.first
+            p != null && { next = p.next; next } != null && i < n
+          }) ()
 
           if ({ current = p; current } == null) exhausted = true
           if (i > 0) {
