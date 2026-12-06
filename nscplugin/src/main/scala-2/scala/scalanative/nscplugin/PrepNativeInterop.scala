@@ -486,7 +486,25 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             resultType.isClass && resultType.isImplicit &&
             resultType.name.toTermName == sym.name
 
-          if (isImplicitClassCtor) sym.addAnnotation(NonExternClass)
+          // A method implemented by a call of another extern method of the
+          // same extern name. It is a Scala method, and has to be known as
+          // one before pickling for other compilation units to call it.
+          def externName(sym: Symbol): String = sym
+            .getAnnotation(NameClass)
+            .flatMap(_.stringArg(0))
+            .getOrElse(sym.decodedName.trim())
+          val isExternOverload = dd.rhs match {
+            case app: Apply =>
+              val target = app.symbol
+              target != null && target != NoSymbol && target != sym &&
+                isExternType(target.owner) &&
+                !target.hasAnnotation(NonExternClass) &&
+                externName(target) == externName(sym)
+            case _ => false
+          }
+
+          if (isImplicitClassCtor || isExternOverload)
+            sym.addAnnotation(NonExternClass)
           super.transform(tree)
 
         // ValOrDefDef's that are local to a block must not be transformed
