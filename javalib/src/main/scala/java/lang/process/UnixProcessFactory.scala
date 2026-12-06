@@ -413,7 +413,7 @@ private[process] object UnixProcessFactory {
   )(implicit z: Zone): CInt = {
     def openWith(flags: CInt, what: String): CInt = {
       val file = redirect.file()
-      UnixProcess.throwOnErrorRetryEINTR(
+      val fd = UnixProcess.throwOnErrorRetryEINTR(
         fcntl.open(
           getFileNameCString(file),
           flags | fcntl.O_CLOEXEC,
@@ -421,6 +421,18 @@ private[process] object UnixProcessFactory {
         ),
         s"Unable to open $what file $file"
       )
+      // 0 to 2 are free when the parent runs without a standard stream.
+      // The child would replace such a descriptor before using it.
+      if (fd > 2) fd
+      else
+        try {
+          val moved = UnixProcess.throwOnErrorRetryEINTR(
+            fcntl.fcntl(fd, fcntl.F_DUPFD, 3),
+            s"Couldn't duplicate $what file descriptor"
+          )
+          fcntl.fcntl(moved, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+          moved
+        } finally unistd.close(fd)
     }
     import fcntl.{open => _, _}
     redirect.`type`() match {
