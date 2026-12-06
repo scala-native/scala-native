@@ -1,84 +1,84 @@
-package org.scalanative.testsuite.javalib.util
-package concurrent
+/*
+ * Written by Doug Lea with assistance from members of JCP JSR-166
+ * Expert Group and released to the public domain, as explained at
+ * http://creativecommons.org/publicdomain/zero/1.0/
+ * Other contributors include Andrew Wright, Jeffrey Hayes,
+ * Pat Fisher, Mike Judd.
+ */
+
+package org.scalanative.testsuite.javalib.util.concurrent
 package atomic
 
-import java.util._
-import java.util.concurrent.atomic._
-import java.util.function.UnaryOperator
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Test
 
-@Ignore
 class AtomicReferenceTest {
+  private val one = Integer.valueOf(1)
+  private val two = Integer.valueOf(2)
 
-  // This test suite is INCOMPLETE (obviously!).
-  //
-  // The get() method is used by getAndUpdate() and updateAndGet().
-  // The test is only a shallow probe before use.
-  //
-  // getAndUpdate() and updateAndGet() test only that the expected
-  // values are returned in the success case. It was not evident
-  // how to test concurrent and contended access patterns within
-  // the scope of unit-tests.
-
-  @Test def get(): Unit = {
-
-    val expected = -1
-    val ar = new AtomicReference(expected)
-
-    val result = ar.get()
-
-    assertTrue(
-      s"result: ${result} != expected: ${expected}",
-      result == expected
-    )
+  /** default constructed initializes to null
+   */
+  @Test def testConstructor2(): Unit = {
+    val ai = new AtomicReference[Integer]()
+    assertNull(ai.get())
   }
 
-  @Test def getAndUpdateUpdateFunction(): Unit = {
+  /** get returns the last value lazySet in same thread
+   */
+  @Test def testGetLazySet(): Unit = {
+    val minusThree = Integer.valueOf(-3)
+    val ai = new AtomicReference[Integer](one)
+    assertSame(one, ai.get())
+    ai.lazySet(two)
+    assertSame(two, ai.get())
+    ai.lazySet(minusThree)
+    assertSame(minusThree, ai.get())
+  }
 
-    val expectedValue = 100
-    val expectedNewValue = expectedValue / 2
+  /** repeated weakCompareAndSet succeeds in changing value when equal to
+   *  expected
+   */
+  @deprecated @Test def testWeakCompareAndSet(): Unit = {
+    val minusFour = Integer.valueOf(-4)
+    val seven = Integer.valueOf(7)
+    val ai = new AtomicReference[Integer](one)
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L)
 
-    val tax = new UnaryOperator[Int] {
-      override def apply(t: Int): Int = t / 2
+    def weakSet(expected: Integer, replacement: Integer): Unit = {
+      var changed = ai.weakCompareAndSet(expected, replacement)
+      while (!changed && deadline - System.nanoTime() > 0L)
+        changed = ai.weakCompareAndSet(expected, replacement)
+      assertTrue("weakCompareAndSet did not succeed before deadline", changed)
     }
 
-    val ar = new AtomicReference[Int](expectedValue)
-
-    val value = ar.getAndUpdate(tax)
-
-    assertTrue(
-      s"result before function: ${value} != expected: ${expectedValue}",
-      value == expectedValue
-    )
-
-    val newValue = ar.get()
-
-    assertTrue(
-      s"newValue after function: ${newValue} != " +
-        s"expected: ${expectedNewValue}",
-      newValue == expectedNewValue
-    )
+    weakSet(one, two)
+    weakSet(two, minusFour)
+    assertSame(minusFour, ai.get())
+    weakSet(minusFour, seven)
+    assertSame(seven, ai.get())
   }
 
-  @Test def updateAndGetUpdateFunction(): Unit = {
-
-    val initialValue = 100
-    val expected = initialValue * 3
-
-    val reward = new UnaryOperator[Int] {
-      override def apply(t: Int): Int = t * 3
-    }
-
-    val ar = new AtomicReference[Int](initialValue)
-
-    val result = ar.updateAndGet(reward)
-
-    assertTrue(
-      s"result after function: ${result} != expected: ${expected}",
-      result == expected
-    )
+  /** getAndSet returns previous value and sets to given value
+   */
+  @Test def testGetAndSet(): Unit = {
+    val zero = Integer.valueOf(0)
+    val minusTen = Integer.valueOf(-10)
+    val ai = new AtomicReference[Integer](one)
+    assertSame(one, ai.getAndSet(zero))
+    assertSame(zero, ai.getAndSet(minusTen))
+    assertSame(minusTen, ai.getAndSet(one))
+    assertSame(one, ai.get())
   }
 
+  /** toString returns current value.
+   */
+  @Test def testToString(): Unit = {
+    val ai = new AtomicReference[Integer](one)
+    assertEquals("1", ai.toString())
+    ai.set(two)
+    assertEquals("2", ai.toString())
+  }
 }
