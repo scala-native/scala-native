@@ -6,6 +6,7 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
+import java.security.{PrivilegedAction, PrivilegedExceptionAction}
 import java.util._
 import java.util.concurrent.TimeUnit._
 import java.util.concurrent._
@@ -395,10 +396,42 @@ class ForkJoinPoolTest extends JSR166Test {
       assertFalse(future.isCancelled())
     }
 
-  // tests not making sense in Scala Native due to java.lang.security.PrivilagedAction
-  // @Test def testSubmitPrivilegedAction(): Unit = ()
-  // @Test def testSubmitPrivilegedExceptionAction(): Unit = ()
-  // @Test def testSubmitFailedPrivilegedExceptionAction(): Unit = ()
+  // Port the default CVS TCK path without the optional SecurityManager checks.
+
+  /** A submitted privileged action runs to completion
+   */
+  @Test def testSubmitPrivilegedAction(): Unit = {
+    val action: PrivilegedAction[AnyRef] = () => TEST_STRING
+    val callable = Executors.callable(action)
+    usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val future = e.submit(callable)
+      assertSame(TEST_STRING, future.get().asInstanceOf[AnyRef])
+    }
+  }
+
+  /** A submitted privileged exception action runs to completion
+   */
+  @Test def testSubmitPrivilegedExceptionAction(): Unit = {
+    val action: PrivilegedExceptionAction[AnyRef] = () => TEST_STRING
+    val callable = Executors.callable(action)
+    usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val future = e.submit(callable)
+      assertSame(TEST_STRING, future.get().asInstanceOf[AnyRef])
+    }
+  }
+
+  /** A submitted failed privileged exception action reports exception
+   */
+  @Test def testSubmitFailedPrivilegedExceptionAction(): Unit = {
+    val action: PrivilegedExceptionAction[AnyRef] = () =>
+      throw new IndexOutOfBoundsException()
+    val callable = Executors.callable(action)
+    usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val future = e.submit(callable)
+      val failure = assertThrows(classOf[ExecutionException], future.get())
+      assertTrue(failure.getCause().isInstanceOf[IndexOutOfBoundsException])
+    }
+  }
 
   @Test def testExecuteNullRunnable(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
