@@ -1,6 +1,6 @@
 package java.lang.process
 
-import java.io.FileDescriptor
+import java.io.{FileDescriptor, IOException}
 import java.lang.ProcessBuilder._
 import java.nio.file.WindowsException
 import java.util.ScalaOps._
@@ -107,9 +107,10 @@ private[process] object WindowsProcessFactory {
       catch { case e: Throwable => closePipesAndThrow(e) }
     startupInfoEx.attributeList = attributeList
 
+    var error = 0.toUInt
     val created =
-      try
-        CreateProcessW(
+      try {
+        val ok = CreateProcessW(
           applicationName = null,
           commandLine = argv,
           processAttributres = null,
@@ -122,7 +123,9 @@ private[process] object WindowsProcessFactory {
           startupInfo = startupInfo,
           processInformation = processInfo
         )
-      finally DeleteProcThreadAttributeList(attributeList)
+        if (!ok) error = ErrorHandlingApi.GetLastError()
+        ok
+      } finally DeleteProcThreadAttributeList(attributeList)
 
     if (created) {
       def toFileDescriptor(handle: Handle, readOnly: Boolean) =
@@ -148,10 +151,16 @@ private[process] object WindowsProcessFactory {
       }
     } else {
       closePipesAndThrow(
-        WindowsException(s"Failed to create process for command: $cmd")
+        cannotRun(cmd, s"CreateProcess error=$error, ${systemMessage(error)}")
       )
     }
   }
+
+  private def cannotRun(cmd: java.util.List[String], detail: String) =
+    new IOException("Cannot run program \"" + cmd.get(0) + "\": " + detail)
+
+  private def systemMessage(error: DWord): String =
+    ErrorHandlingApiOps.errorMessage(error).trim().stripSuffix(".")
 
   private def createHandleListAttribute(handles: Ptr[Handle], count: Int)(
       implicit z: Zone
