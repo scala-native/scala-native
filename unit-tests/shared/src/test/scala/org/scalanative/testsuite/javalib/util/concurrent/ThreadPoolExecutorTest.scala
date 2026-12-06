@@ -53,8 +53,8 @@ object ThreadPoolExecutorTest {
   class FailingThreadFactory extends ThreadFactory {
     var calls = 0
     override def newThread(r: Runnable): Thread = {
-      if (calls > 1) return null
       calls += 1
+      if (calls > 1) return null
       new Thread(r)
     }
   }
