@@ -758,18 +758,17 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     this()
     var h, t: Node[E] = null
 
-    c.forEach { e =>
-      {
-        val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
 
-        if (h == null) {
-          h = newNode
-          t = newNode
-        } else {
-          t.lazySetNext(newNode)
-          newNode.lazySetPrev(t)
-          t = newNode
-        }
+      if (h == null) {
+        h = newNode
+        t = newNode
+      } else {
+        t.lazySetNext(newNode)
+        newNode.lazySetPrev(t)
+        t = newNode
       }
     }
 
@@ -1148,8 +1147,9 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     var beginningOfTheEnd: Node[E] = null
     var last: Node[E] = null
 
-    c.forEach { e =>
-      val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
       if (beginningOfTheEnd == null) beginningOfTheEnd = {
         last = newNode; last
       }
