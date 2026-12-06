@@ -425,9 +425,10 @@ object Socket {
     defaultImpl()
   }
 
-  private[net] def checkPort(port: Int): Unit =
+  private[java] def checkPort(port: Int): Int =
     if (port < 0 || port > 65535)
       throw new IllegalArgumentException(s"Port out of range: $port")
+    else port
 
   private lazy val wildcard: InetAddress =
     InetAddress.getByAddress("0.0.0.0", new Array[Byte](4))

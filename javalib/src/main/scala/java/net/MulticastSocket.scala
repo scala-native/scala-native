@@ -40,16 +40,6 @@ class MulticastSocket private (d: DatagramSocket) extends DatagramSocket(d) {
     leaveGroup(new InetSocketAddress(mcastaddr, 0), null)
   }
 
-  override def joinGroup(
-      mcastaddr: SocketAddress,
-      netIf: NetworkInterface
-  ): Unit = super.joinGroup(mcastaddr, netIf)
-
-  override def leaveGroup(
-      mcastaddr: SocketAddress,
-      netIf: NetworkInterface
-  ): Unit = super.leaveGroup(mcastaddr, netIf)
-
   @deprecated("Use setNetworkInterface(NetworkInterface)", "14")
   def setInterface(inf: InetAddress): Unit = {
     if (inf == null) throw new SocketException("Invalid value 'null'")

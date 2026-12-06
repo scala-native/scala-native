@@ -95,6 +95,16 @@ class InetSocketAddress private[net] (
 
 object InetSocketAddress {
 
+  /** The same address and port. InetAddress equality also compares host names,
+   *  which addresses from the kernel never have.
+   */
+  private[java] def sameEndpoint(
+      a: InetSocketAddress,
+      b: InetSocketAddress
+  ): Boolean =
+    a.getPort == b.getPort &&
+      java.util.Arrays.equals(a.getAddress.rawAddress, b.getAddress.rawAddress)
+
   def createUnresolved(host: String, port: Int) =
     new InetSocketAddress(null, port, host, false)
 }
