@@ -20,6 +20,7 @@ import scala.scalanative.junit.utils.AssumesHelper._
 object ProcessPipeTest {
   @BeforeClass def checkRuntime(): Unit = {
     assumeSupportsSubprocesses()
+    assumeMultithreadingIsEnabled()
     // Scala Native keeps its own Windows process implementation.
     assumeFalse("POSIX pipes only", isWindows)
   }
