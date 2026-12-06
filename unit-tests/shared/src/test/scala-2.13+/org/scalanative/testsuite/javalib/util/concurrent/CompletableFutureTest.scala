@@ -865,6 +865,20 @@ class CompletableFutureTest extends JSR166Test {
     checkCompletedExceptionally(f, ex)
   }
 
+  @Test def testGetRetainsCompletionExceptionWithoutCause(): Unit = {
+    def check(failure: CompletionException, expected: Throwable): Unit = {
+      val f = new CompletableFuture[Item]
+      assertTrue(f.completeExceptionally(failure))
+      assertSame(expected, assertThrows(classOf[ExecutionException], () => f.get()).getCause)
+      assertSame(expected, assertThrows(classOf[ExecutionException], () => f.get(0L, MILLISECONDS)).getCause)
+    }
+
+    val noCause = new CompletionException(null: Throwable)
+    check(noCause, noCause)
+    val cause = new CFException
+    check(new CompletionException(cause), cause)
+  }
+
   /** cancel completes exceptionally and reports cancelled, as indicated by methods isDone, isCancelled,.join(), get(),
    *  and getNow
    */
