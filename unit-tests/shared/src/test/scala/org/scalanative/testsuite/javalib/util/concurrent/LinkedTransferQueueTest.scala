@@ -10,6 +10,7 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -888,6 +889,32 @@ class LinkedTransferQueueTest extends JSR166Test {
     assertSame(q.take(), hotPotato)
     checkEmpty(q)
     awaitTermination(t)
+  }
+
+  @Test def testTryTransferToWaitingConsumerDoesNotCallEquals(): Unit = {
+    val equalsCalled = new AtomicBoolean()
+    val element = new Object() {
+      override def equals(other: Any): Boolean = {
+        equalsCalled.set(true)
+        super.equals(other)
+      }
+    }
+    val q = new LinkedTransferQueue[Object]()
+    val result = new FutureTask[Object](() => q.take())
+    val consumer = newStartedThread(result)
+    try {
+      waitForThreadToEnterWaitState(consumer, () => q.hasWaitingConsumer())
+      assertTrue(q.tryTransfer(element))
+      assertSame(element, result.get(LONG_DELAY_MS, MILLISECONDS))
+      assertFalse(
+        "matching a request should not call equals",
+        equalsCalled.get()
+      )
+      checkEmpty(q)
+    } finally {
+      result.cancel(true)
+      awaitTermination(consumer)
+    }
   }
 
   /** tryTransfer blocks interruptibly if no takers
