@@ -1,0 +1,340 @@
+diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp
+index cb52b1da5..21d2ddbe8 100644
+--- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp
++++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp
+@@ -534,29 +534,130 @@ static inline uintptr_t textEnd(const UnwindInfoSections &sects) {
+   return sects.dso_base + sects.text_segment_length;
+ #endif
+ }
++
++struct OwnImage {
++  enum { Unknown, LookingUp, Found, NotFound };
++  int state = Unknown;
++  UnwindInfoSections sects;
++  uintptr_t end = 0;
++};
++static OwnImage ownImage;
++
++// True when pc is in our own image and its unwind sections were found.
++static inline bool inOwnImage(uintptr_t pc) {
++  return __atomic_load_n(&ownImage.state, __ATOMIC_ACQUIRE) ==
++             OwnImage::Found &&
++         pc >= ownImage.sects.dso_base && pc < ownImage.end;
++}
++
++#if (defined(__aarch64__) || defined(__x86_64__)) &&                          \
++    !defined(_LIBUNWIND_TARGET_AARCH64_AUTHENTICATED_UNWINDING)
++#define _LIBUNWIND_FRAME_CACHE 1
++
++#ifndef _LIBUNWIND_FRAME_CACHE_SIZE
++#define _LIBUNWIND_FRAME_CACHE_SIZE 256
++#endif
++
++// Scala Native: what an unwind step decodes for a pc in our own image (the
++// unwind info, the register rules) depends only on that pc and on unwind
++// sections that never change, so it is kept in a fixed-size table keyed by
++// pc. Lookups and stores take no lock and never wait, so the table can be used
++// from any thread and from signal handlers. Each entry has a sequence number
++// that is odd while it is written; a reader that sees it odd or changed
++// treats the entry as missing, and a writer that finds it odd gives up.
++template <typename T> class FrameCache {
++public:
++  bool lookup(uintptr_t key, uintptr_t tag, T &out) {
++    Entry &e = entries[slot(key)];
++    uintptr_t seq = __atomic_load_n(&e.seq, __ATOMIC_ACQUIRE);
++    if (seq == 0 || (seq & 1) != 0)
++      return false;
++    if (__atomic_load_n(&e.key, __ATOMIC_RELAXED) != key ||
++        __atomic_load_n(&e.tag, __ATOMIC_RELAXED) != tag)
++      return false;
++    uintptr_t *dst = reinterpret_cast<uintptr_t *>(&out);
++    for (size_t i = 0; i < kWords; ++i)
++      dst[i] = __atomic_load_n(&e.value[i], __ATOMIC_RELAXED);
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    return __atomic_load_n(&e.seq, __ATOMIC_RELAXED) == seq;
++  }
++
++  void store(uintptr_t key, uintptr_t tag, const T &value) {
++    Entry &e = entries[slot(key)];
++    uintptr_t seq = __atomic_load_n(&e.seq, __ATOMIC_RELAXED);
++    if ((seq & 1) != 0 ||
++        !__atomic_compare_exchange_n(&e.seq, &seq, seq + 1, false,
++                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++      return;
++    __atomic_thread_fence(__ATOMIC_RELEASE);
++    __atomic_store_n(&e.key, key, __ATOMIC_RELAXED);
++    __atomic_store_n(&e.tag, tag, __ATOMIC_RELAXED);
++    const uintptr_t *src = reinterpret_cast<const uintptr_t *>(&value);
++    for (size_t i = 0; i < kWords; ++i)
++      __atomic_store_n(&e.value[i], src[i], __ATOMIC_RELAXED);
++    __atomic_store_n(&e.seq, seq + 2, __ATOMIC_RELEASE);
++  }
++
++private:
++  static_assert(sizeof(T) % sizeof(uintptr_t) == 0,
++                "cached value must be a whole number of words");
++  static_assert((_LIBUNWIND_FRAME_CACHE_SIZE &
++                 (_LIBUNWIND_FRAME_CACHE_SIZE - 1)) == 0,
++                "frame cache size must be a power of two");
++  enum { kWords = sizeof(T) / sizeof(uintptr_t) };
++  struct Entry {
++    uintptr_t seq;
++    uintptr_t key;
++    uintptr_t tag;
++    uintptr_t value[kWords];
++  };
++  static size_t slot(uintptr_t key) {
++    return (size_t)((key * 0x9E3779B97F4A7C15ull) >> 32) &
++           (_LIBUNWIND_FRAME_CACHE_SIZE - 1);
++  }
++  Entry entries[_LIBUNWIND_FRAME_CACHE_SIZE];
++};
++
++// The register rules of a frame whose rules are only "CFA is register +
++// offset" and "register is saved at CFA + offset", which covers the frames
++// compilers emit outside prologues and epilogues.
++struct CachedFrameRules {
++  enum { kMaxRegisters = 20 };
++  uint8_t cfaRegister;
++  uint8_t returnAddressRegister;
++  uint8_t isSignalFrame;
++  uint8_t count;
++  int32_t cfaRegisterOffset;
++  struct {
++    uint32_t reg;
++    int32_t offset;
++  } saved[kMaxRegisters];
++};
++
++// Internal linkage keeps the tables in .bss.
++static FrameCache<unw_proc_info_t> frameInfoCache;
++static FrameCache<CachedFrameRules> frameRulesCache;
++#endif
+ #endif
+ 
+ template <typename R>
+ inline bool LocalAddressSpace::findUnwindSections(
+     typename R::link_hardened_reg_arg_t targetAddr, UnwindInfoSections &info) {
+ #if defined(_LIBUNWIND_CACHE_OWN_IMAGE)
+-  enum { Unknown, LookingUp, Found, NotFound };
+-  static int state;
+-  static UnwindInfoSections own;
+-  static uintptr_t ownEnd;
+-  int seen = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+-  if (seen == Unknown &&
+-      __atomic_compare_exchange_n(&state, &seen, LookingUp, false,
+-                                  __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+-    bool found =
+-        findUnwindSectionsInLoader<R>((uintptr_t)&ownImageAnchor, own);
++  int seen = __atomic_load_n(&ownImage.state, __ATOMIC_ACQUIRE);
++  if (seen == OwnImage::Unknown &&
++      __atomic_compare_exchange_n(&ownImage.state, &seen, OwnImage::LookingUp,
++                                  false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
++    bool found = findUnwindSectionsInLoader<R>((uintptr_t)&ownImageAnchor,
++                                               ownImage.sects);
+     if (found)
+-      ownEnd = textEnd(own);
+-    seen = found ? Found : NotFound;
+-    __atomic_store_n(&state, seen, __ATOMIC_RELEASE);
++      ownImage.end = textEnd(ownImage.sects);
++    seen = found ? OwnImage::Found : OwnImage::NotFound;
++    __atomic_store_n(&ownImage.state, seen, __ATOMIC_RELEASE);
+   }
+-  if (seen == Found && targetAddr >= own.dso_base && targetAddr < ownEnd) {
+-    info = own;
++  if (seen == OwnImage::Found && targetAddr >= ownImage.sects.dso_base &&
++      targetAddr < ownImage.end) {
++    info = ownImage.sects;
+     return true;
+   }
+ #endif
+diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp
+index f584ec2a0..8f37aef4d 100644
+--- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp
++++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp
+@@ -19,6 +19,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ 
++#include "AddressSpace.hpp"
+ #include "DwarfParser.hpp"
+ #include "Registers.hpp"
+ #include "config.h"
+@@ -56,6 +57,17 @@ private:
+   typedef typename CFI_Parser<A>::FDE_Info          FDE_Info;
+   typedef typename CFI_Parser<A>::CIE_Info          CIE_Info;
+ 
++#if defined(_LIBUNWIND_FRAME_CACHE)
++  // Scala Native: frames with other rules, signed return addresses or MTE
++  // tagging are not cached.
++  typedef CachedFrameRules CachedRules;
++  enum { kMaxCachedRegisters = CachedFrameRules::kMaxRegisters };
++  static bool cacheRules(const CIE_Info &cieInfo, const PrologInfo &prolog,
++                         CachedRules &rules);
++  static int stepWithCachedRules(A &addressSpace, const CachedRules &rules,
++                                 R &registers, bool &isSignalFrame);
++#endif
++
+   static pint_t evaluateExpression(pint_t expression, A &addressSpace,
+                                    const R &registers,
+                                    pint_t initialStackValue);
+@@ -201,10 +213,89 @@ DwarfInstructions<A, R>::getReturnAddressSignStatus(A &addressSpace,
+ }
+ #endif
+ 
++#if defined(_LIBUNWIND_FRAME_CACHE)
++template <typename A, typename R>
++bool DwarfInstructions<A, R>::cacheRules(const CIE_Info &cieInfo,
++                                         const PrologInfo &prolog,
++                                         CachedRules &rules) {
++  if (prolog.cfaRegister == 0 || prolog.cfaRegister > 0xff)
++    return false;
++#if defined(__aarch64__)
++  if (cieInfo.mteTaggedFrame)
++    return false;
++  const RegisterLocation &raSign =
++      prolog.savedRegisters[UNW_AARCH64_RA_SIGN_STATE];
++  if (raSign.location != CFI_Parser<A>::kRegisterUnused || raSign.value != 0)
++    return false;
++#endif
++  memset(&rules, 0, sizeof(rules));
++  rules.cfaRegister = (uint8_t)prolog.cfaRegister;
++  rules.cfaRegisterOffset = prolog.cfaRegisterOffset;
++  rules.returnAddressRegister = cieInfo.returnAddressRegister;
++  rules.isSignalFrame = cieInfo.isSignalFrame;
++  constexpr int lastReg = R::lastDwarfRegNum();
++  for (int i = 0; i <= lastReg; ++i) {
++    const RegisterLocation &loc = prolog.savedRegisters[i];
++    if (loc.location == CFI_Parser<A>::kRegisterUnused)
++      continue;
++    if (loc.location != CFI_Parser<A>::kRegisterInCFA ||
++        rules.count == kMaxCachedRegisters || loc.value != (int32_t)loc.value)
++      return false;
++    rules.saved[rules.count].reg = (uint32_t)i;
++    rules.saved[rules.count].offset = (int32_t)loc.value;
++    ++rules.count;
++  }
++  return true;
++}
++
++// The same steps as stepWithDwarf, for the rules cacheRules accepts.
++template <typename A, typename R>
++int DwarfInstructions<A, R>::stepWithCachedRules(A &addressSpace,
++                                                 const CachedRules &rules,
++                                                 R &registers,
++                                                 bool &isSignalFrame) {
++  pint_t cfa = (pint_t)(registers.getRegister((int)rules.cfaRegister) +
++                        rules.cfaRegisterOffset);
++  R newRegisters = registers;
++  newRegisters.setSP(cfa);
++  typename R::reg_t returnAddress = 0;
++  bool returnAddressSaved = false;
++  for (int k = 0; k < (int)rules.count; ++k) {
++    int i = (int)rules.saved[k].reg;
++    pint_t addr = cfa + (pint_t)(sint_t)rules.saved[k].offset;
++    if (registers.validFloatRegister(i))
++      newRegisters.setFloatRegister(i, addressSpace.getDouble(addr));
++    else if (registers.validVectorRegister(i))
++      newRegisters.setVectorRegister(i, addressSpace.getVector(addr));
++    else if (i == (int)rules.returnAddressRegister) {
++      returnAddress = (typename R::reg_t)addressSpace.getRegister(addr);
++      returnAddressSaved = true;
++    } else if (registers.validRegister(i))
++      newRegisters.setRegister(i, (pint_t)addressSpace.getRegister(addr));
++    else
++      return UNW_EBADREG;
++  }
++  if (!returnAddressSaved)
++    returnAddress = registers.getRegister(rules.returnAddressRegister);
++  isSignalFrame = rules.isSignalFrame;
++  newRegisters.setIP(returnAddress);
++  registers = newRegisters;
++  return UNW_STEP_SUCCESS;
++}
++#endif
++
+ template <typename A, typename R>
+ int DwarfInstructions<A, R>::stepWithDwarf(
+     A &addressSpace, typename R::link_hardened_reg_arg_t pc, pint_t fdeStart,
+     R &registers, bool &isSignalFrame, bool stage2) {
++#if defined(_LIBUNWIND_FRAME_CACHE)
++  {
++    CachedRules rules;
++    if (frameRulesCache.lookup((uintptr_t)pc, fdeStart, rules))
++      return stepWithCachedRules(addressSpace, rules, registers,
++                                 isSignalFrame);
++  }
++#endif
+   FDE_Info fdeInfo;
+   CIE_Info cieInfo;
+   if (CFI_Parser<A>::decodeFDE(addressSpace, fdeStart, &fdeInfo,
+@@ -212,6 +303,13 @@ int DwarfInstructions<A, R>::stepWithDwarf(
+     PrologInfo prolog;
+     if (CFI_Parser<A>::template parseFDEInstructions<R>(
+             addressSpace, fdeInfo, cieInfo, pc, R::getArch(), &prolog)) {
++#if defined(_LIBUNWIND_FRAME_CACHE)
++      if (inOwnImage((uintptr_t)pc)) {
++        CachedRules rules;
++        if (cacheRules(cieInfo, prolog, rules))
++          frameRulesCache.store((uintptr_t)pc, fdeStart, rules);
++      }
++#endif
+       // get pointer to cfa (architecture specific)
+       pint_t cfa = getCFA(addressSpace, prolog, registers);
+ 
+diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp
+index e7ebebd14..b89c83b84 100644
+--- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp
++++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp
+@@ -985,6 +985,14 @@ public:
+   virtual bool        isSignalFrame();
+   virtual bool        getFunctionName(char *buf, size_t len, unw_word_t *off);
+   virtual void        setInfoBasedOnIPRegister(bool isReturnAddress = false);
++  void cacheInfo(uintptr_t pc) {
++#if defined(_LIBUNWIND_FRAME_CACHE)
++    if (inOwnImage(pc))
++      frameInfoCache.store(pc, 0, _info);
++#else
++    (void)pc;
++#endif
++  }
+   virtual const char *getRegisterName(int num);
+ #ifdef __arm__
+   virtual void        saveVFPAsX();
+@@ -2983,6 +2991,11 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
+     ++pc;
+ #endif
+ 
++#if defined(_LIBUNWIND_FRAME_CACHE)
++  if (frameInfoCache.lookup((uintptr_t)pc, 0, _info))
++    return;
++#endif
++
+   // Ask address space object to find unwind sections for this pc.
+   UnwindInfoSections sects;
+   if (_addressSpace.template findUnwindSections<R>(pc, sects)) {
+@@ -2996,6 +3009,7 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
+         if ((sects.dwarf_section != 0) && compactSaysUseDwarf(&dwarfOffset)) {
+           if (this->getInfoFromDwarfSection(pc, sects, dwarfOffset)) {
+             // found info in dwarf, done
++            cacheInfo(pc);
+             return;
+           }
+         }
+@@ -3004,6 +3018,8 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
+         // record that we have no unwind info.
+         if (_info.format == 0)
+           _unwindInfoMissing = true;
++        else
++          cacheInfo(pc);
+         return;
+       }
+     }
+@@ -3026,6 +3042,7 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
+     if (sects.dwarf_section != 0) {
+       if (this->getInfoFromDwarfSection(pc, sects)) {
+         // found info in dwarf, done
++        cacheInfo(pc);
+         return;
+       }
+     }

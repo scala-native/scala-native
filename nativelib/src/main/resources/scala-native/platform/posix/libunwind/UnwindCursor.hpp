@@ -985,6 +985,14 @@ public:
   virtual bool        isSignalFrame();
   virtual bool        getFunctionName(char *buf, size_t len, unw_word_t *off);
   virtual void        setInfoBasedOnIPRegister(bool isReturnAddress = false);
+  void cacheInfo(uintptr_t pc) {
+#if defined(_LIBUNWIND_FRAME_CACHE)
+    if (inOwnImage(pc))
+      frameInfoCache.store(pc, 0, _info);
+#else
+    (void)pc;
+#endif
+  }
   virtual const char *getRegisterName(int num);
 #ifdef __arm__
   virtual void        saveVFPAsX();
@@ -2983,6 +2991,11 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
     ++pc;
 #endif
 
+#if defined(_LIBUNWIND_FRAME_CACHE)
+  if (frameInfoCache.lookup((uintptr_t)pc, 0, _info))
+    return;
+#endif
+
   // Ask address space object to find unwind sections for this pc.
   UnwindInfoSections sects;
   if (_addressSpace.template findUnwindSections<R>(pc, sects)) {
@@ -2996,6 +3009,7 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
         if ((sects.dwarf_section != 0) && compactSaysUseDwarf(&dwarfOffset)) {
           if (this->getInfoFromDwarfSection(pc, sects, dwarfOffset)) {
             // found info in dwarf, done
+            cacheInfo(pc);
             return;
           }
         }
@@ -3004,6 +3018,8 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
         // record that we have no unwind info.
         if (_info.format == 0)
           _unwindInfoMissing = true;
+        else
+          cacheInfo(pc);
         return;
       }
     }
@@ -3026,6 +3042,7 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
     if (sects.dwarf_section != 0) {
       if (this->getInfoFromDwarfSection(pc, sects)) {
         // found info in dwarf, done
+        cacheInfo(pc);
         return;
       }
     }
