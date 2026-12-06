@@ -177,17 +177,18 @@ class ContinuationsTest extends ContinuationsApiTest:
           collections.get() >= target
         }
         assertTrue("no collection while on a continuation stack", collected)
+        // Short bodies: the collector lets about one iteration run per cycle.
         var i = 0
-        while i < 200 do
+        while i < 100 do
           val sum = boundary[Int] {
             var s = 0
             var j = 0
-            while j < 1000 do
-              s += Integer.valueOf(j).hashCode
+            while j < 20 do
+              s += Integer.valueOf(1000 + j).hashCode
               j += 1
             s
           }
-          assertEquals(499500, sum)
+          assertEquals(20190, sum)
           i += 1
       finally
         done = true

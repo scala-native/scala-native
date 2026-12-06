@@ -1,5 +1,8 @@
 package scala.scalanative.runtime.gc
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
 import org.junit.Assert._
 import org.junit.Test
 
@@ -14,32 +17,33 @@ class SafepointInCatchAllFrameTest {
   @Test def safepointsInCodeCalledByCatchAllFrame(): Unit = {
     AssumesHelper.assumeMultithreadingIsEnabled()
     @volatile var done = false
-    val collector = new Thread(() => while (!done) System.gc())
+    val collector = new Thread(() =>
+      while (!done) {
+        System.gc()
+        collections.incrementAndGet()
+      }
+    )
     collector.start()
-    try assertEquals(1, Native.callInCatchAllFrame(allocate))
+    try assertEquals(1, Native.callInCatchAllFrame(awaitCollection))
     finally {
       done = true
       collector.join()
     }
-    assertEquals(499500L * 2000, sum)
+    assertTrue("no collection inside the catch-all frame", collected)
   }
 }
 
 object SafepointInCatchAllFrameTest {
-  @volatile private var sum = 0L
+  private val collections = new AtomicInteger
+  @volatile private var collected = false
 
-  private val allocate = CFuncPtr0.fromScalaFunction[Unit] { () =>
-    var s = 0L
-    var i = 0
-    while (i < 2000) {
-      var j = 0
-      while (j < 1000) {
-        s += Integer.valueOf(j).hashCode
-        j += 1
-      }
-      i += 1
-    }
-    sum = s
+  // A whole collection runs while this thread is inside the frame.
+  private val awaitCollection = CFuncPtr0.fromScalaFunction[Unit] { () =>
+    val target = collections.get() + 2
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+    while (collections.get() < target && System.nanoTime() < deadline)
+      Integer.valueOf(collections.get()).hashCode
+    collected = collections.get() >= target
   }
 
   @extern private object Native {
