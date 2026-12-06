@@ -571,10 +571,9 @@ abstract class AbstractQueuedSynchronizer protected ()
         val next = first.nextWaiter
         firstWaiter = next
         if (firstWaiter == null) lastWaiter = null
-        if ((first.getAndUnsetStatus(COND) & COND) != 0) {
-          enqueue(first)
-          if (all) doSignal(next, all)
-        }
+        val claimed = (first.getAndUnsetStatus(COND) & COND) != 0
+        if (claimed) enqueue(first)
+        if (all || !claimed) doSignal(next, all)
       }
     }
 
