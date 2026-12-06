@@ -1251,10 +1251,10 @@ object ConcurrentHashMap {
   ) extends Traverser[K, V](tab, size, index, limit)
       with Spliterator[K] {
     override def trySplit(): KeySpliterator[K, V] = {
-      var i = 0
-      var f = 0
-      var h = 0
-      if (({ h = { i = baseIndex; i } + { f = baseLimit; f }; h } >>> 1) <= i) null
+      val i = baseIndex
+      val f = baseLimit
+      val h = (i + f) >>> 1
+      if (h <= i) null
       else
         new KeySpliterator[K, V](
           tab,
@@ -1297,8 +1297,8 @@ object ConcurrentHashMap {
     override def trySplit(): ValueSpliterator[K, V] = {
       val i = baseIndex
       val f = baseLimit
-      val h = i + f
-      if ((h >>> 1) <= i) null
+      val h = (i + f) >>> 1
+      if (h <= i) null
       else
         new ValueSpliterator[K, V](
           tab,
@@ -1340,10 +1340,10 @@ object ConcurrentHashMap {
   ) extends Traverser[K, V](tab, size, index, limit)
       with Spliterator[util.Map.Entry[K, V]] {
     override def trySplit(): EntrySpliterator[K, V] = {
-      var i = 0
-      var f = 0
-      var h = 0
-      if (({ h = { i = baseIndex; i } + { f = baseLimit; f }; h } >>> 1) <= i) null
+      val i = baseIndex
+      val f = baseLimit
+      val h = (i + f) >>> 1
+      if (h <= i) null
       else
         new EntrySpliterator[K, V](
           tab,
