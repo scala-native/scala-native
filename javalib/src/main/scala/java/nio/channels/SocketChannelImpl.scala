@@ -9,6 +9,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
+import scala.scalanative.runtime.io.EventQueue
 
 /* A TCP socket channel over the net core (scala.scalanative.nio.net).
  *
@@ -22,7 +23,8 @@ private[channels] final class SocketChannelImpl private (
     protected val ipv6: Boolean,
     acceptedFrom: InetSocketAddress
 ) extends SocketChannel(provider)
-    with NetChannelSupport {
+    with NetChannelSupport
+    with SelChImpl {
   import SocketChannelImpl._
 
   private val readLock = new ReentrantLock()
@@ -99,6 +101,8 @@ private[channels] final class SocketChannelImpl private (
             remoteAddr = target
             state = Pending
           }
+          // Its selectors may now arm the descriptor (see eventInterest).
+          SelectorImpl.refreshInterest(this)
           if (!connected && blocking)
             connected = Net.finishConnect(nfd, blocking = true)
           if (connected) onConnected()
@@ -260,10 +264,47 @@ private[channels] final class SocketChannelImpl private (
 
   // Lifecycle
 
-  protected def implCloseSelectableChannel(): Unit = nfd.close()
+  protected def implCloseSelectableChannel(): Unit = {
+    SelectorImpl.channelClosing(this)
+    nfd.close()
+  }
 
   // Every mode works on the non-blocking fd; nothing to change.
   protected def implConfigureBlocking(block: Boolean): Unit = ()
+
+  // Selection (K7)
+
+  private[channels] def selectorFd: Int = nfd.fd
+
+  /* An unconnected socket stays out of the queue: Linux reports it as hung
+   * up, which would make a level-triggered selection return at once.
+   */
+  private[channels] def eventInterest(ops: Int): Int =
+    if (state == Unconnected) 0
+    else {
+      import SelectionKey._
+      (if ((ops & OP_READ) != 0) EventQueue.Read else 0) |
+        (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) EventQueue.Write else 0)
+    }
+
+  /* While a connect is pending, write readiness, an error or a hangup
+   * complete it (OP_CONNECT). Once connected, an error or hangup makes every
+   * operation ready, so the next call reports it.
+   */
+  private[channels] def readyOps(flags: Int): Int = {
+    import SelectionKey._
+    import EventQueue.{Error, HangUp, Readable, Writable}
+    state match {
+      case Pending =>
+        if ((flags & (Writable | Error | HangUp)) != 0) OP_CONNECT else 0
+      case Connected =>
+        if ((flags & (Error | HangUp)) != 0) OP_READ | OP_WRITE
+        else
+          (if ((flags & Readable) != 0) OP_READ else 0) |
+            (if ((flags & Writable) != 0) OP_WRITE else 0)
+      case _ => 0
+    }
+  }
 
   override def toString(): String = {
     val sb = new java.lang.StringBuilder(classOf[SocketChannel].getName())
