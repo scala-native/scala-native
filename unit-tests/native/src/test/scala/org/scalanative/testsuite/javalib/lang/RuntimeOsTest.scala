@@ -54,6 +54,10 @@ class RuntimeOsTest {
 
   @Test def availableProcessorsFollowsWindowsAffinity(): Unit = {
     assumeTrue("Windows only", LinktimeInfo.isWindows)
+    if (LinktimeInfo.isWindows) checkAffinity()
+  }
+
+  private def checkAffinity(): Unit = {
     val process = GetCurrentProcess()
     val processMask = stackalloc[CSize]()
     val systemMask = stackalloc[CSize]()
