@@ -210,12 +210,58 @@ private[interflow] trait Visit { self: Interflow =>
               origdefn.pos
             )
           noOpt(origdefn)
-          setDone(name, baildefn)
+          setDone(name, forwarder(name, baildefn).getOrElse(baildefn))
           setDone(origname, baildefn)
           markDenylisted(name)
           markDenylisted(origname)
       }
     }
+
+  /** A definition of the duplicate `name` that calls `target`, the method it is
+   *  a duplicate of. A duplicate that failed to optimize needs one: the methods
+   *  visited in the meantime may call it already. None if the arguments of the
+   *  duplicate can not be passed to `target` as they are.
+   */
+  private def forwarder(
+      name: nir.Global.Member,
+      target: nir.Defn.Define
+  ): Option[nir.Defn.Define] = {
+    val argtys = argumentTypes(name)
+    val nir.Type.Function(targetArgtys, retty) = target.ty
+    def conforms = argtys.zip(targetArgtys).forall {
+      case (argty, targetArgty) => Sub.is(argty, targetArgty)
+    }
+    if (name == target.name || !conforms) None
+    else {
+      implicit val pos: nir.SourcePosition = target.pos
+      implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+      val fresh = nir.Fresh()
+      val params = argtys.map(nir.Val.Local(fresh(), _))
+      val result = nir.Val.Local(fresh(), retty)
+      val call = nir.Inst.Let(
+        result.id,
+        nir.Op.Call(
+          target.ty,
+          nir.Val.Global(target.name, nir.Type.Ptr),
+          params
+        ),
+        nir.Next.None
+      )
+      val exit = retty match {
+        case nir.Type.Nothing => nir.Inst.Unreachable(nir.Next.None)
+        case nir.Type.Unit    => nir.Inst.Ret(nir.Val.Unit)
+        case _                => nir.Inst.Ret(result)
+      }
+      Some(
+        nir.Defn.Define(
+          target.attrs,
+          name,
+          nir.Type.Function(argtys, retty),
+          Seq(nir.Inst.Label(fresh(), params), call, exit)
+        )
+      )
+    }
+  }
 
   def originalName(name: nir.Global.Member): nir.Global.Member = name match {
     case nir.Global.Member(owner, sig) if sig.isDuplicate =>
