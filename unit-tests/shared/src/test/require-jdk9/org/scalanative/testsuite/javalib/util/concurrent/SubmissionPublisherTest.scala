@@ -611,7 +611,7 @@ class SubmissionPublisherTest extends JSR166Test {
     s2.awaitComplete()
     assertEquals(4, s2.nexts)
     s1.awaitComplete()
-    assertEquals(4, s2.nexts)
+    assertEquals(4, s1.nexts)
   }
 
   /** submit eventually issues requested items when buffer capacity is 1
@@ -742,7 +742,7 @@ class SubmissionPublisherTest extends JSR166Test {
     s2.awaitComplete()
     assertEquals(4, s2.nexts)
     s1.awaitComplete()
-    assertEquals(4, s2.nexts)
+    assertEquals(4, s1.nexts)
   }
 
   /** offer reports drops if saturated */
@@ -891,7 +891,7 @@ class SubmissionPublisherTest extends JSR166Test {
     s2.awaitComplete()
     assertEquals(4, s2.nexts)
     s1.awaitComplete()
-    assertEquals(4, s2.nexts)
+    assertEquals(4, s1.nexts)
     assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS / 2)
   }
 
