@@ -68,6 +68,20 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
    Use pthread_sigmask: sigprocmask is process-wide on Darwin and a signal
    sent meanwhile might never be delivered. */
 static sigset_t signalsBlockedDuringGC;
+// Those the collecting thread had not blocked itself, guarded by
+// synchronizerLock
+static sigset_t signalsBlockedByCollector;
+
+// Sets `blocked` to the signals the calling thread had not blocked before
+static void Synchronizer_blockShutdownSignals(sigset_t *blocked) {
+    sigset_t previous;
+    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, &previous);
+    sigemptyset(blocked);
+    if (!sigismember(&previous, SIGINT))
+        sigaddset(blocked, SIGINT);
+    if (!sigismember(&previous, SIGTERM))
+        sigaddset(blocked, SIGTERM);
+}
 #endif
 
 // Internal API used to implement threads execution yielding
@@ -478,13 +492,8 @@ void Synchronizer_yield(void) {
 #ifndef _WIN32
     /* A shutdown signal handler runs managed code and does not return. It
      * must not interrupt this thread while it holds a suspension lock. */
-    sigset_t previousSignals, blockedSignals;
-    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, &previousSignals);
-    sigemptyset(&blockedSignals);
-    if (!sigismember(&previousSignals, SIGINT))
-        sigaddset(&blockedSignals, SIGINT);
-    if (!sigismember(&previousSignals, SIGTERM))
-        sigaddset(&blockedSignals, SIGTERM);
+    sigset_t blockedSignals;
+    Synchronizer_blockShutdownSignals(&blockedSignals);
 #endif
     // An unmanaged thread's published snapshot may be under scan already.
     if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
@@ -543,7 +552,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
     }
     Synchronizer_awaitLifecycleWaiters();
 #ifndef _WIN32
-    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
+    Synchronizer_blockShutdownSignals(&signalsBlockedByCollector);
 #endif
 
     // Don't allow for registration of any new threads
@@ -636,9 +645,13 @@ void Synchronizer_release(void) {
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Managed);
     MutatorThreads_unlockRead();
+#ifndef _WIN32
+    // Copied, the next collector overwrites it once the lock is released
+    sigset_t blockedSignals = signalsBlockedByCollector;
+#endif
     mutex_unlock(&synchronizerLock);
 #ifndef _WIN32
-    pthread_sigmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
+    pthread_sigmask(SIG_UNBLOCK, &blockedSignals, NULL);
 #endif
 }
 
