@@ -653,7 +653,7 @@ class Exchanger[V <: AnyRef] {
       throw new InterruptedException()
 
     val result =
-      if (v == NULL_ITEM) null
+      if (v eq NULL_ITEM) null
       else v
 
     result.asInstanceOf[V]
@@ -716,11 +716,11 @@ class Exchanger[V <: AnyRef] {
         ({ v = arenaExchange(item, true, ns); v } == null)))
       throw new InterruptedException()
 
-    if (v == TIMED_OUT)
+    if (v eq TIMED_OUT)
       throw new TimeoutException()
 
     val result =
-      if (v == NULL_ITEM) null
+      if (v eq NULL_ITEM) null
       else v
 
     result.asInstanceOf[V]
