@@ -197,12 +197,11 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
 }
 // Part of the public API (exceptions.h), visible from shared libraries
 #if defined(_WIN32)
-__declspec(dllexport)
+#define SN_EXPORT __declspec(dllexport)
 #else
-__attribute__((visibility("default")))
+#define SN_EXPORT __attribute__((visibility("default")))
 #endif
-void *
-scalanative_current_exception(void) {
+SN_EXPORT void *scalanative_current_exception(void) {
     std::exception_ptr eptr = std::current_exception();
     if (eptr == nullptr)
         return nullptr;

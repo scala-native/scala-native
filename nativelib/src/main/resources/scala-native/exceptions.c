@@ -7,12 +7,12 @@ extern char *scalanative_Throwable_describe(void *exception,
 
 // Part of the public API, visible from shared libraries
 #if defined(_WIN32)
-__declspec(dllexport)
+#define SN_EXPORT __declspec(dllexport)
 #else
-__attribute__((visibility("default")))
+#define SN_EXPORT __attribute__((visibility("default")))
 #endif
-char *
-scalanative_exception_describe(void *exception, int withStackTrace) {
+SN_EXPORT char *scalanative_exception_describe(void *exception,
+                                               int withStackTrace) {
     if (exception == NULL)
         return NULL;
     scalanative_thread_scope_t scope = scalanative_enter_managed_automatic();
