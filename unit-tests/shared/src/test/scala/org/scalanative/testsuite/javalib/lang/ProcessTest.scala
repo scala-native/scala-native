@@ -810,6 +810,16 @@ class ProcessTest {
       if (isWindows) new ProcessBuilder("findstr", "x").start()
       else new ProcessBuilder(s"$unixBinDir/cat").start()
 
+    // hello.sh has no shebang and the shell fallback it would need cannot
+    // be detected in emulated runs, so name the shell.
+    def helloProcess(): ProcessBuilder =
+      if (isWindows) processForScript(Scripts.hello)
+      else
+        processForCommand(
+          shellCommand,
+          Paths.get(resourceDir, Scripts.hello.filename).toString
+        )
+
     val longLived =
       new java.util.concurrent.ConcurrentLinkedQueue[Process]()
     val failures =
@@ -827,7 +837,7 @@ class ProcessTest {
             var i = 0
             while (i < iterations && !cancelled.get()) {
               longLived.add(startLongLived())
-              val proc = processForScript(Scripts.hello)
+              val proc = helloProcess()
                 .redirectErrorStream((t + i) % 2 == 0)
                 .start()
               proc.getOutputStream().close()
