@@ -81,14 +81,30 @@ object Net {
   // ---------------------------------------------------------------------------
   // Descriptors (N1)
 
+  /** Address families of channels: what socket they own and which addresses
+   *  they take.
+   */
+  final val INET = 1
+  final val INET6 = 2
+  final val UNIX = 3
+
+  def family(ipv6: Boolean): Int = if (ipv6) INET6 else INET
+
   /** A new non-blocking, close-on-exec stream socket. */
-  def openStreamSocket(ipv6: Boolean): Int = {
-    val family = if (ipv6) socket.AF_INET6 else socket.AF_INET
-    val fd = socket.socket(family, socket.SOCK_STREAM, 0)
+  def openStreamSocket(ipv6: Boolean): Int = openStreamSocket(family(ipv6))
+
+  /** A new non-blocking, close-on-exec stream socket of `family`. */
+  def openStreamSocket(family: Int): Int = {
+    val af =
+      if (family == INET6) socket.AF_INET6
+      else if (family == UNIX) socket.AF_UNIX
+      else socket.AF_INET
+    val fd = socket.socket(af, socket.SOCK_STREAM, 0)
     if (fd < 0) throw socketException("socket", errno)
     try {
       configure(fd)
-      if (ipv6 && !setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0))
+      if (family == INET6 &&
+          !setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0))
         throw socketException("setsockopt(IPV6_V6ONLY)", errno)
     } catch {
       case e: Throwable =>
@@ -384,7 +400,11 @@ object Net {
   }
 
   /** Result of [[accept]]: the new descriptor and its peer. */
-  final class Accepted(val fd: Int, val remote: InetSocketAddress)
+  final class Accepted(val fd: Int, val peer: SocketAddress) {
+
+    /** The peer of an accepted IP connection. */
+    def remote: InetSocketAddress = peer.asInstanceOf[InetSocketAddress]
+  }
 
   /** Accepts a connection; `null` in non-blocking mode when none is queued. The
    *  new socket is configured like [[openStreamSocket]] ones.
