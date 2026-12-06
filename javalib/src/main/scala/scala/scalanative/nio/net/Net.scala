@@ -5,6 +5,7 @@ import java.net._
 import java.nio.channels.{
   UnresolvedAddressException, UnsupportedAddressTypeException
 }
+import java.nio.charset.StandardCharsets.UTF_8
 import java.util.Objects
 
 import scala.scalanative.libc.LibcExt
@@ -179,12 +180,34 @@ object Net {
     }
   }
 
+  /** Checks a user-supplied address for a channel of net-core `family`. */
+  def checkAddress(addr: SocketAddress, family: Int): SocketAddress =
+    if (family == UNIX) checkUnixAddress(addr)
+    else checkAddress(addr, family == INET6)
+
+  def checkUnixAddress(addr: SocketAddress): UnixDomainSocketAddress = {
+    Objects.requireNonNull(addr)
+    addr match {
+      case u: UnixDomainSocketAddress => u
+      case _ => throw new UnsupportedAddressTypeException()
+    }
+  }
+
+  /** The address of an unnamed UNIX socket. */
+  lazy val unnamed: UnixDomainSocketAddress = UnixDomainSocketAddress.of("")
+
   /** The wildcard address of the family, with `port`. */
   def anyAddress(ipv6: Boolean, port: Int): InetSocketAddress =
     new InetSocketAddress(
       InetAddress.getByAddress(new Array[Byte](if (ipv6) 16 else 4)),
       port
     )
+
+  /** [[connectTarget]] for any address; UNIX addresses are used as given. */
+  def connectTarget(addr: SocketAddress): SocketAddress = addr match {
+    case isa: InetSocketAddress => connectTarget(isa)
+    case _                      => addr
+  }
 
   /** Connecting to the wildcard address means the local host. */
   def connectTarget(isa: InetSocketAddress): InetSocketAddress =
@@ -202,7 +225,50 @@ object Net {
     InetAddress.getByAddress(raw)
   }
 
-  final val SockaddrSize = 128 // >= sizeof(sockaddr_in6), aligned storage
+  final val SockaddrSize = 128 // >= sizeof(sockaddr_in6, sockaddr_un)
+
+  /* sizeof(sun_path): 108 on Linux (Android included) and Windows, 104 on
+   * Apple and the BSDs. posixlib's sockaddr_un always declares 108, so it is
+   * not the limit. A path must also leave room for its terminating NUL.
+   */
+  private def sunPathSize: Int = if (isLinux || isWindows) 108 else 104
+
+  /** The bytes of a UNIX socket path; a path that does not fit `sun_path` fails
+   *  with `SocketException` (never truncated).
+   */
+  def unixPath(u: UnixDomainSocketAddress): Array[Byte] = {
+    val raw = u.getPath().toString().getBytes(UTF_8)
+    if (raw.length >= sunPathSize)
+      throw new SocketException(
+        s"Unix domain path too long (${raw.length} bytes, at most " +
+          s"${sunPathSize - 1}): ${u.getPath()}"
+      )
+    raw
+  }
+
+  /** Encodes a `sockaddr_un` with `path` (from [[unixPath]]) into `sa`
+   *  (`SockaddrSize` bytes); returns its length.
+   */
+  def encodeUnix(path: Array[Byte], sa: Ptr[Byte]): Int = {
+    memset(sa, 0, SockaddrSize.toUSize)
+    // sun_path is at offset 2, after sun_len/sun_family; it stays NUL-ended.
+    val len = 2 + path.length + 1
+    setFamily(sa, socket.AF_UNIX, len)
+    var i = 0
+    while (i < path.length) { sa(2 + i) = path(i); i += 1 }
+    len
+  }
+
+  /** Decodes the `sockaddr_un` of `len` bytes in `sa`. An unnamed socket (no
+   *  path, or Linux's abstract names, which start with NUL) has the empty path.
+   */
+  def decodeUnix(sa: Ptr[Byte], len: Int): UnixDomainSocketAddress = {
+    val max = Math.min(len, SockaddrSize) - 2
+    var n = 0
+    while (n < max && sa(2 + n) != 0) n += 1
+    if (n == 0) unnamed
+    else UnixDomainSocketAddress.of(new String(bytes(sa + 2, n), UTF_8))
+  }
 
   /** Encodes `isa` into `sa` (`SockaddrSize` bytes); returns its length. An
    *  IPv4 address on an IPv6 socket becomes an IPv4-mapped address, except the
@@ -283,6 +349,21 @@ object Net {
 
   def localAddress(nfd: NetFd): InetSocketAddress = nfd.use(localAddressOf)
 
+  /** The local address of a socket of net-core `family`. */
+  def localAddress(nfd: NetFd, family: Int): SocketAddress =
+    if (family == UNIX) nfd.use(unixLocalAddressOf)
+    else nfd.use(localAddressOf)
+
+  private def unixLocalAddressOf(fd: Int): UnixDomainSocketAddress = {
+    val sa = stackalloc[Byte](SockaddrSize)
+    memset(sa, 0, SockaddrSize.toUSize)
+    val len = stackalloc[socklen_t]()
+    !len = SockaddrSize.toUInt
+    if (socket.getsockname(fd, sa.asInstanceOf[Ptr[sockaddr]], len) != 0)
+      throw socketException("getsockname", errno)
+    decodeUnix(sa, (!len).toInt)
+  }
+
   private def localAddressOf(fd: Int): InetSocketAddress = {
     val sa = stackalloc[Byte](SockaddrSize)
     val len = stackalloc[socklen_t]()
@@ -302,6 +383,23 @@ object Net {
       if (socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) != 0)
         throw bindException(lastError())
     }
+
+  /** Binds to an IP or UNIX address, as `family` allows. */
+  def bind(nfd: NetFd, family: Int, addr: SocketAddress): Unit = addr match {
+    case u: UnixDomainSocketAddress => bindUnix(nfd, u)
+    case isa: InetSocketAddress     => bind(nfd, family == INET6, isa)
+    case _ => throw new UnsupportedAddressTypeException()
+  }
+
+  private def bindUnix(nfd: NetFd, u: UnixDomainSocketAddress): Unit = {
+    val path = unixPath(u)
+    nfd.use { fd =>
+      val sa = stackalloc[Byte](SockaddrSize)
+      val len = encodeUnix(path, sa)
+      if (socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) != 0)
+        throw bindException(errno)
+    }
+  }
 
   def listen(nfd: NetFd, backlog: Int): Unit = nfd.use { fd =>
     if (socket.listen(fd, backlog) != 0)
@@ -327,6 +425,40 @@ object Net {
       // After EINTR the connection is still being established.
       if (connecting(err)) false
       else throw connectException(err)
+    }
+  }
+
+  /** [[startConnect]] to an IP or UNIX address, as `family` allows. */
+  def startConnect(nfd: NetFd, family: Int, addr: SocketAddress): Boolean =
+    addr match {
+      case u: UnixDomainSocketAddress => startConnectUnix(nfd, u)
+      case isa: InetSocketAddress     => startConnect(nfd, family == INET6, isa)
+      case _ => throw new UnsupportedAddressTypeException()
+    }
+
+  /* On Linux a UNIX connect to a listener whose backlog is full fails with
+   * EAGAIN, with no readiness to wait for; that reaches the caller as a
+   * ConnectException, like a refused connection.
+   */
+  private def startConnectUnix(
+      nfd: NetFd,
+      u: UnixDomainSocketAddress
+  ): Boolean = {
+    val path = unixPath(u)
+    nfd.use { fd =>
+      val sa = stackalloc[Byte](SockaddrSize)
+      val len = encodeUnix(path, sa)
+      if (NonBlocking.connect(
+            fd,
+            sa.asInstanceOf[Ptr[sockaddr]],
+            len.toUInt
+          ) == 0)
+        true
+      else {
+        val err = errno
+        if (err == EINPROGRESS || err == EINTR) false
+        else throw connectException(err)
+      }
     }
   }
 
@@ -437,16 +569,26 @@ object Net {
   /** [[acceptOnce]]'s result when the call should be repeated at once. */
   private val RetryAccept = new Accepted(-1, null)
 
+  /* An unnamed UNIX peer may come back with no address at all (length 0),
+   * so a short address counts as one; IP peers always have a full one.
+   */
+  private def decodePeer(sa: Ptr[Byte], len: Int): SocketAddress =
+    if (len < 2 ||
+        sa.asInstanceOf[Ptr[sockaddr]].sa_family.toInt == socket.AF_UNIX)
+      decodeUnix(sa, len)
+    else decode(sa)
+
   /** The accepted connection, `null` after `EAGAIN`, or [[RetryAccept]]. */
   private def acceptOnce(fd: Int): Accepted = {
     val sa = stackalloc[Byte](SockaddrSize)
+    memset(sa, 0, SockaddrSize.toUSize)
     val len = stackalloc[socklen_t]()
     !len = SockaddrSize.toUInt
     val newFd = NonBlocking.accept(fd, sa.asInstanceOf[Ptr[sockaddr]], len)
     if (newFd >= 0) {
       try {
         configure(newFd)
-        new Accepted(newFd, decode(sa))
+        new Accepted(newFd, decodePeer(sa, (!len).toInt))
       } catch {
         case e: Throwable =>
           closeFd(newFd)

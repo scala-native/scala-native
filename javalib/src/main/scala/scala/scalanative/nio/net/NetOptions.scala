@@ -34,6 +34,19 @@ object NetOptions {
     SSO.SO_REUSEPORT
   )
 
+  /** Options of a connected or connecting UNIX-domain stream socket.
+   *  Credentials of the peer (`SO_PEERCRED`) need `jdk.net`, which javalib
+   *  lacks.
+   */
+  lazy val unixStreamOptions: JSet[SocketOption[_]] = options(
+    SSO.SO_SNDBUF,
+    SSO.SO_RCVBUF,
+    SSO.SO_LINGER
+  )
+
+  /** Options of a listening UNIX-domain socket. */
+  lazy val unixListenerOptions: JSet[SocketOption[_]] = options(SSO.SO_RCVBUF)
+
   private def options(opts: SocketOption[_]*): JSet[SocketOption[_]] = {
     val set = new HashSet[SocketOption[_]]()
     opts.foreach(set.add)
