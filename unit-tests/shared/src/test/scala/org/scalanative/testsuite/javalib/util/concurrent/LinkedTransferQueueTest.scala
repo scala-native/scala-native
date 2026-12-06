@@ -1059,9 +1059,7 @@ class LinkedTransferQueueTest extends JSR166Test {
   }
 }
 
-object LinkedTransferQueueTest {
-  class Generic extends BlockingQueueTest {
-    protected def emptyCollection(): LinkedTransferQueue[Any] =
-      new LinkedTransferQueue()
-  }
+class LinkedTransferQueueBlockingQueueTest extends BlockingQueueTest {
+  override protected def emptyCollection(): LinkedTransferQueue[Any] =
+    new LinkedTransferQueue()
 }
