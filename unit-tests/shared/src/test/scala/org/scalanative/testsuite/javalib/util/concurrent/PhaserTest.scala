@@ -238,6 +238,24 @@ class PhaserTest extends JSR166Test {
     assertTerminated(child2, 1)
   }
 
+  @Test def testBulkRegisterEmptySubPhaserAtHighPhase(): Unit = {
+    val root = new Phaser(1)
+    val phase = 65536
+    var i = 0
+    while (i < phase) {
+      root.arrive()
+      i += 1
+    }
+    assertEquals(phase, root.getPhase())
+
+    val child = new Phaser(root, 0)
+    assertEquals(phase, child.bulkRegister(2))
+    // Read registered parties before any call that reconciles the child state.
+    assertEquals(2, child.getRegisteredParties())
+    assertEquals(2, child.getUnarrivedParties())
+    assertEquals(2, root.getRegisteredParties())
+  }
+
   /** Invoking bulkRegister with a negative parameter throws an
    *  IllegalArgumentException
    */
