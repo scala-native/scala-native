@@ -327,10 +327,22 @@ private[process] object UnixProcessFactory {
     if (redirect.`type`() != ProcessBuilder.Redirect.Type.PIPE) null
     else {
       val fds = alloc[CInt](2)
-      UnixProcess.throwOnError(
-        unistd.pipe(fds),
-        s"Couldn't create $what pipe."
-      )
+      // Close-on-exec keeps children spawned concurrently by other threads
+      // from inheriting this pipe; dup2 into the child's std fds clears it.
+      if (LinktimeInfo.isLinux || LinktimeInfo.isFreeBSD ||
+          LinktimeInfo.isOpenBSD || LinktimeInfo.isNetBSD)
+        UnixProcess.throwOnError(
+          unistd.pipe2(fds, fcntl.O_CLOEXEC),
+          s"Couldn't create $what pipe."
+        )
+      else {
+        UnixProcess.throwOnError(
+          unistd.pipe(fds),
+          s"Couldn't create $what pipe."
+        )
+        fcntl.fcntl(fds(0), fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+        fcntl.fcntl(fds(1), fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+      }
       fds
     }
 
