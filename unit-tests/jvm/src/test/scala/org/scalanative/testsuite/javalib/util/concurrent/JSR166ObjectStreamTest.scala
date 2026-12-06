@@ -16,17 +16,27 @@ import java.io.{
 }
 import java.util.Arrays
 import java.util.concurrent.atomic.{
-  AtomicIntegerArray, AtomicLongArray, AtomicReferenceArray
+  AtomicIntegerArray, AtomicLongArray, AtomicReference, AtomicReferenceArray
 }
-import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.locks.{ReentrantLock, ReentrantReadWriteLock}
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
   CopyOnWriteArrayList, CopyOnWriteArraySet, LinkedBlockingQueue,
-  PriorityBlockingQueue, SynchronousQueue, ThreadLocalRandom, TimeUnit
+  PriorityBlockingQueue, Semaphore, SynchronousQueue, ThreadLocalRandom,
+  TimeUnit
 }
 
 import org.junit.Assert._
 import org.junit.Test
+
+object JSR166ObjectStreamTest {
+  // Keep this subclass in the companion, not tied to a JUnit test instance.
+  private final class QueueInspectableSemaphore(fair: Boolean)
+      extends Semaphore(0, fair) {
+    def hasQueuedThread(thread: Thread): Boolean =
+      getQueuedThreads().contains(thread)
+  }
+}
 
 /** JVM reference cases until Scala Native has object streams (#4852). Use
  *  actual object streams, not a collection copy: the serialized form of an
@@ -293,6 +303,118 @@ class JSR166ObjectStreamTest {
       assertTrue(original.isLocked())
       assertFalse(copy.isLocked())
     } finally original.unlock()
+  }
+
+  // JSR-166 CVS: ReentrantReadWriteLockTest.java r1.84, testSerialization.
+  @Test def reentrantReadWriteLockSerialization(): Unit =
+    checkReentrantReadWriteLockSerialization(fair = false)
+
+  @Test def reentrantReadWriteLockSerializationFair(): Unit =
+    checkReentrantReadWriteLockSerialization(fair = true)
+
+  private def checkReentrantReadWriteLockSerialization(fair: Boolean): Unit = {
+    val original = new ReentrantReadWriteLock(fair)
+    original.writeLock().lock()
+    try {
+      original.readLock().lock()
+      try {
+        val copy = serialClone(original)
+        assertEquals(original.isFair(), copy.isFair())
+        assertTrue(original.isWriteLocked())
+        assertFalse(copy.isWriteLocked())
+        assertEquals(1, original.getReadLockCount())
+        assertEquals(0, copy.getReadLockCount())
+
+        copy.writeLock().lock()
+        try {
+          copy.readLock().lock()
+          try {
+            assertTrue(copy.isWriteLocked())
+            assertEquals(1, copy.getReadLockCount())
+          } finally copy.readLock().unlock()
+        } finally copy.writeLock().unlock()
+
+        assertFalse(copy.isWriteLocked())
+        assertEquals(1, original.getReadLockCount())
+        assertEquals(0, copy.getReadLockCount())
+      } finally original.readLock().unlock()
+    } finally original.writeLock().unlock()
+  }
+
+  // JSR-166 CVS: SemaphoreTest.java r1.45, testSerialization.
+  @Test def semaphoreSerialization(): Unit =
+    checkSemaphoreSerialization(fair = false)
+
+  @Test def semaphoreSerializationFair(): Unit =
+    checkSemaphoreSerialization(fair = true)
+
+  private def checkSemaphoreSerialization(fair: Boolean): Unit = {
+    val original = new Semaphore(3, fair)
+    original.acquire()
+    original.acquire()
+    original.release()
+
+    val copy = serialClone(original)
+    assertEquals(fair, original.isFair())
+    assertEquals(fair, copy.isFair())
+    assertEquals(2, original.availablePermits())
+    assertEquals(2, copy.availablePermits())
+    copy.acquire()
+    copy.acquire()
+    copy.release()
+    assertEquals(2, original.availablePermits())
+    assertEquals(1, copy.availablePermits())
+    assertFalse(original.hasQueuedThreads())
+    assertFalse(copy.hasQueuedThreads())
+
+    checkQueuedSemaphoreSerialization(fair)
+  }
+
+  private def checkQueuedSemaphoreSerialization(fair: Boolean): Unit = {
+    val original = new JSR166ObjectStreamTest.QueueInspectableSemaphore(fair)
+    val workerFailure = new AtomicReference[Throwable]()
+    val waiter = new Thread(
+      () => original.acquire(),
+      "jsr166-semaphore-serialization"
+    )
+    val timeoutMillis = 10000L
+    waiter.setDaemon(true)
+    waiter.setUncaughtExceptionHandler((_, failure) =>
+      workerFailure.set(failure)
+    )
+    waiter.start()
+    try {
+      val deadline =
+        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+      while (!original.hasQueuedThread(waiter) && waiter.isAlive() &&
+          System.nanoTime() - deadline < 0L) Thread.`yield`()
+      assertTrue(
+        "waiter did not enter the original queue",
+        original.hasQueuedThread(waiter)
+      )
+      assertTrue(original.hasQueuedThreads())
+      assertTrue(waiter.isAlive())
+
+      val copy = serialClone(original)
+      assertEquals(fair, original.isFair())
+      assertEquals(fair, copy.isFair())
+      assertEquals(0, original.availablePermits())
+      assertEquals(0, copy.availablePermits())
+      assertTrue(original.hasQueuedThreads())
+      assertFalse(copy.hasQueuedThreads())
+
+      original.release()
+      waiter.join(timeoutMillis)
+      assertFalse("waiter did not finish after release", waiter.isAlive())
+      assertNull("waiter failed", workerFailure.get())
+      assertFalse(original.hasQueuedThreads())
+      assertFalse(copy.hasQueuedThreads())
+    } finally {
+      if (waiter.isAlive()) {
+        waiter.interrupt()
+        waiter.join(timeoutMillis)
+      }
+    }
   }
 
   // JSR-166 CVS: ThreadLocalRandom8Test.java r1.13, testSerialization.
