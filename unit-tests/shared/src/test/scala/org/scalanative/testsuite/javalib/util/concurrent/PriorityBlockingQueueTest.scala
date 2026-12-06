@@ -417,7 +417,7 @@ class PriorityBlockingQueueTest extends JSR166Test {
       PriorityBlockingQueueTest.populatedQueue(SIZE)
     for (i <- 0 until SIZE) {
       val startTime: Long = System.nanoTime
-      assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+      assertEquals(Integer.valueOf(i), q.poll(LONG_DELAY_MS, MILLISECONDS))
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
     val startTime: Long = System.nanoTime
@@ -435,7 +435,7 @@ class PriorityBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          assertEquals(Integer.valueOf(i), q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
