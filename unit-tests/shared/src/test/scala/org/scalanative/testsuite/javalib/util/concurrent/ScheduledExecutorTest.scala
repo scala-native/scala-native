@@ -1040,11 +1040,12 @@ class ScheduledExecutorTest extends JSR166Test {
   @throws[Exception]
   @Test def testInvokeAny5(): Unit =
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]
-      l.add(new StringTask)
-      l.add(new StringTask)
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
     }
 
   /** invokeAll(null) throws NPE
@@ -1192,11 +1193,12 @@ class ScheduledExecutorTest extends JSR166Test {
   @Test def testTimedInvokeAny5(): Unit =
     usingPoolCleaner(new ScheduledThreadPoolExecutor(2)) { e =>
       val startTime = System.nanoTime
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]
-      l.add(new StringTask)
-      l.add(new StringTask)
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val result = e.invokeAny(l, LONG_DELAY_MS, MILLISECONDS)
-      assertEquals(TEST_STRING, result)
+      assertSame(expected, result)
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
 

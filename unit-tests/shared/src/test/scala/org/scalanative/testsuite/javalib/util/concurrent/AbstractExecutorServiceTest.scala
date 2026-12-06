@@ -224,11 +224,12 @@ class AbstractExecutorServiceTest extends JSR166Test {
   @Test def testInvokeAny5(): Unit = usingPoolCleaner(
     new AbstractExecutorServiceTest.DirectExecutorService
   ) { e =>
+    val expected = new String(TEST_STRING)
     val l = new util.ArrayList[Callable[String]]
-    l.add(new StringTask)
-    l.add(new StringTask)
+    l.add(new StringTask(expected))
+    l.add(new StringTask(expected))
     val result = e.invokeAny(l)
-    assertEquals(TEST_STRING, result)
+    assertSame(expected, result)
   }
 
   /** invokeAll(null) throws NPE
@@ -388,11 +389,12 @@ class AbstractExecutorServiceTest extends JSR166Test {
     new AbstractExecutorServiceTest.DirectExecutorService
   ) { e =>
     val startTime = System.nanoTime
+    val expected = new String(TEST_STRING)
     val l = new util.ArrayList[Callable[String]]
-    l.add(new StringTask)
-    l.add(new StringTask)
+    l.add(new StringTask(expected))
+    l.add(new StringTask(expected))
     val result = e.invokeAny(l, LONG_DELAY_MS, MILLISECONDS)
-    assertEquals(TEST_STRING, result)
+    assertSame(expected, result)
     assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
   }
 
