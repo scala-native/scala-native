@@ -185,7 +185,7 @@ class ContinuationsTest extends ContinuationsApiTest:
         def enough = collections.get() >= target &&
           elapsed >= TimeUnit.SECONDS.toNanos(1)
         var i = 0
-        while i < 20000 && !enough && elapsed < TimeUnit.SECONDS.toNanos(30) do
+        while
           val sum = boundary[Int] {
             var s = 0
             var j = 0
@@ -196,6 +196,8 @@ class ContinuationsTest extends ContinuationsApiTest:
           }
           assertEquals(10045, sum)
           i += 1
+          i < 20000 && !enough && elapsed < TimeUnit.SECONDS.toNanos(30)
+        do ()
       finally
         done = true
         collector.join()
