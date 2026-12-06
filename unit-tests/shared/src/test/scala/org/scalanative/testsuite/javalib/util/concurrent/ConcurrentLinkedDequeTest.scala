@@ -792,9 +792,11 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   @Test def testToArray(): Unit = {
     val q = populatedDeque(SIZE)
     val o = q.toArray
+    assertSame(classOf[Array[Object]], o.getClass())
     for (i <- 0 until o.length) {
       assertSame(o(i), q.poll)
     }
+    assertTrue(q.isEmpty)
   }
 
   /** toArray(a) contains all elements in FIFO order
@@ -807,6 +809,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     for (i <- 0 until ints.length) {
       assertSame(ints(i), q.poll)
     }
+    assertTrue(q.isEmpty)
   }
 
   /** toArray(null) throws NullPointerException
