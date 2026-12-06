@@ -509,15 +509,16 @@ abstract class JSR166Test {
   abstract class CheckedInterruptedRunnable extends Runnable {
     protected def realRun(): Unit
 
+    // Ported from JSR166TestCase.java, CVS 1.276 (2022-11-25).
     final def run(): Unit = {
-      try
-        assertThrows(classOf[InterruptedException], () => realRun())
+      try realRun()
       catch {
-        case success: InterruptedException =>
+        case _: InterruptedException =>
           threadAssertFalse(Thread.interrupted())
+          return
         case fail: Throwable => threadUnexpectedException(fail)
       }
-
+      threadShouldThrow("InterruptedException")
     }
   }
 
