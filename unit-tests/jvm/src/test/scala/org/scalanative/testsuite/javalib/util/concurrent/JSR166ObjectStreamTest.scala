@@ -30,12 +30,14 @@ import java.util.concurrent.locks.{
 }
 import java.util.concurrent.{
   ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
-  ConcurrentSkipListMap, CopyOnWriteArrayList, CopyOnWriteArraySet,
-  LinkedBlockingDeque, LinkedBlockingQueue, LinkedTransferQueue,
-  PriorityBlockingQueue, Semaphore, SynchronousQueue, ThreadLocalRandom,
-  TimeUnit
+  ConcurrentSkipListMap, ConcurrentSkipListSet, CopyOnWriteArrayList,
+  CopyOnWriteArraySet, LinkedBlockingDeque, LinkedBlockingQueue,
+  LinkedTransferQueue, PriorityBlockingQueue, Semaphore, SynchronousQueue,
+  ThreadLocalRandom, TimeUnit
 }
-import java.util.{ArrayDeque, Arrays, HashSet, PriorityQueue}
+import java.util.{
+  ArrayDeque, Arrays, HashSet, NavigableSet, PriorityQueue, TreeMap
+}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -347,6 +349,54 @@ class JSR166ObjectStreamTest {
     assertEquals(original.toString, copy.toString)
     assertEquals(original, copy)
     assertEquals(copy, original)
+  }
+
+  // JSR-166 CVS: ConcurrentSkipListSubSetTest.java r1.41, testSerialization.
+  @Test def concurrentSkipListSubSetSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val items = Array.tabulate(size)(i => new Item(i))
+    val set = new ConcurrentSkipListSet[Item]()
+    assertTrue(set.isEmpty())
+    for (i <- (size - 1) to 0 by -2) assertTrue(set.add(items(i)))
+    for (i <- (size & 1) until size by 2) assertTrue(set.add(items(i)))
+    assertTrue(set.add(new Item(-size)))
+    assertTrue(set.add(new Item(size)))
+    val original = set.subSet(items(0), true, new Item(size), false)
+    assertFalse(original.isEmpty())
+    assertEquals(size, original.size())
+
+    checkSkipListSetViewSerialization(original)
+  }
+
+  // JSR-166 CVS: ConcurrentSkipListSubSetTest.java r1.41,
+  // testDescendingSerialization.
+  @Test def concurrentSkipListSubSetDescendingSerialization(): Unit = {
+    val set = new ConcurrentSkipListSet[Item]()
+    assertTrue(set.isEmpty())
+    for (i <- 1 to 5) {
+      val _ = set.add(new Item(-i))
+    }
+    val original = set.descendingSet()
+    assertEquals(5, original.size())
+
+    checkSkipListSetViewSerialization(original)
+  }
+
+  private def checkSkipListSetViewSerialization(
+      original: NavigableSet[Item]
+  ): Unit = {
+    val copy = serialClone(original)
+    assertNotSame(copy, original)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      val first = original.pollFirst()
+      val copyFirst = copy.pollFirst()
+      if (first ne copyFirst) assertEquals(first.value, copyFirst.value)
+    }
+    assertTrue(copy.isEmpty())
   }
 
   // JSR-166 CVS: CopyOnWriteArrayListTest.java r1.52, testSerialization.
@@ -952,6 +1002,59 @@ class JSR166ObjectStreamTest {
           .join()
       )
     }
+  }
+
+  // JSR-166 CVS: TreeSubMapTest.java r1.26, testSerialization.
+  @Test def treeSubMapSerialization(): Unit = {
+    val map = new TreeMap[Item, String]()
+    def put(key: Item, value: String): Unit = {
+      val _ = map.put(key, value)
+    }
+    val one = new Item(1)
+    val seven = new Item(7)
+    assertTrue(map.isEmpty())
+    put(new Item(0), "Z")
+    put(one, "A")
+    put(new Item(5), "E")
+    put(new Item(3), "C")
+    put(new Item(2), "B")
+    put(new Item(4), "D")
+    put(seven, "F")
+    assertFalse(map.isEmpty())
+    assertEquals(7, map.size())
+    val original = map.subMap(one, true, seven, false)
+    val copy = serialClone(original)
+
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(original, copy)
+    assertEquals(copy, original)
+  }
+
+  // JSR-166 CVS: TreeSubMapTest.java r1.26,
+  // testDescendingSerialization.
+  @Test def treeSubMapDescendingSerialization(): Unit = {
+    val map = new TreeMap[Item, String]()
+    def put(key: Item, value: String): Unit = {
+      val _ = map.put(key, value)
+    }
+    assertTrue(map.isEmpty())
+    put(new Item(-1), "A")
+    put(new Item(-5), "E")
+    put(new Item(-3), "C")
+    put(new Item(-2), "B")
+    put(new Item(-4), "D")
+    assertFalse(map.isEmpty())
+    assertEquals(5, map.size())
+    val original = map.descendingMap()
+    val copy = serialClone(original)
+
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(original, copy)
+    assertEquals(copy, original)
   }
 
   // JSR-166 CVS: TimeUnitTest.java r1.37, testSerialization.
