@@ -558,7 +558,7 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) {
       assertTrue(q.containsAll(p))
       assertFalse(p.containsAll(q))
-      p.add(Integer.valueOf(i))
+      assertTrue(p.add(Integer.valueOf(i)))
     }
     assertTrue(p.containsAll(q))
   }
