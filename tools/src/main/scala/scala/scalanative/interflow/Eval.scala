@@ -23,6 +23,8 @@ private[interflow] trait Eval { self: Interflow =>
     import state.{materialize, delay}
 
     var pc = offsets(from)
+    lazy val mutableVariableNames =
+      codegen.DebugVariables.mutableVariableNames(insts, debugInfo.localNames)
 
     if (preserveDebugInfo && pc == 0) {
       val nir.Inst.Label(_, params) = insts.head: @unchecked
@@ -68,12 +70,8 @@ private[interflow] trait Eval { self: Interflow =>
               def nameConstant(constant: nir.Val): Unit = localName.foreach {
                 name =>
                   val ty = constant.ty
-                  def namesVar = insts.exists {
-                    case nir.Inst.Let(id, _: nir.Op.Var, _) =>
-                      debugInfo.localNames.get(id).contains(name)
-                    case _ => false
-                  }
-                  if (ty != nir.Type.Unit && ty != nir.Type.Nothing && !namesVar) {
+                  if (ty != nir.Type.Unit && ty != nir.Type.Nothing &&
+                      !mutableVariableNames.contains(name)) {
                     val copy =
                       state.emit.let(nir.Op.Copy(constant), nir.Next.None)
                     state.localNames.getOrElseUpdate(copy.id, name)

@@ -99,33 +99,24 @@ class Checks(object):
 
     def expect(self, path, expected):
         value = self.lookup(path)
-        if value is None:
-            return
-        actual = self.shown(value)
-        if actual != expected:
-            self.fail('%s: expected %r, got %r' % (path, expected, actual))
-        else:
-            self.passed += 1
+        if value is not None:
+            actual = self.shown(value)
+            self.expect_true(actual == expected,
+                             '%s: expected %r, got %r' % (path, expected, actual))
 
     def expect_contains(self, path, fragment):
         value = self.lookup(path)
-        if value is None:
-            return
-        actual = self.shown(value) or ''
-        if fragment not in actual:
-            self.fail('%s: expected %r in %r' % (path, fragment, actual))
-        else:
-            self.passed += 1
+        if value is not None:
+            actual = self.shown(value) or ''
+            self.expect_true(fragment in actual,
+                             '%s: expected %r in %r' % (path, fragment, actual))
 
     def expect_type(self, path, expected):
         value = self.lookup(path)
-        if value is None:
-            return
-        actual = value.GetTypeName()
-        if actual != expected:
-            self.fail('%s: expected type %r, got %r' % (path, expected, actual))
-        else:
-            self.passed += 1
+        if value is not None:
+            actual = value.GetTypeName()
+            self.expect_true(actual == expected,
+                             '%s: expected type %r, got %r' % (path, expected, actual))
 
     def expect_children(self, path, expected, ordered=True):
         '''`expected`: pairs of child name and what is shown for it.'''
@@ -139,31 +130,23 @@ class Checks(object):
         expected = list(expected)
         if not ordered:
             actual, expected = sorted(actual), sorted(expected)
-        if actual != expected:
-            self.fail('%s: expected children %r, got %r' % (path, expected, actual))
-        else:
-            self.passed += 1
+        self.expect_true(actual == expected,
+                         '%s: expected children %r, got %r' % (path, expected, actual))
 
     def expect_unique(self, name):
         '''One variable of that name is visible in the frame.'''
         variables = self.frame.GetVariables(True, True, False, True)
         count = sum(1 for index in range(variables.GetSize())
                     if variables.GetValueAtIndex(index).GetName() == name)
-        if count != 1:
-            self.fail('%s: expected one variable of that name, found %d' % (name, count))
-        else:
-            self.passed += 1
+        self.expect_true(count == 1,
+                         '%s: expected one variable of that name, found %d' % (name, count))
 
     def expect_child_count(self, path, expected):
         value = self.lookup(path)
-        if value is None:
-            return
-        actual = value.GetNumChildren()
-        if actual != expected:
-            self.fail('%s: expected %d children, got %d' % (path, expected, actual))
-        else:
-            self.passed += 1
-
+        if value is not None:
+            actual = value.GetNumChildren()
+            self.expect_true(actual == expected,
+                             '%s: expected %d children, got %d' % (path, expected, actual))
 
 def check_primitives(c):
     c.expect('int', '42')

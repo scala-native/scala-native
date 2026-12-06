@@ -73,33 +73,17 @@ private[scalanative] object Lower {
         case _ => nir.Op.Copy(lowered)
       }
 
-    // Not the constant a `var` is initialized with, which is named after it
-    // as well, see `NirGenExpr.genValDef`: the variable is its stack slot.
-    private def isNamedValue(n: nir.Local): Boolean = {
-      val defn = currentDefn.get
-      defn.debugInfo.localNames.get(n).exists { name =>
-        if (mutableVariablesOf ne defn) {
-          mutableVariablesOf = defn
-          mutableVariableNames = defn.insts
-            .collect {
-              case nir.Inst.Let(id, _: nir.Op.Var, _) => defn.debugInfo.localNames.get(id)
-            }
-            .flatten
-            .toSet
-        }
-        !mutableVariableNames.contains(name)
-      }
-    }
-    private var mutableVariablesOf: nir.Defn.Define = _
-    private var mutableVariableNames = Set.empty[nir.LocalName]
+    // Not the constant a `var` is initialized with: the variable is its slot
+    private def isNamedValue(n: nir.Local): Boolean =
+      currentDefn.get.debugInfo.localNames.get(n).exists(!mutableVariableNames.get.contains(_))
+    private val mutableVariableNames = new util.ScopedVar[Set[nir.LocalName]]
 
     /* An unused value that the sources name is still a variable to show in
      * the debugger. Naming a constant costs nothing: a copy is not an
      * instruction and LLVM folds the cast of one. Anything else is only kept
      * where nothing else is optimized either.
      */
-    private val keepUnusedLocalVariables =
-      generateLocalVariables && meta.config.mode == build.Mode.debug
+    private val keepUnusedLocalVariables = meta.buildConfig.isDebuggerBuild
     private def isLocalVariable(inst: nir.Inst.Let): Boolean = {
       def namesConstant = inst.op match {
         case nir.Op.Copy(_: nir.Val.Local)                      => false
@@ -188,6 +172,11 @@ private[scalanative] object Lower {
         ScopedVar.scoped(
           fresh := nir.Fresh(defn.insts),
           currentDefn := defn,
+          mutableVariableNames := {
+            if (generateLocalVariables)
+              DebugVariables.mutableVariableNames(defn.insts, defn.debugInfo.localNames)
+            else Set.empty
+          },
           currentDefnGraph := graph,
           staticStackallocs := StaticStackallocs(graph),
           intrinsicMethods := mutable.Map.empty

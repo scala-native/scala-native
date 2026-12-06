@@ -31,19 +31,17 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
    * debugger a few instructions later. Like clang at -O0, keep every named
    * value in a stack slot described with `llvm.dbg.declare` instead.
    */
-  final val spillLocalVariables =
-    generateLocalVariables &&
-      self.meta.config.mode == scala.scalanative.build.Mode.debug
+  final val spillLocalVariables = self.meta.buildConfig.isDebuggerBuild
 
   /** Named values of the function being generated that live in a stack slot, with the type of their
    *  slot.
    */
   protected val spilledLocals = mutable.LinkedHashMap.empty[nir.Local, nir.Type]
 
-  /** Names of the `var`s of the function being generated. The constant a `var` is initialized with
-   *  is named after it as well, see `NirGenExpr.genValDef`, but is not a variable of its own.
+  /** Names of the `var`s of the function being generated, see
+   *  [[DebugVariables.mutableVariableNames]].
    */
-  protected val mutableVariableNames = mutable.Set.empty[nir.LocalName]
+  protected var mutableVariableNames = Set.empty[nir.LocalName]
 
   private def namesMutableVariable(id: nir.Local, debugInfo: DebugInfo): Boolean =
     mutableVariableNames.nonEmpty &&
@@ -51,11 +49,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
 
   protected def collectLocalVariables(insts: Seq[nir.Inst], debugInfo: DebugInfo): Unit =
     if (generateLocalVariables) {
-      insts.foreach {
-        case nir.Inst.Let(id, _: nir.Op.Stackalloc, _) =>
-          debugInfo.localNames.get(id).foreach(mutableVariableNames += _)
-        case _ => ()
-      }
+      mutableVariableNames = DebugVariables.mutableVariableNames(insts, debugInfo.localNames)
       def spill(id: nir.Local, ty: nir.Type): Unit =
         if (debugInfo.localNames.contains(id) && canHaveDebugValue(ty))
           spilledLocals(id) = ty
@@ -72,7 +66,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
 
   protected def clearLocalVariables(): Unit = {
     spilledLocals.clear()
-    mutableVariableNames.clear()
+    mutableVariableNames = Set.empty
   }
 
   /** Allocates the slots of the spilled locals, to be called at the start of the entry block. Slots
@@ -187,8 +181,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
       metadataCtx: Context,
       sb: ShowBuilder
   ): Unit =
-    if (!namesMutableVariable(id, debugInfo))
-      createVarDebugInfo(isVar = false, argIdx = None)(id, ty, srcPosition, scopeId)
+    if (!namesMutableVariable(id, debugInfo)) dbgLocalValue(id, ty)(srcPosition, scopeId)
 
   def dbgLocalVariable(id: nir.Local, ty: nir.Type)(
       srcPosition: nir.SourcePosition,

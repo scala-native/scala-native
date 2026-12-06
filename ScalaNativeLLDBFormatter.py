@@ -33,6 +33,7 @@
 #     sn obj <address>      class, size, monitor and fields of an object
 #     sn help               the full list
 
+import itertools
 import logging
 import os
 import re
@@ -132,9 +133,6 @@ class Demangled(object):
             result = short_type_name(self.result) if short_types else self.result
             text += ': ' + result
         return text
-
-    def __str__(self):
-        return self.signature()
 
 
 _PRIMITIVE_TYPES = {
@@ -432,10 +430,8 @@ def primitive_kind(sbtype):
 class SummaryBuilder(object):
     '''Joins the summaries of elements until the summary gets too long.'''
 
-    def __init__(self, prefix, suffix=')', separator=', ', limit=MAX_SUMMARY_ELEMENTS):
+    def __init__(self, prefix, limit=MAX_SUMMARY_ELEMENTS):
         self.prefix = prefix
-        self.suffix = suffix
-        self.separator = separator
         self.limit = limit
         self.parts = []
         self.length = len(prefix)
@@ -449,7 +445,7 @@ class SummaryBuilder(object):
             self.full = True
             return False
         self.parts.append(text)
-        self.length += len(text) + len(self.separator)
+        self.length += len(text) + 2
         return True
 
     def result(self, total=None):
@@ -459,7 +455,7 @@ class SummaryBuilder(object):
             parts.append('... %d more' % (total - len(parts)))
         elif total is None and self.full:
             parts.append('...')
-        return self.prefix + self.separator.join(parts) + self.suffix
+        return self.prefix + ', '.join(parts) + ')'
 
 
 # ----- Runtime model -----
@@ -491,11 +487,10 @@ _BASIC_TYPES = {
 
 
 class Field(object):
-    __slots__ = ('name', 'full_name', 'type', 'offset', 'owner')
+    __slots__ = ('name', 'type', 'offset', 'owner')
 
-    def __init__(self, name, full_name, sbtype, offset, owner):
+    def __init__(self, name, sbtype, offset, owner):
         self.name = name
-        self.full_name = full_name
         self.type = sbtype
         self.offset = offset
         self.owner = owner
@@ -528,7 +523,6 @@ class ClassInfo(object):
         self.type = None
         self._resolve_type()
         self.is_product = 'scala.Product' in self.ancestors
-        self.is_module = name.endswith('$') and not name.endswith('$$')
         self.handler = find_handler(self)
 
     def _resolve_type(self):
@@ -548,10 +542,7 @@ class ClassInfo(object):
         if sbtype is None:
             return
         self.type = sbtype
-        seen = set()
-        self._collect(sbtype, seen)
-        for name in self.ancestors:
-            seen.add(name)
+        self._collect(sbtype, set())
 
     def _collect(self, sbtype, seen):
         name = sbtype.GetName()
@@ -570,7 +561,7 @@ class ClassInfo(object):
             short = short_field_name(full_name)
             if short in self.by_name:
                 short = full_name
-            field = Field(short, full_name, member.GetType(), member.GetOffsetInBytes(), name)
+            field = Field(short, member.GetType(), member.GetOffsetInBytes(), name)
             self.fields.append(field)
             self.by_name[short] = field
             self.by_name.setdefault(full_name, field)
@@ -610,6 +601,11 @@ class Obj(object):
 
     def obj(self, *names):
         return self.rt.object(self.ptr(*names))
+
+    def string(self, *names):
+        '''The contents of a `String` field, None when null, missing or unreadable.'''
+        addr = self.ptr(*names)
+        return self.rt.read_string(addr) if addr else None
 
     def int(self, *names):
         '''The value of an integer or boolean field, None when missing.'''
@@ -655,13 +651,15 @@ class ArrayView(object):
             return self.rt.summary(self.rt.read_ptr(addr) or 0, depth)
         return format_primitive(self.kind, self.rt.read_bytes(addr, self.stride))
 
-    def slot(self, index, name=None):
+    def slot(self, index):
         fmt = lldb.eFormatDecimal if self.kind == 'byte' else None
-        return Slot(name or '[%d]' % index, self.elem_addr(index), self.elem_type, fmt)
+        return Slot('[%d]' % index, self.elem_addr(index), self.elem_type, fmt)
 
-    def slots(self, start=0, end=None):
-        end = self.length if end is None else min(end, self.length)
-        return [self.slot(i) for i in range(start, min(end, start + MAX_CHILDREN))]
+    def slots(self, count=None):
+        '''The first `count` elements, all of them by default, one at a time.'''
+        count = self.length if count is None else min(count, self.length)
+        for index in range(min(count, MAX_CHILDREN)):
+            yield self.slot(index)
 
 
 class Layout(object):
@@ -679,6 +677,8 @@ class Runtime(object):
         self.classes = {}
         self.class_names = {}
         self._class_rtti = None
+        # Suspended continuations by slot and capture number, see `Continuation`
+        self.continuations = {}
         self.valid = self._load_layouts()
 
     # --- debug metadata
@@ -859,14 +859,15 @@ class Runtime(object):
         if not value or count == 0:
             return u''
         offset = self.read_int(addr + layout.offset, 4) if layout.offset is not None else 0
-        length = min(count, limit)
-        data = self.read_bytes(value + self.array_layout.size + (offset or 0) * 2, length * 2)
+        return self.read_chars(value + self.array_layout.size + (offset or 0) * 2, count, limit)
+
+    def read_chars(self, addr, count, limit=MAX_STRING_LENGTH):
+        '''`count` UTF-16 characters, cut after `limit` of them; None when unreadable.'''
+        data = self.read_bytes(addr, min(count, limit) * 2)
         if data is None:
             return None
         text = data.decode('utf-16-le', 'replace')
-        if count > limit:
-            text += u'...'
-        return text
+        return text + u'...' if count > limit else text
 
     # --- summaries
 
@@ -877,8 +878,7 @@ class Runtime(object):
         obj = self.object(addr)
         if obj is None:
             return '0x%x' % addr
-        # Strings, boxes and the like are short at any depth
-        if depth > MAX_SUMMARY_DEPTH and not isinstance(obj.info.handler, LeafHandler):
+        if depth > MAX_SUMMARY_DEPTH and not obj.info.handler.compact:
             return obj.info.simple_name
         try:
             return obj.info.handler.summary(obj, depth)
@@ -920,8 +920,9 @@ def runtime_for(target):
     key = (target.GetExecutable().fullpath, process.GetUniqueID())
     rt = _runtimes.get(key)
     if rt is None:
-        if len(_runtimes) > 16:
-            _runtimes.clear()
+        # Those of the processes that are gone hold on to their targets
+        for stale in [k for k, r in _runtimes.items() if not r.process.IsValid()]:
+            del _runtimes[stale]
         rt = _runtimes[key] = Runtime(target)
     return rt if rt.valid else None
 
@@ -938,6 +939,9 @@ class ObjectHandler(object):
     # library classes differs between versions of Scala: a class that does not
     # look as expected is shown as a plain object.
     requires = ()
+    # Whether a summary is short whatever the object holds: it is then given
+    # in full at any depth, where others are cut down to the name of the class.
+    compact = False
 
     def accepts(self, info):
         return all(any(name in info.by_name for name in names) for names in self.requires)
@@ -955,6 +959,7 @@ class ObjectHandler(object):
         return builder.result()
 
     def children(self, obj):
+        '''The slots to show as children, possibly one at a time.'''
         return [Slot(f.name, obj.addr + f.offset, f.type) for f in obj.info.fields]
 
     def has_children(self, obj):
@@ -963,6 +968,7 @@ class ObjectHandler(object):
 
 class LeafHandler(ObjectHandler):
     '''Objects fully described by their summary.'''
+    compact = True
 
     def children(self, obj):
         return []
@@ -990,14 +996,8 @@ class StringBuilderHandler(LeafHandler):
                 return obj.info.simple_name
         chars = rt.array(target.ptr('value'))
         count = target.int('count') or 0
-        text = u''
-        if chars is not None and count > 0:
-            length = min(count, chars.length, MAX_STRING_LENGTH)
-            data = rt.read_bytes(chars.data, length * 2)
-            text = data.decode('utf-16-le', 'replace') if data else u''
-            if count > length:
-                text += u'...'
-        return '%s(%s)' % (obj.info.simple_name, quote_string(text))
+        text = rt.read_chars(chars.data, min(count, chars.length)) if chars is not None else None
+        return '%s(%s)' % (obj.info.simple_name, quote_string(text or u''))
 
 
 class BoxHandler(LeafHandler):
@@ -1014,8 +1014,6 @@ class UnsignedHandler(LeafHandler):
 
     def summary(self, obj, depth):
         field = obj.field('underlyingValue', 'underlying', 'rawSize')
-        if field is None:
-            return obj.info.simple_name
         size = field.type.GetByteSize()
         value = obj.rt.read_int(obj.addr + field.offset, size, signed=False)
         return '<unavailable>' if value is None else str(value)
@@ -1027,6 +1025,8 @@ class UnitHandler(LeafHandler):
 
 
 class ClassHandler(ObjectHandler):
+    compact = True
+
     def summary(self, obj, depth):
         name = obj.rt.class_name(obj.addr)
         return 'class %s' % name if name else 'class'
@@ -1034,28 +1034,26 @@ class ClassHandler(ObjectHandler):
 
 class ThrowableHandler(ObjectHandler):
     def summary(self, obj, depth):
-        message = obj.ptr('s')
-        if not message:
+        if not obj.ptr('s'):
             return obj.info.name
-        return '%s: %s' % (obj.info.name, obj.rt.read_string(message) or '')
+        return '%s: %s' % (obj.info.name, obj.string('s') or '')
 
 
 class ThreadHandler(ObjectHandler):
     requires = (('name',), ('tid',))
 
     def summary(self, obj, depth):
-        name = obj.ptr('name')
+        name = obj.string('name')
         return 'Thread(%s, #%s)' % (
-            quote_string(obj.rt.read_string(name) or '') if name else 'null', obj.int('tid'))
+            'null' if name is None else quote_string(name), obj.int('tid'))
 
 
 class EnumHandler(ObjectHandler):
     '''java.lang.Enum, also the base of Scala 3 enums compiled as Java enums.'''
+    compact = True
 
     def summary(self, obj, depth):
-        name = obj.ptr('_name')
-        text = obj.rt.read_string(name) if name else None
-        return text if text else obj.info.simple_name
+        return obj.string('_name') or obj.info.simple_name
 
 
 class OptionHandler(ObjectHandler):
@@ -1092,102 +1090,81 @@ class TupleHandler(ObjectHandler):
         return [Slot(name, obj.addr + f.offset, f.type) for name, f in self._fields(obj)]
 
 
-class SequenceHandler(ObjectHandler):
-    '''Collections shown as a sequence of elements.
+class CollectionHandler(ObjectHandler):
+    '''Collections: the summary lists the first items, each item is a child.
 
-    Subclasses yield the element slots; `size` returns the number of elements
-    when it is known without walking the collection.
+    Subclasses yield the items, one at a time: only as many as are shown get
+    read from the program. `size` returns their number when it is known
+    without walking the collection.
     '''
     name = None
 
-    def elements(self, obj):
+    def items(self, obj):
         return iter(())
 
     def size(self, obj):
         return None
 
-    def display_name(self, obj):
-        return self.name or obj.info.simple_name
+    def render(self, rt, item, depth):
+        '''An item, as part of the summary.'''
+        raise NotImplementedError
+
+    def child(self, rt, index, item):
+        '''The slot to show for an item.'''
+        raise NotImplementedError
 
     def summary(self, obj, depth):
-        rt = obj.rt
-        builder = SummaryBuilder(self.display_name(obj) + '(')
-        shown = 0
+        builder = SummaryBuilder(self.name + '(')
         complete = True
-        for slot in self.elements(obj):
-            if not builder.add(rt.slot_summary(slot.addr, slot.type, depth + 1)):
-                complete = False
-                break
-            shown += 1
-        total = None if complete else self.size(obj)
-        return builder.result(total)
-
-    def children(self, obj):
-        slots = []
-        for index, slot in enumerate(self.elements(obj)):
-            if index >= MAX_CHILDREN:
-                break
-            slot.name = '[%d]' % index
-            slots.append(slot)
-        return slots
-
-    def has_children(self, obj):
-        for _ in self.elements(obj):
-            return True
-        return False
-
-
-class MapHandler(ObjectHandler):
-    '''Collections shown as key -> value pairs; subclasses yield pairs of slots.'''
-    name = None
-
-    def entries(self, obj):
-        return iter(())
-
-    def size(self, obj):
-        return None
-
-    def display_name(self, obj):
-        return self.name or obj.info.simple_name
-
-    def summary(self, obj, depth):
-        rt = obj.rt
-        builder = SummaryBuilder(self.display_name(obj) + '(')
-        complete = True
-        for key, value in self.entries(obj):
-            text = '%s -> %s' % (rt.slot_summary(key.addr, key.type, depth + 1),
-                                 rt.slot_summary(value.addr, value.type, depth + 1))
-            if not builder.add(text):
+        for item in self.items(obj):
+            if not builder.add(self.render(obj.rt, item, depth + 1)):
                 complete = False
                 break
         return builder.result(None if complete else self.size(obj))
 
     def children(self, obj):
-        rt = obj.rt
-        slots = []
-        for index, (key, value) in enumerate(self.entries(obj)):
+        for index, item in enumerate(self.items(obj)):
             if index >= MAX_CHILDREN:
-                break
-            value.name = '[%s]' % rt.slot_summary(key.addr, key.type, MAX_SUMMARY_DEPTH)
-            slots.append(value)
-        return slots
+                return
+            yield self.child(obj.rt, index, item)
 
     def has_children(self, obj):
-        for _ in self.entries(obj):
+        for _ in self.items(obj):
             return True
         return False
+
+
+class SequenceHandler(CollectionHandler):
+    '''Collections of elements; an item is the slot of an element.'''
+
+    def render(self, rt, slot, depth):
+        return rt.slot_summary(slot.addr, slot.type, depth)
+
+    def child(self, rt, index, slot):
+        slot.name = '[%d]' % index
+        return slot
+
+
+class MapHandler(CollectionHandler):
+    '''Collections of key -> value pairs; an item is the slots of the two.'''
+
+    def render(self, rt, entry, depth):
+        key, value = entry
+        return '%s -> %s' % (rt.slot_summary(key.addr, key.type, depth),
+                             rt.slot_summary(value.addr, value.type, depth))
+
+    def child(self, rt, index, entry):
+        key, value = entry
+        value.name = '[%s]' % rt.slot_summary(key.addr, key.type, MAX_SUMMARY_DEPTH)
+        return value
 
 
 class ArrayHandler(SequenceHandler):
     name = 'Array'
 
-    def elements(self, obj):
+    def items(self, obj):
         array = obj.rt.array(obj)
-        return iter(array.slots()) if array else iter(())
-
-    def size(self, obj):
-        array = obj.rt.array(obj)
-        return array.length if array else None
+        return array.slots() if array else iter(())
 
     def summary(self, obj, depth):
         array = obj.rt.array(obj)
@@ -1222,12 +1199,15 @@ class ArrayBackedHandler(SequenceHandler):
             size = min(max(obj.int(*self.size_fields) or 0, 0), size)
         return array, size
 
-    def elements(self, obj):
+    def items(self, obj):
         array, size = self._view(obj)
-        return iter(array.slots(0, size)) if array else iter(())
+        return array.slots(size) if array else iter(())
 
     def size(self, obj):
         return self._view(obj)[1]
+
+    def has_children(self, obj):
+        return self.size(obj) > 0
 
 
 class ListHandler(SequenceHandler):
@@ -1235,7 +1215,7 @@ class ListHandler(SequenceHandler):
     name = 'List'
     requires = (('head',), ('next', 'tl'))
 
-    def elements(self, obj):
+    def items(self, obj):
         node = obj
         visited = 0
         while node is not None and visited < MAX_CHILDREN:
@@ -1255,27 +1235,25 @@ class VectorHandler(SequenceHandler):
     def _arrays(self, obj):
         '''The arrays of elements, in order.'''
         rt = obj.rt
-        arrays = []
         prefix = rt.array(obj.ptr('prefix1'))
         if prefix is not None:
-            arrays.append(prefix)
+            yield prefix
         # Vector2: prefix1, data2 (an array of arrays), suffix1
         data2 = rt.array(obj.ptr('data2'))
         if data2 is not None:
             for i in range(data2.length):
                 inner = rt.array(data2.elem_ptr(i))
                 if inner is not None:
-                    arrays.append(inner)
+                    yield inner
         suffix = rt.array(obj.ptr('suffix1'))
         if suffix is not None:
-            arrays.append(suffix)
-        return arrays
+            yield suffix
 
     def _is_deep(self, obj):
         # Vector3 and wider also keep prefix2, data3, ... which are not walked
         return obj.has('prefix2') or obj.has('data3')
 
-    def elements(self, obj):
+    def items(self, obj):
         if self._is_deep(obj):
             return
         for array in self._arrays(obj):
@@ -1299,7 +1277,7 @@ class SmallSetHandler(SequenceHandler):
     name = 'Set'
     requires = (('elem1',),)
 
-    def elements(self, obj):
+    def items(self, obj):
         for index in range(1, 5):
             slot = obj.slot('elem%d' % index)
             if slot is None:
@@ -1312,7 +1290,7 @@ class SmallMapHandler(MapHandler):
     name = 'Map'
     requires = (('key1',), ('value1',))
 
-    def entries(self, obj):
+    def items(self, obj):
         for index in range(1, 5):
             key = obj.slot('key%d' % index)
             value = obj.slot('value%d' % index)
@@ -1337,9 +1315,8 @@ class TrieHandlerMixin(object):
     '''The compressed hash-array mapped tries of immutable.HashMap and HashSet.
 
     A node keeps its payload at the start of `content` and its sub-nodes at
-    the end, in reverse order.
+    the end, in reverse order. An item is a tuple of `payload_width` slots.
     '''
-    payload_width = 1
     requires = (('rootNode',),)
 
     def _walk(self, node, budget):
@@ -1366,7 +1343,7 @@ class TrieHandlerMixin(object):
             collisions = node.obj('content')
             if collisions is None:
                 return
-            for slot in VECTOR.elements(collisions):
+            for slot in VECTOR.items(collisions):
                 if budget[0] <= 0:
                     return
                 budget[0] -= 1
@@ -1377,11 +1354,12 @@ class TrieHandlerMixin(object):
                     if pair is not None and pair.has('_1') and pair.has('_2'):
                         yield pair.slot('_1'), pair.slot('_2')
 
-    def _root(self, obj):
-        return obj.obj('rootNode')
+    def _entries(self, obj):
+        root = obj.obj('rootNode')
+        return self._walk(root, [MAX_CHILDREN]) if root is not None else iter(())
 
     def size(self, obj):
-        root = self._root(obj)
+        root = obj.obj('rootNode')
         return root.int('size') if root is not None else 0
 
 
@@ -1389,11 +1367,8 @@ class HashSetHandler(TrieHandlerMixin, SequenceHandler):
     name = 'HashSet'
     payload_width = 1
 
-    def elements(self, obj):
-        root = self._root(obj)
-        if root is None:
-            return
-        for (slot,) in self._walk(root, [MAX_CHILDREN]):
+    def items(self, obj):
+        for (slot,) in self._entries(obj):
             yield slot
 
 
@@ -1401,12 +1376,8 @@ class HashMapHandler(TrieHandlerMixin, MapHandler):
     name = 'HashMap'
     payload_width = 2
 
-    def entries(self, obj):
-        root = self._root(obj)
-        if root is None:
-            return
-        for key, value in self._walk(root, [MAX_CHILDREN]):
-            yield key, value
+    def items(self, obj):
+        return self._entries(obj)
 
 
 class ChainedTableMixin(object):
@@ -1440,7 +1411,7 @@ class ChainedTableMixin(object):
 
 
 class ChainedSetHandler(ChainedTableMixin, SequenceHandler):
-    def elements(self, obj):
+    def items(self, obj):
         for node in self._nodes(obj):
             slot = node.slot(*self.key)
             if slot is not None:
@@ -1448,7 +1419,7 @@ class ChainedSetHandler(ChainedTableMixin, SequenceHandler):
 
 
 class ChainedMapHandler(ChainedTableMixin, MapHandler):
-    def entries(self, obj):
+    def items(self, obj):
         for node in self._nodes(obj):
             key = node.slot(*self.key)
             value = node.slot(*self.value)
@@ -1461,8 +1432,6 @@ class RangeHandler(LeafHandler):
 
     def summary(self, obj, depth):
         start, end, step = obj.int('start'), obj.int('end'), obj.int('step')
-        if start is None or end is None:
-            return 'Range'
         word = 'to' if obj.info.name.endswith('Inclusive') else 'until'
         text = 'Range(%d %s %d' % (start, word, end)
         if step not in (None, 1):
@@ -1498,9 +1467,9 @@ _HANDLERS = {
     'scala.collection.immutable.ArraySeq': ArrayBackedHandler('ArraySeq', ('unsafeArray',)),
     'scala.collection.mutable.WrappedArray': ArrayBackedHandler('WrappedArray', ('array',)),
     'scala.collection.mutable.HashMap': ChainedMapHandler(
-        'HashMap', ('_key', 'key'), ('_value', 'value'), ('_next', 'next')),
+        'HashMap', ('_key', 'key'), ('_value', 'value'), next_field=('_next', 'next')),
     'scala.collection.mutable.HashSet': ChainedSetHandler(
-        'HashSet', ('_key', 'key'), None, ('_next', 'next')),
+        'HashSet', ('_key', 'key'), next_field=('_next', 'next')),
     'java.util.ArrayList': ArrayBackedHandler('ArrayList', ('inner',), ('_size',)),
     'java.util.HashMap': ChainedMapHandler('HashMap', ('key',), ('value',)),
     'java.util.concurrent.ConcurrentHashMap': ChainedMapHandler(
@@ -1621,49 +1590,62 @@ def object_summary(valobj, internal_dict, options=None):
 
 
 class ScalaObjectProvider(object):
-    '''Synthetic children of a Scala object, chosen by its runtime class.'''
+    '''Synthetic children of a Scala object, chosen by its runtime class.
+
+    They are read from the program as they are asked for: of a long
+    collection a debugger shows the first few hundred elements at most.
+    '''
 
     def __init__(self, valobj, internal_dict):
         self.valobj = valobj
-        self.slots = None
+        self.update()
 
     def update(self):
-        self.slots = None
+        self.slots = []
+        # The slots not read yet; None until the object is looked at
+        self.pending = None
         return False
 
-    def _resolve(self):
-        if self.slots is None:
-            self.slots = []
-            self.by_name = {}
-            try:
-                rt = runtime_for(self.valobj.GetTarget())
-                obj = rt.object(object_address(self.valobj)) if rt else None
-                if obj is not None:
-                    self.slots = [s for s in obj.info.handler.children(obj) if s.type is not None]
-                    for index, slot in enumerate(self.slots):
-                        self.by_name.setdefault(slot.name, index)
-            except Exception as e:
-                log.exception('%s', e)
+    def _object(self):
+        rt = runtime_for(self.valobj.GetTarget())
+        return rt.object(object_address(self.valobj)) if rt else None
+
+    def _read(self, count):
+        '''The children known so far, the first `count` of them if there are as many.'''
+        try:
+            if self.pending is None:
+                obj = self._object()
+                self.pending = iter(obj.info.handler.children(obj)) if obj is not None else iter(())
+            while len(self.slots) < count:
+                slot = next(self.pending, None)
+                if slot is None:
+                    break
+                if slot.type is not None:
+                    self.slots.append(slot)
+        except Exception as e:
+            log.exception('%s', e)
         return self.slots
 
     def has_children(self):
         try:
-            rt = runtime_for(self.valobj.GetTarget())
-            obj = rt.object(object_address(self.valobj)) if rt else None
+            obj = self._object()
             return obj is not None and obj.info.handler.has_children(obj)
         except Exception as e:
             log.exception('%s', e)
             return False
 
     def num_children(self, max_children=None):
-        return len(self._resolve())
+        limit = MAX_CHILDREN if max_children is None else min(max_children, MAX_CHILDREN)
+        return len(self._read(limit))
 
     def get_child_index(self, name):
-        self._resolve()
-        return self.by_name.get(name, -1)
+        for index, slot in enumerate(self._read(MAX_CHILDREN)):
+            if slot.name == name:
+                return index
+        return -1
 
     def get_child_at_index(self, index):
-        slots = self._resolve()
+        slots = self._read(index + 1)
         if not 0 <= index < len(slots):
             return None
         slot = slots[index]
@@ -1691,17 +1673,35 @@ def _is_runtime_owner(owner):
     return owner is not None and owner.startswith(_RUNTIME_FRAME_PREFIXES)
 
 
-def frame_symbol_name(frame):
-    '''The linkage name of the function of a frame.'''
-    function = frame.GetFunction()
+def linkage_name(function, symbol):
+    '''The linkage name of a function, from its debug metadata or its symbol.'''
     if function.IsValid():
         name = function.GetMangledName() or function.GetName()
         if name:
             return name
-    symbol = frame.GetSymbol()
     if symbol.IsValid():
         return symbol.GetMangledName() or symbol.GetName()
     return None
+
+
+def frame_symbol_name(frame):
+    '''The linkage name of the function of a frame.'''
+    return linkage_name(frame.GetFunction(), frame.GetSymbol())
+
+
+def scala_frames(thread, limit):
+    '''The innermost frames of Scala functions, with their demangled names.'''
+    for index in range(min(thread.GetNumFrames(), limit)):
+        frame = thread.GetFrameAtIndex(index)
+        demangled = demangle(frame_symbol_name(frame) or '')
+        if demangled is not None:
+            yield frame, demangled
+
+
+def frame_this(rt, frame):
+    '''The object a frame runs a method of, None when it cannot be told.'''
+    this = frame.FindVariable('this')
+    return rt.object(object_address(this)) if this.IsValid() else None
 
 
 def frame_arguments(frame):
@@ -1748,6 +1748,10 @@ def frame_function_name(frame, internal_dict=None):
         return frame.GetFunctionName() or '???'
 
 
+def _is_runtime_function(demangled):
+    return _is_runtime_owner(demangled.owner) or demangled.kind == 'generated'
+
+
 def is_runtime_frame(frame):
     '''Frames of the Scala Native runtime, hidden from `sn bt` by default.'''
     name = frame_symbol_name(frame)
@@ -1755,7 +1759,7 @@ def is_runtime_frame(frame):
         return False
     demangled = demangle(name)
     if demangled is not None:
-        return _is_runtime_owner(demangled.owner) or demangled.kind == 'generated'
+        return _is_runtime_function(demangled)
     return name.lstrip('_').startswith('scalanative_')
 
 
@@ -1766,10 +1770,8 @@ def innermost_user_frame(thread):
     '''The frame that tells most about what a thread does: the innermost one
     outside of the Java and Scala libraries, else of Scala code at all.'''
     fallback = None
-    for index in range(min(thread.GetNumFrames(), 96)):
-        frame = thread.GetFrameAtIndex(index)
-        demangled = demangle(frame_symbol_name(frame) or '')
-        if demangled is None or demangled.owner is None or is_runtime_frame(frame):
+    for frame, demangled in scala_frames(thread, 96):
+        if demangled.owner is None or _is_runtime_function(demangled):
             continue
         if not demangled.owner.startswith(_LIBRARY_PREFIXES):
             return frame
@@ -1778,10 +1780,10 @@ def innermost_user_frame(thread):
     return fallback
 
 
-def describe_frame(frame, index=None):
+def frame_location(frame):
+    '''The function of a frame and where in the sources, or in which module.'''
     line = frame.GetLineEntry()
-    text = 'frame #%d: ' % (frame.GetFrameID() if index is None else index)
-    text += frame_function_name(frame)
+    text = frame_function_name(frame)
     if line.IsValid() and line.GetFileSpec().GetFilename():
         text += ' at %s:%d' % (line.GetFileSpec().GetFilename(), line.GetLine())
     else:
@@ -1791,20 +1793,48 @@ def describe_frame(frame, index=None):
     return text
 
 
+def append_backtrace(result, thread, full, count=None):
+    '''The frames of a thread, without those of the runtime unless `full`.'''
+    shown = hidden = 0
+    for frame in thread:
+        if count is not None and shown >= count:
+            break
+        if not full and is_runtime_frame(frame):
+            hidden += 1
+            continue
+        result.AppendMessage('    frame #%d: %s' % (frame.GetFrameID(), frame_location(frame)))
+        shown += 1
+    if hidden:
+        result.AppendMessage('    (%d runtime frames hidden, `-f` shows them)' % hidden)
+
+
+def append_where(result, thread):
+    '''One line for what a thread is doing.'''
+    frame = innermost_user_frame(thread)
+    if frame is not None:
+        result.AppendMessage('    at ' + frame_location(frame))
+
+
+def setting(debugger, name):
+    '''The value of an LLDB setting, None when it has none.'''
+    value = lldb.SBDebugger.GetInternalVariableValue(name, debugger.GetInstanceName())
+    if value is None or value.GetSize() == 0:
+        return None
+    return value.GetStringAtIndex(0)
+
+
 def install_frame_formats(debugger):
     '''Demangled function names in backtraces and in the thread list.'''
     replacement = '${script.frame:%s.frame_function_name}' % MODULE
-    for setting in ('frame-format', 'frame-format-unique', 'thread-format'):
-        current = lldb.SBDebugger.GetInternalVariableValue(
-            setting, debugger.GetInstanceName())
-        if current is None or current.GetSize() == 0:
+    for name in ('frame-format', 'frame-format-unique', 'thread-format'):
+        value = setting(debugger, name)
+        if value is None:
             continue
-        value = current.GetStringAtIndex(0)
         updated = value
         for variable in ('${function.name-with-args}', '${function.name-without-args}'):
             updated = updated.replace(variable, replacement)
         if updated != value:
-            lldb.SBDebugger.SetInternalVariable(setting, updated, debugger.GetInstanceName())
+            lldb.SBDebugger.SetInternalVariable(name, updated, debugger.GetInstanceName())
 
 
 # ----- Stepping -----
@@ -1821,10 +1851,10 @@ _STEP_AVOID = (
 
 
 def install_step_filters(debugger, extra=()):
-    setting = 'target.process.thread.step-avoid-regexp'
     patterns = ['std::'] + list(_STEP_AVOID) + list(extra)
     lldb.SBDebugger.SetInternalVariable(
-        setting, '^(%s)' % '|'.join(patterns), debugger.GetInstanceName())
+        'target.process.thread.step-avoid-regexp', '^(%s)' % '|'.join(patterns),
+        debugger.GetInstanceName())
 
 
 # ----- GC safepoints -----
@@ -1833,12 +1863,35 @@ SAFEPOINT_TRAP_SYMBOL = 'scalanative_GC_yieldpoint_trap'
 _FAULT_SIGNALS = ('SIGSEGV', 'SIGBUS')
 
 
+# Where the symbols looked up are, by process: searching every module for a
+# name is slow, and some are needed at every stop.
+_symbols = {}
+
+
 def find_symbol_address(target, name):
-    for context in target.FindSymbols(name):
-        addr = context.GetSymbol().GetStartAddress().GetLoadAddress(target)
-        if addr != lldb.LLDB_INVALID_ADDRESS:
-            return addr
-    return None
+    '''The address a symbol is loaded at, None when there is none (yet).'''
+    process = target.GetProcess()
+    key = (process.GetUniqueID(), name) if process.IsValid() else None
+    address = _symbols.get(key)
+    if address is None:
+        for context in target.FindSymbols(name):
+            address = context.GetSymbol().GetStartAddress()
+            if address.IsValid():
+                break
+        else:
+            return None
+        if key is not None:
+            if len(_symbols) > 256:
+                _symbols.clear()
+            _symbols[key] = address
+    # Resolved every time: the program may not have been loaded when the
+    # symbol was found
+    loaded = address.GetLoadAddress(target)
+    return None if loaded == lldb.LLDB_INVALID_ADDRESS else loaded
+
+
+def is_arm64(target):
+    return target.GetTriple().startswith(('arm64', 'aarch64'))
 
 
 def safepoint_trap_address(process):
@@ -1913,19 +1966,17 @@ class SafepointStopHook(object):
     def handle_stop(self, exe_ctx, stream):
         try:
             process = exe_ctx.GetProcess()
+            stopped = [thread for thread in process if thread.GetStopReason() not in (
+                lldb.eStopReasonNone, lldb.eStopReasonInvalid)]
+            # A breakpoint or a step, as most stops are: nothing to look up
+            faults = (lldb.eStopReasonSignal, lldb.eStopReasonException)
+            if not stopped or any(t.GetStopReason() not in faults for t in stopped):
+                return True
             trap = safepoint_trap_address(process)
             if trap is None:
                 return True
-            polls = 0
-            for thread in process:
-                reason = thread.GetStopReason()
-                if reason in (lldb.eStopReasonNone, lldb.eStopReasonInvalid):
-                    continue
-                if not is_safepoint_fault(thread, trap):
-                    return True
-                polls += 1
             # Only safepoint polls: nothing the user asked to stop for
-            return polls == 0
+            return not all(is_safepoint_fault(thread, trap) for thread in stopped)
         except Exception as e:
             log.exception('%s', e)
             return True
@@ -1937,8 +1988,8 @@ def install_stop_hook(debugger):
     interpreter.HandleCommand('target stop-hook list', listing)
     if 'SafepointStopHook' in (listing.GetOutput() or ''):
         return
-    result = lldb.SBCommandReturnObject()
-    interpreter.HandleCommand('target stop-hook add -P %s.SafepointStopHook' % MODULE, result)
+    interpreter.HandleCommand(
+        'target stop-hook add -P %s.SafepointStopHook' % MODULE, lldb.SBCommandReturnObject())
 
 
 # ----- Commands -----
@@ -1952,6 +2003,18 @@ def _require_process(exe_ctx):
     if process is None or not process.IsValid() or process.GetState() != lldb.eStateStopped:
         raise CommandError('the program has to be stopped in the debugger')
     return process
+
+
+def _require_frame(exe_ctx):
+    frame = exe_ctx.GetFrame()
+    if not frame.IsValid():
+        raise CommandError('no frame selected')
+    return frame
+
+
+def _target(debugger, exe_ctx):
+    target = exe_ctx.GetTarget()
+    return target if target.IsValid() else debugger.GetSelectedTarget()
 
 
 def _runtime(exe_ctx):
@@ -1997,17 +2060,7 @@ def cmd_bt(debugger, args, exe_ctx, result):
     for thread in threads:
         marker = '*' if thread.GetThreadID() == selected.GetThreadID() else ' '
         result.AppendMessage('%s %s' % (marker, describe_thread(thread)))
-        shown = hidden = 0
-        for frame in thread:
-            if count is not None and shown >= count:
-                break
-            if not full and is_runtime_frame(frame):
-                hidden += 1
-                continue
-            result.AppendMessage('    ' + describe_frame(frame))
-            shown += 1
-        if hidden:
-            result.AppendMessage('    (%d runtime frames hidden, `sn bt -f` shows them)' % hidden)
+        append_backtrace(result, thread, full, count)
 
 
 def _breakpoint_matches(spec, demangled):
@@ -2037,13 +2090,7 @@ def find_functions(target, spec):
         pattern = r'^_*SM[0-9].*D%s' % re.escape(mangle_ident(method))
     found = {}
     for context in target.FindGlobalFunctions(pattern, 100000, lldb.eMatchTypeRegex):
-        function = context.GetFunction()
-        symbol = context.GetSymbol()
-        name = None
-        if function.IsValid():
-            name = function.GetMangledName() or function.GetName()
-        if not name and symbol.IsValid():
-            name = symbol.GetMangledName() or symbol.GetName()
+        name = linkage_name(context.GetFunction(), context.GetSymbol())
         demangled = demangle(name) if name else None
         if demangled is not None and _breakpoint_matches(spec, demangled):
             found[name.lstrip('_')] = demangled
@@ -2058,9 +2105,7 @@ def cmd_break(debugger, args, exe_ctx, result):
     spec = args.strip()
     if not spec:
         raise CommandError('usage: sn break <Class.method>')
-    target = exe_ctx.GetTarget()
-    if not target.IsValid():
-        target = debugger.GetSelectedTarget()
+    target = _target(debugger, exe_ctx)
     found = find_functions(target, spec)
     if not found:
         raise CommandError('no Scala method matches %s' % spec)
@@ -2080,7 +2125,7 @@ _throw_filters = {}
 
 def _argument_register(target, frame):
     triple = target.GetTriple()
-    if triple.startswith(('arm64', 'aarch64')):
+    if is_arm64(target):
         name = 'x0'
     elif triple.startswith('x86_64'):
         name = 'rcx' if 'windows' in triple else 'rdi'
@@ -2126,10 +2171,7 @@ def cmd_catch(debugger, args, exe_ctx, result):
     and those of its subclasses: `sn catch IllegalStateException`. The frame
     that throws is frame #1. Remove with `breakpoint delete`.'''
     wanted = args.strip() or None
-    target = exe_ctx.GetTarget()
-    if not target.IsValid():
-        target = debugger.GetSelectedTarget()
-    breakpoint = target.BreakpointCreateByName('scalanative_throw')
+    breakpoint = _target(debugger, exe_ctx).BreakpointCreateByName('scalanative_throw')
     breakpoint.SetScriptCallbackFunction(MODULE + '.on_throw')
     _throw_filters[breakpoint.GetID()] = wanted
     result.AppendMessage('Breakpoint %d: stops when %s is thrown' % (
@@ -2230,10 +2272,7 @@ def cmd_print(debugger, args, exe_ctx, result):
             raise CommandError('usage: sn print [-d <depth>] <path>')
         depth = int(parts[1])
         path = parts[2]
-    frame = exe_ctx.GetFrame()
-    if not frame.IsValid():
-        raise CommandError('no frame selected')
-    value = evaluate_path(frame, path)
+    value = evaluate_path(_require_frame(exe_ctx), path)
     for line in format_value(value, '(%s) %s' % (value.GetTypeName(), path), depth):
         result.AppendMessage(line)
 
@@ -2316,16 +2355,16 @@ NATIVE_THREAD_STATE = 'scala$scalanative$runtime$NativeThread$$_state'
 _WAITING_STATES = ('Waiting', 'WaitingWithTimeout', 'WaitingOnMonitorEnter',
                    'ParkedWaiting', 'ParkedWaitingTimed')
 
-# NativeThread.State -> java.lang.Thread.State, and what the thread is doing
+# NativeThread.State -> java.lang.Thread.State
 _THREAD_STATES = {
-    'New': ('NEW', None),
-    'Running': ('RUNNABLE', None),
-    'Waiting': ('WAITING', 'in Object.wait'),
-    'WaitingWithTimeout': ('TIMED_WAITING', 'in Object.wait'),
-    'WaitingOnMonitorEnter': ('BLOCKED', 'on a monitor'),
-    'ParkedWaiting': ('WAITING', 'parked'),
-    'ParkedWaitingTimed': ('TIMED_WAITING', 'parked or sleeping'),
-    'Terminated': ('TERMINATED', None),
+    'New': 'NEW',
+    'Running': 'RUNNABLE',
+    'Waiting': 'WAITING',
+    'WaitingWithTimeout': 'TIMED_WAITING',
+    'WaitingOnMonitorEnter': 'BLOCKED',
+    'ParkedWaiting': 'WAITING',
+    'ParkedWaitingTimed': 'TIMED_WAITING',
+    'Terminated': 'TERMINATED',
 }
 
 
@@ -2355,9 +2394,7 @@ class JavaThread(object):
     def __init__(self, rt, thread, native):
         self.rt = rt
         self.thread = thread
-        self.native = native
-        name = thread.ptr('name')
-        self.name = (rt.read_string(name) if name else None) or '?'
+        self.name = thread.string('name') or '?'
         self.id = thread.int('tid')
         context = thread.obj('platformCtx')
         self.daemon = bool(context.int('daemon')) if context is not None else False
@@ -2365,35 +2402,33 @@ class JavaThread(object):
         self.runtime_state = None
         if native is not None:
             self.os_id = native.int('osThreadId') or 0
-            state = native.field(NATIVE_THREAD_STATE)
+            state = native.obj(NATIVE_THREAD_STATE)
             if state is not None:
-                state_obj = rt.object(rt.read_ptr(native.addr + state.offset) or 0)
-                if state_obj is not None:
-                    # scala.scalanative.runtime.NativeThread$State$Running$
-                    self.runtime_state = state_obj.info.name.rstrip('$').rsplit('$', 1)[-1]
-        self.state, self.activity = _THREAD_STATES.get(self.runtime_state, ('UNKNOWN', None))
+                # scala.scalanative.runtime.NativeThread$State$Running$
+                self.runtime_state = state.info.name.rstrip('$').rsplit('$', 1)[-1]
+        self.state = _THREAD_STATES.get(self.runtime_state, 'UNKNOWN')
         self.lldb_thread = None
         if self.os_id:
             candidate = rt.process.GetThreadByID(self.os_id)
             if candidate.IsValid():
                 self.lldb_thread = candidate
-        self._waits_for = False
+        self._waits_for = None
 
     def waits_for(self):
-        '''What the thread waits for, as (object, monitor, owner); each may be None.
+        '''What the thread waits for, as (object, monitor, owner, in Object.wait).
 
         The object is the one whose monitor the thread wants to enter or
         waits on, or the blocker it parked for; the owner is the Java thread
-        object that holds that monitor.
+        object that holds that monitor. Any of the three may be None.
         '''
-        if self._waits_for is False:
+        if self._waits_for is None:
             self._waits_for = self._find_waits_for()
         return self._waits_for
 
     def _find_waits_for(self):
         rt = self.rt
         if self.runtime_state not in _WAITING_STATES:
-            return None, None, None
+            return None, None, None, False
         in_wait, obj, monitor = (monitor_frames(rt, self.lldb_thread)
                                  if self.lldb_thread else (False, None, None))
         if self.runtime_state == 'WaitingOnMonitorEnter':
@@ -2403,34 +2438,41 @@ class JavaThread(object):
                 monitor = inflated or monitor
             if monitor is not None and owner is None:
                 owner = monitor.obj('ownerThread')
-            return obj, monitor, owner
+            return obj, monitor, owner, False
         if in_wait:
             # Object.wait parks the thread; it has released the monitor
-            self.activity = 'in Object.wait'
-            return obj, monitor, None
-        self.activity = 'parked or sleeping' if 'Timed' in self.runtime_state else 'parked'
-        return self.thread.obj('parkBlocker'), None, None
+            return obj, monitor, None, True
+        return self.thread.obj('parkBlocker'), None, None, False
+
+    def in_object_wait(self):
+        return self.waits_for()[3]
+
+    def activity(self):
+        '''What a thread that does not run is doing, None for the others.'''
+        if self.runtime_state not in _WAITING_STATES:
+            return None
+        if self.runtime_state == 'WaitingOnMonitorEnter':
+            return 'on a monitor'
+        if self.in_object_wait():
+            return 'in Object.wait'
+        return 'parked or sleeping' if 'Timed' in self.runtime_state else 'parked'
 
     def header(self):
-        self.waits_for()  # settles what the thread is doing
         text = '"%s" #%s' % (self.name, self.id)
         if self.daemon:
             text += ' daemon'
         text += ' %s' % self.state
-        if self.activity:
-            text += ' (%s)' % self.activity
+        activity = self.activity()
+        if activity:
+            text += ' (%s)' % activity
         if self.lldb_thread is not None:
             text += ', thread #%d' % self.lldb_thread.GetIndexID()
         elif self.os_id:
             text += ', os thread %d' % self.os_id
         return text
 
-    def in_object_wait(self):
-        self.waits_for()
-        return self.activity == 'in Object.wait'
-
     def waiting_line(self, threads_by_addr):
-        obj, monitor, owner = self.waits_for()
+        obj, monitor, owner, in_wait = self.waits_for()
         if obj is None and monitor is None:
             return None
         if self.runtime_state == 'WaitingOnMonitorEnter':
@@ -2439,15 +2481,14 @@ class JavaThread(object):
                 holder = threads_by_addr.get(owner.addr)
                 text += ', held by "%s"' % (holder.name if holder else identity(owner))
             return text
-        if self.in_object_wait():
+        if in_wait:
             return 'waiting on %s' % (identity(obj) if obj else identity(monitor))
         return 'parking to wait for %s' % identity(obj)
 
 
 def lock_state(rt, obj):
     '''Who holds the monitor of an object, as (thin lock owner, inflated monitor).'''
-    header = rt.find_type(OBJECT_HEADER)
-    if header is None or header.GetByteSize() < 2 * rt.ptr_size:
+    if rt.header_size < 2 * rt.ptr_size:
         return None, None  # no lock word without multithreading
     word = rt.read_ptr(obj.addr + rt.ptr_size)
     if not word:
@@ -2464,19 +2505,14 @@ def monitor_frames(rt, thread):
     '''What the stack of a thread tells about the monitor it is entering or
     waiting on: whether it is in Object.wait, the object, and its monitor.'''
     obj = monitor = None
-    for index in range(min(thread.GetNumFrames(), 48)):
-        frame = thread.GetFrameAtIndex(index)
-        demangled = demangle(frame_symbol_name(frame) or '')
-        if demangled is None or demangled.owner is None:
-            continue
+    for frame, demangled in scala_frames(thread, 48):
         owner = demangled.owner
+        if owner is None:
+            continue
         if owner == 'java.lang.Object' and demangled.name == 'wait':
-            candidate = rt.object(object_address(frame.FindVariable('this')))
-            return True, candidate or obj, monitor
+            return True, frame_this(rt, frame) or obj, monitor
         if owner == 'scala.scalanative.runtime.monitor.ObjectMonitor' and monitor is None:
-            this = frame.FindVariable('this')
-            if this.IsValid():
-                monitor = rt.object(object_address(this))
+            monitor = frame_this(rt, frame)
         elif owner.startswith('scala.scalanative.runtime.monitor.BasicMonitor') and obj is None:
             # The monitor of an object is the address of its lock word
             arguments = frame.GetVariables(True, False, False, True)
@@ -2516,19 +2552,15 @@ def java_threads(rt):
     registry = module_instance(rt, REGISTRY_MODULE)
     alive = registry.obj('_aliveThreads') if registry is not None else None
     if alive is not None:
-        others = []
-        for _, value in _HANDLERS['java.util.concurrent.ConcurrentHashMap'].entries(alive):
-            others.append(rt.object(rt.read_ptr(value.addr) or 0))
         count = len(threads)
-        for native in others:
-            add(native)
+        for _, value in _HANDLERS['java.util.concurrent.ConcurrentHashMap'].items(alive):
+            add(rt.object(rt.read_ptr(value.addr) or 0))
         threads[count:] = sorted(threads[count:], key=lambda t: t.id or 0)
     return threads
 
 
-def find_deadlocks(threads):
+def find_deadlocks(threads, by_addr):
     '''Cycles of threads that each wait for a monitor held by the next one.'''
-    by_addr = dict((t.thread.addr, t) for t in threads)
     waits = {}
     for thread in threads:
         if thread.runtime_state == 'WaitingOnMonitorEnter':
@@ -2552,11 +2584,10 @@ def find_deadlocks(threads):
     return cycles
 
 
-def _append_deadlocks(result, threads):
-    for cycle in find_deadlocks(threads):
+def _append_deadlocks(result, threads, by_addr):
+    for cycle in find_deadlocks(threads, by_addr):
         result.AppendMessage('')
         result.AppendMessage('Found a deadlock:')
-        by_addr = dict((t.thread.addr, t) for t in threads)
         for thread in cycle:
             result.AppendMessage('  "%s" is %s' % (thread.name, thread.waiting_line(by_addr)))
 
@@ -2590,14 +2621,10 @@ def cmd_threads(debugger, args, exe_ctx, result):
             continue
         known.add(native.GetThreadID())
         if backtraces:
-            for frame in native:
-                if full or not is_runtime_frame(frame):
-                    result.AppendMessage('    ' + describe_frame(frame))
+            append_backtrace(result, native, full)
             result.AppendMessage('')
         else:
-            where = innermost_user_frame(native)
-            if where is not None:
-                result.AppendMessage('    at ' + describe_frame(where).split(': ', 1)[1])
+            append_where(result, native)
     others = [t for t in rt.process
               if t.GetThreadID() not in known and t.GetThreadID() < CONTINUATION_THREAD_ID]
     if others:
@@ -2605,14 +2632,14 @@ def cmd_threads(debugger, args, exe_ctx, result):
         result.AppendMessage('Threads not started by the program:')
         for thread in others:
             result.AppendMessage('  ' + describe_thread(thread))
-    if continuations_layout(rt) is not None:
-        suspended = suspended_continuations(rt, 0)[1]
-        if suspended:
-            result.AppendMessage('')
-            result.AppendMessage(
-                '%d suspended continuation%s, virtual threads among them: see `sn vthreads`' % (
-                    suspended, '' if suspended == 1 else 's'))
-    _append_deadlocks(result, threads)
+    layout = ContinuationsLayout.load(rt)
+    suspended = sum(1 for _ in suspended_slots(rt, layout)) if layout is not None else 0
+    if suspended:
+        result.AppendMessage('')
+        result.AppendMessage(
+            '%d suspended continuation%s, virtual threads among them: see `sn vthreads`' % (
+                suspended, '' if suspended == 1 else 's'))
+    _append_deadlocks(result, threads, by_addr)
 
 
 def cmd_monitors(debugger, args, exe_ctx, result):
@@ -2631,7 +2658,7 @@ def cmd_monitors(debugger, args, exe_ctx, result):
         result.AppendMessage('"%s" #%s is %s' % (thread.name, thread.id, waiting))
     if not found:
         result.AppendMessage('No thread waits for a monitor.')
-    _append_deadlocks(result, threads)
+    _append_deadlocks(result, threads, by_addr)
 
 
 # ----- GC -----
@@ -2753,10 +2780,7 @@ def cmd_obj(debugger, args, exe_ctx, result):
     except ValueError:
         addr = None
     if addr is None:
-        frame = exe_ctx.GetFrame()
-        if not frame.IsValid():
-            raise CommandError('no frame selected')
-        addr = object_address(evaluate_path(frame, spec))
+        addr = object_address(evaluate_path(_require_frame(exe_ctx), spec))
     if not addr:
         raise CommandError('%s is null' % spec)
     obj = rt.object(addr)
@@ -2774,28 +2798,27 @@ def cmd_obj(debugger, args, exe_ctx, result):
         size = rt.array_layout.size + array.length * array.stride
         result.AppendMessage('size: %d bytes, %d elements' % (size, array.length))
     else:
-        size_offset = getattr(rt.class_layout, 'size', None)
-        size = rt.read_int(info.rtti + size_offset, 4) if size_offset is not None else None
+        offset = rt.class_layout.size
+        size = rt.read_int(info.rtti + offset, 4) if offset is not None else None
         if size:
             result.AppendMessage('size: %d bytes' % size)
     thin_owner, monitor = lock_state(rt, obj)
     owner = thin_owner or (monitor.obj('ownerThread') if monitor is not None else None)
     if owner is not None:
-        name = owner.ptr('name')
         result.AppendMessage('monitor: held by "%s"%s' % (
-            rt.read_string(name) if name else '?',
+            owner.string('name') or '?',
             '' if monitor is None else ', inflated at 0x%x' % monitor.addr))
     elif monitor is not None:
         result.AppendMessage('monitor: not held, inflated at 0x%x' % monitor.addr)
-    slots = info.handler.children(obj)
-    if array is None and info.handler is not _DEFAULT_HANDLER:
-        # The fields themselves, not the elements the summary shows
-        slots = _DEFAULT_HANDLER.children(obj)
-    for slot in slots[:64]:
+    # The fields themselves, not the elements the summary shows
+    handler = info.handler if array is not None else _DEFAULT_HANDLER
+    slots = iter(handler.children(obj))
+    for slot in itertools.islice(slots, 64):
         if slot.type is not None:
             result.AppendMessage('  %s = %s' % (slot.name, rt.slot_summary(slot.addr, slot.type, 1)))
-    if len(slots) > 64:
-        result.AppendMessage('  ... %d more' % (len(slots) - 64))
+    more = array.length - 64 if array is not None else sum(1 for _ in slots)
+    if more > 0:
+        result.AppendMessage('  ... %d more' % more)
 
 
 register_command(cmd_threads, 'threads')
@@ -2826,10 +2849,9 @@ _VIRTUAL_THREAD_STATES = {
 }
 
 _DEBUG_INFO_FIELDS = (
-    'slots_per_block', 'block_next', 'block_used', 'block_slots', 'slot_size',
-    'slot_waiting_top', 'slot_bottom', 'slot_capture', 'slot_captured',
-    'stack_top', 'stack_bottom', 'stack_next', 'switch_frame_size', 'frame_pc',
-    'frame_fp')
+    'block_next', 'block_used', 'block_slots', 'slot_size', 'slot_capture',
+    'slot_captured', 'stack_top', 'stack_bottom', 'stack_next',
+    'switch_frame_size', 'frame_pc', 'frame_fp')
 
 
 class ContinuationsLayout(object):
@@ -2837,6 +2859,8 @@ class ContinuationsLayout(object):
 
     @staticmethod
     def load(rt):
+        '''Read anew every time: while the program is being loaded the
+        pointer in the description is not relocated yet.'''
         addr = find_symbol_address(rt.target, CONTINUATIONS_DEBUG_INFO)
         if addr is None:
             return None
@@ -2847,7 +2871,7 @@ class ContinuationsLayout(object):
             return None
         values = struct.unpack(fmt, data)
         layout = ContinuationsLayout()
-        layout.version, layout.size, layout.slots = values[:3]
+        layout.version, layout.slots_per_block, layout.slots = values[:3]
         for name, value in zip(_DEBUG_INFO_FIELDS, values[3:]):
             setattr(layout, name, value)
         return layout if layout.version == CONTINUATIONS_DEBUG_VERSION else None
@@ -2856,8 +2880,7 @@ class ContinuationsLayout(object):
 class ParkedStack(object):
     '''One stack of a suspended continuation, with the registers to unwind it.'''
 
-    def __init__(self, rt, layout, key, saved_sp, bottom):
-        self.key = key
+    def __init__(self, rt, layout, saved_sp, bottom):
         self.saved_sp = saved_sp
         self.bottom = bottom
         ps = rt.ptr_size
@@ -2865,7 +2888,7 @@ class ParkedStack(object):
         self.fp = rt.read_ptr(saved_sp + layout.frame_fp * ps) or 0
         self.sp = saved_sp + layout.switch_frame_size
         self.valid = self.pc != 0 and saved_sp < bottom
-        if self.valid and rt.target.GetTriple().startswith(('arm64', 'aarch64')):
+        if self.valid and is_arm64(rt.target):
             self._skip_switch_frame(rt)
 
     def _skip_switch_frame(self, rt):
@@ -2893,100 +2916,101 @@ class ParkedStack(object):
         self.pc, self.sp, self.fp = return_address, self.fp + 2 * ps, caller_fp
 
 
+def virtual_thread_label(thread):
+    '''A virtual thread by what never changes of it: its name and identifier.'''
+    return 'virtual "%s" #%s' % (thread.string('name') or '', thread.int('tid'))
+
+
+def virtual_thread_state(thread):
+    return _VIRTUAL_THREAD_STATES.get(thread.int('state'), '?')
+
+
 class Continuation(object):
     '''A suspended continuation: its stacks, the innermost first.'''
 
-    def __init__(self, key, stacks):
-        self.key = key
+    def __init__(self, stacks, thread, label):
         self.stacks = stacks
-        self.thread = None  # the java.lang.VirtualThread that runs on it, if any
+        # The java.lang.VirtualThread that runs on it, if any
+        self.thread = thread
+        self.label = label
 
-    def describe(self, rt):
-        thread = self.thread
-        if thread is None:
+    def describe(self):
+        if self.thread is None:
             return 'continuation'
-        name = thread.ptr('name')
-        text = rt.read_string(name) if name else ''
-        state = _VIRTUAL_THREAD_STATES.get(thread.int('state'), '?')
-        return 'virtual "%s" #%s %s' % (text or '', thread.int('tid'), state)
+        return '%s %s' % (self.label, virtual_thread_state(self.thread))
 
 
-def continuations_layout(rt):
-    # Read anew every time: while the program is being loaded the pointer in
-    # it is not relocated yet
-    if not hasattr(rt, '_continuation_threads'):
-        rt._continuation_threads = {}
-    return ContinuationsLayout.load(rt)
-
-
-def suspended_continuations(rt, limit=None):
-    '''The continuations waiting to be resumed, and how many there are.'''
-    layout = continuations_layout(rt)
-    if layout is None:
-        return [], 0
+def suspended_slots(rt, layout):
+    '''Where the suspended continuations are, as (slot, identifier of the
+    capture, the first of its stacks).'''
     ps = rt.ptr_size
-    found = []
-    total = 0
+    size = layout.block_slots + layout.slots_per_block * layout.slot_size
+
+    def word(data, offset, width=ps):
+        return int.from_bytes(data[offset:offset + width], 'little')
+
     block = rt.read_ptr(layout.slots)
-    index = 0
-    while block and index < 1 << 20:
-        used = rt.read_int(block + layout.block_used, ps, signed=False) or 0
-        for i in range(min(used, layout.slots_per_block)):
-            slot = block + layout.block_slots + i * layout.slot_size
-            capture = rt.read_int(slot + layout.slot_capture, 8, signed=False)
-            if not capture:
-                continue
-            total += 1
-            if limit is not None and len(found) >= limit:
-                continue
-            stacks = []
-            node = rt.read_ptr(slot + layout.slot_captured)
-            while node and len(stacks) < 64:
-                top = rt.read_ptr(node + layout.stack_top)
-                bottom = rt.read_ptr(node + layout.stack_bottom)
-                if not top or not bottom:
-                    break
-                stack = ParkedStack(rt, layout, (slot, capture, len(stacks)), top, bottom)
-                if stack.valid:
-                    stacks.append(stack)
-                node = rt.read_ptr(node + layout.stack_next)
-            if stacks:
-                continuation = Continuation((slot, capture), stacks)
-                continuation.thread = _virtual_thread_of(rt, continuation)
-                found.append(continuation)
-        index += 1
-        block = rt.read_ptr(block + layout.block_next)
-    return found, total
+    for _ in range(1 << 20):
+        data = rt.read_bytes(block, size) if block else None
+        if data is None or len(data) != size:
+            return
+        for index in range(min(word(data, layout.block_used), layout.slots_per_block)):
+            offset = layout.block_slots + index * layout.slot_size
+            capture = word(data, offset + layout.slot_capture, 8)
+            if capture:
+                yield block + offset, capture, word(data, offset + layout.slot_captured)
+        block = word(data, layout.block_next)
 
 
-def _virtual_thread_of(rt, continuation):
-    '''The virtual thread whose frames are at the bottom of a continuation.'''
-    cache = rt._continuation_threads
-    if continuation.key in cache:
-        return cache[continuation.key]
-    thread = None
-    rtti = find_symbol_address(rt.target, '_SM%sG4type' % mangle_ident(VIRTUAL_THREAD_CLASS))
-    if rtti is not None:
-        stack = continuation.stacks[-1]
-        ps = rt.ptr_size
-        size = min(stack.bottom - stack.saved_sp, 4096)
-        data = rt.read_bytes(stack.bottom - size, size) or b''
-        seen = set()
-        # The frames that run the thread are the outermost ones
-        for offset in range(len(data) - ps, -1, -ps):
-            word = int.from_bytes(data[offset:offset + ps], 'little')
-            if word < 0x1000 or word % ps or word in seen:
-                continue
-            if stack.saved_sp <= word <= stack.bottom:
-                continue
-            seen.add(word)
-            if rt.read_ptr(word) == rtti:
-                thread = rt.object(word)
+def suspended_continuations(rt, layout):
+    '''The continuations waiting to be resumed, one at a time.'''
+    known = rt.continuations
+    seen = set()
+    for slot, capture, node in suspended_slots(rt, layout):
+        stacks = []
+        while node and len(stacks) < 64:
+            top = rt.read_ptr(node + layout.stack_top)
+            bottom = rt.read_ptr(node + layout.stack_bottom)
+            if not top or not bottom:
                 break
-    if len(cache) > 65536:
-        cache.clear()
-    cache[continuation.key] = thread
-    return thread
+            stack = ParkedStack(rt, layout, top, bottom)
+            if stack.valid:
+                stacks.append(stack)
+            node = rt.read_ptr(node + layout.stack_next)
+        if not stacks:
+            continue
+        # The thread of a continuation does not change while it is suspended
+        key = (slot, capture)
+        seen.add(key)
+        if key not in known:
+            thread = _virtual_thread_of(rt, stacks[-1])
+            known[key] = thread, virtual_thread_label(thread) if thread is not None else None
+        yield Continuation(stacks, *known[key])
+    # Every one has been seen: the others have been resumed
+    for key in [key for key in known if key not in seen]:
+        del known[key]
+
+
+def _virtual_thread_of(rt, stack):
+    '''The virtual thread whose frames are on the outermost stack of a continuation.'''
+    rtti = find_symbol_address(rt.target, '_SM%sG4type' % mangle_ident(VIRTUAL_THREAD_CLASS))
+    if rtti is None:
+        return None
+    ps = rt.ptr_size
+    size = min(stack.bottom - stack.saved_sp, 4096)
+    data = rt.read_bytes(stack.bottom - size, size) or b''
+    seen = set()
+    # The frames that run the thread are the outermost ones
+    for offset in range(len(data) - ps, -1, -ps):
+        word = int.from_bytes(data[offset:offset + ps], 'little')
+        if word < 0x1000 or word % ps or word in seen:
+            continue
+        if stack.saved_sp <= word <= stack.bottom:
+            continue
+        seen.add(word)
+        if rt.read_ptr(word) == rtti:
+            return rt.object(word)
+    return None
 
 
 def mounted_virtual_threads(rt):
@@ -2995,15 +3019,11 @@ def mounted_virtual_threads(rt):
     for thread in rt.process:
         if thread.GetThreadID() >= CONTINUATION_THREAD_ID:
             continue
-        for index in range(min(thread.GetNumFrames(), 96)):
-            frame = thread.GetFrameAtIndex(index)
-            demangled = demangle(frame_symbol_name(frame) or '')
-            if demangled is not None and demangled.owner == VIRTUAL_THREAD_CLASS:
-                this = frame.FindVariable('this')
-                obj = rt.object(object_address(this)) if this.IsValid() else None
-                if obj is not None:
-                    mounted.append((thread, obj))
-                    break
+        for frame, demangled in scala_frames(thread, 96):
+            obj = frame_this(rt, frame) if demangled.owner == VIRTUAL_THREAD_CLASS else None
+            if obj is not None:
+                mounted.append((thread, obj))
+                break
     return mounted
 
 
@@ -3041,11 +3061,11 @@ def _x86_64_registers():
             for index, (name, number, generic) in enumerate(names)]
 
 
-def _register_layout(triple):
+def _register_layout(target):
     '''Register descriptions, and the names of pc, sp and fp among them.'''
-    if triple.startswith(('arm64', 'aarch64')):
+    if is_arm64(target):
         return _arm64_registers(), ('pc', 'sp', 'fp')
-    if triple.startswith('x86_64'):
+    if target.GetTriple().startswith('x86_64'):
         return _x86_64_registers(), ('rip', 'rsp', 'rbp')
     return None, None
 
@@ -3057,7 +3077,7 @@ class ContinuationThreads(object):
 
     def __init__(self, process):
         self.process = process
-        self.registers, self.special = _register_layout(process.GetTarget().GetTriple())
+        self.registers, self.special = _register_layout(process.GetTarget())
         self.stacks = {}
 
     def create_thread(self, tid, context):
@@ -3075,15 +3095,15 @@ class ContinuationThreads(object):
             if self.registers is None or self.process.GetState() != lldb.eStateStopped:
                 return threads
             rt = runtime_for(self.process.GetTarget())
-            if rt is None or continuations_layout(rt) is None:
+            layout = ContinuationsLayout.load(rt) if rt is not None else None
+            if layout is None:
                 return threads
-            continuations, _ = suspended_continuations(rt, MAX_CONTINUATION_THREADS)
-            ordinal = 0
-            for continuation in continuations:
-                name = continuation.describe(rt)
+            for continuation in suspended_continuations(rt, layout):
+                if len(threads) >= MAX_CONTINUATION_THREADS:
+                    break
+                name = continuation.describe()
                 for index, stack in enumerate(continuation.stacks):
-                    tid = CONTINUATION_THREAD_ID + ordinal
-                    ordinal += 1
+                    tid = CONTINUATION_THREAD_ID + len(threads)
                     self.stacks[tid] = stack
                     threads.append({
                         'tid': tid,
@@ -3107,11 +3127,7 @@ class ContinuationThreads(object):
 
 
 def _plugin_path(debugger):
-    value = lldb.SBDebugger.GetInternalVariableValue(
-        'target.process.python-os-plugin-path', debugger.GetInstanceName())
-    if value is None or value.GetSize() == 0:
-        return ''
-    return (value.GetStringAtIndex(0) or '').strip().strip('"')
+    return (setting(debugger, 'target.process.python-os-plugin-path') or '').strip().strip('"')
 
 
 def continuation_threads_enabled(debugger):
@@ -3157,33 +3173,28 @@ def cmd_vthreads(debugger, args, exe_ctx, result):
         raise CommandError('usage: sn vthreads [on | off]')
     rt = _runtime(exe_ctx)
     for thread, obj in mounted_virtual_threads(rt):
-        name = obj.ptr('name')
-        result.AppendMessage('virtual "%s" #%s %s, mounted on thread #%d' % (
-            (rt.read_string(name) if name else '') or '', obj.int('tid'),
-            _VIRTUAL_THREAD_STATES.get(obj.int('state'), '?'), thread.GetIndexID()))
-    if continuations_layout(rt) is None:
+        result.AppendMessage('%s %s, mounted on thread #%d' % (
+            virtual_thread_label(obj), virtual_thread_state(obj), thread.GetIndexID()))
+    layout = ContinuationsLayout.load(rt)
+    if layout is None:
         raise CommandError(
             'the program does not describe its continuations: it was built with an older '
             'or newer Scala Native, or without continuations')
-    continuations, total = suspended_continuations(rt, 4096)
-    by_tid = {}
-    for thread in rt.process:
-        by_tid[thread.GetThreadID()] = thread
-    ordinal = 0
-    for continuation in continuations:
-        line = continuation.describe(rt) + ', suspended'
+    total = sum(1 for _ in suspended_slots(rt, layout))
+    by_tid = dict((thread.GetThreadID(), thread) for thread in rt.process)
+    shown = ordinal = 0
+    for continuation in itertools.islice(suspended_continuations(rt, layout), 4096):
+        shown += 1
+        line = continuation.describe() + ', suspended'
         native = by_tid.get(CONTINUATION_THREAD_ID + ordinal)
         ordinal += len(continuation.stacks)
-        if native is not None and ordinal <= MAX_CONTINUATION_THREADS:
-            line += ', thread #%d' % native.GetIndexID()
+        if native is None or ordinal > MAX_CONTINUATION_THREADS:
             result.AppendMessage(line)
-            where = innermost_user_frame(native)
-            if where is not None:
-                result.AppendMessage('    at ' + describe_frame(where).split(': ', 1)[1])
-        else:
-            result.AppendMessage(line)
-    if total > len(continuations):
-        result.AppendMessage('... %d more' % (total - len(continuations)))
+            continue
+        result.AppendMessage('%s, thread #%d' % (line, native.GetIndexID()))
+        append_where(result, native)
+    if total > shown:
+        result.AppendMessage('... %d more' % (total - shown))
     if not total:
         result.AppendMessage('No continuation is suspended.')
     elif not continuation_threads_enabled(debugger):

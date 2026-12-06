@@ -1,4 +1,4 @@
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.TimeUnit
 
 import scala.sys.process._
 
@@ -98,25 +98,22 @@ lldbCheck := {
         s"command script import ${baseDirectory.value / "lldb_checks.py"}",
         binary.getAbsolutePath
       )
-      val process = Process(
-        cmd,
-        baseDirectory.value,
-        "LLDB_CHECKS_RESULT" -> result.getAbsolutePath,
-        "LLDB_CHECKS_SCALA" -> scalaBinaryVersion.value
-      ).run()
+      val args = new java.util.ArrayList[String]()
+      cmd.foreach(args.add(_))
+      val builder = new java.lang.ProcessBuilder(args)
+        .directory(baseDirectory.value)
+        .inheritIO()
+      builder.environment().put("LLDB_CHECKS_RESULT", result.getAbsolutePath)
+      builder.environment().put("LLDB_CHECKS_SCALA", scalaBinaryVersion.value)
+      val process = builder.start()
       // LLDB waits forever when it is not allowed to debug
-      val finished = new AtomicReference[Option[Int]](None)
-      val waiter = new Thread(() => finished.set(Some(process.exitValue())))
-      waiter.setDaemon(true)
-      waiter.start()
-      waiter.join(10 * 60 * 1000L)
-      val exitCode = finished.get().getOrElse {
-        process.destroy()
+      if (!process.waitFor(10, TimeUnit.MINUTES)) {
+        process.destroyForcibly()
         throw new RuntimeException("LLDB did not finish in time")
       }
       val outcome =
         if (result.exists()) IO.read(result).trim
-        else s"no result was written, LLDB exited with $exitCode"
+        else s"no result was written, LLDB exited with ${process.exitValue()}"
       IO.delete(result)
       if (outcome != "OK")
         throw new RuntimeException(s"LLDB formatter checks failed: $outcome")

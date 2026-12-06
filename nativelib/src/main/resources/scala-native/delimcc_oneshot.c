@@ -1024,14 +1024,13 @@ static void prepareStack(Coroutine *coroutine) {
  * increase whenever the meaning of anything described here changes. */
 typedef struct ContinuationsDebugInfo {
     uint32_t version;
-    uint32_t size; // of this structure
-    StackSlotBlock **slots;
     uint32_t slotsPerBlock;
+    StackSlotBlock **slots;
     // Offsets in StackSlotBlock
     uint32_t blockNext, blockUsed, blockSlots;
     uint32_t slotSize;
     // Offsets in StackSlot
-    uint32_t slotWaitingTop, slotBottom, slotCapture, slotCaptured;
+    uint32_t slotCapture, slotCaptured;
     // Offsets in SuspendedStack, which a captured coroutine starts with
     uint32_t stackTop, stackBottom, stackNext;
     // A parked stack: bytes below its stack pointer once it resumes, and the
@@ -1042,15 +1041,12 @@ typedef struct ContinuationsDebugInfo {
 __attribute__((used))
 const ContinuationsDebugInfo scalanative_continuations_debug_info = {
     .version = 1,
-    .size = sizeof(ContinuationsDebugInfo),
-    .slots = &stackSlots,
     .slotsPerBlock = STACK_SLOTS_PER_BLOCK,
+    .slots = &stackSlots,
     .blockNext = offsetof(StackSlotBlock, next),
     .blockUsed = offsetof(StackSlotBlock, used),
     .blockSlots = offsetof(StackSlotBlock, slots),
     .slotSize = sizeof(StackSlot),
-    .slotWaitingTop = offsetof(StackSlot, waitingTop),
-    .slotBottom = offsetof(StackSlot, bottom),
     .slotCapture = offsetof(StackSlot, capture),
     .slotCaptured = offsetof(StackSlot, captured),
     .stackTop = offsetof(SuspendedStack, top),
