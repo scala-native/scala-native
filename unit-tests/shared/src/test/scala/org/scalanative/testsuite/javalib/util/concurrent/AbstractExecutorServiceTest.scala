@@ -62,7 +62,7 @@ class AbstractExecutorServiceTest extends JSR166Test {
     val e = new AbstractExecutorServiceTest.DirectExecutorService
     val future = e.submit(new StringTask)
     val result = future.get
-    assertEquals(TEST_STRING, result)
+    assertSame(TEST_STRING, result)
   }
 
   /** Completed submit(runnable) returns successfully
@@ -82,7 +82,7 @@ class AbstractExecutorServiceTest extends JSR166Test {
     val e = new AbstractExecutorServiceTest.DirectExecutorService
     val future = e.submit(new NoOpRunnable, TEST_STRING)
     val result = future.get
-    assertEquals(TEST_STRING, result)
+    assertSame(TEST_STRING, result)
   }
 
   // No PrivilegedAction in Scala Native
@@ -301,7 +301,7 @@ class AbstractExecutorServiceTest extends JSR166Test {
     l.add(new StringTask)
     val futures = e.invokeAll(l)
     assertEquals(2, futures.size)
-    futures.forEach { future => assertEquals(TEST_STRING, future.get) }
+    futures.forEach { future => assertSame(TEST_STRING, future.get) }
   }
 
   /** timed invokeAny(null) throws NPE
@@ -483,7 +483,7 @@ class AbstractExecutorServiceTest extends JSR166Test {
     l.add(new StringTask)
     val futures = e.invokeAll(l, LONG_DELAY_MS, MILLISECONDS)
     assertEquals(2, futures.size)
-    futures.forEach { future => assertEquals(TEST_STRING, future.get) }
+    futures.forEach { future => assertSame(TEST_STRING, future.get) }
   }
 
   /** timed invokeAll cancels tasks not completed by timeout
