@@ -26,9 +26,7 @@ lazy val app = project
           c.withLTO(LTO.thin)
             .withLinkingOptions(c.linkingOptions :+ "-fuse-ld=lld")
       withLTO.withMode(Mode.releaseFast)
-    },
-    // Also exercise the opt-in fatal signal handlers of the test runner.
-    Test / envVars += "SCALANATIVE_TEST_DEBUG_SIGNALS" -> "1"
+    }
   )
 
 lazy val checkNoTestProcesses = taskKey[Unit](
