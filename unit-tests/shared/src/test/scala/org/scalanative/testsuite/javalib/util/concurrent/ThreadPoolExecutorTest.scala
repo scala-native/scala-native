@@ -2429,6 +2429,28 @@ class ThreadPoolExecutorTest extends JSR166Test {
     }
   }
 
+  @Test def testThrowingThreadFactoryRollsBackWorkerCreation(): Unit = {
+    val p = defaltExecutor()
+    val calls = new AtomicInteger()
+    val first = new RuntimeException("first factory call")
+    val retry = new RuntimeException("unexpected factory retry")
+    p.setThreadFactory { _ =>
+      if (calls.incrementAndGet() == 1) throw first
+      else throw retry
+    }
+
+    val thrown =
+      try
+        assertThrows(
+          classOf[RuntimeException],
+          () => p.execute(new NoOpRunnable)
+        )
+      finally p.shutdown()
+    assertSame(first, thrown)
+    assertEquals(1, calls.get())
+    assertTrue(p.awaitTermination(1L, SECONDS))
+  }
+
   /** allowsCoreThreadTimeOut is by default false.
    */
   @Test def testAllowsCoreThreadTimeOut(): Unit = {
