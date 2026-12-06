@@ -31,7 +31,7 @@ final class Inet6Address private (
 
   override def equals(that: Any): Boolean = that match {
     case that: Inet6Address =>
-      (that != null) && (this.hashCode() == that.hashCode())
+      ju.Arrays.equals(this.ipAddress, that.ipAddress)
     case _ => false
   }
 
@@ -43,16 +43,8 @@ final class Inet6Address private (
     else nif.getIndex()
 
   override def hashCode(): Int = {
-    var res = 1
     // Arrays.hashCode() returns 0 if ipAddress is null.
-    res = 31 * res + ju.Arrays.hashCode(ipAddress)
-    if (host != null)
-      res = 31 * res + host.hashCode()
-    res = 31 * res + useScopeId.hashCode()
-    res = 31 * res + scopeId.hashCode()
-    if (nif != null)
-      res = 31 * res + nif.hashCode()
-    res
+    ju.Arrays.hashCode(ipAddress)
   }
 
   override def isLinkLocalAddress(): Boolean =
