@@ -15,6 +15,9 @@ private[process] object GenericProcessWatcher {
 
   import ju.concurrent._
 
+  // Held until a started process is registered, see UnixProcessFactory
+  val startLock = new locks.ReentrantLock()
+
   @alwaysinline def watchForTermination(handle: GenericProcessHandle): Unit =
     if (isEnabled) Processes.add(handle)
 
@@ -55,7 +58,13 @@ private[process] object GenericProcessWatcher {
       case factory: ProcessExitChecker.MultiFactory =>
         implicit val processRegistry: ProcessRegistry = new ProcessRegistry {
           override def completeWith(pid: Long)(ec: Int): Boolean = {
-            val ref = remove(pid)
+            var ref = remove(pid)
+            if (ref eq null) {
+              // Not registered yet, wait for its start
+              startLock.lock()
+              startLock.unlock()
+              ref = remove(pid)
+            }
             (ref eq null) || ref.setOrCheckCachedExitCode(ec)
           }
         }

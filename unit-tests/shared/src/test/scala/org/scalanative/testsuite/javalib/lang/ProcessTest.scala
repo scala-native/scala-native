@@ -811,6 +811,15 @@ class ProcessTest {
       if (isWindows) new ProcessBuilder("findstr", "x").start()
       else new ProcessBuilder(s"$unixBinDir/cat").start()
 
+    // hello.sh has no shebang, the shell fallback does not work under qemu
+    def helloProcess(): ProcessBuilder =
+      if (isWindows) processForScript(Scripts.hello)
+      else
+        processForCommand(
+          shellCommand,
+          Paths.get(resourceDir, Scripts.hello.filename).toString
+        )
+
     val longLived =
       new java.util.concurrent.ConcurrentLinkedQueue[Process]()
     val failures =
@@ -828,7 +837,7 @@ class ProcessTest {
             var i = 0
             while (i < iterations && !cancelled.get()) {
               longLived.add(startLongLived())
-              val proc = processForScript(Scripts.hello)
+              val proc = helloProcess()
                 .redirectErrorStream((t + i) % 2 == 0)
                 .start()
               proc.getOutputStream().close()
@@ -883,6 +892,57 @@ class ProcessTest {
       completed
     )
     if (!failures.isEmpty()) throw failures.peek()
+  }
+
+  @Test def startWaitingForFifoDoesNotBlockOtherStarts(): Unit = {
+    assumeFalse("No FIFO files on Windows", isWindows)
+    assumeMultithreadingIsEnabled()
+    assumeFalse(
+      "Android starts processes with fork, whose child can hang when other threads run",
+      isAndroid
+    )
+    val fifo = Files.createTempDirectory("fifo-").resolve("fifo")
+    assertEquals(
+      0,
+      new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor()
+    )
+
+    val reader = new java.util.concurrent.atomic.AtomicReference[Process]()
+    val writer = new java.util.concurrent.atomic.AtomicReference[Process]()
+    // Does not return from start() until the FIFO is opened for writing
+    val readerThread = new Thread(() =>
+      reader.set(
+        new ProcessBuilder("cat").redirectInput(fifo.toFile()).start()
+      )
+    )
+    val writerThread = new Thread(() =>
+      writer.set(
+        new ProcessBuilder(shellCommand, "-c", s"echo hello > '$fifo'")
+          .start()
+      )
+    )
+    // A reader left waiting could block the starts of the following tests.
+    // Opening the FIFO waits as well, when there is no reader anymore.
+    val releaseThread =
+      new Thread(() => new FileOutputStream(fifo.toFile()).close())
+    Seq(readerThread, writerThread, releaseThread).foreach(_.setDaemon(true))
+    readerThread.start()
+    Thread.sleep(500)
+    writerThread.start()
+    writerThread.join(30000)
+    readerThread.join(30000)
+    val started = !writerThread.isAlive() && !readerThread.isAlive()
+    if (!started) {
+      releaseThread.start()
+      releaseThread.join(5000)
+    }
+    assertTrue("start waiting for a FIFO blocked another start", started)
+
+    assertEquals("hello", readInputStream(reader.get().getInputStream()).trim)
+    assertTrue(reader.get().waitFor(30, TimeUnit.SECONDS))
+    assertTrue(writer.get().waitFor(30, TimeUnit.SECONDS))
+    assertEquals(0, reader.get().exitValue())
+    assertEquals(0, writer.get().exitValue())
   }
 
   @Test def redirectOutputAccess() = {

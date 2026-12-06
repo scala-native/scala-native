@@ -53,14 +53,22 @@ def checkThreadsJoin(cmd: String, joinInMain: Boolean): Unit = {
       .redirectOutput(outFile)
       .redirectError(errFile)
       .start()
+  def stdout = scala.io.Source.fromFile(outFile).mkString
+  def stderr = scala.io.Source.fromFile(errFile).mkString
   Thread.sleep(3000)
-  assert(proc.isAlive())
+  assert(proc.isAlive(), s"exited too early, stderr: $stderr")
   proc.destroy()
-  assert(proc.waitFor(1, TimeUnit.SECONDS))
+  // Shared CI runners can stall for more than a second
+  if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+    proc.destroyForcibly()
+    throw new AssertionError(
+      s"joinInMain=$joinInMain: still running 10s after destroy, " +
+        s"stdout: $stdout, stderr: $stderr"
+    )
+  }
   assert(proc.exitValue != 0)
-  val stdout = scala.io.Source.fromFile(outFile).mkString
   println(stdout)
-  System.err.println(scala.io.Source.fromFile(errFile).mkString)
+  System.err.println(stderr)
   val matched = raw"On shutdown:(\d)".r.findAllMatchIn(stdout).toSeq
   assert(matched.size == 8)
   assert(matched.map(_.group(1)).distinct.size == 8)
