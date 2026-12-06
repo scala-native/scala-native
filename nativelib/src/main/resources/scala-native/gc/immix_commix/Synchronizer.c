@@ -64,7 +64,9 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
 /* Receiving and handling SIGINT/SIGTERM during GC would lead to deadlocks
    It can happen when thread executing GC would be suspended by signal handler.
    Function executing handler might allocate new objects using GC, but when
-   doing so it would be stopped in Synchronizer_yield */
+   doing so it would be stopped in Synchronizer_yield.
+   Use pthread_sigmask: sigprocmask is process-wide on Darwin and a signal
+   sent meanwhile might never be delivered. */
 static sigset_t signalsBlockedDuringGC;
 #endif
 
@@ -471,6 +473,17 @@ void Synchronizer_init(void) {
 void Synchronizer_yield(void) {
     SpillCalleeSavedRegisters();
     MutatorThread *self = currentMutatorThread;
+#ifndef _WIN32
+    /* A shutdown signal handler runs managed code and does not return. It
+     * must not interrupt this thread while it holds a suspension lock. */
+    sigset_t previousSignals, blockedSignals;
+    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, &previousSignals);
+    sigemptyset(&blockedSignals);
+    if (!sigismember(&previousSignals, SIGINT))
+        sigaddset(&blockedSignals, SIGINT);
+    if (!sigismember(&previousSignals, SIGTERM))
+        sigaddset(&blockedSignals, SIGTERM);
+#endif
     // An unmanaged thread's published snapshot may be under scan already.
     if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
         GC_MutatorThreadState_Unmanaged)
@@ -494,6 +507,10 @@ void Synchronizer_yield(void) {
     atomic_fetch_sub_explicit(&Synchronizer_lifecycleWaiters, 1,
                               memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
+#ifndef _WIN32
+    // Not SIG_SETMASK, other signals might have been unblocked meanwhile
+    pthread_sigmask(SIG_UNBLOCK, &blockedSignals, NULL);
+#endif
 }
 
 /* Let mutators resumed by the previous collection, or waiting to register or
@@ -524,7 +541,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
     }
     Synchronizer_awaitLifecycleWaiters();
 #ifndef _WIN32
-    sigprocmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
+    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
 #endif
 
     // Don't allow for registration of any new threads
@@ -619,7 +636,7 @@ void Synchronizer_release(void) {
     MutatorThreads_unlockRead();
     mutex_unlock(&synchronizerLock);
 #ifndef _WIN32
-    sigprocmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
+    pthread_sigmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
 #endif
 }
 

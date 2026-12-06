@@ -130,7 +130,8 @@ private[process] object WindowsProcessFactory {
 
       CloseHandle(inRead)
       CloseHandle(outWrite)
-      CloseHandle(errWrite)
+      // Same handle as outWrite when stderr is redirected to stdout
+      if (errWrite != outWrite) CloseHandle(errWrite)
       CloseHandle(processInfo.thread)
 
       val handle = new WindowsProcessHandle(
