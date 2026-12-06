@@ -217,26 +217,90 @@ class ForkJoinPool19Test extends JSR166Test {
     }
   }
 
-  /** lazySubmit submits a task that is not executed until new workers are
-   *  created or it is explicitly joined by a worker.
+  /** Adapted from the foreign-worker submission in JSR-166
+   *  ForkJoinPool19Test.java r1.3.
+   *
+   *  The original is written by Doug Lea with assistance from members of JCP
+   *  JSR-166 Expert Group and released to the public domain, as explained at
+   *  http://creativecommons.org/publicdomain/zero/1.0/
    */
   @Test def testLazySubmit(): Unit = {
-    val p = new ForkJoinPool()
-    val f = new FibAction(8)
-    val j = new RecursiveAction() {
-      protected def compute(): Unit = f.join()
-    }
-    val a: RecursiveAction = new CheckedRecursiveAction() {
-      protected def realCompute(): Unit = {
-        p.invoke(new FibAction(8))
-        p.lazySubmit(f)
-        p.invoke(new FibAction(8))
-        p.invoke(j)
-        assertEquals(21, f.result)
-        checkCompletedNormally(f)
+    val source = new ForkJoinPool(1)
+    val releaseSource = new CountDownLatch(1)
+    var target: ForkJoinPool = null
+    var failure: Throwable = null
+    var producer: FutureTask[Void] = null
+
+    def attempt(body: => Unit): Unit = {
+      try body
+      catch {
+        case t: Throwable =>
+          if (failure == null) failure = t
+          else if (t ne failure) failure.addSuppressed(t)
       }
     }
-    testInvokeOnPool(p, a)
+
+    def stop(pool: ForkJoinPool): Unit = {
+      if (pool != null) {
+        if (failure == null) {
+          attempt {
+            pool.shutdown()
+            assertTrue(pool.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+          }
+        }
+        if (!pool.isTerminated()) {
+          attempt { pool.shutdownNow(); () }
+          attempt {
+            assertTrue(pool.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+          }
+        }
+      }
+    }
+
+    try {
+      attempt {
+        val destination = new ForkJoinPool(1)
+        target = destination
+        val result = new java.util.concurrent.atomic.AtomicInteger()
+        val task = new RecursiveAction {
+          override protected def compute(): Unit = {
+            assertNotSame(source, ForkJoinTask.getPool())
+            result.set(21)
+          }
+        }
+        val submission = new FutureTask[Void](() => {
+          assertSame(source, ForkJoinTask.getPool())
+          assertSame(task, destination.lazySubmit(task))
+          checkNotDone(task)
+          null
+        })
+        val driver = new FutureTask[Void](() => {
+          submission.run()
+          assertTrue(releaseSource.await(3 * LONG_DELAY_MS, MILLISECONDS))
+          null
+        })
+
+        producer = driver
+        source.execute(driver)
+        assertNull(submission.get(LONG_DELAY_MS, MILLISECONDS))
+        assertFalse(task.isDone())
+        assertEquals(0, result.get())
+        // A second submission to the same nonempty queue need not wake
+        // workers. Explicitly help the destination while the source worker
+        // is still occupied, so work misrouted to it cannot make this pass.
+        assertTrue(destination.awaitQuiescence(LONG_DELAY_MS, MILLISECONDS))
+        checkCompletedNormally(task)
+        assertEquals(21, result.get())
+      }
+    } finally {
+      attempt(releaseSource.countDown())
+      if (failure == null && producer != null)
+        attempt(assertNull(producer.get(LONG_DELAY_MS, MILLISECONDS)))
+      attempt(stop(source))
+      attempt(stop(target))
+    }
+    // Propagate interruption as a failure, not as a set JUnit runner flag.
+    if (failure != null) throw failure
   }
 
   /** Repeats the testLazySubmit pattern. A worker that helps while joining a
