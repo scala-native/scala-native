@@ -347,6 +347,33 @@ class DatagramSocketBehaviourTest {
     assertEquals("open", receiveString(a))
   }
 
+  @Test def connectedToNamedAddress(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    // The same peer under a host name: equality must not depend on it.
+    val named = new InetSocketAddress(
+      InetAddress.getByAddress("peer", Array[Byte](127, 0, 0, 1)),
+      b.getLocalPort()
+    )
+    a.connect(named)
+    b.send(packet("named", a.getLocalSocketAddress()))
+    assertEquals("named", receiveString(a))
+    a.send(packet("hostless", b.getLocalSocketAddress()))
+    assertEquals("hostless", receiveString(b))
+    val ch = java.nio.channels.DatagramChannel.open()
+    try {
+      ch.bind(new InetSocketAddress(loopback, 0))
+      ch.connect(named)
+      b.send(packet("chan", ch.getLocalAddress()))
+      ch.socket().setSoTimeout(Bound.toInt)
+      ch.socket().receive(new DatagramPacket(new Array[Byte](16), 16))
+      ch.send(
+        java.nio.ByteBuffer.wrap("ch".getBytes("UTF-8")),
+        b.getLocalSocketAddress()
+      )
+      assertEquals("ch", receiveString(b))
+    } finally ch.close()
+  }
+
   @Test def connectArguments(): Unit = withSockets(1) { ss =>
     val ds = ss(0)
     assertThrows(
