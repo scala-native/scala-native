@@ -497,10 +497,26 @@ abstract class EventQueueSuite {
 
   @Test def concurrentPollIsRejected(): Unit = {
     val got = worker(pollAll(millis(Bound)))
-    Thread.sleep(50)
+    assertTrue("worker never polled", eventually(Bound)(queue.isPolling))
     assertThrows(classOf[IllegalStateException], pollAll(0L))
     queue.wakeup()
     assertEquals(Nil, await(got))
+  }
+
+  @Test def modifyOfClosedFdKeepsQueueOpen(): Unit = {
+    val (r, _) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    fds = fds.filterNot(_ == r) // closed here, not by tearDown
+    close(r)
+    // The poll(2) backend accepts it; the kernel backends report the error.
+    try queue.modify(r, ReadWrite, OneShot, 2L)
+    catch { case _: java.io.IOException => () }
+    assertFalse("queue closed by one bad fd", queue.isClosed)
+    queue.unregister(r) // the next pipe may reuse the number
+    val (r2, w2) = newPipe()
+    queue.register(r2, Read, OneShot, 3L)
+    writeByte(w2)
+    awaitToken(3L)
   }
 
   @Test def closeIsIdempotent(): Unit = {
@@ -511,7 +527,8 @@ abstract class EventQueueSuite {
 
   @Test def closeWakesBlockedPoll(): Unit = {
     val got = worker(pollAll(-1L))
-    Thread.sleep(50)
+    // Once polling, a close makes the wait return instead of failing it.
+    assertTrue("worker never polled", eventually(Bound)(queue.isPolling))
     queue.close()
     assertNotNull("poll must return normally", await(got))
   }

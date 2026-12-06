@@ -71,10 +71,11 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   final def poll(events: Events, timeoutNanos: Long): Int = {
     if (events == null) throw new NullPointerException("events")
+    ensureOpen()
     if (!polling.compareAndSet(false, true))
       throw new IllegalStateException("another thread is polling")
     try {
-      ensureOpen()
+      // A close from here on makes the wait return at once.
       val deadline =
         if (timeoutNanos > 0) System.nanoTime() + timeoutNanos else 0L
       pollUntil(events, timeoutNanos, deadline)
@@ -103,6 +104,9 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   }
 
   final def isClosed: Boolean = closed
+
+  /** Whether a thread is inside [[poll]], for tests. */
+  private[io] def isPolling: Boolean = polling.get()
 
   /** Kernel descriptors owned by this queue, for tests. */
   private[io] def internalHandles: List[Int]
@@ -150,7 +154,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
     }
   }
 
-  /** -1 for `EINTR`, otherwise throws. */
+  /** -1 for `EINTR` (the caller retries), otherwise throws. */
   protected final def waitFailed(what: String): Int = {
     val err = errno
     if (err == EINTR) -1 else throw ioException(what, err)
@@ -170,7 +174,8 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       else Math.max(0L, deadline - System.nanoTime())
     val n = waitKernel(events, remaining)
     val woken = wakePending.get() && wakePending.getAndSet(false)
-    if (n > 0 || woken || closed || remaining == 0L) Math.max(n, 0)
+    // n < 0 is EINTR: the check did not complete, so retry even a zero wait.
+    if (n > 0 || woken || closed || (remaining == 0L && n == 0)) Math.max(n, 0)
     else if (timeoutNanos > 0 && deadline - System.nanoTime() <= 0) 0
     else pollUntil(events, timeoutNanos, deadline)
   }
@@ -201,7 +206,9 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       if (!register && !current.isRegistered)
         throw new IllegalStateException(s"handle $fd is not registered")
 
-      val next = current.rearmed(interest, mode)
+      // A fresh generation per attempt, also after a failed one: events of a
+      // failed arm must not match its retry.
+      val next = current.rearmed(interest, mode, table.nextGeneration(fd))
       val oldToken = table.token(fd)
       // Publish first: `poll` drops events of unregistered handles.
       table.set(fd, next.registered(current.inKernel), token)

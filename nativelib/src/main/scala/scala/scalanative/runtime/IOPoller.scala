@@ -16,7 +16,10 @@ private[scalanative] abstract class IOPoller {
    */
   def park(fd: Long, events: Int, deadlineNanos: Long): Boolean
 
-  /** Releases every thread parked on `fd`; their [[park]] returns `false`. */
+  /** Releases every virtual thread parked on `fd` through this poller; their
+   *  [[park]] returns `false`. Threads blocked in `poll(2)` (platform and
+   *  pinned virtual threads) are not affected.
+   */
   def wakeup(fd: Long): Unit
 }
 
