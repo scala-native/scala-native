@@ -10,6 +10,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
+import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils.daemons
+
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
@@ -34,14 +36,6 @@ object AsyncChannelThreadsTest {
     n
   }
 
-  def daemons(prefix: String): ThreadFactory = {
-    val count = new AtomicInteger()
-    (r: Runnable) => {
-      val t = new Thread(r, prefix + "-" + count.incrementAndGet())
-      t.setDaemon(true)
-      t
-    }
-  }
 }
 
 class AsyncChannelThreadsTest {

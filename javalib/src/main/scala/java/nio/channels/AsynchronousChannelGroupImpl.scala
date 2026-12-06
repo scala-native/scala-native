@@ -3,7 +3,7 @@ package java.nio.channels
 import java.io.Closeable
 import java.nio.channels.spi.AsynchronousChannelProvider
 import java.util.concurrent._
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 
 /* A group's threads run tasks from one ready queue: retries of operations
@@ -36,7 +36,6 @@ private[channels] final class AsynchronousChannelGroupImpl(
   private val channels = ConcurrentHashMap.newKeySet[Closeable]
 
   @volatile private var shut = false
-  private val terminating = new AtomicBoolean(false)
   private val terminationStarted = new CountDownLatch(1)
   private val shutdownNowLock = new ReentrantLock()
 
@@ -69,7 +68,7 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   /** For handler forms: they throw once the group has terminated. */
   def checkNotTerminated(): Unit =
-    if (terminating.get()) throw new ShutdownChannelGroupException()
+    if (isTerminating) throw new ShutdownChannelGroupException()
 
   /** Queues `task` for a pooled thread. Never throws and never blocks, so the
    *  poller thread may call it.
@@ -83,16 +82,13 @@ private[channels] final class AsynchronousChannelGroupImpl(
    *  threads below the depth limit and `direct` allows, otherwise queues it.
    */
   def dispatch(task: Runnable, direct: Boolean): Unit = {
-    val ctx = context.get()
-    if (direct && (ctx.group eq this) && ctx.depth < MaxDirectDepth) {
+    val ctx = if (direct) context.get() else null
+    if (ctx != null && (ctx.group eq this) && ctx.depth < MaxDirectDepth) {
       ctx.depth += 1
       try runTask(task)
       finally ctx.depth -= 1
     } else execute(task)
   }
-
-  /** Whether the current thread is running this group's tasks. */
-  def isGroupThread: Boolean = context.get().group eq this
 
   private def signal(): Unit = {
     var started = false
@@ -150,8 +146,10 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   def isShutdown(): Boolean = shut
 
+  private def isTerminating: Boolean = terminationStarted.getCount() == 0
+
   def isTerminated(): Boolean =
-    terminating.get() && (!ownsExecutor || executor.isTerminated())
+    isTerminating && (!ownsExecutor || executor.isTerminated())
 
   def shutdown(): Unit = {
     shut = true
@@ -175,22 +173,21 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   def awaitTermination(timeout: Long, unit: TimeUnit): Boolean = {
     val deadline = System.nanoTime() + Math.max(0L, unit.toNanos(timeout))
-    terminationStarted.await(
-      Math.max(0L, deadline - System.nanoTime()),
-      TimeUnit.NANOSECONDS
-    ) && (!ownsExecutor || executor.awaitTermination(
-      Math.max(0L, deadline - System.nanoTime()),
-      TimeUnit.NANOSECONDS
-    ))
+    def remaining = Math.max(0L, deadline - System.nanoTime())
+    terminationStarted.await(remaining, TimeUnit.NANOSECONDS) &&
+      (!ownsExecutor || executor.awaitTermination(
+        remaining,
+        TimeUnit.NANOSECONDS
+      ))
   }
 
   /* Terminates once shut down with no channel, operation or queued task
-   * left: the executor gets an orderly shutdown.
+   * left: the executor gets an orderly shutdown (both steps are idempotent,
+   * so a racing second call is harmless).
    */
   private def tryTerminate(): Unit =
     if (shut && channels.isEmpty() && outstanding.get() == 0 &&
-        queue.isEmpty() && drainers.get() == 0 &&
-        terminating.compareAndSet(false, true)) {
+        queue.isEmpty() && drainers.get() == 0 && !isTerminating) {
       if (ownsExecutor) executor.shutdown()
       terminationStarted.countDown()
     }
