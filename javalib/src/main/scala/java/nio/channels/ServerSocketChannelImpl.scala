@@ -13,14 +13,16 @@ import scala.scalanative.runtime.io.EventQueue
 private[channels] final class ServerSocketChannelImpl private (
     selectorProvider: SelectorProvider,
     protected val nfd: NetFd,
-    protected val ipv6: Boolean
+    family: Int
 ) extends ServerSocketChannel(selectorProvider)
     with NetChannelSupport
     with SelChImpl {
 
   private val acceptLock = new ReentrantLock()
   private val stateLock = new ReentrantLock()
-  @volatile private var localAddr: InetSocketAddress = null
+  @volatile private var localAddr: SocketAddress = null
+
+  protected def ipv6: Boolean = family == Net.INET6
 
   protected def options: java.util.Set[SocketOption[_]] =
     NetOptions.listenerOptions
@@ -68,7 +70,9 @@ private[channels] final class ServerSocketChannelImpl private (
   // For ServerSocketAdapter: the bound address (kept after close), and a
   // blocking accept with the ServerSocket's timeout (0: none).
 
-  private[channels] def local: InetSocketAddress = localAddr
+  // Adapters exist only for IP channels (see socket()).
+  private[channels] def local: InetSocketAddress =
+    localAddr.asInstanceOf[InetSocketAddress]
 
   private[channels] def timedAccept(timeoutMillis: Int): SocketChannel = {
     ensureOpen()
@@ -77,7 +81,7 @@ private[channels] final class ServerSocketChannelImpl private (
     val a = blockingOp(acceptLock) {
       Net.accept(nfd, blocking = true, Net.deadline(timeoutMillis))
     }
-    SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
+    SocketChannelImpl.accepted(selectorProvider, a.fd, family, a.peer)
   }
 
   def accept(): SocketChannel = {
@@ -85,7 +89,7 @@ private[channels] final class ServerSocketChannelImpl private (
     if (localAddr == null) throw new NotYetBoundException()
     val a = blockingOp(acceptLock)(Net.accept(nfd, isBlocking()))
     if (a == null) null
-    else SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
+    else SocketChannelImpl.accepted(selectorProvider, a.fd, family, a.peer)
   }
 
   protected def implCloseSelectableChannel(): Unit = {
@@ -121,10 +125,10 @@ private[channels] object ServerSocketChannelImpl {
 
   def open(
       provider: SelectorProvider,
-      ipv6: Boolean
+      family: Int
   ): ServerSocketChannelImpl = {
-    val fd = Net.openStreamSocket(ipv6)
+    val fd = Net.openStreamSocket(family)
     Net.reuseListenerAddress(fd)
-    new ServerSocketChannelImpl(provider, new NetFd(fd), ipv6)
+    new ServerSocketChannelImpl(provider, new NetFd(fd), family)
   }
 }
