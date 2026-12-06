@@ -539,14 +539,14 @@ object SynchronousQueue {
             val dp = cleanMe
             if (dp != null) { // Try unlinking previous cancelled node
               val d = dp.next
-              lazy val dn = d.next
               if (d == null || // d is gone or
                   (d eq dp) || // d is off list or
                   !d.isCancelled() || // d not cancelled or
-                  ((d ne t) && // d not tail and
-                  dn != null && //   has successor
-                  (dn ne d) && //   that is on list
-                  dp.casNext(d, dn))) { // d unspliced
+                  ((d ne t) && {
+                    // Read the successor once, only when d can be unspliced.
+                    val dn = d.next
+                    dn != null && (dn ne d) && dp.casNext(d, dn)
+                  })) {
                 casCleanMe(dp, null)
               }
               if (dp eq pred) return // s is already saved node
