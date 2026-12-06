@@ -107,13 +107,6 @@ static int ensureSymInitializedLocked(void) {
     return 0;
 }
 
-static int ensureSymInitialized(void) {
-    dbgHelpAcquire();
-    int result = ensureSymInitializedLocked();
-    dbgHelpRelease();
-    return result;
-}
-
 static int symLookupByIpSync(HANDLE process, DWORD64 ip, PSYMBOL_INFOW symbol,
                              char *buffer, size_t length, size_t *offset) {
     int result = -1;
@@ -208,10 +201,8 @@ int scalanative_unwind_init_local(void *cursor, void *context) {
     if (ucontext->frames == 0) {
         return -1;
     }
-    if (ensureSymInitialized() == 0) {
-        ucontext->symbol.info.MaxNameLen = MAX_LENGTH_OF_NAME;
-        ucontext->symbol.info.SizeOfStruct = sizeof(ucontext->symbol.info);
-    }
+    ucontext->symbol.info.MaxNameLen = MAX_LENGTH_OF_NAME;
+    ucontext->symbol.info.SizeOfStruct = sizeof(ucontext->symbol.info);
     return 0;
 }
 
