@@ -32,30 +32,37 @@ private[process] object WindowsProcessFactory {
   def apply(
       builder: ProcessBuilder
   ): GenericProcess = Zone.acquire { implicit z =>
-    val (inRead, inWrite) =
-      createPipeOrThrow(
-        builder.redirectInput(),
-        ConsoleApiExt.stdIn,
-        isStdIn = true,
-        "Couldn't create std input pipe."
-      )
-    val (outRead, outWrite) =
-      createPipeOrThrow(
-        builder.redirectOutput(),
-        ConsoleApiExt.stdOut,
-        isStdIn = false,
-        "Couldn't create std output pipe."
-      )
-    val (errRead, errWrite) = {
-      if (builder.redirectErrorStream()) (INVALID_HANDLE_VALUE, outWrite)
-      else
-        createPipeOrThrow(
-          builder.redirectError(),
-          ConsoleApiExt.stdErr,
-          isStdIn = false,
-          "Couldn't create std error pipe."
-        )
+    val opened = new OpenedHandles
+    def closePipesAndThrow(exception: Throwable): Nothing = {
+      opened.closeAll()
+      throw exception
     }
+
+    val (inRead, inWrite, outRead, outWrite, errRead, errWrite) =
+      try {
+        val (inRead, inWrite) = createChildHandles(
+          builder.redirectInput(),
+          ConsoleApiExt.stdIn,
+          isStdIn = true,
+          opened
+        )
+        val (outRead, outWrite) = createChildHandles(
+          builder.redirectOutput(),
+          ConsoleApiExt.stdOut,
+          isStdIn = false,
+          opened
+        )
+        val (errRead, errWrite) =
+          if (builder.redirectErrorStream()) (INVALID_HANDLE_VALUE, outWrite)
+          else
+            createChildHandles(
+              builder.redirectError(),
+              ConsoleApiExt.stdErr,
+              isStdIn = false,
+              opened
+            )
+        (inRead, inWrite, outRead, outWrite, errRead, errWrite)
+      } catch { case e: Throwable => closePipesAndThrow(e) }
 
     val cmd = builder.command()
     val dir = toCWideStringUTF16LE(builder.directory().getAbsolutePath())
@@ -92,16 +99,6 @@ private[process] object WindowsProcessFactory {
     addInherited(outWrite)
     addInherited(errWrite)
 
-    def closePipesAndThrow(exception: Throwable): Nothing = {
-      CloseHandle(inRead)
-      CloseHandle(inWrite)
-      CloseHandle(outRead)
-      CloseHandle(outWrite)
-      if (errWrite != outWrite) CloseHandle(errWrite)
-      if (errRead != INVALID_HANDLE_VALUE) CloseHandle(errRead)
-      throw exception
-    }
-
     val attributeList =
       try createHandleListAttribute(inherited, inheritedCount)
       catch { case e: Throwable => closePipesAndThrow(e) }
@@ -131,9 +128,7 @@ private[process] object WindowsProcessFactory {
       def toFileDescriptor(handle: Handle, readOnly: Boolean) =
         new FileDescriptor(handle, readOnly = readOnly)
 
-      CloseHandle(inRead)
-      CloseHandle(outWrite)
-      if (errWrite != outWrite) CloseHandle(errWrite)
+      opened.closeChildEnds()
       CloseHandle(processInfo.thread)
 
       val handle = new WindowsProcessHandle(
@@ -192,106 +187,106 @@ private[process] object WindowsProcessFactory {
     attributeList
   }
 
-  private def createPipeOrThrow(
+  /* Handles opened while starting a process: the child's ends are closed once
+   * the child is created, the parent's ends only if starting it fails.
+   */
+  private final class OpenedHandles {
+    private val childEnds = new java.util.ArrayList[Handle](3)
+    private val parentEnds = new java.util.ArrayList[Handle](3)
+
+    def child(handle: Handle): Handle = { childEnds.add(handle); handle }
+    def parent(handle: Handle): Handle = { parentEnds.add(handle); handle }
+
+    def closeChildEnds(): Unit = {
+      childEnds.forEach(CloseHandle(_))
+      childEnds.clear()
+    }
+
+    def closeAll(): Unit = {
+      closeChildEnds()
+      parentEnds.forEach(CloseHandle(_))
+      parentEnds.clear()
+    }
+  }
+
+  /* Returns the (read, write) handles of one std stream. The child's end is
+   * inheritable; the parent's end is INVALID_HANDLE_VALUE unless redirect is
+   * a PIPE.
+   */
+  private def createChildHandles(
       redirect: Redirect,
       stdHandle: Handle,
       isStdIn: Boolean,
-      msg: => String
+      opened: OpenedHandles
   ): (Handle, Handle) = {
+    def withoutParentEnd(child: Handle) =
+      if (isStdIn) (child, INVALID_HANDLE_VALUE)
+      else (INVALID_HANDLE_VALUE, child)
 
-    val securityAttributes = stackalloc[SecurityAttributes]()
-    securityAttributes.length = sizeof[SecurityAttributes].toUInt
-    securityAttributes.inheritHandle = true
-    securityAttributes.securityDescriptor = null
-
-    val pipe: PipeHandles = !stackalloc[PipeHandles]()
-    val pipeEnds @ (pipeRead, pipeWrite) = (pipe.at(readEnd), pipe.at(writeEnd))
-    val pipeCreated =
-      CreatePipe(pipeRead, pipeWrite, null, 0.toUInt)
-    if (!pipeCreated)
-      throw WindowsException(msg)
-
-    val (childEnd, parentEnd) =
-      if (isStdIn) pipeEnds
-      else pipeEnds.swap
-
-    setupRedirect(redirect, childEnd, stdHandle)
-
-    SetHandleInformation(!childEnd, HANDLE_FLAG_INHERIT, 1.toUInt)
-    SetHandleInformation(!parentEnd, HANDLE_FLAG_INHERIT, 0.toUInt)
-
-    (!pipeRead, !pipeWrite)
-  }
-
-  @inline private def setupRedirect(
-      redirect: ProcessBuilder.Redirect,
-      childHandle: Ptr[Handle],
-      stdHandle: Handle
-  ): Unit = {
-
-    @inline def openRedirectFd(
-        access: DWord,
-        disposition: DWord,
-        flagsAndAttributes: DWord = FILE_ATTRIBUTE_NORMAL,
-        sharing: DWord = FILE_SHARE_ALL
-    ) = Zone.acquire { implicit z =>
-      val handle = FileApi.CreateFileW(
-        filename = toCWideStringUTF16LE(redirect.file().getAbsolutePath()),
-        desiredAccess = access,
-        shareMode = sharing,
-        securityAttributes = null,
-        creationDisposition = disposition,
-        flagsAndAttributes = flagsAndAttributes,
-        templateFile = null
-      )
-      if (handle == INVALID_HANDLE_VALUE) {
-        throw WindowsException.onPath(redirect.file().toString())
-      }
-      handle
-    }
-
-    def duplicateOrThrow(handle: Handle, kind: String): Unit = {
+    def duplicateInheritable(handle: Handle, kind: String): Handle = {
+      val target = stackalloc[Handle]()
       val hasSucceded = DuplicateHandle(
         sourceProcess = GetCurrentProcess(),
         source = handle,
         targetProcess = GetCurrentProcess(),
-        target = childHandle,
+        target = target,
         desiredAccess = 0.toUInt,
         inheritHandle = true,
         options = DUPLICATE_SAME_ACCESS
       )
-
-      if (!hasSucceded) {
+      if (!hasSucceded)
         throw WindowsException(s"Couldn't duplicate $kind file descriptor")
+      opened.child(!target)
+    }
+
+    def openFile(access: DWord, disposition: DWord, kind: String): Handle = {
+      val handle = Zone.acquire { implicit z =>
+        FileApi.CreateFileW(
+          filename = toCWideStringUTF16LE(redirect.file().getAbsolutePath()),
+          desiredAccess = access,
+          shareMode = FILE_SHARE_ALL,
+          securityAttributes = null,
+          creationDisposition = disposition,
+          flagsAndAttributes = FILE_ATTRIBUTE_NORMAL,
+          templateFile = null
+        )
       }
+      if (handle == INVALID_HANDLE_VALUE)
+        throw WindowsException.onPath(redirect.file().toString())
+      try duplicateInheritable(handle, kind)
+      finally CloseHandle(handle)
     }
 
     redirect.`type`() match {
-      case ProcessBuilder.Redirect.Type.PIPE => ()
+      case Redirect.Type.PIPE =>
+        val pipe: PipeHandles = !stackalloc[PipeHandles]()
+        if (!CreatePipe(pipe.at(readEnd), pipe.at(writeEnd), null, 0.toUInt))
+          throw WindowsException(
+            if (isStdIn) "Couldn't create std input pipe"
+            else "Couldn't create std output pipe"
+          )
+        val (read, write) = (pipe(readEnd), pipe(writeEnd))
+        val (childEnd, parentEnd) =
+          if (isStdIn) (read, write) else (write, read)
+        opened.child(childEnd)
+        opened.parent(parentEnd)
+        if (!SetHandleInformation(childEnd, HANDLE_FLAG_INHERIT, 1.toUInt))
+          throw WindowsException("Couldn't make pipe handle inheritable")
+        (read, write)
 
-      case ProcessBuilder.Redirect.Type.INHERIT =>
-        duplicateOrThrow(stdHandle, "inherit")
+      case Redirect.Type.INHERIT =>
+        withoutParentEnd(duplicateInheritable(stdHandle, "inherit"))
 
-      case ProcessBuilder.Redirect.Type.READ =>
-        val fd = openRedirectFd(
-          access = FILE_GENERIC_READ,
-          disposition = OPEN_ALWAYS
+      case Redirect.Type.READ =>
+        withoutParentEnd(openFile(FILE_GENERIC_READ, OPEN_ALWAYS, "read"))
+
+      case Redirect.Type.WRITE =>
+        withoutParentEnd(openFile(FILE_GENERIC_WRITE, CREATE_ALWAYS, "write"))
+
+      case Redirect.Type.APPEND =>
+        withoutParentEnd(
+          openFile(FILE_GENERIC_WRITE | FILE_APPEND_DATA, OPEN_ALWAYS, "append")
         )
-        duplicateOrThrow(fd, "read")
-
-      case ProcessBuilder.Redirect.Type.WRITE =>
-        val fd = openRedirectFd(
-          access = FILE_GENERIC_WRITE,
-          disposition = CREATE_ALWAYS
-        )
-        duplicateOrThrow(fd, "write")
-
-      case ProcessBuilder.Redirect.Type.APPEND =>
-        val fd = openRedirectFd(
-          access = FILE_GENERIC_WRITE | FILE_APPEND_DATA,
-          disposition = OPEN_ALWAYS
-        )
-        duplicateOrThrow(fd, "append")
     }
   }
 
