@@ -70,6 +70,23 @@ class DatagramChannelTest {
     } finally ch.configureBlocking(wasBlocking)
   }
 
+  /** Runs a read in non-blocking mode until it returns data, up to [[Bound]].
+   */
+  private def readSoon(ch: DatagramChannel)(op: => Long): Long = {
+    val wasBlocking = ch.isBlocking()
+    ch.configureBlocking(false)
+    try {
+      val deadline = System.currentTimeMillis() + Bound
+      var n = op
+      while (n == 0 && System.currentTimeMillis() < deadline) {
+        Thread.sleep(5)
+        n = op
+      }
+      assertTrue("no datagram arrived", n != 0)
+      n
+    } finally ch.configureBlocking(wasBlocking)
+  }
+
   // Factories
 
   @Test def openIsUnconnectedAndUnbound(): Unit = {
@@ -179,6 +196,82 @@ class DatagramChannelTest {
     } finally { v6.close(); v4.close() }
   }
 
+  /** An INET6 channel, or a skipped test where IPv6 is unavailable. */
+  private def open6(): DatagramChannel = {
+    assumeChannelsSupported()
+    try DatagramChannel.open(StandardProtocolFamily.INET6)
+    catch {
+      case _: UnsupportedOperationException =>
+        assumeTrue("no IPv6", false); null
+    }
+  }
+
+  @Test def defaultChannelTalksToIpv4Peer(): Unit = {
+    assumeChannelsSupported()
+    val d = DatagramChannel.open()
+    val v4 = bound4()
+    try {
+      d.bind(null)
+      val port = addr(d).getPort
+      v4.send(bytes("to-default"), new InetSocketAddress(lo4, port))
+      val buf = ByteBuffer.allocate(16)
+      val from = receiveSoon(d, buf).asInstanceOf[InetSocketAddress]
+      assertEquals("to-default", string(buf))
+      assertEquals(addr(v4), from)
+      // And back, to the IPv4 address it reported.
+      assertEquals(4, d.send(bytes("back"), from))
+      val back = ByteBuffer.allocate(8)
+      receiveSoon(v4, back)
+      assertEquals("back", string(back))
+    } finally { d.close(); v4.close() }
+  }
+
+  @Test def ipv6LoopbackSendReceiveAndConnect(): Unit = {
+    val lo6 = InetAddress.getByName("::1")
+    val a = open6()
+    val b =
+      try open6()
+      catch { case e: Throwable => a.close(); throw e }
+    try {
+      a.bind(new InetSocketAddress(lo6, 0))
+      b.bind(new InetSocketAddress(lo6, 0))
+      assertTrue(addr(a).getAddress.isInstanceOf[Inet6Address])
+      a.send(bytes("six"), addr(b))
+      val buf = ByteBuffer.allocate(8)
+      assertEquals(addr(a), receiveSoon(b, buf))
+      assertEquals("six", string(buf))
+      a.connect(addr(b))
+      b.connect(addr(a))
+      assertEquals(4, a.write(bytes("conn")))
+      val r = ByteBuffer.allocate(8)
+      assertEquals(4L, readSoon(b)(b.read(r)))
+      assertEquals("conn", string(r))
+      a.disconnect()
+      assertFalse(a.isConnected())
+    } finally { a.close(); b.close() }
+  }
+
+  @Test def ipv6MulticastOptions(): Unit = {
+    val ch = open6()
+    try {
+      import StandardSocketOptions._
+      ch.setOption(IP_MULTICAST_TTL, Integer.valueOf(9))
+      assertEquals(9, ch.getOption(IP_MULTICAST_TTL).intValue())
+      ch.setOption(IP_MULTICAST_LOOP, java.lang.Boolean.FALSE)
+      assertFalse(ch.getOption(IP_MULTICAST_LOOP).booleanValue())
+      ch.setOption(IP_MULTICAST_LOOP, java.lang.Boolean.TRUE)
+      assertTrue(ch.getOption(IP_MULTICAST_LOOP).booleanValue())
+      assertNull(ch.getOption(IP_MULTICAST_IF))
+      val lo = java.net.NetworkInterface.getByInetAddress(
+        InetAddress.getByName("::1")
+      )
+      if (lo != null) {
+        ch.setOption(IP_MULTICAST_IF, lo)
+        assertEquals(lo, ch.getOption(IP_MULTICAST_IF))
+      }
+    } finally ch.close()
+  }
+
   @Test def ipv4ChannelRejectsIpv6Target(): Unit = {
     val ch = open4()
     try {
@@ -196,7 +289,7 @@ class DatagramChannelTest {
     val sent = a.send(bytes("hello"), addr(b))
     assertEquals(5, sent)
     val buf = ByteBuffer.allocate(32)
-    val from = b.receive(buf)
+    val from = receiveSoon(b, buf)
     assertEquals(addr(a), from)
     assertEquals("hello", string(buf))
   }
@@ -209,7 +302,7 @@ class DatagramChannelTest {
       assertEquals(6, src.position())
       val dst = ByteBuffer.allocate(16)
       dst.position(3)
-      b.receive(dst)
+      receiveSoon(b, dst)
       assertEquals(7, dst.position())
       dst.flip(); dst.position(3)
       val arr = new Array[Byte](4)
@@ -222,7 +315,7 @@ class DatagramChannelTest {
     src.put("direct!!".getBytes("UTF-8")).flip()
     assertEquals(8, a.send(src, addr(b)))
     val dst = ByteBuffer.allocateDirect(8)
-    assertEquals(addr(a), b.receive(dst))
+    assertEquals(addr(a), receiveSoon(b, dst))
     assertEquals("direct!!", string(dst))
   }
 
@@ -230,11 +323,11 @@ class DatagramChannelTest {
     a.send(bytes("0123456789"), addr(b))
     a.send(bytes("next"), addr(b))
     val small = ByteBuffer.allocate(4)
-    assertEquals(addr(a), b.receive(small))
+    assertEquals(addr(a), receiveSoon(b, small))
     assertEquals("0123", string(small))
     // The rest of the first datagram is gone.
     val buf = ByteBuffer.allocate(16)
-    b.receive(buf)
+    receiveSoon(b, buf)
     assertEquals("next", string(buf))
   }
 
@@ -242,18 +335,18 @@ class DatagramChannelTest {
     assertEquals(0, a.send(ByteBuffer.allocate(0), addr(b)))
     a.send(bytes("after"), addr(b))
     val buf = ByteBuffer.allocate(16)
-    assertEquals(addr(a), b.receive(buf))
+    assertEquals(addr(a), receiveSoon(b, buf))
     assertEquals(0, buf.position())
-    b.receive(buf)
+    receiveSoon(b, buf)
     assertEquals("after", string(buf))
   }
 
   @Test def receiveIntoFullBufferConsumesDatagram(): Unit = withTwo { (a, b) =>
     a.send(bytes("dropped"), addr(b))
     a.send(bytes("kept"), addr(b))
-    assertEquals(addr(a), b.receive(ByteBuffer.allocate(0)))
+    assertEquals(addr(a), receiveSoon(b, ByteBuffer.allocate(0)))
     val buf = ByteBuffer.allocate(16)
-    b.receive(buf)
+    receiveSoon(b, buf)
     assertEquals("kept", string(buf))
   }
 
@@ -277,7 +370,7 @@ class DatagramChannelTest {
       a.send(bytes("x"), addr(b))
       assertNotNull(a.getLocalAddress())
       assertTrue(addr(a).getPort > 0)
-      val from = b.receive(ByteBuffer.allocate(4))
+      val from = receiveSoon(b, ByteBuffer.allocate(4))
       assertEquals(
         addr(a).getPort,
         from.asInstanceOf[InetSocketAddress].getPort
@@ -345,7 +438,7 @@ class DatagramChannelTest {
     assertEquals(addr(b), a.getRemoteAddress())
     assertEquals(5, a.write(bytes("hello")))
     val buf = ByteBuffer.allocate(16)
-    assertEquals(5, b.read(buf))
+    assertEquals(5L, readSoon(b)(b.read(buf)))
     assertEquals("hello", string(buf))
   }
 
@@ -357,7 +450,7 @@ class DatagramChannelTest {
     srcs.foreach(s => assertFalse(s.hasRemaining()))
     val d1 = ByteBuffer.allocate(3)
     val d2 = ByteBuffer.allocate(8)
-    assertEquals(6L, b.read(Array(d1, d2)))
+    assertEquals(6L, readSoon(b)(b.read(Array(d1, d2))))
     assertEquals("abc", string(d1))
     assertEquals("def", string(d2))
   }
@@ -370,7 +463,7 @@ class DatagramChannelTest {
     assertEquals(0, a.send(ByteBuffer.allocate(0), addr(b)))
     a.write(bytes("next"))
     val buf = ByteBuffer.allocate(8)
-    assertEquals(4, b.read(buf))
+    assertEquals(4L, readSoon(b)(b.read(buf)))
     assertEquals("next", string(buf))
   }
 
@@ -381,7 +474,7 @@ class DatagramChannelTest {
       c.send(bytes("stranger"), addr(b))
       a.send(bytes("peer"), addr(b))
       val buf = ByteBuffer.allocate(16)
-      assertEquals(addr(a), b.receive(buf))
+      assertEquals(addr(a), receiveSoon(b, buf))
       assertEquals("peer", string(buf))
     } finally c.close()
   }
@@ -391,7 +484,7 @@ class DatagramChannelTest {
     // To the peer: allowed.
     assertEquals(4, a.send(bytes("peer"), addr(b)))
     val buf = ByteBuffer.allocate(8)
-    b.receive(buf)
+    receiveSoon(b, buf)
     assertEquals("peer", string(buf))
     val other = new InetSocketAddress(lo4, addr(b).getPort ^ 1)
     assertThrows(
@@ -433,7 +526,7 @@ class DatagramChannelTest {
       val buf = ByteBuffer.allocate(8)
       assertEquals(
         before.getPort,
-        c.receive(buf).asInstanceOf[InetSocketAddress].getPort
+        receiveSoon(c, buf).asInstanceOf[InetSocketAddress].getPort
       )
     } finally c.close()
     // No effect when not connected or closed.
@@ -584,7 +677,7 @@ class DatagramChannelTest {
       assertTrue(key.isReadable())
       sel.selectedKeys().clear()
       val buf = ByteBuffer.allocate(8)
-      assertEquals(addr(a), b.receive(buf))
+      assertEquals(addr(a), receiveSoon(b, buf))
       assertEquals("sel", string(buf))
       key.interestOps(SelectionKey.OP_WRITE)
       assertEquals(1, sel.select(Bound))
@@ -669,7 +762,7 @@ class DatagramChannelTest {
       r.awaitDone()
       assertNull(r.failure)
       val buf = ByteBuffer.allocate(8)
-      a.receive(buf)
+      receiveSoon(a, buf)
       assertEquals("self", string(buf))
   }
 
