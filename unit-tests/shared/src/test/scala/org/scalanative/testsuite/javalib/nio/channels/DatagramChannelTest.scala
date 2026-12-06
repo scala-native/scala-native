@@ -121,8 +121,8 @@ class DatagramChannelTest {
     try {
       ch.bind(new InetSocketAddress(lo4, 0))
       val a = addr(ch)
-      assertEquals(lo4, a.getAddress())
-      assertTrue(a.getPort() > 0)
+      assertEquals(lo4, a.getAddress)
+      assertTrue(a.getPort > 0)
       assertThrows(classOf[AlreadyBoundException], ch.bind(null))
     } finally ch.close()
   }
@@ -131,8 +131,8 @@ class DatagramChannelTest {
     val ch = open4()
     try {
       ch.bind(null)
-      assertTrue(addr(ch).getAddress().isAnyLocalAddress())
-      assertTrue(addr(ch).getPort() > 0)
+      assertTrue(addr(ch).getAddress.isAnyLocalAddress())
+      assertTrue(addr(ch).getPort > 0)
     } finally ch.close()
   }
 
@@ -169,13 +169,13 @@ class DatagramChannelTest {
     val v4 = bound4()
     try {
       v6.bind(new InetSocketAddress(0))
-      val port = addr(v6).getPort()
+      val port = addr(v6).getPort
       v4.send(bytes("mapped"), new InetSocketAddress(lo4, port))
       val buf = ByteBuffer.allocate(16)
       val from = receiveSoon(v6, buf).asInstanceOf[InetSocketAddress]
       assertEquals("mapped", string(buf))
-      assertTrue(from.getAddress().isInstanceOf[Inet4Address])
-      assertEquals(addr(v4).getPort(), from.getPort())
+      assertTrue(from.getAddress.isInstanceOf[Inet4Address])
+      assertEquals(addr(v4).getPort, from.getPort)
     } finally { v6.close(); v4.close() }
   }
 
@@ -276,11 +276,11 @@ class DatagramChannelTest {
       assertNull(a.getLocalAddress())
       a.send(bytes("x"), addr(b))
       assertNotNull(a.getLocalAddress())
-      assertTrue(addr(a).getPort() > 0)
+      assertTrue(addr(a).getPort > 0)
       val from = b.receive(ByteBuffer.allocate(4))
       assertEquals(
-        addr(a).getPort(),
-        from.asInstanceOf[InetSocketAddress].getPort()
+        addr(a).getPort,
+        from.asInstanceOf[InetSocketAddress].getPort
       )
     } finally { a.close(); b.close() }
   }
@@ -393,7 +393,7 @@ class DatagramChannelTest {
     val buf = ByteBuffer.allocate(8)
     b.receive(buf)
     assertEquals("peer", string(buf))
-    val other = new InetSocketAddress(lo4, addr(b).getPort() ^ 1)
+    val other = new InetSocketAddress(lo4, addr(b).getPort ^ 1)
     assertThrows(
       classOf[AlreadyConnectedException],
       a.send(bytes("x"), other)
@@ -411,7 +411,7 @@ class DatagramChannelTest {
     try {
       a.connect(addr(b))
       assertNotNull(a.getLocalAddress())
-      assertTrue(addr(a).getPort() > 0)
+      assertTrue(addr(a).getPort > 0)
     } finally { a.close(); b.close() }
   }
 
@@ -421,7 +421,7 @@ class DatagramChannelTest {
     a.disconnect()
     assertFalse(a.isConnected())
     assertNull(a.getRemoteAddress())
-    assertEquals(before.getPort(), addr(a).getPort())
+    assertEquals(before.getPort, addr(a).getPort)
     assertThrows(
       classOf[NotYetConnectedException],
       a.write(bytes("x"))
@@ -432,8 +432,8 @@ class DatagramChannelTest {
       a.send(bytes("free"), addr(c))
       val buf = ByteBuffer.allocate(8)
       assertEquals(
-        before.getPort(),
-        c.receive(buf).asInstanceOf[InetSocketAddress].getPort()
+        before.getPort,
+        c.receive(buf).asInstanceOf[InetSocketAddress].getPort
       )
     } finally c.close()
     // No effect when not connected or closed.
@@ -447,10 +447,10 @@ class DatagramChannelTest {
     val b = bound4()
     try {
       a.connect(addr(b))
-      val port = addr(a).getPort()
+      val port = addr(a).getPort
       a.disconnect()
-      assertEquals(port, addr(a).getPort())
-      assertTrue(addr(a).getAddress().isAnyLocalAddress())
+      assertEquals(port, addr(a).getPort)
+      assertTrue(addr(a).getAddress.isAnyLocalAddress())
     } finally { a.close(); b.close() }
   }
 
@@ -566,8 +566,8 @@ class DatagramChannelTest {
       a.setOption(StandardSocketOptions.SO_REUSEADDR, java.lang.Boolean.TRUE)
       b.setOption(StandardSocketOptions.SO_REUSEADDR, java.lang.Boolean.TRUE)
       a.bind(new InetSocketAddress(0))
-      b.bind(new InetSocketAddress(addr(a).getPort()))
-      assertEquals(addr(a).getPort(), addr(b).getPort())
+      b.bind(new InetSocketAddress(addr(a).getPort))
+      assertEquals(addr(a).getPort, addr(b).getPort)
     } finally { a.close(); b.close() }
   }
 

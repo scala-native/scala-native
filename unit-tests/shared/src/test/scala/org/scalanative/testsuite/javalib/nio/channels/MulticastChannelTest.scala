@@ -87,7 +87,7 @@ class MulticastChannelTest {
   }
 
   private def port(ch: DatagramChannel): Int =
-    ch.getLocalAddress().asInstanceOf[InetSocketAddress].getPort()
+    ch.getLocalAddress().asInstanceOf[InetSocketAddress].getPort
 
   /** A sender on `ni`, bound to its IPv4 address, with loopback on. */
   private def sender(ni: NetworkInterface): DatagramChannel = {
