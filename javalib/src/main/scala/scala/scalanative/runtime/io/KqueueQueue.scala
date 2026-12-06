@@ -43,9 +43,12 @@ private[io] final class KqueueQueue extends EventQueue {
     val err = change(fd, current, next)
     if (err != 0) {
       val failure = ioException("kevent", err)
-      // Receipts apply changes one by one: undo the ones that succeeded.
-      val undoErr = change(fd, next.registered(inKernel = true), current)
-      if (undoErr != 0) {
+      // Receipts apply changes one by one: undo the ones that succeeded. A
+      // closed fd (EBADF) has no filters left, so there is nothing to undo.
+      val undoErr =
+        if (err == EBADF) 0
+        else change(fd, next.registered(inKernel = true), current)
+      if (undoErr != 0 && undoErr != EBADF) {
         // Kernel filters no longer match the table: stop using the queue.
         failure.addSuppressed(ioException("kevent rollback", undoErr))
         close()
