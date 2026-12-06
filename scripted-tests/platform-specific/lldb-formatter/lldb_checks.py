@@ -364,6 +364,45 @@ def check_safepoints(c):
     c.expect_command('frame info', 'Test$.safepoints(n=0)')
 
 
+def check_threads(c):
+    # Name, Java identifier, state, and the debugger's thread
+    c.expect_command('sn threads', '"main" #0 RUNNABLE, thread #1',
+                     'at Test$.threads(n=0) at Test.scala')
+    c.expect_command('sn threads', '"parked-worker" #', 'WAITING (parked), thread #',
+                     '- parking to wait for java.util.concurrent.CountDownLatch$Sync@0x')
+    c.expect_command('sn threads', '"blocked-worker" #', 'BLOCKED (on a monitor), thread #',
+                     '- waiting to lock java.lang.Object@0x', 'held by "main"')
+    c.expect_command('sn threads', '"waiting-worker" #', 'daemon WAITING (in Object.wait)',
+                     '- waiting on java.util.concurrent.CountDownLatch@0x')
+    c.expect_no_output('sn threads', 'Found a deadlock')
+    # As jstack: a backtrace for each thread
+    c.expect_command('sn threads -b', '"parked-worker"',
+                     'java.util.concurrent.CountDownLatch.await() at CountDownLatch.scala',
+                     'java.lang.Thread.run()', '"blocked-worker"')
+    c.expect_command('sn monitors', '"blocked-worker" #', 'is waiting to lock java.lang.Object@0x',
+                     'held by "main"')
+    c.expect_command('sn monitors', '"waiting-worker" #',
+                     'is waiting on java.util.concurrent.CountDownLatch@0x')
+    # The lock taken by this frame
+    c.expect_command('sn obj lock', 'class java.lang.Object', 'size: ', 'monitor: held by "main"')
+    c.expect_command('sn obj latch', 'java.util.concurrent.CountDownLatch', 'sync = ')
+    # Each thread as the collector sees it
+    c.expect_command('sn gc', 'Heap: ', 'Collection in progress: no',
+                     'Threads known to the collector: ')
+    c.expect_command('sn gc', '"main", thread #1: runs Scala code')
+    c.expect_command('sn gc', '"parked-worker", thread #', 'in native code or blocked')
+
+
+def check_deadlock(c):
+    c.expect_command('sn threads', 'Found a deadlock:',
+                     'is waiting to lock java.lang.Object@0x', 'held by "deadlock-')
+    output = c.command('sn monitors') or ''
+    c.expect_true('"deadlock-a" is waiting to lock' in output and 'held by "deadlock-b"' in output,
+                  'deadlock-a is not reported to wait for deadlock-b:\n' + output)
+    c.expect_true('"deadlock-b" is waiting to lock' in output and 'held by "deadlock-a"' in output,
+                  'deadlock-b is not reported to wait for deadlock-a:\n' + output)
+
+
 # Checks by the name of the `// break: <name>` line they run at.
 CHECKS = [
     ('primitives', check_primitives),
@@ -375,6 +414,8 @@ CHECKS = [
     ('stepping', check_stepping),
     ('exceptions', check_exceptions),
     ('safepoints', check_safepoints),
+    ('threads', check_threads),
+    ('deadlock', check_deadlock),
 ]
 
 

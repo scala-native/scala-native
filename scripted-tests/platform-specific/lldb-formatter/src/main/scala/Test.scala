@@ -1,3 +1,4 @@
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 import java.{util => ju}
 
@@ -41,7 +42,57 @@ object Test {
     stepping(args.length)
     exceptions(args.length)
     safepoints(args.length)
+    threads(args.length)
+    deadlock(args.length)
     println("done")
+  }
+
+  @noinline def threads(n: Int): Unit = {
+    val lock = new Object
+    val latch = new CountDownLatch(1)
+    val parked = new Thread(() => latch.await(), "parked-worker")
+    val blocked = new Thread(() => lock.synchronized(sink(n)), "blocked-worker")
+    val waiting =
+      new Thread(() => latch.synchronized(latch.wait()), "waiting-worker")
+    waiting.setDaemon(true)
+    lock.synchronized {
+      Seq(parked, blocked, waiting).foreach(_.start())
+      while (parked.getState() != Thread.State.WAITING ||
+          blocked.getState() != Thread.State.BLOCKED ||
+          waiting.getState() != Thread.State.WAITING) Thread.sleep(1)
+      pause() // break: threads
+    }
+    latch.countDown()
+    latch.synchronized(latch.notifyAll())
+    Seq(parked, blocked, waiting).foreach(_.join())
+  }
+
+  // Two daemon threads that take the same locks in opposite order; they
+  // never finish, which the program does not wait for.
+  @noinline def deadlock(n: Int): Unit = {
+    val first, second = new Object
+    val bothLocked = new CountDownLatch(2)
+    def worker(name: String, outer: Object, inner: Object) = {
+      val thread = new Thread(
+        () =>
+          outer.synchronized {
+            bothLocked.countDown()
+            bothLocked.await()
+            inner.synchronized(sink(n))
+          },
+        name
+      )
+      thread.setDaemon(true)
+      thread.start()
+      thread
+    }
+    val threads =
+      Seq(
+        worker("deadlock-a", first, second),
+        worker("deadlock-b", second, first)
+      )
+    while (threads.exists(_.getState() != Thread.State.BLOCKED)) Thread.sleep(1)
+    pause() // break: deadlock
   }
 
   // With trap-based yieldpoints the GC stops these threads by making them

@@ -24,6 +24,12 @@ trait NativeThread {
   def companion: NativeThread.Companion
   protected def isExternalThread: Boolean = false
 
+  /** The identifier the operating system gives to the thread that runs this
+   *  one, 0 until it starts. Debuggers list threads by it, which is how
+   *  ScalaNativeLLDBFormatter.py tells which Java thread each of them is.
+   */
+  @volatile private[runtime] var osThreadId: scala.Long = 0L
+
   private[runtime] var isFillingStackTrace: scala.Boolean = false
   private[runtime] var carrierCompensationSuppressed: scala.Boolean = false
 
@@ -74,6 +80,7 @@ trait NativeThread {
 
   if (isMainThread) {
     TLS.assignCurrentThread(thread, this)
+    osThreadId = TLS.currentOSThreadId()
     state = State.Running
   } else if (isMultithreadingEnabled) {
     if (!isExternalThread) Registry.add(this)
@@ -220,6 +227,7 @@ object NativeThread {
   // current OS thread. It creates no OS worker and installs no stack guards.
   def bindExternalThread(nativeThread: NativeThread): Unit = {
     TLS.assignCurrentThread(nativeThread.thread, nativeThread)
+    nativeThread.osThreadId = TLS.currentOSThreadId()
     nativeThread.state = State.Running
     if (isMultithreadingEnabled) Registry.add(nativeThread)
   }
@@ -310,6 +318,7 @@ object NativeThread {
     import nativeThread.thread
     val stackBottom = Intrinsics.stackalloc[Int]()
     TLS.assignCurrentThread(thread, nativeThread)
+    nativeThread.osThreadId = TLS.currentOSThreadId()
     TLS.setupCurrentThreadInfo(
       stackBottom = stackBottom,
       stackSize = nativeThread.stackSize,
@@ -358,6 +367,9 @@ object NativeThread {
 
     @name("scalanative_currentThread")
     def currentThread: Thread = extern
+
+    @name("scalanative_currentOSThreadId")
+    def currentOSThreadId(): scala.Long = extern
 
     @name("scalanative_setupCurrentThreadInfo")
     def setupCurrentThreadInfo(

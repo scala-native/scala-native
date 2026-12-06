@@ -24,6 +24,10 @@
 #     sn break Foo.bar      breakpoint on a method by its Scala name
 #     sn catch [Class]      stop when an exception is thrown
 #     sn print a.b(2).c     follow fields and elements as written in Scala
+#     sn threads            Java threads: state, what each waits for, deadlocks
+#     sn monitors           who waits for which monitor, and who holds it
+#     sn gc                 heap and threads as the garbage collector sees them
+#     sn obj <address>      class, size, monitor and fields of an object
 #     sn help               the full list
 
 import logging
@@ -706,10 +710,10 @@ class Runtime(object):
         self.header_size = header.GetByteSize() if header else self.ptr_size
 
         self.class_layout = layout = Layout()
-        layout.name = layout.lineage = layout.superclass_count = None
+        layout.name = layout.lineage = layout.superclass_count = layout.size = None
         self._offsets(class_type, layout, {
             'name': 'name', 'className': 'name', 'lineage': 'lineage',
-            'superclassCount': 'superclass_count'})
+            'superclassCount': 'superclass_count', 'size': 'size'})
 
         self.string_layout = layout = Layout()
         layout.value = layout.offset = layout.count = None
@@ -1037,6 +1041,15 @@ class ThrowableHandler(ObjectHandler):
         if not message:
             return obj.info.name
         return '%s: %s' % (obj.info.name, obj.rt.read_string(message) or '')
+
+
+class ThreadHandler(ObjectHandler):
+    requires = (('name',), ('tid',))
+
+    def summary(self, obj, depth):
+        name = obj.ptr('name')
+        return 'Thread(%s, #%s)' % (
+            quote_string(obj.rt.read_string(name) or '') if name else 'null', obj.int('tid'))
 
 
 class EnumHandler(ObjectHandler):
@@ -1471,6 +1484,7 @@ _HANDLERS = {
     'java.lang.Class': ClassHandler(),
     'java.lang.Throwable': ThrowableHandler(),
     'java.lang.Enum': EnumHandler(),
+    'java.lang.Thread': ThreadHandler(),
     'scala.runtime.BoxedUnit': UnitHandler(),
     'scala.Some': OptionHandler(),
     'scala.None$': OptionHandler(),
@@ -1671,6 +1685,8 @@ MAX_ARGUMENT_LENGTH = 48
 _RUNTIME_FRAME_PREFIXES = (
     'scala.scalanative.runtime.',
     'scala.runtime.',
+    # How threads park, sleep and start on each platform
+    'java.lang.impl.',
 )
 
 
@@ -2273,6 +2289,496 @@ register_command(cmd_catch, 'catch')
 register_command(cmd_print, 'print', 'p')
 register_command(cmd_demangle, 'demangle')
 register_command(cmd_step_avoid, 'step-avoid')
+
+
+# ----- Threads -----
+
+REGISTRY_MODULE = 'scala.scalanative.runtime.NativeThread$Registry$'
+MAIN_THREAD_MODULE = 'java.lang.Thread$MainThread$'
+NATIVE_THREAD_STATE = 'scala$scalanative$runtime$NativeThread$$_state'
+
+_WAITING_STATES = ('Waiting', 'WaitingWithTimeout', 'WaitingOnMonitorEnter',
+                   'ParkedWaiting', 'ParkedWaitingTimed')
+
+# NativeThread.State -> java.lang.Thread.State, and what the thread is doing
+_THREAD_STATES = {
+    'New': ('NEW', None),
+    'Running': ('RUNNABLE', None),
+    'Waiting': ('WAITING', 'in Object.wait'),
+    'WaitingWithTimeout': ('TIMED_WAITING', 'in Object.wait'),
+    'WaitingOnMonitorEnter': ('BLOCKED', 'on a monitor'),
+    'ParkedWaiting': ('WAITING', 'parked'),
+    'ParkedWaitingTimed': ('TIMED_WAITING', 'parked or sleeping'),
+    'Terminated': ('TERMINATED', None),
+}
+
+
+def module_instance(rt, name):
+    '''The instance of a Scala `object`, None when it is not initialized.'''
+    prefix = '_SM' + mangle_ident(name)
+    slot = find_symbol_address(rt.target, prefix + 'G4slot')
+    if slot is not None:
+        instance = rt.read_ptr(slot)
+        # Tagged while the object is being initialized
+        if instance and not instance & 1:
+            return rt.object(instance)
+        return None
+    # An object without state is a constant
+    instance = find_symbol_address(rt.target, prefix + 'G8instance')
+    return rt.object(instance) if instance else None
+
+
+def identity(obj):
+    '''An object as `Class@address`, without its contents.'''
+    return '%s@0x%x' % (obj.info.name, obj.addr)
+
+
+class JavaThread(object):
+    '''A platform thread of the program, as the Java API sees it.'''
+
+    def __init__(self, rt, thread, native):
+        self.rt = rt
+        self.thread = thread
+        self.native = native
+        name = thread.ptr('name')
+        self.name = (rt.read_string(name) if name else None) or '?'
+        self.id = thread.int('tid')
+        context = thread.obj('platformCtx')
+        self.daemon = bool(context.int('daemon')) if context is not None else False
+        self.os_id = 0
+        self.runtime_state = None
+        if native is not None:
+            self.os_id = native.int('osThreadId') or 0
+            state = native.field(NATIVE_THREAD_STATE)
+            if state is not None:
+                state_obj = rt.object(rt.read_ptr(native.addr + state.offset) or 0)
+                if state_obj is not None:
+                    # scala.scalanative.runtime.NativeThread$State$Running$
+                    self.runtime_state = state_obj.info.name.rstrip('$').rsplit('$', 1)[-1]
+        self.state, self.activity = _THREAD_STATES.get(self.runtime_state, ('UNKNOWN', None))
+        self.lldb_thread = None
+        if self.os_id:
+            candidate = rt.process.GetThreadByID(self.os_id)
+            if candidate.IsValid():
+                self.lldb_thread = candidate
+        self._waits_for = False
+
+    def waits_for(self):
+        '''What the thread waits for, as (object, monitor, owner); each may be None.
+
+        The object is the one whose monitor the thread wants to enter or
+        waits on, or the blocker it parked for; the owner is the Java thread
+        object that holds that monitor.
+        '''
+        if self._waits_for is False:
+            self._waits_for = self._find_waits_for()
+        return self._waits_for
+
+    def _find_waits_for(self):
+        rt = self.rt
+        if self.runtime_state not in _WAITING_STATES:
+            return None, None, None
+        in_wait, obj, monitor = (monitor_frames(rt, self.lldb_thread)
+                                 if self.lldb_thread else (False, None, None))
+        if self.runtime_state == 'WaitingOnMonitorEnter':
+            owner = None
+            if obj is not None:
+                owner, inflated = lock_state(rt, obj)
+                monitor = inflated or monitor
+            if monitor is not None and owner is None:
+                owner = monitor.obj('ownerThread')
+            return obj, monitor, owner
+        if in_wait:
+            # Object.wait parks the thread; it has released the monitor
+            self.activity = 'in Object.wait'
+            return obj, monitor, None
+        self.activity = 'parked or sleeping' if 'Timed' in self.runtime_state else 'parked'
+        return self.thread.obj('parkBlocker'), None, None
+
+    def header(self):
+        self.waits_for()  # settles what the thread is doing
+        text = '"%s" #%s' % (self.name, self.id)
+        if self.daemon:
+            text += ' daemon'
+        text += ' %s' % self.state
+        if self.activity:
+            text += ' (%s)' % self.activity
+        if self.lldb_thread is not None:
+            text += ', thread #%d' % self.lldb_thread.GetIndexID()
+        elif self.os_id:
+            text += ', os thread %d' % self.os_id
+        return text
+
+    def in_object_wait(self):
+        self.waits_for()
+        return self.activity == 'in Object.wait'
+
+    def waiting_line(self, threads_by_addr):
+        obj, monitor, owner = self.waits_for()
+        if obj is None and monitor is None:
+            return None
+        if self.runtime_state == 'WaitingOnMonitorEnter':
+            text = 'waiting to lock %s' % (identity(obj) if obj else 'a monitor')
+            if owner is not None:
+                holder = threads_by_addr.get(owner.addr)
+                text += ', held by "%s"' % (holder.name if holder else identity(owner))
+            return text
+        if self.in_object_wait():
+            return 'waiting on %s' % (identity(obj) if obj else identity(monitor))
+        return 'parking to wait for %s' % identity(obj)
+
+
+def lock_state(rt, obj):
+    '''Who holds the monitor of an object, as (thin lock owner, inflated monitor).'''
+    header = rt.find_type(OBJECT_HEADER)
+    if header is None or header.GetByteSize() < 2 * rt.ptr_size:
+        return None, None  # no lock word without multithreading
+    word = rt.read_ptr(obj.addr + rt.ptr_size)
+    if not word:
+        return None, None
+    if word & 1:
+        return None, rt.object(word & ~1)
+    # A thin lock keeps the address of the owning java.lang.Thread
+    if rt.ptr_size == 8:
+        return rt.object(word >> 8), None
+    return None, None
+
+
+def monitor_frames(rt, thread):
+    '''What the stack of a thread tells about the monitor it is entering or
+    waiting on: whether it is in Object.wait, the object, and its monitor.'''
+    obj = monitor = None
+    for index in range(min(thread.GetNumFrames(), 48)):
+        frame = thread.GetFrameAtIndex(index)
+        demangled = demangle(frame_symbol_name(frame) or '')
+        if demangled is None or demangled.owner is None:
+            continue
+        owner = demangled.owner
+        if owner == 'java.lang.Object' and demangled.name == 'wait':
+            candidate = rt.object(object_address(frame.FindVariable('this')))
+            return True, candidate or obj, monitor
+        if owner == 'scala.scalanative.runtime.monitor.ObjectMonitor' and monitor is None:
+            this = frame.FindVariable('this')
+            if this.IsValid():
+                monitor = rt.object(object_address(this))
+        elif owner.startswith('scala.scalanative.runtime.monitor.BasicMonitor') and obj is None:
+            # The monitor of an object is the address of its lock word
+            arguments = frame.GetVariables(True, False, False, True)
+            for i in range(arguments.GetSize()):
+                value = arguments.GetValueAtIndex(i).GetValueAsUnsigned(0)
+                if value and value % rt.ptr_size == 0:
+                    candidate = rt.object(value - rt.ptr_size)
+                    if candidate is not None:
+                        obj = candidate
+                        break
+        elif not _is_runtime_owner(owner) and (obj is not None or monitor is not None):
+            break
+    return False, obj, monitor
+
+
+def java_threads(rt):
+    '''The platform threads of the program: the main one, then by identifier.'''
+    threads = []
+    seen = set()
+
+    def add(native):
+        if native is None or native.addr in seen:
+            return
+        seen.add(native.addr)
+        thread = native.obj('thread')
+        if thread is not None:
+            threads.append(JavaThread(rt, thread, native))
+
+    main = module_instance(rt, MAIN_THREAD_MODULE)
+    if main is not None:
+        context = main.obj('platformCtx')
+        native = context.obj('nativeThread') if context is not None else None
+        if native is not None:
+            add(native)
+        else:
+            threads.append(JavaThread(rt, main, None))
+    registry = module_instance(rt, REGISTRY_MODULE)
+    alive = registry.obj('_aliveThreads') if registry is not None else None
+    if alive is not None:
+        others = []
+        for _, value in _HANDLERS['java.util.concurrent.ConcurrentHashMap'].entries(alive):
+            others.append(rt.object(rt.read_ptr(value.addr) or 0))
+        count = len(threads)
+        for native in others:
+            add(native)
+        threads[count:] = sorted(threads[count:], key=lambda t: t.id or 0)
+    return threads
+
+
+def find_deadlocks(threads):
+    '''Cycles of threads that each wait for a monitor held by the next one.'''
+    by_addr = dict((t.thread.addr, t) for t in threads)
+    waits = {}
+    for thread in threads:
+        if thread.runtime_state == 'WaitingOnMonitorEnter':
+            owner = thread.waits_for()[2]
+            if owner is not None and owner.addr in by_addr:
+                waits[thread.thread.addr] = owner.addr
+    cycles = []
+    reported = set()
+    for start in waits:
+        path = []
+        current = start
+        while current in waits and current not in path:
+            path.append(current)
+            current = waits[current]
+        if current in path:
+            cycle = path[path.index(current):]
+            key = frozenset(cycle)
+            if key not in reported:
+                reported.add(key)
+                cycles.append([by_addr[addr] for addr in cycle])
+    return cycles
+
+
+def _append_deadlocks(result, threads):
+    for cycle in find_deadlocks(threads):
+        result.AppendMessage('')
+        result.AppendMessage('Found a deadlock:')
+        by_addr = dict((t.thread.addr, t) for t in threads)
+        for thread in cycle:
+            result.AppendMessage('  "%s" is %s' % (thread.name, thread.waiting_line(by_addr)))
+
+
+def cmd_threads(debugger, args, exe_ctx, result):
+    '''sn threads [-b] [-f]
+    The Java threads of the program: name, identifier, state, what each one
+    waits for and who holds it, and deadlocks. -b: with backtraces, as
+    jstack prints them; -f: backtraces with the frames of the runtime.'''
+    rt = _runtime(exe_ctx)
+    backtraces = full = False
+    for arg in args.split():
+        if arg in ('-b', '--backtrace'):
+            backtraces = True
+        elif arg in ('-f', '--full'):
+            backtraces = full = True
+        else:
+            raise CommandError('unknown argument: %s' % arg)
+    threads = java_threads(rt)
+    if not threads:
+        raise CommandError('no Java thread found, has the program started?')
+    by_addr = dict((t.thread.addr, t) for t in threads)
+    known = set()
+    for thread in threads:
+        result.AppendMessage(thread.header())
+        waiting = thread.waiting_line(by_addr)
+        if waiting:
+            result.AppendMessage('    - ' + waiting)
+        native = thread.lldb_thread
+        if native is None:
+            continue
+        known.add(native.GetThreadID())
+        if backtraces:
+            for frame in native:
+                if full or not is_runtime_frame(frame):
+                    result.AppendMessage('    ' + describe_frame(frame))
+            result.AppendMessage('')
+        else:
+            for frame in native:
+                if not is_runtime_frame(frame) and demangle(frame_symbol_name(frame) or ''):
+                    result.AppendMessage('    at ' + describe_frame(frame).split(': ', 1)[1])
+                    break
+    others = [t for t in rt.process if t.GetThreadID() not in known]
+    if others:
+        result.AppendMessage('')
+        result.AppendMessage('Threads not started by the program:')
+        for thread in others:
+            result.AppendMessage('  ' + describe_thread(thread))
+    _append_deadlocks(result, threads)
+
+
+def cmd_monitors(debugger, args, exe_ctx, result):
+    '''sn monitors
+    The threads that wait to enter a monitor or wait on one, the object it
+    belongs to and the thread that holds it, and deadlocks.'''
+    rt = _runtime(exe_ctx)
+    threads = java_threads(rt)
+    by_addr = dict((t.thread.addr, t) for t in threads)
+    found = False
+    for thread in threads:
+        if thread.runtime_state != 'WaitingOnMonitorEnter' and not thread.in_object_wait():
+            continue
+        found = True
+        waiting = thread.waiting_line(by_addr) or 'waiting for a monitor that could not be found'
+        result.AppendMessage('"%s" #%s is %s' % (thread.name, thread.id, waiting))
+    if not found:
+        result.AppendMessage('No thread waits for a monitor.')
+    _append_deadlocks(result, threads)
+
+
+# ----- GC -----
+
+def _global_variable(target, name):
+    value = target.FindFirstGlobalVariable(name)
+    return value if value.IsValid() else None
+
+
+def _member(value, *path):
+    for name in path:
+        if value is None or not value.IsValid():
+            return None
+        value = value.GetChildMemberWithName(name)
+    return value if value is not None and value.IsValid() else None
+
+
+def _unsigned(value, default=0):
+    return value.GetValueAsUnsigned(default) if value is not None else default
+
+
+def mutator_threads(rt):
+    '''The threads registered with the garbage collector, None when unknown.'''
+    head = _global_variable(rt.target, 'mutatorThreads')
+    if head is None:
+        return None
+    mutators = []
+    node = head
+    while node is not None and node.GetValueAsUnsigned(0) and len(mutators) < 4096:
+        mutator = _member(node, 'value')
+        if mutator is None or not mutator.GetValueAsUnsigned(0):
+            break
+        mutators.append(mutator)
+        node = _member(node, 'next')
+    return mutators
+
+
+def cmd_gc(debugger, args, exe_ctx, result):
+    '''sn gc
+    State of the garbage collector: the heap, whether a collection is
+    stopping the threads, and for each thread whether it runs Scala code
+    and has reached a safepoint.'''
+    rt = _runtime(exe_ctx)
+    target = rt.target
+    mutators = mutator_threads(rt)
+    if mutators is None:
+        raise CommandError(
+            'no garbage collector state found: it is only known for Immix and Commix '
+            'built with debug metadata')
+    heap = _global_variable(target, 'heap')
+    if heap is not None:
+        start = _unsigned(_member(heap, 'heapStart'))
+        size = _unsigned(_member(heap, 'heapSize'))
+        limit = _unsigned(_member(heap, 'maxHeapSize'))
+        line = 'Heap: %.1f MB' % (size / 1048576.0)
+        if limit:
+            line += ' of at most %.1f MB' % (limit / 1048576.0)
+        if start:
+            line += ', at 0x%x' % start
+        result.AppendMessage(line)
+    stop = _global_variable(target, 'Synchronizer_stopThreads')
+    stopping = bool(_unsigned(stop)) if stop is not None else False
+    result.AppendMessage('Collection in progress: %s' % (
+        'yes, threads are being stopped' if stopping else 'no'))
+
+    stacks = []
+    for thread in rt.process:
+        frame = thread.GetFrameAtIndex(0)
+        stacks.append((frame.GetSP() if frame.IsValid() else 0, thread))
+    java_by_os_id = dict((t.os_id, t) for t in java_threads(rt) if t.os_id)
+
+    result.AppendMessage('Threads known to the collector: %d' % len(mutators))
+    stuck = 0
+    for mutator in mutators:
+        managed = _unsigned(_member(mutator, 'state')) == 0
+        waiting = bool(_unsigned(_member(mutator, 'isWaiting')))
+        info = _member(mutator, 'threadInfo')
+        low = _unsigned(_member(info, 'stackBottom'))
+        high = _unsigned(_member(info, 'stackTop'))
+        if low > high:
+            low, high = high, low
+        owner = None
+        for sp, thread in stacks:
+            if low and low <= sp <= high:
+                owner = thread
+                break
+        if owner is None:
+            name = 'thread with stack 0x%x-0x%x' % (low, high)
+        else:
+            java = java_by_os_id.get(owner.GetThreadID())
+            name = '"%s", thread #%d' % (java.name, owner.GetIndexID()) if java \
+                else 'thread #%d' % owner.GetIndexID()
+        state = 'runs Scala code' if managed else 'in native code or blocked'
+        at_safepoint = waiting or not managed
+        line = '  %s: %s' % (name, state)
+        if stopping:
+            line += ', at a safepoint' if at_safepoint else ', NOT at a safepoint'
+            stuck += 0 if at_safepoint else 1
+        result.AppendMessage(line)
+    if stopping and stuck:
+        result.AppendMessage(
+            '%d thread%s the collection waits for: a loop without a call or an allocation, '
+            'or native code called without @blocking' % (stuck, '' if stuck == 1 else 's'))
+
+
+# ----- Objects -----
+
+def cmd_obj(debugger, args, exe_ctx, result):
+    '''sn obj <address or path>
+    Describes an object: its class and superclasses, its size, who holds
+    its monitor and its fields. Takes an address, as shown for a reference,
+    or a path as `sn print` does.'''
+    rt = _runtime(exe_ctx)
+    spec = args.strip()
+    if not spec:
+        raise CommandError('usage: sn obj <address or path>')
+    try:
+        addr = int(spec, 16) if spec.lower().startswith('0x') else None
+    except ValueError:
+        addr = None
+    if addr is None:
+        frame = exe_ctx.GetFrame()
+        if not frame.IsValid():
+            raise CommandError('no frame selected')
+        addr = object_address(evaluate_path(frame, spec))
+    if not addr:
+        raise CommandError('%s is null' % spec)
+    obj = rt.object(addr)
+    if obj is None:
+        raise CommandError('there is no object at 0x%x' % addr)
+    info = obj.info
+    result.AppendMessage('0x%x: %s' % (addr, rt.summary(addr)))
+    lineage = [rt.class_name(parent) or '?' for parent in reversed(rt.superclasses(info.rtti))]
+    line = 'class %s' % info.name
+    if lineage:
+        line += ' extends ' + ' extends '.join(lineage)
+    result.AppendMessage(line)
+    array = rt.array(obj)
+    if array is not None:
+        size = rt.array_layout.size + array.length * array.stride
+        result.AppendMessage('size: %d bytes, %d elements' % (size, array.length))
+    else:
+        size_offset = getattr(rt.class_layout, 'size', None)
+        size = rt.read_int(info.rtti + size_offset, 4) if size_offset is not None else None
+        if size:
+            result.AppendMessage('size: %d bytes' % size)
+    thin_owner, monitor = lock_state(rt, obj)
+    owner = thin_owner or (monitor.obj('ownerThread') if monitor is not None else None)
+    if owner is not None:
+        name = owner.ptr('name')
+        result.AppendMessage('monitor: held by "%s"%s' % (
+            rt.read_string(name) if name else '?',
+            '' if monitor is None else ', inflated at 0x%x' % monitor.addr))
+    elif monitor is not None:
+        result.AppendMessage('monitor: not held, inflated at 0x%x' % monitor.addr)
+    slots = info.handler.children(obj)
+    if array is None and info.handler is not _DEFAULT_HANDLER:
+        # The fields themselves, not the elements the summary shows
+        slots = _DEFAULT_HANDLER.children(obj)
+    for slot in slots[:64]:
+        if slot.type is not None:
+            result.AppendMessage('  %s = %s' % (slot.name, rt.slot_summary(slot.addr, slot.type, 1)))
+    if len(slots) > 64:
+        result.AppendMessage('  ... %d more' % (len(slots) - 64))
+
+
+register_command(cmd_threads, 'threads')
+register_command(cmd_monitors, 'monitors')
+register_command(cmd_gc, 'gc')
+register_command(cmd_obj, 'obj')
 
 
 def initialize_category(debugger):
