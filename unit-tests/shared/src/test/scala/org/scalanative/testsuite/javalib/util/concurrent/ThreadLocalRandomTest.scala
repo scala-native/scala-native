@@ -347,6 +347,38 @@ class ThreadLocalRandomTest extends JSR166Test {
     }
   }
 
+  /** Invoking sized ints, longs, and doubles with negative sizes throws
+   *  IllegalArgumentException
+   */
+  @Test def testBadStreamSize(): Unit = {
+    val r = ThreadLocalRandom.current()
+    assertEachThrows(
+      classOf[IllegalArgumentException],
+      () => r.ints(-1L),
+      () => r.ints(-1L, 2, 3),
+      () => r.longs(-1L),
+      () => r.longs(-1L, -1L, 1L),
+      () => r.doubles(-1L),
+      () => r.doubles(-1L, 0.5, 0.6)
+    )
+  }
+
+  /** Invoking bounded ints, longs, and doubles with illegal bounds throws
+   *  IllegalArgumentException
+   */
+  @Test def testBadStreamBounds(): Unit = {
+    val r = ThreadLocalRandom.current()
+    assertEachThrows(
+      classOf[IllegalArgumentException],
+      () => r.ints(2, 1),
+      () => r.ints(10L, 42, 42),
+      () => r.longs(-1L, -1L),
+      () => r.longs(10L, 1L, -2L),
+      () => r.doubles(0.0, 0.0),
+      () => r.doubles(10L, 0.5, 0.4)
+    )
+  }
+
   /** Different threads produce different pseudo-random sequences
    */
   @Test def testDifferentSequences()
