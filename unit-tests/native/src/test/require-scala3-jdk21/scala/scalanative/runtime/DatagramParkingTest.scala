@@ -63,7 +63,8 @@ class DatagramParkingTest {
         Thread.ofVirtual().start { () =>
           try {
             parked.countDown()
-            if (ch.receive(ByteBuffer.allocate(4)) != null) got.incrementAndGet()
+            if (ch.receive(ByteBuffer.allocate(4)) != null)
+              got.incrementAndGet()
           } catch { case t: java.lang.Throwable => failures.add(t) }
           finally done.countDown()
         }
