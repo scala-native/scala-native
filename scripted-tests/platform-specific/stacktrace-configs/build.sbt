@@ -44,7 +44,12 @@ runStackTraceTest := {
   log.info(s"  sourceLevelDebugging: ${config.sourceLevelDebuggingConfig}")
 
   val bin = (Compile / nativeLink).value
-  val result = Process(nativeExecutable(bin).getAbsolutePath).!
+  // Release-size Windows binaries have no symbol table
+  val names =
+    if (isWindows && config.mode == Mode.releaseSize) "module-offsets"
+    else "symbols"
+  val result =
+    Process(nativeExecutable(bin).getAbsolutePath, None, "FRAME_NAMES" -> names).!
 
   if (result != 0) {
     throw new RuntimeException(

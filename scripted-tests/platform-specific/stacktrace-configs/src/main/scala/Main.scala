@@ -52,6 +52,7 @@ object Main {
   @noinline def verifyStackTrace(): Unit = {
     val error = new Error("test")
     val stacktrace = error.getStackTrace()
+    if (moduleOffsetsOnly) return checkModuleOffsets(stacktrace)
 
     // Filter to only our Scala test methods (Main$ or Main.)
     val ourMethods = stacktrace.filter(_.getClassName.startsWith("Main"))
@@ -109,6 +110,7 @@ object Main {
     } catch {
       case e: RuntimeException =>
         val stacktrace = e.getStackTrace()
+        if (moduleOffsetsOnly) return checkModuleOffsets(stacktrace)
 
         // Filter to our Scala methods
         val ourMethods = stacktrace.filter(_.getClassName.startsWith("Main"))
@@ -142,6 +144,22 @@ object Main {
 
         println("Exception stack trace test passed!")
     }
+  }
+
+  // Release-size Windows binaries have no symbol table
+  def moduleOffsetsOnly: Boolean =
+    System.getenv("FRAME_NAMES") == "module-offsets"
+
+  def checkModuleOffsets(stacktrace: Array[StackTraceElement]): Unit = {
+    val names = stacktrace.map(e => s"${e.getClassName}.${e.getMethodName}")
+    println(s"Captured ${names.length} frames:")
+    names.foreach(n => println(s"  $n"))
+    assert(
+      names.count(_.matches("""<none>\.[^.]+\+0x[0-9a-f]+""")) >= 2,
+      s"Expected <module>+0x<rva> frames, got:\n${names.mkString("\n")}"
+    )
+    assert(!names.exists(_.startsWith("Main")), "Expected no Main frames")
+    println("Module offset stack trace test passed!")
   }
 
   @noinline def throwingMethod(): Unit = {
