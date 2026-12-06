@@ -29,12 +29,9 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
 
   protected def tryPoll(op: String): Unit
 
-  protected[net] var fd = new FileDescriptor
-  protected[net] var localport = 0
+  fd = new FileDescriptor
   protected[net] var address: InetAddress = _
   protected[net] var port = 0
-
-  protected[net] var socket: DatagramSocket = _
 
   @volatile private var useIPv4Only = SocketHelpers.getUseIPv4Stack()
   private var multicastInterface: NetworkInterface = null
@@ -49,12 +46,6 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
   private val memberships = new java.util.HashSet[(List[Byte], Int)]()
 
   override def getFileDescriptor(): FileDescriptor = fd
-
-  override def setDatagramSocket(socket: DatagramSocket): Unit =
-    this.socket = socket
-
-  override def getDatagramSocket(): DatagramSocket =
-    socket
 
   protected final var isClosed: Boolean =
     fd == InvalidSocketDescriptor
@@ -117,7 +108,7 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
       throwCannotBind(addr)
     }
 
-    this.localport = fetchLocalPort(posix.sys.socket.AF_INET).getOrElse {
+    this.localPort = fetchLocalPort(posix.sys.socket.AF_INET).getOrElse {
       throwCannotBind(addr)
     }
   }
@@ -139,7 +130,7 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
       throwCannotBind(addr)
     }
 
-    this.localport = fetchLocalPort(sa6.sin6_family.toInt).getOrElse {
+    this.localPort = fetchLocalPort(sa6.sin6_family.toInt).getOrElse {
       throwCannotBind(addr)
     }
   }
@@ -342,16 +333,6 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
     throwIfClosed("receive")
     recvfrom(p, 0, "receive")
   }
-
-  override def setTTL(ttl: Byte): Unit =
-    throw new UnsupportedOperationException(
-      "Deprecated method setTTL. Use setTimeToLive instead"
-    )
-
-  override def getTTL(): Byte =
-    throw new UnsupportedOperationException(
-      "Deprecated method getTTL. Use getTimeToLive instead"
-    )
 
   override def setTimeToLive(ttl: Int): Unit = memberships.synchronized {
     throwIfClosed("setTimeToLive")
@@ -921,7 +902,13 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
     }
   }
 
-  override def dataAvailable(): Int = {
+  override def peek(i: InetAddress): Int = {
+    val p = new DatagramPacket(new Array[Byte](1), 1)
+    peekData(p)
+    p.getPort()
+  }
+
+  private[net] def dataAvailable(): Int = {
     if (isClosed) {
       throw new SocketException("Socket closed")
     } else {
@@ -951,10 +938,7 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
 private[net] object AbstractPlainDatagramSocketImpl {
   final val InvalidSocketDescriptor = new FileDescriptor()
 
-  def apply(): AbstractPlainDatagramSocketImpl = {
-    if (isWindows)
-      new WindowsPlainDatagramSocketImpl()
-    else
-      new UnixPlainDatagramSocketImpl()
-  }
+  /** The legacy impl; the default only on Windows. */
+  def apply(): AbstractPlainDatagramSocketImpl =
+    new WindowsPlainDatagramSocketImpl()
 }
