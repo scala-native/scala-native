@@ -155,11 +155,25 @@ private[process] object PipeIO {
     }
   }
 
+  /* On POSIX the parent's pipe ends are non-blocking and owned by the
+   * UnixPipe*Stream classes, which wait for readiness (see there). Windows
+   * keeps blocking handles behind the File*Stream classes.
+   */
   implicit val InputPipeIO: PipeIO[Stream] =
-    new PipeIO(NullInput, fd => new StreamImpl(new FileInputStream(fd)))
+    new PipeIO(
+      NullInput,
+      fd =>
+        if (isWindows) new StreamImpl(new FileInputStream(fd))
+        else new UnixPipeInputStream(fd.fd)
+    )
 
   implicit val OutputPipeIO: PipeIO[OutputStream] =
-    new PipeIO(NullOutput, fd => new FileOutputStream(fd))
+    new PipeIO(
+      NullOutput,
+      fd =>
+        if (isWindows) new FileOutputStream(fd)
+        else new UnixPipeOutputStream(fd.fd)
+    )
 
   private object NullInput extends Stream {
     override def available(): Int = 0
