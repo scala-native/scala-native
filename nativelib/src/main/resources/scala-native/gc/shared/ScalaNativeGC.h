@@ -60,6 +60,31 @@ size_t scalanative_GC_stats_collection_total();
 // The total (accumulated) elapsed time in nanos of GC runs
 size_t scalanative_GC_stats_collection_duration_total();
 
+// Allocated bytes include header and alignment, collected or not.
+// Calling thread's handle, valid until it ends
+void *scalanative_GC_get_current_thread_handle();
+uint64_t scalanative_GC_get_current_thread_allocated_bytes();
+// -1 if the thread ended; approximate while it runs. May block on a collection.
+int64_t scalanative_GC_get_thread_allocated_bytes(void *threadHandle);
+// Including ended threads. May block on a collection.
+uint64_t scalanative_GC_get_total_allocated_bytes();
+
+// Logs once if the metrics were disabled in the build
+void scalanative_GC_warn_metrics_disabled(void);
+
+// Memory pools of the heap, see shared/MemoryPools.h. None without metrics.
+typedef enum scalanative_GC_MemoryPoolUsage {
+    GC_MemoryPoolUsage_Current = 0,
+    GC_MemoryPoolUsage_Peak = 1,
+    GC_MemoryPoolUsage_AfterCollection = 2
+} GC_MemoryPoolUsage;
+int scalanative_GC_memory_pool_count();
+const char *scalanative_GC_memory_pool_name(int pool);
+// Writes init, used, committed and max bytes; false if unknown
+bool scalanative_GC_memory_pool_usage(int pool, int kind, int64_t *usage);
+// Resets the peak usage to the current usage
+void scalanative_GC_memory_pool_reset_peak(int pool);
+
 // Functions used to create a new thread supporting multithreading support in
 // the garbage collector. Would execute a proxy startup routine to register
 // newly created thread upon startup and unregister it from the GC upon

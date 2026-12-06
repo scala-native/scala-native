@@ -231,6 +231,19 @@ Supported by: Immix, Commix
 
 Default: false
 
+#### `metricsEnabled`
+
+Counts the bytes allocated by each thread (`com.sun.management.ThreadMXBean`)
+and the memory pools (`ManagementFactory.getMemoryPoolMXBeans`). When disabled,
+allocated bytes are `-1`, there are no pools, and the first read logs a
+warning. Collection counts and times are always available.
+
+Environment variable: none, it cannot be changed when the program starts
+
+Supported by: Immix, Commix, Boehm, None
+
+Default: true
+
 #### `trapBasedYieldPoints`
 
 How threads are stopped for a collection. With traps a thread reads a
