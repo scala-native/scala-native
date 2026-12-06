@@ -260,7 +260,8 @@ object Net {
   }
 
   /** Encodes `isa` into `sa` (`SockaddrSize` bytes); returns its length. An
-   *  IPv4 address on an IPv6 socket becomes an IPv4-mapped address.
+   *  IPv4 address on an IPv6 socket becomes an IPv4-mapped address, except the
+   *  wildcard, which becomes the IPv6 wildcard.
    */
   def encode(isa: InetSocketAddress, ipv6: Boolean, sa: Ptr[Byte]): Int = {
     memset(sa, 0, SockaddrSize.toUSize)
@@ -279,7 +280,9 @@ object Net {
     } else {
       setFamily(sa, socket.AF_INET6, 28)
       // sin6_flowinfo (4..7) stays 0; sin6_addr is at 8, sin6_scope_id at 24.
-      if (raw.length == 4) {
+      // The IPv4 wildcard is the IPv6 one: mapped, it would bind IPv4 only.
+      if (raw.length == 4 && ia.isAnyLocalAddress()) ()
+      else if (raw.length == 4) {
         sa(18) = 0xff.toByte
         sa(19) = 0xff.toByte
         var i = 0
