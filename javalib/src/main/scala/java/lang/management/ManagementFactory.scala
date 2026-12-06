@@ -79,4 +79,35 @@ object ManagementFactory {
   def getMemoryPoolMXBeans(): java.util.List[MemoryPoolMXBean] =
     MemoryPoolMXBean.all
 
+  /** Returns the beans of a management interface.
+   *
+   *  @example
+   *    {{{
+   *  val zones = ManagementFactory.getPlatformMXBeans(classOf[BufferPoolMXBean])
+   *  println(s"zone bytes: $${zones.get(0).getMemoryUsed()}")
+   *    }}}
+   */
+  def getPlatformMXBeans[T](mxbeanInterface: Class[T]): java.util.List[T] = {
+    def one(bean: AnyRef) = java.util.Collections.singletonList(bean)
+    val beans: java.util.List[_] = mxbeanInterface match {
+      case c if c == classOf[BufferPoolMXBean]       => BufferPoolMXBean.all
+      case c if c == classOf[MemoryPoolMXBean]       => getMemoryPoolMXBeans()
+      case c if c == classOf[GarbageCollectorMXBean] =>
+        getGarbageCollectorMXBeans()
+      case c if c == classOf[MemoryManagerMXBean] => getMemoryManagerMXBeans()
+      case c if c == classOf[MemoryMXBean]        => one(MemoryBean)
+      case c
+          if c == classOf[ThreadMXBean] ||
+            c == classOf[com.sun.management.ThreadMXBean] =>
+        one(ThreadBean)
+      case c if c == classOf[OperatingSystemMXBean] => one(OperatingSystemBean)
+      case c if c == classOf[RuntimeMXBean]         => one(RuntimeBean)
+      case _                                        =>
+        throw new IllegalArgumentException(
+          s"${mxbeanInterface.getName()} is not a platform management interface"
+        )
+    }
+    beans.asInstanceOf[java.util.List[T]]
+  }
+
 }
