@@ -13,13 +13,14 @@ atomic_uint_least64_t MemoryPools_liveSmallLines = 0;
 atomic_uint_least64_t MemoryPools_liveLargeBytes = 0;
 atomic_uint_least64_t MemoryPools_largeAllocatedBytes = 0;
 
-// Heap state at the last collection, double-buffered for readers
+// Heap state at the last collection, double-buffered for readers. A
+// collection writes the slot of the next sequence number, then publishes it.
 typedef struct {
     uint64_t live[MEMORY_POOLS_MAX];
     uint64_t allocated[MEMORY_POOLS_MAX];
 } Snapshot;
 static Snapshot snapshots[2];
-static atomic_int published = 0;
+static atomic_uint_least64_t published = 0;
 static uint64_t startAllocated[MEMORY_POOLS_MAX];
 
 int MemoryPools_count(void) { return 2; }
@@ -29,11 +30,13 @@ const char *MemoryPools_name(int pool) {
                                     : "Large Object Space";
 }
 
-// Allocated bytes of each pool, with the list lock held or the world stopped
+// Allocated bytes of each pool, with the list lock held or the world stopped.
+// Approximate while threads allocate: the total is read first, so a large
+// object allocated in between is not counted in the small object space.
 static void allocatedBytes(uint64_t *allocated) {
+    uint64_t total = MutatorThreads_allocatedBytes();
     uint64_t large = atomic_load_explicit(&MemoryPools_largeAllocatedBytes,
                                           memory_order_relaxed);
-    uint64_t total = MutatorThreads_allocatedBytes();
     allocated[SmallObjectSpace] = total > large ? total - large : 0;
     allocated[LargeObjectSpace] = large;
 }
@@ -45,8 +48,8 @@ void MemoryPools_startCollection(void) {
 }
 
 void MemoryPools_endCollection(void) {
-    int next = 1 - atomic_load_explicit(&published, memory_order_relaxed);
-    Snapshot *s = &snapshots[next];
+    uint64_t next = atomic_load_explicit(&published, memory_order_relaxed) + 1;
+    Snapshot *s = &snapshots[next & 1];
     s->live[SmallObjectSpace] =
         atomic_load_explicit(&MemoryPools_liveSmallLines,
                              memory_order_relaxed) *
@@ -97,14 +100,21 @@ static void committedBytes(PoolUsage *usage) {
     usage[LargeObjectSpace].committed = largeBlocks * BLOCK_TOTAL_SIZE;
 }
 
-static Snapshot *lastCollection(void) {
-    return &snapshots[atomic_load_explicit(&published, memory_order_acquire)];
+// Copies the last snapshot, again if a collection reused its slot meanwhile
+static void lastCollection(Snapshot *copy) {
+    uint64_t seq;
+    do {
+        seq = atomic_load_explicit(&published, memory_order_acquire);
+        *copy = snapshots[seq & 1];
+        atomic_thread_fence(memory_order_acquire);
+    } while (atomic_load_explicit(&published, memory_order_relaxed) - seq > 1);
 }
 
 void MemoryPools_collectionUsage(PoolUsage *usage) {
-    Snapshot *s = lastCollection();
+    Snapshot s;
+    lastCollection(&s);
     for (int i = 0; i < MEMORY_POOLS_MAX; i++)
-        usage[i].used = s->live[i];
+        usage[i].used = s.live[i];
     committedBytes(usage);
 }
 
@@ -115,11 +125,12 @@ void MemoryPools_measure(PoolUsage *usage, bool lock) {
     allocatedBytes(allocated);
     if (lock)
         MutatorThreads_unlockRead();
-    Snapshot *s = lastCollection();
+    Snapshot s;
+    lastCollection(&s);
     for (int i = 0; i < MEMORY_POOLS_MAX; i++) {
         uint64_t since =
-            allocated[i] > s->allocated[i] ? allocated[i] - s->allocated[i] : 0;
-        usage[i].used = s->live[i] + since;
+            allocated[i] > s.allocated[i] ? allocated[i] - s.allocated[i] : 0;
+        usage[i].used = s.live[i] + since;
     }
     committedBytes(usage);
 }

@@ -104,6 +104,7 @@ class MemoryPoolTest {
 
   // On a thread that ends, so that no stack keeps the arrays alive
   private def allocateAndMeasure(p: MemoryPoolMXBean): Long = {
+    assumeTrue("needs threads", LinktimeInfo.isMultithreadingEnabled)
     var used = 0L
     val thread = new Thread(() => {
       val retained = Array.fill(16)(new Array[Byte](MiB.toInt))

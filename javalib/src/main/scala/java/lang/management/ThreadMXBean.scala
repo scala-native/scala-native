@@ -237,7 +237,11 @@ object ThreadMXBean {
         else NativeThread.Registry.getByIdOrNull(id)
       val handle = if (nativeThread == null) 0L else nativeThread.gcThreadHandle
       if (handle == 0L) -1L
-      else GC.getThreadAllocatedBytes(castLongToRawPtr(handle))
+      else {
+        val bytes = GC.getThreadAllocatedBytes(castLongToRawPtr(handle))
+        // The thread may have ended and its handle been reused meanwhile
+        if (nativeThread.gcThreadHandle == handle) bytes else -1L
+      }
     }
 
     // The main thread has id 0, unlike on the JVM

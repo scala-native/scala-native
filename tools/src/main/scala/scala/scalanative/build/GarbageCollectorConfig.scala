@@ -524,13 +524,6 @@ object GarbageCollectorConfig {
     private def parseSize(value: String) = MemorySize.tryParse(value)
     private def encodeSize(value: MemorySize) = s"${value.bytes}ULL"
 
-    private def parseBoolean(value: String): Either[String, Boolean] =
-      value.trim match {
-        case "1"   => Right(true)
-        case "0"   => Right(false)
-        case other =>
-          other.toBooleanOption.toRight(s"'$value' is not 1, 0, true or false")
-      }
     private def encodeFlag(enabled: Boolean) = if (enabled) "1" else "0"
 
     private def parseInt(value: String): Either[String, Int] =
@@ -827,7 +820,7 @@ object GarbageCollectorConfig {
       default = Some(true),
       get = _.metricsEnabled,
       set = (c, v) => edit(c)(_.copy(metricsEnabled = v)),
-      parse = parseBoolean,
+      parse = BooleanOption.tryParse,
       encode = encodeFlag
     )
 
@@ -841,7 +834,7 @@ object GarbageCollectorConfig {
       default = None,
       get = _.trapBasedYieldPoints,
       set = (c, v) => edit(c)(_.copy(trapBasedYieldPoints = v)),
-      parse = parseBoolean,
+      parse = BooleanOption.tryParse,
       encode = _.toString,
       validate = (enabled, ctx) =>
         if (enabled && !ctx.multithreading) Seq("requires multithreading")

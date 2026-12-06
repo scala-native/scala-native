@@ -48,6 +48,14 @@ class GarbageCollectorStatsTest {
       nanosBefore != nanosAfter
     }) ()
     assertEquals(nanosBefore / 1000000L, millis)
-    assertEquals(count(), b.getCollectionCount())
+    // Commix may end a collection between the reads
+    var countBefore, beanCount, countAfter = 0L
+    while ({
+      countBefore = count()
+      beanCount = b.getCollectionCount()
+      countAfter = count()
+      countBefore != countAfter
+    }) ()
+    assertEquals(countBefore, beanCount)
   }
 }

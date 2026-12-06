@@ -12,8 +12,9 @@ trait MemoryMXBean {
    */
   def getHeapMemoryUsage(): MemoryUsage
 
-  /** Returns the memory usage of the C allocator (`malloc`), zones and C
-   *  libraries included; -1 where the allocator does not report it.
+  /** Returns the memory usage of the C allocator (`malloc`), C libraries
+   *  included; -1 where the allocator does not report it. Safe zones map their
+   *  memory outside it, see the "zone" [[BufferPoolMXBean]].
    */
   def getNonHeapMemoryUsage(): MemoryUsage
 

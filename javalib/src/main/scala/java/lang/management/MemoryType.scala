@@ -12,10 +12,12 @@ object MemoryType {
 
   private val cachedValues = Array(HEAP, NON_HEAP)
   def values(): Array[MemoryType] = cachedValues.clone()
-  def valueOf(name: String): MemoryType =
+  def valueOf(name: String): MemoryType = {
+    if (name == null) throw new NullPointerException("Name is null")
     cachedValues.find(_.name() == name).getOrElse {
       throw new IllegalArgumentException(
         "No enum constant java.lang.management.MemoryType." + name
       )
     }
+  }
 }

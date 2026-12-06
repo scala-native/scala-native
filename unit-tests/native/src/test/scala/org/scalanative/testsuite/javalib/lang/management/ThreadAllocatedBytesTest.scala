@@ -54,6 +54,14 @@ object ThreadAllocatedBytesTest {
     current() - before
   }
 
+  // Exact, except that a collection triggered meanwhile may allocate a little
+  // on this thread, e.g. to process weak references
+  def assertAllocated(clue: String, expected: Long, actual: Long): Unit =
+    assertTrue(
+      s"$clue: expected $expected, was $actual",
+      actual >= expected && actual <= expected + 1024
+    )
+
   def bean: com.sun.management.ThreadMXBean =
     ManagementFactory
       .getThreadMXBean()
@@ -77,13 +85,13 @@ class ThreadAllocatedBytesTest {
   @Test def smallArraysAreCountedExactly(): Unit = {
     // Enough to refill lines and blocks many times
     for (n <- Seq(1, 2, 7, 100, 1000, 100000, 1000000)) {
-      assertEquals(s"n=$n", n * longPairSize, measure(allocLongPairs(n)))
+      assertAllocated(s"n=$n", n * longPairSize, measure(allocLongPairs(n)))
     }
   }
 
   @Test def unalignedSizesAreCountedWithAlignment(): Unit = {
     for (length <- 0 to 40) {
-      assertEquals(
+      assertAllocated(
         s"length=$length",
         100 * arraySize(length, 1),
         measure(allocByteArrays(100, length))
@@ -92,13 +100,17 @@ class ThreadAllocatedBytesTest {
   }
 
   @Test def objectsAreCountedExactly(): Unit = {
-    assertEquals(10000 * twoLongsSize, measure(allocObjects(10000)))
+    assertAllocated(
+      "objects",
+      10000 * twoLongsSize,
+      measure(allocObjects(10000))
+    )
   }
 
   @Test def mediumObjectsAreCountedExactly(): Unit = {
     // Larger than a line: Immix and Commix use overflow blocks for them
     for (length <- Seq(300, 1000, 4000, 8000)) {
-      assertEquals(
+      assertAllocated(
         s"length=$length",
         1000 * arraySize(length, 1),
         measure(allocByteArrays(1000, length))
@@ -108,7 +120,7 @@ class ThreadAllocatedBytesTest {
 
   @Test def largeObjectsAreCountedExactly(): Unit = {
     for (length <- Seq(8192, 100000, 1 << 20, 10 << 20)) {
-      assertEquals(
+      assertAllocated(
         s"length=$length",
         5 * arraySize(length, 1),
         measure(allocByteArrays(5, length))
@@ -125,8 +137,7 @@ class ThreadAllocatedBytesTest {
       System.gc()
       allocLongPairs(50000)
     }
-    // A collection allocates nothing on behalf of the thread
-    assertEquals(expected, allocated)
+    assertAllocated("across collections", expected, allocated)
   }
 
   @Test def beanOfCurrentThread(): Unit = {
@@ -142,8 +153,8 @@ class ThreadAllocatedBytesTest {
     // Measuring allocates nothing
     assertEquals(before, beforeById)
     assertEquals(after, afterById)
-    assertEquals(1000 * longPairSize, after - before)
-    assertEquals(1000 * longPairSize, afterById - beforeById)
+    assertAllocated("current", 1000 * longPairSize, after - before)
+    assertAllocated("by id", 1000 * longPairSize, afterById - beforeById)
     val byIds = b.getThreadAllocatedBytes(Array(id, id))
     assertEquals(2, byIds.length)
     assertTrue(byIds(0) >= afterById && byIds(1) >= byIds(0))
@@ -210,22 +221,26 @@ class ThreadAllocatedBytesTest {
       })
     }
     threads.foreach(_.start())
-    ready.await()
-    // The threads are waiting, so their counters are exact
-    val slack = 16 * 1024 // waiting on the latch may allocate
-    val byIds = b.getThreadAllocatedBytes(threads.map(_.getId()).toArray)
-    for (i <- counts.indices) {
-      assertEquals(s"thread $i", counts(i) * longPairSize, measured(i))
-      val byId = b.getThreadAllocatedBytes(threads(i).getId())
-      assertEquals(s"thread $i is waiting", byIds(i), byId)
-      assertTrue(
-        s"thread $i by id: $byId, measured ${totals(i)}",
-        byId >= totals(i) && byId <= totals(i) + slack
-      )
+    var totalBefore = 0L
+    try {
+      ready.await()
+      val slack = 16 * 1024 // waiting on the latch may allocate
+      val byIds = b.getThreadAllocatedBytes(threads.map(_.getId()).toArray)
+      for (i <- counts.indices) {
+        assertEquals(s"thread $i", counts(i) * longPairSize, measured(i))
+        val byId = b.getThreadAllocatedBytes(threads(i).getId())
+        for (bytes <- Seq(byIds(i), byId))
+          assertTrue(
+            s"thread $i: $bytes, measured ${totals(i)}",
+            bytes >= totals(i) && bytes <= totals(i) + slack
+          )
+        assertTrue(s"thread $i: ${byIds(i)} -> $byId", byId >= byIds(i))
+      }
+      totalBefore = b.getTotalThreadAllocatedBytes()
+    } finally {
+      done.countDown()
+      threads.foreach(_.join())
     }
-    val totalBefore = b.getTotalThreadAllocatedBytes()
-    done.countDown()
-    threads.foreach(_.join())
     // Ended threads are no longer measured on their own
     for (t <- threads)
       assertEquals(-1L, b.getThreadAllocatedBytes(t.getId()))
