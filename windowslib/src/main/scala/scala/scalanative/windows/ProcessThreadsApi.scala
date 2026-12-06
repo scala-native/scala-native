@@ -58,6 +58,7 @@ object ProcessThreadsApi {
   @blocking
   def FlushProcessWriteBuffers(): Unit = extern
   def GetCurrentProcess(): Handle = extern
+  def GetCurrentProcessId(): DWord = extern
   def GetCurrentProcessToken(): Handle = extern
   def GetCurrentThread(): Handle = extern
   def GetCurrentThreadId(): DWord = extern

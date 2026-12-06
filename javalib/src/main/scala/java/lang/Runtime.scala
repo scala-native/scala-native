@@ -11,8 +11,6 @@ import scala.scalanative.runtime.GC
 import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
-import scala.scalanative.windows.SysInfoApi._
-import scala.scalanative.windows.SysInfoApiOps._
 
 class Runtime private () {
   import Runtime._
@@ -148,9 +146,7 @@ class Runtime private () {
   import Runtime.ProcessBuilderOps
   def availableProcessors(): Int = {
     val available = if (LinktimeInfo.isWindows) {
-      val sysInfo = stackalloc[SystemInfo]()
-      GetSystemInfo(sysInfo)
-      sysInfo.numberOfProcessors.toInt
+      RuntimeWindowsOsSpecific.availableProcessors()
     } else {
       val nLogicalCPUs =
         if (LinktimeInfo.isLinux)
