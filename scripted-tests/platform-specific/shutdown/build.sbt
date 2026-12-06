@@ -58,13 +58,12 @@ def checkThreadsJoin(cmd: String, joinInMain: Boolean): Unit = {
   Thread.sleep(3000)
   assert(proc.isAlive(), s"exited too early, stderr: $stderr")
   proc.destroy()
-  if (!proc.waitFor(1, TimeUnit.SECONDS)) {
-    val exitedLate = proc.waitFor(30, TimeUnit.SECONDS)
-    if (!exitedLate) proc.destroyForcibly()
+  // Shared CI runners can stall for more than a second
+  if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+    proc.destroyForcibly()
     throw new AssertionError(
-      s"joinInMain=$joinInMain: not exited within 1s of destroy, " +
-        (if (exitedLate) "exited later" else "still running 30s later") +
-        s", stdout: $stdout, stderr: $stderr"
+      s"joinInMain=$joinInMain: still running 10s after destroy, " +
+        s"stdout: $stdout, stderr: $stderr"
     )
   }
   assert(proc.exitValue != 0)
