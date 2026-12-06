@@ -35,14 +35,25 @@ object ProcessParkingTest {
     Math.min(wanted, ((limit - 256) / 3).toInt)
   }
 
-  def startCats(n: Int): scala.Array[Process] = {
+  /** Starts up to `n` children; fewer if the system refuses more processes (CI
+   *  runners and containers may have low limits). Skips the test if fewer than
+   *  `min` start.
+   */
+  def startChildren(n: Int, min: Int)(cmd: String*): scala.Array[Process] = {
     val ps = new scala.Array[Process](n)
     var i = 0
-    while (i < n) {
-      ps(i) = new ProcessBuilder("cat").redirectErrorStream(true).start()
-      i += 1
+    try
+      while (i < n) {
+        ps(i) = new ProcessBuilder(cmd: _*).redirectErrorStream(true).start()
+        i += 1
+      }
+    catch {
+      case _: java.io.IOException if i >= min => () // go on with what started
+      case e: java.io.IOException             =>
+        stopAll(ps)
+        assumeTrue(s"only $i children could start: $e", false)
     }
-    ps
+    java.util.Arrays.copyOf(ps, i)
   }
 
   def stopAll(ps: scala.Array[Process]): Unit = {
@@ -78,9 +89,10 @@ class ProcessParkingTest {
   import ProcessParkingTest._
 
   @Test def virtualReadersOfChildOutputDoNotPinCarriers(): Unit = {
-    val n = childCount(1000)
-    assumeTrue(s"fd limit allows only $n children", n >= 100)
-    val ps = startCats(n)
+    val wanted = childCount(1000)
+    assumeTrue(s"fd limit allows only $wanted children", wanted >= 100)
+    val ps = startChildren(wanted, min = 100)("cat")
+    val n = ps.length
     try {
       Thread.ofVirtual().start(() => ()).join()
       // After the spawns: the exit watcher threads are not carriers.
@@ -118,12 +130,11 @@ class ProcessParkingTest {
   }
 
   @Test def virtualWritersToFullStdinDoNotPinCarriers(): Unit = {
-    val n = childCount(200)
-    assumeTrue(s"fd limit allows only $n children", n >= 50)
+    val wanted = childCount(200)
+    assumeTrue(s"fd limit allows only $wanted children", wanted >= 50)
     // `sleep` does not read its stdin, so every writer fills the pipe.
-    val ps = scala.Array.fill(n)(
-      new ProcessBuilder("sleep", "60").redirectErrorStream(true).start()
-    )
+    val ps = startChildren(wanted, min = 50)("sleep", "60")
+    val n = ps.length
     try {
       Thread.ofVirtual().start(() => ()).join()
       val before = aliveThreads()
@@ -152,9 +163,10 @@ class ProcessParkingTest {
   }
 
   @Test def virtualThreadsWaitingForExitDoNotPinCarriers(): Unit = {
-    val n = childCount(300)
-    assumeTrue(s"fd limit allows only $n children", n >= 50)
-    val ps = startCats(n)
+    val wanted = childCount(300)
+    assumeTrue(s"fd limit allows only $wanted children", wanted >= 50)
+    val ps = startChildren(wanted, min = 50)("cat")
+    val n = ps.length
     try {
       Thread.ofVirtual().start(() => ()).join()
       val before = aliveThreads()
