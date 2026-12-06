@@ -444,15 +444,24 @@ class IOPollerTest {
     }
 
   @Test def otherWaitersUnparkFailureDoesNotReachParkingThread(): Unit = {
+    // The trigger is a re-arm of a closed fd failing synchronously. `poll(2)`
+    // keeps interest in memory, so there the reader would only be woken
+    // later, by an asynchronous POLLNVAL.
+    assumeTrue(
+      "needs a kernel-registered backend",
+      io.EventQueue.availableBackends.headOption
+        .exists(_ != io.EventQueue.Backend.Poll)
+    )
     val (a, b) = socketPair()
     val rejecting = new RejectingScheduler
     var aOpen = true
+    var reader: Thread = null
     try {
       setNonBlocking(a); setNonBlocking(b)
       fill(a)
       val poller = builtinPoller()
       // The reader is stranded once its unpark is rejected: not a worker.
-      val reader = withScheduler(rejecting) {
+      reader = withScheduler(rejecting) {
         Thread.ofVirtual().start { () =>
           poller.park(a, IOPoller.Read, IOPoller.NoDeadline)
           ()
@@ -479,8 +488,16 @@ class IOPollerTest {
       assertTrue("interrupt status must be kept", interrupted.get())
       assertEquals(1, rejecting.rejected.get())
     } finally {
-      try { if (aOpen) release(a, b) else release(b) }
-      finally rejecting.shutdown()
+      try {
+        rejecting.reject.set(false)
+        if (reader != null && rejecting.rejected.get() == 0) {
+          reader.interrupt()
+          IOPoller.builtin.wakeup(a)
+          reader.join(Bound)
+          assertFalse("reader still running", reader.isAlive())
+        }
+        if (aOpen) release(a, b) else release(b)
+      } finally rejecting.shutdown()
     }
   }
 
