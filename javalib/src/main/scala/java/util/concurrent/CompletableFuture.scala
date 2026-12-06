@@ -60,8 +60,10 @@ object CompletableFuture {
       r.ex match {
         case null                      => null
         case ex: CancellationException => throw ex
-        case ex: CompletionException   => throw new ExecutionException(ex.getCause())
-        case ex                        => throw new ExecutionException(ex)
+        case ex: CompletionException   =>
+          val cause = ex.getCause()
+          throw new ExecutionException(if (cause eq null) ex else cause)
+        case ex => throw new ExecutionException(ex)
       }
     case _ => r
   }
