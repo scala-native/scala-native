@@ -12,7 +12,10 @@ import java.util.concurrent._
 import java.util.function.Consumer
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 object LinkedBlockingDequeTest {
   import JSR166Test._
@@ -1615,10 +1618,11 @@ class LinkedBlockingDequeTest extends JSR166Test {
   }
 
   /* toArray(incompatible array type) throws ArrayStoreException */
-  @Ignore(
-    "Scala Native reference arrays do not preserve runtime component types"
-  )
   @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = populatedDeque(SIZE)
     try {
       q.toArray(new Array[String](10))
