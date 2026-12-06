@@ -58,7 +58,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       else {
         // What a woken thread does in parkVirtual's finally.
         unparkQuietly(locked(dequeue(fd, this)))
-        callback.ready(isReady)
+        callback.ready()
       }
   }
   private object Waiter {
@@ -194,11 +194,12 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   }
 
   /** Registers `callback` to run once when `fd` may be ready for `events`,
-   *  without a waiting thread: the asynchronous counterpart of a one-shot
-   *  [[park]], for a caller that saw `EAGAIN`. At most one registration (or
-   *  parked thread) per fd and direction. Returns false when the caller should
-   *  retry at once instead (the poller restarted); the callback then never
-   *  runs. There is no deadline: callers time out on their own and call
+   *  without a waiting thread: the asynchronous counterpart of [[parkOwned]],
+   *  for the owner of `fd` after `EAGAIN` (it calls [[release]] before closing
+   *  `fd`). At most one registration (or parked thread) per fd and direction.
+   *  Returns false when the caller should retry at once instead (readiness is
+   *  already known, or the poller restarted); the callback then never runs.
+   *  There is no deadline: callers time out on their own and call
    *  [[cancelAsync]].
    */
   private[scalanative] def awaitAsync(
@@ -210,23 +211,17 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     if (callback == null) throw new NullPointerException("callback")
     val waiter = new Waiter(null, callback, fd)
     val outcome =
-      try locked(enqueue(activeQueue(), fd, events, waiter, owned = false))
+      try locked(enqueue(activeQueue(), fd, events, waiter, owned = true))
       finally unparkRetired()
     outcome == Enqueued
   }
 
-  /** Drops the [[awaitAsync]] registration of `callback` on `fd`. True if it
-   *  was still pending: its callback will not run. False if it already ran, is
-   *  about to, or was never registered.
+  /** Drops the [[awaitAsync]] registration of `callback` on `fd`, if still
+   *  pending; its callback then never runs.
    */
-  private[scalanative] def cancelAsync(
-      fd: Int,
-      callback: ReadyCallback
-  ): Boolean =
-    if (fd < 0) false
-    else {
-      var other: Waiter = null
-      val removed = locked {
+  private[scalanative] def cancelAsync(fd: Int, callback: ReadyCallback): Unit =
+    if (fd >= 0) {
+      val other = locked {
         val e = entry(fd)
         val w =
           if (e == null) null
@@ -235,14 +230,9 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
           else if (e.writer != null && (e.writer.callback eq callback))
             e.writer
           else null
-        w != null && {
-          w.resolve(ready = false)
-          other = dequeue(fd, w)
-          true
-        }
+        if (w == null) null else dequeue(fd, resolved(w, ready = false))
       }
       unparkQuietly(other)
-      removed
     }
 
   private object NotCancelled extends IOPoller.Cancellation {

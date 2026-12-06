@@ -160,8 +160,7 @@ private[channels] final class AsynchronousFileChannelImpl private (
         else
           try result = body()
           catch {
-            case _: AsynchronousCloseException =>
-              exc = new AsynchronousCloseException()
+            // Closed after the operation was initiated.
             case _: ClosedChannelException =>
               exc = new AsynchronousCloseException()
             case t: Throwable => exc = t

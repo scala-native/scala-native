@@ -130,9 +130,9 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
    *  (asynchronous channels: no thread waits). Like [[await]], call it only
    *  after `EAGAIN`, at most once per direction at a time. The poller is
    *  released at close like one parked on, and its [[IOPoller.release]] runs
-   *  every registration still pending with `ok = false`, so none outlives the
-   *  fd. Returns false when the caller should retry at once; throws
-   *  `AsynchronousCloseException` once closed.
+   *  every callback still pending, so none outlives the fd. Returns false when
+   *  the caller should retry at once; throws `AsynchronousCloseException` once
+   *  closed.
    */
   def awaitAsync(
       events: Int,
@@ -146,10 +146,9 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
     } finally lock.unlock()
   }
 
-  /** Drops a pending [[awaitAsync]] registration; true if its callback will not
-   *  run.
+  /** Drops a pending [[awaitAsync]] registration; its callback then never runs.
    */
-  def cancelAsync(callback: ReadyCallback): Boolean =
+  def cancelAsync(callback: ReadyCallback): Unit =
     BuiltinIOPoller.cancelAsync(fd, callback)
 
   /** Waits until the fd may be ready for `events` (`IOPoller.Read` or
