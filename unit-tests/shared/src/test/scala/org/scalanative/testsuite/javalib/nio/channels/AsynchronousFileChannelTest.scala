@@ -14,9 +14,9 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import scala.scalanative.junit.utils.AssumesHelper._
 
 class AsynchronousFileChannelTest {
-  import AsynchronousSocketChannelTest.{Bound, Recorder}
+  import AsynchronousSocketChannelTest.Recorder
   import FileChannelInterruptTest.withTemporaryDirectory
-  import NetChannelTestUtils.{bytes, daemons}
+  import NetChannelTestUtils.{Bound, bytes, daemons}
 
   def withFile(body: Path => Unit): Unit = {
     assumeMultithreadingIsEnabled()
@@ -39,7 +39,7 @@ class AsynchronousFileChannelTest {
 
       val r = new Recorder[Integer]
       ch.write(bytes("ab"), 0, null, r)
-      assertEquals(2, r.awaitResult())
+      assertEquals(2, r.awaitResult().intValue())
       ch.force(true)
       ch.truncate(3)
       assertEquals(3L, ch.size())
@@ -81,7 +81,7 @@ class AsynchronousFileChannelTest {
     try {
       val r = new Recorder[Integer]
       ch.write(bytes("abc"), 0, null, r)
-      assertEquals(3, r.awaitResult())
+      assertEquals(3, r.awaitResult().intValue())
       assertTrue(r.thread.get().getName().startsWith("afc-pool-"))
     } finally { ch.close(); pool.shutdown() }
   }
@@ -110,7 +110,7 @@ class AsynchronousFileChannelTest {
       )
       val r = new Recorder[FileLock]
       ach.lock(40, 10, true, null, r)
-      val shared = r.awaitResult().asInstanceOf[FileLock]
+      val shared = r.awaitResult()
       assertTrue(shared.isShared())
       lock.release()
       assertFalse(lock.isValid())

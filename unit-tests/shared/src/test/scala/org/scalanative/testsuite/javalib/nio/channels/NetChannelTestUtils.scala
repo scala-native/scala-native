@@ -4,7 +4,6 @@ import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket}
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.util.concurrent.{CountDownLatch, ThreadFactory, TimeUnit}
-import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert._
 
@@ -168,14 +167,8 @@ object NetChannelTestUtils {
   }
 
   /** A factory of daemon threads named `prefix-N`. */
-  def daemons(prefix: String): ThreadFactory = {
-    val count = new AtomicInteger()
-    (r: Runnable) => {
-      val t = new Thread(r, prefix + "-" + count.incrementAndGet())
-      t.setDaemon(true)
-      t
-    }
-  }
+  def daemons(prefix: String): ThreadFactory =
+    Thread.ofPlatform().daemon().name(prefix + "-", 1).factory()
 
   def daemon(name: String)(body: => Unit): Thread =
     startDaemon(name, () => body)

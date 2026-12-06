@@ -1,23 +1,24 @@
 package java.nio.channels
 
-import java.net.SocketOption
+import java.net.{SocketAddress, SocketOption}
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 
-/* What the asynchronous socket channels share: the open state, close, and
- * socket options. Closing the NetFd releases the poller registrations of
+/* What the asynchronous socket channels share: the open state, close, the
+ * local address, and socket options. Closing the NetFd releases the poller registrations of
  * pending operations, whose retry then finds the fd closed and completes with
  * AsynchronousCloseException.
  */
 private[channels] trait AsyncNetChannelSupport extends AsynchronousChannel {
-  protected def nfd: NetFd
-  protected def group: AsynchronousChannelGroupImpl
+  private[channels] def nfd: NetFd
+  private[channels] def group: AsynchronousChannelGroupImpl
   protected def family: Int
   protected def options: java.util.Set[SocketOption[_]]
 
   private val stateLock = new ReentrantLock()
   @volatile private var closed = false
+  @volatile protected var localAddr: SocketAddress = null
 
   protected final def ipv6: Boolean = family == Net.INET6
 
@@ -42,6 +43,22 @@ private[channels] trait AsyncNetChannelSupport extends AsynchronousChannel {
       nfd.close()
       group.unregister(this)
     }
+  }
+
+  /** Binds to `local` (any address when null); under [[locked]], after the
+   *  caller's state checks.
+   */
+  protected final def bindLocal(local: SocketAddress): Unit = {
+    val isa =
+      if (local == null) Net.anyAddress(ipv6, 0)
+      else Net.checkAddress(local, ipv6)
+    Net.bind(nfd, ipv6, isa)
+    localAddr = Net.localAddress(nfd, family)
+  }
+
+  final def getLocalAddress(): SocketAddress = {
+    ensureOpen()
+    localAddr
   }
 
   protected final def setOptionImpl[T](

@@ -1,5 +1,6 @@
 package java.nio.channels
 
+import java.io.IOException
 import java.net.{SocketAddress, SocketOption}
 import java.nio.ByteBuffer
 import java.nio.channels.spi.AsynchronousChannelProvider
@@ -17,8 +18,8 @@ import scala.scalanative.runtime.io.EventQueue
  */
 private[channels] final class AsynchronousSocketChannelImpl private (
     provider: AsynchronousChannelProvider,
-    protected val group: AsynchronousChannelGroupImpl,
-    protected val nfd: NetFd,
+    private[channels] val group: AsynchronousChannelGroupImpl,
+    private[channels] val nfd: NetFd,
     protected val family: Int,
     acceptedFrom: SocketAddress
 ) extends AsynchronousSocketChannel(provider)
@@ -27,33 +28,48 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
   @volatile private var state =
     if (acceptedFrom != null) Connected else Unconnected
-  @volatile private var localAddr: SocketAddress =
-    if (acceptedFrom != null) Net.localAddress(nfd, family) else null
+  if (acceptedFrom != null) localAddr = Net.localAddress(nfd, family)
   @volatile private var remoteAddr: SocketAddress = acceptedFrom
-  @volatile private var inputShut = false
-  @volatile private var outputShut = false
 
   protected def options: java.util.Set[SocketOption[_]] =
     NetOptions.streamOptions
 
-  /* One direction: its pending flag, and the javadoc's error state, set when
-   * a cancelled operation may have moved bytes.
+  /* One direction: its pending flag, its shutdown, and the javadoc's error
+   * state, set when a cancelled operation may have moved bytes.
    */
-  private final class Direction(what: String, val events: Int) {
-    val pending = new AtomicBoolean(false)
+  private final class Direction(
+      what: String,
+      val events: Int,
+      val how: Int, // for shutdown(2)
+      pendingException: () => IllegalStateException
+  ) {
+    private val pending = new AtomicBoolean(false)
     @volatile var broken = false
+    @volatile var shut = false
 
-    def begin(pendingException: => IllegalStateException): Unit = {
+    def claim(): Unit = {
       if (isOpen()) ensureConnected()
       if (broken)
         throw new IllegalStateException(
           s"$what not allowed due to cancellation"
         )
-      if (!pending.compareAndSet(false, true)) throw pendingException
+      if (!pending.compareAndSet(false, true)) throw pendingException()
     }
+
+    def release(): Unit = pending.set(false)
   }
-  private val reads = new Direction("Reading", EventQueue.Read)
-  private val writes = new Direction("Writing", EventQueue.Write)
+  private val reads = new Direction(
+    "Reading",
+    EventQueue.Read,
+    SHUT_RD,
+    () => new ReadPendingException()
+  )
+  private val writes = new Direction(
+    "Writing",
+    EventQueue.Write,
+    SHUT_WR,
+    () => new WritePendingException()
+  )
 
   // NetworkChannel
 
@@ -63,18 +79,9 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       if (state == Pending) throw new ConnectionPendingException()
       if (localAddr != null) throw new AlreadyBoundException()
       if (state == Connected) throw new AlreadyConnectedException()
-      val isa =
-        if (local == null) Net.anyAddress(ipv6, 0)
-        else Net.checkAddress(local, ipv6)
-      Net.bind(nfd, ipv6, isa)
-      localAddr = Net.localAddress(nfd, family)
+      bindLocal(local)
     }
     this
-  }
-
-  def getLocalAddress(): SocketAddress = {
-    ensureOpen()
-    localAddr
   }
 
   def getRemoteAddress(): SocketAddress = {
@@ -92,25 +99,17 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
   // Shutdown
 
-  def shutdownInput(): AsynchronousSocketChannel = {
-    locked {
-      ensureOpen()
-      ensureConnected()
-      if (!inputShut) {
-        Net.shutdown(nfd, SHUT_RD)
-        inputShut = true
-      }
-    }
-    this
-  }
+  def shutdownInput(): AsynchronousSocketChannel = shutdown(reads)
 
-  def shutdownOutput(): AsynchronousSocketChannel = {
+  def shutdownOutput(): AsynchronousSocketChannel = shutdown(writes)
+
+  private def shutdown(dir: Direction): AsynchronousSocketChannel = {
     locked {
       ensureOpen()
       ensureConnected()
-      if (!outputShut) {
-        Net.shutdown(nfd, SHUT_WR)
-        outputShut = true
+      if (!dir.shut) {
+        Net.shutdown(nfd, dir.how)
+        dir.shut = true
       }
     }
     this
@@ -130,9 +129,17 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   def connect(remote: SocketAddress): Future[Void] =
     connectOp(remote).startFuture()
 
-  private def connectOp(remote: SocketAddress): AsyncOp[Void] = {
-    val target = Net.connectTarget(Net.checkAddress(remote, ipv6))
-    locked {
+  private def connectOp(remote: SocketAddress): AsyncOp[Void] =
+    new ConnectOp(Net.connectTarget(Net.checkAddress(remote, ipv6)))
+
+  private final class ConnectOp(target: SocketAddress)
+      extends AsyncOp[Void](
+        AsynchronousSocketChannelImpl.this,
+        EventQueue.Write
+      ) {
+    private var started = false
+
+    protected def claim(): Unit = locked {
       if (isOpen()) {
         if (state == Connected) throw new AlreadyConnectedException()
         if (state == Pending) throw new ConnectionPendingException()
@@ -140,17 +147,12 @@ private[channels] final class AsynchronousSocketChannelImpl private (
         state = Pending
       }
     }
-    new ConnectOp(target)
-  }
 
-  private final class ConnectOp(target: SocketAddress)
-      extends AsyncOp[Void](
-        AsynchronousSocketChannelImpl.this,
-        group,
-        nfd,
-        EventQueue.Write
-      ) {
-    private var started = false
+    // A connection that failed, or was cancelled half-way, closes the channel.
+    protected def release(): Unit =
+      if (state != Connected)
+        try close()
+        catch { case _: IOException => () }
 
     protected def attempt(): AnyRef = {
       val connected =
@@ -168,38 +170,16 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       }
     }
 
-    protected def onDone(): Unit = ()
-
-    override protected def rejected(): Unit =
-      locked {
-        if (state == Pending) {
-          state = Unconnected
-          remoteAddr = null
-        }
-      }
-
-    // A connection that cannot be established closes the channel.
-    override protected def failure(t: Throwable): Throwable = {
-      val wasOpen = isOpen()
-      try close()
-      catch { case e: java.io.IOException => t.addSuppressed(e) }
-      if (wasOpen) super.failure(t) else new AsynchronousCloseException()
-    }
+    override protected def failure(t: Throwable): Throwable =
+      if (isOpen()) t else new AsynchronousCloseException()
   }
 
   /** A read or write: what every one of them does besides its attempt. */
   private abstract class TransferOp[V <: AnyRef](dir: Direction)
-      extends AsyncOp[V](
-        AsynchronousSocketChannelImpl.this,
-        group,
-        nfd,
-        dir.events
-      ) {
-    protected def onDone(): Unit = dir.pending.set(false)
+      extends AsyncOp[V](AsynchronousSocketChannelImpl.this, dir.events) {
+    protected def claim(): Unit = dir.claim()
+    protected def release(): Unit = dir.release()
     override protected def onLostResult(): Unit = dir.broken = true
-    // Output shutdown is not an asynchronous close.
-    override protected def failure(t: Throwable): Throwable =
-      if ((dir eq writes) && outputShut && isOpen()) t else super.failure(t)
   }
 
   // Reading
@@ -219,14 +199,13 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
   private def readOp(dst: ByteBuffer): AsyncOp[Integer] = {
     checkWritable(dst)
-    reads.begin(new ReadPendingException())
     new ReadOp(dst)
   }
 
   private final class ReadOp(dst: ByteBuffer)
       extends TransferOp[Integer](reads) {
     protected def attempt(): AnyRef =
-      if (inputShut) Integer.valueOf(-1)
+      if (reads.shut) Integer.valueOf(-1)
       else {
         val pos = dst.position()
         val rem = dst.remaining()
@@ -257,7 +236,6 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       checkWritable(dsts(i))
       i += 1
     }
-    reads.begin(new ReadPendingException())
     new ScatterOp(dsts, offset, length)
       .start(attachment, handler, timeout, unit)
   }
@@ -268,7 +246,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       length: Int
   ) extends TransferOp[java.lang.Long](reads) {
     protected def attempt(): AnyRef =
-      if (inputShut) java.lang.Long.valueOf(-1L)
+      if (reads.shut) java.lang.Long.valueOf(-1L)
       else {
         val v = SocketChannelImpl.vectorOf(dsts, offset, length)
         if (v.count == 0) java.lang.Long.valueOf(0L)
@@ -291,19 +269,14 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       unit: TimeUnit,
       attachment: A,
       handler: CompletionHandler[Integer, _ >: A]
-  ): Unit = writeOp(src).start(attachment, handler, timeout, unit)
+  ): Unit = new WriteOp(src).start(attachment, handler, timeout, unit)
 
-  def write(src: ByteBuffer): Future[Integer] = writeOp(src).startFuture()
-
-  private def writeOp(src: ByteBuffer): AsyncOp[Integer] = {
-    writes.begin(new WritePendingException())
-    new WriteOp(src)
-  }
+  def write(src: ByteBuffer): Future[Integer] = new WriteOp(src).startFuture()
 
   private final class WriteOp(src: ByteBuffer)
       extends TransferOp[Integer](writes) {
     protected def attempt(): AnyRef =
-      if (outputShut) throw new ClosedChannelException()
+      if (writes.shut) throw new ClosedChannelException()
       else {
         val pos = src.position()
         val rem = src.remaining()
@@ -329,7 +302,6 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       handler: CompletionHandler[java.lang.Long, _ >: A]
   ): Unit = {
     SocketChannelImpl.checkBounds(srcs, offset, length)
-    writes.begin(new WritePendingException())
     new GatherOp(srcs, offset, length)
       .start(attachment, handler, timeout, unit)
   }
@@ -340,7 +312,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       length: Int
   ) extends TransferOp[java.lang.Long](writes) {
     protected def attempt(): AnyRef =
-      if (outputShut) throw new ClosedChannelException()
+      if (writes.shut) throw new ClosedChannelException()
       else {
         val v = SocketChannelImpl.vectorOf(srcs, offset, length)
         if (v.count == 0) java.lang.Long.valueOf(0L)
@@ -363,8 +335,8 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       state match {
         case Connected =>
           sb.append("connected")
-          if (inputShut) sb.append(" ishut")
-          if (outputShut) sb.append(" oshut")
+          if (reads.shut) sb.append(" ishut")
+          if (writes.shut) sb.append(" oshut")
         case Pending => sb.append("connection-pending")
         case _       => sb.append("unconnected")
       }

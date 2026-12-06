@@ -15,9 +15,7 @@ import java.util.concurrent.{
  */
 private[channels] final class AsynchronousFileChannelImpl private (
     fc: FileChannelImpl,
-    executor: ExecutorService,
-    reading: Boolean,
-    writing: Boolean
+    executor: ExecutorService
 ) extends AsynchronousFileChannel {
 
   def isOpen(): Boolean = fc.isOpen()
@@ -28,7 +26,7 @@ private[channels] final class AsynchronousFileChannelImpl private (
 
   def truncate(size: Long): AsynchronousFileChannel = {
     if (size < 0) throw new IllegalArgumentException("Negative size")
-    if (!writing) throw new NonWritableChannelException()
+    if (!fc.openForWriting) throw new NonWritableChannelException()
     fc.truncate(size)
     this
   }
@@ -43,7 +41,7 @@ private[channels] final class AsynchronousFileChannelImpl private (
   private def readOp(dst: ByteBuffer, position: Long): FileOp[Integer] = {
     checkPosition(position)
     if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
-    if (!reading) throw new NonReadableChannelException()
+    if (!fc.openForReading) throw new NonReadableChannelException()
     new FileOp[Integer] {
       def body(): Integer = Integer.valueOf(fc.read(dst, position))
     }
@@ -61,7 +59,7 @@ private[channels] final class AsynchronousFileChannelImpl private (
 
   private def writeOp(src: ByteBuffer, position: Long): FileOp[Integer] = {
     checkPosition(position)
-    if (!writing) throw new NonWritableChannelException()
+    if (!fc.openForWriting) throw new NonWritableChannelException()
     new FileOp[Integer] {
       def body(): Integer = Integer.valueOf(fc.write(src, position))
     }
@@ -89,7 +87,7 @@ private[channels] final class AsynchronousFileChannelImpl private (
   ): FileOp[FileLock] =
     if (!isOpen()) new FileOp[FileLock] { def body(): FileLock = null }
     else {
-      val lock = fc.newLockFor(this, position, size, shared)
+      val lock = fc.newLock(position, size, shared, this)
       new FileOp[FileLock] {
         def body(): FileLock = { fc.acquireLock(lock); lock }
         override def abandon(): Unit = FileLockTable.cancel(lock)
@@ -167,8 +165,14 @@ private[channels] final class AsynchronousFileChannelImpl private (
           }
         if (f != null) {
           if (exc == null) f.complete(result) else f.completeExceptionally(exc)
-        } else if (exc == null) handler.completed(result, attachment)
-        else handler.failed(exc, attachment)
+        } else
+          try
+            if (exc == null) handler.completed(result, attachment)
+            else handler.failed(exc, attachment)
+          catch {
+            case t: Throwable =>
+              AsynchronousChannelGroupImpl.reportHandlerFailure(t)
+          }
       }
     }
   }
@@ -185,13 +189,11 @@ object AsynchronousFileChannelImpl {
     import StandardOpenOption._
     if (options.contains(APPEND))
       throw new UnsupportedOperationException("APPEND not allowed")
-    val writing = options.contains(WRITE)
-    val reading = options.contains(READ) || !writing
     val fc =
       FileChannel.open(path, options, attrs).asInstanceOf[FileChannelImpl]
     val pool =
       if (executor != null) executor
       else DefaultAsynchronousChannelProvider.defaultExecutor
-    new AsynchronousFileChannelImpl(fc, pool, reading, writing)
+    new AsynchronousFileChannelImpl(fc, pool)
   }
 }
