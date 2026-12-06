@@ -1,0 +1,248 @@
+package java.nio.channels
+
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{
+  CompletableFuture, Future, ScheduledFuture, TimeUnit
+}
+
+import scala.scalanative.nio.net.NetFd
+import scala.scalanative.runtime.io.ReadyCallback
+
+/* One asynchronous socket operation: the first non-blocking attempt runs on
+ * the initiating thread; after EAGAIN the operation registers itself with the
+ * builtin IOPoller (through NetFd.awaitAsync) and no thread waits for it.
+ * Readiness, a close (which releases the poller registration) or a restarted
+ * poller queue the operation on its group, whose pooled thread retries it.
+ *
+ * States: Running (one thread attempts), Registering (registration under
+ * way), Waiting (registered), Queued (in the group's queue), Done. Running is
+ * owned by one thread; the other transitions are compare-and-set, so exactly
+ * one party delivers the result:
+ *   - ready():   Registering/Waiting -> Queued
+ *   - timeout:   Waiting -> Done, after cancelling the registration; in any
+ *                other state it sets `expired`, and the next EAGAIN delivers
+ *                the timeout. So a timed-out operation never took bytes, and
+ *                the channel stays usable.
+ *   - cancel(false): the same with `cancelled`.
+ */
+private[channels] abstract class AsyncOp[V <: AnyRef](
+    group: AsynchronousChannelGroupImpl,
+    nfd: NetFd,
+    events: Int // EventQueue.Read or EventQueue.Write
+) extends ReadyCallback
+    with Runnable {
+  import AsyncOp._
+
+  private val state = new AtomicInteger(Running)
+  @volatile private var expired = false
+  @volatile private var cancelled = false
+  @volatile private var timer: ScheduledFuture[_] = null
+  private var handler: CompletionHandler[V, Any] = null
+  private var attachment: Any = null
+  private var future: OpFuture[V] = null
+  // Set while the initiating thread makes the first attempt.
+  @volatile private var initiator: Thread = null
+
+  /** One non-blocking attempt: the result, or [[WouldBlock]]. */
+  protected def attempt(): AnyRef
+
+  /** Runs once the result is known, before anyone sees it (clears the channel's
+   *  pending flag).
+   */
+  protected def onDone(): Unit
+
+  /** The exception a failed attempt delivers. */
+  protected def failure(t: Throwable): Throwable = t match {
+    case _: AsynchronousCloseException => t
+    // The channel closed after the operation started.
+    case _: ClosedChannelException => new AsynchronousCloseException()
+    case _                         => t
+  }
+
+  /** Whether the handler may run on the initiating thread (not for accept). */
+  protected def directFromInitiator: Boolean = true
+
+  /** For a result that was taken although the future was cancelled. */
+  protected def onLostResult(): Unit = ()
+
+  // Starting
+
+  final def start[A](
+      attachment: A,
+      handler: CompletionHandler[V, _ >: A],
+      timeout: Long,
+      unit: TimeUnit,
+      open: Boolean
+  ): Unit = {
+    if (handler == null) throw new NullPointerException("handler")
+    this.handler = handler.asInstanceOf[CompletionHandler[V, Any]]
+    this.attachment = attachment
+    begin(timeout, unit, open)
+  }
+
+  final def startFuture(open: Boolean): Future[V] = {
+    val f = new OpFuture[V](this)
+    future = f
+    begin(0L, TimeUnit.MILLISECONDS, open)
+    f
+  }
+
+  private def begin(timeout: Long, unit: TimeUnit, open: Boolean): Unit = {
+    group.opStarted()
+    if (!open) {
+      state.set(Done)
+      deliver(null.asInstanceOf[V], new ClosedChannelException())
+    } else {
+      if (timeout > 0) {
+        if (unit == null) throw new NullPointerException("unit")
+        timer = AsynchronousChannelGroupImpl.timer.schedule(
+          (() => onTimeout()): Runnable,
+          timeout,
+          unit
+        )
+      }
+      initiator = Thread.currentThread()
+      try attemptNow()
+      finally initiator = null
+    }
+  }
+
+  // Running
+
+  final def run(): Unit =
+    if (state.compareAndSet(Queued, Running)) attemptNow()
+
+  private def attemptNow(): Unit =
+    if (cancelled) {
+      state.set(Done)
+      dropCancelled()
+    } else {
+      val r =
+        try attempt()
+        catch {
+          case t: Throwable =>
+            succeedOrFail(null.asInstanceOf[V], failure(t))
+            Failed
+        }
+      if (r eq Failed) ()
+      else if (r ne WouldBlock) succeedOrFail(r.asInstanceOf[V], null)
+      else if (expired)
+        succeedOrFail(null.asInstanceOf[V], new InterruptedByTimeoutException())
+      else await()
+    }
+
+  private def succeedOrFail(result: V, exc: Throwable): Unit = {
+    state.set(Done)
+    if (cancelled && exc == null) onLostResult()
+    deliver(result, exc)
+  }
+
+  private def await(): Unit = {
+    state.set(Registering)
+    val registered =
+      try nfd.awaitAsync(events, this)
+      catch {
+        case t: Throwable =>
+          if (state.compareAndSet(Registering, Running))
+            succeedOrFail(null.asInstanceOf[V], failure(t))
+          false
+      }
+    if (!registered) {
+      // Retry from the queue, not in a loop here.
+      if (state.compareAndSet(Registering, Queued)) group.execute(this)
+    } else if (state.compareAndSet(Registering, Waiting)) {
+      if (expired) onTimeout()
+      if (cancelled) cancelWaiting()
+    }
+  }
+
+  /** The poller's callback: never blocks, never throws. */
+  final def ready(ok: Boolean): Unit =
+    if (state.compareAndSet(Waiting, Queued) ||
+        state.compareAndSet(Registering, Queued))
+      group.execute(this)
+
+  // Timeouts and cancellation
+
+  private def onTimeout(): Unit = {
+    expired = true
+    if (state.compareAndSet(Waiting, Done)) {
+      nfd.cancelAsync(this)
+      deliver(null.asInstanceOf[V], new InterruptedByTimeoutException())
+    }
+  }
+
+  private[channels] final def cancelRequested(mayInterrupt: Boolean): Unit =
+    if (mayInterrupt) closeChannel()
+    else {
+      cancelled = true
+      cancelWaiting()
+    }
+
+  private def cancelWaiting(): Unit =
+    if (state.compareAndSet(Waiting, Done)) {
+      nfd.cancelAsync(this)
+      dropCancelled()
+    }
+
+  private def dropCancelled(): Unit = {
+    cancelTimer()
+    onDone()
+    group.opFinished()
+  }
+
+  /** Closes the channel (Future.cancel(true)). */
+  protected def closeChannel(): Unit
+
+  private def cancelTimer(): Unit = {
+    val t = timer
+    if (t != null) t.cancel(false)
+  }
+
+  // Delivery
+
+  private def deliver(result: V, exc: Throwable): Unit = {
+    cancelTimer()
+    onDone()
+    val f = future
+    if (f != null) {
+      if (exc == null) f.complete(result) else f.completeExceptionally(exc)
+    } else {
+      val h = handler
+      val a = attachment
+      val task: Runnable =
+        if (exc == null) () => h.completed(result, a)
+        else () => h.failed(exc, a)
+      val direct =
+        directFromInitiator || !(initiator eq Thread.currentThread())
+      group.dispatch(task, direct)
+    }
+    group.opFinished()
+  }
+}
+
+private[channels] object AsyncOp {
+  final val Running = 0
+  final val Registering = 1
+  final val Waiting = 2
+  final val Queued = 3
+  final val Done = 4
+
+  /** [[AsyncOp.attempt]]'s result when the call would block. */
+  object WouldBlock
+
+  private object Failed
+
+  /* The Future form. cancel(true) closes the channel, as the javadoc allows;
+   * cancel(false) withdraws a waiting operation, or makes the running one drop
+   * its result.
+   */
+  final class OpFuture[V <: AnyRef](op: AsyncOp[V])
+      extends CompletableFuture[V] {
+    override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
+      val done = super.cancel(mayInterruptIfRunning)
+      if (done) op.cancelRequested(mayInterruptIfRunning)
+      done
+    }
+  }
+}
