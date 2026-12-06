@@ -167,19 +167,35 @@ class ForkJoinPoolStartupFailureGuardTest extends JSR166Test {
       }
     )
     controller.setDaemon(true)
-    var restoreInterrupt = false
-    def joinController(timeout: Long): Unit = {
-      try controller.join(timeout)
-      catch {
-        case e: InterruptedException =>
-          restoreInterrupt = true
-          throw e
+    val observer = Thread.currentThread()
+    def deadlineAfter(timeoutMillis: Long): Long =
+      System.nanoTime() + MILLISECONDS.toNanos(timeoutMillis)
+
+    def awaitExit(
+        thread: Thread,
+        deadline: Long,
+        interruptible: Boolean
+    ): Boolean = {
+      // A timed join can block taking the target's monitor before its timeout.
+      def checkInterrupt(): Unit =
+        if (interruptible && observer.isInterrupted())
+          throw new InterruptedException()
+
+      checkInterrupt()
+      while (thread.isAlive() && deadline - System.nanoTime() > 0L) {
+        Thread.`yield`()
+        checkInterrupt()
       }
+      !thread.isAlive()
     }
+
     try {
       controller.start()
-      joinController(4L * LONG_DELAY_MS)
-      val timedOut = controller.isAlive()
+      val timedOut = !awaitExit(
+        controller,
+        deadlineAfter(4L * LONG_DELAY_MS),
+        interruptible = true
+      )
       val primary = failure.get()
       if (primary != null) throw primary
       assertFalse("shutdown check or cleanup timed out", timedOut)
@@ -193,21 +209,37 @@ class ForkJoinPoolStartupFailureGuardTest extends JSR166Test {
               if (cleanup ne primary) primary.addSuppressed(cleanup)
           }
         }
-        try suppress(allowRegistration.countDown())
-        finally suppress(allowTaskExit.countDown())
+
+        val cleanupFailure = new AtomicReference[Throwable]()
+        val deadline = deadlineAfter(LONG_DELAY_MS)
         suppress {
-          if (controller.isAlive()) {
-            suppress(controller.interrupt())
-            joinController(LONG_DELAY_MS)
-            assertFalse(
-              "shutdown controller did not exit",
-              controller.isAlive()
-            )
-          }
+          // Releasing either gate can unpark a blocked platform thread.
+          val rescue = new Thread(
+            () => {
+              try rememberFailure(cleanupFailure)(allowRegistration.countDown())
+              finally rememberFailure(cleanupFailure)(allowTaskExit.countDown())
+              if (controller.isAlive())
+                rememberFailure(cleanupFailure)(controller.interrupt())
+            },
+            "fork-join-startup-failure-rescue"
+          )
+          rescue.setDaemon(true)
+          rescue.start()
+          assertTrue(
+            "shutdown rescue did not exit",
+            awaitExit(rescue, deadline, interruptible = false)
+          )
+        }
+        val cleanup = cleanupFailure.get()
+        if ((cleanup ne null) && (cleanup ne primary))
+          primary.addSuppressed(cleanup)
+        suppress {
+          assertTrue(
+            "shutdown controller did not exit",
+            awaitExit(controller, deadline, interruptible = false)
+          )
         }
         throw primary
-    } finally {
-      if (restoreInterrupt) Thread.currentThread().interrupt()
     }
   }
 }
