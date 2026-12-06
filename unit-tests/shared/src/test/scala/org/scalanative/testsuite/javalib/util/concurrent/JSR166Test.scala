@@ -798,7 +798,7 @@ abstract class JSR166Test {
     )
 
   def shuffle[T](array: Array[T]) = {
-    Collections.shuffle(Arrays.asList(array), ThreadLocalRandom.current())
+    Collections.shuffle(Arrays.asList(array: _*), ThreadLocalRandom.current())
   }
 
   /** Returns the same String as would be returned by {@link Object#toString},
