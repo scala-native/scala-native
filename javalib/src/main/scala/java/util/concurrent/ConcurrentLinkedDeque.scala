@@ -1011,7 +1011,8 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     var p = first
     while (p != null) {
       val item = p.item
-      if (item != null && o == item && p.casItem(item, null.asInstanceOf[E])) {
+      if (item != null && o.equals(item) &&
+          p.casItem(item, null.asInstanceOf[E])) {
         unlink(p)
         return true
       }
@@ -1038,7 +1039,8 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     var p = last
     while (p != null) {
       val item = p.item
-      if (item != null && o == item && p.casItem(item, null.asInstanceOf[E])) {
+      if (item != null && o.equals(item) &&
+          p.casItem(item, null.asInstanceOf[E])) {
         unlink(p)
         return true
       }
@@ -1057,11 +1059,12 @@ class ConcurrentLinkedDeque[E <: AnyRef]
    *    {@code true} if this deque contains the specified element
    */
   override def contains(o: Any): Boolean = {
-    if (o != null) {
+    val query = o.asInstanceOf[AnyRef]
+    if (query ne null) {
       var p = first
       while (p != null) {
         val item = p.item
-        if (item != null && o == item) return true
+        if (item != null && query.equals(item)) return true
         p = succ(p)
       }
     }
