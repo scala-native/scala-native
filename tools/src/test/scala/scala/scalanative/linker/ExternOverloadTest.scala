@@ -28,11 +28,13 @@ class ExternOverloadTest extends LinkerSpec {
   @Test def callsDeclaredSignature(): Unit =
     link("Test", sources) {
       case (_, result) =>
-        val declared: Map[nir.Global, nir.Type.Function] =
-          result.defns.collect {
-            case defn: nir.Defn.Declare if defn.attrs.isExtern =>
-              (defn.name: nir.Global) -> defn.ty
-          }.toMap
+        // Varargs are called with the types of their arguments
+        val declared = result.defns.collect {
+          case defn: nir.Defn.Declare
+              if defn.attrs.isExtern &&
+                !defn.ty.args.contains(nir.Type.Vararg) =>
+            (defn.name: nir.Global) -> defn.ty
+        }.toMap
         val externCalls = result.defns.flatMap {
           case defn: nir.Defn.Define =>
             defn.insts.collect {
@@ -40,10 +42,7 @@ class ExternOverloadTest extends LinkerSpec {
                     _,
                     nir.Op.Call(ty, nir.Val.Global(name, _), _),
                     _
-                  )
-                  if declared
-                    .get(name)
-                    .exists(!_.args.contains(nir.Type.Vararg)) =>
+                  ) if declared.contains(name) =>
                 (defn.name, name, ty)
             }
           case _ => Nil
@@ -62,4 +61,39 @@ class ExternOverloadTest extends LinkerSpec {
             )
         }
     }
+
+  // With the signature of its target it is another name of the extern
+  @Test def aliasStaysExtern(): Unit = {
+    val sources = Map(
+      "Test.scala" ->
+        """|import scala.scalanative.unsafe._
+           |
+           |@extern object Lib {
+           |  def puts(s: CString): CInt = extern
+           |  @name("puts") def print(s: CString): CInt = puts(s)
+           |  def printf(format: CString, args: Any*): CInt = extern
+           |}
+           |@extern object Alias {
+           |  def printf(format: CString, args: Any*): CInt =
+           |    Lib.printf(format, args: _*)
+           |}
+           |object Test {
+           |  def main(args: Array[String]): Unit = {
+           |    Lib.print(null)
+           |    Alias.printf(null)
+           |  }
+           |}
+           |""".stripMargin
+    )
+    val externObjects = Set("Lib$", "Alias$")
+    link("Test", sources) {
+      case (_, result) =>
+        val scalaMethods = result.defns.collect {
+          case defn: nir.Defn.Define
+              if externObjects(defn.name.top.id) && !defn.name.sig.isExtern =>
+            defn.name.show
+        }
+        assertEquals(Nil, scalaMethods)
+    }
+  }
 }
