@@ -982,6 +982,45 @@ class ForkJoinTaskTest extends JSR166Test {
     testInvokeOnPool(singletonPool, a)
   }
 
+  @Test def testTryUnforkDoesNotCallEquals(): Unit = {
+    val equalityCalls = new AtomicInteger(0)
+    val childRan = new AtomicBoolean(false)
+    val child = new RecursiveAction() {
+      override protected def compute(): Unit = childRan.set(true)
+
+      override def equals(other: Any): Boolean = {
+        equalityCalls.incrementAndGet()
+        super.equals(other)
+      }
+
+      override def hashCode(): Int = System.identityHashCode(this)
+    }
+
+    val unforked = usingPoolCleaner(singletonPool) { pool =>
+      val entered = new CountDownLatch(1)
+      val parent = new RecursiveTask[Boolean]() {
+        override protected def compute(): Boolean = {
+          entered.countDown()
+          assertSame(pool, ForkJoinTask.getPool())
+          assertSame(child, child.fork())
+          child.tryUnfork()
+        }
+      }
+      val future = pool.submit(parent)
+      await(entered)
+      future.get(LONG_DELAY_MS, MILLISECONDS)
+    }
+
+    assertTrue(unforked)
+    assertFalse(childRan.get())
+    assertFalse(child.isDone())
+    assertEquals(
+      "tryUnfork must not compare tasks by value",
+      0,
+      equalityCalls.get()
+    )
+  }
+
   /** getSurplusQueuedTaskCount returns > 0 when there are more tasks than
    *  threads
    */
