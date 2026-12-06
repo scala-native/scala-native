@@ -5,8 +5,9 @@
  * Other contributors include Andrew Wright, Jeffrey Hayes,
  * Pat Fisher, Mike Judd.
  *
- * The object-stream helpers are adapted from JSR166TestCase.java r1.276,
- * written by Doug Lea and Martin Buchholz under the same dedication.
+ * The object-stream helpers (JSR166TestCase.java r1.276) and ArrayDeque
+ * case (ArrayDequeTest.java r1.61) are adapted from work by Doug Lea and
+ * Martin Buchholz under the same dedication.
  */
 package org.scalanative.testsuite.javalib.util.concurrent
 
@@ -14,7 +15,6 @@ import java.io.{
   ByteArrayInputStream, ByteArrayOutputStream, ObjectInputStream,
   ObjectOutputStream
 }
-import java.util.Arrays
 import java.util.concurrent.atomic.{
   AtomicIntegerArray, AtomicLongArray, AtomicReference, AtomicReferenceArray
 }
@@ -25,6 +25,7 @@ import java.util.concurrent.{
   PriorityBlockingQueue, Semaphore, SynchronousQueue, ThreadLocalRandom,
   TimeUnit
 }
+import java.util.{ArrayDeque, Arrays}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -110,6 +111,59 @@ class JSR166ObjectStreamTest {
       assertTrue(original.isEmpty)
       assertTrue(copy.isEmpty)
     }
+  }
+
+  // JSR-166 CVS: ArrayDequeTest.java r1.61, testSerialization.
+  @Test def arrayDequeSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    // Randomize various aspects of memory layout, including capacity slop
+    // and wraparound.
+    val random = ThreadLocalRandom.current()
+    val original = random.nextInt(6) match {
+      case 0 => new ArrayDeque[Item]()
+      case 1 => new ArrayDeque[Item](0)
+      case 2 => new ArrayDeque[Item](1)
+      case 3 => new ArrayDeque[Item](math.max(0, size - 1))
+      case 4 => new ArrayDeque[Item](size)
+      case 5 => new ArrayDeque[Item](size + 1)
+      case _ => throw new AssertionError()
+    }
+    val fortyTwo = new Item(42)
+    random.nextInt(3) match {
+      case 0 =>
+        original.addFirst(fortyTwo)
+        assertEquals(42, original.removeLast().intValue())
+      case 1 =>
+        original.addLast(fortyTwo)
+        assertEquals(42, original.removeFirst().intValue())
+      case 2 => // do nothing
+      case _ => throw new AssertionError()
+    }
+    assertTrue(original.isEmpty())
+    if (random.nextBoolean()) {
+      for (i <- 0 until size) assertTrue(original.offerLast(new Item(i)))
+    } else {
+      for (i <- (size - 1) to 0 by -1) original.addFirst(new Item(i))
+    }
+    assertEquals(size, original.size())
+    assertFalse(original.isEmpty())
+    assertEquals(0, original.peekFirst().intValue())
+    assertEquals(size - 1, original.peekLast().intValue())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
+    assertEquals(original.toString, copy.toString)
+    assertEquals(
+      Arrays.toString(original.toArray()),
+      Arrays.toString(copy.toArray())
+    )
+    assertTrue(Arrays.equals(original.toArray(), copy.toArray()))
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      assertEquals(original.remove().intValue(), copy.remove().intValue())
+    }
+    assertTrue(copy.isEmpty())
   }
 
   // JSR-166 CVS: ConcurrentLinkedQueueTest.java r1.52, testSerialization.
