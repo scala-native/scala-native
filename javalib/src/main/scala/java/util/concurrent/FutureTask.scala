@@ -266,8 +266,9 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
         if (timed && nanos <= 0L) return s
         q = new WaitNode
       } else if (!queued) {
-        q.next = waiters
-        queued = atomicWaiters.compareExchangeWeak(waiters, q)
+        val head = waiters
+        q.next = head
+        queued = atomicWaiters.compareExchangeWeak(head, q)
       } else if (timed) {
         var parkNanos = 0L
         if (startTime == 0L) { // first time
