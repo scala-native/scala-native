@@ -37,9 +37,18 @@ def nativeExecutable(
     case ref: xsbti.VirtualFileRef => conv.toPath(ref).toFile()
   }
 
-lazy val lldbCheck =
-  taskKey[Unit]("Checks what LLDB shows with ScalaNativeLLDBFormatter.py")
+lazy val lldbCheck = inputKey[Unit](
+  "Checks what LLDB shows with ScalaNativeLLDBFormatter.py. With " +
+    "`unrelated-fault`: that a crash of the program is not taken for a " +
+    "safepoint of the garbage collector"
+)
 lldbCheck := {
+  val mode = Def.spaceDelimited("[unrelated-fault]").parsed match {
+    case Seq()                  => "values"
+    case Seq("unrelated-fault") => "unrelated-fault"
+    case other                  =>
+      throw new RuntimeException(s"Unknown checks: ${other.mkString(" ")}")
+  }
   implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
   val log = streams.value.log
   val binary = nativeExecutable((Compile / nativeLink).value)
@@ -117,6 +126,7 @@ lldbCheck := {
         .inheritIO()
       builder.environment().put("LLDB_CHECKS_RESULT", result.getAbsolutePath)
       builder.environment().put("LLDB_CHECKS_SCALA", scalaBinaryVersion.value)
+      builder.environment().put("LLDB_CHECKS_MODE", mode)
       builder
         .environment()
         .put("LLDB_CHECKS_TRAPS", trapBasedYieldPoints)

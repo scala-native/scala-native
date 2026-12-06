@@ -21,6 +21,9 @@ MODERN_COLLECTIONS = SCALA != '2.12'
 # Whether the collector stops the threads of the program by making them
 # fault: `true` or `false`, anything else when that is not known.
 TRAPS = os.environ.get('LLDB_CHECKS_TRAPS')
+# What to check: `values`, what is shown for the program as it runs to its
+# end, or `unrelated-fault`, that a crash of it is not taken for a safepoint.
+MODE = os.environ.get('LLDB_CHECKS_MODE', 'values')
 
 
 class Checks(object):
@@ -698,9 +701,104 @@ def run_checks(debugger):
     return harness.passed, failures
 
 
+FAULT_FUNCTION = 'lldb_fixture_unrelated_fault'
+
+
+def run_fault_checks(debugger):
+    '''The program crashes in unrelated_fault.c, reading the address 0 through
+    a register that holds the address of the safepoint trap. The stop has to
+    stay one: resumed, the program would only crash again.
+
+    Checked twice, the second time as with a debugger that does not say
+    which address a fault is at, where the script goes by the instruction.
+    '''
+    modules = formatter_modules()
+    if not modules:
+        return 0, ['ScalaNativeLLDBFormatter.py is not loaded']
+    target = debugger.GetSelectedTarget()
+    if not target.IsValid():
+        return 0, ['no target']
+    debugger.SetAsync(False)
+    if target.BreakpointCreateByName(FAULT_FUNCTION).GetNumLocations() == 0:
+        return 0, ['no location for the breakpoint at %s' % FAULT_FUNCTION]
+    faults = (lldb.eStopReasonSignal, lldb.eStopReasonException)
+    passed, failures = 0, []
+
+    def expect(condition, message):
+        if condition:
+            return 1
+        failures.append(message)
+        print('[lldb-check] FAIL %s' % message)
+        return 0
+
+    for hidden in (False, True):
+        name = 'unrelated fault%s' % (', address not reported' if hidden else '')
+        launch_info = lldb.SBLaunchInfo(['unrelated-fault'])
+        launch_info.SetWorkingDirectory(os.getcwd())
+        error = lldb.SBError()
+        process = target.Launch(launch_info, error)
+        if not error.Success():
+            return passed, failures + ['cannot launch the program: %s' % error.GetCString()]
+        at_breakpoint = any(thread.GetStopReason() == lldb.eStopReasonBreakpoint
+                            for thread in process)
+        if not expect(at_breakpoint, '%s: %s was not reached' % (name, FAULT_FUNCTION)):
+            process.Kill()
+            continue
+        trap = modules[0].safepoint_trap_address(process)
+        if not expect(trap, '%s: the program has no safepoint trap, it has to be built '
+                            'with trap-based yieldpoints' % name):
+            process.Kill()
+            continue
+        passed += 1
+        # For the program to have in a register when it faults
+        variable = modules[0].find_symbol_address(target, 'lldb_fixture_trap_address')
+        written = lldb.SBError()
+        if variable is not None:
+            size = process.GetAddressByteSize()
+            process.WriteMemory(variable, trap.to_bytes(size, 'little'), written)
+        if not expect(variable is not None and written.Success(),
+                      '%s: cannot hand the address of the trap to the program' % name):
+            process.Kill()
+            continue
+        if hidden:
+            # LLDB loads the script anew at every launch: gone with the next one
+            for module in modules:
+                module._fault_address = lambda thread: None
+        resumed = sum(module.safepoint_stops_resumed for module in modules)
+        process.Continue()
+        stopped = [thread for thread in process if thread.GetStopReason() in faults]
+        state = process.GetState()
+        if not expect(state == lldb.eStateStopped and len(stopped) == 1,
+                      '%s: expected the program to stop for the fault, its state is %s' % (
+                          name, debugger.StateAsCString(state))):
+            if state == lldb.eStateStopped:
+                process.Kill()
+            continue
+        passed += 1
+        frame = stopped[0].GetFrameAtIndex(0)
+        passed += expect(FAULT_FUNCTION in (frame.GetFunctionName() or ''),
+                         '%s: stopped in %s' % (name, frame.GetFunctionName()))
+        # What makes it look like a poll: the trap address is in a register
+        registers = [register.GetValueAsUnsigned(0)
+                     for register in frame.GetRegisters().GetValueAtIndex(0)]
+        passed += expect(trap in registers,
+                         '%s: no register holds the address of the trap' % name)
+        passed += expect(not any(module.is_safepoint_fault(stopped[0], trap)
+                                 for module in modules),
+                         '%s: the fault is taken for a safepoint poll' % name)
+        now = sum(module.safepoint_stops_resumed for module in modules)
+        passed += expect(now == resumed, '%s: the program was resumed from %d stops' % (
+            name, now - resumed))
+        process.Kill()
+    return passed, failures
+
+
 def __lldb_init_module(debugger, internal_dict):
     try:
-        passed, failures = run_checks(debugger)
+        if MODE == 'unrelated-fault':
+            passed, failures = run_fault_checks(debugger)
+        else:
+            passed, failures = run_checks(debugger)
     except Exception:
         passed, failures = 0, ['exception:\n%s' % traceback.format_exc()]
     print('[lldb-check] %d passed, %d failed' % (passed, len(failures)))

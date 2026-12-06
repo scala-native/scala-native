@@ -4,6 +4,7 @@ import java.{util => ju}
 
 import scala.collection.mutable
 
+import scala.scalanative.unsafe.{extern, name}
 import scala.scalanative.unsigned._
 
 // The program inspected by lldb_checks.py. A line marked `// break: <name>`
@@ -33,12 +34,19 @@ object Registry {
   val label: String = "registry"
 }
 
+// See src/main/resources/scala-native/unrelated_fault.c
+@extern object UnrelatedFault {
+  @name("lldb_fixture_unrelated_fault") def raise(): Unit = extern
+}
+
 object Test {
   @noinline def sink(values: Any*): Unit = if (values.isEmpty) println("empty")
   // Where the debugger stops: every local variable of the caller is defined
   @noinline def pause(): Unit = ()
 
   def main(args: Array[String]): Unit = {
+    // Run on its own, by `lldbCheck unrelated-fault`: the program crashes
+    if (args.contains("unrelated-fault")) UnrelatedFault.raise()
     primitives(args.length)
     objects(args.length)
     collections(args.length)
