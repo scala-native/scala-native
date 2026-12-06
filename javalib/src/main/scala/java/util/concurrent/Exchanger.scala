@@ -487,7 +487,7 @@ class Exchanger[V <: AnyRef] {
             if (i != m || m == 0) m
             else m - 1
         } else if ({ c = p.collides; c } < m || m == FULL ||
-            atomicBound.compareExchangeStrong(b, b + SEQ + 1)) {
+            !atomicBound.compareExchangeStrong(b, b + SEQ + 1)) {
 
           p.collides = c + 1
           i =
