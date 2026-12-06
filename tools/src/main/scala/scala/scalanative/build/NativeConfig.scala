@@ -134,6 +134,9 @@ sealed trait NativeConfig {
   /** Base name for executable or library, typically the project name. */
   def baseName: String
 
+  /** Subsystem of the executable when targeting Windows. */
+  def windowsSubsystem: WindowsSubsystem
+
   /** Configuration when doing optimization */
   def optimizerConfig: OptimizerConfig
 
@@ -319,6 +322,9 @@ sealed trait NativeConfig {
    */
   def withBaseName(value: String): NativeConfig
 
+  /** Create a new config with the given Windows subsystem. */
+  def withWindowsSubsystem(value: WindowsSubsystem): NativeConfig
+
   /** Create an optimization configuration */
   final def withOptimizerConfig(value: OptimizerConfig): NativeConfig =
     withOptimizerConfig(_ => value)
@@ -370,6 +376,7 @@ object NativeConfig {
       resourceExcludePatterns = Seq.empty,
       serviceProviders = Map.empty,
       baseName = "",
+      windowsSubsystem = WindowsSubsystem.default,
       optimizerConfig = OptimizerConfig.empty,
       sourceLevelDebuggingConfig = SourceLevelDebuggingConfig.disabled,
       semanticsConfig = SemanticsConfig.default
@@ -403,6 +410,7 @@ object NativeConfig {
       resourceExcludePatterns: Seq[String],
       serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]],
       baseName: String,
+      windowsSubsystem: WindowsSubsystem,
       optimizerConfig: OptimizerConfig,
       sourceLevelDebuggingConfig: SourceLevelDebuggingConfig,
       semanticsConfig: SemanticsConfig
@@ -516,6 +524,9 @@ object NativeConfig {
       copy(baseName = value)
     }
 
+    def withWindowsSubsystem(value: WindowsSubsystem): NativeConfig =
+      copy(windowsSubsystem = value)
+
     override def withOptimizerConfig(
         update: Mapping[OptimizerConfig]
     ): NativeConfig = {
@@ -554,6 +565,7 @@ object NativeConfig {
 
       s"""|NativeConfig(
           | - baseName:                $baseName
+          | - windowsSubsystem:        $windowsSubsystem
           | - clang:                   $clang
           | - clangPP:                 $clangPP
           | - linkingOptions:          ${showSeq(linkingOptions)}
