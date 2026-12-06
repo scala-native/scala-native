@@ -28,7 +28,8 @@ object LockSupport {
   }
 
   def parkNanos(nanos: Long): Unit = Thread.currentThread() match {
-    case vThread: VirtualThread => vThread.parkNanos(nanos)
+    case vThread: VirtualThread =>
+      if (nanos > 0) vThread.parkNanos(nanos)
     case thread => thread.platformCtx.nativeThread.parkNanos(nanos)
   }
 
