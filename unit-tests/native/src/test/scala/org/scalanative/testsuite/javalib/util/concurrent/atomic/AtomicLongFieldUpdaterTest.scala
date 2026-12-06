@@ -205,6 +205,22 @@ class AtomicLongFieldUpdaterTest extends JSR166Test {
     assertEquals(10L, x)
   }
 
+  @Test def testLongFieldUpdaterNullUpdateFunctions(): Unit = {
+    val a = updaterForX
+    a.set(this, 41L)
+
+    def rejectsWithoutChangingField(action: Action): Unit = {
+      assertEachThrows(classOf[NullPointerException], action)
+      assertEquals(41L, a.get(this))
+      assertEquals(41L, x)
+    }
+
+    rejectsWithoutChangingField(() => a.getAndUpdate(this, null))
+    rejectsWithoutChangingField(() => a.updateAndGet(this, null))
+    rejectsWithoutChangingField(() => a.getAndAccumulate(this, 1L, null))
+    rejectsWithoutChangingField(() => a.accumulateAndGet(this, 1L, null))
+  }
+
   /** getAndAdd returns previous value and adds given value
    */
   @Test def testGetAndAdd(): Unit = {
