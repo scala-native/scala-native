@@ -1643,7 +1643,7 @@ object ForkJoinPool {
         c: ForkJoinTask[_]
     ): Boolean =
       arraySlotAtomicAccess(a, i)
-        .compareExchangeWeak(c, null: ForkJoinTask[_])
+        .compareExchangeStrong(c, null: ForkJoinTask[_])
   }
 
   final class WorkQueue private (
