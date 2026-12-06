@@ -15,11 +15,14 @@ import java.io.{
   ObjectOutputStream
 }
 import java.util.Arrays
-import java.util.concurrent.atomic.AtomicReferenceArray
+import java.util.concurrent.atomic.{
+  AtomicIntegerArray, AtomicLongArray, AtomicReferenceArray
+}
 import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.{
-  ArrayBlockingQueue, ConcurrentLinkedQueue, CopyOnWriteArraySet,
-  LinkedBlockingQueue, SynchronousQueue, TimeUnit
+  ArrayBlockingQueue, CompletableFuture, ConcurrentLinkedQueue,
+  CopyOnWriteArraySet, LinkedBlockingQueue, SynchronousQueue, ThreadLocalRandom,
+  TimeUnit
 }
 
 import org.junit.Assert._
@@ -171,6 +174,34 @@ class JSR166ObjectStreamTest {
     assertTrue(copy.isEmpty)
   }
 
+  // JSR-166 CVS: AtomicIntegerArrayTest.java r1.39, testSerialization.
+  @Test def atomicIntegerArraySerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new AtomicIntegerArray(size)
+    for (i <- 0 until size) original.set(i, -i)
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.length(), copy.length())
+    for (i <- 0 until size) {
+      assertEquals(original.get(i), copy.get(i))
+    }
+  }
+
+  // JSR-166 CVS: AtomicLongArrayTest.java r1.38, testSerialization.
+  @Test def atomicLongArraySerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new AtomicLongArray(size)
+    for (i <- 0 until size) original.set(i, -i.toLong)
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.length(), copy.length())
+    for (i <- 0 until size) {
+      assertEquals(original.get(i), copy.get(i))
+    }
+  }
+
   // JSR-166 CVS: AtomicReferenceArrayTest.java r1.40, testSerialization.
   @Test def atomicReferenceArraySerialization(): Unit = {
     val size = 32 // JSR166TestCase.SIZE
@@ -216,6 +247,25 @@ class JSR166ObjectStreamTest {
       assertTrue(original.isLocked())
       assertFalse(copy.isLocked())
     } finally original.unlock()
+  }
+
+  // JSR-166 CVS: ThreadLocalRandom8Test.java r1.13, testSerialization.
+  @Test def threadLocalRandomSerialization(): Unit = {
+    assertSame(
+      ThreadLocalRandom.current(),
+      serialClone(ThreadLocalRandom.current())
+    )
+    // In the current implementation, there is exactly one shared instance.
+    if (java.lang.Boolean.getBoolean("jsr166.testImplementationDetails")) {
+      assertSame(
+        ThreadLocalRandom.current(),
+        CompletableFuture
+          .supplyAsync[ThreadLocalRandom](() =>
+            serialClone(ThreadLocalRandom.current())
+          )
+          .join()
+      )
+    }
   }
 
   // JSR-166 CVS: TimeUnitTest.java r1.37, testSerialization.
