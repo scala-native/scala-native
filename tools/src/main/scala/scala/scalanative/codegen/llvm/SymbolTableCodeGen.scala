@@ -58,7 +58,9 @@ private[codegen] object SymbolTableCodeGen {
     override def gen(unused: String, dir: VirtualDirectory): Path = {
       val functions = assembly
         .collect {
-          case nir.Defn.Define(_, name: nir.Global.Member, _, _, _) =>
+          // Inlined at every direct call, so rarely a frame of its own
+          case nir.Defn.Define(attrs, name: nir.Global.Member, _, _, _)
+              if attrs.inlineHint ne nir.Attr.AlwaysInline =>
             mangled(name) -> name
         }
         .toMap
