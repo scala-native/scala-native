@@ -7,6 +7,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.Platform
+
 class RuntimeMXBeanTestOnJDK10 {
 
   private def hostnameCommand(): Option[String] =
@@ -29,6 +31,8 @@ class RuntimeMXBeanTestOnJDK10 {
     assertTrue(s"name: $name", name.startsWith(prefix))
     assertTrue(s"name: $name", name.length > prefix.length)
 
+    // The JVM reports localhost when the host name does not resolve
+    assumeFalse("JVM", Platform.executingInJVM)
     val hostname = hostnameCommand()
     assumeTrue("hostname command not available", hostname.isDefined)
     assertEquals(prefix + hostname.get, name)

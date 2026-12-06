@@ -57,6 +57,11 @@ object WinBaseApi {
       processAffinityMask: Ptr[CSize],
       systemAffinityMask: Ptr[CSize]
   ): Boolean = extern
+  def GetProcessGroupAffinity(
+      process: Handle,
+      groupCount: Ptr[UShort],
+      groupArray: Ptr[UShort]
+  ): Boolean = extern
   def SetProcessAffinityMask(
       process: Handle,
       processAffinityMask: CSize

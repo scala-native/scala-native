@@ -154,15 +154,16 @@ class Runtime private () {
       import scala.scalanative.windows.WinBaseApiExt.ALL_PROCESSOR_GROUPS
 
       val total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS).toInt
+      val process = GetCurrentProcess()
+      val groupCount = stackalloc[UShort]()
+      !groupCount = 1.toUShort
+      val group = stackalloc[UShort]()
       val processMask = stackalloc[CSize]()
       val systemMask = stackalloc[CSize]()
-      // Both masks are 0 when the process has threads in several groups
+      // The affinity mask covers only one group, fails if there are several
       val byAffinity =
-        if (GetProcessAffinityMask(
-              GetCurrentProcess(),
-              processMask,
-              systemMask
-            ) &&
+        if (GetProcessGroupAffinity(process, groupCount, group) &&
+            GetProcessAffinityMask(process, processMask, systemMask) &&
             (!processMask).toLong != 0L)
           java.lang.Long.bitCount((!processMask).toLong)
         else total

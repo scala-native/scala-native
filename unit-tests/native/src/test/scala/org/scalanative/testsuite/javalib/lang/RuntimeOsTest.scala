@@ -59,11 +59,18 @@ class RuntimeOsTest {
 
   private def checkAffinity(): Unit = {
     val process = GetCurrentProcess()
+    val groupCount = stackalloc[UShort]()
+    !groupCount = 1.toUShort
+    val group = stackalloc[UShort]()
+    assumeTrue(
+      "process spans several processor groups",
+      GetProcessGroupAffinity(process, groupCount, group)
+    )
     val processMask = stackalloc[CSize]()
     val systemMask = stackalloc[CSize]()
     assertTrue(GetProcessAffinityMask(process, processMask, systemMask))
     val original = !processMask
-    assumeTrue("process spans several processor groups", original != 0.toUSize)
+    assertNotEquals(0.toUSize, original)
     val before = Runtime.getRuntime().availableProcessors()
 
     val lowest = original & (~original + 1.toUSize)
@@ -74,9 +81,12 @@ class RuntimeOsTest {
       assertEquals(1, Runtime.getRuntime().availableProcessors())
       if (rest != 0.toUSize) {
         assertTrue(SetProcessAffinityMask(process, twoCpus))
-        assertEquals(2, Runtime.getRuntime().availableProcessors())
+        assertEquals(
+          Math.min(2, before),
+          Runtime.getRuntime().availableProcessors()
+        )
       }
-    } finally SetProcessAffinityMask(process, original)
+    } finally assertTrue(SetProcessAffinityMask(process, original))
     assertEquals(before, Runtime.getRuntime().availableProcessors())
   }
 }
