@@ -1,6 +1,9 @@
 package java.nio.channels
 
-import java.net.{ProtocolFamily, Socket, SocketAddress, SocketOption}
+import java.net.{
+  ProtocolFamily, Socket, SocketAddress, SocketOption, StandardProtocolFamily,
+  UnixDomainSocketAddress
+}
 import java.nio.ByteBuffer
 import java.nio.channels.spi.{AbstractSelectableChannel, SelectorProvider}
 
@@ -57,7 +60,10 @@ object SocketChannel {
     SelectorProvider.provider().openSocketChannel(family)
 
   def open(remote: SocketAddress): SocketChannel = {
-    val ch = open()
+    val ch = remote match {
+      case _: UnixDomainSocketAddress => open(StandardProtocolFamily.UNIX)
+      case _                          => open()
+    }
     try ch.connect(remote)
     catch {
       case t: Throwable =>
