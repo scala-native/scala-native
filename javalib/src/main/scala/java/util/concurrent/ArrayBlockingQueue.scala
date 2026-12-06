@@ -499,8 +499,9 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
 
     private[concurrent] var cycles = 0
 
+    // Store the iterator only as the inherited weak referent.
     private[concurrent] class Node private[concurrent] (
-        val iterator: Itr,
+        iterator: Itr,
         var next: Node
     ) extends WeakReference[Itr](iterator) {}
 
