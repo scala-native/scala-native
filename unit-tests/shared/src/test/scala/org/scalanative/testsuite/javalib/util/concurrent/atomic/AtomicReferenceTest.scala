@@ -9,8 +9,10 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 package atomic
 
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{CountDownLatch, FutureTask, TimeUnit}
+import java.util.function.UnaryOperator
 
 import org.junit.Assert._
 import org.junit.Test
@@ -80,5 +82,68 @@ class AtomicReferenceTest {
     assertEquals("1", ai.toString())
     ai.set(two)
     assertEquals("2", ai.toString())
+  }
+}
+
+// Retries must recompute the update when the current value is replaced by a
+// distinct but equal reference.
+class AtomicReferenceRetryTest extends JSR166Test {
+  import JSR166Test._
+
+  @Test def getAndUpdateRetriesWhenReferenceChanges(): Unit =
+    checkRetry(
+      (reference, update) => reference.getAndUpdate(update),
+      returnsPrevious = true
+    )
+
+  @Test def updateAndGetRetriesWhenReferenceChanges(): Unit =
+    checkRetry(
+      (reference, update) => reference.updateAndGet(update),
+      returnsPrevious = false
+    )
+
+  @Test def getAndAccumulateRetriesWhenReferenceChanges(): Unit =
+    checkRetry(
+      (reference, update) =>
+        reference.getAndAccumulate("unused", (v, _) => update.apply(v)),
+      returnsPrevious = true
+    )
+
+  private def checkRetry(
+      operation: (AtomicReference[String], UnaryOperator[String]) => String,
+      returnsPrevious: Boolean
+  ): Unit = {
+    val first = new String("same")
+    val second = new String("same")
+    val firstResult = new String("first result")
+    val secondResult = new String("second result")
+    val reference = new AtomicReference[String](first)
+    val firstRead = new CountDownLatch(1)
+    val canRetry = new CountDownLatch(1)
+
+    val update: UnaryOperator[String] = value =>
+      if (value eq first) {
+        firstRead.countDown()
+        assertTrue(canRetry.await(LONG_DELAY_MS, MILLISECONDS))
+        firstResult
+      } else {
+        assertSame(second, value)
+        secondResult
+      }
+
+    val result = new FutureTask[String](() => operation(reference, update))
+    val worker = newStartedThread(result)
+    try {
+      assertTrue(firstRead.await(LONG_DELAY_MS, MILLISECONDS))
+      // The update already saw first, so its first CAS cannot replace second.
+      reference.set(second)
+      canRetry.countDown()
+      val returned = result.get(LONG_DELAY_MS, MILLISECONDS)
+      assertSame(secondResult, reference.get())
+      assertSame(if (returnsPrevious) second else secondResult, returned)
+    } finally {
+      canRetry.countDown()
+      awaitTermination(worker)
+    }
   }
 }
