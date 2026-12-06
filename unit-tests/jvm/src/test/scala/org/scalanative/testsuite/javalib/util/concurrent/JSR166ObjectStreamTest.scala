@@ -34,7 +34,7 @@ import java.util.concurrent.{
   LinkedBlockingQueue, LinkedTransferQueue, PriorityBlockingQueue, Semaphore,
   SynchronousQueue, ThreadLocalRandom, TimeUnit
 }
-import java.util.{ArrayDeque, Arrays, HashSet}
+import java.util.{ArrayDeque, Arrays, HashSet, PriorityQueue}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -442,6 +442,28 @@ class JSR166ObjectStreamTest {
     assertEquals(original.size(), copy.size())
     assertEquals(original.toString, copy.toString)
     assertTrue(Arrays.equals(original.toArray(), copy.toArray()))
+    while (!original.isEmpty()) {
+      assertFalse(copy.isEmpty())
+      assertEquals(original.remove().intValue(), copy.remove().intValue())
+    }
+    assertTrue(copy.isEmpty())
+  }
+
+  // JSR-166 CVS: PriorityQueueTest.java r1.49, testSerialization.
+  @Test def priorityQueueSerialization(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+    val original = new PriorityQueue[Item](size)
+    assertTrue(original.isEmpty())
+    for (i <- (size - 1) to 0 by -2) assertTrue(original.offer(new Item(i)))
+    for (i <- (size & 1) until size by 2)
+      assertTrue(original.offer(new Item(i)))
+    assertFalse(original.isEmpty())
+    assertEquals(size, original.size())
+    assertEquals(0, original.peek().intValue())
+
+    val copy = serialClone(original)
+    assertNotSame(original, copy)
+    assertEquals(original.size(), copy.size())
     while (!original.isEmpty()) {
       assertFalse(copy.isEmpty())
       assertEquals(original.remove().intValue(), copy.remove().intValue())
