@@ -122,6 +122,29 @@ object Net {
   def reuseListenerAddress(fd: Int): Unit =
     if (!isWindows) setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
+  /** A connected pair of non-blocking, close-on-exec `AF_UNIX` stream sockets,
+   *  as (fds(0), fds(1)). Sends pass MSG_NOSIGNAL (or the sockets have
+   *  SO_NOSIGPIPE), so a write after the peer closed fails with `EPIPE` instead
+   *  of raising SIGPIPE, which the runtime does not ignore.
+   */
+  def openSocketPair(): (Int, Int) = {
+    val fds = stackalloc[CInt](2)
+    if (socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0, fds) != 0)
+      throw socketException("socketpair", errno)
+    val a = fds(0)
+    val b = fds(1)
+    try {
+      configure(a)
+      configure(b)
+    } catch {
+      case e: Throwable =>
+        unistd.close(a)
+        unistd.close(b)
+        throw e
+    }
+    (a, b)
+  }
+
   /** Non-blocking, close-on-exec, and no SIGPIPE where that is a socket option
    *  (Apple); elsewhere sends pass MSG_NOSIGNAL.
    */
