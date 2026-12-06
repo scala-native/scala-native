@@ -248,14 +248,13 @@ class DatagramChannelTest {
     assertEquals("after", string(buf))
   }
 
-  @Test def receiveIntoFullBufferConsumesDatagram(): Unit = withTwo {
-    (a, b) =>
-      a.send(bytes("dropped"), addr(b))
-      a.send(bytes("kept"), addr(b))
-      assertEquals(addr(a), b.receive(ByteBuffer.allocate(0)))
-      val buf = ByteBuffer.allocate(16)
-      b.receive(buf)
-      assertEquals("kept", string(buf))
+  @Test def receiveIntoFullBufferConsumesDatagram(): Unit = withTwo { (a, b) =>
+    a.send(bytes("dropped"), addr(b))
+    a.send(bytes("kept"), addr(b))
+    assertEquals(addr(a), b.receive(ByteBuffer.allocate(0)))
+    val buf = ByteBuffer.allocate(16)
+    b.receive(buf)
+    assertEquals("kept", string(buf))
   }
 
   @Test def receiveRejectsReadOnlyBuffer(): Unit = withTwo { (_, b) =>
@@ -279,7 +278,10 @@ class DatagramChannelTest {
       assertNotNull(a.getLocalAddress())
       assertTrue(addr(a).getPort() > 0)
       val from = b.receive(ByteBuffer.allocate(4))
-      assertEquals(addr(a).getPort(), from.asInstanceOf[InetSocketAddress].getPort())
+      assertEquals(
+        addr(a).getPort(),
+        from.asInstanceOf[InetSocketAddress].getPort()
+      )
     } finally { a.close(); b.close() }
   }
 
@@ -429,7 +431,10 @@ class DatagramChannelTest {
     try {
       a.send(bytes("free"), addr(c))
       val buf = ByteBuffer.allocate(8)
-      assertEquals(before.getPort(), c.receive(buf).asInstanceOf[InetSocketAddress].getPort())
+      assertEquals(
+        before.getPort(),
+        c.receive(buf).asInstanceOf[InetSocketAddress].getPort()
+      )
     } finally c.close()
     // No effect when not connected or closed.
     a.disconnect()
@@ -629,15 +634,14 @@ class DatagramChannelTest {
     r.assertFailedWith(classOf[AsynchronousCloseException])
   }
 
-  @Test def interruptClosesChannelAndKeepsStatus(): Unit = withTwo {
-    (_, b) =>
-      assumeMultithreadingIsEnabled()
-      val r = new Blocked("receiver")(b.receive(ByteBuffer.allocate(4)))
-      Thread.sleep(SettleMillis)
-      r.thread.interrupt()
-      r.assertFailedWith(classOf[ClosedByInterruptException])
-      assertTrue(r.interruptedAtEnd)
-      assertFalse(b.isOpen())
+  @Test def interruptClosesChannelAndKeepsStatus(): Unit = withTwo { (_, b) =>
+    assumeMultithreadingIsEnabled()
+    val r = new Blocked("receiver")(b.receive(ByteBuffer.allocate(4)))
+    Thread.sleep(SettleMillis)
+    r.thread.interrupt()
+    r.assertFailedWith(classOf[ClosedByInterruptException])
+    assertTrue(r.interruptedAtEnd)
+    assertFalse(b.isOpen())
   }
 
   @Test def pendingInterruptClosesAtOnce(): Unit = withTwo { (_, b) =>

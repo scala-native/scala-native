@@ -24,7 +24,8 @@ class MulticastChannelTest {
    *  loopback (where the host allows multicast on it); `null` if none.
    */
   private lazy val iface: NetworkInterface = {
-    val all = java.util.Collections.list(NetworkInterface.getNetworkInterfaces())
+    val all =
+      java.util.Collections.list(NetworkInterface.getNetworkInterfaces())
     def ok(ni: NetworkInterface) =
       try
         ni.isUp() && ni.supportsMulticast() && !ni.isPointToPoint() &&
@@ -55,13 +56,23 @@ class MulticastChannelTest {
   /** A random administratively scoped group (239/8). */
   private def group(): InetAddress =
     InetAddress.getByAddress(
-      Array[Byte](239.toByte, 255.toByte, rnd.nextInt(250).toByte, (1 + rnd.nextInt(250)).toByte)
+      Array[Byte](
+        239.toByte,
+        255.toByte,
+        rnd.nextInt(250).toByte,
+        (1 + rnd.nextInt(250)).toByte
+      )
     )
 
   /** A random source-specific group (232/8). */
   private def ssmGroup(): InetAddress =
     InetAddress.getByAddress(
-      Array[Byte](232.toByte, 1, rnd.nextInt(250).toByte, (1 + rnd.nextInt(250)).toByte)
+      Array[Byte](
+        232.toByte,
+        1,
+        rnd.nextInt(250).toByte,
+        (1 + rnd.nextInt(250)).toByte
+      )
     )
 
   private def open4(): DatagramChannel =
@@ -82,7 +93,10 @@ class MulticastChannelTest {
   private def sender(ni: NetworkInterface): DatagramChannel = {
     val ch = open4()
     ch.setOption(StandardSocketOptions.IP_MULTICAST_IF, ni)
-    ch.setOption(StandardSocketOptions.IP_MULTICAST_LOOP, java.lang.Boolean.TRUE)
+    ch.setOption(
+      StandardSocketOptions.IP_MULTICAST_LOOP,
+      java.lang.Boolean.TRUE
+    )
     ch.setOption(StandardSocketOptions.IP_MULTICAST_TTL, Integer.valueOf(1))
     ch.bind(new InetSocketAddress(ipv4Of(ni), 0))
     ch
@@ -168,28 +182,26 @@ class MulticastChannelTest {
     assertSame(k1, ch.join(g, iface))
   }
 
-  @Test def anySourceThenSourceSpecificIsIllegal(): Unit = withChannel {
-    ch =>
-      val g = ssmGroup()
-      ch.join(g, iface)
-      assertThrows(
-        classOf[IllegalStateException],
-        ch.join(g, iface, ipv4Of(iface))
-      )
+  @Test def anySourceThenSourceSpecificIsIllegal(): Unit = withChannel { ch =>
+    val g = ssmGroup()
+    ch.join(g, iface)
+    assertThrows(
+      classOf[IllegalStateException],
+      ch.join(g, iface, ipv4Of(iface))
+    )
   }
 
-  @Test def sourceSpecificThenAnySourceIsIllegal(): Unit = withChannel {
-    ch =>
-      val g = ssmGroup()
-      val k =
-        try ch.join(g, iface, ipv4Of(iface))
-        catch {
-          case _: UnsupportedOperationException =>
-            assumeTrue("no source filtering", false); null
-        }
-      assertEquals(ipv4Of(iface), k.sourceAddress())
-      assertSame(k, ch.join(g, iface, ipv4Of(iface)))
-      assertThrows(classOf[IllegalStateException], ch.join(g, iface))
+  @Test def sourceSpecificThenAnySourceIsIllegal(): Unit = withChannel { ch =>
+    val g = ssmGroup()
+    val k =
+      try ch.join(g, iface, ipv4Of(iface))
+      catch {
+        case _: UnsupportedOperationException =>
+          assumeTrue("no source filtering", false); null
+      }
+    assertEquals(ipv4Of(iface), k.sourceAddress())
+    assertSame(k, ch.join(g, iface, ipv4Of(iface)))
+    assertThrows(classOf[IllegalStateException], ch.join(g, iface))
   }
 
   @Test def dropIsIdempotentAndAllowsRejoin(): Unit = withChannel { ch =>
