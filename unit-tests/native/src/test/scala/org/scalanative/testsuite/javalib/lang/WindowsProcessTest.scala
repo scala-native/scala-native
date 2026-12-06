@@ -96,7 +96,13 @@ class WindowsProcessTest {
     val before = handleCount()
     val iterations = 30
     (0 until iterations).foreach(_ => startAll())
-    val leaked = handleCount() - before
+    // Exit callbacks release the pipes and process handles asynchronously
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+    var leaked = handleCount() - before
+    while (leaked >= iterations / 2 && System.nanoTime() < deadline) {
+      Thread.sleep(50)
+      leaked = handleCount() - before
+    }
     assertTrue(s"leaked $leaked handles", leaked < iterations / 2)
   }
 
