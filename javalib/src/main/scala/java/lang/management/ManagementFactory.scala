@@ -89,25 +89,32 @@ object ManagementFactory {
    */
   def getPlatformMXBeans[T](mxbeanInterface: Class[T]): java.util.List[T] = {
     def one(bean: AnyRef) = java.util.Collections.singletonList(bean)
-    val beans: java.util.List[_] = mxbeanInterface match {
-      case c if c == classOf[BufferPoolMXBean]       => BufferPoolMXBean.all
-      case c if c == classOf[MemoryPoolMXBean]       => getMemoryPoolMXBeans()
-      case c if c == classOf[GarbageCollectorMXBean] =>
-        getGarbageCollectorMXBeans()
-      case c if c == classOf[MemoryManagerMXBean] => getMemoryManagerMXBeans()
-      case c if c == classOf[MemoryMXBean]        => one(MemoryBean)
-      case c
-          if c == classOf[ThreadMXBean] ||
-            c == classOf[com.sun.management.ThreadMXBean] =>
-        one(ThreadBean)
-      case c if c == classOf[OperatingSystemMXBean] => one(OperatingSystemBean)
-      case c if c == classOf[RuntimeMXBean]         => one(RuntimeBean)
-      case _                                        =>
-        throw new IllegalArgumentException(
-          s"${mxbeanInterface.getName()} is not a platform management interface"
-        )
+    // Built only when asked for: the memory pools warn without GC metrics
+    val sources = List[(Class[_], () => java.util.List[_])](
+      classOf[MemoryMXBean] -> (() => one(MemoryBean)),
+      classOf[com.sun.management.ThreadMXBean] -> (() => one(ThreadBean)),
+      classOf[OperatingSystemMXBean] -> (() => one(OperatingSystemBean)),
+      classOf[RuntimeMXBean] -> (() => one(RuntimeBean)),
+      classOf[GarbageCollectorMXBean] -> (() => getGarbageCollectorMXBeans()),
+      classOf[MemoryPoolMXBean] -> (() => getMemoryPoolMXBeans()),
+      classOf[BufferPoolMXBean] -> (() => BufferPoolMXBean.all)
+    )
+    val matching =
+      if (!mxbeanInterface.isInterface()) Nil
+      else
+        sources.filter {
+          case (tpe, _) => mxbeanInterface.isAssignableFrom(tpe)
+        }
+    if (matching.isEmpty)
+      throw new IllegalArgumentException(
+        s"${mxbeanInterface.getName()} is not a platform management interface"
+      )
+    val result = new java.util.ArrayList[T]()
+    for ((_, beans) <- matching) {
+      val it = beans().iterator()
+      while (it.hasNext()) result.add(it.next().asInstanceOf[T])
     }
-    beans.asInstanceOf[java.util.List[T]]
+    result
   }
 
 }
