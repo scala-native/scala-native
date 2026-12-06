@@ -25,17 +25,8 @@ object AsynchronousSocketChannelTest {
   }
 
   /** A group of `n` threads named `prefix-N`. */
-  def newGroup(n: Int, prefix: String): AsynchronousChannelGroup = {
-    val count = new AtomicInteger()
-    AsynchronousChannelGroup.withFixedThreadPool(
-      n,
-      (r: Runnable) => {
-        val t = new Thread(r, prefix + "-" + count.incrementAndGet())
-        t.setDaemon(true)
-        t
-      }
-    )
-  }
+  def newGroup(n: Int, prefix: String): AsynchronousChannelGroup =
+    AsynchronousChannelGroup.withFixedThreadPool(n, daemons(prefix))
 
   def withGroup[T](n: Int, prefix: String)(
       body: AsynchronousChannelGroup => T

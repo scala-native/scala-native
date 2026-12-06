@@ -89,10 +89,8 @@ object Channels {
           lock.lock()
           try {
             val bb = ByteBuffer.wrap(buf, offset, count)
-            var n = 0
-            // A read completes with 0 only for an empty buffer; loop anyway.
-            while (n == 0) n = await(ch, ch.read(bb)).intValue()
-            n
+            // Never 0: the buffer is not empty.
+            await(ch, ch.read(bb)).intValue()
           } finally lock.unlock()
         }
       }

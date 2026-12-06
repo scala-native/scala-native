@@ -26,6 +26,7 @@ import scala.scalanative.runtime.io.ReadyCallback
  *   - cancel(false): the same with `cancelled`.
  */
 private[channels] abstract class AsyncOp[V <: AnyRef](
+    channel: AsynchronousChannel,
     group: AsynchronousChannelGroupImpl,
     nfd: NetFd,
     events: Int // EventQueue.Read or EventQueue.Write
@@ -67,29 +68,30 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
 
   // Starting
 
+  /** The handler form; throws once the group has terminated. */
   final def start[A](
       attachment: A,
       handler: CompletionHandler[V, _ >: A],
-      timeout: Long,
-      unit: TimeUnit,
-      open: Boolean
+      timeout: Long = 0L,
+      unit: TimeUnit = TimeUnit.MILLISECONDS
   ): Unit = {
     if (handler == null) throw new NullPointerException("handler")
+    group.checkNotTerminated()
     this.handler = handler.asInstanceOf[CompletionHandler[V, Any]]
     this.attachment = attachment
-    begin(timeout, unit, open)
+    begin(timeout, unit)
   }
 
-  final def startFuture(open: Boolean): Future[V] = {
+  final def startFuture(): Future[V] = {
     val f = new OpFuture[V](this)
     future = f
-    begin(0L, TimeUnit.MILLISECONDS, open)
+    begin(0L, TimeUnit.MILLISECONDS)
     f
   }
 
-  private def begin(timeout: Long, unit: TimeUnit, open: Boolean): Unit = {
+  private def begin(timeout: Long, unit: TimeUnit): Unit = {
     group.opStarted()
-    if (!open) {
+    if (!channel.isOpen()) {
       state.set(Done)
       deliver(null.asInstanceOf[V], new ClosedChannelException())
     } else {
@@ -157,7 +159,7 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   }
 
   /** The poller's callback: never blocks, never throws. */
-  final def ready(ok: Boolean): Unit =
+  final def ready(): Unit =
     if (state.compareAndSet(Waiting, Queued) ||
         state.compareAndSet(Registering, Queued))
       group.execute(this)
@@ -173,7 +175,7 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   }
 
   private[channels] final def cancelRequested(mayInterrupt: Boolean): Unit =
-    if (mayInterrupt) closeChannel()
+    if (mayInterrupt) channel.close()
     else {
       cancelled = true
       cancelWaiting()
@@ -190,9 +192,6 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
     onDone()
     group.opFinished()
   }
-
-  /** Closes the channel (Future.cancel(true)). */
-  protected def closeChannel(): Unit
 
   private def cancelTimer(): Unit = {
     val t = timer

@@ -5,7 +5,6 @@ import java.nio.channels._
 import java.nio.file.StandardOpenOption._
 import java.nio.file.{Files, OpenOption, Path}
 import java.util.concurrent._
-import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert._
 import org.junit.Test
@@ -17,6 +16,7 @@ import scala.scalanative.junit.utils.AssumesHelper._
 class AsynchronousFileChannelTest {
   import AsynchronousSocketChannelTest.{Bound, Recorder}
   import FileChannelInterruptTest.withTemporaryDirectory
+  import NetChannelTestUtils.{bytes, daemons}
 
   def withFile(body: Path => Unit): Unit = {
     assumeMultithreadingIsEnabled()
@@ -26,12 +26,10 @@ class AsynchronousFileChannelTest {
   def open(f: Path, opts: OpenOption*): AsynchronousFileChannel =
     AsynchronousFileChannel.open(f, opts.toArray: _*)
 
-  def utf8(s: String): ByteBuffer = ByteBuffer.wrap(s.getBytes("UTF-8"))
-
   @Test def positionalReadAndWrite(): Unit = withFile { f =>
     val ch = open(f, CREATE, READ, WRITE)
     try {
-      assertEquals(5, ch.write(utf8("hello"), 10).get().intValue())
+      assertEquals(5, ch.write(bytes("hello"), 10).get().intValue())
       assertEquals(15L, ch.size())
       val buf = ByteBuffer.allocate(5)
       assertEquals(5, ch.read(buf, 10).get().intValue())
@@ -40,7 +38,7 @@ class AsynchronousFileChannelTest {
       assertEquals(-1, ch.read(ByteBuffer.allocate(1), 100).get().intValue())
 
       val r = new Recorder[Integer]
-      ch.write(utf8("ab"), 0, null, r)
+      ch.write(bytes("ab"), 0, null, r)
       assertEquals(2, r.awaitResult())
       ch.force(true)
       ch.truncate(3)
@@ -58,7 +56,10 @@ class AsynchronousFileChannelTest {
     Files.write(f, new Array[Byte](10))
     val ro = open(f) // neither READ nor WRITE: read only
     try {
-      assertThrows(classOf[NonWritableChannelException], ro.write(utf8("x"), 0))
+      assertThrows(
+        classOf[NonWritableChannelException],
+        ro.write(bytes("x"), 0)
+      )
       assertThrows(classOf[NonWritableChannelException], ro.truncate(1))
       assertThrows(classOf[NonWritableChannelException], ro.lock())
     } finally ro.close()
@@ -72,22 +73,14 @@ class AsynchronousFileChannelTest {
   }
 
   @Test def handlersRunOnTheExecutor(): Unit = withFile { f =>
-    val count = new AtomicInteger()
-    val pool = Executors.newFixedThreadPool(
-      2,
-      (r: Runnable) => {
-        val t = new Thread(r, "afc-pool-" + count.incrementAndGet())
-        t.setDaemon(true)
-        t
-      }
-    )
+    val pool = Executors.newFixedThreadPool(2, daemons("afc-pool"))
     val opts = new java.util.HashSet[OpenOption]()
     opts.add(CREATE)
     opts.add(WRITE)
     val ch = AsynchronousFileChannel.open(f, opts, pool)
     try {
       val r = new Recorder[Integer]
-      ch.write(utf8("abc"), 0, null, r)
+      ch.write(bytes("abc"), 0, null, r)
       assertEquals(3, r.awaitResult())
       assertTrue(r.thread.get().getName().startsWith("afc-pool-"))
     } finally { ch.close(); pool.shutdown() }
