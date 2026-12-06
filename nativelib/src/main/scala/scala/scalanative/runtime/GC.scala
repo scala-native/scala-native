@@ -83,6 +83,38 @@ object GC {
   @name("scalanative_GC_get_total_allocated_bytes")
   def getTotalAllocatedBytes(): Long = extern
 
+  /** The number of memory pools of the heap. */
+  @name("scalanative_GC_memory_pool_count")
+  def getMemoryPoolCount(): CInt = extern
+
+  /** The name of a pool, from 0 to [[getMemoryPoolCount]]. */
+  @name("scalanative_GC_memory_pool_name")
+  def getMemoryPoolName(pool: CInt): CString = extern
+
+  /** Kinds of pool usage, `GC_MemoryPoolUsage` in ScalaNativeGC.h */
+  type MemoryPoolUsage = CInt
+  object MemoryPoolUsage {
+    final val Current = 0
+    final val Peak = 1
+    final val AfterCollection = 2
+  }
+
+  /** Writes the init, used, committed and max bytes of a usage of the pool;
+   *  false if unknown.
+   */
+  @blocking
+  @name("scalanative_GC_memory_pool_usage")
+  def getMemoryPoolUsage(
+      pool: CInt,
+      kind: MemoryPoolUsage,
+      usage: Ptr[Long]
+  ): CBool = extern
+
+  /** Resets the peak usage to the current usage. */
+  @blocking
+  @name("scalanative_GC_memory_pool_reset_peak")
+  def resetMemoryPoolPeak(pool: CInt): Unit = extern
+
   /*  Multithreading awareness for GC Every implementation of GC supported in
    *  ScalaNative needs to register a given thread The main thread is
    *  automatically registered. Every additional thread needs to explicitly

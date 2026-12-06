@@ -148,13 +148,18 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
     return result;
 }
 
-uint64_t scalanative_GC_get_total_allocated_bytes() {
-    MutatorThreads_lockRead();
+uint64_t MutatorThreads_allocatedBytes(void) {
     uint64_t total = atomic_load_explicit(&MutatorThreads_exitedAllocatedBytes,
                                           memory_order_relaxed);
     MutatorThreads_foreach(mutatorThreads, node) {
         total += allocatedBytesOf(node->value);
     }
+    return total;
+}
+
+uint64_t scalanative_GC_get_total_allocated_bytes() {
+    MutatorThreads_lockRead();
+    uint64_t total = MutatorThreads_allocatedBytes();
     MutatorThreads_unlockRead();
     return total;
 }

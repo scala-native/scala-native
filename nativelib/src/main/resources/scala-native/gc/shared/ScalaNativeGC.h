@@ -69,6 +69,19 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *threadHandle);
 // Including ended threads. Waits for a collection.
 uint64_t scalanative_GC_get_total_allocated_bytes();
 
+// Memory pools of the heap, see shared/MemoryPools.h
+typedef enum scalanative_GC_MemoryPoolUsage {
+    GC_MemoryPoolUsage_Current = 0,
+    GC_MemoryPoolUsage_Peak = 1,
+    GC_MemoryPoolUsage_AfterCollection = 2
+} GC_MemoryPoolUsage;
+int scalanative_GC_memory_pool_count();
+const char *scalanative_GC_memory_pool_name(int pool);
+// Writes init, used, committed and max bytes; false if unknown
+bool scalanative_GC_memory_pool_usage(int pool, int kind, int64_t *usage);
+// Resets the peak usage to the current usage
+void scalanative_GC_memory_pool_reset_peak(int pool);
+
 // Functions used to create a new thread supporting multithreading support in
 // the garbage collector. Would execute a proxy startup routine to register
 // newly created thread upon startup and unregister it from the GC upon

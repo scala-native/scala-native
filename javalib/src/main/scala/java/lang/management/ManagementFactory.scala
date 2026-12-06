@@ -73,4 +73,8 @@ object ManagementFactory {
   def getGarbageCollectorMXBeans(): java.util.List[GarbageCollectorMXBean] =
     java.util.Collections.singletonList(GarbageCollectorBean)
 
+  /** Returns the memory pools of the heap. */
+  def getMemoryPoolMXBeans(): java.util.List[MemoryPoolMXBean] =
+    MemoryPoolMXBean.all
+
 }
