@@ -5,11 +5,15 @@ import java.lang.management.{
 }
 
 import org.junit.Assert._
-import org.junit.Test
+import org.junit.Assume._
+import org.junit.{Before, Test}
 
 import scala.scalanative.meta.LinktimeInfo
 
 class MemoryPoolTest {
+  @Before def needsMetrics(): Unit =
+    assumeTrue("needs GC metrics", LinktimeInfo.isGCMetricsEnabled)
+
   private def pools = {
     val list = ManagementFactory.getMemoryPoolMXBeans()
     (0 until list.size()).map(list.get(_)).toList

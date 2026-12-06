@@ -34,12 +34,14 @@ trait MemoryPoolMXBean {
 }
 
 object MemoryPoolMXBean {
-  private[management] lazy val all: java.util.List[MemoryPoolMXBean] =
+  private[management] lazy val all: java.util.List[MemoryPoolMXBean] = {
+    GC.warnMetricsDisabled() // no pools without metrics
     java.util.Collections.unmodifiableList(
       java.util.Arrays.asList[MemoryPoolMXBean](
         Array.tabulate[MemoryPoolMXBean](GC.getMemoryPoolCount())(new Impl(_))
       )
     )
+  }
 
   private lazy val names: Array[String] = {
     val result = new Array[String](all.size())

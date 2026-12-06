@@ -118,12 +118,14 @@ size_t scalanative_GC_stats_collection_duration_total() {
 }
 
 void *scalanative_GC_get_current_thread_handle() {
-    return currentMutatorThread;
+    return GC_METRICS_ENABLED ? currentMutatorThread : NULL;
 }
 
 uint64_t scalanative_GC_get_current_thread_allocated_bytes() {
     MutatorThread *self = currentMutatorThread;
-    return self == NULL ? 0 : Allocator_getAllocatedBytes(&self->allocator);
+    return !GC_METRICS_ENABLED || self == NULL
+               ? 0
+               : Allocator_getAllocatedBytes(&self->allocator);
 }
 
 static uint64_t allocatedBytesOf(MutatorThread *thread) {
@@ -158,6 +160,8 @@ uint64_t MutatorThreads_allocatedBytes(void) {
 }
 
 uint64_t scalanative_GC_get_total_allocated_bytes() {
+    if (!GC_METRICS_ENABLED)
+        return 0;
     MutatorThreads_lockRead();
     uint64_t total = MutatorThreads_allocatedBytes();
     MutatorThreads_unlockRead();

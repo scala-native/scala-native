@@ -3,6 +3,8 @@
 
 #include "shared/MemoryPools.h"
 #include "shared/ScalaNativeGC.h"
+#include "shared/GCConfig.h"
+#include "shared/Log.h"
 #include <stdatomic.h>
 #include <stddef.h>
 
@@ -29,7 +31,18 @@ static void measure(PoolUsage *usage, bool lock) {
     }
 }
 
+void scalanative_GC_warn_metrics_disabled(void) {
+    static atomic_flag warned = ATOMIC_FLAG_INIT;
+    if (GC_METRICS_ENABLED || atomic_flag_test_and_set(&warned))
+        return;
+    GC_Log_Init();
+    GC_LOG_WARN("Allocated bytes and memory pools are not available, see "
+                "GarbageCollectorConfig.metricsEnabled");
+}
+
 void MemoryPools_beforeCollection(void) {
+    if (!GC_METRICS_ENABLED)
+        return;
     if (atomic_load_explicit(&active, memory_order_relaxed)) {
         PoolUsage usage[MEMORY_POOLS_MAX];
         measure(usage, false);
@@ -38,6 +51,8 @@ void MemoryPools_beforeCollection(void) {
 }
 
 void MemoryPools_afterCollection(void) {
+    if (!GC_METRICS_ENABLED)
+        return;
     MemoryPools_endCollection();
     if (!atomic_load_explicit(&active, memory_order_relaxed))
         return;
@@ -52,7 +67,9 @@ void MemoryPools_afterCollection(void) {
     atomic_store_explicit(&collected, true, memory_order_release);
 }
 
-int scalanative_GC_memory_pool_count() { return MemoryPools_count(); }
+int scalanative_GC_memory_pool_count() {
+    return GC_METRICS_ENABLED ? MemoryPools_count() : 0;
+}
 
 const char *scalanative_GC_memory_pool_name(int pool) {
     if (pool < 0 || pool >= MemoryPools_count())

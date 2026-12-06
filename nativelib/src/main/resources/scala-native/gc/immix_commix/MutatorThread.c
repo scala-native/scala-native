@@ -269,6 +269,8 @@ void MutatorThread_reap(MutatorThread *thread) {
 atomic_uint_least64_t MutatorThreads_exitedAllocatedBytes = 0;
 
 void MutatorThread_retireAllocatedBytes(MutatorThread *thread) {
+    if (!GC_METRICS_ENABLED)
+        return;
     atomic_fetch_add_explicit(&MutatorThreads_exitedAllocatedBytes,
                               Allocator_getAllocatedBytes(&thread->allocator),
                               memory_order_relaxed);

@@ -231,6 +231,22 @@ Supported by: Immix, Commix
 
 Default: false
 
+#### `metricsEnabled`
+
+Compiles the runtime metrics into the garbage collector: the bytes allocated
+by each thread (`com.sun.management.ThreadMXBean`) and the memory pools
+(`ManagementFactory.getMemoryPoolMXBeans`). Without them nothing is counted
+when allocating or sweeping: `isThreadAllocatedMemorySupported` is false, the
+allocated bytes are `-1`, there are no memory pools, and the first attempt to
+read them logs a warning. The number and the time of collections are always
+available.
+
+Environment variable: none, it cannot be changed when the program starts
+
+Supported by: Immix, Commix, Boehm, None
+
+Default: true
+
 #### `trapBasedYieldPoints`
 
 How threads are stopped for a collection. With traps a thread reads a

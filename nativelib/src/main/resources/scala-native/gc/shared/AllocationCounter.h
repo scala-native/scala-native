@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include "shared/ThreadUtil.h"
 #include "shared/ScalaNativeGC.h"
+#include "shared/GCConfig.h"
 
 typedef struct AllocationCounter {
     atomic_uint_least64_t bytes;
@@ -21,6 +22,8 @@ extern SN_ThreadLocal AllocationCounter AllocationCounter_current;
 
 // Only the owning thread writes its counter
 static inline void AllocationCounter_add(size_t bytes) {
+    if (!GC_METRICS_ENABLED)
+        return;
     atomic_store_explicit(&AllocationCounter_current.bytes,
                           atomic_load_explicit(&AllocationCounter_current.bytes,
                                                memory_order_relaxed) +

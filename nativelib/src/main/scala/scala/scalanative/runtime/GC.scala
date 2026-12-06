@@ -83,7 +83,11 @@ object GC {
   @name("scalanative_GC_get_total_allocated_bytes")
   def getTotalAllocatedBytes(): Long = extern
 
-  /** The number of memory pools of the heap. */
+  /** Logs once if the metrics were disabled in the build. */
+  @name("scalanative_GC_warn_metrics_disabled")
+  def warnMetricsDisabled(): Unit = extern
+
+  /** The number of memory pools of the heap, 0 without metrics. */
   @name("scalanative_GC_memory_pool_count")
   def getMemoryPoolCount(): CInt = extern
 

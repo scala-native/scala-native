@@ -5,7 +5,7 @@ import java.util.concurrent.CountDownLatch
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.Test
+import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
@@ -63,6 +63,9 @@ object ThreadAllocatedBytesTest {
 }
 
 class ThreadAllocatedBytesTest {
+  @Before def needsMetrics(): Unit =
+    assumeTrue("needs GC metrics", LinktimeInfo.isGCMetricsEnabled)
+
   import ThreadAllocatedBytesTest._
 
   @Test def counterIsMonotonicAndPositive(): Unit = {

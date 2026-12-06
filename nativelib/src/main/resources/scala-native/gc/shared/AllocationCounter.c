@@ -28,7 +28,10 @@ static void onThreadExit(void *unused) {
 #define setExitCallback(value) pthread_setspecific(exitSlot, value)
 #endif
 
+// Without metrics nothing is registered and threads are created directly
 void AllocationCounter_init(void) {
+    if (!GC_METRICS_ENABLED)
+        return;
     mutex_init(&countersLock);
 #ifdef _WIN32
     exitSlot = FlsAlloc(onThreadExit);
@@ -43,7 +46,7 @@ void AllocationCounter_init(void) {
 
 void AllocationCounter_register(void) {
     AllocationCounter *self = &AllocationCounter_current;
-    if (self->registered)
+    if (!GC_METRICS_ENABLED || self->registered)
         return;
     mutex_lock(&countersLock);
     self->next = counters;
@@ -105,6 +108,10 @@ HANDLE AllocationCounter_createThread(AllocationCounter_CreateThreadFn create,
                                       ThreadStartRoutine routine,
                                       RoutineArgs args, DWORD creationFlags,
                                       DWORD *threadId) {
+    if (!GC_METRICS_ENABLED)
+        return create(threadAttributes, stackSize,
+                      (LPTHREAD_START_ROUTINE)routine, args, creationFlags,
+                      threadId);
     ThreadStart *start = newThreadStart(routine, args);
     if (start == NULL)
         return NULL;
@@ -120,6 +127,8 @@ int AllocationCounter_createThread(AllocationCounter_CreateThreadFn create,
                                    pthread_t *thread, pthread_attr_t *attr,
                                    ThreadStartRoutine routine,
                                    RoutineArgs args) {
+    if (!GC_METRICS_ENABLED)
+        return create(thread, attr, routine, args);
     ThreadStart *start = newThreadStart(routine, args);
     if (start == NULL)
         return EAGAIN;
@@ -131,6 +140,8 @@ int AllocationCounter_createThread(AllocationCounter_CreateThreadFn create,
 #endif
 
 void *scalanative_GC_get_current_thread_handle() {
+    if (!GC_METRICS_ENABLED)
+        return NULL;
     AllocationCounter_register();
     return &AllocationCounter_current;
 }
@@ -143,7 +154,7 @@ uint64_t scalanative_GC_get_current_thread_allocated_bytes() {
 // The lock keeps the thread registered while it is read
 int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
     int64_t result = -1;
-    if (handle == NULL)
+    if (!GC_METRICS_ENABLED || handle == NULL)
         return result;
     mutex_lock(&countersLock);
     for (AllocationCounter *it = counters; it != NULL; it = it->next) {
@@ -158,6 +169,8 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
 }
 
 uint64_t scalanative_GC_get_total_allocated_bytes() {
+    if (!GC_METRICS_ENABLED)
+        return 0;
     mutex_lock(&countersLock);
     uint64_t total =
         atomic_load_explicit(&exitedThreadsBytes, memory_order_relaxed);

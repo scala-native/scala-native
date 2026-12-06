@@ -69,7 +69,10 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *threadHandle);
 // Including ended threads. Waits for a collection.
 uint64_t scalanative_GC_get_total_allocated_bytes();
 
-// Memory pools of the heap, see shared/MemoryPools.h
+// Logs once if the metrics were disabled in the build
+void scalanative_GC_warn_metrics_disabled(void);
+
+// Memory pools of the heap, see shared/MemoryPools.h. None without metrics.
 typedef enum scalanative_GC_MemoryPoolUsage {
     GC_MemoryPoolUsage_Current = 0,
     GC_MemoryPoolUsage_Peak = 1,
