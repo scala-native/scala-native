@@ -154,8 +154,11 @@ class SystemTest {
       new java.io.File(tmpDir).isDirectory()
     )
     val tmpEnv = System.getenv("TMP")
-    if (tmpEnv != null && tmpEnv.nonEmpty) {
-      val resolved = Paths.get(tmpEnv).toAbsolutePath().normalize().toString()
+    // Drive- or root-relative values (C:temp, \temp) depend on per-drive state
+    lazy val tmpPath = Paths.get(tmpEnv)
+    if (tmpEnv != null && tmpEnv.nonEmpty &&
+        (tmpPath.isAbsolute() || tmpPath.getRoot() == null)) {
+      val resolved = tmpPath.toAbsolutePath().normalize().toString()
       val expected = if (resolved.endsWith("\\")) resolved else resolved + "\\"
       assertEquals(expected.toLowerCase(), tmpDir.toLowerCase())
     }
