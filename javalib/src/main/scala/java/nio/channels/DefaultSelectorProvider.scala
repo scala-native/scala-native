@@ -17,15 +17,16 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
       "Network channels are not yet supported on Windows"
     )
 
-  /** Whether a channel of `family` uses an IPv6 socket. */
-  private def isIPv6(family: ProtocolFamily): Boolean = {
+  /** The net-core family (Net.INET, ...) of a channel of `family`. */
+  private def familyOf(family: ProtocolFamily): Int = {
     Objects.requireNonNull(family, "'family' is null")
-    if (family == StandardProtocolFamily.INET) false
+    if (family == StandardProtocolFamily.INET) Net.INET
     else if (family == StandardProtocolFamily.INET6) {
       if (!Net.ipv6Available)
         throw new UnsupportedOperationException("IPv6 not available")
-      true
-    } else
+      Net.INET6
+    } else if (family == StandardProtocolFamily.UNIX) Net.UNIX
+    else
       throw new UnsupportedOperationException(
         s"Protocol family not supported: $family"
       )
@@ -41,19 +42,19 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
 
   def openSocketChannel(): SocketChannel =
     if (isWindows) throw unsupportedOnWindows()
-    else SocketChannelImpl.open(this, Net.ipv6Available)
+    else SocketChannelImpl.open(this, Net.family(Net.ipv6Available))
 
   override def openSocketChannel(family: ProtocolFamily): SocketChannel =
     if (isWindows) throw unsupportedOnWindows()
-    else SocketChannelImpl.open(this, isIPv6(family))
+    else SocketChannelImpl.open(this, familyOf(family))
 
   def openServerSocketChannel(): ServerSocketChannel =
     if (isWindows) throw unsupportedOnWindows()
-    else ServerSocketChannelImpl.open(this, Net.ipv6Available)
+    else ServerSocketChannelImpl.open(this, Net.family(Net.ipv6Available))
 
   override def openServerSocketChannel(
       family: ProtocolFamily
   ): ServerSocketChannel =
     if (isWindows) throw unsupportedOnWindows()
-    else ServerSocketChannelImpl.open(this, isIPv6(family))
+    else ServerSocketChannelImpl.open(this, familyOf(family))
 }
