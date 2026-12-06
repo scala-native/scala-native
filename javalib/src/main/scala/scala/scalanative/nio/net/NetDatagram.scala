@@ -120,14 +120,19 @@ object NetDatagram {
       nfd: NetFd,
       events: IOPoller.Interest,
       blocking: Boolean,
-      rc: Long
+      rc: Long,
+      deadlineNanos: Long = NoDeadline
   ): Long = {
     if (rc <= 0) nfd.checkNotClosed() // a close ends calls early
     if (rc >= 0) rc
     else {
       val err = (-rc).toInt
       if (err == EAGAIN || err == EWOULDBLOCK) {
-        if (blocking) { nfd.await(events, NoDeadline); Retry }
+        if (blocking) {
+          Net.checkDeadline(deadlineNanos, "Receive timed out")
+          nfd.await(events, deadlineNanos)
+          Retry
+        }
         else WouldBlock
       } else if (err == EINTR) Retry
       else throw ioException(err)
@@ -154,24 +159,29 @@ object NetDatagram {
 
   /** Receives one datagram into `buf` and `out`, which may be reused across
    *  calls (`len` may be 0: the datagram is then consumed and dropped). `false`
-   *  when non-blocking and none is queued.
+   *  when non-blocking and none is queued. In blocking mode it gives up with
+   *  `SocketTimeoutException` once `deadlineNanos` passes (see
+   *  `Net.deadline`); the descriptor stays usable.
    */
   def receive(
       nfd: NetFd,
       buf: Ptr[Byte],
       len: Int,
       blocking: Boolean,
-      out: Received
+      out: Received,
+      deadlineNanos: Long = NoDeadline
   ): Boolean = {
+    // A blocking syscall cannot honour a deadline: wait in the poller.
+    val mayDirect = blocking && deadlineNanos == NoDeadline
     nfd.acquire()
     try {
       var rc = Retry
       while (rc == Retry) {
-        val direct = startCall(nfd, Read, blocking)
+        val direct = startCall(nfd, Read, mayDirect)
         val res =
           try orError(receiveOnce(nfd.fd, buf, len, out, direct))
           finally if (direct) nfd.endDirect(Read)
-        rc = endCall(nfd, Read, blocking, res)
+        rc = endCall(nfd, Read, blocking, res, deadlineNanos)
       }
       if (rc == WouldBlock) false
       else { out.count = rc.toInt; true }
@@ -757,8 +767,9 @@ object NetDatagram {
   private final val McastUnsupported = -2
 
   /** Applies membership operation `op` for `group` on `ni` (and `source`, for
-   *  the source operations). Throws `UnsupportedOperationException` when the
-   *  system has no source filtering.
+   *  the source operations). A null `ni` lets the system choose the interface.
+   *  Throws `UnsupportedOperationException` when the system has no source
+   *  filtering.
    */
   def membership(
       nfd: NetFd,
@@ -785,9 +796,9 @@ object NetDatagram {
       } else a.getAddress()
     val g = raw(group)
     val s = raw(source)
-    val v4if = ipv4Of(ni)
+    val v4if = if (ni == null) null else ipv4Of(ni)
     val ifAddr = if (v4if == null) new Array[Byte](4) else v4if.getAddress()
-    val index = ni.getIndex()
+    val index = if (ni == null) 0 else ni.getIndex()
     val rc = nfd.use { fd =>
       membershipOnce(fd, ipv6Level, op, g, s, index, ifAddr)
     }
