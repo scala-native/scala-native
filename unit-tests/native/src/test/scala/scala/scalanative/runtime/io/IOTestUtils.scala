@@ -84,6 +84,13 @@ object IOTestUtils {
 
   def close(fd: Int): Unit = if (!isWindows) unistd.close(fd)
 
+  /** Shuts down both directions of a socket without closing it, so its peer
+   *  sees a hang-up.
+   */
+  def shutdownPeer(fd: Int): Unit = if (isWindows) posixOnly()
+  else if (socket.shutdown(fd, socket.SHUT_RDWR) != 0)
+    throw new RuntimeException(s"shutdown failed: ${LibcExt.strError()}")
+
   def isOpen(fd: Int): Boolean =
     if (isWindows) posixOnly()
     else fcntl.fcntl(fd, fcntl.F_GETFD, 0) != -1
