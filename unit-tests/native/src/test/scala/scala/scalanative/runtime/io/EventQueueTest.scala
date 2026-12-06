@@ -533,6 +533,34 @@ abstract class EventQueueSuite {
     assertNotNull("poll must return normally", await(got))
   }
 
+  @Test def closeRacingWithPollEntryNeverHangs(): Unit = {
+    val (r, w) = newPipe()
+    for (round <- 0 until 200) {
+      val q = EventQueue.open(backend)
+      try {
+        q.register(r, Read, OneShot, round.toLong)
+        val started = new java.util.concurrent.CountDownLatch(1)
+        val got = worker {
+          started.countDown()
+          // Either the close comes first (closed: IllegalStateException) or
+          // the poll owns the queue and the close makes it return.
+          try q.poll(new Events(4), -1L)
+          catch { case _: IllegalStateException => -1 }
+        }
+        assertTrue(started.await(Bound, TimeUnit.MILLISECONDS))
+        if (round % 3 == 1) Thread.`yield`()
+        else if (round % 3 == 2) Thread.sleep(0, 50000)
+        q.close()
+        val n = await(got)
+        assertTrue(s"round $round: poll returned $n", n >= -1 && n <= 4)
+      } finally q.close()
+    }
+    // The fds are still usable afterwards: nothing closed them by mistake.
+    writeByte(w)
+    queue.register(r, Read, OneShot, 7L)
+    awaitToken(7L)
+  }
+
   @Test def useAfterCloseThrows(): Unit = {
     val (r, _) = newPipe()
     queue.close()
