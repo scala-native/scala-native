@@ -314,9 +314,13 @@ class UnixDomainSocketChannelTest {
     val paths = new java.util.ArrayList[Path]()
     try {
       s1.bind(null)
-      paths.add(s1.getLocalAddress().asInstanceOf[UnixDomainSocketAddress].getPath())
+      paths.add(
+        s1.getLocalAddress().asInstanceOf[UnixDomainSocketAddress].getPath()
+      )
       s2.bind(null)
-      paths.add(s2.getLocalAddress().asInstanceOf[UnixDomainSocketAddress].getPath())
+      paths.add(
+        s2.getLocalAddress().asInstanceOf[UnixDomainSocketAddress].getPath()
+      )
       assertNotEquals(paths.get(0), paths.get(1))
     } finally {
       s1.close(); s2.close()
