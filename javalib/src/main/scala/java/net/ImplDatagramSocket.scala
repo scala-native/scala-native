@@ -4,6 +4,7 @@ import java.io.UncheckedIOException
 import java.nio.channels.DatagramChannel
 import java.util.concurrent.locks.ReentrantLock
 import java.util.{Collections, HashSet, Set => JSet}
+import java.{util => ju}
 
 /* The delegate of a DatagramSocket over a DatagramSocketImpl: one from the
  * factory, a user's (the protected constructor), or the legacy impl on
@@ -60,8 +61,13 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     locked {
       val i = ensureCreated()
       if (bound) throw new SocketException("Already bound")
-      i.implBind(isa.getPort, isa.getAddress)
-      localAddr = isa.getAddress
+      // The wildcard of the IP stack in use, as the legacy impls expect.
+      val host =
+        if (isa.getAddress.isAnyLocalAddress())
+          SocketHelpers.getWildcardAddressForBind()
+        else isa.getAddress
+      i.implBind(isa.getPort, host)
+      localAddr = host
       bound = true
     }
   }
@@ -138,8 +144,11 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
           throw new IllegalArgumentException("Address not set")
         p.setAddress(r.getAddress)
         p.setPort(r.getPort)
-      } else if (r != null &&
-          (p.getAddress() != r.getAddress || p.getPort() != r.getPort))
+      } else if (r != null && (p.getPort() != r.getPort ||
+          !ju.Arrays.equals(
+            p.getAddress().getAddress(),
+            r.getAddress.getAddress()
+          )))
         throw new IllegalArgumentException(
           "connected address and packet address differ"
         )
@@ -284,13 +293,22 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
       mcastaddr: SocketAddress,
       netIf: NetworkInterface
   ): Unit =
-    ensureCreated().implJoinGroup(checkGroup(mcastaddr), netIf)
+    ensureCreated().implJoinGroup(checkGroup(mcastaddr), interfaceFor(netIf))
 
   override def leaveGroup(
       mcastaddr: SocketAddress,
       netIf: NetworkInterface
   ): Unit =
-    ensureCreated().implLeaveGroup(checkGroup(mcastaddr), netIf)
+    ensureCreated().implLeaveGroup(checkGroup(mcastaddr), interfaceFor(netIf))
+
+  /* No interface: the one set with IP_MULTICAST_IF, if any. */
+  private def interfaceFor(netIf: NetworkInterface): NetworkInterface =
+    if (netIf != null) netIf
+    else
+      impl.getOption(SocketOptions.IP_MULTICAST_IF2) match {
+        case ni: NetworkInterface => ni
+        case _                    => null
+      }
 
   private def checkGroup(mcastaddr: SocketAddress): SocketAddress = {
     mcastaddr match {
