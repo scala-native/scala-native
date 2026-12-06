@@ -4,6 +4,7 @@ import java.io._
 import java.net.URI
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -71,5 +72,74 @@ class FileTest {
     assertCanonicalPathEquals(s"$cwd/foo/bar/baz", "foo/bar/baz")
     assertCanonicalPathEquals(s"$cwd/foo/baz", "./foo/bar/../baz")
     assertCanonicalPathEquals(cwd, "foo/../baz/..")
+  }
+
+  private def windowsDriveUserDir(): String = {
+    assumeTrue("Windows only", isWindows)
+    val userDir = System.getProperty("user.dir")
+    assumeTrue(
+      s"user.dir on a drive: $userDir",
+      userDir.length > 2 && userDir(1) == ':'
+    )
+    userDir
+  }
+
+  @Test def rootRelativePathResolvesAgainstCurrentDrive(): Unit = {
+    val userDir = windowsDriveUserDir()
+    val drive = userDir.substring(0, 2)
+    val file = new File(raw"\temp")
+    assertFalse(file.isAbsolute())
+    assertEquals(drive + raw"\temp", file.getAbsolutePath())
+    assertEquals(drive + File.separator, file.getAbsoluteFile().getParent())
+    assertEquals(
+      drive + File.separator,
+      new File(File.separator).getAbsolutePath()
+    )
+    assertEquals(
+      (drive + raw"\temp").toLowerCase(),
+      java.nio.file.Paths
+        .get(raw"\temp")
+        .toAbsolutePath()
+        .toString()
+        .toLowerCase()
+    )
+  }
+
+  @Test def driveRelativePathResolvesAgainstUserDir(): Unit = {
+    val userDir = windowsDriveUserDir()
+    val drive = userDir.substring(0, 2)
+    val file = new File(drive + "temp")
+    assertFalse(file.isAbsolute())
+    assertEquals(userDir + raw"\temp", file.getAbsolutePath())
+    assertEquals(userDir, new File(drive).getAbsolutePath())
+    assertEquals(
+      drive.toLowerCase() + userDir.substring(2) + raw"\temp",
+      new File(drive.toLowerCase() + "temp").getAbsolutePath()
+    )
+    assertEquals(
+      userDir + raw"\a\..\b",
+      new File(drive + raw"a\..\b").getAbsolutePath()
+    )
+    assertEquals(
+      (userDir + raw"\b").toLowerCase(),
+      new File(drive + raw"a\..\b").getCanonicalPath().toLowerCase()
+    )
+    assertEquals(
+      (userDir + raw"\temp").toLowerCase(),
+      java.nio.file.Paths
+        .get(drive + "temp")
+        .toAbsolutePath()
+        .toString()
+        .toLowerCase()
+    )
+  }
+
+  @Test def driveRelativePathOnOtherDrive(): Unit = {
+    windowsDriveUserDir()
+    val roots = File.listRoots().map(_.getPath().toUpperCase()).toSet
+    val unused = "ZYXWVUTSRQ".find(c => !roots(s"$c:" + File.separator))
+    assumeTrue("no unused drive letter", unused.isDefined)
+    val drive = s"${unused.get}:"
+    assertEquals(drive + raw"\temp", new File(drive + "temp").getAbsolutePath())
   }
 }
