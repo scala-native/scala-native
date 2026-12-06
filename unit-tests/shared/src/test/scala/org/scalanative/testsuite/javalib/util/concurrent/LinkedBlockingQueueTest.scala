@@ -539,6 +539,22 @@ class LinkedBlockingQueueTest extends JSR166Test {
     }
   }
 
+  /** Equal numeric values in different Java box classes are not equal elements.
+   */
+  @Test def testContainsAndRemoveUseJavaEquality(): Unit = {
+    val q = new LinkedBlockingQueue[AnyRef](1)
+    val element = java.lang.Integer.valueOf(7)
+    val differentBox = java.lang.Long.valueOf(7L)
+    assertTrue(q.offer(element))
+
+    val contained = q.contains(differentBox)
+    val removed = q.remove(differentBox)
+    assertFalse(contained)
+    assertFalse(removed)
+    assertEquals(0, q.remainingCapacity())
+    assertSame(element, q.poll())
+  }
+
   /** clear removes all elements
    */
   @Test def testClear(): Unit = {
