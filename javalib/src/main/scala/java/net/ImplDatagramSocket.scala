@@ -4,7 +4,6 @@ import java.io.UncheckedIOException
 import java.nio.channels.DatagramChannel
 import java.util.concurrent.locks.ReentrantLock
 import java.util.{Collections, HashSet, Set => JSet}
-import java.{util => ju}
 
 /* The delegate of a DatagramSocket over a DatagramSocketImpl: one from the
  * factory, a user's (the protected constructor), or the legacy impl on
@@ -33,14 +32,17 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     finally lock.unlock()
   }
 
-  private def ensureCreated(): DatagramSocketImpl = locked {
-    if (closed) throw new SocketException("Socket is closed")
-    if (!created) {
-      impl.implCreate()
-      created = true
-    }
-    impl
-  }
+  private def ensureCreated(): DatagramSocketImpl =
+    if (created && !closed) impl
+    else
+      locked {
+        if (closed) throw new SocketException("Socket is closed")
+        if (!created) {
+          impl.implCreate()
+          created = true
+        }
+        impl
+      }
 
   private def ensureBound(): Unit =
     if (!bound) {
@@ -75,7 +77,7 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   override def connect(address: InetAddress, port: Int): Unit = {
     if (address == null)
       throw new IllegalArgumentException("Address can't be null")
-    DatagramSocket.checkPort(port)
+    Socket.checkPort(port)
     try connectTo(new InetSocketAddress(address, port))
     catch { case e: SocketException => throw new UncheckedIOException(e) }
   }
@@ -89,7 +91,6 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   }
 
   private def connectTo(isa: InetSocketAddress): Unit = {
-    ensureCreated()
     ensureBound()
     locked {
       if (closed) throw new SocketException("Socket is closed")
@@ -129,7 +130,7 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     if (closed) null
     else {
       val a = localAddr
-      if (a == null || a.isAnyLocalAddress()) anyLocal else a
+      if (a == null) Socket.anyLocal() else Socket.displayAddress(a)
     }
 
   override def getLocalPort(): Int =
@@ -144,15 +145,13 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
           throw new IllegalArgumentException("Address not set")
         p.setAddress(r.getAddress)
         p.setPort(r.getPort)
-      } else if (r != null && (p.getPort() != r.getPort ||
-          !ju.Arrays.equals(
-            p.getAddress().getAddress(),
-            r.getAddress.getAddress()
-          )))
+      } else if (r != null && !InetSocketAddress.sameEndpoint(
+            new InetSocketAddress(p.getAddress(), p.getPort()),
+            r
+          ))
         throw new IllegalArgumentException(
           "connected address and packet address differ"
         )
-      ensureCreated()
       ensureBound()
       impl.implSend(p)
     }
@@ -161,7 +160,6 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   override def receive(p: DatagramPacket): Unit = {
     if (closed) throw new SocketException("Socket is closed")
     p.synchronized {
-      ensureCreated()
       ensureBound()
       // The whole buffer, not the size of the last datagram received.
       p.setLength(p.receiveLength())
@@ -340,9 +338,6 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
 }
 
 private object ImplDatagramSocket {
-  private lazy val anyLocal: InetAddress =
-    InetAddress.getByAddress("0.0.0.0", new Array[Byte](4))
-
   private val supported: JSet[SocketOption[_]] = {
     import StandardSocketOptions._
     val set = new HashSet[SocketOption[_]]()

@@ -851,7 +851,7 @@ object Net {
     }
 
   /** Throws `SocketTimeoutException(msg)` once `deadlineNanos` has passed. */
-  private def checkDeadline(deadlineNanos: Long, msg: String): Unit =
+  private[net] def checkDeadline(deadlineNanos: Long, msg: String): Unit =
     if (deadlineNanos != NoDeadline && System.nanoTime() - deadlineNanos >= 0)
       throw new SocketTimeoutException(msg)
 

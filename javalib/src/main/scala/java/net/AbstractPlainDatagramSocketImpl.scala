@@ -12,7 +12,6 @@ import scala.scalanative.posix.netdb._
 import scala.scalanative.posix.netdbOps._
 import scala.scalanative.posix.netinet.in
 import scala.scalanative.posix.netinet.inOps._
-import scala.scalanative.posix.sys.ioctl.{FIONREAD, ioctl}
 import scala.scalanative.posix.sys.socketOps._
 import scala.scalanative.posix.sys.time._
 import scala.scalanative.posix.sys.timeOps._
@@ -908,19 +907,6 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
     p.getPort()
   }
 
-  private[net] def dataAvailable(): Int = {
-    if (isClosed) {
-      throw new SocketException("Socket closed")
-    } else {
-      val bytesAvailable = stackalloc[CInt]()
-      ioctl(fd.fd, FIONREAD, bytesAvailable.asInstanceOf[Ptr[Byte]])
-      !bytesAvailable match {
-        case x if x < 0 => -1
-        case x          => x
-      }
-    }
-  }
-
   private def lastError(): CInt = mapLastError(identity, identity)
 
   private def mapLastError[T](
@@ -937,8 +923,4 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
 
 private[net] object AbstractPlainDatagramSocketImpl {
   final val InvalidSocketDescriptor = new FileDescriptor()
-
-  /** The legacy impl; the default only on Windows. */
-  def apply(): AbstractPlainDatagramSocketImpl =
-    new WindowsPlainDatagramSocketImpl()
 }
