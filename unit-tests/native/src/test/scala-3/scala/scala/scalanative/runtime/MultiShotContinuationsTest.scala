@@ -71,7 +71,8 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       val large = 64L * 1024 * 1024
       val resume = onThread(large)(deepContinuation(depth))
         .asInstanceOf[Int => Int]
-      val result = onThread(0L)(resume(1))
+      // An explicit size is not replaced by SCALANATIVE_THREAD_STACK_SIZE
+      val result = onThread(64L * 1024)(resume(1))
       assertTrue(s"$result", result.isInstanceOf[StackOverflowError])
       assertEquals(depth + 2, onThread(large)(resume(2)))
 
