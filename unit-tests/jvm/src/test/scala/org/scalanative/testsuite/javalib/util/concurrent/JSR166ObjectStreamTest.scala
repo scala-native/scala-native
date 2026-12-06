@@ -21,8 +21,8 @@ import java.io.{
   ObjectOutputStream
 }
 import java.util.concurrent.atomic.{
-  AtomicBoolean, AtomicIntegerArray, AtomicLongArray, AtomicReference,
-  AtomicReferenceArray
+  AtomicBoolean, AtomicInteger, AtomicIntegerArray, AtomicLong, AtomicLongArray,
+  AtomicReference, AtomicReferenceArray
 }
 import java.util.concurrent.locks.{
   AbstractQueuedLongSynchronizer, AbstractQueuedSynchronizer, ReentrantLock,
@@ -503,6 +503,45 @@ class JSR166ObjectStreamTest {
     assertTrue(original.get())
     assertFalse(falseSnapshot.get())
     assertTrue(trueSnapshot.get())
+  }
+
+  // JSR-166 CVS: AtomicIntegerTest.java r1.33, testSerialization.
+  @Test def atomicIntegerSerialization(): Unit = {
+    val original = new AtomicInteger()
+    val initial = serialClone(original)
+    assertNotSame(original, initial)
+    original.set(22)
+    val updated = serialClone(original)
+    assertEquals(22, original.get())
+    assertEquals(0, initial.get())
+    assertEquals(22, updated.get())
+  }
+
+  // JSR-166 CVS: AtomicLongTest.java r1.34, testSerialization.
+  @Test def atomicLongSerialization(): Unit = {
+    val original = new AtomicLong()
+    val initial = serialClone(original)
+    assertNotSame(original, initial)
+    original.set(-22L)
+    val updated = serialClone(original)
+    assertNotSame(initial, updated)
+    assertEquals(-22L, original.get())
+    assertEquals(0L, initial.get())
+    assertEquals(-22L, updated.get())
+  }
+
+  // JSR-166 CVS: AtomicReferenceTest.java r1.31, testSerialization.
+  @Test def atomicReferenceSerialization(): Unit = {
+    val original = new AtomicReference[Item]()
+    val initial = serialClone(original)
+    assertNotSame(original, initial)
+    val one = new Item(1)
+    original.set(one)
+    val updated = serialClone(original)
+    assertNotSame(initial, updated)
+    assertEquals(one, original.get())
+    assertNull(initial.get())
+    assertEquals(one, updated.get())
   }
 
   // JSR-166 CVS: AtomicIntegerArrayTest.java r1.39, testSerialization.
