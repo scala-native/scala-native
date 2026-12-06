@@ -37,15 +37,17 @@ private[channels] final class SocketChannelImpl private (
   @volatile private var state =
     if (acceptedFrom != null) Connected else Unconnected
   @volatile private var localAddr: SocketAddress =
-    if (acceptedFrom != null) Net.localAddress(nfd) else null
+    if (acceptedFrom != null) Net.localAddress(nfd, family) else null
   @volatile private var remoteAddr: SocketAddress = acceptedFrom
 
   protected def ipv6: Boolean = family == Net.INET6
   @volatile private var inputShut = false
   @volatile private var outputShut = false
 
+  private def unix: Boolean = family == Net.UNIX
+
   protected def options: java.util.Set[SocketOption[_]] =
-    NetOptions.streamOptions
+    if (unix) NetOptions.unixStreamOptions else NetOptions.streamOptions
 
   // NetworkChannel
 
@@ -57,15 +59,30 @@ private[channels] final class SocketChannelImpl private (
           if (state == Pending) throw new ConnectionPendingException()
           if (localAddr != null) throw new AlreadyBoundException()
           if (state == Connected) throw new AlreadyConnectedException()
-          val isa =
-            if (local == null) Net.anyAddress(ipv6, 0)
-            else Net.checkAddress(local, ipv6)
-          Net.bind(nfd, ipv6, isa)
-          localAddr = Net.localAddress(nfd)
+          if (unix) bindUnix(local)
+          else {
+            val isa =
+              if (local == null) Net.anyAddress(ipv6, 0)
+              else Net.checkAddress(local, ipv6)
+            Net.bind(nfd, ipv6, isa)
+            localAddr = Net.localAddress(nfd)
+          }
         }
       }
     }
     this
+  }
+
+  /* null or the empty path leaves the socket unnamed. No bind(2) then: on
+   * Linux binding just the family autobinds to an abstract name.
+   */
+  private def bindUnix(local: SocketAddress): Unit = {
+    val u = if (local == null) Net.unnamed else Net.checkUnixAddress(local)
+    if (u.getPath().toString().isEmpty()) localAddr = Net.unnamed
+    else {
+      Net.bind(nfd, family, u)
+      localAddr = Net.localAddress(nfd, family)
+    }
   }
 
   def getLocalAddress(): SocketAddress = {
@@ -90,7 +107,7 @@ private[channels] final class SocketChannelImpl private (
   }
 
   def connect(remote: SocketAddress): Boolean = {
-    val target = Net.connectTarget(Net.checkAddress(remote, ipv6))
+    val target = Net.connectTarget(Net.checkAddress(remote, family))
     ensureOpen()
     closeOnFailure {
       blockingOp(readLock) {
@@ -101,7 +118,7 @@ private[channels] final class SocketChannelImpl private (
             if (state == Pending) throw new ConnectionPendingException()
           }
           val blocking = isBlocking()
-          var connected = Net.startConnect(nfd, ipv6, target)
+          var connected = Net.startConnect(nfd, family, target)
           locked(stateLock) {
             remoteAddr = target
             state = Pending
@@ -138,7 +155,7 @@ private[channels] final class SocketChannelImpl private (
   }
 
   private def onConnected(): Unit = locked(stateLock) {
-    localAddr = Net.localAddress(nfd)
+    localAddr = Net.localAddress(nfd, family)
     state = Connected
     useBlockingModeIfPlatform()
   }
@@ -195,6 +212,8 @@ private[channels] final class SocketChannelImpl private (
   @volatile private var adapter: Socket = null
 
   def socket(): Socket = {
+    if (unix)
+      throw new UnsupportedOperationException("Not supported by UNIX channels")
     var a = adapter
     if (a == null) locked(stateLock) {
       a = adapter
