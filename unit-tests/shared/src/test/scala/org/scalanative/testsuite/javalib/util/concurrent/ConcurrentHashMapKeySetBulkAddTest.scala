@@ -14,7 +14,7 @@ import java.util.{Arrays, Set}
 import org.junit.Assert.{assertFalse, assertTrue}
 import org.junit.Test
 
-import JSR166Test.{itemFor, mustAdd, mustEqual}
+import JSR166Test.{itemFor, minusOne, mustAdd, mustEqual}
 
 class ConcurrentHashMapKeySetBulkAddTest {
   private def populatedSet(n: Int): Set[Item] = {
@@ -25,6 +25,23 @@ class ConcurrentHashMapKeySetBulkAddTest {
     mustEqual(n == 0, a.isEmpty())
     mustEqual(n, a.size())
     a
+  }
+
+  /** Key sets with equal elements are equal.
+   */
+  @Test def testEquals(): Unit = {
+    val a = populatedSet(3)
+    val b = populatedSet(3)
+    assertTrue(a.equals(b))
+    assertTrue(b.equals(a))
+    mustEqual(a.hashCode(), b.hashCode())
+    a.add(minusOne)
+    assertFalse(a.equals(b))
+    assertFalse(b.equals(a))
+    b.add(minusOne)
+    assertTrue(a.equals(b))
+    assertTrue(b.equals(a))
+    mustEqual(a.hashCode(), b.hashCode())
   }
 
   /** keySet.addAll adds each element from the given collection.
