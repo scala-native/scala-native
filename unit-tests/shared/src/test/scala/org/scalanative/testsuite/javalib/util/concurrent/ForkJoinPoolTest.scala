@@ -779,12 +779,13 @@ class ForkJoinPoolTest extends JSR166Test {
    */
   @Test def testTimedInvokeAll5(): Unit =
     usingPoolCleaner(new ForkJoinPool(1)) { (e: ExecutorService) =>
+      val expected = new String(TEST_STRING)
       val l = new ArrayList[Callable[String]]()
-      l.add(new StringTask())
-      l.add(new StringTask())
+      l.add(new StringTask(expected))
+      l.add(new StringTask(expected))
       val futures = e.invokeAll(l, LONG_DELAY_MS, MILLISECONDS)
       assertEquals(2, futures.size())
-      futures.forEach(f => assertEquals(TEST_STRING, f.get()))
+      futures.forEach(f => assertSame(expected, f.get()))
     }
 
 }
