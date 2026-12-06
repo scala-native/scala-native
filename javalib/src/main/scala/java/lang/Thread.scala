@@ -56,9 +56,14 @@ class Thread private[lang] (
       name = name,
       platformCtx = {
         val parent = Thread.currentThread()
+        // Not getThreadGroup(): it is null once the parent is terminated, and
+        // a terminating thread can still start one, e.g. when the monitor
+        // exit in its epilogue unparks a virtual thread whose scheduler
+        // spawns a worker.
         val threadGroup =
           if (group != null) group
-          else parent.getThreadGroup()
+          else if (parent.isVirtual()) VirtualThreadsGroup
+          else parent.platformCtx.group
         PlatformThreadContext(
           group = threadGroup,
           task = task,
