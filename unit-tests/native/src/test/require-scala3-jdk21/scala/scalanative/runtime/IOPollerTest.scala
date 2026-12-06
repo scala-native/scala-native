@@ -16,8 +16,11 @@ import scala.scalanative.runtime.io.IOTestUtils._
 import scala.scalanative.runtime.io.IOWait
 
 object IOPollerTest {
-  @BeforeClass def checkRuntime(): Unit =
+  @BeforeClass def checkRuntime(): Unit = {
+    // The poller and these helpers are POSIX only so far.
+    assumeFalse("POSIX only", scala.scalanative.meta.LinktimeInfo.isWindows)
     AssumesHelper.assumeSupportsVirtualThreads()
+  }
 
   final val Bound = 20000L // ms
 
