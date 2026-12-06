@@ -3,7 +3,8 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels._
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 
 import org.junit.Assert._
 
@@ -79,6 +80,16 @@ object NetChannelTestUtils {
       if (ch.read(buf) < 0) fail(s"EOF after ${buf.position()} of $n bytes")
     }
     buf
+  }
+
+  /** A factory of daemon threads named `prefix-N`. */
+  def daemons(prefix: String): ThreadFactory = {
+    val count = new AtomicInteger()
+    (r: Runnable) => {
+      val t = new Thread(r, prefix + "-" + count.incrementAndGet())
+      t.setDaemon(true)
+      t
+    }
   }
 
   def daemon(name: String)(body: => Unit): Thread = {
