@@ -17,7 +17,7 @@ import org.junit._
 class AtomicIntegerFieldUpdaterTest extends JSR166Test {
   import JSR166Test._
 
-  @volatile var x = 0
+  @volatile private[atomic] var x = 0
   @volatile protected var protectedField = 0
 
   def updaterForX = AtomicIntegerFieldUpdater.newUpdater(
