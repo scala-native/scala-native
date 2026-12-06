@@ -51,6 +51,21 @@ object WinBaseApi {
   def GetCurrentDirectoryW(bufferLength: DWord, buffer: CWString): DWord =
     extern
   def GetUserNameW(buffer: CWString, size: Ptr[DWord]): Boolean = extern
+  def GetActiveProcessorCount(groupNumber: UShort): DWord = extern
+  def GetProcessAffinityMask(
+      process: Handle,
+      processAffinityMask: Ptr[CSize],
+      systemAffinityMask: Ptr[CSize]
+  ): Boolean = extern
+  def GetProcessGroupAffinity(
+      process: Handle,
+      groupCount: Ptr[UShort],
+      groupArray: Ptr[UShort]
+  ): Boolean = extern
+  def SetProcessAffinityMask(
+      process: Handle,
+      processAffinityMask: CSize
+  ): Boolean = extern
   def GetFileSecurityW(
       filename: CWString,
       requestedInformation: SecurityInformation,
@@ -186,6 +201,8 @@ object WinBaseApiExt {
   final val PROTECTED_SACL_SECURITY_INFORMATION = 0x40000000L.toUInt
   final val UNPROTECTED_DACL_SECURITY_INFORMATION = 0x20000000L.toUInt
   final val UNPROTECTED_SACL_SECURITY_INFORMATION = 0x10000000L.toUInt
+
+  final val ALL_PROCESSOR_GROUPS = 0xffff.toUShort
 
   final val PAGE_READONLY = 0x02.toUInt
   final val PAGE_READWRITE = 0x04.toUInt

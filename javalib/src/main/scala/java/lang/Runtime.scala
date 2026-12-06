@@ -11,8 +11,6 @@ import scala.scalanative.runtime.GC
 import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
-import scala.scalanative.windows.SysInfoApi._
-import scala.scalanative.windows.SysInfoApiOps._
 
 class Runtime private () {
   import Runtime._
@@ -148,9 +146,50 @@ class Runtime private () {
   import Runtime.ProcessBuilderOps
   def availableProcessors(): Int = {
     val available = if (LinktimeInfo.isWindows) {
-      val sysInfo = stackalloc[SystemInfo]()
-      GetSystemInfo(sysInfo)
-      sysInfo.numberOfProcessors.toInt
+      import scala.scalanative.windows.JobApi._
+      import scala.scalanative.windows.JobApiExt._
+      import scala.scalanative.windows.JobApiOps._
+      import scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcess
+      import scala.scalanative.windows.WinBaseApi._
+      import scala.scalanative.windows.WinBaseApiExt.ALL_PROCESSOR_GROUPS
+
+      val total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS).toInt
+      val process = GetCurrentProcess()
+      val groupCount = stackalloc[UShort]()
+      !groupCount = 1.toUShort
+      val group = stackalloc[UShort]()
+      val processMask = stackalloc[CSize]()
+      val systemMask = stackalloc[CSize]()
+      // The affinity mask covers only one group, fails if there are several
+      val byAffinity =
+        if (GetProcessGroupAffinity(process, groupCount, group) &&
+            GetProcessAffinityMask(process, processMask, systemMask) &&
+            (!processMask).toLong != 0L)
+          java.lang.Long.bitCount((!processMask).toLong)
+        else total
+
+      // A hard cap is a share of the cycles of all processors, in 1/100 percent
+      val rateInfo = stackalloc[JobObjectCpuRateControlInformation]()
+      val queried = QueryInformationJobObject(
+        null,
+        JobObjectCpuRateControlInformation,
+        rateInfo,
+        sizeOf[JobObjectCpuRateControlInformation].toUInt,
+        null
+      )
+      def isSet(flag: UInt) = (rateInfo.controlFlags & flag) != 0.toUInt
+      val rate =
+        if (!queried || !isSet(JOB_OBJECT_CPU_RATE_CONTROL_ENABLE)) 0
+        else if (isSet(JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE))
+          rateInfo.maxRate.toInt
+        else if (isSet(JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP))
+          rateInfo.cpuRate.toInt
+        else 0
+      val byJobRate =
+        if (rate <= 0 || rate >= 10000) total
+        else ((total.toLong * rate + 9999) / 10000).toInt
+
+      Math.min(byAffinity, byJobRate)
     } else {
       val nLogicalCPUs =
         if (LinktimeInfo.isLinux)

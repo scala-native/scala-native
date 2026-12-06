@@ -35,6 +35,9 @@ object fcntl {
   @name("scalanative_f_dupfd")
   def F_DUPFD: CInt = extern
 
+  @name("scalanative_f_dupfd_cloexec")
+  def F_DUPFD_CLOEXEC: CInt = extern
+
   @name("scalanative_f_getfd")
   def F_GETFD: CInt = extern
 
