@@ -303,4 +303,84 @@ class MulticastChannelTest {
       assertEquals("unblocked", poll(rx, Bound))
     } finally tx.close()
   }
+
+  // IPv6 and dual-stack channels
+
+  private def open6(): DatagramChannel =
+    try DatagramChannel.open(StandardProtocolFamily.INET6)
+    catch {
+      case _: UnsupportedOperationException =>
+        assumeTrue("no IPv6", false); null
+    }
+
+  /** An up, multicast-capable interface with an IPv6 address, preferring
+   *  loopback; `null` if none.
+   */
+  private lazy val iface6: NetworkInterface = {
+    val all =
+      java.util.Collections.list(NetworkInterface.getNetworkInterfaces())
+    def ok(ni: NetworkInterface) =
+      try
+        ni.isUp() && ni.supportsMulticast() && !ni.isPointToPoint() &&
+          java.util.Collections
+            .list(ni.getInetAddresses())
+            .toArray(new Array[InetAddress](0))
+            .exists(_.isInstanceOf[java.net.Inet6Address])
+      catch { case _: IOException => false }
+    val usable = all.toArray(new Array[NetworkInterface](0)).filter(ok)
+    usable.find(_.isLoopback()).orElse(usable.headOption).orNull
+  }
+
+  /** A random transient link-local IPv6 group (ff12::/16). */
+  private def group6(): InetAddress = {
+    val raw = new Array[Byte](16)
+    raw(0) = 0xff.toByte
+    raw(1) = 0x12.toByte
+    raw(14) = rnd.nextInt(250).toByte
+    raw(15) = (1 + rnd.nextInt(250)).toByte
+    InetAddress.getByAddress(raw)
+  }
+
+  @Test def ipv6GroupJoinDropAndDelivery(): Unit = {
+    assumeChannelsSupported()
+    val rx = open6()
+    try {
+      val ni = iface6
+      assumeTrue("no multicast-capable IPv6 interface", ni != null)
+      rx.setOption(StandardSocketOptions.SO_REUSEADDR, java.lang.Boolean.TRUE)
+      rx.bind(new InetSocketAddress(0))
+      val g = group6()
+      val key = rx.join(g, ni)
+      assertSame(key, rx.join(g, ni))
+      val tx = open6()
+      try {
+        tx.setOption(StandardSocketOptions.IP_MULTICAST_IF, ni)
+        tx.setOption(
+          StandardSocketOptions.IP_MULTICAST_LOOP,
+          java.lang.Boolean.TRUE
+        )
+        sendOrSkip(tx, "six-group", new InetSocketAddress(g, port(rx)))
+        assertEquals(s"on $ni to $g", "six-group", poll(rx, Bound))
+      } finally tx.close()
+      key.drop()
+      assertFalse(key.isValid())
+    } finally rx.close()
+  }
+
+  @Test def ipv6ChannelJoinsIpv4Group(): Unit = {
+    val ni = assumeIface()
+    val rx = open6()
+    try {
+      rx.setOption(StandardSocketOptions.SO_REUSEADDR, java.lang.Boolean.TRUE)
+      rx.bind(new InetSocketAddress(0))
+      val g = group()
+      val key = rx.join(g, ni)
+      assertTrue(key.isValid())
+      val tx = sender(ni)
+      try {
+        sendOrSkip(tx, "four-on-six", new InetSocketAddress(g, port(rx)))
+        assertEquals("four-on-six", poll(rx, Bound))
+      } finally tx.close()
+    } finally rx.close()
+  }
 }
