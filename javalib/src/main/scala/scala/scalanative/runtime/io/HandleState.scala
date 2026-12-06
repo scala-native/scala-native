@@ -12,7 +12,8 @@ private[io] final class HandleState(val bits: Int) extends AnyVal {
   def interest: Int = (bits & InterestMask) >>> InterestShift
   def isArmed: Boolean = interest != 0
   def wants(direction: Int): Boolean = (interest & direction) != 0
-  def isLevelTriggered: Boolean = (bits & LevelBit) != 0
+  def mode: Int = (bits & ModeMask) >>> ModeShift
+  def isLevelTriggered: Boolean = mode == EventQueue.LevelTriggered
   def generation: Int = bits & GenerationMask
 
   /** The arm with `interest`, `mode` and `generation` (from
@@ -22,7 +23,7 @@ private[io] final class HandleState(val bits: Int) extends AnyVal {
     new HandleState(
       (generation & GenerationMask) |
         (interest << InterestShift) |
-        (if (mode == EventQueue.LevelTriggered) LevelBit else 0)
+        (mode << ModeShift)
     )
 
   def registered(inKernel: Boolean): HandleState =
@@ -41,7 +42,8 @@ private[io] object HandleState {
   private final val InKernelBit = 2
   private final val InterestShift = 2
   private final val InterestMask = 3 << InterestShift
-  private final val LevelBit = 16
+  private final val ModeShift = 4
+  private final val ModeMask = 3 << ModeShift
   private[io] final val GenerationMask = ~0xff
   private[io] final val GenerationStep = 0x100
 
