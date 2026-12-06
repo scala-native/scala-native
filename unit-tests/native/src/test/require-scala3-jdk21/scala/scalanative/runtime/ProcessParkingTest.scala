@@ -35,8 +35,8 @@ object ProcessParkingTest {
     Math.min(wanted, ((limit - 256) / 3).toInt)
   }
 
-  def startCats(n: Int): Array[Process] = {
-    val ps = new Array[Process](n)
+  def startCats(n: Int): scala.Array[Process] = {
+    val ps = new scala.Array[Process](n)
     var i = 0
     while (i < n) {
       ps(i) = new ProcessBuilder("cat").redirectErrorStream(true).start()
@@ -45,7 +45,7 @@ object ProcessParkingTest {
     ps
   }
 
-  def stopAll(ps: Array[Process]): Unit = {
+  def stopAll(ps: scala.Array[Process]): Unit = {
     ps.foreach(p => if (p != null) p.destroyForcibly())
     ps.foreach(p => if (p != null) p.waitFor(Bound, TimeUnit.MILLISECONDS))
   }
@@ -121,7 +121,7 @@ class ProcessParkingTest {
     val n = childCount(200)
     assumeTrue(s"fd limit allows only $n children", n >= 50)
     // `sleep` does not read its stdin, so every writer fills the pipe.
-    val ps = Array.fill(n)(
+    val ps = scala.Array.fill(n)(
       new ProcessBuilder("sleep", "60").redirectErrorStream(true).start()
     )
     try {
@@ -134,7 +134,7 @@ class ProcessParkingTest {
         Thread.ofVirtual().start { () =>
           try {
             val out = p.getOutputStream()
-            out.write(new Array[Byte](1024 * 1024))
+            out.write(new scala.Array[Byte](1024 * 1024))
             out.flush()
           } catch { case _: java.io.IOException => failed.incrementAndGet() }
           finally done.countDown()
