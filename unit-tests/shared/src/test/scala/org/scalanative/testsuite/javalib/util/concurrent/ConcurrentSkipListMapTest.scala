@@ -469,10 +469,11 @@ class ConcurrentSkipListMapTest extends JSR166Test {
 
   private def withRacingViewUpdate(
       update: ConcurrentSkipListMap[Item, String] => Unit,
-      operation: (ConcurrentNavigableMap[Item, String], () => Unit) => String
+      operation: (ConcurrentNavigableMap[Item, String], () => Unit) => String,
+      initialValue: Option[String] = Some("initial")
   ): (String, String) = {
     val map = new ConcurrentSkipListMap[Item, String]()
-    assertNull(map.put(one, "initial"))
+    initialValue.foreach(value => assertNull(map.put(one, value)))
     val view = map.subMap(zero, true, two, false)
     val remappingStarted = new CountDownLatch(1)
     val timeout = JSR166Test.LONG_DELAY_MS
@@ -507,6 +508,31 @@ class ConcurrentSkipListMapTest extends JSR166Test {
     val result = caller.get(timeout, unit)
     val _ = writer.get(timeout, unit)
     (result, map.get(one))
+  }
+
+  @Test def testSubMapComputeRetriesAfterCompetingInsert(): Unit = {
+    val (result, stored) = withRacingViewUpdate(
+      map => assertNull(map.put(one, "winner")),
+      (view, afterFirstRead) => {
+        var first = true
+        val remapping: BiFunction[Item, String, String] = (_, value) => {
+          if (first) {
+            assertNull(value)
+            first = false
+            // Let the writer install its value before compute tries to insert.
+            afterFirstRead()
+            "discarded"
+          } else {
+            assertEquals("winner", value)
+            "computed"
+          }
+        }
+        view.compute(one, remapping)
+      },
+      initialValue = None
+    )
+    assertEquals("computed", result)
+    assertEquals("computed", stored)
   }
 
   @Test def testSubMapComputeRefreshesAfterCompetingReplace(): Unit = {
