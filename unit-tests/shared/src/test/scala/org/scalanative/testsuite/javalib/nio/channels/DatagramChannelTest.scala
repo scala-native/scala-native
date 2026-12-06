@@ -535,6 +535,29 @@ class DatagramChannelTest {
     a.disconnect()
   }
 
+  @Test def disconnectDualStackFromIPv4Peer(): Unit = {
+    assumeChannelsSupported()
+    val a = DatagramChannel.open() // IPv6 where available
+    val b = bound4()
+    val c = bound4()
+    try {
+      val lo = InetAddress.getByName("127.0.0.1")
+      a.bind(new InetSocketAddress(lo, 0))
+      val port = addr(a).getPort
+      a.connect(addr(b))
+      a.disconnect()
+      assertFalse(a.isConnected())
+      assertEquals(port, addr(a).getPort)
+      assertEquals(lo, addr(a).getAddress)
+      a.send(bytes("free"), addr(c))
+      val buf = ByteBuffer.allocate(8)
+      assertEquals(
+        port,
+        receiveSoon(c, buf).asInstanceOf[InetSocketAddress].getPort
+      )
+    } finally { a.close(); b.close(); c.close() }
+  }
+
   @Test def disconnectKeepsImplicitPort(): Unit = {
     val a = open4()
     val b = bound4()
