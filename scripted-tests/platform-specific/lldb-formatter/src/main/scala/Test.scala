@@ -1,0 +1,187 @@
+import java.{util => ju}
+
+import scala.collection.mutable
+
+import scala.scalanative.unsigned._
+
+// The program inspected by lldb_checks.py. A line marked `// break: <name>`
+// is where the checks of that name run.
+
+case class Point(x: Int, y: Int)
+case class Person(name: String, age: Int, nick: Option[String])
+
+trait Shape { def area: Double }
+final class Circle(val radius: Double) extends Shape {
+  def area: Double = math.Pi * radius * radius
+}
+
+class Animal(val name: String, var legs: Int)
+class Dog(name: String, val breed: String) extends Animal(name, 4)
+
+// Fields whose static type says little about the object they refer to
+class Holder(val any: Any, val shape: Shape, val missing: String)
+
+object Registry {
+  var counter: Int = 42
+  val label: String = "registry"
+}
+
+object Test {
+  @noinline def sink(values: Any*): Unit = if (values.isEmpty) println("empty")
+  // Where the debugger stops: every local variable of the caller is defined
+  @noinline def pause(): Unit = ()
+
+  def main(args: Array[String]): Unit = {
+    primitives(args.length)
+    objects(args.length)
+    collections(args.length)
+    println("done")
+  }
+
+  @noinline def primitives(n: Int): Unit = {
+    val int = 42 + n
+    val long = 1234567890123L + n
+    val double = 1.5 + n
+    val float = 2.5f + n
+    val bool = n == 0
+    val char = ('x' + n).toChar
+    val byte = (7 + n).toByte
+    val short = (300 + n).toShort
+    val str = "Hello, World!"
+    val sub = str.substring(7)
+    val empty = ""
+    val unicode = "zażółć 🙂"
+    val escaped = "tab\there \"quoted\""
+    val nullStr: String = null
+    val unused = n * 2
+    // The constants they start from are not variables of their own
+    var counter = 0
+    counter += n + 5
+    var label = "init"
+    label = label + "!"
+    sink(
+      int,
+      long,
+      double,
+      float,
+      bool,
+      char,
+      byte,
+      short,
+      str,
+      sub,
+      empty,
+      unicode,
+      escaped,
+      nullStr,
+      counter,
+      label
+    )
+    pause() // break: primitives
+  }
+
+  @noinline def objects(n: Int): Unit = {
+    val boxedInt: Any = 1000 + n
+    val boxedLong: Any = 42L + n
+    val boxedDouble: Any = 1.5 + n
+    val boxedBool: Any = n == 0
+    val boxedChar: Any = ('x' + n).toChar
+    val uint = (3000000000L + n).toUInt
+    val some: Option[Int] = Some(1 + n)
+    val someStr: Option[String] = Some("x")
+    val none: Option[String] = None
+    val tuple = (1 + n, "two")
+    val triple = (1 + n, 2.0, "three")
+    val point = Point(1 + n, 2)
+    val person = Person("Ada", 36 + n, Some("ada"))
+    val shape: Shape = new Circle(2.0 + n)
+    val any: Any = new Dog("Rex", "collie")
+    val holder = new Holder(Point(5 + n, 6), new Circle(1.0), null)
+    val module = Registry
+    val cls: Class[_] = classOf[String]
+    val ex = new IllegalStateException("boom")
+    val either: Either[String, Int] = Right(1 + n)
+    val left: Either[String, Int] = Left("nope")
+    val builder = new java.lang.StringBuilder("abc")
+    sink(
+      boxedInt,
+      boxedLong,
+      boxedDouble,
+      boxedBool,
+      boxedChar,
+      uint,
+      some,
+      someStr,
+      none,
+      tuple,
+      triple,
+      point,
+      person,
+      shape,
+      any,
+      holder,
+      module,
+      cls,
+      ex,
+      either,
+      left,
+      builder
+    )
+    pause() // break: objects
+  }
+
+  @noinline def collections(n: Int): Unit = {
+    val ints = Array(1 + n, 2, 3)
+    val strs = Array("a", "b")
+    val objs: Array[Any] = Array(1 + n, "two", Point(3, 4))
+    val bytes = Array[Byte](1, 2, 3)
+    val manyInts = Array.tabulate(100)(_ + n)
+    val list = List(1 + n, 2, 3)
+    val listStr = List("a", "b")
+    val nil = List.empty[String]
+    val longList = (1 to 1000).toList
+    val nested = List(Some(1 + n), None)
+    val buf = mutable.ArrayBuffer("a", "b", "c")
+    val vector = Vector(1 + n, 2, 3)
+    val wideVector = (1 to 100).toVector
+    val smallMap = Map("a" -> 1, "b" -> 2)
+    val bigMap = (1 to 10).map(i => i -> i.toString).toMap
+    val emptyMap = Map.empty[String, Int]
+    val set = Set(1 + n, 2, 3)
+    val bigSet = (1 to 10).toSet
+    val mmap = mutable.HashMap("a" -> 1, "b" -> 2)
+    val mset = mutable.HashSet(1 + n, 2)
+    val jlist = new ju.ArrayList[String]()
+    jlist.add("x")
+    jlist.add("y")
+    val jmap = new ju.HashMap[String, Integer]()
+    jmap.put("k", 1)
+    val range = 1 to 10
+    sink(
+      ints,
+      strs,
+      objs,
+      bytes,
+      manyInts,
+      list,
+      listStr,
+      nil,
+      longList,
+      nested,
+      buf,
+      vector,
+      wideVector,
+      smallMap,
+      bigMap,
+      emptyMap,
+      set,
+      bigSet,
+      mmap,
+      mset,
+      jlist,
+      jmap,
+      range
+    )
+    pause() // break: collections
+  }
+}

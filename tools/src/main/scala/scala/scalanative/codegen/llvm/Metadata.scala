@@ -193,6 +193,7 @@ private[codegen] object Metadata {
     object Member extends DWTag("DW_TAG_member")
     object Inheritance extends DWTag("DW_TAG_inheritance")
     object Union extends DWTag("DW_TAG_union_type")
+    object Typedef extends DWTag("DW_TAG_typedef")
   }
 
   sealed class DW_ATE(tag: Predef.String) extends Const(tag)

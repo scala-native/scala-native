@@ -358,6 +358,7 @@ private[codegen] abstract class AbstractCodeGen(
           case nir.Inst.Let(n, nir.Op.Copy(v), _) => copies(n) = v
           case _                                  => ()
         }
+        collectLocalVariables(insts, debugInfo)
         implicit val cfg: CFG = CFG(insts)
         implicit val _fresh: nir.Fresh = fresh
         if (os.supportsCleanupLandingPads) cleanupPads = CleanupLandingPads(cfg)
@@ -380,6 +381,7 @@ private[codegen] abstract class AbstractCodeGen(
         else genBody()
 
         copies.clear()
+        clearLocalVariables()
         cleanupPads = CleanupLandingPads.empty
       case _ => unreachable
     }
@@ -445,6 +447,7 @@ private[codegen] abstract class AbstractCodeGen(
     genBlockHeader()
     indent()
     os.genBlockAlloca(block)
+    if (isEntry) genSpillSlots()
     genBlockPrologue(block)
     rep(insts)(genInst)
     unindent()
@@ -888,7 +891,7 @@ private[codegen] abstract class AbstractCodeGen(
 
     op match {
       case _: nir.Op.Copy =>
-        ()
+        dbgLocalCopy(id, ty)(inst.pos, inst.scopeId)
 
       case nir.Op.Call(_, _, Seq(exc)) if rethrowHeader.isDefined =>
         newline()

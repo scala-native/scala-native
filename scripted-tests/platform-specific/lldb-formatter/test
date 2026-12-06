@@ -1,0 +1,2 @@
+# Checks ScalaNativeLLDBFormatter.py against a running program, see lldb_checks.py
+> lldbCheck

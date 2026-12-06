@@ -53,6 +53,66 @@ private[scalanative] object Lower {
     private val staticStackallocs = new util.ScopedVar[StaticStackallocs]
     private implicit val currentDefn: util.ScopedVar[nir.Defn.Define] = new util.ScopedVar()
     private implicit val intrinsicMethods: util.ScopedVar[mutable.Map[nir.Local, IntrinsicCall]] = new util.ScopedVar()
+    private val generateLocalVariables =
+      meta.config.sourceLevelDebuggingConfig.generateLocalVariables
+
+    /* A copy has the type of the value it copies, which lowering can make less
+     * precise than the type the value had in the sources: a string constant
+     * becomes a raw pointer, a checked cast a copy of its operand. A local
+     * variable keeps the source type for the debugger with a cast, which
+     * unlike a copy is an instruction of its own.
+     */
+    private def copyOrNamedValue(n: nir.Local, ty: nir.Type, lowered: nir.Val): nir.Op =
+      ty match {
+        case ty: nir.Type.RefKind
+            if generateLocalVariables &&
+              ty != lowered.ty && ty != nir.Type.Unit &&
+              ty != nir.Type.Null && ty != nir.Type.Nothing &&
+              isNamedValue(n) =>
+          nir.Op.Conv(nir.Conv.Bitcast, ty, lowered)
+        case _ => nir.Op.Copy(lowered)
+      }
+
+    // Not the constant a `var` is initialized with, which is named after it
+    // as well, see `NirGenExpr.genValDef`: the variable is its stack slot.
+    private def isNamedValue(n: nir.Local): Boolean = {
+      val defn = currentDefn.get
+      defn.debugInfo.localNames.get(n).exists { name =>
+        if (mutableVariablesOf ne defn) {
+          mutableVariablesOf = defn
+          mutableVariableNames = defn.insts
+            .collect {
+              case nir.Inst.Let(id, _: nir.Op.Var, _) => defn.debugInfo.localNames.get(id)
+            }
+            .flatten
+            .toSet
+        }
+        !mutableVariableNames.contains(name)
+      }
+    }
+    private var mutableVariablesOf: nir.Defn.Define = _
+    private var mutableVariableNames = Set.empty[nir.LocalName]
+
+    /* An unused value that the sources name is still a variable to show in
+     * the debugger. Naming a constant costs nothing: a copy is not an
+     * instruction and LLVM folds the cast of one. Anything else is only kept
+     * where nothing else is optimized either.
+     */
+    private val keepUnusedLocalVariables =
+      generateLocalVariables && meta.config.mode == build.Mode.debug
+    private def isLocalVariable(inst: nir.Inst.Let): Boolean = {
+      def namesConstant = inst.op match {
+        case nir.Op.Copy(_: nir.Val.Local)                      => false
+        case _: nir.Op.Copy                                     => true
+        case nir.Op.Conv(nir.Conv.Bitcast, _, _: nir.Val.Local) => false
+        case nir.Op.Conv(nir.Conv.Bitcast, _, _)                => true
+        case _                                                  => false
+      }
+      generateLocalVariables &&
+        (keepUnusedLocalVariables || namesConstant) &&
+        currentDefn.get.debugInfo.localNames.contains(inst.id)
+    }
+
     private val blockInfo = mutable.Map.empty[Block, BlockInfo]
     private var currentBlock: Block = _
     private def getCurrentBlockInfo: BlockInfo = {
@@ -367,7 +427,7 @@ private[scalanative] object Lower {
       buf ++= handlers
 
       val loweredInsts = buf.toSeq.map(onInst)
-      try eliminateDeadCode(loweredInsts)
+      try eliminateDeadCode(loweredInsts, isLocalVariable)
       catch {
         case scala.util.control.NonFatal(error) =>
           logger.synchronized {
@@ -665,7 +725,7 @@ private[scalanative] object Lower {
           genStackallocOp(buf, n, op)
         case op: nir.Op.Copy =>
           val v = genVal(buf, op.value)
-          buf.let(n, nir.Op.Copy(v), unwind)
+          buf.let(n, copyOrNamedValue(n, op.value.ty, v), unwind)
         case _ =>
           buf.let(n, op, unwind)
       }
@@ -1543,7 +1603,7 @@ private[scalanative] object Lower {
 
           label(castL)
           if (platform.useOpaquePointers)
-            let(n, nir.Op.Copy(v), unwind)
+            let(n, copyOrNamedValue(n, ty, v), unwind)
           else
             let(n, nir.Op.Conv(nir.Conv.Bitcast, ty, v), unwind)
 
@@ -1935,7 +1995,7 @@ private[scalanative] object Lower {
           val instance = name.member(nir.Sig.Generated("instance"))
           buf.let(
             n,
-            nir.Op.Copy(nir.Val.Global(instance, nir.Type.Ptr)),
+            copyOrNamedValue(n, nir.Type.Ref(name), nir.Val.Global(instance, nir.Type.Ptr)),
             unwind
           )
 

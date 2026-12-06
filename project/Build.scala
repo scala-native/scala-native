@@ -432,6 +432,9 @@ object Build {
       sbtTestDirectory := (ThisBuild / baseDirectory).value / "scripted-tests",
       scriptedLaunchOpts += "-Dexternal.threads.results.dir=" +
         ((ThisBuild / baseDirectory).value / "target" / "external-thread-results").getAbsolutePath,
+      // Loaded into LLDB by platform-specific/lldb-formatter
+      scriptedLaunchOpts += "-Dscalanative.lldb.formatter=" +
+        ((ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py").getAbsolutePath,
       // Refresh fixture sources even when sbt's task cache is warm.
       scriptedDependencies := Def.uncached {
         import sbt.io.{IO, CopyOptions}

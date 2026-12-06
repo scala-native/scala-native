@@ -59,12 +59,36 @@ private[interflow] trait Eval { self: Interflow =>
             val value = eval(op)
             if (preserveDebugInfo) {
               val localName = debugInfo.localNames.get(local)
-              value match {
-                case nir.Val.Local(id, _) =>
+              /* Uses of a value known at compile time read it directly. A
+               * copy of it, which is not an instruction, keeps the variable
+               * itself visible to the debugger. The initial value of a `var`
+               * is named after it as well, but is not what the variable
+               * holds later.
+               */
+              def nameConstant(constant: nir.Val): Unit = localName.foreach {
+                name =>
+                  val ty = constant.ty
+                  def namesVar = insts.exists {
+                    case nir.Inst.Let(id, _: nir.Op.Var, _) =>
+                      debugInfo.localNames.get(id).contains(name)
+                    case _ => false
+                  }
+                  if (ty != nir.Type.Unit && ty != nir.Type.Nothing && !namesVar) {
+                    val copy =
+                      state.emit.let(nir.Op.Copy(constant), nir.Next.None)
+                    state.localNames.getOrElseUpdate(copy.id, name)
+                  }
+              }
+              (op, value) match {
+                // Evaluated to a virtual instance that is read as a constant
+                case (nir.Op.Copy(string: nir.Val.String), _) =>
+                  nameConstant(string)
+                case (_, nir.Val.Local(id, _)) =>
                   localName.foreach(state.localNames.getOrElseUpdate(id, _))
-                case nir.Val.Virtual(addr) =>
+                case (_, nir.Val.Virtual(addr)) =>
                   localName.foreach(state.virtualNames.getOrElseUpdate(addr, _))
-                case _ => ()
+                case (_, constant) =>
+                  nameConstant(constant)
               }
             }
             if (value == NoValue) {
