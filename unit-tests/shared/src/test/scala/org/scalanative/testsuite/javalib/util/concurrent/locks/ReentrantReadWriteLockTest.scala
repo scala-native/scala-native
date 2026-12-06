@@ -28,14 +28,19 @@ object ReentrantReadWriteLockTest {
    */
   class PublicReentrantReadWriteLock(fair: Boolean)
       extends ReentrantReadWriteLock(fair) {
-    def this() = this(false)
-
     override def getOwner(): Thread = super.getOwner()
     override def getQueuedThreads(): util.Collection[Thread] =
       super.getQueuedThreads()
     override def getWaitingThreads(c: Condition): util.Collection[Thread] =
       super.getWaitingThreads(c)
   }
+
+  // Exercise the no-argument constructor rather than passing false.
+  private final class DefaultReentrantReadWriteLock
+      extends ReentrantReadWriteLock() {
+    override def getOwner(): Thread = super.getOwner()
+  }
+
   sealed trait AwaitMethod
   object AwaitMethod {
     case object await extends AwaitMethod
@@ -97,12 +102,16 @@ class ReentrantReadWriteLockTest extends JSR166Test {
   def assertNotWriteLocked(
       lock: ReentrantReadWriteLockTest.PublicReentrantReadWriteLock
   ): Unit = {
+    assertNotWriteLockedState(lock)
+    assertNull(lock.getOwner())
+  }
+
+  private def assertNotWriteLockedState(lock: ReentrantReadWriteLock): Unit = {
     assertFalse(lock.isWriteLocked)
     assertFalse(lock.isWriteLockedByCurrentThread)
     assertFalse(lock.writeLock.isHeldByCurrentThread)
     assertEquals(0, lock.getWriteHoldCount)
     assertEquals(0, lock.writeLock.getHoldCount)
-    assertNull(lock.getOwner())
   }
 
   /** Checks that lock is write-locked by the given thread.
@@ -185,12 +194,14 @@ class ReentrantReadWriteLockTest extends JSR166Test {
   /** Constructor sets given fairness, and is in unlocked state
    */
   @Test def testConstructor(): Unit = {
-    var lock = new ReentrantReadWriteLockTest.PublicReentrantReadWriteLock
-    assertFalse(lock.isFair)
-    assertNotWriteLocked(lock)
-    assertEquals(0, lock.getReadLockCount)
+    val defaultLock =
+      new ReentrantReadWriteLockTest.DefaultReentrantReadWriteLock
+    assertFalse(defaultLock.isFair)
+    assertNotWriteLockedState(defaultLock)
+    assertNull(defaultLock.getOwner())
+    assertEquals(0, defaultLock.getReadLockCount)
 
-    lock = new ReentrantReadWriteLockTest.PublicReentrantReadWriteLock(true)
+    var lock = new ReentrantReadWriteLockTest.PublicReentrantReadWriteLock(true)
     assertTrue(lock.isFair)
     assertNotWriteLocked(lock)
     assertEquals(0, lock.getReadLockCount)
