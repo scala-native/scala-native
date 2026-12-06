@@ -57,7 +57,7 @@ private[io] final class KqueueQueue extends EventQueue {
 
   protected def waitKernel(events: Events, timeoutNanos: Long): Int = {
     val max = events.capacity
-    val buf = scratch.ensure(max * KeventSize)
+    val buf = scratch.ensure(max, KeventSize)
     val ts = stackalloc[timespec]() // zeroed
     val n =
       if (timeoutNanos == 0L) NonBlocking.kevent(kq, null, 0, buf, max, ts)

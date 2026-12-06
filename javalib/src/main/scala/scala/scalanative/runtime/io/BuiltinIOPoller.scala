@@ -14,7 +14,7 @@ import scala.scalanative.runtime.{IOPoller, VirtualThread}
  */
 private[scalanative] object BuiltinIOPoller extends IOPoller {
   import EventQueue.{Error, HangUp, OneShot, Readable, Writable}
-  import IOPoller.{Read, ReadWrite, Write}
+  import IOPoller.{Read, Write}
   import NativeIO._
 
   private final class Waiter(val thread: Thread) {
@@ -67,13 +67,6 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
 
     def takeReader(): Waiter = { val w = reader; reader = null; w }
     def takeWriter(): Waiter = { val w = writer; writer = null; w }
-
-    def completeAll(ready: Boolean): Unit = {
-      val r = takeReader()
-      val w = takeWriter()
-      if (r != null) { r.resolve(ready); r.unpark() }
-      if (w != null && (w ne r)) { w.resolve(ready); w.unpark() }
-    }
   }
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
@@ -110,10 +103,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   }
 
   override def park(fd: Long, events: Int, deadlineNanos: Long): Boolean = {
-    if (fd < 0 || fd > Int.MaxValue)
-      throw new IllegalArgumentException(s"invalid fd: $fd")
-    if (events == 0 || events.hasAny(~ReadWrite))
-      throw new IllegalArgumentException(s"invalid events: $events")
+    IOWait.checkArgs(fd, events)
     Thread.currentThread() match {
       case vt: VirtualThread if !vt.isPinned =>
         parkVirtual(vt, fd.toInt, events, deadlineNanos)
@@ -123,9 +113,18 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   }
 
   override def wakeup(fd: Long): Unit =
-    if (fd >= 0 && fd <= Int.MaxValue) locked {
-      val e = entry(fd.toInt)
-      if (e != null) e.completeAll(ready = false)
+    if (fd >= 0 && fd <= Int.MaxValue) {
+      var reader: Waiter = null
+      var writer: Waiter = null
+      lock.lock()
+      try {
+        val e = entry(fd.toInt)
+        if (e != null) {
+          reader = resolved(e.takeReader(), ready = false)
+          writer = resolved(e.takeWriter(), ready = false)
+        }
+      } finally lock.unlock()
+      unparkAll(reader, writer)
     }
 
   private def parkVirtual(
@@ -141,7 +140,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       val waiter = new Waiter(vt.asInstanceOf[Thread])
       locked(enqueue(q, fd, events, waiter))
       try awaitCompletion(waiter, timed, deadline)
-      finally locked(dequeue(q, fd, waiter))
+      finally unparkAll(locked(dequeue(q, fd, waiter)), null)
       waiter.isReady
     }
   }
@@ -188,15 +187,25 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
   }
 
-  /** Removes `waiter` if still queued, re-arms for the others, and drops the
+  /** Removes `waiter` if still queued, re-arms for the other one, and drops the
    *  entry once nobody waits (also when `dispatch` already took the waiter).
-   *  Under `lock`.
+   *  Returns the other waiter if re-arming failed, resolved and detached, for
+   *  the caller to unpark outside the lock. Under `lock`.
    */
-  private def dequeue(q: EventQueue, fd: Int, waiter: Waiter): Unit = {
+  private def dequeue(q: EventQueue, fd: Int, waiter: Waiter): Waiter = {
     val e = entry(fd)
-    if (e != null) {
-      if (e.remove(waiter) && !e.isEmpty) rearm(q, fd, e)
-      else dropIfEmpty(q, fd, e)
+    if (e == null) null
+    else if (e.remove(waiter) && !e.isEmpty) {
+      if (rearm(q, fd, e)) null
+      else {
+        // Only one direction is left: `waiter` held the other.
+        val other = if (e.reader != null) e.takeReader() else e.takeWriter()
+        dropIfEmpty(q, fd, e)
+        resolved(other, ready = true)
+      }
+    } else {
+      dropIfEmpty(q, fd, e)
+      null
     }
   }
 
@@ -208,10 +217,39 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       e.registered = true
     }
 
-  /** On failure wakes the waiters; they retry and see the error. */
-  private def rearm(q: EventQueue, fd: Int, e: Entry): Unit =
-    try arm(q, fd, e)
-    catch { case _: IOException => e.completeAll(ready = true) }
+  /** Returns false if arming failed; the caller then releases the waiters,
+   *  which retry and see the error. Under `lock`.
+   */
+  private def rearm(q: EventQueue, fd: Int, e: Entry): Boolean =
+    try { arm(q, fd, e); true }
+    catch { case _: IOException => false }
+
+  /** Sets `w`'s outcome (if any) and returns it. Under `lock`. */
+  private def resolved(w: Waiter, ready: Boolean): Waiter = {
+    if (w != null) w.resolve(ready)
+    w
+  }
+
+  /** Unparks both waiters outside the lock, each in its own `try`, so one
+   *  failing (say, a scheduler rejecting the task) cannot strand the other.
+   *  Rethrows the first failure with the second suppressed.
+   */
+  private def unparkAll(first: Waiter, second: Waiter): Unit = {
+    val failure = unparkCatching(first, null)
+    val all =
+      if (second eq first) failure else unparkCatching(second, failure)
+    if (all != null) throw all
+  }
+
+  private def unparkCatching(w: Waiter, prior: Throwable): Throwable =
+    if (w == null) prior
+    else
+      try { w.unpark(); prior }
+      catch {
+        case t: Throwable =>
+          if (prior == null) t
+          else { prior.addSuppressed(t); prior }
+      }
 
   private def dropIfEmpty(q: EventQueue, fd: Int, e: Entry): Unit =
     if (e.isEmpty) {
@@ -266,12 +304,15 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       if (e != null && e.generation == generation) {
         if (failed || flags.hasAny(Readable)) reader = e.takeReader()
         if (failed || flags.hasAny(Writable)) writer = e.takeWriter()
-        if (reader != null) reader.resolve(ready = true)
-        if (writer != null) writer.resolve(ready = true)
-        if (!e.isEmpty) rearm(q, fd, e) // one-shot
+        // One-shot: re-arm for a waiter still pending; if that fails, wake it.
+        if (!e.isEmpty && !rearm(q, fd, e)) {
+          if (reader == null) reader = e.takeReader()
+          if (writer == null) writer = e.takeWriter()
+        }
+        resolved(reader, ready = true)
+        resolved(writer, ready = true)
       }
     } finally lock.unlock()
-    if (reader != null) reader.unpark()
-    if (writer != null && (writer ne reader)) writer.unpark()
+    unparkAll(reader, writer)
   }
 }

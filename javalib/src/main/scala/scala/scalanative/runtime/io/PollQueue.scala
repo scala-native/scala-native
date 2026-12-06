@@ -79,7 +79,7 @@ private[io] final class PollQueue extends EventQueue {
   private def rebuild(): Unit = locked {
     val size = armed.size
     pollfds = scratch
-      .ensure((size + 1) * sizeOf[struct_pollfd].toInt)
+      .ensure(size + 1, sizeOf[struct_pollfd].toInt)
       .asInstanceOf[Ptr[struct_pollfd]]
     if (size > snapshotFds.length) {
       val capacity = grownSize(snapshotFds.length, size)

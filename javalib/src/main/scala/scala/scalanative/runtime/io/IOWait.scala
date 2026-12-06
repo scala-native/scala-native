@@ -17,7 +17,13 @@ import scala.scalanative.unsigned._
 object IOWait {
   import NativeIO._
 
-  def await(fd: Int, events: Int, deadlineNanos: Long): Boolean =
+  /** @throws IllegalArgumentException
+   *    for a negative fd or an `events` mask other than [[IOPoller.Read]],
+   *    [[IOPoller.Write]] or [[IOPoller.ReadWrite]]; `poll(2)` would ignore a
+   *    negative fd and wait forever.
+   */
+  def await(fd: Int, events: Int, deadlineNanos: Long): Boolean = {
+    checkArgs(fd, events)
     Thread.currentThread() match {
       case vt: VirtualThread if !vt.isPinned =>
         val poller = vt.scheduler.poller
@@ -25,11 +31,15 @@ object IOWait {
         else blockingWait(fd, events, deadlineNanos)
       case _ => blockingWait(fd, events, deadlineNanos)
     }
+  }
 
-  /** Blocks the current (carrier) thread in `poll(2)`. */
+  /** Blocks the current (carrier) thread in `poll(2)`. Same argument checks as
+   *  [[await]].
+   */
   def blockingWait(fd: Int, events: Int, deadlineNanos: Long): Boolean =
     if (isWindows) throw new UnsupportedOperationException("IOWait")
     else {
+      checkArgs(fd, events)
       val timed = deadlineNanos != IOPoller.NoDeadline
       val pollfd = stackalloc[struct_pollfd]()
       @tailrec def loop(): Boolean = {
@@ -48,4 +58,11 @@ object IOWait {
       }
       loop()
     }
+
+  private[io] def checkArgs(fd: Long, events: Int): Unit = {
+    if (fd < 0 || fd > Int.MaxValue)
+      throw new IllegalArgumentException(s"invalid fd: $fd")
+    if (events == 0 || events.hasAny(~IOPoller.ReadWrite))
+      throw new IllegalArgumentException(s"invalid events: $events")
+  }
 }
