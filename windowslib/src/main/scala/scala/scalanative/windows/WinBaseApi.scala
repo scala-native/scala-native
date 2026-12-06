@@ -50,6 +50,7 @@ object WinBaseApi {
   def GetCurrentDirectoryA(bufferLength: DWord, buffer: CString): DWord = extern
   def GetCurrentDirectoryW(bufferLength: DWord, buffer: CWString): DWord =
     extern
+  def GetUserNameW(buffer: CWString, size: Ptr[DWord]): Boolean = extern
   def GetFileSecurityW(
       filename: CWString,
       requestedInformation: SecurityInformation,
