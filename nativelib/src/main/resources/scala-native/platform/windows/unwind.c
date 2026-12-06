@@ -11,6 +11,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "platform/unwind.h"
+#include "symbolTable.h"
 // clang-format on
 
 #define MAX_LENGTH_OF_CALLSTACK 255
@@ -206,6 +207,17 @@ static int moduleOffsetName(DWORD64 ip, DWORD64 module, char *buffer,
 
 static int symLookupByIp(DWORD64 ip, char *buffer, size_t length,
                          size_t *offset) {
+    // Return addresses may point past the end of a call's function
+    DWORD64 imageBase = 0;
+    PRUNTIME_FUNCTION fn =
+        ip > 0 ? RtlLookupFunctionEntry(ip - 1, &imageBase, NULL) : NULL;
+    uintptr_t start =
+        fn != NULL ? (uintptr_t)(imageBase + fn->BeginAddress) : 0;
+    if (scalanative_symbol_table_lookup((uintptr_t)ip, start, buffer, length,
+                                        offset) == 0) {
+        return 0;
+    }
+
     DWORD64 module = moduleOf(ip);
     DWORD self = GetCurrentThreadId();
     int result = -1;

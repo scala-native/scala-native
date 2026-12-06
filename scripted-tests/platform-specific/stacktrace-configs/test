@@ -6,6 +6,12 @@
 > runStackTraceTest
 > checkWindowsDebugArtifacts
 
+# Test 1b: Debug mode without symbols, linked without a PDB on Windows
+> set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.debug).withLinkingOptions(_ ++ withoutPdb.value)
+> clean
+> runStackTraceTest
+> checkWindowsDebugArtifacts
+
 # Test 2: Debug mode with source-level debugging (DWARF-based symbol lookup)
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.enableAll).withMode(scala.scalanative.build.Mode.debug)
 > clean
@@ -13,12 +19,6 @@
 
 # Test 3: Release-fast mode without symbols
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.releaseFast)
-> clean
-> runStackTraceTest
-> checkWindowsDebugArtifacts
-
-# Test 3b: Release-fast mode without symbols, linked without a PDB on Windows
-> set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.releaseFast).withLinkingOptions(_ ++ withoutPdb.value)
 > clean
 > runStackTraceTest
 > checkWindowsDebugArtifacts
@@ -32,6 +32,7 @@
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.releaseFull).withLTO(scala.scalanative.build.LTO.full)
 > clean
 > runStackTraceTest
+> checkWindowsDebugArtifacts
 
 # (disabled) Test 6: Release-full mode with LTO full, with symbols
 # Disabled: LTO full + debug symbols can cause LLVM linker crashes (segfault on Linux)

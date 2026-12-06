@@ -153,7 +153,13 @@ object CodeGen {
         if (config.compilerConfig.useIncrementalCompilation)
           separateIncrementally()
         else separate()
-      llvmIRGenerators ++ maybeBuildInfoGenerator
+      // PE has no symbol table: without it stack traces would need a PDB
+      val maybeSymbolTableGenerator =
+        if (config.targetsWindows)
+          Some(Future(SymbolTableCodeGen(env, assembly, outputDir)))
+        else None
+
+      llvmIRGenerators ++ maybeBuildInfoGenerator ++ maybeSymbolTableGenerator
     }
 
   private object Impl {

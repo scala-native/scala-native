@@ -316,9 +316,7 @@ private[scalanative] object LLVM {
       else {
         // https://github.com/scala-native/scala-native/issues/2372
         // Clang 22+ defaults to lld-link; allow duplicate UCRT/CPMT symbols.
-        Seq("-fuse-ld=lld", "-Wl,/force:multiple") ++
-          // -g implies /DEBUG, which turns off removal of unreferenced code
-          (if (config.mode == Mode.debug) Nil else Seq("-Wl,/OPT:REF"))
+        Seq("-fuse-ld=lld", "-Wl,/force:multiple")
       }
 
     // This is to ensure that the load path of the resulting dynamic library
@@ -485,15 +483,15 @@ private[scalanative] object LLVM {
     if (config.isDebuggerBuild) Seq("-mllvm", "-use-unknown-locations=Disable")
     else Nil
 
-  /** Debug info used by stack traces: embedded DWARF (PE or ELF) when
-   *  source-level debugging is enabled, otherwise a PDB on Windows.
+  /** Embedded DWARF (PE or ELF) when source-level debugging is enabled. Stack
+   *  traces otherwise use the compiler-emitted symbol table on Windows.
    */
   private def sourceLevelDebugFlags(implicit config: Config): Seq[String] =
     if (config.compilerConfig.sourceLevelDebuggingConfig.enabled) {
       // newer LLVM defaults to DWARFv5 on some targets; runtime supports only v4 for now
       Seq("-gdwarf-4")
-    } else if (config.targetsWindows) {
-      // PE has no symbol table, DbgHelp stack traces need a PDB
+    } else if (config.targetsWindows && config.mode == Mode.debug) {
+      // A PDB for debuggers, and names of C frames in stack traces
       Seq("-g")
     } else Nil
 

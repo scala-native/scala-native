@@ -44,6 +44,14 @@ private[codegen] object GlobalSections {
     used = true, // Class.forName iterates this section
     anonymous = true
   )
+  // Method names for stack traces, see llvm.SymbolTableCodeGen
+  val SymbolTable = Section(
+    name = "sn_symtab",
+    machOName = "__sn_symtab",
+    coffName = ".snsym",
+    used = true,
+    anonymous = true
+  )
   val GlobalObjects = Section(
     name = "sn_global_objects",
     machOName = "__sn_globals",

@@ -44,14 +44,7 @@ runStackTraceTest := {
   log.info(s"  sourceLevelDebugging: ${config.sourceLevelDebuggingConfig}")
 
   val bin = (Compile / nativeLink).value
-  val limitedSymbols =
-    if (config.linkingOptions.contains(noPdb)) Some("no-pdb")
-    else if (isWindows && config.lto == scala.scalanative.build.LTO.full)
-      Some("lto-full")
-    else None
-  val env = limitedSymbols.map("STACKTRACE_TEST_LIMITED_SYMBOLS" -> _).toSeq
-  val result =
-    Process(Seq(nativeExecutable(bin).getAbsolutePath), None, env: _*).!
+  val result = Process(nativeExecutable(bin).getAbsolutePath).!
 
   if (result != 0) {
     throw new RuntimeException(
@@ -62,7 +55,7 @@ runStackTraceTest := {
 }
 
 // Windows: binaries must not import dbghelp.dll (it is loaded at runtime) and
-// reference a PDB unless linked with /DEBUG:NONE.
+// reference a PDB only in debug mode, unless linked with /DEBUG:NONE.
 lazy val checkWindowsDebugArtifacts =
   taskKey[Unit]("Check dbghelp import and PDB presence on Windows")
 checkWindowsDebugArtifacts := {
@@ -77,7 +70,8 @@ checkWindowsDebugArtifacts := {
       !content.toLowerCase.contains("dbghelp.dll"),
       s"$bin imports dbghelp.dll"
     )
-    val expectPdb = !config.linkingOptions.contains(noPdb)
+    val expectPdb = config.mode == scala.scalanative.build.Mode.debug &&
+      !config.linkingOptions.contains(noPdb)
     val hasPdb = content.contains(".pdb")
     assert(hasPdb == expectPdb, s"Expected PDB: $expectPdb, found: $hasPdb")
   }
