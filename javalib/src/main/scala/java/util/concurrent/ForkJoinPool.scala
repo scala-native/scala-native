@@ -1335,11 +1335,13 @@ class ForkJoinPool private (
   def getStealCount(): Long = {
     var count = stealCount
     val qs = queues
-    if (queues != null) {
-      for {
-        i <- 1 until qs.length by 2
-        q = qs(i) if q != null
-      } count += q.nsteals.toLong & 0xffffffffL
+    if (qs != null) {
+      var i = 1
+      while (i < qs.length) {
+        val q = qs(i)
+        if (q != null) count += q.nsteals.toLong & 0xffffffffL
+        i += 2
+      }
     }
     count
   }
@@ -1393,9 +1395,11 @@ class ForkJoinPool private (
     var st: Long = stealCount
     var ss, qt: Long = 0L
     var rc = 0
-    if (queues != null) {
-      queues.indices.foreach { i =>
-        val q = queues(i)
+    val qs = queues
+    if (qs != null) {
+      var i = 0
+      while (i < qs.length) {
+        val q = qs(i)
         if (q != null) {
           val size = q.queueSize()
           if ((i & 1) == 0)
@@ -1403,9 +1407,10 @@ class ForkJoinPool private (
           else {
             qt += size
             st += q.nsteals.toLong & 0xffffffffL
-            if (q.isApparentlyUnblocked()) { rc += 1 }
+            if (q.isApparentlyUnblocked()) rc += 1
           }
         }
+        i += 1
       }
     }
 
