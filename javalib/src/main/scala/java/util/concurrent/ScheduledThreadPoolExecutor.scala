@@ -279,9 +279,10 @@ object ScheduledThreadPoolExecutor {
         }
       }
 
+      val nanos = unit.toNanos(timeout)
       val lock = this.lock
       lock.lockInterruptibly()
-      try loop(unit.toNanos(timeout))
+      try loop(nanos)
       finally {
         if (leader == null && queue(0) != null) available.signal()
         lock.unlock()
