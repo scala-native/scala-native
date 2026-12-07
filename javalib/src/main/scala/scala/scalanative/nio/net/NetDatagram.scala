@@ -11,13 +11,14 @@ import scala.scalanative.libc.string.memset
 import scala.scalanative.meta.LinktimeInfo.isLinux
 import scala.scalanative.posix.errno._
 import scala.scalanative.posix.netinet.in
-import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.socket.{sockaddr, socklen_t}
 import scala.scalanative.posix.sys.socketOps._
 import scala.scalanative.posix.sys.uio.iovec
 import scala.scalanative.posix.sys.uioOps._
+import scala.scalanative.posix.sys.{socket, uio}
 import scala.scalanative.posix.unistd
 import scala.scalanative.runtime.Intrinsics.castLongToRawPtr
+import scala.scalanative.runtime.io.IOWait
 import scala.scalanative.runtime.{IOPoller, fromRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -30,6 +31,12 @@ import scala.scalanative.unsigned._
  *  of stream). Waits follow [[NetFd]]'s owner contract: only after `EAGAIN`,
  *  with `EINTR` retried at once. `ECONNREFUSED` (an ICMP port-unreachable
  *  reported on a connected socket) becomes `PortUnreachableException`.
+ *
+ *  On an fd in [[NetFd]]'s blocking mode, a blocking operation by a thread that
+ *  may block makes one blocking (`@blocking`) call, between
+ *  [[NetFd.beginDirect]] and [[NetFd.endDirect]]; any other call first sets the
+ *  fd non-blocking for good. The per-datagram calls run in one loop without
+ *  closures, which would box their `Ptr` arguments.
  */
 object NetDatagram {
   import IOPoller.{NoDeadline, Read, Write}
@@ -81,38 +88,122 @@ object NetDatagram {
   /** [[attempt]]'s result when non-blocking and the call would block. */
   final val WouldBlock = -2L
 
-  /** Runs `op` until it returns a count, retrying `EINTR`; after `EAGAIN` waits
-   *  in blocking mode, or returns [[WouldBlock]]. The caller holds a lease.
+  /** Runs `op(fd, mayBlock)` until it returns a count, retrying `EINTR`; after
+   *  `EAGAIN` waits in blocking mode, or returns [[WouldBlock]]. The caller
+   *  holds a lease. `op` must use a `@blocking` call when `mayBlock`.
    */
   @inline private def attempt(nfd: NetFd, events: Int, blocking: Boolean)(
-      op: Int => Long
+      op: (Int, Boolean) => Long
   ): Long = {
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
-      val rc = op(nfd.fd)
+      var rc = 0L
+      var err = 0
+      if (direct(nfd, blocking)) {
+        nfd.beginDirect(events)
+        try {
+          rc = op(nfd.fd, true)
+          if (rc < 0) err = errno
+        } finally nfd.endDirect(events)
+        // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
+        if (rc <= 0) nfd.checkNotClosed()
+      } else {
+        rc = op(nfd.fd, false)
+        if (rc < 0) err = errno
+      }
       if (rc >= 0) result = rc
-      else if (!retryAfter(nfd, events, blocking)) result = WouldBlock
+      else if (!retryAfter(nfd, events, blocking, err)) result = WouldBlock
     }
     result
   }
 
-  /* The error path of the closure-free retry loops of the per-packet calls
-   * (a closure would box their Ptr arguments): `true` to try again after a
-   * wait or EINTR, `false` when non-blocking and the call would block.
+  /* Whether a call may block in the syscall: a blocking operation, by a thread
+   * that may block (not an unpinned virtual thread), on an fd in blocking
+   * mode. Any other call sets such an fd non-blocking for good first.
+   */
+  @inline private def direct(nfd: NetFd, blocking: Boolean): Boolean =
+    nfd.inBlockingMode && {
+      val keep = blocking && IOWait.currentPoller() == null
+      if (!keep) nfd.leaveBlockingMode()
+      keep
+    }
+
+  /* After a call failed with `err`: `true` to try again after a wait or
+   * EINTR, `false` when non-blocking and the call would block.
    */
   private def retryAfter(
       nfd: NetFd,
       events: Int,
-      blocking: Boolean
-  ): Boolean = {
-    val err = errno
+      blocking: Boolean,
+      err: Int
+  ): Boolean =
     if (err == EAGAIN || err == EWOULDBLOCK) {
       if (blocking) { nfd.await(events, NoDeadline); true }
       else false
     } else if (err == EINTR) true
     else throw ioException(err)
+
+  // The per-datagram calls of ioLoop.
+  private final val OpRecvFrom = 0
+  private final val OpRecv = 1
+  private final val OpSend = 2 // to `target`, or to the peer when null
+
+  /* [[attempt]] for one per-datagram call, without a closure. */
+  private def ioLoop(
+      nfd: NetFd,
+      op: Int,
+      buf: Ptr[Byte],
+      len: Int,
+      blocking: Boolean,
+      out: Received,
+      target: InetSocketAddress,
+      family: Int,
+      targets: Targets
+  ): Long = {
+    val events = if (op == OpSend) Write else Read
+    var result = Long.MinValue
+    while (result == Long.MinValue) {
+      nfd.checkNotClosed()
+      var rc = 0L
+      var err = 0
+      if (direct(nfd, blocking)) {
+        nfd.beginDirect(events)
+        try {
+          rc = once(op, nfd.fd, true, buf, len, out, target, family, targets)
+          if (rc < 0) err = errno
+        } finally nfd.endDirect(events)
+        // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
+        if (rc <= 0) nfd.checkNotClosed()
+      } else {
+        rc = once(op, nfd.fd, false, buf, len, out, target, family, targets)
+        if (rc < 0) err = errno
+      }
+      if (rc >= 0) result = rc
+      else if (!retryAfter(nfd, events, blocking, err)) result = WouldBlock
+    }
+    result
   }
+
+  private def once(
+      op: Int,
+      fd: Int,
+      mayBlock: Boolean,
+      buf: Ptr[Byte],
+      len: Int,
+      out: Received,
+      target: InetSocketAddress,
+      family: Int,
+      targets: Targets
+  ): Long =
+    if (op == OpRecvFrom) receiveOnce(fd, buf, len, out, mayBlock)
+    else if (op == OpRecv) {
+      if (mayBlock) socket.recv(fd, buf, len.toUSize, 0).toLong
+      else Calls.recv(fd, buf, len.toUSize, 0).toLong
+    } else if (target != null)
+      sendToOnce(fd, buf, len, target, family, targets, mayBlock)
+    else if (mayBlock) socket.send(fd, buf, len.toUSize, 0).toLong
+    else Calls.send(fd, buf, len.toUSize, 0).toLong
 
   def ioException(err: Int): IOException =
     if (err == ECONNREFUSED)
@@ -157,14 +248,8 @@ object NetDatagram {
   ): Boolean = {
     nfd.acquire()
     try {
-      var rc = -1L
-      var again = true
-      while (again) {
-        nfd.checkNotClosed()
-        rc = receiveOnce(nfd.fd, buf, len, out)
-        again = rc < 0 && retryAfter(nfd, Read, blocking)
-      }
-      if (rc < 0) false
+      val rc = ioLoop(nfd, OpRecvFrom, buf, len, blocking, out, null, 0, null)
+      if (rc == WouldBlock) false
       else { out.count = rc.toInt; true }
     } finally nfd.release()
   }
@@ -177,7 +262,8 @@ object NetDatagram {
       fd: Int,
       buf: Ptr[Byte],
       len: Int,
-      out: Received
+      out: Received,
+      mayBlock: Boolean
   ): Long = {
     val sa = stackalloc[Byte](Net.SockaddrSize)
     memset(sa, 0, Net.SockaddrSize.toUSize)
@@ -185,16 +271,11 @@ object NetDatagram {
     !salen = Net.SockaddrSize.toUInt
     val scratch = stackalloc[Byte]()
     val into = if (len == 0) scratch else buf
-    val rc = Calls
-      .recvfrom(
-        fd,
-        into,
-        Math.max(len, 1).toUSize,
-        0,
-        sa.asInstanceOf[Ptr[sockaddr]],
-        salen
-      )
-      .toLong
+    val n = Math.max(len, 1).toUSize
+    val from = sa.asInstanceOf[Ptr[sockaddr]]
+    val rc =
+      if (mayBlock) socket.recvfrom(fd, into, n, 0, from, salen).toLong
+      else Calls.recvfrom(fd, into, n, 0, from, salen).toLong
     if (rc >= 0) {
       setSource(out, sa, Math.min((!salen).toInt, Net.SockaddrSize))
       Math.min(rc, len.toLong)
@@ -225,14 +306,8 @@ object NetDatagram {
   def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
     try {
-      var rc = -1L
-      var again = true
-      while (again) {
-        nfd.checkNotClosed()
-        rc = Calls.recv(nfd.fd, buf, len.toUSize, 0).toLong
-        again = rc < 0 && retryAfter(nfd, Read, blocking)
-      }
-      if (rc < 0) 0 else rc.toInt
+      val rc = ioLoop(nfd, OpRecv, buf, len, blocking, null, null, 0, null)
+      if (rc == WouldBlock) 0 else rc.toInt
     } finally nfd.release()
   }
 
@@ -247,7 +322,9 @@ object NetDatagram {
     nfd.acquire()
     try {
       val rc =
-        attempt(nfd, Read, blocking)(fd => readvOnce(fd, addrs, lens, count))
+        attempt(nfd, Read, blocking) { (fd, mayBlock) =>
+          readvOnce(fd, addrs, lens, count, mayBlock)
+        }
       if (rc == WouldBlock) 0L else rc
     } finally nfd.release()
   }
@@ -256,11 +333,13 @@ object NetDatagram {
       fd: Int,
       addrs: Array[Long],
       lens: Array[Int],
-      count: Int
+      count: Int,
+      mayBlock: Boolean
   ): Long = {
     val iov = stackalloc[iovec](count)
     fillIovecs(iov, addrs, lens, count)
-    Calls.readv(fd, iov, count).toLong
+    if (mayBlock) uio.readv(fd, iov, count).toLong
+    else Calls.readv(fd, iov, count).toLong
   }
 
   private def fillIovecs(
@@ -302,18 +381,8 @@ object NetDatagram {
       targets: Targets = null
   ): Long = {
     nfd.acquire()
-    try {
-      var rc = -1L
-      var again = true
-      while (again) {
-        nfd.checkNotClosed()
-        rc =
-          if (target == null) Calls.send(nfd.fd, buf, len.toUSize, 0).toLong
-          else sendToOnce(nfd.fd, buf, len, target, family, targets)
-        again = rc < 0 && retryAfter(nfd, Write, blocking)
-      }
-      if (rc < 0) WouldBlock else rc
-    } finally nfd.release()
+    try ioLoop(nfd, OpSend, buf, len, blocking, null, target, family, targets)
+    finally nfd.release()
   }
 
   private def sendToOnce(
@@ -322,7 +391,8 @@ object NetDatagram {
       len: Int,
       target: InetSocketAddress,
       family: Int,
-      targets: Targets
+      targets: Targets,
+      mayBlock: Boolean
   ): Long = {
     val sa = stackalloc[Byte](Net.SockaddrSize)
     var salen = 0
@@ -339,16 +409,10 @@ object NetDatagram {
         targets.last = target
       }
     }
-    Calls
-      .sendto(
-        fd,
-        buf,
-        len.toUSize,
-        0,
-        sa.asInstanceOf[Ptr[sockaddr]],
-        salen.toUInt
-      )
-      .toLong
+    val to = sa.asInstanceOf[Ptr[sockaddr]]
+    if (mayBlock)
+      socket.sendto(fd, buf, len.toUSize, 0, to, salen.toUInt).toLong
+    else Calls.sendto(fd, buf, len.toUSize, 0, to, salen.toUInt).toLong
   }
 
   /** Gather write of one datagram to the connected peer. */
@@ -361,7 +425,9 @@ object NetDatagram {
   ): Long = {
     nfd.acquire()
     try
-      attempt(nfd, Write, blocking)(fd => sendmsgOnce(fd, addrs, lens, count))
+      attempt(nfd, Write, blocking) { (fd, mayBlock) =>
+        sendmsgOnce(fd, addrs, lens, count, mayBlock)
+      }
     finally nfd.release()
   }
 
@@ -369,7 +435,8 @@ object NetDatagram {
       fd: Int,
       addrs: Array[Long],
       lens: Array[Int],
-      count: Int
+      count: Int,
+      mayBlock: Boolean
   ): Long = {
     val iov = stackalloc[iovec](Math.max(count, 1))
     fillIovecs(iov, addrs, lens, count)
@@ -377,7 +444,8 @@ object NetDatagram {
     memset(msg.asInstanceOf[Ptr[Byte]], 0, sizeof[socket.msghdr])
     msg.msg_iov = iov
     msg.msg_iovlen = count
-    Calls.sendmsg(fd, msg, 0).toLong
+    if (mayBlock) socket.sendmsg(fd, msg, 0).toLong
+    else Calls.sendmsg(fd, msg, 0).toLong
   }
 
   /** Connects to `target` (a UDP connect never waits). */
