@@ -174,6 +174,36 @@ class MulticastSocketDeliveryTest {
     } finally { rx.close(); tx.close() }
   }
 
+  /* One socket that joined an IPv6 group on the loopback interface receives
+   * what it sends to the group once IP_MULTICAST_IF names that interface:
+   * link- and node-local groups need the interface as their scope.
+   */
+  @Test def sameSocketIPv6LoopbackGroup(): Unit = {
+    assumeFalse(
+      "Windows keeps the legacy datagram implementation",
+      Platform.isWindows
+    )
+    val lo =
+      NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
+    assumeTrue(
+      "no multicast-capable loopback interface",
+      lo != null && lo.isUp() && lo.supportsMulticast()
+    )
+    for (g <- Seq("ff02::4321", "ff01::4321")) {
+      val group = InetAddress.getByName(g)
+      val ms = new MulticastSocket(0)
+      try {
+        ms.setNetworkInterface(lo)
+        try ms.joinGroup(new InetSocketAddress(group, 0), lo)
+        catch {
+          case e: IOException => assumeTrue(s"cannot join $g: $e", false)
+        }
+        sendOrSkip(ms, g, new InetSocketAddress(group, ms.getLocalPort()))
+        assertEquals(g, poll(ms, 5000))
+      } finally ms.close()
+    }
+  }
+
   @Test def joinArguments(): Unit = {
     val ni = assumeIface()
     val ms = new MulticastSocket(0)
