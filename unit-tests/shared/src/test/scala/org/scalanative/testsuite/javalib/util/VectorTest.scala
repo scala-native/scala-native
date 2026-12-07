@@ -24,6 +24,9 @@ import org.junit.Assert._
 import org.junit._
 
 import org.scalanative.testsuite.javalib.util.concurrent.Item
+import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test.{
+  fortytwo, itemFor, minusOne, mustAdd, mustEqual
+}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.junit.utils.AssumesHelper
@@ -1302,6 +1305,93 @@ class VectorTest {
     }
     // terminate the thread
     v.removeElementAt(0)
+  }
+
+  // Ported from the public-domain JSR-166 TCK by Doug Lea and Martin Buchholz,
+  // VectorTest.java (CVS r1.13), https://creativecommons.org/publicdomain/zero/1.0/.
+  private def populatedList(n: Int): Vector[Item] = {
+    val list = new Vector[Item]()
+    assertTrue(list.isEmpty())
+    for (i <- 0 until n)
+      mustAdd(list, i)
+    mustEqual(n <= 0, list.isEmpty())
+    mustEqual(n, list.size())
+    list
+  }
+
+  /** indexOf(Object) returns the index of the first occurrence of the specified
+   *  element in this list, or -1 if this list does not contain the element.
+   */
+  @Test def testIndexOf(): Unit = {
+    val list: List[Item] = populatedList(3)
+    mustEqual(-1, list.indexOf(itemFor(-10)))
+    val size = list.size()
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.indexOf(item))
+      mustEqual(i, list.subList(0, size).indexOf(item))
+      mustEqual(i, list.subList(0, i + 1).indexOf(item))
+      mustEqual(-1, list.subList(0, i).indexOf(item))
+      mustEqual(0, list.subList(i, size).indexOf(item))
+      mustEqual(-1, list.subList(i + 1, size).indexOf(item))
+    }
+
+    val one = itemFor(1)
+    list.add(one)
+    mustEqual(1, list.indexOf(one))
+    mustEqual(1, list.subList(0, size + 1).indexOf(one))
+    mustEqual(0, list.subList(1, size + 1).indexOf(one))
+    mustEqual(size - 2, list.subList(2, size + 1).indexOf(one))
+    mustEqual(0, list.subList(size, size + 1).indexOf(one))
+    mustEqual(-1, list.subList(size + 1, size + 1).indexOf(one))
+  }
+
+  /** lastIndexOf(Object) returns the index of the last occurrence of the
+   *  specified element in this list, or -1 if this list does not contain it.
+   */
+  @Test def testLastIndexOf1(): Unit = {
+    val list: List[Item] = populatedList(3)
+    mustEqual(-1, list.lastIndexOf(itemFor(-10)))
+    val size = list.size()
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.lastIndexOf(item))
+      mustEqual(i, list.subList(0, size).lastIndexOf(item))
+      mustEqual(i, list.subList(0, i + 1).lastIndexOf(item))
+      mustEqual(-1, list.subList(0, i).lastIndexOf(item))
+      mustEqual(0, list.subList(i, size).lastIndexOf(item))
+      mustEqual(-1, list.subList(i + 1, size).lastIndexOf(item))
+    }
+
+    val one = itemFor(1)
+    list.add(one)
+    mustEqual(size, list.lastIndexOf(one))
+    mustEqual(size, list.subList(0, size + 1).lastIndexOf(one))
+    mustEqual(1, list.subList(0, size).lastIndexOf(one))
+    mustEqual(0, list.subList(1, 2).lastIndexOf(one))
+    mustEqual(-1, list.subList(0, 1).indexOf(one))
+  }
+
+  /** Sublists contain elements at indexes offset from their base.
+   */
+  @Test def testSubList(): Unit = {
+    val list: List[Item] = populatedList(10)
+    assertTrue(list.subList(1, 1).isEmpty())
+    for (j <- 0 until 9; i <- j until 10) {
+      val view = list.subList(j, i)
+      for (k <- j until i)
+        mustEqual(k, view.get(k - j))
+    }
+
+    val view = list.subList(2, 5)
+    mustEqual(3, view.size())
+    view.set(2, minusOne)
+    mustEqual(list.get(4), minusOne)
+    view.clear()
+    mustEqual(7, list.size())
+
+    assertThrows(classOf[IndexOutOfBoundsException], view.get(0))
+    assertThrows(classOf[IndexOutOfBoundsException], view.set(0, fortytwo))
   }
 
   /** @tests
