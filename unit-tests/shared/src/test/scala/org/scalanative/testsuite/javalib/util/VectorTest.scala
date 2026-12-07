@@ -28,6 +28,7 @@ import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test.{
   fortytwo, itemFor, minusOne, mustAdd, mustEqual
 }
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -1492,6 +1493,26 @@ class VectorTest {
     for (i <- 0 until tVector.size) {
       assertTrue("Returned incorrect array", tVector.elementAt(i) eq o(i))
     }
+  }
+
+  // JSR-166 VectorTest.java (CVS r1.13), testToArray_ArrayStoreException.
+  @Test def testToArray_ArrayStoreException(): Unit = {
+    Assume.assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
+    val list: List[Item] = new Vector[Item]()
+    // Items are not auto-converted to Longs.
+    list.add(itemFor(86))
+    list.add(itemFor(99))
+    assertThrows(
+      classOf[ArrayStoreException],
+      list.toArray(new Array[java.lang.Long](0))
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      list.toArray(new Array[java.lang.Long](5))
+    )
   }
 
   @SerialVersionUID(1L)
