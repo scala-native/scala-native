@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit.{MILLISECONDS, SECONDS}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.concurrent.{
   Callable, CancellationException, CompletableFuture, CompletionException, CompletionStage, ExecutionException,
-  Executor, ForkJoinPool, ForkJoinTask, RejectedExecutionException, TimeoutException
+  Executor, ForkJoinTask, RejectedExecutionException, TimeoutException
 }
 import java.util.function.{BiConsumer, BiFunction, Consumer, Function, Predicate, Supplier}
 import java.util.stream.{Collectors, Stream}
@@ -358,16 +358,6 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
       () => f.completeOnTimeout(fortytwo, 1L, null)
     )
     assertEquals(0, exec.count.get())
-  }
-
-  /** defaultExecutor by default returns the commonPool if it supports more than one thread.
-   */
-  @Test def testDefaultExecutor(): Unit = {
-    val f = new CompletableFuture[Item]
-    val e = f.defaultExecutor
-    val c = ForkJoinPool.commonPool
-    if (ForkJoinPool.getCommonPoolParallelism() > 1) assertSame(e, c)
-    else assertNotSame(e, c)
   }
 
   /** completeAsync completes with value of given supplier
@@ -749,24 +739,6 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
     val neverCompleted = new CompletableFuture[Item]
     for (i <- 0 until n) {
       assertTrue(neverCompleted.thenRun(() => {}).cancel(true))
-    }
-  }
-
-  /** Checks for garbage retention when MinimalStage.toCompletableFuture() is invoked() many times. 8161600: Garbage
-   *  retention when source CompletableFutures are never completed
-   *
-   *  As of 2016-07, fails with OOME: ant -Dvmoptions=-Xmx8m -Djsr166.expensiveTests=true
-   *  -Djsr166.tckTestClass=CompletableFutureTest -Djsr166.methodFilter=testToCompletableFutureGarbageRetention tck
-   */
-  @throws[Throwable]
-  @Test def testToCompletableFutureGarbageRetention(): Unit = {
-    val n =
-      if (expensiveTests) 900000
-      else 10
-    val neverCompleted = new CompletableFuture[Item]
-    val minimal = neverCompleted.minimalCompletionStage
-    for (i <- 0 until n) {
-      assertTrue(minimal.toCompletableFuture.cancel(true))
     }
   }
 

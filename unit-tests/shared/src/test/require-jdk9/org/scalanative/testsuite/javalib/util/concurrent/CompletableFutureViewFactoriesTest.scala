@@ -9,10 +9,12 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
-import java.util.concurrent.{CompletableFuture, CompletionStage}
+import java.util.concurrent.{CompletableFuture, CompletionStage, ForkJoinPool}
 
 import org.junit.Assert._
 import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform
 
 class CompletableFutureViewFactoriesTest
     extends JSR166Test
@@ -60,6 +62,19 @@ class CompletableFutureViewFactoriesTest
       checkCompletedNormally(g, v1)
       assertSame(g.getClass(), classOf[CompletableFuture[_]])
     }
+  }
+
+  /** Check the default executor against the common pool. */
+  @Test def testDefaultExecutor(): Unit = {
+    val f = new CompletableFuture[Item]
+    val e = f.defaultExecutor()
+    val c = ForkJoinPool.commonPool()
+    // On JDK 25+ the JVM uses the common pool even at parallelism one.
+    val alwaysUsesCommonPool =
+      Platform.executingInJVM && !Platform.executingInJVMOnLowerThanJDK(25)
+    if (alwaysUsesCommonPool || ForkJoinPool.getCommonPoolParallelism() > 1)
+      assertSame(e, c)
+    else assertNotSame(e, c)
   }
 
   /** completedStage returns a completed CompletionStage
@@ -298,6 +313,19 @@ class CompletableFutureViewFactoriesTest
         checkCompletedNormally(f, v1)
         assertEquals(v1, join(minimal))
       }
+    }
+  }
+
+  /** Regression workload for 8161600: cancel mirrors of a minimal stage whose
+   *  source never completes. The larger count is for heap-constrained runs.
+   */
+  @throws[Throwable]
+  @Test def testToCompletableFutureGarbageRetention(): Unit = {
+    val n = if (JSR166Test.expensiveTests) 900000 else 10
+    val neverCompleted = new CompletableFuture[Item]
+    val minimal = neverCompleted.minimalCompletionStage()
+    for (_ <- 0 until n) {
+      assertTrue(minimal.toCompletableFuture().cancel(true))
     }
   }
 }
