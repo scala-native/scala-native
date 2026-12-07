@@ -249,6 +249,7 @@ object FileApi {
 object FileApiExt {
   final val MAX_PATH = 260.toUInt
 
+  final val FILE_TYPE_UNKNOWN = 0.toUInt
   final val FILE_TYPE_DISK = 1.toUInt
   final val FILE_TYPE_CHAR = 2.toUInt
   final val FILE_TYPE_PIPE = 3.toUInt

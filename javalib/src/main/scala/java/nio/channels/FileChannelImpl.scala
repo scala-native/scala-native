@@ -55,6 +55,7 @@ private[java] final class FileChannelImpl(
   private val shared = fd.shared
   // Idempotent caches: a race only repeats the work.
   private var kindCache = initialKind
+  private var fileTypeCache = FILE_TYPE_UNKNOWN
   private var pipeBufCache = 0
   private var nonBlocking = false
 
@@ -669,13 +670,14 @@ private[java] final class FileChannelImpl(
 
       // readAll blocks until everything is read
       // but we are OK with less so we need to see what's available
+      // A console read returns at the end of a line, not after count bytes
       val avail =
         if (file.isDefined) count
-        else {
-          val n = availableNow()
-          // A console with a complete line pending returns it, LF included
-          if (n > 0 && GetFileType(fd.handle) == FILE_TYPE_CHAR) count else n
-        }
+        else
+          fileType match {
+            case FILE_TYPE_DISK | FILE_TYPE_CHAR => count
+            case _                               => availableNow()
+          }
       if (avail > 0) {
         val readCount = readAll(offset, avail.min(count))
         if (readCount == 0) -1 else readCount
@@ -788,10 +790,17 @@ private[java] final class FileChannelImpl(
 
   private def computeKind(): Int =
     if (isWindows) {
-      if (GetFileType(fd.handle) == FILE_TYPE_DISK) KindRegular
+      if (fileType == FILE_TYPE_DISK) KindRegular
       else KindCancellable
     } else if (isRegularFd(fd.fd)) KindRegular
     else KindPollFirst
+
+  // Call with a lease held.
+  private def fileType: DWord = {
+    if (fileTypeCache == FILE_TYPE_UNKNOWN)
+      fileTypeCache = GetFileType(fd.handle)
+    fileTypeCache
+  }
 
   // Unix: PIPE_BUF for this fd. Call with a lease held.
   private def pipeBuf: Int = {
@@ -1281,11 +1290,14 @@ private[java] final class FileChannelImpl(
     } else if (file.isDefined) {
       Math.clamp((sizeNow() - currentPosition()), 0, Int.MaxValue)
     } else
-      GetFileType(fd.handle) match {
+      fileType match {
         case FILE_TYPE_PIPE => pipeAvailable()
         case FILE_TYPE_CHAR => Terminal.windowsConsoleAvailable(fd.handle)
-        case FILE_TYPE_DISK => inheritedFileAvailable()
-        case _              => 0
+        case FILE_TYPE_DISK =>
+          // An inherited handle may lack the access to query its size
+          try Math.clamp((sizeNow() - currentPosition()), 0, Int.MaxValue)
+          catch { case _: IOException => 0 }
+        case _ => 0
       }
 
   private def pipeAvailable(): Int = {
@@ -1300,15 +1312,6 @@ private[java] final class FileChannelImpl(
     )
     if (failed) 0
     else Math.min((!availableTotal).toLong, Int.MaxValue).toInt
-  }
-
-  // A file given by descriptor only, e.g. a redirected standard input
-  private def inheritedFileAvailable(): Int = {
-    val size = stackalloc[windows.LargeInteger]()
-    val position = stackalloc[LargeInteger]()
-    if (!GetFileSizeEx(fd.handle, size) ||
-        !FileApi.SetFilePointerEx(fd.handle, 0, position, FILE_CURRENT)) 0
-    else Math.clamp((!size).toLong - (!position).toLong, 0, Int.MaxValue)
   }
 
   // FileInputStream.skip seeks only regular files, like JDK 25.

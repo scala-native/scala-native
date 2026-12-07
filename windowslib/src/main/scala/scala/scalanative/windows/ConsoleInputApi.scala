@@ -18,7 +18,6 @@ object ConsoleInputApi {
   ]
 
   def GetConsoleCP(): UInt = extern
-  def GetACP(): UInt = extern
 
   @blocking def ReadConsoleW(
       consoleInput: Handle,
@@ -28,33 +27,16 @@ object ConsoleInputApi {
       inputControl: CVoidPtr
   ): Boolean = extern
 
-  def GetNumberOfConsoleInputEvents(
-      consoleInput: Handle,
-      numberOfEvents: Ptr[DWord]
-  ): Boolean = extern
-
   def PeekConsoleInputW(
       consoleInput: Handle,
       buffer: Ptr[InputRecord],
       length: DWord,
       numberOfEventsRead: Ptr[DWord]
   ): Boolean = extern
-
-  def WideCharToMultiByte(
-      codePage: UInt,
-      flags: DWord,
-      wideChars: Ptr[CChar16],
-      wideCharCount: CInt,
-      multiByte: Ptr[Byte],
-      multiByteSize: CInt,
-      defaultChar: Ptr[Byte],
-      usedDefaultChar: Ptr[CInt]
-  ): CInt = extern
 }
 
 object ConsoleInputApiExt {
   final val KEY_EVENT = 0x0001.toUShort
-  // Input console mode flag, see SetConsoleMode
   final val ENABLE_LINE_INPUT = 0x0002.toUInt
 }
 

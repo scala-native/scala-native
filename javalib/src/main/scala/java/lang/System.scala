@@ -289,17 +289,10 @@ object System {
 private object Streams {
   import FileDescriptor.{err => stderr, in => stdin, out => stdout}
   var in: InputStream = new FileInputStream(stdin)
-  var out: PrintStream = new PrintStream(outputStream(stdout))
-  var err: PrintStream = new PrintStream(outputStream(stderr))
-
-  private def outputStream(fd: FileDescriptor): OutputStream = {
-    val file = new FileOutputStream(fd)
-    if (isWindows) {
-      if (WindowsConsoleOutputStream.isConsole(fd.handle))
-        new WindowsConsoleOutputStream(fd.handle, file)
-      else file
-    } else file
-  }
+  var out: PrintStream =
+    new PrintStream(WindowsConsoleOutputStream.forDescriptor(stdout))
+  var err: PrintStream =
+    new PrintStream(WindowsConsoleOutputStream.forDescriptor(stderr))
 }
 
 private[java] object SystemProperties {

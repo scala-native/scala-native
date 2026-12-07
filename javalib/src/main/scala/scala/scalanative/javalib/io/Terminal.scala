@@ -15,6 +15,7 @@ import scala.scalanative.windows.ConsoleInputApi._
 import scala.scalanative.windows.ConsoleInputApiExt._
 import scala.scalanative.windows.ConsoleInputApiOps._
 import scala.scalanative.windows.HandleApi.Handle
+import scala.scalanative.windows.WinNlsApi.{GetACP, WideCharToMultiByte}
 import scala.scalanative.windows.{DWord, ErrorCodes, ErrorHandlingApi}
 
 /** Platform access to the terminal of the process, used by java.io.Console. */
@@ -30,19 +31,16 @@ object Terminal {
       unistd.isatty(unistd.STDOUT_FILENO) == 1
     }
 
-  /** The `stdin.encoding` of a Windows process: the console input code page if
-   *  the standard input is a console, otherwise the ANSI code page.
-   */
+  // Console input code page, or the ANSI one when redirected, like the JVM
   def windowsStdinEncoding(): String = {
     val mode = stackalloc[DWord]()
     val consoleCP =
       if (GetConsoleMode(stdIn, mode)) GetConsoleCP().toInt else 0
-    if (consoleCP != 0) codePageCharsetName(consoleCP, console = true)
-    else codePageCharsetName(GetACP().toInt, console = false)
+    if (consoleCP != 0) codePageCharsetName(consoleCP, prefix = "cp")
+    else codePageCharsetName(GetACP().toInt, prefix = "Cp")
   }
 
-  /** The charset name the JVM uses for a Windows code page. */
-  def codePageCharsetName(codePage: Int, console: Boolean): String =
+  private def codePageCharsetName(codePage: Int, prefix: String): String =
     codePage match {
       case 65001 => "UTF-8"
       case 20127 => "US-ASCII"
@@ -51,13 +49,10 @@ object Terminal {
       case 936   => "GBK"
       case 949   => "MS949"
       case 950   => "MS950"
-      case cp    => (if (console) "cp" else "Cp") + cp
+      case cp    => prefix + cp
     }
 
-  /** Reads characters typed into the Windows console of the standard input,
-   *  independently of the console code page. Returns -1 at end of input, that
-   *  is a read starting with Ctrl-Z, or one interrupted by Ctrl-C.
-   */
+  // Returns -1 for a read starting with Ctrl-Z or interrupted by Ctrl-C.
   def readWindowsConsole(buf: Array[Char], off: Int, len: Int): Int = {
     val read = stackalloc[DWord]()
     val chars = buf.at(off).asInstanceOf[Ptr[CChar16]]
@@ -75,65 +70,66 @@ object Terminal {
     }
   }
 
-  /** The number of bytes a read of the Windows console `handle` returns without
-   *  blocking: in line input mode, the bytes of the first complete line
-   *  pending, without the LF added to its CR; otherwise all pending input.
-   *  Input already taken from the console by a previous read is not counted.
-   */
+  // Like the JVM, in line input mode only a complete pending line counts,
+  // without the LF that a read adds to its CR.
   def windowsConsoleAvailable(handle: Handle): Int = {
     val mode = stackalloc[DWord]()
-    val count = stackalloc[DWord]()
-    if (!GetConsoleMode(handle, mode) ||
-        !GetNumberOfConsoleInputEvents(handle, count) ||
-        !count == 0.toUInt) 0
+    if (!GetConsoleMode(handle, mode)) 0
     else {
       val lineInput = (!mode & ENABLE_LINE_INPUT) != 0.toUInt
-      val chars = Zone.acquire { implicit z =>
-        val max = Math.min((!count).toInt, MaxPeekedEvents)
-        val records = alloc[InputRecord](max)
-        if (!PeekConsoleInputW(handle, records, max.toUInt, count)) ""
-        else {
-          val sb = new java.lang.StringBuilder
-          var i = 0
-          var lineEnd = -1
-          while (i < (!count).toInt && lineEnd < 0) {
-            val record = records + i
-            val c = record.unicodeChar.toChar
-            if (record.eventType == KEY_EVENT && record.keyDown && c != 0) {
-              var repeat = Math.max(record.repeatCount.toInt, 1)
-              while (repeat > 0) {
-                sb.append(c)
-                repeat -= 1
-              }
-              if (c == '\r') lineEnd = sb.length()
-            }
-            i += 1
-          }
-          if (!lineInput) sb.toString()
-          else if (lineEnd < 0) ""
-          else sb.substring(0, lineEnd)
-        }
-      }
-      if (chars.isEmpty()) 0
+      val chars = pendingConsoleChars(handle, lineInput)
+      if (chars.length == 0) 0
       else {
-        val wide = chars.toCharArray()
         val bytes = WideCharToMultiByte(
           GetConsoleCP(),
           0.toUInt,
-          wide.at(0).asInstanceOf[Ptr[CChar16]],
-          wide.length,
+          chars.at(0).asInstanceOf[Ptr[CChar16]],
+          chars.length,
           null,
           0,
           null,
           null
         )
-        if (bytes > 0) bytes else wide.length
+        if (bytes > 0) bytes else chars.length
+      }
+    }
+  }
+
+  private def pendingConsoleChars(
+      handle: Handle,
+      lineInput: Boolean
+  ): Array[Char] = Zone.acquire { implicit z =>
+    val count = stackalloc[DWord]()
+    val records = alloc[InputRecord](MaxPeekedEvents)
+    if (!PeekConsoleInputW(handle, records, MaxPeekedEvents.toUInt, count))
+      NoChars
+    else {
+      val sb = new java.lang.StringBuilder
+      var i = 0
+      var lineEnd = -1
+      while (i < (!count).toInt && lineEnd < 0) {
+        val record = records + i
+        val c = record.unicodeChar.toChar
+        if (record.eventType == KEY_EVENT && record.keyDown && c != 0) {
+          for (_ <- 0 until Math.max(record.repeatCount.toInt, 1))
+            sb.append(c)
+          if (c == '\r') lineEnd = sb.length()
+        }
+        i += 1
+      }
+      val end = if (lineInput) lineEnd else sb.length()
+      if (end <= 0) NoChars
+      else {
+        val chars = new Array[Char](end)
+        sb.getChars(0, end, chars, 0)
+        chars
       }
     }
   }
 
   private final val EndOfInput = '\u001a' // Ctrl-Z
-  private final val MaxPeekedEvents = 4096
+  private final val MaxPeekedEvents = 1024
+  private val NoChars = new Array[Char](0)
 
   // Set while echo is turned off by us and not yet restored
   private var echoDisabled = false

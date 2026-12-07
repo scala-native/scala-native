@@ -1,9 +1,10 @@
 package java.lang
 
-import java.io.{IOException, OutputStream}
+import java.io.{FileDescriptor, FileOutputStream, IOException, OutputStream}
 import java.nio.charset.{CodingErrorAction, StandardCharsets}
 import java.nio.{ByteBuffer, CharBuffer}
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ConsoleApi._
@@ -14,7 +15,7 @@ import scala.scalanative.windows.{DWord, ErrorCodes, ErrorHandlingApi}
  *  that the output does not depend on the console code page. Closing the stream
  *  closes `underlying`, the stream that owns the handle.
  */
-private[java] final class WindowsConsoleOutputStream(
+private[lang] final class WindowsConsoleOutputStream(
     handle: Handle,
     underlying: OutputStream
 ) extends OutputStream {
@@ -114,6 +115,14 @@ private[java] final class WindowsConsoleOutputStream(
 private[java] object WindowsConsoleOutputStream {
   private final val ChunkSize = 4096
   private val NoBytes = new Array[scala.Byte](0)
+
+  def forDescriptor(fd: FileDescriptor): OutputStream = {
+    val file = new FileOutputStream(fd)
+    if (isWindows) {
+      if (isConsole(fd.handle)) new WindowsConsoleOutputStream(fd.handle, file)
+      else file
+    } else file
+  }
 
   def isConsole(handle: Handle): scala.Boolean = {
     val mode = stackalloc[DWord]()

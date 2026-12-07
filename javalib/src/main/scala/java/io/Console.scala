@@ -26,14 +26,13 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
   private val readLock = new Object
   private val writeLock = new Object
 
-  private val pw: PrintWriter = {
-    val out = new FileOutputStream(FileDescriptor.out)
-    val console =
-      if (isWindows)
-        new WindowsConsoleOutputStream(FileDescriptor.out.handle, out)
-      else out
-    new Console.ConsoleWriter(new OutputStreamWriter(console, outCs), writeLock)
-  }
+  private val pw: PrintWriter = new Console.ConsoleWriter(
+    new OutputStreamWriter(
+      WindowsConsoleOutputStream.forDescriptor(FileDescriptor.out),
+      outCs
+    ),
+    writeLock
+  )
 
   private val in = new FileInputStream(FileDescriptor.in)
   private val decoder = inCs
@@ -214,7 +213,8 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
       lim = remaining
     }
     val needed =
-      Math.ceil(bytes.capacity() * decoder.maxCharsPerByte()).toInt + 1
+      if (isWindows) Console.ReadSize
+      else Math.ceil(bytes.capacity() * decoder.maxCharsPerByte()).toInt + 1
     if (buf.length - lim < needed) {
       val old = buf
       buf = Arrays.copyOf(old, Math.max(old.length * 2, lim + needed))
@@ -225,7 +225,6 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
     else fillFromBytes()
   }
 
-  // Reads UTF-16 input, which does not depend on the console code page
   private def fillFromWindowsConsole(): Int = {
     val len = Math.min(Console.ReadSize, buf.length - lim)
     val n = Terminal.readWindowsConsole(buf, lim, len)

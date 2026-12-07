@@ -8,8 +8,9 @@ import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.unsafe._
 import scala.scalanative.windows.ConsoleApi.GetConsoleMode
 import scala.scalanative.windows.ConsoleApiExt.stdIn
-import scala.scalanative.windows.ConsoleInputApi.{GetACP, GetConsoleCP}
+import scala.scalanative.windows.ConsoleInputApi.GetConsoleCP
 import scala.scalanative.windows.DWord
+import scala.scalanative.windows.WinNlsApi.GetACP
 
 class WindowsConsoleInputTest {
 
