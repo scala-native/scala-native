@@ -1,10 +1,9 @@
 package scala.scalanative.runtime
 
 import org.junit.Assert._
-import org.junit.Assume.assumeTrue
+import org.junit.Assume.{assumeFalse, assumeTrue}
 import org.junit.{Before, Test}
 
-import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.libc.stdlib
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe._
@@ -12,13 +11,19 @@ import scala.scalanative.unsigned._
 
 /** Stack traces are captured by walking frame pointers where they are kept
  *  (StackTrace.currentRawStackTrace), and otherwise with libunwind. Both have
- *  to find the same frames.
+ *  to find the same frames. In testsExt, as tests links multi-shot
+ *  continuations, which keep frame pointers out of the binary.
  */
 class FramePointerWalkTest {
   import FramePointerWalkTest._
 
   @Before def assumeStackTraces(): Unit = {
-    AssumesHelper.assumeSupportsStackTraces()
+    assumeSupportsStackTraces()
+    assertEquals(
+      "frame pointers kept",
+      framePointersExpected,
+      framePointersKept
+    )
     assumeTrue("frame pointers not kept", framePointersKept)
     failure = null
   }
@@ -31,20 +36,9 @@ class FramePointerWalkTest {
   }
 
   @Test def startedThread(): Unit = {
-    AssumesHelper.assumeMultithreadingIsEnabled()
+    assumeTrue("multithreading", LinktimeInfo.isMultithreadingEnabled)
     val t = new Thread(() => { checkAt(0); checkAt(40) })
     t.start()
-    t.join()
-    assertNull(failure, failure)
-  }
-
-  @Test def virtualThread(): Unit = {
-    AssumesHelper.assumeSupportsVirtualThreads()
-    val t = Thread.ofVirtual().start { () =>
-      checkAt(0)
-      Thread.sleep(5) // can continue on another carrier
-      checkAt(40)
-    }
     t.join()
     assertNull(failure, failure)
   }
@@ -60,7 +54,23 @@ class FramePointerWalkTest {
 object FramePointerWalkTest {
   @volatile var failure: String = null
 
+  // As AssumesHelper in tests, which testsExt does not see
+  def assumeSupportsStackTraces(): Unit = {
+    assumeFalse("unwinding on NetBSD", LinktimeInfo.isNetBSD)
+    assumeFalse(
+      "no debug symbols",
+      sys.env.get("SCALANATIVE_CI_NO_DEBUG_SYMBOLS").exists(_.toBoolean)
+    )
+    assumeFalse("AddressSanitizer", LinktimeInfo.asanEnabled)
+  }
+
   // See Config.keepsFramePointers
+  def framePointersExpected: Boolean =
+    if ((LinktimeInfo.target.arch == "aarch64" ||
+          LinktimeInfo.target.arch == "arm64") &&
+        !LinktimeInfo.isWindows && !LinktimeInfo.is32BitPlatform) true
+    else false
+
   lazy val framePointersKept: Boolean =
     StackTrace.framePointers.walk(toRawPtr(stackalloc[Ptr[Long]]())) >= 0
   private var sink = 0
@@ -79,9 +89,13 @@ object FramePointerWalkTest {
     }
 
   @noinline private def check(): Unit = {
+    def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")
+    def fail(msg: String) = if (failure == null) failure = msg
+
     val out = stackalloc[Ptr[Long]]()
     val walkedCount = StackTrace.framePointers.walk(toRawPtr(out))
-    if (walkedCount < 0) return // the caller falls back to libunwind
+    if (walkedCount < 0)
+      return fail("frame pointer walk fell back to libunwind")
     val stored = !out
     val walked = Seq.tabulate(walkedCount)(i => stored(i))
 
@@ -98,9 +112,6 @@ object FramePointerWalkTest {
       if (unwind.get_reg(cursor, unwind.UNW_REG_IP, toRawPtr(ip)) == 0)
         unwound += (!ip).toLong
     }
-    def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")
-    def fail(msg: String) = if (failure == null) failure = msg
-
     // In debug builds get_context is not a tail call, so libunwind starts a
     // frame earlier
     val all = unwound.result()

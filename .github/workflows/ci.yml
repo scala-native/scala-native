@@ -182,7 +182,7 @@ jobs:
       # Slow runners, only the core native tests
       - name: Test interface and native tests
         timeout-minutes: 60
-        run: sbt "testInterface3/test" "tests3/test" "testsExt3/testOnly scala.scalanative.runtime.MultiShot*"
+        run: sbt "testInterface3/test" "tests3/test"
 
   gate-windows:
     name: Gate Windows

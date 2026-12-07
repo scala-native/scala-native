@@ -98,12 +98,12 @@ jobs:
           SCALANATIVE_LTO: ${{ matrix.lto }}
           SCALANATIVE_OPTIMIZE: true
           # testsExt is not part of the macOS extension matrix, except for
-          # the multi-shot continuations tests
+          # the frame pointer walk tests
           TEST_COMMAND: >
             show tests${{ env.project-version }}/nativeConfig;
             sandbox${{ env.project-version }}/run;
             tests${{ env.project-version }}/test;
-            testsExt${{ env.project-version }}/testOnly scala.scalanative.runtime.MultiShot*;
+            testsExt${{ env.project-version }}/testOnly scala.scalanative.runtime.FramePointerWalk*;
             junitTestOutputsNative${{ env.project-version }}/test;
             scalaPartestJunitTests${{ env.project-version }}/test
         run: sbt "${TEST_COMMAND}"

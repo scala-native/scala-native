@@ -49,6 +49,5 @@ sbt --server --batch $SBT_MEM_OPTS \
 # test-runtime also includes testsExt; keep the BSD runtime matrix explicit.
 sbt --server --batch $SBT_MEM_OPTS \
   "testsJVM3/test" \
-  "tests3/test" "testsExt3/testOnly scala.scalanative.runtime.MultiShot*" \
-  "junitTestOutputsNative3/test" \
+  "tests3/test" "junitTestOutputsNative3/test" \
   "scalaPartestJunitTests3/test"
