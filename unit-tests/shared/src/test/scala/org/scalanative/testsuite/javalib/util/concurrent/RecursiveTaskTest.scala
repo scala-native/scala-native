@@ -159,7 +159,7 @@ class RecursiveTaskTest extends JSR166Test {
     assertFalse(a.cancel(false))
     assertFalse(a.cancel(true))
 
-    assertThrows(t.getClass(), a.join())
+    assertSame(t.getClass(), assertThrows(t.getClass(), a.join()).getClass())
     try {
       a.get()
       shouldThrow()
