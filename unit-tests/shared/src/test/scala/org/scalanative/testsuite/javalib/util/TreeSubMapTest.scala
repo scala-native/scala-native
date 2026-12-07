@@ -1,0 +1,101 @@
+/*
+ * Written by Doug Lea with assistance from members of JCP JSR-166
+ * Expert Group and released to the public domain, as explained at
+ * http://creativecommons.org/publicdomain/zero/1.0/
+ */
+
+// Ported from JSR-166 TreeSubMapTest.java, CVS revision 1.26.
+package org.scalanative.testsuite.javalib.util
+
+import java.util.{NavigableMap, TreeMap}
+
+import org.junit.Assert._
+import org.junit.Test
+
+import org.scalanative.testsuite.javalib.util.concurrent.Item
+
+class TreeSubMapTest {
+  import Item.{valueOf => item}
+
+  @Test def testHeadMapContents(): Unit = {
+    val (one, two, three, four, five) =
+      (item(1), item(2), item(3), item(4), item(5))
+    val zero = item(0)
+    val seven = item(7)
+    val backing = new TreeMap[Item, String]()
+    assertTrue(backing.isEmpty())
+    backing.put(zero, "Z")
+    backing.put(one, "A")
+    backing.put(five, "E")
+    backing.put(three, "C")
+    backing.put(two, "B")
+    backing.put(four, "D")
+    backing.put(seven, "F")
+    assertFalse(backing.isEmpty())
+    assertEquals(7, backing.size())
+
+    val map = backing.subMap(one, true, seven, false)
+    checkHeadMapContents(map, one, two, three, four, five)
+
+    // Clearing the nested view must also leave both outer sentinels alone.
+    assertEquals(4, backing.size())
+    assertEquals("Z", backing.get(zero))
+    assertEquals("F", backing.get(seven))
+  }
+
+  @Test def testDescendingHeadMapContents(): Unit = {
+    val (minusOne, minusTwo, minusThree, minusFour, minusFive) =
+      (item(-1), item(-2), item(-3), item(-4), item(-5))
+    val backing = new TreeMap[Item, String]()
+    assertTrue(backing.isEmpty())
+    backing.put(minusOne, "A")
+    backing.put(minusFive, "E")
+    backing.put(minusThree, "C")
+    backing.put(minusTwo, "B")
+    backing.put(minusFour, "D")
+    assertFalse(backing.isEmpty())
+    assertEquals(5, backing.size())
+
+    val map = backing.descendingMap()
+    checkHeadMapContents(
+      map,
+      minusOne,
+      minusTwo,
+      minusThree,
+      minusFour,
+      minusFive
+    )
+  }
+
+  private def checkHeadMapContents(
+      map: NavigableMap[Item, String],
+      first: Item,
+      second: Item,
+      third: Item,
+      fourth: Item,
+      fifth: Item
+  ): Unit = {
+    val sm = map.headMap(fourth)
+    assertTrue(sm.containsKey(first))
+    assertTrue(sm.containsKey(second))
+    assertTrue(sm.containsKey(third))
+    assertFalse(sm.containsKey(fourth))
+    assertFalse(sm.containsKey(fifth))
+    val i = sm.keySet().iterator()
+    assertEquals(first, i.next())
+    assertEquals(second, i.next())
+    assertEquals(third, i.next())
+    assertFalse(i.hasNext())
+
+    sm.clear()
+    assertTrue(sm.isEmpty())
+    assertEquals(2, map.size())
+    assertEquals(fourth, map.firstKey())
+    val remaining = map.keySet().iterator()
+    assertEquals(fourth, remaining.next())
+    assertEquals(fifth, remaining.next())
+    assertFalse(remaining.hasNext())
+    assertEquals("D", map.get(fourth))
+    assertEquals("E", map.get(fifth))
+  }
+}
