@@ -670,14 +670,7 @@ private[java] final class FileChannelImpl(
 
       // readAll blocks until everything is read
       // but we are OK with less so we need to see what's available
-      // A console read returns at the end of a line, not after count bytes
-      val avail =
-        if (file.isDefined) count
-        else
-          fileType match {
-            case FILE_TYPE_DISK | FILE_TYPE_CHAR => count
-            case _                               => availableNow()
-          }
+      val avail = if (fileType == FILE_TYPE_PIPE) pipeAvailable() else count
       if (avail > 0) {
         val readCount = readAll(offset, avail.min(count))
         if (readCount == 0) -1 else readCount
@@ -1275,7 +1268,7 @@ private[java] final class FileChannelImpl(
   private[java] def available(): Int = {
     ensureOpen()
     // Windows files compute it from the position, which needs the lock.
-    val usesPosition = if (isWindows) file.isDefined else false
+    val usesPosition = if (isWindows) isRegularFile else false
     if (usesPosition) locked(intr = false)(availableNow())
     else leased(intr = false)(availableNow())
   }
@@ -1287,8 +1280,6 @@ private[java] final class FileChannelImpl(
       val resByte = res.asInstanceOf[Ptr[scala.Byte]]
       val failed = ioctl.ioctl(fd.fd, ioctl.FIONREAD, resByte) == -1
       if (failed) 0 else Math.max(!res, 0)
-    } else if (file.isDefined) {
-      Math.clamp((sizeNow() - currentPosition()), 0, Int.MaxValue)
     } else
       fileType match {
         case FILE_TYPE_PIPE => pipeAvailable()
@@ -1296,7 +1287,7 @@ private[java] final class FileChannelImpl(
         case FILE_TYPE_DISK =>
           // An inherited handle may lack the access to query its size
           try Math.clamp((sizeNow() - currentPosition()), 0, Int.MaxValue)
-          catch { case _: IOException => 0 }
+          catch { case _: IOException if file.isEmpty => 0 }
         case _ => 0
       }
 

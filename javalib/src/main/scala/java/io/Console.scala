@@ -28,19 +28,20 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
 
   private val pw: PrintWriter = new Console.ConsoleWriter(
     new OutputStreamWriter(
-      WindowsConsoleOutputStream.forDescriptor(FileDescriptor.out),
+      WindowsConsoleOutputStream.forDescriptor(FileDescriptor.out, outCs),
       outCs
     ),
     writeLock
   )
 
-  private val in = new FileInputStream(FileDescriptor.in)
-  private val decoder = inCs
+  // Unused on Windows, which reads UTF-16 from the console
+  private lazy val in = new FileInputStream(FileDescriptor.in)
+  private lazy val decoder = inCs
     .newDecoder()
     .onMalformedInput(CodingErrorAction.REPLACE)
     .onUnmappableCharacter(CodingErrorAction.REPLACE)
   // Bytes not decoded yet, in write mode
-  private val bytes = ByteBuffer.allocate(Console.ReadSize)
+  private lazy val bytes = ByteBuffer.allocate(Console.ReadSize)
 
   // Decoded input shared by reader(), readLine() and readPassword(),
   // valid in buf[pos, lim). Consumed input is zeroed, it may be a secret.
@@ -213,7 +214,7 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
       lim = remaining
     }
     val needed =
-      if (isWindows) Console.ReadSize
+      if (isWindows) Console.InitialBufferSize
       else Math.ceil(bytes.capacity() * decoder.maxCharsPerByte()).toInt + 1
     if (buf.length - lim < needed) {
       val old = buf

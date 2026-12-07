@@ -72,64 +72,55 @@ object Terminal {
 
   // Like the JVM, in line input mode only a complete pending line counts,
   // without the LF that a read adds to its CR.
-  def windowsConsoleAvailable(handle: Handle): Int = {
-    val mode = stackalloc[DWord]()
-    if (!GetConsoleMode(handle, mode)) 0
-    else {
-      val lineInput = (!mode & ENABLE_LINE_INPUT) != 0.toUInt
-      val chars = pendingConsoleChars(handle, lineInput)
-      if (chars.length == 0) 0
+  def windowsConsoleAvailable(handle: Handle): Int = Zone.acquire {
+    implicit z =>
+      val mode = stackalloc[DWord]()
+      val count = stackalloc[DWord]()
+      val records = alloc[InputRecord](MaxPeekedEvents)
+      if (!GetConsoleMode(handle, mode) ||
+          !PeekConsoleInputW(handle, records, MaxPeekedEvents.toUInt, count))
+        0
       else {
-        val bytes = WideCharToMultiByte(
-          GetConsoleCP(),
-          0.toUInt,
-          chars.at(0).asInstanceOf[Ptr[CChar16]],
-          chars.length,
-          null,
-          0,
-          null,
-          null
-        )
-        if (bytes > 0) bytes else chars.length
-      }
-    }
-  }
-
-  private def pendingConsoleChars(
-      handle: Handle,
-      lineInput: Boolean
-  ): Array[Char] = Zone.acquire { implicit z =>
-    val count = stackalloc[DWord]()
-    val records = alloc[InputRecord](MaxPeekedEvents)
-    if (!PeekConsoleInputW(handle, records, MaxPeekedEvents.toUInt, count))
-      NoChars
-    else {
-      val sb = new java.lang.StringBuilder
-      var i = 0
-      var lineEnd = -1
-      while (i < (!count).toInt && lineEnd < 0) {
-        val record = records + i
-        val c = record.unicodeChar.toChar
-        if (record.eventType == KEY_EVENT && record.keyDown && c != 0) {
-          for (_ <- 0 until Math.max(record.repeatCount.toInt, 1))
-            sb.append(c)
-          if (c == '\r') lineEnd = sb.length()
+        val lineInput = (!mode & ENABLE_LINE_INPUT) != 0.toUInt
+        val chars = alloc[Char](MaxPendingChars)
+        var n = 0
+        var lineEnd = -1
+        var i = 0
+        while (i < (!count).toInt && lineEnd < 0) {
+          val record = records + i
+          val c = record.unicodeChar.toChar
+          if (record.eventType == KEY_EVENT && record.keyDown && c != 0) {
+            var repeat = Math.max(record.repeatCount.toInt, 1)
+            while (repeat > 0 && n < MaxPendingChars) {
+              chars(n) = c
+              n += 1
+              repeat -= 1
+            }
+            if (c == '\r') lineEnd = n
+          }
+          i += 1
         }
-        i += 1
+        val end = if (lineInput) lineEnd else n
+        if (end <= 0) 0
+        else {
+          val bytes = WideCharToMultiByte(
+            GetConsoleCP(),
+            0.toUInt,
+            chars.asInstanceOf[Ptr[CChar16]],
+            end,
+            null,
+            0,
+            null,
+            null
+          )
+          if (bytes > 0) bytes else end
+        }
       }
-      val end = if (lineInput) lineEnd else sb.length()
-      if (end <= 0) NoChars
-      else {
-        val chars = new Array[Char](end)
-        sb.getChars(0, end, chars, 0)
-        chars
-      }
-    }
   }
 
   private final val EndOfInput = '\u001a' // Ctrl-Z
   private final val MaxPeekedEvents = 1024
-  private val NoChars = new Array[Char](0)
+  private final val MaxPendingChars = 4096
 
   // Set while echo is turned off by us and not yet restored
   private var echoDisabled = false
