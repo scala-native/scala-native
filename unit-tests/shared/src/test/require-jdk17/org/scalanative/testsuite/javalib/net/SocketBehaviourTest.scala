@@ -168,6 +168,45 @@ class SocketBehaviourTest {
     }
   }
 
+  @Test def shutdownInputReleasesBlockedRead(): Unit = {
+    requireThreads()
+    withPair { (c, s) =>
+      val in = s.getInputStream()
+      val result = new AtomicReference[Integer]()
+      val b = new Blocked(result.set(in.read()))
+      Thread.sleep(SettleMillis)
+      s.shutdownInput()
+      b.thread.join(Bound)
+      assertFalse("read still blocked", b.thread.isAlive())
+      assertNull(b.failure)
+      assertEquals(-1, result.get().intValue())
+      assertFalse(s.isClosed())
+    }
+  }
+
+  // A timed read must not leave a later untimed read unable to block.
+  @Test def untimedReadBlocksAfterTimedRead(): Unit = {
+    requireThreads()
+    withPair { (c, s) =>
+      val in = s.getInputStream()
+      s.setSoTimeout(50)
+      assertThrows(classOf[SocketTimeoutException], in.read())
+      s.setSoTimeout(0)
+      val result = new AtomicReference[Integer]()
+      val b = new Blocked(result.set(in.read()))
+      Thread.sleep(SettleMillis)
+      assertFalse("untimed read returned early", b.done)
+      c.getOutputStream().write(42)
+      b.thread.join(Bound)
+      assertFalse("read still blocked", b.thread.isAlive())
+      assertNull(b.failure)
+      assertEquals(42, result.get().intValue())
+      // And a timed read still times out afterwards.
+      s.setSoTimeout(50)
+      assertThrows(classOf[SocketTimeoutException], in.read())
+    }
+  }
+
   @Test def operationsOnClosedSocket(): Unit = withPair { (c, s) =>
     val in = s.getInputStream()
     s.close()
