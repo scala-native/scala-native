@@ -216,7 +216,7 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
 
   private def finishCompletion(): Unit = {
     // assert state > COMPLETING;
-    var q = waiters
+    var q: WaitNode = null
     var break = false
     while (!break && { q = waiters; q != null })
       if (atomicWaiters.compareExchangeWeak(q, null: WaitNode)) {
