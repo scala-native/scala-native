@@ -107,6 +107,22 @@ class TreeSubMapTest {
     }
   }
 
+  @Test def testLowerEntry(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertEquals(item(2), view.lowerEntry(item(3)).getKey())
+    assertEquals(item(5), view.lowerEntry(item(6)).getKey())
+    assertNull(view.lowerEntry(item(1)))
+    assertNull(view.lowerEntry(item(0)))
+  }
+
+  @Test def testDescendingLowerEntry(): Unit = {
+    val view = descendingBacking().descendingMap()
+    assertEquals(item(-2), view.lowerEntry(item(-3)).getKey())
+    assertEquals(item(-5), view.lowerEntry(item(-6)).getKey())
+    assertNull(view.lowerEntry(item(-1)))
+    assertNull(view.lowerEntry(item(0)))
+  }
+
   private def checkHeadMapContents(
       map: NavigableMap[Item, String],
       first: Item,
