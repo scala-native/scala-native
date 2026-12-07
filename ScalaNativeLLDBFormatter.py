@@ -2428,6 +2428,8 @@ def cmd_step_avoid(debugger, args, exe_ctx, result):
 
 
 _COMMANDS = {}
+# Kept when LLDB loads this file again, which a command can make it do
+_commands_running = globals().get('_commands_running', 0)
 
 
 def register_command(function, *names):
@@ -2454,6 +2456,8 @@ def sn_command(debugger, command, exe_ctx, result, internal_dict):
     if function is None:
         result.SetError('unknown command `sn %s`, see `sn help`' % name)
         return
+    global _commands_running
+    _commands_running += 1
     try:
         function(debugger, args, exe_ctx, result)
     except CommandError as e:
@@ -2461,6 +2465,8 @@ def sn_command(debugger, command, exe_ctx, result, internal_dict):
     except Exception as e:
         log.exception('%s', e)
         result.SetError('sn %s failed: %s' % (name, e))
+    finally:
+        _commands_running -= 1
 
 
 register_command(cmd_bt, 'bt', 'backtrace')
@@ -3380,6 +3386,7 @@ def __lldb_init_module(debugger, internal_dict):
     enable_continuation_threads(debugger)
     # `sn vthreads on` makes LLDB load this file again, and a command replaced
     # while it runs is freed under it: LLDB 18 then ends with the program.
-    # The one there is looks its function up by name, so it runs the new one
-    if not debugger.GetCommandInterpreter().UserCommandExists('sn'):
-        debugger.HandleCommand('command script add -f %s.sn_command sn' % MODULE)
+    # The one that runs looks its function up by name, so the next call is to
+    # the new one
+    if not _commands_running:
+        debugger.HandleCommand('command script add -o -f %s.sn_command sn' % MODULE)
