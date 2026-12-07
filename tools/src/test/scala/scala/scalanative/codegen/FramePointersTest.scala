@@ -7,15 +7,19 @@ import org.junit.Test
 
 import scala.scalanative.build.BuildTarget
 
-/** Frame pointers on 64-bit aarch64 outside Windows, unless multi-shot
- *  continuations are linked or a static library is built outside Apple, see
- *  `build.Config.keepsFramePointers`.
+/** Frame pointers on 64-bit aarch64 and x86_64 outside Windows, unless
+ *  multi-shot continuations are linked or a static library is built outside
+ *  Apple, see `build.Config.keepsFramePointers`.
  */
 class FramePointersTest extends CodeGenSpec {
 
   private val FramePointer = "\"frame-pointer\"=\"non-leaf\""
-  private val Aarch64 =
-    Seq("arm64-apple-macosx11.0.0", "aarch64-unknown-linux-gnu")
+  private val Kept = Seq(
+    "arm64-apple-macosx11.0.0",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-macosx11.0.0",
+    "x86_64-unknown-linux-gnu"
+  )
 
   private def source(usesMultiShot: Boolean) = Map(
     "Main.scala" ->
@@ -51,35 +55,29 @@ class FramePointersTest extends CodeGenSpec {
         )
     }
 
-  @Test def keptOnAarch64(): Unit =
-    for (triple <- Aarch64)
+  @Test def keptOn64BitAarch64AndX86(): Unit =
+    for (triple <- Kept)
       assertTrue(triple, emitsFramePointers(triple, usesMultiShot = false))
 
   @Test def notKeptWithMultiShotContinuations(): Unit =
-    for (triple <- Aarch64)
+    for (triple <- Kept)
       assertFalse(triple, emitsFramePointers(triple, usesMultiShot = true))
 
   @Test def notKeptElsewhere(): Unit = {
-    val others = Seq("x86_64-apple-macosx11.0.0", "x86_64-unknown-linux-gnu")
+    val others = Seq("x86_64-pc-windows-msvc", "i686-unknown-linux-gnu")
     for (triple <- others)
       assertFalse(triple, emitsFramePointers(triple, usesMultiShot = false))
   }
 
-  @Test def staticLibrariesOnlyOnApple(): Unit = {
-    val static = BuildTarget.libraryStatic
-    assertTrue(
-      emitsFramePointers(
-        Aarch64(0),
-        usesMultiShot = false,
-        buildTarget = static
+  @Test def staticLibrariesOnlyOnApple(): Unit =
+    for (triple <- Kept)
+      assertEquals(
+        triple,
+        triple.contains("apple"),
+        emitsFramePointers(
+          triple,
+          usesMultiShot = false,
+          buildTarget = BuildTarget.libraryStatic
+        )
       )
-    )
-    assertFalse(
-      emitsFramePointers(
-        Aarch64(1),
-        usesMultiShot = false,
-        buildTarget = static
-      )
-    )
-  }
 }

@@ -210,18 +210,21 @@ sealed trait Config {
       case _                                                        => false
     }
 
+  private[scalanative] lazy val targetsX86_64: Boolean =
+    compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
+
   /** Generated code and the runtime keep frame pointers, and stack traces walk
-   *  them. Compact unwind info on Apple needs them too. Not on x86_64, where a
-   *  stack overflow faults on the frame pointer push. Outside Apple the walk
-   *  trusts frame records only in our own image, which a static library shares
-   *  with host code. Not when multi-shot continuations are linked: resuming one
-   *  copies its frames to another address and leaves the frame records in them
-   *  pointing at the old one.
+   *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
+   *  walk trusts frame records only in our own image, which a static library
+   *  shares with host code. Not when multi-shot continuations are linked:
+   *  resuming one copies its frames to another address and leaves the frame
+   *  records in them pointing at the old one.
    */
   private[scalanative] def keepsFramePointers(
       analysis: scala.scalanative.linker.ReachabilityAnalysis.Result
   ): Boolean =
-    targetsAarch64 && !targetsWindows && !compilerConfig.is32BitPlatform &&
+    (targetsAarch64 || targetsX86_64) && !targetsWindows &&
+      !compilerConfig.is32BitPlatform &&
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic) &&
       !analysis.preprocessorDefinitions.exists(
         _.name == "__SCALANATIVE_DELIMCC_MULTISHOT"
