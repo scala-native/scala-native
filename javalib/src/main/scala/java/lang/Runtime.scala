@@ -15,7 +15,7 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ConsoleApi._
 import scala.scalanative.windows.ConsoleApiExt._
-import scala.scalanative.windows.crt.signal.SIGBREAK
+import scala.scalanative.windows.{Bool, crt}
 
 class Runtime private () {
   import Runtime._
@@ -28,13 +28,13 @@ class Runtime private () {
 
   // New signals must also be blocked during GC, see `signalsBlockedDuringGC`
   private def setupSignalHandlers(): Unit = {
-    // On Windows handlers run on a new thread, which a single-threaded
-    // executable cannot adopt
+    installSignalHandler(signal.SIGTERM)
+    // On Windows console events run handlers on a new thread, which a
+    // single-threaded executable cannot adopt
     if (!LinktimeInfo.isWindows || LinktimeInfo.isMultithreadingEnabled) {
       installSignalHandler(signal.SIGINT)
-      installSignalHandler(signal.SIGTERM)
       if (LinktimeInfo.isWindows) {
-        installSignalHandler(SIGBREAK)
+        installSignalHandler(crt.signal.SIGBREAK)
         setupConsoleCtrlHandler
       }
     }
@@ -263,7 +263,7 @@ object Runtime extends Runtime() {
 
   private val signalShutdownStarted = new AtomicBoolean(false)
 
-  private def handleConsoleCtrl(event: UInt): CInt = {
+  private def handleConsoleCtrl(event: UInt): Bool = {
     // Later events would reach the CRT or default handler and end the process
     if (signalShutdownStarted.get() || getRuntime().shutdownStarted)
       awaitExit()

@@ -6,8 +6,7 @@ import scala.scalanative.windows.HandleApi.Handle
 
 @extern()
 object ConsoleApi {
-  // Returns BOOL, a 32-bit int
-  type HandlerRoutine = CFuncPtr1[DWord, CInt]
+  type HandlerRoutine = CFuncPtr1[DWord, Bool]
 
   def SetConsoleCtrlHandler(handler: HandlerRoutine, add: Boolean): Boolean =
     extern

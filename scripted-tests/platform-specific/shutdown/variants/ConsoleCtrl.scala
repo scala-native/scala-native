@@ -49,20 +49,21 @@ object ConsoleCtrl {
     finally FreeConsole()
   }
 
-  def sendEvent(mode: String, pid: DWord): Unit = attached(pid) {
-    mode match {
-      case "close" =>
-        val window = GetConsoleWindow()
-        assert(window != null, "GetConsoleWindow")
-        assert(PostMessageW(window, WM_CLOSE, 0.toUSize, 0.toSize))
-      case _ =>
+  def sendEvent(mode: String, pid: DWord): Unit = mode match {
+    case "close" =>
+      // Detach first, CTRL_CLOSE_EVENT would also reach this process
+      val window = attached(pid)(GetConsoleWindow())
+      assert(window != null, "GetConsoleWindow")
+      assert(PostMessageW(window, WM_CLOSE, 0.toUSize, 0.toSize))
+    case _ =>
+      attached(pid) {
         SetConsoleCtrlHandler(null, add = true)
         // CTRL_C_EVENT reaches the whole console, here only the child
         val (event, group) =
           if (mode == "c") (CTRL_C_EVENT, 0.toUInt)
           else (CTRL_BREAK_EVENT, pid)
         assert(GenerateConsoleCtrlEvent(event, group), "GenerateConsoleCtrl")
-    }
+      }
   }
 
   def parent(self: String, mode: String): Unit = Zone.acquire { implicit z =>
