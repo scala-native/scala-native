@@ -82,7 +82,11 @@ private[io] final class EpollQueue extends EventQueue {
             collect(i + 1, if (emitted) written + 1 else written)
           }
         }
-      locked(collect(0, 0))
+      // Not `locked`: its by-name body allocates a closure and boxes the
+      // count on every poll.
+      lock.lock()
+      try collect(0, 0)
+      finally lock.unlock()
     }
   }
 

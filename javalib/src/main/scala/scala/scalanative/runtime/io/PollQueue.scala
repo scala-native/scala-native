@@ -64,7 +64,14 @@ private[io] final class PollQueue extends EventQueue {
         wakeConsumed()
       }
       val ready = if (woken) rc - 1 else rc
-      if (ready == 0) 0 else locked(collect(events, ready))
+      if (ready == 0) 0
+      else {
+        // Not `locked`: its by-name body allocates a closure and boxes the
+        // count on every poll.
+        lock.lock()
+        try collect(events, ready)
+        finally lock.unlock()
+      }
     }
   }
 
