@@ -123,6 +123,54 @@ class TreeSubMapTest {
     assertNull(view.lowerEntry(item(0)))
   }
 
+  @Test def testHigherEntry(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertEquals(item(4), view.higherEntry(item(3)).getKey())
+    assertEquals(item(1), view.higherEntry(item(0)).getKey())
+    assertNull(view.higherEntry(item(5)))
+    assertNull(view.higherEntry(item(6)))
+  }
+
+  @Test def testFloorEntry(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertEquals(item(3), view.floorEntry(item(3)).getKey())
+    assertEquals(item(5), view.floorEntry(item(6)).getKey())
+    assertEquals(item(1), view.floorEntry(item(1)).getKey())
+    assertNull(view.floorEntry(item(0)))
+  }
+
+  @Test def testCeilingEntry(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertEquals(item(3), view.ceilingEntry(item(3)).getKey())
+    assertEquals(item(1), view.ceilingEntry(item(0)).getKey())
+    assertEquals(item(5), view.ceilingEntry(item(5)).getKey())
+    assertNull(view.ceilingEntry(item(6)))
+  }
+
+  @Test def testDescendingHigherEntry(): Unit = {
+    val view = descendingBacking().descendingMap()
+    assertEquals(item(-4), view.higherEntry(item(-3)).getKey())
+    assertEquals(item(-1), view.higherEntry(item(0)).getKey())
+    assertNull(view.higherEntry(item(-5)))
+    assertNull(view.higherEntry(item(-6)))
+  }
+
+  @Test def testDescendingFloorEntry(): Unit = {
+    val view = descendingBacking().descendingMap()
+    assertEquals(item(-3), view.floorEntry(item(-3)).getKey())
+    assertEquals(item(-5), view.floorEntry(item(-6)).getKey())
+    assertEquals(item(-1), view.floorEntry(item(-1)).getKey())
+    assertNull(view.floorEntry(item(0)))
+  }
+
+  @Test def testDescendingCeilingEntry(): Unit = {
+    val view = descendingBacking().descendingMap()
+    assertEquals(item(-3), view.ceilingEntry(item(-3)).getKey())
+    assertEquals(item(-1), view.ceilingEntry(item(0)).getKey())
+    assertEquals(item(-5), view.ceilingEntry(item(-5)).getKey())
+    assertNull(view.ceilingEntry(item(-6)))
+  }
+
   private def checkHeadMapContents(
       map: NavigableMap[Item, String],
       first: Item,
