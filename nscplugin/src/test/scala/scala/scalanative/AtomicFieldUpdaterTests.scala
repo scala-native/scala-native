@@ -204,16 +204,25 @@ class AtomicFieldUpdaterTests {
   }
 
   @Test def rejectsInaccessibleField(): Unit = {
-    val error = compilationError(
-      """|
-         |import java.util.concurrent.atomic.AtomicIntegerFieldUpdater
-         |class Target { @volatile private var value: Int = 0 }
-         |object Use {
-         |  val updater = AtomicIntegerFieldUpdater.newUpdater(classOf[Target], "value")
-         |}
-         |"""
+    def source(visibility: String): String =
+      s"""|import java.util.concurrent.atomic.AtomicIntegerFieldUpdater
+          |class Target {
+          |  @volatile $visibility var value: Int = 0
+          |  def current: Int = value
+          |}
+          |object Use {
+          |  val updater = AtomicIntegerFieldUpdater.newUpdater(classOf[Target], "value")
+          |}
+          |"""
+
+    compile(source(""))
+    val error = compilationError(source("private"))
+    assertTrue(
+      error,
+      error.contains(
+        "Atomic field updater cannot access field value: it is private to"
+      )
     )
-    assertFalse(error.isEmpty)
   }
 
   @Test def rejectsPrivateReferenceFieldFromUnrelatedClass(): Unit =
