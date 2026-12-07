@@ -186,17 +186,11 @@ sealed trait Config {
         }
       }
 
-  // Msys and Cygwin are opt-in: the target of clang is not consulted
-  private[scalanative] lazy val targetsMsys: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isMsys) { customTriple =>
-      customTriple.contains("windows-msys")
-    }
-  }
-  private[scalanative] lazy val targetsCygwin: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isCygwin) { customTriple =>
-      customTriple.contains("windows-cygnus")
-    }
-  }
+  private[scalanative] lazy val targetsMsys: Boolean =
+    targets(Platform.isMsys)("windows-msys")
+
+  private[scalanative] lazy val targetsCygwin: Boolean =
+    targets(Platform.isCygwin)("windows-cygnus")
 
   private[scalanative] lazy val targetsLinux: Boolean =
     targets(Platform.isLinux)("linux")

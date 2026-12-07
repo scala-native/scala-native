@@ -26,8 +26,8 @@ private[build] object Validator {
     if (!Files.exists(c.clang)) config
     else
       windowsTargetTriple(
-        triple = c.targetTriple.getOrElse(Discover.targetTriple(c)),
-        configured = c.targetTriple.isDefined,
+        triple = c.explicitTargetTriple.getOrElse(Discover.targetTriple(c)),
+        configured = c.explicitTargetTriple.isDefined,
         hostArch = if (Platform.isWindows) Some(Platform.hostArch) else None
       ) match {
         case Right(None)         => config

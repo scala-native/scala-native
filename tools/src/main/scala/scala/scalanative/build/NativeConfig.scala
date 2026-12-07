@@ -158,11 +158,15 @@ sealed trait NativeConfig {
   /** List of service providers which shall be allowed in the final binary */
   def serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]]
 
-  /** The configured target triple, else the one reported by clang, which might
+  /** The target triple set in the config or with a `-target` compile option. */
+  private[scalanative] lazy val explicitTargetTriple: Option[String] =
+    targetTriple.orElse(NativeConfig.targetOption(compileOptions))
+
+  /** The explicit target triple, else the one reported by clang, which might
    *  target other platform than the build host. None without a clang to ask.
    */
   private[scalanative] lazy val configuredOrDetectedTripleName: Option[String] =
-    targetTriple.orElse {
+    explicitTargetTriple.orElse {
       if (Files.isRegularFile(clang)) Some(Discover.targetTriple(this))
       else None
     }
@@ -350,6 +354,18 @@ object NativeConfig {
   type LinktimeProperites = Map[String, Any]
   type ServiceName = String
   type ServiceProviderName = String
+
+  /** Triple of the last `-target <triple>` or `--target=<triple>` option. */
+  private[build] def targetOption(options: Seq[String]): Option[String] = {
+    val joined = "--target="
+    val triples = options.zipWithIndex.collect {
+      case (option, _) if option.startsWith(joined) =>
+        option.stripPrefix(joined)
+      case ("-target", idx) if options.isDefinedAt(idx + 1) =>
+        options(idx + 1)
+    }
+    triples.lastOption.filter(_.nonEmpty)
+  }
 
   /** Default empty config object where all of the fields are left blank. */
   def empty: NativeConfig =

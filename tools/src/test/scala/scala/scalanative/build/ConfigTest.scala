@@ -50,6 +50,56 @@ class ConfigTest {
       assertEquals((true, false, false, false), targets(configured))
     }
 
+  @Test def msysAndCygwinAreDetectedFromClang(): Unit =
+    for {
+      (triple, expected) <- Seq(
+        "x86_64-pc-windows-msys" -> ((true, false)),
+        "x86_64-pc-windows-cygnus" -> ((false, true)),
+        "x86_64-pc-windows-msvc" -> ((false, false))
+      )
+    } withClangTargeting(triple) { config =>
+      assertTrue(triple, config.targetsWindows)
+      assertEquals(
+        triple,
+        expected,
+        (config.targetsMsys, config.targetsCygwin)
+      )
+    }
+
+  @Test def targetIsTakenFromCompileOptions(): Unit = {
+    val linux = "--target=aarch64-unknown-linux-gnu"
+    def withOptions(options: String*)(config: Config) =
+      config.withCompilerConfig(_.withCompileOptions(options))
+
+    assertEquals(
+      (true, false, false, false),
+      targets(withOptions("-O2", linux)(Config.empty))
+    )
+    assertEquals(
+      "the last option is used",
+      (false, false, true, false),
+      targets(
+        withOptions(linux, "-target", "x86_64-pc-windows-msvc")(Config.empty)
+      )
+    )
+    withClangTargeting("arm64-apple-darwin25.6.0") { config =>
+      assertEquals(
+        "option wins over clang",
+        (true, false, false, false),
+        targets(withOptions(linux)(config))
+      )
+      assertEquals(
+        "configured triple wins over option",
+        (false, false, false, true),
+        targets(
+          withOptions(linux)(config).withCompilerConfig(
+            _.withTargetTriple("x86_64-unknown-freebsd14.1")
+          )
+        )
+      )
+    }
+  }
+
   @Test def hostIsTargetedWithoutClang(): Unit = assertEquals(
     (Platform.isLinux, Platform.isMac, Platform.isWindows, Platform.isFreeBSD),
     targets(Config.empty)
