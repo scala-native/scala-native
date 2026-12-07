@@ -300,16 +300,17 @@ class AtomicLongArrayTest extends JSR166Test {
    */
   @throws[InterruptedException]
   @Test def testCountingInMultipleThreads(): Unit = {
-    val aa = new AtomicLongArray(SIZE)
-    val countdown = 10000
-    for (i <- 0 until SIZE) { aa.set(i, countdown) }
+    val size = 32 // JSR166TestCase.SIZE
+    val aa = new AtomicLongArray(size)
+    val countdown = 10000L
+    for (i <- 0 until size) { aa.set(i, countdown) }
     val c1 = new Counter(aa)
     val c2 = new Counter(aa)
     val t1 = newStartedThread(c1)
     val t2 = newStartedThread(c2)
     t1.join()
     t2.join()
-    assertEquals(c1.decs + c2.decs, SIZE * countdown)
+    assertEquals(c1.decs + c2.decs, size * countdown)
   }
 
   /** a deserialized/reserialized array holds same values in same order
