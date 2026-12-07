@@ -18,12 +18,14 @@ import scala.scalanative.runtime.{IOPoller, VirtualThread}
  *
  *  An entry is one-shot (armed per park, dropped when nobody waits) or, once
  *  its owner parked through [[parkOwned]] on a queue with an edge mode,
- *  persistent: registered for both directions, edge-triggered, until
- *  [[release]]. An edge with no waiter sets that direction's ready flag, which
- *  the next park consumes and returns at once, so readiness that arrives
- *  between `EAGAIN` and the park is not lost. A flag may be stale (the owner
- *  read the data without parking); that only makes a park return early, which
- *  [[IOPoller.park]] allows.
+ *  persistent: registered edge-triggered until [[release]], for each direction
+ *  the owner has parked for. A direction joins at its first park, not before:
+ *  most fds never wait to write, and a write filter would report an edge for
+ *  every acknowledgement that frees send buffer. An edge with no waiter sets
+ *  that direction's ready flag, which the next park consumes and returns at
+ *  once, so readiness that arrives between `EAGAIN` and the park is not lost. A
+ *  flag may be stale (the owner read the data without parking); that only makes
+ *  a park return early, which [[IOPoller.park]] allows.
  */
 private[scalanative] object BuiltinIOPoller extends IOPoller {
   import EventQueue.{EdgeTriggered, Error, HangUp, OneShot, Readable, Writable}
@@ -65,8 +67,9 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     var registered = false
     // Of the arm the kernel holds; events of other arms are stale.
     @volatile var arm = 0
-    // Edge-triggered for both directions until release.
+    // Edge-triggered until release, for the directions in `edges`.
     @volatile var persistent = false
+    @volatile var edges = 0
 
     private def slot(read: Boolean) = if (read) readSlot else writeSlot
     private def waiterIn(read: Boolean): Waiter = slot(read).get() match {
@@ -334,7 +337,9 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   private def parkPersistent(fd: Int, events: Int, waiter: Waiter): Int = {
     val e = entry(fd)
     val q = queue
-    if (e == null || !e.persistent || (e.q ne q) || q.isClosed) NotPersistent
+    if (e == null || !e.persistent || (e.edges & events) != events ||
+        (e.q ne q) || q.isClosed)
+      NotPersistent
     else {
       waiter.entry = e
       val r = e.offer(events == Read, waiter)
@@ -474,14 +479,20 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       if (e.persistent && !owned) {
         // A raw caller may not have seen EAGAIN: re-arm, which reports the
         // readiness the fd has now as a fresh edge.
-        arm(fd, e, ReadWrite, EdgeTriggered)
-      } else if (!e.persistent && owned && q.supportsEdgeTriggered) {
-        // Reports readiness the fd already has, as a first edge. An fd the
-        // queue cannot hold edge-triggered stays one-shot.
+        val want = e.edges | events
+        arm(fd, e, want, EdgeTriggered)
+        e.edges = want
+      } else if (owned && q.supportsEdgeTriggered &&
+          (!e.persistent || (e.edges & events) != events)) {
+        // Adds the direction; arming reports readiness the fd already has, as
+        // a first edge. An fd the queue cannot hold edge-triggered stays
+        // one-shot (and keeps any raw waiter's interest).
+        val want = events | (if (e.persistent) e.edges else e.interest)
         try {
-          arm(fd, e, ReadWrite, EdgeTriggered)
+          arm(fd, e, want, EdgeTriggered)
+          e.edges = want
           e.persistent = true
-        } catch { case _: IOException if !q.isClosed => () }
+        } catch { case _: IOException if !q.isClosed && !e.persistent => () }
       }
       if (e.persistent) {
         waiter.entry = e
