@@ -28,10 +28,11 @@ abstract class Throwable @noinline protected (
     fillInStackTrace()
 
   def fillInStackTrace(): Throwable = {
-    if (writableStackTrace) {
+    // currentStackTrace should be handling exclusion in its own
+    // critical section, but does not. So do
+    if (writableStackTrace) this.synchronized {
       // Collect stack trace lazilly (only IP addresses), materialize StackTraceElements on demand
-      val raw = StackTrace.currentRawStackTrace()
-      this.synchronized { this.rawStackTrace = raw }
+      this.rawStackTrace = StackTrace.currentRawStackTrace()
     }
     this
   }
