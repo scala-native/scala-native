@@ -470,8 +470,14 @@ object Net {
    *  `op(fd, mayBlock)` must use a `@blocking` extern when `mayBlock`: that is
    *  a platform (or pinned virtual) thread on an fd in blocking mode, which
    *  makes one blocking call instead of `EAGAIN`, a wait and a retry. Any other
-   *  call (an unpinned virtual thread, a non-blocking or a timed operation)
-   *  first switches such an fd to non-blocking for good.
+   *  call (an unpinned virtual thread, or a non-blocking operation) first
+   *  switches such an fd to non-blocking for good.
+   *
+   *  A timed operation (with a deadline) never makes a call that may block: it
+   *  waits with [[NetFd.await]], which honours the deadline. On an fd in
+   *  blocking mode its `op(fd, false)` passes [[dontWait]], so the fd stays in
+   *  blocking mode for later untimed calls. Without `MSG_DONTWAIT` the fd
+   *  leaves blocking mode instead.
    *
    *  `waitFirst` waits before a non-blocking call: right after a short write
    *  the buffer is almost always still full, so retrying first would only fail
@@ -534,16 +540,16 @@ object Net {
       fn: (Int, Boolean) => Long
   ): Long = {
     var pendingWait = waitFirst && blocking
+    val timed = deadlineNanos != NoDeadline
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
-      // Blocking mode stays only for an untimed blocking operation on a
-      // thread that may block (not an unpinned virtual thread).
+      // Blocking mode stays only for a blocking operation on a thread that
+      // may block (not an unpinned virtual thread); a timed one polls.
       val direct = nfd.inBlockingMode && {
-        val keep = blocking && deadlineNanos == NoDeadline &&
-          IOWait.currentPoller() == null
-        if (!keep) nfd.leaveBlockingMode()
-        keep
+        val keep = blocking && IOWait.currentPoller() == null
+        if (!keep || (timed && dontWait == 0)) nfd.leaveBlockingMode()
+        keep && !timed
       }
       var rc = 0L
       var err = 0
@@ -559,6 +565,7 @@ object Net {
             op,
             nfd.fd,
             true,
+            timed,
             buf,
             len,
             addrs,
@@ -574,7 +581,8 @@ object Net {
         if (rc <= 0) nfd.checkNotClosed()
       } else {
         rc =
-          once(op, nfd.fd, false, buf, len, addrs, lens, first, skip, count, fn)
+          once(op, nfd.fd, false, timed, buf, len, addrs, lens, first, skip,
+            count, fn)
         if (rc < 0) err = lastError()
       }
       if (rc >= 0) result = rc
@@ -596,6 +604,7 @@ object Net {
       op: Int,
       fd: Int,
       mayBlock: Boolean,
+      timed: Boolean,
       buf: Ptr[Byte],
       len: Int,
       addrs: Array[Long],
@@ -607,7 +616,11 @@ object Net {
   ): Long =
     if (op == OpRecv) {
       if (mayBlock) ssize(socket.recv(fd, buf, len.toUSize, 0))
-      else ssize(NonBlocking.recv(fd, buf, len.toUSize, 0))
+      else {
+        // A timed read on an fd in blocking mode must not block in recv.
+        val flags = if (timed) dontWait else 0
+        ssize(NonBlocking.recv(fd, buf, len.toUSize, flags))
+      }
     } else if (op == OpSend) {
       if (mayBlock) ssize(socket.send(fd, buf, len.toUSize, sendFlags))
       else ssize(NonBlocking.send(fd, buf, len.toUSize, sendFlags))
@@ -1058,6 +1071,19 @@ object Net {
    *  (An extern's NIR name is its owner plus its C name, so the aliases need
    *  their own object.)
    */
+  /** `MSG_DONTWAIT`: one non-blocking call on an fd in blocking mode; 0 when
+   *  unavailable.
+   */
+  private lazy val dontWait: CInt =
+    if (isWindows) 0 else NetFlags.msgDontWait()
+
+  @extern
+  @define("__SCALANATIVE_JAVALIB_NET_FLAGS")
+  private object NetFlags {
+    @name("scalanative_net_msg_dontwait")
+    def msgDontWait(): CInt = extern
+  }
+
   @extern
   private object NonBlocking {
     def recv(fd: CInt, buf: CVoidPtr, len: CSize, flags: CInt): CSSize =
