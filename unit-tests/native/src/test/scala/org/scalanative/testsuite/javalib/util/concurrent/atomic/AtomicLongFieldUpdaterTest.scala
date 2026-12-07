@@ -205,6 +205,20 @@ class AtomicLongFieldUpdaterTest extends JSR166Test {
     assertEquals(10L, x)
   }
 
+  @Test def testLongFieldUpdaterAccumulateArgumentOrder(): Unit = {
+    val a = updaterForX
+    val append: java.util.function.LongBinaryOperator =
+      (current, supplied) => 10L * current + supplied
+
+    x = 1L
+    assertEquals(1L, a.getAndAccumulate(this, 2L, append))
+    assertEquals(12L, x)
+
+    x = 1L
+    assertEquals(12L, a.accumulateAndGet(this, 2L, append))
+    assertEquals(12L, x)
+  }
+
   @Test def testLongFieldUpdaterNullUpdateFunctions(): Unit = {
     val a = updaterForX
     a.set(this, 41L)

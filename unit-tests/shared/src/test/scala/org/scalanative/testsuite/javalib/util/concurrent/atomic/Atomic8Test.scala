@@ -439,6 +439,37 @@ class Atomic8Test extends JSR166Test {
     mustEqual(10, anItemField)
   }
 
+  @Test def testIntegerFieldUpdaterAccumulateArgumentOrder(): Unit = {
+    val a = anIntFieldUpdater()
+    val append: java.util.function.IntBinaryOperator =
+      (current, supplied) => 10 * current + supplied
+
+    anIntField = 1
+    assertEquals(1, a.getAndAccumulate(this, 2, append))
+    assertEquals(12, anIntField)
+
+    anIntField = 1
+    assertEquals(12, a.accumulateAndGet(this, 2, append))
+    assertEquals(12, anIntField)
+  }
+
+  @Test def testReferenceFieldUpdaterAccumulateArgumentOrder(): Unit = {
+    val a = anItemFieldUpdater()
+    val initial = itemFor(1)
+    val operand = itemFor(2)
+    val append: java.util.function.BinaryOperator[Item] =
+      (current, supplied) => new Item(10 * current.intValue + supplied.intValue)
+
+    anItemField = initial
+    assertSame(initial, a.getAndAccumulate(this, operand, append))
+    mustEqual(12, anItemField)
+
+    anItemField = initial
+    val result = a.accumulateAndGet(this, operand, append)
+    mustEqual(12, result)
+    assertSame(result, anItemField)
+  }
+
   /** All Atomic getAndUpdate methods throw NullPointerException on null
    *  function argument
    */
