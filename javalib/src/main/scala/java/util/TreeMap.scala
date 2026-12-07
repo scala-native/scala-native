@@ -737,6 +737,16 @@ private object TreeMap {
         newToKey: K,
         newToBoundKind: RB.BoundKind
     ): NavigableMap[K, V] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newFromKey,
+        newFromBoundKind,
+        newToKey,
+        newToBoundKind
+      )
       val intersectedFromBound = RB.intersectLowerBounds(
         new RB.Bound(fromKey, fromBoundKind),
         new RB.Bound(newFromKey, newFromBoundKind)
@@ -845,6 +855,16 @@ private object TreeMap {
         newToKey: K,
         newToBoundKind: RB.BoundKind
     ): NavigableMap[K, V] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newToKey,
+        newToBoundKind,
+        newFromKey,
+        newFromBoundKind
+      )
       val intersectedFromBound = RB.intersectUpperBounds(
         new RB.Bound(fromKey, fromBoundKind),
         new RB.Bound(newFromKey, newFromBoundKind)
