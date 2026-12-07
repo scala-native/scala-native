@@ -1159,7 +1159,7 @@ object JSR166Test {
 
   /** The number of elements to place in collections, arrays, etc.
    */
-  final val SIZE = 20
+  final val SIZE = 32
 
   def seqItems(size: Int) = {
     val s = new Array[Item](size)
