@@ -512,7 +512,7 @@ void Heap_Recycle(Heap *heap, bool full) {
     BlockMeta *current = (BlockMeta *)heap->blockMetaStart;
     word_t *currentBlockStart = heap->heapStart;
     LineMeta *lineMetas = (LineMeta *)heap->lineMetaStart;
-    word_t *end = heap->blockMetaEnd;
+    BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
 
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     size_t targetCount = Heap_collectRecycleTargets();
@@ -525,8 +525,8 @@ void Heap_Recycle(Heap *heap, bool full) {
 #define NextMutatorThread() mainThread
 #endif
 
-    while ((word_t *)current < end) {
-        int size = 1;
+    while (current < end) {
+        uint32_t size = 1;
 
         assert(!BlockMeta_IsSuperblockMiddle(current));
         if (BlockMeta_IsReserved(current)) {
@@ -543,7 +543,13 @@ void Heap_Recycle(Heap *heap, bool full) {
                                  currentBlockStart);
         } else {
             assert(BlockMeta_IsFree(current));
-            BlockAllocator_AddFreeBlocks(&blockAllocator, current, 1);
+            // Register an already-free extent once instead of updating the
+            // atomic free-block count for each block in the extent.
+            BlockMeta *extentEnd = current + 1;
+            while (extentEnd < end && BlockMeta_IsFree(extentEnd))
+                extentEnd++;
+            size = (uint32_t)(extentEnd - current);
+            BlockAllocator_AddFreeBlocks(&blockAllocator, current, size);
         }
         assert(size > 0);
         current += size;

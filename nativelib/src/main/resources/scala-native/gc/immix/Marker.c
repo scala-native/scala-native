@@ -252,8 +252,27 @@ void Marker_MarkRemembered(Heap *heap, Stack *stack, Object *object) {
 }
 
 void Marker_MarkSlots(Heap *heap, Stack *stack, word_t **from, word_t **to) {
-    for (word_t **slot = from; slot < to; slot++)
-        Marker_markField(heap, stack, *slot);
+    // A card contains precise references. During marking the heap and bytemap
+    // bounds are fixed: combine both heap bounds with one unsigned check, then
+    // reuse that byte offset as the bytemap index.
+    Bytemap *bytemap = heap->bytemap;
+    const uintptr_t base = (uintptr_t)heap->heapStart;
+    const uintptr_t bytes = (uintptr_t)heap->heapEnd - base;
+    assert((uintptr_t)bytemap->firstAddress == base);
+    assert(bytes % ALLOCATION_ALIGNMENT == 0);
+    assert(bytes / ALLOCATION_ALIGNMENT <= bytemap->size);
+    ObjectMeta *metadata = bytemap->data;
+    for (word_t **slot = from; slot < to; slot++) {
+        word_t *field = *slot;
+        const uintptr_t offset = (uintptr_t)field - base;
+        if (offset >= bytes)
+            continue;
+        assert(offset % ALLOCATION_ALIGNMENT == 0);
+        ObjectMeta *meta = &metadata[offset / ALLOCATION_ALIGNMENT];
+        if (UNLIKELY(ObjectMeta_IsAllocated(meta))) {
+            Marker_markObject(heap, stack, bytemap, (Object *)field, meta);
+        }
+    }
 }
 
 void Marker_MarkRoots(Heap *heap, Stack *stack, bool minor) {

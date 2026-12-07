@@ -16,6 +16,7 @@ ObjectMeta *scalanative_GC_barrier_bytemap;
 
 #ifdef SCALANATIVE_GC_STICKY
 uint8_t *WriteBarrier_cards;
+uint8_t *WriteBarrier_dirtyCardGroups;
 #endif
 
 void WriteBarrier_Init(word_t *heapStart, size_t heapSize, ObjectMeta *data) {
@@ -26,12 +27,23 @@ void WriteBarrier_Init(word_t *heapStart, size_t heapSize, ObjectMeta *data) {
     WriteBarrier_cards = calloc((heapSize >> WRITE_BARRIER_CARD_SHIFT) + 1, 1);
     if (WriteBarrier_cards == NULL)
         Heap_exitWithOutOfMemory("for the write barrier card table");
+    WriteBarrier_dirtyCardGroups = calloc((heapSize >> BLOCK_SIZE_BITS) + 1, 1);
+    if (WriteBarrier_dirtyCardGroups == NULL)
+        Heap_exitWithOutOfMemory("for the write barrier card group table");
 #endif
 }
 
 #ifdef SCALANATIVE_GC_STICKY
 void WriteBarrier_ClearCards(size_t heapBytes) {
     memset(WriteBarrier_cards, 0, (heapBytes >> WRITE_BARRIER_CARD_SHIFT) + 1);
+    memset(WriteBarrier_dirtyCardGroups, 0, (heapBytes >> BLOCK_SIZE_BITS) + 1);
+}
+
+static inline void WriteBarrier_noteCardGroup(size_t card) {
+    // Mutators only set the group byte; it is cleared with all of them
+    // stopped. Multiple mutators recording the same group write the same 1.
+    __atomic_store_n(&WriteBarrier_dirtyCardGroups[WriteBarrier_CardGroupIndex(card)],
+                     1, __ATOMIC_RELAXED);
 }
 
 // Such arrays are large objects, which start at MIN_BLOCK_SIZE boundaries, so
@@ -112,12 +124,40 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
 #ifdef SCALANATIVE_GC_STICKY
     if (ObjectMeta_IsOldUnlogged(meta) &&
         WriteBarrier_isCardedArray((Object *)object)) {
-        uint8_t *card = &WriteBarrier_cards[WriteBarrier_CardIndex(slot)];
-        if (__atomic_load_n(card, __ATOMIC_RELAXED) & WRITE_BARRIER_CARD_DIRTY)
+        const size_t index = WriteBarrier_CardIndex(slot);
+        uint8_t *card = &WriteBarrier_cards[index];
+        const uint8_t observed = __atomic_load_n(card, __ATOMIC_RELAXED);
+        if ((observed & WRITE_BARRIER_CARD_TRACE_MASK) == WRITE_BARRIER_CARD_DIRTY)
             return;
-        __atomic_fetch_or(card, WRITE_BARRIER_CARD_DIRTY, __ATOMIC_RELAXED);
-        WriteBarrier_queueCardedArray(
-            object, &WriteBarrier_cards[WriteBarrier_CardIndex(object)]);
+        const size_t header = WriteBarrier_CardIndex(object);
+        if (index == header) {
+            // The header only uses the original two flags.
+            if (WriteBarrier_UsesCardGroups(((ArrayHeader *)object)->length))
+                WriteBarrier_noteCardGroup(index);
+            __atomic_fetch_or(card, WRITE_BARRIER_CARD_DIRTY, __ATOMIC_RELAXED);
+        } else {
+            const uint8_t tagged = WRITE_BARRIER_CARD_DIRTY |
+                                   WriteBarrier_EncodeCardSlot(slot);
+            if (observed == tagged)
+                return;
+            if (observed & WRITE_BARRIER_CARD_DIRTY) {
+                // Another slot was already recorded. Only broaden the card;
+                // the writer that dirtied it also records the group/array.
+                __atomic_store_n(card, WRITE_BARRIER_CARD_DIRTY, __ATOMIC_RELAXED);
+                return;
+            }
+            if (WriteBarrier_UsesCardGroups(((ArrayHeader *)object)->length))
+                WriteBarrier_noteCardGroup(index);
+            // Only a clean card can become exact. If another writer won
+            // with a different slot (or a copy), conservatively widen.
+            uint8_t expected = observed;
+            if (tagged == WRITE_BARRIER_CARD_DIRTY ||
+                (!__atomic_compare_exchange_n(card, &expected, tagged, false,
+                                               __ATOMIC_RELAXED, __ATOMIC_RELAXED) &&
+                 expected != tagged))
+                __atomic_store_n(card, WRITE_BARRIER_CARD_DIRTY, __ATOMIC_RELAXED);
+        }
+        WriteBarrier_queueCardedArray(object, &WriteBarrier_cards[header]);
         return;
     }
 #endif
@@ -125,9 +165,9 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
 }
 
 #ifdef SCALANATIVE_GC_STICKY
-static inline bool WriteBarrier_isDirtyCard(size_t card) {
-    return __atomic_load_n(&WriteBarrier_cards[card], __ATOMIC_RELAXED) &
-           WRITE_BARRIER_CARD_DIRTY;
+static inline bool WriteBarrier_isWholeDirtyCard(size_t card) {
+    const uint8_t flags = __atomic_load_n(&WriteBarrier_cards[card], __ATOMIC_RELAXED);
+    return (flags & WRITE_BARRIER_CARD_TRACE_MASK) == WRITE_BARRIER_CARD_DIRTY;
 }
 
 static inline bool
@@ -210,16 +250,23 @@ static NOINLINE void *WriteBarrier_copySlow(void *dest, const void *src,
             return memmove(dest, src, size);
         }
         size_t firstWrittenCard = first;
+        if (WriteBarrier_UsesCardGroups(array->length)) {
+            const size_t firstGroup = WriteBarrier_CardGroupIndex(first);
+            const size_t lastGroup = WriteBarrier_CardGroupIndex(last);
+            for (size_t group = firstGroup; group <= lastGroup; ++group)
+                WriteBarrier_noteCardGroup(group * WRITE_BARRIER_CARDS_PER_GROUP);
+        }
         if (first == header) {
             // This card also carries the queue bit, which must be preserved.
-            if (!WriteBarrier_isDirtyCard(header))
+            if (!WriteBarrier_isWholeDirtyCard(header))
                 __atomic_fetch_or(headerCard, WRITE_BARRIER_CARD_DIRTY,
                                   __ATOMIC_RELAXED);
             first++;
         }
-        // Other cards hold only the dirty bit. All racing stores set it.
+        // A copy can touch multiple slots in a card. Broaden hints before
+        // caching this range, so cached copies never bypass a narrow card.
         for (size_t card = first; card <= last; card++) {
-            if (!WriteBarrier_isDirtyCard(card))
+            if (!WriteBarrier_isWholeDirtyCard(card))
                 __atomic_store_n(&WriteBarrier_cards[card],
                                  WRITE_BARRIER_CARD_DIRTY, __ATOMIC_RELAXED);
         }
@@ -335,10 +382,25 @@ static bool WriteBarrier_isYoung(word_t *field) {
            ObjectMeta_IsAllocated(Bytemap_Get(heap.bytemap, field));
 }
 
+#ifdef SCALANATIVE_GC_STICKY
+static bool WriteBarrier_cardRecordsSlot(const ArrayHeader *array,
+                                         const void *slot) {
+    const size_t card = WriteBarrier_CardIndex((void *)slot);
+    const uint8_t flags = WriteBarrier_cards[card];
+    if (!(flags & WRITE_BARRIER_CARD_DIRTY))
+        return false;
+    if (WriteBarrier_UsesCardGroups(array->length) &&
+        !WriteBarrier_dirtyCardGroups[WriteBarrier_CardGroupIndex(card)])
+        return false;
+    const uint8_t tag = flags & WRITE_BARRIER_CARD_SLOT_MASK;
+    return !tag || tag == WriteBarrier_EncodeCardSlot(slot);
+}
+#endif
+
 // Counts the references of `object` that match, and gives the offset of the
 // first one. Blob arrays and boxed pointers hold raw addresses, which need
-// not be object starts, and are not covered. Elements of a large array on a
-// dirty card are left out if asked: the collector traces those.
+// not be object starts, and are not covered. Leave out slots the collector
+// will trace from the card table if asked.
 static size_t WriteBarrier_countReferences(Object *object, size_t *firstOffset,
                                            bool (*matches)(word_t *),
                                            bool skipDirtyCards) {
@@ -358,8 +420,7 @@ static size_t WriteBarrier_countReferences(Object *object, size_t *firstOffset,
             for (size_t i = 0; i < array->length; i++) {
 #ifdef SCALANATIVE_GC_STICKY
                 if (skipDirtyCards && WriteBarrier_isCardedArray(object) &&
-                    (WriteBarrier_cards[WriteBarrier_CardIndex(&elements[i])] &
-                     WRITE_BARRIER_CARD_DIRTY))
+                    WriteBarrier_cardRecordsSlot(array, &elements[i]))
                     continue;
 #endif
                 if (matches(elements[i]) && found++ == 0)
