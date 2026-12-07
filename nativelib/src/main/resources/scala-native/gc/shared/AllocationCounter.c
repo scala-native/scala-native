@@ -6,7 +6,17 @@
 
 SN_ThreadLocal AllocationCounter AllocationCounter_current;
 
-static mutex_t countersLock;
+// A spinlock: the critical sections are short, and a fork child can release
+// it, unlike a mutex held by the forking thread
+static atomic_flag countersLock = ATOMIC_FLAG_INIT;
+static void lockCounters(void) {
+    while (
+        atomic_flag_test_and_set_explicit(&countersLock, memory_order_acquire))
+        thread_yield();
+}
+static void unlockCounters(void) {
+    atomic_flag_clear_explicit(&countersLock, memory_order_release);
+}
 static AllocationCounter *counters = NULL;
 static atomic_uint_least64_t exitedThreadsBytes = 0;
 
@@ -25,11 +35,10 @@ static pthread_key_t exitSlot;
 #endif
 
 #ifndef _WIN32
-static void beforeFork(void) { mutex_lock(&countersLock); }
-static void afterForkParent(void) { mutex_unlock(&countersLock); }
+static void beforeFork(void) { lockCounters(); }
+static void afterForkParent(void) { unlockCounters(); }
 // Only the forking thread exists in the child; others count as exited
 static void afterForkChild(void) {
-    mutex_init(&countersLock);
     AllocationCounter *self = &AllocationCounter_current;
     for (AllocationCounter *it = counters; it != NULL; it = it->next) {
         if (it != self)
@@ -41,13 +50,13 @@ static void afterForkChild(void) {
     counters = self->registered ? self : NULL;
     if (self->registered)
         self->next = NULL;
+    unlockCounters();
 }
 #endif
 
 void AllocationCounter_init(void) {
     if (!GC_METRICS_ENABLED)
         return;
-    mutex_init(&countersLock);
 #ifdef _WIN32
     exitSlot = FlsAlloc(onThreadExit);
     if (exitSlot == FLS_OUT_OF_INDEXES)
@@ -64,11 +73,11 @@ void AllocationCounter_register(void) {
     AllocationCounter *self = &AllocationCounter_current;
     if (!GC_METRICS_ENABLED || self->registered)
         return;
-    mutex_lock(&countersLock);
+    lockCounters();
     self->next = counters;
     counters = self;
     self->registered = true;
-    mutex_unlock(&countersLock);
+    unlockCounters();
     setExitCallback(self);
 }
 
@@ -76,7 +85,7 @@ void AllocationCounter_unregister(void) {
     AllocationCounter *self = &AllocationCounter_current;
     if (!self->registered)
         return;
-    mutex_lock(&countersLock);
+    lockCounters();
     for (AllocationCounter **link = &counters; *link != NULL;
          link = &(*link)->next) {
         if (*link == self) {
@@ -91,7 +100,7 @@ void AllocationCounter_unregister(void) {
     // A thread that registers again counts from zero
     atomic_store_explicit(&self->bytes, 0, memory_order_relaxed);
     self->registered = false;
-    mutex_unlock(&countersLock);
+    unlockCounters();
     setExitCallback(NULL);
 }
 
@@ -172,7 +181,7 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
     int64_t result = -1;
     if (!GC_METRICS_ENABLED || handle == NULL)
         return result;
-    mutex_lock(&countersLock);
+    lockCounters();
     for (AllocationCounter *it = counters; it != NULL; it = it->next) {
         if (it == (AllocationCounter *)handle) {
             result =
@@ -180,7 +189,7 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
             break;
         }
     }
-    mutex_unlock(&countersLock);
+    unlockCounters();
     return result;
 }
 
@@ -188,7 +197,7 @@ int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
 uint64_t scalanative_GC_get_total_allocated_bytes() {
     if (!GC_METRICS_ENABLED)
         return 0;
-    mutex_lock(&countersLock);
+    lockCounters();
     uint64_t total =
         atomic_load_explicit(&exitedThreadsBytes, memory_order_relaxed);
     for (AllocationCounter *it = counters; it != NULL; it = it->next)
@@ -197,7 +206,7 @@ uint64_t scalanative_GC_get_total_allocated_bytes() {
     if (!AllocationCounter_current.registered)
         total += atomic_load_explicit(&AllocationCounter_current.bytes,
                                       memory_order_relaxed);
-    mutex_unlock(&countersLock);
+    unlockCounters();
     return total;
 }
 #endif
