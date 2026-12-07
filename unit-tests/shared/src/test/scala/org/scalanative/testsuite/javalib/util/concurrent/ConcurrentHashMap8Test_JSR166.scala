@@ -9,7 +9,7 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.{ConcurrentHashMap, Executors}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -76,5 +76,45 @@ class ConcurrentHashMap8Test_JSR166 {
     assertNotSame(added, map.get(one))
     assertSame(added, map.get(six))
     assertSame(added, map.get(seven))
+  }
+}
+
+// Keep the multithreaded fixture separate from the single-threaded key-set tests.
+class ConcurrentHashMap8ComputeIfAbsentTest_JSR166 extends JSR166Test {
+  import JSR166Test.{expensiveTests, itemFor}
+
+  /** Exercises computeIfAbsent when the key is already present (JDK-8161372).
+   */
+  @Test def testcomputeIfAbsent_performance(): Unit = {
+    val mapSize = 20
+    val iterations = if (expensiveTests) 1 << 23 else mapSize * 2
+    val threads = if (expensiveTests) 10 else 2
+    val map = new ConcurrentHashMap[Item, Item]()
+    var i = 0
+    while (i < mapSize) {
+      val item = itemFor(i)
+      map.put(item, item)
+      i += 1
+    }
+    usingPoolCleaner(Executors.newFixedThreadPool(2)) { pool =>
+      val r = new CheckedRunnable {
+        def realRun(): Unit = {
+          var result = 0
+          var i = 0
+          while (i < iterations) {
+            result += map
+              .computeIfAbsent(itemFor(i % mapSize), k => itemFor(k.value * 2))
+              .value
+            i += 1
+          }
+          if (result == -42) throw new Error()
+        }
+      }
+      var submitted = 0
+      while (submitted < threads) {
+        pool.execute(r)
+        submitted += 1
+      }
+    }
   }
 }
