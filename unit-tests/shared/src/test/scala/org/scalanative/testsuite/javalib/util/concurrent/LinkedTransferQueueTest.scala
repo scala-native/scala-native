@@ -15,9 +15,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.mutable.ArrayBuffer
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -449,18 +451,15 @@ class LinkedTransferQueueTest extends JSR166Test {
   }
 
   /** toArray(incompatible array type) throws ArrayStoreException
-   *
-   *  We don't have this, because SN doesn't yet do runtime variance check.
    */
-  // @Test def testToArray_incompatibleArrayType() = {
-  //   val q = populatedQueue(SIZE)
-  //   try {
-  //     val ss: Array[String] = q.toArray(new Array[String](10))
-  //     shouldThrow()
-  //   } catch {
-  //     case _: ArrayStoreException => {}
-  //   }
-  // }
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
+    val q = populatedQueue(SIZE)
+    assertThrows(classOf[ArrayStoreException], q.toArray(new Array[String](10)))
+  }
 
   /** iterator iterates through all elements
    */

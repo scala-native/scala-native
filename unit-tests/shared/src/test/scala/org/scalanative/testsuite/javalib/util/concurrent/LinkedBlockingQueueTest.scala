@@ -15,7 +15,10 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -663,8 +666,11 @@ class LinkedBlockingQueueTest extends JSR166Test {
 
   /** toArray(incompatible array type) throws ArrayStoreException
    */
-  @Ignore("No distinguishment in Array component types in Scala Native")
   @Test def testToArray1_BadArg(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = LinkedBlockingQueueTest.populatedQueue(SIZE)
     try {
       q.toArray(new Array[String](10))
