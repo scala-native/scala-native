@@ -286,6 +286,70 @@ class UnixDomainSocketChannelTest {
     reader.assertFailedWith(classOf[AsynchronousCloseException])
   }
 
+  @Test def closeWakesBlockedUnixWrite(): Unit = withUnixPair { (a, _) =>
+    assumeMultithreadingIsEnabled()
+    // Far more than the socket buffers, and the peer never reads.
+    val writer = new Blocked("writer")({
+      val buf = ByteBuffer.allocateDirect(1 << 20)
+      while (true) { buf.clear(); a.write(buf) }
+    })
+    Thread.sleep(SettleMillis)
+    a.close()
+    writer.assertFailedWith(classOf[AsynchronousCloseException])
+  }
+
+  @Test def interruptWakesBlockedUnixRead(): Unit = withUnixPair { (_, a) =>
+    assumeMultithreadingIsEnabled()
+    val reader = new Blocked("reader")(a.read(ByteBuffer.allocate(4)))
+    Thread.sleep(SettleMillis)
+    reader.thread.interrupt()
+    reader.assertFailedWith(classOf[ClosedByInterruptException])
+    assertFalse(a.isOpen())
+  }
+
+  // Transfers well over the socket buffers, so blocking writes are short.
+  @Test def largeBlockingTransferBothWays(): Unit = withUnixPair { (a, b) =>
+    assumeMultithreadingIsEnabled()
+    val size = 1 << 20
+    val data = Array.tabulate[Byte](size)(i => (i * 31).toByte)
+    def drain(ch: SocketChannel): Array[Byte] = {
+      val in = ByteBuffer.allocate(size)
+      while (in.hasRemaining()) assertTrue(ch.read(in) > 0)
+      in.array()
+    }
+    var fromA: Array[Byte] = null
+    val reader = new Blocked("reader")({ fromA = drain(b) })
+    val out = ByteBuffer.wrap(data)
+    while (out.hasRemaining()) a.write(out)
+    reader.awaitDone()
+    assertNull(reader.failure)
+    assertArrayEquals(data, fromA)
+
+    val writer = new Blocked("writer")({
+      val back = ByteBuffer.allocateDirect(size)
+      back.put(data).flip()
+      while (back.hasRemaining()) b.write(back)
+    })
+    assertArrayEquals(data, drain(a))
+    writer.awaitDone()
+    assertNull(writer.failure)
+  }
+
+  @Test def blockingChannelCanTurnNonBlocking(): Unit = withUnixPair { (a, b) =>
+    a.configureBlocking(false)
+    b.configureBlocking(false)
+    val buf = ByteBuffer.allocate(4)
+    assertEquals(0, b.read(buf))
+    assertEquals(2, a.write(ByteBuffer.wrap(Array[Byte](1, 2))))
+    val deadline = System.nanoTime() + Bound * 1000000L
+    while (buf.position() < 2 && System.nanoTime() < deadline) {
+      assertTrue(b.read(buf) >= 0)
+      if (buf.position() < 2) Thread.sleep(1)
+    }
+    assertEquals(2, buf.position())
+    assertEquals(0, b.read(buf))
+  }
+
   // U3
 
   @Test def serverBindNullUsesTempDirectory(): Unit = {
