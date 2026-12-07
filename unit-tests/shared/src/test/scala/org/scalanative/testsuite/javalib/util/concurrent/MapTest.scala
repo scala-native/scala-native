@@ -9,7 +9,7 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 import java.util.concurrent.{CompletableFuture, ThreadLocalRandom}
 import java.util.function.BiFunction
-import java.util.{ArrayList, Map}
+import java.util.{ArrayList, Hashtable, Map}
 
 import org.junit.Assert._
 import org.junit._
@@ -321,5 +321,27 @@ class ConcurrentSkipListMap_MapTest extends MapTest {
     def permitsNullKeys() = false
     def permitsNullValues() = false
     def supportsSetValue() = false
+  }
+}
+
+// JSR-166 CVS: HashtableTest.java r1.2 delegates to MapTest.
+class Hashtable_MapTest extends MapTest {
+  val impl: MapImplementation = new MapImplementation {
+    def klazz(): Class[_] = classOf[Hashtable[_, _]]
+    def emptyMap(): Map[_, _] = new Hashtable[AnyRef, AnyRef]()
+    def isConcurrent() = true
+    def permitsNullKeys() = false
+    def permitsNullValues() = false
+    def supportsSetValue() = true
+  }
+
+  override def cloneableClone[T](o: T): T = o match {
+    case table: Hashtable[_, _] =>
+      val copy = table.clone()
+      assertNotSame(table, copy)
+      assertSame(table.getClass(), copy.getClass())
+      copy.asInstanceOf[T]
+    case _ =>
+      throw new AssertionError("Expected a Hashtable clone receiver")
   }
 }
