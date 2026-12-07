@@ -131,19 +131,11 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
 
   override def lastEntry(): Map.Entry[K, V] = RB.maxNode(tree)
 
-  override def pollFirstEntry(): Map.Entry[K, V] = {
-    val node = RB.minNode(tree)
-    if (node ne null)
-      RB.deleteNode(tree, node)
-    node
-  }
+  override def pollFirstEntry(): Map.Entry[K, V] =
+    TreeMap.pollNode(tree, RB.minNode(tree))
 
-  override def pollLastEntry(): Map.Entry[K, V] = {
-    val node = RB.maxNode(tree)
-    if (node ne null)
-      RB.deleteNode(tree, node)
-    node
-  }
+  override def pollLastEntry(): Map.Entry[K, V] =
+    TreeMap.pollNode(tree, RB.maxNode(tree))
 
   def lowerEntry(key: K): Map.Entry[K, V] =
     RB.maxNodeBefore(tree, key, RB.ExclusiveBound)
@@ -275,6 +267,23 @@ private object TreeMap {
   def checkModCount(tree: RB.Tree[_, _], expectedModCount: Int): Unit =
     if (tree.modCount != expectedModCount)
       throw new ConcurrentModificationException()
+
+  private def pollNode[K, V](
+      tree: RB.Tree[K, V],
+      node: RB.Node[K, V]
+  ): Map.Entry[K, V] = {
+    if (node eq null) {
+      null
+    } else {
+      // Polling must export a snapshot, not the mutable entry used by entrySet.
+      val entry = new AbstractMap.SimpleImmutableEntry[K, V](
+        node.getKey(),
+        node.getValue()
+      )
+      RB.deleteNode(tree, node)
+      entry
+    }
+  }
 
   private def afterCallback[T](
       tree: RB.Tree[_, _],
@@ -640,31 +649,19 @@ private object TreeMap {
     @inline
     protected final def pollLowerEntry(): Map.Entry[K, V] = {
       val node = RB.minNodeAfter(tree, lowerBound, lowerKind)
-      if (node ne null) {
-        if (isWithinUpperBound(node.key)) {
-          RB.deleteNode(tree, node)
-          node
-        } else {
-          null
-        }
-      } else {
+      if ((node ne null) && isWithinUpperBound(node.key))
+        pollNode(tree, node)
+      else
         null
-      }
     }
 
     @inline
     protected final def pollUpperEntry(): Map.Entry[K, V] = {
       val node = RB.maxNodeBefore(tree, upperBound, upperKind)
-      if (node ne null) {
-        if (isWithinLowerBound(node.key)) {
-          RB.deleteNode(tree, node)
-          node
-        } else {
-          null
-        }
-      } else {
+      if ((node ne null) && isWithinLowerBound(node.key))
+        pollNode(tree, node)
+      else
         null
-      }
     }
 
     // Helpers
