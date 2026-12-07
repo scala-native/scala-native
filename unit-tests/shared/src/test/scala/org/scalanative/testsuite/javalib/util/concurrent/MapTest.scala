@@ -28,7 +28,10 @@ abstract class MapTest extends JSR166Test {
   /** If o is a known Cloneable map, returns a clone; else null. */
   def cloneableClone[T](o: T): T = o match {
     case m: java.util.concurrent.ConcurrentSkipListMap[_, _] =>
-      m.clone().asInstanceOf[T]
+      val copy = m.clone()
+      assertNotSame(m, copy)
+      assertSame(m.getClass(), copy.getClass())
+      copy.asInstanceOf[T]
     case _ =>
       null.asInstanceOf[T]
   }
