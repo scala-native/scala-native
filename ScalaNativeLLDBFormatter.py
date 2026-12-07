@@ -3378,4 +3378,8 @@ def __lldb_init_module(debugger, internal_dict):
     install_step_filters(debugger)
     install_stop_hook(debugger)
     enable_continuation_threads(debugger)
-    debugger.HandleCommand('command script add -o -f %s.sn_command sn' % MODULE)
+    # `sn vthreads on` makes LLDB load this file again, and a command replaced
+    # while it runs is freed under it: LLDB 18 then ends with the program.
+    # The one there is looks its function up by name, so it runs the new one
+    if not debugger.GetCommandInterpreter().UserCommandExists('sn'):
+        debugger.HandleCommand('command script add -f %s.sn_command sn' % MODULE)
