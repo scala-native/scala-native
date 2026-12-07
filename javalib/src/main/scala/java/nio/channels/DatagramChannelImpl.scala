@@ -40,6 +40,10 @@ private[channels] final class DatagramChannelImpl private (
   // The interface set with IP_MULTICAST_IF, read back as given.
   @volatile private var multicastIf: NetworkInterface = null
 
+  // Reused by every receive (guarded by readLock) and send (writeLock).
+  private val received = new NetDatagram.Received(0, null)
+  private val targets = new NetDatagram.Targets()
+
   // Guarded by stateLock.
   private val memberships = new java.util.ArrayList[MembershipKeyImpl]()
 
@@ -218,7 +222,15 @@ private[channels] final class DatagramChannelImpl private (
     val pos = src.position()
     val rem = src.remaining()
     val n =
-      NetDatagram.send(nfd, src.address + pos, rem, to, family, isBlocking())
+      NetDatagram.send(
+        nfd,
+        src.address + pos,
+        rem,
+        to,
+        family,
+        isBlocking(),
+        targets
+      )
     if (n == NetDatagram.WouldBlock) 0
     else {
       src.position(pos + n.toInt)
@@ -232,13 +244,15 @@ private[channels] final class DatagramChannelImpl private (
     blockingOp(readLock) {
       ensureBound()
       val pos = dst.position()
-      val r = NetDatagram.receive(
+      val r = received
+      val got = NetDatagram.receive(
         nfd,
         dst.address + pos,
         dst.remaining(),
-        isBlocking()
+        isBlocking(),
+        r
       )
-      if (r == null) null
+      if (!got) null
       else {
         dst.position(pos + r.count)
         r.source
