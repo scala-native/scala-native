@@ -12,3 +12,6 @@
 # A crash stays a crash, even one that has the address the threads read to
 # reach a safepoint in the register it reads through
 > lldbCheck unrelated-fault
+
+# TEMPORARY
+> lldbVerdict

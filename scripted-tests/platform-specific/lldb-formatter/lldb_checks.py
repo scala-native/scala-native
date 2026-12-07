@@ -54,6 +54,7 @@ class Checks(object):
         context = lldb.SBExecutionContext(self.frame)
         progress('  $ ' + text)
         self.harness.debugger.GetCommandInterpreter().HandleCommand(text, context, result)
+        progress('    returned, %s' % ('succeeded' if result.Succeeded() else 'failed'))
         if not result.Succeeded():
             self.fail('`%s` failed: %s' % (text, result.GetError()))
             return None
@@ -112,6 +113,7 @@ class Checks(object):
 
     def fail(self, message):
         self.failures.append('%s: %s' % (self.name, message))
+        progress('  FAIL %s' % message)
         print('[lldb-check] FAIL %s: %s' % (self.name, message))
 
     def lookup(self, path):
@@ -692,6 +694,9 @@ def run_checks(debugger):
                for index in range(0, thread.GetStopReasonDataCount(), 2)]
         for name, check in [entry for breakpoint in hit
                             for entry in harness.checks.get(breakpoint, [])]:
+            if check.__name__ in os.environ.get('LLDB_CHECKS_SKIP', '').split(','):
+                progress('skipped %s' % check.__name__)
+                continue
             checks = Checks(name or 'unexpected', thread.GetFrameAtIndex(0), harness)
             progress('check %s: %s' % (name, check.__name__))
             try:
@@ -818,10 +823,12 @@ def __lldb_init_module(debugger, internal_dict):
             passed, failures = run_fault_checks(debugger)
         else:
             passed, failures = run_checks(debugger)
-    except Exception:
+    except BaseException:
+        # Also what is not an error, such as an exit: the checks did not end
         passed, failures = 0, ['exception:\n%s' % traceback.format_exc()]
-    print('[lldb-check] %d passed, %d failed' % (passed, len(failures)))
+    # First of all: LLDB may not get to show what is printed
     result = os.environ.get('LLDB_CHECKS_RESULT')
     if result:
         with open(result, 'w') as out:
             out.write('OK\n' if not failures else '\n'.join(failures) + '\n')
+    print('[lldb-check] %d passed, %d failed' % (passed, len(failures)))
