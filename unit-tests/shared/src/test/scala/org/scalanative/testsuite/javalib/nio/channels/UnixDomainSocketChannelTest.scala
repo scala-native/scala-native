@@ -13,6 +13,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -293,9 +294,14 @@ class UnixDomainSocketChannelTest {
       val buf = ByteBuffer.allocateDirect(1 << 20)
       while (true) { buf.clear(); a.write(buf) }
     })
-    Thread.sleep(SettleMillis)
+    Thread.sleep(SettleMillis * 3)
+    assertFalse(writer.done)
     a.close()
-    writer.assertFailedWith(classOf[AsynchronousCloseException])
+    // The JDK may finish the blocked write short and fail the next one.
+    writer.assertFailedWith(
+      if (Platform.executingInJVM) classOf[ClosedChannelException]
+      else classOf[AsynchronousCloseException]
+    )
   }
 
   @Test def interruptWakesBlockedUnixRead(): Unit = withUnixPair { (_, a) =>
