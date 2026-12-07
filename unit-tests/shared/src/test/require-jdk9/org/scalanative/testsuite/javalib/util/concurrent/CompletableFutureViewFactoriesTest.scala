@@ -8,10 +8,11 @@
 // From JSR-166 CVS CompletableFutureTest.java, revision 1.226.
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeUnit.{MILLISECONDS, SECONDS}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.concurrent.{
-  CompletableFuture, CompletionStage, Executor, ForkJoinPool, TimeoutException
+  CompletableFuture, CompletionException, CompletionStage, Executor,
+  ForkJoinPool, TimeoutException
 }
 
 import org.junit.Assert._
@@ -335,8 +336,12 @@ class CompletableFutureViewFactoriesTest
   }
 
   private final class TimingThreadExecutor extends Executor {
-    override def execute(r: Runnable): Unit =
+    val count = new AtomicInteger(0)
+
+    override def execute(r: Runnable): Unit = {
+      count.getAndIncrement()
       new Thread(TimingThreadExecutor.group, r).start()
+    }
   }
 
   private object TimingThreadExecutor {
@@ -469,6 +474,90 @@ class CompletableFutureViewFactoriesTest
     checkCompletedNormally(f, v)
     checkIncomplete(g)
     assertTrue(g.cancel(true))
+  }
+
+  /** Completion methods throw NullPointerException with null arguments
+   */
+  @Test def testTimeoutNullArguments(): Unit = {
+    val f = new CompletableFuture[Item]
+    val exec = new TimingThreadExecutor
+    assertEachThrows(
+      classOf[NullPointerException],
+      () => CompletableFuture.delayedExecutor(1L, SECONDS, null),
+      () => CompletableFuture.delayedExecutor(1L, null, exec),
+      () => CompletableFuture.delayedExecutor(1L, null),
+      () => f.orTimeout(1L, null),
+      () => f.completeOnTimeout(JSR166Test.fortytwo, 1L, null)
+    )
+    assertEquals(0, exec.count.get())
+  }
+
+  /** completeAsync completes with value of given supplier
+   */
+  @Test def testCompleteAsync(): Unit = {
+    for (v1 <- Array[Item](one, null)) {
+      val f = new CompletableFuture[Item]
+      f.completeAsync(() => v1)
+      f.join()
+      checkCompletedNormally(f, v1)
+    }
+  }
+
+  /** completeAsync completes exceptionally if given supplier throws
+   */
+  @Test def testCompleteAsync2(): Unit = {
+    val f = new CompletableFuture[Item]
+    val ex = new CFException
+    f.completeAsync(() => {
+      throw ex
+
+    })
+    try {
+      f.join()
+      shouldThrow()
+    } catch {
+      case success: CompletionException =>
+
+    }
+    checkCompletedWithWrappedException(f, ex)
+  }
+
+  /** completeAsync with given executor completes with value of given supplier
+   */
+  @Test def testCompleteAsync3(): Unit = {
+    for (v1 <- Array[Item](one, null)) {
+      val f = new CompletableFuture[Item]
+      val executor = new TimingThreadExecutor
+      f.completeAsync(() => v1, executor)
+      assertSame(v1, f.join())
+      checkCompletedNormally(f, v1)
+      assertEquals(1, executor.count.get())
+    }
+  }
+
+  /** completeAsync with given executor completes exceptionally if given
+   *  supplier throws
+   */
+  @Test def testCompleteAsync4(): Unit = {
+    val f = new CompletableFuture[Item]
+    val ex = new CFException
+    val executor = new TimingThreadExecutor
+    f.completeAsync(
+      () => {
+        throw ex
+
+      },
+      executor
+    )
+    try {
+      f.join()
+      shouldThrow()
+    } catch {
+      case success: CompletionException =>
+
+    }
+    checkCompletedWithWrappedException(f, ex)
+    assertEquals(1, executor.count.get())
   }
 
 }

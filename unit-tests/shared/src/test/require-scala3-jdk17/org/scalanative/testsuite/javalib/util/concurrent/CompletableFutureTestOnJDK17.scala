@@ -13,7 +13,6 @@ package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util
 import java.util.concurrent.CompletableFuture.{completedFuture, failedFuture}
-import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.concurrent.{
   Callable, CancellationException, CompletableFuture, CompletionException, CompletionStage, ExecutionException,
@@ -340,91 +339,6 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
         checkCompletedExceptionally(f, ex0)
       }
     }
-  }
-
-  /** Completion methods throw NullPointerException with null arguments
-   */
-  @Test def testNPE_Jdk17(): Unit = {
-    val f = new CompletableFuture[Item]
-    val g = new CompletableFuture[Item]
-    val nullFuture = null.asInstanceOf[CompletableFuture[Item]]
-    val exec = new ThreadExecutor
-    assertEachThrows(
-      classOf[NullPointerException],
-      () => CompletableFuture.delayedExecutor(1L, SECONDS, null),
-      () => CompletableFuture.delayedExecutor(1L, null, exec),
-      () => CompletableFuture.delayedExecutor(1L, null),
-      () => f.orTimeout(1L, null),
-      () => f.completeOnTimeout(fortytwo, 1L, null)
-    )
-    assertEquals(0, exec.count.get())
-  }
-
-  /** completeAsync completes with value of given supplier
-   */
-  @Test def testCompleteAsync(): Unit = {
-    for (v1 <- Array[Item](one, null)) {
-      val f = new CompletableFuture[Item]
-      f.completeAsync(() => v1)
-      f.join()
-      checkCompletedNormally(f, v1)
-    }
-  }
-
-  /** completeAsync completes exceptionally if given supplier throws
-   */
-  @Test def testCompleteAsync2(): Unit = {
-    val f = new CompletableFuture[Item]
-    val ex = new CFException
-    f.completeAsync(() => {
-      throw ex
-
-    })
-    try {
-      f.join()
-      shouldThrow()
-    } catch {
-      case success: CompletionException =>
-
-    }
-    checkCompletedWithWrappedException(f, ex)
-  }
-
-  /** completeAsync with given executor completes with value of given supplier
-   */
-  @Test def testCompleteAsync3(): Unit = {
-    for (v1 <- Array[Item](one, null)) {
-      val f = new CompletableFuture[Item]
-      val executor = new ThreadExecutor
-      f.completeAsync(() => v1, executor)
-      assertSame(v1, f.join())
-      checkCompletedNormally(f, v1)
-      assertEquals(1, executor.count.get())
-    }
-  }
-
-  /** completeAsync with given executor completes exceptionally if given supplier throws
-   */
-  @Test def testCompleteAsync4(): Unit = {
-    val f = new CompletableFuture[Item]
-    val ex = new CFException
-    val executor = new ThreadExecutor
-    f.completeAsync(
-      () => {
-        throw ex
-
-      },
-      executor
-    )
-    try {
-      f.join()
-      shouldThrow()
-    } catch {
-      case success: CompletionException =>
-
-    }
-    checkCompletedWithWrappedException(f, ex)
-    assertEquals(1, executor.count.get())
   }
 
   /** CompletableFuture is an additive monad - sort of.
