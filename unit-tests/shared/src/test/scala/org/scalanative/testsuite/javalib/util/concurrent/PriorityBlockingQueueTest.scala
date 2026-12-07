@@ -357,8 +357,8 @@ class PriorityBlockingQueueTest extends JSR166Test {
     val q = new PriorityBlockingQueue[Integer](2)
     val t: Thread = newStartedThread(new CheckedRunnable() {
       override def realRun(): Unit = {
-        q.put(Integer.valueOf(0))
-        q.put(Integer.valueOf(0))
+        q.put(Integer.valueOf(1))
+        q.put(Integer.valueOf(2))
         assertTrue(q.offer(Integer.valueOf(0), SHORT_DELAY_MS, MILLISECONDS))
         assertTrue(q.offer(Integer.valueOf(0), LONG_DELAY_MS, MILLISECONDS))
       }
