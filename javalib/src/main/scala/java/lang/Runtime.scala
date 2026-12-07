@@ -4,6 +4,8 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.{Comparator, Set => juSet}
 
+import scala.annotation.tailrec
+
 import scala.scalanative.libc.{signal, stdlib}
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.unistd._
@@ -23,8 +25,22 @@ class Runtime private () {
 
   // New signals must also be blocked during GC, see `signalsBlockedDuringGC`
   private def setupSignalHandlers(): Unit = {
-    installSignalHandler(signal.SIGINT)
-    installSignalHandler(signal.SIGTERM)
+    // On Windows handlers run on a new thread, which a single-threaded
+    // executable cannot adopt
+    if (!LinktimeInfo.isWindows || LinktimeInfo.isMultithreadingEnabled) {
+      installSignalHandler(signal.SIGINT)
+      installSignalHandler(signal.SIGTERM)
+      if (LinktimeInfo.isWindows) {
+        installSignalHandler(SIGBREAK)
+        setupConsoleCtrlHandler
+      }
+    }
+  }
+
+  // Registered after the CRT handler of SIGINT and SIGBREAK, runs before it
+  private lazy val setupConsoleCtrlHandler = {
+    import scala.scalanative.windows.ConsoleApi._
+    SetConsoleCtrlHandler(consoleCtrlHandler, add = true)
   }
 
   // Only replaces SIG_DFL, keeps handlers and SIG_IGN set by the application
@@ -246,6 +262,31 @@ object Runtime extends Runtime() {
 
   private val signalShutdownStarted = new AtomicBoolean(false)
 
+  private final val SIGBREAK = 21
+
+  private lazy val consoleCtrlHandler
+      : scala.scalanative.windows.ConsoleApi.HandlerRoutine =
+    (event: UInt) => handleConsoleCtrl(event)
+
+  private def handleConsoleCtrl(event: UInt): CInt = {
+    import scala.scalanative.windows.ConsoleApiExt._
+    // Later events would reach the CRT or default handler and end the process
+    if (signalShutdownStarted.get() || getRuntime().shutdownStarted)
+      awaitExit()
+    if (event == CTRL_CLOSE_EVENT || event == CTRL_LOGOFF_EVENT ||
+        event == CTRL_SHUTDOWN_EVENT) {
+      // The process is killed as soon as the handler returns, handleSignal exits
+      handleSignal(signal.SIGTERM)
+      1
+    } else 0
+  }
+
+  @tailrec private def awaitExit(): Nothing = {
+    try Thread.sleep(scala.Long.MaxValue)
+    catch { case _: InterruptedException => () }
+    awaitExit()
+  }
+
   private def handleSignal(sig: CInt): Unit = {
     Proxy.disableGracefullShutdown()
     def runHooksAndExit(): Unit =
@@ -253,7 +294,10 @@ object Runtime extends Runtime() {
       finally exit(128 + sig)
 
     // On Windows the handler runs on its own thread, it never interrupts a park
-    if (!LinktimeInfo.isMultithreadingEnabled || LinktimeInfo.isWindows)
+    if (LinktimeInfo.isWindows) {
+      if (signalShutdownStarted.compareAndSet(false, true)) runHooksAndExit()
+      else awaitExit()
+    } else if (!LinktimeInfo.isMultithreadingEnabled)
       runHooksAndExit()
     // Hooks are already run by exit, possibly by the interrupted thread
     else if (!getRuntime().shutdownStarted || signalShutdownStarted.get()) {
