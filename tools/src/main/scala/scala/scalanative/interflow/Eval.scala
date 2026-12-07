@@ -15,14 +15,14 @@ private[interflow] trait Eval { self: Interflow =>
 
   def run(
       insts: Array[nir.Inst],
-      offsets: Map[nir.Local, Int],
+      offsets: mutable.LongMap[Int],
       from: nir.Local,
       debugInfo: DebugInfo,
       scopeMapping: nir.ScopeId => nir.ScopeId
   )(implicit state: State): nir.Inst.Cf = {
     import state.{materialize, delay}
 
-    var pc = offsets(from)
+    var pc = offsets(from.id)
 
     if (preserveDebugInfo && pc == 0) {
       val nir.Inst.Label(_, params) = insts.head: @unchecked

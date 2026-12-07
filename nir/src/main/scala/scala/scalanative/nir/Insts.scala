@@ -8,11 +8,15 @@ sealed abstract class Inst extends Positioned {
 object Inst {
   final case class Label(id: Local, params: Seq[Val.Local])(implicit
       val pos: SourcePosition
-  ) extends Inst
+  ) extends Inst {
+    override def hashCode: Int = LocalHash(id, params)
+  }
   final case class Let(id: Local, op: Op, unwind: Next)(implicit
       val pos: SourcePosition,
       val scopeId: ScopeId
-  ) extends Inst
+  ) extends Inst {
+    override def hashCode: Int = LocalHash(id, op, unwind)
+  }
   object Let {
     def apply(op: Op, unwind: Next)(implicit
         fresh: Fresh,

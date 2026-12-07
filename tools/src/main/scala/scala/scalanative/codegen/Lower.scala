@@ -2,7 +2,6 @@
 package scala.scalanative
 package codegen
 
-import scala.annotation.tailrec
 import scala.collection.mutable
 
 import scalanative.interflow.Interflow.LLVMIntrinsics
@@ -69,15 +68,28 @@ private[scalanative] object Lower {
       def checkedIn(block: Block) = blockInfo.get(block).exists(_.nullGuardedVals.contains(v))
       def uncheckedOnEntry(block: Block) =
         block.isEntry || block.inEdges.isEmpty || block.inEdges.exists(_.next.isInstanceOf[nir.Next.Unwind])
-      // Walks back through the blocks that do not check `v`, looking for one entered unchecked
-      @tailrec def guarded(todo: List[Block], visited: Set[nir.Local]): Boolean = todo match {
-        case Nil                                   => true
-        case block :: _ if uncheckedOnEntry(block) => false
-        case block :: rest                         =>
-          val preds = block.pred.filterNot(pred => visited(pred.id) || checkedIn(pred)).toList
-          guarded(preds ::: rest, visited ++ preds.map(_.id))
+      // Walks back through the blocks that do not check `v`, looking for one entered unchecked.
+      // The visited set is keyed by the raw block id: a Set[nir.Local] boxes every Local, and
+      // this runs for nearly every pointer-dereferencing instruction of the program.
+      def guarded(): Boolean = {
+        val visited = mutable.LongMap.empty[Unit]
+        visited.update(currentBlock.id.id, ())
+        var todo: List[Block] = currentBlock :: Nil
+        while (todo.nonEmpty) {
+          val block = todo.head
+          todo = todo.tail
+          if (uncheckedOnEntry(block)) return false
+          block.inEdges.foreach { edge =>
+            val pred = edge.from
+            if (!visited.contains(pred.id.id) && !checkedIn(pred)) {
+              visited.update(pred.id.id, ())
+              todo = pred :: todo
+            }
+          }
+        }
+        true
       }
-      checkedIn(currentBlock) || guarded(List(currentBlock), Set(currentBlock.id))
+      checkedIn(currentBlock) || (!uncheckedOnEntry(currentBlock) && guarded())
     }
 
     private def currentDefnRetType = {
@@ -259,12 +271,19 @@ private[scalanative] object Lower {
       }
 
       val nir.Inst.Label(firstLabel, _) = insts.head: @unchecked
-      currentBlock = currentDefnGraph.get.find(firstLabel)
-      val labelPositions = insts
-        .collect { case nir.Inst.Label(id, _) => id }
-        .zipWithIndex
-        .toMap
-      var currentBlockPosition = labelPositions(firstLabel)
+      currentBlock = currentDefnGraph.get.block(firstLabel)
+      // Keyed by the raw Local id: a Map[nir.Local, Int] boxes every label.
+      val labelPositions = mutable.LongMap.empty[Int]
+      locally {
+        var position = 0
+        insts.foreach {
+          case nir.Inst.Label(id, _) =>
+            labelPositions.update(id.id, position)
+            position += 1
+          case _ => ()
+        }
+      }
+      var currentBlockPosition = labelPositions(firstLabel.id)
 
       genThisValueNullGuardIfUsed(
         currentDefn.get,
@@ -319,16 +338,16 @@ private[scalanative] object Lower {
           implicit val pos: nir.SourcePosition = inst.pos
           // Generate GC yield points before backward jumps, e.g. in loops
           next match {
-            case nir.Next.Label(target, _) if labelPositions(target) <= currentBlockPosition =>
+            case nir.Next.Label(target, _) if labelPositions(target.id) <= currentBlockPosition =>
               genGCYieldpoint(buf)
             case _ => ()
           }
           buf += nir.Inst.Jump(genNext(buf, next))
 
         case inst @ nir.Inst.Label(id, params) =>
-          currentBlockPosition = labelPositions(id)
-          currentBlock = currentDefnGraph.get.find
-            .get(id)
+          currentBlockPosition = labelPositions(id.id)
+          currentBlock = currentDefnGraph.get
+            .blockOption(id)
             .getOrElse {
               // Block is not reachable, it's not a part of control flow graph
               val instIdx = insts.indexOf(inst)

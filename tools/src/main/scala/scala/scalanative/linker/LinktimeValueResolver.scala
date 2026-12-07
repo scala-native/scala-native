@@ -259,7 +259,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
           }
 
         case nir.Inst.Jump(next) =>
-          val nextBlock = cf.find(next.id)
+          val nextBlock = cf.block(next.id)
           next match {
             case nir.Next.Label(_, values) =>
               locals ++= nextBlock.params.zip(values).toMap
@@ -271,7 +271,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
           interpretBlock(nextBlock)
 
         case nir.Inst.Label(next, params) =>
-          val insts = cf.find(next).insts
+          val insts = cf.block(next).insts
           assert(insts.size == 1)
           interpret(insts.head)
 
