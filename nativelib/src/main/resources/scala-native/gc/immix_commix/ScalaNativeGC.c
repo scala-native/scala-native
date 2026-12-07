@@ -136,12 +136,12 @@ typedef struct {
 
 extern void scalanative_StackOverflowGuards_close(void);
 #ifdef _WIN32
-// Also runs when the routine ends with ExitThread, which skips the code after
-// the call in ProxyThreadStartRoutine.
 static INIT_ONCE proxyThreadKeyOnce = INIT_ONCE_STATIC_INIT;
 static DWORD proxyThreadKey = FLS_OUT_OF_INDEXES;
 typedef BOOLEAN(NTAPI *ShutdownInProgressFn)(void);
 static ShutdownInProgressFn shutdownInProgress;
+// Also runs when the routine ends with ExitThread, which skips the code after
+// the call in ProxyThreadStartRoutine.
 static void CALLBACK ProxyThreadCleanup(void *mutator) {
     // Other threads may be gone holding the mutators lock.
     if (mutator == NULL || (shutdownInProgress != NULL && shutdownInProgress()))

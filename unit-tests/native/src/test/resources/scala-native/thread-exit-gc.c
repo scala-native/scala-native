@@ -8,15 +8,10 @@ extern HANDLE scalanative_GC_CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T,
 extern void scalanative_GC_collect(void);
 extern void scalanative_GC_set_mutator_thread_state(int state);
 
-static DWORD WINAPI exitWithoutReturning(void *unused) {
-    (void)unused;
-    ExitThread(0);
-}
-
-// As from a blocking extern call: its stack would be scanned once released.
-static DWORD WINAPI exitWhileUnmanaged(void *unused) {
-    (void)unused;
-    scalanative_GC_set_mutator_thread_state(1);
+static DWORD WINAPI exitWithoutReturning(void *unmanaged) {
+    // As from a blocking extern call: its stack would be scanned once released.
+    if (unmanaged != NULL)
+        scalanative_GC_set_mutator_thread_state(1);
     ExitThread(0);
 }
 
@@ -26,9 +21,9 @@ static DWORD WINAPI collect(void *unused) {
     return 0;
 }
 
-static int runAndWait(LPTHREAD_START_ROUTINE routine, DWORD timeoutMs) {
-    HANDLE thread =
-        scalanative_GC_CreateThread(NULL, 0, routine, NULL, 0, NULL);
+static int runAndWait(LPTHREAD_START_ROUTINE routine, void *arg,
+                      DWORD timeoutMs) {
+    HANDLE thread = scalanative_GC_CreateThread(NULL, 0, routine, arg, 0, NULL);
     if (thread == NULL)
         return (int)GetLastError();
     DWORD result = WaitForSingleObject(thread, timeoutMs);
@@ -39,13 +34,13 @@ static int runAndWait(LPTHREAD_START_ROUTINE routine, DWORD timeoutMs) {
 // -1 when the collection did not finish in time.
 int scalanative_test_collect_after_exit_thread(int threads) {
     for (int i = 0; i < threads; i++) {
-        int result = runAndWait(
-            i % 2 == 0 ? exitWithoutReturning : exitWhileUnmanaged, INFINITE);
+        int result = runAndWait(exitWithoutReturning, (void *)(intptr_t)(i % 2),
+                                INFINITE);
         if (result != 0)
             return result;
     }
     // A collection waiting for a dead mutator never finishes.
-    return runAndWait(collect, 30000);
+    return runAndWait(collect, NULL, 30000);
 }
 #else
 int scalanative_test_collect_after_exit_thread(int threads) {

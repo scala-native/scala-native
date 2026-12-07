@@ -63,10 +63,11 @@ static void armLastResortGuard(void *sp) {
 
 static void disarmLastResortGuard() {
     DWORD previous;
-    if (lastResortGuard != NULL)
+    if (lastResortGuard != NULL) {
         VirtualProtect(lastResortGuard, resolvePageSize(), PAGE_READWRITE,
                        &previous);
-    lastResortGuard = NULL;
+        lastResortGuard = NULL;
+    }
 }
 
 // Little stack is left: no stdio.
@@ -77,7 +78,9 @@ static void writeStderr(const char *msg) {
 }
 
 static LONG WINAPI stackOverflowHandler(PEXCEPTION_POINTERS ex) {
-    if (ex->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW)
+    // Threads of a host process using a library are not ours to handle.
+    if (ex->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW ||
+        currentThreadInfo.stackGuardPage == NULL)
         return EXCEPTION_CONTINUE_SEARCH;
     if (currentThreadInfo.pendingStackOverflowException) {
         writeStderr(SN_ERROR_PREFIX " Unrecoverable StackOverflow in ");
@@ -97,11 +100,9 @@ static LONG WINAPI stackOverflowHandler(PEXCEPTION_POINTERS ex) {
      * lets the faulting access succeed; StackOverflowGuards_check throws
      * on the next polled method entry with a normal call stack. */
     setPendingStackOverflow(true);
-#if defined(_M_X64) || defined(__x86_64__)
-    armLastResortGuard((void *)ex->ContextRecord->Rsp);
-#elif defined(_M_ARM64) || defined(__aarch64__)
-    armLastResortGuard((void *)ex->ContextRecord->Sp);
-#endif
+    // Runs on the overflowing stack, below the faulting frame.
+    int sp;
+    armLastResortGuard(&sp);
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
