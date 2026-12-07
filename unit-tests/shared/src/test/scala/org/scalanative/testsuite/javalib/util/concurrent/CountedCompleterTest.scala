@@ -383,11 +383,19 @@ class CountedCompleterTest extends JSR166Test {
   /** getCompleter returns parent or null if at root
    */
   @Test def testGetCompleter(): Unit = {
-    val a = new NoopCC
+    // Exercise the protected constructors rather than NoopCC's default arguments.
+    class Root extends CountedCompleter[Any]() {
+      override def compute(): Unit = ()
+    }
+    class Child(parent: CountedCompleter[Any])
+        extends CountedCompleter[Any](parent) {
+      override def compute(): Unit = ()
+    }
+    val a = new Root
     assertNull(a.getCompleter)
-    val b = new NoopCC(a)
+    val b = new Child(a)
     assertSame(a, b.getCompleter)
-    val c = new NoopCC(b)
+    val c = new Child(b)
     assertSame(b, c.getCompleter)
   }
 
