@@ -40,7 +40,7 @@ public:
   static int stepWithDwarf(A &addressSpace,
                            typename R::link_hardened_reg_arg_t pc,
                            pint_t fdeStart, R &registers, bool &isSignalFrame,
-                           bool stage2);
+                           bool stage2, bool cacheable = false);
 
 private:
 
@@ -228,6 +228,10 @@ bool DwarfInstructions<A, R>::cacheRules(const CIE_Info &cieInfo,
   if (raSign.location != CFI_Parser<A>::kRegisterUnused || raSign.value != 0)
     return false;
 #endif
+  // The restore loop of stepWithDwarf only looks at columns up to the last
+  // register, and leaves the return address 0 for a column past it.
+  if ((int)cieInfo.returnAddressRegister > R::lastDwarfRegNum())
+    return false;
   memset(&rules, 0, sizeof(rules));
   rules.cfaRegister = (uint8_t)prolog.cfaRegister;
   rules.cfaRegisterOffset = prolog.cfaRegisterOffset;
@@ -294,9 +298,10 @@ int DwarfInstructions<A, R>::stepWithCachedRules(A &addressSpace,
 template <typename A, typename R>
 int DwarfInstructions<A, R>::stepWithDwarf(
     A &addressSpace, typename R::link_hardened_reg_arg_t pc, pint_t fdeStart,
-    R &registers, bool &isSignalFrame, bool stage2) {
+    R &registers, bool &isSignalFrame, bool stage2, bool cacheable) {
+  (void)cacheable;
 #if defined(_LIBUNWIND_FRAME_CACHE)
-  {
+  if (cacheable) {
     CachedRules rules;
     if (frameRulesCache.lookup((uintptr_t)pc, fdeStart, rules))
       return stepWithCachedRules(addressSpace, rules, registers,
@@ -311,7 +316,7 @@ int DwarfInstructions<A, R>::stepWithDwarf(
     if (CFI_Parser<A>::template parseFDEInstructions<R>(
             addressSpace, fdeInfo, cieInfo, pc, R::getArch(), &prolog)) {
 #if defined(_LIBUNWIND_FRAME_CACHE)
-      if (inOwnImage((uintptr_t)pc)) {
+      if (cacheable && inOwnImage((uintptr_t)pc)) {
         CachedRules rules;
         if (cacheRules(cieInfo, prolog, rules))
           frameRulesCache.store((uintptr_t)pc, fdeStart, rules);

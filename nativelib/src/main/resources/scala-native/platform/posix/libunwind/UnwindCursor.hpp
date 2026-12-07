@@ -1087,9 +1087,16 @@ private:
 #else
     typename R::link_reg_t pc = this->getReg(UNW_REG_IP);
 #endif
+#if defined(_LIBUNWIND_FRAME_CACHE)
+    // Only rules from our own image's unwind sections are cached, not those
+    // of FDEs in the dynamic registry, which can be deregistered.
+    bool cacheable = isOwnImageBase((uintptr_t)_info.extra);
+#else
+    bool cacheable = false;
+#endif
     return DwarfInstructions<A, R>::stepWithDwarf(
         _addressSpace, pc, (pint_t)_info.unwind_info, _registers,
-        _isSignalFrame, stage2);
+        _isSignalFrame, stage2, cacheable);
   }
 #endif
 

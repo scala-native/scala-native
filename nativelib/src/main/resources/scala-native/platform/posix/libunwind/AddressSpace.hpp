@@ -550,6 +550,15 @@ static inline bool inOwnImage(uintptr_t pc) {
          pc >= ownImage.sects.dso_base && pc < ownImage.end;
 }
 
+// True when dsoBase is our own image's, the base the unwind info of a frame
+// found in its unwind sections records. Frames found through the dynamic FDE
+// registry record 0.
+static inline bool isOwnImageBase(uintptr_t dsoBase) {
+  return __atomic_load_n(&ownImage.state, __ATOMIC_ACQUIRE) ==
+             OwnImage::Found &&
+         dsoBase == ownImage.sects.dso_base;
+}
+
 #if (defined(__aarch64__) || defined(__x86_64__)) &&                          \
     !defined(_LIBUNWIND_TARGET_AARCH64_AUTHENTICATED_UNWINDING)
 #define _LIBUNWIND_FRAME_CACHE 1
@@ -575,11 +584,14 @@ public:
     if (__atomic_load_n(&e.key, __ATOMIC_RELAXED) != key ||
         __atomic_load_n(&e.tag, __ATOMIC_RELAXED) != tag)
       return false;
-    uintptr_t *dst = reinterpret_cast<uintptr_t *>(&out);
+    uintptr_t words[kWords];
     for (size_t i = 0; i < kWords; ++i)
-      dst[i] = __atomic_load_n(&e.value[i], __ATOMIC_RELAXED);
+      words[i] = __atomic_load_n(&e.value[i], __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    return __atomic_load_n(&e.seq, __ATOMIC_RELAXED) == seq;
+    if (__atomic_load_n(&e.seq, __ATOMIC_RELAXED) != seq)
+      return false;
+    memcpy(&out, words, sizeof(T));
+    return true;
   }
 
   void store(uintptr_t key, uintptr_t tag, const T &value) {
@@ -592,9 +604,10 @@ public:
     __atomic_thread_fence(__ATOMIC_RELEASE);
     __atomic_store_n(&e.key, key, __ATOMIC_RELAXED);
     __atomic_store_n(&e.tag, tag, __ATOMIC_RELAXED);
-    const uintptr_t *src = reinterpret_cast<const uintptr_t *>(&value);
+    uintptr_t words[kWords];
+    memcpy(words, &value, sizeof(T));
     for (size_t i = 0; i < kWords; ++i)
-      __atomic_store_n(&e.value[i], src[i], __ATOMIC_RELAXED);
+      __atomic_store_n(&e.value[i], words[i], __ATOMIC_RELAXED);
     __atomic_store_n(&e.seq, seq + 2, __ATOMIC_RELEASE);
   }
 
