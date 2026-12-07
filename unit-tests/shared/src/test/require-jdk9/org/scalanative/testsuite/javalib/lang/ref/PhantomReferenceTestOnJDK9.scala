@@ -95,11 +95,8 @@ object PhantomReferenceTestOnJDK9 {
   ): List[PhantomReference[AnyRef]] =
     List.fill(count)(new PhantomReference[AnyRef](new Object, queue))
 
-  /* Overwrites stale stack slots that could keep referents alive, shallow
-   * enough for the larger frames of debug builds
-   */
-  @noinline def clobberStack(n: Int = 1000): Int =
-    if (n > 0) clobberStack(n - 1) + 1 else 0
+  // Overwrites stale stack slots that could keep referents alive
+  def clobberStack(): Unit = Platform.clobberStack()
 
   // Allocates some garbage and collects
   def collect(): Unit = {

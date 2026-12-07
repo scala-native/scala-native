@@ -108,4 +108,6 @@ object Platform {
       Locale.setDefault(Locale.Category.DISPLAY, savedDisplay)
     }
   }
+
+  def clobberStack(): Unit = ()
 }
