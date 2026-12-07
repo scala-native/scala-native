@@ -31,6 +31,10 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
 
   private final class Waiter(val thread: Thread) {
     @volatile private var outcome = Waiter.Pending
+    // Set under `lock` when queued on a persistent entry, read by the parked
+    // thread: once resolved, such a waiter is already detached (every
+    // resolution takes the waiter first) and the entry stays as it is.
+    var inPersistentEntry = false
 
     def isPending: Boolean = outcome == Waiter.Pending
     def isReady: Boolean = outcome == Waiter.Ready
@@ -105,7 +109,9 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   private var entries = new Array[Entry](256)
   private var nextArm = 0
   private var queue: EventQueue = _
-  private var retired: List[Waiter] = Nil // resolved by `retire`, to unpark
+  // Resolved by `retire`, to unpark. Written under `lock`; volatile for the
+  // lock-free emptiness check in `unparkRetired`.
+  @volatile private var retired: List[Waiter] = Nil
 
   /** The current queue, or null before the first park; for tests. */
   private[scalanative] def currentQueue: EventQueue = locked(queue)
@@ -234,8 +240,13 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
         // Checked after enqueue: a canceller's wakeup(fd) that ran before the
         // enqueue had already set the flag.
         try awaitCompletion(waiter, timed, deadline, cancel)
-        // Another waiter's unpark failing is not this park's outcome.
-        finally unparkQuietly(locked(dequeue(fd, waiter)))
+        finally {
+          // A resolved waiter of a persistent entry was detached by whoever
+          // resolved it, and nothing else changes: skip the lock.
+          if (waiter.isPending || !waiter.inPersistentEntry)
+            // Another waiter's unpark failing is not this park's outcome.
+            unparkQuietly(locked(dequeue(fd, waiter)))
+        }
         waiter.isReady
       }
     }
@@ -313,10 +324,11 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   }
 
   /** Unparks what [[retire]] resolved, each on its own. Not under `lock`. */
-  private def unparkRetired(): Unit = {
-    val ws = locked { val ws = retired; retired = Nil; ws }
-    ws.foreach(unparkQuietly)
-  }
+  private def unparkRetired(): Unit =
+    if (retired.nonEmpty) {
+      val ws = locked { val ws = retired; retired = Nil; ws }
+      ws.foreach(unparkQuietly)
+    }
 
   /** Unparks `w` for a caller whose own outcome must not change: a failure (a
    *  scheduler rejecting the task) cannot be acted on here.
@@ -364,7 +376,11 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       }
       if (e.persistent) {
         if (e.takeReady(events)) AlreadyReady
-        else { e.add(waiter, events); Enqueued }
+        else {
+          e.add(waiter, events)
+          waiter.inPersistentEntry = true
+          Enqueued
+        }
       } else {
         e.add(waiter, events)
         arm(fd, e, e.interest, OneShot)
@@ -491,49 +507,75 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
             catch { case _: InterruptedException => () }
             0
         }
-      for (i <- 0 until n) {
-        try dispatch(events.token(i), events.flags(i))
-        catch { case _: Throwable => () }
-      }
+      if (n > 0) dispatchBatch(events, n)
     }
     try locked(retire(q))
     finally unparkRetired()
   }
 
-  /** Resolves the waiters an event is for; unparks outside the lock. */
-  private def dispatch(token: Long, flags: Int): Unit = {
+  // Waiters resolved by one batch, unparked after the lock is released. Only
+  // the poller thread touches it.
+  private var woken = new Array[Waiter](2 * 256)
+
+  /** Resolves the waiters of `n` events under one acquisition of `lock`, then
+   *  unparks them in event order, each on its own: carriers park and unpark
+   *  under the same lock, and a poller that queued for it per event fell
+   *  behind them.
+   */
+  private def dispatchBatch(events: EventQueue.Events, n: Int): Unit = {
+    if (woken.length < 2 * n) woken = new Array[Waiter](2 * n)
+    var count = 0
+    lock.lock()
+    try {
+      var i = 0
+      while (i < n) {
+        try count = resolveEvent(events.token(i), events.flags(i), count)
+        catch { case _: Throwable => () }
+        i += 1
+      }
+    } finally lock.unlock()
+    var i = 0
+    while (i < count) {
+      unparkQuietly(woken(i))
+      woken(i) = null
+      i += 1
+    }
+  }
+
+  /** Detaches and resolves the waiters an event is for, appends them to
+   *  `woken` from `count`, and returns the new count. Under `lock`.
+   */
+  private def resolveEvent(token: Long, flags: Int, count: Int): Int = {
     val fd = token.toInt
     val arm = (token >>> 32).toInt
     val failed = flags.hasAny(Error | HangUp)
     var reader: Waiter = null
     var writer: Waiter = null
-    lock.lock()
-    try {
-      val e = entry(fd)
-      if (e != null && e.arm == arm && e.persistent) {
-        // An edge nobody waits for is kept for the next park.
-        if (failed || flags.hasAny(Readable)) {
-          reader = e.takeReader()
-          if (reader == null) e.readyRead = true
-        }
-        if (failed || flags.hasAny(Writable)) {
-          writer = e.takeWriter()
-          if (writer == null) e.readyWrite = true
-        }
-        resolved(reader, ready = true)
-        resolved(writer, ready = true)
-      } else if (e != null && e.arm == arm) {
-        if (failed || flags.hasAny(Readable)) reader = e.takeReader()
-        if (failed || flags.hasAny(Writable)) writer = e.takeWriter()
-        // One-shot: re-arm for a waiter still pending; if that fails, wake it.
-        if (!e.isEmpty && !rearm(fd, e)) {
-          if (reader == null) reader = e.takeReader()
-          if (writer == null) writer = e.takeWriter()
-        }
-        resolved(reader, ready = true)
-        resolved(writer, ready = true)
+    val e = entry(fd)
+    if (e != null && e.arm == arm && e.persistent) {
+      // An edge nobody waits for is kept for the next park.
+      if (failed || flags.hasAny(Readable)) {
+        reader = e.takeReader()
+        if (reader == null) e.readyRead = true
       }
-    } finally lock.unlock()
-    unparkAll(reader, writer)
+      if (failed || flags.hasAny(Writable)) {
+        writer = e.takeWriter()
+        if (writer == null) e.readyWrite = true
+      }
+    } else if (e != null && e.arm == arm) {
+      if (failed || flags.hasAny(Readable)) reader = e.takeReader()
+      if (failed || flags.hasAny(Writable)) writer = e.takeWriter()
+      // One-shot: re-arm for a waiter still pending; if that fails, wake it.
+      if (!e.isEmpty && !rearm(fd, e)) {
+        if (reader == null) reader = e.takeReader()
+        if (writer == null) writer = e.takeWriter()
+      }
+    }
+    var c = count
+    if (reader != null) { woken(c) = resolved(reader, ready = true); c += 1 }
+    if (writer != null && (writer ne reader)) {
+      woken(c) = resolved(writer, ready = true); c += 1
+    }
+    c
   }
 }
