@@ -139,13 +139,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
        */
       if (readerInCall || writerInCall) {
         if (stream) socket.shutdown(fd, socket.SHUT_RDWR)
-        else {
-          // dup2 clears FD_CLOEXEC; the fd is closed soon, at the last lease.
-          if (unistd.dup2(placeholderFd, fd) >= 0)
-            fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
-          if (readerInCall) NetFdWake.wake(readerThread)
-          if (writerInCall) NetFdWake.wake(writerThread)
-        }
+        else endCallsBySignal()
       }
     } finally lock.unlock()
   }
@@ -216,13 +210,27 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       if (closing) throw new AsynchronousCloseException()
       if (events == IOPoller.Read) {
         readerInCall = true
-        if (!stream) readerThread = pthread_self()
+        if (!stream) readerThread = currentThread()
       } else {
         writerInCall = true
-        if (!stream) writerThread = pthread_self()
+        if (!stream) writerThread = currentThread()
       }
     } finally lock.unlock()
   }
+
+  // Under `lock`. Never on Windows, where blocking mode stays off.
+  private def endCallsBySignal(): Unit = if (!isWindows) {
+    // dup2 clears FD_CLOEXEC; the fd is closed soon, at the last lease.
+    if (unistd.dup2(placeholderFd, fd) >= 0)
+      fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+    if (readerInCall) NetFdWake.wake(readerThread)
+    if (writerInCall) NetFdWake.wake(writerThread)
+  }
+
+  // Link-time guard: posixlib's pthread links a library Windows lacks.
+  private def currentThread(): pthread_t =
+    if (isWindows) readerThread // unused: blocking mode is off on Windows
+    else pthread_self()
 
   def endDirect(events: Int): Unit = {
     lock.lock()
