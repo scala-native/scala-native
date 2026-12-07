@@ -17,7 +17,7 @@ import org.scalanative.testsuite.javalib.util.concurrent.Item
 class TreeSubMapTest {
   import Item.{valueOf => item}
 
-  @Test def testHeadMapContents(): Unit = {
+  private def ascendingBacking(): TreeMap[Item, String] = {
     val (one, two, three, four, five) =
       (item(1), item(2), item(3), item(4), item(5))
     val zero = item(0)
@@ -34,6 +34,15 @@ class TreeSubMapTest {
     assertFalse(backing.isEmpty())
     assertEquals(7, backing.size())
 
+    backing
+  }
+
+  @Test def testHeadMapContents(): Unit = {
+    val (one, two, three, four, five) =
+      (item(1), item(2), item(3), item(4), item(5))
+    val zero = item(0)
+    val seven = item(7)
+    val backing = ascendingBacking()
     val map = backing.subMap(one, true, seven, false)
     checkHeadMapContents(map, one, two, three, four, five)
 
@@ -43,7 +52,7 @@ class TreeSubMapTest {
     assertEquals("F", backing.get(seven))
   }
 
-  @Test def testDescendingHeadMapContents(): Unit = {
+  private def descendingBacking(): TreeMap[Item, String] = {
     val (minusOne, minusTwo, minusThree, minusFour, minusFive) =
       (item(-1), item(-2), item(-3), item(-4), item(-5))
     val backing = new TreeMap[Item, String]()
@@ -56,6 +65,13 @@ class TreeSubMapTest {
     assertFalse(backing.isEmpty())
     assertEquals(5, backing.size())
 
+    backing
+  }
+
+  @Test def testDescendingHeadMapContents(): Unit = {
+    val (minusOne, minusTwo, minusThree, minusFour, minusFive) =
+      (item(-1), item(-2), item(-3), item(-4), item(-5))
+    val backing = descendingBacking()
     val map = backing.descendingMap()
     checkHeadMapContents(
       map,
@@ -65,6 +81,30 @@ class TreeSubMapTest {
       minusFour,
       minusFive
     )
+  }
+
+  @Test def testKeySetOrder(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    val keys = view.keySet().iterator()
+    var last = keys.next()
+    assertEquals(item(1), last)
+    while (keys.hasNext()) {
+      val key = keys.next()
+      assertTrue(last.compareTo(key) < 0)
+      last = key
+    }
+  }
+
+  @Test def testDescendingKeySetOrder(): Unit = {
+    val view = descendingBacking().descendingMap()
+    val keys = view.keySet().iterator()
+    var last = keys.next()
+    assertEquals(item(-1), last)
+    while (keys.hasNext()) {
+      val key = keys.next()
+      assertTrue(last.compareTo(key) > 0)
+      last = key
+    }
   }
 
   private def checkHeadMapContents(
