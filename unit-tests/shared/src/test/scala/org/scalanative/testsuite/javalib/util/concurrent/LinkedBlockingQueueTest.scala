@@ -46,6 +46,17 @@ object LinkedBlockingQueueTest {
     assertEquals(0.asInstanceOf[Integer], q.peek)
     return q
   }
+
+  private def populatedQueueOfItem(n: Int): LinkedBlockingQueue[Item] = {
+    val q = new LinkedBlockingQueue[Item](n)
+    assertTrue(q.isEmpty())
+    for (i <- 0 until n) mustOffer(q, i)
+    assertFalse(q.isEmpty())
+    mustEqual(0, q.remainingCapacity())
+    mustEqual(n, q.size())
+    mustEqual(0, q.peek())
+    q
+  }
 }
 class LinkedBlockingQueueTest extends JSR166Test {
 
@@ -644,7 +655,7 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** toArray contains all elements in FIFO order
    */
   @Test def testToArray(): Unit = {
-    val q = LinkedBlockingQueueTest.populatedQueue(SIZE)
+    val q = LinkedBlockingQueueTest.populatedQueueOfItem(SIZE)
     val a: Array[AnyRef] = q.toArray
     assertSame(classOf[Array[AnyRef]], a.getClass)
     for (o <- a) { assertSame(o, q.poll) }
@@ -655,12 +666,12 @@ class LinkedBlockingQueueTest extends JSR166Test {
    */
   @throws[InterruptedException]
   @Test def testToArray2(): Unit = {
-    val q: LinkedBlockingQueue[Integer] =
-      LinkedBlockingQueueTest.populatedQueue(SIZE)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    val array: Array[Integer] = q.toArray(ints)
-    assertSame(ints, array)
-    for (o <- ints) { assertSame(o, q.poll) }
+    val q: LinkedBlockingQueue[Item] =
+      LinkedBlockingQueueTest.populatedQueueOfItem(SIZE)
+    val items: Array[Item] = new Array[Item](SIZE)
+    val array: Array[Item] = q.toArray(items)
+    assertSame(items, array)
+    for (o <- items) { assertSame(o, q.poll) }
     assertTrue(q.isEmpty)
   }
 
@@ -714,7 +725,10 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** iterator.remove removes current element
    */
   @Test def testIteratorRemove(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](3)
+    val q = new LinkedBlockingQueue[Item](3)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val three = itemFor(3)
     q.add(two)
     q.add(one)
     q.add(three)
@@ -767,7 +781,10 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** offer transfers elements across Executor tasks
    */
   @Test def testOfferInExecutor(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](2)
+    val q = new LinkedBlockingQueue[Item](2)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val three = itemFor(3)
     q.add(one)
     q.add(two)
     val threadsStarted = new CheckedBarrier(2)
@@ -794,7 +811,8 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** timed poll retrieves elements across Executor threads
    */
   @Test def testPollInExecutor(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](2)
+    val q = new LinkedBlockingQueue[Item](2)
+    val one = itemFor(1)
     val threadsStarted = new CheckedBarrier(2)
     usingPoolCleaner(Executors.newFixedThreadPool(2)) { executor =>
       executor.execute(new CheckedRunnable() {
