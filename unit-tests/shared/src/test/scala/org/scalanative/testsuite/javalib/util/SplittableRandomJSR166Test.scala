@@ -15,6 +15,43 @@ import org.junit.Test
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 class SplittableRandomJSR166Test {
+
+  /** nextInt(non-positive) throws IllegalArgumentException. */
+  @Test def testNextIntBoundNonPositive(): Unit = {
+    val sr = new SplittableRandom()
+    val iae = classOf[IllegalArgumentException]
+    assertThrows(iae, sr.nextInt(-17))
+    assertThrows(iae, sr.nextInt(0))
+    assertThrows(iae, sr.nextInt(Int.MinValue))
+  }
+
+  /** nextInt(least >= bound) throws IllegalArgumentException. */
+  @Test def testNextIntBadBounds(): Unit = {
+    val sr = new SplittableRandom()
+    val iae = classOf[IllegalArgumentException]
+    assertThrows(iae, sr.nextInt(17, 2))
+    assertThrows(iae, sr.nextInt(-42, -42))
+    assertThrows(iae, sr.nextInt(Int.MaxValue, Int.MinValue))
+  }
+
+  /** nextLong(non-positive) throws IllegalArgumentException. */
+  @Test def testNextLongBoundNonPositive(): Unit = {
+    val sr = new SplittableRandom()
+    val iae = classOf[IllegalArgumentException]
+    assertThrows(iae, sr.nextLong(-17L))
+    assertThrows(iae, sr.nextLong(0L))
+    assertThrows(iae, sr.nextLong(Long.MinValue))
+  }
+
+  /** nextLong(least >= bound) throws IllegalArgumentException. */
+  @Test def testNextLongBadBounds(): Unit = {
+    val sr = new SplittableRandom()
+    val iae = classOf[IllegalArgumentException]
+    assertThrows(iae, sr.nextLong(17L, 2L))
+    assertThrows(iae, sr.nextLong(-42L, -42L))
+    assertThrows(iae, sr.nextLong(Long.MaxValue, Long.MinValue))
+  }
+
   @Test def testNextDoubleBoundNonPositive(): Unit = {
     val sr = new SplittableRandom()
     val iae = classOf[IllegalArgumentException]
@@ -33,5 +70,33 @@ class SplittableRandomJSR166Test {
     assertThrows(iae, sr.nextDouble(JDouble.MAX_VALUE, JDouble.MIN_VALUE))
     assertThrows(iae, sr.nextDouble(JDouble.NaN, 0.0))
     assertThrows(iae, sr.nextDouble(0.0, JDouble.NaN))
+  }
+
+  /** Invoking sized ints, longs or doubles with negative sizes throws
+   *  IllegalArgumentException.
+   */
+  @Test def testBadStreamSize(): Unit = {
+    val r = new SplittableRandom()
+    val iae = classOf[IllegalArgumentException]
+    assertThrows(iae, r.ints(-1L))
+    assertThrows(iae, r.ints(-1L, 2, 3))
+    assertThrows(iae, r.longs(-1L))
+    assertThrows(iae, r.longs(-1L, -1L, 1L))
+    assertThrows(iae, r.doubles(-1L))
+    assertThrows(iae, r.doubles(-1L, 0.5, 0.6))
+  }
+
+  /** Invoking bounded ints, longs or doubles with illegal bounds throws
+   *  IllegalArgumentException.
+   */
+  @Test def testBadStreamBounds(): Unit = {
+    val r = new SplittableRandom()
+    val iae = classOf[IllegalArgumentException]
+    assertThrows(iae, r.ints(2, 1))
+    assertThrows(iae, r.ints(10L, 42, 42))
+    assertThrows(iae, r.longs(-1L, -1L))
+    assertThrows(iae, r.longs(10L, 1L, -2L))
+    assertThrows(iae, r.doubles(0.0, 0.0))
+    assertThrows(iae, r.doubles(10L, 0.5, 0.4))
   }
 }
