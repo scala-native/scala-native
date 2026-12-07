@@ -77,9 +77,6 @@ void RememberedSet_Clear(RememberedSet *set) {
 #ifdef SCALANATIVE_GC_STICKY
     set->copyRanges[0].size = 0;
     set->copyRanges[1].size = 0;
-    set->copies[0].size = 0;
-    set->copies[1].size = 0;
-    set->nextCopy = 0;
 #endif
 }
 
@@ -147,19 +144,6 @@ static inline bool WriteBarrier_copyRangeIsCached(void *dest, size_t size) {
                                           size) ||
            WriteBarrier_copyRangeContains(&set->copyRanges[1], (word_t)dest,
                                           size);
-}
-
-static inline bool WriteBarrier_copyIsCached(void *dest, size_t size) {
-    RememberedSet *set = &currentMutatorThread->rememberedSet;
-    word_t address = (word_t)dest;
-    return (set->copies[0].dest == address && set->copies[0].size == size) ||
-           (set->copies[1].dest == address && set->copies[1].size == size);
-}
-
-static inline void WriteBarrier_rememberCopy(void *dest, size_t size) {
-    RememberedSet *set = &currentMutatorThread->rememberedSet;
-    set->copies[set->nextCopy] = (RememberedCopy){(word_t)dest, size};
-    set->nextCopy ^= 1;
 }
 #endif
 
@@ -247,7 +231,6 @@ static NOINLINE void *WriteBarrier_copySlow(void *dest, const void *src,
         set->copyRanges[0] = (RememberedCopyRange){
             (word_t)WriteBarrier_CardStart(firstWrittenCard),
             (last - firstWrittenCard + 1) << WRITE_BARRIER_CARD_SHIFT};
-        WriteBarrier_rememberCopy(dest, size);
         return memmove(dest, src, size);
     }
 #endif
@@ -262,14 +245,8 @@ void *scalanative_GC_copy_object_array(void *dest, const void *src, size_t size,
 #ifdef SCALANATIVE_GC_STICKY
     // Repeated copies can bypass the metadata lookup after their card range
     // has been remembered by this mutator.
-    if (size != 0) {
-        if (WriteBarrier_copyIsCached(dest, size))
-            return WriteBarrier_moveReferences(dest, src, size);
-        if (WriteBarrier_copyRangeIsCached(dest, size)) {
-            WriteBarrier_rememberCopy(dest, size);
-            return WriteBarrier_moveReferences(dest, src, size);
-        }
-    }
+    if (size != 0 && WriteBarrier_copyRangeIsCached(dest, size))
+        return WriteBarrier_moveReferences(dest, src, size);
 #endif
     // The reserved range is fixed at initialization, including during growth.
     size_t offset = (word_t)object - (word_t)scalanative_GC_barrier_heap_start;

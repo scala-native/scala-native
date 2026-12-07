@@ -52,11 +52,6 @@ typedef struct {
     word_t start;
     size_t size;
 } RememberedCopyRange;
-
-typedef struct {
-    word_t dest;
-    size_t size;
-} RememberedCopy;
 #endif
 
 typedef struct {
@@ -67,9 +62,6 @@ typedef struct {
     // Two recently marked array ranges, valid until the set is cleared at a
     // collection. Keeps alternating copies into two ranges on the fast path.
     RememberedCopyRange copyRanges[2];
-    // Exact destinations let a repeated copy skip the card-range arithmetic.
-    RememberedCopy copies[2];
-    uint8_t nextCopy;
 #endif
 } RememberedSet;
 
