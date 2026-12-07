@@ -308,6 +308,50 @@ class ForkJoinPool19Test extends JSR166Test {
     if (failure != null) throw failure
   }
 
+  /** Same-pool lazy submission from the JSR-166 ForkJoinPool19Test.java TCK.
+   *
+   *  Written by Doug Lea with assistance from members of JCP JSR-166 Expert
+   *  Group and released to the public domain, as explained at
+   *  http://creativecommons.org/publicdomain/zero/1.0/
+   */
+  @Test def testLazySubmitSamePool(): Unit = {
+    // The sole worker holds the pool until it explicitly joins a task.
+    val pool = new ForkJoinPool(1)
+    val action = new CheckedRecursiveAction() {
+      protected def realCompute(): Unit = {
+        val f = new FibAction(8)
+        pool.lazySubmit(f)
+        checkNotDone(f)
+        val g = new FibAction(8)
+        pool.submit(g)
+        g.join()
+        f.join()
+        assertEquals(21, f.result)
+        checkCompletedNormally(f)
+      }
+    }
+    val completed = new FutureTask[Void](() => action.invoke())
+    var finished = false
+    try {
+      checkNotDone(action)
+      pool.execute(completed)
+      // A FutureTask wait cannot help the pool and get stuck in the inner join.
+      assertNull(completed.get(LONG_DELAY_MS, MILLISECONDS))
+      checkCompletedNormally(action)
+      finished = true
+    } finally {
+      if (finished) {
+        pool.shutdown()
+        if (!pool.awaitTermination(LONG_DELAY_MS, MILLISECONDS)) {
+          pool.shutdownNow()
+          fail("same-pool lazy submission workers did not terminate")
+        }
+      } else {
+        pool.shutdownNow()
+      }
+    }
+  }
+
   /** Repeats the testLazySubmit pattern. A worker that helps while joining a
    *  subtask of `f` must not take `j` (which joins `f`) from a queue outside
    *  its steal chain: running `j` inside `f`'s own frame never completes.
