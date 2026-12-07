@@ -7,6 +7,7 @@
  */
 package org.scalanative.testsuite.javalib.util.concurrent
 
+import java.security.{PrivilegedAction, PrivilegedExceptionAction}
 import java.util
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
@@ -85,10 +86,42 @@ class AbstractExecutorServiceTest extends JSR166Test {
     assertSame(TEST_STRING, result)
   }
 
-  // No PrivilegedAction in Scala Native
-  // @Test def testSubmitPrivilegedAction(): Unit = {}
-  // @Test def testSubmitPrivilegedExceptionAction(): Unit = {}
-  // @Test def testSubmitFailedPrivilegedExceptionAction(): Unit = {}
+  // Port the CVS runWithPermissions cases for execution without a
+  // SecurityManager. The optional security-policy run is not covered here.
+  @Test def testSubmitPrivilegedAction(): Unit = {
+    val e = new AbstractExecutorServiceTest.DirectExecutorService
+    val future = e.submit(Executors.callable(new PrivilegedAction[AnyRef] {
+      override def run(): AnyRef = TEST_STRING
+    }))
+    assertSame(TEST_STRING, future.get())
+  }
+
+  @Test def testSubmitPrivilegedExceptionAction(): Unit = {
+    val e = new AbstractExecutorServiceTest.DirectExecutorService
+    val future = e.submit(
+      Executors.callable(new PrivilegedExceptionAction[AnyRef] {
+        override def run(): AnyRef = TEST_STRING
+      })
+    )
+    assertSame(TEST_STRING, future.get())
+  }
+
+  @Test def testSubmitFailedPrivilegedExceptionAction(): Unit = {
+    val e = new AbstractExecutorServiceTest.DirectExecutorService
+    val expected = new IndexOutOfBoundsException()
+    val future = e.submit(
+      Executors.callable(new PrivilegedExceptionAction[AnyRef] {
+        override def run(): AnyRef = throw expected
+      })
+    )
+    try {
+      future.get()
+      shouldThrow()
+    } catch {
+      case success: ExecutionException =>
+        assertSame(expected, success.getCause)
+    }
+  }
 
   /** Submitting null tasks throws NullPointerException
    */
