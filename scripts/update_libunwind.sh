@@ -23,6 +23,9 @@ cp -r "$LIBUNWIND_FOLDER/include/"* "$TARGET_FOLDER/"
 # 0004: cache the Apple arm64 feature sysctls (#5474).
 # 0005: look up the unwind sections of our own image once (#5474).
 # 0006: cache the unwind info and DWARF register rules of own-image pcs (#5474).
+#       After an update, run the tests with -D_LIBUNWIND_FRAME_CACHE_VERIFY (each
+#       cached step is checked against stepWithDwarf) and port any new
+#       stepWithDwarf register handling to stepWithCachedRules or cacheRules.
 git apply "$SCALANATIVE_FOLDER/scripts/patches/0001-libunwind-raise-exception-optnone.patch" || exit 1
 git apply "$SCALANATIVE_FOLDER/scripts/patches/0002-libunwind-pauth-lr-and-apple-feature-checks.patch" || exit 1
 git apply "$SCALANATIVE_FOLDER/scripts/patches/0003-libunwind-skip-lld-duplicate-no-unwind-entries.patch" || exit 1

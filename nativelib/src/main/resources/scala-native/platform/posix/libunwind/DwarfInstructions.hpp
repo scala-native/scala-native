@@ -303,9 +303,27 @@ int DwarfInstructions<A, R>::stepWithDwarf(
 #if defined(_LIBUNWIND_FRAME_CACHE)
   if (cacheable) {
     CachedRules rules;
-    if (frameRulesCache.lookup((uintptr_t)pc, fdeStart, rules))
+    if (frameRulesCache.lookup((uintptr_t)pc, fdeStart, rules)) {
+#if defined(_LIBUNWIND_FRAME_CACHE_VERIFY)
+      // Test builds: the cached step must match the full DWARF step exactly.
+      R expected = registers;
+      bool expectedSignalFrame = isSignalFrame;
+      int expectedResult =
+          stepWithDwarf(addressSpace, pc, fdeStart, expected,
+                        expectedSignalFrame, stage2, false);
+      int result = stepWithCachedRules(addressSpace, rules, registers,
+                                       isSignalFrame);
+      if (result != expectedResult ||
+          (result == UNW_STEP_SUCCESS &&
+           (isSignalFrame != expectedSignalFrame ||
+            memcmp(&registers, &expected, sizeof(R)) != 0)))
+        _LIBUNWIND_ABORT("frame cache step differs from the DWARF step");
+      return result;
+#else
       return stepWithCachedRules(addressSpace, rules, registers,
                                  isSignalFrame);
+#endif
+    }
   }
 #endif
   FDE_Info fdeInfo;
