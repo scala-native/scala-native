@@ -40,24 +40,29 @@ object PriorityBlockingQueueTest {
     }
   }
 
-  private def populatedQueue(n: Int): PriorityBlockingQueue[Integer] = {
-    val q: PriorityBlockingQueue[Integer] =
-      new PriorityBlockingQueue[Integer](n)
+  private def populatedQueue(n: Int): PriorityBlockingQueue[Integer] =
+    populatedQueue(n, (i: Int) => Integer.valueOf(i))
+
+  private def populatedQueue[E <: AnyRef](
+      n: Int,
+      elementFor: Int => E
+  ): PriorityBlockingQueue[E] = {
+    val q = new PriorityBlockingQueue[E](n)
     assertTrue(q.isEmpty)
     var i: Int = n - 1
     while ({ i >= 0 }) {
-      assertTrue(q.offer(Integer.valueOf(i)))
+      assertTrue(q.offer(elementFor(i)))
       i -= 2
     }
     i = (n & 1)
     while ({ i < n }) {
-      assertTrue(q.offer(Integer.valueOf(i)))
+      assertTrue(q.offer(elementFor(i)))
       i += 2
     }
     assertFalse(q.isEmpty)
     assertEquals(Integer.MAX_VALUE, q.remainingCapacity)
     assertEquals(n, q.size)
-    assertEquals(0.asInstanceOf[Integer], q.peek)
+    assertEquals(elementFor(0), q.peek)
     return q
   }
 }
@@ -595,7 +600,7 @@ class PriorityBlockingQueueTest extends JSR166Test {
   @throws[InterruptedException]
   @Test def testToArray(): Unit = {
     val q =
-      PriorityBlockingQueueTest.populatedQueue(SIZE)
+      PriorityBlockingQueueTest.populatedQueue(SIZE, itemFor)
     val a: Array[AnyRef] = q.toArray
     assertSame(classOf[Array[AnyRef]], a.getClass)
     Arrays.sort(a)
@@ -605,13 +610,13 @@ class PriorityBlockingQueueTest extends JSR166Test {
 
   @throws[InterruptedException]
   @Test def testToArray2(): Unit = {
-    val q: PriorityBlockingQueue[Integer] =
-      PriorityBlockingQueueTest.populatedQueue(SIZE)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    val array: Array[Integer] = q.toArray(ints)
-    assertSame(ints, array)
-    Arrays.sort(ints.asInstanceOf[Array[Object]])
-    for (o <- ints) { assertSame(o, q.take) }
+    val q: PriorityBlockingQueue[Item] =
+      PriorityBlockingQueueTest.populatedQueue(SIZE, itemFor)
+    val items: Array[Item] = new Array[Item](SIZE)
+    val array: Array[Item] = q.toArray(items)
+    assertSame(items, array)
+    Arrays.sort(items.asInstanceOf[Array[Object]])
+    for (o <- items) { assertSame(o, q.take) }
     assertTrue(q.isEmpty)
   }
 
@@ -671,7 +676,8 @@ class PriorityBlockingQueueTest extends JSR166Test {
   }
 
   @Test def testPollInExecutor(): Unit = {
-    val q = new PriorityBlockingQueue[Integer](2)
+    val q = new PriorityBlockingQueue[Item](2)
+    val one = itemFor(1)
     val threadsStarted: CheckedBarrier = new CheckedBarrier(2)
     usingPoolCleaner(Executors.newFixedThreadPool(2)) { executor =>
       executor.execute(new CheckedRunnable() {
