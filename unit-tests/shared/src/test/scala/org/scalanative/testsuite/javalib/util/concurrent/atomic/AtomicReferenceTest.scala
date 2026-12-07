@@ -21,11 +21,33 @@ class AtomicReferenceTest {
   private val one = Integer.valueOf(1)
   private val two = Integer.valueOf(2)
 
+  /** constructor initializes to the given value
+   */
+  @Test def testConstructor(): Unit = {
+    val initial = new Item(1)
+    val ai = new AtomicReference[Item](initial)
+    assertSame(initial, ai.get())
+  }
+
   /** default constructed initializes to null
    */
   @Test def testConstructor2(): Unit = {
     val ai = new AtomicReference[Integer]()
     assertNull(ai.get())
+  }
+
+  /** get returns the last value set
+   */
+  @Test def testGetSet(): Unit = {
+    val initial = new Item(1)
+    val next = new Item(2)
+    val minusThree = new Item(-3)
+    val ai = new AtomicReference[Item](initial)
+    assertSame(initial, ai.get())
+    ai.set(next)
+    assertSame(next, ai.get())
+    ai.set(minusThree)
+    assertSame(minusThree, ai.get())
   }
 
   /** get returns the last value lazySet in same thread
@@ -38,6 +60,24 @@ class AtomicReferenceTest {
     assertSame(two, ai.get())
     ai.lazySet(minusThree)
     assertSame(minusThree, ai.get())
+  }
+
+  /** compareAndSet succeeds if the expected reference matches
+   */
+  @Test def testCompareAndSet(): Unit = {
+    val initial = new Item(1)
+    val next = new Item(2)
+    val minusFour = new Item(-4)
+    val minusFive = new Item(-5)
+    val seven = new Item(7)
+    val ai = new AtomicReference[Item](initial)
+    assertTrue(ai.compareAndSet(initial, next))
+    assertTrue(ai.compareAndSet(next, minusFour))
+    assertSame(minusFour, ai.get())
+    assertFalse(ai.compareAndSet(minusFive, seven))
+    assertSame(minusFour, ai.get())
+    assertTrue(ai.compareAndSet(minusFour, seven))
+    assertSame(seven, ai.get())
   }
 
   /** repeated weakCompareAndSet succeeds in changing value when equal to
