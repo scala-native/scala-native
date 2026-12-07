@@ -262,9 +262,14 @@ class ForkJoinPool19Test extends JSR166Test {
         val destination = new ForkJoinPool(1)
         target = destination
         val result = new java.util.concurrent.atomic.AtomicInteger()
+        val caller = Thread.currentThread()
         val task = new RecursiveAction {
           override protected def compute(): Unit = {
-            assertNotSame(source, ForkJoinTask.getPool())
+            assertTrue(
+              "expected a destination worker or the caller helping that pool",
+              (ForkJoinTask.getPool() eq destination) ||
+                (Thread.currentThread() eq caller)
+            )
             result.set(21)
           }
         }
@@ -434,8 +439,11 @@ class ForkJoinPool19Test extends JSR166Test {
         } finally {
           val _ = Thread.interrupted()
         }
+        checkNotDone(pending)
         assertSame(pending, pending.fork())
         pending.quietlyJoin()
+        checkCompletedNormally(pending)
+        assertEquals(21, pending.result)
 
         val cancelled = new FibAction(8)
         cancelled.cancel(true)

@@ -54,8 +54,12 @@ class ForkJoinPoolWorkQueueGrowthTest extends JSR166Test {
             "work-stealing pool failed to terminate",
             pool.awaitTermination(remaining(deadline), NANOSECONDS)
           )
+          // Pool termination can precede the last worker leaving run().
+          // Give both joins one grace period inside the outer watchdog.
+          val joinDeadline =
+            System.nanoTime() + MILLISECONDS.toNanos(LONG_DELAY_MS / 4)
           for (worker <- List(producer, thief) if worker != null) {
-            NANOSECONDS.timedJoin(worker, remaining(deadline))
+            NANOSECONDS.timedJoin(worker, remaining(joinDeadline))
             assertFalse("an assigned worker did not exit", worker.isAlive())
           }
         } catch {
