@@ -160,14 +160,16 @@ class Vector[E <: AnyRef](
 
   def ensureCapacity(minimumCapacity: Int): Unit = synchronized {
     if (minimumCapacity > 0) modCount += 1
-    if (elementData.length < minimumCapacity) {
-      val next = (if (capacityIncrement <= 0) elementData.length
-                  else capacityIncrement) + elementData.length
-      grow(
-        if (minimumCapacity > next) minimumCapacity
-        else next
-      )
-    }
+    if (elementData.length < minimumCapacity) growToAtLeast(minimumCapacity)
+  }
+
+  private def growToAtLeast(minimumCapacity: Int): Unit = {
+    val next = (if (capacityIncrement <= 0) elementData.length
+                else capacityIncrement) + elementData.length
+    grow(
+      if (minimumCapacity > next) minimumCapacity
+      else next
+    )
   }
 
   override def equals(obj: Any): Boolean = obj match {
@@ -432,8 +434,8 @@ class Vector[E <: AnyRef](
 
   def setSize(length: Int): Unit = synchronized {
     modCount += 1
-    if (length == elementCount) return ensureCapacity(length)
-    if (elementCount > length)
+    if (length > elementData.length) growToAtLeast(length)
+    else if (elementCount > length)
       Arrays.fill(
         elementData.asInstanceOf[Array[AnyRef]],
         length,

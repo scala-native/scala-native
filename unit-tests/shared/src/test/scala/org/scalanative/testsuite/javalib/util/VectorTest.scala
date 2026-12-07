@@ -23,6 +23,9 @@ import java.util.{
 import org.junit.Assert._
 import org.junit._
 
+import org.scalanative.testsuite.javalib.util.concurrent.Item
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 import scala.scalanative.junit.utils.AssumesHelper
 
 class VectorTest {
@@ -1196,6 +1199,39 @@ class VectorTest {
 
       // Excepted
     }
+  }
+
+  // From the public-domain JSR-166 TCK by Doug Lea and Martin Buchholz.
+  @Test def testSetSize(): Unit = {
+    val v = new Vector[Item]()
+    for (n <- Array(100, 5, 50)) {
+      v.setSize(n)
+      assertEquals(n, v.size())
+      assertNull(v.get(0))
+      assertNull(v.get(n - 1))
+      assertThrows(classOf[ArrayIndexOutOfBoundsException], v.setSize(-1))
+      assertEquals(n, v.size())
+      assertNull(v.get(0))
+      assertNull(v.get(n - 1))
+    }
+  }
+
+  @Test def setSizePreservesThePrefixWhenGrowing(): Unit = {
+    val v = new Vector[AnyRef](1, 4)
+    val keep = new AnyRef
+    v.add(keep)
+    v.setSize(3)
+    assertEquals(5, v.capacity)
+    assertSame(keep, v.get(0))
+    assertNull(v.get(1))
+    assertNull(v.get(2))
+
+    v.set(2, new AnyRef)
+    v.setSize(1)
+    v.setSize(1)
+    v.setSize(3)
+    assertSame(keep, v.get(0))
+    assertNull(v.get(2))
   }
 
   /** @tests
