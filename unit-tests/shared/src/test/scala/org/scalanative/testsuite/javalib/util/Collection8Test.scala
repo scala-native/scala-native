@@ -190,8 +190,24 @@ class Collection8Test extends JSR166Test {
       concurrent = true,
       nulls = false
     ) {
-      override def emptyCollection(): ju.Collection[AnyRef] =
-        new juc.ArrayBlockingQueue[AnyRef](SIZE)
+      override def emptyCollection(): ju.Collection[AnyRef] = {
+        val cvsSize = 32 // JSR166TestCase.SIZE
+        val rnd = juc.ThreadLocalRandom.current()
+        val capacity = rnd.nextInt(cvsSize, 2 * cvsSize + 1)
+        val q = new juc.ArrayBlockingQueue[AnyRef](capacity)
+        assertTrue(q.isEmpty())
+
+        // ArrayBlockingQueueTest.java r1.100 primes the empty ring by
+        // advancing both indexes through real insertion and removal.
+        val offset = rnd.nextInt(capacity)
+        val padding = makeElement(42)
+        for (_ <- 0 until offset) { val _ = q.add(padding) }
+        for (_ <- 0 until offset) { val _ = q.remove() }
+        assertTrue(q.isEmpty())
+        assertEquals(capacity, q.remainingCapacity())
+        assertEquals(0, q.size())
+        q
+      }
     },
     new ItemCollectionImplementation(
       "LinkedBlockingQueue",
