@@ -1029,22 +1029,14 @@ import java.util.concurrent.ThreadLocalRandom
  * https://gee.cs.oswego.edu/dl/concurrency-interest/index.html
  *
  */
-class ArrayDequeJSR166Test {
-
-  final val SIZE = 32
-  def mustEqual(x: Int, y: Int) = assertEquals(x, y)
-  def mustAdd(d: ArrayDeque[Integer], t: Int) = assertTrue(d.add(t))
-  def mustRemove(d: ArrayDeque[Integer], t: Int) = assertTrue(d.remove(t))
-  def mustNotRemove(d: ArrayDeque[Integer], t: Int) = assertFalse(d.remove(t))
-  def mustContain(d: ArrayDeque[Integer], t: Int) = assertTrue(d.contains(t))
-  def mustNotContain(d: ArrayDeque[Integer], t: Int) =
-    assertFalse(d.contains(t))
-  def itemFor(x: Int): Int = x
-  def assertIteratorExhausted[T](it: Iterator[T]): Unit = {
-    assertThrows(classOf[NoSuchElementException], it.next())
-    assertFalse(it.hasNext())
+object ArrayDequeJSR166Test {
+  private[util] def emptyDequeWithRandomLayout(): ArrayDeque[AnyRef] = {
+    // Fresh empty deque, with no typed alias and Object element storage.
+    populatedDeque(0).asInstanceOf[ArrayDeque[AnyRef]]
   }
-  val defaultItems = Array.tabulate(SIZE)(i => i)
+
+  private def mustEqual(x: Int, y: Int): Unit = assertEquals(x, y)
+  private def itemFor(x: Int): Int = x
 
   /** Returns a new deque of given size containing consecutive Items 0 ... n -
    *  \1.
@@ -1087,6 +1079,27 @@ class ArrayDequeJSR166Test {
     }
     return q
   }
+}
+
+class ArrayDequeJSR166Test {
+
+  final val SIZE = 32
+  def mustEqual(x: Int, y: Int) = assertEquals(x, y)
+  def mustAdd(d: ArrayDeque[Integer], t: Int) = assertTrue(d.add(t))
+  def mustRemove(d: ArrayDeque[Integer], t: Int) = assertTrue(d.remove(t))
+  def mustNotRemove(d: ArrayDeque[Integer], t: Int) = assertFalse(d.remove(t))
+  def mustContain(d: ArrayDeque[Integer], t: Int) = assertTrue(d.contains(t))
+  def mustNotContain(d: ArrayDeque[Integer], t: Int) =
+    assertFalse(d.contains(t))
+  def itemFor(x: Int): Int = x
+  def assertIteratorExhausted[T](it: Iterator[T]): Unit = {
+    assertThrows(classOf[NoSuchElementException], it.next())
+    assertFalse(it.hasNext())
+  }
+  val defaultItems = Array.tabulate(SIZE)(i => i)
+
+  private def populatedDeque(n: Int): ArrayDeque[Integer] =
+    ArrayDequeJSR166Test.populatedDeque(n)
 
   /** new deque is empty
    */

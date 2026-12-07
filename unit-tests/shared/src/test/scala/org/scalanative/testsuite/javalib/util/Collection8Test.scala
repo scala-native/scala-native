@@ -112,7 +112,7 @@ class Collection8Test extends JSR166Test {
       nulls = false
     ) {
       override def emptyCollection(): ju.Collection[AnyRef] =
-        new ju.ArrayDeque[AnyRef]()
+        ArrayDequeJSR166Test.emptyDequeWithRandomLayout()
     },
     arrayListImpl,
     new ItemCollectionImplementation(
@@ -301,8 +301,9 @@ class Collection8Test extends JSR166Test {
 
   @Test def testEmptyMeansEmpty(): Unit =
     forAllImplementations("testEmptyMeansEmpty") { impl =>
-      emptyMeansEmpty(impl, impl.emptyCollection())
-      cloneableClone(impl.emptyCollection()) match {
+      val c = impl.emptyCollection()
+      emptyMeansEmpty(impl, c)
+      cloneableClone(c) match {
         case null  =>
         case clone => emptyMeansEmpty(impl, clone)
       }
@@ -1170,6 +1171,11 @@ class Collection8Test extends JSR166Test {
 
   private def cloneableClone(c: ju.Collection[AnyRef]): ju.Collection[AnyRef] =
     c match {
+      case x: ju.ArrayDeque[_] =>
+        val clone = x.clone()
+        assertNotSame(x, clone)
+        assertSame(x.getClass(), clone.getClass())
+        clone.asInstanceOf[ju.Collection[AnyRef]]
       case x: ju.ArrayList[_] =>
         x.clone().asInstanceOf[ju.Collection[AnyRef]]
       case x: ju.Vector[_] =>
