@@ -385,10 +385,18 @@ object Net {
    *  makes one blocking call instead of `EAGAIN`, a wait and a retry. Any other
    *  call (an unpinned virtual thread, or a non-blocking operation) first
    *  switches such an fd to non-blocking for good.
+   *
+   *  `waitFirst` waits before a non-blocking call: right after a short write
+   *  the buffer is almost always still full, so retrying first would only fail
+   *  with `EAGAIN`.
    */
-  @inline private def attempt(nfd: NetFd, events: Int, blocking: Boolean)(
-      op: (Int, Boolean) => Long
-  ): Long = {
+  @inline private def attempt(
+      nfd: NetFd,
+      events: Int,
+      blocking: Boolean,
+      waitFirst: Boolean = false
+  )(op: (Int, Boolean) => Long): Long = {
+    var pendingWait = waitFirst && blocking
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
@@ -401,13 +409,18 @@ object Net {
       }
       var rc = 0L
       var err = 0
+      if (pendingWait && !direct) {
+        pendingWait = false
+        nfd.await(events, NoDeadline)
+        nfd.checkNotClosed()
+      }
       if (direct) {
-        nfd.beginDirect()
+        nfd.beginDirect(events)
         try {
           rc = op(nfd.fd, true)
           if (rc < 0) err = errno
-        } finally nfd.endDirect()
-        // close() ends a blocked call with shutdown(2): EOF or EPIPE.
+        } finally nfd.endDirect(events)
+        // close() ends a blocked call early: EOF or an error.
         if (rc <= 0) nfd.checkNotClosed()
       } else {
         rc = op(nfd.fd, false)
@@ -417,7 +430,10 @@ object Net {
       else if (err == EAGAIN || err == EWOULDBLOCK) {
         // Also after a direct call: another thread may have set O_NONBLOCK.
         if (blocking) nfd.await(events, NoDeadline) else result = WouldBlock
-      } else if (err != EINTR) throw ioException(err)
+      } else if (err != EINTR) {
+        nfd.checkNotClosed() // a close may have replaced the fd
+        throw ioException(err)
+      }
     }
     result
   }
@@ -504,9 +520,10 @@ object Net {
       while (!stop && written < len) {
         val from = buf + written
         val n = (len - written).toUSize
-        val rc = attempt(nfd, Write, blocking) { (fd, mayBlock) =>
-          if (mayBlock) socket.send(fd, from, n, sendFlags).toLong
-          else NonBlocking.send(fd, from, n, sendFlags).toLong
+        val rc = attempt(nfd, Write, blocking, waitFirst = written > 0) {
+          (fd, mayBlock) =>
+            if (mayBlock) socket.send(fd, from, n, sendFlags).toLong
+            else NonBlocking.send(fd, from, n, sendFlags).toLong
         }
         if (rc == WouldBlock) stop = true
         else {
@@ -538,8 +555,9 @@ object Net {
       while (!stop && i < count) {
         val first = i
         val skip = off
-        val rc = attempt(nfd, Write, blocking) { (fd, mayBlock) =>
-          sendmsgOnce(fd, addrs, lens, first, skip, count, mayBlock)
+        val rc = attempt(nfd, Write, blocking, waitFirst = total > 0) {
+          (fd, mayBlock) =>
+            sendmsgOnce(fd, addrs, lens, first, skip, count, mayBlock)
         }
         if (rc == WouldBlock) stop = true
         else {

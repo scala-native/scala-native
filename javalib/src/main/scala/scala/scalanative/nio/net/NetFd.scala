@@ -5,10 +5,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.posix.pthread.pthread_self
 import scala.scalanative.posix.sys.socket
+import scala.scalanative.posix.sys.types.pthread_t
 import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.{IOWait, Wakeup}
+import scala.scalanative.unsafe._
 
 /** Owns one non-blocking socket descriptor (N1, N3).
  *
@@ -28,9 +31,11 @@ import scala.scalanative.runtime.io.{IOWait, Wakeup}
  *      on a cancel descriptor (an eventfd or a pipe, created on first such
  *      wait). `close` makes it readable for good, so a wait that starts after
  *      the close returns at once too.
- *  Registration and the closed check happen under the same lock as the close
- *  decision, so no wakeup can fall between them. Interrupts reach this class as
- *  a close: the channel closes itself from `onInterrupt`.
+ *  Leases are a counter with a closing bit, changed by CAS, so an operation
+ *  takes no lock. `close` sets the bit while holding a lease of its own, then
+ *  wakes waiters under `lock`; registration and the closed check happen under
+ *  the same lock, so no wakeup can fall between them. Interrupts reach this
+ *  class as a close: the channel closes itself from `onInterrupt`.
  *
  *  Blocking mode. A connected stream socket may clear `O_NONBLOCK`
  *  ([[enterBlockingMode]]) so that a platform thread makes one blocking call
@@ -38,48 +43,56 @@ import scala.scalanative.runtime.io.{IOWait, Wakeup}
  *  per round trip on cheap sockets. The first virtual thread to use the fd, or
  *  a switch of the channel to non-blocking mode, sets `O_NONBLOCK` again for
  *  good ([[leaveBlockingMode]]), as no carrier may block in a syscall. A thread
- *  inside such a call is counted ([[beginDirect]]); `close` wakes it with
- *  `shutdown(2)`, which ends blocked reads and writes on a stream socket.
+ *  inside such a call is recorded ([[beginDirect]]), and `close` ends the call:
+ *    - on a stream socket (`stream`) with `shutdown(2)`, which ends blocked
+ *      reads and writes;
+ *    - on any other fd (pipes, datagram sockets) by `dup2` of a placeholder
+ *      over the fd, so a call that has not started yet fails at once, then a
+ *      signal to each recorded thread, so a call that has started fails with
+ *      `EINTR`. The record is cleared under `lock`, which `close` holds while
+ *      signalling, so a signal never reaches a thread that has moved on.
+ *  Without the signal handler (the application has its own) such an fd stays
+ *  non-blocking.
  */
-final class NetFd(val fd: Int) extends IOPoller.Cancellation {
+final class NetFd(val fd: Int, stream: Boolean = true)
+    extends IOPoller.Cancellation {
+  import NetFd._
+
+  // Waiter registration, the cancel fd and the blocking-mode flags.
   private val lock = new ReentrantLock()
-  // Written under `lock`; read without it by checkNotClosed and the poller.
-  @volatile private var closing = false
-  // Guarded by `lock`.
-  private var inFlight = 0
+  // Leases in the low bits, plus the Closing bit.
+  private val state = new AtomicInteger()
   // Guarded by `lock`: blocking mode may not come back.
   private var nonBlockingForGood = false
   // O_NONBLOCK is clear; written under `lock`.
   @volatile private var blockingMode = false
-  // Threads inside a syscall that may block; see beginDirect.
-  private val direct = new AtomicInteger()
+  // Under `lock`: the threads inside a call that may block, by direction.
+  private var readerInCall = false
+  private var readerThread: pthread_t = _
+  private var writerInCall = false
+  private var writerThread: pthread_t = _
   private var readerPoller: IOPoller = _
   private var writerPoller: IOPoller = _
   private var cancel: Wakeup = _
 
+  private def closing: Boolean = (state.get() & Closing) != 0
+
   /** Leases the fd; throws `ClosedChannelException` once closed. */
-  def acquire(): Unit = {
-    lock.lock()
-    try {
-      if (closing) throw new ClosedChannelException()
-      inFlight += 1
-    } finally lock.unlock()
+  def acquire(): Unit =
+    if (!tryAcquire()) throw new ClosedChannelException()
+
+  private def tryAcquire(): Boolean = {
+    var s = state.get()
+    while ((s & Closing) == 0 && !state.compareAndSet(s, s + 1))
+      s = state.get()
+    (s & Closing) == 0
   }
 
   /** Ends a lease; the last one out after [[close]] closes the fd. Leases are
-   *  only taken while open, so this happens exactly once.
+   *  only taken while open, so the count reaches zero with the bit set once.
    */
-  def release(): Unit = {
-    var closeNow = false
-    var c: Wakeup = null
-    lock.lock()
-    try {
-      inFlight -= 1
-      closeNow = closing && inFlight == 0
-      c = cancel
-    } finally lock.unlock()
-    if (closeNow) closeFd(c)
-  }
+  def release(): Unit =
+    if (state.decrementAndGet() == Closing) closeFd()
 
   @inline def use[T](body: Int => T): T = {
     acquire()
@@ -98,30 +111,43 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
 
   /** Marks the fd closed and releases its waiters. Never blocks. */
   def close(): Unit = {
-    var closeNow = false
-    var c: Wakeup = null
+    var s = state.get()
+    var done = false
+    while (!done) {
+      if ((s & Closing) != 0) done = true // closed before
+      else if (s == 0) {
+        if (state.compareAndSet(0, Closing)) { closeFd(); done = true }
+      } else if (state.compareAndSet(s, (s + 1) | Closing)) {
+        // With a lease of its own: the fd stays open until the wakeups.
+        try wakeAll()
+        finally release()
+        done = true
+      }
+      if (!done) s = state.get()
+    }
+  }
+
+  private def wakeAll(): Unit = {
     lock.lock()
     try {
-      if (!closing) {
-        closing = true
-        c = cancel
-        if (inFlight == 0) closeNow = true
+      if (cancel != null) cancel.signal()
+      wake(readerPoller)
+      wake(writerPoller)
+      /* beginDirect checks `closing` under this lock, which this runs under
+       * after setting it: either that thread sees the close or it is
+       * recorded here and its call is ended.
+       */
+      if (readerInCall || writerInCall) {
+        if (stream) socket.shutdown(fd, socket.SHUT_RDWR)
         else {
-          /* Under the lock, so the fd (and the cancel fd) cannot be closed
-           * and reused before the wakeups reach them.
-           */
-          if (c != null) c.signal()
-          wake(readerPoller)
-          wake(writerPoller)
-          /* A thread in beginDirect counts itself before it checks
-           * `closing`, and this reads the count after setting it, so either
-           * that thread sees the close or the shutdown reaches its call.
-           */
-          if (direct.get() > 0) socket.shutdown(fd, socket.SHUT_RDWR)
+          // dup2 clears FD_CLOEXEC; the fd is closed soon, at the last lease.
+          if (unistd.dup2(placeholderFd, fd) >= 0)
+            fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+          if (readerInCall) NetFdWake.wake(readerThread)
+          if (writerInCall) NetFdWake.wake(writerThread)
         }
       }
     } finally lock.unlock()
-    if (closeNow) closeFd(c)
   }
 
   /** True while the fd is in blocking mode: a call on it may block. */
@@ -132,33 +158,42 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
    *  thread that is not an unpinned virtual thread.
    */
   def enterBlockingMode(): Unit = if (!isWindows) {
-    lock.lock()
-    try
-      if (!closing && !nonBlockingForGood && !blockingMode &&
-          setNonBlocking(false))
-        blockingMode = true
-    finally lock.unlock()
+    if ((stream || signalWakeAvailable) && tryAcquire()) {
+      try {
+        lock.lock()
+        try
+          if (!nonBlockingForGood && !blockingMode && setNonBlocking(false))
+            blockingMode = true
+        finally lock.unlock()
+      } finally release()
+    }
   }
 
   /** Sets `O_NONBLOCK` for good: a virtual thread is about to wait on the fd,
-   *  or the channel went non-blocking. A call that already blocks keeps
-   *  blocking until data, an error or `close` ends it.
+   *  or an operation does not block. The caller holds a lease, so this works
+   *  while closing too. A call that already blocks keeps blocking until data,
+   *  an error or `close` ends it.
    */
   def leaveBlockingMode(): Unit = {
     lock.lock()
     try {
       nonBlockingForGood = true
-      /* Also while closing: a caller with a lease would otherwise make a
-       * non-blocking call on a blocking fd. Without a lease (configureBlocking)
-       * the fd may already be closed once no lease is left.
-       */
-      if (blockingMode && (!closing || inFlight > 0)) {
+      if (blockingMode) {
         if (!setNonBlocking(true))
           throw Net.socketException("fcntl", scala.scalanative.libc.errno.errno)
         blockingMode = false
       }
     } finally lock.unlock()
   }
+
+  /** [[leaveBlockingMode]] without a lease (the channel went non-blocking);
+   *  nothing to do once closed.
+   */
+  def leaveBlockingModeIfOpen(): Unit =
+    if (tryAcquire()) {
+      try leaveBlockingMode()
+      finally release()
+    }
 
   private def setNonBlocking(on: Boolean): Boolean = {
     val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
@@ -169,23 +204,43 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
     }
   }
 
-  /** Before a call that may block, under a lease; throws
-   *  `AsynchronousCloseException` once closed. Pair with [[endDirect]].
+  /** Before a call that may block, under a lease, by the only such thread for
+   *  `events` (`IOPoller.Read` or `IOPoller.Write`); throws
+   *  `AsynchronousCloseException` once closed. Pair with [[endDirect]]. After a
+   *  close the call fails or returns early (EOF, `EINTR`, `EPIPE`, `EBADF`,
+   *  `ENOTSOCK`): check [[checkNotClosed]] before reading its result.
    */
-  def beginDirect(): Unit = {
-    direct.incrementAndGet()
-    if (closing) {
-      direct.decrementAndGet()
-      throw new AsynchronousCloseException()
-    }
+  def beginDirect(events: Int): Unit = {
+    lock.lock()
+    try {
+      if (closing) throw new AsynchronousCloseException()
+      if (events == IOPoller.Read) {
+        readerInCall = true
+        if (!stream) readerThread = pthread_self()
+      } else {
+        writerInCall = true
+        if (!stream) writerThread = pthread_self()
+      }
+    } finally lock.unlock()
   }
 
-  def endDirect(): Unit = direct.decrementAndGet()
+  def endDirect(events: Int): Unit = {
+    lock.lock()
+    try
+      if (events == IOPoller.Read) readerInCall = false
+      else writerInCall = false
+    finally lock.unlock()
+  }
 
   private def wake(poller: IOPoller): Unit =
     if (poller != null) poller.wakeup(fd.toLong)
 
-  private def closeFd(c: Wakeup): Unit = {
+  // Once, with no lease left after the Closing bit: nothing else uses the fd.
+  private def closeFd(): Unit = {
+    var c: Wakeup = null
+    lock.lock()
+    try c = cancel
+    finally lock.unlock()
     unistd.close(fd)
     if (c != null) c.close()
   }
@@ -220,4 +275,31 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
       }
     }
   }
+}
+
+private object NetFd {
+  // The state bit set by close; the lower bits count leases.
+  final val Closing = 1 << 30
+
+  /** Whether calls on a non-stream fd can be ended with a signal. */
+  lazy val signalWakeAvailable: Boolean =
+    if (isWindows) false
+    else placeholderFd >= 0 && NetFdWake.install() == 0
+
+  /** Read-only `/dev/null`, put over a closing fd: a read returns EOF at once,
+   *  any other call fails at once (EBADF, ENOTSOCK), and none raises SIGPIPE.
+   *  Opened once and kept.
+   */
+  lazy val placeholderFd: Int =
+    fcntl.open(c"/dev/null", fcntl.O_RDONLY | fcntl.O_CLOEXEC)
+}
+
+@define("__SCALANATIVE_JAVALIB_NETFD_WAKE")
+@extern
+private object NetFdWake {
+  @name("scalanative_netfd_wake_install")
+  def install(): CInt = extern
+
+  @name("scalanative_netfd_wake")
+  def wake(thread: pthread_t): CInt = extern
 }
