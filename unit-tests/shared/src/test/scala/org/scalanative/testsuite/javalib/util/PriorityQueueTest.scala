@@ -417,6 +417,17 @@ class PriorityQueueTest extends JSR166Test with CollectionTest {
   }
 
   @Test def testClear(): Unit = {
+    val q = populatedQueue(SIZE)
+    q.clear()
+    assertTrue(q.isEmpty())
+    mustEqual(0, q.size())
+    q.add(itemOne)
+    assertFalse(q.isEmpty())
+    q.clear()
+    assertTrue(q.isEmpty())
+  }
+
+  @Test def clearQueueBuiltFromCollection(): Unit = {
     val l = TrivialImmutableCollection(1, 5, 2, 3, 4)
     val pq = new PriorityQueue[Int](l)
 
