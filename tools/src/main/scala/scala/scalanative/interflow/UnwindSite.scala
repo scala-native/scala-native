@@ -76,11 +76,7 @@ private[interflow] sealed abstract class UnwindSite(
   /** State at the site, as seen by the method that handles it. */
   final def state(): State =
     if (inlined.isEmpty) outermost
-    else {
-      val state = outermost.fullClone(trampoline, shareNames = true)
-      inlined.foreach { case (frame, roots) => state.inherit(frame, roots) }
-      state
-    }
+    else outermost.siteClone(trampoline, inlined)
 }
 
 private[interflow] object UnwindSite {
@@ -258,9 +254,14 @@ private[interflow] object UnwindSite {
     case _                    => true
   }
 
-  private def isLLVMIntrinsic(sig: nir.Sig): Boolean =
-    sig.isExtern && (sig.unmangled match {
-      case nir.Sig.Extern(id) => id.startsWith("llvm.")
-      case _                  => false
-    })
+  /* An extern signature is mangled as `C`, the length of its name and the
+   * name. It is tested as it is, for every extern call in a try region:
+   * unmangling parses the signature and is not cached.
+   */
+  private def isLLVMIntrinsic(sig: nir.Sig): Boolean = sig.isExtern && {
+    val mangled = sig.mangle
+    var idx = 1
+    while (idx < mangled.length && mangled.charAt(idx).isDigit) idx += 1
+    mangled.startsWith("llvm.", idx)
+  }
 }

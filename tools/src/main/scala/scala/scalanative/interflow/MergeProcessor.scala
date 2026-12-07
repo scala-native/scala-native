@@ -126,6 +126,13 @@ private[interflow] final class MergeProcessor(
         (phis, newstate)
       case _ =>
         val headState = states.head
+        /* Only what all the incoming states have is merged, and the last
+         * state is asked first. A handler has an incoming state per unwind
+         * site, the ones of the earlier sites come last, and most of what the
+         * head state has was added after them. The entries are still taken
+         * in the order of the head state, which is the order of the phis.
+         */
+        val lastFirst = states.reverseIterator.toArray
 
         var mergeFresh = nir.Fresh(merge.id)
         val mergeLocals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
@@ -373,11 +380,19 @@ private[interflow] final class MergeProcessor(
 
           // 1. Merge locals
           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
-            val values = mutable.UnrolledBuffer.empty[nir.Val]
-            states.foreach(_.locals.get(local).foreach(values += _))
-            if (states.size == values.size) {
+            var values = List.empty[nir.Val]
+            var idx = 0
+            var inAll = true
+            while (inAll && idx < lastFirst.length) {
+              lastFirst(idx).locals.get(local) match {
+                case Some(incoming) => values = incoming :: values
+                case None           => inAll = false
+              }
+              idx += 1
+            }
+            if (inAll) {
               mergeLocals(local) = mergePhi(
-                values.toSeq,
+                values,
                 Some(value.ty),
                 localNameOf(local)
               )
@@ -389,7 +404,7 @@ private[interflow] final class MergeProcessor(
 
           // 2. Merge heap
           def includeAddr(addr: Addr): Boolean =
-            states.forall { state => state.heap.contains(addr) }
+            lastFirst.forall { state => state.heap.contains(addr) }
           def escapes(addr: Addr): Boolean =
             states.exists(_.hasEscaped(addr))
 
@@ -455,7 +470,9 @@ private[interflow] final class MergeProcessor(
 
           // 4. Merge delayed ops
           def includeDelayedOp(op: nir.Op, v: nir.Val): Boolean = {
-            states.forall { s => s.delayed.contains(op) && s.delayed(op) == v }
+            lastFirst.forall { s =>
+              s.delayed.contains(op) && s.delayed(op) == v
+            }
           }
           states.head.delayed.foreach {
             case (op, v) =>
@@ -466,7 +483,7 @@ private[interflow] final class MergeProcessor(
 
           // 4. Merge emitted ops
           def includeEmittedOp(op: nir.Op, v: nir.Val): Boolean =
-            states.forall(_.emitted.get(op).contains(v))
+            lastFirst.forall(_.emitted.get(op).contains(v))
           states.head.emitted.foreach {
             case (op, v) =>
               if (includeEmittedOp(op, v)) {
@@ -740,8 +757,31 @@ private[interflow] final class MergeProcessor(
           .isInstanceOf[nir.Inst.Throw])
     }
 
+    /* A trampoline comes right before its handler. When the method is
+     * inlined its blocks are visited in this order, and a handler that
+     * preceded a trampoline would be visited before that predecessor is
+     * known, as the header of a loop is, and once more afterwards.
+     */
+    val trampolinesTo =
+      mutable.Map.empty[nir.Local, mutable.UnrolledBuffer[MergeBlock]]
+    sortedBlocks.foreach(_.trampolines.foreach { trampoline =>
+      trampoline.cf match {
+        case nir.Inst.Jump(nir.Next.Label(handler, _)) =>
+          trampolinesTo.getOrElseUpdate(
+            handler,
+            mutable.UnrolledBuffer.empty[MergeBlock]
+          ) += trampoline
+        case _ => unreachable
+      }
+    })
     val orderedBlocks = mutable.UnrolledBuffer.empty[MergeBlock]
-    orderedBlocks ++= sortedBlocks.filterNot(isExceptional)
+    def addWithTrampolines(blocks: Seq[MergeBlock]): Unit =
+      blocks.foreach { block =>
+        trampolinesTo.remove(block.label.id).foreach(orderedBlocks ++= _)
+        orderedBlocks += block
+      }
+
+    addWithTrampolines(sortedBlocks.filterNot(isExceptional))
 
     // Inlining expects at most one block that returns.
     // If the discovered blocks contain more than one,
@@ -793,8 +833,8 @@ private[interflow] final class MergeProcessor(
       )
     }
 
-    orderedBlocks ++= sortedBlocks.filter(isExceptional)
-    orderedBlocks ++= sortedBlocks.flatMap(_.trampolines)
+    addWithTrampolines(sortedBlocks.filter(isExceptional))
+    assert(trampolinesTo.isEmpty, "a trampoline jumps to a handler")
     orderedBlocks.toList
   }
 }
