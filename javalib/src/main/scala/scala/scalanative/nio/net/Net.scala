@@ -11,6 +11,7 @@ import scala.scalanative.libc.LibcExt
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.libc.string.memset
 import scala.scalanative.meta.LinktimeInfo._
+import scala.scalanative.nio.FdIO
 import scala.scalanative.posix.errno._
 import scala.scalanative.posix.netinet.in
 import scala.scalanative.posix.poll.{POLLERR, POLLHUP, POLLOUT, struct_pollfd}
@@ -456,6 +457,17 @@ object Net {
     finally nfd.release()
   }
 
+  /** [[read]] for a descriptor that is not a socket (a pipe), with `read(2)`.
+   */
+  def readFd(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
+    nfd.acquire()
+    try
+      readResult(attempt(nfd, Read, blocking) { (fd, mayBlock) =>
+        FdIO.readOnce(fd, buf, len, mayBlock)
+      }).toInt
+    finally nfd.release()
+  }
+
   /** Scatter read into `count` (address, length) pairs with total length > 0.
    *  Same results as [[read]].
    */
@@ -512,7 +524,22 @@ object Net {
   /** Writes from `buf`. Blocking mode writes all `len` bytes; non-blocking mode
    *  returns what one send took (0 if the buffer is full).
    */
-  def write(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
+  def write(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int =
+    writeLoop(nfd, buf, len, blocking, isSocket = true)
+
+  /** [[write]] for a descriptor that is not a socket (a pipe), with `write(2)`;
+   *  it raises no SIGPIPE (see [[FdIO]]).
+   */
+  def writeFd(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int =
+    writeLoop(nfd, buf, len, blocking, isSocket = false)
+
+  private def writeLoop(
+      nfd: NetFd,
+      buf: Ptr[Byte],
+      len: Int,
+      blocking: Boolean,
+      isSocket: Boolean
+  ): Int = {
     nfd.acquire()
     try {
       var written = 0
@@ -522,7 +549,9 @@ object Net {
         val n = (len - written).toUSize
         val rc = attempt(nfd, Write, blocking, waitFirst = written > 0) {
           (fd, mayBlock) =>
-            if (mayBlock) socket.send(fd, from, n, sendFlags).toLong
+            if (!isSocket) FdIO.writeOnce(fd, from, len - written, mayBlock)
+            else if (mayBlock)
+              socket.send(fd, from, n, sendFlags).toLong
             else NonBlocking.send(fd, from, n, sendFlags).toLong
         }
         if (rc == WouldBlock) stop = true
@@ -545,6 +574,26 @@ object Net {
       lens: Array[Int],
       count: Int,
       blocking: Boolean
+  ): Long = writevLoop(nfd, addrs, lens, count, blocking, isSocket = true)
+
+  /** [[writev]] for a descriptor that is not a socket (a pipe), with
+   *  `writev(2)`; it raises no SIGPIPE (see [[FdIO]]).
+   */
+  def writevFd(
+      nfd: NetFd,
+      addrs: Array[Long],
+      lens: Array[Int],
+      count: Int,
+      blocking: Boolean
+  ): Long = writevLoop(nfd, addrs, lens, count, blocking, isSocket = false)
+
+  private def writevLoop(
+      nfd: NetFd,
+      addrs: Array[Long],
+      lens: Array[Int],
+      count: Int,
+      blocking: Boolean,
+      isSocket: Boolean
   ): Long = {
     nfd.acquire()
     try {
@@ -557,7 +606,9 @@ object Net {
         val skip = off
         val rc = attempt(nfd, Write, blocking, waitFirst = total > 0) {
           (fd, mayBlock) =>
-            sendmsgOnce(fd, addrs, lens, first, skip, count, mayBlock)
+            if (isSocket)
+              sendmsgOnce(fd, addrs, lens, first, skip, count, mayBlock)
+            else writevOnce(fd, addrs, lens, first, skip, count, mayBlock)
         }
         if (rc == WouldBlock) stop = true
         else {
@@ -574,6 +625,21 @@ object Net {
       }
       total
     } finally nfd.release()
+  }
+
+  private def writevOnce(
+      fd: Int,
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int,
+      mayBlock: Boolean
+  ): Long = {
+    val n = count - first
+    val iov = stackalloc[iovec](n)
+    fillIovecs(iov, addrs, lens, first, skip, count)
+    FdIO.writevOnce(fd, iov, n, mayBlock)
   }
 
   private def sendmsgOnce(
