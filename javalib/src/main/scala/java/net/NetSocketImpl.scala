@@ -10,9 +10,11 @@ import java.nio.channels.{
 import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.runtime.ByteArray
+import scala.scalanative.runtime.io.IOWait
 
 /* The system-default SocketImpl on POSIX: a non-blocking descriptor owned by
  * a NetFd, with blocking operations waiting through the net core (a virtual
@@ -181,6 +183,7 @@ private[net] final class NetSocketImpl(server: Boolean)
           this.address = target.getAddress
           this.port = target.getPort
           this.localport = Net.localAddress(n).getPort
+          useBlockingModeIfPlatform(n)
         }
       }
     }
@@ -209,12 +212,22 @@ private[net] final class NetSocketImpl(server: Boolean)
 
   private def installAccepted(a: Net.Accepted, v6: Boolean): Unit = {
     install(a.fd, v6)
+    useBlockingModeIfPlatform(nfd)
     address = a.remote.getAddress
     port = a.remote.getPort
     localport =
       try Net.localAddress(nfd).getPort
       catch { case _: IOException => 0 }
   }
+
+  /* A socket connected or accepted by a platform thread is likely used by
+   * one: its fd goes to blocking mode (see NetFd), so a read or write is one
+   * blocking call. A timed read polls instead, and the first virtual thread
+   * to use the fd switches it back to non-blocking for good. Not on Windows,
+   * checked at link time so the POSIX-only mode is never linked there.
+   */
+  private def useBlockingModeIfPlatform(n: NetFd): Unit =
+    if (!isWindows && IOWait.currentPoller() == null) n.enterBlockingMode()
 
   // ---------------------------------------------------------------------------
   // IO
