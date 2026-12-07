@@ -239,6 +239,20 @@ class AtomicFieldUpdaterTests {
     assertEquals(ownerFields.toSet, usedFields.toSet)
   }
 
+  @Test def rejectsFieldOfCompanionObject(): Unit = {
+    val error = compilationError(
+      """|
+         |import java.util.concurrent.atomic.AtomicIntegerFieldUpdater
+         |class Target
+         |object Target {
+         |  @volatile var value: Int = 0
+         |  val updater = AtomicIntegerFieldUpdater.newUpdater(classOf[Target], "value")
+         |}
+         |"""
+    )
+    assertTrue(error, error.contains("does not contain field value"))
+  }
+
   @Test def rejectsInaccessibleField(): Unit = {
     val error = compilationError(
       """|

@@ -348,6 +348,10 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
     val fieldSym = field.symbol
     if fieldSym.is(JavaStatic) || fieldSym.isScalaStatic then
       return fail(s"Atomic field updater cannot target static field $fieldName")
+    if !targetType.derivesFrom(fieldSym.owner) then
+      return fail(
+        s"${targetType.typeSymbol.show} does not contain field $fieldName"
+      )
     if !fieldSym.is(Mutable) || !fieldSym.isVolatile then
       return fail(
         s"Atomic field updater requires a volatile mutable field $fieldName"
