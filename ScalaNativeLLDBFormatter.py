@@ -3389,4 +3389,13 @@ def __lldb_init_module(debugger, internal_dict):
     # The one that runs looks its function up by name, so the next call is to
     # the new one
     if not _commands_running:
-        debugger.HandleCommand('command script add -o -f %s.sn_command sn' % MODULE)
+        # Before LLDB 14 there is no `-o`, a command is always replaced
+        interpreter = debugger.GetCommandInterpreter()
+        result = lldb.SBCommandReturnObject()
+        for overwrite in ('-o ', ''):
+            interpreter.HandleCommand('command script add %s-f %s.sn_command sn' % (
+                overwrite, MODULE), result)
+            if result.Succeeded():
+                break
+        else:
+            log.warning('the `sn` command was not added: %s', result.GetError())
