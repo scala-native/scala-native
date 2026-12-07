@@ -119,7 +119,8 @@ private[scalanative] object LLVM {
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
     }
-    val debugFlags = sourceLevelDebugFlags
+    val debugFlags =
+      sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
@@ -199,8 +200,51 @@ private[scalanative] object LLVM {
       } else Success(())
     } match {
       case Failure(e) => config.logger.warn(e.getMessage())
-      case Success(_) =>
+      case Success(_) => embedLLDBScript(config, path)
     }
+
+  /* LLDB looks for a script named after a program among its debug symbols,
+   * in `<name>.dSYM/Contents/Resources/Python/<name>.py`, and loads it when
+   * `target.load-script-from-symbol-file` allows it to. The formatter ships
+   * with the build tools; builds of the tools from sources do without it.
+   */
+  private def embedLLDBScript(config: Config, binary: Path): Unit = {
+    val name = binary.getFileName().toString()
+    val symbols = binary.resolveSibling(name + ".dSYM")
+    val script = getClass().getResourceAsStream(LLDBScriptResource)
+    if (script != null)
+      try {
+        val dir =
+          symbols.resolve("Contents").resolve("Resources").resolve("Python")
+        Files.createDirectories(dir)
+        // As LLDB derives the name of the module from the one of the program
+        val sanitized =
+          name.map(c => if (c == '.' || c == '-' || c == ' ') '_' else c)
+        val module =
+          if (PythonKeywords.contains(sanitized)) "_" + sanitized else sanitized
+        Files.copy(
+          script,
+          dir.resolve(module + ".py"),
+          StandardCopyOption.REPLACE_EXISTING
+        )
+      } catch {
+        case e: IOException =>
+          config.logger.warn(
+            s"Failed to add the LLDB script to the debug symbols: ${e.getMessage()}"
+          )
+      } finally script.close()
+  }
+  private final val LLDBScriptResource =
+    "/scala-native/lldb/ScalaNativeLLDBFormatter.py"
+  // No module can be named after one of them
+  // format: off
+  private val PythonKeywords = Set(
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break",
+    "class", "continue", "def", "del", "elif", "else", "except", "finally",
+    "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"
+  )
+  // format: on
 
   /** This function allows a project to have multiple `main` files by copying
    *  the one selected to the same parent directory as the `workDir` which is by
@@ -429,6 +473,16 @@ private[scalanative] object LLVM {
     val outmax = out.toFile().lastModified()
     inmax > outmax
   }
+
+  /* Without optimizations the backend reloads values at the start of a basic
+   * block with instructions that have no source position. LLVM marks these
+   * as line 0, and a debugger stepping over a statement that spans several
+   * blocks, as most do with their null and bounds checks, then stops in the
+   * middle of it. Left unmarked they belong to the line before them.
+   */
+  private def steppingFlags(implicit config: Config): Seq[String] =
+    if (config.isDebuggerBuild) Seq("-mllvm", "-use-unknown-locations=Disable")
+    else Nil
 
   /** DWARF debug sections embedded in the binary (PE or ELF), used by stack
    *  traces.

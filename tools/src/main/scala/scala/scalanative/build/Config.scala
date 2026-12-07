@@ -224,6 +224,14 @@ sealed trait Config {
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 
+  /** Whether the program is built to be followed in a debugger: its local
+   *  variables are described and nothing is optimized, so the code is generated
+   *  to keep every one of them readable at every line.
+   */
+  private[scalanative] lazy val isDebuggerBuild: Boolean =
+    compilerConfig.sourceLevelDebuggingConfig.generateLocalVariables &&
+      compilerConfig.mode == Mode.debug
+
   /** Trap-based safepoints coordinate STW across mutators; they require
    *  multithreaded linking and must stay off when `multithreadingSupport` is
    *  false so nativelib and LLVM agree with [[codegen.Lower.depends]].

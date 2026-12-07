@@ -432,6 +432,9 @@ object Build {
       sbtTestDirectory := (ThisBuild / baseDirectory).value / "scripted-tests",
       scriptedLaunchOpts += "-Dexternal.threads.results.dir=" +
         ((ThisBuild / baseDirectory).value / "target" / "external-thread-results").getAbsolutePath,
+      // Loaded into LLDB by platform-specific/lldb-formatter
+      scriptedLaunchOpts += "-Dscalanative.lldb.formatter=" +
+        ((ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py").getAbsolutePath,
       // Refresh fixture sources even when sbt's task cache is warm.
       scriptedDependencies := Def.uncached {
         import sbt.io.{IO, CopyOptions}
@@ -1404,7 +1407,15 @@ object Build {
         .settings(
           toolSettings,
           // Running tests in parallel results in `FileSystemAlreadyExistsException`
-          Test / parallelExecution := false
+          Test / parallelExecution := false,
+          // Added to the debug symbols of the programs built, see `build.LLVM.embedLLDBScript`
+          Compile / resourceGenerators += Def.task {
+            val script = (ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py"
+            val resource =
+              (Compile / resourceManaged).value / "scala-native" / "lldb" / script.getName
+            IO.copyFile(script, resource)
+            Seq(resource)
+          }.taskValue
         )
 
   }

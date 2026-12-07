@@ -47,6 +47,9 @@ extern SN_ThreadLocal ThreadInfo currentThreadInfo;
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread);
 JavaThread scalanative_currentThread();
+/* The identifier the OS gives to the calling thread, as debuggers and system
+ * tools show it; 0 where there is none. */
+uint64_t scalanative_currentOSThreadId(void);
 NativeThread scalanative_currentNativeThread();
 ThreadInfo *scalanative_currentThreadInfo();
 void scalanative_setupCurrentThreadInfo(void *stackBottom, int32_t stackSize,
