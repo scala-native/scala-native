@@ -175,23 +175,33 @@ object NetDatagram {
       deadlineNanos: Long = NoDeadline
   ): Long = {
     val events = if (op == OpSend) Write else Read
-    // A blocking syscall cannot honour a deadline: wait in the poller.
-    val mayDirect = blocking && deadlineNanos == NoDeadline
+    // A blocking call cannot honour a deadline, so a timed one waits in the
+    // poller. On an fd in blocking mode it passes MSG_DONTWAIT and the fd
+    // stays in blocking mode for later untimed calls; without the flag the
+    // fd leaves blocking mode.
+    val timed = deadlineNanos != NoDeadline
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
       var rc = 0L
       var err = 0
-      if (direct(nfd, mayDirect)) {
+      val direct = nfd.inBlockingMode && {
+        val keep = blocking && IOWait.currentPoller() == null
+        if (!keep || (timed && Net.dontWait == 0)) nfd.leaveBlockingMode()
+        keep && !timed
+      }
+      val flags = if (timed && nfd.inBlockingMode) Net.dontWait else 0
+      if (direct) {
         nfd.beginDirect(events)
         try {
-          rc = once(op, nfd.fd, true, buf, len, out, target, family, targets)
+          rc = once(op, nfd.fd, true, 0, buf, len, out, target, family, targets)
           if (rc < 0) err = Net.lastError()
         } finally nfd.endDirect(events)
         // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
         if (rc <= 0) nfd.checkNotClosed()
       } else {
-        rc = once(op, nfd.fd, false, buf, len, out, target, family, targets)
+        rc =
+          once(op, nfd.fd, false, flags, buf, len, out, target, family, targets)
         if (rc < 0) err = Net.lastError()
       }
       if (rc >= 0) result = rc
@@ -205,6 +215,7 @@ object NetDatagram {
       op: Int,
       fd: Int,
       mayBlock: Boolean,
+      flags: Int,
       buf: Ptr[Byte],
       len: Int,
       out: Received,
@@ -212,7 +223,7 @@ object NetDatagram {
       family: Int,
       targets: Targets
   ): Long =
-    if (op == OpRecvFrom) receiveOnce(fd, buf, len, out, mayBlock)
+    if (op == OpRecvFrom) receiveOnce(fd, buf, len, out, mayBlock, flags)
     else if (op == OpRecv) {
       val n =
         if (mayBlock) Net.ssize(socket.recv(fd, buf, len.toUSize, 0))
@@ -305,7 +316,8 @@ object NetDatagram {
       buf: Ptr[Byte],
       len: Int,
       out: Received,
-      mayBlock: Boolean
+      mayBlock: Boolean,
+      flags: Int
   ): Long = {
     val sa = stackalloc[Byte](Net.SockaddrSize)
     memset(sa, 0, Net.SockaddrSize.toUSize)
@@ -317,7 +329,7 @@ object NetDatagram {
     val from = sa.asInstanceOf[Ptr[sockaddr]]
     val rc =
       if (mayBlock) Net.ssize(socket.recvfrom(fd, into, n, 0, from, salen))
-      else Net.ssize(Calls.recvfrom(fd, into, n, 0, from, salen))
+      else Net.ssize(Calls.recvfrom(fd, into, n, flags, from, salen))
     if (rc >= 0 || truncated(rc)) {
       setSource(out, sa, Math.min((!salen).toInt, Net.SockaddrSize))
       if (rc >= 0) Math.min(rc, len.toLong) else len.toLong
