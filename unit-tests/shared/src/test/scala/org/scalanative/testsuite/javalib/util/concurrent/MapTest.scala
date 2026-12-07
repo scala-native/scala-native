@@ -11,7 +11,7 @@ import java.util.concurrent.{
   CompletableFuture, ConcurrentHashMap, ThreadLocalRandom
 }
 import java.util.function.BiFunction
-import java.util.{ArrayList, Hashtable, Map}
+import java.util.{ArrayList, Hashtable, LinkedHashMap, Map}
 
 import org.junit.Assert._
 import org.junit._
@@ -357,5 +357,27 @@ class Hashtable_MapTest extends MapTest {
       copy.asInstanceOf[T]
     case _ =>
       throw new AssertionError("Expected a Hashtable clone receiver")
+  }
+}
+
+// JSR-166 CVS: LinkedHashMapTest.java r1.2 delegates to MapTest.
+class LinkedHashMap_MapTest extends MapTest {
+  val impl: MapImplementation = new MapImplementation {
+    def klazz(): Class[_] = classOf[LinkedHashMap[_, _]]
+    def emptyMap(): Map[_, _] = new LinkedHashMap[AnyRef, AnyRef]()
+    def isConcurrent() = false
+    def permitsNullKeys() = true
+    def permitsNullValues() = true
+    def supportsSetValue() = true
+  }
+
+  override def cloneableClone[T](o: T): T = o match {
+    case map: LinkedHashMap[_, _] =>
+      val copy = map.clone()
+      assertNotSame(map, copy)
+      assertSame(map.getClass(), copy.getClass())
+      copy.asInstanceOf[T]
+    case _ =>
+      throw new AssertionError("Expected a LinkedHashMap clone receiver")
   }
 }
