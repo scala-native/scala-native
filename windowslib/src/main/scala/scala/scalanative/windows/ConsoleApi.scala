@@ -11,6 +11,11 @@ object ConsoleApi {
 
   def SetConsoleCtrlHandler(handler: HandlerRoutine, add: Boolean): Boolean =
     extern
+  def GenerateConsoleCtrlEvent(event: DWord, processGroupId: DWord): Boolean =
+    extern
+  def AttachConsole(processId: DWord): Boolean = extern
+  def FreeConsole(): Boolean = extern
+  def GetConsoleWindow(): Handle = extern
   def GetStdHandle(handleNum: DWord): Handle = extern
   def SetStdHandle(stdHandle: DWord, handle: Handle): Boolean = extern
   def GetConsoleMode(consoleHandle: Handle, mode: Ptr[DWord]): Boolean = extern

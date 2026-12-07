@@ -13,6 +13,9 @@ import scala.scalanative.runtime.GC
 import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
+import scala.scalanative.windows.ConsoleApi._
+import scala.scalanative.windows.ConsoleApiExt._
+import scala.scalanative.windows.crt.signal.SIGBREAK
 
 class Runtime private () {
   import Runtime._
@@ -38,10 +41,8 @@ class Runtime private () {
   }
 
   // Registered after the CRT handler of SIGINT and SIGBREAK, runs before it
-  private lazy val setupConsoleCtrlHandler = {
-    import scala.scalanative.windows.ConsoleApi._
-    SetConsoleCtrlHandler(consoleCtrlHandler, add = true)
-  }
+  private lazy val setupConsoleCtrlHandler =
+    SetConsoleCtrlHandler(handleConsoleCtrl(_), add = true)
 
   // Only replaces SIG_DFL, keeps handlers and SIG_IGN set by the application
   private def installSignalHandler(sig: CInt): Unit = {
@@ -262,14 +263,7 @@ object Runtime extends Runtime() {
 
   private val signalShutdownStarted = new AtomicBoolean(false)
 
-  private final val SIGBREAK = 21
-
-  private lazy val consoleCtrlHandler
-      : scala.scalanative.windows.ConsoleApi.HandlerRoutine =
-    (event: UInt) => handleConsoleCtrl(event)
-
   private def handleConsoleCtrl(event: UInt): CInt = {
-    import scala.scalanative.windows.ConsoleApiExt._
     // Later events would reach the CRT or default handler and end the process
     if (signalShutdownStarted.get() || getRuntime().shutdownStarted)
       awaitExit()

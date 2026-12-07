@@ -123,25 +123,25 @@ runTestConsoleCtrl := {
   implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
   val cmd = nativeExecutable((Compile / nativeLink).value).toString
   val outFile = Files.createTempFile("proc-out", ".log").toFile()
-  val errFile = Files.createTempFile("proc-err", ".log").toFile()
   val proc = new ProcessBuilder(cmd, cmd)
     .redirectOutput(outFile)
-    .redirectError(errFile)
+    .redirectError(ProcessBuilder.Redirect.INHERIT)
     .start()
   try assert(proc.waitFor(5, TimeUnit.MINUTES))
   finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
   val stdout = scala.io.Source.fromFile(outFile).mkString
-  val stderr = scala.io.Source.fromFile(errFile).mkString
   println(stdout)
-  System.err.println(stderr)
   assert(proc.exitValue == 0, s"exit code: ${proc.exitValue}")
-  if (!isWindows) assert(stdout.contains("skipped"))
+  val lines = stdout.split("\r?\n")
+  if (!isWindows) assert(lines.contains("skipped"))
   else
-    for ((mode, code) <- Seq("c" -> 130, "break" -> 149, "close" -> 143)) {
-      def count(line: String) = stdout.split("\r?\n").count(_ == line)
-      assert(count(s"hook start $mode") == 1, s"$mode: hook start")
-      assert(count(s"hook done $mode") == 1, s"$mode: hook done")
-      assert(count(s"not interrupted $mode") == 0, s"$mode: not interrupted")
-      assert(count(s"exit $mode $code") == 1, s"$mode: exit code")
-    }
+    for {
+      (mode, code) <- Seq("c" -> 130, "break" -> 149, "close" -> 143)
+      (line, expected) <- Seq(
+        s"hook start $mode" -> 1,
+        s"hook done $mode" -> 1,
+        s"not interrupted $mode" -> 0,
+        s"exit $mode $code" -> 1
+      )
+    } assert(lines.count(_ == line) == expected, line)
 }

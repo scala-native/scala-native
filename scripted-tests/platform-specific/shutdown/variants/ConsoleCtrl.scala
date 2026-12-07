@@ -1,4 +1,5 @@
 import java.nio.file.{Files, Paths}
+import java.util.concurrent.TimeUnit
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.unsafe._
@@ -11,29 +12,11 @@ import scala.scalanative.windows.ProcessThreadsApiExt._
 import scala.scalanative.windows.ProcessThreadsApiOps._
 import scala.scalanative.windows.SynchApi._
 import scala.scalanative.windows.SynchApiExt._
+import scala.scalanative.windows.WinUserApi._
+import scala.scalanative.windows.WinUserApiExt._
 import scala.scalanative.windows._
 
-@link("user32")
-@extern
-object Win32 {
-  def AttachConsole(processId: DWord): Boolean = extern
-  def FreeConsole(): Boolean = extern
-  def GenerateConsoleCtrlEvent(event: DWord, processGroupId: DWord): Boolean =
-    extern
-  def GetConsoleWindow(): Handle = extern
-  def PostMessageW(
-      window: Handle,
-      msg: UInt,
-      wParam: CSize,
-      lParam: CSSize
-  ): CInt = extern
-}
-
 object ConsoleCtrl {
-  import Win32._
-
-  final val WM_CLOSE = 0x0010.toUInt
-
   def main(args: Array[String]): Unit =
     if (!isWindows) println("skipped")
     else if (args(0) == "child") child(args(1), args(2), args(3))
@@ -52,7 +35,7 @@ object ConsoleCtrl {
   }
 
   def awaitFile(path: String): Unit = {
-    val deadline = System.nanoTime() + 60L * 1000000000L
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
     while (!Files.exists(Paths.get(path))) {
       assert(System.nanoTime() < deadline, s"timeout waiting for $path")
       Thread.sleep(20)
@@ -71,7 +54,7 @@ object ConsoleCtrl {
       case "close" =>
         val window = GetConsoleWindow()
         assert(window != null, "GetConsoleWindow")
-        assert(PostMessageW(window, WM_CLOSE, 0.toUSize, 0.toSize) != 0)
+        assert(PostMessageW(window, WM_CLOSE, 0.toUSize, 0.toSize))
       case _ =>
         SetConsoleCtrlHandler(null, add = true)
         // CTRL_C_EVENT reaches the whole console, here only the child
@@ -92,9 +75,9 @@ object ConsoleCtrl {
     val startup = alloc[StartupInfoW]()
     startup.cb = sizeOf[StartupInfoW].toUInt
     startup.flags = STARTF_USESTDHANDLES
-    startup.stdInput = ConsoleApiExt.stdIn
-    startup.stdOutput = ConsoleApiExt.stdOut
-    startup.stdError = ConsoleApiExt.stdErr
+    startup.stdInput = stdIn
+    startup.stdOutput = stdOut
+    startup.stdError = stdErr
     val flags = mode match {
       // A new process group ignores CTRL_C_EVENT
       case "c"     => CREATE_NO_WINDOW
