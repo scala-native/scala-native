@@ -170,6 +170,8 @@ class SocketBehaviourTest {
 
   @Test def shutdownInputReleasesBlockedRead(): Unit = {
     requireThreads()
+    // Winsock does not end a blocked recv on shutdown(SD_RECEIVE).
+    assumeFalse("blocked reads ignore shutdownInput", Platform.isWindows)
     withPair { (c, s) =>
       val in = s.getInputStream()
       val result = new AtomicReference[Integer]()
