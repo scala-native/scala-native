@@ -29,31 +29,10 @@ import org.junit._
 
 import org.scalanative.testsuite.utils.Platform
 
+import CompletableFutureTestFixtures._
+
 object CompletableFutureTest {
   import JSR166Test._
-  class CFException extends RuntimeException {}
-
-  abstract class CheckedAction(val m: ExecutionMode) {
-    var invocationCount = 0
-
-    def invoked(): Unit = {
-      m.checkExecutionMode()
-      assertEquals(
-        0, {
-          invocationCount += 1; invocationCount - 1
-        }
-      )
-    }
-
-    def assertNotinvoked(): Unit = {
-      assertEquals(0, invocationCount)
-    }
-
-    def assertinvoked(): Unit = {
-      assertEquals(1, invocationCount)
-    }
-  }
-
   abstract class CheckedItemAction(m: ExecutionMode) extends CheckedAction(m) {
     var value: Item = null.asInstanceOf[Item]
 
@@ -189,28 +168,6 @@ object CompletableFutureTest {
     }
   }
 
-  class FailingExceptionalCompletableFutureFunction(m: ExecutionMode)
-      extends CheckedAction(m)
-      with Function[Throwable, CompletableFuture[Item]] {
-    final val ex: CFException = new CFException
-
-    override def apply(x: Throwable): CompletableFuture[Item] = {
-      invoked()
-      throw ex
-    }
-  }
-
-  class ExceptionalCompletableFutureFunction(m: ExecutionMode)
-      extends CheckedAction(m)
-      with Function[Throwable, CompletionStage[Item]] {
-    final val value = three
-
-    override def apply(x: Throwable): CompletionStage[Item] = {
-      invoked()
-      CompletableFuture.completedFuture(value)
-    }
-  }
-
   class FailingCompletableFutureFunction(m: ExecutionMode)
       extends CheckedItemAction(m)
       with Function[Item, CompletableFuture[Item]] {
@@ -233,29 +190,12 @@ object CompletableFutureTest {
     }
   }
 
-  // Used for explicit executor tests
-  object ThreadExecutor {
-    val tg = new ThreadGroup("ThreadExecutor")
-
-    def startedCurrentThread(): Boolean = Thread.currentThread.getThreadGroup() eq tg
-  }
-
-  final class ThreadExecutor extends Executor {
-    final val count = new AtomicInteger(0)
-
-    override def execute(r: Runnable): Unit = {
-      count.getAndIncrement()
-      new Thread(ThreadExecutor.tg, r).start()
-    }
-  }
-
   val defaultExecutorIsCommonPool: Boolean = ForkJoinPool.getCommonPoolParallelism() > 1
 
   /** Permits the testing of parallel code for the 3 different execution modes without copy/pasting all the test
    *  methods.
    */
-  trait ExecutionMode {
-    def checkExecutionMode(): Unit
+  trait ExecutionMode extends ExecutionCheck {
     def runAsync(a: Runnable): CompletableFuture[Void]
     def supplyAsync[U <: AnyRef](a: Supplier[U]): CompletableFuture[U]
     def thenRun[T <: AnyRef](f: CompletableFuture[T], a: Runnable): CompletableFuture[Void]
@@ -510,6 +450,7 @@ object CompletableFutureTest {
   //     static <U> boolean isDone2(CompletionStage<U> stage) {
   //         return stage.toCompletableFuture().copy().isDone();
   //     }
+
   final class DelegatedCompletionStage[T](val cf: CompletableFuture[T]) extends CompletionStage[T] {
     override def toCompletableFuture: CompletableFuture[T] = cf
 

@@ -15,252 +15,22 @@ import java.util
 import java.util.concurrent.CompletableFuture.failedFuture
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{
-  Callable, CancellationException, CompletableFuture, CompletionException, CompletionStage, ExecutionException,
-  Executor, ForkJoinTask, RejectedExecutionException
+  Callable, CompletableFuture, CompletionException, CompletionStage, ExecutionException, Executor
 }
-import java.util.function.{BiConsumer, BiFunction, Consumer, Function, Predicate, Supplier}
+import java.util.function.{BiConsumer, Function}
 import java.util.stream.{Collectors, Stream}
-import java.util.{ArrayList, Objects}
 
 import org.junit.Assert._
 import org.junit._
 
 import CompletableFutureTest._
-object CompletableFutureTestOnJDK17 {
-
-  /** Permits the testing of parallel code for the 3 different execution modes without copy/pasting all the test
-   *  methods.
-   */
-  trait ExecutionMode extends CompletableFutureTest.ExecutionMode {
-    def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, _ <: T]): CompletableFuture[T]
-    def exceptionallyCompose[T <: AnyRef](
-        f: CompletableFuture[T],
-        fn: Function[Throwable, _ <: CompletionStage[T]]
-    ): CompletableFuture[T]
-  }
-  object ExecutionMode {
-    val values = Array(SYNC, ASYNC, EXECUTOR)
-    case object SYNC extends CompletableFutureTest.ExecutionMode.SYNC with ExecutionMode {
-      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, ? <: T]): CompletableFuture[T] =
-        f.exceptionally(fn)
-      def exceptionallyCompose[T <: AnyRef](
-          f: CompletableFuture[T],
-          fn: Function[Throwable, ? <: CompletionStage[T]]
-      ): CompletableFuture[T] = f.exceptionallyCompose(fn)
-    }
-    case object ASYNC extends CompletableFutureTest.ExecutionMode.ASYNC with ExecutionMode {
-      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, ? <: T]): CompletableFuture[T] =
-        f.exceptionallyAsync(fn)
-      def exceptionallyCompose[T <: AnyRef](
-          f: CompletableFuture[T],
-          fn: Function[Throwable, ? <: CompletionStage[T]]
-      ): CompletableFuture[T] = f.exceptionallyComposeAsync(fn)
-    }
-    case object EXECUTOR extends CompletableFutureTest.ExecutionMode.EXECUTOR with ExecutionMode {
-      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, ? <: T]): CompletableFuture[T] =
-        f.exceptionallyAsync(fn, new ThreadExecutor())
-      def exceptionallyCompose[T <: AnyRef](
-          f: CompletableFuture[T],
-          fn: Function[Throwable, ? <: CompletionStage[T]]
-      ): CompletableFuture[T] = f.exceptionallyComposeAsync(fn, new ThreadExecutor())
-    }
-  }
-
-}
-
+import CompletableFutureTestFixtures._
 class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
-  import CompletableFutureTest.{ExecutionMode => _, _}
-  import CompletableFutureTestOnJDK17._
+  import CompletableFutureTest._
+  import CompletableFutureRecoveryTest.{
+    ExceptionalCompletableFutureFunction, ExecutionMode => RecoveryMode, FailingExceptionalCompletableFutureFunction
+  }
   import JSR166Test._
-
-  /** exceptionally action is not invoked() when source completes normally, and source result is propagated
-   */
-  @Test def testExceptionally_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val ran = new AtomicInteger(0)
-          val f = new CompletableFuture[Item]
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.exceptionally(
-            f,
-            (t: Throwable) => {
-              ran.getAndIncrement()
-              throw new AssertionError("should not be called")
-
-            }
-          )
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(g, v1)
-          checkCompletedNormally(f, v1)
-          assertEquals(0, ran.get())
-        }
-      }
-    }
-  }
-
-  /** exceptionally action completes with function value on source exception
-   */
-  @Test def testExceptionally_exceptionalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val ran = new AtomicInteger(0)
-          val ex = new CFException
-          val f = new CompletableFuture[Item]
-          if (!createIncomplete) f.completeExceptionally(ex)
-          val g = m.exceptionally(
-            f,
-            (t: Throwable) => {
-              m.checkExecutionMode()
-              assertSame(t, ex)
-              ran.getAndIncrement()
-              v1
-
-            }
-          )
-          if (createIncomplete) f.completeExceptionally(ex)
-          checkCompletedNormally(g, v1)
-          assertEquals(1, ran.get())
-        }
-      }
-    }
-  }
-
-  /** If an "exceptionally action" throws an exception, it completes exceptionally with that exception
-   */
-  @Test def testExceptionally_exceptionalCompletionActionFailed(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        val ran = new AtomicInteger(0)
-        val ex1 = new CFException
-        val ex2 = new CFException
-        val f = new CompletableFuture[Item]
-        if (!createIncomplete) f.completeExceptionally(ex1)
-        val g = m.exceptionally(
-          f,
-          (t: Throwable) => {
-            m.checkExecutionMode()
-            assertSame(t, ex1)
-            ran.getAndIncrement()
-            throw ex2
-
-          }
-        )
-        if (createIncomplete) f.completeExceptionally(ex1)
-        checkCompletedWithWrappedException(g, ex2)
-        checkCompletedExceptionally(f, ex1)
-        assertEquals(1, ran.get())
-      }
-    }
-  }
-
-  /** exceptionallyCompose result completes normally after normal completion of source
-   */
-  @Test def testExceptionallyCompose_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val f = new CompletableFuture[Item]
-          val r = new ExceptionalCompletableFutureFunction(m)
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.exceptionallyCompose(f, r)
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(f, v1)
-          checkCompletedNormally(g, v1)
-          r.assertNotinvoked()
-        }
-      }
-    }
-  }
-
-  /** exceptionallyCompose result completes normally after exceptional completion of source
-   */
-  @Test def testExceptionallyCompose_exceptionalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        val ex = new CFException
-        val r = new ExceptionalCompletableFutureFunction(m)
-        val f = new CompletableFuture[Item]
-        if (!createIncomplete) f.completeExceptionally(ex)
-        val g = m.exceptionallyCompose(f, r)
-        if (createIncomplete) f.completeExceptionally(ex)
-        checkCompletedExceptionally[Item](f, ex)
-        checkCompletedNormally[Item](g, r.value)
-        r.assertinvoked()
-      }
-    }
-  }
-
-  /** exceptionallyCompose completes exceptionally on exception if action does
-   */
-  @Test def testExceptionallyCompose_actionFailed(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        val ex = new CFException
-        val f = new CompletableFuture[Item]
-        val r = new FailingExceptionalCompletableFutureFunction(m)
-        if (!createIncomplete) f.completeExceptionally(ex)
-        val g = m.exceptionallyCompose(f, r)
-        if (createIncomplete) f.completeExceptionally(ex)
-        checkCompletedExceptionally(f, ex)
-        checkCompletedWithWrappedException(g, r.ex)
-        r.assertinvoked()
-      }
-    }
-  }
-
-  /** exceptionallyCompose result completes exceptionally if the result of the action does
-   */
-  @Test def testExceptionallyCompose_actionReturnsFailingFuture(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (order <- 0 until 6) {
-        val ex0 = new CFException
-        val ex = new CFException
-        val f = new CompletableFuture[Item]
-        val g = new CompletableFuture[Item]
-        var h: CompletableFuture[Item] = null
-        // Test all permutations of orders
-        order match {
-          case 0 =>
-            assertTrue(f.completeExceptionally(ex0))
-            assertTrue(g.completeExceptionally(ex))
-            h = m.exceptionallyCompose(f, (x: Throwable) => g)
-
-          case 1 =>
-            assertTrue(f.completeExceptionally(ex0))
-            h = m.exceptionallyCompose(f, (x: Throwable) => g)
-            assertTrue(g.completeExceptionally(ex))
-
-          case 2 =>
-            assertTrue(g.completeExceptionally(ex))
-            assertTrue(f.completeExceptionally(ex0))
-            h = m.exceptionallyCompose(f, (x: Throwable) => g)
-
-          case 3 =>
-            assertTrue(g.completeExceptionally(ex))
-            h = m.exceptionallyCompose(f, (x: Throwable) => g)
-            assertTrue(f.completeExceptionally(ex0))
-
-          case 4 =>
-            h = m.exceptionallyCompose(f, (x: Throwable) => g)
-            assertTrue(f.completeExceptionally(ex0))
-            assertTrue(g.completeExceptionally(ex))
-
-          case 5 =>
-            h = m.exceptionallyCompose(f, (x: Throwable) => g)
-            assertTrue(f.completeExceptionally(ex0))
-            assertTrue(g.completeExceptionally(ex))
-
-          case _ =>
-            throw new AssertionError
-        }
-        checkCompletedExceptionally(g, ex)
-        checkCompletedWithWrappedException(h, ex)
-        checkCompletedExceptionally(f, ex0)
-      }
-    }
-  }
 
   /** ant -Dvmoptions=-Xmx8m -Djsr166.expensiveTests=true -Djsr166.tckTestClass=CompletableFutureTest tck */
   @SuppressWarnings(Array("FutureReturnValueIgnored"))
@@ -438,7 +208,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
     for (createIncomplete <- Array[Boolean](true, false)) {
       for (v1 <- Array[Item](one, null)) {
         val f = new CompletableFuture[Item]
-        val r = new ExceptionalCompletableFutureFunction(ExecutionMode.SYNC)
+        val r = new ExceptionalCompletableFutureFunction(RecoveryMode.SYNC)
         val d = new DelegatedCompletionStage[Item](f)
         if (!createIncomplete) assertTrue(f.complete(v1))
         val g = d.exceptionallyCompose(r)
@@ -455,7 +225,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
   @Test def testDefaultExceptionallyCompose_exceptionalCompletion(): Unit = {
     for (createIncomplete <- Array[Boolean](true, false)) {
       val ex = new CFException
-      val r = new ExceptionalCompletableFutureFunction(ExecutionMode.SYNC)
+      val r = new ExceptionalCompletableFutureFunction(RecoveryMode.SYNC)
       val f = new CompletableFuture[Item]
       val d = new DelegatedCompletionStage[Item](f)
       if (!createIncomplete) f.completeExceptionally(ex)
@@ -474,7 +244,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
       val ex = new CFException
       val f = new CompletableFuture[Item]
       val r =
-        new FailingExceptionalCompletableFutureFunction(ExecutionMode.SYNC)
+        new FailingExceptionalCompletableFutureFunction(RecoveryMode.SYNC)
       val d = new DelegatedCompletionStage[Item](f)
       if (!createIncomplete) f.completeExceptionally(ex)
       val g = d.exceptionallyCompose(r)
@@ -492,7 +262,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
       for (v1 <- Array[Item](one, null)) {
         val f = new CompletableFuture[Item]
         val r =
-          new ExceptionalCompletableFutureFunction(ExecutionMode.ASYNC)
+          new ExceptionalCompletableFutureFunction(RecoveryMode.ASYNC)
         val d = new DelegatedCompletionStage[Item](f)
         if (!createIncomplete) assertTrue(f.complete(v1))
         val g = d.exceptionallyComposeAsync(r)
@@ -509,7 +279,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
   @Test def testDefaultExceptionallyComposeAsync_exceptionalCompletion(): Unit = {
     for (createIncomplete <- Array[Boolean](true, false)) {
       val ex = new CFException
-      val r = new ExceptionalCompletableFutureFunction(ExecutionMode.ASYNC)
+      val r = new ExceptionalCompletableFutureFunction(RecoveryMode.ASYNC)
       val f = new CompletableFuture[Item]
       val d = new DelegatedCompletionStage[Item](f)
       if (!createIncomplete) f.completeExceptionally(ex)
@@ -528,7 +298,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
       val ex = new CFException
       val f = new CompletableFuture[Item]
       val r =
-        new FailingExceptionalCompletableFutureFunction(ExecutionMode.ASYNC)
+        new FailingExceptionalCompletableFutureFunction(RecoveryMode.ASYNC)
       val d = new DelegatedCompletionStage[Item](f)
       if (!createIncomplete) f.completeExceptionally(ex)
       val g = d.exceptionallyComposeAsync(r)
@@ -546,7 +316,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
       for (v1 <- Array[Item](one, null)) {
         val f = new CompletableFuture[Item]
         val r =
-          new ExceptionalCompletableFutureFunction(ExecutionMode.EXECUTOR)
+          new ExceptionalCompletableFutureFunction(RecoveryMode.EXECUTOR)
         val d = new DelegatedCompletionStage[Item](f)
         if (!createIncomplete) assertTrue(f.complete(v1))
         val g = d.exceptionallyComposeAsync(r, new ThreadExecutor)
@@ -564,7 +334,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
     for (createIncomplete <- Array[Boolean](true, false)) {
       val ex = new CFException
       val r =
-        new ExceptionalCompletableFutureFunction(ExecutionMode.EXECUTOR)
+        new ExceptionalCompletableFutureFunction(RecoveryMode.EXECUTOR)
       val f = new CompletableFuture[Item]
       val d = new DelegatedCompletionStage[Item](f)
       if (!createIncomplete) f.completeExceptionally(ex)
@@ -592,7 +362,7 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
           finally inExecutor.remove()
         })
       val r = new FailingExceptionalCompletableFutureFunction(
-        ExecutionMode.EXECUTOR
+        RecoveryMode.EXECUTOR
       ) {
         override def apply(cause: Throwable): CompletableFuture[Item] = {
           assertSame(
