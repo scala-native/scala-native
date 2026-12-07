@@ -404,7 +404,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
                 ),
                 Literal(Constant(fieldName))
               )
-            )
+            ).withAttachment(VarHandleInterop.ResolvedField, fieldSym)
           )
         )
     )
