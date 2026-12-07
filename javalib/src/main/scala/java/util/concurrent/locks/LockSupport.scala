@@ -64,9 +64,6 @@ object LockSupport {
       }
   }
 
-  // Plain store, not through a `Ptr[Object]`:
-  // its `Tag` is built from `ClassTag(classOf[Object])`, a `ClassValue`
-  // lookup on every park.
   @alwaysinline private def setBlocker(
       thread: Thread,
       blocker: Object

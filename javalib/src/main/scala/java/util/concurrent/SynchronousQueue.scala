@@ -222,8 +222,6 @@ object SynchronousQueue {
                 catch { case _: InterruptedException => () }
                 LockSupport.setCurrentBlocker(null)
               } else {
-                // Read the clock only before parking, as JSR166's
-                // LinkedTransferQueue.awaitMatch does.
                 nanos = deadline - System.nanoTime()
                 if (nanos > SPIN_FOR_TIMEOUT_THRESHOLD)
                   LockSupport.parkNanos(this, nanos)
@@ -468,8 +466,6 @@ object SynchronousQueue {
                 catch { case _: InterruptedException => () }
                 LockSupport.setCurrentBlocker(null)
               } else {
-                // Read the clock only before parking, as JSR166's
-                // LinkedTransferQueue.awaitMatch does.
                 nanos = deadline - System.nanoTime()
                 if (nanos > SPIN_FOR_TIMEOUT_THRESHOLD)
                   LockSupport.parkNanos(this, nanos)
