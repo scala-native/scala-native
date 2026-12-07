@@ -107,6 +107,72 @@ class TreeSubMapTest {
     }
   }
 
+  @Test def testGet_NullPointerException(): Unit = {
+    val map = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        map.get(null)
+        ()
+      }
+    )
+  }
+
+  @Test def testContainsKey_NullPointerException(): Unit = {
+    val map = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        map.containsKey(null)
+        ()
+      }
+    )
+  }
+
+  @Test def testPut1_NullPointerException(): Unit = {
+    val map = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        map.put(null, "whatever")
+        ()
+      }
+    )
+  }
+
+  @Test def testRemove1_NullPointerException(): Unit = {
+    val map = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        map.remove(null)
+        ()
+      }
+    )
+  }
+
+  @Test def testDescendingGet_NullPointerException(): Unit = {
+    val map = descendingBacking().descendingMap()
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        map.get(null)
+        ()
+      }
+    )
+  }
+
+  @Test def testDescendingPut1_NullPointerException(): Unit = {
+    val map = descendingBacking().descendingMap()
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        map.put(null, "whatever")
+        ()
+      }
+    )
+  }
+
   @Test def testLowerEntry(): Unit = {
     val view = ascendingBacking().subMap(item(1), true, item(7), false)
     assertEquals(item(2), view.lowerEntry(item(3)).getKey())
