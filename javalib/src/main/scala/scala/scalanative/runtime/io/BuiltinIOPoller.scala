@@ -1,6 +1,7 @@
 package scala.scalanative.runtime.io
 
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
 import scala.annotation.tailrec
@@ -31,10 +32,10 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
 
   private final class Waiter(val thread: Thread) {
     @volatile private var outcome = Waiter.Pending
-    // Set under `lock` when queued on a persistent entry, read by the parked
-    // thread: once resolved, such a waiter is already detached (every
-    // resolution takes the waiter first) and the entry stays as it is.
-    var inPersistentEntry = false
+    // The persistent entry this waiter was installed in, if any; set before
+    // it is installed, read by the parked thread. Such a waiter leaves its
+    // slot by compare-and-set, never under `lock`.
+    var entry: Entry = null
 
     def isPending: Boolean = outcome == Waiter.Pending
     def isReady: Boolean = outcome == Waiter.Ready
@@ -51,16 +52,31 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     final val Cancelled = 2
   }
 
-  /** Waiters of one fd in queue `q`. Guarded by `lock`. */
+  /** Waiters of one fd in queue `q`. Each direction has a slot holding
+   *  nothing, a [[Waiter]], or (persistent entries only) [[Ready]]: an edge
+   *  that arrived while nobody waited. Slots change by compare-and-set, so an
+   *  owned park on a persistent entry and the dispatch of its events need no
+   *  lock (the design of Go's netpoller, whose per-fd semaphores hold "ready",
+   *  "waiting" or a goroutine). The other fields are written under `lock`.
+   */
   private final class Entry(val q: EventQueue) {
-    var reader: Waiter = _
-    var writer: Waiter = _
+    private val readSlot = new AtomicReference[AnyRef]()
+    private val writeSlot = new AtomicReference[AnyRef]()
     var registered = false
-    var arm = 0 // of the arm the kernel holds; events of other arms are stale
-    var persistent = false // edge-triggered for both directions until release
-    // Persistent only: an edge arrived while nobody waited for it.
-    var readyRead = false
-    var readyWrite = false
+    // Of the arm the kernel holds; events of other arms are stale.
+    @volatile var arm = 0
+    // Edge-triggered for both directions until release.
+    @volatile var persistent = false
+
+    private def slot(read: Boolean) = if (read) readSlot else writeSlot
+    private def waiterIn(read: Boolean): Waiter = slot(read).get() match {
+      case w: Waiter => w
+      case _         => null
+    }
+    def reader: Waiter = waiterIn(read = true)
+    def writer: Waiter = waiterIn(read = false)
+    def readyRead: Boolean = readSlot.get() eq Ready
+    def readyWrite: Boolean = writeSlot.get() eq Ready
 
     def isEmpty: Boolean = reader == null && writer == null
     def interest: Int =
@@ -70,33 +86,77 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       (events.hasAny(Read) && reader != null) ||
         (events.hasAny(Write) && writer != null)
 
+    /** Under `lock`, on slots without a waiter. */
     def add(waiter: Waiter, events: Int): Unit = {
-      if (events.hasAny(Read)) reader = waiter
-      if (events.hasAny(Write)) writer = waiter
+      if (events.hasAny(Read)) readSlot.set(waiter)
+      if (events.hasAny(Write)) writeSlot.set(waiter)
     }
 
     /** Removes `waiter` from both slots; returns whether it was there. */
     def remove(waiter: Waiter): Boolean = {
-      val wasReader = reader eq waiter
-      val wasWriter = writer eq waiter
-      if (wasReader) reader = null
-      if (wasWriter) writer = null
+      val wasReader = readSlot.compareAndSet(waiter, null)
+      val wasWriter = writeSlot.compareAndSet(waiter, null)
       wasReader || wasWriter
     }
 
-    /** Detaches the reader, from both slots if it waits for both. */
-    def takeReader(): Waiter = { val w = reader; if (w != null) remove(w); w }
-    def takeWriter(): Waiter = { val w = writer; if (w != null) remove(w); w }
+    /** Detaches the reader, from both slots if it waits for both; null if
+     *  another thread detached it first.
+     */
+    def takeReader(): Waiter = take(read = true)
+    def takeWriter(): Waiter = take(read = false)
+
+    @tailrec private def take(read: Boolean): Waiter = {
+      val w = waiterIn(read)
+      if (w == null) null
+      else if (slot(read).compareAndSet(w, null)) {
+        slot(!read).compareAndSet(w, null)
+        w
+      } else take(read)
+    }
 
     /** Clears the ready flags of `events`; returns whether one was set. */
     def takeReady(events: Int): Boolean = {
-      val r = events.hasAny(Read) && readyRead
-      val w = events.hasAny(Write) && readyWrite
-      if (r) readyRead = false
-      if (w) readyWrite = false
+      val r = events.hasAny(Read) && readSlot.compareAndSet(Ready, null)
+      val w = events.hasAny(Write) && writeSlot.compareAndSet(Ready, null)
       r || w
     }
+
+    /** An edge for one direction of a persistent entry: detaches the waiter,
+     *  or records the edge for the next park. Returns the detached waiter.
+     */
+    @tailrec def edge(read: Boolean): Waiter = {
+      val s = slot(read)
+      s.get() match {
+        case w: Waiter =>
+          if (s.compareAndSet(w, null)) {
+            slot(!read).compareAndSet(w, null)
+            w
+          } else edge(read)
+        case null =>
+          if (s.compareAndSet(null, Ready)) null else edge(read)
+        case _ => null // already Ready
+      }
+    }
+
+    /** An owned park for one direction of a persistent entry: consumes a
+     *  recorded edge, or installs `waiter`.
+     */
+    @tailrec def offer(read: Boolean, waiter: Waiter): Int = {
+      val s = slot(read)
+      s.get() match {
+        case null =>
+          if (s.compareAndSet(null, waiter)) Enqueued else offer(read, waiter)
+        case _: Waiter =>
+          throw new IllegalStateException(
+            "another thread is already waiting on this fd for the same event"
+          )
+        case _ =>
+          if (s.compareAndSet(Ready, null)) AlreadyReady
+          else offer(read, waiter)
+      }
+    }
   }
+  private object Ready
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
   private val lock = new ReentrantLock()
@@ -105,10 +165,11 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     try body
     finally lock.unlock()
   }
-  // Guarded by `lock`.
-  private var entries = new Array[Entry](256)
-  private var nextArm = 0
-  private var queue: EventQueue = _
+  // Written under `lock`; read without it by the lock-free paths, which fall
+  // back to the lock when they miss an entry.
+  @volatile private var entries = new Array[Entry](256)
+  private var nextArm = 0 // guarded by `lock`
+  @volatile private var queue: EventQueue = _ // written under `lock`
   // Resolved by `retire`, to unpark. Written under `lock`; volatile for the
   // lock-free emptiness check in `unparkRetired`.
   @volatile private var retired: List[Waiter] = Nil
@@ -209,13 +270,18 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
           reader = resolved(e.takeReader(), ready = false)
           writer = resolved(e.takeWriter(), ready = false)
           entries(fd.toInt) = null
+          // An fd already closed (or replaced by dup2) has no kernel
+          // registration left: unregister ignores that. A stale one still in
+          // the kernel reports an old arm, which dispatch drops.
           if (e.registered && !e.q.isClosed)
             try e.q.unregister(fd)
             catch { case _: IllegalStateException => () } // closed meanwhile
         }
-      } finally lock.unlock()
-      unparkQuietly(reader)
-      unparkQuietly(writer)
+      } finally {
+        lock.unlock()
+        unparkQuietly(reader)
+        unparkQuietly(writer)
+      }
     }
 
   private def parkVirtual(
@@ -230,27 +296,69 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     if (timed && deadline - System.nanoTime() <= 0) false
     else {
       val waiter = new Waiter(vt.asInstanceOf[Thread])
+      val fast =
+        if (owned && (events == Read || events == Write))
+          parkPersistent(fd, events, waiter)
+        else NotPersistent
       val outcome =
-        try locked(enqueue(activeQueue(), fd, events, waiter, owned))
-        finally unparkRetired()
+        if (fast != NotPersistent) fast
+        else
+          try locked(enqueue(activeQueue(), fd, events, waiter, owned))
+          finally unparkRetired()
       // Already ready, or the queue closed under us (a spurious return, the
       // caller retries).
       if (outcome != Enqueued) true
       else {
+        var detachedElsewhere = false
         // Checked after enqueue: a canceller's wakeup(fd) that ran before the
         // enqueue had already set the flag.
         try awaitCompletion(waiter, timed, deadline, cancel)
         finally {
-          // A resolved waiter of a persistent entry was detached by whoever
-          // resolved it, and nothing else changes: skip the lock.
-          if (waiter.isPending || !waiter.inPersistentEntry)
+          val e = waiter.entry
+          if (e == null)
             // Another waiter's unpark failing is not this park's outcome.
             unparkQuietly(locked(dequeue(fd, waiter)))
+          else if (waiter.isPending && !e.remove(waiter))
+            // Detached by an edge (or a wakeup) about to resolve it: the edge
+            // is this waiter's, so report it rather than lose it.
+            detachedElsewhere = true
         }
-        waiter.isReady
+        waiter.isReady || detachedElsewhere
       }
     }
   }
+
+  /** An owned park for one direction on a persistent entry of the open
+   *  queue, without `lock`; [[NotPersistent]] if there is no such entry.
+   */
+  private def parkPersistent(fd: Int, events: Int, waiter: Waiter): Int = {
+    val e = entry(fd)
+    val q = queue
+    if (e == null || !e.persistent || (e.q ne q) || q.isClosed) NotPersistent
+    else {
+      waiter.entry = e
+      val r = e.offer(events == Read, waiter)
+      if (r != Enqueued) r
+      // Dropped meanwhile (release, or the queue closed and was retired):
+      // nobody would wake the waiter. Return spuriously instead.
+      else if ((entry(fd) ne e) || q.isClosed) {
+        if (e.remove(waiter)) AlreadyReady else Enqueued
+      } else Enqueued
+    }
+  }
+
+  /** Installs `waiter` on persistent `e` for `events`, or consumes a recorded
+   *  edge of one of them.
+   */
+  private def offerAll(e: Entry, events: Int, waiter: Waiter): Int =
+    if (events != ReadWrite) e.offer(events == Read, waiter)
+    else if (e.takeReady(ReadWrite)) AlreadyReady
+    else if (e.offer(read = true, waiter) == AlreadyReady) AlreadyReady
+    else if (e.offer(read = false, waiter) == Enqueued) Enqueued
+    // A write edge arrived: leave the read slot, unless an edge already
+    // detached the waiter there to resolve it.
+    else if (e.remove(waiter)) AlreadyReady
+    else Enqueued
 
   @tailrec private def awaitCompletion(
       waiter: Waiter,
@@ -342,6 +450,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   private final val Enqueued = 0
   private final val AlreadyReady = 1
   private final val QueueClosed = 2
+  private final val NotPersistent = 3
 
   /** Adds `waiter` to the entry of `fd` and arms it. An owned park on a queue
    *  with an edge mode makes the entry persistent first; a persistent entry
@@ -375,12 +484,10 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
         } catch { case _: IOException if !q.isClosed => () }
       }
       if (e.persistent) {
-        if (e.takeReady(events)) AlreadyReady
-        else {
-          e.add(waiter, events)
-          waiter.inPersistentEntry = true
-          Enqueued
-        }
+        waiter.entry = e
+        val r = offerAll(e, events, waiter)
+        if (r != Enqueued) waiter.entry = null
+        r
       } else {
         e.add(waiter, events)
         arm(fd, e, e.interest, OneShot)
@@ -516,30 +623,61 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   // Waiters resolved by one batch, unparked after the lock is released. Only
   // the poller thread touches it.
   private var woken = new Array[Waiter](2 * 256)
+  private var locking = new Array[Int](256) // events that need `lock`
 
-  /** Resolves the waiters of `n` events under one acquisition of `lock`, then
-   *  unparks them in event order, each on its own: carriers park and unpark
-   *  under the same lock, and a poller that queued for it per event fell behind
-   *  them.
+  /** Resolves the waiters of `n` events, then unparks them in event order,
+   *  each on its own. Events of persistent entries need no lock; the others
+   *  are resolved under one acquisition of `lock`.
    */
   private def dispatchBatch(events: EventQueue.Events, n: Int): Unit = {
     if (woken.length < 2 * n) woken = new Array[Waiter](2 * n)
+    if (locking.length < n) locking = new Array[Int](n)
     var count = 0
-    lock.lock()
-    try {
-      var i = 0
-      while (i < n) {
-        try count = resolveEvent(events.token(i), events.flags(i), count)
-        catch { case _: Throwable => () }
-        i += 1
-      }
-    } finally lock.unlock()
+    var nLocking = 0
     var i = 0
+    while (i < n) {
+      val token = events.token(i)
+      val e = entry(token.toInt)
+      if (e != null && e.persistent && e.arm == (token >>> 32).toInt)
+        count = edgeEvent(e, events.flags(i), count)
+      else { locking(nLocking) = i; nLocking += 1 }
+      i += 1
+    }
+    if (nLocking > 0) {
+      lock.lock()
+      try {
+        var k = 0
+        while (k < nLocking) {
+          val j = locking(k)
+          try count = resolveEvent(events.token(j), events.flags(j), count)
+          catch { case _: Throwable => () }
+          k += 1
+        }
+      } finally lock.unlock()
+    }
+    i = 0
     while (i < count) {
       unparkQuietly(woken(i))
       woken(i) = null
       i += 1
     }
+  }
+
+  /** The edges of an event on persistent `e`: detaches and resolves the
+   *  waiters into `woken` from `count`; returns the new count.
+   */
+  private def edgeEvent(e: Entry, flags: Int, count: Int): Int = {
+    val failed = flags.hasAny(Error | HangUp)
+    var c = count
+    if (failed || flags.hasAny(Readable)) {
+      val w = e.edge(read = true)
+      if (w != null) { woken(c) = resolved(w, ready = true); c += 1 }
+    }
+    if (failed || flags.hasAny(Writable)) {
+      val w = e.edge(read = false)
+      if (w != null) { woken(c) = resolved(w, ready = true); c += 1 }
+    }
+    c
   }
 
   /** Detaches and resolves the waiters an event is for, appends them to `woken`
@@ -553,15 +691,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     var writer: Waiter = null
     val e = entry(fd)
     if (e != null && e.arm == arm && e.persistent) {
-      // An edge nobody waits for is kept for the next park.
-      if (failed || flags.hasAny(Readable)) {
-        reader = e.takeReader()
-        if (reader == null) e.readyRead = true
-      }
-      if (failed || flags.hasAny(Writable)) {
-        writer = e.takeWriter()
-        if (writer == null) e.readyWrite = true
-      }
+      // Persistent after all (it became so after the lock-free pass looked).
+      return edgeEvent(e, flags, count)
     } else if (e != null && e.arm == arm) {
       if (failed || flags.hasAny(Readable)) reader = e.takeReader()
       if (failed || flags.hasAny(Writable)) writer = e.takeWriter()
