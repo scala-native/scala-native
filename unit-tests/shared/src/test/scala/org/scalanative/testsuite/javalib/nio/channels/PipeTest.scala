@@ -447,4 +447,79 @@ class PipeTest {
     val all = new java.util.TreeSet[Integer](got)
     assertEquals(4, all.size())
   }
+
+  /* A platform thread's blocking call may be one syscall in blocking mode;
+   * close must end it however the two race.
+   */
+  @Test def closeRacingWithBlockedReadNeverHangs(): Unit = {
+    assumeChannelsSupported()
+    assumeMultithreadingIsEnabled()
+    var i = 0
+    while (i < 200) {
+      val p = Pipe.open()
+      try {
+        val started = new java.util.concurrent.CountDownLatch(1)
+        val reader = new Blocked(s"reader-$i")({
+          started.countDown()
+          p.source().read(ByteBuffer.allocate(4))
+        })
+        assertTrue(
+          started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
+        )
+        if ((i & 1) == 0) Thread.`yield`()
+        p.source().close()
+        reader.assertFailedWith(classOf[ClosedChannelException])
+      } finally { p.sink().close(); p.source().close() }
+      i += 1
+    }
+  }
+
+  @Test def closeRacingWithBlockedWriteNeverHangs(): Unit = {
+    assumeChannelsSupported()
+    assumeMultithreadingIsEnabled()
+    var i = 0
+    while (i < 50) {
+      val p = Pipe.open()
+      try {
+        val started = new java.util.concurrent.CountDownLatch(1)
+        val writer = new Blocked(s"writer-$i")({
+          started.countDown()
+          val buf = ByteBuffer.allocate(64 * 1024)
+          while (true) { buf.clear(); p.sink().write(buf) }
+        })
+        assertTrue(
+          started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
+        )
+        if ((i & 1) == 0) Thread.sleep(1)
+        p.sink().close()
+        writer.assertFailedWith(classOf[ClosedChannelException])
+      } finally { p.sink().close(); p.source().close() }
+      i += 1
+    }
+  }
+
+  // A blocking write after the source closed fails, and no SIGPIPE kills the
+  // process (the runtime does not ignore it).
+  @Test def blockingWriteAfterSourceClosedFailsWithoutSignal(): Unit =
+    withPipe { p =>
+      p.source().close()
+      var i = 0
+      while (i < 3) {
+        assertThrows(
+          classOf[IOException],
+          p.sink().write(ByteBuffer.wrap(Array[Byte](1, 2, 3)))
+        )
+        i += 1
+      }
+      assertThrows(
+        classOf[IOException],
+        p.sink()
+          .write(
+            Array(
+              ByteBuffer.wrap(Array[Byte](1)),
+              ByteBuffer.wrap(Array[Byte](2))
+            )
+          )
+      )
+    }
 }
