@@ -34,9 +34,10 @@ private[process] object WindowsProcessFactory {
       builder: ProcessBuilder
   ): GenericProcess = Zone.acquire { implicit z =>
     val cmd = builder.command()
-    val (application, commandLine) =
-      if (WindowsUtils.isBatchFile(cmd.get(0))) batchCommand(cmd)
-      else (null, WindowsUtils.argvToCommand(cmd.iterator()))
+    val isBatch = WindowsUtils.isBatchFile(cmd.get(0))
+    val commandLine =
+      if (isBatch) batchCommand(cmd)
+      else WindowsUtils.argvToCommand(cmd.iterator())
 
     val opened = new OpenedHandles
     def closePipesAndThrow(exception: Throwable): Nothing = {
@@ -75,8 +76,7 @@ private[process] object WindowsProcessFactory {
       }
 
     val dir = toCWideStringUTF16LE(builder.directory().getAbsolutePath())
-    val appName =
-      if (application == null) null else toCWideStringUTF16LE(application)
+    val appName = if (isBatch) toCWideStringUTF16LE(cmdExe) else null
     val argv = toCWideStringUTF16LE(commandLine)
     val envp = nullTerminatedBlock(builder.getWindowsEnvironmentAsList())
 
@@ -161,40 +161,40 @@ private[process] object WindowsProcessFactory {
   }
 
   // Passing a batch file to CreateProcess lets cmd.exe interpret its arguments.
-  private def batchCommand(cmd: java.util.List[String]): (String, String) = {
+  private def batchCommand(
+      cmd: java.util.List[String]
+  )(implicit z: Zone): String = {
     val batchFile = resolveBatchFile(cmd.get(0))
     if (batchFile == null)
       throw createProcessFailed(cmd, ErrorCodes.ERROR_FILE_NOT_FOUND)
     val args = cmd.subList(1, cmd.size()).iterator()
-    val commandLine =
-      try WindowsUtils.batchCommand(cmdExe, batchFile, args)
-      catch {
-        case e: IllegalArgumentException => throw cannotRun(cmd, e.getMessage())
-      }
-    (cmdExe, commandLine)
+    try WindowsUtils.batchCommand(cmdExe, batchFile, args)
+    catch {
+      case e: IllegalArgumentException => throw cannotRun(cmd, e.getMessage())
+    }
   }
 
-  private def resolveBatchFile(program: String): String = {
+  private def resolveBatchFile(program: String)(implicit z: Zone): String = {
     val name = WindowsUtils.stripTrailingDotsAndSpaces(program)
     if (name.exists(c => c == '\\' || c == '/' || c == ':')) {
       val file = new File(name)
       if (file.isFile()) file.getAbsolutePath() else null
-    } else
-      Zone.acquire { implicit z =>
-        val fileName = toCWideStringUTF16LE(name)
-        SystemProperties
-          .readWideString((size, buffer) =>
-            ProcessEnvApi.SearchPathW(null, fileName, null, size, buffer, null)
-          )
-          .orNull
-      }
+    } else {
+      val fileName = toCWideStringUTF16LE(name)
+      SystemProperties
+        .readWideString((size, buffer) =>
+          ProcessEnvApi.SearchPathW(null, fileName, null, size, buffer, null)
+        )
+        .orNull
+    }
   }
 
   private lazy val cmdExe: String = SystemProperties
     .readWideString((size, buffer) =>
       SysInfoApi.GetSystemDirectoryW(buffer, size)
     )
-    .getOrElse(System.getenv("SystemRoot") + "\\System32") + "\\cmd.exe"
+    .getOrElse(throw new IOException("Cannot locate the system directory")) +
+    "\\cmd.exe"
 
   private def createProcessFailed(cmd: java.util.List[String], error: DWord) =
     cannotRun(cmd, s"CreateProcess error=$error, ${systemMessage(error)}")

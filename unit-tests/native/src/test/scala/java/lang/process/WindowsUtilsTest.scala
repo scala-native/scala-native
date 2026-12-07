@@ -59,7 +59,10 @@ class WindowsUtilsTest {
         classOf[IllegalArgumentException],
         command(arg)
       )
+  }
 
+  @Test
+  def testIsBatchFile(): Unit = {
     assertTrue(WindowsUtils.isBatchFile("""C:\x\Y.CMD"""))
     assertTrue(WindowsUtils.isBatchFile("y.bat. ."))
     assertFalse(WindowsUtils.isBatchFile("y.exe"))

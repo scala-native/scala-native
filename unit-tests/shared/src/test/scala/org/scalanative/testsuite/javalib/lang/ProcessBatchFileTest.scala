@@ -3,7 +3,6 @@ package org.scalanative.testsuite.javalib.lang
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
-import java.util.concurrent.TimeUnit
 
 import scala.io.{Codec, Source}
 
@@ -17,7 +16,7 @@ import org.scalanative.testsuite.utils.Platform._
 import scala.scalanative.junit.utils.CollectionConverters._
 
 class ProcessBatchFileTest {
-  import ProcessUtils.readInputStream
+  import ProcessUtils.{assertProcessExitOrTimeout, readInputStream}
 
   private var dir: Path = _
 
@@ -55,7 +54,7 @@ class ProcessBatchFileTest {
     val proc = start(program, args)
     val out = Source.fromInputStream(proc.getInputStream())(Codec.UTF8).mkString
     val err = readInputStream(proc.getErrorStream())
-    assertTrue("timeout", proc.waitFor(30, TimeUnit.SECONDS))
+    assertProcessExitOrTimeout(proc)
     assertEquals("stderr", "", err)
     assertEquals("exit code", 0, proc.exitValue())
     out.split("\r\n").toSeq.filter(_.nonEmpty).map { line =>
@@ -103,38 +102,37 @@ class ProcessBatchFileTest {
   private def assumeNotJVM() =
     assumeFalse("JVM passes cmd.exe metacharacters through", executingInJVM)
 
-  private val specialArguments = Seq(
-    "a&cd>marker",
-    "&cd>marker",
-    "|cd>marker",
-    "a>marker",
-    "a<b",
-    "(x)",
-    "^",
-    "a^b",
-    "a^&b",
-    "%PATH%",
-    "%CD%",
-    "50%",
-    "%",
-    "%%",
-    "%~1",
-    "%%PATH%%",
-    "!PATH!",
-    ",",
-    ";",
-    "=",
-    "a,b;c=d",
-    """a b\""",
-    """a\ b\\""",
-    "\"&cd>marker\"",
-    "\"%PATH%\"",
-    "zażółć gęślą jaźń"
-  )
-
   @Test def specialCharactersAreLiteral(): Unit = {
     assumeNotJVM()
-    assertRoundTrip(batchPath("echo.bat"), specialArguments)
+    val args = Seq(
+      "a&cd>marker",
+      "&cd>marker",
+      "|cd>marker",
+      "a>marker",
+      "a<b",
+      "(x)",
+      "^",
+      "a^b",
+      "a^&b",
+      "%PATH%",
+      "%CD%",
+      "50%",
+      "%",
+      "%%",
+      "%~1",
+      "%%PATH%%",
+      "!PATH!",
+      ",",
+      ";",
+      "=",
+      "a,b;c=d",
+      """a b\""",
+      """a\ b\\""",
+      "\"&cd>marker\"",
+      "\"%PATH%\"",
+      "zażółć gęślą jaźń"
+    )
+    assertRoundTrip(batchPath("echo.bat"), args)
   }
 
   @Test def batchFileDetection(): Unit = {

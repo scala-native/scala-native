@@ -71,6 +71,9 @@ private[process] object WindowsUtils {
 
   private final val SafeBatchChars = "\\/.:_-+@#$~*?[]{}'`"
 
+  private def isSafeBatchChar(c: Char): Boolean =
+    (c < 128 && Character.isLetterOrDigit(c)) || SafeBatchChars.indexOf(c) >= 0
+
   private def appendBatchArg(
       sb: java.lang.StringBuilder,
       arg: String,
@@ -79,24 +82,19 @@ private[process] object WindowsUtils {
     val preQuoted =
       arg.length() >= 2 && arg.charAt(0) == '"' && arg.last == '"'
     val value = if (preQuoted) arg.substring(1, arg.length() - 1) else arg
+    def reject(problem: String) = throw new IllegalArgumentException(
+      s"Argument has $problem, use the explicit CMD.EXE call."
+    )
     value.foreach {
-      case '"' =>
-        throw new IllegalArgumentException(
-          "Argument has embedded quote, use the explicit CMD.EXE call."
-        )
-      case '\n' | '\r' =>
-        throw new IllegalArgumentException(
-          "Argument has embedded line break, use the explicit CMD.EXE call."
-        )
-      case '\u0000' =>
+      case '"'         => reject("embedded quote")
+      case '\n' | '\r' => reject("embedded line break")
+      case '\u0000'    =>
         throw new IllegalArgumentException("invalid null character in command")
       case _ => ()
     }
-    def isSafe(c: Char) =
-      (c < 128 && Character.isLetterOrDigit(c)) ||
-        SafeBatchChars.indexOf(c) >= 0
-    if (value.nonEmpty && value.forall(isSafe) && !forceQuotes && !preQuoted)
-      sb.append(value)
+    val quote = forceQuotes || preQuoted || value.isEmpty ||
+      !value.forall(isSafeBatchChar)
+    if (!quote) sb.append(value)
     else {
       sb.append('"')
       // cmd.exe has no escape for '%'; the empty %cd:~,% keeps it from
