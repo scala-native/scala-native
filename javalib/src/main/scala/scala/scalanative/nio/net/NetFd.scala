@@ -1,9 +1,12 @@
 package scala.scalanative.nio.net
 
 import java.nio.channels.{AsynchronousCloseException, ClosedChannelException}
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 
-import scala.scalanative.posix.unistd
+import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.posix.sys.socket
+import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.{IOWait, Wakeup}
 
@@ -28,6 +31,15 @@ import scala.scalanative.runtime.io.{IOWait, Wakeup}
  *  Registration and the closed check happen under the same lock as the close
  *  decision, so no wakeup can fall between them. Interrupts reach this class as
  *  a close: the channel closes itself from `onInterrupt`.
+ *
+ *  Blocking mode. A connected stream socket may clear `O_NONBLOCK`
+ *  ([[enterBlockingMode]]) so that a platform thread makes one blocking call
+ *  instead of `EAGAIN`, a wait and a retry, which costs several microseconds
+ *  per round trip on cheap sockets. The first virtual thread to use the fd, or
+ *  a switch of the channel to non-blocking mode, sets `O_NONBLOCK` again for
+ *  good ([[leaveBlockingMode]]), as no carrier may block in a syscall. A thread
+ *  inside such a call is counted ([[beginDirect]]); `close` wakes it with
+ *  `shutdown(2)`, which ends blocked reads and writes on a stream socket.
  */
 final class NetFd(val fd: Int) extends IOPoller.Cancellation {
   private val lock = new ReentrantLock()
@@ -35,6 +47,12 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
   @volatile private var closing = false
   // Guarded by `lock`.
   private var inFlight = 0
+  // Guarded by `lock`: blocking mode may not come back.
+  private var nonBlockingForGood = false
+  // O_NONBLOCK is clear; written under `lock`.
+  @volatile private var blockingMode = false
+  // Threads inside a syscall that may block; see beginDirect.
+  private val direct = new AtomicInteger()
   private var readerPoller: IOPoller = _
   private var writerPoller: IOPoller = _
   private var cancel: Wakeup = _
@@ -95,11 +113,74 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
           if (c != null) c.signal()
           wake(readerPoller)
           wake(writerPoller)
+          /* A thread in beginDirect counts itself before it checks
+           * `closing`, and this reads the count after setting it, so either
+           * that thread sees the close or the shutdown reaches its call.
+           */
+          if (direct.get() > 0) socket.shutdown(fd, socket.SHUT_RDWR)
         }
       }
     } finally lock.unlock()
     if (closeNow) closeFd(c)
   }
+
+  /** True while the fd is in blocking mode: a call on it may block. */
+  def inBlockingMode: Boolean = blockingMode
+
+  /** Clears `O_NONBLOCK` unless the fd has to stay non-blocking. Only for a
+   *  connected stream socket whose blocked calls `shutdown(2)` ends, by a
+   *  thread that is not an unpinned virtual thread.
+   */
+  def enterBlockingMode(): Unit = if (!isWindows) {
+    lock.lock()
+    try
+      if (!closing && !nonBlockingForGood && !blockingMode &&
+          setNonBlocking(false))
+        blockingMode = true
+    finally lock.unlock()
+  }
+
+  /** Sets `O_NONBLOCK` for good: a virtual thread is about to wait on the fd,
+   *  or the channel went non-blocking. A call that already blocks keeps
+   *  blocking until data, an error or `close` ends it.
+   */
+  def leaveBlockingMode(): Unit = {
+    lock.lock()
+    try {
+      nonBlockingForGood = true
+      /* Also while closing: a caller with a lease would otherwise make a
+       * non-blocking call on a blocking fd. Without a lease (configureBlocking)
+       * the fd may already be closed once no lease is left.
+       */
+      if (blockingMode && (!closing || inFlight > 0)) {
+        if (!setNonBlocking(true))
+          throw Net.socketException("fcntl", scala.scalanative.libc.errno.errno)
+        blockingMode = false
+      }
+    } finally lock.unlock()
+  }
+
+  private def setNonBlocking(on: Boolean): Boolean = {
+    val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
+    flags != -1 && {
+      val next =
+        if (on) flags | fcntl.O_NONBLOCK else flags & ~fcntl.O_NONBLOCK
+      next == flags || fcntl.fcntl(fd, fcntl.F_SETFL, next) != -1
+    }
+  }
+
+  /** Before a call that may block, under a lease; throws
+   *  `AsynchronousCloseException` once closed. Pair with [[endDirect]].
+   */
+  def beginDirect(): Unit = {
+    direct.incrementAndGet()
+    if (closing) {
+      direct.decrementAndGet()
+      throw new AsynchronousCloseException()
+    }
+  }
+
+  def endDirect(): Unit = direct.decrementAndGet()
 
   private def wake(poller: IOPoller): Unit =
     if (poller != null) poller.wakeup(fd.toLong)

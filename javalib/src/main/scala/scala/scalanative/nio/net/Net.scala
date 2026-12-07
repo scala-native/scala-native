@@ -15,21 +15,24 @@ import scala.scalanative.posix.errno._
 import scala.scalanative.posix.netinet.in
 import scala.scalanative.posix.poll.{POLLERR, POLLHUP, POLLOUT, struct_pollfd}
 import scala.scalanative.posix.pollOps._
-import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.socket.{sockaddr, socklen_t}
 import scala.scalanative.posix.sys.socketOps._
 import scala.scalanative.posix.sys.uio.iovec
 import scala.scalanative.posix.sys.uioOps._
+import scala.scalanative.posix.sys.{socket, uio}
 import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.Intrinsics.castLongToRawPtr
+import scala.scalanative.runtime.io.IOWait
 import scala.scalanative.runtime.{IOPoller, fromRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
 /** Socket syscalls for the channel implementations (L2 net core): socket
  *  creation (N1), the non-blocking IO loops (N2), addresses (N6) and errno
- *  mapping. Descriptors are always non-blocking; a "blocking" operation waits
- *  with [[NetFd.await]] after `EAGAIN` and retries.
+ *  mapping. Descriptors are created non-blocking; a "blocking" operation waits
+ *  with [[NetFd.await]] after `EAGAIN` and retries. A connected stream socket
+ *  used by platform threads may be in blocking mode instead (see [[NetFd]]),
+ *  where such an operation is one blocking call.
  *
  *  Pointers into a thread's stack must not live across [[NetFd.await]]: a
  *  virtual thread may resume on another carrier. Each attempt therefore builds
@@ -376,21 +379,45 @@ object Net {
    *  `EINTR`. After `EAGAIN` it waits for `events` in blocking mode and returns
    *  [[WouldBlock]] otherwise. The caller holds a lease; `op` keeps its native
    *  arguments in its own frame, which ends before any wait.
+   *
+   *  `op(fd, mayBlock)` must use a `@blocking` extern when `mayBlock`: that is
+   *  a platform (or pinned virtual) thread on an fd in blocking mode, which
+   *  makes one blocking call instead of `EAGAIN`, a wait and a retry. Any other
+   *  call (an unpinned virtual thread, or a non-blocking operation) first
+   *  switches such an fd to non-blocking for good.
    */
   @inline private def attempt(nfd: NetFd, events: Int, blocking: Boolean)(
-      op: Int => Long
+      op: (Int, Boolean) => Long
   ): Long = {
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
-      val rc = op(nfd.fd)
-      if (rc >= 0) result = rc
-      else {
-        val err = errno
-        if (err == EAGAIN || err == EWOULDBLOCK) {
-          if (blocking) nfd.await(events, NoDeadline) else result = WouldBlock
-        } else if (err != EINTR) throw ioException(err)
+      // Blocking mode stays only for a blocking operation on a thread that
+      // may block (not an unpinned virtual thread).
+      val direct = nfd.inBlockingMode && {
+        val keep = blocking && IOWait.currentPoller() == null
+        if (!keep) nfd.leaveBlockingMode()
+        keep
       }
+      var rc = 0L
+      var err = 0
+      if (direct) {
+        nfd.beginDirect()
+        try {
+          rc = op(nfd.fd, true)
+          if (rc < 0) err = errno
+        } finally nfd.endDirect()
+        // close() ends a blocked call with shutdown(2): EOF or EPIPE.
+        if (rc <= 0) nfd.checkNotClosed()
+      } else {
+        rc = op(nfd.fd, false)
+        if (rc < 0) err = errno
+      }
+      if (rc >= 0) result = rc
+      else if (err == EAGAIN || err == EWOULDBLOCK) {
+        // Also after a direct call: another thread may have set O_NONBLOCK.
+        if (blocking) nfd.await(events, NoDeadline) else result = WouldBlock
+      } else if (err != EINTR) throw ioException(err)
     }
     result
   }
@@ -405,8 +432,10 @@ object Net {
   def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
     try
-      readResult(attempt(nfd, Read, blocking) { fd =>
-        NonBlocking.recv(fd, buf, len.toUSize, 0).toLong
+      readResult(attempt(nfd, Read, blocking) { (fd, mayBlock) =>
+        val n = len.toUSize
+        if (mayBlock) socket.recv(fd, buf, n, 0).toLong
+        else NonBlocking.recv(fd, buf, n, 0).toLong
       }).toInt
     finally nfd.release()
   }
@@ -423,8 +452,8 @@ object Net {
   ): Long = {
     nfd.acquire()
     try
-      readResult(attempt(nfd, Read, blocking) { fd =>
-        readvOnce(fd, addrs, lens, count)
+      readResult(attempt(nfd, Read, blocking) { (fd, mayBlock) =>
+        readvOnce(fd, addrs, lens, count, mayBlock)
       })
     finally nfd.release()
   }
@@ -433,11 +462,13 @@ object Net {
       fd: Int,
       addrs: Array[Long],
       lens: Array[Int],
-      count: Int
+      count: Int,
+      mayBlock: Boolean
   ): Long = {
     val iov = stackalloc[iovec](count)
     fillIovecs(iov, addrs, lens, 0, 0, count)
-    NonBlocking.readv(fd, iov, count).toLong
+    if (mayBlock) uio.readv(fd, iov, count).toLong
+    else NonBlocking.readv(fd, iov, count).toLong
   }
 
   /** Fills `iov` with the pairs from `first` on, skipping `skip` bytes of the
@@ -473,8 +504,9 @@ object Net {
       while (!stop && written < len) {
         val from = buf + written
         val n = (len - written).toUSize
-        val rc = attempt(nfd, Write, blocking) { fd =>
-          NonBlocking.send(fd, from, n, sendFlags).toLong
+        val rc = attempt(nfd, Write, blocking) { (fd, mayBlock) =>
+          if (mayBlock) socket.send(fd, from, n, sendFlags).toLong
+          else NonBlocking.send(fd, from, n, sendFlags).toLong
         }
         if (rc == WouldBlock) stop = true
         else {
@@ -506,8 +538,8 @@ object Net {
       while (!stop && i < count) {
         val first = i
         val skip = off
-        val rc = attempt(nfd, Write, blocking) { fd =>
-          sendmsgOnce(fd, addrs, lens, first, skip, count)
+        val rc = attempt(nfd, Write, blocking) { (fd, mayBlock) =>
+          sendmsgOnce(fd, addrs, lens, first, skip, count, mayBlock)
         }
         if (rc == WouldBlock) stop = true
         else {
@@ -532,7 +564,8 @@ object Net {
       lens: Array[Int],
       first: Int,
       skip: Int,
-      count: Int
+      count: Int,
+      mayBlock: Boolean
   ): Long = {
     val n = count - first
     val iov = stackalloc[iovec](n)
@@ -540,7 +573,8 @@ object Net {
     val msg = stackalloc[socket.msghdr]()
     msg.msg_iov = iov
     msg.msg_iovlen = n
-    NonBlocking.sendmsg(fd, msg, sendFlags).toLong
+    if (mayBlock) socket.sendmsg(fd, msg, sendFlags).toLong
+    else NonBlocking.sendmsg(fd, msg, sendFlags).toLong
   }
 
   // ---------------------------------------------------------------------------
