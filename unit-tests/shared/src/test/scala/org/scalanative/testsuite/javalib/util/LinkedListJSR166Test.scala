@@ -10,11 +10,15 @@
 
 package org.scalanative.testsuite.javalib.util
 
-import java.util.LinkedList
+import java.util.{LinkedList, NoSuchElementException}
 
+import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.javalib.util.concurrent.Item
+import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test.{
+  SIZE, itemFor, mustEqual, mustOffer
+}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 class LinkedListJSR166Test {
@@ -37,5 +41,68 @@ class LinkedListJSR166Test {
     val m = new LinkedList[Item]()
     m.add(new Item(1))
     val _ = assertThrows(classOf[IndexOutOfBoundsException], l.addAll(-1, m))
+  }
+
+  /** Returns a queue containing consecutive Items 0 through n - 1.
+   */
+  private def populatedQueue(n: Int): LinkedList[Item] = {
+    val q = new LinkedList[Item]()
+    assertTrue(q.isEmpty())
+    for (i <- 0 until n)
+      mustOffer(q, i)
+    assertFalse(q.isEmpty())
+    mustEqual(n, q.size())
+    mustEqual(0, q.peekFirst())
+    mustEqual(n - 1, q.peekLast())
+    q
+  }
+
+  /** offer(null) succeeds
+   */
+  @Test def testOfferNull(): Unit = {
+    val q = new LinkedList[Item]()
+    val _ = q.offer(null)
+    assertNull(q.get(0))
+    assertTrue(q.contains(null))
+  }
+
+  /** element returns the next element, or throws NSEE if empty
+   */
+  @Test def testElement(): Unit = {
+    val q = populatedQueue(SIZE)
+    for (i <- 0 until SIZE) {
+      mustEqual(i, q.element())
+      mustEqual(i, q.poll())
+    }
+    val _ = assertThrows(classOf[NoSuchElementException], q.element())
+  }
+
+  /** remove takes the next element, or throws NSEE if empty
+   */
+  @Test def testRemove(): Unit = {
+    val q = populatedQueue(SIZE)
+    for (i <- 0 until SIZE)
+      mustEqual(i, q.remove())
+    val _ = assertThrows(classOf[NoSuchElementException], q.remove())
+  }
+
+  /** descendingIterator.remove removes the current element
+   */
+  @Test def testDescendingIteratorRemove(): Unit = {
+    val q = new LinkedList[Item]()
+    val three = itemFor(3)
+    val two = itemFor(2)
+    val one = itemFor(1)
+    q.add(three)
+    q.add(two)
+    q.add(one)
+    val it = q.descendingIterator()
+    val _ = it.next()
+    it.remove()
+
+    val remaining = q.descendingIterator()
+    assertSame(two, remaining.next())
+    assertSame(three, remaining.next())
+    assertFalse(remaining.hasNext())
   }
 }
