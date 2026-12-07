@@ -864,8 +864,9 @@ class ArrayDeque[E](
 
     def trySplit(): DeqSpliterator = {
       val es = elements
+      val end = getFence()
       val i = cursor
-      val n = sub(getFence(), i, es.length) >> 1
+      val n = sub(end, i, es.length) >> 1
       return if (n <= 0)
         null
       else {
