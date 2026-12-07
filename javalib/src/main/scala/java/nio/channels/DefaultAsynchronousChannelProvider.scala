@@ -7,7 +7,8 @@ import java.util.concurrent.{ExecutorService, Executors, ThreadFactory}
 import scala.scalanative.meta.LinktimeInfo.isWindows
 
 /* The system-wide default provider. Socket channels need the POSIX net core;
- * on Windows they throw before reaching it, as a link-time branch.
+ * on Windows every method that would reach it throws first, in a link-time
+ * branch of its own, so Windows never links the POSIX code.
  */
 private[channels] object DefaultAsynchronousChannelProvider
     extends AsynchronousChannelProvider {
@@ -56,18 +57,22 @@ private[channels] object DefaultAsynchronousChannelProvider
   def openAsynchronousServerSocketChannel(
       group: AsynchronousChannelGroup
   ): AsynchronousServerSocketChannel =
-    AsynchronousServerSocketChannelImpl.open(this, groupOf(group))
+    if (isWindows) throw unsupportedOnWindows()
+    else AsynchronousServerSocketChannelImpl.open(this, groupOf(group))
 
   def openAsynchronousSocketChannel(
       group: AsynchronousChannelGroup
   ): AsynchronousSocketChannel =
-    AsynchronousSocketChannelImpl.open(this, groupOf(group))
+    if (isWindows) throw unsupportedOnWindows()
+    else AsynchronousSocketChannelImpl.open(this, groupOf(group))
 
-  // The group of a new socket channel.
+  /* The group of a new socket channel. The callers test isWindows: the
+   * linker cannot see that a call to a method that always throws never
+   * returns, so the code after it would still be linked.
+   */
   private def groupOf(
       group: AsynchronousChannelGroup
-  ): AsynchronousChannelGroupImpl = if (isWindows) throw unsupportedOnWindows()
-  else
+  ): AsynchronousChannelGroupImpl =
     group match {
       case null => defaultGroup
       case g: AsynchronousChannelGroupImpl if g.provider() eq this =>
