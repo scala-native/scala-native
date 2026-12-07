@@ -130,6 +130,7 @@ object Commands {
     case (version, state) =>
       tasks(version, "test")(
         nscPlugin,
+        junitPlugin,
         nirJVM,
         toolsJVM,
         testRunner,
