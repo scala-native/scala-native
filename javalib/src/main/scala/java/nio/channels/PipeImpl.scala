@@ -5,14 +5,14 @@ import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.nio.FdIO
 import scala.scalanative.nio.net.{Net, NetFd}
 import scala.scalanative.runtime.io.{EventQueue, IOWait}
 
-/* The default Pipe: a connected pair of AF_UNIX stream sockets over the net
- * core, so both ends share the socket channels' IO loops, close/interrupt
- * handling and selector support. A socket pair rather than pipe(2): sends
- * pass MSG_NOSIGNAL (SO_NOSIGPIPE on Apple), so writing after the source
- * closed fails with an IOException instead of raising SIGPIPE.
+/* The default Pipe: a pipe(2) whose ends are owned by NetFds, so they share
+ * the socket channels' IO loops, blocking mode, close/interrupt handling and
+ * selector support. Writes never raise SIGPIPE (see FdIO): writing after the
+ * source closed fails with an IOException.
  */
 private[channels] final class PipeImpl private (
     sourceCh: Pipe.SourceChannel,
@@ -26,9 +26,10 @@ private[channels] object PipeImpl {
   import SocketChannelImpl.{checkBounds, vectorOf}
 
   def open(provider: SelectorProvider): Pipe = {
-    val (r, w) = Net.openSocketPair()
-    val source = new NetFd(r)
-    val sink = new NetFd(w)
+    val (r, w) = FdIO.openPipe()
+    // Not stream sockets: close ends a blocked call with dup2 and a signal.
+    val source = new NetFd(r, stream = false)
+    val sink = new NetFd(w, stream = false)
     useBlockingModeIfPlatform(source)
     useBlockingModeIfPlatform(sink)
     new PipeImpl(
@@ -64,7 +65,7 @@ private[channels] object PipeImpl {
         val rem = dst.remaining()
         if (rem == 0) 0
         else {
-          val n = Net.read(nfd, dst.address + pos, rem, isBlocking())
+          val n = Net.readFd(nfd, dst.address + pos, rem, isBlocking())
           if (n > 0) dst.position(pos + n)
           n
         }
@@ -130,7 +131,7 @@ private[channels] object PipeImpl {
         val rem = src.remaining()
         if (rem == 0) 0
         else {
-          val n = Net.write(nfd, src.address + pos, rem, isBlocking())
+          val n = Net.writeFd(nfd, src.address + pos, rem, isBlocking())
           if (n > 0) src.position(pos + n)
           n
         }
@@ -146,7 +147,7 @@ private[channels] object PipeImpl {
         val v = vectorOf(srcs, offset, length)
         if (v.count == 0) 0L
         else {
-          val n = Net.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
+          val n = Net.writevFd(nfd, v.addrs, v.lens, v.count, isBlocking())
           if (n > 0) v.advance(n)
           n
         }
