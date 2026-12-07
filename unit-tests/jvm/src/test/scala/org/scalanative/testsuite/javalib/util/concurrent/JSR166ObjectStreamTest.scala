@@ -194,8 +194,8 @@ class JSR166ObjectStreamTest {
   // JSR-166 CVS: ArrayBlockingQueueTest.java r1.100, testSerialization.
   @Test def arrayBlockingQueueSerialization(): Unit = {
     val size = 32 // JSR166TestCase.SIZE
-    // Cover both an unwrapped and a wrapped backing array deterministically.
-    for (offset <- Seq(0, size / 2)) {
+    // The upstream fixture picks a random starting offset; cover them all.
+    for (offset <- 0 until size) {
       val original = new ArrayBlockingQueue[Item](size)
       assertTrue(original.isEmpty)
       for (_ <- 0 until offset) original.add(new Item(42))
