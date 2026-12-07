@@ -5,8 +5,11 @@ import java.nio.file.Files
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.build.BuildTarget
+
 /** Frame pointers on 64-bit aarch64 outside Windows, unless multi-shot
- *  continuations are linked, see `build.Config.keepsFramePointers`.
+ *  continuations are linked or a static library is built outside Apple, see
+ *  `build.Config.keepsFramePointers`.
  */
 class FramePointersTest extends CodeGenSpec {
 
@@ -34,12 +37,13 @@ class FramePointersTest extends CodeGenSpec {
 
   private def emitsFramePointers(
       triple: String,
-      usesMultiShot: Boolean
+      usesMultiShot: Boolean,
+      buildTarget: BuildTarget = BuildTarget.application
   ): Boolean =
     codegen(
       entry = "Main",
       sources = source(usesMultiShot),
-      setupConfig = _.withTargetTriple(triple)
+      setupConfig = _.withTargetTriple(triple).withBuildTarget(buildTarget)
     ) {
       case (_, _, outfiles) =>
         outfiles.exists(p =>
@@ -59,5 +63,23 @@ class FramePointersTest extends CodeGenSpec {
     val others = Seq("x86_64-apple-macosx11.0.0", "x86_64-unknown-linux-gnu")
     for (triple <- others)
       assertFalse(triple, emitsFramePointers(triple, usesMultiShot = false))
+  }
+
+  @Test def staticLibrariesOnlyOnApple(): Unit = {
+    val static = BuildTarget.libraryStatic
+    assertTrue(
+      emitsFramePointers(
+        Aarch64(0),
+        usesMultiShot = false,
+        buildTarget = static
+      )
+    )
+    assertFalse(
+      emitsFramePointers(
+        Aarch64(1),
+        usesMultiShot = false,
+        buildTarget = static
+      )
+    )
   }
 }

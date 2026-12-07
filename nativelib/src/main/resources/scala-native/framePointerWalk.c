@@ -4,6 +4,16 @@
 #error "Frame pointer walk supports aarch64 only"
 #endif
 
+#if !defined(__APPLE__)
+// Foreign code may not keep frame pointers, see handOffToLibunwind
+#define SCALANATIVE_FRAME_POINTER_HANDOFF 1
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE // dl_iterate_phdr
+#endif
+#include <link.h>
+#include "platform/posix/libunwind/libunwind.h"
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include "gc/shared/ThreadUtil.h"
@@ -16,9 +26,16 @@
  *
  * The walk stays on the stack described by ThreadInfo, the coroutine stack on
  * a virtual thread: each record must be above the previous one and below the
- * stack bottom. A null frame pointer or return address ends it, as at the C
- * thread entry and the coroutine entry in delimcc/switch.S. Any other record,
- * e.g. on a signal stack, returns -1 and the caller uses libunwind.
+ * stack bottom. A null return address ends it, as at the coroutine entry in
+ * delimcc/switch.S. Any other record, e.g. on a signal stack, returns -1 and
+ * the caller uses libunwind.
+ *
+ * On Apple, system libraries keep frame pointers too. Elsewhere they, and C
+ * code linked by the user, may be built without them: such a function leaves
+ * the frame pointer register holding whatever it was used for. Frame records
+ * are followed only while the return address is in the text of our own image,
+ * all of it compiled with frame pointers. libunwind continues from the first
+ * frame outside it.
  */
 
 #define MAX_FRAMES 1024 // StackTrace.MaxFrames
@@ -34,6 +51,74 @@ static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {
     return x30;
 }
 
+#ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
+int scalanative_frame_pointer_walk(uintptr_t **out);
+
+// The executable segment of the image holding this file, looked up once
+static struct {
+    int state; // 0: unknown, 1: found, -1: not found
+    uintptr_t start, end;
+} ownText;
+
+static int findOwnText(struct dl_phdr_info *info, size_t size, void *data) {
+    uintptr_t self = (uintptr_t)&scalanative_frame_pointer_walk;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        uintptr_t start = info->dlpi_addr + ph->p_vaddr;
+        if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X) && self >= start &&
+            self - start < ph->p_memsz) {
+            ownText.start = start;
+            ownText.end = start + ph->p_memsz;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline int ownTextFound(void) {
+    int state = __atomic_load_n(&ownText.state, __ATOMIC_ACQUIRE);
+    if (state == 0) {
+        // Idempotent: threads racing here store the same range
+        state = dl_iterate_phdr(findOwnText, NULL) ? 1 : -1;
+        __atomic_store_n(&ownText.state, state, __ATOMIC_RELEASE);
+    }
+    return state > 0;
+}
+
+static inline int isForeign(uintptr_t pc) {
+    return pc - ownText.start >= ownText.end - ownText.start;
+}
+
+/* Continues with libunwind from the foreign caller of the frame of `record`,
+ * which is ours and was executing at `pc`. Returns the new count, or -1. */
+static __attribute__((noinline)) int
+handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
+#ifdef __NetBSD__
+    return count; // libunwind does not step there, see unwind.c
+#endif
+    // Our frame's CFA is computed from its frame pointer, so libunwind can
+    // step out of it without the stack pointer: its caller's stack pointer,
+    // frame pointer and return address follow from the record. Other
+    // callee-saved registers are not known, which compiled code needs only
+    // in prologues and epilogues, where no frame of a stack walk is.
+    // pc - 1: the call, as unw_step looks up return addresses.
+    unw_context_t context;
+    unw_cursor_t cursor;
+    unw_word_t ip;
+    if (unw_getcontext(&context) < 0 || unw_init_local(&cursor, &context) < 0 ||
+        unw_set_reg(&cursor, UNW_REG_SP, (unw_word_t)record) < 0 ||
+        unw_set_reg(&cursor, UNW_AARCH64_FP, (unw_word_t)record) < 0 ||
+        unw_set_reg(&cursor, UNW_REG_IP, (unw_word_t)(pc - 1)) < 0 ||
+        unw_step(&cursor) <= 0 || unw_get_reg(&cursor, UNW_REG_IP, &ip) < 0 ||
+        stripPointerAuthentication(ip) != frames[count - 1])
+        return -1;
+    while (count < MAX_FRAMES && unw_step(&cursor) > 0)
+        if (unw_get_reg(&cursor, UNW_REG_IP, &ip) == 0)
+            frames[count++] = stripPointerAuthentication(ip);
+    return count;
+}
+#endif
+
 /* Stores the return addresses above the caller in a buffer of the thread
  * and points `out` to it. Returns their count, or -1 if the records cannot be
  * trusted. Never inlined: the record it skips first is its own. */
@@ -42,12 +127,23 @@ __attribute__((noinline)) int scalanative_frame_pointer_walk(uintptr_t **out) {
     if (!isOnThreadStack(&currentThreadInfo, record))
         return -1;
     uintptr_t bottom = (uintptr_t)currentThreadInfo.stackBottom;
+#ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
+    if (!ownTextFound())
+        return -1;
+#endif
 
     int count = 0;
     for (;;) {
         uintptr_t next = record[0];
         if (next == 0)
+#ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
+            // Here our stacks end at a foreign frame or a null return address
+            // (delimcc/switch.S). A null frame pointer comes from code in our
+            // image built without frame pointers, e.g. a linked archive.
+            return -1;
+#else
             break;
+#endif
         if (next <= (uintptr_t)record || (next & (sizeof(uintptr_t) - 1)) ||
             next > bottom - 2 * sizeof(uintptr_t))
             return -1;
@@ -56,6 +152,17 @@ __attribute__((noinline)) int scalanative_frame_pointer_walk(uintptr_t **out) {
         if (pc == 0 || count == MAX_FRAMES)
             break;
         frames[count++] = pc;
+#ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
+        if (isForeign(pc)) {
+            // The previous frame, ours, called the foreign one
+            if (count < 2)
+                return -1;
+            count = handOffToLibunwind(record, frames[count - 2], count);
+            if (count < 0)
+                return -1;
+            break;
+        }
+#endif
     }
     *out = frames;
     return count;
