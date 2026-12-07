@@ -277,6 +277,84 @@ class TreeSubMapTest {
     assertNull(view.pollLastEntry())
   }
 
+  @Test def testKeySet(): Unit = {
+    val map = ascendingBacking().subMap(item(1), true, item(7), false)
+    val view = map.keySet()
+    assertEquals(5, view.size())
+    assertTrue(view.contains(item(1)))
+    assertTrue(view.contains(item(2)))
+    assertTrue(view.contains(item(3)))
+    assertTrue(view.contains(item(4)))
+    assertTrue(view.contains(item(5)))
+  }
+
+  @Test def testValues(): Unit = {
+    val map = ascendingBacking().subMap(item(1), true, item(7), false)
+    val view = map.values()
+    assertEquals(5, view.size())
+    assertTrue(view.contains("A"))
+    assertTrue(view.contains("B"))
+    assertTrue(view.contains("C"))
+    assertTrue(view.contains("D"))
+    assertTrue(view.contains("E"))
+  }
+
+  @Test def testEntrySet(): Unit = {
+    val map = ascendingBacking().subMap(item(1), true, item(7), false)
+    val view = map.entrySet()
+    assertEquals(5, view.size())
+    val entries = view.iterator()
+    while (entries.hasNext()) {
+      val entry = entries.next()
+      assertTrue(
+        (entry.getKey().equals(item(1)) && entry.getValue().equals("A")) ||
+        (entry.getKey().equals(item(2)) && entry.getValue().equals("B")) ||
+        (entry.getKey().equals(item(3)) && entry.getValue().equals("C")) ||
+        (entry.getKey().equals(item(4)) && entry.getValue().equals("D")) ||
+        (entry.getKey().equals(item(5)) && entry.getValue().equals("E"))
+      )
+    }
+  }
+
+  @Test def testDescendingKeySet(): Unit = {
+    val map = descendingBacking().descendingMap()
+    val view = map.keySet()
+    assertEquals(5, view.size())
+    assertTrue(view.contains(item(-1)))
+    assertTrue(view.contains(item(-2)))
+    assertTrue(view.contains(item(-3)))
+    assertTrue(view.contains(item(-4)))
+    assertTrue(view.contains(item(-5)))
+  }
+
+  @Test def testDescendingValues(): Unit = {
+    val map = descendingBacking().descendingMap()
+    val view = map.values()
+    assertEquals(5, view.size())
+    assertTrue(view.contains("A"))
+    assertTrue(view.contains("B"))
+    assertTrue(view.contains("C"))
+    assertTrue(view.contains("D"))
+    assertTrue(view.contains("E"))
+  }
+
+  @Test def testDescendingEntrySet(): Unit = {
+    val map = descendingBacking().descendingMap()
+    val view = map.entrySet()
+    assertEquals(5, view.size())
+    val entries = view.iterator()
+    while (entries.hasNext()) {
+      val entry = entries.next()
+      assertTrue(
+        (entry.getKey().equals(item(-1)) && entry.getValue().equals("A")) ||
+        (entry.getKey().equals(item(-2)) && entry.getValue().equals("B")) ||
+        (entry.getKey().equals(item(-3)) && entry.getValue().equals("C")) ||
+        (entry.getKey().equals(item(-4)) && entry.getValue().equals("D")) ||
+        (entry.getKey().equals(item(-5)) && entry.getValue().equals("E"))
+      )
+    }
+  }
+
   private def checkHeadMapContents(
       map: NavigableMap[Item, String],
       first: Item,
