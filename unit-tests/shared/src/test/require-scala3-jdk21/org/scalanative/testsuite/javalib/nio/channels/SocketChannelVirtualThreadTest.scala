@@ -78,6 +78,51 @@ class SocketChannelVirtualThreadTest {
     client.get().close()
   }
 
+  /* Channels opened by a platform thread may use blocking calls; a virtual
+   * thread on them must still park, so readers blocked on more channels than
+   * there are carriers leave room for other virtual threads.
+   */
+  @Test def virtualReadersOnPlatformOpenedChannelsDoNotPin(): Unit =
+    withServer { server =>
+      val n = Runtime.getRuntime().availableProcessors() * 2 + 2
+      val pairs = (0 until n).map(_ => connectedPair(server))
+      try {
+        val readers = pairs.map {
+          case (_, b) =>
+            new VBlocked("vreader")(b.read(ByteBuffer.allocate(4)))
+        }
+        Thread.sleep(SettleMillis)
+        val ran = new CountDownLatch(1)
+        Thread.ofVirtual().start(() => ran.countDown())
+        assertTrue(
+          "a virtual thread could not run",
+          ran.await(Bound, TimeUnit.MILLISECONDS)
+        )
+        pairs.foreach { case (a, _) => a.write(bytes("x")) }
+        readers.foreach { r =>
+          assertTrue(joined(r.thread, Bound))
+          assertNull(r.failure)
+        }
+      } finally pairs.foreach { case (a, b) => a.close(); b.close() }
+    }
+
+  // A platform reader stays blocked while a virtual writer uses the channel.
+  @Test def platformReaderWithVirtualWriter(): Unit = withPair { (a, b) =>
+    val got = new AtomicReference[String]()
+    val reader = new Thread(() => got.set(string(readFully(b, 5))))
+    reader.start()
+    Thread.sleep(SettleMillis)
+    val writer = Thread.ofVirtual().start { () =>
+      b.write(bytes("ping!"))
+      a.write(bytes("vthrd"))
+      ()
+    }
+    assertTrue(joined(writer, Bound))
+    assertTrue(joined(reader, Bound))
+    assertEquals("vthrd", got.get())
+    assertEquals("ping!", string(readFully(a, 5)))
+  }
+
   @Test def closeWakesVirtualReader(): Unit = withPair { (_, b) =>
     val reader = new VBlocked("vreader")(b.read(ByteBuffer.allocate(4)))
     Thread.sleep(SettleMillis)
