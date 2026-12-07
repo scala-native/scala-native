@@ -158,15 +158,16 @@ sealed trait NativeConfig {
   /** List of service providers which shall be allowed in the final binary */
   def serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]]
 
-  /** The target triple set in the config or with a `-target` compile option. */
-  private[scalanative] lazy val explicitTargetTriple: Option[String] =
-    targetTriple.orElse(NativeConfig.targetOption(compileOptions))
+  /** The compile options selecting the target of clang. */
+  private[scalanative] lazy val targetOptions: Seq[String] =
+    NativeConfig.targetOptions(compileOptions)
 
-  /** The explicit target triple, else the one reported by clang, which might
-   *  target other platform than the build host. None without a clang to ask.
+  /** The configured target triple, else the one reported by clang for its
+   *  [[targetOptions]], which might target other platform than the build host.
+   *  None without a clang to ask.
    */
   private[scalanative] lazy val configuredOrDetectedTripleName: Option[String] =
-    explicitTargetTriple.orElse {
+    targetTriple.orElse {
       if (Files.isRegularFile(clang)) Some(Discover.targetTriple(this))
       else None
     }
@@ -355,17 +356,14 @@ object NativeConfig {
   type ServiceName = String
   type ServiceProviderName = String
 
-  /** Triple of the last `-target <triple>` or `--target=<triple>` option. */
-  private[build] def targetOption(options: Seq[String]): Option[String] = {
-    val joined = "--target="
-    val triples = options.zipWithIndex.collect {
-      case (option, _) if option.startsWith(joined) =>
-        option.stripPrefix(joined)
+  /** The `-target <triple>` and `--target=<triple>` options of given ones. */
+  private[build] def targetOptions(options: Seq[String]): Seq[String] =
+    options.zipWithIndex.flatMap {
+      case (option, _) if option.startsWith("--target=")    => Seq(option)
       case ("-target", idx) if options.isDefinedAt(idx + 1) =>
-        options(idx + 1)
+        Seq("-target", options(idx + 1))
+      case _ => Nil
     }
-    triples.lastOption.filter(_.nonEmpty)
-  }
 
   /** Default empty config object where all of the fields are left blank. */
   def empty: NativeConfig =

@@ -66,39 +66,31 @@ class ConfigTest {
       )
     }
 
-  @Test def targetIsTakenFromCompileOptions(): Unit = {
-    val linux = "--target=aarch64-unknown-linux-gnu"
-    def withOptions(options: String*)(config: Config) =
-      config.withCompilerConfig(_.withCompileOptions(options))
-
-    assertEquals(
-      (true, false, false, false),
-      targets(withOptions("-O2", linux)(Config.empty))
-    )
-    assertEquals(
-      "the last option is used",
-      (false, false, true, false),
-      targets(
-        withOptions(linux, "-target", "x86_64-pc-windows-msvc")(Config.empty)
-      )
-    )
+  @Test def targetIsTakenFromCompileOptions(): Unit =
     withClangTargeting("arm64-apple-darwin25.6.0") { config =>
+      val linux = "--target=aarch64-unknown-linux-gnu"
+      def withOptions(options: String*) =
+        config.withCompilerConfig(_.withCompileOptions(options))
+
       assertEquals(
-        "option wins over clang",
         (true, false, false, false),
-        targets(withOptions(linux)(config))
+        targets(withOptions("-O2", linux))
+      )
+      assertEquals(
+        "the last option is used",
+        (false, false, true, false),
+        targets(withOptions(linux, "-target", "x86_64-pc-windows-msvc"))
       )
       assertEquals(
         "configured triple wins over option",
         (false, false, false, true),
         targets(
-          withOptions(linux)(config).withCompilerConfig(
+          withOptions(linux).withCompilerConfig(
             _.withTargetTriple("x86_64-unknown-freebsd14.1")
           )
         )
       )
     }
-  }
 
   @Test def hostIsTargetedWithoutClang(): Unit = assertEquals(
     (Platform.isLinux, Platform.isMac, Platform.isWindows, Platform.isFreeBSD),
@@ -109,7 +101,8 @@ class ConfigTest {
 object ConfigTest {
 
   /** Runs the test with a config using a clang which reports given target, like
-   *  a cross compiling wrapper does. No target triple is configured.
+   *  a cross compiling wrapper does, unless a target option is passed to it. No
+   *  target triple is configured.
    */
   def withClangTargeting(triple: String)(test: Config => Unit): Unit = {
     assumeFalse("requires a shell script", Platform.isWindows)
@@ -119,8 +112,16 @@ object ConfigTest {
       IO.write(
         clang,
         s"""|#!/bin/sh
+            |target="$triple"
+            |while [ $$# -gt 0 ]; do
+            |  case "$$1" in
+            |    --target=*) target="$${1#--target=}" ;;
+            |    -target) shift; target="$$1" ;;
+            |  esac
+            |  shift
+            |done
             |echo "clang version 20.1.0"
-            |echo "Target: $triple"
+            |echo "Target: $$target"
             |""".stripMargin
       )
       assertTrue(clang.toFile().setExecutable(true))

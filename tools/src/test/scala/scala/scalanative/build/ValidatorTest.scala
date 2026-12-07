@@ -83,7 +83,8 @@ class ValidatorTest {
   }
 
   @Test def targetOf32BitWindowsInCompileOptionsFails(): Unit =
-    withLlvmPrefix { (_, clang) =>
+    ConfigTest.withClangTargeting("x86_64-pc-windows-msvc") { config =>
+      val clang = config.compilerConfig.clang
       val msg = validate(
         clang,
         clang,
