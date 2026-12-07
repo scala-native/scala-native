@@ -511,6 +511,47 @@ class ForkJoinPool19Test extends JSR166Test {
     checkInvoke(a)
   }
 
+  /** Preserve the CVS fork-first case without requiring either timed outcome.
+   */
+  @Test def testTimedQuietlyJoinInterruptsAfterFork(): Unit = {
+    val pool = new ForkJoinPool(1)
+    val action = new CheckedRecursiveAction() {
+      protected def realCompute(): Unit = {
+        val f = new FibAction(8)
+        assertSame(f, f.fork())
+        Thread.currentThread().interrupt()
+        try {
+          val _ = f.quietlyJoin(LONG_DELAY_MS, MILLISECONDS)
+        } catch {
+          case _: InterruptedException => ()
+        } finally {
+          val _ = Thread.interrupted()
+        }
+        f.quietlyJoin()
+        checkCompletedNormally(f)
+        assertEquals(21, f.result)
+      }
+    }
+
+    def invokeOnce(): Unit = {
+      checkNotDone(action)
+      val completed = new FutureTask[Void](() => action.invoke())
+      pool.execute(completed)
+      assertNull(completed.get(LONG_DELAY_MS, MILLISECONDS))
+      checkCompletedNormally(action)
+    }
+
+    try {
+      invokeOnce()
+      action.reinitialize()
+      invokeOnce()
+      pool.shutdown()
+      assertTrue(pool.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+    } finally {
+      if (!pool.isTerminated()) pool.shutdownNow()
+    }
+  }
+
   /** timed quietlyJoin of a forked task returns when task completes
    */
   @Test def testForkTimedQuietlyJoin(): Unit = {
