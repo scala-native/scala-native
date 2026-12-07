@@ -519,8 +519,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
 
   /** Resolves the waiters of `n` events under one acquisition of `lock`, then
    *  unparks them in event order, each on its own: carriers park and unpark
-   *  under the same lock, and a poller that queued for it per event fell
-   *  behind them.
+   *  under the same lock, and a poller that queued for it per event fell behind
+   *  them.
    */
   private def dispatchBatch(events: EventQueue.Events, n: Int): Unit = {
     if (woken.length < 2 * n) woken = new Array[Waiter](2 * n)
@@ -542,8 +542,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
   }
 
-  /** Detaches and resolves the waiters an event is for, appends them to
-   *  `woken` from `count`, and returns the new count. Under `lock`.
+  /** Detaches and resolves the waiters an event is for, appends them to `woken`
+   *  from `count`, and returns the new count. Under `lock`.
    */
   private def resolveEvent(token: Long, flags: Int, count: Int): Int = {
     val fd = token.toInt
