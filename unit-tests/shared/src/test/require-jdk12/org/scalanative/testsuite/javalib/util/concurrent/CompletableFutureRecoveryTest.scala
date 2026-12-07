@@ -52,7 +52,7 @@ object CompletableFutureRecoveryTest {
       ): CompletableFuture[T] = f.exceptionallyCompose(fn)
     }
     case object ASYNC extends ExecutionMode {
-      def checkExecutionMode(): Unit = ()
+      def checkExecutionMode(): Unit = checkDefaultAsyncExecution()
 
       def exceptionally[T <: AnyRef](
           f: CompletableFuture[T],

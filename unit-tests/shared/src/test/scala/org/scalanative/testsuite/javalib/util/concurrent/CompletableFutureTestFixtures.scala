@@ -8,10 +8,14 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.{CompletableFuture, CompletionStage, Executor}
+import java.util.concurrent.{
+  CompletableFuture, CompletionStage, Executor, ForkJoinPool, ForkJoinTask
+}
 import java.util.function.Function
 
 import org.junit.Assert._
+
+import org.scalanative.testsuite.utils.Platform
 
 private[concurrent] object CompletableFutureTestFixtures {
   import JSR166Test.three
@@ -19,6 +23,16 @@ private[concurrent] object CompletableFutureTestFixtures {
   trait ExecutionCheck {
     def checkExecutionMode(): Unit
   }
+
+  // The JVM uses the common pool even at parallelism one starting with JDK 25.
+  lazy val expectedDefaultAsyncPool: ForkJoinPool =
+    if (ForkJoinPool.getCommonPoolParallelism() > 1 ||
+        (Platform.executingInJVM && !Platform.executingInJVMOnLowerThanJDK(25)))
+      ForkJoinPool.commonPool()
+    else null
+
+  def checkDefaultAsyncExecution(): Unit =
+    assertSame(expectedDefaultAsyncPool, ForkJoinTask.getPool())
 
   class CFException extends RuntimeException {}
 

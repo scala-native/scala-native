@@ -190,8 +190,6 @@ object CompletableFutureTest {
     }
   }
 
-  val defaultExecutorIsCommonPool: Boolean = ForkJoinPool.getCommonPoolParallelism() > 1
-
   /** Permits the testing of parallel code for the 3 different execution modes without copy/pasting all the test
    *  methods.
    */
@@ -309,10 +307,8 @@ object CompletableFutureTest {
     }
     case object ASYNC extends ASYNC
     abstract class ASYNC extends ExecutionMode {
-      def checkExecutionMode(): Unit = {
-        // Invalid on Scala Native, requires https://github.com/scala-native/scala-native/pull/4116
-        // assertEquals(defaultExecutorIsCommonPool, ForkJoinPool.commonPool() == ForkJoinTask.getPool())
-      }
+      def checkExecutionMode(): Unit = checkDefaultAsyncExecution()
+
       def runAsync(a: Runnable): CompletableFuture[Void] = CompletableFuture.runAsync(a)
       def supplyAsync[U <: AnyRef](a: Supplier[U]): CompletableFuture[U] = CompletableFuture.supplyAsync(a)
       def thenRun[T <: AnyRef](f: CompletableFuture[T], a: Runnable): CompletableFuture[Void] = f.thenRunAsync(a)
@@ -1176,10 +1172,7 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
 
   @Test def testSupplyAsync_defaultExecutionPool(): Unit = {
     val observed = CompletableFuture.supplyAsync[ForkJoinPool](() => ForkJoinTask.getPool())
-    // Since JDK 25 the JVM uses the common pool even at parallelism one.
-    val alwaysUsesCommonPool = Platform.executingInJVM && !Platform.executingInJVMOnLowerThanJDK(25)
-    val expected = if (alwaysUsesCommonPool || defaultExecutorIsCommonPool) ForkJoinPool.commonPool() else null
-    assertSame(expected, observed.get(LONG_DELAY_MS, MILLISECONDS))
+    assertSame(expectedDefaultAsyncPool, observed.get(LONG_DELAY_MS, MILLISECONDS))
   }
 
   /** supplyAsync completes with result of supplier
