@@ -227,7 +227,9 @@ private[net] final class NetSocketImpl(server: Boolean)
    * checked at link time so the POSIX-only mode is never linked there.
    */
   private def useBlockingModeIfPlatform(n: NetFd): Unit =
-    if (!isWindows && IOWait.currentPoller() == null) n.enterBlockingMode()
+    if (!isWindows) {
+      if (IOWait.currentPoller() == null) n.enterBlockingMode()
+    }
 
   // ---------------------------------------------------------------------------
   // IO
