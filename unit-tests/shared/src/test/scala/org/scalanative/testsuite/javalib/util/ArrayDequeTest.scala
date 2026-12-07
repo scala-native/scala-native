@@ -3,9 +3,12 @@ package org.scalanative.testsuite.javalib.util
 import java.util._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
 
+import org.scalanative.testsuite.javalib.util.concurrent.{Item, JSR166Test}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.CollectionConverters._
 
@@ -1723,6 +1726,26 @@ class ArrayDequeJSR166Test {
     assertThrows(
       classOf[NullPointerException],
       l.toArray(null: Array[Object])
+    )
+  }
+
+  /** toArray(incompatible array type) throws ArrayStoreException (JSR-166 CVS
+   *  ArrayDequeTest.java revision 1.61).
+   */
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
+    val deque = new ArrayDeque[Item]()
+    deque.add(JSR166Test.itemFor(5))
+    assertThrows(
+      classOf[ArrayStoreException],
+      deque.toArray(new Array[String](10))
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      deque.toArray(new Array[String](0))
     )
   }
 
