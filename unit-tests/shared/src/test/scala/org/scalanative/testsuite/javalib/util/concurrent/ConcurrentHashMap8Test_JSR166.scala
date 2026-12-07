@@ -57,6 +57,18 @@ class ConcurrentHashMap8Test_JSR166 {
     assertFalse(it.hasNext())
   }
 
+  /** replaceAll replaces all matching values.
+   */
+  @Test def testReplaceAll(): Unit = {
+    val map = map5()
+    map.replaceAll((x, y) => if (x.value > 3) "Z" else y)
+    assertEquals("A", map.get(one))
+    assertEquals("B", map.get(two))
+    assertEquals("C", map.get(three))
+    assertEquals("Z", map.get(four))
+    assertEquals("Z", map.get(five))
+  }
+
   /** keySet.add adds the key with the established value to the map; remove
    *  removes it.
    */
