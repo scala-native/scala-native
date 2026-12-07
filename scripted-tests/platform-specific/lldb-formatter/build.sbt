@@ -113,9 +113,7 @@ lldbCheck := {
         if (embedded.exists())
           Seq("-O", "settings set target.load-script-from-symbol-file true")
         else Seq("-o", s"command script import ${quoted(formatter)}")
-      val base = baseDirectory.value
-      val scalaBinary = scalaBinaryVersion.value
-      val checks = (base / "lldb_checks.py").getAbsolutePath
+      val checks = (baseDirectory.value / "lldb_checks.py").getAbsolutePath
       val cmd = Seq(lldb, "--batch") ++ loadFormatter ++ Seq(
         "-o",
         s"command script import ${quoted(checks)}",
@@ -138,94 +136,12 @@ lldbCheck := {
         process.destroyForcibly()
         throw new RuntimeException("LLDB did not finish in time")
       }
-      // TEMPORARY: LLDB 18 ends on Linux before the checks do, to find out why
-      def diagnose(): Unit = {
-        def say(text: String): Unit = println(s"[lldb-diag] $text")
-        def shell(command: String): Unit =
-          try Process(Seq("sh", "-c", command)).!
-          catch { case e: Exception => say(e.toString) }
-        def tail(file: File, lines: Int): Unit =
-          if (file.exists()) shell(s"tail -n $lines '$file'")
-          else say(s"(no $file)")
-        def attempt(
-            title: String,
-            options: Seq[String],
-            skipped: String,
-            logs: Seq[File]
-        ): Unit = {
-          say(s"=== $title")
-          val out =
-            java.nio.file.Files.createTempFile("lldb-diag", ".result").toFile()
-          IO.delete(out)
-          val args = new java.util.ArrayList[String]()
-          (Seq(lldb, "--batch") ++ options :+ binary.getAbsolutePath)
-            .foreach(args.add(_))
-          val builder =
-            new java.lang.ProcessBuilder(args).directory(base).inheritIO()
-          builder.environment().put("LLDB_CHECKS_RESULT", out.getAbsolutePath)
-          builder.environment().put("LLDB_CHECKS_SCALA", scalaBinary)
-          builder.environment().put("LLDB_CHECKS_MODE", mode)
-          builder.environment().put("LLDB_CHECKS_TRAPS", trapBasedYieldPoints)
-          builder.environment().put("LLDB_CHECKS_SKIP", skipped)
-          val process = builder.start()
-          if (!process.waitFor(6, TimeUnit.MINUTES)) {
-            process.destroyForcibly()
-            say("did not finish in time")
-          } else say(s"exit code ${process.exitValue()}")
-          say("result:")
-          tail(out, 60)
-          say("progress:")
-          tail(new File(out.getPath + ".progress"), 25)
-          logs.foreach { log =>
-            say(s"log $log:")
-            shell(
-              "grep -v -E 'Communication|ConnectionFileDescriptor|" +
-                s"SendGDBStoppointTypePacket|packet: ' '$log' | " +
-                "tail -n 400 | cut -c 1-420"
-            )
-          }
-        }
-        say("progress of the run that failed:")
-        tail(new File(result.getPath + ".progress"), 40)
-        val importChecks = Seq("-o", s"command script import ${quoted(checks)}")
-        attempt(
-          "checks, without switching the threads of continuations off and on",
-          loadFormatter ++ importChecks,
-          skipped = "check_continuation_threads_switch",
-          logs = Nil
-        )
-        val lldbLog =
-          java.nio.file.Files.createTempFile("lldb", ".log").toFile()
-        attempt(
-          "checks, with the log of LLDB",
-          Seq(
-            "-o",
-            s"log enable -n -F -f ${quoted(lldbLog.getPath)} lldb all"
-          ) ++ loadFormatter ++ importChecks,
-          skipped = "",
-          logs = Seq(lldbLog)
-        )
-      }
-      if (!result.exists()) diagnose()
       val outcome =
         if (result.exists()) IO.read(result).trim
         else s"no result was written, LLDB exited with ${process.exitValue()}"
       IO.delete(result)
-      // TEMPORARY: go on to the other checks, `lldbVerdict` fails for them all
-      if (outcome != "OK") {
-        log.error(s"LLDB formatter checks failed: $outcome")
-        IO.append(base / "lldb-failures.txt", s"$mode: $outcome\n")
-      } else
-        log.info("LLDB formatter checks passed")
+      if (outcome != "OK")
+        throw new RuntimeException(s"LLDB formatter checks failed: $outcome")
+      log.info("LLDB formatter checks passed")
   }
-}
-
-// TEMPORARY, see above
-lazy val lldbVerdict = taskKey[Unit]("Fails if a run of lldbCheck did")
-lldbVerdict := {
-  val failures = baseDirectory.value / "lldb-failures.txt"
-  if (failures.exists())
-    throw new RuntimeException(
-      s"LLDB formatter checks failed:\n${IO.read(failures)}"
-    )
 }
