@@ -113,9 +113,16 @@ object NirMiMaPlugin extends AutoPlugin {
   }
   import autoImport._
 
+  // Scala 2 declared forwarders of their Scala overloads as externs too
+  private def stdlibOverloads(owner: String): Seq[String] =
+    Seq("aligned_alloc", "bsearch", "calloc", "malloc", "qsort", "realloc")
+      .map(name => s"$owner.$name")
+
   private val moduleFilters: Map[String, Seq[String]] = Map(
     // Internal contract between the runtime and its C code
-    "nativelib" -> Seq("scala.scalanative.runtime.*")
+    "nativelib" -> Seq("scala.scalanative.runtime.*"),
+    "clib" -> stdlibOverloads("scala.scalanative.libc.stdlib$"),
+    "posixlib" -> stdlibOverloads("scala.scalanative.posix.stdlib$")
   )
 
   override def projectSettings: Seq[Setting[_]] = Seq(
