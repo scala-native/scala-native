@@ -1,7 +1,7 @@
 package scala.scalanative
 package build
 
-import java.nio.file.{Path, Paths}
+import java.nio.file.{Files, Path, Paths}
 
 /** An object describing how to configure the Scala Native toolchain. */
 sealed trait NativeConfig {
@@ -158,8 +158,19 @@ sealed trait NativeConfig {
   /** List of service providers which shall be allowed in the final binary */
   def serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]]
 
+  /** The configured target triple, else the one reported by clang, which might
+   *  target other platform than the build host. None without a clang to ask.
+   */
+  private[scalanative] lazy val configuredOrDetectedTripleName: Option[String] =
+    targetTriple.orElse {
+      if (Files.isRegularFile(clang)) Some(Discover.targetTriple(this))
+      else None
+    }
+
   private[scalanative] lazy val configuredOrDetectedTriple =
-    TargetTriple.parse(targetTriple.getOrElse(Discover.targetTriple(this)))
+    TargetTriple.parse(
+      configuredOrDetectedTripleName.getOrElse(Discover.targetTriple(this))
+    )
 
   /** Are we targeting a 32-bit platform?
    *

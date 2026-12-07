@@ -146,18 +146,20 @@ sealed trait Config {
 
   protected def nameSuffix = if (testConfig) testSuffix else ""
 
-  private[scalanative] lazy val targetsWindows: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isWindows) { customTriple =>
-      customTriple.contains("win32") ||
-      customTriple.contains("windows")
-    }
-  }
+  /* Clang might cross compile, e.g. when it is a `zig cc` wrapper, so its
+   * target is used rather than the build host, see
+   * NativeConfig.configuredOrDetectedTripleName
+   */
+  private def targets(onHost: Boolean)(markers: String*): Boolean =
+    compilerConfig.configuredOrDetectedTripleName
+      .fold(onHost)(triple => markers.exists(triple.contains(_)))
+
+  private[scalanative] lazy val targetsWindows: Boolean =
+    targets(Platform.isWindows)("win32", "windows")
 
   /** Any of Apple platforms: macOS, iOS, tvOS, watchOS, visionOS */
   private[scalanative] lazy val targetsApple: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isMac) { customTriple =>
-      Seq("mac", "apple", "darwin").exists(customTriple.contains(_))
-    }
+    targets(Platform.isMac)("mac", "apple", "darwin")
 
   /** macOS only, see [[targetsApple]] */
   private[scalanative] lazy val targetsMac: Boolean =
@@ -167,7 +169,7 @@ sealed trait Config {
    *  macOS, e.g. `iphoneos` or `appletvsimulator`.
    */
   private[scalanative] lazy val appleSdkName: Option[String] =
-    compilerConfig.targetTriple
+    compilerConfig.configuredOrDetectedTripleName
       .filter(_ => targetsApple)
       .map(TargetTriple.parse(_))
       .flatMap { triple =>
@@ -184,6 +186,7 @@ sealed trait Config {
         }
       }
 
+  // Msys and Cygwin are opt-in: the target of clang is not consulted
   private[scalanative] lazy val targetsMsys: Boolean = {
     compilerConfig.targetTriple.fold(Platform.isMsys) { customTriple =>
       customTriple.contains("windows-msys")
@@ -196,24 +199,16 @@ sealed trait Config {
   }
 
   private[scalanative] lazy val targetsLinux: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isLinux) { customTriple =>
-      Seq("linux").exists(customTriple.contains(_))
-    }
+    targets(Platform.isLinux)("linux")
 
   private[scalanative] lazy val targetsFreeBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isFreeBSD) { customTriple =>
-      customTriple.contains("freebsd")
-    }
+    targets(Platform.isFreeBSD)("freebsd")
 
   private[scalanative] lazy val targetsOpenBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isOpenBSD) { customTriple =>
-      Seq("openbsd").exists(customTriple.contains(_))
-    }
+    targets(Platform.isOpenBSD)("openbsd")
 
   private[scalanative] lazy val targetsNetBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isNetBSD) { customTriple =>
-      Seq("netbsd").exists(customTriple.contains(_))
-    }
+    targets(Platform.isNetBSD)("netbsd")
 
   private[scalanative] lazy val targetsAarch64: Boolean =
     compilerConfig.configuredOrDetectedTriple.arch match {
