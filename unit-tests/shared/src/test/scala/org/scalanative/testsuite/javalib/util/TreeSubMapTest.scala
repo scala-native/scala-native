@@ -171,6 +171,112 @@ class TreeSubMapTest {
     assertNull(view.ceilingEntry(item(-6)))
   }
 
+  @Test def testFirstKey(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertEquals(item(1), view.firstKey())
+  }
+
+  @Test def testLastKey(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    assertEquals(item(5), view.lastKey())
+  }
+
+  @Test def testPollFirstEntry(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    val first = view.pollFirstEntry()
+    assertEquals(item(1), first.getKey())
+    assertEquals("A", first.getValue())
+    assertEquals(item(2), view.pollFirstEntry().getKey())
+    view.put(item(1), "A")
+    val reinserted = view.pollFirstEntry()
+    assertEquals(item(1), reinserted.getKey())
+    assertEquals("A", reinserted.getValue())
+    assertEquals(item(3), view.pollFirstEntry().getKey())
+    view.remove(item(4))
+    val last = view.pollFirstEntry()
+    assertEquals(item(5), last.getKey())
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      () => last.setValue("A")
+    )
+    assertTrue(view.isEmpty())
+    assertNull(view.firstEntry())
+    assertNull(view.pollFirstEntry())
+  }
+
+  @Test def testPollLastEntry(): Unit = {
+    val view = ascendingBacking().subMap(item(1), true, item(7), false)
+    val first = view.pollLastEntry()
+    assertEquals(item(5), first.getKey())
+    assertEquals("E", first.getValue())
+    assertEquals(item(4), view.pollLastEntry().getKey())
+    view.put(item(5), "E")
+    val reinserted = view.pollLastEntry()
+    assertEquals(item(5), reinserted.getKey())
+    assertEquals("E", reinserted.getValue())
+    assertEquals(item(3), view.pollLastEntry().getKey())
+    view.remove(item(2))
+    val last = view.pollLastEntry()
+    assertEquals(item(1), last.getKey())
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      () => last.setValue("E")
+    )
+    assertNull(view.pollLastEntry())
+  }
+
+  @Test def testDescendingFirstKey(): Unit = {
+    val view = descendingBacking().descendingMap()
+    assertEquals(item(-1), view.firstKey())
+  }
+
+  @Test def testDescendingLastKey(): Unit = {
+    val view = descendingBacking().descendingMap()
+    assertEquals(item(-5), view.lastKey())
+  }
+
+  @Test def testDescendingPollFirstEntry(): Unit = {
+    val view = descendingBacking().descendingMap()
+    val first = view.pollFirstEntry()
+    assertEquals(item(-1), first.getKey())
+    assertEquals("A", first.getValue())
+    assertEquals(item(-2), view.pollFirstEntry().getKey())
+    view.put(item(-1), "A")
+    val reinserted = view.pollFirstEntry()
+    assertEquals(item(-1), reinserted.getKey())
+    assertEquals("A", reinserted.getValue())
+    assertEquals(item(-3), view.pollFirstEntry().getKey())
+    view.remove(item(-4))
+    val last = view.pollFirstEntry()
+    assertEquals(item(-5), last.getKey())
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      () => last.setValue("A")
+    )
+    assertNull(view.pollFirstEntry())
+  }
+
+  @Test def testDescendingPollLastEntry(): Unit = {
+    val view = descendingBacking().descendingMap()
+    val first = view.pollLastEntry()
+    assertEquals(item(-5), first.getKey())
+    assertEquals("E", first.getValue())
+    assertEquals(item(-4), view.pollLastEntry().getKey())
+    view.put(item(-5), "E")
+    val reinserted = view.pollLastEntry()
+    assertEquals(item(-5), reinserted.getKey())
+    assertEquals("E", reinserted.getValue())
+    assertEquals(item(-3), view.pollLastEntry().getKey())
+    view.remove(item(-2))
+    val last = view.pollLastEntry()
+    assertEquals(item(-1), last.getKey())
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      () => last.setValue("E")
+    )
+    assertNull(view.pollLastEntry())
+  }
+
   private def checkHeadMapContents(
       map: NavigableMap[Item, String],
       first: Item,
