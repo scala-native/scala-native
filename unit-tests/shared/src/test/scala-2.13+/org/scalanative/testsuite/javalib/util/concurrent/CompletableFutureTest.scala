@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit.{MILLISECONDS, SECONDS}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.concurrent.{
   Callable, CancellationException, CompletableFuture, CompletionException, CompletionStage, ExecutionException,
-  Executor, ForkJoinPool, ForkJoinTask, RejectedExecutionException, TimeoutException
+  Executor, ForkJoinPool, ForkJoinTask, RejectedExecutionException
 }
 import java.util.function.{BiConsumer, BiFunction, Consumer, Function, Predicate, Supplier}
 import java.util.stream.{Collectors, Stream}
@@ -668,10 +668,6 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
 
   def checkCompletedWithWrappedCancellationException[T <: AnyRef](f: CompletableFuture[T]): Unit = {
     checkCompletedExceptionally(f, true, (t: Throwable) => assertTrue(t.isInstanceOf[CancellationException]))
-  }
-
-  def checkCompletedWithTimeoutException[T <: AnyRef](f: CompletableFuture[T]): Unit = {
-    checkCompletedExceptionally(f, false, (t: Throwable) => assertTrue(t.isInstanceOf[TimeoutException]))
   }
 
   def checkCancelled[T <: AnyRef](f: CompletableFuture[T]): Unit = {

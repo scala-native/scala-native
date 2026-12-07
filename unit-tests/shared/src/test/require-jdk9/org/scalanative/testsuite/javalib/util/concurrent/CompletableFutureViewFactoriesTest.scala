@@ -8,8 +8,11 @@
 // From JSR-166 CVS CompletableFutureTest.java, revision 1.226.
 package org.scalanative.testsuite.javalib.util.concurrent
 
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
-import java.util.concurrent.{CompletableFuture, CompletionStage, ForkJoinPool}
+import java.util.concurrent.{
+  CompletableFuture, CompletionStage, Executor, ForkJoinPool, TimeoutException
+}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -19,6 +22,8 @@ import org.scalanative.testsuite.utils.Platform
 class CompletableFutureViewFactoriesTest
     extends JSR166Test
     with CompletableFutureOutcomeChecks {
+  import JSR166Test.{LONG_DELAY_MS, millisElapsedSince}
+
   private val one: Item = JSR166Test.itemFor(1)
   private class CFException extends RuntimeException
 
@@ -328,4 +333,142 @@ class CompletableFutureViewFactoriesTest
       assertTrue(minimal.toCompletableFuture().cancel(true))
     }
   }
+
+  private final class TimingThreadExecutor extends Executor {
+    override def execute(r: Runnable): Unit =
+      new Thread(TimingThreadExecutor.group, r).start()
+  }
+
+  private object TimingThreadExecutor {
+    val group = new ThreadGroup("ThreadExecutor")
+  }
+
+  private def checkCompletedWithTimeoutException[T <: AnyRef](
+      f: CompletableFuture[T]
+  ): Unit = {
+    checkCompletedExceptionally(
+      f,
+      false,
+      (t: Throwable) => assertTrue(t.isInstanceOf[TimeoutException])
+    )
+  }
+
+  /** orTimeout completes with TimeoutException if not complete
+   */
+  @Test def testOrTimeout_timesOut(): Unit = {
+    val timeoutMillis = JSR166Test.timeoutMillis()
+    val f = new CompletableFuture[Item]
+    val startTime = System.nanoTime
+    assertSame(f, f.orTimeout(timeoutMillis, MILLISECONDS))
+    checkCompletedWithTimeoutException(f)
+    assertTrue(millisElapsedSince(startTime) >= timeoutMillis)
+  }
+
+  /** orTimeout completes normally if completed before timeout
+   */
+  @Test def testOrTimeout_completed(): Unit = {
+    for (v1 <- Array[Item](one, null)) {
+      val f = new CompletableFuture[Item]
+      val g = new CompletableFuture[Item]
+      val startTime = System.nanoTime
+      f.complete(v1)
+      assertSame(f, f.orTimeout(LONG_DELAY_MS, MILLISECONDS))
+      assertSame(g, g.orTimeout(LONG_DELAY_MS, MILLISECONDS))
+      g.complete(v1)
+      checkCompletedNormally(f, v1)
+      checkCompletedNormally(g, v1)
+      assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS / 2)
+    }
+  }
+
+  /** completeOnTimeout completes with given value if not complete
+   */
+  @Test def testCompleteOnTimeout_timesOut(): Unit = {
+    testInParallel(
+      () => testCompleteOnTimeout_timesOut(JSR166Test.fortytwo),
+      () => testCompleteOnTimeout_timesOut(null)
+    )
+  }
+
+  /** completeOnTimeout completes with given value if not complete
+   */
+  def testCompleteOnTimeout_timesOut(v: Item): Unit = {
+    val timeoutMillis = JSR166Test.timeoutMillis()
+    val f = new CompletableFuture[Item]
+    val startTime = System.nanoTime
+    assertSame(f, f.completeOnTimeout(v, timeoutMillis, MILLISECONDS))
+    assertSame(v, f.join())
+    assertTrue(millisElapsedSince(startTime) >= timeoutMillis)
+    f.complete(JSR166Test.ninetynine) // should have no effect
+
+    checkCompletedNormally(f, v)
+  }
+
+  /** completeOnTimeout has no effect if completed within timeout
+   */
+  @Test def testCompleteOnTimeout_completed(): Unit = {
+    for (v1 <- Array[Item](one, null)) {
+      val f = new CompletableFuture[Item]
+      val g = new CompletableFuture[Item]
+      val startTime = System.nanoTime
+      f.complete(v1)
+      assertEquals(
+        f,
+        f.completeOnTimeout(JSR166Test.minusOne, LONG_DELAY_MS, MILLISECONDS)
+      )
+      assertEquals(
+        g,
+        g.completeOnTimeout(JSR166Test.minusOne, LONG_DELAY_MS, MILLISECONDS)
+      )
+      g.complete(v1)
+      checkCompletedNormally(f, v1)
+      checkCompletedNormally(g, v1)
+      assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS / 2)
+    }
+  }
+
+  /** delayedExecutor returns an executor that delays submission
+   */
+  @Test def testDelayedExecutor(): Unit = {
+    testInParallel(
+      () => testDelayedExecutor(null, null),
+      () => testDelayedExecutor(null, one),
+      () => testDelayedExecutor(new TimingThreadExecutor, one),
+      () => testDelayedExecutor(new TimingThreadExecutor, one)
+    )
+  }
+
+  @throws[Exception]
+  def testDelayedExecutor(executor: Executor, v: Item): Unit = {
+    val timeoutMillis = JSR166Test.timeoutMillis()
+    // Use an "unreasonably long" long timeout to catch lingering threads
+    val longTimeoutMillis = 1000 * 60 * 60 * 24
+    var delayer: Executor = null
+    var longDelayer: Executor = null
+    if (executor == null) {
+      delayer = CompletableFuture.delayedExecutor(timeoutMillis, MILLISECONDS)
+      longDelayer =
+        CompletableFuture.delayedExecutor(longTimeoutMillis, MILLISECONDS)
+    } else {
+      delayer =
+        CompletableFuture.delayedExecutor(timeoutMillis, MILLISECONDS, executor)
+      longDelayer = CompletableFuture.delayedExecutor(
+        longTimeoutMillis,
+        MILLISECONDS,
+        executor
+      )
+    }
+    val startTime = System.nanoTime
+    val f = CompletableFuture.supplyAsync(() => v, delayer)
+    val g = CompletableFuture.supplyAsync(() => v, longDelayer)
+    assertNull(g.getNow(null))
+    assertSame(v, f.get(LONG_DELAY_MS, MILLISECONDS))
+    val millisElapsed = millisElapsedSince(startTime)
+    assertTrue(millisElapsed >= timeoutMillis)
+    assertTrue(millisElapsed < LONG_DELAY_MS / 2)
+    checkCompletedNormally(f, v)
+    checkIncomplete(g)
+    assertTrue(g.cancel(true))
+  }
+
 }
