@@ -418,6 +418,61 @@ class SpliteratorsTest {
     )
   }
 
+  @Test def collectionSpliteratorBindsSizeAndIteratorTogether(): Unit = {
+    val data = new java.util.concurrent.CopyOnWriteArrayList[String]()
+    val growing = Spliterators.spliterator[String](data, 0)
+    data.add("before")
+    assertEquals(1L, growing.getExactSizeIfKnown())
+
+    // This source's iterator is a snapshot, not an ordinary fail-fast iterator.
+    data.add("after")
+    assertTrue(growing.tryAdvance((s: String) => assertEquals("before", s)))
+    assertFalse(growing.tryAdvance((_: String) => fail("not in snapshot")))
+
+    val shrinking = Spliterators.spliterator[String](data, 0)
+    data.clear()
+    assertEquals(0L, shrinking.estimateSize())
+    assertFalse(shrinking.tryAdvance((_: String) => fail("expected empty")))
+  }
+
+  @Test def collectionSpliteratorBindsBeforeSplitting(): Unit = {
+    val data = new java.util.concurrent.CopyOnWriteArrayList[String]()
+    val spliterator =
+      Spliterators.spliterator[String](data, Spliterator.ORDERED)
+    val initial = java.util.Arrays.asList("one", "two", "three")
+    data.addAll(initial)
+
+    val prefix = spliterator.trySplit()
+    assertNotNull(prefix)
+    assertEquals(3L, prefix.estimateSize() + spliterator.estimateSize())
+
+    data.add("after")
+    val actual = new java.util.ArrayList[String]()
+    prefix.forEachRemaining((s: String) => actual.add(s))
+    spliterator.forEachRemaining((s: String) => actual.add(s))
+    assertEquals(initial, actual)
+  }
+
+  @Test def collectionSpliteratorDoesNotBindOnMetadataOrNullAction(): Unit = {
+    val data = new java.util.concurrent.CopyOnWriteArrayList[String]()
+    val flags = Spliterator.CONCURRENT | Spliterator.NONNULL
+    val spliterator = Spliterators.spliterator[String](data, flags)
+
+    assertEquals(flags, spliterator.characteristics())
+    assertEquals(-1L, spliterator.getExactSizeIfKnown())
+    assertThrows(classOf[NullPointerException], spliterator.tryAdvance(null))
+    assertThrows(
+      classOf[NullPointerException],
+      spliterator.forEachRemaining(null)
+    )
+
+    data.add("one")
+    val actual = new java.util.ArrayList[String]()
+    spliterator.forEachRemaining((s: String) => actual.add(s))
+    assertEquals(java.util.Collections.singletonList("one"), actual)
+    assertEquals(1L, spliterator.estimateSize())
+  }
+
   @Test def spliteratorOfDoubleFromArray(): Unit = {
     type T = Double
     val expectedElements = Array(
