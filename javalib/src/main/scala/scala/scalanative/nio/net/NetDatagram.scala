@@ -100,13 +100,14 @@ object NetDatagram {
   private def startCall(
       nfd: NetFd,
       events: IOPoller.Interest,
-      blocking: Boolean
+      blocking: Boolean,
+      timed: Boolean = false
   ): Boolean = {
     nfd.checkNotClosed()
     val direct = nfd.inBlockingMode && {
       val keep = blocking && IOWait.threadMayBlock()
-      if (!keep) nfd.leaveBlockingMode()
-      keep
+      if (!keep || (timed && Net.dontWait == 0)) nfd.leaveBlockingMode()
+      keep && !timed
     }
     if (direct) nfd.beginDirect(events)
     direct
@@ -171,15 +172,17 @@ object NetDatagram {
       out: Received,
       deadlineNanos: Long = NoDeadline
   ): Boolean = {
-    // A blocking syscall cannot honour a deadline: wait in the poller.
-    val mayDirect = blocking && deadlineNanos == NoDeadline
+    // A timed receive waits in the poller; on an fd in blocking mode it
+    // passes MSG_DONTWAIT, so the fd stays in blocking mode.
+    val timed = deadlineNanos != NoDeadline
     nfd.acquire()
     try {
       var rc = Retry
       while (rc == Retry) {
-        val direct = startCall(nfd, Read, mayDirect)
+        val direct = startCall(nfd, Read, blocking, timed)
+        val flags = if (timed && nfd.inBlockingMode) Net.dontWait else 0
         val res =
-          try orError(receiveOnce(nfd.fd, buf, len, out, direct))
+          try orError(receiveOnce(nfd.fd, buf, len, out, direct, flags))
           finally if (direct) nfd.endDirect(Read)
         rc = endCall(nfd, Read, blocking, res, deadlineNanos)
       }
@@ -197,7 +200,8 @@ object NetDatagram {
       buf: Ptr[Byte],
       len: Int,
       out: Received,
-      mayBlock: Boolean
+      mayBlock: Boolean,
+      flags: Int
   ): Long = {
     val sa = stackalloc[sockaddr_storage]()
     memset(sa, 0, sizeof[sockaddr_storage])
@@ -209,7 +213,7 @@ object NetDatagram {
     val from = sa.asInstanceOf[Ptr[sockaddr]]
     val rc =
       if (mayBlock) Net.ssize(socket.recvfrom(fd, into, n, 0, from, salen))
-      else Net.ssize(Calls.recvfrom(fd, into, n, 0, from, salen))
+      else Net.ssize(Calls.recvfrom(fd, into, n, flags, from, salen))
     if (rc >= 0 || truncated(rc)) {
       setSource(out, sa, Math.min((!salen).toInt, StorageSize))
       if (rc >= 0) Math.min(rc, len.toLong) else len.toLong
