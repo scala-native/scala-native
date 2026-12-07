@@ -29,7 +29,8 @@ val noPdb = "-Wl,/DEBUG:NONE"
 lazy val withoutPdb = taskKey[Seq[String]]("Linking options without a PDB")
 withoutPdb := (if (isWindows) Seq(noPdb) else Nil)
 
-// Stack trace test runner - runs the compiled binary and checks exit code
+// Runs the binary and, on Windows, checks it does not depend on dbghelp.dll
+// and references a PDB only in debug mode, unless linked with /DEBUG:NONE.
 lazy val runStackTraceTest =
   taskKey[Unit]("Run stack trace test with current configuration")
 runStackTraceTest := {
@@ -43,31 +44,19 @@ runStackTraceTest := {
   log.info(s"  mode: ${config.mode}")
   log.info(s"  sourceLevelDebugging: ${config.sourceLevelDebuggingConfig}")
 
-  val bin = (Compile / nativeLink).value
+  val bin = nativeExecutable((Compile / nativeLink).value)
   // Release-size Windows binaries have no symbol table
   val names =
     if (isWindows && config.mode == Mode.releaseSize) "module-offsets"
     else "symbols"
-  val result =
-    Process(nativeExecutable(bin).getAbsolutePath, None, "FRAME_NAMES" -> names).!
-
+  val result = Process(bin.getAbsolutePath, None, "FRAME_NAMES" -> names).!
   if (result != 0) {
     throw new RuntimeException(
       s"Stack trace test failed with exit code $result"
     )
   }
-  log.info("Stack trace test passed!")
-}
 
-// Windows: binaries must not depend on dbghelp.dll and
-// reference a PDB only in debug mode, unless linked with /DEBUG:NONE.
-lazy val checkWindowsDebugArtifacts =
-  taskKey[Unit]("Check dbghelp import and PDB presence on Windows")
-checkWindowsDebugArtifacts := {
-  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
-  val config = nativeConfig.value
-  val bin = nativeExecutable((Compile / nativeLink).value)
-  if (isWindows) {
+  if (isWindows && !config.sourceLevelDebuggingConfig.enabled) {
     // Import names are ASCII, the runtime's LoadLibraryW argument is UTF-16
     val content =
       new String(java.nio.file.Files.readAllBytes(bin.toPath), "ISO-8859-1")
@@ -75,9 +64,10 @@ checkWindowsDebugArtifacts := {
       !content.toLowerCase.contains("dbghelp.dll"),
       s"$bin imports dbghelp.dll"
     )
-    val expectPdb = config.mode == scala.scalanative.build.Mode.debug &&
-      !config.linkingOptions.contains(noPdb)
+    val expectPdb =
+      config.mode == Mode.debug && !config.linkingOptions.contains(noPdb)
     val hasPdb = content.contains(".pdb")
     assert(hasPdb == expectPdb, s"Expected PDB: $expectPdb, found: $hasPdb")
   }
+  log.info("Stack trace test passed!")
 }

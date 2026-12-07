@@ -20,26 +20,16 @@
 #error "Unsupported Windows architecture for stack unwinding"
 #endif
 
-static DWORD64 moduleOf(DWORD64 address) {
-    HMODULE module = NULL;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            (LPCWSTR)(uintptr_t)address, &module)) {
-        return 0;
-    }
-    return (DWORD64)(uintptr_t)module;
-}
-
 // Outside the symbol table (C code, system libraries) name the frame
 // `<module>+0x<rva>`, which can be resolved offline, e.g. with the PDB.
-static int moduleOffsetName(DWORD64 ip, DWORD64 module, char *buffer,
-                            size_t length, size_t *offset) {
+static int moduleOffsetName(DWORD64 ip, char *buffer, size_t length,
+                            size_t *offset) {
     WCHAR path[MAX_PATH];
-    if (module == 0) {
+    PVOID module = NULL;
+    if (RtlPcToFileHeader((PVOID)(uintptr_t)ip, &module) == NULL) {
         return -1;
     }
-    DWORD pathLen =
-        GetModuleFileNameW((HMODULE)(uintptr_t)module, path, MAX_PATH);
+    DWORD pathLen = GetModuleFileNameW((HMODULE)module, path, MAX_PATH);
     if (pathLen == 0 || pathLen >= MAX_PATH) {
         return -1;
     }
@@ -53,14 +43,8 @@ static int moduleOffsetName(DWORD64 ip, DWORD64 module, char *buffer,
     if (ext != NULL) {
         *ext = L'\0';
     }
-    // SymbolFormatter treats '.' as the class/method separator.
-    for (WCHAR *p = name; *p; p++) {
-        if (*p == L'.') {
-            *p = L'_';
-        }
-    }
     int len = snprintf(buffer, length, "%S+0x%llx", name,
-                       (unsigned long long)(ip - module));
+                       (unsigned long long)(ip - (uintptr_t)module));
     if (len < 0) {
         return -1;
     }
@@ -83,7 +67,7 @@ static int symLookupByIp(DWORD64 ip, char *buffer, size_t length,
         return 0;
     }
 
-    if (moduleOffsetName(ip, moduleOf(ip), buffer, length, offset) == 0) {
+    if (moduleOffsetName(ip, buffer, length, offset) == 0) {
         return 0;
     }
     buffer[0] = '\0';

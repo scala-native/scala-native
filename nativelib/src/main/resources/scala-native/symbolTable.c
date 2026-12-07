@@ -1,14 +1,15 @@
+// Only Windows emits the table: elsewhere the binary's symbol table is used
+#if defined(_WIN32)
+
 #include "symbolTable.h"
 #include "staticSections.h"
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
-#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
 
 // Layout emitted by codegen.llvm.SymbolTableCodeGen
 #define SN_SYMTAB_MAGIC 0x54534e53u
@@ -35,11 +36,8 @@ typedef struct {
     uint32_t index;
 } SortedEntry;
 
-enum { NotStarted = 0, Building = 1, Unsorted = 2, Sorted = 3, Missing = -1 };
-
-static int state = NotStarted;
-static const SymbolTableHeader *table = NULL;
-static SortedEntry *sorted = NULL;
+static atomic_bool indexStarted = false;
+static _Atomic(SortedEntry *) sortedIndex = NULL;
 
 static const SymbolTableHeader *findTable(void) {
     const SNStaticSection *section = scalanative_static_symtab_section();
@@ -61,16 +59,6 @@ static const SymbolTableHeader *findTable(void) {
         return header;
     }
     return NULL;
-}
-
-static void *allocatePages(size_t size) {
-#if defined(_WIN32)
-    return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-    void *mem =
-        mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    return mem == MAP_FAILED ? NULL : mem;
-#endif
 }
 
 static void siftDown(SortedEntry *a, size_t root, size_t n) {
@@ -105,50 +93,38 @@ static void sortEntries(SortedEntry *a, size_t n) {
     }
 }
 
-static int initialize(void) {
-    int expected = NotStarted;
-    if (!__atomic_compare_exchange_n(&state, &expected, Building, 0,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        return expected;
+// Built once, by the first caller. Others scan linearly until it is ready.
+static SortedEntry *buildIndex(const SymbolTableHeader *header) {
+    bool expected = false;
+    if (header->count == 0 ||
+        !atomic_compare_exchange_strong(&indexStarted, &expected, true)) {
+        return NULL;
     }
-    const SymbolTableHeader *header = findTable();
-    if (header == NULL) {
-        __atomic_store_n(&state, Missing, __ATOMIC_RELEASE);
-        return Missing;
+    SortedEntry *index = VirtualAlloc(NULL, header->count * sizeof(SortedEntry),
+                                      MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (index == NULL) {
+        return NULL;
     }
-    table = header;
     const SymbolTableEntry *entries = (const SymbolTableEntry *)(header + 1);
-    SortedEntry *index =
-        header->count > 0
-            ? (SortedEntry *)allocatePages(header->count * sizeof(SortedEntry))
-            : NULL;
-    int result = Unsorted;
-    if (index != NULL) {
-        for (uint32_t i = 0; i < header->count; i++) {
-            index[i].function = entries[i].function;
-            index[i].index = i;
-        }
-        sortEntries(index, header->count);
-        sorted = index;
-        result = Sorted;
+    for (uint32_t i = 0; i < header->count; i++) {
+        index[i].function = entries[i].function;
+        index[i].index = i;
     }
-    __atomic_store_n(&state, result, __ATOMIC_RELEASE);
-    return result;
+    sortEntries(index, header->count);
+    atomic_store_explicit(&sortedIndex, index, memory_order_release);
+    return index;
 }
 
 int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
                                     size_t length, size_t *offset) {
-    int current = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
-    if (current == NotStarted) {
-        current = initialize();
-    }
-    if (current == Missing) {
-        return -1;
-    }
-    // While another thread (or a crash on this one) is sorting, scan linearly
-    const SymbolTableHeader *header = current == Building ? findTable() : table;
+    const SymbolTableHeader *header = findTable();
     if (header == NULL) {
         return -1;
+    }
+    SortedEntry *sorted =
+        atomic_load_explicit(&sortedIndex, memory_order_acquire);
+    if (sorted == NULL) {
+        sorted = buildIndex(header);
     }
     const SymbolTableEntry *entries = (const SymbolTableEntry *)(header + 1);
 
@@ -159,7 +135,7 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
     // The last entry at or below key, and the first entry above it
     int64_t best = INT64_MIN, next = INT64_MAX;
     uint32_t bestIndex = 0;
-    if (current == Sorted) {
+    if (sorted != NULL) {
         size_t lo = 0, hi = header->count;
         while (lo < hi) {
             size_t mid = lo + (hi - lo) / 2;
@@ -211,3 +187,5 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
     }
     return 0;
 }
+
+#endif

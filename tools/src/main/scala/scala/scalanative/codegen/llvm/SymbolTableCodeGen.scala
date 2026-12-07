@@ -2,7 +2,7 @@ package scala.scalanative
 package codegen
 package llvm
 
-import java.io.{ByteArrayOutputStream, StringWriter}
+import java.io.{BufferedWriter, ByteArrayOutputStream, OutputStreamWriter}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 
@@ -48,12 +48,14 @@ private[codegen] object SymbolTableCodeGen {
       assembly: Seq[nir.Defn],
       outputDir: Path
   )(implicit meta: CodeGenMetadata): Path = {
-    val writer = new StringWriter()
+    val out = new ByteArrayOutputStream()
+    val writer = new BufferedWriter(new OutputStreamWriter(out, UTF_8))
     new Impl(env, assembly).render(writer)
-    val content = writer.toString.getBytes(UTF_8)
+    writer.flush()
+    val content = out.toByteArray()
     val path = outputDir.resolve(FileName)
     def unchanged =
-      Files.exists(path) &&
+      Files.exists(path) && Files.size(path) == content.length &&
         java.util.Arrays.equals(Files.readAllBytes(path), content)
     // Keep the timestamp of unchanged IR, so it is not recompiled
     if (!unchanged) Files.write(path, content)
@@ -123,7 +125,7 @@ private[codegen] object SymbolTableCodeGen {
             s"  $EntryType <{ ${relative(symbol)}, i32 $owner, i32 $method }>"
           )
       }
-      str("], ")
+      str(s"], [${bytes.length} x i8] ")
       // genByteString adds the last NUL itself
       genByteString(bytes.toSeq.init)
       val section = GlobalSections.SymbolTable.llvmName(meta.buildConfig)
