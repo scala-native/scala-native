@@ -321,9 +321,19 @@ class ExecutorsTest extends JSR166Test {
 
   // @Test def testPrivilegedThreadFactory(): Unit = ???
   // @Test def testCreatePrivilegedCallableUsingCCLWithNoPrivs(): Unit = ???
-  // @Test def testPrivilegedCallableUsingCCLWithPrivs(): Unit = ???
   // @Test def testPrivilegedCallableWithNoPrivs(): Unit = ???
   // @Test def testPrivilegedCallableWithPrivs(): Unit = ???
+
+  // No-SecurityManager path of CVS r1.56
+  // testPrivilegedCallableUsingCCLWithPrivs. This tests delegation, not
+  // class loader switching or permission checks.
+  @deprecated @Test def testPrivilegedCallableUsingCCLWithoutSecurityManager()
+      : Unit = {
+    val expected = new Object()
+    val task: Callable[AnyRef] = () => expected
+    val wrapped = Executors.privilegedCallableUsingCurrentClassLoader(task)
+    assertSame(expected, wrapped.call())
+  }
 
   /** callable(Runnable) returns null when called
    */
