@@ -89,10 +89,54 @@ static inline int isForeign(uintptr_t pc) {
     return pc - ownText.start >= ownText.end - ownText.start;
 }
 
+/* The frames below the thread's first own frame (the C library's thread start
+ * or __libc_start_main) do not change while the thread lives: they are unwound
+ * once and copied afterwards. Only a tail without own frames is kept, which
+ * leaves callbacks through foreign code, e.g. qsort, to libunwind. A host can
+ * call into our code from several places at the same depth, so a copy is used
+ * only while the stack still holds each of its return addresses, at the slots
+ * they were found in. */
+#define MAX_TAIL 16
+static SN_ThreadLocal struct {
+    uintptr_t *record; // the key: the record handed off from and its contents
+    uintptr_t callerFp, returnAddress;
+    int count;
+    uintptr_t frames[MAX_TAIL];
+    uintptr_t *slots[MAX_TAIL]; // where frames[i] was found, signed or not
+    uintptr_t stored[MAX_TAIL]; // the value found there
+} tail;
+
+static inline int isTail(uintptr_t *record) {
+    if (record != tail.record || record[0] != tail.callerFp ||
+        record[1] != tail.returnAddress)
+        return 0;
+    for (int i = 0; i < tail.count; i++)
+        if (*tail.slots[i] != tail.stored[i])
+            return 0;
+    return 1;
+}
+
+/* The slot in [from, to) of the stack holding return address `pc`, possibly
+ * signed: between a caller's and its callee's stack pointer, in the callee's
+ * frame. Large frames are not searched. */
+static inline uintptr_t *findSlot(uintptr_t from, uintptr_t to, uintptr_t pc) {
+    if (to < from || to - from > 4096)
+        return NULL;
+    for (uintptr_t *slot = (uintptr_t *)from; (uintptr_t)slot < to; slot++)
+        if (stripPointerAuthentication(*slot) == pc)
+            return slot;
+    return NULL;
+}
+
 /* Continues with libunwind from the foreign caller of the frame of `record`,
  * which is ours and was executing at `pc`. Returns the new count, or -1. */
 static __attribute__((noinline)) int
 handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
+    if (isTail(record)) {
+        for (int i = 0; i < tail.count && count < MAX_FRAMES; i++)
+            frames[count++] = tail.frames[i];
+        return count;
+    }
 #ifdef __NetBSD__
     return count; // libunwind does not step there, see unwind.c
 #endif
@@ -104,17 +148,44 @@ handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
     // pc - 1: the call, as unw_step looks up return addresses.
     unw_context_t context;
     unw_cursor_t cursor;
-    unw_word_t ip;
+    unw_word_t ip, sp, calleeSp;
     if (unw_getcontext(&context) < 0 || unw_init_local(&cursor, &context) < 0 ||
         unw_set_reg(&cursor, UNW_REG_SP, (unw_word_t)record) < 0 ||
         unw_set_reg(&cursor, UNW_AARCH64_FP, (unw_word_t)record) < 0 ||
         unw_set_reg(&cursor, UNW_REG_IP, (unw_word_t)(pc - 1)) < 0 ||
         unw_step(&cursor) <= 0 || unw_get_reg(&cursor, UNW_REG_IP, &ip) < 0 ||
+        unw_get_reg(&cursor, UNW_REG_SP, &calleeSp) < 0 ||
         stripPointerAuthentication(ip) != frames[count - 1])
         return -1;
-    while (count < MAX_FRAMES && unw_step(&cursor) > 0)
-        if (unw_get_reg(&cursor, UNW_REG_IP, &ip) == 0)
-            frames[count++] = stripPointerAuthentication(ip);
+    int start = count, keep = 1, step = 1;
+    uintptr_t *slots[MAX_TAIL];
+    while (count < MAX_FRAMES && (step = unw_step(&cursor)) > 0) {
+        if (unw_get_reg(&cursor, UNW_REG_IP, &ip) < 0 ||
+            unw_get_reg(&cursor, UNW_REG_SP, &sp) < 0) {
+            keep = 0;
+            continue;
+        }
+        ip = stripPointerAuthentication(ip);
+        int i = count - start;
+        if (i < MAX_TAIL && keep && !isForeign(ip))
+            keep = 0;
+        else if (i < MAX_TAIL && keep &&
+                 !(slots[i] = findSlot(calleeSp, sp, ip)))
+            keep = 0;
+        frames[count++] = ip;
+        calleeSp = sp;
+    }
+    if (step <= 0 && keep && count - start <= MAX_TAIL) {
+        tail.count = count - start;
+        for (int i = 0; i < tail.count; i++) {
+            tail.frames[i] = frames[start + i];
+            tail.slots[i] = slots[i];
+            tail.stored[i] = *slots[i];
+        }
+        tail.callerFp = record[0];
+        tail.returnAddress = record[1];
+        tail.record = record;
+    }
     return count;
 }
 #endif
