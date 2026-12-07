@@ -25,7 +25,7 @@ import org.junit._
 
 import org.scalanative.testsuite.javalib.util.concurrent.Item
 import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test.{
-  fortytwo, itemFor, minusOne, mustAdd, mustEqual
+  SIZE, fortytwo, itemFor, minusOne, mustAdd, mustEqual
 }
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
@@ -1392,6 +1392,90 @@ class VectorTest {
 
     assertThrows(classOf[IndexOutOfBoundsException], view.get(0))
     assertThrows(classOf[IndexOutOfBoundsException], view.set(0, fortytwo))
+  }
+
+  // JSR-166 VectorTest.java (CVS r1.13), testClone.
+  @Test def testClone(): Unit = {
+    val list = populatedList(SIZE)
+    val cloned = list.clone().asInstanceOf[Vector[Item]]
+    mustEqual(list, cloned)
+    list.clear()
+    assertFalse(list.equals(cloned))
+  }
+
+  // testEquals: equality, containment, and hashing around a mutation.
+  @Test def testEquals(): Unit = {
+    val a: List[Item] = populatedList(3)
+    val b: List[Item] = populatedList(3)
+    assertTrue(a.equals(b))
+    assertTrue(b.equals(a))
+    assertTrue(a.containsAll(b))
+    assertTrue(b.containsAll(a))
+    mustEqual(a.hashCode(), b.hashCode())
+    a.add(minusOne)
+    assertFalse(a.equals(b))
+    assertFalse(b.equals(a))
+    assertTrue(a.containsAll(b))
+    assertFalse(b.containsAll(a))
+    b.add(minusOne)
+    assertTrue(a.equals(b))
+    assertTrue(b.equals(a))
+    assertTrue(a.containsAll(b))
+    assertTrue(b.containsAll(a))
+    mustEqual(a.hashCode(), b.hashCode())
+    assertFalse(a.equals(null))
+  }
+
+  // testIndexOf2: existing tests already exercise the exceptional endpoints.
+  @Test def testIndexOf2(): Unit = {
+    val list = populatedList(3)
+    val size = list.size()
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.indexOf(item, 0))
+      mustEqual(i, list.indexOf(item, i))
+      mustEqual(-1, list.indexOf(item, i + 1))
+    }
+    val one = itemFor(1)
+    list.add(one)
+    mustEqual(1, list.indexOf(one, 0))
+    mustEqual(1, list.indexOf(one, 1))
+    mustEqual(size, list.indexOf(one, 2))
+    mustEqual(size, list.indexOf(one, size))
+  }
+
+  // testLastIndexOf2: existing tests already exercise the exceptional endpoints.
+  @Test def testLastIndexOf2(): Unit = {
+    val list = populatedList(3)
+    val size = list.size()
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.lastIndexOf(item, i))
+      mustEqual(list.indexOf(item), list.lastIndexOf(item, i))
+      if (i > 0)
+        mustEqual(-1, list.lastIndexOf(item, i - 1))
+    }
+    val one = itemFor(1)
+    val three = itemFor(3)
+    list.add(one)
+    list.add(three)
+    mustEqual(1, list.lastIndexOf(one, 1))
+    mustEqual(1, list.lastIndexOf(one, 2))
+    mustEqual(3, list.lastIndexOf(one, 3))
+    mustEqual(3, list.lastIndexOf(one, 4))
+    mustEqual(-1, list.lastIndexOf(three, 3))
+  }
+
+  // testSize: zero-width views of an empty or populated root.
+  @Test def testSize(): Unit = {
+    val empty: List[Item] = new Vector[Item]()
+    mustEqual(0, empty.size())
+    mustEqual(0, empty.subList(0, 0).size())
+
+    val full: List[Item] = populatedList(SIZE)
+    mustEqual(SIZE, full.size())
+    mustEqual(0, full.subList(0, 0).size())
+    mustEqual(0, full.subList(SIZE, SIZE).size())
   }
 
   // JSR-166 VectorTest.java (CVS r1.13), testIndexOutOfBoundsException.
