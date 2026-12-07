@@ -158,7 +158,7 @@ object ProcessBuilder {
     private def checkName(name: String): String = {
       if (name.indexOf('=', 1) != -1 || name.indexOf(0) != -1)
         throw new IllegalArgumentException(
-          s"Invalid environment variable name: \"$name\""
+          "Invalid environment variable name: \"" + name + "\""
         )
       name
     }
@@ -166,7 +166,7 @@ object ProcessBuilder {
     private def checkValue(value: String): String = {
       if (value.indexOf(0) != -1)
         throw new IllegalArgumentException(
-          s"Invalid environment variable value: \"$value\""
+          "Invalid environment variable value: \"" + value + "\""
         )
       value
     }
