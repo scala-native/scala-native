@@ -52,12 +52,12 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     final val Cancelled = 2
   }
 
-  /** Waiters of one fd in queue `q`. Each direction has a slot holding
-   *  nothing, a [[Waiter]], or (persistent entries only) [[Ready]]: an edge
-   *  that arrived while nobody waited. Slots change by compare-and-set, so an
-   *  owned park on a persistent entry and the dispatch of its events need no
-   *  lock (the design of Go's netpoller, whose per-fd semaphores hold "ready",
-   *  "waiting" or a goroutine). The other fields are written under `lock`.
+  /** Waiters of one fd in queue `q`. Each direction has a slot holding nothing,
+   *  a [[Waiter]], or (persistent entries only) [[Ready]]: an edge that arrived
+   *  while nobody waited. Slots change by compare-and-set, so an owned park on
+   *  a persistent entry and the dispatch of its events need no lock (the design
+   *  of Go's netpoller, whose per-fd semaphores hold "ready", "waiting" or a
+   *  goroutine). The other fields are written under `lock`.
    */
   private final class Entry(val q: EventQueue) {
     private val readSlot = new AtomicReference[AnyRef]()
@@ -121,8 +121,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       r || w
     }
 
-    /** An edge for one direction of a persistent entry: detaches the waiter,
-     *  or records the edge for the next park. Returns the detached waiter.
+    /** An edge for one direction of a persistent entry: detaches the waiter, or
+     *  records the edge for the next park. Returns the detached waiter.
      */
     @tailrec def edge(read: Boolean): Waiter = {
       val s = slot(read)
@@ -328,8 +328,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
   }
 
-  /** An owned park for one direction on a persistent entry of the open
-   *  queue, without `lock`; [[NotPersistent]] if there is no such entry.
+  /** An owned park for one direction on a persistent entry of the open queue,
+   *  without `lock`; [[NotPersistent]] if there is no such entry.
    */
   private def parkPersistent(fd: Int, events: Int, waiter: Waiter): Int = {
     val e = entry(fd)
@@ -625,9 +625,9 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   private var woken = new Array[Waiter](2 * 256)
   private var locking = new Array[Int](256) // events that need `lock`
 
-  /** Resolves the waiters of `n` events, then unparks them in event order,
-   *  each on its own. Events of persistent entries need no lock; the others
-   *  are resolved under one acquisition of `lock`.
+  /** Resolves the waiters of `n` events, then unparks them in event order, each
+   *  on its own. Events of persistent entries need no lock; the others are
+   *  resolved under one acquisition of `lock`.
    */
   private def dispatchBatch(events: EventQueue.Events, n: Int): Unit = {
     if (woken.length < 2 * n) woken = new Array[Waiter](2 * n)
@@ -663,8 +663,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
   }
 
-  /** The edges of an event on persistent `e`: detaches and resolves the
-   *  waiters into `woken` from `count`; returns the new count.
+  /** The edges of an event on persistent `e`: detaches and resolves the waiters
+   *  into `woken` from `count`; returns the new count.
    */
   private def edgeEvent(e: Entry, flags: Int, count: Int): Int = {
     val failed = flags.hasAny(Error | HangUp)
