@@ -26,6 +26,15 @@ TRAPS = os.environ.get('LLDB_CHECKS_TRAPS')
 MODE = os.environ.get('LLDB_CHECKS_MODE', 'values')
 
 
+def progress(text):
+    '''TEMPORARY: how far the checks got, for when LLDB itself dies. What is
+    printed here is only shown once the command that loads this file ends.'''
+    path = os.environ.get('LLDB_CHECKS_RESULT')
+    if path:
+        with open(path + '.progress', 'a') as out:
+            out.write(text + '\n')
+
+
 class Checks(object):
     '''Assertions about the variables of a stopped frame.'''
 
@@ -43,6 +52,7 @@ class Checks(object):
         # This script runs inside a command: the interpreter still has the
         # context from before the program was launched
         context = lldb.SBExecutionContext(self.frame)
+        progress('  $ ' + text)
         self.harness.debugger.GetCommandInterpreter().HandleCommand(text, context, result)
         if not result.Succeeded():
             self.fail('`%s` failed: %s' % (text, result.GetError()))
@@ -53,6 +63,7 @@ class Checks(object):
         '''The command fails, with an error that has every fragment.'''
         result = lldb.SBCommandReturnObject()
         context = lldb.SBExecutionContext(self.frame)
+        progress('  $ ' + text)
         self.harness.debugger.GetCommandInterpreter().HandleCommand(text, context, result)
         error = result.GetError() or ''
         self.expect_true(not result.Succeeded() and all(f in error for f in fragments),
@@ -106,6 +117,7 @@ class Checks(object):
     def lookup(self, path):
         '''`variable/child/child`: children as LLDB names them, e.g. `objs/[2]/x`.'''
         parts = path.split('/')
+        progress('  ? ' + path)
         value = self.frame.FindVariable(parts[0])
         for part in parts[1:]:
             if not value.IsValid():
@@ -656,11 +668,14 @@ def run_checks(debugger):
     launch_info = lldb.SBLaunchInfo(None)
     launch_info.SetWorkingDirectory(os.getcwd())
     error = lldb.SBError()
+    progress('launching')
     process = target.Launch(launch_info, error)
+    progress('launched: %s' % (error.GetCString() or 'no error'))
     if not error.Success():
         return 0, failures + ['cannot launch the program: %s' % error.GetCString()]
 
     while process.GetState() == lldb.eStateStopped:
+        progress('stopped')
         thread = None
         for candidate in process:
             if candidate.GetStopReason() == lldb.eStopReasonBreakpoint:
@@ -678,13 +693,17 @@ def run_checks(debugger):
         for name, check in [entry for breakpoint in hit
                             for entry in harness.checks.get(breakpoint, [])]:
             checks = Checks(name or 'unexpected', thread.GetFrameAtIndex(0), harness)
+            progress('check %s: %s' % (name, check.__name__))
             try:
                 check(checks)
             except Exception:
                 checks.fail('exception:\n%s' % traceback.format_exc())
+            progress('checked, %d failures so far' % len(failures))
             harness.passed += checks.passed
             harness.visited.add(name)
+        progress('continue')
         process.Continue()
+    progress('done: %s' % debugger.StateAsCString(process.GetState()))
 
     for name in harness.expected:
         if name not in harness.visited:
