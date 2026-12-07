@@ -35,7 +35,10 @@
  * the frame pointer register holding whatever it was used for. Frame records
  * are followed only while the return address is in the text of our own image,
  * all of it compiled with frame pointers. libunwind continues from the first
- * frame outside it.
+ * frame outside it. A prebuilt archive linked into the image without frame
+ * pointers is not told apart: a callback through one of its functions that
+ * leaves the frame pointer untouched loses that function and its caller's
+ * frame from the trace.
  */
 
 #define MAX_FRAMES 1024 // StackTrace.MaxFrames
@@ -56,7 +59,7 @@ int scalanative_frame_pointer_walk(uintptr_t **out);
 
 // The executable segment of the image holding this file, looked up once
 static struct {
-    int state; // 0: unknown, 1: found, -1: not found
+    int state; // 0: unknown, 2: looking up, 1: found, -1: not found
     uintptr_t start, end;
 } ownText;
 
@@ -77,12 +80,14 @@ static int findOwnText(struct dl_phdr_info *info, size_t size, void *data) {
 
 static inline int ownTextFound(void) {
     int state = __atomic_load_n(&ownText.state, __ATOMIC_ACQUIRE);
-    if (state == 0) {
-        // Idempotent: threads racing here store the same range
+    if (state == 0 &&
+        __atomic_compare_exchange_n(&ownText.state, &state, 2, 0,
+                                    __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+        // The only writer of the range, other threads use libunwind meanwhile
         state = dl_iterate_phdr(findOwnText, NULL) ? 1 : -1;
         __atomic_store_n(&ownText.state, state, __ATOMIC_RELEASE);
     }
-    return state > 0;
+    return state == 1;
 }
 
 static inline int isForeign(uintptr_t pc) {
@@ -175,7 +180,8 @@ handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
         frames[count++] = ip;
         calleeSp = sp;
     }
-    if (step <= 0 && keep && count - start <= MAX_TAIL) {
+    // Not after an unwind error, which a later capture retries
+    if (step == 0 && keep && count - start <= MAX_TAIL) {
         tail.count = count - start;
         for (int i = 0; i < tail.count; i++) {
             tail.frames[i] = frames[start + i];
