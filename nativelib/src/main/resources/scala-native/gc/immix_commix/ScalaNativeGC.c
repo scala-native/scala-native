@@ -134,6 +134,7 @@ typedef struct {
     RoutineArgs args;
 } WrappedFunctionCallArgs;
 
+extern void scalanative_StackOverflowGuards_close(void);
 #ifdef _WIN32
 // Also runs when the routine ends with ExitThread, which skips the code after
 // the call in ProxyThreadStartRoutine.
@@ -162,7 +163,6 @@ static BOOL CALLBACK ProxyThreadKey_init(PINIT_ONCE once, PVOID arg,
     return proxyThreadKey != FLS_OUT_OF_INDEXES;
 }
 #else
-extern void scalanative_StackOverflowGuards_close(void);
 // Also runs on pthread_exit, which does not return to the code below.
 static void ProxyThreadCleanup(void *unused) {
     (void)unused;
@@ -202,6 +202,7 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
         abort();
     originalFn(originalArgs);
     FlsSetValue(proxyThreadKey, NULL);
+    scalanative_StackOverflowGuards_close();
     MutatorThread_delete(currentMutatorThread);
 #else
 #ifdef __GLIBC__

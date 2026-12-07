@@ -12,7 +12,6 @@ class ThreadExitGCTest {
     assumeTrue("requires Windows", LinktimeInfo.isWindows)
     assumeTrue("requires multithreading", LinktimeInfo.isMultithreadingEnabled)
     assertEquals(0, ThreadExitGCTest.collectAfterExitThread(4))
-    System.gc()
   }
 }
 

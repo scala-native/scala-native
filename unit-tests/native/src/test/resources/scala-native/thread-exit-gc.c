@@ -36,7 +36,7 @@ static int runAndWait(LPTHREAD_START_ROUTINE routine, DWORD timeoutMs) {
     return result == WAIT_OBJECT_0 ? 0 : -1;
 }
 
-// 0 on success, -1 when the collection did not finish in time.
+// -1 when the collection did not finish in time.
 int scalanative_test_collect_after_exit_thread(int threads) {
     for (int i = 0; i < threads; i++) {
         int result = runAndWait(
