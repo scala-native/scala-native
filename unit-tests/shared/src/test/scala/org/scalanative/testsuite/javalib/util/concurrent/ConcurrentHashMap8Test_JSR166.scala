@@ -78,6 +78,20 @@ class ConcurrentHashMap8Test_JSR166 {
     assertFalse(set2.contains(six))
   }
 
+  /** KeySet.add throws if there is no mapped value, even for an existing key.
+   */
+  @Test def testAdd4(): Unit = {
+    val full = map5().keySet()
+    assertThrows(classOf[UnsupportedOperationException], full.add(three))
+  }
+
+  /** KeySet.add throws if the specified key is null.
+   */
+  @Test def testAdd5(): Unit = {
+    val full = populatedSet(Array.tabulate(3)(itemFor))
+    assertThrows(classOf[NullPointerException], full.add(null))
+  }
+
   /** KeySetView.getMappedValue returns the map's mapped value
    */
   @Test def testGetMappedValue(): Unit = {
@@ -145,6 +159,17 @@ class ConcurrentHashMap8Test_JSR166 {
     assertFalse(after.next().equals(removed))
     assertFalse(after.next().equals(removed))
     assertFalse(after.hasNext())
+  }
+
+  /** KeySet.removeAll reports whether the set changed.
+   */
+  @Test def testRemoveAll(): Unit = {
+    val full = populatedSet(Array.tabulate(3)(itemFor))
+    val removed = Arrays.asList(itemFor(1), itemFor(2))
+    assertTrue(full.removeAll(removed))
+    assertEquals(1, full.size())
+    assertFalse(full.removeAll(removed))
+    assertEquals(1, full.size())
   }
 }
 
