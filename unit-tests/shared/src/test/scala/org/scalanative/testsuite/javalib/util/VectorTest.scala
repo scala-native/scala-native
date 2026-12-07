@@ -1394,6 +1394,59 @@ class VectorTest {
     assertThrows(classOf[IndexOutOfBoundsException], view.set(0, fortytwo))
   }
 
+  // JSR-166 VectorTest.java (CVS r1.13), testIndexOutOfBoundsException.
+  @Test def testIndexOutOfBoundsException(): Unit = {
+    val rnd = java.util.concurrent.ThreadLocalRandom.current()
+    val x = populatedList(rnd.nextInt(5)).asInstanceOf[List[AnyRef]]
+    checkIndexOutOfBoundsException(x)
+
+    val start = rnd.nextInt(x.size() + 1)
+    val end = rnd.nextInt(start, x.size() + 1)
+    assertThrows(classOf[IllegalArgumentException], x.subList(start, start - 1))
+
+    // The original creates a view but repeats the bounds checks on the root.
+    x.subList(start, end)
+    checkIndexOutOfBoundsException(x)
+  }
+
+  private def checkIndexOutOfBoundsException(list: List[AnyRef]): Unit = {
+    val size = list.size()
+    val outOfBounds = classOf[IndexOutOfBoundsException]
+    assertThrows(outOfBounds, list.get(-1))
+    assertThrows(outOfBounds, list.get(size))
+    assertThrows(outOfBounds, list.set(-1, "qwerty"))
+    assertThrows(outOfBounds, list.set(size, "qwerty"))
+    assertThrows(outOfBounds, list.add(-1, "qwerty"))
+    assertThrows(outOfBounds, list.add(size + 1, "qwerty"))
+    assertThrows(outOfBounds, list.remove(-1))
+    assertThrows(outOfBounds, list.remove(size))
+    assertThrows(
+      outOfBounds,
+      list.addAll(-1, java.util.Collections.emptyList[AnyRef]())
+    )
+    assertThrows(
+      outOfBounds,
+      list.addAll(size + 1, java.util.Collections.emptyList[AnyRef]())
+    )
+    assertThrows(outOfBounds, list.listIterator(-1))
+    assertThrows(outOfBounds, list.listIterator(size + 1))
+    assertThrows(outOfBounds, list.subList(-1, size))
+    assertThrows(outOfBounds, list.subList(0, size + 1))
+
+    list.addAll(0, java.util.Collections.emptyList[AnyRef]())
+    list.addAll(size, java.util.Collections.emptyList[AnyRef]())
+    list.add(0, "qwerty")
+    list.add(list.size(), "qwerty")
+    list.get(0)
+    list.get(list.size() - 1)
+    list.set(0, "azerty")
+    list.set(list.size() - 1, "azerty")
+    list.listIterator(0)
+    list.listIterator(list.size())
+    list.subList(0, list.size())
+    list.remove(list.size() - 1)
+  }
+
   /** @tests
    *    java.Vector#subList(int, int)
    */
