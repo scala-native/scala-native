@@ -29,7 +29,8 @@ class DoubleAdderTest extends JSR166Test {
    */
   @Test def testConstructor(): Unit = {
     val ai = new DoubleAdder
-    assertEquals(0.0, ai.sum, 0.0)
+    // CVS boxed equality distinguishes positive from negative zero.
+    assertEquals(Double.box(0.0), Double.box(ai.sum))
   }
 
   /** add adds given value to current, and sum returns current value
@@ -49,7 +50,7 @@ class DoubleAdderTest extends JSR166Test {
     ai.add(2.0)
     assertEquals(2.0, ai.sum(), 0.0)
     ai.reset()
-    assertEquals(0.0, ai.sum(), 0.0)
+    assertEquals(Double.box(0.0), Double.box(ai.sum()))
   }
 
   /** sumThenReset() returns sum; subsequent sum() returns zero
@@ -59,7 +60,7 @@ class DoubleAdderTest extends JSR166Test {
     ai.add(2.0)
     assertEquals(2.0, ai.sum(), 0.0)
     assertEquals(2.0, ai.sumThenReset(), 0.0)
-    assertEquals(0.0, ai.sum(), 0.0)
+    assertEquals(Double.box(0.0), Double.box(ai.sum()))
   }
 
   // Serialization is not implemented on Scala Native
@@ -100,7 +101,7 @@ class DoubleAdderTest extends JSR166Test {
    */
   @Test def testFloatValue() = {
     val ai = new DoubleAdder()
-    assertEquals(0.0f, ai.floatValue(), 0.0f)
+    assertEquals(Float.box(0.0f), Float.box(ai.floatValue()))
     ai.add(1.0)
     assertEquals(1.0f, ai.floatValue(), 0.0f)
   }
@@ -109,7 +110,7 @@ class DoubleAdderTest extends JSR166Test {
    */
   @Test def testDoubleValue() = {
     val ai = new DoubleAdder()
-    assertEquals(0.0, ai.doubleValue(), 0.0)
+    assertEquals(Double.box(0.0), Double.box(ai.doubleValue()))
     ai.add(1.0)
     assertEquals(1.0, ai.doubleValue(), 0.0)
   }

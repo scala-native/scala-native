@@ -105,7 +105,8 @@ class LongAdderTest extends JSR166Test {
    */
   @Test def testFloatValue(): Unit = {
     val ai = new LongAdder
-    assertEquals(0.0f, ai.floatValue, 0.0f)
+    // CVS boxed equality distinguishes positive from negative zero.
+    assertEquals(Float.box(0.0f), Float.box(ai.floatValue))
     ai.increment()
     assertEquals(1.0f, ai.floatValue, 0.0f)
   }
@@ -114,7 +115,7 @@ class LongAdderTest extends JSR166Test {
    */
   @Test def testDoubleValue(): Unit = {
     val ai = new LongAdder
-    assertEquals(0.0, ai.doubleValue, 0.0)
+    assertEquals(Double.box(0.0), Double.box(ai.doubleValue))
     ai.increment()
     assertEquals(1.0, ai.doubleValue, 0.0)
   }
