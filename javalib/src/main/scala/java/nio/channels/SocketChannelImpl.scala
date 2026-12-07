@@ -274,7 +274,7 @@ private[channels] final class SocketChannelImpl private (
 
   // Both modes work on a non-blocking fd; only blocking mode must end.
   protected def implConfigureBlocking(block: Boolean): Unit =
-    if (!block) nfd.leaveBlockingMode()
+    if (!block) nfd.leaveBlockingModeIfOpen()
 
   override def toString(): String = {
     val sb = new java.lang.StringBuilder(classOf[SocketChannel].getName())
