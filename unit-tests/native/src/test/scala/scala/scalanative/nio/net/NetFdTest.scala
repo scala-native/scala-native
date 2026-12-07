@@ -8,22 +8,14 @@ import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
-import scala.scalanative.posix.unistd
 import scala.scalanative.runtime.IOPoller
-import scala.scalanative.unsafe._
-import scala.scalanative.unsigned._
+import scala.scalanative.runtime.io.IOTestUtils
 
 /* Blocking mode on a descriptor that shutdown(2) cannot wake (a pipe): close
  * must end a platform thread's blocking call with dup2 and a signal.
  */
 class NetFdTest {
   private final val Bound = 20000L
-
-  private def pipe(): (Int, Int) = {
-    val fds = stackalloc[CInt](2)
-    assertEquals(0, unistd.pipe(fds))
-    (fds(0), fds(1))
-  }
 
   /* One blocking read(2) on `nfd` between beginDirect and endDirect, as the
    * net core does it. Returns what ended it.
@@ -40,9 +32,8 @@ class NetFdTest {
         leased = true
         nfd.beginDirect(IOPoller.Read)
         started.countDown()
-        val buf = stackalloc[Byte](8)
         val rc =
-          try unistd.read(nfd.fd, buf, 8.toUSize)
+          try IOTestUtils.readByte(nfd.fd)
           finally nfd.endDirect(IOPoller.Read)
         nfd.checkNotClosed()
         outcome = new AssertionError(s"read returned $rc while open")
@@ -71,7 +62,7 @@ class NetFdTest {
 
   @Test def closeEndsBlockingPipeRead(): Unit = {
     assumeFalse("POSIX only", isWindows)
-    val (r, w) = pipe()
+    val (r, w) = IOTestUtils.pipe()
     val nfd = new NetFd(r, stream = false)
     nfd.enterBlockingMode()
     assertTrue("blocking mode", nfd.inBlockingMode)
@@ -81,7 +72,7 @@ class NetFdTest {
     Thread.sleep(100) // into read(2)
     nfd.close()
     checkClosed(t, outcome, classOf[AsynchronousCloseException])
-    unistd.close(w)
+    IOTestUtils.close(w)
   }
 
   // The close lands anywhere from before the call to inside it.
@@ -89,7 +80,7 @@ class NetFdTest {
     assumeFalse("POSIX only", isWindows)
     var i = 0
     while (i < 300) {
-      val (r, w) = pipe()
+      val (r, w) = IOTestUtils.pipe()
       val nfd = new NetFd(r, stream = false)
       nfd.enterBlockingMode()
       val started = new CountDownLatch(1)
@@ -99,7 +90,7 @@ class NetFdTest {
       nfd.close()
       // Before acquire: ClosedChannelException, its superclass.
       checkClosed(t, outcome, classOf[ClosedChannelException])
-      unistd.close(w)
+      IOTestUtils.close(w)
       i += 1
     }
   }
