@@ -9,7 +9,8 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.{ConcurrentHashMap, Executors}
+import java.util.concurrent.{ConcurrentHashMap, Executors, ThreadLocalRandom}
+import java.util.{Arrays, Collections, Iterator, NoSuchElementException, Set}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -17,6 +18,8 @@ import org.junit.Test
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 class ConcurrentHashMap8Test_JSR166 {
+  import JSR166Test.{itemFor, seqItems}
+
   private val one = new Item(1)
   private val two = new Item(2)
   private val three = new Item(3)
@@ -38,6 +41,20 @@ class ConcurrentHashMap8Test_JSR166 {
     assertFalse(map.isEmpty())
     assertEquals(5, map.size())
     map
+  }
+
+  private def populatedSet(elements: Array[Item]): Set[Item] = {
+    val set = ConcurrentHashMap.newKeySet[Item]()
+    assertTrue(set.isEmpty())
+    elements.foreach(e => assertTrue(set.add(e)))
+    assertFalse(set.isEmpty())
+    assertEquals(elements.length, set.size())
+    set
+  }
+
+  private def assertIteratorExhausted(it: Iterator[_]): Unit = {
+    assertThrows(classOf[NoSuchElementException], it.next())
+    assertFalse(it.hasNext())
   }
 
   /** keySet.add adds the key with the established value to the map; remove
@@ -76,6 +93,58 @@ class ConcurrentHashMap8Test_JSR166 {
     assertNotSame(added, map.get(one))
     assertSame(added, map.get(six))
     assertSame(added, map.get(seven))
+  }
+
+  /** KeySet.iterator() returns an iterator containing the elements of the set.
+   */
+  @Test def testIterator(): Unit = {
+    val empty = ConcurrentHashMap.newKeySet[Item]()
+    val size = 20
+    assertFalse(empty.iterator().hasNext())
+    assertThrows(classOf[NoSuchElementException], empty.iterator().next())
+
+    val elements = seqItems(size)
+    Collections.shuffle(
+      Arrays.asList(elements: _*),
+      ThreadLocalRandom.current()
+    )
+    val full = populatedSet(elements)
+
+    val it = full.iterator()
+    for (_ <- 0 until size) {
+      assertTrue(it.hasNext())
+      it.next()
+    }
+    assertIteratorExhausted(it)
+  }
+
+  /** Iterator of empty collections has no elements.
+   */
+  @Test def testEmptyIterator(): Unit = {
+    assertIteratorExhausted(ConcurrentHashMap.newKeySet[Item]().iterator())
+    assertIteratorExhausted(
+      new ConcurrentHashMap[Item, String]().entrySet().iterator()
+    )
+    assertIteratorExhausted(
+      new ConcurrentHashMap[Item, String]().values().iterator()
+    )
+    assertIteratorExhausted(
+      new ConcurrentHashMap[Item, String]().keySet().iterator()
+    )
+  }
+
+  /** KeySet.iterator().remove() removes the current element.
+   */
+  @Test def testIteratorRemove(): Unit = {
+    val full = populatedSet(Array.tabulate(3)(itemFor))
+    val it = full.iterator()
+    val removed = it.next()
+    it.remove()
+
+    val after = full.iterator()
+    assertFalse(after.next().equals(removed))
+    assertFalse(after.next().equals(removed))
+    assertFalse(after.hasNext())
   }
 }
 
