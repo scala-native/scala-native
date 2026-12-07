@@ -4,8 +4,9 @@ import java.nio.ByteBuffer
 import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.{Net, NetFd}
-import scala.scalanative.runtime.io.EventQueue
+import scala.scalanative.runtime.io.{EventQueue, IOWait}
 
 /* The default Pipe: a connected pair of AF_UNIX stream sockets over the net
  * core, so both ends share the socket channels' IO loops, close/interrupt
@@ -26,11 +27,26 @@ private[channels] object PipeImpl {
 
   def open(provider: SelectorProvider): Pipe = {
     val (r, w) = Net.openSocketPair()
+    val source = new NetFd(r)
+    val sink = new NetFd(w)
+    useBlockingModeIfPlatform(source)
+    useBlockingModeIfPlatform(sink)
     new PipeImpl(
-      new SourceImpl(provider, new NetFd(r)),
-      new SinkImpl(provider, new NetFd(w))
+      new SourceImpl(provider, source),
+      new SinkImpl(provider, sink)
     )
   }
+
+  /* A pipe opened by a platform thread is likely used by platform threads:
+   * its fds go to blocking mode (see NetFd), so a blocking read or write is
+   * one syscall. The first virtual thread to use an end, or a switch of that
+   * end to non-blocking, sets O_NONBLOCK again for good. Link-time check, so
+   * the POSIX-only mode is never linked on Windows.
+   */
+  private def useBlockingModeIfPlatform(nfd: NetFd): Unit =
+    if (!isWindows) {
+      if (IOWait.currentPoller() == null) nfd.enterBlockingMode()
+    }
 
   private final class SourceImpl(provider: SelectorProvider, nfd: NetFd)
       extends Pipe.SourceChannel(provider)
@@ -82,7 +98,9 @@ private[channels] object PipeImpl {
       nfd.close()
     }
 
-    protected def implConfigureBlocking(block: Boolean): Unit = ()
+    // Both modes work on a non-blocking fd; only blocking mode must end.
+    protected def implConfigureBlocking(block: Boolean): Unit =
+      if (!block) nfd.leaveBlockingModeIfOpen()
 
     private[channels] def selectorFd: Int = nfd.fd
 
@@ -140,7 +158,9 @@ private[channels] object PipeImpl {
       nfd.close()
     }
 
-    protected def implConfigureBlocking(block: Boolean): Unit = ()
+    // Both modes work on a non-blocking fd; only blocking mode must end.
+    protected def implConfigureBlocking(block: Boolean): Unit =
+      if (!block) nfd.leaveBlockingModeIfOpen()
 
     private[channels] def selectorFd: Int = nfd.fd
 
