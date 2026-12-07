@@ -498,19 +498,27 @@ class PipeTest {
     }
   }
 
-  // A blocking write after the source closed fails, and no SIGPIPE kills the
-  // process (the runtime does not ignore it).
+  /* Writes after the source closed fail, and no SIGPIPE kills the process
+   * (the runtime does not ignore it). The first writes may still be
+   * buffered where a pipe is a socket pair (the JDK on Windows); once one
+   * fails, later plain and gather writes fail too.
+   */
   @Test def blockingWriteAfterSourceClosedFailsWithoutSignal(): Unit =
     withPipe { p =>
       p.source().close()
-      var i = 0
-      while (i < 3) {
-        assertThrows(
-          classOf[IOException],
-          p.sink().write(ByteBuffer.wrap(Array[Byte](1, 2, 3)))
-        )
-        i += 1
-      }
+      assertThrows(
+        classOf[IOException], {
+          var i = 0
+          while (i < 1000) {
+            p.sink().write(ByteBuffer.wrap(Array[Byte](1, 2, 3)))
+            i += 1
+          }
+        }
+      )
+      assertThrows(
+        classOf[IOException],
+        p.sink().write(ByteBuffer.wrap(Array[Byte](1, 2, 3)))
+      )
       assertThrows(
         classOf[IOException],
         p.sink()
