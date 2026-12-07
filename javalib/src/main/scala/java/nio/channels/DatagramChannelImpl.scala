@@ -8,7 +8,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, isWindows}
 import scala.scalanative.nio.net.{Net, NetDatagram, NetFd, NetOptions}
-import scala.scalanative.runtime.io.EventQueue
+import scala.scalanative.runtime.io.{EventQueue, IOWait}
 import scala.scalanative.unsafe.Ptr
 
 /* A UDP channel over the net core (scala.scalanative.nio.net).
@@ -156,6 +156,7 @@ private[channels] final class DatagramChannelImpl private (
         }
       }
     }
+    useBlockingModeIfPlatform()
     this
   }
 
@@ -506,7 +507,17 @@ private[channels] final class DatagramChannelImpl private (
   }
 
   // Every mode works on the non-blocking fd; nothing to change.
-  protected def implConfigureBlocking(block: Boolean): Unit = ()
+  protected def implConfigureBlocking(block: Boolean): Unit =
+    if (!block) nfd.leaveBlockingModeIfOpen()
+
+  /* A blocking channel opened or connected by a platform thread is likely
+   * used by one: its fd goes to blocking mode (see NetFd), so a receive is
+   * one blocking call. The first virtual thread to use it, or a switch to
+   * non-blocking mode, sets it non-blocking again for good.
+   */
+  private[channels] def useBlockingModeIfPlatform(): Unit =
+    if (isBlocking() && IOWait.currentPoller() == null)
+      nfd.enterBlockingMode()
 
   // Selection (K7): a UDP socket is never hung up, so it is armed in every
   // state.
@@ -540,12 +551,16 @@ private[channels] final class DatagramChannelImpl private (
 }
 
 private[channels] object DatagramChannelImpl {
-  def open(provider: SelectorProvider, family: Int): DatagramChannelImpl =
-    new DatagramChannelImpl(
+  def open(provider: SelectorProvider, family: Int): DatagramChannelImpl = {
+    // Not a stream: close ends a blocked call with dup2 and a signal.
+    val ch = new DatagramChannelImpl(
       provider,
-      new NetFd(NetDatagram.open(family)),
+      new NetFd(NetDatagram.open(family), stream = false),
       family
     )
+    ch.useBlockingModeIfPlatform()
+    ch
+  }
 }
 
 /* A multicast membership of a DatagramChannelImpl. Its state changes under
