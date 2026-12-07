@@ -35,11 +35,14 @@ object IOPollerEdgeTest {
     (a, b)
   }
 
-  /** Makes `fd`'s entry persistent with nothing pending: the registration
-   *  reports the fd writable, which the first owned Write park consumes.
+  /** Makes `fd`'s entry persistent for both directions with nothing pending:
+   *  the write registration reports the fd writable, which the first owned
+   *  Write park consumes; the first Read park, with nothing to read, registers
+   *  that direction and times out.
    */
   def makePersistent(fd: Int): Unit = {
     assertTrue(parkOwned(fd, IOPoller.Write, IOPollerTest.deadlineIn(1000)))
+    assertFalse(parkOwned(fd, IOPoller.Read, IOPollerTest.deadlineIn(20)))
     assertTrue(BuiltinIOPoller.isPersistent(fd))
   }
 
@@ -71,6 +74,33 @@ class IOPollerEdgeTest {
         }
         assertEquals("arms per wait", arms, BuiltinIOPoller.armCount)
         assertTrue(BuiltinIOPoller.isPersistent(a))
+      }
+    finally {
+      BuiltinIOPoller.release(a)
+      release(a, b)
+    }
+  }
+
+  /** Most fds never wait to write: their write direction is not registered, so
+   *  acknowledgements that free send buffer report no edges.
+   */
+  @Test def writeDirectionJoinsAtItsFirstPark(): Unit = {
+    val (a, b) = nonBlockingPair()
+    try
+      inVirtual {
+        writeByte(b)
+        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(BuiltinIOPoller.isPersistent(a))
+        drain(a)
+        writeByte(a) // the peer acknowledges: no write edge to record
+        Thread.sleep(20)
+        assertEquals(
+          "write edges before a write park",
+          0,
+          BuiltinIOPoller.readyFlags(a) & IOPoller.Write
+        )
+        // Joining reports the readiness the fd has now.
+        assertTrue(parkOwned(a, IOPoller.Write, deadlineIn(Bound)))
       }
     finally {
       BuiltinIOPoller.release(a)
