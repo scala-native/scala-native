@@ -200,10 +200,17 @@ class AtomicFieldUpdaterTests {
              |  @volatile private[updaters] var packageValue: Long = 0L
              |  @volatile protected var protectedValue: String = null
              |}
+             |object Owner {
+             |  @volatile var publicValue: Int = 0
+             |}
              |""".stripMargin
         )
       )
-    ).collect { case field: Defn.Var => field.name }
+    ).collect {
+      case field: Defn.Var
+          if field.name.owner == Global.Top("updaters.Owner") =>
+        field.name
+    }
     assertEquals(ownerFields.mkString("\n"), 3, ownerFields.size)
 
     val classpath = sys.props("scalanative.nativeruntime.cp") +
