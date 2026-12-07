@@ -27,6 +27,8 @@ object SysInfoApi {
 
   def GetSystemInfo(info: Ptr[SystemInfo]): Unit = extern
 
+  def GetSystemDirectoryW(buffer: CWString, size: DWord): DWord = extern
+
   type ComputerNameFormat = CInt
   def GetComputerNameExW(
       nameType: ComputerNameFormat,

@@ -1,6 +1,6 @@
 package java.lang.process
 
-import java.io.{FileDescriptor, FileNotFoundException, IOException}
+import java.io.{File, FileDescriptor, FileNotFoundException, IOException}
 import java.lang.ProcessBuilder._
 import java.nio.file.WindowsException
 import java.util.ScalaOps._
@@ -33,6 +33,11 @@ private[process] object WindowsProcessFactory {
   def apply(
       builder: ProcessBuilder
   ): GenericProcess = Zone.acquire { implicit z =>
+    val cmd = builder.command()
+    val (application, commandLine) =
+      if (WindowsUtils.isBatchFile(cmd.get(0))) batchCommand(cmd)
+      else (null, WindowsUtils.argvToCommand(cmd.iterator()))
+
     val opened = new OpenedHandles
     def closePipesAndThrow(exception: Throwable): Nothing = {
       opened.closeAll()
@@ -69,9 +74,10 @@ private[process] object WindowsProcessFactory {
         case e: Throwable => closePipesAndThrow(e)
       }
 
-    val cmd = builder.command()
     val dir = toCWideStringUTF16LE(builder.directory().getAbsolutePath())
-    val argv = toCWideStringUTF16LE(WindowsUtils.argvToCommand(cmd.iterator()))
+    val appName =
+      if (application == null) null else toCWideStringUTF16LE(application)
+    val argv = toCWideStringUTF16LE(commandLine)
     val envp = nullTerminatedBlock(builder.getWindowsEnvironmentAsList())
 
     // stackalloc is documented as returning zeroed memory
@@ -113,7 +119,7 @@ private[process] object WindowsProcessFactory {
     val created =
       try {
         val ok = CreateProcessW(
-          applicationName = null,
+          applicationName = appName,
           commandLine = argv,
           processAttributres = null,
           threadAttributes = null,
@@ -150,11 +156,48 @@ private[process] object WindowsProcessFactory {
           toFileDescriptor(errRead, readOnly = true)
       }
     } else {
-      closePipesAndThrow(
-        cannotRun(cmd, s"CreateProcess error=$error, ${systemMessage(error)}")
-      )
+      closePipesAndThrow(createProcessFailed(cmd, error))
     }
   }
+
+  // Passing a batch file to CreateProcess lets cmd.exe interpret its arguments.
+  private def batchCommand(cmd: java.util.List[String]): (String, String) = {
+    val batchFile = resolveBatchFile(cmd.get(0))
+    if (batchFile == null)
+      throw createProcessFailed(cmd, ErrorCodes.ERROR_FILE_NOT_FOUND)
+    val args = cmd.subList(1, cmd.size()).iterator()
+    val commandLine =
+      try WindowsUtils.batchCommand(cmdExe, batchFile, args)
+      catch {
+        case e: IllegalArgumentException => throw cannotRun(cmd, e.getMessage())
+      }
+    (cmdExe, commandLine)
+  }
+
+  private def resolveBatchFile(program: String): String = {
+    val name = WindowsUtils.stripTrailingDotsAndSpaces(program)
+    if (name.exists(c => c == '\\' || c == '/' || c == ':')) {
+      val file = new File(name)
+      if (file.isFile()) file.getAbsolutePath() else null
+    } else
+      Zone.acquire { implicit z =>
+        val fileName = toCWideStringUTF16LE(name)
+        SystemProperties
+          .readWideString((size, buffer) =>
+            ProcessEnvApi.SearchPathW(null, fileName, null, size, buffer, null)
+          )
+          .orNull
+      }
+  }
+
+  private lazy val cmdExe: String = SystemProperties
+    .readWideString((size, buffer) =>
+      SysInfoApi.GetSystemDirectoryW(buffer, size)
+    )
+    .getOrElse(System.getenv("SystemRoot") + "\\System32") + "\\cmd.exe"
+
+  private def createProcessFailed(cmd: java.util.List[String], error: DWord) =
+    cannotRun(cmd, s"CreateProcess error=$error, ${systemMessage(error)}")
 
   private def cannotRun(
       cmd: java.util.List[String],

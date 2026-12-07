@@ -431,7 +431,7 @@ private[java] object SystemProperties {
 
   // For Win32 calls returning the string length, or the required buffer size
   // (terminator included) when the buffer is too small
-  private def readWideString(
+  private[java] def readWideString(
       get: (UInt, Ptr[CChar16]) => UInt
   ): Option[String] = {
     def attempt(size: UInt): Either[UInt, Option[String]] = {
