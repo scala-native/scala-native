@@ -1,5 +1,8 @@
 package org.scalanative.testsuite.javalib.lang
 
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
@@ -61,7 +64,16 @@ class EnvironmentTest {
 
   private def childEnvironment(pb: ProcessBuilder): List[(String, String)] = {
     val proc = pb.redirectErrorStream(true).start()
-    val out = readInputStream(proc.getInputStream())
+    val bytes = new ByteArrayOutputStream()
+    val in = proc.getInputStream()
+    val buf = new Array[Byte](4096)
+    var n = in.read(buf)
+    while (n != -1) {
+      bytes.write(buf, 0, n)
+      n = in.read(buf)
+    }
+    // cmd /u writes UTF-16LE, so non-ASCII values survive the pipe.
+    val out = new String(bytes.toByteArray(), StandardCharsets.UTF_16LE)
     assertProcessExitOrTimeout(proc)
     out.split("\r?\n").toList.filter(_.nonEmpty).map { line =>
       val idx = line.indexOf('=', 1)
@@ -70,7 +82,7 @@ class EnvironmentTest {
   }
 
   private def windowsSet(): ProcessBuilder =
-    new ProcessBuilder("cmd.exe", "/d", "/c", "set")
+    new ProcessBuilder("cmd.exe", "/d", "/u", "/c", "set")
 
   @Test def childSeesSinglePathAfterReplacingIt(): Unit = {
     assumeTrue("Windows only", isWindows)
@@ -88,12 +100,13 @@ class EnvironmentTest {
   @Test def childSeesNamesWithOriginalCase(): Unit = {
     assumeTrue("Windows only", isWindows)
     val pb = windowsSet()
-    pb.environment().put("Sn_Env_Child_Var", "value")
+    val value = "vąl→日"
+    pb.environment().put("Sn_Env_Child_Var", value)
 
     val vars = childEnvironment(pb).filter(
       _._1.equalsIgnoreCase("sn_env_child_var")
     )
-    assertEquals(List("Sn_Env_Child_Var" -> "value"), vars)
+    assertEquals(List("Sn_Env_Child_Var" -> value), vars)
     val mixed = childEnvironment(windowsSet()).filter(_._1 == MixedName)
     assertEquals(List(MixedName -> "mixed"), mixed)
   }
@@ -118,7 +131,10 @@ class EnvironmentTest {
     val env = pb.environment()
     env.put("Sn_Env_Dup", "a")
     env.put("SN_ENV_DUP", "b")
-    assertEquals(List("SN_ENV_DUP", "Sn_Env_Dup"), namesLike(env, "sn_env_dup").sorted)
+    assertEquals(
+      List("SN_ENV_DUP", "Sn_Env_Dup"),
+      namesLike(env, "sn_env_dup").sorted
+    )
     assertNull(env.remove("sn_env_dup"))
     assertEquals("a", env.get("Sn_Env_Dup"))
     assertEquals("b", env.remove("SN_ENV_DUP"))
@@ -137,8 +153,7 @@ class EnvironmentTest {
     )
   }
 
-  @Test def processBuilderEnvironmentRejectsInvalidEntriesOnWindows()
-      : Unit = {
+  @Test def processBuilderEnvironmentRejectsInvalidEntriesOnWindows(): Unit = {
     assumeTrue("Windows only", isWindows)
     val env = new ProcessBuilder("unused").environment()
     assertThrows(

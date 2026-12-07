@@ -98,8 +98,14 @@ object Platform {
 
   def withDefaultLocale[T](languageTag: String)(body: => T): T = {
     val saved = Locale.getDefault()
+    val savedFormat = Locale.getDefault(Locale.Category.FORMAT)
+    val savedDisplay = Locale.getDefault(Locale.Category.DISPLAY)
     Locale.setDefault(Locale.forLanguageTag(languageTag))
     try body
-    finally Locale.setDefault(saved)
+    finally {
+      Locale.setDefault(saved)
+      Locale.setDefault(Locale.Category.FORMAT, savedFormat)
+      Locale.setDefault(Locale.Category.DISPLAY, savedDisplay)
+    }
   }
 }
