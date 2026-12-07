@@ -143,7 +143,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     i = 0
     while (i < SIZE) {
       assertEquals(i, q.size)
-      q.add(new Integer(i))
+      assertTrue(q.add(new Integer(i)))
 
       i += 1
     }
@@ -759,7 +759,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     while (i < SIZE) {
       assertTrue(q.containsAll(p))
       assertFalse(p.containsAll(q))
-      p.add(new Integer(i))
+      assertTrue(p.add(new Integer(i)))
 
       i += 1
     }
@@ -921,7 +921,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
       val max = rng.nextInt(5) + 2
       val split = rng.nextInt(max - 1) + 1
       for (j <- 1 to max) {
-        q.add(new Integer(j))
+        assertTrue(q.add(new Integer(j)))
       }
       var it = q.iterator
       for (j <- 1 to split) {
@@ -967,9 +967,9 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   @Test def testDescendingIteratorOrdering(): Unit = {
     val q = new ConcurrentLinkedDeque[Item]
     for (iters <- 0 until 100) {
-      q.add(new Item(3))
-      q.add(new Item(2))
-      q.add(new Item(1))
+      assertTrue(q.add(new Item(3)))
+      assertTrue(q.add(new Item(2)))
+      assertTrue(q.add(new Item(1)))
       var k = 0
       val it = q.descendingIterator
       while (it.hasNext)
@@ -995,7 +995,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
       val max = rng.nextInt(5) + 2
       val split = rng.nextInt(max - 1) + 1
       for (j <- max to 1 by -1) {
-        q.add(new Item(j))
+        assertTrue(q.add(new Item(j)))
       }
       var it = q.descendingIterator
       for (j <- 1 to split) {
