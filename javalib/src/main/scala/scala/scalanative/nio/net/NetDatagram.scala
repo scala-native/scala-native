@@ -92,15 +92,26 @@ object NetDatagram {
       nfd.checkNotClosed()
       val rc = op(nfd.fd)
       if (rc >= 0) result = rc
-      else {
-        val err = errno
-        if (err == EAGAIN || err == EWOULDBLOCK) {
-          if (blocking) nfd.await(events, NoDeadline)
-          else result = WouldBlock
-        } else if (err != EINTR) throw ioException(err)
-      }
+      else if (!retryAfter(nfd, events, blocking)) result = WouldBlock
     }
     result
+  }
+
+  /* The error path of the closure-free retry loops of the per-packet calls
+   * (a closure would box their Ptr arguments): `true` to try again after a
+   * wait or EINTR, `false` when non-blocking and the call would block.
+   */
+  private def retryAfter(
+      nfd: NetFd,
+      events: Int,
+      blocking: Boolean
+  ): Boolean = {
+    val err = errno
+    if (err == EAGAIN || err == EWOULDBLOCK) {
+      if (blocking) { nfd.await(events, NoDeadline); true }
+      else false
+    } else if (err == EINTR) true
+    else throw ioException(err)
   }
 
   def ioException(err: Int): IOException =
@@ -109,8 +120,17 @@ object NetDatagram {
     else if (err == EMSGSIZE) new SocketException("Message too long")
     else Net.ioException(err)
 
-  /** A received datagram: its size (truncated to the buffer) and source. */
-  final class Received(var count: Int, var source: SocketAddress)
+  /** A received datagram: its size (truncated to the buffer) and source.
+   *
+   *  One instance may be reused for every receive of a channel (under its read
+   *  lock): it then also remembers the raw address of the last source, so a
+   *  source that repeats is returned as the same `InetSocketAddress` instead of
+   *  being decoded again.
+   */
+  final class Received(var count: Int, var source: SocketAddress) {
+    private[NetDatagram] var lastRaw: Array[Byte] = null
+    private[NetDatagram] var lastLen = 0
+  }
 
   /** Receives one datagram into `buf` (`len` may be 0: the datagram is then
    *  consumed and dropped). `null` when non-blocking and none is queued.
@@ -122,12 +142,30 @@ object NetDatagram {
       blocking: Boolean
   ): Received = {
     val out = new Received(0, null)
+    if (receive(nfd, buf, len, blocking, out)) out else null
+  }
+
+  /** [[receive]] into `out`, which may be reused across calls; `false` when
+   *  non-blocking and none is queued.
+   */
+  def receive(
+      nfd: NetFd,
+      buf: Ptr[Byte],
+      len: Int,
+      blocking: Boolean,
+      out: Received
+  ): Boolean = {
     nfd.acquire()
     try {
-      val rc =
-        attempt(nfd, Read, blocking)(fd => receiveOnce(fd, buf, len, out))
-      if (rc == WouldBlock) null
-      else { out.count = rc.toInt; out }
+      var rc = -1L
+      var again = true
+      while (again) {
+        nfd.checkNotClosed()
+        rc = receiveOnce(nfd.fd, buf, len, out)
+        again = rc < 0 && retryAfter(nfd, Read, blocking)
+      }
+      if (rc < 0) false
+      else { out.count = rc.toInt; true }
     } finally nfd.release()
   }
 
@@ -158,9 +196,27 @@ object NetDatagram {
       )
       .toLong
     if (rc >= 0) {
-      out.source = Net.decode(sa)
+      setSource(out, sa, Math.min((!salen).toInt, Net.SockaddrSize))
       Math.min(rc, len.toLong)
     } else rc
+  }
+
+  /* Decodes the source in `sa` (`n` bytes) into `out`, unless it is the
+   * source `out` already holds.
+   */
+  private def setSource(out: Received, sa: Ptr[Byte], n: Int): Unit = {
+    val last = out.lastRaw
+    var same = last != null && out.source != null && out.lastLen == n
+    var i = 0
+    while (same && i < n) { same = last(i) == sa(i); i += 1 }
+    if (!same) {
+      out.source = Net.decode(sa)
+      val raw = if (last != null) last else new Array[Byte](Net.SockaddrSize)
+      i = 0
+      while (i < n) { raw(i) = sa(i); i += 1 }
+      out.lastRaw = raw
+      out.lastLen = n
+    }
   }
 
   /** Reads one datagram from the connected peer; 0 when non-blocking and none
@@ -169,10 +225,14 @@ object NetDatagram {
   def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
     try {
-      val rc = attempt(nfd, Read, blocking) { fd =>
-        Calls.recv(fd, buf, len.toUSize, 0).toLong
+      var rc = -1L
+      var again = true
+      while (again) {
+        nfd.checkNotClosed()
+        rc = Calls.recv(nfd.fd, buf, len.toUSize, 0).toLong
+        again = rc < 0 && retryAfter(nfd, Read, blocking)
       }
-      if (rc == WouldBlock) 0 else rc.toInt
+      if (rc < 0) 0 else rc.toInt
     } finally nfd.release()
   }
 
@@ -218,9 +278,19 @@ object NetDatagram {
     }
   }
 
+  /** The encoded `sockaddr` of the last target of a channel's sends, used under
+   *  its write lock: a target that repeats (the same instance) is not encoded
+   *  again.
+   */
+  final class Targets {
+    private[NetDatagram] var last: InetSocketAddress = null
+    private[NetDatagram] val raw = new Array[Byte](Net.SockaddrSize)
+    private[NetDatagram] var len = 0
+  }
+
   /** Sends `len` bytes as one datagram to `target`, or to the connected peer
    *  when `target` is null. Returns `len`, or [[WouldBlock]] when non-blocking
-   *  and there is no room.
+   *  and there is no room. `targets`, if not null, caches the encoded target.
    */
   def send(
       nfd: NetFd,
@@ -228,15 +298,22 @@ object NetDatagram {
       len: Int,
       target: InetSocketAddress,
       family: Int,
-      blocking: Boolean
+      blocking: Boolean,
+      targets: Targets = null
   ): Long = {
     nfd.acquire()
-    try
-      attempt(nfd, Write, blocking) { fd =>
-        if (target == null) Calls.send(fd, buf, len.toUSize, 0).toLong
-        else sendToOnce(fd, buf, len, target, family)
+    try {
+      var rc = -1L
+      var again = true
+      while (again) {
+        nfd.checkNotClosed()
+        rc =
+          if (target == null) Calls.send(nfd.fd, buf, len.toUSize, 0).toLong
+          else sendToOnce(nfd.fd, buf, len, target, family, targets)
+        again = rc < 0 && retryAfter(nfd, Write, blocking)
       }
-    finally nfd.release()
+      if (rc < 0) WouldBlock else rc
+    } finally nfd.release()
   }
 
   private def sendToOnce(
@@ -244,10 +321,24 @@ object NetDatagram {
       buf: Ptr[Byte],
       len: Int,
       target: InetSocketAddress,
-      family: Int
+      family: Int,
+      targets: Targets
   ): Long = {
     val sa = stackalloc[Byte](Net.SockaddrSize)
-    val salen = Net.encode(target, family == Net.INET6, sa)
+    var salen = 0
+    if (targets != null && (targets.last eq target)) {
+      salen = targets.len
+      var i = 0
+      while (i < salen) { sa(i) = targets.raw(i); i += 1 }
+    } else {
+      salen = Net.encode(target, family == Net.INET6, sa)
+      if (targets != null) {
+        var i = 0
+        while (i < salen) { targets.raw(i) = sa(i); i += 1 }
+        targets.len = salen
+        targets.last = target
+      }
+    }
     Calls
       .sendto(
         fd,
