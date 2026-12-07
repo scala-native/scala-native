@@ -445,10 +445,6 @@ private[codegen] abstract class AbstractCodeGen(
     genBlockHeader()
     indent()
     os.genBlockAlloca(block)
-    if (isEntry && cleanupPads.nonEmpty) {
-      newline()
-      str(s"$cleanupFrameName = alloca i8")
-    }
     genBlockPrologue(block)
     rep(insts)(genInst)
     unindent()
@@ -546,9 +542,9 @@ private[codegen] abstract class AbstractCodeGen(
   private[codegen] def unwindHeaderName(local: nir.Local): String =
     s"%_${local.id}.ehobj"
 
-  /** A stack slot identifying this activation of the function, passed to the
-   *  runtime when entering and leaving its cleanup landing pads.
-   */
+  private[codegen] def hasCleanupPads: Boolean = cleanupPads.nonEmpty
+
+  /** Entry-block slot identifying the frame of the cleanup landing pads. */
   private[codegen] val cleanupFrameName = "%_cleanup.frame"
 
   private def unwindHeaderOf(v: nir.Val): Option[String] = v match {
@@ -903,8 +899,9 @@ private[codegen] abstract class AbstractCodeGen(
         newline()
         str(s"call void ${os.cleanupRethrow}($pointerType ")
         genJustVal(exc)
-        str(s", $pointerType ${rethrowHeader.get}")
-        str(s", $pointerType $cleanupFrameName)")
+        str(
+          s", $pointerType ${rethrowHeader.get}, $pointerType $cleanupFrameName)"
+        )
         dbg(",", toDILocation(inst.pos, inst.scopeId))
 
       case call: nir.Op.Call =>

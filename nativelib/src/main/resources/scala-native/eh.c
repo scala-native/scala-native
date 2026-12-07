@@ -590,9 +590,7 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
 
 /* Enters a cleanup landing pad. Only an embedded wrapper is kept for the
  * resume; native and fallback ones are released, so the rethrow raises anew.
- * frame identifies the landing pad's frame: a stack slot the compiler passes
- * here and to the rethrow. __builtin_dwarf_cfa() would not do, on aarch64 ELF
- * it depends on the frame size of the function calling it. */
+ * frame is a stack slot of the landing pad's function, set by the compiler. */
 Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException,
                                     void *frame) {
     ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
@@ -604,9 +602,9 @@ Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException,
     return enterLandingPad(unwindException, !embedded);
 }
 
-/* Ends a cleanup landing pad: resumes the raise if this frame owns the
- * embedded wrapper, otherwise throws anew. The header may dangle: it is only
- * compared. An abandoned cleanup leaves the embedded wrapper in flight. */
+/* Ends a cleanup landing pad: resumes the raise if frame owns the embedded
+ * wrapper, otherwise throws anew. The header may dangle: it is only compared.
+ * An abandoned cleanup leaves the embedded wrapper in flight. */
 __attribute__((noreturn)) void
 scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException,
                     void *frame) {
