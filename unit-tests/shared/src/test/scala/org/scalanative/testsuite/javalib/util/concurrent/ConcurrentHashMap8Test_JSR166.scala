@@ -1,0 +1,80 @@
+/*
+ * Written by Doug Lea with assistance from members of JCP JSR-166
+ * Expert Group and released to the public domain, as explained at
+ * http://creativecommons.org/publicdomain/zero/1.0/
+ *
+ * Ported from the JSR-166 TCK ConcurrentHashMap8Test.java (CVS r1.39)
+ * on 2026-12-06.
+ */
+
+package org.scalanative.testsuite.javalib.util.concurrent
+
+import java.util.concurrent.ConcurrentHashMap
+
+import org.junit.Assert._
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
+class ConcurrentHashMap8Test_JSR166 {
+  private val one = new Item(1)
+  private val two = new Item(2)
+  private val three = new Item(3)
+  private val four = new Item(4)
+  private val five = new Item(5)
+  private val six = new Item(6)
+  private val seven = new Item(7)
+
+  /** Returns a new map from Items 1-5 to Strings "A"-"E".
+   */
+  private def map5(): ConcurrentHashMap[Item, String] = {
+    val map = new ConcurrentHashMap[Item, String](5)
+    assertTrue(map.isEmpty())
+    map.put(one, "A")
+    map.put(two, "B")
+    map.put(three, "C")
+    map.put(four, "D")
+    map.put(five, "E")
+    assertFalse(map.isEmpty())
+    assertEquals(5, map.size())
+    map
+  }
+
+  /** keySet.add adds the key with the established value to the map; remove
+   *  removes it.
+   */
+  @Test def testKeySetAddRemove(): Unit = {
+    val map = map5()
+    val set1 = map.keySet()
+    val set2 = map.keySet("added")
+    set2.add(six)
+    assertSame(map, set2.getMap)
+    assertSame(map, set1.getMap)
+    assertEquals(set2.size(), map.size())
+    assertEquals(set1.size(), map.size())
+    assertEquals(map.get(six), "added")
+    assertTrue(set1.contains(six))
+    assertTrue(set2.contains(six))
+    assertTrue(set2.remove(six))
+    assertNull(map.get(six))
+    assertFalse(set1.contains(six))
+    assertFalse(set2.contains(six))
+  }
+
+  /** KeySetView.getMappedValue returns the map's mapped value
+   */
+  @Test def testGetMappedValue(): Unit = {
+    val map = map5()
+    assertNull(map.keySet().getMappedValue)
+    val added = "added"
+    assertThrows(classOf[NullPointerException], map.keySet(null))
+    val set = map.keySet(added)
+    assertFalse(set.add(one))
+    assertTrue(set.add(six))
+    assertTrue(set.add(seven))
+    assertSame(added, set.getMappedValue)
+    assertNotSame(added, map.get(one))
+    assertSame(added, map.get(six))
+    assertSame(added, map.get(seven))
+  }
+}
