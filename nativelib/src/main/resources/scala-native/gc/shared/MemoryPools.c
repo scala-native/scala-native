@@ -54,8 +54,6 @@ void MemoryPools_afterCollection(void) {
     if (!GC_METRICS_ENABLED)
         return;
     MemoryPools_endCollection();
-    if (!atomic_load_explicit(&active, memory_order_relaxed))
-        return;
     PoolUsage usage[MEMORY_POOLS_MAX];
     MemoryPools_collectionUsage(usage);
     for (int i = 0; i < MemoryPools_count(); i++) {
@@ -83,7 +81,7 @@ bool scalanative_GC_memory_pool_usage(int pool, int kind, int64_t *usage) {
     atomic_store_explicit(&active, true, memory_order_relaxed);
     uint64_t used, committed;
     if (kind == GC_MemoryPoolUsage_AfterCollection) {
-        // Tracking starts on the first read; null until a collection ends
+        // null until a collection ends
         if (!atomic_load_explicit(&collected, memory_order_acquire))
             return false;
         used = atomic_load(&collectionUsed[pool]);

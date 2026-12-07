@@ -132,7 +132,6 @@ class MemoryPoolTest {
   }
 
   @Test def collectionUsageIsKnownAfterACollection(): Unit = {
-    pools.foreach(_.getUsage()) // start tracking
     collect()
     for (p <- pools) {
       if (isImmixOrCommix) assertConsistent(p.getCollectionUsage())

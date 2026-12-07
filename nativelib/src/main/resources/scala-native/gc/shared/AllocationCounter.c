@@ -24,6 +24,26 @@ static pthread_key_t exitSlot;
 #define setExitCallback(value) pthread_setspecific(exitSlot, value)
 #endif
 
+#ifndef _WIN32
+static void beforeFork(void) { mutex_lock(&countersLock); }
+static void afterForkParent(void) { mutex_unlock(&countersLock); }
+// Only the forking thread exists in the child; others count as exited
+static void afterForkChild(void) {
+    mutex_init(&countersLock);
+    AllocationCounter *self = &AllocationCounter_current;
+    for (AllocationCounter *it = counters; it != NULL; it = it->next) {
+        if (it != self)
+            atomic_fetch_add_explicit(
+                &exitedThreadsBytes,
+                atomic_load_explicit(&it->bytes, memory_order_relaxed),
+                memory_order_relaxed);
+    }
+    counters = self->registered ? self : NULL;
+    if (self->registered)
+        self->next = NULL;
+}
+#endif
+
 void AllocationCounter_init(void) {
     if (!GC_METRICS_ENABLED)
         return;
@@ -33,7 +53,8 @@ void AllocationCounter_init(void) {
     if (exitSlot == FLS_OUT_OF_INDEXES)
         abort();
 #else
-    if (pthread_key_create(&exitSlot, onThreadExit) != 0)
+    if (pthread_key_create(&exitSlot, onThreadExit) != 0 ||
+        pthread_atfork(beforeFork, afterForkParent, afterForkChild) != 0)
         abort();
 #endif
     AllocationCounter_register();

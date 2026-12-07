@@ -128,7 +128,10 @@ struct scalanative_tm *scalanative_localtime(const time_t *clock) {
 time_t scalanative_mktime(struct scalanative_tm *result) {
     struct tm tm;
     tm_init(&tm, result);
-    return mktime(&tm);
+    time_t time = mktime(&tm);
+    if (time != (time_t)-1) // mktime normalizes the caller's fields
+        scalanative_tm_init(result, &tm);
+    return time;
 }
 
 size_t scalanative_strftime(char *buf, size_t maxsize, const char *format,
