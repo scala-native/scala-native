@@ -38,9 +38,9 @@ class DoubleAdderTest extends JSR166Test {
   @Test def testAddAndSum() = {
     val ai = new DoubleAdder()
     ai.add(2.0)
-    assertEquals(2.0, ai.sum(), 0.0)
+    assertEquals(Double.box(2.0), Double.box(ai.sum()))
     ai.add(-4.0)
-    assertEquals(-2.0, ai.sum(), 0.0)
+    assertEquals(Double.box(-2.0), Double.box(ai.sum()))
   }
 
   /** reset() causes subsequent sum() to return zero
@@ -48,7 +48,7 @@ class DoubleAdderTest extends JSR166Test {
   @Test def testReset() = {
     val ai = new DoubleAdder()
     ai.add(2.0)
-    assertEquals(2.0, ai.sum(), 0.0)
+    assertEquals(Double.box(2.0), Double.box(ai.sum()))
     ai.reset()
     assertEquals(Double.box(0.0), Double.box(ai.sum()))
   }
@@ -58,8 +58,8 @@ class DoubleAdderTest extends JSR166Test {
   @Test def testSumThenReset() = {
     val ai = new DoubleAdder()
     ai.add(2.0)
-    assertEquals(2.0, ai.sum(), 0.0)
-    assertEquals(2.0, ai.sumThenReset(), 0.0)
+    assertEquals(Double.box(2.0), Double.box(ai.sum()))
+    assertEquals(Double.box(2.0), Double.box(ai.sumThenReset()))
     assertEquals(Double.box(0.0), Double.box(ai.sum()))
   }
 
@@ -103,7 +103,7 @@ class DoubleAdderTest extends JSR166Test {
     val ai = new DoubleAdder()
     assertEquals(Float.box(0.0f), Float.box(ai.floatValue()))
     ai.add(1.0)
-    assertEquals(1.0f, ai.floatValue(), 0.0f)
+    assertEquals(Float.box(1.0f), Float.box(ai.floatValue()))
   }
 
   /** doubleValue returns current value.
@@ -112,7 +112,7 @@ class DoubleAdderTest extends JSR166Test {
     val ai = new DoubleAdder()
     assertEquals(Double.box(0.0), Double.box(ai.doubleValue()))
     ai.add(1.0)
-    assertEquals(1.0, ai.doubleValue(), 0.0)
+    assertEquals(Double.box(1.0), Double.box(ai.doubleValue()))
   }
 
   @throws[Throwable]
@@ -132,7 +132,7 @@ class DoubleAdderTest extends JSR166Test {
       barrier.await
       val total = nthreads * incs
       val sum = a.sum
-      assertEquals(total.toDouble, sum, 0.0)
+      assertEquals(Double.box(total.toDouble), Double.box(sum))
     }
     pool.shutdown()
   }
