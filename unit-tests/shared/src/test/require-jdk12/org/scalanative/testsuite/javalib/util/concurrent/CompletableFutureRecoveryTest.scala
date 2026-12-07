@@ -82,28 +82,6 @@ object CompletableFutureRecoveryTest {
     }
   }
 
-  class FailingExceptionalCompletableFutureFunction(m: ExecutionMode)
-      extends CheckedAction(m)
-      with Function[Throwable, CompletableFuture[Item]] {
-    final val ex: CFException = new CFException
-
-    override def apply(x: Throwable): CompletableFuture[Item] = {
-      invoked()
-      throw ex
-    }
-  }
-
-  class ExceptionalCompletableFutureFunction(m: ExecutionMode)
-      extends CheckedAction(m)
-      with Function[Throwable, CompletionStage[Item]] {
-    final val value = three
-
-    override def apply(x: Throwable): CompletionStage[Item] = {
-      invoked()
-      CompletableFuture.completedFuture(value)
-    }
-  }
-
 }
 
 class CompletableFutureRecoveryTest

@@ -7,12 +7,15 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{CompletableFuture, CompletionStage, Executor}
+import java.util.function.Function
 
 import org.junit.Assert._
 
 private[concurrent] object CompletableFutureTestFixtures {
+  import JSR166Test.three
+
   trait ExecutionCheck {
     def checkExecutionMode(): Unit
   }
@@ -57,4 +60,45 @@ private[concurrent] object CompletableFutureTestFixtures {
     }
   }
 
+  class FailingExceptionalCompletableFutureFunction(m: ExecutionCheck)
+      extends CheckedAction(m)
+      with Function[Throwable, CompletableFuture[Item]] {
+    final val ex: CFException = new CFException
+
+    override def apply(x: Throwable): CompletableFuture[Item] = {
+      invoked()
+      throw ex
+    }
+  }
+
+  class ExceptionalCompletableFutureFunction(m: ExecutionCheck)
+      extends CheckedAction(m)
+      with Function[Throwable, CompletionStage[Item]] {
+    final val value = three
+
+    override def apply(x: Throwable): CompletionStage[Item] = {
+      invoked()
+      CompletableFuture.completedFuture(value)
+    }
+  }
+
+  trait RecoveryDefaults {
+    def exceptionallyAsync(
+        stage: CompletionStage[Item],
+        fn: Function[Throwable, _ <: Item]
+    ): CompletionStage[Item]
+    def exceptionallyCompose(
+        stage: CompletionStage[Item],
+        fn: Function[Throwable, _ <: CompletionStage[Item]]
+    ): CompletionStage[Item]
+    def exceptionallyComposeAsync(
+        stage: CompletionStage[Item],
+        fn: Function[Throwable, _ <: CompletionStage[Item]]
+    ): CompletionStage[Item]
+    def exceptionallyComposeAsync(
+        stage: CompletionStage[Item],
+        fn: Function[Throwable, _ <: CompletionStage[Item]],
+        executor: Executor
+    ): CompletionStage[Item]
+  }
 }
