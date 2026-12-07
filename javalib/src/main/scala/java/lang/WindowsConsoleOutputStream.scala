@@ -14,7 +14,7 @@ import scala.scalanative.windows.{DWord, ErrorCodes, ErrorHandlingApi}
  *  that the output does not depend on the console code page. Closing the stream
  *  closes `underlying`, the stream that owns the handle.
  */
-private[lang] final class WindowsConsoleOutputStream(
+private[java] final class WindowsConsoleOutputStream(
     handle: Handle,
     underlying: OutputStream
 ) extends OutputStream {
@@ -111,7 +111,7 @@ private[lang] final class WindowsConsoleOutputStream(
   }
 }
 
-private[lang] object WindowsConsoleOutputStream {
+private[java] object WindowsConsoleOutputStream {
   private final val ChunkSize = 4096
   private val NoBytes = new Array[scala.Byte](0)
 

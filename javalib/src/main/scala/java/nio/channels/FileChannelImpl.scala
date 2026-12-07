@@ -11,6 +11,7 @@ import java.util.Objects
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
+import scala.scalanative.javalib.io.Terminal
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.libc.{LibcExt, stdio}
 import scala.scalanative.meta.LinktimeInfo.isWindows
@@ -668,7 +669,13 @@ private[java] final class FileChannelImpl(
 
       // readAll blocks until everything is read
       // but we are OK with less so we need to see what's available
-      val avail = if (file.isEmpty) availableNow() else count
+      val avail =
+        if (file.isDefined) count
+        else {
+          val n = availableNow()
+          // A console with a complete line pending returns it, LF included
+          if (n > 0 && GetFileType(fd.handle) == FILE_TYPE_CHAR) count else n
+        }
       if (avail > 0) {
         val readCount = readAll(offset, avail.min(count))
         if (readCount == 0) -1 else readCount
@@ -1271,21 +1278,38 @@ private[java] final class FileChannelImpl(
       val resByte = res.asInstanceOf[Ptr[scala.Byte]]
       val failed = ioctl.ioctl(fd.fd, ioctl.FIONREAD, resByte) == -1
       if (failed) 0 else Math.max(!res, 0)
-    } else if (file.isEmpty) { // pipe
-      val availableTotal = stackalloc[DWord]()
-      val failed = !NamedPipeApi.PeekNamedPipe(
-        pipe = fd.handle,
-        buffer = null,
-        bufferSize = 0.toUInt,
-        bytesRead = null,
-        totalBytesAvailable = availableTotal,
-        bytesLeftThisMessage = null
-      )
-      if (failed) 0
-      else Math.min((!availableTotal).toLong, Int.MaxValue).toInt
-    } else {
+    } else if (file.isDefined) {
       Math.clamp((sizeNow() - currentPosition()), 0, Int.MaxValue)
-    }
+    } else
+      GetFileType(fd.handle) match {
+        case FILE_TYPE_PIPE => pipeAvailable()
+        case FILE_TYPE_CHAR => Terminal.windowsConsoleAvailable(fd.handle)
+        case FILE_TYPE_DISK => inheritedFileAvailable()
+        case _              => 0
+      }
+
+  private def pipeAvailable(): Int = {
+    val availableTotal = stackalloc[DWord]()
+    val failed = !NamedPipeApi.PeekNamedPipe(
+      pipe = fd.handle,
+      buffer = null,
+      bufferSize = 0.toUInt,
+      bytesRead = null,
+      totalBytesAvailable = availableTotal,
+      bytesLeftThisMessage = null
+    )
+    if (failed) 0
+    else Math.min((!availableTotal).toLong, Int.MaxValue).toInt
+  }
+
+  // A file given by descriptor only, e.g. a redirected standard input
+  private def inheritedFileAvailable(): Int = {
+    val size = stackalloc[windows.LargeInteger]()
+    val position = stackalloc[LargeInteger]()
+    if (!GetFileSizeEx(fd.handle, size) ||
+        !FileApi.SetFilePointerEx(fd.handle, 0, position, FILE_CURRENT)) 0
+    else Math.clamp((!size).toLong - (!position).toLong, 0, Int.MaxValue)
+  }
 
   // FileInputStream.skip seeks only regular files, like JDK 25.
   private[java] def isRegularFile: Boolean =
