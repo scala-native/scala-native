@@ -205,6 +205,39 @@ class IOPollerEdgeTest {
     }
   }
 
+  /** A close wake puts `/dev/null` over the fd before the release, so the
+   *  kernel may have dropped the registration already, or (epoll, with the old
+   *  file still open elsewhere) keep it under the fd number. Neither may break
+   *  the release or reach the next file behind that number.
+   */
+  @Test def releaseAfterDevNullOverTheFd(): Unit = {
+    val (a, b) = nonBlockingPair()
+    val keep = dup(a) // the old file stays open: epoll keeps its registration
+    val (c, d) = nonBlockingPair()
+    try {
+      inVirtual(makePersistent(a))
+      replaceWithDevNull(a)
+      BuiltinIOPoller.release(a)
+      assertFalse(BuiltinIOPoller.isPersistent(a))
+      dup2(c, a) // a new file behind the same number
+      inVirtual {
+        writeByte(b) // the old file becomes readable
+        assertFalse(
+          "stale registration reached the new file",
+          parkOwned(a, IOPoller.Read, deadlineIn(50))
+        )
+        writeByte(d)
+        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+      }
+    } finally {
+      BuiltinIOPoller.release(a)
+      BuiltinIOPoller.release(c)
+      release(a, b)
+      release(keep, c)
+      close(d)
+    }
+  }
+
   @Test def rawParkOnPersistentEntrySeesCurrentReadiness(): Unit = {
     val (a, b) = nonBlockingPair()
     try
