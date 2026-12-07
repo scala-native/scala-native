@@ -84,6 +84,28 @@ object IOTestUtils {
 
   def close(fd: Int): Unit = if (!isWindows) unistd.close(fd)
 
+  /** `dup(fd)`: another reference to `fd`'s open file. */
+  def dup(fd: Int): Int = if (isWindows) posixOnly()
+  else {
+    val n = unistd.dup(fd)
+    if (n < 0) throw new RuntimeException(s"dup failed: ${LibcExt.strError()}")
+    n
+  }
+
+  /** `dup2(from, to)`: `to` now refers to `from`'s open file. */
+  def dup2(from: Int, to: Int): Unit = if (isWindows) posixOnly()
+  else if (unistd.dup2(from, to) != to)
+    throw new RuntimeException(s"dup2 failed: ${LibcExt.strError()}")
+
+  /** Puts read-only `/dev/null` over `fd`, as a close wake does. */
+  def replaceWithDevNull(fd: Int): Unit = if (isWindows) posixOnly()
+  else {
+    val n = fcntl.open(c"/dev/null", fcntl.O_RDONLY)
+    if (n < 0) throw new RuntimeException(s"open failed: ${LibcExt.strError()}")
+    try dup2(n, fd)
+    finally unistd.close(n)
+  }
+
   /** Shuts down both directions of a socket without closing it, so its peer
    *  sees a hang-up.
    */
