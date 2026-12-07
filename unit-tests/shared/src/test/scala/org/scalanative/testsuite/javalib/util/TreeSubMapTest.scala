@@ -462,6 +462,31 @@ class TreeSubMapTest {
     assertEquals(3, map.size())
   }
 
+  // Ordinary view selectors from JSR-166 CVS TreeSubMapTest.java r1.26.
+  private def map5(): NavigableMap[Item, String] =
+    ascendingBacking().subMap(item(1), true, item(7), false)
+
+  private def map0(): NavigableMap[Item, String] = {
+    val backing = new TreeMap[Item, String]()
+    assertTrue(backing.isEmpty())
+    backing.tailMap(item(1), true)
+  }
+
+  private def dmap5(): NavigableMap[Item, String] =
+    descendingBacking().descendingMap()
+
+  private def dmap0(): NavigableMap[Item, String] = {
+    val backing = new TreeMap[Item, String]()
+    assertTrue(backing.isEmpty())
+    backing
+  }
+
+  @Test def testClear(): Unit = {
+    val map = map5()
+    map.clear()
+    assertEquals(0, map.size())
+  }
+
   @Test def testKeySet(): Unit = {
     val map = ascendingBacking().subMap(item(1), true, item(7), false)
     val view = map.keySet()
@@ -601,6 +626,152 @@ class TreeSubMapTest {
     assertEquals(1, nested.size())
     assertEquals(3, sm.size())
     assertEquals(4, map.size())
+  }
+
+  @Test def testDescendingClear(): Unit = {
+    val map = dmap5()
+    map.clear()
+    assertEquals(0, map.size())
+  }
+
+  @Test def testEquals(): Unit = {
+    val map1 = map5()
+    val map2 = map5()
+    assertEquals(map1, map2)
+    assertEquals(map2, map1)
+    map1.clear()
+    assertFalse(map1.equals(map2))
+    assertFalse(map2.equals(map1))
+  }
+
+  @Test def testDescendingEquals(): Unit = {
+    val map1 = dmap5()
+    val map2 = dmap5()
+    assertEquals(map1, map2)
+    assertEquals(map2, map1)
+    map1.clear()
+    assertFalse(map1.equals(map2))
+    assertFalse(map2.equals(map1))
+  }
+
+  @Test def testContainsKey(): Unit = {
+    val map = map5()
+    assertTrue(map.containsKey(item(1)))
+    assertFalse(map.containsKey(item(0)))
+  }
+
+  @Test def testDescendingContainsKey(): Unit = {
+    val map = dmap5()
+    assertTrue(map.containsKey(item(-1)))
+    assertFalse(map.containsKey(item(0)))
+  }
+
+  @Test def testContainsValue(): Unit = {
+    val map = map5()
+    assertTrue(map.containsValue("A"))
+    assertFalse(map.containsValue("Z"))
+  }
+
+  @Test def testDescendingContainsValue(): Unit = {
+    val map = dmap5()
+    assertTrue(map.containsValue("A"))
+    assertFalse(map.containsValue("Z"))
+  }
+
+  @Test def testGet(): Unit = {
+    val map = map5()
+    assertEquals("A", map.get(item(1)))
+    val empty = map0()
+    assertNull(empty.get(item(1)))
+  }
+
+  @Test def testDescendingGet(): Unit = {
+    val map = dmap5()
+    assertEquals("A", map.get(item(-1)))
+    val empty = dmap0()
+    assertNull(empty.get(item(-1)))
+  }
+
+  @Test def testIsEmpty(): Unit = {
+    val empty = map0()
+    val map = map5()
+    assertTrue(empty.isEmpty())
+    assertFalse(map.isEmpty())
+  }
+
+  @Test def testDescendingIsEmpty(): Unit = {
+    val empty = dmap0()
+    val map = dmap5()
+    assertTrue(empty.isEmpty())
+    assertFalse(map.isEmpty())
+  }
+
+  @Test def testPutAll(): Unit = {
+    val empty = map0()
+    val map = map5()
+    empty.putAll(map)
+    assertEquals(5, empty.size())
+    assertTrue(empty.containsKey(item(1)))
+    assertTrue(empty.containsKey(item(2)))
+    assertTrue(empty.containsKey(item(3)))
+    assertTrue(empty.containsKey(item(4)))
+    assertTrue(empty.containsKey(item(5)))
+  }
+
+  @Test def testDescendingPutAll(): Unit = {
+    val empty = dmap0()
+    val map = dmap5()
+    empty.putAll(map)
+    assertEquals(5, empty.size())
+    assertTrue(empty.containsKey(item(-1)))
+    assertTrue(empty.containsKey(item(-2)))
+    assertTrue(empty.containsKey(item(-3)))
+    assertTrue(empty.containsKey(item(-4)))
+    assertTrue(empty.containsKey(item(-5)))
+  }
+
+  @Test def testRemove(): Unit = {
+    val map = map5()
+    map.remove(item(5))
+    assertEquals(4, map.size())
+    assertFalse(map.containsKey(item(5)))
+  }
+
+  @Test def testDescendingRemove(): Unit = {
+    val map = dmap5()
+    map.remove(item(-5))
+    assertEquals(4, map.size())
+    assertFalse(map.containsKey(item(-5)))
+  }
+
+  @Test def testSize(): Unit = {
+    val map = map5()
+    val empty = map0()
+    assertEquals(0, empty.size())
+    assertEquals(5, map.size())
+  }
+
+  @Test def testDescendingSize(): Unit = {
+    val map = dmap5()
+    val empty = dmap0()
+    assertEquals(0, empty.size())
+    assertEquals(5, map.size())
+  }
+
+  @Test def testToString(): Unit = {
+    val map = map5()
+    val s = map.toString()
+    for (i <- 1 to 5) {
+      assertTrue(s.contains(i.toString))
+    }
+  }
+
+  @Test def testDescendingToString(): Unit = {
+    val map = dmap5()
+    val s = map.toString()
+    for (i <- 1 to 5) {
+      assertTrue(s.contains(i.toString))
+    }
   }
 
   private def checkHeadMapContents(
