@@ -159,7 +159,6 @@ class ProcessTest {
   }
 
   @Test def nonExistentCommand(): Unit = {
-    assumeFalse("Not tested in Windows", isWindows)
     assertCannotRun(new ProcessBuilder("sn-4705-no-such-command"), 2)
     withScriptDir { dir =>
       assertCannotRun(
@@ -170,18 +169,31 @@ class ProcessTest {
   }
 
   @Test def directoryAsCommand(): Unit = {
-    assumeFalse("Not tested in Windows", isWindows)
     withScriptDir { dir =>
-      assertCannotRun(new ProcessBuilder(dir.getAbsolutePath()), 13)
+      val errnum = if (isWindows) 5 else 13 // ERROR_ACCESS_DENIED, EACCES
+      assertCannotRun(new ProcessBuilder(dir.getAbsolutePath()), errnum)
     }
   }
 
   @Test def nonExecutableFile(): Unit = {
-    assumeFalse("Not tested in Windows", isWindows)
     assumeNotRoot()
     withScriptDir { dir =>
       val script = writeScript(dir, "not-executable", "x", executable = false)
-      assertCannotRun(new ProcessBuilder(script.getAbsolutePath()), 13)
+      val errnum = if (isWindows) 193 else 13 // ERROR_BAD_EXE_FORMAT, EACCES
+      assertCannotRun(new ProcessBuilder(script.getAbsolutePath()), errnum)
+    }
+  }
+
+  @Test def redirectInputFromMissingFile(): Unit = {
+    assumeTrue("Not tested on Unix", isWindows)
+    withScriptDir { dir =>
+      val missing = new File(dir, "missing")
+      val pb =
+        new ProcessBuilder("cmd.exe", "/c", "exit 0").redirectInput(missing)
+      val msg = assertThrows(classOf[IOException], pb.start()).getMessage
+      assertTrue(msg, msg.startsWith("Cannot run program \"cmd.exe\": "))
+      assertTrue(msg, msg.contains(missing.getPath()))
+      assertFalse("redirect created the file", missing.exists())
     }
   }
 
