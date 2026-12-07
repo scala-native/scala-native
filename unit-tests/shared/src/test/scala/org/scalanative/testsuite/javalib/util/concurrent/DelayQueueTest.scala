@@ -452,27 +452,14 @@ class DelayQueueTest extends JSR166Test {
     }
   }
 
-  /* SN:
-   *   On JDKs < 21, DelayQueue remove(), no arguments, executes
-   *   AbstractQueue#remove(), which unconditionally removes the head,
-   *   if any, expired or not. The is the behavior the the original
-   *   JSR-166 test was constructed to test.
+  /* This fixture contains only expired PDelay values. It covers removal order
+   * and the empty-queue exception; DelayQueueTestOnJDK21 also covers
+   * remove() when only unexpired elements remain.
    *
-   *   JDK 21 introduced a DelayQueue#remove(), which will only remove
-   *   an _expired_ head, if any, else throw.
-   *
-   *   The PDelay class in this file is the JSR-166 original which
-   *   sets all elements to be expired.
-   *
-   *   That means that this test will/should pass when run on any
-   *   JDK version 8 or greater (exercised to JDK 26) but will silently
-   *   exercise different methods with different behaviors.
-   *   A false positive for JDK >= 21.
-   *
-   *   Data in the wild will probably not be always expired.
-   *
-   *   DelayQueueTestOnJDK21 contains two tests to exercise cases which
-   *   would fail on JDK 8 but should succeed in JDK 21 and higher.
+   * On JDK 8 the inherited AbstractQueue.remove() uses the expiry-aware
+   * DelayQueue.poll(). The explicit JDK 21 override describes the same
+   * behavior. Unlike remove(), remove(Object) can remove an unexpired
+   * element.
    */
   /* remove removes next element, or throws NSEE if empty */
   @Test def testRemove(): Unit = {

@@ -8,7 +8,7 @@
  * revision Unknown, dated: Unknown
  *
  * This file contains original 'post JSR-166' tests for the
- * 'DelayQueue#remove()' overload introduced in JDK 21.
+ * no-argument DelayQueue#remove() behavior documented by the JDK 21 override.
  */
 
 /*
