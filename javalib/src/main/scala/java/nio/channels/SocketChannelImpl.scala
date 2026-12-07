@@ -9,6 +9,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
+import scala.scalanative.runtime.io.IOWait
 
 /* A TCP socket channel over the net core (scala.scalanative.nio.net).
  *
@@ -131,7 +132,16 @@ private[channels] final class SocketChannelImpl private (
   private def onConnected(): Unit = locked(stateLock) {
     localAddr = Net.localAddress(nfd)
     state = Connected
+    useBlockingModeIfPlatform()
   }
+
+  /* A blocking channel connected or accepted by a platform thread is likely
+   * used by one: its fd goes to blocking mode (see NetFd). The first virtual
+   * thread to wait on it switches it back for good.
+   */
+  private[channels] def useBlockingModeIfPlatform(): Unit =
+    if (isBlocking() && IOWait.currentPoller() == null)
+      nfd.enterBlockingMode()
 
   /* A connect that fails with an IOException closes the channel. An async
    * close or interrupt has closed it already.
@@ -262,8 +272,9 @@ private[channels] final class SocketChannelImpl private (
 
   protected def implCloseSelectableChannel(): Unit = nfd.close()
 
-  // Every mode works on the non-blocking fd; nothing to change.
-  protected def implConfigureBlocking(block: Boolean): Unit = ()
+  // Both modes work on a non-blocking fd; only blocking mode must end.
+  protected def implConfigureBlocking(block: Boolean): Unit =
+    if (!block) nfd.leaveBlockingMode()
 
   override def toString(): String = {
     val sb = new java.lang.StringBuilder(classOf[SocketChannel].getName())
@@ -306,8 +317,11 @@ private[channels] object SocketChannelImpl {
       fd: Int,
       ipv6: Boolean,
       remote: InetSocketAddress
-  ): SocketChannelImpl =
-    new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
+  ): SocketChannelImpl = {
+    val ch = new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
+    ch.useBlockingModeIfPlatform()
+    ch
+  }
 
   def checkBounds(bufs: Array[ByteBuffer], offset: Int, length: Int): Unit =
     Objects.checkFromIndexSize(offset, length, bufs.length)
