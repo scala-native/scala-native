@@ -41,8 +41,8 @@ object ForkJoinTaskTest {
   abstract class BinaryAsyncAction protected () extends ForkJoinTask[Void] {
     private var atomicControlState = new AtomicInteger(0)
     def controlState = atomicControlState.get()
-    private var parent: BinaryAsyncAction = _
-    private var sibling: BinaryAsyncAction = _
+    @volatile private var parent: BinaryAsyncAction = _
+    @volatile private var sibling: BinaryAsyncAction = _
     override final def getRawResult(): Void = null
     override protected final def setRawResult(mustBeNull: Void): Unit = {}
     final def linkSubtasks(
