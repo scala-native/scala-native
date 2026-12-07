@@ -134,6 +134,18 @@ class VectorTest {
       tVector.get(51) eq prev
     )
     assertEquals("Wrong size after add", 102, tVector.size)
+
+    // JSR-166 VectorTest.java (CVS r1.13), testAddIndex.
+    val list: List[Item] = populatedList(3)
+    list.add(0, minusOne)
+    mustEqual(4, list.size())
+    mustEqual(minusOne, list.get(0))
+    mustEqual(0, list.get(1))
+    val minusTwo = itemFor(-2)
+    list.add(2, minusTwo)
+    mustEqual(5, list.size())
+    mustEqual(minusTwo, list.get(2))
+    mustEqual(2, list.get(4))
   }
 
   /** @tests
@@ -213,6 +225,14 @@ class VectorTest {
    *    java.Vector#addAll(java.Collection)
    */
   @Test def test_addAllLjava_util_Collection(): Unit = {
+    // JSR-166 VectorTest.java (CVS r1.13), testAddAll.
+    val list: List[Item] = populatedList(3)
+    val items = Arrays.asList(itemFor(3), itemFor(4), itemFor(5))
+    assertTrue(list.addAll(items))
+    mustEqual(6, list.size())
+    assertTrue(list.addAll(items))
+    mustEqual(9, list.size())
+
     // Test for method boolean java.Vector.addAll(java.Collection)
     val v = new Vector[AnyRef]
     var l = new LinkedList[AnyRef]
@@ -369,6 +389,9 @@ class VectorTest {
    *    java.Vector#containsAll(java.Collection)
    */
   @Test def test_containsAllLjava_util_Collection(): Unit = {
+    // JSR-166 VectorTest.java (CVS r1.13), testContainsAll.
+    assertTrue(tVector.containsAll(java.util.Collections.emptyList[AnyRef]()))
+
     // Test for method boolean
     // java.Vector.containsAll(java.Collection)
     var s = new HashSet[AnyRef]
