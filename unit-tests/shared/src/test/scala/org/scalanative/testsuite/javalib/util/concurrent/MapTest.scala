@@ -7,7 +7,9 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
-import java.util.concurrent.{CompletableFuture, ThreadLocalRandom}
+import java.util.concurrent.{
+  CompletableFuture, ConcurrentHashMap, ThreadLocalRandom
+}
 import java.util.function.BiFunction
 import java.util.{ArrayList, Hashtable, Map}
 
@@ -307,6 +309,18 @@ abstract class MapTest extends JSR166Test {
       sum += values.next().asInstanceOf[Integer].intValue()
     }
     mustEqual(expectedSum.get(), sum)
+  }
+}
+
+// JSR-166 CVS: ConcurrentHashMapTest.java r1.66 delegates to MapTest.
+class ConcurrentHashMap_MapTest extends MapTest {
+  val impl: MapImplementation = new MapImplementation {
+    def klazz(): Class[_] = classOf[ConcurrentHashMap[_, _]]
+    def emptyMap(): Map[_, _] = new ConcurrentHashMap[AnyRef, AnyRef]()
+    def isConcurrent() = true
+    def permitsNullKeys() = false
+    def permitsNullValues() = false
+    def supportsSetValue() = true
   }
 }
 
