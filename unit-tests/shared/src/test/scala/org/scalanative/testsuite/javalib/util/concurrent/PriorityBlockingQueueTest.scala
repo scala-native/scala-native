@@ -121,11 +121,9 @@ class PriorityBlockingQueueTest extends JSR166Test {
   }
 
   @Test def testConstructor6(): Unit = {
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE) { ints(i) = i }
-    val q =
-      new PriorityBlockingQueue[Integer](Arrays.asList(ints: _*))
-    for (i <- 0 until SIZE) { assertEquals(ints(i), q.poll) }
+    val items = defaultItems
+    val q = new PriorityBlockingQueue[Item](Arrays.asList(items: _*))
+    for (i <- 0 until SIZE) { mustEqual(items(i), q.poll()) }
   }
 
   @Test def testEmptyCollectionConstructor(): Unit = {
@@ -152,12 +150,11 @@ class PriorityBlockingQueueTest extends JSR166Test {
   @Test def testConstructor7(): Unit = {
     val cmp: PriorityBlockingQueueTest.MyReverseComparator =
       new PriorityBlockingQueueTest.MyReverseComparator
-    val q = new PriorityBlockingQueue[Integer](SIZE, cmp)
-    assertEquals(cmp, q.comparator)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE) { ints(i) = Integer.valueOf(i) }
-    q.addAll(Arrays.asList(ints: _*))
-    for (i <- SIZE - 1 to 0 by -1) { assertEquals(ints(i), q.poll) }
+    val q = new PriorityBlockingQueue[Item](SIZE, cmp)
+    mustEqual(cmp, q.comparator())
+    val items = defaultItems
+    val _ = q.addAll(Arrays.asList(items: _*))
+    for (i <- SIZE - 1 to 0 by -1) { mustEqual(items(i), q.poll()) }
   }
 
   @Test def testCopyConstructorReadsSourceComparatorOnce(): Unit = {
