@@ -31,7 +31,7 @@ jobs:
       - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
-        run: &ghcr-login echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Publish image
         env:
           PUBLISH_IMAGE: true
@@ -70,7 +70,7 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        run: *ghcr-login
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Prepare native config
         shell: bash
