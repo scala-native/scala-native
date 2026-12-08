@@ -27,7 +27,7 @@ abstract class BlockingQueueTest extends JSR166Test {
   /** Returns an element suitable for insertion in the collection. Override for
    *  collections with unusual element types.
    */
-  protected def makeElement(i: Int): AnyRef = Integer.valueOf(i)
+  protected def makeElement(i: Int): AnyRef = itemFor(i)
 
   /** offer(null) throws NullPointerException
    */
