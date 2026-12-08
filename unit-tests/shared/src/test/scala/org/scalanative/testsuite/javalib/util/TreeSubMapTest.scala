@@ -7,7 +7,7 @@
 // Ported from JSR-166 TreeSubMapTest.java, CVS revision 1.26.
 package org.scalanative.testsuite.javalib.util
 
-import java.util.{NavigableMap, TreeMap}
+import java.util.{ArrayList, Arrays, NavigableMap, TreeMap}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -546,6 +546,38 @@ class TreeSubMapTest {
     assertTrue(view.contains("C"))
     assertTrue(view.contains("D"))
     assertTrue(view.contains("E"))
+  }
+
+  @Test def testDescendingAscendingKeySetToArray(): Unit = {
+    val view = dmap5().keySet()
+    val array = view.toArray(new Array[Item](0))
+    assertTrue(view.containsAll(Arrays.asList(array: _*)))
+    assertEquals(5, array.length)
+    assertEquals(Set(-1, -2, -3, -4, -5), array.iterator.map(_.intValue).toSet)
+    array(0) = item(-10)
+    assertFalse(view.containsAll(Arrays.asList(array: _*)))
+  }
+
+  @Test def testDescendingDescendingKeySetToArray(): Unit = {
+    val view = dmap5().descendingKeySet()
+    val array = view.toArray(new Array[Item](0))
+    assertEquals(5, array.length)
+    assertTrue(view.containsAll(Arrays.asList(array: _*)))
+    assertEquals(Set(-1, -2, -3, -4, -5), array.iterator.map(_.intValue).toSet)
+    array(0) = item(-10)
+    assertFalse(view.containsAll(Arrays.asList(array: _*)))
+  }
+
+  @Test def testDescendingValuesToArray(): Unit = {
+    val values = dmap5().values()
+    val array = values.toArray(new Array[String](0))
+    val copy = new ArrayList[String](Arrays.asList(array: _*))
+    assertEquals(5, array.length)
+    assertTrue(copy.contains("A"))
+    assertTrue(copy.contains("B"))
+    assertTrue(copy.contains("C"))
+    assertTrue(copy.contains("D"))
+    assertTrue(copy.contains("E"))
   }
 
   @Test def testDescendingEntrySet(): Unit = {
