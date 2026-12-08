@@ -1193,13 +1193,24 @@ class Collection8Test extends JSR166Test {
         assertSame(x.getClass(), clone.getClass())
         clone.asInstanceOf[ju.Collection[AnyRef]]
       case x: ju.ArrayList[_] =>
-        x.clone().asInstanceOf[ju.Collection[AnyRef]]
+        checkedClone(c, x.clone())
+      case x: ju.LinkedList[_] =>
+        checkedClone(c, x.clone())
       case x: ju.Vector[_] =>
-        x.clone().asInstanceOf[ju.Collection[AnyRef]]
+        checkedClone(c, x.clone)
       case x: juc.CopyOnWriteArrayList[_] =>
-        x.clone().asInstanceOf[ju.Collection[AnyRef]]
+        checkedClone(c, x.clone())
       case _ => null
     }
+
+  private def checkedClone(
+      original: ju.Collection[AnyRef],
+      copy: AnyRef
+  ): ju.Collection[AnyRef] = {
+    assertNotSame(original, copy)
+    assertSame(original.getClass(), copy.getClass())
+    copy.asInstanceOf[ju.Collection[AnyRef]]
+  }
 
   private def adderRemover(c: ju.Collection[AnyRef], e: AnyRef): Runnable =
     chooseOne[Runnable](
