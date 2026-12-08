@@ -76,6 +76,35 @@ class SplittableRandomJSR166Test {
     assertThrows(iae, sr.nextInt(Int.MaxValue, Int.MinValue))
   }
 
+  /** nextInt(least, bound) returns least <= value < bound; repeated calls
+   *  produce at least two distinct results.
+   */
+  @Test def testNextIntBounded2(): Unit = {
+    val sr = new SplittableRandom()
+    val maxIntBound = 1 << 26
+    val maxCalls = 10000
+    var least = -15485863
+    while (least < maxIntBound) {
+      var bound = least + 2
+      while (bound > least && bound < maxIntBound) {
+        val first = sr.nextInt(least, bound)
+        assertTrue(least <= first && first < bound)
+        var i = 0
+        var next = 0
+        while (i < maxCalls && {
+              next = sr.nextInt(least, bound)
+              next == first
+            }) {
+          assertTrue(least <= next && next < bound)
+          i += 1
+        }
+        assertTrue(i < maxCalls)
+        bound += 49979687
+      }
+      least += 524959
+    }
+  }
+
   /** nextLong(non-positive) throws IllegalArgumentException. */
   @Test def testNextLongBoundNonPositive(): Unit = {
     val sr = new SplittableRandom()
@@ -92,6 +121,36 @@ class SplittableRandomJSR166Test {
     assertThrows(iae, sr.nextLong(17L, 2L))
     assertThrows(iae, sr.nextLong(-42L, -42L))
     assertThrows(iae, sr.nextLong(Long.MaxValue, Long.MinValue))
+  }
+
+  /** nextLong(bound) returns 0 <= value < bound; repeated calls produce at
+   *  least two distinct results when bound > 1.
+   */
+  @Test def testNextLongBounded(): Unit = {
+    val sr = new SplittableRandom()
+    val maxLongBound = 1L << 40
+    val maxCalls = 10000
+    var singletonChecks = 0
+    while (singletonChecks < 2) {
+      assertEquals(0L, sr.nextLong(1L))
+      singletonChecks += 1
+    }
+    var bound = 2L
+    while (bound < maxLongBound) {
+      val first = sr.nextLong(bound)
+      assertTrue(0L <= first && first < bound)
+      var i = 0
+      var next = 0L
+      while (i < maxCalls && {
+            next = sr.nextLong(bound)
+            next == first
+          }) {
+        assertTrue(0L <= next && next < bound)
+        i += 1
+      }
+      assertTrue(i < maxCalls)
+      bound += 15485863L
+    }
   }
 
   /** nextLong(least, bound) returns least <= value < bound; repeated calls
