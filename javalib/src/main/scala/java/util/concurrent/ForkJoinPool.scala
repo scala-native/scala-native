@@ -35,7 +35,7 @@ import ForkJoinPool._
 class ForkJoinPool private (
     factory: ForkJoinPool.ForkJoinWorkerThreadFactory,
     val ueh: UncaughtExceptionHandler,
-    saturate: Predicate[ForkJoinPool],
+    saturate: Predicate[_ >: ForkJoinPool],
     keepAlive: Long,
     workerNamePrefix: String,
     bounds: Long,
@@ -1062,7 +1062,7 @@ class ForkJoinPool private (
       corePoolSize: Int,
       maximumPoolSize: Int,
       minimumRunnable: Int,
-      saturate: Predicate[ForkJoinPool],
+      saturate: Predicate[_ >: ForkJoinPool],
       keepAliveTime: Long,
       unit: TimeUnit
   ) = {
