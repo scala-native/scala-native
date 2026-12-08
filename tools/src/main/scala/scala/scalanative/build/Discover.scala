@@ -24,7 +24,7 @@ object Discover {
       .getOrElse(build.Mode.default)
 
   def optimize(): Boolean =
-    getenv("SCALANATIVE_OPTIMIZE").forall(_.toBoolean)
+    getenv("SCALANATIVE_OPTIMIZE").forall(BooleanOption.parse)
 
   /** LTO variant used for release mode from SCALANATIVE_LTO env var or default.
    */

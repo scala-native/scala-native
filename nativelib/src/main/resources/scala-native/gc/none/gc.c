@@ -17,6 +17,7 @@
 #include "shared/ScalaNativeGC.h"
 #include "externalThreadGC.h"
 #include "shared/Log.h"
+#include "shared/AllocationCounter.h"
 #include <assert.h>
 #include <stdatomic.h>
 
@@ -51,10 +52,12 @@ static size_t DO_PREALLOC = 0L; // No Preallocation.
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
 static atomic_size_t TOTAL_ALLOCATED = 0L;
 #define COUNT_ALLOCATED(size)                                                  \
-    atomic_fetch_add_explicit(&TOTAL_ALLOCATED, size, memory_order_relaxed)
+    (atomic_fetch_add_explicit(&TOTAL_ALLOCATED, size, memory_order_relaxed),  \
+     AllocationCounter_add(size))
 #else
 static size_t TOTAL_ALLOCATED = 0L;
-#define COUNT_ALLOCATED(size) (TOTAL_ALLOCATED += (size))
+#define COUNT_ALLOCATED(size)                                                  \
+    (TOTAL_ALLOCATED += (size), AllocationCounter_add(size))
 #endif
 #ifndef GC_ASAN
 static atomic_size_t TOTAL_MAPPED = 0L; // Memory of the chunks mapped so far
@@ -127,9 +130,15 @@ size_t scalanative_GC_get_free_heapsize() {
 // The heap grows by mapping new chunks for as long as the system allows it
 size_t scalanative_GC_get_heap_limit() { return SIZE_MAX; }
 
-size_t scalanative_GC_stats_collection_total() { return -1L; }
+// Nothing is ever collected
+size_t scalanative_GC_stats_collection_total() { return 0; }
 
-size_t scalanative_GC_stats_collection_duration_total() { return -1L; }
+size_t scalanative_GC_stats_collection_duration_total() { return 0; }
+
+// Nothing is freed, so the heap's usage is the total allocated
+uint64_t scalanative_GC_get_total_allocated_bytes() {
+    return GC_METRICS_ENABLED ? TOTAL_ALLOCATED : 0;
+}
 
 void Prealloc_Or_Default() {
 
@@ -199,10 +208,11 @@ void scalanative_GC_init() {
     if (!initEmergencyBlock() || !allocateChunk())
         exitWithOutOfMemory();
     externalRegistered = true;
+    AllocationCounter_init();
 }
 
 void *scalanative_GC_alloc(Rtti *info, size_t size) {
-    size = size + (8 - size % 8);
+    size = (size + 7) & ~(size_t)7;
 #ifndef GC_ASAN
     if (current + size < end) {
         Object *alloc = (Object *)current;
@@ -253,14 +263,17 @@ HANDLE scalanative_GC_CreateThread(LPSECURITY_ATTRIBUTES threadAttributes,
                                    SIZE_T stackSize, ThreadStartRoutine routine,
                                    RoutineArgs args, DWORD creationFlags,
                                    DWORD *threadId) {
-    return CreateThread(threadAttributes, stackSize, routine, args,
-                        creationFlags, threadId);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)CreateThread, threadAttributes,
+        stackSize, routine, args, creationFlags, threadId);
 }
 #else
 int scalanative_GC_pthread_create(pthread_t *thread, pthread_attr_t *attr,
                                   ThreadStartRoutine routine,
                                   RoutineArgs args) {
-    return pthread_create(thread, attr, routine, args);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)pthread_create, thread, attr, routine,
+        args);
 }
 #endif
 
@@ -273,6 +286,7 @@ bool scalanative_externalGC_isRegistered(void) {
 }
 bool scalanative_externalGC_register(void) {
     externalRegistered = true;
+    AllocationCounter_register();
     executionState = GC_MutatorThreadState_Unmanaged;
     return true;
 }
@@ -290,6 +304,7 @@ bool scalanative_externalGC_restoreContext(void *context) {
 void scalanative_externalGC_unregister(void) {
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     externalRegistered = false;
+    AllocationCounter_unregister();
 #endif
 }
 void scalanative_externalGC_returnToHost(void) {}

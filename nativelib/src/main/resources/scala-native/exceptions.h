@@ -19,6 +19,16 @@
 extern "C" {
 #endif
 
+/* The runtime defines SCALANATIVE_EXCEPTIONS_EXPORT to export these functions
+ * from shared libraries; host code sees plain declarations. */
+#if !defined(SCALANATIVE_EXCEPTIONS_EXPORT)
+#define SCALANATIVE_EXCEPTIONS_API
+#elif defined(_WIN32)
+#define SCALANATIVE_EXCEPTIONS_API __declspec(dllexport)
+#else
+#define SCALANATIVE_EXCEPTIONS_API __attribute__((visibility("default")))
+#endif
+
 /* Returns the Scala exception (a java.lang.Throwable) being handled on the
  * current thread by a host catch block, or NULL. The pointer is opaque and
  * stays valid until the catch block ends: keep its description, not the
@@ -28,14 +38,15 @@ extern "C" {
  * exception the host handles: it returns the Scala exception most recently
  * thrown into the host on this thread that is not released yet, also before
  * the catch block is entered or within a nested catch of a C++ exception. */
-void *scalanative_current_exception(void);
+SCALANATIVE_EXCEPTIONS_API void *scalanative_current_exception(void);
 
 /* Describes a Scala exception as its toString(), followed by its stack trace
  * when withStackTrace is nonzero. Returns a NUL-terminated UTF-8 string
  * allocated with malloc, to be released with free, or NULL if exception is
  * NULL or the description failed. Can be called from any thread, it enters
  * managed execution when needed. */
-char *scalanative_exception_describe(void *exception, int withStackTrace);
+SCALANATIVE_EXCEPTIONS_API char *
+scalanative_exception_describe(void *exception, int withStackTrace);
 
 #ifdef __cplusplus
 }

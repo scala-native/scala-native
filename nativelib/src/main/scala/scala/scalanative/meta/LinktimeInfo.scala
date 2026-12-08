@@ -86,6 +86,10 @@ object LinktimeInfo {
   )
   def isWeakReferenceSupported: Boolean = resolved
 
+  /** See `GarbageCollectorConfig.metricsEnabled`. */
+  @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.isGCMetricsEnabled")
+  def isGCMetricsEnabled: Boolean = resolved
+
   /** `Continuations.multi` */
   @resolvedAtLinktime()
   def isMultiShotContinuationsSupported: Boolean =

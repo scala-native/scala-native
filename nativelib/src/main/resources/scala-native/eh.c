@@ -8,6 +8,7 @@
 #include "unwind.h"
 #include "externalThreads.h"
 #include "externalThreadGC.h"
+#define SCALANATIVE_EXCEPTIONS_EXPORT
 #include "exceptions.h"
 #include <stddef.h>
 #include <stdatomic.h>
@@ -76,9 +77,8 @@ static void unlinkHostException(HostException *exception) {
     }
 }
 
-// Part of the public API (exceptions.h), visible from shared libraries
-__attribute__((visibility("default"))) void *
-scalanative_current_exception(void) {
+// Part of the public API (exceptions.h), exported by its declaration
+void *scalanative_current_exception(void) {
     return hostExceptions != NULL ? hostExceptions->wrapper.obj : NULL;
 }
 

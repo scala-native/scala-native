@@ -17,6 +17,7 @@
 #endif
 #include "shared/Time.h"
 #include "shared/jmx.h"
+#include "shared/MemoryPools.h"
 
 /*
 If in OSX, sem_open cannot create a semaphore whose name is longer than
@@ -181,6 +182,7 @@ void Phase_SweepDone(Heap *heap, Stats *stats) {
         BlockAllocator_ReserveBlocks(&blockAllocator);
         Heap_RefillEmergencyBlock(heap);
         BlockAllocator_FinishCoalescing(&blockAllocator);
+        MemoryPools_afterCollection();
         Phase_Set(heap, gc_idle);
 
         Stats_RecordTime(stats, end_ns);

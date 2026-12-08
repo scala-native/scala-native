@@ -5,6 +5,7 @@
 #include "Block.h"
 #include "immix_commix/metadata/ObjectMeta.h"
 #include "Allocator.h"
+#include "immix_commix/MemoryPools.h"
 
 INLINE void Block_recycleUnmarkedBlock(Allocator *allocator,
                                        BlockMeta *blockMeta,
@@ -38,6 +39,7 @@ void Block_Recycle(Allocator *allocator, BlockMeta *blockMeta,
         int lineIndex = 0;
         LineMeta *lineMeta = lineMetas;
         word_t *lineStart = blockStart;
+        uint32_t freeLines = 0;
         ObjectMeta *bytemapCursor = Bytemap_Get(bytemap, lineStart);
 
         FreeLineMeta *lastRecyclable = NULL;
@@ -88,9 +90,12 @@ void Block_Recycle(Allocator *allocator, BlockMeta *blockMeta,
                     bytemapCursor = Bytemap_NextLine(bytemapCursor);
                 }
                 lastRecyclable->size = size;
-                Block_recycledFreeLines += size;
+                freeLines += size;
             }
         }
+        Block_recycledFreeLines += freeLines;
+        MemoryPools_countLive(&MemoryPools_liveSmallLines,
+                              LINE_COUNT - freeLines);
         // If there is no recyclable line, the block is unavailable
         if (lastRecyclable != NULL) {
             lastRecyclable->next = LAST_HOLE;

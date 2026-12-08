@@ -31,6 +31,13 @@ trait NativeThread {
   @volatile private[runtime] var osThreadId: scala.Long = 0L
 
   private[runtime] var isFillingStackTrace: scala.Boolean = false
+
+  /** GC handle of this thread while it runs, else 0. */
+  @volatile private var _gcThreadHandle: scala.Long = 0L
+  def gcThreadHandle: scala.Long = _gcThreadHandle
+  private[runtime] def bindGCThreadHandle(): Unit =
+    _gcThreadHandle = castRawPtrToLong(GC.getCurrentThreadHandle())
+  private[runtime] def unbindGCThreadHandle(): Unit = _gcThreadHandle = 0L
   private[runtime] var carrierCompensationSuppressed: scala.Boolean = false
 
   /** Disable compensation on the caller while runtime locks are held. This
@@ -82,6 +89,7 @@ trait NativeThread {
     TLS.assignCurrentThread(thread, this)
     osThreadId = TLS.currentOSThreadId()
     state = State.Running
+    bindGCThreadHandle()
   } else if (isMultithreadingEnabled) {
     if (!isExternalThread) Registry.add(this)
   }
@@ -229,6 +237,7 @@ object NativeThread {
     TLS.assignCurrentThread(nativeThread.thread, nativeThread)
     nativeThread.osThreadId = TLS.currentOSThreadId()
     nativeThread.state = State.Running
+    nativeThread.bindGCThreadHandle()
     if (isMultithreadingEnabled) Registry.add(nativeThread)
   }
 
@@ -249,6 +258,7 @@ object NativeThread {
   def releaseExternalThread(nativeThread: NativeThread): Int =
     try {
       val thread = nativeThread.thread
+      nativeThread.unbindGCThreadHandle()
       thread.synchronized {
         nativeThread.onTermination()
         nativeThread.state = State.Terminated
@@ -286,6 +296,9 @@ object NativeThread {
      */
     def getById(id: Long): Option[NativeThread] =
       Option(_aliveThreads.get(id))
+
+    /** Like [[getById]], without allocating an Option */
+    def getByIdOrNull(id: Long): NativeThread = _aliveThreads.get(id)
 
     def aliveThreadsCount: Int = {
       _aliveThreads.size
@@ -325,6 +338,7 @@ object NativeThread {
       isMainThread = false
     )
     StackOverflowGuards.setup(isMainThread = false)
+    nativeThread.bindGCThreadHandle()
 
     nativeThread.state = State.Running
     atomic_thread_fence(memory_order_seq_cst)
@@ -344,6 +358,7 @@ object NativeThread {
           executeUncaughtExceptionHandler(handler, thread, ex)
     } finally {
       TLS.currentThreadInfo().isInitialized = false
+      nativeThread.unbindGCThreadHandle()
       thread.synchronized {
         try nativeThread.onTermination()
         catch { case ex: jl.Throwable => () }

@@ -22,6 +22,7 @@
 //   LOG_FILE                  GC_LOG_FILE                   char[], optional
 //   STATS_FILE                GC_STATS_FILE                 char[], optional
 //   STATS_ENABLED             (none)                        0 or 1
+//   METRICS_ENABLED           (none)                        0 or 1
 //
 // Optional settings are not defined unless set in the build, their default is
 // computed when the program starts.
@@ -48,6 +49,13 @@
     "SCALANATIVE_GC_CONFIG_FREE_RATIO has to be defined by the Scala Native build tools"
 #endif
 #endif
+
+#ifndef SCALANATIVE_GC_CONFIG_METRICS_ENABLED
+#error                                                                         \
+    "SCALANATIVE_GC_CONFIG_METRICS_ENABLED has to be defined by the Scala Native build tools"
+#endif
+// Allocated bytes and memory pools
+#define GC_METRICS_ENABLED (SCALANATIVE_GC_CONFIG_METRICS_ENABLED != 0)
 
 #if defined(SCALANATIVE_GC_NONE) &&                                            \
     defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                             \

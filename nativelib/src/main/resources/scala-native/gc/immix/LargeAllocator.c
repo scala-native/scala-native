@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "LargeAllocator.h"
+#include "immix_commix/MemoryPools.h"
 #include "immix_commix/utils/MathUtils.h"
 #include "immix_commix/Object.h"
 #include "immix/State.h"
@@ -210,6 +211,7 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
     ObjectMeta *firstObjectMeta = Bytemap_Get(heap.bytemap, blockStart);
 
     word_t *blockEnd = blockStart + WORDS_IN_BLOCK * superblockSize;
+    size_t freed = 0;
 
     assert(!ObjectMeta_IsFree(firstObjectMeta));
     BlockMeta *lastBlock = blockMeta + superblockSize - 1;
@@ -217,6 +219,7 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
         // release free superblock starting from the first object
         BlockAllocator_AddFreeBlocks(&blockAllocator, blockMeta,
                                      superblockSize - 1);
+        freed += (size_t)(superblockSize - 1) * BLOCK_TOTAL_SIZE;
 
         BlockMeta_SetFlag(lastBlock, block_superblock_start);
         BlockMeta_SetSuperblockSize(lastBlock, 1);
@@ -245,6 +248,7 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
                 LargeAllocator_AddChunk(allocator, (Chunk *)chunkStart,
                                         currentSize);
                 LargeAllocator_sweptFreeBytes += currentSize;
+                freed += currentSize;
                 chunkStart = NULL;
             }
         }
@@ -257,11 +261,15 @@ void LargeAllocator_Sweep(LargeAllocator *allocator, BlockMeta *blockMeta,
         // free chunk covers the entire last block, released it to the block
         // allocator
         BlockAllocator_AddFreeBlocks(&blockAllocator, lastBlock, 1);
+        freed += BLOCK_TOTAL_SIZE;
     } else if (chunkStart != NULL) {
         size_t currentSize = (current - chunkStart) * WORD_SIZE;
         LargeAllocator_AddChunk(allocator, (Chunk *)chunkStart, currentSize);
         LargeAllocator_sweptFreeBytes += currentSize;
+        freed += currentSize;
     }
+    MemoryPools_countLive(&MemoryPools_liveLargeBytes,
+                          (size_t)superblockSize * BLOCK_TOTAL_SIZE - freed);
 }
 
 word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
@@ -289,6 +297,8 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         if (object != NULL) {
             assert(Heap_IsWordInHeap(heap, object));
             largeAllocator->blocksTaken++;
+            Allocator_addAllocatedBytes(&currentMutatorThread->allocator, size);
+            MemoryPools_countLive(&MemoryPools_largeAllocatedBytes, size);
             return object;
         }
         // Asking counts as allocating, as in Allocator_allocSlow.
