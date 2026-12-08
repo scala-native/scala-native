@@ -27,12 +27,19 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
   private val writeLock = new Object
 
   private val pw: PrintWriter = new Console.ConsoleWriter(
-    new OutputStreamWriter(
-      WindowsConsoleOutputStream.forDescriptor(FileDescriptor.out, outCs),
-      outCs
-    ),
+    new OutputStreamWriter(outputStream(), outCs),
     writeLock
   )
+
+  private def outputStream(): OutputStream = {
+    val fd = FileDescriptor.out
+    val file = new FileOutputStream(fd)
+    if (isWindows) {
+      if (WindowsConsoleOutputStream.isConsole(fd.handle))
+        new WindowsConsoleOutputStream(fd.handle, file, outCs)
+      else file
+    } else file
+  }
 
   // Unused on Windows, which reads UTF-16 from the console
   private lazy val in = new FileInputStream(FileDescriptor.in)
