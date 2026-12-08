@@ -66,6 +66,20 @@ class LinkedListJSR166Test {
     assertTrue(q.contains(null))
   }
 
+  /** offerFirst succeeds. */
+  @Test def testOfferFirst(): Unit = {
+    val q = new LinkedList[Item]()
+    assertTrue(q.offerFirst(itemFor(0)))
+    assertTrue(q.offerFirst(itemFor(1)))
+  }
+
+  /** offerLast succeeds. */
+  @Test def testOfferLast(): Unit = {
+    val q = new LinkedList[Item]()
+    assertTrue(q.offerLast(itemFor(0)))
+    assertTrue(q.offerLast(itemFor(1)))
+  }
+
   /** element returns the next element, or throws NSEE if empty
    */
   @Test def testElement(): Unit = {
