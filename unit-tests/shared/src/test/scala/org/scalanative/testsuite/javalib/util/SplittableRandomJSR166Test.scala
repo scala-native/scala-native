@@ -59,6 +59,23 @@ class SplittableRandomJSR166Test {
     }
   }
 
+  /** A split from a seeded generator generates a different sequence. */
+  @Test def testSplit2(): Unit = {
+    val sr = new SplittableRandom(12345L)
+    val repetitions = reps
+    val maxCalls = 10000
+    var rep = 0
+    while (rep < repetitions) {
+      val sc = sr.split()
+      var i = 0
+      while (i < maxCalls && sr.nextLong() == sc.nextLong()) {
+        i += 1
+      }
+      assertTrue(i < maxCalls)
+      rep += 1
+    }
+  }
+
   /** nextInt(non-positive) throws IllegalArgumentException. */
   @Test def testNextIntBoundNonPositive(): Unit = {
     val sr = new SplittableRandom()
