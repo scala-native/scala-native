@@ -546,6 +546,11 @@ private[codegen] abstract class AbstractCodeGen(
   private[codegen] def unwindHeaderName(local: nir.Local): String =
     s"%_${local.id}.ehobj"
 
+  private[codegen] def hasCleanupPads: Boolean = cleanupPads.nonEmpty
+
+  /** Entry-block slot identifying the frame of the cleanup landing pads. */
+  private[codegen] val cleanupFrameName = "%_cleanup.frame"
+
   private def unwindHeaderOf(v: nir.Val): Option[String] = v match {
     case nir.Val.Local(id, _) if copies.contains(id) =>
       unwindHeaderOf(copies(id))
@@ -920,7 +925,9 @@ private[codegen] abstract class AbstractCodeGen(
         newline()
         str(s"call void ${os.cleanupRethrow}($pointerType ")
         genJustVal(exc)
-        str(s", $pointerType ${rethrowHeader.get})")
+        str(
+          s", $pointerType ${rethrowHeader.get}, $pointerType $cleanupFrameName)"
+        )
         dbg(",", toDILocation(inst.pos, inst.scopeId))
 
       case call: nir.Op.Call =>
