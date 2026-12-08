@@ -42,8 +42,8 @@ class AtomicReferenceArrayTest extends JSR166Test {
   /** constructor with array is of same size and has all elements
    */
   @Test def testConstructor2(): Unit = {
-    val a = Array(two, one, three, four, seven)
-    val aa = new AtomicReferenceArray[Integer](a)
+    val a = Array(itemFor(2), itemFor(1), itemFor(3), itemFor(4), itemFor(7))
+    val aa = new AtomicReferenceArray[Item](a)
     assertEquals(a.length, aa.length)
     for (i <- 0 until a.length) { assertEquals(a(i), aa.get(i)) }
   }
@@ -51,7 +51,7 @@ class AtomicReferenceArrayTest extends JSR166Test {
   /** Initialize AtomicReferenceArray<Class> with SubClass[]
    */
   @Test def testConstructorSubClassArray(): Unit = {
-    val a = Array[Integer](two, one, three, four, seven)
+    val a = Array(itemFor(2), itemFor(1), itemFor(3), itemFor(4), itemFor(7))
     val aa = new AtomicReferenceArray[Number](a.asInstanceOf[Array[Number]])
     assertEquals(a.length, aa.length)
     for (i <- 0 until a.length) {
@@ -109,43 +109,54 @@ class AtomicReferenceArrayTest extends JSR166Test {
   /** get returns the last value set at index
    */
   @Test def testGetSet(): Unit = {
-    val aa = new AtomicReferenceArray[Any](SIZE)
+    val aa = new AtomicReferenceArray[Item](SIZE)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val minusThree = itemFor(-3)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertSame(one, aa.get(i))
       aa.set(i, two)
       assertSame(two, aa.get(i))
-      aa.set(i, m3)
-      assertSame(m3, aa.get(i))
+      aa.set(i, minusThree)
+      assertSame(minusThree, aa.get(i))
     }
   }
 
   /** get returns the last value lazySet at index by same thread
    */
   @Test def testGetLazySet(): Unit = {
-    val aa = new AtomicReferenceArray[Any](SIZE)
+    val aa = new AtomicReferenceArray[Item](SIZE)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val minusThree = itemFor(-3)
     for (i <- 0 until SIZE) {
       aa.lazySet(i, one)
       assertSame(one, aa.get(i))
       aa.lazySet(i, two)
       assertSame(two, aa.get(i))
-      aa.lazySet(i, m3)
-      assertSame(m3, aa.get(i))
+      aa.lazySet(i, minusThree)
+      assertSame(minusThree, aa.get(i))
     }
   }
 
   /** compareAndSet succeeds in changing value if equal to expected else fails
    */
   @Test def testCompareAndSet(): Unit = {
-    val aa = new AtomicReferenceArray[Any](SIZE)
+    val aa = new AtomicReferenceArray[Item](SIZE)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val minusFour = itemFor(-4)
+    val minusFive = itemFor(-5)
+    val seven = itemFor(7)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertTrue(aa.compareAndSet(i, one, two))
-      assertTrue(aa.compareAndSet(i, two, m4))
-      assertSame(m4, aa.get(i))
-      assertFalse(aa.compareAndSet(i, m5, seven))
-      assertSame(m4, aa.get(i))
-      assertTrue(aa.compareAndSet(i, m4, seven))
+      assertTrue(aa.compareAndSet(i, two, minusFour))
+      assertSame(minusFour, aa.get(i))
+      assertFalse(aa.compareAndSet(i, minusFive, seven))
+      assertSame(minusFour, aa.get(i))
+      assertTrue(aa.compareAndSet(i, minusFour, seven))
       assertSame(seven, aa.get(i))
     }
   }
@@ -154,7 +165,10 @@ class AtomicReferenceArrayTest extends JSR166Test {
    */
   @throws[InterruptedException]
   @Test def testCompareAndSetInMultipleThreads(): Unit = {
-    val a = new AtomicReferenceArray[Any](1)
+    val a = new AtomicReferenceArray[Item](1)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val three = itemFor(3)
     a.set(0, one)
     val t = new Thread(new CheckedRunnable() {
       override def realRun(): Unit = {
@@ -172,13 +186,17 @@ class AtomicReferenceArrayTest extends JSR166Test {
    *  expected
    */
   @deprecated @Test def testWeakCompareAndSet(): Unit = {
-    val aa = new AtomicReferenceArray[Any](SIZE)
+    val aa = new AtomicReferenceArray[Item](SIZE)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val minusFour = itemFor(-4)
+    val seven = itemFor(7)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       while (!aa.weakCompareAndSet(i, one, two)) ()
-      while (!aa.weakCompareAndSet(i, two, m4)) ()
-      assertSame(m4, aa.get(i))
-      while (!aa.weakCompareAndSet(i, m4, seven)) ()
+      while (!aa.weakCompareAndSet(i, two, minusFour)) ()
+      assertSame(minusFour, aa.get(i))
+      while (!aa.weakCompareAndSet(i, minusFour, seven)) ()
       assertSame(seven, aa.get(i))
     }
   }
@@ -186,12 +204,15 @@ class AtomicReferenceArrayTest extends JSR166Test {
   /** getAndSet returns previous value and sets to given value at given index
    */
   @Test def testGetAndSet(): Unit = {
-    val aa = new AtomicReferenceArray[Any](SIZE)
+    val aa = new AtomicReferenceArray[Item](SIZE)
+    val one = itemFor(1)
+    val zero = itemFor(0)
+    val minusTen = itemFor(-10)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertSame(one, aa.getAndSet(i, zero))
-      assertSame(zero, aa.getAndSet(i, m10))
-      assertSame(m10, aa.getAndSet(i, one))
+      assertSame(zero, aa.getAndSet(i, minusTen))
+      assertSame(minusTen, aa.getAndSet(i, one))
     }
   }
 
@@ -211,9 +232,8 @@ class AtomicReferenceArrayTest extends JSR166Test {
   /** toString returns current value.
    */
   @Test def testToString(): Unit = {
-    val a = Array[Int](two, one, three, four, seven)
-    val aRef: Array[Integer] = a.map(v => v: Integer)
-    val aa = new AtomicReferenceArray[Integer](aRef)
-    assertEquals(java.util.Arrays.toString(a), aa.toString)
+    val a = Array(itemFor(2), itemFor(1), itemFor(3), itemFor(4), itemFor(7))
+    val aa = new AtomicReferenceArray[Item](a)
+    assertEquals(Arrays.toString(a.asInstanceOf[Array[AnyRef]]), aa.toString)
   }
 }
