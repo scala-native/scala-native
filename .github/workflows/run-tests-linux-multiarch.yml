@@ -28,11 +28,10 @@ jobs:
         env:
           IMAGE_TAG: ${{ matrix.arch }}-${{ hashFiles('ci-docker/Dockerfile', 'ci-docker/install-llvm.sh', format('ci-docker/env/{0}', matrix.arch)) }}
         run: echo "REMOTE_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/scala-native-testing:$IMAGE_TAG" >> "$GITHUB_ENV"
-      - &ghcr-login
-        name: Log in to GHCR
+      - name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        run: &ghcr-login echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Publish image
         env:
           PUBLISH_IMAGE: true
@@ -66,7 +65,12 @@ jobs:
           scala-version: ${{matrix.scala}}
           native-toolchain: false
       - *resolve-image
-      - *ghcr-login
+      # Without it the image is built locally
+      - name: Log in to GHCR
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *ghcr-login
 
       - name: Prepare native config
         shell: bash
