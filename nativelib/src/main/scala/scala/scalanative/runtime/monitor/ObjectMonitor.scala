@@ -105,7 +105,12 @@ private[monitor] class ObjectMonitor() {
       throw new IllegalArgumentException(
         "nanosecond timeout value out of range"
       )
-    waitImpl(timeoutMillis * 1000000 + nanos)
+    // Saturate: a huge timeout must not wrap to a negative one
+    val maxMillis = (Long.MaxValue - nanos) / 1000000L
+    waitImpl(
+      if (timeoutMillis > maxMillis) Long.MaxValue
+      else timeoutMillis * 1000000L + nanos
+    )
   }
 
   @alwaysinline def isLockedBy(thread: Thread): Boolean = ownerThread eq thread
@@ -391,7 +396,10 @@ private[monitor] class ObjectMonitor() {
     // Virtual threads register blockForMonitorWait so wait() does not consume
     // the LockSupport permit and so the carrier is not parked (many VTs can wait).
     val interruped = currentThread.isInterrupted()
-    if (!interruped && !node.isNotified) {
+    // The monitor is released now: a failure to block must still re-acquire it
+    // below, otherwise the caller's monitor exit throws and hides the failure.
+    var blockFailure: Throwable = null
+    if (!interruped && !node.isNotified) try {
       currentThread match {
         case vt: VirtualThread if suspendsWhileWaiting =>
           vt.blockForMonitorWait(
@@ -406,10 +414,23 @@ private[monitor] class ObjectMonitor() {
           // Notify unparks the carrier; keep the VT park permit intact.
           vt.parkCarrierForMonitorWait(nanos)
         case _ =>
-          if (nanos == 0) LockSupport.park()
-          else LockSupport.parkNanos(nanos)
+          // Park until notified, interrupted or timed out. A pending
+          // LockSupport permit (e.g. restored after awaiting a module
+          // initialization) must not end the wait.
+          @alwaysinline def keepWaiting() =
+            node.state == WaiterNode.Waiting && !currentThread.isInterrupted()
+          if (nanos == 0) while (keepWaiting()) LockSupport.park()
+          else {
+            // Wraps for huge timeouts, the difference stays correct
+            val deadline = System.nanoTime() + nanos
+            var remaining = nanos
+            while (remaining > 0 && keepWaiting()) {
+              LockSupport.parkNanos(remaining)
+              remaining = deadline - System.nanoTime()
+            }
+          }
       }
-    }
+    } catch { case ex: Throwable => blockFailure = ex }
     // The wait continuation is no longer needed after wait() has resumed. Clear
     // it before monitor reentry so a stale wait resume cannot mask a later
     // resumeForEnter handoff on the same node.
@@ -456,6 +477,7 @@ private[monitor] class ObjectMonitor() {
     } finally nativeThread.state = stateBeforeWait
     this.recursion = savedRecursion
     // assert(ownerThread == currentThread, "reenter")
+    if (blockFailure != null) throw blockFailure
 
     if (!wasNotified && Thread.interrupted()) {
       throw new InterruptedException()

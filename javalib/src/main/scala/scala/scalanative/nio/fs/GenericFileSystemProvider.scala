@@ -40,13 +40,15 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
     }
 
   override def getPath(uri: URI): Path =
-    if (uri.getScheme() != "file") {
+    if (!"file".equalsIgnoreCase(uri.getScheme())) {
       throw new IllegalArgumentException("URI scheme is not \"file\"")
-    } else if (!uri.getPath().startsWith("/")) {
+    } else if (uri.getPath() == null || !uri.getPath().startsWith("/")) {
       throw new IllegalArgumentException("URI is not hierarchical")
     } else {
-      fs.getPath(uri.getPath(), Array.empty)
+      fs.getPath(pathOf(uri), Array.empty)
     }
+
+  protected def pathOf(uri: URI): String = uri.getPath()
 
   override def newFileSystem(path: Path, env: Map[String, _]): FileSystem =
     newFileSystem(path.toUri(), env)

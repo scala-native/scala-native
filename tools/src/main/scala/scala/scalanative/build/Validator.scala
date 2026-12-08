@@ -17,8 +17,58 @@ private[build] object Validator {
   def validate(config: Config): Config =
     (validateMainClass(_))
       .andThen(validateClasspath)
+      .andThen(validateWindowsTarget)
       .andThen(validateCompileConfig)
       .apply(config)
+
+  private def validateWindowsTarget(config: Config): Config = {
+    val c = config.compilerConfig
+    if (!Files.exists(c.clang)) config
+    else
+      windowsTargetTriple(
+        triple = c.targetTriple.getOrElse(Discover.targetTriple(c)),
+        configured = c.targetTriple.isDefined || c.targetOptions.nonEmpty,
+        hostArch = if (Platform.isWindows) Some(Platform.hostArch) else None
+      ) match {
+        case Right(None)         => config
+        case Right(Some(triple)) =>
+          config.logger.info(
+            s"clang '${c.clang}' targets 32-bit Windows by default, using target triple '$triple' instead"
+          )
+          config.withCompilerConfig(_.withTargetTriple(triple))
+        case Left(msg) => throw new BuildException(msg)
+      }
+  }
+
+  /** Scala Native does not support 32-bit x86 Windows targets: Win32 API uses
+   *  the `__stdcall` convention there, which is never emitted for externs.
+   *  Clang shipped with Visual Studio defaults to `i686-pc-windows-msvc`, so
+   *  when no triple is configured and the host is 64-bit Windows, use the
+   *  host's architecture instead.
+   *
+   *  @return
+   *    a target triple override, or an error message
+   */
+  private[build] def windowsTargetTriple(
+      triple: String,
+      configured: Boolean,
+      hostArch: Option[String]
+  ): Either[String, Option[String]] = {
+    import TargetTriple.{Arch, OS}
+    val parsed = TargetTriple.parse(triple)
+    if (parsed.os != OS.Win32 || parsed.arch != Arch.x86) Right(None)
+    else
+      hostArch match {
+        case Some(arch @ (Arch.x86_64 | Arch.aarch64)) if !configured =>
+          Right(Some(arch + triple.dropWhile(_ != '-')))
+        case _ =>
+          Left(
+            s"""|Target triple '$triple' is a 32-bit Windows target, which is not supported by Scala Native.
+                |Use a 64-bit target such as 'x86_64-pc-windows-msvc', e.g. a 64-bit LLVM distribution or clang from the Visual Studio 'x64' toolset.
+                |Refer to (${Discover.docSetup})""".stripMargin
+          )
+      }
+  }
 
   // throws if Application with no mainClass
   private def validateMainClass(config: Config): Config = {

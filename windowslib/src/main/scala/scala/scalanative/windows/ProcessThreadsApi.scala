@@ -31,6 +31,8 @@ object ProcessThreadsApi {
     Handle,
     Handle
   ]
+  type ProcThreadAttributeList = CVoidPtr
+  type StartupInfoExW = CStruct2[StartupInfoW, ProcThreadAttributeList]
   type ProcessInformation = CStruct4[Handle, Handle, DWord, DWord]
 
   def CreateProcessW(
@@ -47,13 +49,19 @@ object ProcessThreadsApi {
   ): Boolean =
     extern
 
+  def DeleteProcThreadAttributeList(
+      attributeList: ProcThreadAttributeList
+  ): Unit = extern
+
   def ExitProcess(exitCode: UInt): Unit = extern
   def ExitThread(exitCode: DWord): Unit = extern
   @blocking
   def FlushProcessWriteBuffers(): Unit = extern
   def GetCurrentProcess(): Handle = extern
+  def GetCurrentProcessId(): DWord = extern
   def GetCurrentProcessToken(): Handle = extern
   def GetCurrentThread(): Handle = extern
+  def GetCurrentThreadId(): DWord = extern
   def GetExitCodeProcess(handle: Handle, exitCodePtr: Ptr[DWord]): Boolean =
     extern
 
@@ -69,6 +77,19 @@ object ProcessThreadsApi {
       kernelTime: Ptr[FileTimeStruct],
       userTime: Ptr[FileTimeStruct]
   ): Boolean = extern
+
+  def InitializeProcThreadAttributeList(
+      attributeList: ProcThreadAttributeList,
+      attributeCount: DWord,
+      flags: DWord,
+      size: Ptr[CSize]
+  ): Boolean = extern
+
+  def OpenThread(
+      desiredAccess: DWord,
+      inheritHandle: Boolean,
+      threadId: DWord
+  ): Handle = extern
 
   def OpenThreadToken(
       thread: Handle,
@@ -87,6 +108,16 @@ object ProcessThreadsApi {
   @blocking def SuspendThread(thread: Handle): DWord = extern
 
   def SetThreadPriority(thread: Handle, priority: Int): Boolean = extern
+
+  def UpdateProcThreadAttribute(
+      attributeList: ProcThreadAttributeList,
+      flags: DWord,
+      attribute: CSize,
+      value: CVoidPtr,
+      size: CSize,
+      previousValue: CVoidPtr,
+      returnSize: Ptr[CSize]
+  ): Boolean = extern
 
   def TerminateProcess(handle: Handle, exitCode: UInt): Boolean = extern
   def TerminateThread(handle: Handle, exitCode: DWord): Boolean = extern
@@ -132,6 +163,13 @@ object ProcessThreadsApiExt {
   final val DETACHED_PROCESS = 0x00000008.toUInt
   final val EXTENDED_STARTUPINFO_PRESENT = 0x00080000.toUInt
   final val INHERIT_PARENT_AFFINITY = 0x00010000.toUInt
+
+  // Process and thread attributes
+  final val PROC_THREAD_ATTRIBUTE_PARENT_PROCESS = 0x00020000
+  final val PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
+
+  // Thread access rights
+  final val THREAD_TERMINATE = 0x0001.toUInt
 
   // Thread creation flags
   // final val CREATE_SUSPENDED = 0x00000004.toUInt // duplicated with process flag
@@ -190,6 +228,14 @@ object ProcessThreadsApiOps {
     def stdInput_=(v: Handle): Unit = ref._16 = v
     def stdOutput_=(v: Handle): Unit = ref._17 = v
     def stdError_=(v: Handle): Unit = ref._18 = v
+  }
+
+  implicit class StartupInfoExWOps(ref: Ptr[StartupInfoExW])(implicit
+      tag: Tag[StartupInfoExW]
+  ) {
+    def startupInfo: Ptr[StartupInfoW] = ref.at1
+    def attributeList: ProcThreadAttributeList = ref._2
+    def attributeList_=(v: ProcThreadAttributeList): Unit = ref._2 = v
   }
 
   implicit class ProcessInformationOps(ref: Ptr[ProcessInformation])(implicit

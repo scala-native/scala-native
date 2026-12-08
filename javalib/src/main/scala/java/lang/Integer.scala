@@ -193,43 +193,44 @@ object Integer {
   @inline def compareUnsigned(x: scala.Int, y: scala.Int): scala.Int =
     compare(x ^ scala.Int.MinValue, y ^ scala.Int.MinValue)
 
-  private def fail(s: String): Nothing =
-    throw new NumberFormatException(s"""For input string: "$s"""")
+  private def fail(s: String, radix: scala.Int): Nothing =
+    throw new NumberFormatException(
+      if (radix == 10) s"""For input string: "$s""""
+      else s"""For input string: "$s" under radix $radix"""
+    )
+
+  private def failNull(): Nothing =
+    throw new NumberFormatException("Cannot parse null string")
+
+  private def exceedsUnsigned(s: String): Nothing =
+    throw new NumberFormatException(
+      s"""String value $s exceeds range of unsigned int."""
+    )
 
   def decode(nm: String): Integer = {
     val length = nm.length()
-    if (length == 0) fail(nm)
+    if (length == 0)
+      throw new NumberFormatException("Zero length string")
 
-    var i = 0
-    var first = nm.charAt(i)
-    val negative = first == '-'
-    val positive = first == '+'
-
-    if (negative || positive) {
-      if (length == 1) fail(nm)
+    val negative = nm.charAt(0) == '-'
+    var i = if (negative || nm.charAt(0) == '+') 1 else 0
+    var radix = 10
+    if (nm.startsWith("0x", i) || nm.startsWith("0X", i)) {
+      i += 2
+      radix = 16
+    } else if (nm.startsWith("#", i)) {
       i += 1
-      first = nm.charAt(i)
+      radix = 16
+    } else if (nm.startsWith("0", i) && length > i + 1) {
+      i += 1
+      radix = 8
     }
 
-    var base = 10
-    if (first == '0') {
-      i += 1
-      if (i == length) return valueOf(0)
-      first = nm.charAt(i)
-      if (first == 'x' || first == 'X') {
-        i += 1
-        if (i == length) fail(nm)
-        base = 16
-      } else {
-        base = 8
-      }
-    } else if (first == '#') {
-      i += 1
-      if (i == length) fail(nm)
-      base = 16
-    }
+    if (nm.startsWith("-", i) || nm.startsWith("+", i))
+      throw new NumberFormatException("Sign character in wrong position")
 
-    valueOf(parse(nm, i, base, negative))
+    val digits = nm.substring(i)
+    valueOf(parseInt(if (negative) "-" + digits else digits, radix))
   }
 
   @inline
@@ -303,7 +304,7 @@ object Integer {
 
   def parseInt(s: String, radix: scala.Int): scala.Int = {
     if (s == null)
-      throw new NumberFormatException("null")
+      failNull()
     if (radix < Character.MIN_RADIX)
       throw new NumberFormatException(
         s"radix $radix less than Character.MIN_RADIX"
@@ -314,14 +315,15 @@ object Integer {
       )
 
     val length = s.length()
-    if (length == 0) fail(s)
+    if (length == 0) fail(s, radix)
 
-    val positive = s.charAt(0) == '+'
-    val negative = s.charAt(0) == '-'
-    val offset = if (positive || negative) 1 else 0
-    if (offset > 0 && length == 1) fail(s)
+    val first = s.charAt(0)
+    val hasPlusSign = first == '+'
+    val hasMinusSign = first == '-'
+    val offset = if (hasPlusSign || hasMinusSign) 1 else 0
+    if (offset > 0 && length == 1) fail(s, radix)
 
-    parse(s, offset, radix, negative)
+    parse(s, offset, radix, hasMinusSign)
   }
 
   private def parse(
@@ -330,25 +332,33 @@ object Integer {
       radix: scala.Int,
       negative: scala.Boolean
   ): scala.Int = {
-    val max = MIN_VALUE / radix
     val length = s.length()
-    var result = 0
     var offset = _offset
+    var result = 0
+    if (radix == 10) {
+      // 9 decimal digits always fit in a signed Int.
+      val prefixEnd = offset + math.min(9, length - offset)
+      result = -DecimalParseHelpers.parsePrefix(s, offset, prefixEnd).toInt
+      offset = prefixEnd
+    }
 
-    while (offset < length) {
-      val digit = Character.digit(s.charAt(offset), radix)
-      offset += 1
-      if (digit == -1) fail(s)
-      if (max > result) fail(s)
+    if (offset < length) {
+      val max = MIN_VALUE / radix
+      while (offset < length) {
+        val digit = Character.digit(s.charAt(offset), radix)
+        offset += 1
+        if (digit == -1) fail(s, radix)
+        if (max > result) fail(s, radix)
 
-      val next = result * radix - digit
-      if (next > result) fail(s)
-      result = next
+        val next = result * radix - digit
+        if (next > result) fail(s, radix)
+        result = next
+      }
     }
 
     if (!negative) {
       result = -result
-      if (result < 0) fail(s)
+      if (result < 0) fail(s, radix)
     }
 
     result
@@ -547,7 +557,7 @@ object Integer {
 
   def parseUnsignedInt(s: String, radix: scala.Int): scala.Int = {
     if (s == null)
-      throw new NumberFormatException("null")
+      failNull()
     if (radix < Character.MIN_RADIX)
       throw new NumberFormatException(
         s"radix $radix less than Character.MIN_RADIX"
@@ -558,15 +568,16 @@ object Integer {
       )
 
     val len = s.length()
-    if (len == 0) fail(s)
+    if (len == 0) fail(s, radix)
 
-    val hasPlusSign = s.charAt(0) == '+'
-    val hasMinusSign = s.charAt(0) == '-'
-    if ((hasPlusSign || hasMinusSign) && len == 1) fail(s)
+    val first = s.charAt(0)
+    val hasPlusSign = first == '+'
+    val hasMinusSign = first == '-'
     if (hasMinusSign)
       throw new NumberFormatException(
         s"""Illegal leading minus sign on unsigned string $s."""
       )
+    if (hasPlusSign && len == 1) fail(s, radix)
 
     val offset = if (hasPlusSign) 1 else 0
 
@@ -574,26 +585,31 @@ object Integer {
   }
 
   private def parseUnsigned(s: String, _offset: Int, radix: Int): scala.Int = {
-    val unsignedIntMaxValue = -1
-    val max = divideUnsigned(unsignedIntMaxValue, radix)
-    var result = 0
-    var offset = _offset
     val length = s.length()
+    var offset = _offset
+    var result = 0
+    if (radix == 10) {
+      val prefixEnd = offset + math.min(9, length - offset)
+      result = DecimalParseHelpers.parsePrefix(s, offset, prefixEnd).toInt
+      offset = prefixEnd
+    }
 
-    while (offset < length) {
-      val digit = Character.digit(s.charAt(offset), radix)
-      offset += 1
+    if (offset < length) {
+      val unsignedIntMaxValue = -1
+      val max = divideUnsigned(unsignedIntMaxValue, radix)
+      while (offset < length) {
+        val digit = Character.digit(s.charAt(offset), radix)
+        offset += 1
 
-      if (digit == -1) fail(s)
+        if (digit == -1) fail(s, radix)
 
-      if (compareUnsigned(result, max) > 0) fail(s)
+        if (compareUnsigned(result, max) > 0) exceedsUnsigned(s)
 
-      result = result * radix + digit
+        result = result * radix + digit
 
-      if (compareUnsigned(digit, result) > 0)
-        throw new NumberFormatException(
-          s"""String value $s exceeds range of unsigned int."""
-        )
+        if (compareUnsigned(digit, result) > 0)
+          exceedsUnsigned(s)
+      }
     }
 
     result

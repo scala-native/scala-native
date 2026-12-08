@@ -6,6 +6,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 class LongTest {
   val signedMaxValue = Long.MAX_VALUE
@@ -24,7 +25,9 @@ class LongTest {
       expectedThrowable: Class[T],
       code: => U
   )(expectedMsg: String): Unit = {
-    assertThrows(expectedMsg, expectedThrowable, code)
+    val e = assertThrows(expectedThrowable, code)
+    if (!Platform.executingInJVMOnLowerThanJDK(17))
+      assertEquals(expectedMsg, e.toString())
   }
 
   @Test def decodeTest(): Unit = {
@@ -79,28 +82,28 @@ class LongTest {
 
     assertThrows(classOf[NullPointerException], decode(null))
     assertThrowsAndMessage(classOf[NumberFormatException], decode("+"))(
-      """java.lang.NumberFormatException: For input string: "+""""
+      """java.lang.NumberFormatException: For input string: """""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode("-"))(
       """java.lang.NumberFormatException: For input string: "-""""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode(""))(
-      """java.lang.NumberFormatException: For input string: """""
+      """java.lang.NumberFormatException: Zero length string"""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode("0x"))(
-      """java.lang.NumberFormatException: For input string: "0x""""
+      """java.lang.NumberFormatException: For input string: "" under radix 16"""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode("#"))(
-      """java.lang.NumberFormatException: For input string: "#""""
+      """java.lang.NumberFormatException: For input string: "" under radix 16"""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode("0xh"))(
-      """java.lang.NumberFormatException: For input string: "0xh""""
+      """java.lang.NumberFormatException: For input string: "h" under radix 16"""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode("0XH"))(
-      """java.lang.NumberFormatException: For input string: "0XH""""
+      """java.lang.NumberFormatException: For input string: "H" under radix 16"""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode("09"))(
-      """java.lang.NumberFormatException: For input string: "09""""
+      """java.lang.NumberFormatException: For input string: "9" under radix 8"""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], decode("123a"))(
       """java.lang.NumberFormatException: For input string: "123a""""
@@ -117,6 +120,25 @@ class LongTest {
     )(
       s"""java.lang.NumberFormatException: For input string: "$signedMaxPlusOneText""""
     )
+    assertThrowsAndMessage(classOf[NumberFormatException], decode("-0xg"))(
+      """java.lang.NumberFormatException: For input string: "-g" under radix 16"""
+    )
+    assertThrowsAndMessage(
+      classOf[NumberFormatException],
+      decode("0x8000000000000000")
+    )(
+      """java.lang.NumberFormatException: For input string: "8000000000000000" under radix 16"""
+    )
+    assertThrowsAndMessage(
+      classOf[NumberFormatException],
+      decode("-#8000000000000001")
+    )(
+      """java.lang.NumberFormatException: For input string: "-8000000000000001" under radix 16"""
+    )
+    for (nm <- Seq("--1", "-+1", "+-1", "0x-1", "#+1", "0-1"))
+      assertThrowsAndMessage(classOf[NumberFormatException], decode(nm))(
+        """java.lang.NumberFormatException: Sign character in wrong position"""
+      )
   }
 
   @Test def parseLong(): Unit = {
@@ -138,7 +160,7 @@ class LongTest {
     assertEquals(signedMinValue, parse(signedMinValueText))
 
     assertThrowsAndMessage(classOf[NumberFormatException], parse(null))(
-      "java.lang.NumberFormatException: null"
+      "java.lang.NumberFormatException: Cannot parse null string"
     )
     assertThrowsAndMessage(classOf[NumberFormatException], parse("+"))(
       """java.lang.NumberFormatException: For input string: "+""""
@@ -164,6 +186,15 @@ class LongTest {
     assertThrowsAndMessage(classOf[NumberFormatException], parse("123a", 10))(
       """java.lang.NumberFormatException: For input string: "123a""""
     )
+    assertThrowsAndMessage(classOf[NumberFormatException], parse("12g", 16))(
+      """java.lang.NumberFormatException: For input string: "12g" under radix 16"""
+    )
+    assertThrowsAndMessage(
+      classOf[NumberFormatException],
+      parse("-8000000000000001", 16)
+    )(
+      """java.lang.NumberFormatException: For input string: "-8000000000000001" under radix 16"""
+    )
     assertThrowsAndMessage(
       classOf[NumberFormatException],
       parse(signedMinMinusOneText)
@@ -175,6 +206,67 @@ class LongTest {
       parse(signedMaxPlusOneText)
     )(
       s"""java.lang.NumberFormatException: For input string: "$signedMaxPlusOneText""""
+    )
+  }
+
+  @Test def decimalParsingAcrossFastPrefix(): Unit = {
+    def arabicDigits(s: String): String =
+      s.map(ch =>
+        if (ch >= '0' && ch <= '9') ('\u0660' + ch - '0').toChar else ch
+      )
+
+    val zeros = "0" * 24
+    assertEquals(999999999999999999L, Long.parseLong("999999999999999999"))
+    assertEquals(
+      signedMaxValue,
+      Long.parseLong(arabicDigits(signedMaxValueText))
+    )
+    assertEquals(
+      signedMinValue,
+      Long.parseLong(arabicDigits(signedMinValueText))
+    )
+    assertEquals(
+      signedMaxValue,
+      Long.parseLong("+" + zeros + signedMaxValueText, 10)
+    )
+    assertEquals(
+      signedMinValue,
+      Long.parseLong("-" + zeros + signedMinValueText.drop(1), 10)
+    )
+    assertEquals(123L, Long.parseLong("1\u06623"))
+    assertEquals(0L, Long.parseLong("-" + zeros))
+
+    assertEquals(
+      unsignedMaxValue,
+      Long.parseUnsignedLong(arabicDigits(unsignedMaxValueText))
+    )
+    assertEquals(
+      unsignedMaxValue,
+      Long.parseUnsignedLong("+" + zeros + unsignedMaxValueText, 10)
+    )
+    assertEquals(
+      -6L,
+      Long.parseUnsignedLong(unsignedMaxValueText.dropRight(1) + "0")
+    )
+    assertEquals(123L, Long.parseUnsignedLong("1\u06623"))
+    assertEquals(0L, Long.parseUnsignedLong(zeros))
+
+    val slice = "x+" + zeros + unsignedMaxValueText + "!"
+    assertEquals(
+      unsignedMaxValue,
+      Long.parseUnsignedLong(slice, 1, slice.length() - 1, 10)
+    )
+    assertThrows(
+      classOf[NumberFormatException],
+      Long.parseLong(zeros + signedMaxPlusOneText)
+    )
+    assertThrows(
+      classOf[NumberFormatException],
+      Long.parseUnsignedLong(zeros + unsignedMaxPlusOneText)
+    )
+    assertThrows(
+      classOf[NumberFormatException],
+      Long.parseUnsignedLong("18446744073709551620")
     )
   }
 
@@ -190,13 +282,13 @@ class LongTest {
     assertEquals(unsignedMaxValue, parse(unsignedMaxValueText))
 
     assertThrowsAndMessage(classOf[NumberFormatException], parse(null))(
-      """java.lang.NumberFormatException: null"""
+      """java.lang.NumberFormatException: Cannot parse null string"""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], parse("+"))(
       """java.lang.NumberFormatException: For input string: "+""""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], parse("-"))(
-      """java.lang.NumberFormatException: For input string: "-""""
+      """java.lang.NumberFormatException: Illegal leading minus sign on unsigned string -."""
     )
     assertThrowsAndMessage(classOf[NumberFormatException], parse(""))(
       """java.lang.NumberFormatException: For input string: """""
@@ -224,6 +316,18 @@ class LongTest {
       parse(unsignedMaxPlusOneText)
     )(
       s"""java.lang.NumberFormatException: String value $unsignedMaxPlusOneText exceeds range of unsigned long."""
+    )
+    assertThrowsAndMessage(
+      classOf[NumberFormatException],
+      parse("1ffffffffffffffff", 16)
+    )(
+      """java.lang.NumberFormatException: String value 1ffffffffffffffff exceeds range of unsigned long."""
+    )
+    assertThrowsAndMessage(classOf[NumberFormatException], parse("12g", 16))(
+      """java.lang.NumberFormatException: For input string: "12g" under radix 16"""
+    )
+    assertThrowsAndMessage(classOf[NumberFormatException], parse("+", 16))(
+      """java.lang.NumberFormatException: For input string: "+" under radix 16"""
     )
 
     val octalMulOverflow = "5777777777777777777770"

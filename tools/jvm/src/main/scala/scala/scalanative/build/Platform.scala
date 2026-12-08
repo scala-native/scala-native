@@ -72,6 +72,12 @@ private[scala] object Platform {
    */
   lazy val isCygwin: Boolean = target.endsWith("cygnus")
 
+  /** Architecture of the host, normalized like [[TargetTriple.Arch]] */
+  lazy val hostArch: String =
+    TargetTriple.Arch.parse(
+      System.getProperty("os.arch", "unknown").toLowerCase(Locale.ROOT)
+    )
+
   private lazy val target =
     System.getProperty("target.triple", "unknown").toLowerCase(Locale.ROOT)
 }

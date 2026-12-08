@@ -27,6 +27,114 @@ class WindowsPathTest {
 
   @Test def pathsGet(): Unit = {
     assertThrows(classOf[InvalidPathException], Paths.get("///"))
+    val ex = assertThrows(classOf[InvalidPathException], Paths.get("././ "))
+    assertEquals(4, ex.getIndex())
+    assertEquals("././ ", ex.getInput())
+    assertTrue(ex.getMessage(), ex.getMessage().endsWith(" at index 4: ././ "))
+  }
+
+  @Test def uncPaths(): Unit = {
+    val p = Paths.get("//srv/share/a/b")
+    assertEquals("\\\\srv\\share\\a\\b", p.toString)
+    assertTrue(p.isAbsolute)
+    assertEquals(2, p.getNameCount)
+    assertEquals("\\\\srv\\share\\", p.getRoot.toString)
+    assertEquals("\\\\srv\\share\\a", p.getParent.toString)
+    assertEquals(
+      "\\\\srv\\share\\",
+      Paths.get("//srv/share/a").getParent.toString
+    )
+    assertEquals("b", p.getFileName.toString)
+    assertEquals(p, p.toAbsolutePath)
+
+    val root = Paths.get("//srv/share")
+    assertEquals("\\\\srv\\share\\", root.toString)
+    assertEquals(0, root.getNameCount)
+    assertEquals(null, root.getFileName)
+    assertEquals(null, root.getParent)
+
+    assertEquals(
+      "\\\\srv\\share\\",
+      Paths.get("//srv/share/a/../..").normalize.toString
+    )
+    assertEquals(
+      "\\\\srv\\share\\bar",
+      Paths.get("//srv/share/a").resolve(Paths.get("/bar")).toString
+    )
+    assertTrue(p.startsWith(Paths.get("//SRV/share")))
+    assertFalse(p.startsWith(Paths.get("/")))
+
+    val uri = p.toUri
+    assertEquals("file://srv/share/a/b", uri.toString)
+    assertEquals("srv", uri.getHost)
+    assertEquals("/share/a/b", uri.getPath)
+    assertEquals(p, Paths.get(uri))
+
+    val odd = Paths.get("//my_server/share/a")
+    assertEquals("file:////my_server/share/a", odd.toUri.toString)
+    assertEquals(odd, Paths.get(odd.toUri))
+
+    assertThrows(classOf[InvalidPathException], Paths.get("///share"))
+
+    val ipv6 = Paths.get(java.net.URI.create("file://[::1]/share/x"))
+    assertEquals("\\\\--1.ipv6-literal.net\\share\\x", ipv6.toString)
+    assertEquals("file://[::1]/share/x", ipv6.toUri.toString)
+  }
+
+  @Test def uriWithInvalidAuthority(): Unit = {
+    def check(uri: String) = assertThrows(
+      classOf[IllegalArgumentException],
+      Paths.get(java.net.URI.create(uri))
+    )
+    check("file://my_server/share/x")
+    check("file://user@server/share/x")
+    check("file://server:123/share/x")
+    assertEquals(
+      "C:\\a",
+      Paths.get(java.net.URI.create("file:///C:/a")).toString
+    )
+  }
+
+  @Test def driveRelativePaths(): Unit = {
+    assertEquals("x:", Paths.get("x:foo").getParent.toString)
+    assertEquals("foo", Paths.get("x:foo").getFileName.toString)
+    assertFalse(Paths.get("x:foo").isAbsolute)
+    assertEquals("x:..\\bar", Paths.get("x:foo/../../bar").normalize.toString)
+    assertTrue(Paths.get("x:foo").startsWith(Paths.get("x:")))
+    assertFalse(Paths.get("x:/foo").startsWith(Paths.get("/")))
+    assertTrue(Paths.get("x:foo/bar").endsWith(Paths.get("x:foo/bar")))
+    assertFalse(Paths.get("x:/foo/bar").endsWith(Paths.get("x:foo/bar")))
+  }
+
+  @Test def caseInsensitiveComparison(): Unit = {
+    val p = Paths.get("C:/Foo/BAR")
+    val q = Paths.get("c:/foo/bar")
+    assertEquals(p, q)
+    assertEquals(p.hashCode, q.hashCode)
+    assertEquals(0, p.compareTo(q))
+    assertEquals("C:\\Foo\\BAR", p.toString)
+    assertTrue(Paths.get("Foo/bar").startsWith(Paths.get("foo")))
+    assertTrue(Paths.get("Foo/bar").endsWith(Paths.get("BAR")))
+    assertTrue(Paths.get("x:/a").endsWith(Paths.get("X:/a")))
+    assertEquals("baz", p.relativize(Paths.get("c:/FOO/bar/baz")).toString)
+    assertTrue(Paths.get("a").compareTo(Paths.get("B")) < 0)
+    assertTrue(Paths.get("A").compareTo(Paths.get("[")) < 0)
+    assertTrue(Paths.get("_").compareTo(Paths.get("b")) > 0)
+    val dottedI = "İ"
+    assertNotEquals(Paths.get("i"), Paths.get(dottedI))
+    assertTrue(Paths.get("i/file").startsWith(Paths.get(dottedI)))
+    assertTrue(Paths.get("file/i").endsWith(Paths.get(dottedI)))
+    assertEquals(
+      "..\\" + dottedI,
+      Paths.get("i").relativize(Paths.get(dottedI)).toString
+    )
+    assertEquals("c", Paths.get("a/b").relativize(Paths.get("A/B/c")).toString)
+  }
+
+  @Test def nullArguments(): Unit = {
+    val p = Paths.get("C:/foo")
+    assertThrows(classOf[NullPointerException], p.startsWith(null: Path))
+    assertThrows(classOf[NullPointerException], p.endsWith(null: Path))
   }
 
   @Test def pathGetNameCount(): Unit = {
@@ -39,8 +147,6 @@ class WindowsPathTest {
     assertTrue(Paths.get("/foo/bar/baz").getNameCount == 3)
     assertTrue(Paths.get("x:/foo/bar/baz").getNameCount == 3)
     assertTrue(Paths.get("././").getNameCount == 2)
-//    // TODO JVM 17 throws: InvalidPathException: Trailing char < > at index 4: ././
-//    assertTrue(Paths.get("././ ").getNameCount == 3)
   }
 
   @Test def pathGetName(): Unit = {
@@ -65,19 +171,17 @@ class WindowsPathTest {
   @Test def pathEndsWithWithAbsolutePath(): Unit = {
     assertTrue(Paths.get("/foo/bar/baz").endsWith(Paths.get("baz")))
     assertTrue(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("baz")))
-    // TODO: on JVM ending cannot start with /
-    // assertFalse(Paths.get("/foo/bar/baz").endsWith(Paths.get("/baz")))
-    // TODO: on JVM ending cannot start with /
-    // assertFalse(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("/baz")))
+    assertFalse(Paths.get("/foo/bar/baz").endsWith(Paths.get("/baz")))
+    assertFalse(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("/baz")))
     assertTrue(Paths.get("/foo/bar/baz").endsWith(Paths.get("bar/baz")))
     assertTrue(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("bar/baz")))
-    // TODO: on JVM ending cannot start with /
-    // assertFalse(Paths.get("/foo/bar/baz").endsWith(Paths.get("/bar/baz")))
-    // TODO: on JVM ending cannot start with /
-    // assertFalse(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("/bar/baz")))
+    assertFalse(Paths.get("/foo/bar/baz").endsWith(Paths.get("/bar/baz")))
+    assertFalse(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("/bar/baz")))
     assertTrue(Paths.get("/foo/bar/baz").endsWith(Paths.get("foo/bar/baz")))
     assertTrue(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("foo/bar/baz")))
     assertTrue(Paths.get("/foo/bar/baz").endsWith(Paths.get("/foo/bar/baz")))
+    assertFalse(Paths.get("x:/foo/bar/baz").endsWith(Paths.get("/foo/bar/baz")))
+    assertFalse(Paths.get("/foo").endsWith(Paths.get("")))
     assertTrue(
       Paths.get("x:/foo/bar/baz").endsWith(Paths.get("x:/foo/bar/baz"))
     )
@@ -85,14 +189,12 @@ class WindowsPathTest {
 
   @Test def pathEndsWithWithRelativePath(): Unit = {
     assertTrue(Paths.get("foo/bar/baz").endsWith(Paths.get("baz")))
-    // TODO: on JVM ending cannot start with /
-    // assertFalse(Paths.get("foo/bar/baz").endsWith(Paths.get("/baz")))
+    assertFalse(Paths.get("foo/bar/baz").endsWith(Paths.get("/baz")))
     assertTrue(Paths.get("foo/bar/baz").endsWith(Paths.get("bar/baz")))
-    // TODO: on JVM ending cannot start with /
-    // assertFalse(Paths.get("foo/bar/baz").endsWith(Paths.get("/bar/baz")))
+    assertFalse(Paths.get("foo/bar/baz").endsWith(Paths.get("/bar/baz")))
     assertTrue(Paths.get("foo/bar/baz").endsWith(Paths.get("foo/bar/baz")))
-    // TODO: on JVM ending cannot start with /
-    // assertFalse(Paths.get("foo/bar/baz").endsWith(Paths.get("/foo/bar/baz")))
+    assertFalse(Paths.get("foo/bar/baz").endsWith(Paths.get("/foo/bar/baz")))
+    assertTrue(Paths.get("").endsWith(Paths.get("")))
   }
 
   @Test def pathGetFileName(): Unit = {
@@ -103,10 +205,8 @@ class WindowsPathTest {
     assertEquals("bar", Paths.get("foo/bar").getFileName.toString)
     assertEquals("bar", Paths.get("/foo/bar").getFileName.toString)
     assertEquals("bar", Paths.get("x:/foo/bar").getFileName.toString)
-    // TODO: on JVM "/" has a no name
-    // assertEquals(null, Paths.get("/").getFileName)
-    // TODO: on JVM "x:/" has a no name
-    // assertEquals(null, Paths.get("x:/").getFileName)
+    assertEquals(null, Paths.get("/").getFileName)
+    assertEquals(null, Paths.get("x:/").getFileName)
     assertEquals(null, Paths.get("x:").getFileName)
   }
 
@@ -236,9 +336,12 @@ class WindowsPathTest {
     assertEquals("foo\\bar", Paths.get("foo//bar").normalize.toString)
     assertEquals("bar", Paths.get("foo/../bar").normalize.toString)
     assertEquals("..\\bar", Paths.get("foo/../../bar").normalize.toString)
-    // TODO
-    // assertEquals("\\bar", Paths.get("/foo/../../bar").normalize.toString)
+    assertEquals("\\bar", Paths.get("/foo/../../bar").normalize.toString)
     assertEquals("x:\\bar", Paths.get("x:/foo/../../bar").normalize.toString)
+    assertEquals("\\", Paths.get("/..").normalize.toString)
+    assertEquals("..", Paths.get("../foo/..").normalize.toString)
+    assertEquals("..\\..", Paths.get("../../foo/..").normalize.toString)
+    assertEquals("..", Paths.get("a/../..").normalize.toString)
     assertEquals("\\", Paths.get("/").normalize.toString)
     assertEquals("x:\\", Paths.get("x:/").normalize.toString)
     assertEquals("x:", Paths.get("x:").normalize.toString)
@@ -288,8 +391,8 @@ class WindowsPathTest {
     assertFalse(Paths.get("foo/bar").startsWith(Paths.get("bar")))
     assertFalse(Paths.get("/").startsWith(Paths.get("")))
     assertFalse(Paths.get("x:/").startsWith(Paths.get("")))
-    // TODO
-    // assertFalse(Paths.get("").startsWith(Paths.get("/")))
+    assertFalse(Paths.get("").startsWith(Paths.get("/")))
+    assertFalse(Paths.get("foo").startsWith(Paths.get("")))
     assertTrue(Paths.get("/foo").startsWith(Paths.get("/")))
     assertTrue(Paths.get("x:/foo").startsWith(Paths.get("x:/")))
     assertTrue(Paths.get("/foo/bar").startsWith(Paths.get("/foo")))
@@ -494,6 +597,11 @@ class WindowsPathTest {
         .relativize(Paths.get("C:\\a\\b\\c.jar"))
         .toString
     )
+    assertThrows(
+      "#28",
+      classOf[IllegalArgumentException],
+      Paths.get("x:/a").relativize(Paths.get("y:/b"))
+    )
   }
 
   @Test def pathResolve(): Unit = {
@@ -530,36 +638,31 @@ class WindowsPathTest {
 
     assertEquals("\\", Paths.get("/").resolve(Paths.get("/")).toString)
     assertEquals("x:\\", Paths.get("x:/").resolve(Paths.get("x:/")).toString)
-    // TODO
-    // assertEquals(
-    //   "\\foo\\bar", Paths.get("/foo").resolve(Paths.get("/foo/bar")).toString
-    // )
+    assertEquals(
+      "\\foo\\bar",
+      Paths.get("/foo").resolve(Paths.get("/foo/bar")).toString
+    )
     assertEquals(
       "x:\\foo\\bar",
       Paths.get("x:/foo").resolve(Paths.get("x:/foo/bar")).toString
     )
-    // TODO
-    // assertEquals(
-    //   "\\foo", Paths.get("/foo/bar").resolve(Paths.get("/foo")).toString,
-    // )
+    assertEquals(
+      "\\foo",
+      Paths.get("/foo/bar").resolve(Paths.get("/foo")).toString
+    )
     assertEquals(
       "x:\\foo",
       Paths.get("x:/foo/bar").resolve(Paths.get("x:/foo")).toString
     )
-    // TODO
-    // assertEquals("\\bar", Paths.get("/foo").resolve(Paths.get("/bar")).toString, )
+    assertEquals("\\bar", Paths.get("/foo").resolve(Paths.get("/bar")).toString)
     assertEquals(
       "x:\\bar",
       Paths.get("x:/foo").resolve(Paths.get("x:/bar")).toString
     )
-    // TODO
-    // assertEquals(
-    //   "\\foo\\baz",
-    //   Paths
-    //     .get("/foo/bar")
-    //     .resolve(Paths.get("/foo/baz"))
-    //     .toString
-    // )
+    assertEquals(
+      "\\foo\\baz",
+      Paths.get("/foo/bar").resolve(Paths.get("/foo/baz")).toString
+    )
     assertEquals(
       "x:\\foo\\baz",
       Paths
@@ -573,14 +676,27 @@ class WindowsPathTest {
       "x:\\foo",
       Paths.get("x:/").resolve(Paths.get("x:/foo")).toString
     )
-    // TODO
-    // assertEquals(
-    //   "\\bar", Paths.get("/foo/../bar").resolve(Paths.get("/bar")).toString
-    // )
+    assertEquals(
+      "\\bar",
+      Paths.get("/foo/../bar").resolve(Paths.get("/bar")).toString
+    )
     assertEquals(
       "x:\\bar",
       Paths.get("x:/foo/../bar").resolve(Paths.get("x:/bar")).toString
     )
+
+    assertEquals("x:\\bar", Paths.get("x:/foo").resolve("/bar").toString)
+    assertEquals("x:\\bar", Paths.get("x:foo").resolve("/bar").toString)
+    assertEquals("\\bar", Paths.get("foo").resolve("/bar").toString)
+    assertEquals("\\bar", Paths.get("").resolve("/bar").toString)
+    assertEquals("x:\\", Paths.get("x:").resolve("/").toString)
+    assertEquals("x:\\foo\\bar", Paths.get("x:/foo").resolve("X:bar").toString)
+    assertEquals("y:bar", Paths.get("x:/foo").resolve("y:bar").toString)
+    assertEquals("x:bar", Paths.get("x:foo").resolve("x:bar").toString)
+    assertEquals("x:bar", Paths.get("foo").resolve("x:bar").toString)
+    assertEquals("x:bar", Paths.get("/foo").resolve("x:bar").toString)
+    assertEquals("x:", Paths.get("/").resolve("x:").toString)
+    assertEquals("x:\\foo", Paths.get("x:/foo").resolve("").toString)
   }
 
   @Test def pathResolveSibling(): Unit = {
@@ -640,14 +756,10 @@ class WindowsPathTest {
         .resolveSibling(Paths.get("x:/foo/bar"))
         .toString
     )
-    // TODO
-    // assertEquals(
-    //   "\\foo",
-    //   Paths
-    //     .get("/foo/bar")
-    //     .resolveSibling(Paths.get("/foo"))
-    //     .toString,
-    // )
+    assertEquals(
+      "\\foo",
+      Paths.get("/foo/bar").resolveSibling(Paths.get("/foo")).toString
+    )
     assertEquals(
       "x:\\foo",
       Paths
@@ -663,14 +775,10 @@ class WindowsPathTest {
       "x:\\bar",
       Paths.get("x:/foo").resolveSibling(Paths.get("x:/bar")).toString
     )
-    // TODO
-    // assertEquals(
-    //   "\\foo\\baz",
-    //   Paths
-    //     .get("/foo/bar")
-    //     .resolveSibling(Paths.get("/foo/baz"))
-    //     .toString,
-    // )
+    assertEquals(
+      "\\foo\\baz",
+      Paths.get("/foo/bar").resolveSibling(Paths.get("/foo/baz")).toString
+    )
     assertEquals(
       "x:\\foo\\baz",
       Paths
@@ -686,14 +794,14 @@ class WindowsPathTest {
       "x:\\foo",
       Paths.get("x:/").resolveSibling(Paths.get("x:/foo")).toString
     )
-    // TODO
-    // assertEquals(
-    //   "\\bar"
-    //   Paths
-    //     .get("/foo/../bar")
-    //     .resolveSibling(Paths.get("/bar"))
-    //     .toString,
-    // )
+    assertEquals(
+      "\\bar",
+      Paths.get("/foo/../bar").resolveSibling(Paths.get("/bar")).toString
+    )
+    assertEquals(
+      "x:\\baz",
+      Paths.get("x:/foo/bar").resolveSibling(Paths.get("/baz")).toString
+    )
     assertEquals(
       "x:\\bar",
       Paths

@@ -272,12 +272,12 @@ See:
 notes: 
 - According to the ARM ABI specification, only the bottom 64 bits of the floating 
   point registers need to be preserved (sec. 5.1.2 of aapcs64)
-- On Apple ARM64, x18 is reserved by the platform and must not be carried
+- On Apple and Windows ARM64, x18 is reserved by the platform and must not be carried
   across cross-thread longjmp. We keep its slot in the jump buffer reserved
   for layout compatibility, but do not save or restore it there.
 
 jump_buf layout:
-   0: x18 (reserved on Apple)
+   0: x18 (reserved on Apple and Windows)
    8: x19
   16: x20
   24: x21
@@ -316,7 +316,7 @@ jump_buf layout:
 .balign 4
 /* called with x0: &jmp_buf */
 _lh_setjmp:                 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     str   xzr,      [x0], #8
     str   x19,      [x0], #8
 #else
@@ -345,7 +345,7 @@ _lh_setjmp:
 .balign 4
 /* called with x0: &jmp_buf, x1: value to return */
 _lh_longjmp:
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     add   x0, x0, #8
     ldr   x19,      [x0], #8
 #else
@@ -374,6 +374,28 @@ _lh_longjmp:
     ret                         /* jump to lr */
 
 .balign 4
+#if defined(_WIN32)
+/* Unwind info: exceptions unwind through this frame, also once resumed. */
+.seh_proc _lh_boundary_entry
+_lh_boundary_entry:
+    sub   sp, sp, #16
+    .seh_stackalloc 16
+    str	  x30, [sp, #8]
+    .seh_save_reg x30, 8
+    .seh_endprologue
+    mov   x2, x1
+    mov   x1, x0
+    add   x0, sp, #16
+    bl    __continuation_boundary_impl
+    .seh_startepilogue
+    ldr	  x30, [sp, #8]
+    .seh_save_reg x30, 8
+    add   sp, sp, #16
+    .seh_stackalloc 16
+    .seh_endepilogue
+    ret
+.seh_endproc
+#else
 _lh_boundary_entry:
     mov   x2, x1
     mov   x1, x0
@@ -384,13 +406,98 @@ _lh_boundary_entry:
     ldr	  x30, [sp, #8]                  // 8-byte Folded Spill
     add   sp, sp, #16
     ret
+#endif
 
 .balign 4
 _lh_resume_entry: /* x0 = cont_size, x1 = cont, x2 = arg */
+#if defined(_WIN32)
+    /* Saves the registers of the resumer as _lh_resume_return does, and
+       resumes the fragment below them, to return to _lh_resume_returned. */
+    stp   x29, x30, [sp, #-160]!
+    stp   x19, x20, [sp, #16]
+    stp   x21, x22, [sp, #32]
+    stp   x23, x24, [sp, #48]
+    stp   x25, x26, [sp, #64]
+    stp   x27, x28, [sp, #80]
+    stp   d8,  d9,  [sp, #96]
+    stp   d10, d11, [sp, #112]
+    stp   d12, d13, [sp, #128]
+    stp   d14, d15, [sp, #144]
+    /* Touch every page down to the new sp, in order, so that the guard page
+       commits them. */
+    mov   x9, sp
+    sub   x10, x9, x0
+1:
+    sub   x9, x9, #4096
+    cmp   x9, x10
+    b.lo  2f
+    ldr   xzr, [x9]
+    b     1b
+2:
+    ldr   xzr, [x10]
+    sub   sp, sp, x0
+    add   x0, sp, x0
+    adr   x3, _lh_resume_returned
+    bl    __continuation_resume_impl /* never returns */
+
+/* The frame a resumed fragment returns to, entered after its prologue: it
+   restores the registers of the resumer and returns from _lh_resume_entry.
+   Unwinding through it finds them too. */
+.balign 4
+.seh_proc _lh_resume_return
+_lh_resume_return:
+    stp   x29, x30, [sp, #-160]!
+    .seh_save_fplr_x 160
+    stp   x19, x20, [sp, #16]
+    .seh_save_regp x19, 16
+    stp   x21, x22, [sp, #32]
+    .seh_save_regp x21, 32
+    stp   x23, x24, [sp, #48]
+    .seh_save_regp x23, 48
+    stp   x25, x26, [sp, #64]
+    .seh_save_regp x25, 64
+    stp   x27, x28, [sp, #80]
+    .seh_save_regp x27, 80
+    stp   d8,  d9,  [sp, #96]
+    .seh_save_fregp d8, 96
+    stp   d10, d11, [sp, #112]
+    .seh_save_fregp d10, 112
+    stp   d12, d13, [sp, #128]
+    .seh_save_fregp d12, 128
+    stp   d14, d15, [sp, #144]
+    .seh_save_fregp d14, 144
+    .seh_endprologue
+_lh_resume_returned:
+    .seh_startepilogue
+    ldp   d14, d15, [sp, #144]
+    .seh_save_fregp d14, 144
+    ldp   d12, d13, [sp, #128]
+    .seh_save_fregp d12, 128
+    ldp   d10, d11, [sp, #112]
+    .seh_save_fregp d10, 112
+    ldp   d8,  d9,  [sp, #96]
+    .seh_save_fregp d8, 96
+    ldp   x27, x28, [sp, #80]
+    .seh_save_regp x27, 80
+    ldp   x25, x26, [sp, #64]
+    .seh_save_regp x25, 64
+    ldp   x23, x24, [sp, #48]
+    .seh_save_regp x23, 48
+    ldp   x21, x22, [sp, #32]
+    .seh_save_regp x21, 32
+    ldp   x19, x20, [sp, #16]
+    .seh_save_regp x19, 16
+    ldp   x29, x30, [sp], #160
+    .seh_save_fplr_x 160
+    .seh_endepilogue
+    ret
+.seh_endproc
+#else
     sub   sp, sp, x0
     add   x0, sp, x0
     mov   x3, x30 /* copy lr */
     bl    __continuation_resume_impl /* it will just return from here */
+#endif
 
 .balign 4
 _lh_get_sp:
@@ -520,25 +627,131 @@ ok:
   movq  16 (%rcx), %rsp        /* set the stack frame */
   jmpq *80 (%rcx)              /* and jump to rip */
 
-_lh_boundary_entry: 
+/* Unwind info: exceptions unwind through this frame, also once resumed. */
+.seh_proc _lh_boundary_entry
+_lh_boundary_entry:
 __lh_boundary_entry: /* rcx: arg 1, rdx : arg 2, (r8: arg 3) */
   movq  %rdx, %r8
   movq  %rcx, %rdx
-  movq  %rsp, %rcx
-  addq  $8, %rcx
+  leaq  8 (%rsp), %rcx
   subq  $40, %rsp /* for rsp alignment 8 bytes + home 8*4 bytes */
+  .seh_stackalloc 40
+  .seh_endprologue
   call  __continuation_boundary_impl
+  nop
   addq  $40, %rsp
   ret
+.seh_endproc
 
+/* Saves the registers of the resumer as _lh_resume_return does, and resumes
+   the fragment below them, to return to _lh_resume_returned. */
 _lh_resume_entry: /* rcx = cont_size, rdx = cont, r8 = arg */
 __lh_resume_entry:
-  movq  0 (%rsp), %r9 /* store lr */
-  movq  %rsp, %rax /* store sp */
-  subq  %rcx, %rsp /* move sp */
-  movq  %rax, %rcx /* pass old sp as arg 1 */
-  addq  $8, %rcx   /* forget about lr in stack tail */
-  jmp   __continuation_resume_impl /* it will just return from here */
+  pushq %rbp
+  pushq %rbx
+  pushq %rsi
+  pushq %rdi
+  pushq %r12
+  pushq %r13
+  pushq %r14
+  pushq %r15
+  subq  $168, %rsp
+  movdqa %xmm6,    0 (%rsp)
+  movdqa %xmm7,   16 (%rsp)
+  movdqa %xmm8,   32 (%rsp)
+  movdqa %xmm9,   48 (%rsp)
+  movdqa %xmm10,  64 (%rsp)
+  movdqa %xmm11,  80 (%rsp)
+  movdqa %xmm12,  96 (%rsp)
+  movdqa %xmm13, 112 (%rsp)
+  movdqa %xmm14, 128 (%rsp)
+  movdqa %xmm15, 144 (%rsp)
+  movq  %rsp, %r11 /* the end of the fragment */
+  movq  %r11, %rax
+  subq  %rcx, %rax
+  subq  $8, %rax   /* the new sp, as after a call */
+  /* Touch every page down to the new sp, in order, so that the guard page
+     commits them. */
+  movq  %rsp, %r10
+probe:
+  subq  $4096, %r10
+  cmpq  %rax, %r10
+  jb    probed
+  testb %al, (%r10)
+  jmp   probe
+probed:
+  testb %al, (%rax)
+  movq  %rax, %rsp
+  movq  %r11, %rcx
+  leaq  _lh_resume_returned (%rip), %r9
+  jmp   __continuation_resume_impl /* never returns */
+
+/* The frame a resumed fragment returns to, entered after its prologue: it
+   restores the registers of the resumer and returns from _lh_resume_entry.
+   Unwinding through it finds them too. */
+.seh_proc _lh_resume_return
+_lh_resume_return:
+  pushq %rbp
+  .seh_pushreg %rbp
+  pushq %rbx
+  .seh_pushreg %rbx
+  pushq %rsi
+  .seh_pushreg %rsi
+  pushq %rdi
+  .seh_pushreg %rdi
+  pushq %r12
+  .seh_pushreg %r12
+  pushq %r13
+  .seh_pushreg %r13
+  pushq %r14
+  .seh_pushreg %r14
+  pushq %r15
+  .seh_pushreg %r15
+  subq  $168, %rsp
+  .seh_stackalloc 168
+  movdqa %xmm6,    0 (%rsp)
+  .seh_savexmm %xmm6, 0
+  movdqa %xmm7,   16 (%rsp)
+  .seh_savexmm %xmm7, 16
+  movdqa %xmm8,   32 (%rsp)
+  .seh_savexmm %xmm8, 32
+  movdqa %xmm9,   48 (%rsp)
+  .seh_savexmm %xmm9, 48
+  movdqa %xmm10,  64 (%rsp)
+  .seh_savexmm %xmm10, 64
+  movdqa %xmm11,  80 (%rsp)
+  .seh_savexmm %xmm11, 80
+  movdqa %xmm12,  96 (%rsp)
+  .seh_savexmm %xmm12, 96
+  movdqa %xmm13, 112 (%rsp)
+  .seh_savexmm %xmm13, 112
+  movdqa %xmm14, 128 (%rsp)
+  .seh_savexmm %xmm14, 128
+  movdqa %xmm15, 144 (%rsp)
+  .seh_savexmm %xmm15, 144
+  .seh_endprologue
+_lh_resume_returned:
+  movdqa    0 (%rsp), %xmm6
+  movdqa   16 (%rsp), %xmm7
+  movdqa   32 (%rsp), %xmm8
+  movdqa   48 (%rsp), %xmm9
+  movdqa   64 (%rsp), %xmm10
+  movdqa   80 (%rsp), %xmm11
+  movdqa   96 (%rsp), %xmm12
+  movdqa  112 (%rsp), %xmm13
+  movdqa  128 (%rsp), %xmm14
+  movdqa  144 (%rsp), %xmm15
+  addq  $168, %rsp
+  popq  %r15
+  popq  %r14
+  popq  %r13
+  popq  %r12
+  popq  %rdi
+  popq  %rsi
+  popq  %rbx
+  popq  %rbp
+  ret
+.seh_endproc
 
 
 _lh_get_sp:

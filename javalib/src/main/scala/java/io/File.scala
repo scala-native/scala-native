@@ -485,8 +485,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
           if (stat.stat(toCString(path), statbuf) == 0) {
             val timebuf = alloc[utime.utimbuf]()
             import scala.scalanative.posix.sys.statOps.statOps
-            timebuf._1 = statbuf.st_mtime
-            timebuf._2 = time.toSize / 1000
+            timebuf._1 = statbuf.st_atime
+            timebuf._2 = (time / 1000L).toSize
             utime.utime(toCString(path), timebuf) == 0
           } else {
             false
@@ -818,10 +818,53 @@ object File {
             "Failed to resolve proper path, no current directory defined"
           )
         case userdir =>
-          if (userdir.endsWith(separator)) userdir + path
-          else userdir + separator + path
+          if (isWindows) resolveWindowsRelative(path, userdir)
+          else joinPath(userdir, path)
       }
   }
+
+  private def joinPath(dir: String, path: String): String =
+    if (dir.endsWith(separator)) dir + path
+    else dir + separator + path
+
+  private def isDriveRelative(path: String): Boolean =
+    path.length > 1 && path(0).isLetter && path(1) == ':'
+
+  // `\dir` is relative to the root of the current drive, `X:dir` to the
+  // current directory of drive X
+  private def resolveWindowsRelative(path: String, userdir: String): String =
+    if (path.startsWith(separator)) windowsRoot(userdir) + path
+    else if (isDriveRelative(path)) {
+      val drive = path.substring(0, 2)
+      val base =
+        if (isDriveRelative(userdir) &&
+            userdir(0).toUpper == drive(0).toUpper)
+          drive + userdir.substring(2)
+        else driveCurrentDirectory(drive)
+      val rest = path.substring(2)
+      if (rest.isEmpty) base else joinPath(base, rest)
+    } else joinPath(userdir, path)
+
+  private def windowsRoot(userdir: String): String =
+    if (userdir.startsWith(separator + separator)) {
+      // \\server\share
+      val shareStart = userdir.indexOf(separatorChar, 2)
+      val shareEnd =
+        if (shareStart < 0) -1
+        else userdir.indexOf(separatorChar, shareStart + 1)
+      if (shareEnd < 0) userdir else userdir.substring(0, shareEnd)
+    } else userdir.substring(0, 2)
+
+  private def driveCurrentDirectory(drive: String): String =
+    Zone.acquire { implicit z =>
+      val name = toCWideStringUTF16LE(drive)
+      val capacity = GetFullPathNameW(name, 0.toUInt, null, null)
+      val buffer = alloc[windows.WChar](capacity + 1.toUInt)
+      val length = GetFullPathNameW(name, capacity, buffer, null)
+      if (capacity == 0.toUInt || length == 0.toUInt || length >= capacity)
+        drive + separator
+      else fromCWideString(buffer, StandardCharsets.UTF_16LE)
+    }
 
   def isAbsolute(path: String): Boolean =
     if (separatorChar == '\\') { // Windows. Must start with `\\` or `X:(\|/)`

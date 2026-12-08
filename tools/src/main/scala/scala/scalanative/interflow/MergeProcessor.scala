@@ -13,9 +13,11 @@ private[interflow] final class MergeProcessor(
     blockFresh: nir.Fresh,
     doInline: Boolean,
     scopeMapping: nir.ScopeId => nir.ScopeId,
-    eval: Eval
+    eval: Eval,
+    inOuterRegion: Boolean,
+    val frame: Frame
 )(implicit analysis: ReachabilityAnalysis.Result) {
-  import MergeProcessor.MergeBlockOffset
+  import MergeProcessor.{IncomingBox, MergeBlockOffset}
   assert(
     insts.length < MergeBlockOffset,
     s"Too big function, ${insts.length} instructions, max allowed ${MergeBlockOffset}"
@@ -55,19 +57,43 @@ private[interflow] final class MergeProcessor(
   }
 
   private def newMergeBlock(label: nir.Inst.Label): MergeBlock =
-    new MergeBlock(label, nir.Local(blockFresh().id * MergeBlockOffset))
+    new MergeBlock(label, MergeProcessor.newBlockId(blockFresh))
 
   private def merge(
       block: MergeBlock
   )(implicit analysis: ReachabilityAnalysis.Result): (Seq[MergePhi], State) = {
     import block.cfPos
-    merge(block.id, block.label.params, block.incoming.toSeq.sortBy(_._1.id))
+    // Has an incoming edge from a block that does not precede it
+    val isLoopHeader = offsets.get(block.label.id).exists { offset =>
+      block.incoming.keysIterator.exists(offsets.get(_).exists(_ >= offset))
+    }
+    merge(
+      block.id,
+      block.label.params,
+      block.incoming.toSeq.sortBy(_._1.id),
+      isLoopHeader,
+      liveLocals =
+        if (offsets.contains(block.label.id)) liveIn(block.label.id)
+        else null
+    )
   }
+
+  // Computed only for the methods that need it
+  private lazy val liveness = Liveness.liveIn(insts)
+  // The contents of the variables is kept in synthetic locals (see
+  // State.newVar), for simplicity these are assumed to be live.
+  private def liveIn(label: nir.Local): nir.Local => Boolean =
+    local => local.id < 0 || liveness(label).contains(local)
+
+  // The arguments of an inlined method belong to its caller
+  private var entryArgs: Seq[nir.Val] = Nil
 
   private def merge(
       merge: nir.Local,
       params: Seq[nir.Val.Local],
-      incoming: Seq[(nir.Local, (Seq[nir.Val], State))]
+      incoming: Seq[(nir.Local, (Seq[nir.Val], State))],
+      isLoopHeader: Boolean,
+      liveLocals: nir.Local => Boolean
   )(implicit analysis: ReachabilityAnalysis.Result): (Seq[MergePhi], State) = {
     val localIds = incoming.map { case (n, (_, _)) => n }
     val states = incoming.map { case (_, (_, s)) => s }
@@ -82,17 +108,31 @@ private[interflow] final class MergeProcessor(
         }
         val phis =
           if (id == -1 && !doInline) {
-            values.map {
-              case param: nir.Val.Local =>
-                MergePhi(param, Seq.empty[(nir.Local, nir.Val)])
-              case _ =>
-                unreachable
+            values.map { value =>
+              val param = value match {
+                case param: nir.Val.Local => param
+                // A box passed by value, the parameter is the boxed value
+                case nir.Val.Virtual(addr) =>
+                  state.derefVirtual(addr).values match {
+                    case Array(param: nir.Val.Local) => param
+                    case _                           => unreachable
+                  }
+                case _ => unreachable
+              }
+              MergePhi(param, Seq.empty[(nir.Local, nir.Val)])
             }
           } else Seq.empty
 
         (phis, newstate)
       case _ =>
         val headState = states.head
+        /* Only what all the incoming states have is merged, and the last
+         * state is asked first. A handler has an incoming state per unwind
+         * site, the ones of the earlier sites come last, and most of what the
+         * head state has was added after them. The entries are still taken
+         * in the order of the head state, which is the order of the phis.
+         */
+        val lastFirst = states.reverseIterator.toArray
 
         var mergeFresh = nir.Fresh(merge.id)
         val mergeLocals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
@@ -103,6 +143,8 @@ private[interflow] final class MergeProcessor(
         val mergeDelayed = mutable.AnyRefMap.empty[nir.Op, nir.Val]
         val mergeEmitted = mutable.AnyRefMap.empty[nir.Op, nir.Val.Local]
         val newEscapes = mutable.Set.empty[Addr]
+        val mergedBoxes = mutable.Map.empty[Seq[nir.Val], nir.Val]
+        val mergeVirtualNames = mutable.LongMap.empty[nir.LocalName]
 
         def isSingleValue(values: Seq[nir.Val]): Boolean =
           if (values.nonEmpty) {
@@ -110,11 +152,152 @@ private[interflow] final class MergeProcessor(
             values.forall(_ == h)
           } else false
 
+        /* Boxes cross the merge by value: when every incoming value is a
+         * box of the same class that is not allocated yet, only the boxed
+         * values are merged and the result is again a box that is not
+         * allocated. This gives up the identity of the incoming boxes, so
+         * it applies only to boxes that have none: the ones the compiler
+         * inserted to box a primitive, and all boxes of the native value
+         * types (pointers, unsigned integers). An instance of a `java.lang`
+         * box class created with `new` is merged as any other object.
+         *
+         * In a loop header the already allocated boxes of the native value
+         * types are unboxed as well. Otherwise the box of a value updated in
+         * the loop, e.g. of a pointer that is incremented, would be allocated
+         * on each iteration. A pointer object wrapping the null address, which
+         * only pointer arithmetic can create, becomes null this way.
+         *
+         * The same incoming boxes merge to the same box, so that aliases of
+         * a box remain aliases after the merge.
+         */
+        def mergeBoxes(
+            values: Seq[nir.Val],
+            localName: Option[String]
+        ): Option[nir.Val] =
+          // Only a virtual value can be a box that is not allocated yet
+          if (!values.exists(_.isInstanceOf[nir.Val.Virtual])) None
+          else
+            mergedBoxes.get(values).orElse {
+              val merged = mergeNewBoxes(values, localName)
+              merged.foreach(mergedBoxes(values) = _)
+              merged
+            }
+
+        def mergeNewBoxes(
+            values: Seq[nir.Val],
+            localName: Option[String]
+        ): Option[nir.Val] = {
+          val incoming = states.zip(values).flatMap {
+            case (state, value) => IncomingBox(value)(state, analysis)
+          }
+          val pending = incoming.collect {
+            case box: IncomingBox.Pending => box
+          }
+          val hasAllocated = pending.size < incoming.size
+
+          pending.headOption
+            .filter { head =>
+              val hasIdentity = IncomingBox.hasIdentity(head.cls)
+              // A pointer box created with `new` is never null, the result
+              // of boxing a pointer is: they cannot be told apart afterwards.
+              def sameConstruction =
+                !nir.Type.isPtrBox(nir.Type.Ref(head.cls.name)) ||
+                  pending.forall(_.instantiated == head.instantiated)
+              incoming.size == values.size &&
+                pending.forall(_.cls == head.cls) &&
+                sameConstruction &&
+                // An allocated box that has identity must remain the same object
+                (!hasAllocated || (isLoopHeader && !hasIdentity))
+            }
+            .flatMap { head =>
+              val boxTy = nir.Type.Ref(head.cls.name)
+              nir.Type.unbox
+                .get(boxTy)
+                .filter(canUnbox(incoming, boxTy, _))
+                .map(mergeUnboxed(incoming, head, boxTy, _, localName))
+            }
+        }
+
+        // The boxed values end up in a phi of the primitive type, and
+        // unboxing must not fail: only a pointer box can be null, in which
+        // case it unboxes to a null pointer.
+        def canUnbox(
+            incoming: Seq[IncomingBox],
+            boxTy: nir.Type.Ref,
+            unboxedTy: nir.Type
+        ): Boolean = {
+          val isPtrBox = nir.Type.isPtrBox(boxTy)
+          states.zip(incoming).forall {
+            case (state, box: IncomingBox.Pending) =>
+              val ty =
+                InstanceRef.unapply(box.value)(state).getOrElse(box.value.ty)
+              ty == unboxedTy || (isPtrBox && ty == nir.Type.Null)
+            case (_, IncomingBox.Allocated(value)) =>
+              value.ty match {
+                case nir.Type.Null                   => isPtrBox
+                case nir.Type.Ref(name, _, nullable) =>
+                  name == boxTy.name && (isPtrBox || !nullable)
+                case _ => false
+              }
+          }
+        }
+
+        def mergeUnboxed(
+            incoming: Seq[IncomingBox],
+            head: IncomingBox.Pending,
+            boxTy: nir.Type.Ref,
+            unboxedTy: nir.Type,
+            localName: Option[String]
+        ): nir.Val = {
+          import head.instance.{srcPosition, scopeId}
+          val unboxed = states.zip(incoming).map {
+            case (_, box: IncomingBox.Pending)            => box.value
+            case (_, IncomingBox.Allocated(nir.Val.Null)) => nir.Val.Null
+            case (state, IncomingBox.Allocated(value))    =>
+              state.emit(nir.Op.Unbox(boxTy, value))
+          }
+          val value = mergeMaterialized(unboxed, Some(unboxedTy), localName)
+
+          def virtual(instance: Instance): nir.Val = {
+            val addr = mergeFresh().id
+            mergeHeap(addr) = instance
+            if (eval.preserveDebugInfo) {
+              localName.foreach(mergeVirtualNames.getOrElseUpdate(addr, _))
+            }
+            nir.Val.Virtual(addr)
+          }
+          // A box created with `new` is never null, unlike the result of
+          // boxing a pointer, which stays a delayed operation.
+          val allInstantiated = incoming.forall {
+            case box: IncomingBox.Pending => box.instantiated
+            case _                        => false
+          }
+          if (allInstantiated)
+            virtual(VirtualInstance(ClassKind, head.cls, Array(value), None))
+          else if (!nir.Type.isPtrBox(boxTy))
+            virtual(VirtualInstance(BoxKind, head.cls, Array(value), None))
+          else {
+            val op = nir.Op.Box(boxTy, value)
+            mergeDelayed.getOrElseUpdate(op, virtual(DelayedInstance(op)))
+          }
+        }
+
         def mergePhi(
             values: Seq[nir.Val],
             bound: Option[nir.Type],
             localName: Option[String] = None
-        ): nir.Val = {
+        ): nir.Val =
+          if (isSingleValue(values)) values.head
+          else
+            mergeBoxes(values, localName).getOrElse(
+              mergeMaterialized(values, bound, localName)
+            )
+
+        def mergeMaterialized(
+            values: Seq[nir.Val],
+            bound: Option[nir.Type],
+            localName: Option[String]
+        ): nir.Val =
           if (isSingleValue(values)) values.head
           else {
             val materialized = states.zip(values).map {
@@ -135,47 +318,101 @@ private[interflow] final class MergeProcessor(
             mergePhis += MergePhi(param, localIds.zip(materialized))
             param
           }
-        }
+
+        // The states of the unwind sites of a block share their names, so a
+        // handler looks a name up once per block rather than once per site
+        lazy val localNames =
+          MergeProcessor.distinctByIdentity(states.map(_.localNames))
+        lazy val virtualNames =
+          MergeProcessor.distinctByIdentity(states.map(_.virtualNames))
 
         def localNameOf(local: nir.Local) = if (eval.preserveDebugInfo) {
           debugInfo.localNames
             .get(local)
             .orElse(mergeLocalNames.get(local))
-            .orElse(
-              MergeProcessor.findNameOf(_.localNames.get(local))(states)
-            )
+            .orElse(MergeProcessor.findNameOf(localNames)(_.get(local)))
         } else None
 
         def virtualNameOf(addr: Addr): Option[nir.LocalName] =
           if (eval.preserveDebugInfo) {
-            MergeProcessor.findNameOf(_.virtualNames.get(addr))(states)
+            MergeProcessor.findNameOf(virtualNames)(_.get(addr))
           } else None
 
+        /* A box allocated on some of the incoming edges, but not on the
+         * others. Merging it would allocate it on all the edges, although
+         * it might not be used any more, e.g. a box that was passed by value
+         * to an equality test and is needed only to call `equals` of the
+         * other operand. The liveness
+         * of locals decides then what has to be merged.
+         */
+        def partiallyAllocatedBox(addr: Addr): Boolean =
+          // Most of the heap is not a box: checked first
+          states.forall { state =>
+            state.heap.get(addr) match {
+              case Some(VirtualInstance(BoxKind, _, _, _)) => true
+              case Some(_: EscapedInstance)                => true
+              case _                                       => false
+            }
+          } &&
+            states.exists(_.hasEscaped(addr)) &&
+            states.exists(!_.hasEscaped(addr))
+        var liveOnly = false
+
         def computeMerge(): Unit = {
+          liveOnly ||= liveLocals != null &&
+            states.head.heap.keysIterator.exists(partiallyAllocatedBox)
+          def isLive(local: nir.Local) = !liveOnly || liveLocals(local)
+          // Allocations reachable from what is still going to be used
+          lazy val reachable: mutable.Set[Addr] = {
+            val reachable = mutable.Set.empty[Addr]
+            incoming.foreach {
+              case (_, (args, state)) =>
+                val roots = mutable.UnrolledBuffer.empty[nir.Val]
+                roots ++= args
+                roots ++= entryArgs
+                state.locals.foreach {
+                  case (local, value) => if (isLive(local)) roots += value
+                }
+                reachable ++= state.heapClosure(roots.toSeq)
+            }
+            reachable
+          }
+
           // 1. Merge locals
           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
-            val values = mutable.UnrolledBuffer.empty[nir.Val]
-            states.foreach(_.locals.get(local).foreach(values += _))
-            if (states.size == values.size) {
+            var values = List.empty[nir.Val]
+            var idx = 0
+            var inAll = true
+            while (inAll && idx < lastFirst.length) {
+              lastFirst(idx).locals.get(local) match {
+                case Some(incoming) => values = incoming :: values
+                case None           => inAll = false
+              }
+              idx += 1
+            }
+            if (inAll) {
               mergeLocals(local) = mergePhi(
-                values.toSeq,
+                values,
                 Some(value.ty),
                 localNameOf(local)
               )
             }
           }
           headState.locals.foreach {
-            case (local, value) => mergeLocal(local, value)
+            case (local, value) => if (isLive(local)) mergeLocal(local, value)
           }
 
           // 2. Merge heap
           def includeAddr(addr: Addr): Boolean =
-            states.forall { state => state.heap.contains(addr) }
+            lastFirst.forall { state => state.heap.contains(addr) }
           def escapes(addr: Addr): Boolean =
             states.exists(_.hasEscaped(addr))
 
           states.head.heap.keysIterator
             .filter(includeAddr)
+            .filterNot { addr =>
+              liveOnly && partiallyAllocatedBox(addr) && !reachable(addr)
+            }
             .foreach { addr =>
               val headInstance = states.head.deref(addr)
               headInstance match {
@@ -186,8 +423,9 @@ private[interflow] final class MergeProcessor(
                       case _                      => nir.Val.Virtual(addr)
                     }
                   }
+                  // The merged value has to be materialized as well
                   mergeHeap(addr) = new EscapedInstance(
-                    mergePhi(values, None, virtualNameOf(addr)),
+                    mergeMaterialized(values, None, virtualNameOf(addr)),
                     headInstance
                   )
                 case head: VirtualInstance =>
@@ -232,7 +470,9 @@ private[interflow] final class MergeProcessor(
 
           // 4. Merge delayed ops
           def includeDelayedOp(op: nir.Op, v: nir.Val): Boolean = {
-            states.forall { s => s.delayed.contains(op) && s.delayed(op) == v }
+            lastFirst.forall { s =>
+              s.delayed.contains(op) && s.delayed(op) == v
+            }
           }
           states.head.delayed.foreach {
             case (op, v) =>
@@ -243,7 +483,7 @@ private[interflow] final class MergeProcessor(
 
           // 4. Merge emitted ops
           def includeEmittedOp(op: nir.Op, v: nir.Val): Boolean =
-            states.forall(_.emitted.get(op).contains(v))
+            lastFirst.forall(_.emitted.get(op).contains(v))
           states.head.emitted.foreach {
             case (op, v) =>
               if (includeEmittedOp(op, v)) {
@@ -267,6 +507,8 @@ private[interflow] final class MergeProcessor(
           mergeDelayed.clear()
           mergeEmitted.clear()
           newEscapes.clear()
+          mergedBoxes.clear()
+          mergeVirtualNames.clear()
           try computeMerge()
           catch { case MergeProcessor.Restart => () }
           if (retries > 128) {
@@ -277,16 +519,16 @@ private[interflow] final class MergeProcessor(
 
         // Wrap up anre rturn a new merge state
 
-        val mergeState = new State(merge)(eval.preserveDebugInfo)
+        val mergeState =
+          new State(merge, inOuterRegion, blockFresh)(eval.preserveDebugInfo)
         mergeState.emit = new nir.InstructionBuilder()(mergeFresh)
         mergeState.fresh = mergeFresh
         mergeState.locals = mergeLocals
         if (eval.preserveDebugInfo) {
           mergeState.localNames = mergeLocalNames
-          states.foreach { s =>
-            mergeState.localNames.addMissing(s.localNames)
-            mergeState.virtualNames.addMissing(s.virtualNames)
-          }
+          mergeState.virtualNames = mergeVirtualNames
+          localNames.foreach(mergeState.localNames.addMissing(_))
+          virtualNames.foreach(mergeState.virtualNames.addMissing(_))
         }
         mergeState.heap = mergeHeap
         mergeState.delayed = mergeDelayed
@@ -310,21 +552,13 @@ private[interflow] final class MergeProcessor(
           if (block.cf != null) {
             visitCf(from, block.cf)
           }
+          block.trampolines.foreach(trampoline => visitCf(from, trampoline.cf))
         }
       }
     }
 
     def visitLabel(from: MergeBlock, next: nir.Next.Label): Unit =
       visitBlock(from, findMergeBlock(next.id))
-
-    def visitUnwind(from: MergeBlock, next: nir.Next): Unit = next match {
-      case nir.Next.None =>
-        ()
-      case nir.Next.Unwind(_, next: nir.Next.Label) =>
-        visitLabel(from, next)
-      case _ =>
-        util.unreachable
-    }
 
     def visitCf(from: MergeBlock, cf: nir.Inst.Cf): Unit = {
       cf match {
@@ -347,10 +581,9 @@ private[interflow] final class MergeProcessor(
             case _ =>
               unreachable
           }
-        case nir.Inst.Throw(_, next) =>
-          visitUnwind(from, next)
-        case nir.Inst.Unreachable(next) =>
-          visitUnwind(from, next)
+        // Unwind edges go through the trampolines of the block
+        case _: nir.Inst.Throw | _: nir.Inst.Unreachable =>
+          ()
         case _ =>
           unreachable
       }
@@ -359,8 +592,12 @@ private[interflow] final class MergeProcessor(
     if (rootBlock.cf != null) {
       visitCf(rootBlock, rootBlock.cf)
     }
+    rootBlock.trampolines.foreach { trampoline =>
+      visitCf(rootBlock, trampoline.cf)
+    }
 
     invalid.values.foreach { block =>
+      dropTrampolines(block)
       block.incoming = block.incoming.filter {
         case (name, _) =>
           !invalid.contains(name)
@@ -382,15 +619,6 @@ private[interflow] final class MergeProcessor(
       nextMergeBlock.incoming(block.label.id) = (next.args, block.end)
       todo += next.id
     }
-    def nextUnwind(next: nir.Next): Unit = next match {
-      case nir.Next.None =>
-        ()
-      case nir.Next.Unwind(_, next: nir.Next.Label) =>
-        nextLabel(next)
-      case _ =>
-        util.unreachable
-    }
-
     block.cf match {
       case _: nir.Inst.Ret =>
         ()
@@ -407,12 +635,63 @@ private[interflow] final class MergeProcessor(
           case _ =>
             unreachable
         }
-      case nir.Inst.Throw(_, next) =>
-        nextUnwind(next)
-      case nir.Inst.Unreachable(next) =>
-        nextUnwind(next)
+      // Unwind edges go through the trampolines of the block
+      case _: nir.Inst.Throw | _: nir.Inst.Unreachable =>
+        ()
       case _ =>
         unreachable
+    }
+  }
+
+  private def dropTrampolines(block: MergeBlock): Unit = {
+    block.trampolines.foreach { trampoline =>
+      trampoline.outgoing.valuesIterator.foreach(
+        _.incoming -= trampoline.label.id
+      )
+    }
+    block.trampolines.clear()
+  }
+
+  /** Connects the unwind sites of a block that has just been evaluated to their
+   *  handlers, each through a trampoline of its own.
+   */
+  private def addTrampolines(block: MergeBlock): Unit = {
+    val scopeId = scopeMapping(nir.ScopeId.TopLevel)
+    block.end.sites.foreach { site =>
+      site.handler match {
+        case nir.Next.Unwind(exc, nir.Next.Label(handlerName, handlerArgs)) =>
+          implicit val pos: nir.SourcePosition = block.cfPos
+          val state = site.state()
+          val params = site match {
+            case _: UnwindSite.Unwinding =>
+              val param = nir.Val.Local(state.fresh(), nir.Rt.Throwable)
+              state.storeLocal(exc.id, param)
+              Seq(param)
+            case site: UnwindSite.Thrown =>
+              state.storeLocal(exc.id, site.value)
+              Seq.empty
+          }
+          val args = handlerArgs.map(eval.eval(_)(state, pos, scopeId))
+
+          // Named with an id no label of the method can have
+          val name = nir.Local(-site.trampoline.id)
+          val trampoline =
+            new MergeBlock(nir.Inst.Label(name, params), site.trampoline)
+          val handler = findMergeBlock(handlerName)
+          trampoline.phis = params.map(MergePhi(_, Seq.empty))
+          trampoline.start = state
+          trampoline.end = state
+          trampoline.cf = nir.Inst.Jump(nir.Next.Label(handlerName, args))
+          trampoline.incoming(block.label.id) = (Seq.empty, block.end)
+          trampoline.outgoing(handlerName) = handler
+          block.outgoing(name) = trampoline
+          block.trampolines += trampoline
+          handler.incoming(name) = (args, state)
+          todo += handlerName
+        case _ =>
+          // Passed to the caller when this method is inlined
+          ()
+      }
     }
   }
 
@@ -429,6 +708,7 @@ private[interflow] final class MergeProcessor(
       }
       block.invalidations += 1
     }
+    dropTrampolines(block)
 
     block.start = newState.fullClone(block.id)
     block.end = newState
@@ -441,6 +721,7 @@ private[interflow] final class MergeProcessor(
     )(newState)
     block.outgoing.clear()
     updateDirectSuccessors(block)
+    addTrampolines(block)
 
     todo.retain(findMergeBlock(_).incoming.nonEmpty)
   }
@@ -467,13 +748,40 @@ private[interflow] final class MergeProcessor(
         block
     }
 
+    // The entry block comes first, whatever it ends with
+    val entryBlock = sortedBlocks.head
     def isExceptional(block: MergeBlock): Boolean = {
       val cf = block.cf
-      cf.isInstanceOf[nir.Inst.Unreachable] || cf.isInstanceOf[nir.Inst.Throw]
+      (block ne entryBlock) &&
+        (cf.isInstanceOf[nir.Inst.Unreachable] || cf
+          .isInstanceOf[nir.Inst.Throw])
     }
 
+    /* A trampoline comes right before its handler. When the method is
+     * inlined its blocks are visited in this order, and a handler that
+     * preceded a trampoline would be visited before that predecessor is
+     * known, as the header of a loop is, and once more afterwards.
+     */
+    val trampolinesTo =
+      mutable.Map.empty[nir.Local, mutable.UnrolledBuffer[MergeBlock]]
+    sortedBlocks.foreach(_.trampolines.foreach { trampoline =>
+      trampoline.cf match {
+        case nir.Inst.Jump(nir.Next.Label(handler, _)) =>
+          trampolinesTo.getOrElseUpdate(
+            handler,
+            mutable.UnrolledBuffer.empty[MergeBlock]
+          ) += trampoline
+        case _ => unreachable
+      }
+    })
     val orderedBlocks = mutable.UnrolledBuffer.empty[MergeBlock]
-    orderedBlocks ++= sortedBlocks.filterNot(isExceptional)
+    def addWithTrampolines(blocks: Seq[MergeBlock]): Unit =
+      blocks.foreach { block =>
+        trampolinesTo.remove(block.label.id).foreach(orderedBlocks ++= _)
+        orderedBlocks += block
+      }
+
+    addWithTrampolines(sortedBlocks.filterNot(isExceptional))
 
     // Inlining expects at most one block that returns.
     // If the discovered blocks contain more than one,
@@ -525,7 +833,8 @@ private[interflow] final class MergeProcessor(
       )
     }
 
-    orderedBlocks ++= sortedBlocks.filter(isExceptional)
+    addWithTrampolines(sortedBlocks.filter(isExceptional))
+    assert(trampolinesTo.isEmpty, "a trampoline jumps to a handler")
     orderedBlocks.toList
   }
 }
@@ -533,12 +842,76 @@ private[interflow] final class MergeProcessor(
 private[interflow] object MergeProcessor {
   case object Restart extends Exception with scala.util.control.NoStackTrace
 
+  /** A value entering a merge, seen as a box. */
+  private sealed abstract class IncomingBox
+  private object IncomingBox {
+
+    /** A box of class `cls` that is not allocated yet. It is `instantiated` if
+     *  created with `new`, e.g. by pointer arithmetic, rather than by boxing
+     *  `value`.
+     */
+    final case class Pending(
+        cls: Class,
+        value: nir.Val,
+        instantiated: Boolean,
+        instance: Instance
+    ) extends IncomingBox
+
+    /** A value that exists at runtime; whether it is a box depends on its type.
+     */
+    final case class Allocated(value: nir.Val) extends IncomingBox
+
+    /** Boxes of JVM primitives are objects with identity when created with
+     *  `new`, unlike the boxes of the native value types.
+     */
+    private val identityBoxes: Set[nir.Global] = nir.Type.boxClasses.collect {
+      case name @ nir.Global.Top(id) if id.startsWith("java.lang.") => name
+    }.toSet
+
+    def hasIdentity(cls: Class): Boolean = identityBoxes.contains(cls.name)
+
+    /** None if `value` is a virtual value that cannot be merged as a box. */
+    def apply(value: nir.Val)(implicit
+        state: State,
+        analysis: ReachabilityAnalysis.Result
+    ): Option[IncomingBox] = value match {
+      case nir.Val.Virtual(addr) =>
+        state.deref(addr) match {
+          case instance @ VirtualInstance(
+                kind @ (BoxKind | ClassKind),
+                cls,
+                Array(value),
+                None
+              )
+              if nir.Type.boxClasses.contains(cls.name) &&
+                !(kind == ClassKind && hasIdentity(cls)) =>
+            Some(Pending(cls, value, kind == ClassKind, instance))
+          // Boxing of a pointer is delayed rather than virtual: null boxes
+          // to null.
+          case instance @ DelayedInstance(
+                nir.Op.Box(nir.Type.Ref(ClassRef(cls), _, _), value)
+              ) =>
+            Some(Pending(cls, value, instantiated = false, instance))
+          case EscapedInstance(value) =>
+            Some(Allocated(value))
+          case _ =>
+            None
+        }
+      case _ =>
+        Some(Allocated(value))
+    }
+  }
+
   /* To mitigate risk of duplicated ids each merge block uses a dedicated
    *  namespace. Translation to the new namespace is performed by multiplicating
    *  id by value of MergeBlockOffset. This adds a restriction for maximal number
    *  of instructions within a function to no larger than value of MergeBlockOffset.
    */
-  private val MergeBlockOffset = 1000000L
+  private[interflow] val MergeBlockOffset = 1000000L
+
+  /** Name of a new block of the method whose blocks `blockFresh` names. */
+  def newBlockId(blockFresh: nir.Fresh): nir.Local =
+    nir.Local(blockFresh().id * MergeBlockOffset)
 
   def fromEntry(
       insts: Array[nir.Inst],
@@ -548,7 +921,9 @@ private[interflow] object MergeProcessor {
       doInline: Boolean,
       blockFresh: nir.Fresh,
       eval: Eval,
-      parentScopeId: nir.ScopeId
+      parentScopeId: nir.ScopeId,
+      inOuterRegion: Boolean,
+      frame: Frame
   )(implicit analysis: ReachabilityAnalysis.Result): MergeProcessor = {
     val builder =
       new MergeProcessor(
@@ -557,6 +932,8 @@ private[interflow] object MergeProcessor {
         blockFresh = blockFresh,
         doInline = doInline,
         eval = eval,
+        inOuterRegion = inOuterRegion,
+        frame = frame,
         scopeMapping = createScopeMapping(
           state = state,
           lexicalScopes = debugInfo.lexicalScopes,
@@ -568,10 +945,13 @@ private[interflow] object MergeProcessor {
       )
     val entryName = insts.head.asInstanceOf[nir.Inst.Label].id
     val entryMergeBlock = builder.findMergeBlock(entryName)
-    val entryState = new State(entryMergeBlock.id)(eval.preserveDebugInfo)
+    val entryState = new State(entryMergeBlock.id, inOuterRegion, blockFresh)(
+      eval.preserveDebugInfo
+    )
     entryState.inherit(state, args)
 
     entryMergeBlock.incoming(nir.Local(-1)) = (args, entryState)
+    if (doInline) builder.entryArgs = args
     builder.todo += entryName
     builder
   }
@@ -616,8 +996,16 @@ private[interflow] object MergeProcessor {
     }
   }
 
-  private def findNameOf(
-      extract: State => Option[nir.LocalName]
-  )(states: Seq[State]): Option[nir.LocalName] =
-    states.iterator.map(extract(_)).collectFirst { case Some(v) => v }
+  private def findNameOf[Names](names: Seq[Names])(
+      extract: Names => Option[nir.LocalName]
+  ): Option[nir.LocalName] =
+    names.iterator.map(extract(_)).collectFirst { case Some(v) => v }
+
+  /** Keeps one of the values that are the same object. The states of the unwind
+   *  sites of a block share the names of the block.
+   */
+  def distinctByIdentity[T <: AnyRef](values: Seq[T]): Seq[T] = {
+    val seen = new java.util.IdentityHashMap[T, T]
+    values.filter(value => seen.put(value, value) == null)
+  }
 }

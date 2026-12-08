@@ -327,19 +327,12 @@ object Character {
     var result = 0
     var i = offset
     while (i < endIndex) {
-      var c = seq(i)
-      if (isHighSurrogate(c)) {
-        i += 1
-        if (i < endIndex) {
-          c = seq(i)
-          if (!isLowSurrogate(c)) {
-            result += 1
-          }
-        }
-      }
-
-      result += 1
+      val ch = seq(i)
       i += 1
+      if (isHighSurrogate(ch) && i < endIndex && isLowSurrogate(seq(i))) {
+        i += 1
+      }
+      result += 1
     }
 
     result
@@ -439,7 +432,7 @@ object Character {
         }
         if (isLowSurrogate(seq(i))) {
           val prev = i - 1
-          if (prev > start && isHighSurrogate(seq(prev))) {
+          if (prev >= start && isHighSurrogate(seq(prev))) {
             i -= 1
           }
         }

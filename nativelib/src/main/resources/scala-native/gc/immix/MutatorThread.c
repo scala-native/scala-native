@@ -82,6 +82,7 @@ void MutatorThreads_remove(MutatorThread *node) {
         current = current->next;
     }
     if (current != NULL) {
+        MutatorThread_retireAllocatedBytes(node);
         if (previous != NULL)
             previous->next = current->next;
         else

@@ -272,6 +272,16 @@ void MutatorThread_reap(MutatorThread *thread) {
     MutatorThread_dispose(thread);
 }
 
+atomic_uint_least64_t MutatorThreads_exitedAllocatedBytes = 0;
+
+void MutatorThread_retireAllocatedBytes(MutatorThread *thread) {
+    if (!GC_METRICS_ENABLED)
+        return;
+    atomic_fetch_add_explicit(&MutatorThreads_exitedAllocatedBytes,
+                              Allocator_getAllocatedBytes(&thread->allocator),
+                              memory_order_relaxed);
+}
+
 void MutatorThreads_afterForkChild(void) {
     // Keep only the caller. Leave other records allocated in the child.
     MutatorThreads kept = NULL;
@@ -279,6 +289,9 @@ void MutatorThreads_afterForkChild(void) {
          node = node->next) {
         if (node->value == currentMutatorThread)
             kept = node;
+        else
+            // Their allocations still count in the total
+            MutatorThread_retireAllocatedBytes(node->value);
     }
     // Save the node before Commix initialization clears the list.
     MutatorThreads_init();

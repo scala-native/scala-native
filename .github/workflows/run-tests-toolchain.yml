@@ -59,3 +59,37 @@ jobs:
       - name: Cross compile compiler plugins and Scala standard library
         timeout-minutes: 120
         run: sbt "test-cross-compile ${{ matrix.scala }}"
+
+  # `zig cc` as the C/C++ compiler
+  zig:
+    name: Runtime zig
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+          native-toolchain: false
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: "0.17.1"
+          # Saved under a new key on every run
+          use-cache: false
+      # Discover looks for clang and clang++ in LLVM_BIN, zig has only `zig cc`
+      - name: Use zig as clang
+        run: |
+          bin="$RUNNER_TEMP/zig-clang"
+          mkdir -p "$bin"
+          printf '#!/bin/sh\nexec zig cc "$@"\n' > "$bin/clang"
+          printf '#!/bin/sh\nexec zig c++ "$@"\n' > "$bin/clang++"
+          chmod +x "$bin/clang" "$bin/clang++"
+          echo "LLVM_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_MODE: release-fast
+        run: sbt "test-runtime-native 3"

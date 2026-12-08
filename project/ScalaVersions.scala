@@ -38,7 +38,7 @@ object ScalaVersions {
 
   // Tested in scheduled nightly CI to check compiler plugins
   // List maintains only upcoming releases, removed from the list after reaching stable status
-  lazy val scala3RCVersions = List("3.10.2-RC1")
+  lazy val scala3RCVersions = List("3.10.2-RC2")
 
   // Scala versions used for publishing libraries
   val scala212: String = crossScala212.last
@@ -51,7 +51,7 @@ object ScalaVersions {
   val sbt10Version: String = "1.12.14"
   val sbt10ScalaVersion: String = scala212
 
-  val sbt2Version: String = "2.1.1"
+  val sbt2Version: String = "2.1.2"
   val sbt2ScalaVersion: String = "3.9.0"
 
   val crossSbtVersions = Seq(sbt10Version, sbt2Version)

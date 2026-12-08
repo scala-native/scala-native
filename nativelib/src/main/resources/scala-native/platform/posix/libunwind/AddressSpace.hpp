@@ -56,6 +56,7 @@ char *getFuncNameFromTBTable(uintptr_t pc, uint16_t &NameLen,
 #endif
 
 #ifdef __APPLE__
+#include <mach-o/getsect.h>
 
   struct dyld_unwind_sections
   {
@@ -136,7 +137,7 @@ struct UnwindInfoSections {
                   dso_base = 0;
 #endif
 #if defined(_LIBUNWIND_USE_DL_ITERATE_PHDR)
-  size_t          text_segment_length;
+  size_t          text_segment_length = 0;
 #endif
 #if defined(_LIBUNWIND_SUPPORT_DWARF_UNWIND)
   uintptr_t __ptrauth_unwind_uis_dwarf_section
@@ -145,8 +146,8 @@ struct UnwindInfoSections {
                   dwarf_section_length = 0;
 #endif
 #if defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
-  uintptr_t       dwarf_index_section;
-  size_t          dwarf_index_section_length;
+  uintptr_t       dwarf_index_section = 0;
+  size_t          dwarf_index_section_length = 0;
 #endif
 #if defined(_LIBUNWIND_SUPPORT_COMPACT_UNWIND)
   uintptr_t __ptrauth_unwind_uis_compact_unwind_section
@@ -155,8 +156,8 @@ struct UnwindInfoSections {
                   compact_unwind_section_length = 0;
 #endif
 #if defined(_LIBUNWIND_ARM_EHABI)
-  uintptr_t       arm_section;
-  size_t          arm_section_length;
+  uintptr_t       arm_section = 0;
+  size_t          arm_section_length = 0;
 #endif
 };
 
@@ -211,6 +212,9 @@ public:
   template <typename R>
   bool findUnwindSections(typename R::link_hardened_reg_arg_t targetAddr,
                           UnwindInfoSections &info);
+  template <typename R>
+  bool findUnwindSectionsInLoader(
+      typename R::link_hardened_reg_arg_t targetAddr, UnwindInfoSections &info);
   template <typename R>
   bool findOtherFDE(typename R::link_hardened_reg_arg_t targetAddr,
                     pint_t &fde);
@@ -505,8 +509,62 @@ static int findUnwindSectionsByPhdr(struct dl_phdr_info *pinfo,
 
 #endif  // defined(_LIBUNWIND_USE_DL_ITERATE_PHDR)
 
+#if defined(__APPLE__) ||                                                      \
+    (defined(_LIBUNWIND_USE_DL_ITERATE_PHDR) &&                                \
+     !defined(_LIBUNWIND_USE_DL_UNWIND_FIND_EXIDX))
+#define _LIBUNWIND_CACHE_OWN_IMAGE 1
+
+// Scala Native: almost every frame is in the image that holds libunwind, since
+// the Scala code is linked into it. That image cannot be unloaded while this
+// code runs, so its unwind sections are looked up once, and other images the
+// usual way.
+static inline void ownImageAnchor() {}
+
+static inline uintptr_t textEnd(const UnwindInfoSections &sects) {
+#ifdef __APPLE__
+  unsigned long size = 0;
+#if __LP64__
+  getsegmentdata((const struct mach_header_64 *)sects.dso_base, SEG_TEXT,
+                 &size);
+#else
+  getsegmentdata((const struct mach_header *)sects.dso_base, SEG_TEXT, &size);
+#endif
+  return sects.dso_base + size;
+#else
+  return sects.dso_base + sects.text_segment_length;
+#endif
+}
+#endif
+
 template <typename R>
 inline bool LocalAddressSpace::findUnwindSections(
+    typename R::link_hardened_reg_arg_t targetAddr, UnwindInfoSections &info) {
+#if defined(_LIBUNWIND_CACHE_OWN_IMAGE)
+  enum { Unknown, LookingUp, Found, NotFound };
+  static int state;
+  static UnwindInfoSections own;
+  static uintptr_t ownEnd;
+  int seen = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+  if (seen == Unknown &&
+      __atomic_compare_exchange_n(&state, &seen, LookingUp, false,
+                                  __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+    bool found =
+        findUnwindSectionsInLoader<R>((uintptr_t)&ownImageAnchor, own);
+    if (found)
+      ownEnd = textEnd(own);
+    seen = found ? Found : NotFound;
+    __atomic_store_n(&state, seen, __ATOMIC_RELEASE);
+  }
+  if (seen == Found && targetAddr >= own.dso_base && targetAddr < ownEnd) {
+    info = own;
+    return true;
+  }
+#endif
+  return findUnwindSectionsInLoader<R>(targetAddr, info);
+}
+
+template <typename R>
+inline bool LocalAddressSpace::findUnwindSectionsInLoader(
     typename R::link_hardened_reg_arg_t targetAddr, UnwindInfoSections &info) {
 #ifdef __APPLE__
   dyld_unwind_sections dyldInfo;

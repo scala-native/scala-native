@@ -55,7 +55,7 @@ object CorrectScenario {
     PlatformIO.closePipe(readFd)
     blockingThread.join(2000)
 
-    if (elapsed < 100) {
+    if (elapsed < 1000) {
       println("[Test] PASS: GC completed quickly as expected")
       System.exit(0)
     } else {

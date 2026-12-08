@@ -95,7 +95,7 @@ object CodeGen {
 
       // Incremental compilation code generation
       def separateIncrementally(): IRGenerators = {
-        val ctx = new IncrementalCodeGenContext(config)
+        val ctx = new IncrementalCodeGenContext(config, meta)
         ctx.collectFromPreviousState()
 
         // Partition into multiple LLVM IR files per Scala source file originated from.

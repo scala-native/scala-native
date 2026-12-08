@@ -21,9 +21,18 @@ jobs:
           load: true
           tags: scala-native-termux
           cache-from: type=gha,scope=termux-arm64
-          cache-to: type=gha,scope=termux-arm64,mode=max
-    
+          # Only main saves, PR copies would evict main's caches
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=termux-arm64,mode=max' || '' }}
+
       - uses: actions/cache@v6
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: ~/.cache/scala-native-termux
+          key: termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-${{ hashFiles('project/*.scala', 'project/*.sbt') }}
+          restore-keys: |
+            termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-
+      - uses: actions/cache/restore@v6
+        if: github.ref != 'refs/heads/main'
         with:
           path: ~/.cache/scala-native-termux
           key: termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-${{ hashFiles('project/*.scala', 'project/*.sbt') }}
@@ -35,8 +44,10 @@ jobs:
         run: |
           cache_dir="$HOME/.cache/scala-native-termux"
           mkdir -p "$cache_dir"/{cache,sbt,ivy2}
+          SBT_OPTS='' scripts/ci/coursier-env.sh "$cache_dir/sbt" /data/data/com.termux/files/home/.sbt > "$RUNNER_TEMP/coursier.env"
           sudo chown -R 1000:1000 "$GITHUB_WORKSPACE" "$cache_dir"
           docker run --rm --hostname localhost --security-opt seccomp=unconfined \
+            --env-file "$RUNNER_TEMP/coursier.env" \
             --mount type=bind,source="$GITHUB_WORKSPACE",target=/workspace \
             --mount type=bind,source="$cache_dir/cache",target=/data/data/com.termux/files/home/.cache \
             --mount type=bind,source="$cache_dir/sbt",target=/data/data/com.termux/files/home/.sbt \

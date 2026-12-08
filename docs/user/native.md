@@ -211,8 +211,27 @@ compile.c.options = -std=c17
 compile.cpp.options = -std=c++17, -fcxx-exceptions
 ```
 
+## Add compiler settings for some files only
 
+Rules in the format of Bazel's `--per_file_copt`:
 
+- A rule is `patterns@options`; separate rules with `;`.
+- Patterns are regular expressions matched against the whole path of a source,
+  relative to the `scala-native` directory. A pattern starting with `-` excludes
+  the files it matches.
+- Options of all matching rules come after every other compile option, in rule
+  order, so they win over conflicting ones.
+
+``` properties
+# Turn off LTO for everything in vendored/
+# and optimize the files in fast/, except fast/debug.c
+compile.per_file_options = \
+  vendored/.*@-fno-lto ; \
+  fast/.*,-fast/debug[.]c@-O3
+```
+
+A properties file treats `\` as an escape, so match a literal dot with `[.]`.
+A comma inside an option is written `\\,`, for example `-Wa\\,--noexecstack`.
 
 ## Add unique identity to your library for debugging
 

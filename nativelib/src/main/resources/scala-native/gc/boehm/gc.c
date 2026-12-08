@@ -18,6 +18,8 @@
 #include "shared/Parsing.h"
 #include "shared/Time.h"
 #include "shared/jmx.h"
+#include "shared/AllocationCounter.h"
+#include "immix_commix/CommonConstants.h"
 #include "nativeThreadTLS.h"
 #include "externalThreadGC.h"
 
@@ -37,6 +39,8 @@ typedef struct Root {
     struct Root *next;
 } Root;
 static Root *customRoots = NULL;
+// The heap size limit applied by scalanative_GC_init, SIZE_MAX if there is none
+static size_t heapLimit = SIZE_MAX;
 static GC_push_other_roots_proc defaultPushOtherRoots = NULL;
 
 static void pushRange(void *ctx, void *low, void *high) {
@@ -183,10 +187,17 @@ void scalanative_GC_init() {
      * the build are applied after it.
      */
     GC_INIT();
+    if (Parse_Env_Is_Size("GC_MAXIMUM_HEAP_SIZE"))
+        heapLimit = Parse_Env_Or_Default("GC_MAXIMUM_HEAP_SIZE", 0);
 #ifdef SCALANATIVE_GC_CONFIG_MAX_HEAP_SIZE
-    if (!Parse_Env_Is_Size("GC_MAXIMUM_HEAP_SIZE"))
-        GC_set_max_heap_size((GC_word)SCALANATIVE_GC_CONFIG_MAX_HEAP_SIZE);
+    else {
+        heapLimit = (size_t)SCALANATIVE_GC_CONFIG_MAX_HEAP_SIZE;
+        GC_set_max_heap_size((GC_word)heapLimit);
+    }
 #endif
+    // Boehm GC ignores a limit of 0
+    if (heapLimit == 0)
+        heapLimit = SIZE_MAX;
 #ifdef SCALANATIVE_GC_CONFIG_INITIAL_HEAP_SIZE
     if (!Parse_Env_Is_Size("GC_INITIAL_HEAP_SIZE")) {
         size_t initial = (size_t)SCALANATIVE_GC_CONFIG_INITIAL_HEAP_SIZE;
@@ -195,6 +206,10 @@ void scalanative_GC_init() {
             GC_expand_hp(initial - current);
     }
 #endif
+    // GC_INIT creates the initial heap even when it exceeds the limit
+    size_t heapSize = GC_get_heap_size();
+    if (heapLimit < heapSize)
+        heapLimit = heapSize;
     defaultPushOtherRoots = GC_get_push_other_roots();
     GC_set_push_other_roots(pushCustomRoots);
     initTracedAnchorKind();
@@ -203,24 +218,28 @@ void scalanative_GC_init() {
     GC_set_on_collection_event(handleOnCollectionEvent);
     // Drive Java-side weak reference processing through Boehm finalizers.
     GC_set_java_finalization(1);
+    AllocationCounter_init();
+}
+
+// Counted like Immix and Commix; also Boehm's granule
+static inline void countAllocation(size_t size) {
+    AllocationCounter_add((size + ALLOCATION_ALIGNMENT - 1) &
+                          ALLOCATION_ALIGNMENT_INVERSE_MASK);
 }
 
 void *scalanative_GC_alloc(Rtti *info, size_t size) {
     Object *alloc = (Object *)GC_malloc(size);
+    countAllocation(size);
     alloc->rtti = info;
     return (void *)alloc;
 }
 
 void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
-    Object *alloc = (Object *)GC_malloc(size);
-    alloc->rtti = info;
-    return (void *)alloc;
+    return scalanative_GC_alloc(info, size);
 }
 
 void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
-    Object *alloc = (Object *)GC_malloc(size);
-    alloc->rtti = info;
-    return (void *)alloc;
+    return scalanative_GC_alloc(info, size);
 }
 
 void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
@@ -231,6 +250,7 @@ void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
     else
         alloc = (ArrayHeader *)GC_malloc_atomic(size);
     memset(alloc, 0, size);
+    countAllocation(size);
     alloc->rtti = info;
     alloc->length = length;
     alloc->stride = stride;
@@ -259,6 +279,20 @@ size_t scalanative_GC_get_used_heapsize() {
     size_t unmapped_bytes = stats.unmapped_bytes;
     return heap_sz - unmapped_bytes;
 }
+
+size_t scalanative_GC_get_total_heapsize() {
+    GC_word heapSize = 0;
+    GC_get_heap_usage_safe(&heapSize, NULL, NULL, NULL, NULL);
+    return (size_t)heapSize;
+}
+
+size_t scalanative_GC_get_free_heapsize() {
+    GC_word heapSize = 0, freeBytes = 0;
+    GC_get_heap_usage_safe(&heapSize, &freeBytes, NULL, NULL, NULL);
+    return freeBytes < heapSize ? (size_t)freeBytes : (size_t)heapSize;
+}
+
+size_t scalanative_GC_get_heap_limit() { return heapLimit; }
 
 size_t scalanative_GC_stats_collection_total() {
     return jmx_stats_get_collection_total();
@@ -345,14 +379,17 @@ HANDLE scalanative_GC_CreateThread(LPSECURITY_ATTRIBUTES threadAttributes,
                                    SIZE_T stackSize, ThreadStartRoutine routine,
                                    RoutineArgs args, DWORD creationFlags,
                                    DWORD *threadId) {
-    return GC_CreateThread(threadAttributes, stackSize, routine, args,
-                           creationFlags, threadId);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)GC_CreateThread, threadAttributes,
+        stackSize, routine, args, creationFlags, threadId);
 }
 #else
 int scalanative_GC_pthread_create(pthread_t *thread, pthread_attr_t *attr,
                                   ThreadStartRoutine routine,
                                   RoutineArgs args) {
-    return GC_pthread_create(thread, attr, routine, args);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)GC_pthread_create, thread, attr,
+        routine, args);
 }
 #endif
 #endif // SCALANATIVE_MULTITHREADING_ENABLED
@@ -372,6 +409,7 @@ bool scalanative_externalGC_register(void) {
     base.mem_base = currentThreadInfo.stackBottom;
     int status = GC_register_my_thread(&base);
     executionState = GC_MutatorThreadState_Unmanaged;
+    AllocationCounter_register();
     return status == GC_SUCCESS || status == GC_DUPLICATE;
 }
 bool scalanative_externalGC_rebind(void) {
@@ -380,7 +418,10 @@ bool scalanative_externalGC_rebind(void) {
     return scalanative_externalGC_isRegistered() ||
            scalanative_externalGC_register();
 }
-void scalanative_externalGC_unregister(void) { GC_unregister_my_thread(); }
+void scalanative_externalGC_unregister(void) {
+    AllocationCounter_unregister();
+    GC_unregister_my_thread();
+}
 void *scalanative_externalGC_saveContext(ThreadInfo *info) {
     (void)info;
     return (void *)(uintptr_t)1;

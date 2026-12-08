@@ -45,6 +45,10 @@ private[runtime] final class _Class[A] {
   def cast(obj: Object): A =
     obj.asInstanceOf[A]
 
+  def asSubclass[U](clazz: Class[U]): Class[_ <: U] =
+    if (clazz.isAssignableFrom(this)) this.asInstanceOf[Class[_ <: U]]
+    else throw new ClassCastException(toString())
+
   def getComponentType(): _Class[_] =
     if (isArray())
       // Array RTTI stores the element type in place of the reference map
@@ -135,6 +139,14 @@ private[runtime] final class _Class[A] {
     if (isInterface() || superclassCount == 0) null
     else
       _Class.ancestorAt(this, superclassCount - 1).asInstanceOf[Class[_ >: A]]
+
+  def isEnum(): scala.Boolean =
+    !isInterface() && (getSuperclass() eq classOf[java.lang.Enum[_]])
+
+  // Array[AnyRef] for the erased signature of JDK's T[] getEnumConstants()
+  def getEnumConstants(): scala.Array[AnyRef] =
+    if (!isEnum()) null
+    else LinkedEnums.valuesOf(this)
 
   // def getField(name: String): Field =
   //   ???
@@ -366,6 +378,27 @@ private[runtime] object _Class {
       case null      => throw new NullPointerException()
       case _         => null
     }
+}
+
+private[runtime] object LinkedEnums {
+  // A lookup tests every linked enum class, so results are cached per class
+  private val NotAnEnum = new scala.Array[AnyRef](0)
+  private val cache = new ConcurrentHashMap[_Class[_], scala.Array[AnyRef]]
+
+  def valuesOf(cls: _Class[_]): scala.Array[AnyRef] = {
+    var values = cache.get(cls)
+    if (values == null) {
+      // Not computeIfAbsent: values() may initialize an enum whose
+      // initializer asks for its own constants
+      values = lookup(cls)
+      if (values == null) values = NotAnEnum
+      cache.putIfAbsent(cls, values)
+    }
+    if (values eq NotAnEnum) null else values.clone()
+  }
+
+  // Replaced at link time, see scala.scalanative.linker.LinkedEnums
+  @noinline def lookup(cls: _Class[_]): scala.Array[AnyRef] = intrinsic
 }
 
 private object LinkedClasses {

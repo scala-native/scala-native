@@ -180,6 +180,28 @@ class StringTest {
     )
   }
 
+  @Test def codePointCountUnpairedHighSurrogateBeforePair(): Unit = {
+    // U+D800 (unpaired), then U+D800 U+DC00 (a pair): 2 code points
+    assertEquals("whole string", 2, "\uD800\uD800\uDC00".codePointCount(0, 3))
+
+    // chars: a, U+D800 (unpaired), U+D800 U+DC00 (pair), b
+    val s = "a\uD800\uD800\uDC00b"
+    assertEquals("whole string with a and b", 4, s.codePointCount(0, 5))
+    // U+D800 (unpaired), then the pair
+    assertEquals("range 1 to 4", 2, s.codePointCount(1, 4))
+    // the range ends inside the pair: U+D800, U+D800, both unpaired
+    assertEquals("range 1 to 3", 2, s.codePointCount(1, 3))
+
+    /* substring shares the char array of the original string, so the range
+     * in the char array starts after 0. U+D800 (unpaired), then the pair.
+     */
+    assertEquals(
+      "substring",
+      2,
+      "x\uD800\uD800\uDC00".substring(1).codePointCount(0, 3)
+    )
+  }
+
   @Test def offsetByCodePoints(): Unit = {
     assertTrue("abc".offsetByCodePoints(0, 3) == 3)
     assertTrue("abc".offsetByCodePoints(1, 2) == 3)
@@ -189,6 +211,36 @@ class StringTest {
 
     assertTrue("\uD800\uDC00".offsetByCodePoints(0, 1) == 2)
     assertTrue("\uD800\uDC00".offsetByCodePoints(1, -1) == 0)
+
+    // "\uD800\uDC00" is one code point at indices 0 and 1
+    assertEquals(
+      "step back over the pair at index 0",
+      0,
+      "\uD800\uDC00".offsetByCodePoints(2, -1)
+    )
+    assertEquals(
+      "step back over the pair at index 1",
+      1,
+      "a\uD800\uDC00".offsetByCodePoints(3, -1)
+    )
+    assertEquals(
+      "step back over 'a', then over the pair at index 0",
+      0,
+      "\uD800\uDC00a".offsetByCodePoints(3, -2)
+    )
+
+    // substring shares the char array, so the range does not start at 0
+    assertEquals(
+      "step back over the pair at the start of a substring",
+      0,
+      "x\uD800\uDC00".substring(1).offsetByCodePoints(2, -1)
+    )
+    // "\uDC00" alone: the high surrogate before the range is not part of it
+    assertEquals(
+      "do not step back past the start of a substring",
+      0,
+      "\uD800\uDC00".substring(1).offsetByCodePoints(1, -1)
+    )
   }
 
   @Test def offsetByCodePointsUnpairedSurrogates(): Unit = {

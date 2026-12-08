@@ -41,6 +41,7 @@ import scala.scalanative.unsigned._
 
   // Communicating with the environment
 
+  @blocking
   def system(command: CString): CInt = extern
   def getenv(name: CString): CString = extern
 

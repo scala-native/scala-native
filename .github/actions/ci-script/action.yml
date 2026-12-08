@@ -7,9 +7,15 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - uses: coursier/cache-action@v8
+    - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+      # Only main saves, so PR caches don't evict main's
+      with:
+        cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        job: scala-cli
+        ignoreMatrix: true
     - uses: VirtusLab/scala-cli-setup@v1.19
+    - name: Avoid Maven Central rate limits
+      shell: bash
+      run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
     - shell: bash
-      env:
-        COURSIER_REPOSITORIES: "ivy2Local|https://maven-central.storage-download.googleapis.com/maven2"
       run: scala-cli run --server=false "scripts/ci/${{ inputs.script }}"

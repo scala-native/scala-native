@@ -10,12 +10,13 @@ import scala.noinline
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.libc.stdatomic.{AtomicBool, AtomicInt, AtomicRef}
-import scala.scalanative.meta.LinktimeInfo.isVirtualThreadsSupported
+import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isVirtualThreadsSupported}
 import scala.scalanative.runtime
 import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.runtime.{
-  Continuations, Intrinsics, NativeThread, UnsupportedFeature, VirtualThreadScheduler, fromRawPtr
+  Continuations, Intrinsics, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler, fromRawPtr
 }
+import scala.scalanative.unsafe.{extern, name}
 
 /** Loom-style virtual thread: a `Runnable` fiber that mounts on a platform carrier, suspends via
  *  `Continuations.suspend`, and resumes through `VirtualThreadScheduler`.
@@ -293,6 +294,8 @@ private[java] final class VirtualThread(
       nanos: scala.Long,
       setResume: SetResumeContinuation
   ): Unit = {
+    // Resolve the boundary first, so a failure does not leave the state Blocked.
+    val label = currentBoundaryOrThrow("blockForMonitorWait")
     state = if (nanos == 0) State.Blocked else State.TimedBlocked
     Continuations.suspend[Unit] { resume =>
       val generation = publishResume(resume)
@@ -310,7 +313,7 @@ private[java] final class VirtualThread(
       // interrupt() sets the flag and looks for the continuation under this
       // lock, so either it finds this one or the flag is set here
       if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
-    }(using currentBoundaryOrThrow("blockForMonitorWait"))
+    }(using label)
     currentWaitResume = null
     currentWaitResumeGeneration = 0L
     state = State.Running
@@ -435,7 +438,6 @@ private[java] final class VirtualThread(
     if (Thread.currentThread() ne this) {
       interruptLock.synchronized {
         interruptedState = true
-        // Interruptible I/O could forward interrupt to the current blocker (not implemented yet).
         carrierThread match {
           case null    => ()
           case carrier => carrier.setInterrupt()
@@ -456,6 +458,8 @@ private[java] final class VirtualThread(
       carrierThread.setInterrupt()
       setParkPermit(true) // consume parking permit
     }
+    // Outside interruptLock: waking may block briefly.
+    notifyInterruptible()
   }
 
   // ---------------------------------------------------------------------------
@@ -468,7 +472,10 @@ private[java] final class VirtualThread(
   // analogous to pinning around scheduler submission.
   @volatile private var pinnedForSubmit: scala.Boolean = false
 
-  override def isPinned: scala.Boolean = pinnedForSubmit || super.isPinned
+  // Without a boundary (the run loop between mount and boundary entry) the VT
+  // cannot suspend, so it has to block its carrier like a platform thread.
+  override def isPinned: scala.Boolean =
+    pinnedForSubmit || (boundary == null) || super.isPinned
 
   /** Timed `LockSupport.parkNanos` for this VT: may yield the continuation or pin the native carrier when already
    *  inside scheduler submission or nested suspension.
@@ -708,12 +715,25 @@ private[java] final class VirtualThread(
       }
     }
     NativeThread.setCurrentThread(this)
+    swapModuleInitializationContext()
   }
+
+  /** While unmounted: this VT's chain of module initializations in progress (module_load.c). While mounted: the
+   *  carrier's chain. The contexts live on the continuation stack, which does not move, but a VT can resume on another
+   *  carrier, so the chain must follow the VT rather than stay in carrier TLS.
+   */
+  private var moduleInitializationContext: RawPtr = compiletime.uninitialized
+
+  @alwaysinline private def swapModuleInitializationContext(): Unit =
+    if (isMultithreadingEnabled)
+      moduleInitializationContext = VirtualThread.ModuleInitialization.swapContext(moduleInitializationContext)
 
   /** Restores the carrier as `NativeThread.currentThread`, clears `carrierThread` under `interruptLock`, and clears the
    *  carrier interrupt bit we used for proxying this VT’s interrupt.
    */
   private def unmount(): Unit = {
+    // First, so the carrier never keeps a chain pointing into this VT's stack.
+    swapModuleInitializationContext()
     if (this.state == State.Running) {
       throw new IllegalStateException("Cannot unmount virtual thread while Running")
     }
@@ -823,15 +843,25 @@ private[java] final class VirtualThread(
       case State.Running =>
         // Avoid unmounting on yield: if the VT currently owns a monitor, a
         // suspended yield can starve contenders.
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
       case s if isRecursiveSuspendState(s) =>
         // Recursive yield while suspension is in progress must not suspend again.
         state = State.Pinned
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
         state = s
       case _ =>
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
   }
+
+  /** The VT keeps its carrier, so compensate at once to let other VTs run. */
+  private def yieldCarrier(): Unit =
+    carrierThread match {
+      case carrier: VirtualThreadCarrier =>
+        carrier.compensateImmediately = true
+        try Thread.nativeCompanion.yieldThread()
+        finally carrier.compensateImmediately = false
+      case _ => Thread.nativeCompanion.yieldThread()
+    }
 
   // ---------------------------------------------------------------------------
   // Termination & join
@@ -952,8 +982,24 @@ private[java] final class VirtualThread(
 
 /** Internal constants and opaque state tags for `java.lang.VirtualThread` (javalib implementation). */
 object VirtualThread {
+
+  @extern private object ModuleInitialization {
+    @name("scalanative_swapModuleInitializationContext")
+    def swapContext(context: RawPtr): RawPtr = extern
+  }
   private[java] type Boundary = Continuations.BoundaryLabel[Unit]
   private[java] type Continuation = () => Unit
+
+  @volatile private var continuationsLoaded = false
+
+  /** The first `Continuations.boundary` loads its modules. A mounted VT that loses that race to another carrier would
+   *  wait for the module as a VT with no boundary to suspend to, so load them on the carrier before the first mount.
+   */
+  private def ensureContinuationsLoaded(): Unit =
+    if (!continuationsLoaded) {
+      Continuations.boundary[Unit](())
+      continuationsLoaded = true
+    }
 
   /** `Runnable` submitted to `VirtualThreadScheduler`: owns the outer run loop, `mount`/`unmount`, and either starts
    *  the root `task` inside a delimcc boundary or resumes a published continuation.
@@ -1001,6 +1047,19 @@ object VirtualThread {
             case _ => ()
           }
 
+          // Modules loaded on first boundary entry must be initialized while
+          // the carrier is still the current thread, see ensureContinuationsLoaded.
+          // If that fails the task cannot start: terminate the VT without mounting it.
+          if (runCurrent && initialState == State.Started) {
+            try ensureContinuationsLoaded()
+            catch {
+              case ex: Throwable =>
+                runCurrent = false
+                try vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
+                finally vt.afterDone()
+            }
+          }
+
           if (runCurrent) {
             var resubmitYield = false
             var didAfterYieldSubmit = false
@@ -1010,12 +1069,13 @@ object VirtualThread {
               if (initialState == State.Started) {
                 Continuations.boundary[Unit] {
                   vt.boundary = summon[Boundary]
-                  // Initial invocation of the task, might suspend
-                  val t = vt.task
-                  if (t != null) t.run()
-                  // We get here only when whole fiber is completed
-                  vt.afterDone()
-                  vt.boundary = null
+                  try {
+                    // Initial invocation of the task, might suspend
+                    val t = vt.task
+                    if (t != null) t.run()
+                    // We get here only when whole fiber is completed
+                    vt.afterDone()
+                  } finally vt.boundary = null
                 }
               } else {
                 // Consume continuation and resume, might suspend

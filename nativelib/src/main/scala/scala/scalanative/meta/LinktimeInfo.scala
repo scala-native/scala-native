@@ -86,20 +86,30 @@ object LinktimeInfo {
   )
   def isWeakReferenceSupported: Boolean = resolved
 
+  /** See `GarbageCollectorConfig.metricsEnabled`. */
+  @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.isGCMetricsEnabled")
+  def isGCMetricsEnabled: Boolean = resolved
+
   /** `Continuations.multi` */
   @resolvedAtLinktime()
   def isMultiShotContinuationsSupported: Boolean =
-    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
+    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD || isWindows) &&
       !is32BitPlatform &&
       (target.arch == "x86_64" || target.arch == "aarch64")
 
   /** `Continuations` and `Continuations.single`. */
   @resolvedAtLinktime()
-  def isContinuationsSupported: Boolean =
-    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
-      (target.arch == "x86_64" || target.arch == "aarch64" ||
-      target.arch == "i386" || target.arch == "arm" ||
-      target.arch == "thumb" || target.arch == "riscv64")
+  def isContinuationsSupported: Boolean = {
+    (
+      (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
+        (target.arch == "x86_64" || target.arch == "aarch64" ||
+        target.arch == "i386" || target.arch == "arm" ||
+        target.arch == "thumb" || target.arch == "riscv64")
+    ) || (
+      isWindows &&
+      (target.arch == "x86_64" || target.arch == "aarch64")
+    )
+  }
 
   @resolvedAtLinktime()
   def isVirtualThreadsSupported: Boolean =

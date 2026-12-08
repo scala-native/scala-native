@@ -132,7 +132,7 @@ private[nio] final class GenPointerBufferView[B <: Buffer](val self: B)
 
     val length = remaining()
     val bytesPerElem = newPointerBufferView.bytesPerElem
-    val dstPtr = _rawDataPointer + _offset * bytesPerElem
+    val dstPtr = _rawDataPointer + _offset // _offset is in bytes
     val srcPtr = dstPtr + position() * bytesPerElem
 
     string.memcpy(dstPtr, srcPtr, (length * bytesPerElem).toUInt)

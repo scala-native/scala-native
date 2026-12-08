@@ -9,6 +9,7 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
+import java.util.concurrent.{Executors, FutureTask}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -55,6 +56,61 @@ class ThreadTest {
     assertTrue(Thread.interrupted())
     assertFalse(t.isInterrupted())
     assertFalse(Thread.interrupted())
+  }
+
+  private def threadGroupWithMaxPriority(priority: Int): ThreadGroup = {
+    var parent = Thread.currentThread().getThreadGroup()
+    while (parent.getParent() != null) parent = parent.getParent()
+    // Only change a private group, never a group owned by the test runner.
+    val group = new ThreadGroup(parent, "thread-priority-test")
+    group.setMaxPriority(priority)
+    assertEquals("test group maximum", priority, group.getMaxPriority())
+    group
+  }
+
+  @Test def setPriorityRespectsThreadGroupMaximum(): Unit = {
+    val group = threadGroupWithMaxPriority(Thread.NORM_PRIORITY)
+    val thread = new Thread(group, "unstarted-priority-test")
+    assertEquals(Thread.State.NEW, thread.getState())
+    thread.setPriority(Thread.NORM_PRIORITY)
+    group.setMaxPriority(3)
+    assertEquals("new test group maximum", 3, group.getMaxPriority())
+    assertEquals(Thread.NORM_PRIORITY, thread.getPriority())
+
+    thread.setPriority(7)
+    assertEquals(3, thread.getPriority())
+    thread.setPriority(2)
+    assertEquals(2, thread.getPriority())
+  }
+
+  @Test def defaultThreadFactoryRespectsThreadGroupMaximum(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    for ((maximum, expected) <-
+          List((Thread.MAX_PRIORITY, Thread.NORM_PRIORITY), (3, 3))) {
+      val group = threadGroupWithMaxPriority(maximum)
+      val result = new FutureTask[Thread](() =>
+        Executors.defaultThreadFactory().newThread(() => ())
+      )
+      val creator = new Thread(group, result, "priority-factory-creator")
+      creator.setDaemon(true)
+      creator.start()
+      try {
+        creator.join(5000L)
+        assertFalse("factory creator did not terminate", creator.isAlive())
+      } finally {
+        if (creator.isAlive()) {
+          creator.interrupt()
+          creator.join(5000L)
+        }
+      }
+
+      assertTrue("factory creator did not run the task", result.isDone())
+      val worker = result.get()
+      assertSame(group, worker.getThreadGroup())
+      assertEquals(Thread.State.NEW, worker.getState())
+      assertEquals(expected, worker.getPriority())
+    }
   }
 
   @Test def sleepShouldSuspendForAtLeastSpecifiedMillis(): Unit = {

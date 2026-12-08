@@ -19,6 +19,7 @@
 #include <time.h>
 #include "WeakReferences.h"
 #include "immix_commix/References.h"
+#include "shared/MemoryPools.h"
 #include "immix_commix/Synchronizer.h"
 #include "Generations.h"
 
@@ -174,7 +175,7 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     Allocator *allocator = &currentMutatorThread->allocator;
     allocator->block = blockMeta;
     allocator->blockStart = blockStart;
-    allocator->cursor = blockStart;
+    Allocator_setCursor(allocator, blockStart);
     allocator->limit = Block_GetBlockEnd(blockStart);
     atomic_thread_fence(memory_order_release);
     return true;
@@ -313,11 +314,13 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
         full ? STATS_COLLECTION_FULL : STATS_COLLECTION_MINOR;
     GC_LOG_INFO("GC %s collection started", full ? "full" : "minor");
     start_ns = Time_current_nanos();
+    MemoryPools_beforeCollection();
     References_StartCollection(clearSoftReferences);
     heap->collectionRequestNs = request_ns;
     heap->explicitCollection = allocationSize == 0;
     Heap_traceAndSweep(heap, stack, full, stats != NULL ? &mark_ns : NULL,
                        &nullify_ns);
+    MemoryPools_afterCollection();
     bool available = true;
     // An explicit collection is not an allocation that could not proceed: it
     // ends any run of qualifying recovery collections, so that space it frees
@@ -340,8 +343,10 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
                          allocationSize);
             full = true;
             kind = STATS_COLLECTION_MINOR_THEN_FULL;
+            MemoryPools_beforeCollection();
             Heap_traceAndSweep(heap, stack, true,
                                stats != NULL ? &mark_ns : NULL, &nullify_ns);
+            MemoryPools_afterCollection();
             full = true;
             lowYield = Heap_lowYield(heap);
             available = Heap_reserveAllocation(allocationSize);

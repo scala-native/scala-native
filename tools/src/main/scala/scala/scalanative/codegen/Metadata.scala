@@ -13,6 +13,23 @@ private[scalanative] class Metadata(
   def config: build.NativeConfig = buildConfig.compilerConfig
   private implicit def self: Metadata = this
 
+  /** Frame pointers, which compact unwind info needs, on Apple arm64. Not when
+   *  multi-shot continuations are linked: resuming one copies its frames to
+   *  another address and leaves the frame records in them pointing at the old
+   *  one.
+   */
+  final val keepFramePointers: Boolean =
+    platform.targetsAppleArm64 &&
+      !analysis.preprocessorDefinitions.exists(
+        _.name == "__SCALANATIVE_DELIMCC_MULTISHOT"
+      )
+
+  /** Whole-program facts that code generation reads besides the definitions
+   *  emitted to a file. Files generated with other facts are not reused, see
+   *  IncrementalCodeGenContext.
+   */
+  def emissionFacts: Seq[Any] = Seq(keepFramePointers)
+
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
@@ -53,6 +70,9 @@ private[scalanative] class Metadata(
       .filter(itable(_).shift != 0)
       .flatMap(interfaces(_))
       .toSet
+
+  lazy val linkedEnums: Seq[(nir.Global.Top, nir.Global.Member)] =
+    linker.LinkedEnums.linked(analysis)
 
   /** Proxies of reflectively called methods, registered at startup */
   lazy val reflectiveProxies: nir.Defn.Const =

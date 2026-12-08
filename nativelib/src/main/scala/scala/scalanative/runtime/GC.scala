@@ -45,6 +45,16 @@ object GC {
   def getMaxHeapSize(): CSize = extern
   @name("scalanative_GC_get_used_heapsize")
   def getUsedHeapSize(): CSize = extern
+  // The memory held by the heap for objects, allocated or not
+  @name("scalanative_GC_get_total_heapsize")
+  def getTotalHeapSize(): CSize = extern
+  // The part of the total heap size not taken by objects
+  @name("scalanative_GC_get_free_heapsize")
+  def getFreeHeapSize(): CSize = extern
+  // The size the heap does not grow beyond, at least the total heap size and
+  // the maximal CSize if unlimited
+  @name("scalanative_GC_get_heap_limit")
+  def getHeapLimit(): CSize = extern
 
   // The total (cumulative) number of GC runs
   @name("scalanative_GC_stats_collection_total")
@@ -52,6 +62,60 @@ object GC {
   // The total (cumulative) time in nanos spent on GC runs
   @name("scalanative_GC_stats_collection_duration_total")
   def getStatsCollectionDurationTotal(): CSize = extern
+
+  /** Handle of the calling thread for [[getThreadAllocatedBytes]]. */
+  @name("scalanative_GC_get_current_thread_handle")
+  def getCurrentThreadHandle(): RawPtr = extern
+
+  /** Bytes allocated by the calling thread, with header and alignment. */
+  @name("scalanative_GC_get_current_thread_allocated_bytes")
+  def getCurrentThreadAllocatedBytes(): Long = extern
+
+  /** Bytes allocated by the handle's thread, -1 if it ended. */
+  @blocking
+  @name("scalanative_GC_get_thread_allocated_bytes")
+  def getThreadAllocatedBytes(threadHandle: RawPtr): Long = extern
+
+  /** Bytes allocated by all threads, including ended ones. */
+  @blocking
+  @name("scalanative_GC_get_total_allocated_bytes")
+  def getTotalAllocatedBytes(): Long = extern
+
+  /** Logs once if the metrics were disabled in the build. */
+  @name("scalanative_GC_warn_metrics_disabled")
+  def warnMetricsDisabled(): Unit = extern
+
+  /** The number of memory pools of the heap, 0 without metrics. */
+  @name("scalanative_GC_memory_pool_count")
+  def getMemoryPoolCount(): CInt = extern
+
+  /** Name of pool `0 until getMemoryPoolCount`. */
+  @name("scalanative_GC_memory_pool_name")
+  def getMemoryPoolName(pool: CInt): CString = extern
+
+  /** Kinds of pool usage, `GC_MemoryPoolUsage` in ScalaNativeGC.h */
+  type MemoryPoolUsage = CInt
+  object MemoryPoolUsage {
+    final val Current = 0
+    final val Peak = 1
+    final val AfterCollection = 2
+  }
+
+  /** Writes init, used, committed and max bytes of the pool's `kind` usage;
+   *  false if unknown.
+   */
+  @blocking
+  @name("scalanative_GC_memory_pool_usage")
+  def getMemoryPoolUsage(
+      pool: CInt,
+      kind: MemoryPoolUsage,
+      usage: Ptr[Long]
+  ): CBool = extern
+
+  /** Resets the peak usage to the current usage. */
+  @blocking
+  @name("scalanative_GC_memory_pool_reset_peak")
+  def resetMemoryPoolPeak(pool: CInt): Unit = extern
 
   /*  Multithreading awareness for GC Every implementation of GC supported in
    *  ScalaNative needs to register a given thread The main thread is

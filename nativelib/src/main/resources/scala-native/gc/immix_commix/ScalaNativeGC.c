@@ -93,12 +93,79 @@ size_t scalanative_GC_get_max_heapsize() {
 
 size_t scalanative_GC_get_used_heapsize() { return Heap_getMemoryUsed(&heap); }
 
+// The same as the used heap size, which counts the whole heap
+size_t scalanative_GC_get_total_heapsize() { return Heap_getMemoryUsed(&heap); }
+
+// Only the free blocks, the free lines of recycled blocks are counted at the
+// end of a collection and not when they are allocated into. Commix does not
+// count the single blocks it hands out and rebuilds the count while it
+// sweeps, so its value is approximate until the next collection.
+size_t scalanative_GC_get_free_heapsize() {
+    size_t total = Heap_getMemoryUsed(&heap);
+    size_t free = (size_t)atomic_load(&blockAllocator.freeBlockCount) *
+                  SPACE_USED_PER_BLOCK;
+    return free < total ? free : total;
+}
+
+size_t scalanative_GC_get_heap_limit() { return heap.maxHeapSize; }
+
 size_t scalanative_GC_stats_collection_total() {
     return jmx_stats_get_collection_total();
 }
 
 size_t scalanative_GC_stats_collection_duration_total() {
     return jmx_stats_get_collection_duration_total();
+}
+
+void *scalanative_GC_get_current_thread_handle() {
+    return GC_METRICS_ENABLED ? currentMutatorThread : NULL;
+}
+
+uint64_t scalanative_GC_get_current_thread_allocated_bytes() {
+    MutatorThread *self = currentMutatorThread;
+    if (!GC_METRICS_ENABLED || self == NULL)
+        return 0;
+    return Allocator_getAllocatedBytes(&self->allocator);
+}
+
+static uint64_t allocatedBytesOf(MutatorThread *thread) {
+    if (thread == currentMutatorThread)
+        return Allocator_getAllocatedBytes(&thread->allocator);
+    return Allocator_getAllocatedBytesRacy(&thread->allocator);
+}
+
+// The list lock keeps the thread alive while it is read
+int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
+    int64_t result = -1;
+    if (handle == NULL)
+        return result;
+    MutatorThreads_lockRead();
+    MutatorThreads_foreach(mutatorThreads, node) {
+        if (node->value == (MutatorThread *)handle) {
+            result = (int64_t)allocatedBytesOf(node->value);
+            break;
+        }
+    }
+    MutatorThreads_unlockRead();
+    return result;
+}
+
+uint64_t MutatorThreads_allocatedBytes(void) {
+    uint64_t total = atomic_load_explicit(&MutatorThreads_exitedAllocatedBytes,
+                                          memory_order_relaxed);
+    MutatorThreads_foreach(mutatorThreads, node) {
+        total += allocatedBytesOf(node->value);
+    }
+    return total;
+}
+
+uint64_t scalanative_GC_get_total_allocated_bytes() {
+    if (!GC_METRICS_ENABLED)
+        return 0;
+    MutatorThreads_lockRead();
+    uint64_t total = MutatorThreads_allocatedBytes();
+    MutatorThreads_unlockRead();
+    return total;
 }
 
 void scalanative_GC_add_roots(void *addr_low, void *addr_high) {
@@ -127,6 +194,15 @@ static void ProxyThreadCleanup(void *unused) {
     if (currentMutatorThread != NULL)
         MutatorThread_delete(currentMutatorThread);
 }
+#ifdef __GLIBC__
+// glibc's pthread_cleanup_push requires __gcc_personality_v0 with -fexceptions
+static pthread_once_t proxyThreadKeyOnce = PTHREAD_ONCE_INIT;
+static pthread_key_t proxyThreadKey;
+static void ProxyThreadKey_init(void) {
+    if (pthread_key_create(&proxyThreadKey, ProxyThreadCleanup) != 0)
+        abort();
+}
+#endif
 #endif
 
 #ifdef _WIN32
@@ -147,9 +223,19 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
     originalFn(originalArgs);
     MutatorThread_delete(currentMutatorThread);
 #else
+#ifdef __GLIBC__
+    pthread_once(&proxyThreadKeyOnce, ProxyThreadKey_init);
+    // Destructors run only for non-NULL values
+    if (pthread_setspecific(proxyThreadKey, &proxyThreadKey) != 0)
+        abort();
+    originalFn(originalArgs);
+    pthread_setspecific(proxyThreadKey, NULL);
+    ProxyThreadCleanup(NULL);
+#else
     pthread_cleanup_push(ProxyThreadCleanup, NULL);
     originalFn(originalArgs);
     pthread_cleanup_pop(1);
+#endif
 #endif
     return (ThreadRoutineReturnType)0;
 }

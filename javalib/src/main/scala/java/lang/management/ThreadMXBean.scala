@@ -4,7 +4,9 @@ import java.util.ScalaOps._
 
 import scala.collection.mutable
 
-import scala.scalanative.runtime.NativeThread
+import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.runtime.Intrinsics.castLongToRawPtr
+import scala.scalanative.runtime.{GC, NativeThread}
 
 trait ThreadMXBean {
 
@@ -109,7 +111,11 @@ object ThreadMXBean {
   private[management] def apply(): ThreadMXBean =
     new Impl
 
-  private class Impl extends ThreadMXBean {
+  private class Impl extends com.sun.management.ThreadMXBean {
+    // Always false without GC metrics
+    @volatile private var allocatedMemoryEnabled =
+      LinktimeInfo.isGCMetricsEnabled
+
     def getThreadCount(): Int =
       NativeThread.Registry.aliveThreadsCount
 
@@ -168,6 +174,80 @@ object ThreadMXBean {
       )
       builder.result()
     }
+
+    def isThreadAllocatedMemorySupported(): Boolean =
+      LinktimeInfo.isGCMetricsEnabled
+
+    def isThreadAllocatedMemoryEnabled(): Boolean = allocatedMemoryEnabled
+
+    def setThreadAllocatedMemoryEnabled(enable: Boolean): Unit = {
+      if (!LinktimeInfo.isGCMetricsEnabled)
+        throw new UnsupportedOperationException(
+          "Thread allocated memory measurement is not supported: the GC " +
+            "was built with GarbageCollectorConfig.withMetricsEnabled(false)"
+        )
+      allocatedMemoryEnabled = enable
+    }
+
+    private def notMeasured(): Long = {
+      GC.warnMetricsDisabled()
+      -1L
+    }
+
+    // Measuring must not allocate, or it would count itself
+    def getCurrentThreadAllocatedBytes(): Long =
+      if (allocatedMemoryEnabled) currentThreadBytes(Thread.currentThread())
+      else notMeasured()
+
+    def getThreadAllocatedBytes(id: Long): Long = {
+      checkAllocatedThreadId(id)
+      if (allocatedMemoryEnabled) allocatedBytesOf(id, Thread.currentThread())
+      else notMeasured()
+    }
+
+    def getThreadAllocatedBytes(ids: Array[Long]): Array[Long] = {
+      if (ids == null) throw new NullPointerException()
+      var i = 0
+      while (i < ids.length) { checkAllocatedThreadId(ids(i)); i += 1 }
+      val result = new Array[Long](ids.length)
+      if (!allocatedMemoryEnabled) java.util.Arrays.fill(result, notMeasured())
+      else {
+        val current = Thread.currentThread()
+        i = 0
+        while (i < ids.length) {
+          result(i) = allocatedBytesOf(ids(i), current)
+          i += 1
+        }
+      }
+      result
+    }
+
+    def getTotalThreadAllocatedBytes(): Long =
+      if (allocatedMemoryEnabled) GC.getTotalAllocatedBytes()
+      else notMeasured()
+
+    private def currentThreadBytes(current: Thread): Long =
+      if (current.isVirtual()) -1L else GC.getCurrentThreadAllocatedBytes()
+
+    private def allocatedBytesOf(id: Long, current: Thread): Long = {
+      if (current.threadId() == id) return currentThreadBytes(current)
+      // The main thread is not in the registry
+      val nativeThread =
+        if (id == 0L) Thread.MainThread.platformCtx.nativeThread
+        else NativeThread.Registry.getByIdOrNull(id)
+      val handle = if (nativeThread == null) 0L else nativeThread.gcThreadHandle
+      if (handle == 0L) -1L
+      else {
+        val bytes = GC.getThreadAllocatedBytes(castLongToRawPtr(handle))
+        // The thread may have ended and its handle been reused meanwhile
+        if (nativeThread.gcThreadHandle == handle) bytes else -1L
+      }
+    }
+
+    // The main thread has id 0, unlike on the JVM
+    private def checkAllocatedThreadId(id: Long): Unit =
+      if (id < 0)
+        throw new IllegalArgumentException(s"Invalid thread ID parameter: $id")
 
     @inline private def checkThreadId(id: Long): Unit =
       require(id > 0, s"Invalid thread ID parameter: $id")

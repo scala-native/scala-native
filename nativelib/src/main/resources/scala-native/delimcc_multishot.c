@@ -299,7 +299,7 @@ int scalanative_continuation_exception_escape(Exception exception) {
 static ContinuationAllocFn *continuation_alloc_fn;
 
 #if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
-extern void scalanative_continuation_exception_terminate_handler_install(void);
+extern void scalanative_terminate_handler_install(void);
 #endif
 
 void scalanative_continuation_multishot_init(ContinuationAllocFn *alloc_f) {
@@ -309,9 +309,6 @@ void scalanative_continuation_multishot_init(ContinuationAllocFn *alloc_f) {
 
     continuation_alloc_fn = alloc_f;
     atomic_init(&label_count, 0);
-#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
-    scalanative_continuation_exception_terminate_handler_install();
-#endif
 }
 
 void scalanative_continuation_multishot_handlers_reset(void) {
@@ -467,6 +464,27 @@ bool scalanative_continuation_multishot_on_current_stack(
     return top <= boundary && boundary <= bottom;
 }
 
+#ifdef _WIN32
+extern size_t scalanative_StackOverflowGuards_size(void);
+#endif
+
+// False when resuming here would copy the continuation into the guard region.
+// Elsewhere such a resume runs on a heap fragment, but Windows does not unwind
+// exceptions through frames outside of the stack in the TEB.
+bool scalanative_continuation_multishot_fits(Continuation *continuation) {
+#ifdef _WIN32
+    ThreadInfo *info = scalanative_currentThreadInfo();
+    uintptr_t top = (uintptr_t)info->stackTop;
+    uintptr_t sp = (uintptr_t)_lh_get_sp();
+    // the guard pages, then the frame of __continuation_resume_impl
+    uintptr_t reserve = scalanative_StackOverflowGuards_size() + 16 * 1024;
+    return top == 0 ||
+           (sp > top && sp - top > (uintptr_t)continuation->size + reserve);
+#else
+    return true;
+#endif
+}
+
 // Whether a boundary or a resume of this thread is in progress on the stack
 // [low, high]. A handler is a local of the frame that pushed it, so a resume
 // onto a heap fragment is found through the frame that called it.
@@ -572,6 +590,80 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
         return (void *)ret_val;
     }
 }
+
+#ifdef _WIN32
+// Frames save the registers of their callers, the frame pointer among them,
+// which Windows frames with exception handlers always use. The saved ones
+// that point into the fragment are moved with it. The unwind info tells where
+// each frame saved them, starting from the point of suspend in `buf`, up to
+// the bottom frame, which returns to `stop`. It does not tell their types: as
+// in jmpbuf_fix, an integer equal to an address of the fragment moves too.
+static void rebase_saved_registers(lh_jmp_buf buf, void *old_top,
+                                   ptrdiff_t size, void *new_top, void *stop) {
+    uintptr_t old_lo = (uintptr_t)old_top, old_hi = old_lo + size;
+    uintptr_t new_lo = (uintptr_t)new_top, new_hi = new_lo + size;
+    CONTEXT ctx = {0};
+#if defined(__x86_64__)
+    // The order of the integer registers in CONTEXT.
+    enum { RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7, R12 = 12 };
+    DWORD64 *regs = &ctx.Rax;
+    ctx.Rip = (DWORD64)buf[10];
+    regs[RBX] = (DWORD64)buf[1];
+    regs[RSP] = (DWORD64)buf[2];
+    regs[RBP] = (DWORD64)buf[3];
+    regs[RSI] = (DWORD64)buf[4];
+    regs[RDI] = (DWORD64)buf[5];
+    for (int i = 0; i < 4; i++)
+        regs[R12 + i] = (DWORD64)buf[6 + i];
+#define pc_of(ctx) ((ctx).Rip)
+#define sp_of(ctx) ((ctx).Rsp)
+#define saved_count 16
+#define saved_slot(ptrs, i) ((ptrs).IntegerContext[i])
+#define saved_reg(ctx, i) ((&(ctx).Rax)[i])
+#elif defined(__aarch64__)
+    for (int i = 0; i < 10; i++)
+        ctx.X[19 + i] = (DWORD64)buf[1 + i];
+    ctx.Fp = (DWORD64)buf[11];
+    ctx.Lr = (DWORD64)buf[12];
+    ctx.Sp = (DWORD64)buf[13];
+    ctx.Pc = ctx.Lr;
+#define pc_of(ctx) ((ctx).Pc)
+#define sp_of(ctx) ((ctx).Sp)
+    // X19..X28, Fp and Lr, in the same order in both structures.
+#define saved_count 12
+#define saved_slot(ptrs, i) ((&(ptrs).X19)[i])
+#define saved_reg(ctx, i) ((&(ctx).X[19])[i])
+#endif
+    while (pc_of(ctx) != (DWORD64)stop && sp_of(ctx) >= new_lo &&
+           sp_of(ctx) < new_hi) {
+        DWORD64 image;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc_of(ctx), &image, NULL);
+        if (fn == NULL)
+            DELIMCC_ERROR_ABORT("rebase_saved_registers: no unwind info for "
+                                "%p\n",
+                                (void *)pc_of(ctx));
+        KNONVOLATILE_CONTEXT_POINTERS saved = {0};
+        PVOID handlerData;
+        DWORD64 establisher;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, pc_of(ctx), fn, &ctx,
+                         &handlerData, &establisher, &saved);
+        for (int i = 0; i < saved_count; i++) {
+            DWORD64 *slot = saved_slot(saved, i);
+            uintptr_t at = (uintptr_t)slot;
+            if (slot != NULL && at >= new_lo && at < new_hi &&
+                *slot >= old_lo && *slot <= old_hi) {
+                *slot = *slot - old_lo + new_lo;
+                saved_reg(ctx, i) = *slot;
+            }
+        }
+    }
+#undef pc_of
+#undef sp_of
+#undef saved_count
+#undef saved_slot
+#undef saved_reg
+}
+#endif
 
 /* Extra bytes below the copied fragment when using heap fallback, so the
  * resumed code can push new frames without SIGBUS. */
@@ -682,11 +774,11 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     } while (0)
 
 #if defined(__aarch64__)
-#if defined(__APPLE__)
-/* x18 is Apple's platform register (per-thread TLS base, OS-reserved).
+#if defined(__APPLE__) || defined(_WIN32)
+/* x18 is the platform register on Apple and Windows (per-thread TLS base).
    It must never be saved, restored, or rebased across carrier threads.
    setjmp.S keeps slot 0 reserved for layout compatibility, but leaves x18
-   untouched on Apple and stores x19 at slot 1. */
+   untouched there and stores x19 at slot 1. */
 #define jmpbuf_fix_general_registers(buf)                                      \
     do {                                                                       \
         /* slot 0 = x18: intentionally skipped on Apple */                     \
@@ -808,6 +900,10 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     // fix the return address of the bottom of our new stack fragment.
     *(void **)((char *)target + continuation->size - BOUNDARY_LR_OFFSET) =
         ret_addr;
+#ifdef _WIN32
+    rebase_saved_registers(return_buf, continuation->stack_top,
+                           continuation->size, target, ret_addr);
+#endif
     _lh_longjmp(return_buf, 1);
 #undef fixed_addr
 #undef fixed_addr_clamped
@@ -853,7 +949,7 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
         return scalanative_continuation_exception_to_failure(caught);
     }
 #if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
-    scalanative_continuation_exception_terminate_handler_install();
+    scalanative_terminate_handler_install();
 #endif
     ContinuationExceptionHandler exception_handler = {
         .env = &exception_env, .exception_slot = (Exception *)&caught};

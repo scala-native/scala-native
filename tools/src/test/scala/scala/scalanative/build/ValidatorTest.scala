@@ -5,18 +5,24 @@ import java.nio.file.{Files, Path}
 import org.junit.Assert._
 import org.junit.Test
 
+import Validator.windowsTargetTriple
+
 class ValidatorTest {
 
   private def validate(
       clang: Path,
       clangPP: Path,
-      triple: Option[String]
+      triple: Option[String],
+      compileOptions: Seq[String] = Nil
   ): String = {
     val config = Config.empty
       .withMainClass(Some("Main"))
       .withLogger(Logger.nullLogger)
       .withCompilerConfig(
-        _.withClang(clang).withClangPP(clangPP).withTargetTriple(triple)
+        _.withClang(clang)
+          .withClangPP(clangPP)
+          .withTargetTriple(triple)
+          .withCompileOptions(compileOptions)
       )
     try {
       Validator.validate(config)
@@ -74,5 +80,65 @@ class ValidatorTest {
           Validator.mismatchedLlvmDirs(otherClang, Seq(include, lib, "-I/x"))
         )
       }
+  }
+
+  @Test def targetOf32BitWindowsInCompileOptionsFails(): Unit =
+    ConfigTest.withClangTargeting("x86_64-pc-windows-msvc") { config =>
+      val clang = config.compilerConfig.clang
+      val msg = validate(
+        clang,
+        clang,
+        triple = None,
+        compileOptions = Seq("--target=i686-pc-windows-msvc")
+      )
+      assertTrue(msg, msg.contains("32-bit Windows target"))
+    }
+
+  @Test def nonWindowsOr64BitTargetsAreKept(): Unit = {
+    for {
+      triple <- Seq(
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc",
+        "i686-unknown-linux-gnu"
+      )
+      configured <- Seq(false, true)
+      host <- Seq[Option[String]](None, Some("x86_64"))
+    } assertEquals(Right(None), windowsTargetTriple(triple, configured, host))
+  }
+
+  @Test def default32BitWindowsTargetUsesHostArch(): Unit = {
+    assertEquals(
+      Right(Some("x86_64-pc-windows-msvc")),
+      windowsTargetTriple("i686-pc-windows-msvc", false, Some("x86_64"))
+    )
+    assertEquals(
+      Right(Some("x86_64-pc-windows-msvc19.37.32824")),
+      windowsTargetTriple(
+        "i686-pc-windows-msvc19.37.32824",
+        false,
+        Some("x86_64")
+      )
+    )
+    assertEquals(
+      Right(Some("aarch64-w64-windows-gnu")),
+      windowsTargetTriple("i386-w64-windows-gnu", false, Some("aarch64"))
+    )
+  }
+
+  @Test def unsupported32BitWindowsTargetFails(): Unit = {
+    for {
+      (configured, host) <- Seq[(Boolean, Option[String])](
+        true -> Some("x86_64"),
+        false -> Some("i386"),
+        false -> None
+      )
+    } {
+      val result =
+        windowsTargetTriple("i686-pc-windows-msvc", configured, host)
+      assertTrue(
+        result.toString,
+        result.left.exists(_.contains("32-bit Windows target"))
+      )
+    }
   }
 }

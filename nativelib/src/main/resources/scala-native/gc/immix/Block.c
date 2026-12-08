@@ -6,6 +6,7 @@
 #include "Block.h"
 #include "immix_commix/metadata/ObjectMeta.h"
 #include "Allocator.h"
+#include "immix_commix/MemoryPools.h"
 
 INLINE void Block_recycleUnmarkedBlock(Allocator *allocator,
                                        BlockMeta *blockMeta,
@@ -88,6 +89,8 @@ static void Block_recycleUntouched(Allocator *allocator, BlockMeta *blockMeta,
 #ifdef SCALANATIVE_GC_WRITE_BARRIER_VERIFY
     Block_verifyUntouched(allocator, blockMeta, blockStart, lineMetas);
 #endif
+    MemoryPools_countLive(&MemoryPools_liveSmallLines,
+                          LINE_COUNT - BlockMeta_FreeLines(blockMeta));
     if (BlockMeta_FirstFreeLine(blockMeta) == LAST_HOLE)
         return;
     // Nothing was allocated into the block: its holes are as the last sweep
@@ -132,10 +135,10 @@ void Block_Recycle(Allocator *allocator, BlockMeta *blockMeta,
         int lineIndex = 0;
         LineMeta *lineMeta = lineMetas;
         word_t *lineStart = blockStart;
+        uint32_t freeLines = 0;
         ObjectMeta *bytemapCursor = Bytemap_Get(bytemap, lineStart);
 
         FreeLineMeta *lastRecyclable = NULL;
-        uint32_t freeLines = 0;
         while (lineIndex < LINE_COUNT) {
             // If the line is marked, we need to unmark all objects in the line
             if (Line_IsMarked(lineMeta)) {
@@ -191,6 +194,8 @@ void Block_Recycle(Allocator *allocator, BlockMeta *blockMeta,
 #ifdef SCALANATIVE_GC_STICKY
         BlockMeta_SetFreeLines(blockMeta, (uint8_t)freeLines);
 #endif
+        MemoryPools_countLive(&MemoryPools_liveSmallLines,
+                              LINE_COUNT - freeLines);
         // If there is no recyclable line, the block is unavailable
         if (lastRecyclable != NULL) {
             lastRecyclable->next = LAST_HOLE;
