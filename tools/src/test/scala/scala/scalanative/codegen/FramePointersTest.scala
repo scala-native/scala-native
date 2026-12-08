@@ -7,9 +7,9 @@ import org.junit.Test
 
 import scala.scalanative.build.BuildTarget
 
-/** Frame pointers on 64-bit aarch64 and x86_64 outside Windows, unless
- *  multi-shot continuations are linked or a static library is built outside
- *  Apple, see `build.Config.keepsFramePointers`.
+/** Frame pointers on 64-bit aarch64 and x86_64 outside Windows, multi-shot
+ *  continuations included, unless a static library is built outside Apple, see
+ *  `build.Config.keepsFramePointers`.
  */
 class FramePointersTest extends CodeGenSpec {
 
@@ -21,33 +21,32 @@ class FramePointersTest extends CodeGenSpec {
     "x86_64-unknown-linux-gnu"
   )
 
-  private def source(usesMultiShot: Boolean) = Map(
+  private val source = Map(
     "Main.scala" ->
-      s"""|import scala.scalanative.unsafe._
-          |
-          |// Stands for Continuations.multi, which is linked with this define.
-          |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
-          |object MultiShot {
-          |  def handlersReset(): Unit = extern
-          |}
-          |
-          |object Main {
-          |  def main(args: Array[String]): Unit = {
-          |    ${if (usesMultiShot) "MultiShot.handlersReset()" else ""}
-          |    println("ok")
-          |  }
-          |}""".stripMargin
+      """|import scala.scalanative.unsafe._
+         |
+         |// Stands for Continuations.multi, which is linked with this define.
+         |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
+         |object MultiShot {
+         |  def handlersReset(): Unit = extern
+         |}
+         |
+         |object Main {
+         |  def main(args: Array[String]): Unit = {
+         |    MultiShot.handlersReset()
+         |    println("ok")
+         |  }
+         |}""".stripMargin
   )
 
   private def emitsFramePointers(
       triple: String,
-      usesMultiShot: Boolean,
-      buildTarget: BuildTarget = BuildTarget.application
+      target: BuildTarget = BuildTarget.application
   ): Boolean =
     codegen(
       entry = "Main",
-      sources = source(usesMultiShot),
-      setupConfig = _.withTargetTriple(triple).withBuildTarget(buildTarget)
+      sources = source,
+      setupConfig = _.withTargetTriple(triple).withBuildTarget(target)
     ) {
       case (_, _, outfiles) =>
         outfiles.exists(p =>
@@ -57,16 +56,12 @@ class FramePointersTest extends CodeGenSpec {
 
   @Test def keptOn64BitAarch64AndX86(): Unit =
     for (triple <- Kept)
-      assertTrue(triple, emitsFramePointers(triple, usesMultiShot = false))
-
-  @Test def notKeptWithMultiShotContinuations(): Unit =
-    for (triple <- Kept)
-      assertFalse(triple, emitsFramePointers(triple, usesMultiShot = true))
+      assertTrue(triple, emitsFramePointers(triple))
 
   @Test def notKeptElsewhere(): Unit = {
     val others = Seq("x86_64-pc-windows-msvc", "i686-unknown-linux-gnu")
     for (triple <- others)
-      assertFalse(triple, emitsFramePointers(triple, usesMultiShot = false))
+      assertFalse(triple, emitsFramePointers(triple))
   }
 
   @Test def staticLibrariesOnlyOnApple(): Unit =
@@ -74,10 +69,6 @@ class FramePointersTest extends CodeGenSpec {
       assertEquals(
         triple,
         triple.contains("apple"),
-        emitsFramePointers(
-          triple,
-          usesMultiShot = false,
-          buildTarget = BuildTarget.libraryStatic
-        )
+        emitsFramePointers(triple, BuildTarget.libraryStatic)
       )
 }

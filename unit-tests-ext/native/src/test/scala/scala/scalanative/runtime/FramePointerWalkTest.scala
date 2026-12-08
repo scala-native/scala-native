@@ -11,8 +11,7 @@ import scala.scalanative.unsigned._
 
 /** Stack traces are captured by walking frame pointers where they are kept
  *  (StackTrace.currentRawStackTrace), and otherwise with libunwind. Both have
- *  to find the same frames. In testsExt, as tests links multi-shot
- *  continuations, which keep frame pointers out of the binary.
+ *  to find the same frames.
  */
 class FramePointerWalkTest {
   import FramePointerWalkTest._
@@ -90,16 +89,18 @@ object FramePointerWalkTest {
       sink += 1 // not a tail call
     }
 
-  @noinline private def check(): Unit = {
-    def show(frames: Seq[Long]) = frames.map(_.toHexString).mkString(" ")
-    def fail(msg: String) = if (failure == null) failure = msg
+  /** The frame pointer walk (count -1 if it failed) and, unless it failed or
+   *  `withLibunwind` is false, libunwind from the same frame
+   */
+  final case class Stacks(count: Int, walked: Seq[Long], unwound: Seq[Long])
 
+  @noinline def stacks(withLibunwind: Boolean = true): Stacks = {
     val out = stackalloc[Ptr[Long]]()
     val walkedCount = StackTrace.framePointers.walk(toRawPtr(out))
-    if (walkedCount < 0)
-      return fail("frame pointer walk fell back to libunwind")
     val stored = !out
-    val walked = Seq.tabulate(walkedCount)(i => stored(i))
+    val walked = Seq.tabulate(walkedCount max 0)(i => stored(i))
+    if (walkedCount < 0 || !withLibunwind)
+      return Stacks(walkedCount, walked, Nil)
 
     // libunwind from the same frame, like currentRawStackTrace
     val context = stackalloc[Byte](unwind.sizeOfContext.toUSize)
@@ -114,14 +115,24 @@ object FramePointerWalkTest {
       if (unwind.get_reg(cursor, unwind.UNW_REG_IP, toRawPtr(ip)) == 0)
         unwound += (!ip).toLong
     }
+    Stacks(walkedCount, walked, unwound.result())
+  }
+
+  def show(frames: Seq[Long]): String = frames.map(_.toHexString).mkString(" ")
+
+  @noinline private def check(): Unit = {
+    def fail(msg: String) = if (failure == null) failure = msg
+    val Stacks(walkedCount, walked, unwound) = stacks()
+    if (walkedCount < 0)
+      return fail("frame pointer walk fell back to libunwind")
+
     // In debug builds get_context is not a tail call, so libunwind starts a
     // frame earlier
-    val all = unwound.result()
-    if (walked.isEmpty || !all.contains(walked.head))
+    if (walked.isEmpty || !unwound.contains(walked.head))
       return fail(
-        s"frame pointers: ${show(walked)}\nnot in libunwind: ${show(all)}"
+        s"frame pointers: ${show(walked)}\nnot in libunwind: ${show(unwound)}"
       )
-    val expected = all.dropWhile(_ != walked.head)
+    val expected = unwound.dropWhile(_ != walked.head)
 
     // Apple's libunwind omits the outermost frame, start or thread_start
     val compared =
