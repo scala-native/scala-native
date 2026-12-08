@@ -104,6 +104,45 @@ class TreeViewRangeValidationTest {
     assertEquals(4, parent.size())
   }
 
+  // From the same public-domain JSR-166 CVS TreeSubSetTest.java r1.40.
+  @Test def testSubSetContents(): Unit = {
+    val backing = new ju.TreeSet[Integer]()
+    assertTrue(backing.isEmpty())
+    for (key <- List[Integer](1, 2, 3, 4, 5, 0, 7)) {
+      val _ = backing.add(key)
+    }
+    val parent = backing.subSet(1, true, 7, false)
+    assertEquals(5, parent.size())
+
+    val subset = parent.subSet(2, 4)
+    assertEquals(2, subset.first().intValue())
+    assertEquals(3, subset.last().intValue())
+    assertEquals(2, subset.size())
+    assertFalse(subset.contains(1))
+    assertTrue(subset.contains(2))
+    assertTrue(subset.contains(3))
+    assertFalse(subset.contains(4))
+    assertFalse(subset.contains(5))
+
+    val iterator = subset.iterator()
+    assertEquals(2, iterator.next().intValue())
+    assertEquals(3, iterator.next().intValue())
+    assertFalse(iterator.hasNext())
+
+    val removingIterator = subset.iterator()
+    val _ = removingIterator.next()
+    removingIterator.remove()
+
+    assertFalse(parent.contains(2))
+    assertEquals(4, parent.size())
+    assertEquals(1, subset.size())
+    assertEquals(3, subset.first().intValue())
+    assertEquals(3, subset.last().intValue())
+    assertTrue(subset.remove(3))
+    assertTrue(subset.isEmpty())
+    assertEquals(3, parent.size())
+  }
+
   @Test def nestedMapKeySetRangesDoNotClampOutsideEndpoints(): Unit = {
     val backing = newMap()
     val map = backing.subMap(3, false, 7, false)
