@@ -2728,6 +2728,60 @@ class JEP431_ReverseOrderTreeSetTestOnJDK21
   def navigableSetFactory[E](): ju.NavigableSet[E] =
     (new ju.TreeSet[E]())
 
+  @Test def reversedTreeSetSpliteratorIsOrdered(): Unit = {
+    val set = new ju.TreeSet[String](ju.Arrays.asList("b", "z", "aa", "cccc"))
+    assertOrderedSplit(
+      "TreeSet.reversed",
+      set.reversed().spliterator(),
+      ju.Arrays.asList("z", "cccc", "b", "aa")
+    )
+  }
+
+  @Test def customOrderedReversedTreeSetSpliteratorIsOrdered(): Unit = {
+    val byLength: ju.Comparator[String] = (left: String, right: String) => {
+      val lengthOrder = jl.Integer.compare(left.length, right.length)
+      if (lengthOrder != 0) lengthOrder
+      else left.compareTo(right)
+    }
+    val set = new ju.TreeSet[String](byLength)
+    set.addAll(ju.Arrays.asList("b", "z", "aa", "cccc"))
+
+    assertOrderedSplit(
+      "TreeSet with a custom comparator, reversed",
+      set.reversed().spliterator(),
+      ju.Arrays.asList("cccc", "aa", "z", "b")
+    )
+  }
+
+  @Test def descendingTreeSetSpliteratorIsOrdered(): Unit = {
+    val set = new ju.TreeSet[String](ju.Arrays.asList("m", "z", "a", "g"))
+    assertOrderedSplit(
+      "TreeSet.descendingSet",
+      set.descendingSet().spliterator(),
+      ju.Arrays.asList("z", "m", "g", "a")
+    )
+  }
+
+  private def assertOrderedSplit(
+      clue: String,
+      spliterator: ju.Spliterator[String],
+      expected: ju.List[String]
+  ): Unit = {
+    assertTrue(clue, spliterator.hasCharacteristics(ju.Spliterator.ORDERED))
+
+    val seen = new ju.ArrayList[String]()
+    val append: ju.function.Consumer[String] = element => {
+      val _ = seen.add(element)
+    }
+
+    // The spliterator may decline to split. If it splits, read the
+    // prefix before the remainder.
+    val prefix = spliterator.trySplit()
+    if (prefix != null) prefix.forEachRemaining(append)
+    spliterator.forEachRemaining(append)
+    assertEquals(clue, expected, seen)
+  }
+
   /* Most of the TreeSet reversed methods are tested by the inherited
    * trait hierarchy with the given factory methods using TreeSet.
    *

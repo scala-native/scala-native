@@ -425,6 +425,10 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
   override def iterator(): Iterator[E] =
     underlying.descendingIterator()
 
+  override def spliterator(): Spliterator[E] =
+    Spliterators
+      .spliterator[E](this, Spliterator.DISTINCT | Spliterator.ORDERED)
+
   def lower(e: E): E =
     underlying.higher(e)
 

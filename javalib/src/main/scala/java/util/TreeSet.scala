@@ -534,6 +534,11 @@ private[util] object TreeSet {
         toBoundKind
       )
 
+    // Both set and map key views traverse this projection in descending order.
+    override def spliterator(): Spliterator[E] =
+      Spliterators
+        .spliterator[E](this, Spliterator.DISTINCT | Spliterator.ORDERED)
+
     def comparator(): Comparator[_ >: E] =
       Collections.reverseOrder(NaturalComparator.unselect(comp))
 
