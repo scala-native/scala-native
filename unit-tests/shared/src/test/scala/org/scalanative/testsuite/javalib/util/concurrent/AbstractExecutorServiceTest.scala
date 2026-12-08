@@ -61,9 +61,10 @@ class AbstractExecutorServiceTest extends JSR166Test {
   @throws[Exception]
   @Test def testSubmitCallable(): Unit = {
     val e = new AbstractExecutorServiceTest.DirectExecutorService
-    val future = e.submit(new StringTask)
+    val expected = new String(TEST_STRING)
+    val future = e.submit(new StringTask(expected))
     val result = future.get
-    assertSame(TEST_STRING, result)
+    assertSame(expected, result)
   }
 
   /** Completed submit(runnable) returns successfully
@@ -329,12 +330,13 @@ class AbstractExecutorServiceTest extends JSR166Test {
   @Test def testInvokeAll5(): Unit = usingPoolCleaner(
     new AbstractExecutorServiceTest.DirectExecutorService
   ) { e =>
+    val expected = new String(TEST_STRING)
     val l = new util.ArrayList[Callable[String]]
-    l.add(new StringTask)
-    l.add(new StringTask)
+    l.add(new StringTask(expected))
+    l.add(new StringTask(expected))
     val futures = e.invokeAll(l)
     assertEquals(2, futures.size)
-    futures.forEach { future => assertSame(TEST_STRING, future.get) }
+    futures.forEach { future => assertSame(expected, future.get) }
   }
 
   /** timed invokeAny(null) throws NPE
@@ -431,6 +433,46 @@ class AbstractExecutorServiceTest extends JSR166Test {
     assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
   }
 
+  @Test def testTimedInvokeAnyInterruptsRunningSibling(): Unit =
+    usingPoolCleaner(Executors.newFixedThreadPool(2)) { pool =>
+      val loserStarted = new CountDownLatch(1)
+      val loserInterrupted = new CountDownLatch(1)
+      val releaseLoser = new CountDownLatch(1)
+      val winnerResult = new String(TEST_STRING)
+
+      val loser: Callable[String] = () => {
+        loserStarted.countDown()
+        try releaseLoser.await()
+        catch {
+          case ex: InterruptedException =>
+            loserInterrupted.countDown()
+            throw ex
+        }
+        "loser"
+      }
+      val winner: Callable[String] = () => {
+        assertTrue(
+          "losing task did not start",
+          loserStarted.await(LONG_DELAY_MS, MILLISECONDS)
+        )
+        winnerResult
+      }
+
+      try {
+        val result = pool.invokeAny(
+          util.Arrays.asList(loser, winner),
+          LONG_DELAY_MS,
+          MILLISECONDS
+        )
+        assertSame(winnerResult, result)
+        // Observe the interrupt before cleanup can release or interrupt the loser.
+        assertTrue(
+          "invokeAny did not interrupt the running sibling",
+          loserInterrupted.await(LONG_DELAY_MS, MILLISECONDS)
+        )
+      } finally releaseLoser.countDown()
+    }
+
   /** timed invokeAll(null) throws NullPointerException
    */
   @throws[InterruptedException]
@@ -511,12 +553,13 @@ class AbstractExecutorServiceTest extends JSR166Test {
   @Test def testTimedInvokeAll5(): Unit = usingPoolCleaner(
     new AbstractExecutorServiceTest.DirectExecutorService
   ) { e =>
+    val expected = new String(TEST_STRING)
     val l = new util.ArrayList[Callable[String]]
-    l.add(new StringTask)
-    l.add(new StringTask)
+    l.add(new StringTask(expected))
+    l.add(new StringTask(expected))
     val futures = e.invokeAll(l, LONG_DELAY_MS, MILLISECONDS)
     assertEquals(2, futures.size)
-    futures.forEach { future => assertSame(TEST_STRING, future.get) }
+    futures.forEach { future => assertSame(expected, future.get) }
   }
 
   /** timed invokeAll cancels tasks not completed by timeout

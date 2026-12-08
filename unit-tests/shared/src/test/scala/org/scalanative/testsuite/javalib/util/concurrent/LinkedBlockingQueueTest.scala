@@ -652,6 +652,23 @@ class LinkedBlockingQueueTest extends JSR166Test {
     }
   }
 
+  @Test def testRemoveIfAcrossBatchBoundary(): Unit = {
+    val q = LinkedBlockingQueueTest.populatedQueue(66)
+    // Index 63 uses the sign bit; index 64 starts the next batch.
+    val removeBoundaryElements: java.util.function.Predicate[Integer] =
+      e => e.intValue() == 63 || e.intValue() == 64
+
+    assertTrue(q.removeIf(removeBoundaryElements))
+    assertEquals(64, q.size())
+    assertEquals(2, q.remainingCapacity())
+    assertFalse(q.removeIf(removeBoundaryElements))
+
+    val it = q.iterator()
+    for (i <- 0 until 63) assertEquals(i, it.next().intValue())
+    assertEquals(65, it.next().intValue())
+    assertIteratorExhausted(it)
+  }
+
   /** toArray contains all elements in FIFO order
    */
   @Test def testToArray(): Unit = {

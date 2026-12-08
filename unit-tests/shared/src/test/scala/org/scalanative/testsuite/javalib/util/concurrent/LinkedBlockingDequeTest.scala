@@ -9,6 +9,7 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
 import org.junit.Assert._
@@ -1518,6 +1519,71 @@ class LinkedBlockingDequeTest extends JSR166Test {
     if (randomBoolean()) assertThreadBlocks(t, Thread.State.TIMED_WAITING)
     t.interrupt()
     awaitTermination(t)
+  }
+
+  @Test def testTimedPollLastWakesAfterOfferLast(): Unit = {
+    val q = new LinkedBlockingDeque[Item](1)
+    val item = it(1)
+    val outcome = new AtomicReference[Either[Throwable, Item]]()
+    val watchdogNanos = MILLISECONDS.toNanos(LONG_DELAY_MS)
+    val deadline = System.nanoTime() + watchdogNanos
+    def beforeDeadline: Boolean = deadline - System.nanoTime() > 0L
+
+    val consumer = newStartedThread(new Runnable {
+      override def run(): Unit = {
+        try {
+          // A missed signal must time out in the watchdog, not in pollLast.
+          outcome.set(Right(q.pollLast(20L * LONG_DELAY_MS, MILLISECONDS)))
+        } catch { case error: Throwable => outcome.set(Left(error)) }
+      }
+    })
+
+    var firstFailure: Throwable = null
+    try {
+      val timedWaiting = Thread.State.TIMED_WAITING
+      var state = consumer.getState()
+      while (state != timedWaiting && consumer.isAlive() && beforeDeadline) {
+        Thread.`yield`()
+        state = consumer.getState()
+      }
+      outcome.get() match {
+        case Left(error) => throw error
+        case _           => ()
+      }
+      assertTrue(
+        "pollLast did not enter timed waiting before the deadline",
+        state == timedWaiting && beforeDeadline
+      )
+      assertTrue(q.offerLast(item))
+
+      while ((outcome.get() eq null) && consumer.isAlive() && beforeDeadline)
+        Thread.`yield`()
+      outcome.get() match {
+        case Left(error)   => throw error
+        case Right(result) =>
+          assertTrue("pollLast returned after the deadline", beforeDeadline)
+          assertSame(item, result)
+        case null =>
+          fail("offerLast did not wake pollLast before the deadline")
+      }
+      assertTrue(q.isEmpty())
+    } catch {
+      case error: Throwable =>
+        firstFailure = error
+        throw error
+    } finally {
+      try {
+        val end = System.nanoTime() + watchdogNanos
+        if (consumer.isAlive()) consumer.interrupt()
+        while (consumer.isAlive() && end - System.nanoTime() > 0L)
+          Thread.`yield`()
+        assertFalse("pollLast consumer did not terminate", consumer.isAlive())
+      } catch {
+        case error: Throwable =>
+          if (firstFailure eq null) throw error
+          else if (firstFailure ne error) firstFailure.addSuppressed(error)
+      }
+    }
   }
 
   /* element returns next element, or throws NSEE if empty */
