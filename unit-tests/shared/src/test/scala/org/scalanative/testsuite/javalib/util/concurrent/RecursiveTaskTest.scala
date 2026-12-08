@@ -197,8 +197,6 @@ class RecursiveTaskTest extends JSR166Test {
 
   /** A recursive action failing in base case. */
   final class FailingFibTask(val number: Int) extends RecursiveTask[Integer] {
-    this.setRawResult(null)
-
     override def compute(): Integer = {
       val n = number
       if (n <= 1) throw new FJException()
