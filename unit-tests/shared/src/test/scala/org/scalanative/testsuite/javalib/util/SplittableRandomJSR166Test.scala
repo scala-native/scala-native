@@ -10,11 +10,53 @@ package org.scalanative.testsuite.javalib.util
 import java.lang.{Double => JDouble}
 import java.util.SplittableRandom
 
+import org.junit.Assert.{assertEquals, assertTrue}
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 class SplittableRandomJSR166Test {
+
+  private def reps: Int =
+    java.lang.Integer.getInteger("SplittableRandomTest.reps", 4).intValue()
+
+  /** Two generators created with the same seed produce the same nextLong
+   *  values.
+   */
+  @Test def testSeedConstructor(): Unit = {
+    val repetitions = reps
+    val maxLongBound = 1L << 40
+    var seed = 2L
+    while (seed < maxLongBound) {
+      val sr1 = new SplittableRandom(seed)
+      val sr2 = new SplittableRandom(seed)
+      var i = 0
+      while (i < repetitions) {
+        assertEquals(sr1.nextLong(), sr2.nextLong())
+        i += 1
+      }
+      seed += 15485863L
+    }
+  }
+
+  /** A split from a default-constructed generator generates a different
+   *  sequence.
+   */
+  @Test def testSplit1(): Unit = {
+    val sr = new SplittableRandom()
+    val repetitions = reps
+    val maxCalls = 10000
+    var rep = 0
+    while (rep < repetitions) {
+      val sc = sr.split()
+      var i = 0
+      while (i < maxCalls && sr.nextLong() == sc.nextLong()) {
+        i += 1
+      }
+      assertTrue(i < maxCalls)
+      rep += 1
+    }
+  }
 
   /** nextInt(non-positive) throws IllegalArgumentException. */
   @Test def testNextIntBoundNonPositive(): Unit = {
