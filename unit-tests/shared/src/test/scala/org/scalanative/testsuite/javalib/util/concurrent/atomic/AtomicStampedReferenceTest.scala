@@ -15,15 +15,21 @@ import org.junit.Assert._
 import org.junit.Test
 
 class AtomicStampedReferenceTest extends JSR166Test {
-  import JSR166Test._
+  import JSR166Test.LONG_DELAY_MS
+
+  // Retain the same Item references in the test thread and any worker.
+  private val one = new Item(1)
+  private val two = new Item(2)
+  private val three = new Item(3)
+  private val m3 = new Item(-3)
 
   /** constructor initializes to given reference and stamp
    */
   @Test def testConstructor(): Unit = {
-    val ai = new AtomicStampedReference[Any](one, 0)
+    val ai = new AtomicStampedReference[Item](one, 0)
     assertSame(one, ai.getReference)
     assertEquals(0, ai.getStamp)
-    val a2 = new AtomicStampedReference[Any](null, 1)
+    val a2 = new AtomicStampedReference[Item](null, 1)
     assertNull(a2.getReference)
     assertEquals(1, a2.getStamp)
   }
@@ -32,7 +38,7 @@ class AtomicStampedReferenceTest extends JSR166Test {
    */
   @Test def testGetSet(): Unit = {
     val mark = new Array[Int](1)
-    val ai = new AtomicStampedReference[Any](one, 0)
+    val ai = new AtomicStampedReference[Item](one, 0)
     assertSame(one, ai.getReference)
     assertEquals(0, ai.getStamp)
     assertSame(one, ai.get(mark))
@@ -53,7 +59,7 @@ class AtomicStampedReferenceTest extends JSR166Test {
    */
   @Test def testAttemptStamp(): Unit = {
     val mark = new Array[Int](1)
-    val ai = new AtomicStampedReference[Any](one, 0)
+    val ai = new AtomicStampedReference[Item](one, 0)
     assertEquals(0, ai.getStamp)
     assertTrue(ai.attemptStamp(one, 1))
     assertEquals(1, ai.getStamp)
@@ -66,7 +72,7 @@ class AtomicStampedReferenceTest extends JSR166Test {
    */
   @Test def testCompareAndSet(): Unit = {
     val mark = new Array[Int](1)
-    val ai = new AtomicStampedReference[Any](one, 0)
+    val ai = new AtomicStampedReference[Item](one, 0)
     assertSame(one, ai.get(mark))
     assertEquals(0, ai.getStamp)
     assertEquals(0, mark(0))
@@ -86,7 +92,7 @@ class AtomicStampedReferenceTest extends JSR166Test {
    */
   @throws[Exception]
   @Test def testCompareAndSetInMultipleThreads(): Unit = {
-    val ai = new AtomicStampedReference[Any](one, 0)
+    val ai = new AtomicStampedReference[Item](one, 0)
     val t = new Thread(new CheckedRunnable() {
       override def realRun(): Unit = {
         while ({ !ai.compareAndSet(two, three, 0, 0) }) Thread.`yield`()
@@ -105,7 +111,7 @@ class AtomicStampedReferenceTest extends JSR166Test {
    */
   @throws[Exception]
   @Test def testCompareAndSetInMultipleThreads2(): Unit = {
-    val ai = new AtomicStampedReference[Any](one, 0)
+    val ai = new AtomicStampedReference[Item](one, 0)
     val t = new Thread(new CheckedRunnable() {
       override def realRun(): Unit = {
         while ({ !ai.compareAndSet(one, one, 1, 2) }) Thread.`yield`()
@@ -124,7 +130,7 @@ class AtomicStampedReferenceTest extends JSR166Test {
    */
   @Test def testWeakCompareAndSet(): Unit = {
     val mark = new Array[Int](1)
-    val ai = new AtomicStampedReference[Any](one, 0)
+    val ai = new AtomicStampedReference[Item](one, 0)
     assertSame(one, ai.get(mark))
     assertEquals(0, ai.getStamp)
     assertEquals(0, mark(0))
