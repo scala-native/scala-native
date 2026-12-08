@@ -115,3 +115,33 @@ runTestQueueWithThreads := {
   assert(proc.waitFor(5, TimeUnit.SECONDS))
   assert(proc.exitValue == 0)
 }
+
+val runTestConsoleCtrl = taskKey[Unit](
+  "test shutdown hooks run once on Windows console control events"
+)
+runTestConsoleCtrl := {
+  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+  val cmd = nativeExecutable((Compile / nativeLink).value).toString
+  val outFile = Files.createTempFile("proc-out", ".log").toFile()
+  val proc = new ProcessBuilder(cmd, cmd)
+    .redirectOutput(outFile)
+    .redirectError(ProcessBuilder.Redirect.INHERIT)
+    .start()
+  try assert(proc.waitFor(5, TimeUnit.MINUTES))
+  finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+  val stdout = scala.io.Source.fromFile(outFile).mkString
+  println(stdout)
+  assert(proc.exitValue == 0, s"exit code: ${proc.exitValue}")
+  val lines = stdout.split("\r?\n")
+  if (!isWindows) assert(lines.contains("skipped"))
+  else
+    for {
+      (mode, code) <- Seq("c" -> 130, "break" -> 149, "close" -> 143)
+      (line, expected) <- Seq(
+        s"hook start $mode" -> 1,
+        s"hook done $mode" -> 1,
+        s"not interrupted $mode" -> 0,
+        s"exit $mode $code" -> 1
+      )
+    } assert(lines.count(_ == line) == expected, line)
+}
