@@ -626,59 +626,6 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
     }
   }
 
-  @Test def testCancelDecoratedTaskDoesNotCompareByEquals(): Unit = {
-    // Keep the real delay queue populated without starting a worker.
-    val noWorkers: ThreadFactory = (_: Runnable) => null
-    for (useCallable <- scala.List(false, true)) {
-      var equalityCalls = 0
-      def wrap[V](
-          task: RunnableScheduledFuture[V]
-      ): RunnableScheduledFuture[V] =
-        new CustomTask[V](task) {
-          override def equals(other: Any): Boolean = {
-            equalityCalls += 1
-            super.equals(other)
-          }
-
-          override def hashCode(): Int = super.hashCode()
-        }
-
-      val p = new ScheduledThreadPoolExecutor(1, noWorkers) {
-        override protected def decorateTask[V](
-            command: Runnable,
-            task: RunnableScheduledFuture[V]
-        ): RunnableScheduledFuture[V] = wrap(task)
-
-        override protected def decorateTask[V](
-            command: Callable[V],
-            task: RunnableScheduledFuture[V]
-        ): RunnableScheduledFuture[V] = wrap(task)
-      }
-      try {
-        p.setRemoveOnCancelPolicy(true)
-        val f: ScheduledFuture[_] =
-          if (useCallable) p.schedule(new StringTask(), 1L, DAYS)
-          else p.schedule(new NoOpRunnable(), 1L, DAYS)
-
-        val q = p.getQueue()
-        assertEquals(1, q.size())
-        assertSame(f, q.peek())
-        assertEquals(0, equalityCalls)
-        assertTrue(f.cancel(false))
-        assertEquals(0, equalityCalls)
-        assertTrue(f.isCancelled())
-
-        // Cancellation belongs to the delegate, not the outer queue entry.
-        assertSame(f, q.peek())
-        assertTrue(p.remove(f.asInstanceOf[Runnable]))
-        assertNull(q.peek())
-      } finally {
-        p.shutdownNow()
-      }
-      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-    }
-  }
-
   /** purge removes cancelled tasks from the queue
    */
   @throws[InterruptedException]

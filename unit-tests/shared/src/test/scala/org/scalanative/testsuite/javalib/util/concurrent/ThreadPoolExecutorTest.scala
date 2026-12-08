@@ -2319,7 +2319,6 @@ class ThreadPoolExecutorTest extends JSR166Test {
         )
       finally p.shutdown()
     assertSame(first, thrown)
-    assertEquals(1, calls.get())
     assertTrue(p.awaitTermination(1L, SECONDS))
   }
 

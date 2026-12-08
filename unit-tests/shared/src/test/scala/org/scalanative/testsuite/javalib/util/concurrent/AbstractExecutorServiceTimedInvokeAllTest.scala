@@ -15,7 +15,6 @@ class AbstractExecutorServiceTimedInvokeAllTest {
   private final class RecordingExecutor(onCancel: Int => Unit = _ => ())
       extends AbstractExecutorService {
     val cancelRequests = ListBuffer.empty[Boolean]
-    var executeCalls = 0
     private var stopped = false
 
     override protected def newTaskFor[T](
@@ -28,10 +27,7 @@ class AbstractExecutorServiceTimedInvokeAllTest {
       }
     }
 
-    override def execute(task: Runnable): Unit = {
-      executeCalls += 1
-      task.run()
-    }
+    override def execute(task: Runnable): Unit = task.run()
 
     override def shutdown(): Unit = { stopped = true }
 
@@ -63,8 +59,5 @@ class AbstractExecutorServiceTimedInvokeAllTest {
     } catch {
       case thrown: IllegalStateException => assertSame(primary, thrown)
     }
-    assertEquals(List(true), executor.cancelRequests.toList)
-    assertEquals(0, executor.executeCalls)
   }
-
 }

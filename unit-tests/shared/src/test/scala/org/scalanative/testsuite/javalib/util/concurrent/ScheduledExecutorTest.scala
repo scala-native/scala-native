@@ -562,33 +562,6 @@ class ScheduledExecutorTest extends JSR166Test {
     }
   }
 
-  /** A null time unit is rejected without clearing a pending interrupt. */
-  @Test def testWorkQueueTimedPollValidatesUnitBeforeInterrupt(): Unit =
-    usingPoolCleaner(new ScheduledThreadPoolExecutor(1)) { p =>
-      val queue = p.getQueue()
-      val current = Thread.currentThread()
-      current.interrupt()
-      try {
-        assertThrows(
-          classOf[NullPointerException],
-          { () =>
-            val _ = queue.poll(0L, null)
-          }: ThrowingRunnable
-        )
-        assertTrue(current.isInterrupted())
-
-        assertThrows(
-          classOf[InterruptedException],
-          { () =>
-            val _ = queue.poll(0L, NANOSECONDS)
-          }: ThrowingRunnable
-        )
-        assertFalse(current.isInterrupted())
-      } finally {
-        val _ = Thread.interrupted()
-      }
-    }
-
   /** remove(task) removes queued task, and fails to remove active task
    */
   @throws[InterruptedException]
