@@ -39,6 +39,38 @@ class TreeViewRangeValidationTest {
     }
   }
 
+  // Ported from JSR-166 CVS TreeSubSetTest.java r1.40.
+  // Written by Doug Lea with assistance from members of JCP JSR-166
+  // Expert Group and released to the public domain, as explained at
+  // http://creativecommons.org/publicdomain/zero/1.0/
+  @Test def testHeadSetContents(): Unit = {
+    val backing = new ju.TreeSet[Integer]()
+    assertTrue(backing.isEmpty())
+    for (key <- List[Integer](1, 2, 3, 4, 5, 0, 7)) {
+      val _ = backing.add(key)
+    }
+    val parent = backing.subSet(1, true, 7, false)
+    assertEquals(5, parent.size())
+
+    val head = parent.headSet(4)
+    assertTrue(head.contains(1))
+    assertTrue(head.contains(2))
+    assertTrue(head.contains(3))
+    assertFalse(head.contains(4))
+    assertFalse(head.contains(5))
+
+    val iterator = head.iterator()
+    assertEquals(1, iterator.next().intValue())
+    assertEquals(2, iterator.next().intValue())
+    assertEquals(3, iterator.next().intValue())
+    assertFalse(iterator.hasNext())
+
+    head.clear()
+    assertTrue(head.isEmpty())
+    assertEquals(2, parent.size())
+    assertEquals(4, parent.first().intValue())
+  }
+
   @Test def nestedMapKeySetRangesDoNotClampOutsideEndpoints(): Unit = {
     val backing = newMap()
     val map = backing.subMap(3, false, 7, false)
