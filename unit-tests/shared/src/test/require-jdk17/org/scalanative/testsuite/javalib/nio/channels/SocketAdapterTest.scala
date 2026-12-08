@@ -206,6 +206,7 @@ class SocketAdapterTest {
 
   @Test def nonBlockingAdapterAcceptsReadyConnection(): Unit =
     withServer { server =>
+      NetChannelTestUtils.assumeChannelsSupported("selector")
       server.configureBlocking(false)
       val selector = Selector.open()
       val client = SocketChannel.open(serverAddress(server))

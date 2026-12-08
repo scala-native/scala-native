@@ -7,8 +7,9 @@ import java.util.Objects
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.Net
 
-/* The system-wide default provider. On Windows each method throws before
- * reaching POSIX-only code, as a link-time branch, so none of it is linked.
+/* The system-wide default provider. On Windows the methods of what is not
+ * supported there yet throw before reaching POSIX-only code, as a link-time
+ * branch, so none of it is linked.
  */
 private[channels] object DefaultSelectorProvider extends SelectorProvider {
 
@@ -56,20 +57,16 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
     else new SelectorImpl(this)
 
   def openSocketChannel(): SocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else SocketChannelImpl.open(this, Net.family(Net.ipv6Available))
+    SocketChannelImpl.open(this, Net.family(Net.ipv6Available))
 
   override def openSocketChannel(family: ProtocolFamily): SocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else SocketChannelImpl.open(this, familyOf(family))
+    SocketChannelImpl.open(this, familyOf(family))
 
   def openServerSocketChannel(): ServerSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else ServerSocketChannelImpl.open(this, Net.family(Net.ipv6Available))
+    ServerSocketChannelImpl.open(this, Net.family(Net.ipv6Available))
 
   override def openServerSocketChannel(
       family: ProtocolFamily
   ): ServerSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else ServerSocketChannelImpl.open(this, familyOf(family))
+    ServerSocketChannelImpl.open(this, familyOf(family))
 }

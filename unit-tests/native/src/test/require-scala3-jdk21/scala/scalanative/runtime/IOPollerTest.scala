@@ -12,13 +12,12 @@ import org.junit.{BeforeClass, Test}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.junit.utils.AssumesHelper
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils._
 import scala.scalanative.runtime.io.IOWait
 
 object IOPollerTest {
   @BeforeClass def checkRuntime(): Unit = {
-    // The poller and these helpers are POSIX only so far.
-    assumeFalse("POSIX only", scala.scalanative.meta.LinktimeInfo.isWindows)
     AssumesHelper.assumeSupportsVirtualThreads()
   }
 
@@ -446,11 +445,13 @@ class IOPollerTest {
   @Test def otherWaitersUnparkFailureDoesNotReachParkingThread(): Unit = {
     // The trigger is a re-arm of a closed fd failing synchronously. `poll(2)`
     // keeps interest in memory, so there the reader would only be woken
-    // later, by an asynchronous POLLNVAL.
+    // later, by an asynchronous POLLNVAL; a completion port learns of the
+    // close from the pending request completing.
     assumeTrue(
-      "needs a kernel-registered backend",
-      io.EventQueue.availableBackends.headOption
-        .exists(_ != io.EventQueue.Backend.Poll)
+      "needs a backend whose re-arm checks the fd",
+      io.EventQueue.availableBackends.headOption.exists(b =>
+        b != io.EventQueue.Backend.Poll && b != io.EventQueue.Backend.Iocp
+      )
     )
     val (a, b) = socketPair()
     val rejecting = new RejectingScheduler
@@ -921,6 +922,7 @@ class IOPollerTest {
   }
 
   @Test def blockingWaitIsCancelledByCancelFd(): Unit = {
+    assumeFalse("no poll(2) wait on Windows", isWindows)
     val (r, w) = pipe()
     val (cr, cw) = pipe()
     try {
@@ -948,7 +950,31 @@ class IOPollerTest {
   }
 
   @Test def currentPollerIsNullOutsideVirtualThreads(): Unit = {
+    assumeFalse("every thread parks on the poller on Windows", isWindows)
     assertNull(IOWait.currentPoller())
     assertNotNull(inVirtual(IOWait.currentPoller()))
+  }
+
+  @Test def platformThreadsParkOnBuiltinPollerOnWindows(): Unit = {
+    assumeTrue(isWindows)
+    assertSame(io.BuiltinIOPoller, IOWait.currentPoller())
+    val (r, w) = pipe()
+    try {
+      val result = new CompletableFuture[java.lang.Boolean]()
+      val t = new Thread(() => {
+        result.complete(IOWait.await(r, IOPoller.Read, IOPoller.NoDeadline))
+        ()
+      })
+      t.setDaemon(true)
+      t.start()
+      Thread.sleep(50)
+      assertFalse(result.isDone())
+      // An interrupt does not end a platform thread's wait; a wakeup does.
+      t.interrupt()
+      Thread.sleep(50)
+      assertFalse(result.isDone())
+      io.BuiltinIOPoller.wakeup(r.toLong)
+      assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
+    } finally release(r, w)
   }
 }

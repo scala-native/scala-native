@@ -14,7 +14,7 @@ class SelectorTest {
   import NetChannelTestUtils._
 
   def withSelector[T](body: Selector => T): T = {
-    assumeChannelsSupported()
+    assumeChannelsSupported("selector")
     val sel = Selector.open()
     try body(sel)
     finally sel.close()
@@ -131,7 +131,7 @@ class SelectorTest {
   }
 
   @Test def closeReleasesBlockedSelect(): Unit = {
-    assumeChannelsSupported()
+    assumeChannelsSupported("selector")
     val sel = Selector.open()
     inThread {
       val b = new Blocked("select")(sel.select())
@@ -146,7 +146,7 @@ class SelectorTest {
   }
 
   @Test def closedSelectorThrows(): Unit = {
-    assumeChannelsSupported()
+    assumeChannelsSupported("selector")
     val sel = Selector.open()
     sel.close()
     assertFalse(sel.isOpen())
@@ -169,7 +169,7 @@ class SelectorTest {
 
   @Test def closeInvalidatesKeysAndDeregistersChannels(): Unit =
     withPair { (a, b) =>
-      assumeChannelsSupported()
+      assumeChannelsSupported("selector")
       val sel = Selector.open()
       a.configureBlocking(false)
       val key = a.register(sel, SelectionKey.OP_READ)
@@ -183,7 +183,7 @@ class SelectorTest {
     }
 
   @Test def actionClosingSelectorThrowsAfterwards(): Unit = withPair { (a, b) =>
-    assumeChannelsSupported()
+    assumeChannelsSupported("selector")
     val sel = Selector.open()
     a.configureBlocking(false)
     a.register(sel, SelectionKey.OP_WRITE)

@@ -3,6 +3,7 @@ package scala.scalanative.nio.net
 import java.nio.channels.{AsynchronousCloseException, ClosedChannelException}
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.unistd
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.{
@@ -26,7 +27,8 @@ import scala.scalanative.runtime.io.{
  *    - a platform (or pinned virtual) thread waits in `poll(2)` on the fd and
  *      on a cancel descriptor (an eventfd or a pipe, created on first such
  *      wait). `close` makes it readable for good, so a wait that starts after
- *      the close returns at once too.
+ *      the close returns at once too. On Windows such a thread parks on the
+ *      builtin poller like a virtual thread instead (see `IOWait`).
  *  Registration and the closed check happen under the same lock as the close
  *  decision, so no wakeup can fall between them. Interrupts reach this class as
  *  a close: the channel closes itself from `onInterrupt`.
@@ -122,8 +124,11 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
       try p.release(fd.toLong)
       catch { case _: Throwable => () } // the fd is closed regardless
     }
-    unistd.close(fd)
-    if (c != null) c.close()
+    if (isWindows) WinSock.close(fd)
+    else {
+      unistd.close(fd)
+      if (c != null) c.close()
+    }
   }
 
   /** Registers `callback` with the builtin poller for one readiness of `events`
@@ -168,8 +173,11 @@ final class NetFd(val fd: Int) extends IOPoller.Cancellation {
     try {
       if (closing) throw new AsynchronousCloseException()
       if (poller == null) {
-        if (cancel == null) cancel = new Wakeup()
-        cancelFd = cancel.readFd
+        // Never on Windows, where every thread has a poller.
+        if (!isWindows) {
+          if (cancel == null) cancel = new Wakeup()
+          cancelFd = cancel.readFd
+        }
       } else {
         if (events == IOPoller.Read) readerPoller = poller
         else writerPoller = poller

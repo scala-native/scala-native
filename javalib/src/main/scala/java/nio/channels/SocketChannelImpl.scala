@@ -9,9 +9,7 @@ import java.nio.channels.spi.SelectorProvider
 import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
-import scala.scalanative.libc.errno.errno
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
-import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
 import scala.scalanative.posix.sys.{socket => sock}
 import scala.scalanative.runtime.ByteArray
 import scala.scalanative.runtime.io.EventQueue
@@ -183,7 +181,7 @@ private[channels] final class SocketChannelImpl private (
       ensureOpen()
       ensureConnected()
       if (!inputShut) {
-        Net.shutdown(nfd, SHUT_RD)
+        Net.shutdown(nfd, Net.SHUT_RD)
         inputShut = true
       }
     }
@@ -195,7 +193,7 @@ private[channels] final class SocketChannelImpl private (
       ensureOpen()
       ensureConnected()
       if (!outputShut) {
-        Net.shutdown(nfd, SHUT_WR)
+        Net.shutdown(nfd, Net.SHUT_WR)
         outputShut = true
       }
     }
@@ -315,7 +313,7 @@ private[channels] final class SocketChannelImpl private (
     nfd.use { fd =>
       val v = if (on) 1 else 0
       if (!Net.setIntOption(fd, sock.SOL_SOCKET, sock.SO_OOBINLINE, v))
-        throw Net.socketException("setsockopt(SO_OOBINLINE)", errno)
+        throw Net.socketException("setsockopt(SO_OOBINLINE)", Net.lastError())
     }
   }
 

@@ -18,8 +18,7 @@ object IOPollerEdgeTest {
     IOPollerTest.checkRuntime()
     assumeTrue(
       "no edge-triggered backend here",
-      EventQueue.availableBackends.headOption
-        .exists(_ != EventQueue.Backend.Poll)
+      EventQueue.availableBackends.headOption.exists(_.supportsEdgeTriggered)
     )
   }
 

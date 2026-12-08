@@ -21,10 +21,15 @@ object NetChannelTestUtils {
   /** How long a thread is given to block before it is disturbed. */
   final val SettleMillis = 100L
 
-  def assumeChannelsSupported(): Unit =
+  /** Channel kinds the Windows backend does not have yet. */
+  private val pendingOnWindows =
+    Set("selector", "pipe", "datagram", "unix", "async")
+
+  def assumeChannelsSupported(kind: String = "socket"): Unit =
     assumeFalse(
-      "network channels are not yet implemented on Windows",
-      Platform.executingInScalaNative && Platform.isWindows
+      s"$kind channels are not yet implemented on Windows",
+      Platform.executingInScalaNative && Platform.isWindows &&
+        pendingOnWindows(kind)
     )
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()

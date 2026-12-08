@@ -26,7 +26,6 @@ abstract class EventQueueSuite {
   private var workers: List[Thread] = Nil
 
   @Before def setUp(): Unit = {
-    assumeFalse("POSIX only", LinktimeInfo.isWindows)
     assumeTrue(
       s"$backend is not available here",
       availableBackends.contains(backend)
@@ -436,7 +435,9 @@ abstract class EventQueueSuite {
 
   @Test def readinessHandleFollowsPendingEvents(): Unit = {
     val h = queue.readinessHandle
-    if (backend == Backend.Poll) assertEquals(-1, h)
+    // Neither poll(2) nor a completion port is a pollable handle.
+    if (backend == Backend.Poll || backend == Backend.Iocp)
+      assertEquals(-1, h)
     else {
       assertTrue(h >= 0)
       val (r, w) = newPipe()
@@ -662,7 +663,12 @@ abstract class EventQueueSuite {
     queue.wakeup() // documented no-op
   }
 
+  // A completion port and its AFD handle are kernel handles, not descriptors.
+  private def assumeDescriptorHandles(): Unit =
+    assumeTrue(s"$backend uses no descriptors", backend != Backend.Iocp)
+
   @Test def closeReleasesKernelHandles(): Unit = {
+    assumeDescriptorHandles()
     val handles = queue.internalHandles
     assertTrue(handles.nonEmpty)
     queue.close()
@@ -672,6 +678,7 @@ abstract class EventQueueSuite {
   }
 
   @Test def kernelObjectsAreCloseOnExec(): Unit = {
+    assumeDescriptorHandles()
     val handles = queue.internalHandles
     assertTrue(handles.nonEmpty)
     handles.foreach { fd =>
@@ -753,24 +760,32 @@ class EventQueuePollTest extends EventQueueSuite {
   def backend: Backend = Backend.Poll
 }
 
+class EventQueueIocpTest extends EventQueueSuite {
+  def backend: Backend = Backend.Iocp
+}
+
 class EventQueueTest {
   @Test def defaultBackendMatchesPlatform(): Unit = {
-    assumeFalse(LinktimeInfo.isWindows)
     val q = EventQueue.open()
     try {
       val expected =
-        if (LinktimeInfo.isLinux) Backend.Epoll
+        if (LinktimeInfo.isWindows) Backend.Iocp
+        else if (LinktimeInfo.isLinux) Backend.Epoll
         else if (LinktimeInfo.isMac || LinktimeInfo.isFreeBSD) Backend.Kqueue
         else q.backend
       assertEquals(expected, q.backend)
       assertTrue(availableBackends.contains(q.backend))
-      assertTrue(availableBackends.contains(Backend.Poll))
+      assertEquals(
+        !LinktimeInfo.isWindows,
+        availableBackends.contains(Backend.Poll)
+      )
     } finally q.close()
   }
 
   @Test def unavailableBackendThrows(): Unit = {
-    val missing = List(Backend.Epoll, Backend.Kqueue, Backend.Poll)
-      .filterNot(availableBackends.contains)
+    val missing =
+      List(Backend.Epoll, Backend.Kqueue, Backend.Poll, Backend.Iocp)
+        .filterNot(availableBackends.contains)
     missing.foreach { b =>
       assertThrows(
         classOf[UnsupportedOperationException],
@@ -779,10 +794,14 @@ class EventQueueTest {
     }
   }
 
-  @Test def windowsIsUnsupported(): Unit = {
+  @Test def windowsUsesCompletionPort(): Unit = {
     assumeTrue(LinktimeInfo.isWindows)
-    assertTrue(availableBackends.isEmpty)
-    assertThrows(classOf[UnsupportedOperationException], EventQueue.open())
+    assertEquals(List(Backend.Iocp), availableBackends)
+    val q = EventQueue.open()
+    try {
+      assertEquals(Backend.Iocp, q.backend)
+      assertFalse(q.supportsEdgeTriggered)
+    } finally q.close()
   }
 
   @Test def eventsBufferRejectsBadCapacity(): Unit = {

@@ -14,7 +14,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
  */
 object DatagramSocketAdapterTest {
   @BeforeClass def checkPlatform(): Unit =
-    NetChannelTestUtils.assumeChannelsSupported()
+    NetChannelTestUtils.assumeChannelsSupported("datagram")
 
   final val Bound = 20000L
   final val SettleMillis = 200L

@@ -5,6 +5,7 @@ import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
 import scala.annotation.tailrec
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.{IOPoller, VirtualThread}
 
 /** The default [[IOPoller]]: one [[EventQueue]] and a daemon thread that
@@ -34,7 +35,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   import NativeIO._
 
   /** A parked thread, or (with `callback`) an [[awaitAsync]] registration of
-   *  `fd`, which no thread waits for.
+   *  `fd`, which no thread waits for. On Windows platform threads park here
+   *  too.
    */
   private final class Waiter(
       val thread: Thread,
@@ -56,7 +58,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     def unpark(): Unit =
       if (callback == null) LockSupport.unpark(thread)
       else {
-        // What a woken thread does in parkVirtual's finally.
+        // What a woken thread does in parkThread's finally.
         unparkQuietly(locked(dequeue(fd, this)))
         callback.ready()
       }
@@ -187,9 +189,12 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     else
       Thread.currentThread() match {
         case vt: VirtualThread if !vt.isPinned =>
-          parkVirtual(vt, fd.toInt, events, deadlineNanos, cancel, owned)
-        case _ =>
-          IOWait.blockingWait(fd.toInt, events, deadlineNanos)
+          parkThread(vt, fd.toInt, events, deadlineNanos, cancel, owned)
+        case t =>
+          // Windows has no poll(2) for every handle: every thread parks here.
+          if (isWindows)
+            parkThread(t, fd.toInt, events, deadlineNanos, cancel, owned)
+          else IOWait.blockingWait(fd.toInt, events, deadlineNanos)
       }
   }
 
@@ -276,8 +281,11 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       unparkQuietly(writer)
     }
 
-  private def parkVirtual(
-      vt: VirtualThread,
+  /** Parks `thread` (the current one). A virtual thread's park ends on
+   *  interrupt; a platform thread's does not, as a `poll(2)` wait would not.
+   */
+  private def parkThread(
+      thread: Thread,
       fd: Int,
       events: Int,
       deadline: Long,
@@ -287,7 +295,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     val timed = deadline != IOPoller.NoDeadline
     if (timed && deadline - System.nanoTime() <= 0) false
     else {
-      val waiter = new Waiter(vt.asInstanceOf[Thread], null, fd)
+      val waiter = new Waiter(thread, null, fd)
       val outcome =
         try locked(enqueue(activeQueue(), fd, events, waiter, owned))
         finally unparkRetired()
@@ -297,7 +305,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       else {
         // Checked after enqueue: a canceller's wakeup(fd) that ran before the
         // enqueue had already set the flag.
-        try awaitCompletion(waiter, timed, deadline, cancel)
+        try
+          awaitCompletion(waiter, timed, deadline, cancel, thread.isVirtual())
         // Another waiter's unpark failing is not this park's outcome.
         finally unparkQuietly(locked(dequeue(fd, waiter)))
         waiter.isReady
@@ -309,18 +318,20 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       waiter: Waiter,
       timed: Boolean,
       deadline: Long,
-      cancel: IOPoller.Cancellation
+      cancel: IOPoller.Cancellation,
+      interruptible: Boolean
   ): Unit =
-    if (waiter.isPending && !waiter.thread.isInterrupted() &&
+    if (waiter.isPending &&
+        !(interruptible && waiter.thread.isInterrupted()) &&
         !cancel.isCancelled) {
       if (!timed) {
         LockSupport.park(this)
-        awaitCompletion(waiter, timed, deadline, cancel)
+        awaitCompletion(waiter, timed, deadline, cancel, interruptible)
       } else {
         val remaining = deadline - System.nanoTime()
         if (remaining > 0) {
           LockSupport.parkNanos(this, remaining)
-          awaitCompletion(waiter, timed, deadline, cancel)
+          awaitCompletion(waiter, timed, deadline, cancel, interruptible)
         }
       }
     }

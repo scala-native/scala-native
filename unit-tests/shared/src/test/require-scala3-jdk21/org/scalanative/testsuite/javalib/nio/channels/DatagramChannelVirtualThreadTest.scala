@@ -16,7 +16,7 @@ import scala.scalanative.junit.utils.AssumesHelper
 object DatagramChannelVirtualThreadTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    NetChannelTestUtils.assumeChannelsSupported()
+    NetChannelTestUtils.assumeChannelsSupported("datagram")
   }
 }
 

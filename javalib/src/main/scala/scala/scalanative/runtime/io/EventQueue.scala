@@ -9,7 +9,8 @@ import scala.scalanative.libc.errno.errno
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.posix.errno.EINTR
 
-/** Readiness queue over epoll (Linux), kqueue (macOS, FreeBSD) or `poll(2)`.
+/** Readiness queue over epoll (Linux), kqueue (macOS, FreeBSD), `poll(2)` or an
+ *  IO completion port (Windows, sockets only).
  *
  *  Handles carry an interest set (`0` = disarmed), a mode and a token reported
  *  with their events. [[EventQueue.OneShot]] reports once (on kqueue once per
@@ -17,9 +18,9 @@ import scala.scalanative.posix.errno.EINTR
  *  [[EventQueue.EdgeTriggered]] when a direction becomes ready (and once at
  *  registration if it already is); the owner must then read or write until
  *  `EAGAIN` before relying on another event. `poll(2)` has no edge mode
- *  ([[supportsEdgeTriggered]]). On `poll(2)` a closed registered handle is
- *  reported once as [[EventQueue.Error]]. [[poll]] is single-consumer; the rest
- *  is thread-safe.
+ *  ([[supportsEdgeTriggered]]), nor has the completion port. On `poll(2)` a
+ *  closed registered handle is reported once as [[EventQueue.Error]]. [[poll]]
+ *  is single-consumer; the rest is thread-safe.
  */
 abstract class EventQueue private[io] () extends AutoCloseable {
   import EventQueue._
@@ -28,7 +29,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   def backend: Backend
 
   /** Whether [[EventQueue.EdgeTriggered]] is accepted. */
-  final def supportsEdgeTriggered: Boolean = backend != Backend.Poll
+  final def supportsEdgeTriggered: Boolean = backend.supportsEdgeTriggered
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
   protected final val lock = new ReentrantLock()
@@ -289,13 +290,17 @@ object EventQueue {
   final val Error = 4
   final val HangUp = 8
 
-  sealed abstract class Backend(val name: String) {
+  sealed abstract class Backend(
+      val name: String,
+      val supportsEdgeTriggered: Boolean
+  ) {
     override def toString(): String = name
   }
   object Backend {
-    case object Epoll extends Backend("epoll")
-    case object Kqueue extends Backend("kqueue")
-    case object Poll extends Backend("poll")
+    case object Epoll extends Backend("epoll", true)
+    case object Kqueue extends Backend("kqueue", true)
+    case object Poll extends Backend("poll", false)
+    case object Iocp extends Backend("iocp", false)
   }
 
   /** Reusable, caller-owned result buffer. Not thread-safe. */
@@ -327,9 +332,9 @@ object EventQueue {
     final val MaxCapacity = Int.MaxValue / 64
   }
 
-  /** Backends usable on this platform, best first. Empty on Windows. */
+  /** Backends usable on this platform, best first. */
   val availableBackends: List[Backend] =
-    if (isWindows) Nil
+    if (isWindows) List(Backend.Iocp)
     else if (isLinux) List(Backend.Epoll, Backend.Poll)
     else if (isApple || isFreeBSD) List(Backend.Kqueue, Backend.Poll)
     else List(Backend.Poll)
@@ -349,13 +354,15 @@ object EventQueue {
       s"EventQueue backend $backend is not available on this platform"
     )
     // Link-time conditions keep other platforms' syscalls out of the binary.
-    if (isWindows) unavailable()
-    else
+    if (isWindows) {
+      if (backend == Backend.Iocp) new IocpQueue() else unavailable()
+    } else
       backend match {
         case Backend.Poll   => new PollQueue()
         case Backend.Epoll  => if (isLinux) new EpollQueue() else unavailable()
         case Backend.Kqueue =>
           if (isApple || isFreeBSD) new KqueueQueue() else unavailable()
+        case Backend.Iocp => unavailable()
       }
   }
 }
