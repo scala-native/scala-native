@@ -10,37 +10,8 @@ fi
 IMAGE_NAME=$1
 sudo chmod a+rwx -R "$HOME"
 
-imageNamePattern="scala-native-testing:(.*)"
-if [[ "$IMAGE_NAME" =~ $imageNamePattern ]]; then
-  arch=${BASH_REMATCH[1]}
-  . ci-docker/env/${arch}
-else
-  echo >&2 "$IMAGE_NAME is not regular testing image name"
-  exit 1
-fi
-
+ci-docker/build-image.sh "$IMAGE_NAME"
 docker run --privileged --rm tonistiigi/binfmt --install all
-
-# Reuse the image of a previous step or attempt, then the one published
-# in REMOTE_IMAGE, build it when there is none, e.g. after a change to ci-docker
-if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
-  if [ -n "${REMOTE_IMAGE:-}" ] && docker pull "$REMOTE_IMAGE"; then
-    docker tag "$REMOTE_IMAGE" "$IMAGE_NAME"
-  else
-    echo "Image not published, building locally"
-    docker buildx build \
-      -t ${IMAGE_NAME} \
-      --build-arg BASE_IMAGE="$BASE_IMAGE" \
-      --build-arg LLVM_VERSION="$LLVM_VERSION" \
-      --build-arg IMAGE_NAME="${IMAGE_NAME}" \
-      --label org.opencontainers.image.source="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-scala-native/scala-native}" \
-      ci-docker
-    if [ "${PUBLISH_IMAGE:-}" = "true" ] && [ -n "${REMOTE_IMAGE:-}" ]; then
-      docker tag "$IMAGE_NAME" "$REMOTE_IMAGE"
-      docker push "$REMOTE_IMAGE" || echo "::warning::Failed to publish $REMOTE_IMAGE"
-    fi
-  fi
-fi
 
 # Share the Coursier cache and sbt content store with the host,
 # the container runs as root

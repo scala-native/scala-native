@@ -7,20 +7,52 @@ permissions:
   contents: read
 
 jobs:
-  #Main tests grid. Builds and runs tests agains multiple combination of GC, Build mode and Scala Version
-  #It can be extended to test against different OS and Arch settings
-  test:
-    name: Test cross-compilation
+  # The test images are kept in GHCR, 4 images of 1.5 GB don't last in the Actions cache.
+  # Main publishes them, PRs pull them or build their own when they change ci-docker.
+  publish-image:
+    name: Publish test image
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      # Main publishes the test image, PRs only read it
       packages: write
     strategy:
       fail-fast: false
       matrix:
         # linux-arm64 runs natively in run-tests-linux.yml
-        arch: [linux-riscv64, linux-x86, linux-armv6, linux-armv7a]
+        arch: &archs [linux-riscv64, linux-x86, linux-armv6, linux-armv7a]
+    steps:
+      - uses: actions/checkout@v7
+      - &resolve-image
+        name: Resolve test image
+        env:
+          IMAGE_TAG: ${{ matrix.arch }}-${{ hashFiles('ci-docker/Dockerfile', 'ci-docker/install-llvm.sh', format('ci-docker/env/{0}', matrix.arch)) }}
+        run: echo "REMOTE_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/scala-native-testing:$IMAGE_TAG" >> "$GITHUB_ENV"
+      - &ghcr-login
+        name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish image
+        env:
+          PUBLISH_IMAGE: true
+        run: ./ci-docker/build-image.sh "scala-native-testing:${{ matrix.arch }}"
+
+  #Main tests grid. Builds and runs tests agains multiple combination of GC, Build mode and Scala Version
+  #It can be extended to test against different OS and Arch settings
+  test:
+    name: Test cross-compilation
+    # Skipped outside of main, without a published image it is built locally
+    needs: publish-image
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: *archs
         scala: ["3"]
         include:
           # dockcross triple `arm-cortexa8_neon-...` would default to ARMv4T
@@ -33,20 +65,8 @@ jobs:
         with:
           scala-version: ${{matrix.scala}}
           native-toolchain: false
-      # The test image is kept in GHCR, 4 images of 1.5 GB don't last in the Actions cache.
-      # Main publishes it, PRs pull it or build their own when they change ci-docker.
-      - name: Resolve test image
-        env:
-          IMAGE_TAG: ${{ matrix.arch }}-${{ hashFiles('ci-docker/Dockerfile', 'ci-docker/install-llvm.sh', format('ci-docker/env/{0}', matrix.arch)) }}
-        run: |
-          echo "REMOTE_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/scala-native-testing:$IMAGE_TAG" >> "$GITHUB_ENV"
-          echo "PUBLISH_IMAGE=${{ github.ref == 'refs/heads/main' }}" >> "$GITHUB_ENV"
-      # Without it the image is built locally
-      - name: Log in to GHCR
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - *resolve-image
+      - *ghcr-login
 
       - name: Prepare native config
         shell: bash

@@ -256,7 +256,7 @@ jobs:
     name: Linux Multiarch
     needs: *gates
     if: needs.plan.outputs.linux-multiarch != 'off'
-    # On main the test image is published to GHCR
+    # Used only by the job publishing the test image from main
     permissions:
       contents: read
       packages: write
