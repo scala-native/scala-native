@@ -28,6 +28,8 @@ import org.scalanative.testsuite.utils.Platform
 import scala.scalanative.junit.utils.AssumesHelper
 
 class ConcurrentLinkedDequeTest extends JSR166Test {
+  import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
   import JSR166Test._
 
   /** Returns a new deque of given size containing consecutive Integers 0 ... n.
@@ -800,6 +802,29 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
 
       i += 1
     }
+  }
+
+  @Test def testBulkRemoveRejectsNullOnEmptyDeque(): Unit = {
+    val q = new ConcurrentLinkedDeque[Item]()
+    assertThrows(classOf[NullPointerException], q.removeIf(null))
+    assertThrows(classOf[NullPointerException], q.removeAll(null))
+    assertThrows(classOf[NullPointerException], q.retainAll(null))
+  }
+
+  @Test def testRemoveIfPreservesPredicateFailureAndEarlierRemoval(): Unit = {
+    val q = populatedDequeOfItem(3)
+    val failure = new IllegalStateException("predicate")
+    val thrown = assertThrows(
+      classOf[IllegalStateException],
+      q.removeIf((item: Item) => {
+        if (item.value == 1) throw failure
+        item.value == 0
+      })
+    )
+    assertSame(failure, thrown)
+    assertEquals(2, q.size())
+    assertEquals(1, q.pollFirst().value)
+    assertEquals(2, q.pollFirst().value)
   }
 
   /** toArray() contains all elements in FIFO order
