@@ -94,6 +94,35 @@ class SplittableRandomJSR166Test {
     assertThrows(iae, sr.nextLong(Long.MaxValue, Long.MinValue))
   }
 
+  /** nextLong(least, bound) returns least <= value < bound; repeated calls
+   *  produce at least two distinct results.
+   */
+  @Test def testNextLongBounded2(): Unit = {
+    val sr = new SplittableRandom()
+    val maxLongBound = 1L << 40
+    val maxCalls = 10000
+    var least = -86028121L
+    while (least < maxLongBound) {
+      var bound = least + 2L
+      while (bound > least && bound < maxLongBound) {
+        val first = sr.nextLong(least, bound)
+        assertTrue(least <= first && first < bound)
+        var i = 0
+        var next = 0L
+        while (i < maxCalls && {
+              next = sr.nextLong(least, bound)
+              next == first
+            }) {
+          assertTrue(least <= next && next < bound)
+          i += 1
+        }
+        assertTrue(i < maxCalls)
+        bound += Math.abs(bound * 7919L)
+      }
+      least += 982451653L
+    }
+  }
+
   @Test def testNextDoubleBoundNonPositive(): Unit = {
     val sr = new SplittableRandom()
     val iae = classOf[IllegalArgumentException]
