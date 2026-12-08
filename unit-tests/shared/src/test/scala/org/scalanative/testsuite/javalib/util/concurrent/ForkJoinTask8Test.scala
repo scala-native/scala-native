@@ -20,49 +20,18 @@ import JSR166Test._
 
 object ForkJoinTask8Test {
   // The Native test runner may be a fork/join worker. Invoke the real task
-  // from a plain platform thread so its caller is independent of the runner.
+  // from a plain thread so its caller is outside any pool.
   private[concurrent] def withOrdinaryCaller(body: => Unit): Unit = {
-    val outcome = new AtomicReference[Either[Throwable, Unit]]()
+    val failure = new AtomicReference[Throwable]()
     val thread = new Thread(() =>
-      try {
-        body
-        outcome.set(Right(()))
-      } catch { case failure: Throwable => outcome.set(Left(failure)) }
+      try body
+      catch { case t: Throwable => failure.set(t) }
     )
     thread.setDaemon(true)
-    def joinCaller(message: String): Unit = {
-      thread.join(LONG_DELAY_MS)
-      assertFalse(message, thread.isAlive())
-    }
-    try {
-      thread.start()
-      joinCaller("ordinary caller did not terminate")
-      outcome.get() match {
-        case Right(())   => ()
-        case Left(error) => throw error
-        case null        => fail("ordinary caller did not run")
-      }
-    } catch {
-      case failure: Throwable =>
-        if (thread.isAlive()) {
-          def cleanup(action: => Unit): Throwable =
-            try {
-              action
-              null
-            } catch {
-              case error: Throwable => error
-            }
-          val interruptFailure = cleanup(thread.interrupt())
-          val joinFailure =
-            cleanup(joinCaller("ordinary caller still alive after interrupt"))
-          if ((interruptFailure ne null) && (interruptFailure ne failure))
-            failure.addSuppressed(interruptFailure)
-          if ((joinFailure ne null) && (joinFailure ne failure) &&
-              (joinFailure ne interruptFailure))
-            failure.addSuppressed(joinFailure)
-        }
-        throw failure
-    }
+    thread.start()
+    thread.join(LONG_DELAY_MS)
+    assertFalse("ordinary caller did not terminate", thread.isAlive())
+    if (failure.get() != null) throw failure.get()
   }
 
   /*
