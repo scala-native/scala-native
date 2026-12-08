@@ -42,6 +42,9 @@ typedef struct ExceptionWrapper {
     atomic_bool inFlight;
     // Frame of the cleanup landing pad that may resume this raise
     _Atomic(void *) cleanupFrame;
+    // Landing pad and selector of the handler the search phase found
+    uintptr_t handlerLandingPad;
+    uintptr_t handlerType;
     _Unwind_Exception unwindException;
 } ExceptionWrapper;
 
@@ -269,18 +272,42 @@ static _Unwind_Reason_Code set_landing_pad(_Unwind_Context *context,
     return _URC_INSTALL_CONTEXT;
 }
 
+// A Scala Native exception, which has an ExceptionWrapper
+static inline bool isOwnException(_Unwind_Exception *unwindException) {
+    return unwindException->exception_cleanup == generic_exception_cleanup;
+}
+
 // Catches all exceptions
 static _Unwind_Reason_Code personality_impl(_Unwind_Action actions,
                                             _Unwind_Exception *unwindException,
                                             _Unwind_Context *context) {
+    // The handler frame of our own exception: the search phase has found its
+    // landing pad already
+    if ((actions & _UA_HANDLER_FRAME) && !(actions & _UA_FORCE_UNWIND) &&
+        isOwnException(unwindException)) {
+        ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
+        if (wrapper->handlerLandingPad != 0) {
+            uintptr_t landingPad = wrapper->handlerLandingPad;
+            wrapper->handlerLandingPad = 0;
+            return set_landing_pad(context, unwindException, landingPad,
+                                   (uint8_t)wrapper->handlerType);
+        }
+    }
     CallSite callSite;
     findCallSite(context, &callSite);
     switch (callSite.kind) {
     case CallSiteHandler:
         // A forced unwind runs only cleanups
         if (!(actions & _UA_FORCE_UNWIND)) {
-            if (actions & _UA_SEARCH_PHASE)
+            if (actions & _UA_SEARCH_PHASE) {
+                if (isOwnException(unwindException)) {
+                    ExceptionWrapper *wrapper =
+                        GetExceptionWrapper(unwindException);
+                    wrapper->handlerLandingPad = callSite.landingPad;
+                    wrapper->handlerType = callSite.handlerType;
+                }
                 return _URC_HANDLER_FOUND;
+            }
             if (actions & _UA_CLEANUP_PHASE)
                 return set_landing_pad(context, unwindException,
                                        callSite.landingPad,
