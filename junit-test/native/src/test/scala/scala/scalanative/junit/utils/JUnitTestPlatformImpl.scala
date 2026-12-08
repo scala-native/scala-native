@@ -13,6 +13,8 @@ import scala.concurrent._
 
 object JUnitTestPlatformImpl {
 
+  def isJVM: Boolean = false
+
   def getClassLoader: ClassLoader = null
 
   def executeLoop(

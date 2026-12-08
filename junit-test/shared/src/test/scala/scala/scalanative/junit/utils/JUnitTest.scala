@@ -4,6 +4,8 @@ package scala.scalanative.junit.utils
 
 import sbt.testing._
 
+import java.nio.file.NoSuchFileException
+
 import scala.annotation.tailrec
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
@@ -50,22 +52,48 @@ abstract class JUnitTest {
     List("--verbosity=3")
   )
 
-  @Test def testJUnitOutput(): Unit = await {
+  @Test def testJUnitOutput(): Unit =
+    checkJUnitOutput(recordDir, recordOutput)
+
+  private[junit] def checkJUnitOutput(
+      recordDir: String,
+      recordOutput: Boolean
+  ): Unit = await {
     val futs = for (args <- frameworkArgss) yield {
       for {
         rawOut <- runTests(args)
       } yield {
         val out = postprocessOutput(rawOut)
 
-        val file = recordPath(args)
+        val file = recordPath(recordDir, args)
 
         if (recordOutput) {
-          val lines = out.map(Output.serialize)
-          JUnitTestPlatformImpl.writeLines(lines, file)
-          None
+          val hasPlatformExpectations =
+            try
+              JUnitTestPlatformImpl
+                .readLines(file)
+                .exists(_.startsWith(JVMOnlyPrefix))
+            catch { case _: NoSuchFileException => false }
+
+          if (hasPlatformExpectations)
+            Some(
+              s"Cannot record $file: it contains $JVMOnlyPrefix expectations; update it manually.\n"
+            )
+          else {
+            val lines = out.map(Output.serialize)
+            JUnitTestPlatformImpl.writeLines(lines, file)
+            None
+          }
         } else {
           val lines = JUnitTestPlatformImpl.readLines(file)
-          val want = lines.map(Output.deserialize)
+          // The external JVM runner can emit an extra success after a skip.
+          // Keep that behavior in JVM expectations, not in Native expectations.
+          val want = lines.iterator.flatMap { line =>
+            if (!line.startsWith(JVMOnlyPrefix)) Some(Output.deserialize(line))
+            else if (JUnitTestPlatformImpl.isJVM)
+              Some(Output.deserialize(line.stripPrefix(JVMOnlyPrefix)))
+            else None
+          }.toList
 
           if (want != out)
             Some(
@@ -172,7 +200,7 @@ abstract class JUnitTest {
     prefix ++ chunks.toSeq.sortBy(_._1).flatMap(_._2) ++ suffix
   }
 
-  private def recordPath(args: List[String]): String = {
+  private def recordPath(recordDir: String, args: List[String]): String = {
     val fname =
       getClass.getName.replace('.', '/') + "_" + args
         .map(_.dropWhile(_ == '-'))
@@ -263,6 +291,8 @@ abstract class JUnitTest {
 }
 
 object JUnitTest {
+  private val JVMOnlyPrefix = "jvm:"
+
   sealed trait Output
   final case class Log(level: Char, msg: String) extends Output
   final case class Done(msg: String) extends Output
