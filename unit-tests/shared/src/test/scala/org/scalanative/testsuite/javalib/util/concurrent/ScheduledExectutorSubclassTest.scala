@@ -1018,7 +1018,7 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
   @throws[Exception]
   @Test def testInvokeAny1(): Unit = usingPoolCleaner(new CustomExecutor(2)) {
     e =>
-      assertThrows(classOf[NullPointerException], () => e.invokeAll(null))
+      assertThrows(classOf[NullPointerException], () => e.invokeAny(null))
   }
 
   /** invokeAny(empty collection) throws IllegalArgumentException
