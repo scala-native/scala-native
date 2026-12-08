@@ -139,17 +139,18 @@ class ExchangerTest extends JSR166Test {
       }
     }
 
+    // The peer sends the probe through the overload under test.
     val peer = new FutureTask[AnyRef](() =>
-      if (timed) exchanger.exchange(null, LONG_DELAY_MS, MILLISECONDS)
-      else exchanger.exchange(null)
+      if (timed) exchanger.exchange(payload, LONG_DELAY_MS, MILLISECONDS)
+      else exchanger.exchange(payload)
     )
     val thread = new Thread(peer)
     thread.setDaemon(true)
     var bodyFailure: Throwable = null
     try {
       thread.start()
-      assertNull(exchanger.exchange(payload, LONG_DELAY_MS, MILLISECONDS))
-      assertSame(payload, peer.get(LONG_DELAY_MS, MILLISECONDS))
+      assertSame(payload, exchanger.exchange(null, LONG_DELAY_MS, MILLISECONDS))
+      assertNull(peer.get(LONG_DELAY_MS, MILLISECONDS))
       assertFalse("exchange should not call payload.equals", equalsCalled.get())
     } catch {
       case error: Throwable =>
