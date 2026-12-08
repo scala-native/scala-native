@@ -8,6 +8,7 @@ import java.util.ScalaOps._
 // Required only for cross-compilation with Scala 2
 import scala.language.existentials
 
+import scala.scalanative.runtime.io.WinOverlapped
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows._
@@ -189,13 +190,23 @@ private[process] object WindowsProcessFactory {
       stdHandle: Handle,
       isStdIn: Boolean,
       msg: => String
+  ): (Handle, Handle) =
+    if (redirect.`type`() == ProcessBuilder.Redirect.Type.PIPE) {
+      val (parent, child) = WinOverlapped.createPipe(parentReads = !isStdIn)
+      val p = toHandle(parent)
+      val c = toHandle(child)
+      if (isStdIn) (c, p) else (p, c)
+    } else createAnonymousPipe(redirect, stdHandle, isStdIn, msg)
+
+  private def toHandle(h: Long): Handle =
+    h.toPtr[Byte]
+
+  private def createAnonymousPipe(
+      redirect: Redirect,
+      stdHandle: Handle,
+      isStdIn: Boolean,
+      msg: => String
   ): (Handle, Handle) = {
-
-    val securityAttributes = stackalloc[SecurityAttributes]()
-    securityAttributes.length = sizeof[SecurityAttributes].toUInt
-    securityAttributes.inheritHandle = true
-    securityAttributes.securityDescriptor = null
-
     val pipe: PipeHandles = !stackalloc[PipeHandles]()
     val pipeEnds @ (pipeRead, pipeWrite) = (pipe.at(readEnd), pipe.at(writeEnd))
     val pipeCreated =

@@ -21,7 +21,7 @@ import scala.scalanative.runtime.ByteArray
  */
 private[process] final class UnixPipeInputStream(fd: Int)
     extends PipeIO.Stream {
-  import UnixPipeStreams.streamClosed
+  import PipeIO.streamClosed
 
   private val nfd = new NetFd(fd)
   // Serializes reads and the switch away from the descriptor.
@@ -122,7 +122,7 @@ private[process] final class UnixPipeInputStream(fd: Int)
 /* The write end gets its SIGPIPE policy (FdIO.noSigpipe) in createPipe. */
 private[process] final class UnixPipeOutputStream(fd: Int)
     extends OutputStream {
-  import UnixPipeStreams.streamClosed
+  import PipeIO.streamClosed
 
   private val nfd = new NetFd(fd)
   private val lock = new ReentrantLock()
@@ -147,8 +147,4 @@ private[process] final class UnixPipeOutputStream(fd: Int)
     closed = true
     nfd.close()
   }
-}
-
-private object UnixPipeStreams {
-  def streamClosed(): IOException = new IOException("Stream closed")
 }

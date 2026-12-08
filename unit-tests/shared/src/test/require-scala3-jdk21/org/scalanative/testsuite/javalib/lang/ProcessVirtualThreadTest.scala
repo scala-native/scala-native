@@ -17,10 +17,16 @@ import scala.scalanative.junit.utils.AssumesHelper
  * a pipe read.
  */
 object ProcessVirtualThreadTest {
+  import ProcessUtils.onPath
+
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsSubprocesses()
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse("POSIX pipes only", isWindows)
+    if (isWindows)
+      assumeTrue(
+        "needs cat, sleep and sh on PATH",
+        Seq("cat", "sleep", "sh").forall(onPath)
+      )
   }
 
   import ProcessPipeTest.{Blocked, Bound}
@@ -126,7 +132,8 @@ class ProcessVirtualThreadTest {
   }
 
   @Test def outputSurvivesExitWhileAVirtualReaderWaits(): Unit = {
-    val p = start(ProcessUtils.shellCommand, "-c", "sleep 1; printf done")
+    val sh = if (isWindows) "sh" else ProcessUtils.shellCommand
+    val p = start(sh, "-c", "sleep 1; printf done")
     val reader =
       new VBlocked(new String(p.getInputStream().readAllBytes(), UTF_8))
     assertEquals(Right("done"), reader.await())
