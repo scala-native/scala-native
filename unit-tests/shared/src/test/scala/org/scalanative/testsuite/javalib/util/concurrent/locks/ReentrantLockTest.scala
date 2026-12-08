@@ -34,13 +34,18 @@ object ReentrantLockTest {
   /** Subclass to expose protected methods
    */
   class PublicReentrantLock(fair: Boolean) extends ReentrantLock(fair) {
-    def this() = this(false)
     override def getOwner(): Thread = super.getOwner()
     override def getQueuedThreads(): util.Collection[Thread] =
       super.getQueuedThreads()
     override def getWaitingThreads(c: Condition): util.Collection[Thread] =
       super.getWaitingThreads(c)
   }
+
+  // Exercise the no-argument constructor rather than passing false.
+  private final class DefaultReentrantLock extends ReentrantLock() {
+    override def getOwner(): Thread = super.getOwner()
+  }
+
   sealed trait AwaitMethod
   object AwaitMethod {
     case object await extends AwaitMethod
@@ -103,9 +108,13 @@ class ReentrantLockTest extends JSR166Test {
   /** Checks that lock is not locked.
    */
   def assertNotLocked(lock: ReentrantLockTest.PublicReentrantLock): Unit = {
+    assertNotLockedState(lock)
+    assertNull(lock.getOwner())
+  }
+
+  private def assertNotLockedState(lock: ReentrantLock): Unit = {
     assertFalse(lock.isLocked)
     assertFalse(lock.isHeldByCurrentThread)
-    assertNull(lock.getOwner())
     assertEquals(0, lock.getHoldCount)
   }
 
@@ -180,10 +189,12 @@ class ReentrantLockTest extends JSR166Test {
   /** Constructor sets given fairness, and is in unlocked state
    */
   @Test def testConstructor(): Unit = {
-    var lock = new ReentrantLockTest.PublicReentrantLock()
-    assertFalse(lock.isFair)
-    assertNotLocked(lock)
-    lock = new ReentrantLockTest.PublicReentrantLock(true)
+    val defaultLock = new ReentrantLockTest.DefaultReentrantLock
+    assertFalse(defaultLock.isFair)
+    assertNotLockedState(defaultLock)
+    assertNull(defaultLock.getOwner())
+
+    var lock = new ReentrantLockTest.PublicReentrantLock(true)
     assertTrue(lock.isFair)
     assertNotLocked(lock)
     lock = new ReentrantLockTest.PublicReentrantLock(false)
