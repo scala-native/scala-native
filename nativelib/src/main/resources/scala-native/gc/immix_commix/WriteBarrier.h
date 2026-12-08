@@ -97,22 +97,34 @@ void *scalanative_GC_copy_object_array(void *dest, const void *src, size_t size,
 #define WRITE_BARRIER_CARD_DIRTY 1
 // Set on the card of the array's header while the array is remembered.
 #define WRITE_BARRIER_CARD_QUEUED 2
-// On cards other than the header, the high bits can preserve one dirty
-// slot exactly. Zero means trace the whole dirty card. Slots beyond the
-// largest encodable slot (including the 64th slot on 64-bit) use whole.
+// A dirty non-header card has either no tag (scan the whole card), an
+// inline slot tag, or the extended tag (read its side mask). Bit 1 marks
+// the extended tag on data cards and a queued array on its header card.
+// The extended tag still sets slot bits so bulk copies broaden it.
 #define WRITE_BARRIER_CARD_SLOT_SHIFT 2
 #define WRITE_BARRIER_CARD_SLOT_MASK (UINT8_MAX & ~((1 << WRITE_BARRIER_CARD_SLOT_SHIFT) - 1))
+#define WRITE_BARRIER_CARD_EXTENDED (WRITE_BARRIER_CARD_QUEUED | WRITE_BARRIER_CARD_SLOT_MASK)
 #define WRITE_BARRIER_CARD_TRACE_MASK (WRITE_BARRIER_CARD_DIRTY | WRITE_BARRIER_CARD_SLOT_MASK)
 // Low bit of a remembered set entry that is such an array.
 #define WRITE_BARRIER_CARDED_TAG ((word_t)1)
 
 extern uint8_t *WriteBarrier_cards;
+// A 64-bit mask has one bit per reference. A 32-bit mask uses one bit
+// per 16-byte span, so its storage and atomic updates stay word-sized.
+typedef uintptr_t WriteBarrier_slotmask;
+#define WRITE_BARRIER_SLOT_MASK_SHIFT (sizeof(word_t) == 8 ? 3 : 4)
+extern WriteBarrier_slotmask *WriteBarrier_slotMasks;
+// Track touched 4 KiB side-table ranges until the next full collection.
+// A write to a side mask must flag its page before publication.
+#define WRITE_BARRIER_MASKS_PER_PAGE (4096 / sizeof(WriteBarrier_slotmask))
+extern uint8_t *WriteBarrier_usedSlotMaskPages;
+void WriteBarrier_ClearSlotMasks(size_t first, size_t limit);
 
 // A byte per heap block to avoid reading long clean spans of the fine
 // table for huge arrays. These arrays always start at block boundaries,
 // and no two of them share a block, including their last partial block.
 #define WRITE_BARRIER_CARDS_PER_GROUP (BLOCK_TOTAL_SIZE >> WRITE_BARRIER_CARD_SHIFT)
-#define WRITE_BARRIER_GROUP_THRESHOLD_BYTES ((size_t)32 * 1024 * 1024)
+#define WRITE_BARRIER_GROUP_THRESHOLD_BYTES ((size_t)4 * 1024 * 1024)
 extern uint8_t *WriteBarrier_dirtyCardGroups;
 
 static inline bool WriteBarrier_UsesCardGroups(size_t length) {
