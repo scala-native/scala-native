@@ -21,6 +21,42 @@ class SplittableRandomJSR166Test {
   private def reps: Int =
     java.lang.Integer.getInteger("SplittableRandomTest.reps", 4).intValue()
 
+  /** Repeated calls to nextInt produce at least two distinct results. */
+  @Test def testNextInt(): Unit = {
+    val sr = new SplittableRandom()
+    val maxCalls = 10000
+    val first = sr.nextInt()
+    var i = 0
+    while (i < maxCalls && sr.nextInt() == first) {
+      i += 1
+    }
+    assertTrue(i < maxCalls)
+  }
+
+  /** Repeated calls to nextLong produce at least two distinct results. */
+  @Test def testNextLong(): Unit = {
+    val sr = new SplittableRandom()
+    val maxCalls = 10000
+    val first = sr.nextLong()
+    var i = 0
+    while (i < maxCalls && sr.nextLong() == first) {
+      i += 1
+    }
+    assertTrue(i < maxCalls)
+  }
+
+  /** Repeated calls to nextDouble produce at least two distinct results. */
+  @Test def testNextDouble(): Unit = {
+    val sr = new SplittableRandom()
+    val maxCalls = 10000
+    val first = sr.nextDouble()
+    var i = 0
+    while (i < maxCalls && sr.nextDouble() == first) {
+      i += 1
+    }
+    assertTrue(i < maxCalls)
+  }
+
   /** Two generators created with the same seed produce the same nextLong
    *  values.
    */
