@@ -25,11 +25,15 @@ runs:
         java-version: ${{ inputs.java-version }}
         architecture: aarch64
 
-    # Per-job cache, setup-java's `cache: sbt` shares one key across jobs
+    # Same cache as on other platforms, setup-java's `cache: sbt` would also save in PRs
     - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
-      # Only main saves, so PR caches don't evict main's
       with:
+        # Only main saves, so PR caches don't evict main's
         cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        # One cache per OS and Scala version, a cache per job and matrix entry
+        # (the default) takes 100 GB and never survives until the next run
+        ignoreJob: true
+        matrix: ${{ inputs.scala-version }}
 
     - name: Ensure sbt on PATH
       shell: pwsh

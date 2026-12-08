@@ -77,6 +77,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: "0.17.1"
+          # Saved under a new key on every run, in PRs too
+          use-cache: false
       # Discover looks for clang and clang++ in LLVM_BIN, zig has only `zig cc`
       - name: Use zig as clang
         run: |

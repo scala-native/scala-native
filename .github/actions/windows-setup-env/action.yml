@@ -15,9 +15,13 @@ runs:
   using: "composite"
   steps:
     - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
-      # Only main saves, so PR caches don't evict main's
       with:
+        # Only main saves, so PR caches don't evict main's
         cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        # One cache per OS and Scala version, a cache per job and matrix entry
+        # (the default) takes 100 GB and never survives until the next run
+        ignoreJob: true
+        matrix: ${{ inputs.scala-version }}
     - name: Avoid Maven Central rate limits
       shell: bash
       run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"

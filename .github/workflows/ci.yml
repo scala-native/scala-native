@@ -55,9 +55,12 @@ jobs:
         with:
           sparse-checkout: scripts/ci
       - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
-        # Only main saves, so PR caches don't evict main's
         with:
+          # Only main saves, so PR caches don't evict main's
           cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+          # One cache for all scala-cli scripts instead of one per calling job
+          job: scala-cli
+          ignoreMatrix: true
       - name: Avoid Maven Central rate limits
         shell: bash
         run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -253,6 +256,10 @@ jobs:
     name: Linux Multiarch
     needs: *gates
     if: needs.plan.outputs.linux-multiarch != 'off'
+    # On main the test image is published to GHCR
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/run-tests-linux-multiarch.yml
 
   bsd:
