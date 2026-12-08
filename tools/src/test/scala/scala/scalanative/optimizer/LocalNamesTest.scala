@@ -156,8 +156,6 @@ class LocalNamesTest extends OptimizerSpec {
     )
   ) {
     case (config, result) =>
-      val platformInfo = codegen.PlatformInfo(config)
-      val usesOpaquePointers = platformInfo.useOpaquePointers
       def checkLocalNames(defns: Seq[nir.Defn], beforeLowering: Boolean) =
         findEntry(defns)
           .foreach { defn =>
@@ -213,20 +211,20 @@ class LocalNamesTest extends OptimizerSpec {
             checkHasLetEither[nir.Op.Field, nir.Op.Copy]("field")
             // checkHasLet[nir.Op.Method]("method")
             // checkHasLet[nir.Op.Dynmethod]("dynMethod")
+            // A cast, not a copy of the constant instance or of the operand:
+            // a local variable keeps its static type for the debugger
             if (scalaVersion.startsWith("2.12"))
               checkHasLetEither[nir.Op.Module, nir.Op.Call]("module")
             else
-              checkHasLetEither[nir.Op.Module, nir.Op.Copy]("module")
-            if (usesOpaquePointers)
-              checkHasLetEither[nir.Op.As, nir.Op.Copy]("as")
-            else
-              checkHasLetEither[nir.Op.As, nir.Op.Conv]("as")
+              checkHasLetEither[nir.Op.Module, nir.Op.Conv]("module")
+            checkHasLetEither[nir.Op.As, nir.Op.Conv]("as")
             // lowered to if-else branch, `is` should be param
             if (beforeLowering) checkHasLet[nir.Op.Is]("is")
             else checkHasVal("is")
-            checkNotHasLet[nir.Op.Copy]("copy") // optimized out
+            // Constants: their uses read the value, a copy keeps the name
+            checkHasLet[nir.Op.Copy]("copy")
             checkHasLetEither[nir.Op.SizeOf, nir.Op.Copy]("sizeOf")
-            checkNotHasLet[nir.Op.AlignmentOf]("alignmentOf") // optimized out
+            checkHasLet[nir.Op.Copy]("alignmentOf")
             checkHasLetEither[nir.Op.Box, nir.Op.Call]("box") // optimized out
             checkHasLetEither[nir.Op.Unbox, nir.Op.Call]("unbox")
             checkNotHasLet[nir.Op.Var]("var") // optimized out
@@ -237,9 +235,24 @@ class LocalNamesTest extends OptimizerSpec {
             checkNotHasLet[nir.Op.Arraystore]("arrayStore")
             checkHasLetEither[nir.Op.Arrayload, nir.Op.Load]("arrayLoad")
             checkHasLetEither[nir.Op.Arraylength, nir.Op.Load]("arrayLength")
-            // Filter out inlined names
+            // Filter out inlined names, the ones of synchronized blocks among
+            // them. `module` is loaded again where an exception handler
+            // needs it.
             val filteredOut =
-              Seq("buffer", "addr", "rawptr", "toPtr", "fromPtr", "size")
+              Seq(
+                "buffer",
+                "addr",
+                "rawptr",
+                "toPtr",
+                "fromPtr",
+                "size",
+                "expected",
+                "x1",
+                "x11",
+                "current",
+                "threadId",
+                "module"
+              )
             assertDistinct(lets.values.toSeq.filterNot(filteredOut.contains))
           }
       checkLocalNames(result.defns, beforeLowering = true)

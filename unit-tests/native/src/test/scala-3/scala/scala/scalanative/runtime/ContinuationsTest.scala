@@ -177,18 +177,25 @@ class ContinuationsTest extends ContinuationsApiTest:
           collections.get() >= target
         }
         assertTrue("no collection while on a continuation stack", collected)
-        var i = 0
-        while i < 200 do
+        // Boundaries entered and left while collections run. The collector
+        // starves this thread, so the work is bounded by collections and time.
+        val start = System.nanoTime()
+        val target = collections.get() + 20
+        def elapsed = System.nanoTime() - start
+        def enough = collections.get() >= target &&
+          elapsed >= TimeUnit.SECONDS.toNanos(1)
+        while
           val sum = boundary[Int] {
             var s = 0
             var j = 0
-            while j < 1000 do
-              s += Integer.valueOf(j).hashCode
+            while j < 10 do
+              s += Integer.valueOf(1000 + j).hashCode // not cached
               j += 1
             s
           }
-          assertEquals(499500, sum)
-          i += 1
+          assertEquals(10045, sum)
+          !enough && elapsed < TimeUnit.SECONDS.toNanos(30)
+        do ()
       finally
         done = true
         collector.join()

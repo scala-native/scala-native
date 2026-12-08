@@ -7,6 +7,7 @@ package object windows {
   type Word = UShort // uint_16
   type DWord = UInt // uint_32
   type DWordLong = ULong // uint_64
+  type Bool = CInt // int32, unlike Boolean
   /* Actually large integers are union types with size of 64-bits
    * When the compiler does not support large integer types it allows to store
    * low and high parts of number in its structure fields. In all other cases

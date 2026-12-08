@@ -179,6 +179,87 @@ class AtomicFieldUpdaterTests {
     }
   }
 
+  // Issue #5586
+  @Test def resolvesFieldsOfSeparatelyCompiledClass(): Unit = {
+    def defns(files: Array[java.nio.file.Path]): Seq[Defn] =
+      scala.scalanative.util.Scope { implicit scope =>
+        files.toSeq.filter(_.toString.endsWith(".nir")).flatMap { file =>
+          val directory =
+            scala.scalanative.io.VirtualDirectory.real(file.getParent)
+          serialization.deserializeBinary(directory, file.getFileName)
+        }
+      }
+    val ownerDir =
+      java.nio.file.Files.createTempDirectory("atomic-field-updater-owner")
+    val ownerFields = defns(
+      NIRCompiler(ownerDir)(
+        _.compile(
+          """|package updaters
+             |class Owner {
+             |  @volatile var publicValue: Int = 0
+             |  @volatile private[updaters] var packageValue: Long = 0L
+             |  @volatile protected var protectedValue: String = null
+             |}
+             |object Owner {
+             |  @volatile var publicValue: Int = 0
+             |}
+             |""".stripMargin
+        )
+      )
+    ).collect {
+      case field: Defn.Var
+          if field.name.owner == Global.Top("updaters.Owner") =>
+        field.name
+    }
+    assertEquals(ownerFields.mkString("\n"), 3, ownerFields.size)
+
+    val classpath = sys.props("scalanative.nativeruntime.cp") +
+      java.io.File.pathSeparator + ownerDir.toAbsolutePath
+    val usedFields = defns(
+      try
+        NIRCompiler(
+          _.compile(
+            """|package updaters
+               |import java.util.concurrent.atomic._
+               |class Caller {
+               |  val ints = AtomicIntegerFieldUpdater.newUpdater(classOf[Owner], "publicValue")
+               |  val longs = AtomicLongFieldUpdater.newUpdater(classOf[Owner], "packageValue")
+               |}
+               |class Sub extends Owner {
+               |  val refs = AtomicReferenceFieldUpdater.newUpdater(
+               |    classOf[Owner], classOf[String], "protectedValue"
+               |  )
+               |}
+               |""".stripMargin,
+            Array("-classpath", classpath)
+          )
+        )
+      catch {
+        case ex: CompilationFailedException =>
+          throw new AssertionError(s"Failed to compile source: $ex")
+      }
+    ).collect { case method: Defn.Define => method }
+      .flatMap(_.insts.collect {
+        case Inst.Let(_, Op.Field(_, field), _) =>
+          field
+      })
+    assertEquals(ownerFields.toSet, usedFields.toSet)
+  }
+
+  @Test def rejectsFieldOfCompanionObject(): Unit = {
+    val error = compilationError(
+      """|
+         |import java.util.concurrent.atomic.AtomicIntegerFieldUpdater
+         |class Target
+         |object Target {
+         |  @volatile var value: Int = 0
+         |  val updater = AtomicIntegerFieldUpdater.newUpdater(classOf[Target], "value")
+         |}
+         |"""
+    )
+    assertTrue(error, error.contains("does not contain field value"))
+  }
+
   @Test def rejectsPrimitiveFieldForReferenceUpdater(): Unit = {
     def target(field: String): String =
       s"""|import java.util.concurrent.atomic.AtomicReferenceFieldUpdater

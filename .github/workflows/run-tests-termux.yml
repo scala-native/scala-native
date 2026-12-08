@@ -31,7 +31,7 @@ jobs:
           key: termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-${{ hashFiles('project/*.scala', 'project/*.sbt') }}
           restore-keys: |
             termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-
-      - uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v6
         if: github.ref != 'refs/heads/main'
         with:
           path: ~/.cache/scala-native-termux

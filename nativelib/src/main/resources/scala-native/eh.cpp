@@ -6,6 +6,8 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#define SCALANATIVE_EXCEPTIONS_EXPORT
+#include "exceptions.h"
 #include "externalThreads.h"
 #include "string_constants.h"
 extern "C" {
@@ -193,6 +195,19 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
     exception.captureMessage();
     scalanative_leave_managed(scope);
     throw exception;
+}
+// Part of the public API (exceptions.h), exported by its declaration
+void *scalanative_current_exception(void) {
+    std::exception_ptr eptr = std::current_exception();
+    if (eptr == nullptr)
+        return nullptr;
+    try {
+        std::rethrow_exception(eptr);
+    } catch (scalanative::ExceptionWrapper &e) {
+        return e.obj;
+    } catch (...) {
+    }
+    return nullptr;
 }
 size_t scalanative_Throwable_sizeOfExceptionWrapper() { return 0; }
 void scalanative_Exception_onCatch(Exception self) {

@@ -1,7 +1,7 @@
 package scala.scalanative
 package build
 
-import java.nio.file.{Path, Paths}
+import java.nio.file.{Files, Path, Paths}
 
 /** An object describing how to configure the Scala Native toolchain. */
 sealed trait NativeConfig {
@@ -158,8 +158,24 @@ sealed trait NativeConfig {
   /** List of service providers which shall be allowed in the final binary */
   def serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]]
 
+  /** The compile options selecting the target of clang. */
+  private[scalanative] lazy val targetOptions: Seq[String] =
+    NativeConfig.targetOptions(compileOptions)
+
+  /** The configured target triple, else the one reported by clang for its
+   *  [[targetOptions]], which might target other platform than the build host.
+   *  None without a clang to ask.
+   */
+  private[scalanative] lazy val configuredOrDetectedTripleName: Option[String] =
+    targetTriple.orElse {
+      if (Files.isRegularFile(clang)) Some(Discover.targetTriple(this))
+      else None
+    }
+
   private[scalanative] lazy val configuredOrDetectedTriple =
-    TargetTriple.parse(targetTriple.getOrElse(Discover.targetTriple(this)))
+    TargetTriple.parse(
+      configuredOrDetectedTripleName.getOrElse(Discover.targetTriple(this))
+    )
 
   /** Are we targeting a 32-bit platform?
    *
@@ -339,6 +355,15 @@ object NativeConfig {
   type LinktimeProperites = Map[String, Any]
   type ServiceName = String
   type ServiceProviderName = String
+
+  /** The `-target <triple>` and `--target=<triple>` options of given ones. */
+  private[build] def targetOptions(options: Seq[String]): Seq[String] =
+    options.zipWithIndex.flatMap {
+      case (option, _) if option.startsWith("--target=")    => Seq(option)
+      case ("-target", idx) if options.isDefinedAt(idx + 1) =>
+        Seq("-target", options(idx + 1))
+      case _ => Nil
+    }
 
   /** Default empty config object where all of the fields are left blank. */
   def empty: NativeConfig =

@@ -296,6 +296,10 @@ target triple:
 nativeConfig ~= { _.withTargetTriple("x86_64-apple-macosx10.14.0") }
 ```
 
+When no target triple is set, the target platform is taken from a
+`-target <triple>` or `--target=<triple>` compile option, else from the
+default target of the configured clang, e.g. a `zig cc` wrapper.
+
 you may create a few dedicated projects with different target triples.
 If you have multiple project definitions for different macOS
 architectures, eg:

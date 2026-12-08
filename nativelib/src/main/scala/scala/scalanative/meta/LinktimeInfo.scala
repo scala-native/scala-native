@@ -86,10 +86,14 @@ object LinktimeInfo {
   )
   def isWeakReferenceSupported: Boolean = resolved
 
+  /** See `GarbageCollectorConfig.metricsEnabled`. */
+  @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.isGCMetricsEnabled")
+  def isGCMetricsEnabled: Boolean = resolved
+
   /** `Continuations.multi` */
   @resolvedAtLinktime()
   def isMultiShotContinuationsSupported: Boolean =
-    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD) &&
+    (isLinux || isApple || isFreeBSD || isOpenBSD || isNetBSD || isWindows) &&
       !is32BitPlatform &&
       (target.arch == "x86_64" || target.arch == "aarch64")
 

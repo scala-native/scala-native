@@ -9,9 +9,7 @@ package java.util.concurrent.locks
 import java.util.concurrent.TimeUnit
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
-import scala.scalanative.runtime.{NativeThread, fromRawPtr}
-import scala.scalanative.unsafe.Ptr
+import scala.scalanative.runtime.Intrinsics.{classFieldRawPtr, storeObject}
 
 object LockSupport {
 
@@ -67,13 +65,10 @@ object LockSupport {
       }
   }
 
-  @alwaysinline private def parkBlockerRef(thread: Thread): Ptr[Object] =
-    fromRawPtr(classFieldRawPtr(thread, "parkBlocker"))
-
   @alwaysinline private def setBlocker(
       thread: Thread,
       blocker: Object
-  ): Unit = !parkBlockerRef(thread) = blocker
+  ): Unit = storeObject(classFieldRawPtr(thread, "parkBlocker"), blocker)
 
   @alwaysinline def setCurrentBlocker(blocker: Object): Unit =
     setBlocker(Thread.currentThread(), blocker)

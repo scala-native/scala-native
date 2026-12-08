@@ -6,6 +6,15 @@ import scala.scalanative.windows.HandleApi.Handle
 
 @extern()
 object ConsoleApi {
+  type HandlerRoutine = CFuncPtr1[DWord, Bool]
+
+  def SetConsoleCtrlHandler(handler: HandlerRoutine, add: Boolean): Boolean =
+    extern
+  def GenerateConsoleCtrlEvent(event: DWord, processGroupId: DWord): Boolean =
+    extern
+  def AttachConsole(processId: DWord): Boolean = extern
+  def FreeConsole(): Boolean = extern
+  def GetConsoleWindow(): Handle = extern
   def GetStdHandle(handleNum: DWord): Handle = extern
   def SetStdHandle(stdHandle: DWord, handle: Handle): Boolean = extern
   def GetConsoleMode(consoleHandle: Handle, mode: Ptr[DWord]): Boolean = extern
@@ -34,6 +43,12 @@ object ConsoleApiExt {
 
   // Input console mode flag, see SetConsoleMode
   final val ENABLE_ECHO_INPUT = 0x0004.toUInt
+
+  final val CTRL_C_EVENT = 0.toUInt
+  final val CTRL_BREAK_EVENT = 1.toUInt
+  final val CTRL_CLOSE_EVENT = 2.toUInt
+  final val CTRL_LOGOFF_EVENT = 5.toUInt
+  final val CTRL_SHUTDOWN_EVENT = 6.toUInt
 
   def stdIn: Handle = GetStdHandle(STD_INPUT_HANDLE)
   def stdOut: Handle = GetStdHandle(STD_OUTPUT_HANDLE)

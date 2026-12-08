@@ -222,7 +222,14 @@ object Build {
   lazy val junitPlugin = MultiScalaProject("junitPlugin", base = "junit-plugin")
     .settings(
       compilerPluginSettings,
-      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value)
+      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value),
+      libraryDependencies ++= Deps.JUnitJvm,
+      Test / unmanagedSourceDirectories ++=
+        compilerVersionSpecificSourceDirs((Test / sourceDirectory).value, scalaVersion.value, sLog.value),
+      Test / fork := true,
+      Test / javaOptions += Def.uncached {
+        "-Dscalanative.scalalibrary.cp=" + scalaInstance.value.libraryJars.mkString(pathSeparator)
+      }
     )
 
   // NIR compiler
@@ -432,6 +439,9 @@ object Build {
       sbtTestDirectory := (ThisBuild / baseDirectory).value / "scripted-tests",
       scriptedLaunchOpts += "-Dexternal.threads.results.dir=" +
         ((ThisBuild / baseDirectory).value / "target" / "external-thread-results").getAbsolutePath,
+      // Loaded into LLDB by platform-specific/lldb-formatter
+      scriptedLaunchOpts += "-Dscalanative.lldb.formatter=" +
+        ((ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py").getAbsolutePath,
       // Refresh fixture sources even when sbt's task cache is warm.
       scriptedDependencies := Def.uncached {
         import sbt.io.{IO, CopyOptions}
@@ -463,6 +473,11 @@ object Build {
           )
         }
         copy(externalThreads / "external-thread-host.h", runtimeSources / "main/native/external-thread-host.h")
+        // Hosts include the public header as shipped
+        copy(
+          (nativelib.v2_12 / Compile / resourceDirectory).value / "scala-native/exceptions.h",
+          runtimeSources / "main/native/exceptions.h"
+        )
 
         Seq("runtime", "shared-library").foreach { name =>
           val fixture = externalThreads / s"external-threads-$name"
@@ -1399,7 +1414,15 @@ object Build {
         .settings(
           toolSettings,
           // Running tests in parallel results in `FileSystemAlreadyExistsException`
-          Test / parallelExecution := false
+          Test / parallelExecution := false,
+          // Added to the debug symbols of the programs built, see `build.LLVM.embedLLDBScript`
+          Compile / resourceGenerators += Def.task {
+            val script = (ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py"
+            val resource =
+              (Compile / resourceManaged).value / "scala-native" / "lldb" / script.getName
+            IO.copyFile(script, resource)
+            Seq(resource)
+          }.taskValue
         )
 
   }

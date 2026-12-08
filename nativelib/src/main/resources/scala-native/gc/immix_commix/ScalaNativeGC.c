@@ -117,6 +117,57 @@ size_t scalanative_GC_stats_collection_duration_total() {
     return jmx_stats_get_collection_duration_total();
 }
 
+void *scalanative_GC_get_current_thread_handle() {
+    return GC_METRICS_ENABLED ? currentMutatorThread : NULL;
+}
+
+uint64_t scalanative_GC_get_current_thread_allocated_bytes() {
+    MutatorThread *self = currentMutatorThread;
+    if (!GC_METRICS_ENABLED || self == NULL)
+        return 0;
+    return Allocator_getAllocatedBytes(&self->allocator);
+}
+
+static uint64_t allocatedBytesOf(MutatorThread *thread) {
+    if (thread == currentMutatorThread)
+        return Allocator_getAllocatedBytes(&thread->allocator);
+    return Allocator_getAllocatedBytesRacy(&thread->allocator);
+}
+
+// The list lock keeps the thread alive while it is read
+int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
+    int64_t result = -1;
+    if (handle == NULL)
+        return result;
+    MutatorThreads_lockRead();
+    MutatorThreads_foreach(mutatorThreads, node) {
+        if (node->value == (MutatorThread *)handle) {
+            result = (int64_t)allocatedBytesOf(node->value);
+            break;
+        }
+    }
+    MutatorThreads_unlockRead();
+    return result;
+}
+
+uint64_t MutatorThreads_allocatedBytes(void) {
+    uint64_t total = atomic_load_explicit(&MutatorThreads_exitedAllocatedBytes,
+                                          memory_order_relaxed);
+    MutatorThreads_foreach(mutatorThreads, node) {
+        total += allocatedBytesOf(node->value);
+    }
+    return total;
+}
+
+uint64_t scalanative_GC_get_total_allocated_bytes() {
+    if (!GC_METRICS_ENABLED)
+        return 0;
+    MutatorThreads_lockRead();
+    uint64_t total = MutatorThreads_allocatedBytes();
+    MutatorThreads_unlockRead();
+    return total;
+}
+
 void scalanative_GC_add_roots(void *addr_low, void *addr_high) {
     AddressRange range = {addr_low, addr_high};
     if (!GC_Roots_Add(customRoots, range))

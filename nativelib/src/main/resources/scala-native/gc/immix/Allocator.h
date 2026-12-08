@@ -24,6 +24,9 @@ typedef struct {
     // additional things used for Allocator_overflowAllocation
     word_t *largeCursor;
     word_t *largeLimit;
+    // Allocation accounting, see AllocatedBytes.h
+    atomic_uint_least64_t allocatedBytes;
+    word_t *spanStart;
     // additional things used for Allocator_newBlock
     BlockList recycledBlocks;
     word_t *blockMetaStart;
@@ -42,6 +45,8 @@ typedef struct {
     // from idle ones.
     uint32_t blocksTaken;
 } Allocator;
+
+#include "immix_commix/AllocatedBytes.h"
 
 void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
                     Bytemap *bytemap, word_t *blockMetaStart,

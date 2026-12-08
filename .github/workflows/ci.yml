@@ -58,6 +58,8 @@ jobs:
         # Only main saves, so PR caches don't evict main's
         with:
           cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+          job: scala-cli
+          ignoreMatrix: true
       - name: Avoid Maven Central rate limits
         shell: bash
         run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -253,6 +255,10 @@ jobs:
     name: Linux Multiarch
     needs: *gates
     if: needs.plan.outputs.linux-multiarch != 'off'
+    # Used only by the job publishing the test image from main
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/run-tests-linux-multiarch.yml
 
   bsd:

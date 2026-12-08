@@ -202,10 +202,7 @@ object SynchronousQueue {
             var m: SNode = null // await fulfill or cancel
             var break = false
             while (!break && { m = s.`match`; m == null }) {
-              if ((timed && {
-                    nanos = deadline - System.nanoTime()
-                    nanos <= 0
-                  }) || w.isInterrupted()) {
+              if ((timed && nanos <= 0L) || w.isInterrupted()) {
                 if (s.tryCancel()) {
                   clean(s) // wait cancelled
                   return null.asInstanceOf[E]
@@ -224,8 +221,11 @@ object SynchronousQueue {
                 try ForkJoinPool.managedBlock(s)
                 catch { case _: InterruptedException => () }
                 LockSupport.setCurrentBlocker(null)
-              } else if (nanos > SPIN_FOR_TIMEOUT_THRESHOLD)
-                LockSupport.parkNanos(this, nanos)
+              } else {
+                nanos = deadline - System.nanoTime()
+                if (nanos > SPIN_FOR_TIMEOUT_THRESHOLD)
+                  LockSupport.parkNanos(this, nanos)
+              }
             }
 
             if (stat == 1) s.forgetWaiter()
@@ -444,10 +444,7 @@ object SynchronousQueue {
             var item: AnyRef = null
             var break = false
             while (!break && { item = s.item; item eq e }) {
-              if ((timed && {
-                    nanos = deadline - System.nanoTime()
-                    nanos <= 0
-                  }) || w.isInterrupted()) {
+              if ((timed && nanos <= 0L) || w.isInterrupted()) {
                 if (s.tryCancel(e)) {
                   clean(t, s)
                   return null.asInstanceOf[E]
@@ -468,8 +465,11 @@ object SynchronousQueue {
                 try ForkJoinPool.managedBlock(s)
                 catch { case _: InterruptedException => () }
                 LockSupport.setCurrentBlocker(null)
-              } else if (nanos > SPIN_FOR_TIMEOUT_THRESHOLD)
-                LockSupport.parkNanos(this, nanos)
+              } else {
+                nanos = deadline - System.nanoTime()
+                if (nanos > SPIN_FOR_TIMEOUT_THRESHOLD)
+                  LockSupport.parkNanos(this, nanos)
+              }
             }
 
             if (stat == 1) s.forgetWaiter()

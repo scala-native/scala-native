@@ -66,7 +66,12 @@ object BinaryIncompatibilities {
     // Internal carrier state.
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.carrierCompensationSuppressed()Boolean"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.carrierCompensationSuppressed_=(Boolean)Unit"),
+    // Internal: the OS thread a debugger knows the thread by.
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.osThreadId()Long"),
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.osThreadId_=(Long)Unit"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread#Companion.defaultOSStackSize"),
+    // GC handle for the allocated bytes of the thread
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.scala$scalanative$runtime$NativeThread$$_gcThreadHandle*"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doParkCarrierForMonitorWait"),
     exclude[Problem]("scala.scalanative.runtime._Class.*"),
     exclude[Problem]("scala.scalanative.runtime.unwind.*"),

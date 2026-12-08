@@ -249,7 +249,9 @@ assigned.
 ## Exported methods
 
 For initialization, calls from foreign runtime threads, and host integration,
-see [Embedding Scala Native](embedding.md).
+see [Embedding Scala Native](embedding.md). To inspect Scala exceptions caught
+by C++ code, see
+[Inspecting Scala exceptions in C++ hosts](embedding.md#inspecting-scala-exceptions-in-c-hosts).
 
 When linking Scala Native as library, you can mark functions that should
 visible in created library with `@exported(name: String)` annotation. In

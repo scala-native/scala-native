@@ -163,6 +163,17 @@ sealed trait GarbageCollectorConfig {
    */
   def statsEnabled: Option[Boolean]
 
+  /** Counts per-thread allocated bytes and memory pools for
+   *  `java.lang.management`. Collection counts and times are always available.
+   *
+   *  Environment variable: none, it cannot be changed when the program starts
+   *
+   *  Supported by: Immix, Commix, Boehm, None
+   *
+   *  Default: true
+   */
+  def metricsEnabled: Option[Boolean]
+
   /** Stops threads for a collection with a memory access trap instead of a
    *  checked flag. Traps are faster, but debuggers report them as memory access
    *  faults.
@@ -189,6 +200,7 @@ sealed trait GarbageCollectorConfig {
   def withLogFile(value: Path): GarbageCollectorConfig
   def withStatsFile(value: Path): GarbageCollectorConfig
   def withStatsEnabled(value: Boolean): GarbageCollectorConfig
+  def withMetricsEnabled(value: Boolean): GarbageCollectorConfig
   def withTrapBasedYieldPoints(value: Boolean): GarbageCollectorConfig
 
   private[scalanative] def show(indent: String): String
@@ -243,6 +255,7 @@ object GarbageCollectorConfig {
       logFile: Option[Path] = None,
       statsFile: Option[Path] = None,
       statsEnabled: Option[Boolean] = None,
+      metricsEnabled: Option[Boolean] = None,
       trapBasedYieldPoints: Option[Boolean] = None
   ) extends GarbageCollectorConfig {
     // format: off
@@ -259,6 +272,7 @@ object GarbageCollectorConfig {
     def withLogFile(value: Path): GarbageCollectorConfig = copy(logFile = Some(value))
     def withStatsFile(value: Path): GarbageCollectorConfig = copy(statsFile = Some(value))
     def withStatsEnabled(value: Boolean): GarbageCollectorConfig = copy(statsEnabled = Some(value))
+    def withMetricsEnabled(value: Boolean): GarbageCollectorConfig = copy(metricsEnabled = Some(value))
     def withTrapBasedYieldPoints(value: Boolean): GarbageCollectorConfig = copy(trapBasedYieldPoints = Some(value))
     // format: on
 
@@ -509,6 +523,8 @@ object GarbageCollectorConfig {
     // Values
     private def parseSize(value: String) = MemorySize.tryParse(value)
     private def encodeSize(value: MemorySize) = s"${value.bytes}ULL"
+
+    private def encodeFlag(enabled: Boolean) = if (enabled) "1" else "0"
 
     private def parseInt(value: String): Either[String, Int] =
       try Right(value.trim.toInt)
@@ -793,7 +809,19 @@ object GarbageCollectorConfig {
       set = (c, v) => edit(c)(_.copy(statsEnabled = v)),
       // Only parsed from -DGC_ENABLE_STATS, where any value enables it
       parse = _ => Right(true),
-      encode = enabled => if (enabled) "1" else "0"
+      encode = encodeFlag
+    )
+
+    val metricsEnabled = new Setting[Boolean](
+      name = "metricsEnabled",
+      envVar = None,
+      define = Some("METRICS_ENABLED"),
+      supportedBy = tracing + GC.boehm + GC.none,
+      default = Some(true),
+      get = _.metricsEnabled,
+      set = (c, v) => edit(c)(_.copy(metricsEnabled = v)),
+      parse = BooleanOption.tryParse,
+      encode = encodeFlag
     )
 
     val trapBasedYieldPoints = new Setting[Boolean](
@@ -806,7 +834,7 @@ object GarbageCollectorConfig {
       default = None,
       get = _.trapBasedYieldPoints,
       set = (c, v) => edit(c)(_.copy(trapBasedYieldPoints = v)),
-      parse = value => Right(value == "1" || value.equalsIgnoreCase("true")),
+      parse = BooleanOption.tryParse,
       encode = _.toString,
       validate = (enabled, ctx) =>
         if (enabled && !ctx.multithreading) Seq("requires multithreading")
@@ -827,6 +855,7 @@ object GarbageCollectorConfig {
       logFile,
       statsFile,
       statsEnabled,
+      metricsEnabled,
       trapBasedYieldPoints
     )
   }

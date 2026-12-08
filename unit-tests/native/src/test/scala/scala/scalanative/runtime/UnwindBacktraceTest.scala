@@ -63,6 +63,84 @@ class UnwindBacktraceTest {
     }
   }
 
+  @Test def concurrentStackTracesAreSymbolicated(): Unit = {
+    AssumesHelper.assumeSupportsStackTraces()
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val testClass = getClass.getName
+    runConcurrently(threads = 8, iterations = 200) {
+      val frames = new Exception().getStackTrace()
+      if (frames.nonEmpty &&
+          frames
+            .forall(f => f.getClassName != null && f.getMethodName != null) &&
+          frames.exists(_.getClassName.startsWith(testClass))) null
+      else frames.mkString("\n")
+    }
+  }
+
+  @Test def concurrentSymbolLookupsAreConsistent(): Unit = {
+    AssumesHelper.assumeSupportsStackTraces()
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val ips = StackTrace.currentRawStackTrace()
+    val expected = ips.map(lookupSymbol)
+    assertTrue(
+      s"no symbol resolved for ${ips.length} frames",
+      expected.exists(_.nonEmpty)
+    )
+    runConcurrently(threads = 8, iterations = 100) {
+      var i = 0
+      var mismatch: String = null
+      while (mismatch == null && i < ips.length) {
+        val name = lookupSymbol(ips(i))
+        if (name != expected(i))
+          mismatch = s"ip ${ips(i).toHexString}: '$name' != '${expected(i)}'"
+        i += 1
+      }
+      mismatch
+    }
+  }
+
+  private def lookupSymbol(ip: Long): String = {
+    val length = 1024
+    val buffer = stackalloc[Byte](length)
+    buffer(0) = 0.toByte
+    val offset = stackalloc[Long]()
+    unwind.get_proc_name_by_ip(
+      Intrinsics.castLongToRawSize(ip),
+      buffer,
+      Intrinsics.castIntToRawSize(length),
+      toRawPtr(offset)
+    )
+    buffer(length - 1) = 0.toByte
+    fromCString(buffer)
+  }
+
+  // body returns null on success or a failure description.
+  private def runConcurrently(threads: Int, iterations: Int)(
+      body: => String
+  ): Unit = {
+    val failures = new AtomicInteger
+    val firstFailure = new java.util.concurrent.atomic.AtomicReference[String]
+    val start = new java.util.concurrent.CountDownLatch(1)
+    val workers = scala.Array.fill(threads) {
+      new Thread(() => {
+        start.await()
+        var i = 0
+        while (i < iterations) {
+          val failure = body
+          if (failure != null) {
+            failures.incrementAndGet()
+            firstFailure.compareAndSet(null, failure)
+          }
+          i += 1
+        }
+      })
+    }
+    workers.foreach(_.start())
+    start.countDown()
+    workers.foreach(_.join())
+    assertEquals(s"first failure:\n${firstFailure.get()}", 0, failures.get())
+  }
+
   @Test def backtraceOnMainThreadFinishes(): Unit = {
     // assumeFalse still links the calls. Windows has no dladdr or Itanium
     // _Unwind_*, so the calls themselves have to be link-time dead.
