@@ -237,12 +237,11 @@ private[runtime] object StackTrace {
   )(implicit tlContext: Context): StackTraceElement = {
     val className: Ptr[CChar] = tlContext.freshClassNameBuffer
     val methodName: Ptr[CChar] = tlContext.freshMethodNameBuffer
-    SymbolFormatter.asyncSafeFromSymbol(
+    SymbolFormatter.fromSymbol(
       sym = sym,
       classNameOut = className,
       methodNameOut = methodName,
-      fileNameOut = null,
-      lineOut = null
+      nameCapacity = Context.NameMaxLength
     )
     new StackTraceElement(
       fromCString(className),
@@ -264,8 +263,9 @@ private[runtime] object StackTrace {
   }
   private object Context {
     final val SymbolMaxLength = 512
-    final val ClassNameMaxLength = 256
-    final val MethodNameMaxLength = 256
+    final val NameMaxLength = 256
+    final val ClassNameMaxLength = NameMaxLength
+    final val MethodNameMaxLength = NameMaxLength
 
     final val SymbolBufferOffset = 0
     final val ClassNameBufferOffset = SymbolBufferOffset + SymbolMaxLength

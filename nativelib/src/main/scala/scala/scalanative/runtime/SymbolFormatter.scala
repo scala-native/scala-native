@@ -17,6 +17,14 @@ object SymbolFormatter {
       methodNameOut: CString,
       fileNameOut: CString, // unused, kept for binary compatibility
       lineOut: Ptr[Int] // unused, kept for binary compatibility
+  ): Unit = fromSymbol(sym, classNameOut, methodNameOut, Int.MaxValue)
+
+  /** Names longer than `nameCapacity - 1` bytes are truncated. */
+  private[runtime] def fromSymbol(
+      sym: CString,
+      classNameOut: CString,
+      methodNameOut: CString,
+      nameCapacity: Int
   ): Unit = {
 
     val len = strlen(sym)
@@ -66,7 +74,9 @@ object SymbolFormatter {
     def readIdent(output: CString): Boolean = {
       val n = readNumber()
       (n > 0 && inBounds(pos) && inBounds(pos + n)) && {
-        strncpy(output, sym + pos, Intrinsics.castIntToRawSize(n))
+        val copied = n.min(nameCapacity - 1)
+        strncpy(output, sym + pos, Intrinsics.castIntToRawSize(copied))
+        output(copied) = 0.toByte
         pos += n
         true
       }
@@ -109,7 +119,9 @@ object SymbolFormatter {
 
     if (!readSymbol()) {
       strcpy(classNameOut, c"<none>")
-      strcpy(methodNameOut, sym)
+      val copied = len.toInt.min(nameCapacity - 1)
+      strncpy(methodNameOut, sym, Intrinsics.castIntToRawSize(copied))
+      methodNameOut(copied) = 0.toByte
     }
   }
 }

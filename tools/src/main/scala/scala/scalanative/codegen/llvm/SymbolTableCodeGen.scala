@@ -9,7 +9,7 @@ import java.nio.file.{Files, Path}
 import scala.collection.immutable.SortedMap
 import scala.collection.mutable
 
-import scala.scalanative.codegen.{GlobalSections, Metadata => CodeGenMetadata}
+import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
 import scala.scalanative.util.ShowBuilder.FileShowBuilder
 
 /** Names of all defined methods, used to symbolicate stack traces without debug
@@ -20,7 +20,8 @@ import scala.scalanative.util.ShowBuilder.FileShowBuilder
  *  NUL-terminated owner and method names
  *  }}}
  *  Entries are relative to the table start, so the table needs no dynamic
- *  relocations. Entries are in no particular order.
+ *  relocations. Entries are in no particular order. symbolTable.c refers to the
+ *  table by name, so it is linked also from a static library.
  */
 private[codegen] object SymbolTableCodeGen {
   final val Magic = 0x54534e53 // "SNST"
@@ -46,11 +47,12 @@ private[codegen] object SymbolTableCodeGen {
   def apply(
       env: Map[nir.Global, nir.Defn],
       assembly: Seq[nir.Defn],
-      outputDir: Path
+      outputDir: Path,
+      withEntries: Boolean
   )(implicit meta: CodeGenMetadata): Path = {
     val out = new ByteArrayOutputStream()
     val writer = new BufferedWriter(new OutputStreamWriter(out, UTF_8))
-    new Impl(env, assembly).render(writer)
+    new Impl(env, assembly, withEntries).render(writer)
     writer.flush()
     val content = out.toByteArray()
     val path = outputDir.resolve(FileName)
@@ -64,7 +66,8 @@ private[codegen] object SymbolTableCodeGen {
 
   private class Impl(
       env: Map[nir.Global, nir.Defn],
-      assembly: Seq[nir.Defn]
+      assembly: Seq[nir.Defn],
+      withEntries: Boolean
   )(implicit meta: CodeGenMetadata)
       extends AbstractCodeGen(env, Nil) {
     import meta.platform._
@@ -73,7 +76,8 @@ private[codegen] object SymbolTableCodeGen {
       throw new UnsupportedOperationException()
 
     def render(writer: java.io.Writer): Unit = {
-      val functions = SortedMap(assembly.collect {
+      val defined = if (withEntries) assembly else Nil
+      val functions = SortedMap(defined.collect {
         // Inlined at every direct call, so rarely a frame of its own
         case nir.Defn.Define(attrs, name: nir.Global.Member, _, _, _)
             if attrs.inlineHint ne nir.Attr.AlwaysInline =>
@@ -90,6 +94,7 @@ private[codegen] object SymbolTableCodeGen {
           offset
         }
       )
+      offsetOf("") // Never empty
       val entries = functions.toSeq.map {
         case (symbol, name) =>
           // Functions with C names (e.g. main) have no owner, as with dladdr
@@ -115,7 +120,7 @@ private[codegen] object SymbolTableCodeGen {
       import sb._
       targetTriple.foreach(target => line(s"""target triple = "$target""""))
       functions.keys.foreach(symbol => line(s"""declare void @"$symbol"()"""))
-      str(s"$Table = private global $tableType <{ ")
+      str(s"$Table = constant $tableType <{ ")
       str(s"i32 $Magic, i32 $Version, i32 ${entries.size}, ")
       str(s"i32 ${HeaderSize + entries.size * EntrySize}, $entriesType [")
       rep(entries, sep = ",") {
@@ -128,14 +133,7 @@ private[codegen] object SymbolTableCodeGen {
       str(s"], [${bytes.length} x i8] ")
       // genByteString adds the last NUL itself
       genByteString(bytes.toSeq.init)
-      val section = GlobalSections.SymbolTable.llvmName(meta.buildConfig)
-      line(s""" }>, section "$section", align 4""")
-      val used =
-        if (useOpaquePointers) Table
-        else s"bitcast ($tableType* $Table to i8*)"
-      line(
-        s"""@llvm.used = appending global [1 x $pointerType] [$pointerType $used], section "llvm.metadata""""
-      )
+      line(" }>, align 4")
     }
   }
 }

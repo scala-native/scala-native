@@ -43,9 +43,14 @@ static int moduleOffsetName(DWORD64 ip, char *buffer, size_t length,
     if (ext != NULL) {
         *ext = L'\0';
     }
-    int len = snprintf(buffer, length, "%S+0x%llx", name,
+    char utf8Name[MAX_PATH * 3];
+    if (WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8Name, sizeof(utf8Name),
+                            NULL, NULL) == 0) {
+        return -1;
+    }
+    int len = snprintf(buffer, length, "%s+0x%llx", utf8Name,
                        (unsigned long long)(ip - (uintptr_t)module));
-    if (len < 0) {
+    if (len < 0 || (size_t)len >= length) {
         return -1;
     }
     if (offset != NULL) {

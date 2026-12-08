@@ -42,7 +42,7 @@ object AssumesHelper {
       Platform.isNetBSD
     )
 
-    // Release-size binaries on Windows have no symbol table, so stack traces
+    // Release-size binaries on Windows have an empty symbol table, so stack traces
     // name no methods. CI sets this variable for such builds.
     Assume.assumeFalse(
       "StackTrace tests not available in the current build",

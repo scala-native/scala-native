@@ -156,8 +156,10 @@ object CodeGen {
       // PE has no symbol table: without it stack traces would need a PDB.
       // Release-size keeps binaries small instead: frames are `module+0xrva`
       val maybeSymbolTableGenerator =
-        if (config.targetsWindows && config.mode != build.Mode.releaseSize)
-          Some(Future(SymbolTableCodeGen(env, assembly, outputDirPath)))
+        if (config.targetsWindows) Some(Future {
+          val withEntries = config.mode != build.Mode.releaseSize
+          SymbolTableCodeGen(env, assembly, outputDirPath, withEntries)
+        })
         else None
 
       llvmIRGenerators ++ maybeBuildInfoGenerator ++ maybeSymbolTableGenerator

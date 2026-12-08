@@ -92,7 +92,7 @@ object Main {
     val trace = names.mkString("\n  ", "\n  ", "")
     println(s"Captured ${names.length} frames:$trace")
 
-    // Release-size Windows binaries have no symbol table
+    // Release-size Windows binaries have an empty symbol table
     if (System.getenv("FRAME_NAMES") == "module-offsets") {
       assert(
         names.count(_.matches("""<none>\..+\+0x[0-9a-f]+""")) >= 2,

@@ -2,7 +2,6 @@
 #if defined(_WIN32)
 
 #include "symbolTable.h"
-#include "staticSections.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -39,26 +38,19 @@ typedef struct {
 static atomic_bool indexStarted = false;
 static _Atomic(SortedEntry *) sortedIndex = NULL;
 
+// Emitted by codegen in every Windows build, empty in release-size mode
+extern const SymbolTableHeader __scalanative_symbol_table;
+
 static const SymbolTableHeader *findTable(void) {
-    const SNStaticSection *section = scalanative_static_symtab_section();
-    uintptr_t start = ((uintptr_t)section->start + 3) & ~(uintptr_t)3;
-    uintptr_t end = (uintptr_t)section->end;
-    // COFF may pad between the section start marker and the table
-    for (uintptr_t p = start; p + sizeof(SymbolTableHeader) <= end; p += 4) {
-        const SymbolTableHeader *header = (const SymbolTableHeader *)p;
-        if (header->magic != SN_SYMTAB_MAGIC) {
-            continue;
-        }
-        if (header->version != SN_SYMTAB_VERSION ||
-            header->stringsOffset !=
-                sizeof(SymbolTableHeader) +
-                    (uint64_t)header->count * sizeof(SymbolTableEntry) ||
-            p + header->stringsOffset > end) {
-            return NULL;
-        }
-        return header;
+    const SymbolTableHeader *header = &__scalanative_symbol_table;
+    if (header->magic != SN_SYMTAB_MAGIC ||
+        header->version != SN_SYMTAB_VERSION ||
+        header->stringsOffset !=
+            sizeof(SymbolTableHeader) +
+                (uint64_t)header->count * sizeof(SymbolTableEntry)) {
+        return NULL;
     }
-    return NULL;
+    return header;
 }
 
 static void siftDown(SortedEntry *a, size_t root, size_t n) {
@@ -179,7 +171,7 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
                   ? snprintf(buffer, length, "%s", method)
                   : snprintf(buffer, length, "_SM%zu%sD%zu%sE", strlen(owner),
                              owner, strlen(method), method);
-    if (len < 0) {
+    if (len < 0 || (size_t)len >= length) {
         return -1;
     }
     if (offset != NULL) {
