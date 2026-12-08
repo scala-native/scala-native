@@ -384,3 +384,47 @@ class LinkedHashMap_MapTest extends MapTest {
       throw new AssertionError("Expected a LinkedHashMap clone receiver")
   }
 }
+
+// JSR-166 CVS: HashMapTest.java r1.2 delegates to MapTest.
+class HashMap_MapTest extends MapTest {
+  val impl: MapImplementation = new MapImplementation {
+    def klazz(): Class[_] = classOf[java.util.HashMap[_, _]]
+    def emptyMap(): Map[_, _] = new java.util.HashMap[AnyRef, AnyRef]()
+    def isConcurrent() = false
+    def permitsNullKeys() = true
+    def permitsNullValues() = true
+    def supportsSetValue() = true
+  }
+
+  override def cloneableClone[T](o: T): T = o match {
+    case map: java.util.HashMap[_, _] =>
+      val copy = map.clone()
+      assertNotSame(map, copy)
+      assertSame(map.getClass(), copy.getClass())
+      copy.asInstanceOf[T]
+    case _ =>
+      throw new AssertionError("Expected a HashMap clone receiver")
+  }
+}
+
+// JSR-166 CVS: TreeMapTest.java r1.37 delegates to MapTest.
+class TreeMap_MapTest extends MapTest {
+  val impl: MapImplementation = new MapImplementation {
+    def klazz(): Class[_] = classOf[java.util.TreeMap[_, _]]
+    def emptyMap(): Map[_, _] = new java.util.TreeMap[AnyRef, AnyRef]()
+    def isConcurrent() = false
+    def permitsNullKeys() = false
+    def permitsNullValues() = true
+    def supportsSetValue() = true
+  }
+
+  override def cloneableClone[T](o: T): T = o match {
+    case map: java.util.TreeMap[_, _] =>
+      val copy = map.clone()
+      assertNotSame(map, copy)
+      assertSame(map.getClass(), copy.getClass())
+      copy.asInstanceOf[T]
+    case _ =>
+      throw new AssertionError("Expected a TreeMap clone receiver")
+  }
+}
