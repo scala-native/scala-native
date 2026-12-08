@@ -80,6 +80,37 @@ class LinkedListJSR166Test {
     assertTrue(q.offerLast(itemFor(1)))
   }
 
+  /** pollLast succeeds unless empty. */
+  @Test def testPollLast(): Unit = {
+    val q = populatedQueue(SIZE)
+    for (i <- SIZE - 1 to 0 by -1) {
+      mustEqual(i, q.pollLast())
+    }
+    assertNull(q.pollLast())
+  }
+
+  /** peekFirst returns the next element, or null if empty. */
+  @Test def testPeekFirst(): Unit = {
+    val q = populatedQueue(SIZE)
+    for (i <- 0 until SIZE) {
+      mustEqual(i, q.peekFirst())
+      mustEqual(i, q.pollFirst())
+      assertTrue(q.peekFirst() == null || q.peekFirst().intValue != i)
+    }
+    assertNull(q.peekFirst())
+  }
+
+  /** peekLast returns the next element, or null if empty. */
+  @Test def testPeekLast(): Unit = {
+    val q = populatedQueue(SIZE)
+    for (i <- SIZE - 1 to 0 by -1) {
+      mustEqual(i, q.peekLast())
+      mustEqual(i, q.pollLast())
+      assertTrue(q.peekLast() == null || q.peekLast().intValue != i)
+    }
+    assertNull(q.peekLast())
+  }
+
   /** element returns the next element, or throws NSEE if empty
    */
   @Test def testElement(): Unit = {
