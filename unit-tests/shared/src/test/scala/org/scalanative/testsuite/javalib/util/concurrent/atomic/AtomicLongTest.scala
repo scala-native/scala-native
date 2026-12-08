@@ -229,16 +229,14 @@ class AtomicLongTest extends JSR166Test {
     }
   }
 
-  val delta = 0.00000001
-
   /** floatValue returns current value.
    */
   @Test def testFloatValue(): Unit = {
     val ai = new AtomicLong
-    assertEquals(0.0f, ai.floatValue, delta.toFloat)
+    assertEquals(Float.box(0.0f), Float.box(ai.floatValue))
     for (x <- VALUES) {
       ai.set(x)
-      assertEquals(x.toFloat, ai.floatValue, delta.toFloat)
+      assertEquals(Float.box(x.toFloat), Float.box(ai.floatValue))
     }
   }
 
@@ -246,10 +244,10 @@ class AtomicLongTest extends JSR166Test {
    */
   @Test def testDoubleValue(): Unit = {
     val ai = new AtomicLong
-    assertEquals(0.0d, ai.doubleValue, delta)
+    assertEquals(Double.box(0.0d), Double.box(ai.doubleValue))
     for (x <- VALUES) {
       ai.set(x)
-      assertEquals(x.toDouble, ai.doubleValue, delta)
+      assertEquals(Double.box(x.toDouble), Double.box(ai.doubleValue))
     }
   }
 }

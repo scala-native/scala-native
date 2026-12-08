@@ -222,10 +222,10 @@ class AtomicIntegerTest extends JSR166Test {
    */
   @Test def testFloatValue(): Unit = {
     val ai = new AtomicInteger
-    assertEquals(0.0f, ai.floatValue, 0.00000001)
+    assertEquals(Float.box(0.0f), Float.box(ai.floatValue))
     for (x <- VALUES) {
       ai.set(x)
-      assertEquals(x.toFloat, ai.floatValue, 0.00000001)
+      assertEquals(Float.box(x.toFloat), Float.box(ai.floatValue))
     }
   }
 
@@ -233,10 +233,10 @@ class AtomicIntegerTest extends JSR166Test {
    */
   @Test def testDoubleValue(): Unit = {
     val ai = new AtomicInteger
-    assertEquals(0.0d, ai.doubleValue, 0.0000001)
+    assertEquals(Double.box(0.0d), Double.box(ai.doubleValue))
     for (x <- VALUES) {
       ai.set(x)
-      assertEquals(x.toDouble, ai.doubleValue, 0.0000001)
+      assertEquals(Double.box(x.toDouble), Double.box(ai.doubleValue))
     }
   }
 }
