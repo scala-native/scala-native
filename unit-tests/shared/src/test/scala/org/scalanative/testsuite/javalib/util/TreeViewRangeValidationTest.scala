@@ -197,6 +197,36 @@ class TreeViewRangeValidationTest {
     assertNull(subset.pollFirst())
   }
 
+  // From the same public-domain JSR-166 CVS TreeSubSetTest.java r1.40.
+  @Test def testRetainAll(): Unit = {
+    val size = 32 // JSR166TestCase.SIZE
+
+    def populatedSubset(): ju.NavigableSet[Integer] = {
+      val backing = new ju.TreeSet[Integer]()
+      assertTrue(backing.isEmpty())
+      for (key <- (size - 1) to 0 by -2) assertTrue(backing.add(key))
+      for (key <- (size & 1) until size by 2) assertTrue(backing.add(key))
+      assertTrue(backing.add(-size))
+      assertTrue(backing.add(size))
+      val view = backing.subSet(0, true, size, false)
+      assertFalse(view.isEmpty())
+      assertEquals(size, view.size())
+      view
+    }
+
+    val subset = populatedSubset()
+    val keep = populatedSubset()
+    for (removed <- 0 until size) {
+      val changed = subset.retainAll(keep)
+      if (removed == 0) assertFalse(changed)
+      else assertTrue(changed)
+
+      assertTrue(subset.containsAll(keep))
+      assertEquals(size - removed, subset.size())
+      val _ = keep.pollFirst()
+    }
+  }
+
   @Test def nestedMapKeySetRangesDoNotClampOutsideEndpoints(): Unit = {
     val backing = newMap()
     val map = backing.subMap(3, false, 7, false)
