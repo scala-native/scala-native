@@ -295,6 +295,30 @@ class StringBuilderTest {
     assertEquals("a\uD800\uDC00fixture\uDBFF\uDFFF", b.toString)
   }
 
+  @Test def offsetByCodePointsBackwardOverPairAtStart(): Unit = {
+    val b = new java.lang.StringBuilder("\uD800\uDC00")
+    assertEquals(
+      "step back over the pair at index 0",
+      0,
+      b.offsetByCodePoints(2, -1)
+    )
+  }
+
+  @Test def codePointCountUnpairedHighSurrogateBeforePair(): Unit = {
+    // U+D800 (unpaired), then U+D800 U+DC00 (a pair): 2 code points
+    assertEquals(
+      "whole builder",
+      2,
+      initBuilder("\uD800\uD800\uDC00").codePointCount(0, 3)
+    )
+
+    // chars: a, U+D800 (unpaired), U+D800 U+DC00 (pair), b
+    val b = initBuilder("a\uD800\uD800\uDC00b")
+    assertEquals("whole builder with a and b", 4, b.codePointCount(0, 5))
+    // U+D800 (unpaired), then the pair
+    assertEquals("range 1 to 4", 2, b.codePointCount(1, 4))
+  }
+
   /** Checks that modifying a StringBuilder, converted to a String using a
    *  `.toString` call, is not breaking String immutability.
    */

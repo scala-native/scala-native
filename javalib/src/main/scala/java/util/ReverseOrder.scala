@@ -94,6 +94,9 @@ private[util] class ReverseOrderDequeView[E](forward: Deque[E])
 
   val underlying = forward
 
+  override def spliterator(): Spliterator[E] =
+    Spliterators.spliterator(this, Spliterator.ORDERED)
+
   override def reversed(): Deque[E] =
     underlying
 }

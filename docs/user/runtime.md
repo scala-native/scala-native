@@ -231,6 +231,19 @@ Supported by: Immix, Commix
 
 Default: false
 
+#### `metricsEnabled`
+
+Counts the bytes allocated by each thread (`com.sun.management.ThreadMXBean`)
+and the memory pools (`ManagementFactory.getMemoryPoolMXBeans`). When disabled,
+allocated bytes are `-1`, there are no pools, and the first read logs a
+warning. Collection counts and times are always available.
+
+Environment variable: none, it cannot be changed when the program starts
+
+Supported by: Immix, Commix, Boehm, None
+
+Default: true
+
 #### `trapBasedYieldPoints`
 
 How threads are stopped for a collection. With traps a thread reads a
@@ -291,6 +304,18 @@ with `nativeConfig.withCompileOptions` keep working: the define is used
 unless the setting is defined in `GarbageCollectorConfig` or in the
 environment of the build. Prefer `GarbageCollectorConfig`, which is
 validated. GC assertions are still enabled with `-DGC_ASSERTIONS`.
+
+## Open Files Limit
+
+On POSIX systems an executable raises its soft limit of open file
+descriptors (`RLIMIT_NOFILE`) to the hard limit when it starts, like the JVM
+does by default. On macOS, and wherever the hard limit is unlimited, the soft
+limit is raised to at most 1048576. The limit is never lowered, a failure to
+raise it is ignored, and child processes inherit the raised limit. Libraries
+built with Scala Native leave the limits of their host process unchanged.
+
+Set the environment variable `SCALANATIVE_NO_MAX_FD_LIMIT` (to any value) to
+keep the inherited limit, as `-XX:-MaxFDLimit` does on the JVM.
 
 ## Examples
 

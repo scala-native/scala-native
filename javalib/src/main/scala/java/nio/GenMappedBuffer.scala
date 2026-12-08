@@ -123,7 +123,7 @@ private[nio] final class GenMappedBuffer[B <: Buffer](val self: B)
   ): Unit = {
     if (length < 0) {
       throw new ArrayIndexOutOfBoundsException("length is negative")
-    } else if (startIndex < 0 || startIndex + length > _mappedData.length) {
+    } else if (startIndex < 0 || startIndex + length > capacity()) {
       throw new ArrayIndexOutOfBoundsException(startIndex)
     } else if (offset < 0 || offset + length > dst.length) {
       throw new ArrayIndexOutOfBoundsException(offset)
@@ -131,7 +131,7 @@ private[nio] final class GenMappedBuffer[B <: Buffer](val self: B)
       ()
     } else {
       val dstPtr = dst.asInstanceOf[ByteArray].at(0) + offset
-      val srcPtr = _mappedData.data + startIndex
+      val srcPtr = _mappedData.data + _offset + startIndex
       string.memcpy(dstPtr, srcPtr, length.toUInt)
     }
   }
@@ -145,7 +145,7 @@ private[nio] final class GenMappedBuffer[B <: Buffer](val self: B)
   ): Unit = {
     if (length < 0) {
       throw new ArrayIndexOutOfBoundsException("length is negative")
-    } else if (startIndex < 0 || startIndex + length > _mappedData.length) {
+    } else if (startIndex < 0 || startIndex + length > capacity()) {
       throw new ArrayIndexOutOfBoundsException(startIndex)
     } else if (offset < 0 || offset + length > src.length) {
       throw new ArrayIndexOutOfBoundsException(offset)
@@ -153,7 +153,7 @@ private[nio] final class GenMappedBuffer[B <: Buffer](val self: B)
       ()
     } else {
       val srcPtr = src.asInstanceOf[ByteArray].at(0) + offset
-      val dstPtr = _mappedData.data + startIndex
+      val dstPtr = _mappedData.data + _offset + startIndex
       string.memcpy(dstPtr, srcPtr, length.toUInt)
     }
   }

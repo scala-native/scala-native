@@ -5,7 +5,8 @@ package scala.scalanative.testinterface
 import java.io.File
 import java.net.ServerSocket
 
-import scala.concurrent.ExecutionContext
+import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.{Await, ExecutionContext, TimeoutException}
 
 import scala.scalanative.build.Logger
 import scala.scalanative.testinterface.common._
@@ -14,6 +15,7 @@ import scala.scalanative.testinterface.common._
 private[testinterface] final class NativeRunnerRPC(
     executableFile: File,
     envVars: Map[String, String],
+    workingDirectory: Option[File],
     args: Seq[String],
     logger: Logger
 )(implicit ec: ExecutionContext)
@@ -26,6 +28,7 @@ private[testinterface] final class NativeRunnerRPC(
   val processRunner = new ProcessRunner(
     executableFile,
     envVars,
+    workingDirectory,
     args,
     logger,
     serverSocket.getLocalPort
@@ -56,6 +59,15 @@ private[testinterface] final class NativeRunnerRPC(
     super.close(cause)
     // Now terminate the run itself.
     runner.close()
+  }
+
+  /** Closes and waits for the process to exit, kills it after `timeout`. */
+  def closeAndAwait(cause: Throwable, timeout: FiniteDuration): Unit = {
+    close(cause)
+    try Await.ready(processRunner.future, timeout)
+    catch {
+      case _: TimeoutException => processRunner.close()
+    }
   }
 }
 

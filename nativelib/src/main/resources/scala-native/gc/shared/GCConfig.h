@@ -22,6 +22,7 @@
 //   LOG_FILE                  GC_LOG_FILE                   char[], optional
 //   STATS_FILE                GC_STATS_FILE                 char[], optional
 //   STATS_ENABLED             (none)                        0 or 1
+//   METRICS_ENABLED           (none)                        0 or 1
 //   OLD_GENERATION_GROWTH     GC_OLD_GENERATION_GROWTH      double
 //
 // Settings that also change the generated code are passed as plain defines:
@@ -63,6 +64,12 @@
 #error                                                                         \
     "SCALANATIVE_GC_CONFIG_OLD_GENERATION_GROWTH has to be defined by the Scala Native build tools"
 #endif
+#ifndef SCALANATIVE_GC_CONFIG_METRICS_ENABLED
+#error                                                                         \
+    "SCALANATIVE_GC_CONFIG_METRICS_ENABLED has to be defined by the Scala Native build tools"
+#endif
+// Allocated bytes and memory pools
+#define GC_METRICS_ENABLED (SCALANATIVE_GC_CONFIG_METRICS_ENABLED != 0)
 
 #if defined(SCALANATIVE_GC_NONE) &&                                            \
     defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                             \

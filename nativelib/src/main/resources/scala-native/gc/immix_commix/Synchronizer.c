@@ -64,8 +64,24 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
 /* Receiving and handling SIGINT/SIGTERM during GC would lead to deadlocks
    It can happen when thread executing GC would be suspended by signal handler.
    Function executing handler might allocate new objects using GC, but when
-   doing so it would be stopped in Synchronizer_yield */
+   doing so it would be stopped in Synchronizer_yield.
+   Use pthread_sigmask: sigprocmask is process-wide on Darwin and a signal
+   sent meanwhile might never be delivered. */
 static sigset_t signalsBlockedDuringGC;
+// Those the collecting thread had not blocked itself, guarded by
+// synchronizerLock
+static sigset_t signalsBlockedByCollector;
+
+// Sets `blocked` to the signals the calling thread had not blocked before
+static void Synchronizer_blockShutdownSignals(sigset_t *blocked) {
+    sigset_t previous;
+    pthread_sigmask(SIG_BLOCK, &signalsBlockedDuringGC, &previous);
+    sigemptyset(blocked);
+    if (!sigismember(&previous, SIGINT))
+        sigaddset(blocked, SIGINT);
+    if (!sigismember(&previous, SIGTERM))
+        sigaddset(blocked, SIGTERM);
+}
 #endif
 
 // Internal API used to implement threads execution yielding
@@ -115,26 +131,26 @@ static bool isTrapFault(const void *faultAddress, MutatorThread *self) {
 }
 
 #ifdef _WIN32
+// Vectored: runs before any frame-based handler, whatever the stack.
 static LONG WINAPI SafepointTrapHandler(EXCEPTION_POINTERS *ex) {
-    if (ex->ExceptionRecord->ExceptionFlags != 0) {
-        return EXCEPTION_CONTINUE_SEARCH;
+    EXCEPTION_RECORD *record = ex->ExceptionRecord;
+    if (record->ExceptionFlags == 0 &&
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        isTrapFault((void *)(uintptr_t)record->ExceptionInformation[1],
+                    currentMutatorThread)) {
+        Synchronizer_yield();
+        return EXCEPTION_CONTINUE_EXECUTION;
     }
-    switch (ex->ExceptionRecord->ExceptionCode) {
-    case EXCEPTION_ACCESS_VIOLATION: {
-        void *faultAddress =
-            (void *)(uintptr_t)ex->ExceptionRecord->ExceptionInformation[1];
-        if (isTrapFault(faultAddress, currentMutatorThread)) {
-            Synchronizer_yield();
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI UnhandledAccessViolationFilter(EXCEPTION_POINTERS *ex) {
+    if (ex->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
         GC_LOG_WARN("Caught exception code %p in GC exception handler",
                     (void *)(uintptr_t)ex->ExceptionRecord->ExceptionCode);
         StackTrace_PrintStackTrace();
-        return EXCEPTION_CONTINUE_SEARCH;
     }
-    default:
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
 static struct sigaction previousSigsegvHandler = {};
@@ -215,8 +231,11 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
 
 static void SetupYieldPointTrapHandler(void) {
 #ifdef _WIN32
-    // Call it as first exception handler
-    SetUnhandledExceptionFilter(&SafepointTrapHandler);
+    if (AddVectoredExceptionHandler(1, &SafepointTrapHandler) == NULL) {
+        GC_LOG_ERROR("Cannot setup safepoint synchronization handler");
+        exit(GetLastError());
+    }
+    SetUnhandledExceptionFilter(&UnhandledAccessViolationFilter);
 #else
     struct sigaction sa;
     memset(&sa, 0, sizeof(struct sigaction));
@@ -429,6 +448,11 @@ static bool Synchronizer_reapTerminated(MutatorThread *self) {
 // =============================================================================
 void Synchronizer_init(void) {
     mutex_init(&synchronizerLock);
+#ifndef _WIN32
+    sigemptyset(&signalsBlockedDuringGC);
+    sigaddset(&signalsBlockedDuringGC, SIGINT);
+    sigaddset(&signalsBlockedDuringGC, SIGTERM);
+#endif
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
     scalanative_GC_yieldpoint_trap = YieldPointTrap_init();
     if (scalanative_GC_yieldpoint_trap == NULL)
@@ -444,9 +468,6 @@ void Synchronizer_init(void) {
         exit(1);
     }
 #else
-    sigemptyset(&signalsBlockedDuringGC);
-    sigaddset(&signalsBlockedDuringGC, SIGINT);
-    sigaddset(&signalsBlockedDuringGC, SIGTERM);
     if (pthread_mutex_init(&threadSuspension.lock, NULL) != 0 ||
         pthread_cond_init(&threadSuspension.resume, NULL) != 0) {
         GC_LOG_ERROR("Failed to setup synchronizer lock: %s", strerror(errno));
@@ -468,6 +489,12 @@ void Synchronizer_init(void) {
 void Synchronizer_yield(void) {
     SpillCalleeSavedRegisters();
     MutatorThread *self = currentMutatorThread;
+#ifndef _WIN32
+    /* A shutdown signal handler runs managed code and does not return. It
+     * must not interrupt this thread while it holds a suspension lock. */
+    sigset_t blockedSignals;
+    Synchronizer_blockShutdownSignals(&blockedSignals);
+#endif
     // An unmanaged thread's published snapshot may be under scan already.
     if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
         GC_MutatorThreadState_Unmanaged)
@@ -491,6 +518,10 @@ void Synchronizer_yield(void) {
     atomic_fetch_sub_explicit(&Synchronizer_lifecycleWaiters, 1,
                               memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
+#ifndef _WIN32
+    // Not SIG_SETMASK, other signals might have been unblocked meanwhile
+    pthread_sigmask(SIG_UNBLOCK, &blockedSignals, NULL);
+#endif
 }
 
 /* Let mutators resumed by the previous collection, or waiting to register or
@@ -521,7 +552,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
     }
     Synchronizer_awaitLifecycleWaiters();
 #ifndef _WIN32
-    sigprocmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
+    Synchronizer_blockShutdownSignals(&signalsBlockedByCollector);
 #endif
 
     // Don't allow for registration of any new threads
@@ -614,9 +645,13 @@ void Synchronizer_release(void) {
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Managed);
     MutatorThreads_unlockRead();
+#ifndef _WIN32
+    // Copied, the next collector overwrites it once the lock is released
+    sigset_t blockedSignals = signalsBlockedByCollector;
+#endif
     mutex_unlock(&synchronizerLock);
 #ifndef _WIN32
-    sigprocmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
+    pthread_sigmask(SIG_UNBLOCK, &blockedSignals, NULL);
 #endif
 }
 

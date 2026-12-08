@@ -136,7 +136,7 @@ private[nio] final class GenPointerBuffer[B <: Buffer](val self: B)
       ()
     } else {
       val dstPtr = dst.atUnsafe(0) + offset
-      val srcPtr = _rawDataPointer + startIndex
+      val srcPtr = _rawDataPointer + _offset + startIndex
       string.memcpy(dstPtr, srcPtr, length.toUInt)
     }
   }
@@ -158,7 +158,7 @@ private[nio] final class GenPointerBuffer[B <: Buffer](val self: B)
       ()
     } else {
       val srcPtr = src.atUnsafe(0) + offset
-      val dstPtr = _rawDataPointer + startIndex
+      val dstPtr = _rawDataPointer + _offset + startIndex
       string.memcpy(dstPtr, srcPtr, length.toUInt)
     }
   }

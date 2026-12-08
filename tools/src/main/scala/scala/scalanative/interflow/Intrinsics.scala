@@ -30,6 +30,51 @@ private[interflow] trait Intrinsics { self: Interflow =>
   private val Integer = nir.Global.Top("java.lang.Integer$")
   private val Math = nir.Global.Top("java.lang.Math$")
 
+  /** `BoxesRunTime.equals` (the method of the module or its static forwarder),
+   *  yields the matching `equals2`
+   */
+  private object BoxesRunTimeEquals {
+    private val owners =
+      Set("scala.runtime.BoxesRunTime", "scala.runtime.BoxesRunTime$")
+    private val types = Seq(nir.Rt.Object, nir.Rt.Object, nir.Type.Bool)
+    def unapply(name: nir.Global.Member): Option[nir.Global.Member] =
+      name match {
+        case nir.Global.Member(owner @ nir.Global.Top(id), sig)
+            if owners.contains(id) =>
+          sig.unmangled match {
+            case nir.Sig.Method("equals", `types`, scope) =>
+              Some(owner.member(nir.Sig.Method("equals2", types, scope)))
+            case _ =>
+              None
+          }
+        case _ =>
+          None
+      }
+  }
+
+  /** `ClassTag.apply(Class)` */
+  private object ClassTagApply {
+    private val module = nir.Global.Top("scala.reflect.ClassTag$")
+    def unapply(name: nir.Global.Member): Option[nir.Global.Top] =
+      name match {
+        case nir.Global.Member(`module`, sig) =>
+          sig.unmangled match {
+            case nir.Sig.Method("apply", Seq(nir.Rt.Class, _), _) =>
+              Some(module)
+            case _ => None
+          }
+        case _ => None
+      }
+  }
+
+  /** Getter of the predefined `ClassTag`, by primitive class */
+  private val primitiveClassTags: Map[nir.Global.Top, String] = {
+    val prefix = "scala.scalanative.runtime.Primitive"
+    nir.Rt.PrimitiveTypes.collect {
+      case cls if cls.id.startsWith(prefix) => cls -> cls.id.stripPrefix(prefix)
+    }.toMap
+  }
+
   def intrinsic(
       ty: nir.Type.Function,
       name: nir.Global.Member,
@@ -167,6 +212,25 @@ private[interflow] trait Intrinsics { self: Interflow =>
           case _ =>
             None
         }
+      // BoxesRunTime.equals(x, y) is `(x eq y) || equals2(x, y)`. A box of a
+      // primitive that was not allocated yet has no identity to be tested,
+      // and if it would end up as the same (cached) instance as the other
+      // argument, equals2 compares their values with the same result.
+      // Skipping the identity test spares the allocation of the box.
+      case BoxesRunTimeEquals(equals2) if hasOriginal(equals2) =>
+        rawArgs.map(eval).takeRight(2) match {
+          // The same box, also when it holds a NaN
+          case Seq(nir.Val.Virtual(l), nir.Val.Virtual(r)) if l == r =>
+            Some(nir.Val.True)
+          case Seq(UnboxedArg(_, _), _) | Seq(_, UnboxedArg(_, _)) =>
+            Some(
+              eval(
+                nir.Op.Call(ty, nir.Val.Global(equals2, nir.Type.Ptr), rawArgs)
+              )
+            )
+          case _ =>
+            None
+        }
       case _ if arrayApplyIntrinsics.contains(name) =>
         val Seq(arr, idx) = rawArgs
         val nir.Type.Function(_, elemty) = ty
@@ -184,6 +248,33 @@ private[interflow] trait Intrinsics { self: Interflow =>
       case nir.Global.Member(nir.Rt.Runtime.name, nir.Rt.ToRawPtrSig) =>
         val Seq(_, value) = rawArgs
         Some(eval(nir.Op.Unbox(nir.Rt.BoxedPtr, value)))
+      // ClassTag(classOf[<primitive>]) => ClassTag.<Primitive>
+      case ClassTagApply(module) =>
+        val Seq(self, cls) = rawArgs
+        for {
+          id <- eval(cls) match {
+            case nir.Val.ClassOf(name: nir.Global.Top) =>
+              primitiveClassTags.get(name)
+            case _ => None
+          }
+          getter <- analysis
+            .infos(module)
+            .asInstanceOf[Class]
+            .members
+            .collectFirst {
+              case meth: Method if (meth.name.sig.unmangled match {
+                    case nir.Sig.Method(`id`, Seq(_), _) => true
+                    case _                               => false
+                  }) && hasOriginal(meth.name) =>
+                meth
+            }
+        } yield eval(
+          nir.Op.Call(
+            getter.ty,
+            nir.Val.Global(getter.name, nir.Type.Ptr),
+            Seq(self)
+          )
+        )
       case nir.Global.Member(nir.Global.Top(className), method) =>
         method.unmangled match {
           case nir.Sig.Method(methodName, _, _) =>

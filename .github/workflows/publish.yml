@@ -103,8 +103,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - uses: coursier/cache-action@v9
+      - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+      - name: Avoid Maven Central rate limits
+        shell: bash
+        run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: coursier/setup-action@v3
+        env:
+          COURSIER_MIRRORS: ${{ github.workspace }}/.github/coursier-mirrors.properties
         with:
           jvm: 25
           apps: sbt

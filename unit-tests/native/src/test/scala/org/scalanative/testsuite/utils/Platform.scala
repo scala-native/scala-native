@@ -40,6 +40,7 @@ object Platform {
   final val isOpenBSD = runtime.Platform.isOpenBSD()
   final val isNetBSD = runtime.Platform.isNetBSD()
   final val isLinux = runtime.Platform.isLinux()
+  final val isAndroid = scala.scalanative.meta.LinktimeInfo.isAndroid
   final val isMacOs = runtime.Platform.isMac()
   // Any of Apple platforms, isMacOs is true only for macOS
   final val isApple = runtime.Platform.isApple()
@@ -112,4 +113,7 @@ object Platform {
 
   final val isWeakReferenceSupported =
     scala.scalanative.meta.LinktimeInfo.isWeakReferenceSupported
+
+  // Scala Native has no settable default locale.
+  def withDefaultLocale[T](languageTag: String)(body: => T): T = body
 }

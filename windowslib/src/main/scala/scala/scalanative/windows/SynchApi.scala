@@ -59,6 +59,22 @@ object SynchApi {
   def ResetEvent(event: Handle): Boolean = extern
   def SetEvent(event: Handle): Boolean = extern
 
+  def CreateWaitableTimerExW(
+      timerAttributes: Ptr[SecurityAttributes],
+      timerName: CWString,
+      flags: DWord,
+      desiredAccess: DWord
+  ): Handle = extern
+  def SetWaitableTimer(
+      timer: Handle,
+      dueTime: Ptr[CLongLong],
+      period: CInt,
+      completionRoutine: CVoidPtr,
+      argToCompletionRoutine: CVoidPtr,
+      resume: CInt
+  ): CInt = extern
+  def CancelWaitableTimer(timer: Handle): CInt = extern
+
   def SetCriticalSectionSpinCount(
       criticalSection: CriticalSection,
       spinCount: DWord
@@ -83,6 +99,12 @@ object SynchApi {
       ref: Handle,
       miliseconds: DWord
   ): DWord = extern
+  @blocking def WaitForMultipleObjects(
+      count: DWord,
+      handles: Ptr[Handle],
+      waitAll: CInt,
+      milliseconds: DWord
+  ): DWord = extern
 
 }
 
@@ -91,4 +113,7 @@ object SynchApiExt {
   final val WAIT_OBJECT_0 = 0x00000000L.toUInt
   final val WAIT_TIMEOUT = 0x00000102L.toUInt
   final val WAIT_FAILED = 0xffffffff.toUInt
+
+  final val CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002.toUInt
+  final val TIMER_ALL_ACCESS = 0x001f0003.toUInt
 }

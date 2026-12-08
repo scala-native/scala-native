@@ -45,6 +45,7 @@ object Platform {
   final val isOpenBSD = osNameProp.equals("OpenBSD")
   final val isNetBSD = osNameProp.equals("NetBSD")
   final val isLinux = osNameProp.toLowerCase.contains("linux")
+  final val isAndroid = false
   final val isMacOs = osNameProp.toLowerCase.contains("mac")
   final val isApple = isMacOs
   final val isAppleEmbedded = false
@@ -94,4 +95,17 @@ object Platform {
   final val isMultithreadingEnabled = true
   final val supportsVirtualThreads = jdkVersion >= 19
   final val isWeakReferenceSupported = true
+
+  def withDefaultLocale[T](languageTag: String)(body: => T): T = {
+    val saved = Locale.getDefault()
+    val savedFormat = Locale.getDefault(Locale.Category.FORMAT)
+    val savedDisplay = Locale.getDefault(Locale.Category.DISPLAY)
+    Locale.setDefault(Locale.forLanguageTag(languageTag))
+    try body
+    finally {
+      Locale.setDefault(saved)
+      Locale.setDefault(Locale.Category.FORMAT, savedFormat)
+      Locale.setDefault(Locale.Category.DISPLAY, savedDisplay)
+    }
+  }
 }

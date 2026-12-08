@@ -13,6 +13,10 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Avoid Maven Central rate limits
+      shell: bash
+      run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
     # Use the runner's sbt installation with an ARM64 JDK.
     - name: Setup Java
       uses: actions/setup-java@v5
@@ -20,7 +24,15 @@ runs:
         distribution: microsoft
         java-version: ${{ inputs.java-version }}
         architecture: aarch64
-        cache: sbt
+
+    # setup-java's `cache: sbt` would also save in PRs
+    - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+      # Only main saves, so PR caches don't evict main's
+      with:
+        cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        # One cache per OS and Scala version, per-job caches don't fit in the quota
+        ignoreJob: true
+        matrix: ${{ inputs.scala-version }}
 
     - name: Ensure sbt on PATH
       shell: pwsh

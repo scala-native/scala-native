@@ -1,5 +1,7 @@
 package java.lang.impl
 
+import java.util.concurrent.TimeUnit
+
 import scala.annotation.{switch, tailrec}
 
 import scala.scalanative.annotation._
@@ -57,6 +59,14 @@ private[java] class WindowsThread(
         throw ex
     }
 
+  // null before Windows 10 1803
+  private lazy val waitTimer: Handle = CreateWaitableTimerExW(
+    timerAttributes = null,
+    timerName = null,
+    flags = CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+    desiredAccess = TIMER_ALL_ACCESS
+  )
+
   @volatile private var terminated = false
   // See UnparkGuard. Not private: classFieldRawPtr needs the field kept.
   @volatile private[impl] var unparkGuard: Int = 0
@@ -105,6 +115,7 @@ private[java] class WindowsThread(
         UnparkGuard.close(unparkGuardAtomic)
         CloseHandle(parkEvent)
         CloseHandle(sleepEvent)
+        if (waitTimer != null) CloseHandle(waitTimer)
         if (!isMainThread) CloseHandle(handle)
       }
     }
@@ -150,29 +161,50 @@ private[java] class WindowsThread(
   ): Unit = if (isMultithreadingEnabled) {
     // parkEvent is closed in onTermination. Its handle value can be reused.
     if (terminated) return
-    val parkTime =
-      if (time < 0) return
-      else if (time == 0 && !isAbsolute) Infinite
-      else if (isAbsolute) {
+    if (time < 0) return
+    val untimed = time == 0 && !isAbsolute
+    val nanos =
+      if (!isAbsolute) time
+      else {
         val relTime = time - System.currentTimeMillis()
         if (relTime <= 0) return
-        else relTime.toUInt
-      } else {
-        val millis = time / NanosInMillisecond
-        millis.max(1).toUInt
+        TimeUnit.MILLISECONDS.toNanos(relTime)
       }
 
     if (thread.isInterrupted() ||
-        WaitForSingleObject(parkEvent, 0.toUInt) == WAIT_OBJECT_0)
+        withoutCarrierCompensation(
+          WaitForSingleObject(parkEvent, 0.toUInt)
+        ) == WAIT_OBJECT_0)
       ResetEvent(parkEvent)
-    else {
-      val parkedState =
-        if (parkTime == Infinite) State.ParkedWaiting
-        else State.ParkedWaitingTimed
-      withState[Unit](parkedState) {
-        WaitForSingleObject(parkEvent, parkTime)
-        ResetEvent(parkEvent)
+    else
+      // Compensate once per park, not per wait.
+      withCarrierCompensation[Unit] {
+        withState[Unit](
+          if (untimed) State.ParkedWaiting else State.ParkedWaitingTimed
+        ) {
+          if (untimed) WaitForSingleObject(parkEvent, Infinite)
+          else waitNanos(parkEvent, nanos)
+          ResetEvent(parkEvent)
+        }
       }
+  }
+
+  private def waitNanos(event: Handle, nanos: Long): Unit = {
+    val timer = if (terminated) null else waitTimer
+    val dueTime = stackalloc[CLongLong]()
+    // Negative due time is relative, in 100 ns units
+    !dueTime = -Math.ceilDiv(nanos, 100L)
+    val armed =
+      timer != null && SetWaitableTimer(timer, dueTime, 0, null, null, 0) != 0
+    if (!armed) {
+      val millis = Math.ceilDiv(nanos, NanosInMillisecond)
+      WaitForSingleObject(event, waitMillis(millis))
+    } else {
+      val handles = stackalloc[Handle](2)
+      handles(0) = event
+      handles(1) = timer
+      val status = WaitForMultipleObjects(2.toUInt, handles, 0, Infinite)
+      if (status != WAIT_OBJECT_0 + 1.toUInt) CancelWaitableTimer(timer)
     }
   }
 
@@ -187,29 +219,31 @@ private[java] class WindowsThread(
     fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
   )
 
-  override def sleep(millis: scala.Long): Unit = {
-    val deadline = System.currentTimeMillis() + millis
-    @inline @tailrec def loop(millisRemaining: Long): Unit = {
-      if (!thread.isInterrupted() && millisRemaining > 0L) {
-        val status = WaitForSingleObject(sleepEvent, millisRemaining.toUInt)
-        if (status == WAIT_TIMEOUT) ()
-        else loop(deadline - System.currentTimeMillis())
+  override def sleep(millis: scala.Long): Unit =
+    sleepFor(TimeUnit.MILLISECONDS.toNanos(millis))
+
+  override def sleepNanos(nanos: Int): Unit =
+    if (nanos >= SpinThresholdNanos) sleepFor(nanos)
+    else {
+      val deadline = System.nanoTime() + nanos
+      withState(State.ParkedWaitingTimed) {
+        while (!thread.isInterrupted() && System.nanoTime() - deadline < 0) {
+          if (!SwitchToThread()) Thread.onSpinWait()
+        }
       }
     }
 
-    withState(State.ParkedWaitingTimed)(loop(millisRemaining = millis))
-    ResetEvent(sleepEvent)
-  }
-
-  override def sleepNanos(nanos: Int): Unit = {
+  private def sleepFor(nanos: scala.Long): Unit = {
+    // Wraps for huge sleeps, the difference stays correct
     val deadline = System.nanoTime() + nanos
-    val millis = nanos / NanosInMillisecond
-    withState(State.ParkedWaitingTimed) {
-      if (millis > 0) sleep(millis)
-      while (!thread.isInterrupted() && System.nanoTime() < deadline) {
-        if (!SwitchToThread()) Thread.onSpinWait()
+    @inline @tailrec def loop(remaining: Long): Unit =
+      if (!thread.isInterrupted() && remaining > 0L) {
+        waitNanos(sleepEvent, remaining)
+        loop(deadline - System.nanoTime())
       }
-    }
+
+    withState(State.ParkedWaitingTimed)(loop(remaining = nanos))
+    ResetEvent(sleepEvent)
   }
 }
 
@@ -240,6 +274,16 @@ object WindowsThread extends NativeThread.Companion {
   private final val DuplicateSameAccess = 0x00000002
 
   @alwaysinline private def NanosInMillisecond = 1000000
+
+  // Longest finite wait, INFINITE (0xFFFFFFFF) never times out
+  @alwaysinline private def MaxWaitMillis = 0xfffffffeL
+
+  // Monitor backoff (up to 128 us) spins, a timer wait is coarser
+  @alwaysinline private def SpinThresholdNanos = 200000
+
+  /** Saturates instead of truncating to the low 32 bits */
+  @alwaysinline private def waitMillis(millis: Long): UInt =
+    if (millis >= MaxWaitMillis) MaxWaitMillis.toUInt else millis.toUInt
 
   private def checkedHandle(label: => String)(handle: Handle): Handle = {
     if (handle == null)

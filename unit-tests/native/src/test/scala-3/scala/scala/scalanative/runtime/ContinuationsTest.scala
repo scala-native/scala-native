@@ -156,6 +156,50 @@ class ContinuationsTest extends ContinuationsApiTest:
       assertEquals(producers * perProducer, resumed.get())
       assertEquals(0, errors.get())
 
+  // GC safepoints reached on a continuation stack (trap-based in release).
+  @Test def collectionsStopThreadsOnContinuationStacks(): Unit =
+    if isContinuationsSupported && isMultithreadingEnabled then
+      @volatile var done = false
+      val collections = new AtomicInteger
+      val collector = new Thread(() =>
+        while !done do
+          System.gc()
+          collections.incrementAndGet()
+      )
+      collector.start()
+      try
+        // A whole collection runs while this thread is on the stack.
+        val collected = boundary[Boolean] {
+          val target = collections.get() + 2
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+          while collections.get() < target && System.nanoTime() < deadline do
+            Integer.valueOf(collections.get()).hashCode
+          collections.get() >= target
+        }
+        assertTrue("no collection while on a continuation stack", collected)
+        // Boundaries entered and left while collections run. The collector
+        // starves this thread, so the work is bounded by collections and time.
+        val start = System.nanoTime()
+        val target = collections.get() + 20
+        def elapsed = System.nanoTime() - start
+        def enough = collections.get() >= target &&
+          elapsed >= TimeUnit.SECONDS.toNanos(1)
+        while
+          val sum = boundary[Int] {
+            var s = 0
+            var j = 0
+            while j < 10 do
+              s += Integer.valueOf(1000 + j).hashCode // not cached
+              j += 1
+            s
+          }
+          assertEquals(10045, sum)
+          !enough && elapsed < TimeUnit.SECONDS.toNanos(30)
+        do ()
+      finally
+        done = true
+        collector.join()
+
   // What the inline `boundary` and `suspend` of 0.5.12 expanded to; libraries
   // compiled against it contain these calls.
   @nowarn("cat=deprecation")

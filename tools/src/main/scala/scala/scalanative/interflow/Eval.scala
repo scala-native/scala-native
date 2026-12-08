@@ -23,6 +23,8 @@ private[interflow] trait Eval { self: Interflow =>
     import state.{materialize, delay}
 
     var pc = offsets(from)
+    lazy val mutableVariableNames =
+      codegen.DebugVariables.mutableVariableNames(insts, debugInfo.localNames)
 
     if (preserveDebugInfo && pc == 0) {
       val nir.Inst.Label(_, params) = insts.head: @unchecked
@@ -38,103 +40,142 @@ private[interflow] trait Eval { self: Interflow =>
 
     // Implicit scopeId required for materialization of insts other than Inst.Let
     implicit var lastScopeId = scopeMapping(nir.ScopeId.TopLevel)
-    while (true) {
-      val inst = insts(pc)
-      implicit val srcPosition: nir.SourcePosition = inst.pos
-      def bailOut =
-        throw BailOut("can't eval inst: " + inst.show)
-      inst match {
-        case _: nir.Inst.Label =>
-          unreachable
-        case let @ nir.Inst.Let(local, op, unwind) =>
-          lastScopeId = scopeMapping(let.scopeId)
-          if (unwind ne nir.Next.None) {
-            throw BailOut("try-catch")
-          }
-          val value = eval(op)
-          if (preserveDebugInfo) {
-            val localName = debugInfo.localNames.get(local)
-            value match {
-              case nir.Val.Local(id, _) =>
-                localName.foreach(state.localNames.getOrElseUpdate(id, _))
-              case nir.Val.Virtual(addr) =>
-                localName.foreach(state.virtualNames.getOrElseUpdate(addr, _))
-              case _ => ()
+    try
+      while (true) {
+        val inst = insts(pc)
+        implicit val srcPosition: nir.SourcePosition = inst.pos
+        // Whatever is emitted for this instruction unwinds to its handler
+        state.handler = inst match {
+          case nir.Inst.Let(_, _, unwind)   => unwind
+          case nir.Inst.Throw(_, unwind)    => unwind
+          case nir.Inst.Unreachable(unwind) => unwind
+          case _                            => nir.Next.None
+        }
+        def bailOut =
+          throw BailOut("can't eval inst: " + inst.show)
+        inst match {
+          case _: nir.Inst.Label =>
+            unreachable
+          case let @ nir.Inst.Let(local, op, unwind) =>
+            lastScopeId = scopeMapping(let.scopeId)
+            val value = eval(op)
+            if (preserveDebugInfo) {
+              val localName = debugInfo.localNames.get(local)
+              /* Uses of a value known at compile time read it directly. A
+               * copy of it, which is not an instruction, keeps the variable
+               * itself visible to the debugger. The initial value of a `var`
+               * is named after it as well, but is not what the variable
+               * holds later.
+               */
+              def nameConstant(constant: nir.Val): Unit = localName.foreach {
+                name =>
+                  val ty = constant.ty
+                  if (ty != nir.Type.Unit && ty != nir.Type.Nothing &&
+                      !mutableVariableNames.contains(name)) {
+                    val copy =
+                      state.emit.let(nir.Op.Copy(constant), nir.Next.None)
+                    state.localNames.getOrElseUpdate(copy.id, name)
+                  }
+              }
+              (op, value) match {
+                // Evaluated to a virtual instance that is read as a constant
+                case (nir.Op.Copy(string: nir.Val.String), _) =>
+                  nameConstant(string)
+                case (_, nir.Val.Local(id, _)) =>
+                  localName.foreach(state.localNames.getOrElseUpdate(id, _))
+                case (_, nir.Val.Virtual(addr)) =>
+                  localName.foreach(state.virtualNames.getOrElseUpdate(addr, _))
+                case (_, constant) =>
+                  nameConstant(constant)
+              }
             }
-          }
-          if (value.ty == nir.Type.Nothing) {
-            return nir.Inst.Unreachable(unwind)(inst.pos)
-          } else {
-            val ty = value match {
-              case InstanceRef(ty) => ty
-              case _               => value.ty
+            if (value == NoValue) {
+              // Not reached, so it is not an edge to the handler either
+              return nir.Inst.Unreachable(nir.Next.None)
+            } else if (value.ty == nir.Type.Nothing) {
+              return unreachableInst()(state, inst.pos)
+            } else {
+              val ty = value match {
+                case InstanceRef(ty) => ty
+                case _               => value.ty
+              }
+              val shortUnitValue =
+                if (ty == nir.Type.Unit) nir.Val.Unit else value
+              state.storeLocal(local, shortUnitValue)
+              pc += 1
             }
-            val shortUnitValue =
-              if (ty == nir.Type.Unit) nir.Val.Unit else value
-            state.storeLocal(local, shortUnitValue)
-            pc += 1
-          }
-        case nir.Inst.Ret(v) =>
-          return nir.Inst.Ret(eval(v))
-        case nir.Inst.Jump(nir.Next.Label(target, args)) =>
-          val evalArgs = args.map(eval)
-          val next = nir.Next.Label(target, evalArgs)
-          return nir.Inst.Jump(next)
-        case nir.Inst.If(
-              cond,
-              nir.Next.Label(thenTarget, thenArgs),
-              nir.Next.Label(elseTarget, elseArgs)
-            ) =>
-          def thenNext =
-            nir.Next.Label(thenTarget, thenArgs.map(eval))
-          def elseNext =
-            nir.Next.Label(elseTarget, elseArgs.map(eval))
-          val next = eval(cond) match {
-            case nir.Val.True =>
-              return nir.Inst.Jump(thenNext)
-            case nir.Val.False =>
-              return nir.Inst.Jump(elseNext)
-            case cond =>
-              return nir.Inst.If(materialize(cond), thenNext, elseNext)
-          }
-        case nir.Inst.Switch(
-              scrut,
-              nir.Next.Label(defaultTarget, defaultArgs),
-              cases
-            ) =>
-          def defaultNext =
-            nir.Next.Label(defaultTarget, defaultArgs.map(eval))
-          eval(scrut) match {
-            case value if value.isCanonical =>
-              val next = cases
-                .collectFirst {
-                  case nir.Next.Case(
-                        caseValue,
-                        nir.Next.Label(caseTarget, caseArgs)
-                      ) if caseValue == value =>
-                    val evalArgs = caseArgs.map(eval)
-                    val next = nir.Next.Label(caseTarget, evalArgs)
-                    next
-                }
-                .getOrElse(defaultNext)
-              return nir.Inst.Jump(next)
-            case scrut =>
-              return nir.Inst.Switch(materialize(scrut), defaultNext, cases)
-          }
-        case nir.Inst.Throw(v, unwind) =>
-          if (unwind ne nir.Next.None) {
-            throw BailOut("try-catch")
-          }
-          return nir.Inst.Throw(eval(v), nir.Next.None)
-        case nir.Inst.Unreachable(unwind) =>
-          if (unwind ne nir.Next.None) {
-            throw BailOut("try-catch")
-          }
-          return nir.Inst.Unreachable(nir.Next.None)
-        case _ =>
-          bailOut
+          case nir.Inst.Ret(v) =>
+            return nir.Inst.Ret(eval(v))
+          case nir.Inst.Jump(nir.Next.Label(target, args)) =>
+            val evalArgs = args.map(eval)
+            val next = nir.Next.Label(target, evalArgs)
+            return nir.Inst.Jump(next)
+          case nir.Inst.If(
+                cond,
+                nir.Next.Label(thenTarget, thenArgs),
+                nir.Next.Label(elseTarget, elseArgs)
+              ) =>
+            def thenNext =
+              nir.Next.Label(thenTarget, thenArgs.map(eval))
+            def elseNext =
+              nir.Next.Label(elseTarget, elseArgs.map(eval))
+            val next = eval(cond) match {
+              case nir.Val.True =>
+                return nir.Inst.Jump(thenNext)
+              case nir.Val.False =>
+                return nir.Inst.Jump(elseNext)
+              case cond =>
+                return nir.Inst.If(materialize(cond), thenNext, elseNext)
+            }
+          case nir.Inst.Switch(
+                scrut,
+                nir.Next.Label(defaultTarget, defaultArgs),
+                cases
+              ) =>
+            def defaultNext =
+              nir.Next.Label(defaultTarget, defaultArgs.map(eval))
+            eval(scrut) match {
+              case value if value.isCanonical =>
+                val next = cases
+                  .collectFirst {
+                    case nir.Next.Case(
+                          caseValue,
+                          nir.Next.Label(caseTarget, caseArgs)
+                        ) if caseValue == value =>
+                      val evalArgs = caseArgs.map(eval)
+                      val next = nir.Next.Label(caseTarget, evalArgs)
+                      next
+                  }
+                  .getOrElse(defaultNext)
+                return nir.Inst.Jump(next)
+              case scrut =>
+                return nir.Inst.Switch(materialize(scrut), defaultNext, cases)
+            }
+          case nir.Inst.Throw(v, nir.Next.None) =>
+            return nir.Inst.Throw(eval(v), nir.Next.None)
+          case nir.Inst.Throw(
+                v,
+                unwind @ nir.Next.Unwind(exc, nir.Next.Label(handler, args))
+              ) =>
+            val value = eval(v)
+            if (isNonNull(value)) {
+              // The handler is known: the exception is passed to it as is,
+              // and it does not have to be allocated if the handler does not
+              // let it escape
+              state.storeLocal(exc.id, value)
+              return nir.Inst.Jump(nir.Next.Label(handler, args.map(eval)))
+            } else {
+              // Throwing null throws a NullPointerException instead
+              val thrown = materialize(value)
+              return nir.Inst.Throw(thrown, state.newUnwindSite().unwind)
+            }
+          case _: nir.Inst.Unreachable =>
+            return unreachableInst()
+          case _ =>
+            bailOut
+        }
       }
-    }
+    finally state.handler = nir.Next.None
 
     unreachable
   }
@@ -156,17 +197,14 @@ private[interflow] trait Eval { self: Interflow =>
 
         def nonIntrinsic = {
           val eargs = args.map(eval)
-          val argtys = eargs.map {
-            case VirtualRef(_, cls, _) => cls.ty
-            case DelayedRef(op)        => op.resty
-            case value                 => value.ty
-          }
+          val argtys = duplicateArgumentTypes(eargs)
 
           val (dsig, dtarget) = emeth match {
             case nir.Val.Global(name: nir.Global.Member, _) =>
-              visitDuplicate(name, argtys)
-                .map { defn =>
-                  (defn.ty, nir.Val.Global(defn.name, nir.Type.Ptr))
+              visitDuplicateTarget(name, argtys)
+                .map {
+                  case (target, ty) =>
+                    (ty, nir.Val.Global(target, nir.Type.Ptr))
                 }
                 .getOrElse {
                   visitRoot(name)
@@ -177,7 +215,20 @@ private[interflow] trait Eval { self: Interflow =>
           }
 
           def fallback = {
-            val mtarget = materialize(dtarget)
+            /* A delayed operation is emitted without an unwind edge, as it
+             * may be needed under another handler than the one it was
+             * written under. The lookup of a method that is called here is
+             * emitted here, so that the exception of a null receiver gets
+             * the handler of the call. It stays delayed until now for the
+             * targets to be inlined instead.
+             */
+            val mtarget = dtarget match {
+              case DelayedRef(op: nir.Op.Method)
+                  if state.inTryRegion && UnwindSite.mayThrow(op) =>
+                emit(op, idempotent = true)
+              case _ =>
+                materialize(dtarget)
+            }
             val margs = adapt(eargs, dsig).map(materialize)
 
             emit(nir.Op.Call(dsig, mtarget, margs))
@@ -252,7 +303,11 @@ private[interflow] trait Eval { self: Interflow =>
         }
       case nir.Op.Classalloc(ClassRef(cls), zone) =>
         val zonePtr = zone.map(instance => materialize(eval(instance)))
-        nir.Val.Virtual(state.allocClass(cls, zonePtr))
+        // An allocation in a zone throws when the zone is closed, under a
+        // handler it is done where it was written
+        if (zonePtr.isDefined && state.inTryRegion)
+          emit(nir.Op.Classalloc(cls.name, zonePtr))
+        else nir.Val.Virtual(state.allocClass(cls, zonePtr))
       case nir.Op.Fieldload(ty, rawObj, name @ FieldRef(cls, fld)) =>
         eval(rawObj) match {
           case VirtualRef(_, _, values)   => values(fld.index)
@@ -293,7 +348,11 @@ private[interflow] trait Eval { self: Interflow =>
       case nir.Op.Field(rawObj, name) =>
         val obj = eval(rawObj)
         visitRoot(name)
-        delay(nir.Op.Field(materialize(obj), name))
+        // The address of a field of a null object throws where it is taken,
+        // before the side effects that follow it
+        val op = nir.Op.Field(materialize(obj), name)
+        if (UnwindSite.mayThrow(op)) emit(op, idempotent = true)
+        else delay(op)
 
       case nir.Op.Method(rawObj, sig) =>
         val obj = eval(rawObj)
@@ -382,6 +441,13 @@ private[interflow] trait Eval { self: Interflow =>
         val obj = eval(rawObj)
         def fallback =
           delay(nir.Op.Is(refty, obj))
+        // Only a subclass could still be an instance of the tested type
+        def neverIs(scope: ScopeInfo): Boolean =
+          (scope, refty) match {
+            case (cls: Class, ScopeRef(target: Class)) => !target.is(cls)
+            case (cls: Class, _)                       => cls.subclasses.isEmpty
+            case _                                     => false
+          }
         def objNotNull =
           delay(nir.Op.Comp(nir.Comp.Ine, nir.Rt.Object, obj, nir.Val.Null))
         val objty = obj match {
@@ -400,7 +466,7 @@ private[interflow] trait Eval { self: Interflow =>
               } else {
                 objNotNull
               }
-            } else if (scoperef.isExact) {
+            } else if (scoperef.isExact || neverIs(scope)) {
               nir.Val.False
             } else {
               fallback
@@ -441,9 +507,13 @@ private[interflow] trait Eval { self: Interflow =>
             emit(nir.Op.Unbox(boxty, materialize(value)))
         }
       case nir.Op.Arrayalloc(ty, init, zone) =>
+        // As an allocation of an object in a zone, see Classalloc
+        def throwsInPlace(zone: Option[nir.Val]) =
+          zone.isDefined && state.inTryRegion
         eval(init) match {
           // An array of a negative size is not allocated, but throws
-          case nir.Val.Int(count) if count >= 0 && count <= 128 =>
+          case nir.Val.Int(count)
+              if count >= 0 && count <= 128 && !throwsInPlace(zone) =>
             nir.Val.Virtual(
               state.allocArray(
                 ty,
@@ -451,7 +521,8 @@ private[interflow] trait Eval { self: Interflow =>
                 zone.map(instance => materialize(eval(instance)))
               )
             )
-          case nir.Val.ArrayValue(_, values) if values.size <= 128 =>
+          case nir.Val.ArrayValue(_, values)
+              if values.size <= 128 && !throwsInPlace(zone) =>
             val addr =
               state.allocArray(
                 ty,
@@ -1038,6 +1109,30 @@ private[interflow] trait Eval { self: Interflow =>
     inBounds(values.length, offset)
   }
 
+  /* Reaching it throws an UndefinedBehaviorError, which is handled as any
+   * other exception thrown in a try region.
+   */
+  private def unreachableInst()(implicit
+      state: State,
+      pos: nir.SourcePosition
+  ): nir.Inst.Unreachable = {
+    val unwind =
+      if (state.inTryRegion) state.newUnwindSite().unwind
+      else nir.Next.None
+    nir.Inst.Unreachable(unwind)
+  }
+
+  def isNonNull(value: nir.Val)(implicit state: State): Boolean = {
+    val ty = value match {
+      case InstanceRef(ty) => ty
+      case _               => value.ty
+    }
+    ty match {
+      case ty: nir.Type.RefKind => !ty.isNullable
+      case _                    => false
+    }
+  }
+
   private def inBounds(length: Int, offset: Int): Boolean = {
     offset >= 0 && offset < length
   }
@@ -1107,12 +1202,11 @@ private[interflow] trait Eval { self: Interflow =>
           true
         case nir.Inst.Let(_, op, _) if op.isPure =>
           true
-        case nir.Inst.Let(
-              _,
-              _: nir.Op.Classalloc | _: nir.Op.Arrayalloc | _: nir.Op.Box,
-              _
-            ) =>
+        case nir.Inst.Let(_, _: nir.Op.Classalloc | _: nir.Op.Box, _) =>
           true
+        // An array of a negative size throws, an unknown one may
+        case nir.Inst.Let(n, _: nir.Op.Arrayalloc, _) =>
+          arrayLength.get(n).exists(_ >= 0)
         case inst @ nir.Inst.Let(_, nir.Op.Module(name), _) =>
           if (!visiting.contains(name)) {
             isPureModule(name)

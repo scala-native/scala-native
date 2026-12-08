@@ -173,7 +173,7 @@ object Build {
         .sequence {
           irGenerators.map(irGenerator =>
             irGenerator.flatMap(generatedIR =>
-              LLVM.compile(config, analysis, generatedIR, configChanged)
+              LLVM.compile(config, analysis, generatedIR, configChanged, Nil)
             )
           )
         }
@@ -259,10 +259,13 @@ object Build {
     // - the output native binary ('s mtime)
     // Since the NIR code is shipped in jars, we should be able to detect the changes in NIRs.
     // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
-    // - settings of the garbage collector in the environment of the build
+    // - settings of the garbage collector and unwind info in the environment of the build
+    // - the toolchain version
     (
+      nir.Versions.current,
       config,
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
+      Discover.compactUnwindOptOut,
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()
@@ -321,12 +324,16 @@ object Build {
 
   private[scalanative] final val userConfigHashFile = "userConfigHash"
 
-  /* Includes the settings of the garbage collector taken from the environment
-   * of the build, which are built into the program like the ones of the config.
+  /* Includes the settings of the garbage collector and unwind info taken from
+   * the environment of the build, which are built into the program like the
+   * ones of the config, and the toolchain version, whose code generation may
+   * differ for the same definitions.
    */
   private def userConfigHash(config: Config): String = (
+    nir.Versions.current,
     config.compilerConfig,
-    GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values
+    GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
+    Discover.compactUnwindOptOut
   ).##.toString()
 
   private[scalanative] def userConfigHasChanged(config: Config): Boolean =

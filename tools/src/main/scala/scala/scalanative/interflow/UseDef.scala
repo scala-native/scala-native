@@ -72,7 +72,10 @@ object UseDef {
       false
   }
 
-  private def apply(cfg: nir.ControlFlow.Graph): Map[nir.Local, Def] = {
+  private def apply(
+      cfg: nir.ControlFlow.Graph,
+      keep: nir.Inst.Let => Boolean
+  ): Map[nir.Local, Def] = {
     val defs = mutable.Map.empty[nir.Local, Def]
     val blocks = cfg.all
 
@@ -136,7 +139,7 @@ object UseDef {
       block.insts.foreach {
         case inst: nir.Inst.Let =>
           deps(inst.id, collect(inst))
-          if (!isPure(inst)) deps(block.id, Seq(inst.id))
+          if (!isPure(inst) || keep(inst)) deps(block.id, Seq(inst.id))
         case inst: nir.Inst.Cf =>
           deps(block.id, collect(inst))
         case inst =>
@@ -149,10 +152,16 @@ object UseDef {
     defs.toMap
   }
 
-  def eliminateDeadCode(insts: Seq[nir.Inst]): Seq[nir.Inst] = {
+  /** Removes the instructions whose result is unused and that have no side
+   *  effect, except the ones to `keep`.
+   */
+  def eliminateDeadCode(
+      insts: Seq[nir.Inst],
+      keep: nir.Inst.Let => Boolean = _ => false
+  ): Seq[nir.Inst] = {
     val fresh = nir.Fresh(insts)
     val cfg = nir.ControlFlow.Graph(insts)
-    val usedef = UseDef(cfg)
+    val usedef = UseDef(cfg, keep)
     val buf = new nir.InstructionBuilder()(fresh)
 
     cfg.all.foreach { block =>

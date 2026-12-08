@@ -13,7 +13,9 @@ private[interflow] trait Opt { self: Interflow =>
     val defn =
       getOriginal(originalName(name))
 
-    defn.attrs.opt != nir.Attr.NoOpt && !defn.hasUnwind
+    // Debug builds leave methods with exception handlers as they are
+    defn.attrs.opt != nir.Attr.NoOpt &&
+      (!defn.hasUnwind || mode != build.Mode.Debug)
   }
 
   def opt(name: nir.Global.Member): nir.Defn.Define =
@@ -30,7 +32,9 @@ private[interflow] trait Opt { self: Interflow =>
           rawInsts: Seq[nir.Inst],
           debugInfo: DebugInfo
       ) = {
-        val insts = nir.ControlFlow.removeDeadBlocks(rawInsts)
+        val insts = UnwindSite.bypassTrampolines(
+          nir.ControlFlow.removeDeadBlocks(rawInsts)
+        )
         val newDebugInfo = if (preserveDebugInfo) {
           // TODO: filter-out unreachable scopes
           val scopes = debugInfo.lexicalScopes.sorted
@@ -47,7 +51,11 @@ private[interflow] trait Opt { self: Interflow =>
 
       // Create new fresh and state for the first basic block.
       val fresh = nir.Fresh(0)
-      val state = new State(nir.Local(0))(preserveDebugInfo)
+      val state = new State(
+        nir.Local(0),
+        inOuterRegion = false,
+        blockFresh = fresh
+      )(preserveDebugInfo)
 
       // Interflow usually infers better types on our erased type system
       // than scalac, yet we live it as a benefit of the doubt and make sure
@@ -55,17 +63,20 @@ private[interflow] trait Opt { self: Interflow =>
       val nir.Type.Function(_, origRetTy) = origdefn.ty
 
       // Compute opaque fresh locals for the arguments. Argument types
-      // are always a subtype of the original declared type, but in
-      // some cases they might not be obviously related, despite
-      // having the same concrete allocated class inhabitants.
+      // are always a subtype of the original declared type or a primitive
+      // type of a box passed by value, but in some cases they might not be
+      // obviously related, despite having the same concrete allocated
+      // class inhabitants.
       val args = argtys.zip(origtys).zip(origargs).map {
         case ((argty, origty), origarg) =>
-          val ty = if (!Sub.is(argty, origty)) {
-            log(
-              s"using original argument type ${origty.show} instead of ${argty.show}"
-            )
-            origty
-          } else argty
+          val ty =
+            if (Sub.is(argty, origty) || isUnboxedArg(argty, origty)) argty
+            else {
+              log(
+                s"using original argument type ${origty.show} instead of ${argty.show}"
+              )
+              origty
+            }
 
           val id = fresh()
           if (preserveDebugInfo) {
@@ -95,14 +106,26 @@ private[interflow] trait Opt { self: Interflow =>
           val blocks =
             try {
               pushBlockFresh(fresh)
+              // A box passed by value is again a virtual box in the body,
+              // it gets allocated only where the callee needs an object.
+              state.fresh = fresh
+              val entryArgs = args.zip(origtys).map {
+                case (arg, origty) =>
+                  unboxedArgClass(arg.ty, origty).fold[nir.Val](arg) { boxty =>
+                    implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+                    nir.Val.Virtual(state.allocBox(boxty.name, arg))
+                  }
+              }
               process(
                 origdefn.insts.toArray,
                 debugInfo = origdefn.debugInfo,
-                args = args,
+                args = entryArgs,
                 state = state,
                 doInline = false,
                 retTy = origRetTy,
-                parentScopeId = nir.ScopeId.TopLevel
+                parentScopeId = nir.ScopeId.TopLevel,
+                inOuterRegion = false,
+                frame = Frame.of(origdefn)
               )
             } finally {
               popBlockFresh()
@@ -123,12 +146,9 @@ private[interflow] trait Opt { self: Interflow =>
           }
           val debugInfo: DebugInfo = if (preserveDebugInfo) {
             val localNames = mutable.OpenHashMap.empty[nir.Local, nir.LocalName]
-            for {
-              block <- blocks
-              state = block.end
-            } {
-              localNames.addMissing(block.end.localNames)
-            }
+            MergeProcessor
+              .distinctByIdentity(blocks.map(_.end.localNames))
+              .foreach(names => localNames.addMissing(names))
             DebugInfo(
               localNames = localNames.toMap,
               lexicalScopes = currentLexicalScopes.get.toSeq
@@ -161,7 +181,9 @@ private[interflow] trait Opt { self: Interflow =>
       state: State,
       doInline: Boolean,
       retTy: nir.Type,
-      parentScopeId: nir.ScopeId
+      parentScopeId: nir.ScopeId,
+      inOuterRegion: Boolean,
+      frame: Frame
   ): Seq[MergeBlock] = {
     val processor =
       MergeProcessor.fromEntry(
@@ -172,7 +194,9 @@ private[interflow] trait Opt { self: Interflow =>
         doInline = doInline,
         blockFresh = blockFresh,
         eval = this,
-        parentScopeId = parentScopeId
+        parentScopeId = parentScopeId,
+        inOuterRegion = inOuterRegion,
+        frame = frame
       )
 
     try {

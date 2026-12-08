@@ -21,6 +21,8 @@ jobs:
           release: "14.4"
           usesh: true
           mem: 12288
+          # Each PR would save its own 1 GB copy of the VM image
+          disable-cache: true
           prepare: |
             set -eu
             pkg update -f
@@ -56,6 +58,7 @@ jobs:
           release: "10.1"
           usesh: true
           mem: 12288
+          disable-cache: true
           prepare: |
             set -eu
             export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"

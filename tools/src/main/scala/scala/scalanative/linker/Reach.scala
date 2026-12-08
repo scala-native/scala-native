@@ -40,6 +40,11 @@ private[linker] class Reach(
   )
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
 
+  // See LinkedEnums
+  private val enumClasses = mutable.Set.empty[nir.Global.Top]
+  private val pendingEnumClasses = mutable.Queue.empty[nir.Global.Top]
+  private var enumValuesRequested = false
+
   if (injects.nonEmpty) {
     injects.groupBy(_.name.top).foreach {
       case (owner, defns) =>
@@ -56,7 +61,7 @@ private[linker] class Reach(
   // check out comment in scala.scalanative.linker.ReachabilitySuite
   val reachStaticConstructors = sys.props
     .get("scala.scalanative.linker.reachStaticConstructors")
-    .flatMap(v => scala.util.Try(v.toBoolean).toOption)
+    .flatMap(v => build.BooleanOption.tryParse(v).toOption)
     .forall(_ == true)
 
   loader.classesWithEntryPoints.foreach { clsName =>
@@ -199,13 +204,35 @@ private[linker] class Reach(
   }
 
   def process(): Unit =
-    while (todo.nonEmpty) {
-      val name = todo.head
-      todo = todo.tail
-      if (!done.contains(name)) {
-        reachDefn(name)
+    while (todo.nonEmpty || pendingEnumClasses.nonEmpty) {
+      if (todo.isEmpty) reachEnumValues(pendingEnumClasses.dequeue())
+      else {
+        val name = todo.head
+        todo = todo.tail
+        if (!done.contains(name)) {
+          reachDefn(name)
+        }
       }
     }
+
+  private def onEnumClass(name: nir.Global.Top): Unit =
+    if (enumClasses.add(name) && enumValuesRequested)
+      pendingEnumClasses.enqueue(name)
+
+  private def onEnumValuesRequested(): Unit =
+    if (!enumValuesRequested) {
+      enumValuesRequested = true
+      pendingEnumClasses ++= enumClasses
+    }
+
+  private def reachEnumValues(cls: nir.Global.Top): Unit = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    val values = LinkedEnums.valuesMethod(cls)
+    lookup(values, ignoreIfUnavailable = true).foreach { _ =>
+      reachOp(nir.Op.Module(values.owner.top))
+      reachGlobal(values)
+    }
+  }
 
   @tailrec
   final def processDelayed(): Unit = {
@@ -680,6 +707,7 @@ private[linker] class Reach(
     reachAttrs(attrs)
     reachType(ty)
     reachInsts(insts)
+    if (LinkedEnums.isLookup(name)) onEnumValuesRequested()
   }
 
   def reachTrait(defn: nir.Defn.Trait): Unit = {
@@ -704,6 +732,7 @@ private[linker] class Reach(
     )
     reachAttrs(attrs)
     reachExported(name)
+    if (parent.contains(LinkedEnums.EnumClass)) onEnumClass(name)
   }
 
   def reachModule(defn: nir.Defn.Module): Unit = {
@@ -848,7 +877,13 @@ private[linker] class Reach(
 
     case nir.Op.Classalloc(n, zoneHandle) =>
       classInfo(n).foreach(reachAllocation)
-      zoneHandle.foreach(reachVal)
+      zoneHandle.foreach { zone =>
+        reachVal(zone)
+        // Lowered to a call of SafeZone.allocImpl on the zone. Nothing else
+        // may refer to the method of the class of the zone when the optimizer
+        // has found that class out.
+        reachMethodTargets(zone.ty, codegen.Lower.safeZoneAllocImpl.sig)
+      }
     case nir.Op.Fieldload(ty, v, n) =>
       reachType(ty)
       reachVal(v)

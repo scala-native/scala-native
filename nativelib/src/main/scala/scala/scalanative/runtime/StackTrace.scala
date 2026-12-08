@@ -10,38 +10,25 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
 private[runtime] object StackTrace {
+
+  /** The frames of the calling thread, innermost first, each described when it
+   *  is asked for: finding the names of a frame is the expensive part.
+   *
+   *  The stack is walked here, not as the iterator advances: by then this
+   *  method has returned, and a walk that starts in its frame reads the
+   *  registers saved there from memory that later calls have reused.
+   */
   @noinline def stackTraceIterator(): Iterator[StackTraceElement] = {
+    val raw = currentRawStackTrace()
     new Iterator[StackTraceElement] {
-      val tlContext = ThreadLocalContext.get()
-      implicit val localContext: Context = tlContext
-      val cursor = tlContext.unwindCursor
-      val context = tlContext.unwindContext
-      val ip = tlContext.ip
-      unwind.get_context(context)
-      unwind.init_local(cursor, context)
-
-      // Each step moves the cursor to the caller, so hasNext must step once
-      // per element however often it is called
-      private var stepped = false
-      private var hasFrame = false
-
-      override def hasNext: Boolean = {
-        if (!stepped) {
-          hasFrame = unwind.step(cursor) > 0
-          stepped = true
-        }
-        hasFrame
-      }
+      private var idx = 0
+      override def hasNext: Boolean = idx < raw.length
       override def next(): StackTraceElement = {
         if (!hasNext) throw new NoSuchElementException("no more stack frames")
-        stepped = false
-        unwind.get_reg(cursor, unwind.UNW_REG_IP, ip)
-        val addr =
-          Intrinsics.castRawSizeToLongUnsigned(Intrinsics.loadRawSize(ip))
-        tlContext.cache.getOrElseUpdate(
-          addr,
-          makeStackTraceElement(addr)
-        )
+        val addr = raw(idx)
+        idx += 1
+        implicit val tlContext: Context = ThreadLocalContext.get()
+        tlContext.cache.getOrElseUpdate(addr, makeStackTraceElement(addr))
       }
     }
       .dropWhile { elem =>

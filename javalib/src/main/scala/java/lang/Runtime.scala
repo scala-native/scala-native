@@ -4,13 +4,18 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.{Comparator, Set => juSet}
 
+import scala.annotation.tailrec
+
 import scala.scalanative.libc.{signal, stdlib}
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.unistd._
+import scala.scalanative.runtime.GC
 import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.unsafe._
-import scala.scalanative.windows.SysInfoApi._
-import scala.scalanative.windows.SysInfoApiOps._
+import scala.scalanative.unsigned._
+import scala.scalanative.windows.ConsoleApi._
+import scala.scalanative.windows.ConsoleApiExt._
+import scala.scalanative.windows.{Bool, crt}
 
 class Runtime private () {
   import Runtime._
@@ -23,9 +28,21 @@ class Runtime private () {
 
   // New signals must also be blocked during GC, see `signalsBlockedDuringGC`
   private def setupSignalHandlers(): Unit = {
-    installSignalHandler(signal.SIGINT)
     installSignalHandler(signal.SIGTERM)
+    // On Windows console events run handlers on a new thread, which a
+    // single-threaded executable cannot adopt
+    if (!LinktimeInfo.isWindows || LinktimeInfo.isMultithreadingEnabled) {
+      installSignalHandler(signal.SIGINT)
+      if (LinktimeInfo.isWindows) {
+        installSignalHandler(crt.signal.SIGBREAK)
+        setupConsoleCtrlHandler
+      }
+    }
   }
+
+  // Registered after the CRT handler of SIGINT and SIGBREAK, runs before it
+  private lazy val setupConsoleCtrlHandler =
+    SetConsoleCtrlHandler(handleConsoleCtrl(_), add = true)
 
   // Only replaces SIG_DFL, keeps handlers and SIG_IGN set by the application
   private def installSignalHandler(sig: CInt): Unit = {
@@ -146,9 +163,50 @@ class Runtime private () {
   import Runtime.ProcessBuilderOps
   def availableProcessors(): Int = {
     val available = if (LinktimeInfo.isWindows) {
-      val sysInfo = stackalloc[SystemInfo]()
-      GetSystemInfo(sysInfo)
-      sysInfo.numberOfProcessors.toInt
+      import scala.scalanative.windows.JobApi._
+      import scala.scalanative.windows.JobApiExt._
+      import scala.scalanative.windows.JobApiOps._
+      import scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcess
+      import scala.scalanative.windows.WinBaseApi._
+      import scala.scalanative.windows.WinBaseApiExt.ALL_PROCESSOR_GROUPS
+
+      val total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS).toInt
+      val process = GetCurrentProcess()
+      val groupCount = stackalloc[UShort]()
+      !groupCount = 1.toUShort
+      val group = stackalloc[UShort]()
+      val processMask = stackalloc[CSize]()
+      val systemMask = stackalloc[CSize]()
+      // The affinity mask covers only one group, fails if there are several
+      val byAffinity =
+        if (GetProcessGroupAffinity(process, groupCount, group) &&
+            GetProcessAffinityMask(process, processMask, systemMask) &&
+            (!processMask).toLong != 0L)
+          java.lang.Long.bitCount((!processMask).toLong)
+        else total
+
+      // A hard cap is a share of the cycles of all processors, in 1/100 percent
+      val rateInfo = stackalloc[JobObjectCpuRateControlInformation]()
+      val queried = QueryInformationJobObject(
+        null,
+        JobObjectCpuRateControlInformation,
+        rateInfo,
+        sizeOf[JobObjectCpuRateControlInformation].toUInt,
+        null
+      )
+      def isSet(flag: UInt) = (rateInfo.controlFlags & flag) != 0.toUInt
+      val rate =
+        if (!queried || !isSet(JOB_OBJECT_CPU_RATE_CONTROL_ENABLE)) 0
+        else if (isSet(JOB_OBJECT_CPU_RATE_CONTROL_MIN_MAX_RATE))
+          rateInfo.maxRate.toInt
+        else if (isSet(JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP))
+          rateInfo.cpuRate.toInt
+        else 0
+      val byJobRate =
+        if (rate <= 0 || rate >= 10000) total
+        else ((total.toLong * rate + 9999) / 10000).toInt
+
+      Math.min(byAffinity, byJobRate)
     } else {
       val nLogicalCPUs =
         if (LinktimeInfo.isLinux)
@@ -161,6 +219,20 @@ class Runtime private () {
 
     // By contract returned value cannot be lower then 1
     available max 1
+  }
+
+  /** The memory held by the heap, never more than `maxMemory()`. */
+  def totalMemory(): scala.Long = GC.getTotalHeapSize().toLong
+
+  /** The part of `totalMemory()` not taken by objects. */
+  def freeMemory(): scala.Long = GC.getFreeHeapSize().toLong
+
+  /** The size the heap does not grow beyond, `Long.MAX_VALUE` if unlimited. */
+  def maxMemory(): scala.Long = {
+    val limit = GC.getHeapLimit()
+    val max = limit.toLong
+    // SIZE_MAX is a positive Long on 32-bit, limits from 2^63 negative on 64-bit
+    if (limit == ~0.toUSize || max < 0L) scala.Long.MaxValue else max
   }
 
   def exit(status: Int): Unit = stdlib.exit(status)
@@ -191,6 +263,24 @@ object Runtime extends Runtime() {
 
   private val signalShutdownStarted = new AtomicBoolean(false)
 
+  private def handleConsoleCtrl(event: UInt): Bool = {
+    // Later events would reach the CRT or default handler and end the process
+    if (signalShutdownStarted.get() || getRuntime().shutdownStarted)
+      awaitExit()
+    if (event == CTRL_CLOSE_EVENT || event == CTRL_LOGOFF_EVENT ||
+        event == CTRL_SHUTDOWN_EVENT) {
+      // The process is killed as soon as the handler returns, handleSignal exits
+      handleSignal(signal.SIGTERM)
+      1
+    } else 0
+  }
+
+  @tailrec private def awaitExit(): Nothing = {
+    try Thread.sleep(scala.Long.MaxValue)
+    catch { case _: InterruptedException => () }
+    awaitExit()
+  }
+
   private def handleSignal(sig: CInt): Unit = {
     Proxy.disableGracefullShutdown()
     def runHooksAndExit(): Unit =
@@ -198,7 +288,10 @@ object Runtime extends Runtime() {
       finally exit(128 + sig)
 
     // On Windows the handler runs on its own thread, it never interrupts a park
-    if (!LinktimeInfo.isMultithreadingEnabled || LinktimeInfo.isWindows)
+    if (LinktimeInfo.isWindows) {
+      if (signalShutdownStarted.compareAndSet(false, true)) runHooksAndExit()
+      else awaitExit()
+    } else if (!LinktimeInfo.isMultithreadingEnabled)
       runHooksAndExit()
     // Hooks are already run by exit, possibly by the interrupted thread
     else if (!getRuntime().shutdownStarted || signalShutdownStarted.get()) {

@@ -1,6 +1,7 @@
 # Publishes compiler plugins and scalalib of a release for a new Scala version.
 # For 0.4.x use the workflow of the 0.4.x branch.
 name: Publish for Scala release
+run-name: Publish Scala Native ${{ inputs.scala-native-version }} for Scala ${{ inputs.scala-version }}
 on:
   workflow_dispatch:
     inputs:
@@ -17,6 +18,7 @@ permissions:
 
 env:
   EXTRA_CROSS_SCALA_VERSION: "${{ inputs.scala-version }}"
+  BACKPORT_RELEASE: 1
 
 jobs:
   publish:
@@ -30,15 +32,19 @@ jobs:
         with:
           scala-version: ${{ inputs.scala-version }}
           java-version: 17
-      # --server: the sbt 2 thin client joins the arguments into one command,
-      # and its background server would not see the secrets of later steps
+      - name: Resolve from Maven Central
+        run: |
+          echo "MAVEN_CENTRAL_MIRROR=" >> "$GITHUB_ENV"
+          echo "COURSIER_REPOSITORIES=ivy2Local|central" >> "$GITHUB_ENV"
+
       - name: Test runtime
-        run: sbt --server "++${{ inputs.scala-version }} -v" "test-runtime ${{ inputs.scala-version }}"
+        run: sbt --server "++${{ inputs.scala-version }} -v" "nscplugin${{ env.project-version }}/test"
       - name: Setup PGP Key
         run: |
           echo -n "$PGP_SECRET" | base64 --decode | gpg --batch --import
         env:
           PGP_SECRET: ${{ secrets.PGP_SECRET }}
+
       - name: Publish release
         env:
           SONATYPE_USER: "${{ secrets.SONATYPE_USER }}"
@@ -50,5 +56,6 @@ jobs:
             nscplugin${{ env.project-version }}/publishSigned;
             junitPlugin${{ env.project-version }}/publishSigned;
             scalalib${{ env.project-version }}/publishSigned;
-            sonaUpload;
+            scala3lib${{ env.project-version }}/publishSigned;
+            sonaRelease;
           '

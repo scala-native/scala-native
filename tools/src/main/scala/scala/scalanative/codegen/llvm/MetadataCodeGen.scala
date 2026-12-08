@@ -26,6 +26,81 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   final val generateLocalVariables =
     self.meta.config.sourceLevelDebuggingConfig.generateLocalVariables
 
+  /* Without optimizations LLVM tracks a `llvm.dbg.value` only until the
+   * register holding it is reused, so most locals are unavailable to the
+   * debugger a few instructions later. Like clang at -O0, keep every named
+   * value in a stack slot described with `llvm.dbg.declare` instead.
+   */
+  final val spillLocalVariables = self.meta.buildConfig.isDebuggerBuild
+
+  /** Named values of the function being generated that live in a stack slot, with the type of their
+   *  slot.
+   */
+  protected val spilledLocals = mutable.LinkedHashMap.empty[nir.Local, nir.Type]
+
+  /** Names of the `var`s of the function being generated, see
+   *  [[DebugVariables.mutableVariableNames]].
+   */
+  protected var mutableVariableNames = Set.empty[nir.LocalName]
+
+  private def namesMutableVariable(id: nir.Local, debugInfo: DebugInfo): Boolean =
+    mutableVariableNames.nonEmpty &&
+      debugInfo.localNames.get(id).exists(mutableVariableNames.contains)
+
+  protected def collectLocalVariables(insts: Seq[nir.Inst], debugInfo: DebugInfo): Unit =
+    if (generateLocalVariables) {
+      mutableVariableNames = DebugVariables.mutableVariableNames(insts, debugInfo.localNames)
+      def spill(id: nir.Local, ty: nir.Type): Unit =
+        if (debugInfo.localNames.contains(id) && canHaveDebugValue(ty))
+          spilledLocals(id) = ty
+      if (spillLocalVariables) insts.foreach {
+        case nir.Inst.Label(_, params) =>
+          params.foreach { case nir.Val.Local(id, ty) => spill(id, ty) }
+        // Described by its own alloca
+        case nir.Inst.Let(_, _: nir.Op.Stackalloc, _)                                   => ()
+        case nir.Inst.Let(id, _: nir.Op.Copy, _) if namesMutableVariable(id, debugInfo) => ()
+        case nir.Inst.Let(id, op, _) => spill(id, op.resty)
+        case _                       => ()
+      }
+    }
+
+  protected def clearLocalVariables(): Unit = {
+    spilledLocals.clear()
+    mutableVariableNames = Set.empty
+  }
+
+  /** Allocates the slots of the spilled locals, to be called at the start of the entry block. Slots
+   *  are zeroed: a debugger can read them before the value is defined.
+   */
+  protected def genSpillSlots()(implicit sb: ShowBuilder): Unit =
+    spilledLocals.foreach {
+      case (id, ty) =>
+        sb.newline()
+        genSpillSlot(id)
+        sb.str(" = alloca ")
+        genType(ty)
+        sb.newline()
+        sb.str("store ")
+        genType(ty)
+        sb.str(" zeroinitializer, ")
+        genSpillSlotRef(id, ty)
+    }
+
+  private def genSpillSlot(id: nir.Local)(implicit sb: ShowBuilder): Unit = {
+    sb.str("%")
+    genLocal(id)
+    sb.str(".dbg")
+  }
+
+  private def genSpillSlotRef(id: nir.Local, ty: nir.Type)(implicit sb: ShowBuilder): Unit = {
+    if (meta.platform.useOpaquePointers) sb.str("ptr ")
+    else {
+      genType(ty)
+      sb.str("* ")
+    }
+    genSpillSlot(id)
+  }
+
   def sourceCodeCache: SourceCodeCache
 
   /* Create a name debug metadata entry and write it on the metadata section */
@@ -94,6 +169,20 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
       sb: ShowBuilder
   ): Unit = createVarDebugInfo(isVar = false, argIdx = argIdx)(id, ty, srcPosition, scopeId)
 
+  /** A named copy: a `val` bound to a constant or to a cast. The value is inlined into its uses,
+   *  but is a local variable all the same.
+   */
+  def dbgLocalCopy(id: nir.Local, ty: nir.Type)(
+      srcPosition: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  )(implicit
+      debugInfo: DebugInfo,
+      defnScopes: DefnScopes,
+      metadataCtx: Context,
+      sb: ShowBuilder
+  ): Unit =
+    if (!namesMutableVariable(id, debugInfo)) dbgLocalValue(id, ty)(srcPosition, scopeId)
+
   def dbgLocalVariable(id: nir.Local, ty: nir.Type)(
       srcPosition: nir.SourcePosition,
       scopeId: nir.ScopeId
@@ -131,8 +220,19 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           description: DILocalVariable
       ) = {
         metadataCtx.currentSubprogram.get.retainedNodes += description
-        if (isVar) `llvm.dbg.declare`(address, description, DIExpressions())
-        else `llvm.dbg.value`(address, description, DIExpressions())
+        if (isVar) `llvm.dbg.declare`(genVal(address.value), description, DIExpressions())
+        else
+          spilledLocals.get(id) match {
+            case Some(slotTy) =>
+              sb.newline()
+              sb.str("store ")
+              genVal(nir.Val.Local(id, slotTy))
+              sb.str(", ")
+              genSpillSlotRef(id, slotTy)
+              `llvm.dbg.declare`(genSpillSlotRef(id, slotTy), description, DIExpressions())
+            case None =>
+              `llvm.dbg.value`(address, description, DIExpressions())
+          }
       }
 
       genDbgInfo(
@@ -175,7 +275,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   }
 
   private def `llvm.dbg.declare`(
-      address: Metadata.Value,
+      genAddress: => Unit,
       description: DILocalVariable,
       expr: Metadata.DIExpressions
   )(implicit
@@ -187,7 +287,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   ): Unit = {
     sb.newline()
     sb.str("call void @llvm.dbg.declare(metadata ")
-    genVal(address.value)
+    genAddress
     sb.str(", metadata ")
     description.intern().write(sb)
     sb.str(", metadata ")
@@ -231,7 +331,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
     Seq(Byte, Char, Short, Int, Long, Size, Float, Double, Bool, Ptr).map { tpe =>
       val name = tpe.show
       val nameCapitalize = name.head.toUpper.toString + name.tail
-      tpe -> DIBasicType(
+      val basicType = DIBasicType(
         name = nameCapitalize,
         size = MemoryLayout.sizeOf(tpe).toDISize,
         align = MemoryLayout.alignmentOf(tpe).toDISize,
@@ -243,6 +343,12 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           case _              => DW_ATE.Signed
         }
       )
+      tpe -> (tpe match {
+        // Debuggers show an 8-bit integer as a C character. The typedef gives
+        // them a name to format as a number instead, see ScalaNativeLLDBFormatter.py
+        case Byte => DIDerivedType(DWTag.Typedef, baseType = basicType, name = "scala.Byte")
+        case _    => basicType
+      })
     }.toMap
   }
 
@@ -657,6 +763,9 @@ private[codegen] object MetadataCodeGen {
         file = file,
         unit = unit,
         line = pos.line.toDILine,
+        // For a debugger: the line of the prologue, where a breakpoint on
+        // the function stops
+        scopeLine = if (generateLocalVariables) Some(pos.line.toDILine) else None,
         flags = flags,
         tpe = DISubroutineType(
           DITypes(
@@ -982,6 +1091,7 @@ private[codegen] object MetadataCodeGen {
           .field("scope", v.scope)
           .field("file", v.file)
           .field("line", v.line)
+          .field("scopeLine", v.scopeLine)
           .field("type", v.tpe)
           .field("unit", v.unit)
           .field("flags", if (v.flags.nonEmpty) Some(v.flags) else None)

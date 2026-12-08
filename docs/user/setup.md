@@ -183,19 +183,21 @@ then you can install using your favorite method.
 be substituted as needed or desired and are also mentioned above in the
 installing [sbt](./sbt.md) documentation.
 
-1.  Download and install Visual Studio Community 2019
+1.  Download and install Visual Studio 2022 or newer (Community or
+    Build Tools)
 
 <https://visualstudio.microsoft.com/>
 
 You may install it via the command line if needed.
 
 ``` powershell
-> .\vs_community__<version>.exe
+> .\vs_community.exe
 ```
 
 Select the *Workloads* tab and then *Desktop development with C++*
-checkbox. The defaults are fine. The *C++ Clang tools for Windows* does
-not work so use the next step for details on installing LLVM.
+checkbox. The defaults (the x64 MSVC build tools and a Windows SDK) are
+fine. They provide the linker, the C/C++ runtime and the Windows import
+libraries used by clang.
 
 ```{figure} vs-install.png
 :alt: visual studio install
@@ -207,8 +209,8 @@ Visual Studio install dialog showing options.
 
 <https://github.com/llvm/llvm-project/releases>
 
-Select an *LLVM-16.x-win64.exe* installer or newer. Digital signatures are
-provided.
+Select an `LLVM-<version>-win64.exe` installer (LLVM 16 or newer).
+Digital signatures are provided.
 
 You may also install LLVM via the command line, and if needed, install
 it into your `C:\Users\<login>\AppData\Local` directory. The
@@ -225,6 +227,24 @@ Using the install path above, you would add the following:
 ``` powershell
 C:\Users\<login>\AppData\Local\LLVM\bin
 ```
+
+4.  Check the target of clang
+
+``` powershell
+> clang -dumpmachine
+x86_64-pc-windows-msvc
+```
+
+Scala Native supports only 64-bit Windows targets. The *C++ Clang tools
+for Windows* component of Visual Studio can be used instead of a
+standalone LLVM, but the clang in `VC\Tools\Llvm\bin` (also the one found
+first in a *Developer Command Prompt*) defaults to the 32-bit
+`i686-pc-windows-msvc` target. Prefer the one in `VC\Tools\Llvm\x64\bin`.
+When no `targetTriple` is configured and clang defaults to 32-bit
+Windows, Scala Native builds for the host architecture
+(`x86_64-pc-windows-msvc`) instead. An explicitly configured 32-bit
+Windows target triple is rejected, because Scala Native does not emit the
+`__stdcall` calling convention used by the 32-bit Win32 API.
 
 If you use `java.util.zip`, see [zlib on Windows](#zlib-on-windows).
 

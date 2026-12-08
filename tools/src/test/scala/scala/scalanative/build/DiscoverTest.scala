@@ -22,4 +22,20 @@ class DiscoverTest {
     for (dir <- llvmIncludeDir)
       assertFalse(Discover.compileOptions().contains(s"-I$dir"))
   }
+
+  @Test def targetAliasInCompileOptionsIsNormalizedByClang(): Unit = {
+    val config = Config.empty.withCompilerConfig(
+      _.withClang(Discover.clang())
+        .withCompileOptions(Seq("--target=x86_64-w64-mingw32"))
+    )
+    assertEquals(
+      "x86_64-w64-windows-gnu",
+      Discover.targetTriple(config.compilerConfig)
+    )
+    assertTrue(config.targetsWindows)
+    assertEquals(
+      TargetTriple.OS.Win32,
+      config.compilerConfig.configuredOrDetectedTriple.os
+    )
+  }
 }

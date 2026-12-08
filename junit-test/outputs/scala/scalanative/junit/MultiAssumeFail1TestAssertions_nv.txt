@@ -3,7 +3,7 @@ liTest scala.scalanative.junit.MultiAssumeFail1Test.multiTest1 started
 lwTest assumption in test scala.scalanative.junit.MultiAssumeFail1Test.multiTest1 failed: org.junit.AssumptionViolatedException: This assume should not pass, took <TIME>
 e3scala.scalanative.junit.MultiAssumeFail1Test.multiTest1::org.junit.AssumptionViolatedException: This assume should not pass::true
 ldTest scala.scalanative.junit.MultiAssumeFail1Test.multiTest1 finished, took <TIME>
-e0scala.scalanative.junit.MultiAssumeFail1Test.multiTest1::::true
+jvm:e0scala.scalanative.junit.MultiAssumeFail1Test.multiTest1::::true
 liTest scala.scalanative.junit.MultiAssumeFail1Test.multiTest2 started
 ldTest scala.scalanative.junit.MultiAssumeFail1Test.multiTest2 finished, took <TIME>
 e0scala.scalanative.junit.MultiAssumeFail1Test.multiTest2::::true

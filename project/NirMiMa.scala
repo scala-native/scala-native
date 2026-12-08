@@ -113,9 +113,32 @@ object NirMiMaPlugin extends AutoPlugin {
   }
   import autoImport._
 
+  // Scala 2 declared forwarders of their Scala overloads as externs too, with
+  // the type of the last overload
+  private def stdlibOverloads(owner: String): Seq[NirMiMa.Problem] = Seq(
+    ("aligned_alloc", "(long, long) => unit", "(size, size) => unit"),
+    (
+      "bsearch",
+      "(ptr, ptr, int, int, ptr) => unit",
+      "(ptr, ptr, size, size, ptr) => unit"
+    ),
+    ("calloc", "(long, long) => ptr", "(size, size) => ptr"),
+    ("malloc", "(long) => ptr", "(size) => ptr"),
+    ("qsort", "(ptr, int, int, ptr) => unit", "(ptr, size, size, ptr) => unit"),
+    ("realloc", "(ptr, long) => ptr", "(ptr, size) => ptr")
+  ).map {
+    case (name, from, to) => NirMiMa.TypeChanged(s"$owner.$name", from, to)
+  }
+
   private val moduleFilters: Map[String, Seq[String]] = Map(
     // Internal contract between the runtime and its C code
     "nativelib" -> Seq("scala.scalanative.runtime.*")
+  )
+
+  // Accepted as they are, any other problem of these externs is reported
+  private val moduleAcceptedProblems: Map[String, Seq[NirMiMa.Problem]] = Map(
+    "clib" -> stdlibOverloads("scala.scalanative.libc.stdlib$"),
+    "posixlib" -> stdlibOverloads("scala.scalanative.posix.stdlib$")
   )
 
   override def projectSettings: Seq[Setting[_]] = Seq(
@@ -126,6 +149,7 @@ object NirMiMaPlugin extends AutoPlugin {
       val previous = mimaPreviousClassfiles.value
       val outputs = (Compile / products).value
       val projectName = name.value
+      val accepted = moduleAcceptedProblems.getOrElse(projectName, Nil)
       // Previous Scala 3 artifacts were compiled with scala3PublishVersion,
       // newer compilers emit externs inherited from traits differently.
       val comparable = scalaBinaryVersion.value != "3" ||
@@ -147,7 +171,7 @@ object NirMiMaPlugin extends AutoPlugin {
             NirMiMa
               .compare(externs, current)
               .filterNot { problem =>
-                filters.exists(
+                accepted.contains(problem) || filters.exists(
                   NirMiMa.isFiltered(problem.symbol, _)
                 )
               }

@@ -56,7 +56,8 @@ private[codegen] object Metadata {
       line: DILine,
       tpe: DISubroutineType,
       unit: DICompileUnit,
-      flags: DIFlags = DIFlags()
+      flags: DIFlags = DIFlags(),
+      scopeLine: Option[DILine] = None
   ) extends Scope
       with CanBeRecursive {
     val retainedNodes: mutable.Buffer[Node] = mutable.UnrolledBuffer.empty
@@ -193,6 +194,7 @@ private[codegen] object Metadata {
     object Member extends DWTag("DW_TAG_member")
     object Inheritance extends DWTag("DW_TAG_inheritance")
     object Union extends DWTag("DW_TAG_union_type")
+    object Typedef extends DWTag("DW_TAG_typedef")
   }
 
   sealed class DW_ATE(tag: Predef.String) extends Const(tag)

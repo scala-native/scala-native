@@ -47,8 +47,10 @@ private[scalanative] object ControlFlow {
   )
 
   object Graph {
-    def apply(insts: Seq[Inst]): Graph = {
-      assert(insts.nonEmpty)
+    def apply(instructions: Seq[Inst]): Graph = {
+      assert(instructions.nonEmpty)
+      // Blocks are sliced out by index, which is linear in a list
+      val insts = instructions.toIndexedSeq
 
       val locations = {
         val entries = mutable.Map.empty[Local, (Int, Inst.Label)]

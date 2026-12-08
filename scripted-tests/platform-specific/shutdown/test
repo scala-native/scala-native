@@ -6,3 +6,8 @@ $ copy-file variants/ThreadsJoin.scala src/main/scala/Main.scala
 
 $ copy-file variants/QueueWithThreads.scala src/main/scala/Main.scala
 > runTestQueueWithThreads
+$ copy-file variants/ThrowInMain.scala src/main/scala/Main.scala
+> runTestThrowInMain
+$ copy-file variants/ConsoleCtrl.scala src/main/scala/Main.scala
+> set nativeConfig ~= (_.withMultithreading(true))
+> runTestConsoleCtrl

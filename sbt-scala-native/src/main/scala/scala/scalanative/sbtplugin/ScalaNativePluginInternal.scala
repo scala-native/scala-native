@@ -390,7 +390,85 @@ object ScalaNativePluginInternal {
             .triggeredBy(loadedTestFrameworks)
             .value
         }
-      ) ++ PluginCompat.incrementalTestSettings
+      ) ++ processTestGroupsSettings ++
+      PluginCompat.incrementalTestSettings
+
+  /* Set in the scope of each test task, a config-level setting would be
+   * replaced by the user's own `Test / testGrouping`. */
+  private lazy val processTestGroupsSettings: Seq[Setting[?]] =
+    testTaskKeys.flatMap { key =>
+      Project.inTask(key)(
+        testGrouping := Def.uncached {
+          runSubProcessGroupsNatively(
+            (Defaults.TaskZero / testGrouping).value,
+            loadedTestFrameworks.value.values.flatMap(TestAdapter.of).toSet,
+            configuration.value.id,
+            streams.value.log
+          )
+        }
+      )
+    }
+
+  /* sbt runs a Tests.SubProcess group in a forked JVM, which cannot load native
+   * tests. Instead the group runs in a native process of its own. */
+  private def runSubProcessGroupsNatively(
+      groups: Seq[Tests.Group],
+      adapters: Set[TestAdapter],
+      configName: String,
+      log: sbt.Logger
+  ): Seq[Tests.Group] = {
+    val subProcessGroups = groups.map(g => g -> g.runPolicy).collect {
+      case (group, Tests.SubProcess(options)) => group -> options
+    }
+    if (subProcessGroups.isEmpty) groups
+    else {
+      val testNames = groups.flatMap(_.tests.map(_.name).distinct)
+      val duplicates = testNames.diff(testNames.distinct).toSet
+      for {
+        (group, _) <- subProcessGroups
+        test <- group.tests.find(test => duplicates(test.name))
+      } throw new MessageOnlyException(
+        s"Test ${test.name} is in more than one group of `$configName / testGrouping`, " +
+          s"including group '${group.name}' using Tests.SubProcess."
+      )
+      for {
+        (group, options) <- subProcessGroups
+        dir <- options.workingDirectory if !dir.isDirectory
+      } throw new MessageOnlyException(
+        s"Working directory $dir of test group '${group.name}' in `$configName / testGrouping` does not exist."
+      )
+
+      val jvmOptionGroups = subProcessGroups.collect {
+        case (group, options)
+            if options.runJVMOptions.nonEmpty || options.bootJars.nonEmpty ||
+              options.javaHome.nonEmpty =>
+          group.name
+      }
+      if (jvmOptionGroups.nonEmpty)
+        log.warn(
+          s"JVM fork options of test groups ${jvmOptionGroups.mkString(", ")} in " +
+            s"`$configName / testGrouping` are ignored in Scala Native projects."
+        )
+
+      val processGroups = subProcessGroups.map {
+        case (group, options) =>
+          TestAdapter
+            .ProcessGroup(group.tests.map(_.name).toSet)
+            .withEnvVars(options.envVars)
+            .withWorkingDirectory(options.workingDirectory)
+      }
+      adapters.foreach(_.setProcessGroups(processGroups))
+
+      // Limit concurrent groups like sbt limits forked JVMs.
+      groups.map { group =>
+        if (group.runPolicy.isInstanceOf[Tests.SubProcess])
+          group
+            .withRunPolicy(Tests.InProcess)
+            .withTags((Tags.ForkedTestGroup, 1) +: group.tags)
+        else group
+      }
+    }
+  }
 
   /** Called by overridden method in plugin
    *

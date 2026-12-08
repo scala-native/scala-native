@@ -15,12 +15,19 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - uses: coursier/cache-action@v8
+    - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+      # Only main saves, so PR caches don't evict main's
+      with:
+        cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        # One cache per OS and Scala version, per-job caches don't fit in the quota
+        ignoreJob: true
+        matrix: ${{ inputs.scala-version }}
+    - name: Avoid Maven Central rate limits
+      shell: bash
+      run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
     - uses: coursier/setup-action@v3
-      # Installs sbt from the mirror, repo1 rate-limits parallel jobs
       env:
-        COURSIER_REPOSITORIES: "https://maven-central.storage-download.googleapis.com/maven2"
-        # App descriptors name their own repositories, mirrors still apply
+        # sbt's app descriptor names repo1 itself
         COURSIER_MIRRORS: ${{ github.workspace }}/.github/coursier-mirrors.properties
       with:
         jvm: ${{inputs.java-version}}
@@ -41,10 +48,12 @@ runs:
       if: ${{ startsWith(inputs.gc, 'boehm') }}
       run: brew install bdw-gc
 
-    - name: Install and cache LLVM toolchain
+    - name: Install LLVM toolchain
       if: ${{ inputs.llvm-version != '' }}
       uses: gerlero/brew-install@f21af2da1f07ad75501992d36996ddb7afe0cedb # v1.1.6
       with:
+        # 650 MB per LLVM version, saved by PRs too
+        cache: false
         # Homebrew ships LLD separately from LLVM
         packages: ${{ inputs.llvm-version == 'latest' && 'lld llvm' || format('lld llvm@{0}', inputs.llvm-version) }}
 

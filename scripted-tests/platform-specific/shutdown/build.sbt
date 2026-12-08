@@ -53,14 +53,22 @@ def checkThreadsJoin(cmd: String, joinInMain: Boolean): Unit = {
       .redirectOutput(outFile)
       .redirectError(errFile)
       .start()
+  def stdout = scala.io.Source.fromFile(outFile).mkString
+  def stderr = scala.io.Source.fromFile(errFile).mkString
   Thread.sleep(3000)
-  assert(proc.isAlive())
+  assert(proc.isAlive(), s"exited too early, stderr: $stderr")
   proc.destroy()
-  assert(proc.waitFor(1, TimeUnit.SECONDS))
+  // Shared CI runners can stall for more than a second
+  if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+    proc.destroyForcibly()
+    throw new AssertionError(
+      s"joinInMain=$joinInMain: still running 10s after destroy, " +
+        s"stdout: $stdout, stderr: $stderr"
+    )
+  }
   assert(proc.exitValue != 0)
-  val stdout = scala.io.Source.fromFile(outFile).mkString
   println(stdout)
-  System.err.println(scala.io.Source.fromFile(errFile).mkString)
+  System.err.println(stderr)
   val matched = raw"On shutdown:(\d)".r.findAllMatchIn(stdout).toSeq
   assert(matched.size == 8)
   assert(matched.map(_.group(1)).distinct.size == 8)
@@ -79,6 +87,24 @@ runTestThreadsJoin := {
   }
 }
 
+val runTestThrowInMain = taskKey[Unit](
+  "test shutdown hooks and atexit callbacks run after main throws"
+)
+runTestThrowInMain := {
+  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+  val cmd = nativeExecutable((Compile / nativeLink).value).toString
+  val errFile = Files.createTempFile("proc-err", ".log").toFile()
+  val proc = new ProcessBuilder(cmd).redirectError(errFile).start()
+  try assert(proc.waitFor(5, TimeUnit.SECONDS))
+  finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+  val stderr = scala.io.Source.fromFile(errFile).mkString
+  System.err.println(stderr)
+  assert(proc.exitValue == 1, s"exit code: ${proc.exitValue}")
+  assert(stderr.contains("java.lang.RuntimeException: boom"))
+  assert(stderr.contains("shutdown hook ran"))
+  assert(stderr.contains("atexit callback ran"))
+}
+
 val runTestQueueWithThreads = taskKey[Unit](
   "test multithreaded shutdown in mixed environement using Queue and Threads scheduling"
 )
@@ -88,4 +114,34 @@ runTestQueueWithThreads := {
   val proc = new ProcessBuilder(cmd).start()
   assert(proc.waitFor(5, TimeUnit.SECONDS))
   assert(proc.exitValue == 0)
+}
+
+val runTestConsoleCtrl = taskKey[Unit](
+  "test shutdown hooks run once on Windows console control events"
+)
+runTestConsoleCtrl := {
+  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+  val cmd = nativeExecutable((Compile / nativeLink).value).toString
+  val outFile = Files.createTempFile("proc-out", ".log").toFile()
+  val proc = new ProcessBuilder(cmd, cmd)
+    .redirectOutput(outFile)
+    .redirectError(ProcessBuilder.Redirect.INHERIT)
+    .start()
+  try assert(proc.waitFor(5, TimeUnit.MINUTES))
+  finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+  val stdout = scala.io.Source.fromFile(outFile).mkString
+  println(stdout)
+  assert(proc.exitValue == 0, s"exit code: ${proc.exitValue}")
+  val lines = stdout.split("\r?\n")
+  if (!isWindows) assert(lines.contains("skipped"))
+  else
+    for {
+      (mode, code) <- Seq("c" -> 130, "break" -> 149, "close" -> 143)
+      (line, expected) <- Seq(
+        s"hook start $mode" -> 1,
+        s"hook done $mode" -> 1,
+        s"not interrupted $mode" -> 0,
+        s"exit $mode $code" -> 1
+      )
+    } assert(lines.count(_ == line) == expected, line)
 }
