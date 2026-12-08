@@ -635,6 +635,33 @@ class JEP431_ReverseOrderDequeTestOnJDK21
 
   def dequeFactory[E](initialCapacityHint: Int): ju.Deque[E] =
     new ju.ArrayDeque[E](initialCapacityHint)
+
+  @Test def concurrentLinkedDequeReversedSpliterator(): Unit = {
+    val forward = new juc.ConcurrentLinkedDeque[String]()
+    val reversed = forward.reversed()
+    assertTrue(
+      "an empty reverse view still has an encounter order",
+      reversed.spliterator().hasCharacteristics(ju.Spliterator.ORDERED)
+    )
+
+    forward.addLast("first")
+    forward.addLast("middle")
+    forward.addLast("last")
+    val spliterator = reversed.spliterator()
+    assertTrue(
+      "the nonempty reverse view has an encounter order",
+      spliterator.hasCharacteristics(ju.Spliterator.ORDERED)
+    )
+
+    val seen = new ju.ArrayList[String]()
+    val append: ju.function.Consumer[String] = element => {
+      val _ = seen.add(element)
+    }
+    val prefix = spliterator.trySplit()
+    if (prefix != null) prefix.forEachRemaining(append)
+    spliterator.forEachRemaining(append)
+    assertEquals(ju.Arrays.asList("last", "middle", "first"), seen)
+  }
 }
 
 // ReverseOrderList -----------------------------------------------------
