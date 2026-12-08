@@ -222,7 +222,14 @@ object Build {
   lazy val junitPlugin = MultiScalaProject("junitPlugin", base = "junit-plugin")
     .settings(
       compilerPluginSettings,
-      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value)
+      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value),
+      libraryDependencies ++= Deps.JUnitJvm,
+      Test / unmanagedSourceDirectories ++=
+        compilerVersionSpecificSourceDirs((Test / sourceDirectory).value, scalaVersion.value, sLog.value),
+      Test / fork := true,
+      Test / javaOptions += Def.uncached {
+        "-Dscalanative.scalalibrary.cp=" + scalaInstance.value.libraryJars.mkString(pathSeparator)
+      }
     )
 
   // NIR compiler
