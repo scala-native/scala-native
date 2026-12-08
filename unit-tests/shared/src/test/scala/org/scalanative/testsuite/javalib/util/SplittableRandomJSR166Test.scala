@@ -76,6 +76,37 @@ class SplittableRandomJSR166Test {
     assertThrows(iae, sr.nextInt(Int.MaxValue, Int.MinValue))
   }
 
+  /** nextInt(bound) returns 0 <= value < bound; repeated calls produce at least
+   *  two distinct results when bound > 1.
+   */
+  @Test def testNextIntBounded(): Unit = {
+    val sr = new SplittableRandom()
+    val maxIntBound = 1 << 26
+    val maxCalls = 10000
+    var singletonChecks = 0
+    while (singletonChecks < 2) {
+      assertEquals(0, sr.nextInt(1))
+      singletonChecks += 1
+    }
+    // Sample bounds in prime-number increments.
+    var bound = 2
+    while (bound < maxIntBound) {
+      val first = sr.nextInt(bound)
+      assertTrue(0 <= first && first < bound)
+      var i = 0
+      var next = 0
+      while (i < maxCalls && {
+            next = sr.nextInt(bound)
+            next == first
+          }) {
+        assertTrue(0 <= next && next < bound)
+        i += 1
+      }
+      assertTrue(i < maxCalls)
+      bound += 524959
+    }
+  }
+
   /** nextInt(least, bound) returns least <= value < bound; repeated calls
    *  produce at least two distinct results.
    */
@@ -200,6 +231,35 @@ class SplittableRandomJSR166Test {
     assertThrows(iae, sr.nextDouble(JDouble.MAX_VALUE, JDouble.MIN_VALUE))
     assertThrows(iae, sr.nextDouble(JDouble.NaN, 0.0))
     assertThrows(iae, sr.nextDouble(0.0, JDouble.NaN))
+  }
+
+  /** nextDouble(least, bound) returns least <= value < bound; repeated calls
+   *  produce at least two distinct results.
+   */
+  @Test def testNextDoubleBounded2(): Unit = {
+    val sr = new SplittableRandom()
+    val maxDoubleBound = 1.0e20
+    val maxCalls = 10000
+    var least = 0.0001
+    while (least < maxDoubleBound) {
+      var bound = least * 1.001
+      while (bound < maxDoubleBound) {
+        val first = sr.nextDouble(least, bound)
+        assertTrue(least <= first && first < bound)
+        var i = 0
+        var next = 0.0
+        while (i < maxCalls && {
+              next = sr.nextDouble(least, bound)
+              next == first
+            }) {
+          assertTrue(least <= next && next < bound)
+          i += 1
+        }
+        assertTrue(i < maxCalls)
+        bound *= 16.0
+      }
+      least *= 8.0
+    }
   }
 
   /** Invoking sized ints, longs or doubles with negative sizes throws
