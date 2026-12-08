@@ -56,19 +56,27 @@ private[runtime] object StackTrace {
     if (LinktimeInfo.asanEnabled)
       return emptyStackTrace
 
+    val thread = NativeThread.currentNativeThread
+    if ((thread ne null) && thread.isFillingStackTrace)
+      return emptyStackTrace
+
     // Like the first unwind.step below, the walk skips this frame
     val frames = Intrinsics.stackalloc[RawPtr]()
     val count = framePointers.walk(frames)
-    if (count >= 0)
-      return LongArray
-        .snapshot(count, Intrinsics.loadRawPtr(frames))
-        .asInstanceOf[scala.Array[Long]]
+    if (count >= 0) {
+      // The walk fills a buffer of the thread, which a capture during the
+      // allocation of the copy, e.g. by a Cleaner action, would overwrite
+      if (thread ne null) thread.isFillingStackTrace = true
+      try {
+        return LongArray
+          .snapshot(count, Intrinsics.loadRawPtr(frames))
+          .asInstanceOf[scala.Array[Long]]
+      } finally {
+        if (thread ne null) thread.isFillingStackTrace = false
+      }
+    }
 
-    val thread = NativeThread.currentNativeThread
     if (null eq thread)
-      return emptyStackTrace
-
-    if (thread.isFillingStackTrace)
       return emptyStackTrace
 
     implicit val tlContext: Context = ThreadLocalContext.get()
