@@ -1353,7 +1353,7 @@ class ArrayDequeJSR166Test {
     items(0) = 0
     assertThrows(
       classOf[NullPointerException],
-      q.addAll(Arrays.asList(new Array[Integer](SIZE): _*))
+      q.addAll(Arrays.asList(items: _*))
     )
   }
 
