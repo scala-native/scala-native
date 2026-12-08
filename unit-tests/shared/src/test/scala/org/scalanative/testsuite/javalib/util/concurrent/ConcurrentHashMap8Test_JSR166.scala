@@ -43,6 +43,16 @@ class ConcurrentHashMap8Test_JSR166 {
     map
   }
 
+  private def populatedSet(n: Int): Set[Item] = {
+    val set = ConcurrentHashMap.newKeySet[Item]()
+    assertTrue(set.isEmpty())
+    for (i <- 0 until n)
+      assertTrue(set.add(itemFor(i)))
+    assertEquals(n == 0, set.isEmpty())
+    assertEquals(n, set.size())
+    set
+  }
+
   private def populatedSet(elements: Array[Item]): Set[Item] = {
     val set = ConcurrentHashMap.newKeySet[Item]()
     assertTrue(set.isEmpty())
@@ -90,6 +100,25 @@ class ConcurrentHashMap8Test_JSR166 {
     assertFalse(set2.contains(six))
   }
 
+  /** KeySet.add does not add an already present element.
+   */
+  @Test def testAdd2(): Unit = {
+    val full = populatedSet(3)
+    assertFalse(full.add(itemFor(1)))
+    assertEquals(3, full.size())
+  }
+
+  /** KeySet.add adds an absent element once.
+   */
+  @Test def testAdd3(): Unit = {
+    val full = populatedSet(3)
+    val added = itemFor(3)
+    assertTrue(full.add(added))
+    assertTrue(full.contains(added))
+    assertFalse(full.add(added))
+    assertTrue(full.contains(added))
+  }
+
   /** KeySet.add throws if there is no mapped value, even for an existing key.
    */
   @Test def testAdd4(): Unit = {
@@ -119,6 +148,43 @@ class ConcurrentHashMap8Test_JSR166 {
     assertNotSame(added, map.get(one))
     assertSame(added, map.get(six))
     assertSame(added, map.get(seven))
+  }
+
+  /** KeySet.clear removes all elements.
+   */
+  @Test def testClear(): Unit = {
+    val full = populatedSet(3)
+    full.clear()
+    assertEquals(0, full.size())
+  }
+
+  /** KeySet.contains distinguishes present and absent elements.
+   */
+  @Test def testContains(): Unit = {
+    val full = populatedSet(3)
+    assertTrue(full.contains(itemFor(1)))
+    assertFalse(full.contains(itemFor(5)))
+  }
+
+  /** KeySet.containsAll accepts only collections of present elements.
+   */
+  @Test def testContainsAll(): Unit = {
+    val full = populatedSet(3)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val six = itemFor(6)
+    assertTrue(full.containsAll(Arrays.asList[Item]()))
+    assertTrue(full.containsAll(Arrays.asList(one)))
+    assertTrue(full.containsAll(Arrays.asList(one, two)))
+    assertFalse(full.containsAll(Arrays.asList(one, two, six)))
+    assertFalse(full.containsAll(Arrays.asList(six)))
+  }
+
+  /** KeySet.isEmpty distinguishes an empty set from a populated set.
+   */
+  @Test def testIsEmpty(): Unit = {
+    assertTrue(populatedSet(0).isEmpty())
+    assertFalse(populatedSet(3).isEmpty())
   }
 
   /** KeySet.iterator() returns an iterator containing the elements of the set.
@@ -173,6 +239,16 @@ class ConcurrentHashMap8Test_JSR166 {
     assertFalse(after.hasNext())
   }
 
+  /** KeySet.toString includes the string representation of each element.
+   */
+  @Test def testToString(): Unit = {
+    assertEquals("[]", ConcurrentHashMap.newKeySet[Item]().toString())
+    val full = populatedSet(3)
+    val string = full.toString()
+    for (i <- 0 until 3)
+      assertTrue(string.contains(String.valueOf(i)))
+  }
+
   /** KeySet.removeAll reports whether the set changed.
    */
   @Test def testRemoveAll(): Unit = {
@@ -182,6 +258,45 @@ class ConcurrentHashMap8Test_JSR166 {
     assertEquals(1, full.size())
     assertFalse(full.removeAll(removed))
     assertEquals(1, full.size())
+  }
+
+  /** KeySet.remove removes the selected element.
+   */
+  @Test def testRemove(): Unit = {
+    val full = populatedSet(3)
+    val removed = itemFor(1)
+    full.remove(removed)
+    assertFalse(full.contains(removed))
+    assertEquals(2, full.size())
+  }
+
+  /** KeySet.size returns the element count of empty and populated sets.
+   */
+  @Test def testSize(): Unit = {
+    val empty = ConcurrentHashMap.newKeySet[Item]()
+    val full = populatedSet(3)
+    assertEquals(3, full.size())
+    assertEquals(0, empty.size())
+  }
+
+  /** KeySet.toArray() returns an Object array containing all elements.
+   */
+  @Test def testToArray(): Unit = {
+    val empty = ConcurrentHashMap.newKeySet[Item]().toArray()
+    assertTrue(Arrays.equals(new Array[Object](0), empty))
+    assertSame(classOf[Array[Object]], empty.getClass())
+
+    val size = 20
+    val elements = seqItems(size)
+    Collections.shuffle(
+      Arrays.asList(elements: _*),
+      ThreadLocalRandom.current()
+    )
+    val full = populatedSet(elements)
+    val expected = Arrays.asList(elements: _*)
+    assertTrue(expected.containsAll(Arrays.asList(full.toArray(): _*)))
+    assertTrue(full.containsAll(Arrays.asList(full.toArray(): _*)))
+    assertSame(classOf[Array[Object]], full.toArray().getClass())
   }
 }
 
