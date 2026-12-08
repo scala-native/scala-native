@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-// Part of Scala Native. See LICENSE.md for the Apache License, Version 2.0.
-
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.concurrent.TimeUnit.{NANOSECONDS, SECONDS}
