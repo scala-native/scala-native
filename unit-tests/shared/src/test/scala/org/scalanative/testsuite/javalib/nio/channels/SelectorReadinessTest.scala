@@ -13,7 +13,6 @@ class SelectorReadinessTest {
   import NetChannelTestUtils._
 
   def withSelector[T](body: Selector => T): T = {
-    assumeChannelsSupported("selector")
     val sel = Selector.open()
     try body(sel)
     finally sel.close()
@@ -106,7 +105,6 @@ class SelectorReadinessTest {
   }
 
   @Test def connectFailureIsReportedAsConnectable(): Unit = {
-    assumeChannelsSupported("selector")
     val probe = newServer()
     val addr = serverAddress(probe)
     probe.close()

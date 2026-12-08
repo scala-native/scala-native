@@ -7,9 +7,6 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
-import org.junit.Assume._
-
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -20,17 +17,6 @@ object NetChannelTestUtils {
 
   /** How long a thread is given to block before it is disturbed. */
   final val SettleMillis = 100L
-
-  /** Channel kinds the Windows backend does not have yet. */
-  private val pendingOnWindows =
-    Set("async")
-
-  def assumeChannelsSupported(kind: String = "socket"): Unit =
-    assumeFalse(
-      s"$kind channels are not yet implemented on Windows",
-      Platform.executingInScalaNative && Platform.isWindows &&
-        pendingOnWindows(kind)
-    )
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
 
@@ -53,7 +39,6 @@ object NetChannelTestUtils {
   }
 
   def withServer[T](body: ServerSocketChannel => T): T = {
-    assumeChannelsSupported()
     val server = newServer()
     try body(server)
     finally server.close()

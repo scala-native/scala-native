@@ -52,7 +52,6 @@ class MulticastChannelTest {
   }
 
   private def assumeIface(): NetworkInterface = {
-    assumeChannelsSupported("datagram")
     assumeTrue("no multicast-capable IPv4 interface", iface != null)
     iface
   }
@@ -347,7 +346,6 @@ class MulticastChannelTest {
   }
 
   @Test def ipv6GroupJoinDropAndDelivery(): Unit = {
-    assumeChannelsSupported("datagram")
     val rx = open6()
     try {
       val ni = iface6

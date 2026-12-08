@@ -14,7 +14,6 @@ import scala.scalanative.junit.utils.AssumesHelper
 object SelectorVirtualThreadTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    NetChannelTestUtils.assumeChannelsSupported("selector")
   }
 }
 

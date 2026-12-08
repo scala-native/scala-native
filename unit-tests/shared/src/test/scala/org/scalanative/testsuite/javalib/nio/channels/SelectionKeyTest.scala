@@ -15,7 +15,6 @@ class SelectionKeyTest {
   import NetChannelTestUtils._
 
   def withSelector[T](body: Selector => T): T = {
-    assumeChannelsSupported("selector")
     val sel = Selector.open()
     try body(sel)
     finally sel.close()
@@ -62,7 +61,6 @@ class SelectionKeyTest {
 
   @Test def registerWithClosedSelectorThrows(): Unit = withNonBlockingPair {
     (a, _) =>
-      assumeChannelsSupported("selector")
       val sel = Selector.open()
       sel.close()
       assertThrows(

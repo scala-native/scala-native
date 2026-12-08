@@ -17,7 +17,6 @@ import scala.scalanative.junit.utils.AssumesHelper
 object UnixDomainSocketVirtualThreadTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    NetChannelTestUtils.assumeChannelsSupported("unix")
   }
 }
 

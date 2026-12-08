@@ -18,7 +18,6 @@ object AsynchronousSocketChannelTest {
   import NetChannelTestUtils._
 
   def assumeSupported(): Unit = {
-    assumeChannelsSupported("async")
     assumeMultithreadingIsEnabled()
   }
 
