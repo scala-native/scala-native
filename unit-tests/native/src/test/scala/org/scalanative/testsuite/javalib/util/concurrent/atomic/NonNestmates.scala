@@ -15,8 +15,6 @@ import java.util.concurrent.atomic._
 
 import org.junit.Assert._
 
-import JSR166Test._
-
 /** This source file contains test code deliberately not contained in the same
  *  source file as the tests that use them, to avoid making them nestmates,
  *  which affects accessibility rules (see JEP 181).
@@ -68,18 +66,20 @@ object NonNestmates {
     // Impossible, see AtomicIntFieldUpdaterTestSubclass
     // def checkPrivateAccess(): Unit = ???
     def checkCompareAndSetProtectedSub(): Unit = {
+      import AtomicReferenceFieldUpdaterItems._
+
       val a = AtomicReferenceFieldUpdater.newUpdater(
         classOf[AtomicReferenceFieldUpdaterTest],
-        classOf[Integer],
+        classOf[Item],
         "protectedField"
       )
       this.protectedField = one
       assertTrue(a.compareAndSet(this, one, two))
-      assertTrue(a.compareAndSet(this, two, m4))
-      assertSame(m4, a.get(this))
-      assertFalse(a.compareAndSet(this, m5, seven))
+      assertTrue(a.compareAndSet(this, two, minusFour))
+      assertSame(minusFour, a.get(this))
+      assertFalse(a.compareAndSet(this, minusFive, seven))
       assertNotSame(seven, a.get(this))
-      assertTrue(a.compareAndSet(this, m4, seven))
+      assertTrue(a.compareAndSet(this, minusFour, seven))
       assertSame(seven, a.get(this))
     }
   }
