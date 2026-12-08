@@ -45,7 +45,10 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   override def genBlockAlloca(block: nir.ControlFlow.Block)(implicit
       sb: ShowBuilder
   ): Unit =
-    ()
+    if (block.isEntry && codegen.hasCleanupPads) {
+      sb.newline()
+      sb.str(s"${codegen.cleanupFrameName} = alloca i8")
+    }
 
   def genLandingPad(
       unwind: nir.Next.Unwind
@@ -139,16 +142,18 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       unwind,
       "cleanup",
       codegen.unwindHeaderName(excname),
-      scalanativeEnterCleanup
+      scalanativeEnterCleanup,
+      Seq(s"$ptrT ${codegen.cleanupFrameName}")
     )
   }
 
-  /** Landing pad calling `enter` with the unwind header. */
+  /** Landing pad calling `enter` with the unwind header and `extraArgs`. */
   private def genUnixLandingPad(
       unwind: nir.Next.Unwind,
       clause: String,
       header: String,
-      enter: String
+      enter: String,
+      extraArgs: Seq[String] = Nil
   )(implicit
       fresh: nir.Fresh,
       pos: nir.SourcePosition,
@@ -174,7 +179,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
 
     line(s"$excsucc:")
     indent()
-    line(s"$exc = call $ptrT $enter($ptrT $header)")
+    val args = (s"$ptrT $header" +: extraArgs).mkString(", ")
+    line(s"$exc = call $ptrT $enter($args)")
     codegen.dbg(",", codegen.toDILocation(pos, scopeId))
     line("br ")
     codegen.genNext(next)
@@ -193,8 +199,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       )
     } else {
       line(s"declare $ptrT $scalanativeCatch($ptrT)")
-      line(s"declare $ptrT $scalanativeEnterCleanup($ptrT)")
-      line(s"declare void $scalanativeRethrow($ptrT, $ptrT) noreturn")
+      line(s"declare $ptrT $scalanativeEnterCleanup($ptrT, $ptrT)")
+      line(s"declare void $scalanativeRethrow($ptrT, $ptrT, $ptrT) noreturn")
     }
   }
 

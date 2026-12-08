@@ -1,11 +1,12 @@
 package org.scalanative.testsuite.javalib.lang.management
 
 import java.lang.management.ManagementFactory
+import java.lang.ref.{ReferenceQueue, WeakReference}
 import java.util.concurrent.CountDownLatch
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{Before, Test}
+import org.junit.{Before, BeforeClass, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
@@ -61,6 +62,42 @@ object ThreadAllocatedBytesTest {
       s"$clue: expected $expected, was $actual",
       actual >= expected && actual <= expected + 1024
     )
+
+  /* Until the reference handler thread starts, a collection handles cleared
+   * queued references on the thread that triggered it, allocating there as
+   * much as the references of concurrently running tests need. A queued
+   * reference created after a collection cleared one starts the handler.
+   */
+  @BeforeClass def startReferenceHandler(): Unit = {
+    assumeTrue("needs GC metrics", LinktimeInfo.isGCMetricsEnabled)
+    if (isMultithreadingEnabled && LinktimeInfo.isWeakReferenceSupported) {
+      val queue = new ReferenceQueue[AnyRef]()
+      var attempts = 0
+      while (!isReferenceHandlerRunning() && attempts < 10) {
+        clearQueuedReferences(queue)
+        new WeakReference(new Object, queue)
+        attempts += 1
+      }
+      assertTrue("reference handler not started", isReferenceHandlerRunning())
+    }
+  }
+
+  // The registry keeps queued references, a collection clears their referents
+  @noinline private def clearQueuedReferences(
+      queue: ReferenceQueue[AnyRef]
+  ): Unit = {
+    for (_ <- 0 until 16) new WeakReference(new Object, queue)
+    System.gc()
+  }
+
+  // Named in java.lang.ref.ReferenceRegistry
+  private def isReferenceHandlerRunning(): Boolean = {
+    var group = Thread.currentThread().getThreadGroup()
+    while (group.getParent() != null) group = group.getParent()
+    val threads = new Array[Thread](group.activeCount() + 16)
+    val count = group.enumerate(threads)
+    threads.take(count).exists(_.getName() == "GC-ReferenceHandler")
+  }
 
   def bean: com.sun.management.ThreadMXBean =
     ManagementFactory
@@ -227,7 +264,7 @@ class ThreadAllocatedBytesTest {
       val slack = 16 * 1024 // waiting on the latch may allocate
       val byIds = b.getThreadAllocatedBytes(threads.map(_.getId()).toArray)
       for (i <- counts.indices) {
-        assertEquals(s"thread $i", counts(i) * longPairSize, measured(i))
+        assertAllocated(s"thread $i", counts(i) * longPairSize, measured(i))
         val byId = b.getThreadAllocatedBytes(threads(i).getId())
         for (bytes <- Seq(byIds(i), byId))
           assertTrue(

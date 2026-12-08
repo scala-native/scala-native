@@ -1,5 +1,6 @@
 package java.io
 
+import java.lang.WindowsConsoleOutputStream
 import java.nio.charset.{Charset, CodingErrorAction}
 import java.nio.{ByteBuffer, CharBuffer}
 import java.util.{Arrays, Objects}
@@ -26,17 +27,28 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
   private val writeLock = new Object
 
   private val pw: PrintWriter = new Console.ConsoleWriter(
-    new OutputStreamWriter(new FileOutputStream(FileDescriptor.out), outCs),
+    new OutputStreamWriter(outputStream(), outCs),
     writeLock
   )
 
-  private val in = new FileInputStream(FileDescriptor.in)
-  private val decoder = inCs
+  private def outputStream(): OutputStream = {
+    val fd = FileDescriptor.out
+    val file = new FileOutputStream(fd)
+    if (isWindows) {
+      if (WindowsConsoleOutputStream.isConsole(fd.handle))
+        new WindowsConsoleOutputStream(fd.handle, file, outCs)
+      else file
+    } else file
+  }
+
+  // Unused on Windows, which reads UTF-16 from the console
+  private lazy val in = new FileInputStream(FileDescriptor.in)
+  private lazy val decoder = inCs
     .newDecoder()
     .onMalformedInput(CodingErrorAction.REPLACE)
     .onUnmappableCharacter(CodingErrorAction.REPLACE)
   // Bytes not decoded yet, in write mode
-  private val bytes = ByteBuffer.allocate(Console.ReadSize)
+  private lazy val bytes = ByteBuffer.allocate(Console.ReadSize)
 
   // Decoded input shared by reader(), readLine() and readPassword(),
   // valid in buf[pos, lim). Consumed input is zeroed, it may be a secret.
@@ -209,13 +221,26 @@ class Console private[io] (inCs: Charset, outCs: Charset) extends Flushable {
       lim = remaining
     }
     val needed =
-      Math.ceil(bytes.capacity() * decoder.maxCharsPerByte()).toInt + 1
+      if (isWindows) Console.InitialBufferSize
+      else Math.ceil(bytes.capacity() * decoder.maxCharsPerByte()).toInt + 1
     if (buf.length - lim < needed) {
       val old = buf
       buf = Arrays.copyOf(old, Math.max(old.length * 2, lim + needed))
       Arrays.fill(old, '\u0000')
     }
 
+    if (isWindows) fillFromWindowsConsole()
+    else fillFromBytes()
+  }
+
+  private def fillFromWindowsConsole(): Int = {
+    val len = Math.min(Console.ReadSize, buf.length - lim)
+    val n = Terminal.readWindowsConsole(buf, lim, len)
+    if (n > 0) lim += n
+    n
+  }
+
+  private def fillFromBytes(): Int = {
     val n = in.read(bytes.array(), bytes.position(), bytes.remaining())
     val out = CharBuffer.wrap(buf, lim, buf.length - lim)
     if (n > 0) bytes.position(bytes.position() + n)

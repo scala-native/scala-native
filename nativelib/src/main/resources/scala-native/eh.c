@@ -589,24 +589,26 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
 }
 
 /* Enters a cleanup landing pad. Only an embedded wrapper is kept for the
- * resume; native and fallback ones are released, so the rethrow raises anew. */
-Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException) {
+ * resume; native and fallback ones are released, so the rethrow raises anew.
+ * frame is a stack slot of the landing pad's function, set by the compiler. */
+Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException,
+                                    void *frame) {
     ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
     bool embedded =
         !wrapper->nativeAllocated && wrapper != &fallbackExceptionWrapper;
     if (embedded)
-        atomic_store_explicit(&wrapper->cleanupFrame, __builtin_dwarf_cfa(),
+        atomic_store_explicit(&wrapper->cleanupFrame, frame,
                               memory_order_relaxed);
     return enterLandingPad(unwindException, !embedded);
 }
 
-/* Ends a cleanup landing pad: resumes the raise if this frame owns the
- * embedded wrapper, otherwise throws anew. The header may dangle: it is only
- * compared. An abandoned cleanup leaves the embedded wrapper in flight. */
+/* Ends a cleanup landing pad: resumes the raise if frame owns the embedded
+ * wrapper, otherwise throws anew. The header may dangle: it is only compared.
+ * An abandoned cleanup leaves the embedded wrapper in flight. */
 __attribute__((noreturn)) void
-scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException) {
+scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException,
+                    void *frame) {
     ExceptionWrapper *embedded = scalanative_Throwable_exceptionWrapper(obj);
-    void *frame = __builtin_dwarf_cfa();
     if (embedded == NULL || unwindException != &embedded->unwindException ||
         !atomic_compare_exchange_strong_explicit(
             &embedded->cleanupFrame, &frame, NULL, memory_order_relaxed,

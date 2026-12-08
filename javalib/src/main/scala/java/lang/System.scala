@@ -6,6 +6,7 @@ import java.util.WindowsHelperMethods
 import java.{util => ju}
 
 import scala.scalanative.ffi.time
+import scala.scalanative.javalib.io.Terminal
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.pwdOps._
 import scala.scalanative.posix.{pwd, unistd}
@@ -410,6 +411,7 @@ private[java] object SystemProperties {
     if (isWindows) {
       sysProps.setProperty("file.separator", "\\")
       sysProps.setProperty("path.separator", ";")
+      sysProps.setProperty("stdin.encoding", Terminal.windowsStdinEncoding())
       readWideString(GetTempPathW(_, _))
         .foreach(sysProps.setProperty("java.io.tmpdir", _))
     } else {
