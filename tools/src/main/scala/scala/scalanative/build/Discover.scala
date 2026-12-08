@@ -148,10 +148,18 @@ object Discover {
       targetTriple: String
   )
   private def clangInfo(implicit config: NativeConfig): ClangInfo =
-    cache("clang-info")(config => clangInfo(config.clang))
+    cache("clang-info") { config =>
+      clangInfo(config.clang, config.targetOptions)
+    }
 
-  private def clangInfo(clang: Path): ClangInfo = {
-    val versionCommand = Seq(clang.abs, "--version")
+  /* The target options make clang report, in its normalized form, the triple
+   * they select instead of its default one.
+   */
+  private def clangInfo(
+      clang: Path,
+      targetOptions: Seq[String] = Nil
+  ): ClangInfo = {
+    val versionCommand = (clang.abs +: targetOptions) :+ "--version"
     val cmdString = versionCommand.mkString(" ")
     val processLines = Process(versionCommand)
       .lineStream_!(silentLogger())
