@@ -7,8 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  # The test images are kept in GHCR, 4 images of 1.5 GB don't last in the Actions cache.
-  # Main publishes them, PRs pull them or build their own when they change ci-docker.
+  # Main publishes the test images to GHCR, they don't fit in the Actions cache
   publish-image:
     name: Publish test image
     if: github.ref == 'refs/heads/main'
@@ -41,7 +40,7 @@ jobs:
   #It can be extended to test against different OS and Arch settings
   test:
     name: Test cross-compilation
-    # Skipped outside of main, without a published image it is built locally
+    # Runs also when publishing was skipped or failed, the image is built locally then
     needs: publish-image
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
@@ -65,7 +64,6 @@ jobs:
           scala-version: ${{matrix.scala}}
           native-toolchain: false
       - *resolve-image
-      # Without it the image is built locally
       - name: Log in to GHCR
         continue-on-error: true
         env:

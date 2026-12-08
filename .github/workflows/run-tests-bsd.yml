@@ -21,8 +21,7 @@ jobs:
           release: "14.4"
           usesh: true
           mem: 12288
-          # The action can't restore without saving, each PR would store
-          # its own 1 GB copy of the VM image and evict main's caches
+          # Each PR would save its own 1 GB copy of the VM image
           disable-cache: true
           prepare: |
             set -eu
@@ -59,7 +58,6 @@ jobs:
           release: "10.1"
           usesh: true
           mem: 12288
-          # See FreeBSD
           disable-cache: true
           prepare: |
             set -eu

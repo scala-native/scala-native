@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Makes the test image available to the local Docker daemon: pulled from
-# REMOTE_IMAGE when it is published there, built otherwise, e.g. after a change
-# to ci-docker. With PUBLISH_IMAGE=true builds and pushes a missing REMOTE_IMAGE.
+# Pulls the test image from REMOTE_IMAGE or builds it when it is not published.
+# With PUBLISH_IMAGE=true builds and pushes a missing REMOTE_IMAGE instead.
 set -e
 set -x
 
@@ -39,7 +38,6 @@ if [ "${PUBLISH_IMAGE:-}" = "true" ]; then
     docker tag "$IMAGE_NAME" "$REMOTE_IMAGE"
     docker push "$REMOTE_IMAGE"
   fi
-# Reuse the image of a previous step or attempt
 elif ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
   if [ -n "${REMOTE_IMAGE:-}" ] && docker pull "$REMOTE_IMAGE"; then
     docker tag "$REMOTE_IMAGE" "$IMAGE_NAME"
