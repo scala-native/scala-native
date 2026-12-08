@@ -48,8 +48,6 @@ size_t scalanative_StackOverflowGuards_size() {
 /* The system reports reaching this guard as another overflow. Reached while
  * the first one is pending, the code running does not poll for it (e.g.
  * native code) and would run out of stack silently. */
-static SN_ThreadLocal void *lastResortGuard;
-
 static void armLastResortGuard(void *sp) {
     size_t page = resolvePageSize();
     // The lowest committed page of the running stack.
@@ -58,15 +56,15 @@ static void armLastResortGuard(void *sp) {
     DWORD previous;
     if (guard + page < (char *)sp &&
         VirtualProtect(guard, page, PAGE_READWRITE | PAGE_GUARD, &previous))
-        lastResortGuard = guard;
+        currentThreadInfo.lastResortGuard = guard;
 }
 
 static void disarmLastResortGuard() {
+    void *guard = currentThreadInfo.lastResortGuard;
     DWORD previous;
-    if (lastResortGuard != NULL) {
-        VirtualProtect(lastResortGuard, resolvePageSize(), PAGE_READWRITE,
-                       &previous);
-        lastResortGuard = NULL;
+    if (guard != NULL) {
+        VirtualProtect(guard, resolvePageSize(), PAGE_READWRITE, &previous);
+        currentThreadInfo.lastResortGuard = NULL;
     }
 }
 
@@ -89,9 +87,9 @@ static LONG WINAPI stackOverflowHandler(PEXCEPTION_POINTERS ex) {
             " thread, in code not checking for it (e.g. native code)\n");
         TerminateProcess(GetCurrentProcess(), EXCEPTION_STACK_OVERFLOW);
     }
-    if (lastResortGuard != NULL) {
+    if (currentThreadInfo.lastResortGuard != NULL) {
         // The error is being thrown: let it use the room left.
-        lastResortGuard = NULL;
+        currentThreadInfo.lastResortGuard = NULL;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     /* Do not throw from VEH: C++ unwind from this context skips
