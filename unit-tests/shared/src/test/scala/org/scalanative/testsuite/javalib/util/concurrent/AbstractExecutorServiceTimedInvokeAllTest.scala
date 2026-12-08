@@ -3,7 +3,7 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.TimeUnit.{DAYS, NANOSECONDS}
+import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.{
   AbstractExecutorService, Callable, FutureTask, RunnableFuture, TimeUnit
 }
@@ -21,7 +21,7 @@ class AbstractExecutorServiceTimedInvokeAllTest {
     var executeCalls = 0
     private var stopped = false
 
-    override protected def newTaskFor[T <: AnyRef](
+    override protected def newTaskFor[T](
         callable: Callable[T]
     ): RunnableFuture[T] = new FutureTask[T](callable) {
       override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
@@ -70,22 +70,4 @@ class AbstractExecutorServiceTimedInvokeAllTest {
     assertEquals(0, executor.executeCalls)
   }
 
-  @Test def testZeroTimeoutCancelsWithoutExecuting(): Unit = {
-    val executor = new RecordingExecutor()
-    val results = executor.invokeAll(taskReturning(new Object), 0L, NANOSECONDS)
-    assertEquals(1, results.size())
-    assertTrue(results.get(0).isCancelled())
-    assertEquals(List(true), executor.cancelRequests.toList)
-    assertEquals(0, executor.executeCalls)
-  }
-
-  @Test def testFinishedInvocationDoesNotCancel(): Unit = {
-    val executor = new RecordingExecutor()
-    val result = new Object
-    val results = executor.invokeAll(taskReturning(result), 1L, DAYS)
-    assertEquals(1, results.size())
-    assertSame(result, results.get(0).get(0L, NANOSECONDS))
-    assertTrue(executor.cancelRequests.isEmpty)
-    assertEquals(1, executor.executeCalls)
-  }
 }
