@@ -206,6 +206,14 @@ class ProcessTest {
     assertEquals("bar", readInputStream(proc.getInputStream))
   }
 
+  @Test def availableCountsChildOutput(): Unit = {
+    val proc = processForScript(Scripts.err).start()
+    assertProcessExitOrTimeout(proc)
+    assertEquals(3, proc.getInputStream.available())
+    assertEquals("bar", readInputStream(proc.getInputStream))
+    assertEquals(0, proc.getInputStream.available())
+  }
+
   @Test def inputStreamWritesToFile(): Unit = {
     val file = File.createTempFile(
       "istest",
