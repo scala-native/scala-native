@@ -15,7 +15,7 @@ package org.scalanative.testsuite.javalib.util
 
 import java.util.{
   Arrays, Collection, Comparator, Iterator, NoSuchElementException,
-  PriorityQueue, Queue
+  PriorityQueue, Queue, Spliterator
 }
 
 import scala.reflect.ClassTag
@@ -34,7 +34,7 @@ class PriorityQueueTest extends JSR166Test with CollectionTest {
   import PriorityQueueTest._
 
   // The test* methods are ported from the public-domain JSR166 TCK
-  // PriorityQueueTest. The non-test* methods are existing Scala.js coverage.
+  // PriorityQueueTest. Other tests originated in Scala.js unless noted.
   def factory: PriorityQueueFactory = new PriorityQueueFactory
 
   @Test def addAndRemoveInt(): Unit = {
@@ -504,6 +504,35 @@ class PriorityQueueTest extends JSR166Test with CollectionTest {
 
   @Test def testEmptyIterator(): Unit = {
     assertIteratorExhausted(new PriorityQueue[Item]().iterator())
+  }
+
+  // The Java PriorityQueue.spliterator contract (JSR166 CVS r1.134)
+  // reports NONNULL independently of the queue's ordering.
+  @Test def spliteratorReportsNonNull(): Unit = {
+    val queues = List(
+      new PriorityQueue[Item](),
+      new PriorityQueue[Item](new MyReverseComparator())
+    )
+    val characteristics =
+      Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.NONNULL
+    queues.foreach { q =>
+      mustOffer(q, 2)
+      mustOffer(q, 0)
+      mustOffer(q, 3)
+      mustOffer(q, 1)
+      val spliterator = q.spliterator()
+      assertTrue(spliterator.hasCharacteristics(characteristics))
+      assertFalse(spliterator.hasCharacteristics(Spliterator.ORDERED))
+      val split = spliterator.trySplit()
+      assertNotNull(split)
+      assertTrue(split.hasCharacteristics(characteristics))
+      var items = List.empty[Int]
+      val record: java.util.function.Consumer[Item] =
+        item => items = item.intValue() :: items
+      split.forEachRemaining(record)
+      spliterator.forEachRemaining(record)
+      assertEquals(List(0, 1, 2, 3), items.sorted)
+    }
   }
 
   @Test def testIteratorRemove(): Unit = {
