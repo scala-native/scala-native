@@ -17,7 +17,8 @@
 package org.scalanative.testsuite.javalib.util
 
 import java.util.{
-  Arrays, Collection, HashSet, LinkedList, List, NoSuchElementException, Vector
+  Arrays, Collection, HashSet, LinkedList, List, NoSuchElementException,
+  RandomAccess, Vector
 }
 
 import org.junit.Assert._
@@ -1557,19 +1558,51 @@ class VectorTest {
   /** @tests
    *    java.Vector#subList(int, int)
    */
-  @Ignore("SynchronizedRandomAccessList not implemented")
   @Test def test_subListII(): Unit = {
-    // Test for method java.List java.Vector.subList(int, int)
-    val sl = tVector.subList(10, 25)
-    assertEquals("Returned sublist of incorrect size", 15, sl.size)
-    for (i <- 10 until 25) {
-      assertTrue("Returned incorrect sublist", sl.contains(tVector.get(i)))
+    val subList = tVector.subList(10, 25)
+    val nested = subList.subList(2, 5)
+
+    def checkView(view: List[AnyRef], from: Int, to: Int): Unit = {
+      assertTrue(
+        "sublist should preserve random access",
+        view.isInstanceOf[RandomAccess]
+      )
+      assertEquals(to - from, view.size())
+      for (index <- from until to)
+        assertEquals(s"Test $index", view.get(index - from))
     }
-    assertEquals(
-      "Not synchronized random access",
-      "java.util.Collections$SynchronizedRandomAccessList",
-      sl.getClass.getName
-    )
+
+    checkView(subList, 10, 25)
+    checkView(nested, 12, 15)
+    val replacement = new Object()
+    assertEquals("Test 12", nested.set(0, replacement))
+    assertSame(replacement, tVector.get(12))
+    assertSame(replacement, subList.get(2))
+  }
+
+  @Test def testSubListForEachHoldsVectorMonitor(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val subList = tVector.subList(10, 25)
+    val nested = subList.subList(2, 5)
+
+    def checkTraversal(view: List[AnyRef], from: Int, to: Int): Unit = {
+      assertFalse(Thread.holdsLock(tVector))
+      var index = from
+      // The traversal should hold the root monitor, not just lock each get.
+      view.forEach { value =>
+        assertTrue(
+          "traversal should hold the Vector monitor",
+          Thread.holdsLock(tVector)
+        )
+        assertEquals(s"Test $index", value)
+        index += 1
+      }
+      assertEquals(to, index)
+      assertFalse(Thread.holdsLock(tVector))
+    }
+
+    checkTraversal(subList, 10, 25)
+    checkTraversal(nested, 12, 15)
   }
 
   /** @tests
