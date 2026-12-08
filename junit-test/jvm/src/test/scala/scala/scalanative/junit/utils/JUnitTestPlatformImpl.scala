@@ -13,6 +13,8 @@ import scala.concurrent.Future
 
 object JUnitTestPlatformImpl {
 
+  def isJVM: Boolean = true
+
   def getClassLoader: ClassLoader = getClass.getClassLoader
 
   @tailrec

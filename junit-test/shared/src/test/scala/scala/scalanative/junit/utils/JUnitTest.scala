@@ -65,7 +65,14 @@ abstract class JUnitTest {
           None
         } else {
           val lines = JUnitTestPlatformImpl.readLines(file)
-          val want = lines.map(Output.deserialize)
+          // The external JVM runner can emit an extra success after a skip.
+          // Keep that behavior in JVM expectations, not in Native expectations.
+          val want = lines.iterator.flatMap { line =>
+            if (!line.startsWith("jvm:")) Some(Output.deserialize(line))
+            else if (JUnitTestPlatformImpl.isJVM)
+              Some(Output.deserialize(line.stripPrefix("jvm:")))
+            else None
+          }.toList
 
           if (want != out)
             Some(
