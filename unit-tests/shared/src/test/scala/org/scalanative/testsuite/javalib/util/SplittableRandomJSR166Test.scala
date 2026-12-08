@@ -9,6 +9,7 @@ package org.scalanative.testsuite.javalib.util
 
 import java.lang.{Double => JDouble}
 import java.util.SplittableRandom
+import java.util.concurrent.atomic.LongAdder
 
 import org.junit.Assert.{assertEquals, assertTrue}
 import org.junit.Test
@@ -288,5 +289,32 @@ class SplittableRandomJSR166Test {
     assertThrows(iae, r.longs(10L, 1L, -2L))
     assertThrows(iae, r.doubles(0.0, 0.0))
     assertThrows(iae, r.doubles(10L, 0.5, 0.4))
+  }
+
+  /** An unsized stream of ints can traverse 100 values sequentially. */
+  @Test def testUnsizedIntsCountSeq(): Unit = {
+    val counter = new LongAdder()
+    val r = new SplittableRandom()
+    val size = 100L
+    r.ints().limit(size).forEach(_ => counter.increment())
+    assertEquals(size, counter.sum())
+  }
+
+  /** An unsized stream of longs can traverse 100 values sequentially. */
+  @Test def testUnsizedLongsCountSeq(): Unit = {
+    val counter = new LongAdder()
+    val r = new SplittableRandom()
+    val size = 100L
+    r.longs().limit(size).forEach(_ => counter.increment())
+    assertEquals(size, counter.sum())
+  }
+
+  /** An unsized stream of doubles can traverse 100 values sequentially. */
+  @Test def testUnsizedDoublesCountSeq(): Unit = {
+    val counter = new LongAdder()
+    val r = new SplittableRandom()
+    val size = 100L
+    r.doubles().limit(size).forEach(_ => counter.increment())
+    assertEquals(size, counter.sum())
   }
 }
