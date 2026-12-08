@@ -120,8 +120,9 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   /** Whether a thread is inside [[poll]], for tests. */
   private[io] def isPolling: Boolean = polling.get()
 
-  /** A descriptor that polls readable while this queue has events to report or
-   *  a wakeup pending, so a waiter can park on its readiness (for example on an
+  /** A descriptor that polls readable (on Windows, an event that is set) while
+   *  this queue has events to report or a wakeup pending, so a waiter can park
+   *  on its readiness (for example on an
    *  [[scala.scalanative.runtime.IOPoller]]) and then call [[poll]] with a zero
    *  timeout. `-1` when the backend has none (`poll(2)`). Valid until
    *  [[close]].

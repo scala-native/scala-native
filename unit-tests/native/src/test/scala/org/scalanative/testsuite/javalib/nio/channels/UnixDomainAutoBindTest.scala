@@ -5,10 +5,7 @@ import java.nio.channels.ServerSocketChannel
 import java.nio.file.{Files, Path}
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.Test
-
-import scala.scalanative.meta.LinktimeInfo.isWindows
 
 /* U3: ServerSocketChannel.bind(null) for UNIX picks its directory from
  * jdk.net.unixdomain.tmpdir, then java.io.tmpdir. Native-only: a JVM may read
@@ -37,7 +34,6 @@ class UnixDomainAutoBindTest {
   }
 
   @Test def usesUnixDomainTmpdirProperty(): Unit = {
-    assumeFalse("no UNIX channels on Windows yet", isWindows)
     val dir = Files.createTempDirectory("sn-uds-prop")
     try {
       val path = withProperty(Prop, dir.toString)(autoBound())
@@ -48,7 +44,6 @@ class UnixDomainAutoBindTest {
   }
 
   @Test def fallsBackToJavaIoTmpdir(): Unit = {
-    assumeFalse("no UNIX channels on Windows yet", isWindows)
     val dir = Files.createTempDirectory("sn-uds-io")
     try {
       val path = withProperty(Prop, null) {

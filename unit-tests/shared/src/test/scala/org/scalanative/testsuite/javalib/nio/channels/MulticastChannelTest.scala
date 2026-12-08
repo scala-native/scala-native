@@ -23,9 +23,15 @@ class MulticastChannelTest {
   /** An up, multicast-capable interface with an IPv4 address, preferring
    *  loopback (where the host allows multicast on it); `null` if none.
    */
+  // Scala Native on Windows cannot list interfaces (null).
+  private def allInterfaces(): java.util.ArrayList[NetworkInterface] =
+    Option(NetworkInterface.getNetworkInterfaces())
+      .fold(new java.util.ArrayList[NetworkInterface]())(
+        java.util.Collections.list(_)
+      )
+
   private lazy val iface: NetworkInterface = {
-    val all =
-      java.util.Collections.list(NetworkInterface.getNetworkInterfaces())
+    val all = allInterfaces()
     def ok(ni: NetworkInterface) =
       try
         ni.isUp() && ni.supportsMulticast() && !ni.isPointToPoint() &&
@@ -317,8 +323,7 @@ class MulticastChannelTest {
    *  loopback; `null` if none.
    */
   private lazy val iface6: NetworkInterface = {
-    val all =
-      java.util.Collections.list(NetworkInterface.getNetworkInterfaces())
+    val all = allInterfaces()
     def ok(ni: NetworkInterface) =
       try
         ni.isUp() && ni.supportsMulticast() && !ni.isPointToPoint() &&

@@ -41,7 +41,13 @@ private[scalanative] object WinIocp {
 
   @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
   @name("scalanative_win_afd_poll")
-  def poll(afd: Long, op: CVoidPtr, base: Long, events: CInt): CInt = extern
+  def poll(
+      afd: Long,
+      op: CVoidPtr,
+      base: Long,
+      events: CInt,
+      event: Long
+  ): CInt = extern
 
   @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
   @name("scalanative_win_afd_cancel")
@@ -82,6 +88,36 @@ private[scalanative] object WinIocp {
   @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
   @name("scalanative_win_iocp_post")
   def post(port: Long, key: Long): CInt = extern
+
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
+  @name("scalanative_win_event_create")
+  def createEvent(event: Ptr[Long]): CInt = extern
+
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
+  @name("scalanative_win_event_set")
+  def setEvent(event: Long): Unit = extern
+
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
+  @name("scalanative_win_event_reset")
+  def resetEvent(event: Long): Unit = extern
+
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
+  @name("scalanative_win_wait_packet_create")
+  def createWaitPacket(packet: Ptr[Long]): CInt = extern
+
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
+  @name("scalanative_win_wait_packet_associate")
+  def associateWaitPacket(
+      packet: Long,
+      port: Long,
+      target: Long,
+      key: Long,
+      context: Long
+  ): CInt = extern
+
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
+  @name("scalanative_win_wait_packet_cancel")
+  def cancelWaitPacket(packet: Long): CInt = extern
 
   @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
   @name("scalanative_win_handle_close")

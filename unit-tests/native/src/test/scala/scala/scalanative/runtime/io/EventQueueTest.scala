@@ -433,11 +433,47 @@ abstract class EventQueueSuite {
     assertEquals(List(3L), await(got).map(_._1))
   }
 
+  @Test def completionPortWatchesWaitableObjects(): Unit =
+    if (LinktimeInfo.isWindows) watchWaitableObject()
+
+  private def watchWaitableObject(): Unit = {
+    assumeTrue(backend == Backend.Iocp)
+    import scala.scalanative.windows.SynchApi._
+    val ev = CreateEventW(null, true, false, null)
+    val h = ev.toLong
+    try {
+      assertThrows(
+        "not added",
+        classOf[java.io.IOException],
+        queue.register(h, Read, OneShot, 5L)
+      )
+      IocpQueue.addWaitable(h)
+      queue.register(h, Read, OneShot, 5L)
+      assertEquals(Nil, pollAll(0L))
+      SetEvent(ev)
+      assertEquals(List(5L), pollAll(millis(Bound)).map(_._1))
+      assertEquals("one-shot", Nil, pollAll(0L))
+      queue.modify(h, Read, LevelTriggered, 6L)
+      assertEquals(List(6L), pollAll(millis(Bound)).map(_._1))
+      assertEquals(List(6L), pollAll(millis(Bound)).map(_._1))
+      ResetEvent(ev)
+      assertEquals(Nil, pollAll(millis(50)))
+      queue.unregister(h)
+      SetEvent(ev)
+      assertEquals(Nil, pollAll(millis(50)))
+    } finally {
+      IocpQueue.removeWaitable(h)
+      scala.scalanative.windows.HandleApi.CloseHandle(ev)
+    }
+  }
+
   @Test def readinessHandleFollowsPendingEvents(): Unit = {
     val h = queue.readinessHandle
-    // Neither poll(2) nor a completion port is a pollable handle.
-    if (backend == Backend.Poll || backend == Backend.Iocp)
-      assertEquals(-1, h)
+    // poll(2) has no handle; a completion port's is an event.
+    def hasPendingInput(h: Int): Boolean =
+      if (backend == Backend.Iocp) isSignaled(h)
+      else IOTestUtils.hasPendingInput(h)
+    if (backend == Backend.Poll) assertEquals(-1, h)
     else {
       assertTrue(h >= 0)
       val (r, w) = newPipe()

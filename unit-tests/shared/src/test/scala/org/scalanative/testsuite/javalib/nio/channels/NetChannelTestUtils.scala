@@ -23,7 +23,7 @@ object NetChannelTestUtils {
 
   /** Channel kinds the Windows backend does not have yet. */
   private val pendingOnWindows =
-    Set("selector", "pipe", "datagram", "unix", "async")
+    Set("async")
 
   def assumeChannelsSupported(kind: String = "socket"): Unit =
     assumeFalse(

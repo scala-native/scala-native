@@ -12,8 +12,10 @@
 
 /* Readiness of sockets through an IO completion port: each poll is one
  * IOCTL_AFD_POLL request on a handle to the AFD driver, which completes on the
- * port once the socket has one of the requested events. Wakeups are completion
- * packets posted to the port.
+ * port once the socket has one of the requested events, and also sets an
+ * event. Wakeups are completion packets posted to the port. Other waitable
+ * objects are watched with wait completion packets, which are queued to the
+ * port once the object is signaled.
  */
 
 #ifndef STATUS_PENDING
@@ -69,10 +71,18 @@ typedef NTSTATUS(NTAPI *sn_NtDeviceIoControlFile)(HANDLE, HANDLE,
                                                   PIO_STATUS_BLOCK, ULONG,
                                                   PVOID, ULONG, PVOID, ULONG);
 typedef ULONG(NTAPI *sn_RtlNtStatusToDosError)(NTSTATUS);
+typedef NTSTATUS(NTAPI *sn_NtCreateWaitCompletionPacket)(PHANDLE, ACCESS_MASK,
+                                                         PVOID);
+typedef NTSTATUS(NTAPI *sn_NtAssociateWaitCompletionPacket)(
+    HANDLE, HANDLE, HANDLE, PVOID, PVOID, NTSTATUS, ULONG_PTR, PBOOLEAN);
+typedef NTSTATUS(NTAPI *sn_NtCancelWaitCompletionPacket)(HANDLE, BOOLEAN);
 
 static sn_NtCreateFile snNtCreateFile;
 static sn_NtDeviceIoControlFile snNtDeviceIoControlFile;
 static sn_RtlNtStatusToDosError snRtlNtStatusToDosError;
+static sn_NtCreateWaitCompletionPacket snNtCreateWaitCompletionPacket;
+static sn_NtAssociateWaitCompletionPacket snNtAssociateWaitCompletionPacket;
+static sn_NtCancelWaitCompletionPacket snNtCancelWaitCompletionPacket;
 
 static int sn_load_ntdll(void) {
     if (snRtlNtStatusToDosError != NULL)
@@ -85,8 +95,19 @@ static int sn_load_ntdll(void) {
         ntdll, "NtDeviceIoControlFile");
     sn_RtlNtStatusToDosError toDos = (sn_RtlNtStatusToDosError)GetProcAddress(
         ntdll, "RtlNtStatusToDosError");
+    snNtCreateWaitCompletionPacket =
+        (sn_NtCreateWaitCompletionPacket)GetProcAddress(
+            ntdll, "NtCreateWaitCompletionPacket");
+    snNtAssociateWaitCompletionPacket =
+        (sn_NtAssociateWaitCompletionPacket)GetProcAddress(
+            ntdll, "NtAssociateWaitCompletionPacket");
+    snNtCancelWaitCompletionPacket =
+        (sn_NtCancelWaitCompletionPacket)GetProcAddress(
+            ntdll, "NtCancelWaitCompletionPacket");
     if (snNtCreateFile == NULL || snNtDeviceIoControlFile == NULL ||
-        toDos == NULL)
+        snNtCreateWaitCompletionPacket == NULL ||
+        snNtAssociateWaitCompletionPacket == NULL ||
+        snNtCancelWaitCompletionPacket == NULL || toDos == NULL)
         return 0;
     snRtlNtStatusToDosError = toDos;
     return 1;
@@ -187,8 +208,11 @@ int scalanative_win_afd_op_events(void *op) {
     return (int)o->info.Handles[0].Events;
 }
 
-/* Starts a poll; on success its completion is queued to the port later. */
-int scalanative_win_afd_poll(int64_t afd, void *op, int64_t base, int events) {
+/* Starts a poll; on success its completion is queued to the port later and
+ * sets `event`.
+ */
+int scalanative_win_afd_poll(int64_t afd, void *op, int64_t base, int events,
+                             int64_t event) {
     sn_afd_op *o = (sn_afd_op *)op;
     o->iosb.Status = STATUS_PENDING;
     o->iosb.Information = 0;
@@ -198,9 +222,10 @@ int scalanative_win_afd_poll(int64_t afd, void *op, int64_t base, int events) {
     o->info.Handles[0].Handle = (HANDLE)(intptr_t)base;
     o->info.Handles[0].Status = 0;
     o->info.Handles[0].Events = (ULONG)events;
-    NTSTATUS st = snNtDeviceIoControlFile(
-        (HANDLE)(intptr_t)afd, NULL, NULL, o, &o->iosb, SN_IOCTL_AFD_POLL,
-        &o->info, sizeof(o->info), &o->info, sizeof(o->info));
+    NTSTATUS st =
+        snNtDeviceIoControlFile((HANDLE)(intptr_t)afd, (HANDLE)(intptr_t)event,
+                                NULL, o, &o->iosb, SN_IOCTL_AFD_POLL, &o->info,
+                                sizeof(o->info), &o->info, sizeof(o->info));
     if (st == STATUS_PENDING || st >= 0)
         return 0;
     return (int)snRtlNtStatusToDosError(st);
@@ -252,6 +277,59 @@ int scalanative_win_iocp_post(int64_t port, int64_t key) {
                                       NULL)
                ? 0
                : (int)GetLastError();
+}
+
+/* A manual-reset event, initially not set. */
+int scalanative_win_event_create(int64_t *event) {
+    HANDLE h = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (h == NULL)
+        return (int)GetLastError();
+    *event = (int64_t)(intptr_t)h;
+    return 0;
+}
+
+void scalanative_win_event_set(int64_t event) {
+    SetEvent((HANDLE)(intptr_t)event);
+}
+
+void scalanative_win_event_reset(int64_t event) {
+    ResetEvent((HANDLE)(intptr_t)event);
+}
+
+int scalanative_win_wait_packet_create(int64_t *packet) {
+    if (!sn_load_ntdll())
+        return ERROR_PROC_NOT_FOUND;
+    HANDLE h = NULL;
+    NTSTATUS st = snNtCreateWaitCompletionPacket(&h, GENERIC_ALL, NULL);
+    if (st != 0)
+        return (int)snRtlNtStatusToDosError(st);
+    *packet = (int64_t)(intptr_t)h;
+    return 0;
+}
+
+/* Queues a packet with `key` and `context` to the port once `target` is
+ * signaled (at once if it already is).
+ */
+int scalanative_win_wait_packet_associate(int64_t packet, int64_t port,
+                                          int64_t target, int64_t key,
+                                          int64_t context) {
+    NTSTATUS st = snNtAssociateWaitCompletionPacket(
+        (HANDLE)(intptr_t)packet, (HANDLE)(intptr_t)port,
+        (HANDLE)(intptr_t)target, (PVOID)(intptr_t)key,
+        (PVOID)(intptr_t)context, 0, 0, NULL);
+    return st == 0 ? 0 : (int)snRtlNtStatusToDosError(st);
+}
+
+/* Cancels an association: 0 if no packet will be dequeued for it (one already
+ * queued is removed), 1 if it was dequeued already, 2 if it may still be and
+ * the packet cannot be reused.
+ */
+int scalanative_win_wait_packet_cancel(int64_t packet) {
+    NTSTATUS st =
+        snNtCancelWaitCompletionPacket((HANDLE)(intptr_t)packet, TRUE);
+    if (st == 0)
+        return 0;
+    return st == STATUS_CANCELLED ? 1 : 2;
 }
 
 void scalanative_win_handle_close(int64_t handle) {
