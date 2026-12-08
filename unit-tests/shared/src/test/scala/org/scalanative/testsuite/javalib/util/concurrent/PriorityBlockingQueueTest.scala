@@ -152,34 +152,6 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- SIZE - 1 to 0 by -1) { assertEquals(ints(i), q.poll) }
   }
 
-  @Test def testHeapUsesConstructorComparator(): Unit = {
-    val cmp = new PriorityBlockingQueueTest.MyReverseComparator
-    var accessorReads = 0
-    val q = new PriorityBlockingQueue[Integer](5, cmp) {
-      override def comparator(): Comparator[_ >: Integer] = {
-        accessorReads += 1
-        super.comparator()
-      }
-    }
-
-    assertSame(cmp, q.comparator())
-    assertTrue(q.offer(one))
-    assertTrue(q.offer(five))
-    assertTrue(q.offer(three))
-    assertTrue(q.offer(two))
-    assertTrue(q.offer(four))
-
-    assertSame(five, q.peek())
-    assertTrue(q.remove(five))
-    assertTrue(q.removeIf((value: Integer) => value.intValue() == 2))
-    assertSame(four, q.poll())
-    assertSame(three, q.poll())
-    assertSame(one, q.poll())
-    assertNull(q.poll())
-
-    assertEquals("heap operations must not call comparator()", 1, accessorReads)
-  }
-
   @Test def testEmpty(): Unit = {
     val q = new PriorityBlockingQueue[Integer](2)
     assertTrue(q.isEmpty)

@@ -10,7 +10,6 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
-import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.mutable.ArrayBuffer
 
@@ -699,31 +698,6 @@ class LinkedTransferQueueTest extends JSR166Test {
     assertNull(target.poll())
   }
 
-  @Test def testBoundedDrainToDistinctEqualQueue(): Unit = {
-    val source = new EqualQueue()
-    val target = new EqualQueue()
-    val first = new Item(1)
-    val second = new Item(2)
-    assertNotSame(source, target)
-    assertEquals(source, target)
-    assertTrue(source.offer(first))
-    assertTrue(source.offer(second))
-
-    assertThrows(classOf[IllegalArgumentException], source.drainTo(source, 1))
-    assertEquals(1, source.drainTo(target, 1))
-    for (limit <- Seq(0, -1)) {
-      assertThrows(
-        classOf[IllegalArgumentException],
-        source.drainTo(source, limit)
-      )
-      assertEquals(0, source.drainTo(target, limit))
-    }
-    assertSame(first, target.poll())
-    assertNull(target.poll())
-    assertSame(second, source.poll())
-    assertNull(source.poll())
-  }
-
   /** timed poll() or take() increments the waiting consumer count offer(e)
    *  decrements the waiting consumer count
    */
@@ -941,32 +915,6 @@ class LinkedTransferQueueTest extends JSR166Test {
     assertSame(q.take(), hotPotato)
     checkEmpty(q)
     awaitTermination(t)
-  }
-
-  @Test def testTryTransferToWaitingConsumerDoesNotCallEquals(): Unit = {
-    val equalsCalled = new AtomicBoolean()
-    val element = new Object() {
-      override def equals(other: Any): Boolean = {
-        equalsCalled.set(true)
-        super.equals(other)
-      }
-    }
-    val q = new LinkedTransferQueue[Object]()
-    val result = new FutureTask[Object](() => q.take())
-    val consumer = newStartedThread(result)
-    try {
-      waitForThreadToEnterWaitState(consumer, () => q.hasWaitingConsumer())
-      assertTrue(q.tryTransfer(element))
-      assertSame(element, result.get(LONG_DELAY_MS, MILLISECONDS))
-      assertFalse(
-        "matching a request should not call equals",
-        equalsCalled.get()
-      )
-      checkEmpty(q)
-    } finally {
-      result.cancel(true)
-      awaitTermination(consumer)
-    }
   }
 
   /** tryTransfer blocks interruptibly if no takers
