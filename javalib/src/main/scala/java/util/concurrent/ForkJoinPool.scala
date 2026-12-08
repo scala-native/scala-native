@@ -1071,7 +1071,6 @@ class ForkJoinPool private (
       ueh = handler,
       saturate = saturate,
       keepAlive = {
-        // Validate before converting the time unit or allocating pool state.
         val p = parallelism
         if (p <= 0 || p > MAX_CAP || p > maximumPoolSize || keepAliveTime <= 0L)
           throw new IllegalArgumentException
@@ -1084,7 +1083,6 @@ class ForkJoinPool private (
       },
       bounds = {
         val p = parallelism
-        // Clip the spare count, not the maximum: parallelism can change.
         val maxSpares = (maximumPoolSize - p).min(MAX_CAP)
         val minAvail = minimumRunnable.max(0).min(MAX_CAP)
         val corep = corePoolSize.max(p).min(MAX_CAP)
