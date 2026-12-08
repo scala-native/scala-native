@@ -882,7 +882,7 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
   /** whenComplete action executes on cancelled source, propagating CancellationException.
    */
   @Test def testWhenComplete_sourceCancelled(): Unit = {
-    for (m <- ExecutionMode.values) {
+    def checkCancellation(m: ExecutionMode): Unit = {
       for (mayInterruptIfRunning <- Array[Boolean](true, false)) {
         for (createIncomplete <- Array[Boolean](true, false)) {
           val ran = new AtomicInteger(0)
@@ -892,10 +892,11 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
             f,
             (result: Item, t: Throwable) => {
               m.checkExecutionMode()
+              if (m eq ExecutionMode.SYNC)
+                threadAssertNull(ForkJoinTask.getPool())
               assertNull(result)
               assertTrue(t.isInstanceOf[CancellationException])
               ran.getAndIncrement()
-
             }
           )
           if (createIncomplete) assertTrue(f.cancel(mayInterruptIfRunning))
@@ -903,6 +904,18 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
           checkCancelled(f)
           assertEquals(1, ran.get())
         }
+      }
+    }
+
+    for (m <- ExecutionMode.values) {
+      if (m eq ExecutionMode.SYNC) {
+        // Native's test runner can already be on a ForkJoinPool worker.
+        // Run this synchronous case outside any pool, as in the original test.
+        awaitTermination(newStartedThread(new CheckedRunnable {
+          def realRun(): Unit = checkCancellation(m)
+        }))
+      } else {
+        checkCancellation(m)
       }
     }
   }
