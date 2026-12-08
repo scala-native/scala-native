@@ -447,13 +447,12 @@ class Vector[E <: AnyRef](
 
   override def size(): Int = synchronized(elementCount)
 
-  // TODO: SynchronizedList, SynchronizedRandomAccessList
-  // override def subList(start: Int, end: Int): List[E] = synchronized {
-  //   new Collections.SynchronizedRandomAccessList[E](
-  //     super.subList(start, end),
-  //     this
-  //   )
-  //  }
+  override def subList(fromIndex: Int, toIndex: Int): List[E] = synchronized {
+    Collections.synchronizedListWithMutex(
+      super.subList(fromIndex, toIndex),
+      this
+    )
+  }
 
   override def iterator(): Iterator[E] = new Itr(0)
 
