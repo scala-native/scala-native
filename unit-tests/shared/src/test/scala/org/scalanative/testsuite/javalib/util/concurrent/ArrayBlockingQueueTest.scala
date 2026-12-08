@@ -1003,3 +1003,61 @@ class ArrayBlockingQueueTest extends JSR166Test {
     }
   }
 }
+
+/** The JSR-166 CVS r1.100 Item fixture, separate from the Integer identity
+ *  checks in ArrayBlockingQueueTest.
+ */
+class ArrayBlockingQueueItemArrayTckTest {
+  private def checkToArray(
+      q: ArrayBlockingQueue[Item],
+      size: Int,
+      firstValue: Int
+  ): Unit = {
+    val a1 = q.toArray()
+    mustEqual(size, a1.length)
+    val a2 = q.toArray(new Array[Item](0))
+    mustEqual(size, a2.length)
+    val a3 = q.toArray(new Array[Item](Math.max(0, size - 1)))
+    mustEqual(size, a3.length)
+    val a4 = new Array[Item](size)
+    assertSame(a4, q.toArray(a4))
+    val a5 = Array.fill(size + 1)(fortytwo)
+    assertSame(a5, q.toArray(a5))
+    val a6 = Array.fill(size + 2)(fortytwo)
+    assertSame(a6, q.toArray(a6))
+    val arrays = Seq[Array[_ <: AnyRef]](a1, a2, a3, a4, a5, a6)
+    for (a <- arrays) {
+      if (a.length > size) assertNull(a(size))
+      if (a.length > size + 1) mustEqual(fortytwo, a(size + 1))
+    }
+    val it = q.iterator()
+    for (i <- 0 until size) {
+      val expected = firstValue + i
+      mustEqual(expected, it.next())
+      for (a <- arrays) mustEqual(expected, a(i))
+    }
+  }
+
+  @Test def testToArray(): Unit = {
+    val rnd = ThreadLocalRandom.current()
+    val size = rnd.nextInt(6)
+    val capacity = Math.max(1, size + rnd.nextInt(size + 1))
+    val q = new ArrayBlockingQueue[Item](capacity)
+    for (i <- 0 until size) {
+      checkToArray(q, i, 0)
+      mustAdd(q, i)
+    }
+
+    // Provoke wraparound.
+    val added = size * 2
+    for (i <- 0 until added) {
+      checkToArray(q, size, i)
+      mustEqual(i, q.poll())
+      val _ = q.add(new Item(size + i))
+    }
+    for (i <- 0 until size) {
+      checkToArray(q, size - i, added + i)
+      mustEqual(added + i, q.poll())
+    }
+  }
+}
