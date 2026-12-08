@@ -100,4 +100,56 @@ class TreeMapJSR166Test {
     }
     mustEqual(5, count)
   }
+
+  /** keySet.toArray contains all keys. */
+  @Test def testKeySetToArray(): Unit = {
+    val map = map5()
+    val keys = map.keySet()
+    val array = keys.toArray()
+    assertTrue(keys.containsAll(java.util.Arrays.asList(array: _*)))
+    mustEqual(5, array.length)
+    array(0) = itemFor(-10)
+    assertFalse(keys.containsAll(java.util.Arrays.asList(array: _*)))
+  }
+
+  /** descendingKeySet.toArray contains all keys. */
+  @Test def testDescendingKeySetToArray(): Unit = {
+    val map = map5()
+    val keys = map.descendingKeySet()
+    val array = keys.toArray()
+    mustEqual(5, array.length)
+    assertTrue(keys.containsAll(java.util.Arrays.asList(array: _*)))
+    array(0) = itemFor(-10)
+    assertFalse(keys.containsAll(java.util.Arrays.asList(array: _*)))
+  }
+
+  /** entrySet.toArray contains all entries. */
+  @Test def testEntrySetToArray(): Unit = {
+    val map = map5()
+    val entries = map.entrySet()
+    val array = entries.toArray()
+    mustEqual(5, array.length)
+    var i = 0
+    while (i < 5) {
+      val entry = array(i).asInstanceOf[java.util.Map.Entry[Item, String]]
+      assertTrue(map.containsKey(entry.getKey()))
+      assertTrue(map.containsValue(entry.getValue()))
+      i += 1
+    }
+  }
+
+  /** The descending entry set's toArray contains all entries. */
+  @Test def testDescendingEntrySetToArray(): Unit = {
+    val map = map5()
+    val entries = map.descendingMap().entrySet()
+    val array = entries.toArray()
+    mustEqual(5, array.length)
+    var i = 0
+    while (i < 5) {
+      val entry = array(i).asInstanceOf[java.util.Map.Entry[Item, String]]
+      assertTrue(map.containsKey(entry.getKey()))
+      assertTrue(map.containsValue(entry.getValue()))
+      i += 1
+    }
+  }
 }
