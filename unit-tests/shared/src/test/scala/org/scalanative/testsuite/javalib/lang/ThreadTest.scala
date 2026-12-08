@@ -167,14 +167,45 @@ class ThreadTest {
    *  returning value of last setUncaughtExceptionHandler.
    */
   @Test def testGetAndSetUncaughtExceptionHandler(): Unit = {
-    // these must be done all at once to avoid state
-    // dependencies across tests
+    def readHandlers(
+        thread: Thread
+    ): (ThreadGroup, Thread.UncaughtExceptionHandler) =
+      (thread.getThreadGroup(), thread.getUncaughtExceptionHandler())
+
+    // The test runner may install its own handler. Read the default on a
+    // fresh worker, or an unstarted Thread when multithreading is disabled.
+    val (freshGroup, freshHandler) =
+      if (isMultithreadingEnabled) {
+        val observed =
+          new FutureTask[(ThreadGroup, Thread.UncaughtExceptionHandler)](() =>
+            readHandlers(Thread.currentThread())
+          )
+        val reader = new Thread(observed, "jsr166-uncaught-handler-reader")
+        reader.setDaemon(true)
+        reader.start()
+        try {
+          reader.join(5000L)
+          assertFalse(
+            "uncaught-handler reader did not terminate",
+            reader.isAlive()
+          )
+          assertTrue("uncaught-handler reader did not run", observed.isDone())
+          observed.get()
+        } finally {
+          if (reader.isAlive()) {
+            reader.interrupt()
+            reader.join(5000L)
+          }
+        }
+      } else readHandlers(new Thread())
+    assertNotNull(freshGroup)
+    assertSame(freshGroup, freshHandler)
+
+    // Keep the existing set/clear checks and restore the runner's handler.
     val current = Thread.currentThread()
     val eh = new MyHandler()
     val prevEh = current.getUncaughtExceptionHandler()
-    // Scala Native test are running in ExecutionContext that sets up custom uncought exception handler
     val tg = current.getThreadGroup()
-    // assertSame(tg, current.getUncaughtExceptionHandler())
     try {
       current.setUncaughtExceptionHandler(eh)
       try assertSame(eh, current.getUncaughtExceptionHandler())
@@ -192,8 +223,7 @@ class ThreadTest {
   @deprecated
   @Test def testGetAndSetDefaultUncaughtExceptionHandler(): Unit = {
     assertNull(Thread.getDefaultUncaughtExceptionHandler())
-    // failure due to SecurityException is OK.
-    // Would be nice to explicitly test both ways, but cannot yet.
+    // Only an installed JVM security manager can justify this denial.
     val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
     val eh = new MyHandler()
     try {
@@ -201,8 +231,7 @@ class ThreadTest {
       try assertSame("1", eh, Thread.getDefaultUncaughtExceptionHandler())
       finally Thread.setDefaultUncaughtExceptionHandler(defaultHandler)
     } catch {
-      case ok: SecurityException =>
-      // assertNotNull(System.getSecurityManager())
+      case denied: SecurityException => checkSecurityManagerDenial(denied)
     }
     assertSame(defaultHandler, Thread.getDefaultUncaughtExceptionHandler())
   }
