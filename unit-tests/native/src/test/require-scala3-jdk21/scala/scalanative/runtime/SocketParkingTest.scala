@@ -8,17 +8,14 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
 /* J8 acceptance: virtual threads blocked in java.net.Socket reads park on
  * the poller instead of pinning carriers.
  */
 object SocketParkingTest {
-  @BeforeClass def checkRuntime(): Unit = {
+  @BeforeClass def checkRuntime(): Unit =
     SocketChannelParkingTest.checkRuntime()
-    assumeFalse("legacy java.net sockets on Windows", isWindows)
-  }
 }
 
 class SocketParkingTest {

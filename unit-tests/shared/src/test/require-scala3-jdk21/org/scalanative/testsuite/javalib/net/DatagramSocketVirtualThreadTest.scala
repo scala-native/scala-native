@@ -4,10 +4,7 @@ import java.net._
 import java.nio.channels.{ClosedByInterruptException, DatagramChannel}
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
-
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -22,10 +19,6 @@ object DatagramSocketVirtualThreadTest {
 
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse(
-      "Windows keeps the legacy datagram implementation",
-      Platform.executingInScalaNative && Platform.isWindows
-    )
   }
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
