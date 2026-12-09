@@ -10,19 +10,20 @@ package org.scalanative.testsuite.javalib.lang
 import org.junit.Assert._
 import org.junit.{BeforeClass, Ignore, Test}
 
-import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test
+import org.scalanative.testsuite.javalib.util.concurrent.{Item, JSR166Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
 
 import JSR166Test._
 
 object ThreadLocalTest {
-  val tl = new ThreadLocal[Integer]() {
-    override def initialValue: Integer = one
+  val tl = new ThreadLocal[Item]() {
+    override def initialValue: Item = itemFor(1)
   }
-  val itl = new InheritableThreadLocal[Integer]() {
-    override def initialValue: Integer = zero
-    override def childValue(parentValue: Integer): Integer = parentValue + 1
+  val itl = new InheritableThreadLocal[Item]() {
+    override def initialValue: Item = itemFor(0)
+    override def childValue(parentValue: Item): Item =
+      new Item(parentValue.intValue + 1)
   }
 }
 class ThreadLocalTest extends JSR166Test {
@@ -31,22 +32,22 @@ class ThreadLocalTest extends JSR166Test {
   /** remove causes next access to return initial value
    */
   @Test def testRemove(): Unit = {
-    assertSame(ThreadLocalTest.tl.get, one)
-    ThreadLocalTest.tl.set(two)
-    assertSame(ThreadLocalTest.tl.get, two)
+    assertSame(ThreadLocalTest.tl.get, itemFor(1))
+    ThreadLocalTest.tl.set(itemFor(2))
+    assertSame(ThreadLocalTest.tl.get, itemFor(2))
     ThreadLocalTest.tl.remove()
-    assertSame(ThreadLocalTest.tl.get, one)
+    assertSame(ThreadLocalTest.tl.get, itemFor(1))
   }
 
   /** remove in InheritableThreadLocal causes next access to return initial
    *  value
    */
   @Test def testRemoveITL(): Unit = {
-    assertSame(ThreadLocalTest.itl.get, zero)
-    ThreadLocalTest.itl.set(two)
-    assertSame(ThreadLocalTest.itl.get, two)
+    assertSame(ThreadLocalTest.itl.get, itemFor(0))
+    ThreadLocalTest.itl.set(itemFor(2))
+    assertSame(ThreadLocalTest.itl.get, itemFor(2))
     ThreadLocalTest.itl.remove()
-    assertSame(ThreadLocalTest.itl.get, zero)
+    assertSame(ThreadLocalTest.itl.get, itemFor(0))
   }
 
   private class ITLThread(val x: Array[Int]) extends Thread {
@@ -64,7 +65,7 @@ class ThreadLocalTest extends JSR166Test {
       }
       if (child != null) { // Wait for child (if any)
         try child.join()
-        catch { case e: InterruptedException => fail(s"should not throw: $e") }
+        catch { case e: InterruptedException => threadUnexpectedException(e) }
       }
     }
   }
