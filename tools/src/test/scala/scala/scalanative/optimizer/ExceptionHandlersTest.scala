@@ -652,6 +652,73 @@ class ExceptionHandlersTest extends OptimizerSpec {
     assertNotEquals(run.show, nir.Attr.DidOpt, run.attrs.opt)
   }
 
+  /* A body of 200 calls, more than `maxCalleeSize` instructions, with or
+   * without a handler around it.
+   */
+  private def alwaysInlineCallee(withHandler: Boolean): String = {
+    val body =
+      (1 to 200).map(i => s"    acc += opaque(acc + $i)").mkString("\n")
+    val (open, close) =
+      if (withHandler)
+        ("try {", "} catch { case _: IllegalStateException => -1 }")
+      else ("{", "}")
+    s"""|import scala.scalanative.annotation.alwaysinline
+        |object Test {
+        |  @noinline def opaque(x: Int): Int = x
+        |  @alwaysinline def big(x: Int): Int = $open
+        |    var acc = x
+        |$body
+        |    acc
+        |  $close
+        |  @noinline def run(x: Int): Int = big(x) + 1
+        |  def main(args: Array[String]): Unit = println(run(args.length))
+        |}
+        |""".stripMargin
+  }
+
+  /* Every instruction that may throw ends a block of a method with handlers,
+   * and the merge processor keeps a state for each block. A large
+   * always-inline callee with handlers is not inlined: a Scala 3 lazy val
+   * getter is always-inline and holds its whole initializer in a handler.
+   */
+  @Test def largeAlwaysInlineCalleeWithHandlerIsNotInlined(): Unit = optimized(
+    alwaysInlineCallee(withHandler = true),
+    mode = build.Mode.releaseFull
+  ) { defns =>
+    val big = optimizedMethod(defns, "Test$", "big")
+    assertTrue(
+      s"big has ${big.insts.size} instructions",
+      big.insts.size > build.OptimizerConfig.empty.maxCalleeSize
+    )
+    val run = optimizedMethod(defns, "Test$", "run")
+    assertTrue("big is not inlined\n" + run.show, calls(run, "big"))
+  }
+
+  @Test def largeAlwaysInlineCalleeWithoutHandlerIsInlined(): Unit = optimized(
+    alwaysInlineCallee(withHandler = false),
+    mode = build.Mode.releaseFull
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    assertFalse("big is inlined\n" + run.show, calls(run, "big"))
+  }
+
+  @Test def smallAlwaysInlineCalleeWithHandlerIsInlined(): Unit = optimized(
+    """|import scala.scalanative.annotation.alwaysinline
+       |object Test {
+       |  @noinline def opaque(x: Int): Int = x
+       |  @alwaysinline def guarded(x: Int): Int =
+       |    try opaque(x)
+       |    catch { case _: IllegalStateException => -1 }
+       |  @noinline def run(x: Int): Int = guarded(x) + 1
+       |  def main(args: Array[String]): Unit = println(run(args.length))
+       |}
+       |""".stripMargin,
+    mode = build.Mode.releaseFull
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    assertFalse("guarded is inlined\n" + run.show, calls(run, "guarded"))
+  }
+
   private def assumeSafeZones(): Unit = {
     val Version = """3\.(\d+)\..*""".r
     val supported = buildinfo.ScalaNativeBuildInfo.scalaVersion match {
