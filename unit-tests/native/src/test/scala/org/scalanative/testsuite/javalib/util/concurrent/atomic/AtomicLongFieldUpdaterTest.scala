@@ -158,6 +158,69 @@ class AtomicLongFieldUpdaterTest extends JSR166Test {
     assertEquals(-10, a.getAndSet(this, 1))
   }
 
+  // Java 8 functional cases from the public-domain JSR-166 Atomic8Test.java,
+  // CVS r1.11; use this suite's existing literal volatile Long updater.
+
+  /** Returns the previous value and updates with the supplied function.
+   */
+  @Test def testLongFieldUpdaterGetAndUpdate(): Unit = {
+    val a = updaterForX
+    a.set(this, 1L)
+    assertEquals(1L, a.getAndUpdate(this, Atomic8Test.addLong17))
+    assertEquals(18L, a.getAndUpdate(this, Atomic8Test.addLong17))
+    assertEquals(35L, a.get(this))
+    assertEquals(35L, x)
+  }
+
+  /** Updates with the supplied function and returns the result.
+   */
+  @Test def testLongFieldUpdaterUpdateAndGet(): Unit = {
+    val a = updaterForX
+    a.set(this, 1L)
+    assertEquals(18L, a.updateAndGet(this, Atomic8Test.addLong17))
+    assertEquals(35L, a.updateAndGet(this, Atomic8Test.addLong17))
+    assertEquals(35L, a.get(this))
+    assertEquals(35L, x)
+  }
+
+  /** Returns the previous value and updates with the supplied function.
+   */
+  @Test def testLongFieldUpdaterGetAndAccumulate(): Unit = {
+    val a = updaterForX
+    a.set(this, 1L)
+    assertEquals(1L, a.getAndAccumulate(this, 2L, java.lang.Long.sum))
+    assertEquals(3L, a.getAndAccumulate(this, 3L, java.lang.Long.sum))
+    assertEquals(6L, a.get(this))
+    assertEquals(6L, x)
+  }
+
+  /** Updates with the supplied function and returns the result.
+   */
+  @Test def testLongFieldUpdaterAccumulateAndGet(): Unit = {
+    val a = updaterForX
+    a.set(this, 1L)
+    assertEquals(7L, a.accumulateAndGet(this, 6L, java.lang.Long.sum))
+    assertEquals(10L, a.accumulateAndGet(this, 3L, java.lang.Long.sum))
+    assertEquals(10L, a.get(this))
+    assertEquals(10L, x)
+  }
+
+  @Test def testLongFieldUpdaterNullUpdateFunctions(): Unit = {
+    val a = updaterForX
+    a.set(this, 41L)
+
+    def rejectsWithoutChangingField(action: Action): Unit = {
+      assertEachThrows(classOf[NullPointerException], action)
+      assertEquals(41L, a.get(this))
+      assertEquals(41L, x)
+    }
+
+    rejectsWithoutChangingField(() => a.getAndUpdate(this, null))
+    rejectsWithoutChangingField(() => a.updateAndGet(this, null))
+    rejectsWithoutChangingField(() => a.getAndAccumulate(this, 1L, null))
+    rejectsWithoutChangingField(() => a.accumulateAndGet(this, 1L, null))
+  }
+
   /** getAndAdd returns previous value and adds given value
    */
   @Test def testGetAndAdd(): Unit = {
