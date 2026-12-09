@@ -42,7 +42,7 @@ class LinkedTransferQueueTest extends JSR166Test {
 
   @Test def testConstructor3() = {
     val elements: java.util.Collection[Item] =
-      Arrays.asList(null)
+      Arrays.asList(new Array[Item](SIZE): _*)
 
     try {
       new LinkedTransferQueue(elements)
@@ -53,7 +53,9 @@ class LinkedTransferQueueTest extends JSR166Test {
   }
 
   @Test def testConstructor4() = {
-    val elements = Arrays.asList(new Item(zero), null)
+    val items = new Array[Item](2)
+    items(0) = itemFor(0)
+    val elements = Arrays.asList(items: _*)
     try {
       new LinkedTransferQueue(elements)
       shouldThrow()
