@@ -7,6 +7,8 @@
 
 package java.util.concurrent
 
+import java.util.Objects
+
 trait Future[V] {
 
   def cancel(mayInterruptIfRunning: Boolean): Boolean
@@ -113,7 +115,7 @@ object Future {
       Array(RUNNING, SUCCESS, FAILED, CANCELLED)
     def values(): Array[State] = cachedValues.clone()
     def valueOf(name: String): State = {
-      if (name == null) throw new NullPointerException()
+      Objects.requireNonNull(name, "name")
       cachedValues.find(_.name() == name).getOrElse {
         throw new IllegalArgumentException(
           "No enum const java.util.concurrent.Future.State." + name

@@ -429,12 +429,6 @@ object Settings {
   )
 
   lazy val testsExtCommonSettings = Def.settings(
-    Test / unmanagedSourceDirectories ++= {
-      val root = baseDirectory.value.getParentFile.getParentFile
-      if ((Global / javaVersion).value >= 11)
-        Seq(root / "shared/src/test/require-jdk11")
-      else Nil
-    },
     Test / testOptions ++= Seq(
       Tests.Argument(TestFrameworks.JUnit, "-a", "-s")
     )
@@ -551,7 +545,8 @@ object Settings {
     }
   )
 
-  lazy val javaVersionSharedTestSources = Def.settings(
+  // require-{scalaX,jdkN,scalaX-jdkN} test source directories
+  lazy val javaVersionTestSourceDirectories = Def.settings(
     Test / unmanagedSourceDirectories ++= {
       val testsRootDir = baseDirectory.value.getParentFile.getParentFile
       val testDirs = List(
@@ -578,7 +573,11 @@ object Settings {
           testDir / s"require-$requireScala-$requireJDK"
         )
       } yield requireDir
-    }.distinct,
+    }.distinct
+  )
+
+  lazy val javaVersionSharedTestSources = Def.settings(
+    javaVersionTestSourceDirectories,
     Test / sourceGenerators += Def.task {
       val nio = file(
         "shared/src/test/scala/org/scalanative/testsuite/javalib/nio"

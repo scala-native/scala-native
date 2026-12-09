@@ -263,7 +263,7 @@ class AtomicLongArray extends Serializable {
    *  @return
    *    the updated value
    */
-  final def addAndGet(i: Int, delta: Long): Long =
+  def addAndGet(i: Int, delta: Long): Long =
     nativeArray.at(i).fetchAdd(delta) + delta
 
   /** Atomically updates (with memory effects as specified by

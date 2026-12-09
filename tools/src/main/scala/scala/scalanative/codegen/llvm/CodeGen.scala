@@ -153,7 +153,16 @@ object CodeGen {
         if (config.compilerConfig.useIncrementalCompilation)
           separateIncrementally()
         else separate()
-      llvmIRGenerators ++ maybeBuildInfoGenerator
+      // PE has no symbol table: without it stack traces would need a PDB.
+      // Release-size keeps binaries small instead: frames are `module+0xrva`
+      val maybeSymbolTableGenerator =
+        if (config.targetsWindows) Some(Future {
+          val withEntries = config.mode != build.Mode.releaseSize
+          SymbolTableCodeGen(env, assembly, outputDirPath, withEntries)
+        })
+        else None
+
+      llvmIRGenerators ++ maybeBuildInfoGenerator ++ maybeSymbolTableGenerator
     }
 
   private object Impl {

@@ -264,29 +264,17 @@ private[runtime] object StackTrace {
   )(implicit tlContext: Context): StackTraceElement = {
     val className: Ptr[CChar] = tlContext.freshClassNameBuffer
     val methodName: Ptr[CChar] = tlContext.freshMethodNameBuffer
-    val fileName: Ptr[CChar] =
-      if (LinktimeInfo.isWindows) tlContext.freshFileNameBuffer
-      else null
-    val lineOut: Ptr[Int] = fromRawPtr(Intrinsics.stackalloc[Int]())
-    SymbolFormatter.asyncSafeFromSymbol(
+    SymbolFormatter.fromSymbol(
       sym = sym,
       classNameOut = className,
       methodNameOut = methodName,
-      fileNameOut = fileName,
-      lineOut = lineOut
+      nameCapacity = Context.NameMaxLength
     )
-    val filename =
-      if (position.filename != null || fileName == null) position.filename
-      else fromCString(fileName).trim()
-    val line =
-      if (position.line > 0 || filename == null) position.line
-      else !lineOut
-
     new StackTraceElement(
       fromCString(className),
       fromCString(methodName),
-      filename,
-      line
+      position.filename,
+      position.line
     )
   }
 
@@ -302,17 +290,15 @@ private[runtime] object StackTrace {
   }
   private object Context {
     final val SymbolMaxLength = 512
-    final val ClassNameMaxLength = 256
-    final val MethodNameMaxLength = 256
-    final val FileNameMaxLength = 512
+    final val NameMaxLength = 256
+    final val ClassNameMaxLength = NameMaxLength
+    final val MethodNameMaxLength = NameMaxLength
 
     final val SymbolBufferOffset = 0
     final val ClassNameBufferOffset = SymbolBufferOffset + SymbolMaxLength
     final val MethodNameBufferOffset =
       ClassNameBufferOffset + ClassNameMaxLength
-    final val FileNameBufferOffset =
-      MethodNameBufferOffset + MethodNameMaxLength
-    final val UnwindCursorOffset = FileNameBufferOffset + FileNameMaxLength
+    final val UnwindCursorOffset = MethodNameBufferOffset + MethodNameMaxLength
     final val UnwindContextOffset = UnwindCursorOffset + unwind.sizeOfCursor
     final val IPOffset = UnwindContextOffset + unwind.sizeOfContext
     final val DataSize = IPOffset + 8
@@ -335,7 +321,6 @@ private[runtime] object StackTrace {
       freshAt(ClassNameBufferOffset, ClassNameMaxLength)
     def freshMethodNameBuffer =
       freshAt(MethodNameBufferOffset, MethodNameMaxLength)
-    def freshFileNameBuffer = freshAt(FileNameBufferOffset, FileNameMaxLength)
     def unwindCursor = data.atUnsafe(UnwindCursorOffset)
     def unwindContext = data.atUnsafe(UnwindContextOffset)
     def ip = data.atUnsafe(IPOffset).rawptr
