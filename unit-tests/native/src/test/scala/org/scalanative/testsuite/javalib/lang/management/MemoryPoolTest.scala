@@ -105,12 +105,9 @@ class MemoryPoolTest {
         else if (grown > allocated + 64 * 1024) Some(s"$grown >> $allocated")
         else None
       }
-      var failure = measure()
-      var attempts = 1
-      while (failure.isDefined && attempts < 5) {
-        failure = measure()
-        attempts += 1
-      }
+      // Measures again only while the previous attempt failed
+      val failure =
+        (2 to 5).foldLeft(measure())((f, _) => f.flatMap(_ => measure()))
       assertTrue(failure.mkString, failure.isEmpty)
     }
   }
