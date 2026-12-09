@@ -338,6 +338,18 @@ class ArrayListApiTest {
       classOf[IndexOutOfBoundsException],
       aList.removeRange(2, -1)
     ) // toIndex < fromIndex
+
+    // An empty range is checked too
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      aList.removeRange(-1, -1)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      aList.removeRange(aList.size + 1, aList.size + 1)
+    )
+    aList.removeRange(aList.size, aList.size)
+    assertEquals(4, aList.size)
   }
 
   @Test def removeRangeFromToFirstTwoElements(): Unit = {
