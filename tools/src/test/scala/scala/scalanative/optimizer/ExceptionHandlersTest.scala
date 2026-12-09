@@ -652,9 +652,7 @@ class ExceptionHandlersTest extends OptimizerSpec {
     assertNotEquals(run.show, nir.Attr.DidOpt, run.attrs.opt)
   }
 
-  /* A body of 200 calls, more than `maxCalleeSize` instructions, with or
-   * without a handler around it.
-   */
+  // 200 calls: more than `maxCalleeSize` instructions
   private def alwaysInlineCallee(withHandler: Boolean): String = {
     val body =
       (1 to 200).map(i => s"    acc += opaque(acc + $i)").mkString("\n")
@@ -676,11 +674,7 @@ class ExceptionHandlersTest extends OptimizerSpec {
         |""".stripMargin
   }
 
-  /* Every instruction that may throw ends a block of a method with handlers,
-   * and the merge processor keeps a state for each block. A large
-   * always-inline callee with handlers is not inlined: a Scala 3 lazy val
-   * getter is always-inline and holds its whole initializer in a handler.
-   */
+  // Like a Scala 3 lazy val getter: always-inline, with the initializer in a handler
   @Test def largeAlwaysInlineCalleeWithHandlerIsNotInlined(): Unit = optimized(
     alwaysInlineCallee(withHandler = true),
     mode = build.Mode.releaseFull

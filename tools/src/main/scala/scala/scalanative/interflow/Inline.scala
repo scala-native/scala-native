@@ -57,12 +57,7 @@ private[interflow] trait Inline { self: Interflow =>
               hasHandlers || stackallocWithHandlers
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded
-          // The size limit still holds for an always-inline callee with
-          // handlers. Its evaluated body can be much larger than its source:
-          // a Scala 3 lazy val getter is always-inline and holds the whole
-          // initializer in a handler. The merge processor keeps a state for
-          // every block of such a callee, and each instruction that may throw
-          // ends a block.
+          // With handlers, merging keeps a state per throwing instruction
           def alwaysInlineLimits = defn.hasUnwind && calleeTooBig
 
           if (alwaysInline) hardLimits || alwaysInlineLimits
