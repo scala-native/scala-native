@@ -22,6 +22,17 @@ import org.junit.{Ignore, Test}
 import org.scalanative.testsuite.utils.Platform
 
 object ScheduledExecutorTest {
+  // A denied shutdown may skip postconditions; observation errors may not.
+  private[concurrent] def shutdownIfPermitted(
+      pool: ScheduledThreadPoolExecutor
+  ): Boolean =
+    try {
+      pool.shutdown()
+      true
+    } catch {
+      case _: SecurityException => false
+    }
+
   class RunnableCounter extends Runnable {
     val count = new AtomicInteger(0)
     override def run(): Unit = { count.getAndIncrement }
@@ -30,6 +41,7 @@ object ScheduledExecutorTest {
 
 class ScheduledExecutorTest extends JSR166Test {
   import JSR166Test._
+  import ScheduledExecutorTest.shutdownIfPermitted
 
   /** execute successfully executes a runnable
    */
@@ -502,11 +514,10 @@ class ScheduledExecutorTest extends JSR166Test {
       await(threadStarted)
       assertFalse(p.isTerminating)
       done.countDown()
-      try {
-        p.shutdown()
+      if (shutdownIfPermitted(p)) {
         assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
         assertTrue(p.isTerminated)
-      } catch { case ok: SecurityException => () }
+      }
     }
 
   /** isTerminating is not true when running or when terminated
@@ -528,12 +539,11 @@ class ScheduledExecutorTest extends JSR166Test {
       await(threadStarted)
       assertFalse(p.isTerminating)
       done.countDown()
-      try {
-        p.shutdown()
+      if (shutdownIfPermitted(p)) {
         assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
         assertTrue(p.isTerminated)
         assertFalse(p.isTerminating)
-      } catch { case ok: SecurityException => () }
+      }
     }
 
   /** getQueue returns the work queue, which contains queued tasks

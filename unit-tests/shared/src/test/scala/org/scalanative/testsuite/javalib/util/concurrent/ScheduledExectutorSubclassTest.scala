@@ -61,6 +61,7 @@ object ScheduledExecutorSubclassTest {
 class ScheduledExecutorSubclassTest extends JSR166Test {
   import JSR166Test._
   import ScheduledExecutorSubclassTest._
+  import ScheduledExecutorTest.shutdownIfPermitted
 
   class CustomExecutor(
       corePoolSize: Int,
@@ -510,10 +511,7 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
   @Test def testIsShutdown(): Unit = usingPoolCleaner(new CustomExecutor(1)) {
     p =>
       assertFalse(p.isShutdown)
-      try {
-        p.shutdown()
-        assertTrue(p.isShutdown)
-      } catch { case ok: SecurityException => }
+      if (shutdownIfPermitted(p)) assertTrue(p.isShutdown)
   }
 
   /** isTerminated is false before termination, true after
@@ -535,10 +533,10 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
       assertFalse(p.isTerminated)
       assertFalse(p.isTerminating)
       done.countDown()
-      try p.shutdown()
-      catch { case ok: SecurityException => () }
-      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-      assertTrue(p.isTerminated)
+      if (shutdownIfPermitted(p)) {
+        assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+        assertTrue(p.isTerminated)
+      }
     }
   }
 
@@ -561,11 +559,11 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
       await(threadStarted)
       assertFalse(p.isTerminating)
       done.countDown()
-      try p.shutdown()
-      catch { case ok: SecurityException => }
-      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-      assertTrue(p.isTerminated)
-      assertFalse(p.isTerminating)
+      if (shutdownIfPermitted(p)) {
+        assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+        assertTrue(p.isTerminated)
+        assertFalse(p.isTerminating)
+      }
     }
   }
 
@@ -741,20 +739,19 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
     await(threadsStarted)
     assertEquals(poolSize, p.getActiveCount)
     assertEquals(0, p.getCompletedTaskCount)
-    val queuedTasks: util.List[Runnable] = null
-    try {
-      val queuedTasks: util.List[Runnable] = p.shutdownNow()
-      assertTrue(p.isShutdown)
-      assertTrue(p.getQueue.isEmpty)
-      assertEquals(count - poolSize, queuedTasks.size)
-      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-      assertTrue(p.isTerminated)
-      assertEquals(poolSize, ran.get)
-      assertEquals(poolSize, p.getCompletedTaskCount)
-    } catch {
-      // Allowed in case test doesn't have privs
-      case ok: SecurityException => ()
-    }
+    val queuedTasks =
+      try p.shutdownNow()
+      catch {
+        case _: SecurityException =>
+          return // Shutdown can be denied by a security policy.
+      }
+    assertTrue(p.isShutdown)
+    assertTrue(p.getQueue.isEmpty)
+    assertEquals(count - poolSize, queuedTasks.size)
+    assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+    assertTrue(p.isTerminated)
+    assertEquals(poolSize, ran.get)
+    assertEquals(poolSize, p.getCompletedTaskCount)
   }
 
   /** shutdownNow returns a list containing tasks that were not run, and those
@@ -775,30 +772,29 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
         new HashSet[AnyRef](tasks),
         new HashSet[AnyRef](p.getQueue)
       )
-    try {
-      val queuedTasks: util.List[Runnable] = p.shutdownNow
-      assertTrue(p.isShutdown)
-      assertTrue(p.getQueue.isEmpty)
-      if (testImplementationDetails)
-        assertEquals(
-          new HashSet[AnyRef](tasks),
-          new HashSet[AnyRef](queuedTasks)
-        )
-      assertEquals(tasks.size, queuedTasks.size)
-      tasks.forEach { task =>
-        assertFalse(
-          task.asInstanceOf[CustomTask[_]].ran
-        )
-        assertFalse(task.isDone)
-        assertFalse(task.isCancelled)
+    val queuedTasks =
+      try p.shutdownNow()
+      catch {
+        case _: SecurityException =>
+          return // Shutdown can be denied by a security policy.
       }
-      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-      assertTrue(p.isTerminated)
-    } catch {
-      // Allowed in case test doesn't have privs
-      case ok: SecurityException =>
+    assertTrue(p.isShutdown)
+    assertTrue(p.getQueue.isEmpty)
+    if (testImplementationDetails)
+      assertEquals(
+        new HashSet[AnyRef](tasks),
+        new HashSet[AnyRef](queuedTasks)
+      )
+    assertEquals(tasks.size, queuedTasks.size)
+    tasks.forEach { task =>
+      assertFalse(
+        task.asInstanceOf[CustomTask[_]].ran
+      )
+      assertFalse(task.isDone)
+      assertFalse(task.isCancelled)
     }
-
+    assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+    assertTrue(p.isTerminated)
   }
 
   /** By default, periodic tasks are cancelled at shutdown. By default, delayed
