@@ -205,10 +205,10 @@ class LinkedBlockingQueueTest extends JSR166Test {
    *  adding some elements
    */
   @Test def testAddAll3(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](SIZE)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE - 1) { ints(i) = Integer.valueOf(i) }
-    val elements: Collection[Integer] = Arrays.asList(ints: _*)
+    val q = new LinkedBlockingQueue[Item](SIZE)
+    val items = new Array[Item](2)
+    items(0) = itemFor(0)
+    val elements: Collection[Item] = Arrays.asList(items: _*)
     try {
       q.addAll(elements)
       shouldThrow()
@@ -221,10 +221,9 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** addAll throws IllegalStateException if not enough room
    */
   @Test def testAddAll4(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](SIZE - 1)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE) { ints(i) = Integer.valueOf(i) }
-    val elements: Collection[Integer] = Arrays.asList(ints: _*)
+    val q = new LinkedBlockingQueue[Item](SIZE - 1)
+    val items = defaultItems
+    val elements: Collection[Item] = Arrays.asList(items: _*)
     try {
       q.addAll(elements)
       shouldThrow()
@@ -237,13 +236,12 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** Queue contains all elements, in traversal order, of successful addAll
    */
   @Test def testAddAll5(): Unit = {
-    val empty: Array[Integer] = new Array[Integer](0)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE) { ints(i) = Integer.valueOf(i) }
-    val q = new LinkedBlockingQueue[Integer](SIZE)
+    val empty = new Array[Item](0)
+    val items = defaultItems
+    val q = new LinkedBlockingQueue[Item](SIZE)
     assertFalse(q.addAll(Arrays.asList(empty: _*)))
-    assertTrue(q.addAll(Arrays.asList(ints: _*)))
-    for (i <- 0 until SIZE) { assertEquals(ints(i), q.poll) }
+    assertTrue(q.addAll(Arrays.asList(items: _*)))
+    for (i <- 0 until SIZE) { mustEqual(items(i), q.poll()) }
   }
 
   /** all elements successfully put are contained
