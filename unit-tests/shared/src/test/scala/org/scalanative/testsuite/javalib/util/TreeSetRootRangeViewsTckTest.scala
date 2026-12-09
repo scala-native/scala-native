@@ -10,7 +10,7 @@ package org.scalanative.testsuite.javalib.util
 
 import java.util.TreeSet
 
-import org.junit.Assert.{assertFalse, assertTrue}
+import org.junit.Assert.{assertFalse, assertNull, assertTrue}
 import org.junit.Test
 
 import org.scalanative.testsuite.javalib.util.concurrent.{Item, JSR166Test}
@@ -31,6 +31,22 @@ class TreeSetRootRangeViewsTckTest {
     q.add(itemFor(5))
     mustEqual(5, q.size())
     q
+  }
+
+  /** higher returns the next element. */
+  @Test def testHigher(): Unit = {
+    val q = set5()
+    val e1: AnyRef = q.higher(itemFor(3))
+    mustEqual(itemFor(4), e1)
+
+    val e2: AnyRef = q.higher(itemFor(0))
+    mustEqual(itemFor(1), e2)
+
+    val e3: AnyRef = q.higher(itemFor(5))
+    assertNull(e3)
+
+    val e4: AnyRef = q.higher(itemFor(6))
+    assertNull(e4)
   }
 
   /** subSet returns a set with keys in the requested range. */

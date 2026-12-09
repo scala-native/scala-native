@@ -8,7 +8,7 @@
 
 package org.scalanative.testsuite.javalib.util
 
-import java.util.{Arrays, Comparator, TreeSet}
+import java.util.{Arrays, Comparator, Set, TreeSet}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -58,6 +58,15 @@ class TreeSetRootConstructorPollTckTest {
       mustEqual(items(i), q.pollFirst())
       i -= 1
     }
+  }
+
+  /** addAll is idempotent. */
+  @Test def testAddAll_idempotent(): Unit = {
+    val x: Set[Item] = populatedSet(SIZE)
+    val y: Set[Item] = new TreeSet[Item](x)
+    val _ = y.addAll(x)
+    mustEqual(x, y)
+    mustEqual(y, x)
   }
 
   @Test def testPollFirst(): Unit = {
