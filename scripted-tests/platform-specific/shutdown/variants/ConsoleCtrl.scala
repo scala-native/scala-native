@@ -109,9 +109,12 @@ object ConsoleCtrl {
     assert(awaitFile(ready, 60), "child not ready")
     // A console event is occasionally not delivered, resend it
     val delivered = (1 to 10).exists { attempt =>
-      if (attempt > 1) System.err.println(s"resending $mode")
-      sendEvent(mode, info.processId)
-      awaitFile(started, 5)
+      // The hook may start just after a wait times out
+      Files.exists(Paths.get(started)) || {
+        if (attempt > 1) System.err.println(s"resending $mode")
+        sendEvent(mode, info.processId)
+        awaitFile(started, 5)
+      }
     }
     assert(delivered, s"hooks not started by $mode events")
     if (mode != "close") sendEvent(mode, info.processId)
