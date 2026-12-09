@@ -23,6 +23,10 @@ class Throwable protected (
   // depend on the Scala collections.
   private var suppressed: Array[Throwable] = _
 
+  // fillInStackTrace can call initCause during superclass initialization.
+  // Do not explicitly reset this field after that call.
+  private var causeInitialized: scala.Boolean = _
+
   final def addSuppressed(exception: Throwable): Unit = {
     if (exception eq null) {
       throw new java.lang.NullPointerException(
@@ -73,23 +77,22 @@ class Throwable protected (
   }
 
   def initCause(cause: Throwable): Throwable = {
-    // Java 8 spec says initCause has "at-most-once" semantics,
-    // where implied use in a constructor counts.
-    if (cause eq this) {
-      throw new java.lang.IllegalArgumentException(
-        "Self-causation not permitted"
-      )
-    }
-
     this.synchronized {
-      if (e != null) {
+      // A previously assigned cause takes precedence over self-causation.
+      if ((e ne null) || causeInitialized) {
         val msg = if (cause eq null) "a null" else cause.toString
         throw new java.lang.IllegalStateException(
           s"Can't overwrite cause with ${msg}"
         )
-      } else {
-        e = cause
       }
+      if (cause eq this) {
+        throw new java.lang.IllegalArgumentException(
+          "Self-causation not permitted"
+        )
+      }
+
+      e = cause
+      causeInitialized = true
     }
 
     this
