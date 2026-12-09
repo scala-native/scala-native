@@ -1360,13 +1360,13 @@ class ArrayDequeJSR166Test {
   /** Deque contains all elements, in traversal order, of successful addAll
    */
   @Test def testAddAll5(): Unit = {
-    val empty = new Array[Int](0)
-    val items = defaultItems
-    val q = new ArrayDeque[Int]()
+    val empty = new Array[Item](0)
+    val items = JSR166Test.defaultItems
+    val q = new ArrayDeque[Item]()
     assertFalse(q.addAll(Arrays.asList(empty: _*)))
     assertTrue(q.addAll(Arrays.asList(items: _*)))
-    for (i <- 0 until SIZE)
-      mustEqual(items(i), q.pollFirst())
+    for (i <- 0 until JSR166Test.SIZE)
+      JSR166Test.mustEqual(items(i), q.pollFirst())
   }
 
   /** pollFirst() succeeds unless empty
