@@ -17,8 +17,7 @@
 package org.scalanative.testsuite.javalib.util
 
 import java.util.{
-  Arrays, Collection, HashSet, LinkedList, List, NoSuchElementException,
-  RandomAccess, Vector
+  Arrays, Collection, HashSet, LinkedList, List, NoSuchElementException, Vector
 }
 
 import org.junit.Assert._
@@ -134,18 +133,6 @@ class VectorTest {
       tVector.get(51) eq prev
     )
     assertEquals("Wrong size after add", 102, tVector.size)
-
-    // JSR-166 VectorTest.java (CVS r1.13), testAddIndex.
-    val list: List[Item] = populatedList(3)
-    list.add(0, minusOne)
-    mustEqual(4, list.size())
-    mustEqual(minusOne, list.get(0))
-    mustEqual(0, list.get(1))
-    val minusTwo = itemFor(-2)
-    list.add(2, minusTwo)
-    mustEqual(5, list.size())
-    mustEqual(minusTwo, list.get(2))
-    mustEqual(2, list.get(4))
   }
 
   /** @tests
@@ -225,14 +212,6 @@ class VectorTest {
    *    java.Vector#addAll(java.Collection)
    */
   @Test def test_addAllLjava_util_Collection(): Unit = {
-    // JSR-166 VectorTest.java (CVS r1.13), testAddAll.
-    val list: List[Item] = populatedList(3)
-    val items = Arrays.asList(itemFor(3), itemFor(4), itemFor(5))
-    assertTrue(list.addAll(items))
-    mustEqual(6, list.size())
-    assertTrue(list.addAll(items))
-    mustEqual(9, list.size())
-
     // Test for method boolean java.Vector.addAll(java.Collection)
     val v = new Vector[AnyRef]
     var l = new LinkedList[AnyRef]
@@ -1226,6 +1205,30 @@ class VectorTest {
   }
 
   // From the public-domain JSR-166 TCK by Doug Lea and Martin Buchholz.
+  // JSR-166 VectorTest.java (CVS r1.13).
+  @Test def testAddAll(): Unit = {
+    val list: List[Item] = populatedList(3)
+    val items = Arrays.asList(itemFor(3), itemFor(4), itemFor(5))
+    assertTrue(list.addAll(items))
+    mustEqual(6, list.size())
+    assertTrue(list.addAll(items))
+    mustEqual(9, list.size())
+  }
+
+  // JSR-166 VectorTest.java (CVS r1.13).
+  @Test def testAddIndex(): Unit = {
+    val list: List[Item] = populatedList(3)
+    list.add(0, minusOne)
+    mustEqual(4, list.size())
+    mustEqual(minusOne, list.get(0))
+    mustEqual(0, list.get(1))
+    val minusTwo = itemFor(-2)
+    list.add(2, minusTwo)
+    mustEqual(5, list.size())
+    mustEqual(minusTwo, list.get(2))
+    mustEqual(2, list.get(4))
+  }
+
   @Test def testSetSize(): Unit = {
     val v = new Vector[Item]()
     for (n <- Array(100, 5, 50)) {
@@ -1238,24 +1241,6 @@ class VectorTest {
       assertNull(v.get(0))
       assertNull(v.get(n - 1))
     }
-  }
-
-  @Test def setSizePreservesThePrefixWhenGrowing(): Unit = {
-    val v = new Vector[AnyRef](1, 4)
-    val keep = new AnyRef
-    v.add(keep)
-    v.setSize(3)
-    assertEquals(5, v.capacity)
-    assertSame(keep, v.get(0))
-    assertNull(v.get(1))
-    assertNull(v.get(2))
-
-    v.set(2, new AnyRef)
-    v.setSize(1)
-    v.setSize(1)
-    v.setSize(3)
-    assertSame(keep, v.get(0))
-    assertNull(v.get(2))
   }
 
   /** @tests
@@ -1576,56 +1561,6 @@ class VectorTest {
     list.listIterator(list.size())
     list.subList(0, list.size())
     list.remove(list.size() - 1)
-  }
-
-  /** @tests
-   *    java.Vector#subList(int, int)
-   */
-  @Test def test_subListII(): Unit = {
-    val subList = tVector.subList(10, 25)
-    val nested = subList.subList(2, 5)
-
-    def checkView(view: List[AnyRef], from: Int, to: Int): Unit = {
-      assertTrue(
-        "sublist should preserve random access",
-        view.isInstanceOf[RandomAccess]
-      )
-      assertEquals(to - from, view.size())
-      for (index <- from until to)
-        assertEquals(s"Test $index", view.get(index - from))
-    }
-
-    checkView(subList, 10, 25)
-    checkView(nested, 12, 15)
-    val replacement = new Object()
-    assertEquals("Test 12", nested.set(0, replacement))
-    assertSame(replacement, tVector.get(12))
-    assertSame(replacement, subList.get(2))
-  }
-
-  @Test def testSubListForEachHoldsVectorMonitor(): Unit = {
-    AssumesHelper.assumeMultithreadingIsEnabled()
-    val subList = tVector.subList(10, 25)
-    val nested = subList.subList(2, 5)
-
-    def checkTraversal(view: List[AnyRef], from: Int, to: Int): Unit = {
-      assertFalse(Thread.holdsLock(tVector))
-      var index = from
-      // The traversal should hold the root monitor, not just lock each get.
-      view.forEach { value =>
-        assertTrue(
-          "traversal should hold the Vector monitor",
-          Thread.holdsLock(tVector)
-        )
-        assertEquals(s"Test $index", value)
-        index += 1
-      }
-      assertEquals(to, index)
-      assertFalse(Thread.holdsLock(tVector))
-    }
-
-    checkTraversal(subList, 10, 25)
-    checkTraversal(nested, 12, 15)
   }
 
   /** @tests

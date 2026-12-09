@@ -382,9 +382,9 @@ class TreeSubMapTest {
   @Test def testSubMapContents2(): Unit = {
     val map = ascendingBacking().subMap(item(1), true, item(7), false)
     val sm = map.subMap(item(2), item(3))
+    assertEquals(1, sm.size())
     assertEquals(item(2), sm.firstKey())
     assertEquals(item(2), sm.lastKey())
-    assertEquals(1, sm.size())
     assertFalse(sm.containsKey(item(1)))
     assertTrue(sm.containsKey(item(2)))
     assertFalse(sm.containsKey(item(3)))
@@ -576,9 +576,9 @@ class TreeSubMapTest {
   @Test def testDescendingSubMapContents2(): Unit = {
     val map = descendingBacking().descendingMap()
     val sm = map.subMap(item(-2), item(-3))
+    assertEquals(1, sm.size())
     assertEquals(item(-2), sm.firstKey())
     assertEquals(item(-2), sm.lastKey())
-    assertEquals(1, sm.size())
     assertFalse(sm.containsKey(item(-1)))
     assertTrue(sm.containsKey(item(-2)))
     assertFalse(sm.containsKey(item(-3)))
