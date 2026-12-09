@@ -88,7 +88,7 @@ private[scalanative] object LLVM {
     val isCpp = inpath.endsWith(cppExt)
     val isLl = inpath.endsWith(llExt)
     val workDir = config.workDir
-    val keepsFramePointers = config.keepsFramePointers(analysis)
+    val keepsFramePointers = config.keepsFramePointers
 
     val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
     val langOptions = {

@@ -15,7 +15,7 @@ private[scalanative] class Metadata(
 
   /** See `build.Config.keepsFramePointers` */
   final val keepFramePointers: Boolean =
-    buildConfig.keepsFramePointers(analysis)
+    buildConfig.keepsFramePointers
 
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
