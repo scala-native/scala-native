@@ -1447,10 +1447,24 @@ class VectorTest {
     assertFalse(a.equals(null))
   }
 
-  // testIndexOf2: existing tests already exercise the exceptional endpoints.
   @Test def testIndexOf2(): Unit = {
     val list = populatedList(3)
     val size = list.size()
+    mustEqual(-1, list.indexOf(itemFor(-10), 0))
+
+    // we might expect IOOBE, but spec says otherwise
+    mustEqual(-1, list.indexOf(itemFor(0), size))
+    mustEqual(-1, list.indexOf(itemFor(0), Integer.MAX_VALUE))
+
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.indexOf(itemFor(0), -1)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.indexOf(itemFor(0), Integer.MIN_VALUE)
+    )
+
     for (i <- 0 until size) {
       val item = itemFor(i)
       mustEqual(i, list.indexOf(item, 0))
@@ -1465,10 +1479,22 @@ class VectorTest {
     mustEqual(size, list.indexOf(one, size))
   }
 
-  // testLastIndexOf2: existing tests already exercise the exceptional endpoints.
   @Test def testLastIndexOf2(): Unit = {
     val list = populatedList(3)
+
+    // we might expect IOOBE, but spec says otherwise
+    mustEqual(-1, list.lastIndexOf(itemFor(0), -1))
+
     val size = list.size()
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.lastIndexOf(itemFor(0), size)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.lastIndexOf(itemFor(0), Integer.MAX_VALUE)
+    )
+
     for (i <- 0 until size) {
       val item = itemFor(i)
       mustEqual(i, list.lastIndexOf(item, i))
