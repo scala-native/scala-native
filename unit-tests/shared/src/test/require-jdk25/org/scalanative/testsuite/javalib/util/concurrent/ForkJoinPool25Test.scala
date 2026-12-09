@@ -198,6 +198,24 @@ class ForkJoinPool25Test extends JSR166Test {
     if (started.getCount() == 0) await(interrupted)
   }
 
+  /** A timeoutAction may cancel and interrupt the running task */
+  @Test def testSubmitWithTimeoutInterruptsRunningTask(): Unit = withPool { p =>
+    val started, interrupted = new CountDownLatch(1)
+    val f = p.submitWithTimeout[String](
+      () => {
+        started.countDown()
+        try new CountDownLatch(1).await()
+        catch { case _: InterruptedException => interrupted.countDown() }
+        "done"
+      },
+      10,
+      MILLISECONDS,
+      t => { await(started); t.cancel(true) }
+    )
+    await(interrupted)
+    assertTrue(f.isCancelled())
+  }
+
   /** A timeoutAction may supply a replacement value */
   @Test def testSubmitWithTimeoutAction(): Unit = withPool { p =>
     val release = new CountDownLatch(1)
