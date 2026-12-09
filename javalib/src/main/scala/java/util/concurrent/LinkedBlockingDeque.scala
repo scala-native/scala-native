@@ -740,7 +740,7 @@ class LinkedBlockingDeque[E <: AnyRef](
    */
   def drainTo(c: Collection[_ >: E], maxElements: Int): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     if (maxElements <= 0)
       return 0
@@ -854,7 +854,7 @@ class LinkedBlockingDeque[E <: AnyRef](
   override def addAll(c: Collection[_ <: E]): Boolean = {
     Objects.requireNonNull(c, "c")
 
-    if (c == this)
+    if (c eq this)
       // As historically specified in AbstractQueue#addAll
       throw new IllegalArgumentException()
 
@@ -863,8 +863,9 @@ class LinkedBlockingDeque[E <: AnyRef](
     var end = beg
     var n = 0
 
-    c.forEach(e => {
-      Objects.requireNonNull(e)
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val e = Objects.requireNonNull(it.next())
       n += 1
       val newNode = new Node[E](e)
       if (beg == null) {
@@ -875,7 +876,7 @@ class LinkedBlockingDeque[E <: AnyRef](
         newNode.prev = end
         end = newNode
       }
-    })
+    }
 
     if (beg == null)
       return false

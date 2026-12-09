@@ -198,7 +198,7 @@ class DelayQueue[E <: Delayed] extends AbstractQueue[E] with BlockingQueue[E] {
             try {
               available.awaitNanos(delay)
             } finally {
-              if (leader == thisThread)
+              if (leader eq thisThread)
                 leader = null
             }
           }
@@ -251,7 +251,7 @@ class DelayQueue[E <: Delayed] extends AbstractQueue[E] with BlockingQueue[E] {
               val timeLeft = available.awaitNanos(delay)
               nanos -= delay - timeLeft
             } finally {
-              if (leader == thisThread)
+              if (leader eq thisThread)
                 leader = null
             }
           }
@@ -312,7 +312,7 @@ class DelayQueue[E <: Delayed] extends AbstractQueue[E] with BlockingQueue[E] {
    */
   def drainTo(c: Collection[? >: E], maxElements: Int): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     if (maxElements <= 0)
       return 0

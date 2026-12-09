@@ -236,6 +236,9 @@ class PriorityQueue[E] private (
   def comparator(): Comparator[_ >: E] =
     NaturalComparator.unselect(comp)
 
+  override def spliterator(): Spliterator[E] =
+    Spliterators.spliterator[E](this, Spliterator.NONNULL)
+
   // Heavy lifting: heap fixup
 
   /** Fixes the heap property around the child at index `m`, either up the tree

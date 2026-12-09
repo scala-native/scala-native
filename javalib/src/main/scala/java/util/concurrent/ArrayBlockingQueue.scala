@@ -279,7 +279,7 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
           else items.length
         while (true) {
           while ({ i < to }) {
-            if (o == items(i)) {
+            if (o.equals(items(i))) {
               removeAt(i)
               return true
             }
@@ -309,7 +309,7 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
           else items.length
         while ({ true }) {
           while ({ i < to }) {
-            if (o == items(i)) return true
+            if (o.equals(items(i))) return true
             i += 1
           }
           if (to == end) return false
@@ -499,8 +499,9 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
 
     private[concurrent] var cycles = 0
 
+    // Store the iterator only as the inherited weak referent.
     private[concurrent] class Node private[concurrent] (
-        val iterator: Itr,
+        iterator: Itr,
         var next: Node
     ) extends WeakReference[Itr](iterator) {}
 
