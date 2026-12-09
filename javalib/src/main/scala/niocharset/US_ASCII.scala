@@ -22,7 +22,6 @@ private[niocharset] object US_ASCII
         "ISO_646.irv:1991",
         "IBM367",
         "ASCII",
-        "default",
         "ANSI_X3.4-1986",
         "ANSI_X3.4-1968",
         "iso-ir-6"
