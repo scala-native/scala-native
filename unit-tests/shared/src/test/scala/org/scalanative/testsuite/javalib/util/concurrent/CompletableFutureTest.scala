@@ -1,6 +1,4 @@
 // scalafmt: { maxColumn = 120}
-// Compiled only on Scala 2.13 and Scala 3
-// Type inference under Scala 2.12 reports ~90 errors, mostly becouse Java types are not covariant (by-design)
 // Revision 1.226, Committed 	Mar 22 2022
 
 /*
@@ -267,7 +265,7 @@ object CompletableFutureTest {
     ): CompletableFuture[U]
     def handle[T <: AnyRef, U <: AnyRef](
         f: CompletableFuture[T],
-        a: BiFunction[_ >: T, Throwable, _ <: U]
+        a: BiFunction[_ >: T, Throwable, U]
     ): CompletableFuture[U]
     def whenComplete[T <: AnyRef](f: CompletableFuture[T], a: BiConsumer[_ >: T, _ >: Throwable]): CompletableFuture[T]
     def runAfterBoth[T <: AnyRef, U <: AnyRef](
@@ -283,7 +281,7 @@ object CompletableFutureTest {
     def thenCombine[T <: AnyRef, U <: AnyRef, V <: AnyRef](
         f: CompletableFuture[T],
         g: CompletionStage[_ <: U],
-        a: BiFunction[_ >: T, _ >: U, _ <: V]
+        a: BiFunction[_ >: T, _ >: U, V]
     ): CompletableFuture[V]
     def runAfterEither[T <: AnyRef](
         f: CompletableFuture[T],
@@ -326,7 +324,7 @@ object CompletableFutureTest {
       ): CompletableFuture[U] = f.thenCompose(a)
       def handle[T <: AnyRef, U <: AnyRef](
           f: CompletableFuture[T],
-          a: BiFunction[_ >: T, Throwable, _ <: U]
+          a: BiFunction[_ >: T, Throwable, U]
       ): CompletableFuture[U] =
         f.handle(a)
       def whenComplete[T <: AnyRef](
@@ -348,7 +346,7 @@ object CompletableFutureTest {
       def thenCombine[T <: AnyRef, U <: AnyRef, V <: AnyRef](
           f: CompletableFuture[T],
           g: CompletionStage[_ <: U],
-          a: BiFunction[_ >: T, _ >: U, _ <: V]
+          a: BiFunction[_ >: T, _ >: U, V]
       ): CompletableFuture[V] = f.thenCombine(g, a)
       def runAfterEither[T <: AnyRef](
           f: CompletableFuture[T],
@@ -386,7 +384,7 @@ object CompletableFutureTest {
       ): CompletableFuture[U] = f.thenComposeAsync(a)
       def handle[T <: AnyRef, U <: AnyRef](
           f: CompletableFuture[T],
-          a: BiFunction[_ >: T, Throwable, _ <: U]
+          a: BiFunction[_ >: T, Throwable, U]
       ): CompletableFuture[U] =
         f.handleAsync(a)
       def whenComplete[T <: AnyRef](
@@ -408,7 +406,7 @@ object CompletableFutureTest {
       def thenCombine[T <: AnyRef, U <: AnyRef, V <: AnyRef](
           f: CompletableFuture[T],
           g: CompletionStage[_ <: U],
-          a: BiFunction[_ >: T, _ >: U, _ <: V]
+          a: BiFunction[_ >: T, _ >: U, V]
       ): CompletableFuture[V] = f.thenCombineAsync(g, a)
       def runAfterEither[T <: AnyRef](
           f: CompletableFuture[T],
@@ -445,7 +443,7 @@ object CompletableFutureTest {
       ): CompletableFuture[U] = f.thenComposeAsync(a, new ThreadExecutor())
       def handle[T <: AnyRef, U <: AnyRef](
           f: CompletableFuture[T],
-          a: BiFunction[_ >: T, Throwable, _ <: U]
+          a: BiFunction[_ >: T, Throwable, U]
       ): CompletableFuture[U] =
         f.handleAsync(a, new ThreadExecutor())
       def whenComplete[T <: AnyRef](
@@ -467,7 +465,7 @@ object CompletableFutureTest {
       def thenCombine[T <: AnyRef, U <: AnyRef, V <: AnyRef](
           f: CompletableFuture[T],
           g: CompletionStage[_ <: U],
-          a: BiFunction[_ >: T, _ >: U, _ <: V]
+          a: BiFunction[_ >: T, _ >: U, V]
       ): CompletableFuture[V] = f.thenCombineAsync(g, a, new ThreadExecutor())
       def runAfterEither[T <: AnyRef](
           f: CompletableFuture[T],
@@ -541,40 +539,40 @@ object CompletableFutureTest {
     override def thenAcceptAsync(action: Consumer[_ >: T], executor: Executor): CompletionStage[Void] =
       cf.thenAcceptAsync(action, executor)
 
-    override def thenApply[U <: AnyRef](a: Function[_ >: T, _ <: U]): CompletionStage[U] = cf.thenApply(a)
+    override def thenApply[U](a: Function[_ >: T, _ <: U]): CompletionStage[U] = cf.thenApply(a)
 
-    override def thenApplyAsync[U <: AnyRef](fn: Function[_ >: T, _ <: U]): CompletionStage[U] = cf.thenApplyAsync(fn)
+    override def thenApplyAsync[U](fn: Function[_ >: T, _ <: U]): CompletionStage[U] = cf.thenApplyAsync(fn)
 
-    override def thenApplyAsync[U <: AnyRef](fn: Function[_ >: T, _ <: U], executor: Executor): CompletionStage[U] =
+    override def thenApplyAsync[U](fn: Function[_ >: T, _ <: U], executor: Executor): CompletionStage[U] =
       cf.thenApplyAsync(fn, executor)
 
-    override def thenCombine[U <: AnyRef, V <: AnyRef](
+    override def thenCombine[U, V](
         other: CompletionStage[_ <: U],
         fn: BiFunction[_ >: T, _ >: U, _ <: V]
     ): CompletionStage[V] = cf.thenCombine(other, fn)
 
-    override def thenCombineAsync[U <: AnyRef, V <: AnyRef](
+    override def thenCombineAsync[U, V](
         other: CompletionStage[_ <: U],
         fn: BiFunction[_ >: T, _ >: U, _ <: V]
     ): CompletionStage[V] = cf.thenCombineAsync(other, fn)
 
-    override def thenCombineAsync[U <: AnyRef, V <: AnyRef](
+    override def thenCombineAsync[U, V](
         other: CompletionStage[_ <: U],
         fn: BiFunction[_ >: T, _ >: U, _ <: V],
         executor: Executor
     ): CompletionStage[V] = cf.thenCombineAsync(other, fn, executor)
 
-    override def thenAcceptBoth[U <: AnyRef](
+    override def thenAcceptBoth[U](
         other: CompletionStage[_ <: U],
         action: BiConsumer[_ >: T, _ >: U]
     ): CompletionStage[Void] = cf.thenAcceptBoth(other, action)
 
-    override def thenAcceptBothAsync[U <: AnyRef](
+    override def thenAcceptBothAsync[U](
         other: CompletionStage[_ <: U],
         action: BiConsumer[_ >: T, _ >: U]
     ): CompletionStage[Void] = cf.thenAcceptBothAsync(other, action)
 
-    override def thenAcceptBothAsync[U <: AnyRef](
+    override def thenAcceptBothAsync[U](
         other: CompletionStage[_ <: U],
         action: BiConsumer[_ >: T, _ >: U],
         executor: Executor
@@ -592,19 +590,19 @@ object CompletableFutureTest {
         executor: Executor
     ): CompletionStage[Void] = cf.runAfterBothAsync(other, action, executor)
 
-    override def applyToEither[U <: AnyRef](
+    override def applyToEither[U](
         other: CompletionStage[_ <: T],
         fn: Function[_ >: T, U]
     ): CompletionStage[U] =
       cf.applyToEither(other, fn)
 
-    override def applyToEitherAsync[U <: AnyRef](
+    override def applyToEitherAsync[U](
         other: CompletionStage[_ <: T],
         fn: Function[_ >: T, U]
     ): CompletionStage[U] =
       cf.applyToEitherAsync(other, fn)
 
-    override def applyToEitherAsync[U <: AnyRef](
+    override def applyToEitherAsync[U](
         other: CompletionStage[_ <: T],
         fn: Function[_ >: T, U],
         executor: Executor
@@ -634,23 +632,23 @@ object CompletableFutureTest {
         executor: Executor
     ): CompletionStage[Void] = cf.runAfterEitherAsync(other, action, executor)
 
-    override def thenCompose[U <: AnyRef](fn: Function[_ >: T, _ <: CompletionStage[U]]): CompletionStage[U] =
+    override def thenCompose[U](fn: Function[_ >: T, _ <: CompletionStage[U]]): CompletionStage[U] =
       cf.thenCompose(fn)
 
-    override def thenComposeAsync[U <: AnyRef](fn: Function[_ >: T, _ <: CompletionStage[U]]): CompletionStage[U] =
+    override def thenComposeAsync[U](fn: Function[_ >: T, _ <: CompletionStage[U]]): CompletionStage[U] =
       cf.thenComposeAsync(fn)
 
-    override def thenComposeAsync[U <: AnyRef](
+    override def thenComposeAsync[U](
         fn: Function[_ >: T, _ <: CompletionStage[U]],
         executor: Executor
     ): CompletionStage[U] = cf.thenComposeAsync(fn, executor)
 
-    override def handle[U <: AnyRef](fn: BiFunction[_ >: T, Throwable, _ <: U]): CompletionStage[U] = cf.handle(fn)
+    override def handle[U](fn: BiFunction[_ >: T, Throwable, _ <: U]): CompletionStage[U] = cf.handle(fn)
 
-    override def handleAsync[U <: AnyRef](fn: BiFunction[_ >: T, Throwable, _ <: U]): CompletionStage[U] =
+    override def handleAsync[U](fn: BiFunction[_ >: T, Throwable, _ <: U]): CompletionStage[U] =
       cf.handleAsync(fn)
 
-    override def handleAsync[U <: AnyRef](
+    override def handleAsync[U](
         fn: BiFunction[_ >: T, Throwable, _ <: U],
         executor: Executor
     ): CompletionStage[U] =
@@ -1269,7 +1267,7 @@ class CompletableFutureTest extends JSR166Test {
           val ran = new AtomicInteger(0)
           val ex = new CFException
           if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.handle(
+          val g = m.handle[Item, Item](
             f,
             (result: Item, t: Throwable) => {
               m.checkExecutionMode()
@@ -1300,7 +1298,7 @@ class CompletableFutureTest extends JSR166Test {
         val ex2 = new CFException
         val f = new CompletableFuture[Item]
         if (!createIncomplete) f.completeExceptionally(ex1)
-        val g = m.handle(
+        val g = m.handle[Item, Item](
           f,
           (result: Item, t: Throwable) => {
             m.checkExecutionMode()
