@@ -36,8 +36,8 @@ class TreeSubSetTailLifecycleTckTest {
     assertTrue(q.add(itemFor(1)))
     assertFalse(q.isEmpty())
     assertTrue(q.add(itemFor(2)))
-    val _ = q.pollFirst()
-    val _ = q.pollFirst()
+    q.pollFirst()
+    q.pollFirst()
     assertTrue(q.isEmpty())
   }
 
