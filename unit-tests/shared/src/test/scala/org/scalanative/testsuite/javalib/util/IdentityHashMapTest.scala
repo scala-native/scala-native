@@ -10,8 +10,6 @@ import scala.reflect.ClassTag
 import org.junit.Assert._
 import org.junit.Test
 
-import org.scalanative.testsuite.utils.Platform._
-
 import Utils._
 
 class IdentityHashMapTest extends MapTest {
@@ -251,8 +249,8 @@ class IdentityHashMapTest extends MapTest {
     keySet.removeAll(coll1)
 
     assertFalse(mp.containsKey(testObj(1)))
-    if (!executingInJVM)
-      assertTrue(mp.containsKey(testObj(2)))
+    // Bulk removal matches with the argument's equality, as on the JDK
+    assertFalse(mp.containsKey(testObj(2)))
     assertFalse(mp.containsKey(testObj(3)))
 
     mp.put(testObj(1), TestObj(11))
@@ -268,8 +266,7 @@ class IdentityHashMapTest extends MapTest {
 
     assertTrue(mp.containsKey(testObj(1)))
     assertTrue(mp.containsKey(testObj(2)))
-    if (!executingInJVM)
-      assertFalse(mp.containsKey(testObj(3)))
+    assertTrue(mp.containsKey(testObj(3)))
     assertFalse(mp.containsKey(TestObj(3)))
 
     mp.put(null, TestObj(111))
@@ -363,8 +360,8 @@ class IdentityHashMapTest extends MapTest {
 
     assertFalse(mp.containsKey(testObj(1)))
     assertFalse(mp.containsKey(testObj(2)))
-    if (!executingInJVM)
-      assertTrue(mp.containsKey(testObj(3)))
+    // Bulk removal matches with the argument's equality, as on the JDK
+    assertFalse(mp.containsKey(testObj(3)))
 
     mp.put(testObj(1), testObj(11))
     mp.put(testObj(2), testObj(22))
@@ -380,8 +377,7 @@ class IdentityHashMapTest extends MapTest {
 
     assertTrue(mp.containsKey(testObj(1)))
     assertTrue(mp.containsKey(testObj(2)))
-    if (!executingInJVM)
-      assertFalse(mp.containsKey(testObj(3)))
+    assertTrue(mp.containsKey(testObj(3)))
 
     val key1 = TestObj(1)
     val val11 = TestObj(11)
