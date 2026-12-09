@@ -34,12 +34,12 @@ object ConsoleCtrl {
     println(s"not interrupted $mode")
   }
 
-  def awaitFile(path: String): Unit = {
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-    while (!Files.exists(Paths.get(path))) {
-      assert(System.nanoTime() < deadline, s"timeout waiting for $path")
+  def awaitFile(path: String, seconds: Int): Boolean = {
+    val file = Paths.get(path)
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+    while (!Files.exists(file) && System.nanoTime() < deadline)
       Thread.sleep(20)
-    }
+    Files.exists(file)
   }
 
   def attached[T](pid: DWord)(body: => T): T = {
@@ -106,12 +106,15 @@ object ConsoleCtrl {
       ),
       "CreateProcessW"
     )
-    awaitFile(ready)
-    sendEvent(mode, info.processId)
-    if (mode != "close") {
-      awaitFile(started)
+    assert(awaitFile(ready, 60), "child not ready")
+    // A console event is occasionally not delivered, resend it
+    val delivered = (1 to 10).exists { attempt =>
+      if (attempt > 1) System.err.println(s"resending $mode")
       sendEvent(mode, info.processId)
+      awaitFile(started, 5)
     }
+    assert(delivered, s"hooks not started by $mode events")
+    if (mode != "close") sendEvent(mode, info.processId)
     assert(WaitForSingleObject(info.process, 60000.toUInt) == WAIT_OBJECT_0)
     val code = stackalloc[DWord]()
     assert(GetExitCodeProcess(info.process, code))
