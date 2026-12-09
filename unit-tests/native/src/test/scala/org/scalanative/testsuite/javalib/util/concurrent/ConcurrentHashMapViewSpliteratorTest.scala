@@ -42,10 +42,16 @@ class ConcurrentHashMapViewSpliteratorTest {
     assertEquals("wrong partition contents", expected, all.toSet)
   }
 
-  @Test def keyViewPartitionsPopulatedBins(): Unit =
-    checkSplit(populatedMap().keySet().spliterator(), Set(1, 3, 9, 11))(
-      _.intValue()
-    )
+  @Test def keyViewPartitionsPopulatedBins(): Unit = {
+    val expected = Set(1, 3, 9, 11)
+    val view: Spliterator[Integer] = populatedMap().keySet().spliterator()
+    val required =
+      Spliterator.CONCURRENT | Spliterator.DISTINCT | Spliterator.NONNULL
+    assertEquals(required, view.characteristics() & required)
+    // The original JSR-166 test checks the estimate before splitting an unmodified map.
+    assertEquals(expected.size.toLong, view.estimateSize())
+    checkSplit(view, expected)(_.intValue())
+  }
 
   @Test def valueViewPartitionsPopulatedBins(): Unit =
     checkSplit(
