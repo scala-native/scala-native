@@ -38,18 +38,45 @@ private[runtime] object StackTrace {
   }
 
   private[runtime] type InstructionPointer = Long
+
+  // The JVM limit, also MAX_FRAMES in framePointerWalk.c
+  private[runtime] final val MaxFrames = 1024
+
+  @extern private[runtime] object framePointers {
+
+    /** See framePointerWalk.c, -1 where frame pointers are not kept */
+    @name("scalanative_frame_pointer_walk")
+    def walk(out: RawPtr): CInt = extern
+  }
+
   @noinline private[runtime] def currentRawStackTrace()
       : scala.Array[InstructionPointer] = {
     def emptyStackTrace = scala.Array.emptyLongArray
 
-    val thread = NativeThread.currentNativeThread
-    if (null eq thread)
-      return emptyStackTrace
-
-    if (thread.isFillingStackTrace)
-      return emptyStackTrace
-
     if (LinktimeInfo.asanEnabled)
+      return emptyStackTrace
+
+    val thread = NativeThread.currentNativeThread
+    if ((thread ne null) && thread.isFillingStackTrace)
+      return emptyStackTrace
+
+    // Like the first unwind.step below, the walk skips this frame
+    val frames = Intrinsics.stackalloc[RawPtr]()
+    val count = framePointers.walk(frames)
+    if (count >= 0) {
+      // The walk fills a buffer of the thread, which a capture during the
+      // allocation of the copy, e.g. by a Cleaner action, would overwrite
+      if (thread ne null) thread.isFillingStackTrace = true
+      try {
+        return LongArray
+          .snapshot(count, Intrinsics.loadRawPtr(frames))
+          .asInstanceOf[scala.Array[Long]]
+      } finally {
+        if (thread ne null) thread.isFillingStackTrace = false
+      }
+    }
+
+    if (null eq thread)
       return emptyStackTrace
 
     implicit val tlContext: Context = ThreadLocalContext.get()
@@ -64,20 +91,21 @@ private[runtime] object StackTrace {
     try {
       thread.isFillingStackTrace = true
 
-      val buffer = new mutable.ArrayBuilder.ofLong()
-      buffer.sizeHint(32) // at least
-
-      // JVM limit stack trace to 1024 entries
+      var buffer = new scala.Array[Long](32)
+      var count = 0
       var frames = 0
-      while (unwind.step(cursor) > 0 && frames < 1024) {
+      while (unwind.step(cursor) > 0 && frames < MaxFrames) {
         frames += 1
         if (unwind.get_reg(cursor, unwind.UNW_REG_IP, ip) == 0) {
-          buffer += Intrinsics.castRawSizeToLongUnsigned(
+          if (count == buffer.length)
+            buffer = Arrays.copyOf(buffer, count * 2)
+          buffer(count) = Intrinsics.castRawSizeToLongUnsigned(
             Intrinsics.loadRawSize(ip)
           )
+          count += 1
         }
       }
-      buffer.result()
+      Arrays.copyOf(buffer, count)
     } finally {
       thread.isFillingStackTrace = false
     }
@@ -149,9 +177,8 @@ private[runtime] object StackTrace {
         return emptyStackTrace
       if (unwind.init_local(cursor, context) < 0)
         return emptyStackTrace
-      // JVM limit stack trace to 1024 entries
       var frames = 0
-      while (unwind.step(cursor) > 0 && frames < 1024) {
+      while (unwind.step(cursor) > 0 && frames < MaxFrames) {
         frames += 1
         if (unwind.get_reg(cursor, unwind.UNW_REG_IP, ip) == 0) {
           val addr =

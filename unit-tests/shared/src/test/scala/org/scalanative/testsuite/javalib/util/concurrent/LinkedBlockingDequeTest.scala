@@ -9,6 +9,7 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.function.Consumer
 
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
@@ -580,6 +581,30 @@ class LinkedBlockingDequeTest extends JSR166Test {
     assertFalse(q.addAll(Arrays.asList(empty: _*)))
     assertTrue(q.addAll(Arrays.asList(items: _*)))
     for (i <- 0 until SIZE) mustEqual(items(i), q.poll())
+  }
+
+  @Test def testAddAllUsesSourceIteratorOrder(): Unit = {
+    // For an unordered collection, forEach need not use the iterator's order.
+    val source = new AbstractCollection[String] {
+      override def size(): Int = 2
+
+      override def iterator(): Iterator[String] =
+        Arrays.asList("first", "second").iterator()
+
+      override def forEach(action: Consumer[_ >: String]): Unit = {
+        action.accept("second")
+        action.accept("first")
+      }
+    }
+
+    val deque = new LinkedBlockingDeque[String](2)
+    assertTrue(deque.addAll(source))
+    val copy = new LinkedBlockingDeque[String](source)
+    for (q <- Seq(deque, copy)) {
+      assertEquals("first", q.removeFirst())
+      assertEquals("second", q.removeFirst())
+      assertTrue(q.isEmpty())
+    }
   }
 
   /* all elements successfully put are contained */
@@ -1784,6 +1809,41 @@ class LinkedBlockingDequeTest extends JSR166Test {
     mustEqual(0, q.size())
     mustEqual(2, l.size())
     for (i <- 0 until 2) mustEqual(l.get(i), i)
+  }
+
+  @Test def testDrainToDistinctEqualDeque(): Unit = {
+    final class EqualDeque extends LinkedBlockingDeque[Item](3) {
+      override def equals(other: Any): Boolean =
+        other != null && (getClass() eq other.getClass())
+
+      override def hashCode(): Int = 1
+    }
+
+    val source = new EqualDeque
+    val target = new EqualDeque
+    val resident = new Item(11)
+    val first = new Item(22)
+    val second = new Item(33)
+    target.addLast(resident)
+    source.addLast(first)
+    source.addLast(second)
+    assertNotSame(source, target)
+    assertTrue(source.equals(target))
+    assertTrue(target.equals(source))
+
+    assertEquals(1, source.drainTo(target, 1))
+    assertEquals(1, source.size())
+    assertSame(second, source.peekFirst())
+    assertEquals(2, target.size())
+    assertSame(resident, target.peekFirst())
+    assertSame(first, target.peekLast())
+
+    assertEquals(1, source.drainTo(target))
+    assertTrue(source.isEmpty())
+    assertEquals(3, target.size())
+    assertSame(resident, target.removeFirst())
+    assertSame(first, target.removeFirst())
+    assertSame(second, target.removeFirst())
   }
 
   /* drainTo empties full deque, unblocking a waiting put. */

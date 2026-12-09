@@ -12,11 +12,17 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util
-import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.atomic.LongAdder
+import java.util.concurrent.{
+  CompletableFuture, ConcurrentLinkedDeque, ThreadLocalRandom
+}
 import java.util.{Arrays, Collection, NoSuchElementException, Random}
 
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
+
+import scala.scalanative.junit.utils.AssumesHelper
 
 class ConcurrentLinkedDequeTest extends JSR166Test {
   import JSR166Test._
@@ -376,6 +382,36 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     }
   }
 
+  @Test def testCollectionTraversalUsesIteratorOrder(): Unit = {
+    val first = new Item(1)
+    val second = new Item(2)
+    val resident = new Item(3)
+
+    // This collection does not promise an encounter order.
+    val source = new util.AbstractCollection[Item] {
+      override def size(): Int = 2
+      override def iterator(): util.Iterator[Item] =
+        Arrays.asList(first, second).iterator()
+      override def forEach(action: util.function.Consumer[_ >: Item]): Unit = {
+        action.accept(second)
+        action.accept(first)
+      }
+    }
+
+    val constructed = new ConcurrentLinkedDeque[Item](source)
+    assertSame(first, constructed.poll())
+    assertSame(second, constructed.poll())
+    assertNull(constructed.poll())
+
+    val appended = new ConcurrentLinkedDeque[Item]
+    assertTrue(appended.offer(resident))
+    assertTrue(appended.addAll(source))
+    assertSame(resident, appended.poll())
+    assertSame(first, appended.poll())
+    assertSame(second, appended.poll())
+    assertNull(appended.poll())
+  }
+
   /** pollFirst() succeeds unless empty
    */
   @Test def testPollFirst(): Unit = {
@@ -641,6 +677,46 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
 
       i += 1
     }
+  }
+
+  @Test def testContainsUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val stored = new java.lang.Integer(7)
+    q.addLast(stored)
+
+    assertFalse(q.contains(new java.lang.Long(7L)))
+    assertTrue(q.contains(new java.lang.Integer(7)))
+    assertSame(stored, q.peekFirst())
+  }
+
+  @Test def testRemoveFirstOccurrenceUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val differentType = new java.lang.Long(7L)
+    val first = new java.lang.Integer(7)
+    val second = new java.lang.Integer(7)
+    q.addLast(differentType)
+    q.addLast(first)
+    q.addLast(second)
+
+    assertTrue(q.removeFirstOccurrence(new java.lang.Integer(7)))
+    assertSame(differentType, q.pollFirst())
+    assertSame(second, q.pollFirst())
+    assertNull(q.pollFirst())
+  }
+
+  @Test def testRemoveLastOccurrenceUsesJavaEquality(): Unit = {
+    val q = new ConcurrentLinkedDeque[Number]()
+    val first = new java.lang.Integer(7)
+    val second = new java.lang.Integer(7)
+    val differentType = new java.lang.Long(7L)
+    q.addLast(first)
+    q.addLast(second)
+    q.addLast(differentType)
+
+    assertTrue(q.removeLastOccurrence(new java.lang.Integer(7)))
+    assertSame(first, q.pollFirst())
+    assertSame(differentType, q.pollFirst())
+    assertNull(q.pollFirst())
   }
 
   /** clear() removes all elements
@@ -974,6 +1050,121 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
       } catch {
         case success: NullPointerException =>
       }
+    }
+  }
+
+  private def runAsync(r1: Runnable, r2: Runnable): Unit = {
+    val swap = randomBoolean()
+    val f1 = CompletableFuture.runAsync(if (swap) r1 else r2)
+    val f2 = CompletableFuture.runAsync(if (swap) r2 else r1)
+    val _ = CompletableFuture
+      .allOf(f1, f2)
+      .get(LONG_DELAY_MS, MILLISECONDS)
+  }
+
+  /** Non-traversing deque operations are linearizable (JDK-8188900).
+   */
+  @Test def testBug8188900(): Unit =
+    checkEndpointOrdering(fromFirst = true)
+
+  /** Reverse direction variant of testBug8188900.
+   */
+  @Test def testBug8188900_reverse(): Unit =
+    checkEndpointOrdering(fromFirst = false)
+
+  private def checkEndpointOrdering(fromFirst: Boolean): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val rnd = ThreadLocalRandom.current()
+    val nulls = new LongAdder
+    val zeros = new LongAdder
+    val zeroItem = itemFor(0)
+    val iterations = if (expensiveTests) 100000 else 10
+    for (_ <- 0 until iterations) {
+      val d = new ConcurrentLinkedDeque[Item]()
+      val peek = rnd.nextBoolean()
+      val getter: Runnable = () => {
+        val x =
+          if (fromFirst) {
+            if (peek) d.peekFirst() else d.pollFirst()
+          } else {
+            if (peek) d.peekLast() else d.pollLast()
+          }
+        if (x == null) nulls.increment()
+        else if (x.value == 0) zeros.increment()
+        else
+          fail(
+            s"unexpected value $x after ${nulls.sum()} nulls and ${zeros.sum()} zeros"
+          )
+      }
+
+      val adder: Runnable = () => {
+        if (fromFirst) {
+          d.addFirst(zeroItem)
+          d.addLast(fortytwo)
+        } else {
+          d.addLast(zeroItem)
+          d.addFirst(fortytwo)
+        }
+      }
+      runAsync(getter, adder)
+    }
+  }
+
+  /** Non-traversing deque operations must not return null when the deque is
+   *  observably never empty (JDK-8189387).
+   */
+  @Test def testBug8189387(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val x = new Object
+    val iterations = if (expensiveTests) 100000 else 10
+    for (_ <- 0 until iterations) {
+      val d = new ConcurrentLinkedDeque[Object]()
+      val add = chooseRandomly(
+        Array[Runnable](
+          () => d.addFirst(x),
+          () => {
+            val _ = d.offerFirst(x)
+          },
+          () => d.addLast(x),
+          () => {
+            val _ = d.offerLast(x)
+          }
+        )
+      )
+
+      val get = chooseRandomly(
+        Array[Runnable](
+          () => assertFalse(d.isEmpty()),
+          () => assertSame(x, d.peekFirst()),
+          () => assertSame(x, d.peekLast()),
+          () => assertSame(x, d.pollFirst()),
+          () => assertSame(x, d.pollLast())
+        )
+      )
+
+      val addRemove = chooseRandomly(
+        Array[Runnable](
+          () => {
+            d.addFirst(x)
+            val _ = d.pollLast()
+          },
+          () => {
+            assertTrue(d.offerFirst(x))
+            val _ = d.removeFirst()
+          },
+          () => {
+            assertTrue(d.offerLast(x))
+            val _ = d.removeLast()
+          },
+          () => {
+            d.addLast(x)
+            val _ = d.pollFirst()
+          }
+        )
+      )
+
+      add.run()
+      runAsync(get, addRemove)
     }
   }
 

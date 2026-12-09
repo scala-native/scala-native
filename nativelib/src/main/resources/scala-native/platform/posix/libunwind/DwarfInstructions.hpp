@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "AddressSpace.hpp"
 #include "DwarfParser.hpp"
 #include "Registers.hpp"
 #include "config.h"
@@ -39,7 +40,7 @@ public:
   static int stepWithDwarf(A &addressSpace,
                            typename R::link_hardened_reg_arg_t pc,
                            pint_t fdeStart, R &registers, bool &isSignalFrame,
-                           bool stage2);
+                           bool stage2, bool cacheable = false);
 
 private:
 
@@ -55,6 +56,17 @@ private:
   typedef typename CFI_Parser<A>::PrologInfo        PrologInfo;
   typedef typename CFI_Parser<A>::FDE_Info          FDE_Info;
   typedef typename CFI_Parser<A>::CIE_Info          CIE_Info;
+
+#if defined(_LIBUNWIND_FRAME_CACHE)
+  // Scala Native: frames with other rules, signed return addresses or MTE
+  // tagging are not cached.
+  typedef CachedFrameRules CachedRules;
+  enum { kMaxCachedRegisters = CachedFrameRules::kMaxRegisters };
+  static bool cacheRules(const CIE_Info &cieInfo, const PrologInfo &prolog,
+                         CachedRules &rules);
+  static int stepWithCachedRules(A &addressSpace, const CachedRules &rules,
+                                 R &registers, bool &isSignalFrame);
+#endif
 
   static pint_t evaluateExpression(pint_t expression, A &addressSpace,
                                    const R &registers,
@@ -201,10 +213,119 @@ DwarfInstructions<A, R>::getReturnAddressSignStatus(A &addressSpace,
 }
 #endif
 
+#if defined(_LIBUNWIND_FRAME_CACHE)
+template <typename A, typename R>
+bool DwarfInstructions<A, R>::cacheRules(const CIE_Info &cieInfo,
+                                         const PrologInfo &prolog,
+                                         CachedRules &rules) {
+  if (prolog.cfaRegister == 0 || prolog.cfaRegister > 0xff)
+    return false;
+#if defined(__aarch64__)
+  if (cieInfo.mteTaggedFrame)
+    return false;
+  const RegisterLocation &raSign =
+      prolog.savedRegisters[UNW_AARCH64_RA_SIGN_STATE];
+  if (raSign.location != CFI_Parser<A>::kRegisterUnused || raSign.value != 0)
+    return false;
+#endif
+  // The restore loop of stepWithDwarf only looks at columns up to the last
+  // register, and leaves the return address 0 for a column past it.
+  if ((int)cieInfo.returnAddressRegister > R::lastDwarfRegNum())
+    return false;
+  memset(&rules, 0, sizeof(rules));
+  rules.cfaRegister = (uint8_t)prolog.cfaRegister;
+  rules.cfaRegisterOffset = prolog.cfaRegisterOffset;
+  rules.returnAddressRegister = cieInfo.returnAddressRegister;
+  rules.isSignalFrame = cieInfo.isSignalFrame;
+  constexpr int lastReg = R::lastDwarfRegNum();
+  for (int i = 0; i <= lastReg; ++i) {
+    const RegisterLocation &loc = prolog.savedRegisters[i];
+    if (loc.location == CFI_Parser<A>::kRegisterUnused)
+      continue;
+    if (loc.location != CFI_Parser<A>::kRegisterInCFA ||
+        rules.count == kMaxCachedRegisters || loc.value != (int32_t)loc.value)
+      return false;
+    rules.saved[rules.count].reg = (uint32_t)i;
+    rules.saved[rules.count].offset = (int32_t)loc.value;
+    ++rules.count;
+  }
+  return true;
+}
+
+// The same steps as stepWithDwarf, for the rules cacheRules accepts. Every
+// new value is read from memory, or from the CFA or return address register
+// before any register is written, so the registers are updated in place
+// instead of through a copy.
+template <typename A, typename R>
+int DwarfInstructions<A, R>::stepWithCachedRules(A &addressSpace,
+                                                 const CachedRules &rules,
+                                                 R &registers,
+                                                 bool &isSignalFrame) {
+  bool returnAddressSaved = false;
+  for (int k = 0; k < (int)rules.count; ++k) {
+    int i = (int)rules.saved[k].reg;
+    if (i == (int)rules.returnAddressRegister)
+      returnAddressSaved = true;
+    else if (!registers.validFloatRegister(i) &&
+             !registers.validVectorRegister(i) && !registers.validRegister(i))
+      return UNW_EBADREG;
+  }
+  pint_t cfa = (pint_t)(registers.getRegister((int)rules.cfaRegister) +
+                        rules.cfaRegisterOffset);
+  // A leaf function keeps the return address in its register.
+  typename R::reg_t returnAddress =
+      returnAddressSaved ? 0
+                         : registers.getRegister(rules.returnAddressRegister);
+  registers.setSP(cfa);
+  for (int k = 0; k < (int)rules.count; ++k) {
+    int i = (int)rules.saved[k].reg;
+    pint_t addr = cfa + (pint_t)(sint_t)rules.saved[k].offset;
+    if (registers.validFloatRegister(i))
+      registers.setFloatRegister(i, addressSpace.getDouble(addr));
+    else if (registers.validVectorRegister(i))
+      registers.setVectorRegister(i, addressSpace.getVector(addr));
+    else if (i == (int)rules.returnAddressRegister)
+      returnAddress = (typename R::reg_t)addressSpace.getRegister(addr);
+    else
+      registers.setRegister(i, (pint_t)addressSpace.getRegister(addr));
+  }
+  isSignalFrame = rules.isSignalFrame;
+  registers.setIP(returnAddress);
+  return UNW_STEP_SUCCESS;
+}
+#endif
+
 template <typename A, typename R>
 int DwarfInstructions<A, R>::stepWithDwarf(
     A &addressSpace, typename R::link_hardened_reg_arg_t pc, pint_t fdeStart,
-    R &registers, bool &isSignalFrame, bool stage2) {
+    R &registers, bool &isSignalFrame, bool stage2, bool cacheable) {
+  (void)cacheable;
+#if defined(_LIBUNWIND_FRAME_CACHE)
+  if (cacheable) {
+    CachedRules rules;
+    if (frameRulesCache.lookup((uintptr_t)pc, fdeStart, rules)) {
+#if defined(_LIBUNWIND_FRAME_CACHE_VERIFY)
+      // Test builds: the cached step must match the full DWARF step exactly.
+      R expected = registers;
+      bool expectedSignalFrame = isSignalFrame;
+      int expectedResult =
+          stepWithDwarf(addressSpace, pc, fdeStart, expected,
+                        expectedSignalFrame, stage2, false);
+      int result = stepWithCachedRules(addressSpace, rules, registers,
+                                       isSignalFrame);
+      if (result != expectedResult ||
+          (result == UNW_STEP_SUCCESS &&
+           (isSignalFrame != expectedSignalFrame ||
+            memcmp(&registers, &expected, sizeof(R)) != 0)))
+        _LIBUNWIND_ABORT("frame cache step differs from the DWARF step");
+      return result;
+#else
+      return stepWithCachedRules(addressSpace, rules, registers,
+                                 isSignalFrame);
+#endif
+    }
+  }
+#endif
   FDE_Info fdeInfo;
   CIE_Info cieInfo;
   if (CFI_Parser<A>::decodeFDE(addressSpace, fdeStart, &fdeInfo,
@@ -212,6 +333,13 @@ int DwarfInstructions<A, R>::stepWithDwarf(
     PrologInfo prolog;
     if (CFI_Parser<A>::template parseFDEInstructions<R>(
             addressSpace, fdeInfo, cieInfo, pc, R::getArch(), &prolog)) {
+#if defined(_LIBUNWIND_FRAME_CACHE)
+      if (cacheable && inOwnImage((uintptr_t)pc)) {
+        CachedRules rules;
+        if (cacheRules(cieInfo, prolog, rules))
+          frameRulesCache.store((uintptr_t)pc, fdeStart, rules);
+      }
+#endif
       // get pointer to cfa (architecture specific)
       pint_t cfa = getCFA(addressSpace, prolog, registers);
 

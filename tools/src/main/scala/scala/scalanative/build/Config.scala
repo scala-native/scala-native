@@ -210,6 +210,19 @@ sealed trait Config {
       case _                                                        => false
     }
 
+  private[scalanative] lazy val targetsX86_64: Boolean =
+    compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
+
+  /** Generated code and the runtime keep frame pointers, and stack traces walk
+   *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
+   *  walk trusts frame records only in our own image, which a static library
+   *  shares with host code.
+   */
+  private[scalanative] lazy val keepsFramePointers: Boolean =
+    (targetsAarch64 || targetsX86_64) && !targetsWindows &&
+      !compilerConfig.is32BitPlatform &&
+      (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 
