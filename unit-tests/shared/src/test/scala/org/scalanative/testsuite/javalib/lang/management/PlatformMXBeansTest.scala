@@ -24,10 +24,10 @@ class PlatformMXBeansTest {
   }
 
   @Test def subInterfacesMatch(): Unit = {
-    // A garbage collector is a memory manager
-    assertEquals(
-      ManagementFactory.getGarbageCollectorMXBeans(),
+    // A garbage collector is a memory manager; the JDK has other managers too
+    assertTrue(
       getPlatformMXBeans(classOf[MemoryManagerMXBean])
+        .containsAll(ManagementFactory.getGarbageCollectorMXBeans())
     )
     assertEquals(
       ManagementFactory.getMemoryPoolMXBeans(),
