@@ -387,6 +387,16 @@ private[util] object TreeSet {
         newToElement: E,
         newToBoundKind: RB.BoundKind
     ): NavigableSet[E] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newFromElement,
+        newFromBoundKind,
+        newToElement,
+        newToBoundKind
+      )
       val intersectedFromBound = RB.intersectLowerBounds(
         new RB.Bound(fromElement, fromBoundKind),
         new RB.Bound(newFromElement, newFromBoundKind)
@@ -505,6 +515,16 @@ private[util] object TreeSet {
         newToElement: E,
         newToBoundKind: RB.BoundKind
     ): NavigableSet[E] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newToElement,
+        newToBoundKind,
+        newFromElement,
+        newFromBoundKind
+      )
       val intersectedFromBound = RB.intersectUpperBounds(
         new RB.Bound(fromElement, fromBoundKind),
         new RB.Bound(newFromElement, newFromBoundKind)
