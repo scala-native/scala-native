@@ -68,6 +68,13 @@ object Spliterators {
     else maskOn(characteristics, sizedCharacteristicsMask)
   }
 
+  // Abstract constructors preserve the supplied flags and only add SUBSIZED
+  // when SIZED was requested.
+  private def addSubsizedWhenSized(characteristics: Int): Int =
+    if (isMaskSet(characteristics, Spliterator.SIZED))
+      maskOn(characteristics, Spliterator.SUBSIZED)
+    else characteristics
+
   /* This implementation of trySplit() is reverse engineered from the
    * default JVM algorithm for Iterable and Collection, without having
    * looked at the JVM code.
@@ -133,12 +140,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfDouble {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -175,7 +183,7 @@ object Spliterators {
           batch, // of AnyVal primitives
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
@@ -185,12 +193,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfInt {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -220,7 +229,7 @@ object Spliterators {
           batch, // of AnyVal primitives
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
@@ -230,12 +239,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfLong {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -265,7 +275,7 @@ object Spliterators {
           batch, // of AnyVal primitives
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
@@ -275,12 +285,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator[T] {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -319,7 +330,7 @@ object Spliterators {
           batch, // of AnyRef Objects
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
