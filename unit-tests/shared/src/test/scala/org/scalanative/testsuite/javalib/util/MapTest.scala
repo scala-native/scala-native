@@ -1653,6 +1653,21 @@ trait MapTest {
     }
   }
 
+  // Map javadoc: NullPointerException if the (re)mapping function is null,
+  // also when the function would not be called.
+  @Test def remappingMethodsRejectNullFunction(): Unit = {
+    val mp = factory.fromKeyValuePairs("ONE" -> "one")
+    assertThrows(classOf[NullPointerException], mp.computeIfAbsent("ONE", null))
+    assertThrows(
+      classOf[NullPointerException],
+      mp.computeIfPresent("TWO", null)
+    )
+    assertThrows(classOf[NullPointerException], mp.compute("ONE", null))
+    assertThrows(classOf[NullPointerException], mp.merge("TWO", "two", null))
+    assertEquals(1, mp.size())
+    assertEquals("one", mp.get("ONE"))
+  }
+
   @Test def additionToKeySet(): Unit = {
     val set = factory.empty[String, String].keySet()
 
