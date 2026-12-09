@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit.{
 import java.util.concurrent._
 
 import org.junit.Assert._
-import org.junit.Test
+import org.junit.{After, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
@@ -340,6 +340,9 @@ class TimeUnitTest {
 
 /** Blocking TimeUnit methods, from JSR-166 TimeUnitTest.java. */
 class TimeUnitBlockingTest extends JSR166Test {
+
+  // The TCK rethrows worker failures in tearDown.
+  @After def checkThreadFailure(): Unit = rethrowThreadFailure()
 
   /** Timed wait without holding lock throws IllegalMonitorStateException
    */
