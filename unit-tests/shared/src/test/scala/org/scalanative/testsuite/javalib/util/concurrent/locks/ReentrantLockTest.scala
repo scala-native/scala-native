@@ -1076,6 +1076,58 @@ class ReentrantLockTest extends JSR166Test {
     awaitTermination(t2)
   }
 
+  /** signal and signalAll skip a waiter whose await was cancelled by an
+   *  interrupt and transfer the live waiters queued behind it
+   */
+  @Test def testSignalSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(false)
+
+  @Test def testSignalAllSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(true)
+
+  def testSignalSkipsCancelledWaiter(all: Boolean): Unit = {
+    val lock = new ReentrantLock()
+    val c = lock.newCondition()
+    def startWaiter(cancelled: Boolean): Thread = {
+      val locked = new CountDownLatch(1)
+      def body(): Unit = {
+        lock.lock()
+        try { locked.countDown(); c.await() }
+        finally lock.unlock()
+      }
+      val t = newStartedThread(
+        if (cancelled) new CheckedInterruptedRunnable() {
+          def realRun() = body()
+        }
+        else new CheckedRunnable() { def realRun() = body() }
+      )
+      await(locked)
+      lock.lock() // succeeds once t has released the lock in await
+      lock.unlock()
+      t
+    }
+    val cancelled = startWaiter(true)
+    val t1 = startWaiter(false)
+    val t2 = startWaiter(false)
+    lock.lock()
+    try {
+      cancelled.interrupt()
+      // The cancelled waiter stays first in the condition queue until it
+      // reacquires the lock.
+      waitForThreadToEnterWaitState(
+        cancelled,
+        () => lock.hasQueuedThread(cancelled)
+      )
+      if (all) c.signalAll() else c.signal()
+      assertTrue(lock.hasQueuedThread(t1))
+      assertEquals(all, lock.hasQueuedThread(t2))
+      if (!all) c.signal()
+    } finally lock.unlock()
+    awaitTermination(cancelled)
+    awaitTermination(t1)
+    awaitTermination(t2)
+  }
+
   /** signal wakes up waiting threads in FIFO order
    */
   @Test def testSignalWakesFifo(): Unit = { testSignalWakesFifo(false) }

@@ -1453,37 +1453,26 @@ class StampedLockTestOnJDK10 extends JSR166Test {
         Math.hypot(currentX, currentY)
       }
 
-      /* SN: This method is highly modified. The Java original example used,
-       *     and was proud of using, a 'continue' statement with a label.
-       *     OK  for Java but Yeech! for Scala.
-       */
       def distanceFromOrigin2(): scala.Double = {
-        if (true)
-          distanceFromOrigin()
-        else {
-          var currentX = 0.0
-          var currentY = 0.0
-          var stamp = sl.tryOptimisticRead()
-          try {
-            var done = false
-            while (!done) {
+        var stamp = sl.tryOptimisticRead()
+        var currentX = 0.0
+        var currentY = 0.0
+        var valid = false
+        try {
+          while (!valid) {
+            if (stamp != 0L) {
               // possibly racy reads
               currentX = x
               currentY = y
-
-              if (sl.validate(stamp))
-                done = true
-              else {
-                stamp = sl.readLock()
-              }
+              valid = sl.validate(stamp)
             }
-
-            Math.hypot(currentX, currentY)
-
-          } finally {
-            if (StampedLock.isReadLockStamp(stamp))
-              sl.unlockRead(stamp)
+            if (!valid)
+              stamp = sl.readLock()
           }
+          Math.hypot(currentX, currentY)
+        } finally {
+          if (StampedLock.isReadLockStamp(stamp))
+            sl.unlockRead(stamp)
         }
       }
 

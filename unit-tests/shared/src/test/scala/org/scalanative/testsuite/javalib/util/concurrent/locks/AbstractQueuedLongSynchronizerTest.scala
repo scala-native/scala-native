@@ -1052,6 +1052,55 @@ class AbstractQueuedLongSynchronizerTest extends JSR166Test {
     awaitTermination(t2)
   }
 
+  /** signal and signalAll skip a waiter whose await was cancelled by an
+   *  interrupt and transfer the live waiters queued behind it
+   */
+  @Test def testSignalSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(false)
+
+  @Test def testSignalAllSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(true)
+
+  def testSignalSkipsCancelledWaiter(all: Boolean): Unit = {
+    val sync = new Mutex()
+    val c = sync.newCondition()
+    def startWaiter(cancelled: Boolean): Thread = {
+      val acquired = new BooleanLatch()
+      def body(): Unit = {
+        sync.acquire()
+        try { acquired.releaseShared(0); c.await() }
+        finally sync.release()
+      }
+      val t = newStartedThread(
+        if (cancelled) new CheckedInterruptedRunnable() {
+          def realRun() = body()
+        }
+        else new CheckedRunnable() { def realRun() = body() }
+      )
+      acquired.acquireShared(0)
+      sync.acquire() // succeeds once t has released sync in await
+      sync.release()
+      t
+    }
+    val cancelled = startWaiter(true)
+    val t1 = startWaiter(false)
+    val t2 = startWaiter(false)
+    sync.acquire()
+    try {
+      cancelled.interrupt()
+      // The cancelled waiter stays first in the condition queue until it
+      // reacquires sync.
+      waitForThreadToEnterWaitState(cancelled, () => sync.isQueued(cancelled))
+      if (all) c.signalAll() else c.signal()
+      assertTrue(sync.isQueued(t1))
+      assertEquals(all, sync.isQueued(t2))
+      if (!all) c.signal()
+    } finally sync.release()
+    awaitTermination(cancelled)
+    awaitTermination(t1)
+    awaitTermination(t2)
+  }
+
   /** toString indicates current state
    */
   @Test def testToString(): Unit = {
