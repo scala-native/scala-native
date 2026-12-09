@@ -2176,11 +2176,6 @@ trait JEP431_ReverseOrderNavigableSetTestTraitOnJDK21
     val set = navigableSetFactory[jl.Integer]()
     for (i <- 1 to 7) set.add(i)
 
-    assumeTrue(
-      "See Scala Native Issue #4321",
-      !set.isInstanceOf[ju.TreeSet[jl.Integer]] || Platform.executingInJVM
-    )
-
     val reversed = set.subSet(2, true, 7, false).reversed()
     val subset = reversed.subSet(5, 2)
     assertEquals(
