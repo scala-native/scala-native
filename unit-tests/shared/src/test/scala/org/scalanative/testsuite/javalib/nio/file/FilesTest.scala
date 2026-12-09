@@ -66,6 +66,11 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTargetExistsAndIsEmptyDir(): Unit = {
+    assumeFalse(
+      "the JDK on Windows reports AccessDeniedException",
+      Platform.executingInJVM && isWindows
+    )
+
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
     assertTrue("delete()", targetFile.delete())
@@ -108,6 +113,11 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTheTargetExistsAndIsNonEmptyDir(): Unit = {
+    assumeFalse(
+      "the JDK on Windows reports AccessDeniedException",
+      Platform.executingInJVM && isWindows
+    )
+
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
     assertTrue("delete()", targetFile.delete())
@@ -275,6 +285,11 @@ class FilesTest {
   }
 
   @Test def filesCopyShouldCopyAttributes(): Unit = {
+    assumeFalse(
+      "the JDK on Windows does not keep lastAccessTime",
+      Platform.executingInJVM && isWindows
+    )
+
     withTemporaryDirectory { dirFile =>
       val foo = dirFile.toPath.resolve("foo")
       Files.createFile(foo)
