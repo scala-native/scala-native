@@ -52,8 +52,8 @@ class ScheduledExecutorTest extends JSR166Test {
     usingPoolCleaner(new ScheduledThreadPoolExecutor(1)) { p =>
       val startTime = System.nanoTime
       val done = new CountDownLatch(1)
-      val task = new CheckedCallable[Boolean]() {
-        override def realCall(): Boolean = {
+      val task = new CheckedCallable[java.lang.Boolean]() {
+        override def realCall(): java.lang.Boolean = {
           done.countDown()
           assertTrue(millisElapsedSince(startTime) >= timeoutMillis())
           java.lang.Boolean.TRUE
