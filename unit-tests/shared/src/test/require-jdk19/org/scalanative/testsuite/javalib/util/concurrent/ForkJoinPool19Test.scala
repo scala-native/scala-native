@@ -312,6 +312,96 @@ class ForkJoinPool19Test extends JSR166Test {
     if (failure != null) throw failure
   }
 
+  /** Preserve the foreign-worker join order of JSR-166 ForkJoinPool19Test.java
+   *  r1.3 without relying on an eager submit to start a cold destination pool.
+   *
+   *  The original test was written by Doug Lea with assistance from members of
+   *  the JCP JSR-166 Expert Group and released to the public domain, as
+   *  explained at http://creativecommons.org/publicdomain/zero/1.0/.
+   */
+  @Test def testLazySubmitAndJoinFromForeignWorker(): Unit = {
+    val source = new ForkJoinPool(1)
+    val destination = new ForkJoinPool(1)
+    val destinationEntered = new CountDownLatch(1)
+    val releaseDestination = new CountDownLatch(1)
+
+    val occupant = new FutureTask[Void](() => {
+      assertSame(destination, ForkJoinTask.getPool())
+      destinationEntered.countDown()
+      assertTrue(releaseDestination.await(LONGER_DELAY_MS, MILLISECONDS))
+      null
+    })
+
+    def observeDestination(fib: FibAction): RecursiveAction =
+      new RecursiveAction() {
+        protected def compute(): Unit = {
+          assertSame(destination, ForkJoinTask.getPool())
+          assertNull(fib.invoke())
+        }
+      }
+
+    val lazyFib = new FibAction(8)
+    val eagerFib = new FibAction(8)
+    val lazyTask = observeDestination(lazyFib)
+    val eagerTask = observeDestination(eagerFib)
+    val submitter = new FutureTask[Void](() => {
+      assertSame(source, ForkJoinTask.getPool())
+      assertSame(lazyTask, destination.lazySubmit(lazyTask))
+      checkNotDone(lazyTask)
+      assertSame(eagerTask, destination.submit(eagerTask))
+      assertFalse(lazyTask.isDone())
+      assertFalse(eagerTask.isDone())
+      releaseDestination.countDown()
+      assertNull(eagerTask.join())
+      assertNull(lazyTask.join())
+      assertEquals(21, lazyFib.result)
+      checkCompletedNormally(lazyTask)
+      null
+    })
+
+    var failure: Throwable = null
+    def attempt(body: => Unit): Unit = {
+      try body
+      catch {
+        case t: Throwable =>
+          if (failure == null) failure = t
+          else if (t ne failure) failure.addSuppressed(t)
+      }
+    }
+
+    try {
+      attempt {
+        destination.execute(occupant)
+        assertTrue(destinationEntered.await(LONG_DELAY_MS, MILLISECONDS))
+        source.execute(submitter)
+        // A FutureTask wait cannot help either fork/join pool.
+        assertNull(submitter.get(LONG_DELAY_MS, MILLISECONDS))
+        assertNull(occupant.get(LONG_DELAY_MS, MILLISECONDS))
+      }
+    } finally {
+      releaseDestination.countDown()
+      attempt { val _ = lazyTask.cancel(false) }
+      attempt { val _ = eagerTask.cancel(false) }
+      attempt { val _ = submitter.cancel(false) }
+      attempt { val _ = occupant.cancel(false) }
+      attempt { val _ = source.shutdownNow() }
+      attempt { val _ = destination.shutdownNow() }
+      attempt {
+        assertTrue(
+          "source pool did not terminate",
+          source.awaitTermination(LONG_DELAY_MS, MILLISECONDS)
+        )
+      }
+      attempt {
+        assertTrue(
+          "destination pool did not terminate",
+          destination.awaitTermination(LONG_DELAY_MS, MILLISECONDS)
+        )
+      }
+    }
+    if (failure != null) throw failure
+  }
+
   /** Same-pool lazy submission from the JSR-166 ForkJoinPool19Test.java TCK.
    *
    *  Written by Doug Lea with assistance from members of JCP JSR-166 Expert
