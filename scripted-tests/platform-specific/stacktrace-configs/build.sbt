@@ -48,7 +48,8 @@ runStackTraceTest := {
   // Release-size Windows binaries have an empty symbol table
   val names =
     if (isWindows && config.mode == Mode.releaseSize &&
-        !config.sourceLevelDebuggingConfig.enabled) "module-offsets"
+        !config.sourceLevelDebuggingConfig.generateFunctionSourcePositions)
+      "module-offsets"
     else "symbols"
   val result = Process(bin.getAbsolutePath, None, "FRAME_NAMES" -> names).!
   if (result != 0) {
