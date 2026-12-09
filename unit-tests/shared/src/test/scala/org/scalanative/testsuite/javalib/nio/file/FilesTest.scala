@@ -336,16 +336,25 @@ class FilesTest {
 
       val copyAttrs = Files.readAttributes(fooCopy, attrsCls)
 
+      // A JDK may copy times at a coarser resolution than the file system
+      // keeps: the Termux build of OpenJDK sets them in microseconds.
+      def comparable(time: FileTime): FileTime = {
+        import java.util.concurrent.TimeUnit.MICROSECONDS
+        if (Platform.executingInJVM)
+          FileTime.from(time.to(MICROSECONDS), MICROSECONDS)
+        else time
+      }
+
       assertEquals(
         "lastModifiedTime",
-        attrs.lastModifiedTime,
-        copyAttrs.lastModifiedTime
+        comparable(attrs.lastModifiedTime),
+        comparable(copyAttrs.lastModifiedTime)
       )
 
       assertEquals(
         "lastAccessTime",
-        attrs.lastAccessTime,
-        copyAttrs.lastAccessTime
+        comparable(attrs.lastAccessTime),
+        comparable(copyAttrs.lastAccessTime)
       )
 
       // ctime here is "change time" and should match.
