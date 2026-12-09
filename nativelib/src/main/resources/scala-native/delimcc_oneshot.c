@@ -375,13 +375,9 @@ static void releaseSlot(StackSlot *slot) {
 // Pages kept committed in a free stack.
 #define INITIAL_PAGES 2
 
-// Decommits all but the initial pages and re-arms the guard region. The
-// region is as large as the stack guarantee of a thread: the system writes
-// an exception record below the faulting frame, and with large extended
-// processor state (e.g. AMX) it spans more than a page. Written past a
-// single guard page, it hits reserved memory and the process is terminated
-// without any handler running. Once a stack grows, the system re-arms the
-// guard with the running thread's guarantee anyway.
+// Decommits all but the initial pages and re-arms the guard region. It is
+// as large as a thread's stack guarantee: with large processor state (AMX)
+// an exception frame spans several pages and must not skip the guard.
 static bool resetStack(Coroutine *coroutine) {
     size_t page = resolvePageSize();
     size_t guardSize = scalanative_StackOverflowGuards_size();
