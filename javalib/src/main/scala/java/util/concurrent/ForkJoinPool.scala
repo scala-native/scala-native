@@ -1190,19 +1190,38 @@ class ForkJoinPool private (
     getAndSetParallelism(size)
   }
 
+  @throws[InterruptedException]
   override def invokeAll[T](
       tasks: Collection[_ <: Callable[T]]
+  ): List[Future[T]] = invokeAllUntimed(tasks, interruptible = true)
+
+  // Since JDK 22
+  def invokeAllUninterruptibly[T](
+      tasks: Collection[_ <: Callable[T]]
+  ): List[Future[T]] = invokeAllUntimed(tasks, interruptible = false)
+
+  private def invokeAllUntimed[T](
+      tasks: Collection[_ <: Callable[T]],
+      interruptible: Boolean
   ): List[Future[T]] = {
     val futures = new ArrayList[Future[T]](tasks.size())
     try {
       val it = tasks.iterator()
       while (it.hasNext()) {
-        val f = new ForkJoinTask.AdaptedInterruptibleCallable[T](it.next())
+        val callable = it.next()
+        // An in-pool join can run this task on the calling worker.
+        val f =
+          if (interruptible) ForkJoinTask.adaptInterruptible[T](callable)
+          else ForkJoinTask.adapt[T](callable)
         futures.add(f)
         poolSubmit(true, f)
       }
-      for (i <- futures.size() - 1 to 0 by -1) {
-        futures.get(i).asInstanceOf[ForkJoinTask[_]].quietlyJoin()
+      var i = futures.size() - 1
+      while (i >= 0) {
+        val task = futures.get(i).asInstanceOf[ForkJoinTask[_]]
+        if (interruptible) task.quietlyJoinInterruptibly()
+        else task.quietlyJoin()
+        i -= 1
       }
       futures
     } catch {
