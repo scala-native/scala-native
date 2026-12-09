@@ -31,7 +31,7 @@ package java.util.concurrent
  */
 
 import java.util
-import java.util.function.Consumer
+import java.util.function.{Consumer, Predicate}
 import java.util.{Iterator, Objects, Spliterator, Spliterators}
 
 import scala.scalanative.annotation.alwaysinline
@@ -1200,6 +1200,37 @@ class ConcurrentLinkedDeque[E <: AnyRef]
 
     // unreachable
     false
+  }
+
+  override def removeIf(filter: Predicate[_ >: E]): Boolean = {
+    Objects.requireNonNull(filter)
+    bulkRemove(filter)
+  }
+
+  override def removeAll(c: util.Collection[_]): Boolean = {
+    Objects.requireNonNull(c)
+    bulkRemove((e: E) => c.contains(e))
+  }
+
+  override def retainAll(c: util.Collection[_]): Boolean = {
+    Objects.requireNonNull(c)
+    bulkRemove((e: E) => !c.contains(e))
+  }
+
+  private def bulkRemove(filter: Predicate[_ >: E]): Boolean = {
+    var removed = false
+    var p = first
+    while (p != null) {
+      val next = succ(p)
+      val item = p.item
+      if (item != null && filter.test(item) &&
+          p.casItem(item, null.asInstanceOf[E])) {
+        unlink(p)
+        removed = true
+      }
+      p = next
+    }
+    removed
   }
 
   /** Removes all of the elements from this deque.
