@@ -3728,4 +3728,26 @@ class CompletableFutureTest extends JSR166Test {
     val f = new CompletableFuture[Item]
     assertSame(f, f.toCompletableFuture)
   }
+
+  /** handleAsync runs the function through the given executor, whether the source completes before or after the
+   *  dependent is created
+   */
+  @Test def testHandleAsyncUsesGivenExecutor(): Unit = {
+    val pending = new java.util.ArrayDeque[Runnable]()
+    val executor: Executor = (r: Runnable) => pending.addLast(r)
+    val fn: BiFunction[Item, Throwable, Item] = (v, _) => v
+    def runPending(): Unit = while (!pending.isEmpty()) pending.poll().run()
+
+    val dep1 = completedFuture(itemFor(1)).handleAsync[Item](fn, executor)
+    assertFalse(dep1.isDone())
+    runPending()
+    assertSame(itemFor(1), dep1.join())
+
+    val source = new CompletableFuture[Item]()
+    val dep2 = source.handleAsync[Item](fn, executor)
+    source.complete(itemFor(2))
+    assertFalse(dep2.isDone())
+    runPending()
+    assertSame(itemFor(2), dep2.join())
+  }
 }

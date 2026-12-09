@@ -24,8 +24,10 @@ object AtomicIntegerFieldUpdater {
 
   final class Impl[T <: AnyRef](binding: AnyRef => Ptr[Int])
       extends AtomicIntegerFieldUpdater[T] {
-    @alwaysinline private def atomic(obj: T) =
+    @alwaysinline private def atomic(obj: T) = {
+      if (obj == null) throw new ClassCastException()
       new AtomicInt(binding(obj))
+    }
     def compareAndSet(obj: T, expect: Int, update: Int) =
       atomic(obj).compareExchangeStrong(expect, update)
     def weakCompareAndSet(obj: T, expect: Int, update: Int) =
