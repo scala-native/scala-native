@@ -196,6 +196,30 @@ class ExchangerTest extends JSR166Test {
   @Test def testTimedExchangeWithNullDoesNotCallEquals(): Unit =
     assertNullExchangeDoesNotCallEquals(timed = true)
 
+  /** exchange returns the object provided by the other thread, even one that
+   *  equals any object
+   */
+  @Test def testExchangeItemEqualToAnything(): Unit =
+    testExchangeItemEqualToAnything(false)
+
+  @Test def testTimedExchangeItemEqualToAnything(): Unit =
+    testExchangeItemEqualToAnything(true)
+
+  def testExchangeItemEqualToAnything(timed: Boolean): Unit = {
+    val e = new Exchanger[AnyRef]()
+    val item = new Object() {
+      override def equals(other: Any): Boolean = true
+    }
+    val f = new FutureTask[AnyRef](() =>
+      if (timed) e.exchange(null, LONG_DELAY_MS, MILLISECONDS)
+      else e.exchange(null)
+    )
+    val t = newStartedThread(f)
+    assertNull(e.exchange(item, LONG_DELAY_MS, MILLISECONDS))
+    assertSame(item, f.get(LONG_DELAY_MS, MILLISECONDS))
+    awaitTermination(t)
+  }
+
   /** interrupt during wait for exchange throws InterruptedException
    */
   @Test def testExchange_InterruptedException(): Unit = {

@@ -13,7 +13,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-class ForkJoinPoolInvokeAnySubmissionFailureTest extends JSR166Test {
+class ForkJoinPoolInvokeAnySubmissionFailureNativeTest extends JSR166Test {
   import ForkJoinTask8Test.withOrdinaryCaller
   import JSR166Test._
 

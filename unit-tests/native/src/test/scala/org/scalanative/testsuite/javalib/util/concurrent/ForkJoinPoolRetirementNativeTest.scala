@@ -12,7 +12,7 @@ import org.junit.Test
 
 import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 
-class ForkJoinPoolRetirementTest extends JSR166Test {
+class ForkJoinPoolRetirementNativeTest extends JSR166Test {
   import JSR166Test._
 
   @Test def testShutdownDuringLastWorkerRetirement(): Unit = {

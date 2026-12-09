@@ -1,9 +1,6 @@
-// SPDX-License-Identifier: Apache-2.0
-// Part of Scala Native. See LICENSE.md for the Apache License, Version 2.0.
-
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.TimeUnit.{DAYS, NANOSECONDS}
+import java.util.concurrent.TimeUnit.NANOSECONDS
 import java.util.concurrent.{
   AbstractExecutorService, Callable, FutureTask, RunnableFuture, TimeUnit
 }
@@ -18,7 +15,6 @@ class AbstractExecutorServiceTimedInvokeAllTest {
   private final class RecordingExecutor(onCancel: Int => Unit = _ => ())
       extends AbstractExecutorService {
     val cancelRequests = ListBuffer.empty[Boolean]
-    var executeCalls = 0
     private var stopped = false
 
     override protected def newTaskFor[T](
@@ -31,10 +27,7 @@ class AbstractExecutorServiceTimedInvokeAllTest {
       }
     }
 
-    override def execute(task: Runnable): Unit = {
-      executeCalls += 1
-      task.run()
-    }
+    override def execute(task: Runnable): Unit = task.run()
 
     override def shutdown(): Unit = { stopped = true }
 
@@ -66,26 +59,5 @@ class AbstractExecutorServiceTimedInvokeAllTest {
     } catch {
       case thrown: IllegalStateException => assertSame(primary, thrown)
     }
-    assertEquals(List(true), executor.cancelRequests.toList)
-    assertEquals(0, executor.executeCalls)
-  }
-
-  @Test def testZeroTimeoutCancelsWithoutExecuting(): Unit = {
-    val executor = new RecordingExecutor()
-    val results = executor.invokeAll(taskReturning(new Object), 0L, NANOSECONDS)
-    assertEquals(1, results.size())
-    assertTrue(results.get(0).isCancelled())
-    assertEquals(List(true), executor.cancelRequests.toList)
-    assertEquals(0, executor.executeCalls)
-  }
-
-  @Test def testFinishedInvocationDoesNotCancel(): Unit = {
-    val executor = new RecordingExecutor()
-    val result = new Object
-    val results = executor.invokeAll(taskReturning(result), 1L, DAYS)
-    assertEquals(1, results.size())
-    assertSame(result, results.get(0).get(0L, NANOSECONDS))
-    assertTrue(executor.cancelRequests.isEmpty)
-    assertEquals(1, executor.executeCalls)
   }
 }

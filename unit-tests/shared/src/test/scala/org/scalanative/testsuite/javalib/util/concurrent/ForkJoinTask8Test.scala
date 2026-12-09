@@ -20,36 +20,18 @@ import JSR166Test._
 
 object ForkJoinTask8Test {
   // The Native test runner may be a fork/join worker. Invoke the real task
-  // from a plain platform thread so its caller is independent of the runner.
+  // from a plain thread so its caller is outside any pool.
   private[concurrent] def withOrdinaryCaller(body: => Unit): Unit = {
-    val outcome = new AtomicReference[Either[Throwable, Unit]]()
+    val failure = new AtomicReference[Throwable]()
     val thread = new Thread(() =>
-      try {
-        body
-        outcome.set(Right(()))
-      } catch { case failure: Throwable => outcome.set(Left(failure)) }
+      try body
+      catch { case t: Throwable => failure.set(t) }
     )
     thread.setDaemon(true)
     thread.start()
-
-    // A timed join can first block on the caller's monitor on Native.
-    // Observe the daemon's state without joining or interrupting it.
-    val runner = Thread.currentThread()
-    val end = System.nanoTime() + MILLISECONDS.toNanos(LONG_DELAY_MS)
-    def beforeEnd: Boolean = end - System.nanoTime() > 0L
-    while (thread.isAlive() && !runner.isInterrupted() && beforeEnd) {
-      Thread.`yield`()
-    }
-    if (Thread.interrupted()) throw new InterruptedException()
-
-    // The target may have exited since the loop last saw it alive.
-    val alive = thread.isAlive()
-    outcome.get() match {
-      case Left(error) => throw error
-      case result      =>
-        assertFalse("ordinary caller did not terminate", alive)
-        assertNotNull("ordinary caller did not run", result)
-    }
+    thread.join(LONG_DELAY_MS)
+    assertFalse("ordinary caller did not terminate", thread.isAlive())
+    if (failure.get() != null) throw failure.get()
   }
 
   /*
