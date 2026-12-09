@@ -68,7 +68,8 @@ object FramePointerWalkTest {
   def framePointersExpected: Boolean =
     if ((LinktimeInfo.target.arch == "aarch64" ||
           LinktimeInfo.target.arch == "aarch64_be" ||
-          LinktimeInfo.target.arch == "arm64") &&
+          LinktimeInfo.target.arch == "arm64" ||
+          LinktimeInfo.target.arch == "x86_64") &&
         !LinktimeInfo.isWindows && !LinktimeInfo.is32BitPlatform) true
     else false
 

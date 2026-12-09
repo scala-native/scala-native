@@ -378,13 +378,23 @@ class IncCompilationTest extends codegen.CodeGenSpec {
 
       // Unchanged files are generated again without frame pointers once the
       // program links multi-shot continuations, see Metadata.emissionFacts.
+      // delimcc_multishot.c calls into the continuations runtime, only in
+      // the Scala 3 nativelib
+      val continuationsRuntime =
+        if (ScalaNativeBuildInfo.scalaVersion.startsWith("3.")) ""
+        else
+          """|object continuations {
+             |  @exported("scalanative_continuation_exception_to_failure")
+             |  def toFailure(exception: Throwable): Throwable = exception
+             |}""".stripMargin
       compiler.compile(
-        """|import scala.scalanative.unsafe._
-           |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
-           |object multiShot { def getpid(): CInt = extern }
-           |object A {
-           |  def main(args: Array[String]): Unit = println(multiShot.getpid())
-           |}""".stripMargin
+        s"""|import scala.scalanative.unsafe._
+            |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
+            |object multiShot { def getpid(): CInt = extern }
+            |$continuationsRuntime
+            |object A {
+            |  def main(args: Array[String]): Unit = println(multiShot.getpid())
+            |}""".stripMargin
       )
       buildAwait(config)
       assertEquals("files with frame pointers", 0, withFramePointers())

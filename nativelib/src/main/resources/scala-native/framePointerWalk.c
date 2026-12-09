@@ -1,7 +1,7 @@
 #ifdef SCALANATIVE_FRAME_POINTERS
 
-#if !defined(__aarch64__)
-#error "Frame pointer walk supports aarch64 only"
+#if !defined(__aarch64__) && !defined(__x86_64__)
+#error "Frame pointer walk supports aarch64 and x86_64 only"
 #endif
 
 #if !defined(__APPLE__)
@@ -12,6 +12,14 @@
 #endif
 #include <link.h>
 #include "platform/posix/libunwind/libunwind.h"
+#ifndef ElfW // the BSDs
+#define ElfW(type) Elf_##type
+#endif
+#if defined(__aarch64__)
+#define UNW_FP UNW_AARCH64_FP
+#else
+#define UNW_FP UNW_X86_64_RBP
+#endif
 #endif
 
 #include <stddef.h>
@@ -47,11 +55,15 @@
 static SN_ThreadLocal uintptr_t frames[MAX_FRAMES];
 
 static inline uintptr_t stripPointerAuthentication(uintptr_t pc) {
+#if defined(__aarch64__)
     // Return addresses can be signed (distribution glibc, macOS libsystem).
     // xpaclri is a hint: a no-op on cores without pointer authentication.
     register uintptr_t x30 __asm__("x30") = pc;
     __asm__("hint #7" : "+r"(x30)); // xpaclri
     return x30;
+#else
+    return pc;
+#endif
 }
 
 #ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
@@ -156,7 +168,7 @@ handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
     unw_word_t ip, sp, calleeSp;
     if (unw_getcontext(&context) < 0 || unw_init_local(&cursor, &context) < 0 ||
         unw_set_reg(&cursor, UNW_REG_SP, (unw_word_t)record) < 0 ||
-        unw_set_reg(&cursor, UNW_AARCH64_FP, (unw_word_t)record) < 0 ||
+        unw_set_reg(&cursor, UNW_FP, (unw_word_t)record) < 0 ||
         unw_set_reg(&cursor, UNW_REG_IP, (unw_word_t)(pc - 1)) < 0 ||
         unw_step(&cursor) <= 0 || unw_get_reg(&cursor, UNW_REG_IP, &ip) < 0 ||
         unw_get_reg(&cursor, UNW_REG_SP, &calleeSp) < 0 ||
