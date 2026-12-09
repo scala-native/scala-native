@@ -42,29 +42,38 @@ object ConsoleCtrl {
     Files.exists(file)
   }
 
-  def attached[T](pid: DWord)(body: => T): T = {
+  // The child may exit at any time once its hook has started
+  def attached[T](pid: DWord, exited: => Boolean)(body: => T): Option[T] = {
     FreeConsole()
-    assert(AttachConsole(pid), "AttachConsole")
-    try body
-    finally FreeConsole()
+    if (!AttachConsole(pid)) {
+      assert(exited, "AttachConsole")
+      None
+    } else
+      try Some(body)
+      finally FreeConsole()
   }
 
-  def sendEvent(mode: String, pid: DWord): Unit = mode match {
-    case "close" =>
-      // Detach first, CTRL_CLOSE_EVENT would also reach this process
-      val window = attached(pid)(GetConsoleWindow())
-      assert(window != null, "GetConsoleWindow")
-      assert(PostMessageW(window, WM_CLOSE, 0.toUSize, 0.toSize))
-    case _ =>
-      attached(pid) {
-        SetConsoleCtrlHandler(null, add = true)
-        // CTRL_C_EVENT reaches the whole console, here only the child
-        val (event, group) =
-          if (mode == "c") (CTRL_C_EVENT, 0.toUInt)
-          else (CTRL_BREAK_EVENT, pid)
-        assert(GenerateConsoleCtrlEvent(event, group), "GenerateConsoleCtrl")
-      }
-  }
+  def sendEvent(mode: String, pid: DWord, exited: => Boolean): Unit =
+    mode match {
+      case "close" =>
+        // Detach first, CTRL_CLOSE_EVENT would also reach this process
+        attached(pid, exited)(GetConsoleWindow()).foreach { window =>
+          assert(window != null, "GetConsoleWindow")
+          assert(
+            PostMessageW(window, WM_CLOSE, 0.toUSize, 0.toSize) || exited,
+            "PostMessageW"
+          )
+        }
+      case _ =>
+        attached(pid, exited) {
+          SetConsoleCtrlHandler(null, add = true)
+          // CTRL_C_EVENT reaches the whole console, here only the child
+          val (event, group) =
+            if (mode == "c") (CTRL_C_EVENT, 0.toUInt)
+            else (CTRL_BREAK_EVENT, pid)
+          assert(GenerateConsoleCtrlEvent(event, group), "GenerateConsoleCtrl")
+        }
+    }
 
   def parent(self: String, mode: String): Unit = Zone.acquire { implicit z =>
     val dir = Files.createTempDirectory("console-ctrl")
@@ -107,17 +116,19 @@ object ConsoleCtrl {
       "CreateProcessW"
     )
     assert(awaitFile(ready, 60), "child not ready")
+    def exited = WaitForSingleObject(info.process, 0.toUInt) == WAIT_OBJECT_0
+    def signal() = sendEvent(mode, info.processId, exited)
     // A console event is occasionally not delivered, resend it
     val delivered = (1 to 10).exists { attempt =>
       // The hook may start just after a wait times out
       Files.exists(Paths.get(started)) || {
         if (attempt > 1) System.err.println(s"resending $mode")
-        sendEvent(mode, info.processId)
+        signal()
         awaitFile(started, 5)
       }
     }
     assert(delivered, s"hooks not started by $mode events")
-    if (mode != "close") sendEvent(mode, info.processId)
+    if (mode != "close") signal()
     assert(WaitForSingleObject(info.process, 60000.toUInt) == WAIT_OBJECT_0)
     val code = stackalloc[DWord]()
     assert(GetExitCodeProcess(info.process, code))
