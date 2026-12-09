@@ -1213,6 +1213,8 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: DoubleBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
 
@@ -1233,6 +1235,8 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: IntBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
 
@@ -1253,6 +1257,8 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: LongBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
 
@@ -1276,6 +1282,8 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: BinaryOperator[T]
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
 
