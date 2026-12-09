@@ -1453,7 +1453,7 @@ class StampedLockTestOnJDK10 extends JSR166Test {
         Math.hypot(currentX, currentY)
       }
 
-      def distanceFromOriginValidate(): scala.Double = {
+      def distanceFromOrigin2(): scala.Double = {
         var stamp = sl.tryOptimisticRead()
         var currentX = 0.0
         var currentY = 0.0
@@ -1504,7 +1504,7 @@ class StampedLockTestOnJDK10 extends JSR166Test {
     p.move(3.0, 4.0)
     assertEquals("a1", 5.0, p.distanceFromOrigin(), 0.0)
     p.moveIfAtOrigin(5.0, 12.0)
-    assertEquals("a2", 5.0, p.distanceFromOriginValidate(), 0.0)
+    assertEquals("a2", 5.0, p.distanceFromOrigin2(), 0.0)
   }
 
   /* Stamp inspection methods work as expected, and do not inspect the state of

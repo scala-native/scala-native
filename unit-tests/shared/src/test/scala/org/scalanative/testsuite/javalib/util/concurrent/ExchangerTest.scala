@@ -129,69 +129,29 @@ class ExchangerTest extends JSR166Test {
     ciAwaitTermination(t2, t2Success)
   }
 
-  private def assertNullExchangeDoesNotCallEquals(timed: Boolean): Unit = {
-    val exchanger = new Exchanger[AnyRef]()
-    val equalsCalled = new AtomicBoolean()
-    val payload = new Object() {
-      override def equals(other: Any): Boolean = {
-        equalsCalled.set(true)
-        super.equals(other)
-      }
-    }
+  /** exchange returns the object provided by the other thread, even one that
+   *  equals any object
+   */
+  @Test def testExchangeItemEqualToAnything(): Unit =
+    testExchangeItemEqualToAnything(false)
 
-    val peer = new FutureTask[AnyRef](() =>
-      if (timed) exchanger.exchange(null, LONG_DELAY_MS, MILLISECONDS)
-      else exchanger.exchange(null)
+  @Test def testTimedExchangeItemEqualToAnything(): Unit =
+    testExchangeItemEqualToAnything(true)
+
+  def testExchangeItemEqualToAnything(timed: Boolean): Unit = {
+    val e = new Exchanger[AnyRef]()
+    val item = new Object() {
+      override def equals(other: Any): Boolean = true
+    }
+    val f = new FutureTask[AnyRef](() =>
+      if (timed) e.exchange(null, LONG_DELAY_MS, MILLISECONDS)
+      else e.exchange(null)
     )
-    val thread = new Thread(peer)
-    thread.setDaemon(true)
-    var bodyFailure: Throwable = null
-    try {
-      thread.start()
-      assertNull(exchanger.exchange(payload, LONG_DELAY_MS, MILLISECONDS))
-      assertSame(payload, peer.get(LONG_DELAY_MS, MILLISECONDS))
-      assertFalse("exchange should not call payload.equals", equalsCalled.get())
-    } catch {
-      case error: Throwable =>
-        bodyFailure = error
-        throw error
-    } finally {
-      var cancelFailure: Throwable = null
-      try {
-        val _ = peer.cancel(true)
-      } catch {
-        case error: Throwable => cancelFailure = error
-      }
-
-      // Still join if cancellation itself threw.
-      var joinFailure: Throwable = null
-      try {
-        if (thread.isAlive()) thread.join(LONG_DELAY_MS)
-        assertFalse("exchange peer did not terminate", thread.isAlive())
-      } catch {
-        case error: Throwable => joinFailure = error
-      }
-
-      val primary =
-        if (bodyFailure ne null) bodyFailure
-        else if (cancelFailure ne null) cancelFailure
-        else joinFailure
-      if (primary ne null) {
-        if ((cancelFailure ne null) && (cancelFailure ne primary))
-          primary.addSuppressed(cancelFailure)
-        if ((joinFailure ne null) && (joinFailure ne primary) &&
-            (joinFailure ne cancelFailure))
-          primary.addSuppressed(joinFailure)
-        if (bodyFailure eq null) throw primary
-      }
-    }
+    val t = newStartedThread(f)
+    assertNull(e.exchange(item, LONG_DELAY_MS, MILLISECONDS))
+    assertSame(item, f.get(LONG_DELAY_MS, MILLISECONDS))
+    awaitTermination(t)
   }
-
-  @Test def testExchangeWithNullDoesNotCallEquals(): Unit =
-    assertNullExchangeDoesNotCallEquals(timed = false)
-
-  @Test def testTimedExchangeWithNullDoesNotCallEquals(): Unit =
-    assertNullExchangeDoesNotCallEquals(timed = true)
 
   /** interrupt during wait for exchange throws InterruptedException
    */

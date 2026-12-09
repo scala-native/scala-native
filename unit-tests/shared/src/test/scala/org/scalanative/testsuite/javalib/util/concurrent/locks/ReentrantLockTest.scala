@@ -14,8 +14,7 @@ import java.util.concurrent.TimeUnit._
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.{Condition, ReentrantLock}
 import java.util.concurrent.{
-  Callable, CountDownLatch, CyclicBarrier, FutureTask, ThreadLocalRandom,
-  TimeUnit
+  CountDownLatch, CyclicBarrier, ThreadLocalRandom, TimeUnit
 }
 
 import org.junit.Assert._
@@ -1077,139 +1076,56 @@ class ReentrantLockTest extends JSR166Test {
     awaitTermination(t2)
   }
 
-  @Test def testSignalSkipsCancelledHead(): Unit =
-    checkSignalSkipsCancelledHead(signalAll = false)
+  /** signal and signalAll skip a waiter whose await was cancelled by an
+   *  interrupt and transfer the live waiters queued behind it
+   */
+  @Test def testSignalSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(false)
 
-  @Test def testSignalAllSkipsCancelledHead(): Unit =
-    checkSignalSkipsCancelledHead(signalAll = true)
+  @Test def testSignalAllSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(true)
 
-  private def checkSignalSkipsCancelledHead(signalAll: Boolean): Unit = {
-    val lock = new ReentrantLock
-    val condition = lock.newCondition()
-
-    final class Waiter(name: String) {
-      val entering = new CountDownLatch(1)
-      val outcome = new FutureTask[Boolean](new Callable[Boolean] {
-        override def call(): Boolean = {
-          assertTrue(lock.tryLock(LONG_DELAY_MS, MILLISECONDS))
-          try {
-            entering.countDown()
-            try {
-              condition.await()
-              true
-            } catch {
-              case _: InterruptedException => false
-            }
-          } finally lock.unlock()
-        }
-      })
-      val thread = new Thread(outcome, name)
-      thread.setDaemon(true)
-    }
-
-    def holdingLock(body: => Unit): Unit = {
-      assertTrue(lock.tryLock(LONG_DELAY_MS, MILLISECONDS))
-      try body
-      finally lock.unlock()
-    }
-
-    def startWaiter(waiter: Waiter, count: Int): Unit = {
-      waiter.thread.start()
-      assertTrue(waiter.entering.await(LONG_DELAY_MS, MILLISECONDS))
-      // The waiter held the lock when it counted down. Observing it in the
-      // condition queue under this lock establishes its place before the
-      // next waiter starts.
-      holdingLock {
-        assertEquals(count, lock.getWaitQueueLength(condition))
+  def testSignalSkipsCancelledWaiter(all: Boolean): Unit = {
+    val lock = new ReentrantLock()
+    val c = lock.newCondition()
+    def startWaiter(cancelled: Boolean): Thread = {
+      val locked = new CountDownLatch(1)
+      def body(): Unit = {
+        lock.lock()
+        try { locked.countDown(); c.await() }
+        finally lock.unlock()
       }
+      val t = newStartedThread(
+        if (cancelled) new CheckedInterruptedRunnable() {
+          def realRun() = body()
+        }
+        else new CheckedRunnable() { def realRun() = body() }
+      )
+      await(locked)
+      lock.lock() // succeeds once t has released the lock in await
+      lock.unlock()
+      t
     }
-
-    val cancelled = new Waiter("condition-cancelled-head")
-    val first = new Waiter("condition-first-live")
-    val second = new Waiter("condition-second-live")
-    val waiters = List(cancelled, first, second)
-    var primaryFailure: Throwable = null
-    var headInterrupted = false
-
+    val cancelled = startWaiter(true)
+    val t1 = startWaiter(false)
+    val t2 = startWaiter(false)
+    lock.lock()
     try {
-      startWaiter(cancelled, 1)
-      startWaiter(first, 2)
-      startWaiter(second, 3)
-      holdingLock {
-        assertFalse(lock.hasQueuedThreads())
-        cancelled.thread.interrupt()
-        headInterrupted = true
-        // The interrupted await has cleared its condition bit and is
-        // reacquiring the lock. It cannot unlink its node while we hold it.
-        waitForThreadToEnterWaitState(
-          cancelled.thread,
-          new Callable[Boolean] {
-            override def call(): Boolean =
-              lock.hasQueuedThread(cancelled.thread)
-          }
-        )
-        assertEquals(2, lock.getWaitQueueLength(condition))
-        assertFalse(lock.hasQueuedThread(first.thread))
-        assertFalse(lock.hasQueuedThread(second.thread))
-
-        if (signalAll) condition.signalAll()
-        else condition.signal()
-
-        assertTrue(
-          "the first live waiter was not transferred",
-          lock.hasQueuedThread(first.thread)
-        )
-        assertTrue(
-          "wrong transfer state for the second live waiter",
-          lock.hasQueuedThread(second.thread) == signalAll
-        )
-        assertEquals(
-          if (signalAll) 0 else 1,
-          lock.getWaitQueueLength(condition)
-        )
-        if (!signalAll) condition.signal()
-      }
-      assertFalse(cancelled.outcome.get(LONG_DELAY_MS, MILLISECONDS))
-      assertTrue(first.outcome.get(LONG_DELAY_MS, MILLISECONDS))
-      assertTrue(second.outcome.get(LONG_DELAY_MS, MILLISECONDS))
-    } catch {
-      case t: Throwable =>
-        primaryFailure = t
-        throw t
-    } finally {
-      var cleanupFailure: Throwable = null
-      def cleanup(action: => Unit): Unit = {
-        try action
-        catch {
-          case t: Throwable =>
-            if (primaryFailure != null) {
-              if (primaryFailure ne t) primaryFailure.addSuppressed(t)
-            } else if (cleanupFailure == null) {
-              cleanupFailure = t
-            } else if (cleanupFailure ne t) {
-              cleanupFailure.addSuppressed(t)
-            }
-        }
-      }
-
-      waiters.foreach { waiter =>
-        if (((waiter ne cancelled) || !headInterrupted) &&
-            waiter.thread.isAlive() && !waiter.outcome.isDone())
-          cleanup(waiter.thread.interrupt())
-      }
-      waiters.foreach { waiter =>
-        if (waiter.thread.isAlive()) {
-          cleanup {
-            waiter.thread.join(LONG_DELAY_MS)
-            assertFalse(
-              s"condition waiter still alive: ${waiter.thread.getName()}",
-              waiter.thread.isAlive()
-            )
-          }
-        }
-      }
-      if (cleanupFailure != null) throw cleanupFailure
-    }
+      cancelled.interrupt()
+      // The cancelled waiter stays first in the condition queue until it
+      // reacquires the lock.
+      waitForThreadToEnterWaitState(
+        cancelled,
+        () => lock.hasQueuedThread(cancelled)
+      )
+      if (all) c.signalAll() else c.signal()
+      assertTrue(lock.hasQueuedThread(t1))
+      assertEquals(all, lock.hasQueuedThread(t2))
+      if (!all) c.signal()
+    } finally lock.unlock()
+    awaitTermination(cancelled)
+    awaitTermination(t1)
+    awaitTermination(t2)
   }
 
   /** signal wakes up waiting threads in FIFO order

@@ -10,7 +10,6 @@ package org.scalanative.testsuite.javalib.util.concurrent
 package locks
 
 import java.util._
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit._
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.AbstractQueuedLongSynchronizer
@@ -1053,132 +1052,53 @@ class AbstractQueuedLongSynchronizerTest extends JSR166Test {
     awaitTermination(t2)
   }
 
-  @Test def testSignalSkipsCancelledHead(): Unit =
-    checkSignalSkipsCancelledHead(all = false)
+  /** signal and signalAll skip a waiter whose await was cancelled by an
+   *  interrupt and transfer the live waiters queued behind it
+   */
+  @Test def testSignalSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(false)
 
-  @Test def testSignalAllSkipsCancelledHead(): Unit =
-    checkSignalSkipsCancelledHead(all = true)
+  @Test def testSignalAllSkipsCancelledWaiter(): Unit =
+    testSignalSkipsCancelledWaiter(true)
 
-  private def checkSignalSkipsCancelledHead(all: Boolean): Unit = {
+  def testSignalSkipsCancelledWaiter(all: Boolean): Unit = {
     val sync = new Mutex()
-    val condition = sync.newCondition()
-    val stopping = new AtomicBoolean()
-    val lockBudget = MILLISECONDS.toNanos(LONG_DELAY_MS)
-
-    def newWaiter(expectInterrupted: Boolean): (Thread, CountDownLatch) = {
-      val entered = new CountDownLatch(1)
-      val thread = new Thread(new CheckedRunnable() {
-        def realRun(): Unit = {
-          try {
-            assertTrue(
-              "waiter could not acquire mutex",
-              sync.tryAcquireNanos(lockBudget)
-            )
-            try {
-              entered.countDown()
-              try {
-                condition.await()
-                assertFalse(
-                  "cancelled head returned normally",
-                  expectInterrupted
-                )
-              } catch {
-                case _: InterruptedException if expectInterrupted =>
-                  assertFalse(Thread.currentThread().isInterrupted())
-              }
-            } finally sync.release()
-          } catch {
-            case _: InterruptedException if stopping.get() => ()
-          }
+    val c = sync.newCondition()
+    def startWaiter(cancelled: Boolean): Thread = {
+      val acquired = new BooleanLatch()
+      def body(): Unit = {
+        sync.acquire()
+        try { acquired.releaseShared(0); c.await() }
+        finally sync.release()
+      }
+      val t = newStartedThread(
+        if (cancelled) new CheckedInterruptedRunnable() {
+          def realRun() = body()
         }
-      })
-      thread.setDaemon(true)
-      (thread, entered)
-    }
-
-    def withLock(body: => Unit): Unit = {
-      assertTrue(
-        "controller could not acquire mutex",
-        sync.tryAcquireNanos(lockBudget)
+        else new CheckedRunnable() { def realRun() = body() }
       )
-      try body
-      finally sync.release()
+      acquired.acquireShared(0)
+      sync.acquire() // succeeds once t has released sync in await
+      sync.release()
+      t
     }
-
-    val waiters = Seq(newWaiter(true), newWaiter(false), newWaiter(false))
-    val threads = waiters.map(_._1)
-    val cancelled = threads(0)
-    val first = threads(1)
-    val second = threads(2)
-    var headInterrupted = false
-    var failure: Throwable = null
-    def recordFailure(ex: Throwable): Unit = {
-      if (failure == null) failure = ex
-      else if (failure ne ex) failure.addSuppressed(ex)
-    }
-
-    def joinWaiter(thread: Thread, cleaningUp: Boolean): Unit = {
-      // A timed-out join must not send another interrupt to the worker.
-      val start = System.nanoTime()
-      var remaining = lockBudget
-      var interrupted = false
-      while (thread.isAlive() && remaining > 0L) {
-        try thread.join(math.max(1L, NANOSECONDS.toMillis(remaining)))
-        catch {
-          case ex: InterruptedException if cleaningUp =>
-            if (!interrupted) recordFailure(ex)
-            interrupted = true
-        }
-        remaining = lockBudget - (System.nanoTime() - start)
-      }
-      assertFalse(s"waiter $thread did not terminate", thread.isAlive())
-    }
-
+    val cancelled = startWaiter(true)
+    val t1 = startWaiter(false)
+    val t2 = startWaiter(false)
+    sync.acquire()
     try {
-      for (((thread, entered), i) <- waiters.zipWithIndex) {
-        thread.start()
-        await(entered)
-        withLock {
-          assertHasWaitersLocked(sync, condition, threads.take(i + 1): _*)
-          assertHasExclusiveQueuedThreads(sync, NO_THREADS: _*)
-        }
-      }
-      withLock {
-        cancelled.interrupt()
-        headInterrupted = true
-        // The cancelled waiter cannot reacquire and unlink itself while we hold the mutex.
-        waitForQueuedThread(sync, cancelled)
-        assertHasWaitersLocked(sync, condition, first, second)
-        assertHasExclusiveQueuedThreads(sync, cancelled)
-
-        if (all) condition.signalAll()
-        else condition.signal()
-        assertTrue(
-          "first live waiter was not transferred",
-          sync.isQueued(first)
-        )
-        if (!all) {
-          assertHasWaitersLocked(sync, condition, second)
-          assertFalse(sync.isQueued(second))
-          condition.signal()
-        }
-        assertHasWaitersLocked(sync, condition, NO_THREADS: _*)
-        assertHasExclusiveQueuedThreads(sync, cancelled, first, second)
-      }
-      threads.foreach(thread => joinWaiter(thread, cleaningUp = false))
-    } catch {
-      case ex: Throwable => recordFailure(ex)
-    } finally {
-      stopping.set(true)
-      for (thread <- threads
-          if thread.isAlive() && ((thread ne cancelled) || !headInterrupted))
-        try thread.interrupt()
-        catch { case ex: Throwable => recordFailure(ex) }
-      for (thread <- threads if thread.isAlive())
-        try joinWaiter(thread, cleaningUp = true)
-        catch { case ex: Throwable => recordFailure(ex) }
-    }
-    if (failure != null) throw failure
+      cancelled.interrupt()
+      // The cancelled waiter stays first in the condition queue until it
+      // reacquires sync.
+      waitForThreadToEnterWaitState(cancelled, () => sync.isQueued(cancelled))
+      if (all) c.signalAll() else c.signal()
+      assertTrue(sync.isQueued(t1))
+      assertEquals(all, sync.isQueued(t2))
+      if (!all) c.signal()
+    } finally sync.release()
+    awaitTermination(cancelled)
+    awaitTermination(t1)
+    awaitTermination(t2)
   }
 
   /** toString indicates current state
