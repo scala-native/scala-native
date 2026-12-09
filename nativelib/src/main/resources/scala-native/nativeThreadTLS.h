@@ -40,6 +40,10 @@ typedef struct ThreadInfo {
     /* The guard was made accessible by a stack overflow and not yet
      * protected again. Outlives pendingStackOverflowException. */
     bool stackGuardOpen;
+#ifdef _WIN32
+    /* Page armed below a pending stack overflow, see stackOverflowGuards.c. */
+    void *lastResortGuard;
+#endif
 } ThreadInfo;
 
 extern SN_ThreadLocal ThreadInfo currentThreadInfo;

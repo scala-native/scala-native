@@ -199,6 +199,8 @@ struct Coroutine {
     bool guardOpen;
 #ifdef _WIN32
     TebStack teb;
+    // ThreadInfo.lastResortGuard while this stack does not run.
+    void *lastResortGuard;
 #endif
 
     // Values handed over by a switch. No safepoint runs between the store
@@ -588,6 +590,7 @@ static void destroy(ThreadState *thread, Coroutine *coroutine) {
         unmapCoroutine(coroutine);
         return;
     }
+    coroutine->lastResortGuard = NULL;
 #else
     // An overflow opened the guard and nothing closed it again.
     if (coroutine->guardOpen) {
@@ -1145,6 +1148,9 @@ static ThreadState *arrive(Coroutine *self) {
     scalanative_StackOverflowGuards_setPending(thread->info,
                                                self->pendingOverflow);
     scalanative_StackOverflowGuards_setGuardOpen(thread->info, self->guardOpen);
+#ifdef _WIN32
+    thread->info->lastResortGuard = self->lastResortGuard;
+#endif
     if (self->state == THREAD)
         scalanative_GC_set_running_stack(NULL, self->threadBottom);
     else
@@ -1168,6 +1174,7 @@ switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
     self->guardOpen = thread->info->stackGuardOpen;
     target->from = self;
 #ifdef _WIN32
+    self->lastResortGuard = thread->info->lastResortGuard;
     switchStacks(&self->sp, target->sp, &self->teb, &target->teb);
 #else
     switchStacks(&self->sp, target->sp);
