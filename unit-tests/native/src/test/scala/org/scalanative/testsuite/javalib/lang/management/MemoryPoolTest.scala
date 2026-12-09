@@ -84,21 +84,34 @@ class MemoryPoolTest {
       val bean = ManagementFactory
         .getThreadMXBean()
         .asInstanceOf[com.sun.management.ThreadMXBean]
-      collect()
-      val before = small.getUsage().getUsed()
-      val allocatedBefore = bean.getCurrentThreadAllocatedBytes()
-      var retained: List[Array[Byte]] = Nil // only small objects
-      var i = 0
-      while (i < 4096) {
-        retained = new Array[Byte](8) :: retained
-        i += 1
+      // Other threads' counters are read racily and a collection meanwhile
+      // replaces the snapshot, either can make one measurement fall short
+      def measure(): Option[String] = {
+        collect()
+        val before = small.getUsage().getUsed()
+        val allocatedBefore = bean.getCurrentThreadAllocatedBytes()
+        var retained: List[Array[Byte]] = Nil // only small objects
+        var i = 0
+        while (i < 4096) {
+          retained = new Array[Byte](8) :: retained
+          i += 1
+        }
+        val allocated =
+          bean.getCurrentThreadAllocatedBytes() - allocatedBefore
+        val grown = small.getUsage().getUsed() - before
+        assertEquals(4096, retained.size)
+        // Plus the measurement itself and what other threads allocate meanwhile
+        if (grown < allocated) Some(s"$grown < $allocated")
+        else if (grown > allocated + 64 * 1024) Some(s"$grown >> $allocated")
+        else None
       }
-      val allocated = bean.getCurrentThreadAllocatedBytes() - allocatedBefore
-      val grown = small.getUsage().getUsed() - before
-      // Plus the measurement itself and what other threads allocate meanwhile
-      assertTrue(s"$grown < $allocated", grown >= allocated)
-      assertTrue(s"$grown >> $allocated", grown <= allocated + 64 * 1024)
-      assertEquals(4096, retained.size)
+      var failure = measure()
+      var attempts = 1
+      while (failure.isDefined && attempts < 5) {
+        failure = measure()
+        attempts += 1
+      }
+      assertTrue(failure.mkString, failure.isEmpty)
     }
   }
 

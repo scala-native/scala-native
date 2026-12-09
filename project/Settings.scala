@@ -545,7 +545,8 @@ object Settings {
     }
   )
 
-  lazy val javaVersionSharedTestSources = Def.settings(
+  // require-{scalaX,jdkN,scalaX-jdkN} test source directories
+  lazy val javaVersionTestSourceDirectories = Def.settings(
     Test / unmanagedSourceDirectories ++= {
       val testsRootDir = baseDirectory.value.getParentFile.getParentFile
       val testDirs = List(
@@ -572,7 +573,11 @@ object Settings {
           testDir / s"require-$requireScala-$requireJDK"
         )
       } yield requireDir
-    }.distinct,
+    }.distinct
+  )
+
+  lazy val javaVersionSharedTestSources = Def.settings(
+    javaVersionTestSourceDirectories,
     Test / sourceGenerators += Def.task {
       val nio = file(
         "shared/src/test/scala/org/scalanative/testsuite/javalib/nio"
