@@ -124,64 +124,40 @@ class Atomic8Test extends JSR166Test {
    *  supplied function
    */
   @Test def testReferenceGetAndUpdate(): Unit = {
-    val a = new AtomicReference[Integer](one)
-    assertEquals(
-      1.asInstanceOf[Integer],
-      a.getAndUpdate(Atomic8Test.addInteger17)
-    )
-    assertEquals(
-      18.asInstanceOf[Integer],
-      a.getAndUpdate(Atomic8Test.addInteger17)
-    )
-    assertEquals(35.asInstanceOf[Integer], a.get)
+    val a = new AtomicReference[Item](itemFor(1))
+    mustEqual(1, a.getAndUpdate(Atomic8Test.addItem17))
+    mustEqual(18, a.getAndUpdate(Atomic8Test.addItem17))
+    mustEqual(35, a.get())
   }
 
   /** AtomicReference updateAndGet updates with supplied function and returns
    *  result.
    */
   @Test def testReferenceUpdateAndGet(): Unit = {
-    val a = new AtomicReference[Integer](one)
-    assertEquals(
-      18.asInstanceOf[Integer],
-      a.updateAndGet(Atomic8Test.addInteger17)
-    )
-    assertEquals(
-      35.asInstanceOf[Integer],
-      a.updateAndGet(Atomic8Test.addInteger17)
-    )
-    assertEquals(35.asInstanceOf[Integer], a.get)
+    val a = new AtomicReference[Item](itemFor(1))
+    mustEqual(18, a.updateAndGet(Atomic8Test.addItem17))
+    mustEqual(35, a.updateAndGet(Atomic8Test.addItem17))
+    mustEqual(35, a.get())
   }
 
   /** AtomicReference getAndAccumulate returns previous value and updates with
    *  supplied function.
    */
   @Test def testReferenceGetAndAccumulate(): Unit = {
-    val a = new AtomicReference[Integer](one)
-    assertEquals(
-      1.asInstanceOf[Integer],
-      a.getAndAccumulate(2, Atomic8Test.sumInteger)
-    )
-    assertEquals(
-      3.asInstanceOf[Integer],
-      a.getAndAccumulate(3, Atomic8Test.sumInteger)
-    )
-    assertEquals(6.asInstanceOf[Integer], a.get)
+    val a = new AtomicReference[Item](itemFor(1))
+    mustEqual(1, a.getAndAccumulate(itemFor(2), Atomic8Test.sumItem))
+    mustEqual(3, a.getAndAccumulate(itemFor(3), Atomic8Test.sumItem))
+    mustEqual(6, a.get())
   }
 
   /** AtomicReference accumulateAndGet updates with supplied function and
    *  returns result.
    */
   @Test def testReferenceAccumulateAndGet(): Unit = {
-    val a = new AtomicReference[Integer](one)
-    assertEquals(
-      7.asInstanceOf[Integer],
-      a.accumulateAndGet(6, Atomic8Test.sumInteger)
-    )
-    assertEquals(
-      10.asInstanceOf[Integer],
-      a.accumulateAndGet(3, Atomic8Test.sumInteger)
-    )
-    assertEquals(10.asInstanceOf[Integer], a.get)
+    val a = new AtomicReference[Item](itemFor(1))
+    mustEqual(7, a.accumulateAndGet(itemFor(6), Atomic8Test.sumItem))
+    mustEqual(10, a.accumulateAndGet(itemFor(3), Atomic8Test.sumItem))
+    mustEqual(10, a.get())
   }
 
   /** AtomicLongArray getAndUpdate returns previous value and updates result of
@@ -275,66 +251,42 @@ class Atomic8Test extends JSR166Test {
    *  result of supplied function
    */
   @Test def testReferenceArrayGetAndUpdate(): Unit = {
-    val a = new AtomicReferenceArray[Integer](1)
-    a.set(0, one)
-    assertEquals(
-      1.asInstanceOf[Integer],
-      a.getAndUpdate(0, Atomic8Test.addInteger17)
-    )
-    assertEquals(
-      18.asInstanceOf[Integer],
-      a.getAndUpdate(0, Atomic8Test.addInteger17)
-    )
-    assertEquals(35.asInstanceOf[Integer], a.get(0))
+    val a = new AtomicReferenceArray[Item](1)
+    a.set(0, itemFor(1))
+    mustEqual(1, a.getAndUpdate(0, Atomic8Test.addItem17))
+    mustEqual(18, a.getAndUpdate(0, Atomic8Test.addItem17))
+    mustEqual(35, a.get(0))
   }
 
   /** AtomicReferenceArray updateAndGet updates with supplied function and
    *  returns result.
    */
   @Test def testReferenceArrayUpdateAndGet(): Unit = {
-    val a = new AtomicReferenceArray[Integer](1)
-    a.set(0, one)
-    assertEquals(
-      18.asInstanceOf[Integer],
-      a.updateAndGet(0, Atomic8Test.addInteger17)
-    )
-    assertEquals(
-      35.asInstanceOf[Integer],
-      a.updateAndGet(0, Atomic8Test.addInteger17)
-    )
+    val a = new AtomicReferenceArray[Item](1)
+    a.set(0, itemFor(1))
+    mustEqual(18, a.updateAndGet(0, Atomic8Test.addItem17))
+    mustEqual(35, a.updateAndGet(0, Atomic8Test.addItem17))
   }
 
   /** AtomicReferenceArray getAndAccumulate returns previous value and updates
    *  with supplied function.
    */
   @Test def testReferenceArrayGetAndAccumulate(): Unit = {
-    val a = new AtomicReferenceArray[Integer](1)
-    a.set(0, one)
-    assertEquals(
-      1.asInstanceOf[Integer],
-      a.getAndAccumulate(0, 2, Atomic8Test.sumInteger)
-    )
-    assertEquals(
-      3.asInstanceOf[Integer],
-      a.getAndAccumulate(0, 3, Atomic8Test.sumInteger)
-    )
-    assertEquals(6.asInstanceOf[Integer], a.get(0))
+    val a = new AtomicReferenceArray[Item](1)
+    a.set(0, itemFor(1))
+    mustEqual(1, a.getAndAccumulate(0, itemFor(2), Atomic8Test.sumItem))
+    mustEqual(3, a.getAndAccumulate(0, itemFor(3), Atomic8Test.sumItem))
+    mustEqual(6, a.get(0))
   }
 
   /** AtomicReferenceArray accumulateAndGet updates with supplied function and
    *  returns result.
    */
   @Test def testReferenceArrayAccumulateAndGet(): Unit = {
-    val a = new AtomicReferenceArray[Integer](1)
-    a.set(0, one)
-    assertEquals(
-      7.asInstanceOf[Integer],
-      a.accumulateAndGet(0, 6, Atomic8Test.sumInteger)
-    )
-    assertEquals(
-      10.asInstanceOf[Integer],
-      a.accumulateAndGet(0, 3, Atomic8Test.sumInteger)
-    )
+    val a = new AtomicReferenceArray[Item](1)
+    a.set(0, itemFor(1))
+    mustEqual(7, a.accumulateAndGet(0, itemFor(6), Atomic8Test.sumItem))
+    mustEqual(10, a.accumulateAndGet(0, itemFor(3), Atomic8Test.sumItem))
   }
 
   // The long field updater tests are not ported here yet.
