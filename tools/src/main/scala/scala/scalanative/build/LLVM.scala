@@ -88,6 +88,7 @@ private[scalanative] object LLVM {
     val isCpp = inpath.endsWith(cppExt)
     val isLl = inpath.endsWith(llExt)
     val workDir = config.workDir
+    val keepsFramePointers = config.keepsFramePointers(analysis)
 
     val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
     val langOptions = {
@@ -117,16 +118,25 @@ private[scalanative] object LLVM {
         else Nil
       val allowTargetOverrrides =
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
-      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
+      val framePointers =
+        if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
+        else Nil
+      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
+        framePointers
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
+    // See Config.keepsFramePointers; sanitizers need them too
+    val framePointerFlags =
+      if (keepsFramePointers || config.compilerConfig.sanitizer.nonEmpty)
+        Seq("-fno-omit-frame-pointer")
+      else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
         target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
-        Seq("-fomit-frame-pointer") ++
+        framePointerFlags ++
         config.compileOptions ++ fileOptions
     val compilec: Seq[String] =
       Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
@@ -519,7 +529,7 @@ private[scalanative] object LLVM {
   private def sanitizer(implicit config: Config): Seq[String] =
     config.compilerConfig.sanitizer match {
       case Some(sanitizer) =>
-        Seq(s"-fsanitize=${sanitizer.name}", "-fno-omit-frame-pointer")
+        Seq(s"-fsanitize=${sanitizer.name}")
       case _ => Seq.empty
     }
 

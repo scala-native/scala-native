@@ -5,14 +5,17 @@ import java.nio.file.Files
 import org.junit.Assert._
 import org.junit.Test
 
-/** Frame pointers on Apple arm64, for compact unwind info, unless multi-shot
- *  continuations are linked: resuming one moves its frames, and the frame
- *  records in them would point at the old addresses.
+import scala.scalanative.build.BuildTarget
+
+/** Frame pointers on 64-bit aarch64 outside Windows, unless multi-shot
+ *  continuations are linked or a static library is built outside Apple, see
+ *  `build.Config.keepsFramePointers`.
  */
 class FramePointersTest extends CodeGenSpec {
 
   private val FramePointer = "\"frame-pointer\"=\"non-leaf\""
-  private val AppleArm64 = "arm64-apple-macosx11.0.0"
+  private val Aarch64 =
+    Seq("arm64-apple-macosx11.0.0", "aarch64-unknown-linux-gnu")
 
   private def source(usesMultiShot: Boolean) = Map(
     "Main.scala" ->
@@ -34,12 +37,13 @@ class FramePointersTest extends CodeGenSpec {
 
   private def emitsFramePointers(
       triple: String,
-      usesMultiShot: Boolean
+      usesMultiShot: Boolean,
+      buildTarget: BuildTarget = BuildTarget.application
   ): Boolean =
     codegen(
       entry = "Main",
       sources = source(usesMultiShot),
-      setupConfig = _.withTargetTriple(triple)
+      setupConfig = _.withTargetTriple(triple).withBuildTarget(buildTarget)
     ) {
       case (_, _, outfiles) =>
         outfiles.exists(p =>
@@ -47,15 +51,35 @@ class FramePointersTest extends CodeGenSpec {
         )
     }
 
-  @Test def keptOnAppleArm64(): Unit =
-    assertTrue(emitsFramePointers(AppleArm64, usesMultiShot = false))
+  @Test def keptOnAarch64(): Unit =
+    for (triple <- Aarch64)
+      assertTrue(triple, emitsFramePointers(triple, usesMultiShot = false))
 
-  @Test def notKeptOnAppleArm64WithMultiShotContinuations(): Unit =
-    assertFalse(emitsFramePointers(AppleArm64, usesMultiShot = true))
+  @Test def notKeptWithMultiShotContinuations(): Unit =
+    for (triple <- Aarch64)
+      assertFalse(triple, emitsFramePointers(triple, usesMultiShot = true))
 
   @Test def notKeptElsewhere(): Unit = {
-    val others = Seq("x86_64-apple-macosx11.0.0", "aarch64-unknown-linux-gnu")
+    val others = Seq("x86_64-apple-macosx11.0.0", "x86_64-unknown-linux-gnu")
     for (triple <- others)
       assertFalse(triple, emitsFramePointers(triple, usesMultiShot = false))
+  }
+
+  @Test def staticLibrariesOnlyOnApple(): Unit = {
+    val static = BuildTarget.libraryStatic
+    assertTrue(
+      emitsFramePointers(
+        Aarch64(0),
+        usesMultiShot = false,
+        buildTarget = static
+      )
+    )
+    assertFalse(
+      emitsFramePointers(
+        Aarch64(1),
+        usesMultiShot = false,
+        buildTarget = static
+      )
+    )
   }
 }

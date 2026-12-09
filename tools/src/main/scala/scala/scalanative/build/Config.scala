@@ -210,6 +210,23 @@ sealed trait Config {
       case _                                                        => false
     }
 
+  /** Generated code and the runtime keep frame pointers, and stack traces walk
+   *  them. Compact unwind info on Apple needs them too. Not on x86_64, where a
+   *  stack overflow faults on the frame pointer push. Outside Apple the walk
+   *  trusts frame records only in our own image, which a static library shares
+   *  with host code. Not when multi-shot continuations are linked: resuming one
+   *  copies its frames to another address and leaves the frame records in them
+   *  pointing at the old one.
+   */
+  private[scalanative] def keepsFramePointers(
+      analysis: scala.scalanative.linker.ReachabilityAnalysis.Result
+  ): Boolean =
+    targetsAarch64 && !targetsWindows && !compilerConfig.is32BitPlatform &&
+      (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic) &&
+      !analysis.preprocessorDefinitions.exists(
+        _.name == "__SCALANATIVE_DELIMCC_MULTISHOT"
+      )
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 
