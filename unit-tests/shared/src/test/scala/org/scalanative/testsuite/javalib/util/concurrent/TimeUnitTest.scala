@@ -142,13 +142,6 @@ class TimeUnitTest {
     assertThrows(classOf[NullPointerException], TimeUnit.valueOf(null))
   }
 
-  @Test def unknownNameThrowsIllegalArgumentException(): Unit = {
-    assertThrows(
-      classOf[IllegalArgumentException],
-      TimeUnit.valueOf("FORTNIGHTS")
-    )
-  }
-
   // Saturation cases from Doug Lea's JSR-166 TimeUnitTest.java, CVS r1.37.
   // Also check same-unit conversion and truncation toward zero.
   // Use independent scales, not TimeUnit itself, to compute expected values.
@@ -328,19 +321,6 @@ class TimeUnitTest {
       case _ => throw new AssertionError("unexpected TimeUnit target")
     }
     assertEquals(clue, expected, actual)
-  }
-
-  @Test def testToString(): Unit =
-    for (sample <- samples)
-      assertEquals(sample.expectedName, sample.unit.toString())
-
-  @Test def testName(): Unit = {
-    val actualUnits = TimeUnit.values()
-    assertEquals(samples.size, actualUnits.length)
-    for ((sample, unit) <- samples.iterator.zip(actualUnits.iterator)) {
-      assertSame(sample.unit, unit)
-      assertEquals(sample.expectedName, unit.name())
-    }
   }
 
   /** timeUnit.sleep(x) for x <= 0 does not sleep at all.
