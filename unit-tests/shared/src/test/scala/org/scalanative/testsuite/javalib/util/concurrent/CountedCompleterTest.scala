@@ -516,7 +516,7 @@ class CountedCompleterTest extends JSR166Test {
       val parent: CountedCompleter[Any],
       @volatile var number: Int
   ) extends CheckedCC(parent, 1) {
-    @volatile var rnumber = 0
+    var rnumber: Int = _
 
     override protected final def realCompute(): Unit = {
       var f = this
