@@ -1052,11 +1052,10 @@ class FormatterTest {
      * > After rounding for the precision, the formatting of the resulting
      * > magnitude m depends on its value.
      *
-     * but on the JVM this is affected by
+     * Older JDKs were affected by
      * https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262744
      */
-    if (!executingInJVM)
-      assertF("0.000100000", "%g", new BigDecimal("0.00009999999999999999995"))
+    assertF("0.000100000", "%g", new BigDecimal("0.00009999999999999999995"))
 
     // Limit between fixed and scientific again (default precision)
     assertF("999999", "%g", new BigDecimal("999.999432168754e+3"))
@@ -1079,15 +1078,14 @@ class FormatterTest {
      * > After rounding for the precision, the formatting of the resulting
      * > magnitude m depends on its value.
      *
-     * but on the JVM this is affected by
+     * Older JDKs were affected by
      * https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262744
      */
-    if (!executingInJVM)
-      assertF(
-        "1.00000000e+09",
-        "%.9g",
-        new BigDecimal("999999.999999432168754e+3")
-      )
+    assertF(
+      "1.00000000e+09",
+      "%.9g",
+      new BigDecimal("999999.999999432168754e+3")
+    )
   }
 
   @Test def formatF(): Unit = {
@@ -1784,10 +1782,8 @@ class FormatterTest {
     /* https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8204229
      * 'width' is ignored before JDK 11.
      */
-    if (!executingInJVM) {
-      assertF("    %", "%5%")
-      assertF("%    ", "%-5%")
-    }
+    assertF("    %", "%5%")
+    assertF("%    ", "%-5%")
 
     expectIllegalFormatFlags("%0,+< (#%", "#+ 0,(<", null)
     expectIllegalFormatPrecision('%', null)

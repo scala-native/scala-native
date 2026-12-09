@@ -397,7 +397,7 @@ class ChannelsTest {
     writer.write("hello")
     assertThrows(classOf[java.io.IOException], writer.close())
     // Older JDKs leave the channel open (JDK-8136895)
-    if (!Platform.executingInJVM) assertFalse(sink.isOpen())
+    assertFalse(sink.isOpen())
     writer.close()
   }
 }

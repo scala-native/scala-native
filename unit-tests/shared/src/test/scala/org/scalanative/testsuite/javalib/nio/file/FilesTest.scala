@@ -20,9 +20,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 import org.scalanative.testsuite.utils.Platform.isWindows
 
-import scala.scalanative.junit.utils.AssumesHelper.{
-  assumeNotJVMCompliant, assumeSupportsSubprocesses
-}
+import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 import scala.scalanative.junit.utils.CollectionConverters._
 
 /* See also FilesCopyTest.scala. It provides additional Tests for
@@ -68,8 +66,6 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTargetExistsAndIsEmptyDir(): Unit = {
-    assumeNotJVMCompliant()
-
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
     assertTrue("delete()", targetFile.delete())
@@ -112,8 +108,6 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTheTargetExistsAndIsNonEmptyDir(): Unit = {
-    assumeNotJVMCompliant()
-
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
     assertTrue("delete()", targetFile.delete())
@@ -281,9 +275,6 @@ class FilesTest {
   }
 
   @Test def filesCopyShouldCopyAttributes(): Unit = {
-    // Incompatible resolution
-    assumeNotJVMCompliant()
-
     withTemporaryDirectory { dirFile =>
       val foo = dirFile.toPath.resolve("foo")
       Files.createFile(foo)
@@ -1868,8 +1859,6 @@ class FilesTest {
   }
 
   @Test def filesWalkFileTreeCanSkipSiblings(): Unit = {
-    assumeNotJVMCompliant()
-
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()
       val f1 = dir.resolve("f1")

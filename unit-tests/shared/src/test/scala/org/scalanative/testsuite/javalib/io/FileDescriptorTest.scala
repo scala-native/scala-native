@@ -8,8 +8,6 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scalanative.junit.utils.AssumesHelper._
-
 class FileDescriptorTest {
   val in = FileDescriptor.in
   val out = FileDescriptor.out
@@ -27,17 +25,14 @@ class FileDescriptorTest {
   }
 
   @Test def syncShouldThrowSyncFailedExceptionForStdin(): Unit = {
-    assumeNotJVMCompliant()
     assertThrows(classOf[SyncFailedException], in.sync())
   }
 
   @Test def syncShouldThrowSyncFailedExceptionForStdout(): Unit = {
-    assumeNotJVMCompliant()
     assertThrows(classOf[SyncFailedException], out.sync())
   }
 
   @Test def syncShouldThrowSyncFailedExceptionForStderr(): Unit = {
-    assumeNotJVMCompliant()
     assertThrows(classOf[SyncFailedException], err.sync())
   }
 
