@@ -1,5 +1,4 @@
-// leave in this package for now - does not work on jvm
-package java.util
+package org.scalanative.testsuite.javalib.util
 
 import java.util._
 
@@ -10,7 +9,8 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.junit.utils.CollectionConverters._
 
-class ArrayListTest {
+class ArrayListApiTest {
+  import ArrayListApiTest.RangeList
 
   @Test def constructor(): Unit = {
     val al = new ArrayList()
@@ -316,47 +316,34 @@ class ArrayListTest {
     assertTrue(Seq(1, 3, 2) == al1.toScalaSeq)
   }
 
-  @Test def removeRangeFromToIndenticalInvalidIndices(): Unit = {
-    val aList = new ArrayList[Int](Seq(-175, 24, 7, 44).toJavaList)
-    val expected = new ArrayList[Int](Seq(-175, 24, 7, 44).toJavaList) // ibid.
-
-    // Yes, the indices are invalid but no exception is expected because
-    // they are identical, which is tested first. That is called a 'quirk'
-    // or 'implementation dependent detail' of the documented specification.
-
-    aList.removeRange(-1, -1)
-
-    assertTrue(s"result: $aList != expected: $expected", aList == expected)
-  }
-
   @Test def removeRangeFromToInvalidIndices(): Unit = {
-    val aList = new ArrayList[Int](Seq(175, -24, -7, -44).toJavaList)
+    val aList = new RangeList[Int](Seq(175, -24, -7, -44).toJavaList)
 
     assertThrows(
-      classOf[java.lang.ArrayIndexOutOfBoundsException],
+      classOf[IndexOutOfBoundsException],
       aList.removeRange(-1, 2)
     ) // fromIndex < 0
 
     assertThrows(
-      classOf[java.lang.ArrayIndexOutOfBoundsException],
+      classOf[IndexOutOfBoundsException],
       // Beware that from != too in this test.
-      // See 'from == to' quirk tested above.
+      // See the from == to case in the native ArrayListRemoveRangeTest.
       aList.removeRange(aList.size, aList.size + 2)
     ) // fromIndex >= _size
 
     assertThrows(
-      classOf[java.lang.ArrayIndexOutOfBoundsException],
+      classOf[IndexOutOfBoundsException],
       aList.removeRange(0, aList.size + 1)
     ) // toIndex > size
 
     assertThrows(
-      classOf[java.lang.ArrayIndexOutOfBoundsException],
+      classOf[IndexOutOfBoundsException],
       aList.removeRange(2, -1)
     ) // toIndex < fromIndex
   }
 
   @Test def removeRangeFromToFirstTwoElements(): Unit = {
-    val aList = new ArrayList[Int](Seq(284, -27, 995, 500, 267, 904).toJavaList)
+    val aList = new RangeList[Int](Seq(284, -27, 995, 500, 267, 904).toJavaList)
     val expected = new ArrayList[Int](Seq(995, 500, 267, 904).toJavaList)
 
     aList.removeRange(0, 2)
@@ -365,7 +352,7 @@ class ArrayListTest {
   }
 
   @Test def removeRangeFromToFirstTwoElementsAtHead(): Unit = {
-    val aList = new ArrayList[Int](Seq(284, -27, 995, 500, 267, 904).toJavaList)
+    val aList = new RangeList[Int](Seq(284, -27, 995, 500, 267, 904).toJavaList)
     val expected = new ArrayList[Int](Seq(995, 500, 267, 904).toJavaList)
 
     aList.removeRange(0, 2)
@@ -374,7 +361,7 @@ class ArrayListTest {
   }
 
   @Test def removeRangeFromToTwoElementsFromMiddle(): Unit = {
-    val aList = new ArrayList[Int](Seq(7, 9, -1, 20).toJavaList)
+    val aList = new RangeList[Int](Seq(7, 9, -1, 20).toJavaList)
     val expected = new ArrayList[Int](Seq(7, 20).toJavaList)
 
     aList.removeRange(1, 3)
@@ -383,7 +370,7 @@ class ArrayListTest {
   }
 
   @Test def removeRangeFromToLastTwoElementsAtTail(): Unit = {
-    val aList = new ArrayList[Int](Seq(50, 72, 650, 12, 7, 28, 3).toJavaList)
+    val aList = new RangeList[Int](Seq(50, 72, 650, 12, 7, 28, 3).toJavaList)
     val expected = new ArrayList[Int](Seq(50, 72, 650, 12, 7).toJavaList)
 
     aList.removeRange(aList.size - 2, aList.size)
@@ -392,7 +379,7 @@ class ArrayListTest {
   }
 
   @Test def removeRangeFromToEntireListAllElements(): Unit = {
-    val aList = new ArrayList[Int](Seq(50, 72, 650, 12, 7, 28, 3).toJavaList)
+    val aList = new RangeList[Int](Seq(50, 72, 650, 12, 7, 28, 3).toJavaList)
     val expected = new ArrayList[Int](Seq.empty.toJavaList)
 
     aList.removeRange(0, aList.size)
@@ -431,4 +418,12 @@ class ArrayListTest {
     )
   }
 
+}
+
+object ArrayListApiTest {
+  // removeRange is protected
+  class RangeList[E](c: Collection[E]) extends ArrayList[E](c) {
+    override def removeRange(fromIndex: Int, toIndex: Int): Unit =
+      super.removeRange(fromIndex, toIndex)
+  }
 }
