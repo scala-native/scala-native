@@ -10,6 +10,8 @@ import scala.reflect.ClassTag
 import org.junit.Assert._
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 import Utils._
 
 class IdentityHashMapTest extends MapTest {
@@ -391,6 +393,16 @@ class IdentityHashMapTest extends MapTest {
     values.remove(val11)
     assertFalse(mp.containsKey(testObj(1)))
     assertFalse(mp.containsKey(key1))
+  }
+
+  @Test def viewBulkRemovalRejectsNullOnEmptyMap(): Unit = {
+    val mp = factory.empty[TestObj, TestObj]
+    val views: Seq[ju.Collection[_]] =
+      Seq(mp.keySet(), mp.values(), mp.entrySet())
+    for (view <- views) {
+      assertThrows(classOf[NullPointerException], view.removeAll(null))
+      assertThrows(classOf[NullPointerException], view.retainAll(null))
+    }
   }
 }
 

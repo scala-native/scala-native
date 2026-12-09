@@ -396,8 +396,9 @@ class ChannelsTest {
     val writer = Channels.newWriter(sink, "UTF-8")
     writer.write("hello")
     assertThrows(classOf[java.io.IOException], writer.close())
-    // Older JDKs leave the channel open (JDK-8136895)
-    assertFalse(sink.isOpen())
+    // JDKs without the JDK-8136895 fix (most before 22) leave it open
+    if (!Platform.executingInJVMOnLowerThanJDK(22))
+      assertFalse(sink.isOpen())
     writer.close()
   }
 }

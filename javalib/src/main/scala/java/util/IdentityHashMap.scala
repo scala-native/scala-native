@@ -245,6 +245,7 @@ object IdentityHashMap {
       c: Collection[_],
       wanted: Boolean
   ): Boolean = {
+    Objects.requireNonNull(c)
     var changed = false
     while (iter.hasNext()) {
       if (c.contains(iter.next()) == wanted) {

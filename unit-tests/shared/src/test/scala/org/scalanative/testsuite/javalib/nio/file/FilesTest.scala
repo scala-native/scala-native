@@ -349,8 +349,10 @@ class FilesTest {
       )
 
       // ctime here is "change time" and should match.
-      // ctime is not "birth time", which may differ.
-      assertEquals("creationTime", attrs.creationTime, copyAttrs.creationTime)
+      // ctime is not "birth time", which may differ. The JDK on Linux reports
+      // birth time where the file system records it, and a copy gets a new one.
+      if (!(Platform.executingInJVM && Platform.isLinux))
+        assertEquals("creationTime", attrs.creationTime, copyAttrs.creationTime)
 
       (attrs, copyAttrs) match {
         case (attrs: PosixFileAttributes, copyAttrs: PosixFileAttributes) =>
