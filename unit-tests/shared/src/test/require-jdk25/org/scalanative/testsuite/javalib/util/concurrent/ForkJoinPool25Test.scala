@@ -181,9 +181,10 @@ class ForkJoinPool25Test extends JSR166Test {
    *  interrupted
    */
   @Test def testSubmitWithTimeoutCancels(): Unit = withPool { p =>
-    val interrupted = new CountDownLatch(1)
+    val started, interrupted = new CountDownLatch(1)
     val f = p.submitWithTimeout(
       () => {
+        started.countDown()
         try new CountDownLatch(1).await()
         catch { case _: InterruptedException => interrupted.countDown() }
         "done"
@@ -194,7 +195,7 @@ class ForkJoinPool25Test extends JSR166Test {
     )
     assertTrue(f.quietlyJoin(LONG_DELAY_MS, MILLISECONDS))
     assertTrue(f.isCancelled())
-    await(interrupted)
+    if (started.getCount() == 0) await(interrupted)
   }
 
   /** A timeoutAction may supply a replacement value */

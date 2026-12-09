@@ -780,7 +780,7 @@ object ForkJoinTask {
       }
     }
     override final def run(): Unit = invoke()
-    override final def cancel(mayInterruptIfRunning: Boolean): Boolean = {
+    override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
       if (trySetCancelled() && mayInterruptIfRunning)
         interruptIgnoringExceptions(runner)
       isCancelled()
@@ -788,7 +788,7 @@ object ForkJoinTask {
   }
 
   @SerialVersionUID(2838392045355241008L)
-  private[concurrent] class AdaptedInterruptibleCallable[T](
+  private[concurrent] final class AdaptedInterruptibleCallable[T](
       @safePublish val callable: Callable[_ <: T]
   ) extends InterruptibleTask[T] {
     if (callable == null) throw new NullPointerException

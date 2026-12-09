@@ -261,27 +261,29 @@ private[concurrent] object ForkJoinDelayScheduler {
       Thread.interrupted()
       runner = Thread.currentThread()
       try {
-        if (period == 0L) {
-          if (!isDone())
-            result =
-              if (callable != null) callable.call()
-              else { runnable.run(); null.asInstanceOf[T] }
-          true
-        } else {
-          runnable.run()
-          if (!isDone()) {
-            time =
-              if (period > 0L) time + period
-              else triggerTime(-period, NANOSECONDS)
-            if (!pool.delayScheduler.insert(this)) trySetCancelled()
-          }
-          false
-        }
+        if (period != 0L) runnable.run()
+        else if (!isDone())
+          result =
+            if (callable != null) callable.call()
+            else { runnable.run(); null.asInstanceOf[T] }
       } finally {
         runner = null
         Thread.interrupted()
       }
+      if (period != 0L && !isDone()) {
+        time = nextTime()
+        if (!pool.delayScheduler.insert(this)) trySetCancelled()
+      }
+      period == 0L
     }
+
+    private def nextTime(): Long =
+      if (period < 0L) triggerTime(-period, NANOSECONDS)
+      else {
+        val now = System.nanoTime()
+        val next = time + period
+        if (next - now < MaxDelay) next else now + MaxDelay
+      }
 
     override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
       if (trySetCancelled()) {
@@ -330,14 +332,46 @@ private[concurrent] object ForkJoinDelayScheduler {
     }
   }
 
+  /** Task of `ForkJoinPool.submitWithTimeout`. Its first result wins, so a
+   *  value the callable returns after the timeout action completed the task
+   *  does not replace it. Any completion cancels the timer.
+   */
   final class TimedTask[T](callable: Callable[_ <: T])
-      extends ForkJoinTask.AdaptedInterruptibleCallable[T](callable) {
+      extends ForkJoinTask.InterruptibleTask[T] {
     @volatile private[concurrent] var timer: TimeoutTimer[T] = _
-    override private[concurrent] def compute(): T =
-      try super.compute()
-      finally {
-        val t = timer
-        if (t != null) t.cancel(false)
+    private var result: T = _
+    private var resultSet = false
+
+    override final def getRawResult(): T = synchronized(result)
+    override final def setRawResult(v: T): Unit = synchronized {
+      if (!resultSet) {
+        result = v
+        resultSet = true
       }
+    }
+
+    override private[concurrent] def compute(): T =
+      try callable.call()
+      finally cancelTimer()
+
+    override def cancel(mayInterruptIfRunning: Boolean): Boolean =
+      try super.cancel(mayInterruptIfRunning)
+      finally cancelTimer()
+
+    override def complete(value: T): Unit =
+      try super.complete(value)
+      finally cancelTimer()
+
+    override def completeExceptionally(ex: Throwable): Unit =
+      try super.completeExceptionally(ex)
+      finally cancelTimer()
+
+    private def cancelTimer(): Unit = {
+      val t = timer
+      if (t != null) t.cancel(false)
+    }
+
+    override def toString(): String =
+      super.toString + "[Wrapped task = " + callable + "]"
   }
 }
