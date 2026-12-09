@@ -44,7 +44,7 @@ jobs:
         run: sbt "test-runtime-native ${{ matrix.scala }}"
 
   runtime-extended:
-    name: Runtime arm64 (${{ matrix.scala }}, ${{ matrix.mode }})
+    name: Runtime arm64
     if: inputs.extended
     runs-on: macos-26
     strategy:

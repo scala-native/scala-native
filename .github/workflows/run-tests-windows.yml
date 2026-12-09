@@ -57,7 +57,7 @@ jobs:
         shell: cmd
 
   runtime-extended:
-    name: Runtime ${{ matrix.arch }} (${{ matrix.scala }}, ${{ matrix.mode }})
+    name: Runtime extended
     if: inputs.extended
     runs-on: ${{ matrix.os }}
     env:
