@@ -374,6 +374,8 @@ abstract class ForkJoinTask[V]() extends Future[V] with Serializable {
 
   @throws[InterruptedException]
   private[concurrent] final def quietlyJoinInterruptibly(): Unit = {
+    if (Thread.interrupted())
+      throw new InterruptedException()
     val s = status
     if (s >= 0 && awaitDone((s & POOLSUBMIT) | INTERRUPTIBLE, 0L) == ABNORMAL)
       throw new InterruptedException()

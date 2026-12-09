@@ -1,16 +1,19 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util.Collections
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
 
 import org.junit.Assert._
-import org.junit.Test
+import org.junit.{After, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import JSR166Test._
 
 class ForkJoinPool22Test extends JSR166Test {
+
+  @After def checkThreadFailure(): Unit = rethrowThreadFailure()
 
   /** invokeAll throws InterruptedException when interrupted while waiting and
    *  cancels the running task, interrupting it
@@ -34,6 +37,33 @@ class ForkJoinPool22Test extends JSR166Test {
       caller.interrupt()
       await(taskInterrupted)
       awaitTermination(caller)
+    }
+  }
+
+  /** invokeAll called by an already interrupted pool worker throws
+   *  InterruptedException and clears the interrupt status
+   */
+  @Test def testInvokeAllInterruptedWorker(): Unit = {
+    val release = new CountDownLatch(1)
+    val task: Callable[String] = () => {
+      release.await()
+      "done"
+    }
+    usingPoolCleaner(
+      new ForkJoinPool(1),
+      cleaner(_: ExecutorService, release)
+    ) { p =>
+      val outer: Callable[Boolean] = () => {
+        Thread.currentThread().interrupt()
+        try {
+          p.invokeAll(Collections.singletonList(task))
+          false
+        } catch {
+          case _: InterruptedException =>
+            !Thread.currentThread().isInterrupted()
+        }
+      }
+      assertTrue(p.submit(outer).get(LONG_DELAY_MS, MILLISECONDS))
     }
   }
 
