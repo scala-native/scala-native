@@ -33,7 +33,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
 
   import JSR166Test._
 
-  /** Returns a new deque of given size containing consecutive Integers 0 ... n.
+  /** Returns a new deque of given size containing consecutive Integers 0 ... n - 1.
    */
   private def populatedDeque(n: Int) = {
     val q = new ConcurrentLinkedDeque[Integer]
@@ -43,6 +43,8 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     }
     assertFalse(q.isEmpty)
     assertEquals(n, q.size)
+    assertEquals(0, q.peekFirst().intValue())
+    assertEquals(n - 1, q.peekLast().intValue())
     q
   }
 
@@ -50,10 +52,12 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     val q = new ConcurrentLinkedDeque[Item]
     assertTrue(q.isEmpty)
     for (i <- 0 until n) {
-      assertTrue(q.offer(new Item(i)))
+      mustOffer(q, i)
     }
     assertFalse(q.isEmpty)
     assertEquals(n, q.size)
+    mustEqual(0, q.peekFirst())
+    mustEqual(n - 1, q.peekLast())
     q
   }
 
@@ -91,8 +95,8 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
   /** Initializing from Collection with some null elements throws NPE
    */
   @Test def testConstructor5(): Unit = {
-    val items: Array[Item] = new Array[Item](5)
-    items(0) = zero
+    val items: Array[Item] = new Array[Item](2)
+    items(0) = itemFor(0)
     try {
       new ConcurrentLinkedDeque[Item](Arrays.asList(items: _*))
       shouldThrow()
@@ -376,8 +380,8 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
    */
   @Test def testAddAll3(): Unit = {
     val q = new ConcurrentLinkedDeque[Item]
-    val items = new Array[Item](SIZE)
-    items(0) = zero
+    val items = new Array[Item](2)
+    items(0) = itemFor(0)
     try {
       q.addAll(Arrays.asList(items: _*))
       shouldThrow()
