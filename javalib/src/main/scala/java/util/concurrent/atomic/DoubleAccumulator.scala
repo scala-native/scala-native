@@ -74,7 +74,7 @@ class DoubleAccumulator(
   private val function = accumulatorFunction
 
   // use long representation
-  val identity = doubleToRawLongBits(_identity)
+  private val identity = doubleToRawLongBits(_identity)
   base = this.identity
 
   /* Updates with the given value.
