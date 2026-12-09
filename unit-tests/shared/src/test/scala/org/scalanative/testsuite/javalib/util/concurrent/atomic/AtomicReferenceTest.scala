@@ -11,41 +11,48 @@ package atomic
 
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.{CountDownLatch, FutureTask, TimeUnit}
+import java.util.concurrent.{CountDownLatch, FutureTask}
 import java.util.function.UnaryOperator
 
 import org.junit.Assert._
 import org.junit.Test
 
+// Ported from JSR-166 TCK AtomicReferenceTest.java revision 1.31.
+// Not ported: testCompareAndSetInMultipleThreads (Thread.yield polling loop)
+// and testSerialization (no Java serialization).
 class AtomicReferenceTest {
-  private val one = Integer.valueOf(1)
-  private val two = Integer.valueOf(2)
+  import JSR166Test.itemFor
 
-  /** constructor initializes to the given value
+  private val zero = itemFor(0)
+  private val one = itemFor(1)
+  private val two = itemFor(2)
+  private val seven = itemFor(7)
+  private val minusThree = itemFor(-3)
+  private val minusFour = itemFor(-4)
+  private val minusFive = itemFor(-5)
+  private val minusTen = itemFor(-10)
+
+  /** constructor initializes to given value
    */
   @Test def testConstructor(): Unit = {
-    val initial = new Item(1)
-    val ai = new AtomicReference[Item](initial)
-    assertSame(initial, ai.get())
+    val ai = new AtomicReference[Item](one)
+    assertSame(one, ai.get())
   }
 
   /** default constructed initializes to null
    */
   @Test def testConstructor2(): Unit = {
-    val ai = new AtomicReference[Integer]()
+    val ai = new AtomicReference[Item]()
     assertNull(ai.get())
   }
 
   /** get returns the last value set
    */
   @Test def testGetSet(): Unit = {
-    val initial = new Item(1)
-    val next = new Item(2)
-    val minusThree = new Item(-3)
-    val ai = new AtomicReference[Item](initial)
-    assertSame(initial, ai.get())
-    ai.set(next)
-    assertSame(next, ai.get())
+    val ai = new AtomicReference[Item](one)
+    assertSame(one, ai.get())
+    ai.set(two)
+    assertSame(two, ai.get())
     ai.set(minusThree)
     assertSame(minusThree, ai.get())
   }
@@ -53,8 +60,7 @@ class AtomicReferenceTest {
   /** get returns the last value lazySet in same thread
    */
   @Test def testGetLazySet(): Unit = {
-    val minusThree = Integer.valueOf(-3)
-    val ai = new AtomicReference[Integer](one)
+    val ai = new AtomicReference[Item](one)
     assertSame(one, ai.get())
     ai.lazySet(two)
     assertSame(two, ai.get())
@@ -62,17 +68,12 @@ class AtomicReferenceTest {
     assertSame(minusThree, ai.get())
   }
 
-  /** compareAndSet succeeds if the expected reference matches
+  /** compareAndSet succeeds in changing value if equal to expected else fails
    */
   @Test def testCompareAndSet(): Unit = {
-    val initial = new Item(1)
-    val next = new Item(2)
-    val minusFour = new Item(-4)
-    val minusFive = new Item(-5)
-    val seven = new Item(7)
-    val ai = new AtomicReference[Item](initial)
-    assertTrue(ai.compareAndSet(initial, next))
-    assertTrue(ai.compareAndSet(next, minusFour))
+    val ai = new AtomicReference[Item](one)
+    assertTrue(ai.compareAndSet(one, two))
+    assertTrue(ai.compareAndSet(two, minusFour))
     assertSame(minusFour, ai.get())
     assertFalse(ai.compareAndSet(minusFive, seven))
     assertSame(minusFour, ai.get())
@@ -84,44 +85,30 @@ class AtomicReferenceTest {
    *  expected
    */
   @deprecated @Test def testWeakCompareAndSet(): Unit = {
-    val minusFour = Integer.valueOf(-4)
-    val seven = Integer.valueOf(7)
-    val ai = new AtomicReference[Integer](one)
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10L)
-
-    def weakSet(expected: Integer, replacement: Integer): Unit = {
-      var changed = ai.weakCompareAndSet(expected, replacement)
-      while (!changed && deadline - System.nanoTime() > 0L)
-        changed = ai.weakCompareAndSet(expected, replacement)
-      assertTrue("weakCompareAndSet did not succeed before deadline", changed)
-    }
-
-    weakSet(one, two)
-    weakSet(two, minusFour)
+    val ai = new AtomicReference[Item](one)
+    while (!ai.weakCompareAndSet(one, two)) ()
+    while (!ai.weakCompareAndSet(two, minusFour)) ()
     assertSame(minusFour, ai.get())
-    weakSet(minusFour, seven)
+    while (!ai.weakCompareAndSet(minusFour, seven)) ()
     assertSame(seven, ai.get())
   }
 
   /** getAndSet returns previous value and sets to given value
    */
   @Test def testGetAndSet(): Unit = {
-    val zero = Integer.valueOf(0)
-    val minusTen = Integer.valueOf(-10)
-    val ai = new AtomicReference[Integer](one)
+    val ai = new AtomicReference[Item](one)
     assertSame(one, ai.getAndSet(zero))
     assertSame(zero, ai.getAndSet(minusTen))
     assertSame(minusTen, ai.getAndSet(one))
-    assertSame(one, ai.get())
   }
 
   /** toString returns current value.
    */
   @Test def testToString(): Unit = {
-    val ai = new AtomicReference[Integer](one)
-    assertEquals("1", ai.toString())
+    val ai = new AtomicReference[Item](one)
+    assertEquals(one.toString(), ai.toString())
     ai.set(two)
-    assertEquals("2", ai.toString())
+    assertEquals(two.toString(), ai.toString())
   }
 }
 
