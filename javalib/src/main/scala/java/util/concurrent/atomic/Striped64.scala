@@ -156,7 +156,8 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
               continue = true
             }
           }
-          if (!continue) collide = false
+          if (continue) rehash = false // Slot is now non-empty
+          else collide = false
         } else if (!wasUncontended) { // CAS already known to fail
           wasUncontended = true // Continue after rehash
         } else if (c.cas(
@@ -241,7 +242,8 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
               continue = true
             }
           }
-          if (!continue) collide = false
+          if (continue) rehash = false // Slot is now non-empty
+          else collide = false
         } else if (!wasUncontended) { // CAS already known to fail
           wasUncontended = true // Continue after rehash
         } else if (c.cas({ v = c.value; v }, Striped64._apply(fn, v, x)))
@@ -265,7 +267,7 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
         try { // Initialize table
           if (cells eq cs) {
             val rs = new Array[Cell](2)
-            rs(index & 1) = new Cell(doubleToLongBits(x))
+            rs(index & 1) = new Cell(doubleToRawLongBits(x))
             cells = rs
             return
           }
