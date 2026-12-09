@@ -34,14 +34,13 @@ object CompletableFuture {
     }
   )
 
-  private[concurrent] def encodeThrowable(x: Throwable, r: AnyRef): AnyRef = {
-    new AltResult(x match {
-      case _: CompletionException =>
-        r match {
-          case r: AltResult if x eq r.ex => return r
-        }
-      case _ => new CompletionException(x)
-    })
+  private[concurrent] def encodeThrowable(x: Throwable, r: AnyRef): AnyRef = x match {
+    case _: CompletionException =>
+      r match {
+        case a: AltResult if x eq a.ex => a
+        case _                         => new AltResult(x)
+      }
+    case _ => new AltResult(new CompletionException(x))
   }
 
   private[concurrent] def encodeRelay(r: AnyRef): AnyRef = {
@@ -60,8 +59,10 @@ object CompletableFuture {
       r.ex match {
         case null                      => null
         case ex: CancellationException => throw ex
-        case ex: CompletionException   => throw new ExecutionException(ex.getCause())
-        case ex                        => throw new ExecutionException(ex)
+        case ex: CompletionException   =>
+          val cause = ex.getCause()
+          throw new ExecutionException(if (cause eq null) ex else cause)
+        case ex => throw new ExecutionException(ex)
       }
     case _ => r
   }

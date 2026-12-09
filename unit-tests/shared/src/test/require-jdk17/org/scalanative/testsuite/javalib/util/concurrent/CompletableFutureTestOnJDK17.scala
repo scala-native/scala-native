@@ -1,6 +1,4 @@
 // scalafmt: { maxColumn = 120}
-// Compiled only on Scala 2.13 and Scala 3
-// Type inference under Scala 2.12 reports ~90 errors, mostly becouse Java types are not covariant (by-design)
 // Revision 1.226, Committed 	Mar 22 2022
 
 /*
@@ -43,27 +41,27 @@ object CompletableFutureTestOnJDK17 {
   object ExecutionMode {
     val values = Array(SYNC, ASYNC, EXECUTOR)
     case object SYNC extends CompletableFutureTest.ExecutionMode.SYNC with ExecutionMode {
-      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, ? <: T]): CompletableFuture[T] =
+      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, _ <: T]): CompletableFuture[T] =
         f.exceptionally(fn)
       def exceptionallyCompose[T <: AnyRef](
           f: CompletableFuture[T],
-          fn: Function[Throwable, ? <: CompletionStage[T]]
+          fn: Function[Throwable, _ <: CompletionStage[T]]
       ): CompletableFuture[T] = f.exceptionallyCompose(fn)
     }
     case object ASYNC extends CompletableFutureTest.ExecutionMode.ASYNC with ExecutionMode {
-      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, ? <: T]): CompletableFuture[T] =
+      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, _ <: T]): CompletableFuture[T] =
         f.exceptionallyAsync(fn)
       def exceptionallyCompose[T <: AnyRef](
           f: CompletableFuture[T],
-          fn: Function[Throwable, ? <: CompletionStage[T]]
+          fn: Function[Throwable, _ <: CompletionStage[T]]
       ): CompletableFuture[T] = f.exceptionallyComposeAsync(fn)
     }
     case object EXECUTOR extends CompletableFutureTest.ExecutionMode.EXECUTOR with ExecutionMode {
-      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, ? <: T]): CompletableFuture[T] =
+      def exceptionally[T <: AnyRef](f: CompletableFuture[T], fn: Function[Throwable, _ <: T]): CompletableFuture[T] =
         f.exceptionallyAsync(fn, new ThreadExecutor())
       def exceptionallyCompose[T <: AnyRef](
           f: CompletableFuture[T],
-          fn: Function[Throwable, ? <: CompletionStage[T]]
+          fn: Function[Throwable, _ <: CompletionStage[T]]
       ): CompletableFuture[T] = f.exceptionallyComposeAsync(fn, new ThreadExecutor())
     }
   }
@@ -889,13 +887,13 @@ class CompletableFutureTestOnJDK17 extends CompletableFutureTest {
     for (i <- 0 until n) {
       head.thenRun(() => count.getAndIncrement())
       head.thenAccept((x: Void) => count.getAndIncrement())
-      head.thenApply((x: Void) => count.getAndIncrement())
+      head.thenApply[Integer]((x: Void) => Integer.valueOf(count.getAndIncrement()))
       head.runAfterBoth(complete, () => count.getAndIncrement())
       head.thenAcceptBoth(complete, (x: Void, y: Void) => count.getAndIncrement())
-      head.thenCombine(complete, (x: Void, y: Void) => count.getAndIncrement())
+      head.thenCombine[Void, Integer](complete, (x: Void, y: Void) => Integer.valueOf(count.getAndIncrement()))
       complete.runAfterBoth(head, () => count.getAndIncrement())
       complete.thenAcceptBoth(head, (x: Void, y: Void) => count.getAndIncrement())
-      complete.thenCombine(head, (x: Void, y: Void) => count.getAndIncrement())
+      complete.thenCombine[Void, Integer](head, (x: Void, y: Void) => Integer.valueOf(count.getAndIncrement()))
       head.runAfterEither(new CompletableFuture[Void], () => count.getAndIncrement())
       head.acceptEither(new CompletableFuture[Void], (x: Void) => count.getAndIncrement())
       head.applyToEither(new CompletableFuture[Void], (x: Void) => count.getAndIncrement())

@@ -69,6 +69,14 @@ abstract class JSR166Test {
     if (threadFailure.compareAndSet(null, t)) () // dumpTestThreads()
   }
 
+  /** Rethrows the first failure recorded by a worker thread, if any. Call it
+   *  after the worker threads have terminated.
+   */
+  def rethrowThreadFailure(): Unit = threadFailure.get() match {
+    case null => ()
+    case t    => throw t
+  }
+
   /** Just like fail(reason), but additionally recording (using
    *  threadRecordFailure) any AssertionError thrown, so that the current
    *  testcase will fail.
