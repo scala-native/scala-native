@@ -120,6 +120,19 @@ class PriorityBlockingQueueTest extends JSR166Test {
     }
   }
 
+  @Test def testConstructor5_itemThenNull(): Unit = {
+    // The original JSR-166 case uses one Item followed by null.
+    val items = new Array[Item](2)
+    items(0) = itemFor(0)
+    val elements = Arrays.asList(items: _*)
+    assertThrows(
+      classOf[NullPointerException],
+      () => {
+        val _ = new PriorityBlockingQueue[Item](elements)
+      }
+    )
+  }
+
   @Test def testConstructor6(): Unit = {
     val items = defaultItems
     val q = new PriorityBlockingQueue[Item](Arrays.asList(items: _*))
