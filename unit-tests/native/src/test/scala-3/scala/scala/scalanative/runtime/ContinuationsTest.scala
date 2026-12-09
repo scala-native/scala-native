@@ -73,13 +73,14 @@ class ContinuationsTest extends ContinuationsApiTest:
   @noinline @nooptimize
   private def overflowStack(): Int = 1 + overflowStack()
 
+  private def overflowsInBoundary(): Unit = assertThrows(
+    classOf[StackOverflowError],
+    () => boundary[Int](overflowStack())
+  )
+
   @Test def stackOverflowInsideBoundary(): Unit =
     if isContinuationsSupported then
-      def overflows(): Unit = assertThrows(
-        classOf[StackOverflowError],
-        () => boundary[Int](overflowStack())
-      )
-      overflows()
+      overflowsInBoundary()
       var resume: Unit => Int = null
       val first = boundary[Int] {
         suspend[Unit, Int] { k => resume = k; -1 }
@@ -88,7 +89,22 @@ class ContinuationsTest extends ContinuationsApiTest:
       assertEquals(-1, first)
       assertThrows(classOf[StackOverflowError], () => resume(()))
       // The guard page is armed again after an overflow.
-      overflows()
+      overflowsInBoundary()
+
+  // Caught next to the overflow, before the stack is back above its guard.
+  @noinline @nooptimize
+  private def overflowThenSuspend()(using BoundaryLabel[Int]): Int =
+    try 1 + overflowThenSuspend()
+    catch
+      case _: StackOverflowError =>
+        suspend[Unit, Int](_ => -1)
+        0
+
+  @Test def stackOverflowAfterOneCaughtInSuspendedContinuation(): Unit =
+    if isContinuationsSupported then
+      assertEquals(-1, boundary[Int](overflowThenSuspend()))
+      assertThrows(classOf[StackOverflowError], () => overflowStack())
+      overflowsInBoundary()
 
   @Test def abandonedContinuationsReleaseTheirStacks(): Unit =
     if isContinuationsSupported then
