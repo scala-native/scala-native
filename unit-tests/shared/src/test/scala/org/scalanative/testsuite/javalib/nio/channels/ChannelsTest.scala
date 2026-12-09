@@ -388,6 +388,21 @@ class ChannelsTest {
     assertTrue(s"requested $maxRequested", maxRequested >= 10000)
   }
 
+  // Fixed in JDK 22 and backported to 17.0.17 and 21.0.8
+  private def jvmLacksFixFor8136895: Boolean = Platform.executingInJVM && {
+    val parts = System.getProperty("java.version").split("[._+-]")
+    def part(i: Int) =
+      if (i < parts.length) scala.util.Try(parts(i).toInt).getOrElse(0)
+      else 0
+    val (feature, update) =
+      if (part(0) == 1) (part(1), 0) else (part(0), part(2))
+    feature match {
+      case 17 => update < 17
+      case 21 => update < 8
+      case f  => f < 22
+    }
+  }
+
   @Test def newWriterClosesChannelWhenFinalFlushFails(): Unit = {
     val sink = new ChunkedSink(16) {
       override def write(src: ByteBuffer): Int =
@@ -396,8 +411,8 @@ class ChannelsTest {
     val writer = Channels.newWriter(sink, "UTF-8")
     writer.write("hello")
     assertThrows(classOf[java.io.IOException], writer.close())
-    // JDKs without the JDK-8136895 fix (most before 22) leave it open
-    if (!Platform.executingInJVMOnLowerThanJDK(22))
+    // JDKs without the JDK-8136895 fix leave it open
+    if (!jvmLacksFixFor8136895)
       assertFalse(sink.isOpen())
     writer.close()
   }
