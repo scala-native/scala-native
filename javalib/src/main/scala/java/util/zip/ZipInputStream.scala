@@ -25,6 +25,8 @@ class ZipInputStream(_in: InputStream, charset: Charset)
   private var inRead: Int = 0
   private var lastRead: Int = 0
   private[zip] var currentEntry: ZipEntry = null
+  // Set once a read reports the end of the current entry, or by closeEntry()
+  private var entryEOF: Boolean = false
   private final var hdrBuf: Array[Byte] = new Array[Byte](LOCHDR - LOCVER)
   private final var crc: CRC32 = new CRC32
 
@@ -38,6 +40,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     if (closed) {
       throw new IOException("Stream closed")
     }
+    entryEOF = true
     if (currentEntry == null) {
       return
     }
@@ -206,6 +209,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
       currentEntry = createZipEntry(
         ZipByteConversions.bytesToString(nameBuf, flags.toShort, charset)
       )
+      entryEOF = false
 
       currentEntry.time = cetime
       currentEntry.modDate = cemodDate
@@ -236,6 +240,12 @@ class ZipInputStream(_in: InputStream, charset: Charset)
   }
 
   override def read(buffer: Array[Byte], start: Int, length: Int): Int = {
+    val n = readEntry(buffer, start, length)
+    if (n == -1 && currentEntry != null) entryEOF = true
+    n
+  }
+
+  private def readEntry(buffer: Array[Byte], start: Int, length: Int): Int = {
     if (closed) {
       throw new IOException("Stream closed")
     }
@@ -316,10 +326,11 @@ class ZipInputStream(_in: InputStream, charset: Charset)
   override def available(): Int = {
     if (closed) {
       throw new IOException("Stream closed")
-    } else if (currentEntry == null || inRead < currentEntry.size) {
-      1
-    } else {
+    } else if (entryEOF) {
       0
+    } else {
+      // As specified, 1 until a read has reached the end of the entry
+      1
     }
   }
 
