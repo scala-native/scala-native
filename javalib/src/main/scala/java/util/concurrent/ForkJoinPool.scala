@@ -40,8 +40,10 @@ class ForkJoinPool private (
     workerNamePrefix: String,
     bounds: Long,
     config: Int
-) extends AbstractExecutorService {
+) extends AbstractExecutorService
+    with ScheduledExecutorService {
   import WorkQueue._
+  import ForkJoinDelayScheduler.{DelayedTask, TimedTask, TimeoutTimer}
 
   @volatile var runState: Int = 0 // SHUTDOWN, STOP, TERMINATED bits
   @volatile var stealCount: Long = 0
@@ -56,6 +58,9 @@ class ForkJoinPool private (
 
   private[concurrent] var queues: Array[WorkQueue] = _ // main registry
   private[concurrent] var termination: Condition = _
+
+  @volatile private[concurrent] var delayScheduler: ForkJoinDelayScheduler = _
+  @volatile private var cancelDelayedOnShutdown: Boolean = false
 
   // Support for atomic operations
 
@@ -988,9 +993,73 @@ class ForkJoinPool private (
 
   final def externalQueue(): WorkQueue = ForkJoinPool.externalQueue(this)
 
+  // Delayed tasks
+
+  private def getDelayScheduler(): ForkJoinDelayScheduler = {
+    var ds = delayScheduler
+    if (ds == null) {
+      val lock = registrationLock
+      lock.lock()
+      try {
+        ds = delayScheduler
+        if (ds == null) {
+          ds = new ForkJoinDelayScheduler(
+            this,
+            TimeUnit.MILLISECONDS.toNanos(keepAlive)
+          )
+          delayScheduler = ds
+        }
+      } finally lock.unlock()
+    }
+    ds
+  }
+
+  private def scheduleDelayed[T](
+      command: Runnable,
+      callable: Callable[_ <: T],
+      delay: Long,
+      unit: TimeUnit,
+      period: Long
+  ): ScheduledFuture[T] = {
+    if (unit == null) throw new NullPointerException()
+    scheduleDelayed(
+      new DelayedTask[T](
+        this,
+        command,
+        callable,
+        ForkJoinDelayScheduler.triggerTime(delay, unit),
+        period
+      )
+    )
+  }
+
+  private def scheduleDelayed[T](task: DelayedTask[T]): DelayedTask[T] = {
+    if (!getDelayScheduler().insert(task)) {
+      task.trySetCancelled()
+      throw new RejectedExecutionException()
+    }
+    task
+  }
+
+  /** Pushes a delayed task whose delay elapsed; cancels it if the pool cannot
+   *  run it.
+   */
+  private[concurrent] final def enableDelayed(task: ForkJoinTask[_]): Unit = {
+    try {
+      task.markPoolSubmission()
+      submissionQueue(false).push(task, this, true)
+      if (runState < 0) task.trySetCancelled()
+    } catch {
+      case _: Throwable => task.trySetCancelled()
+    }
+  }
+
   // Termination
 
-  private def tryTerminate(now: Boolean, enable: Boolean): Boolean = {
+  private[concurrent] def tryTerminate(
+      now: Boolean,
+      enable: Boolean
+  ): Boolean = {
     val rs = runState
     if (rs >= 0) { // set SHUTDOWN and/or STOP
       if ((config & ISCOMMON) != 0)
@@ -1001,11 +1070,16 @@ class ForkJoinPool private (
             return false
           getAndBitwiseOrRunState(SHUTDOWN)
         }
+        val ds = delayScheduler
+        if (ds != null && ds.onShutdown(cancelDelayedOnShutdown))
+          return false // pending delayed tasks; read before canStop
         if (!canStop())
           return false
       }
       getAndBitwiseOrRunState(SHUTDOWN | STOP)
     }
+    val ds = delayScheduler
+    if (ds != null) ds.onShutdown(true)
     val released = reactivate() // try signalling waiter
     val tc: Int = (ctl >>> TC_SHIFT).toShort
     if (released == null && tc > 0) {
@@ -1462,6 +1536,7 @@ class ForkJoinPool private (
       ", steals = " + st +
       ", tasks = " + qt +
       ", submissions = " + ss +
+      ", delayed = " + getDelayedTaskCount() +
       "]"
   }
 
@@ -1505,6 +1580,99 @@ class ForkJoinPool private (
       }
     }
     terminated
+  }
+
+  // Since JDK 25
+  override def schedule(
+      command: Runnable,
+      delay: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[AnyRef] = {
+    if (command == null) throw new NullPointerException()
+    scheduleDelayed[AnyRef](command, null, delay, unit, 0L)
+  }
+
+  // Since JDK 25
+  override def schedule[V <: AnyRef](
+      callable: Callable[V],
+      delay: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[V] = {
+    if (callable == null) throw new NullPointerException()
+    scheduleDelayed[V](null, callable, delay, unit, 0L)
+  }
+
+  // Since JDK 25
+  override def scheduleAtFixedRate(
+      command: Runnable,
+      initialDelay: Long,
+      period: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[AnyRef] = {
+    if (command == null || unit == null) throw new NullPointerException()
+    if (period <= 0L) throw new IllegalArgumentException()
+    scheduleDelayed[AnyRef](
+      command,
+      null,
+      initialDelay,
+      unit,
+      unit.toNanos(period).max(1L)
+    )
+  }
+
+  // Since JDK 25
+  override def scheduleWithFixedDelay(
+      command: Runnable,
+      initialDelay: Long,
+      delay: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[AnyRef] = {
+    if (command == null || unit == null) throw new NullPointerException()
+    if (delay <= 0L) throw new IllegalArgumentException()
+    scheduleDelayed[AnyRef](
+      command,
+      null,
+      initialDelay,
+      unit,
+      -unit.toNanos(delay).max(1L)
+    )
+  }
+
+  // Since JDK 25
+  def submitWithTimeout[V](
+      callable: Callable[V],
+      timeout: Long,
+      unit: TimeUnit,
+      timeoutAction: java.util.function.Consumer[_ >: ForkJoinTask[V]]
+  ): ForkJoinTask[V] = {
+    if (callable == null || unit == null) throw new NullPointerException()
+    val task = new TimedTask[V](callable)
+    val timer = new TimeoutTimer[V](
+      this,
+      task,
+      timeoutAction,
+      ForkJoinDelayScheduler.triggerTime(timeout, unit)
+    )
+    task.timer = timer
+    scheduleDelayed(timer)
+    try poolSubmit(true, task)
+    catch {
+      case ex: RejectedExecutionException =>
+        timer.cancel(false)
+        throw ex
+    }
+  }
+
+  // Since JDK 25
+  def cancelDelayedTasksOnShutdown(): Unit = {
+    cancelDelayedOnShutdown = true
+    if (runState != 0) tryTerminate(false, false)
+  }
+
+  // Since JDK 25
+  def getDelayedTaskCount(): Long = delayScheduler match {
+    case null => 0L
+    case ds   => ds.pending.get().max(0).toLong
   }
 
   def awaitQuiescence(timeout: Long, unit: TimeUnit): Boolean =

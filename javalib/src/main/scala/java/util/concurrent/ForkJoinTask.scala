@@ -491,6 +491,11 @@ object ForkJoinTask {
 
   /** A version of "sneaky throw" to relay exceptions in other contexts.
    */
+  private[concurrent] def interruptIgnoringExceptions(t: Thread): Unit =
+    if (t != null)
+      try t.interrupt()
+      catch { case _: Throwable => () }
+
   private[concurrent] def rethrow(ex: Throwable): Unit = {
     uncheckedThrow[RuntimeException](ex)
   }
@@ -776,18 +781,14 @@ object ForkJoinTask {
     }
     override final def run(): Unit = invoke()
     override final def cancel(mayInterruptIfRunning: Boolean): Boolean = {
-      if (trySetCancelled() && mayInterruptIfRunning) runner match {
-        case null => ()
-        case t    =>
-          try t.interrupt()
-          catch { case _: Throwable => () }
-      }
+      if (trySetCancelled() && mayInterruptIfRunning)
+        interruptIgnoringExceptions(runner)
       isCancelled()
     }
   }
 
   @SerialVersionUID(2838392045355241008L)
-  private[concurrent] final class AdaptedInterruptibleCallable[T](
+  private[concurrent] class AdaptedInterruptibleCallable[T](
       @safePublish val callable: Callable[_ <: T]
   ) extends InterruptibleTask[T] {
     if (callable == null) throw new NullPointerException
