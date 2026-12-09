@@ -326,8 +326,6 @@ class ArrayListApiTest {
 
     assertThrows(
       classOf[IndexOutOfBoundsException],
-      // Beware that from != too in this test.
-      // See the from == to case in the native ArrayListRemoveRangeTest.
       aList.removeRange(aList.size, aList.size + 2)
     ) // fromIndex >= _size
 
