@@ -66,7 +66,7 @@ class CompletableFutureResultReuseNativeTest {
           )
         ),
         "thenApply" -> ((y: CF[String]) =>
-          stage(
+          stage[String](
             y.thenApply(apply),
             y.thenApplyAsync(apply),
             y.thenApplyAsync(apply, executor)
@@ -122,14 +122,14 @@ class CompletableFutureResultReuseNativeTest {
           )
         ),
         "thenCombine/left" -> ((y: CF[String]) =>
-          stage(
+          stage[String](
             y.thenCombine(ready, combine),
             y.thenCombineAsync(ready, combine),
             y.thenCombineAsync(ready, combine, executor)
           )
         ),
         "thenCombine/right" -> ((y: CF[String]) =>
-          stage(
+          stage[String](
             ready.thenCombine(y, combine),
             ready.thenCombineAsync(y, combine),
             ready.thenCombineAsync(y, combine, executor)
@@ -177,7 +177,7 @@ class CompletableFutureResultReuseNativeTest {
             assertTrue(context, input.completeExceptionally(failure))
         }
         if (completeFirst) settle()
-        val src = stage(
+        val src = stage[String](
           input.thenApply(apply),
           input.thenApplyAsync(apply),
           input.thenApplyAsync(apply, executor)
