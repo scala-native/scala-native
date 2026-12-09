@@ -21,7 +21,7 @@ class AbstractExecutorServiceTimedInvokeAllTest {
     var executeCalls = 0
     private var stopped = false
 
-    override protected def newTaskFor[T <: AnyRef](
+    override protected def newTaskFor[T](
         callable: Callable[T]
     ): RunnableFuture[T] = new FutureTask[T](callable) {
       override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
