@@ -78,7 +78,9 @@ class ExchangerTest extends JSR166Test {
   @Test def testExchange(): Unit = {
     val t1Success = new AtomicBoolean()
 
-    val e = new Exchanger[SnItemType]()
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val e = new Exchanger[Item]()
     val t1 = newStartedThread(new CheckedRunnable() {
       def realRun(): Unit = {
         assertSame(one, e.exchange(two))
