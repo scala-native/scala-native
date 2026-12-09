@@ -325,17 +325,28 @@ class PhaserTest extends JSR166Test {
   }
 
   @Test def testValueEqualChildPropagatesArrival(): Unit = {
-    val root = new PhaserTest.GroupPhaser(null, 7)
-    val child = new PhaserTest.GroupPhaser(root, 7)
-    assertNotSame(root, child)
-    assertEquals(root, child)
-    assertEquals(child, root)
+    def laggingChild(): Phaser = {
+      val root = new PhaserTest.GroupPhaser(null, 7)
+      val child = new PhaserTest.GroupPhaser(root, 7)
+      assertNotSame(root, child)
+      assertEquals(root, child)
+      assertEquals(child, root)
 
-    assertEquals(2, root.getUnarrivedParties())
-    assertEquals(0, child.arrive())
-    assertEquals(1, root.getUnarrivedParties())
-    assertEquals(0, root.arrive())
-    assertEquals(1, root.getPhase())
+      assertEquals(2, root.getUnarrivedParties())
+      assertEquals(0, child.arrive())
+      assertEquals(1, root.getUnarrivedParties())
+      assertEquals(0, root.arrive())
+      assertEquals(1, root.getPhase())
+      child
+    }
+
+    // Each overload must reconcile a child still on its original phase.
+    assertEquals(1, laggingChild().awaitAdvance(2))
+    assertEquals(1, laggingChild().awaitAdvanceInterruptibly(2))
+    assertEquals(
+      1,
+      laggingChild().awaitAdvanceInterruptibly(2, 0L, MILLISECONDS)
+    )
   }
 
   /** arrive() on a registered phaser increments phase.

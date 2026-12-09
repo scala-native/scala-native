@@ -290,6 +290,10 @@ class ForkJoinPool19Test extends JSR166Test {
         assertNull(submission.get(LONG_DELAY_MS, MILLISECONDS))
         assertFalse(task.isDone())
         assertEquals(0, result.get())
+        assertTrue(
+          "the lazy task was not queued in the destination pool",
+          destination.hasQueuedSubmissions()
+        )
         // A second submission to the same nonempty queue need not wake
         // workers. Explicitly help the destination while the source worker
         // is still occupied, so work misrouted to it cannot make this pass.

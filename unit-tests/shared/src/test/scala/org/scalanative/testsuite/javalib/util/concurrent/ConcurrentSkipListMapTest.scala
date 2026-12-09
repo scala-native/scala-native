@@ -583,6 +583,34 @@ class ConcurrentSkipListMapTest extends JSR166Test {
     assertEquals("supplied", stored)
   }
 
+  @Test def testSubMapMergeRetriesAfterFailedRemove(): Unit = {
+    val (result, stored) = withRacingViewUpdate(
+      map => assertEquals("initial", map.put(one, "replacement")),
+      (view, afterFirstRead) => {
+        var calls = 0
+        val remapping: BiFunction[String, String, String] =
+          (value, supplied) => {
+            assertEquals("supplied", supplied)
+            calls += 1
+            if (calls == 1) {
+              assertEquals("initial", value)
+              // Returning null now tries to remove the old value, not the replacement.
+              afterFirstRead()
+              null
+            } else {
+              assertEquals("replacement", value)
+              "merged"
+            }
+          }
+        val merged = view.merge(one, "supplied", remapping)
+        assertEquals(2, calls)
+        merged
+      }
+    )
+    assertEquals("merged", result)
+    assertEquals("merged", stored)
+  }
+
   /** replace fails when the given key is not present
    */
   @Test def testReplace(): Unit = {

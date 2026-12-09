@@ -17,10 +17,11 @@ import java.util.concurrent.atomic.LongAdder
 import java.util.concurrent.{
   CompletableFuture, ConcurrentLinkedDeque, ThreadLocalRandom
 }
+import java.util.function.Consumer
 import java.util.{Arrays, Collection, NoSuchElementException, Random}
 
 import org.junit.Assert._
-import org.junit.Assume.assumeFalse
+import org.junit.Assume.{assumeFalse, assumeTrue}
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform
@@ -1216,7 +1217,38 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     }
   }
 
+  @Test def testOrderedSpliteratorSplitPreservesEncounterOrder(): Unit = {
+    val q = new ConcurrentLinkedDeque[AnyRef]()
+    val expected = Array[AnyRef](new Object(), new Object(), new Object())
+    expected.foreach(item => assertTrue(q.offerLast(item)))
+
+    val parent = q.spliterator()
+    assertTrue(
+      parent.hasCharacteristics(
+        util.Spliterator.ORDERED | util.Spliterator.NONNULL |
+          util.Spliterator.CONCURRENT
+      )
+    )
+    val firstChild = parent.trySplit()
+    val secondChild = parent.trySplit()
+
+    val observed = new util.ArrayList[AnyRef](expected.length)
+    val collect: Consumer[AnyRef] = item => {
+      val _ = observed.add(item)
+    }
+    // The two children, when present, are prefixes in split order.
+    if (firstChild != null) firstChild.forEachRemaining(collect)
+    if (secondChild != null) secondChild.forEachRemaining(collect)
+    parent.forEachRemaining(collect)
+    assertEquals(expected.length, observed.size())
+    expected.indices.foreach(i => assertSame(expected(i), observed.get(i)))
+  }
+
   @Test def testOrderedSpliteratorSplitRetainsSuffix(): Unit = {
+    assumeTrue(
+      "Exact split shape is specific to Scala Native",
+      Platform.executingInScalaNative
+    )
     val q = new ConcurrentLinkedDeque[AnyRef]()
     val a = new Object()
     val b = new Object()
@@ -1233,7 +1265,7 @@ class ConcurrentLinkedDequeTest extends JSR166Test {
     assertNotNull(secondChild)
 
     assertTrue(
-      "an ordered split must leave the terminal element in the parent",
+      "the Native split must leave the terminal element in the parent",
       parent.tryAdvance((e: AnyRef) => assertSame(c, e))
     )
     assertFalse(parent.tryAdvance((_: AnyRef) => fail()))

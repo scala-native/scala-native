@@ -17,6 +17,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 object ForkJoinPoolTest {
   class MyError extends Error {}
@@ -582,7 +583,8 @@ class ForkJoinPoolTest extends JSR166Test {
             else e.invokeAny(tasks)
           }
         )
-        await(interrupted)
+        // Older JVMs can cancel a ForkJoinTask without interrupting its worker.
+        if (!Platform.executingInJVMOnLowerThanJDK(10)) await(interrupted)
       } finally {
         release.countDown()
       }

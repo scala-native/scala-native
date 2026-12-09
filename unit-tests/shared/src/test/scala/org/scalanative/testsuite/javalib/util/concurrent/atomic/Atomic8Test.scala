@@ -504,6 +504,27 @@ class Atomic8Test extends JSR166Test {
     )
   }
 
+  @Test def testReferenceFieldUpdaterNullFunctionsWithNonNullValue(): Unit = {
+    val updater = anItemFieldUpdater()
+    val stored = itemFor(1)
+    val operand = itemFor(2)
+    anItemField = stored
+
+    def rejectsWithoutChangingField(action: Action): Unit = {
+      assertEachThrows(classOf[NullPointerException], action)
+      assertSame(stored, anItemField)
+    }
+
+    rejectsWithoutChangingField(() => updater.getAndUpdate(this, null))
+    rejectsWithoutChangingField(() => updater.updateAndGet(this, null))
+    rejectsWithoutChangingField(() =>
+      updater.getAndAccumulate(this, operand, null)
+    )
+    rejectsWithoutChangingField(() =>
+      updater.accumulateAndGet(this, operand, null)
+    )
+  }
+
   /** Object arguments for parameters of type T that are not instances of the
    *  class passed to the newUpdater call will result in a ClassCastException
    *  being thrown.
