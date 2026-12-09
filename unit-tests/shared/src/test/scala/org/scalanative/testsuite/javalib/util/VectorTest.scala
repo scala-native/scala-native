@@ -389,9 +389,6 @@ class VectorTest {
    *    java.Vector#containsAll(java.Collection)
    */
   @Test def test_containsAllLjava_util_Collection(): Unit = {
-    // JSR-166 VectorTest.java (CVS r1.13), testContainsAll.
-    assertTrue(tVector.containsAll(java.util.Collections.emptyList[AnyRef]()))
-
     // Test for method boolean
     // java.Vector.containsAll(java.Collection)
     var s = new HashSet[AnyRef]

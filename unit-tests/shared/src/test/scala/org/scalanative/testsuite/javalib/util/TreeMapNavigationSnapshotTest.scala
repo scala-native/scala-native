@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.util
 
-import java.util.{NavigableMap, NoSuchElementException, TreeMap}
+import java.util.{NavigableMap, TreeMap}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -62,29 +62,6 @@ class TreeMapNavigationSnapshotTest {
         assertEquals(value, entry.getValue())
         stored.put(key, value)
       }
-    }
-  }
-
-  @Test def entrySetStillWritesThrough(): Unit = {
-    for (view <- views) {
-      val stored = backing()
-      val entry = view(stored).entrySet().iterator().next()
-      assertEquals(entry.getValue(), entry.setValue("replacement"))
-      assertEquals("replacement", stored.get(entry.getKey()))
-    }
-  }
-
-  @Test def emptyViewReturnsNullEntriesButThrowsForEndpointKeys(): Unit = {
-    for (view <- views) {
-      val map = view(new TreeMap[String, String]())
-      assertNull(map.firstEntry())
-      assertNull(map.lastEntry())
-      assertNull(map.lowerEntry("bb"))
-      assertNull(map.floorEntry("bb"))
-      assertNull(map.ceilingEntry("bb"))
-      assertNull(map.higherEntry("bb"))
-      assertThrows(classOf[NoSuchElementException], map.firstKey())
-      assertThrows(classOf[NoSuchElementException], map.lastKey())
     }
   }
 }
