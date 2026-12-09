@@ -63,14 +63,11 @@ abstract class ForkJoinTask[V]() extends Future[V] with Serializable {
     s
   }
 
-  private def trySetCancelled(): Int = {
-    var s = status
-    while ({
-      s = status
-      s >= 0 && !casStatus(s, { s |= (DONE | ABNORMAL); s })
-    }) ()
+  private[concurrent] final def trySetCancelled(): Boolean = {
+    var s = 0
+    while ({ s = status; s >= 0 && !casStatus(s, s | DONE | ABNORMAL) }) ()
     signalWaiters()
-    s
+    s >= 0
   }
 
   private[concurrent] final def trySetThrown(ex: Throwable): Int = {
@@ -195,7 +192,7 @@ abstract class ForkJoinTask[V]() extends Future[V] with Serializable {
             val next = a.next
             if (a eq node) {
               if (trail != null)
-                trail.casNext(trail, next)
+                trail.casNext(a, next)
               else if (casAux(a, next)) {
                 breakOuter = true
               }
@@ -286,7 +283,7 @@ abstract class ForkJoinTask[V]() extends Future[V] with Serializable {
   }
 
   override def cancel(mayInterruptIfRunning: Boolean): Boolean =
-    (trySetCancelled() & (ABNORMAL | THROWN)) == ABNORMAL
+    trySetCancelled() || isCancelled()
   override final def isDone(): Boolean = status < 0
   override final def isCancelled(): Boolean =
     (status & (ABNORMAL | THROWN)) == ABNORMAL
@@ -730,7 +727,7 @@ object ForkJoinTask {
 
   @SerialVersionUID(2838392045355241008L)
   private[concurrent] final class AdaptedCallable[T] private[concurrent] (
-      @safePublish val callable: Callable[T]
+      @safePublish val callable: Callable[_ <: T]
   ) extends ForkJoinTask[T]
       with RunnableFuture[T] {
     if (callable == null) throw new NullPointerException
@@ -750,7 +747,7 @@ object ForkJoinTask {
   }
   @SerialVersionUID(2838392045355241008L)
   private[concurrent] final class AdaptedInterruptibleCallable[T](
-      @safePublish val callable: Callable[T]
+      @safePublish val callable: Callable[_ <: T]
   ) extends ForkJoinTask[T]
       with RunnableFuture[T] {
     if (callable == null) throw new NullPointerException
@@ -774,14 +771,13 @@ object ForkJoinTask {
     }
     override final def run(): Unit = invoke()
     override final def cancel(mayInterruptIfRunning: Boolean): Boolean = {
-      val status = super.cancel(false)
-      if (mayInterruptIfRunning) runner match {
+      if (trySetCancelled() && mayInterruptIfRunning) runner match {
         case null => ()
         case t    =>
           try t.interrupt()
           catch { case _: Throwable => () }
       }
-      status
+      isCancelled()
     }
     override def toString(): String =
       super.toString + "[Wrapped task = " + callable + "]"
@@ -793,10 +789,10 @@ object ForkJoinTask {
   def adapt[T](runnable: Runnable, result: T): ForkJoinTask[T] =
     new AdaptedRunnable[T](runnable, result)
 
-  def adapt[T](callable: Callable[T]): ForkJoinTask[T] =
+  def adapt[T](callable: Callable[_ <: T]): ForkJoinTask[T] =
     new AdaptedCallable[T](callable)
 
   // since JDK 19
-  def adaptInterruptible[T](callable: Callable[T]): ForkJoinTask[T] =
+  def adaptInterruptible[T](callable: Callable[_ <: T]): ForkJoinTask[T] =
     new AdaptedInterruptibleCallable[T](callable)
 }

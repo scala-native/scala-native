@@ -14,6 +14,7 @@ import java.util.concurrent.locks.LockSupport
 import java.util.function.{BiConsumer, BiFunction, Consumer, Function, Supplier}
 
 import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.concurrent.NativeExecutionContext
 // import java.lang.invoke.MethodHandles
 // import java.lang.invoke.VarHandle
 import scala.scalanative.libc.stdatomic.AtomicRef
@@ -81,22 +82,31 @@ object CompletableFuture {
   /* ------------- Async task preliminaries -------------- */
   trait AsynchronousCompletionTask
 
-  private val USE_COMMON_POOL: Boolean = ForkJoinPool.getCommonPoolParallelism() > 1
+  // Without multithreading the common pool must stay unreachable at link time
+  private val USE_COMMON_POOL: Boolean =
+    if (LinktimeInfo.isMultithreadingEnabled)
+      ForkJoinPool.getCommonPoolParallelism() > 1
+    else false
   private val ASYNC_POOL: Executor =
-    if (USE_COMMON_POOL) ForkJoinPool.commonPool()
-    else new ThreadPerTaskExecutor
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (USE_COMMON_POOL) ForkJoinPool.commonPool()
+      else new ThreadPerTaskExecutor
+    } else new ThreadPerTaskExecutor
 
   private[concurrent] final class ThreadPerTaskExecutor extends Executor {
     override def execute(r: Runnable): Unit = {
       Objects.requireNonNull(r)
-      new Thread(r).start()
+      if (LinktimeInfo.isMultithreadingEnabled) new Thread(r).start()
+      else NativeExecutionContext.queue.execute(r)
     }
   }
 
   private[concurrent] def screenExecutor(e: Executor): Executor = {
-    if (!USE_COMMON_POOL && (e eq ForkJoinPool.commonPool())) ASYNC_POOL
-    else if (e == null) throw new NullPointerException
-    else e
+    if (e == null) throw new NullPointerException
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (!USE_COMMON_POOL && (e eq ForkJoinPool.commonPool())) ASYNC_POOL
+      else e
+    } else e
   }
 
   // Modes for Completion.tryFire. Signedness matters.
@@ -1330,9 +1340,7 @@ class CompletableFuture[T <: AnyRef] extends Future[T] with CompletionStage[T] {
     var s: S = null.asInstanceOf[S]
     var x: Throwable = null
     if (result == null) try {
-      if (LinktimeInfo.isMultithreadingEnabled) {
-        if (c != null && !(c.claim())) return false
-      }
+      if (c != null && !(c.claim())) return false
       if (r.isInstanceOf[AltResult]) {
         x = (r.asInstanceOf[AltResult]).ex
         s = null.asInstanceOf[S]
@@ -1357,10 +1365,7 @@ class CompletableFuture[T <: AnyRef] extends Future[T] with CompletionStage[T] {
     val d: CompletableFuture[V] = newIncompleteFuture
     var r: AnyRef = null
     if ({ r = result; r == null }) unipush(new UniHandle[T, V](e, d, this, f))
-    else if (e == null)
-      d.uniHandle[T](r, f, null)
-    else if (!LinktimeInfo.isMultithreadingEnabled)
-      d.uniHandle[T](r, f, null)
+    else if (e == null) d.uniHandle[T](r, f, null)
     else
       try e.execute(new UniHandle[T, V](null, d, this, f))
       catch {
