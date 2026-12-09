@@ -35,7 +35,7 @@ import ForkJoinPool._
 class ForkJoinPool private (
     factory: ForkJoinPool.ForkJoinWorkerThreadFactory,
     val ueh: UncaughtExceptionHandler,
-    saturate: Predicate[ForkJoinPool],
+    saturate: Predicate[_ >: ForkJoinPool],
     keepAlive: Long,
     workerNamePrefix: String,
     bounds: Long,
@@ -488,7 +488,10 @@ class ForkJoinPool private (
       qs(i) match {
         case null => ()
         case q    =>
-          if (q.owner != null && (q.phase & INACTIVE) == 0)
+          // Idle trim sets TRIMMED before the run loop publishes STOP.
+          // STOP alone can also be written by worker creation failure cleanup.
+          if (q.owner != null && (q.phase & INACTIVE) == 0 &&
+              (q.access != STOP || (q.config & TRIMMED) == 0))
             return true
       }
       i += 2
@@ -1059,7 +1062,7 @@ class ForkJoinPool private (
       corePoolSize: Int,
       maximumPoolSize: Int,
       minimumRunnable: Int,
-      saturate: Predicate[ForkJoinPool],
+      saturate: Predicate[_ >: ForkJoinPool],
       keepAliveTime: Long,
       unit: TimeUnit
   ) = {
@@ -1067,16 +1070,20 @@ class ForkJoinPool private (
       factory = factory,
       ueh = handler,
       saturate = saturate,
-      keepAlive = unit.toMillis(keepAliveTime).max(TIMEOUT_SLOP),
+      keepAlive = {
+        val p = parallelism
+        if (p <= 0 || p > MAX_CAP || p > maximumPoolSize || keepAliveTime <= 0L)
+          throw new IllegalArgumentException
+        if (factory == null || unit == null) throw new NullPointerException
+        unit.toMillis(keepAliveTime).max(TIMEOUT_SLOP)
+      },
       workerNamePrefix = {
         val pid: String = Integer.toString(getAndAddPoolIds(1) + 1)
         s"ForkJoinPool-$pid-worker-"
       },
       bounds = {
         val p = parallelism
-        if (p <= 0 || p > MAX_CAP || p > maximumPoolSize || keepAliveTime <= 0L)
-          throw new IllegalArgumentException
-        val maxSpares = maximumPoolSize.min(MAX_CAP) - p
+        val maxSpares = (maximumPoolSize - p).min(MAX_CAP)
         val minAvail = minimumRunnable.max(0).min(MAX_CAP)
         val corep = corePoolSize.max(p).min(MAX_CAP)
         (minAvail & SMASK).toLong |
@@ -1085,7 +1092,6 @@ class ForkJoinPool private (
       },
       config = if (asyncMode) FIFO else 0
     )
-    if (factory == null || unit == null) throw new NullPointerException
     val p = parallelism
     val size: Int = 1 << (33 - Integer.numberOfLeadingZeros(p - 1))
     this.parallelism = p
@@ -1247,24 +1253,23 @@ class ForkJoinPool private (
   @throws[InterruptedException]
   @throws[ExecutionException]
   override def invokeAny[T](tasks: Collection[_ <: Callable[T]]): T = {
-    if (tasks.isEmpty()) throw new IllegalArgumentException()
     val n = tasks.size()
+    if (n <= 0) throw new IllegalArgumentException()
     val root = new InvokeAnyRoot[T](n, this)
     val fs = new ArrayList[InvokeAnyTask[T]](n)
-    var break = false
-    val it = tasks.iterator()
-    while (!break && it.hasNext()) {
-      it.next() match {
-        case null => throw new NullPointerException()
-        case c    =>
-          val f = new InvokeAnyTask[T](root, c)
-          fs.add(f)
-          poolSubmit(true, f)
-          if (root.isDone()) break = true
+    try {
+      var done = false
+      val it = tasks.iterator()
+      while (!done && it.hasNext()) {
+        val c = it.next()
+        if (c == null) throw new NullPointerException()
+        val f = new InvokeAnyTask[T](root, c)
+        fs.add(f)
+        poolSubmit(true, f)
+        done = root.isDone()
       }
-    }
-    try root.get()
-    finally {
+      root.get()
+    } finally {
       fs.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
     }
   }
@@ -1282,20 +1287,19 @@ class ForkJoinPool private (
     if (n <= 0) throw new IllegalArgumentException()
     val root = new InvokeAnyRoot[T](n, this)
     val fs = new ArrayList[InvokeAnyTask[T]](n)
-    var break = false
-    val it = tasks.iterator()
-    while (it.hasNext()) {
-      it.next() match {
-        case null => throw new NullPointerException()
-        case c    =>
-          val f = new InvokeAnyTask(root, c)
-          fs.add(f)
-          poolSubmit(true, f)
-          if (root.isDone()) break = true
+    try {
+      var done = false
+      val it = tasks.iterator()
+      while (!done && it.hasNext()) {
+        val c = it.next()
+        if (c == null) throw new NullPointerException()
+        val f = new InvokeAnyTask[T](root, c)
+        fs.add(f)
+        poolSubmit(true, f)
+        done = root.isDone()
       }
-    }
-    try root.get(nanos, TimeUnit.NANOSECONDS)
-    finally {
+      root.get(nanos, TimeUnit.NANOSECONDS)
+    } finally {
       fs.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
     }
   }
@@ -1329,11 +1333,13 @@ class ForkJoinPool private (
   def getStealCount(): Long = {
     var count = stealCount
     val qs = queues
-    if (queues != null) {
-      for {
-        i <- 1 until qs.length by 2
-        q = qs(i) if q != null
-      } count += q.nsteals.toLong & 0xffffffffL
+    if (qs != null) {
+      var i = 1
+      while (i < qs.length) {
+        val q = qs(i)
+        if (q != null) count += q.nsteals.toLong & 0xffffffffL
+        i += 2
+      }
     }
     count
   }
@@ -1387,9 +1393,11 @@ class ForkJoinPool private (
     var st: Long = stealCount
     var ss, qt: Long = 0L
     var rc = 0
-    if (queues != null) {
-      queues.indices.foreach { i =>
-        val q = queues(i)
+    val qs = queues
+    if (qs != null) {
+      var i = 0
+      while (i < qs.length) {
+        val q = qs(i)
         if (q != null) {
           val size = q.queueSize()
           if ((i & 1) == 0)
@@ -1397,9 +1405,10 @@ class ForkJoinPool private (
           else {
             qt += size
             st += q.nsteals.toLong & 0xffffffffL
-            if (q.isApparentlyUnblocked()) { rc += 1 }
+            if (q.isApparentlyUnblocked()) rc += 1
           }
         }
+        i += 1
       }
     }
 
@@ -1632,7 +1641,7 @@ object ForkJoinPool {
         c: ForkJoinTask[_]
     ): Boolean =
       arraySlotAtomicAccess(a, i)
-        .compareExchangeWeak(c, null: ForkJoinTask[_])
+        .compareExchangeStrong(c, null: ForkJoinTask[_])
   }
 
   final class WorkQueue private (
@@ -1773,7 +1782,7 @@ object ForkJoinPool {
       val k = (cap - 1) & s
       if (task != null && base != p && cap > 0 && (a(k) eq task)) {
         if (owned || getAndSetAccess(1) == 0) {
-          if (top != p || a(k) != task || getAndClearSlot(a, k) == null)
+          if (top != p || (a(k) ne task) || getAndClearSlot(a, k) == null)
             access = 0
           else {
             top = s
@@ -2033,20 +2042,20 @@ object ForkJoinPool {
     new DefaultForkJoinWorkerThreadFactory()
 
   private object commonPoolConfig {
-    def prop(sysProp: String) = scala.sys.Prop.IntProp(sysProp)
+    // Malformed values are ignored, so the defaults are used.
+    private def prop(sysProp: String): Option[Int] =
+      try scala.sys.Prop.IntProp(sysProp).option
+      catch { case _: NumberFormatException => None }
 
-    private val parallelismOpt = prop(
-      "java.util.concurrent.ForkJoinPool.common.parallelism"
-    )
-    val parallelism = parallelismOpt.option
-      .getOrElse(
-        1.max(Runtime.getRuntime().availableProcessors() - 1)
-      )
+    private val parallelismOpt =
+      prop("java.util.concurrent.ForkJoinPool.common.parallelism").map(_.max(0))
+    val parallelism = parallelismOpt
+      .getOrElse(1.max(Runtime.getRuntime().availableProcessors() - 1))
       .min(MAX_CAP)
-    val presetParallelism = if (parallelismOpt.isSet) PRESET_SIZE else 0
+    val presetParallelism = if (parallelismOpt.isDefined) PRESET_SIZE else 0
 
     val maximumSpares =
-      prop("java.util.concurrent.ForkJoinPool.common.maximumSpares").option
+      prop("java.util.concurrent.ForkJoinPool.common.maximumSpares")
         .map(_.min(MAX_CAP).max(0))
         .getOrElse(DEFAULT_COMMON_MAX_SPARES)
   }
