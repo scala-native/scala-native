@@ -31,11 +31,14 @@ class ForkJoinTask25Test extends JSR166Test {
     val runner = newStartedThread(new CheckedRunnable {
       def realRun(): Unit = task.quietlyInvoke()
     })
-    await(entered)
-    prepare(task)
-    assertEquals(expected, task.cancel(true))
-    release.countDown()
-    awaitTermination(runner)
+    try {
+      await(entered)
+      prepare(task)
+      assertEquals(expected, task.cancel(true))
+    } finally {
+      release.countDown()
+      awaitTermination(runner)
+    }
     assertFalse("callable was interrupted", interrupted.get())
   }
 
