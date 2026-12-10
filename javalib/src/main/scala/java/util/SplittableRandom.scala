@@ -119,4 +119,9 @@ final class SplittableRandom private (private var seed: Long, gamma: Long)
   def split(): SplittableRandom =
     new SplittableRandom(mix64(nextSeed()), mixGamma(nextSeed()))
 
+  override def split(
+      source: RandomGenerator.SplittableGenerator
+  ): SplittableRandom =
+    new SplittableRandom(source.nextLong(), mixGamma(source.nextLong()))
+
 }
