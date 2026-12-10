@@ -568,10 +568,10 @@ object Net {
           timeoutMsg = "Read timed out"
         ) { (fd, mayBlock) =>
           val n = len.toUSize
-          if (mayBlock) socket.recv(fd, buf, n, 0).toLong
+          if (mayBlock) ssize(socket.recv(fd, buf, n, 0))
           else {
             val flags = if (deadlineNanos == NoDeadline) 0 else dontWait
-            NonBlocking.recv(fd, buf, n, flags).toLong
+            ssize(NonBlocking.recv(fd, buf, n, flags))
           }
         }
       ).toInt
@@ -603,12 +603,20 @@ object Net {
     val b = stackalloc[Byte]()
     !b = data
     val flags = socket.MSG_OOB | sendFlags
-    if (mayBlock) socket.send(fd, b, 1.toUSize, flags).toLong
-    else NonBlocking.send(fd, b, 1.toUSize, flags).toLong
+    if (mayBlock) ssize(socket.send(fd, b, 1.toUSize, flags))
+    else ssize(NonBlocking.send(fd, b, 1.toUSize, flags))
   }
 
   /** Bytes that can be read without blocking (`FIONREAD`). */
   def available(nfd: NetFd): Int = nfd.use { fd =>
+    if (isWindows) {
+      val n = WinSock.available(fd)
+      if (n < 0) throw socketException("ioctlsocket(FIONREAD)", lastError())
+      n
+    } else availablePosix(fd)
+  }
+
+  private def availablePosix(fd: Int): Int = {
     val n = stackalloc[CInt]()
     !n = 0
     if (NonBlocking.ioctl(fd, ioctl.FIONREAD, n.asInstanceOf[Ptr[Byte]]) != 0)
