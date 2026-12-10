@@ -9,6 +9,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
+import org.scalanative.testsuite.javalib.lang.ProcessUtils.onPath
+
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
@@ -21,7 +23,11 @@ object ProcessParkingTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsSubprocesses()
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse("POSIX process pipes only", isWindows)
+    if (isWindows)
+      assumeTrue(
+        "needs cat and sleep on PATH",
+        onPath("cat") && onPath("sleep")
+      )
   }
 
   final val Bound = 60000L // ms
@@ -32,7 +38,7 @@ object ProcessParkingTest {
   /** How many `cat` children (two pipe fds each) the fd limit allows. */
   def childCount(wanted: Int): Int = {
     val limit = raiseFdLimit(3L * wanted + 512)
-    Math.min(wanted, ((limit - 256) / 3).toInt)
+    Math.min(wanted.toLong, (limit - 256) / 3).toInt
   }
 
   /** Starts up to `n` children; fewer if the system refuses more processes (CI
