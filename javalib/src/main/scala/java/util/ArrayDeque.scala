@@ -696,7 +696,9 @@ class ArrayDeque[E](
    *    an iterator over the elements in this deque
    */
   def iterator(): Iterator[E] = {
-    return new DeqIterator()
+    // Read this deque's head explicitly. An inner constructor default would
+    // keep a companion tied to the original deque across a shallow clone.
+    return new DeqIterator(head)
   }
 
   def descendingIterator(): Iterator[E] = {
@@ -705,7 +707,7 @@ class ArrayDeque[E](
 
   private class DeqIterator(
       /** Index of element to be returned by subsequent call to next. */
-      var cursor: Int = head
+      var cursor: Int
   ) extends Iterator[E] {
 
     /** Number of elements yet to be returned. */
@@ -1278,10 +1280,14 @@ class ArrayDeque[E](
    *    a copy of this deque
    */
   override def clone(): ArrayDeque[E] = {
-    val result = new ArrayDeque[E](Arrays.copyOf(elements, elements.length))
-    result.head = this.head
-    result.tail = this.tail
-    result
+    try {
+      val result = super.clone().asInstanceOf[ArrayDeque[E]]
+      result.elements = Arrays.copyOf(elements, elements.length)
+      result
+    } catch {
+      case _: CloneNotSupportedException =>
+        throw new AssertionError()
+    }
   }
 
 }

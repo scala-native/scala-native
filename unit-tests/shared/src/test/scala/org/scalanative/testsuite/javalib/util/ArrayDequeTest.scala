@@ -209,6 +209,65 @@ class ArrayDequeTest {
     assertTrue("must have same contents", ad1.toString == ad2.toString)
   }
 
+  @Test def testCloneSubclass(): Unit =
+    checkSubclassClone(rotate = false)
+
+  @Test def testCloneWrappedSubclass(): Unit =
+    checkSubclassClone(rotate = true)
+
+  private def checkSubclassClone(rotate: Boolean): Unit = {
+    final class MarkedDeque(val marker: AnyRef) extends ArrayDeque[AnyRef](4)
+
+    def assertContents(
+        deque: ArrayDeque[AnyRef],
+        expected: Seq[AnyRef]
+    ): Unit = {
+      val iterator = deque.iterator()
+      expected.foreach { element =>
+        assertTrue(iterator.hasNext())
+        assertSame(element, iterator.next())
+      }
+      assertFalse(iterator.hasNext())
+    }
+
+    val marker = new Object()
+    val original = new MarkedDeque(marker)
+    val first = new Object()
+    val second = new Object()
+    val third = new Object()
+    val fourth = new Object()
+    Seq(first, second, third, fourth).foreach(original.addLast(_))
+    val expected =
+      if (rotate) {
+        // Move the tail across the backing array's boundary before cloning.
+        assertSame(first, original.removeFirst())
+        original.addLast(first)
+        assertSame(second, original.removeFirst())
+        original.addLast(second)
+        Seq(third, fourth, first, second)
+      } else Seq(first, second, third, fourth)
+
+    // Exercise the source's iterator before cloning; its cursor must not
+    // affect future iterators over the copy.
+    assertSame(expected.head, original.iterator().next())
+    val copied = original.clone()
+    assertNotSame(original, copied)
+    assertSame(
+      "clone must preserve the runtime class",
+      original.getClass(),
+      copied.getClass()
+    )
+    assertSame(marker, copied.asInstanceOf[MarkedDeque].marker)
+    assertContents(original, expected)
+    assertContents(copied, expected)
+
+    assertSame(expected.head, original.removeFirst())
+    assertContents(copied, expected)
+    assertSame(expected.last, copied.removeLast())
+    assertContents(original, expected.tail)
+    assertContents(copied, expected.init)
+  }
+
   @Test def containsAny(): Unit = {
     val needle = Math.PI
     val is = Seq(1.1, 2.2, 3.3, needle, 4.0)
