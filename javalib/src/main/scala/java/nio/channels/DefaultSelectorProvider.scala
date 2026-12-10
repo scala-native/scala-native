@@ -31,9 +31,7 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
       )
   }
 
-  def openSelector(): AbstractSelector =
-    if (isWindows) throw unsupportedOnWindows()
-    else new SelectorImpl(this)
+  def openSelector(): AbstractSelector = new SelectorImpl(this)
 
   def openSocketChannel(): SocketChannel =
     SocketChannelImpl.open(this, Net.ipv6Available)

@@ -216,7 +216,6 @@ class SelectorSpiTest {
   }
 
   @Test def userChannelWithDefaultSelectorThrows(): Unit = {
-    assumeChannelsSupported()
     val sel = Selector.open()
     val ch = new TestChannel(provider)
     try {
@@ -243,7 +242,6 @@ class SelectorSpiTest {
   }
 
   @Test def providerFactories(): Unit = {
-    assumeChannelsSupported()
     val sel = provider.openSelector()
     try assertSame(provider, sel.provider())
     finally sel.close()
