@@ -191,6 +191,48 @@ class ExecutorService19Test extends JSR166Test {
     assertSame(expected, view.resultNow())
   }
 
+  @Test def testCompletableFutureStateAndExceptionNowUseResultSlot(): Unit = {
+    val expected = new ArithmeticException()
+    val future = new CompletableFuture[Object]() {
+      override def get(): Object = throw new AssertionError("get called")
+      override def getNow(valueIfAbsent: Object): Object =
+        throw new AssertionError("getNow called")
+      override def join(): Object = throw new AssertionError("join called")
+      override def isDone(): Boolean = throw new AssertionError("isDone called")
+      override def isCancelled(): Boolean =
+        throw new AssertionError("isCancelled called")
+      override def isCompletedExceptionally(): Boolean =
+        throw new AssertionError("isCompletedExceptionally called")
+    }
+    assertTrue(future.completeExceptionally(expected))
+    val view: Future[Object] = future
+    assertSame(FAILED, view.state())
+    assertSame(expected, view.exceptionNow())
+  }
+
+  @Test def testCompletableFutureExceptionNowWrappers(): Unit = {
+    val failure = new ArithmeticException()
+    val wrapped = new CompletionException(failure)
+    val noCause = new CompletionException(null: Throwable)
+    val execution = new ExecutionException(failure)
+    val cancellation = new CancellationException()
+    for ((stored, expected) <- Seq[(Throwable, Throwable)](
+          wrapped -> failure,
+          new CompletionException(wrapped) -> wrapped,
+          noCause -> noCause,
+          execution -> execution,
+          new CompletionException(cancellation) -> cancellation
+        )) {
+      val future = CompletableFuture.failedFuture[Object](stored)
+      assertSame(FAILED, future.state())
+      assertSame(expected, future.exceptionNow())
+    }
+
+    val cancelled = CompletableFuture.failedFuture[Object](cancellation)
+    assertSame(CANCELLED, cancelled.state())
+    assertThrows(classOf[IllegalStateException], () => cancelled.exceptionNow())
+  }
+
   @Test def testCompletedStageResultNowThroughFutureView(): Unit = {
     val expected = new Object()
     val stage = CompletableFuture.completedStage(expected)
@@ -200,6 +242,14 @@ class ExecutorService19Test extends JSR166Test {
         assertThrows(
           classOf[UnsupportedOperationException],
           () => future.resultNow()
+        )
+        assertThrows(
+          classOf[UnsupportedOperationException],
+          () => future.state()
+        )
+        assertThrows(
+          classOf[UnsupportedOperationException],
+          () => future.exceptionNow()
         )
       case _ => ()
     }

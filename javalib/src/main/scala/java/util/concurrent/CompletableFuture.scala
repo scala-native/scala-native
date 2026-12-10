@@ -995,6 +995,10 @@ object CompletableFuture {
 
     override def resultNow(): T = throw new UnsupportedOperationException
 
+    override def exceptionNow(): Throwable = throw new UnsupportedOperationException
+
+    override def state(): Future.State = throw new UnsupportedOperationException
+
     override def join(): T = throw new UnsupportedOperationException
 
     override def complete(value: T): Boolean = throw new UnsupportedOperationException
@@ -1949,6 +1953,31 @@ class CompletableFuture[T <: AnyRef] extends Future[T] with CompletionStage[T] {
         }
       case value => value.asInstanceOf[T]
     }
+  }
+
+  override def exceptionNow(): Throwable = result match {
+    case null                         => throw new IllegalStateException("Task has not completed")
+    case r: AltResult if r.ex ne null =>
+      r.ex match {
+        case _: CancellationException =>
+          throw new IllegalStateException("Task was cancelled")
+        case ex: CompletionException =>
+          val cause = ex.getCause()
+          if (cause eq null) ex else cause
+        case ex => ex
+      }
+    case _ => throw new IllegalStateException("Task completed with a result")
+  }
+
+  override def state(): Future.State = result match {
+    case null         => Future.State.RUNNING
+    case r: AltResult =>
+      r.ex match {
+        case null                     => Future.State.SUCCESS
+        case _: CancellationException => Future.State.CANCELLED
+        case _                        => Future.State.FAILED
+      }
+    case _ => Future.State.SUCCESS
   }
 
   def complete(value: T): Boolean = {
