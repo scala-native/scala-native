@@ -8,6 +8,7 @@
 // Ported from JSR-166 CVS CompletableFutureTest.java r1.226.
 package org.scalanative.testsuite.javalib.util.concurrent
 
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{CompletableFuture, ForkJoinTask}
 
 import org.junit.Assert._
@@ -134,6 +135,68 @@ class CompletableFutureNormalCompositionTckTest
           checkCompletedNormally(g, inc(v1))
           checkCompletedNormally(f, v1)
           r.assertValue(v1)
+        }
+      }
+    }
+  }
+
+  /** whenComplete action executes on normal completion, propagating source
+   *  result.
+   */
+  @Test def testWhenComplete_normalCompletion(): Unit = {
+    forEachExecutionMode { (m, checkCaller) =>
+      for (createIncomplete <- Array[Boolean](true, false)) {
+        for (v1 <- Array[Item](one, null)) {
+          val ran = new AtomicInteger(0)
+          val f = new CompletableFuture[Item]
+          if (!createIncomplete) assertTrue(f.complete(v1))
+          val g = m.whenComplete(
+            f,
+            (result: Item, t: Throwable) => {
+              checkCaller()
+              m.checkExecutionMode()
+              assertSame(result, v1)
+              assertNull(t)
+              ran.getAndIncrement()
+
+            }
+          )
+          if (createIncomplete) assertTrue(f.complete(v1))
+          if (m eq ExecutionMode.SYNC) assertEquals(1, ran.get())
+          checkCompletedNormally(g, v1)
+          checkCompletedNormally(f, v1)
+          assertEquals(1, ran.get())
+        }
+      }
+    }
+  }
+
+  /** handle action completes normally with function value on normal completion
+   *  of source
+   */
+  @Test def testHandle_normalCompletion(): Unit = {
+    forEachExecutionMode { (m, checkCaller) =>
+      for (createIncomplete <- Array[Boolean](true, false)) {
+        for (v1 <- Array[Item](one, null)) {
+          val f = new CompletableFuture[Item]
+          val ran = new AtomicInteger(0)
+          if (!createIncomplete) assertTrue(f.complete(v1))
+          val g = m.handle(
+            f,
+            (result: Item, t: Throwable) => {
+              checkCaller()
+              m.checkExecutionMode()
+              assertSame(result, v1)
+              assertNull(t)
+              ran.getAndIncrement()
+              inc(v1)
+            }
+          )
+          if (createIncomplete) assertTrue(f.complete(v1))
+          if (m eq ExecutionMode.SYNC) assertEquals(1, ran.get())
+          checkCompletedNormally(g, inc(v1))
+          checkCompletedNormally(f, v1)
+          assertEquals(1, ran.get())
         }
       }
     }

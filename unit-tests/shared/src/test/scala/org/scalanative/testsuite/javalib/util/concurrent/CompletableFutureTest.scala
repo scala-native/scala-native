@@ -822,34 +822,6 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
     checkCompletedNormally(f, "test")
   }
 
-  /** whenComplete action executes on normal completion, propagating source result.
-   */
-  @Test def testWhenComplete_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val ran = new AtomicInteger(0)
-          val f = new CompletableFuture[Item]
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.whenComplete(
-            f,
-            (result: Item, t: Throwable) => {
-              m.checkExecutionMode()
-              assertSame(result, v1)
-              assertNull(t)
-              ran.getAndIncrement()
-
-            }
-          )
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(g, v1)
-          checkCompletedNormally(f, v1)
-          assertEquals(1, ran.get())
-        }
-      }
-    }
-  }
-
   /** whenComplete action executes on exceptional completion, propagating source result.
    */
   @Test def testWhenComplete_exceptionalCompletion(): Unit = {
@@ -991,34 +963,6 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
           assertSame(ex2, ex1.getSuppressed()(0))
         }
         assertEquals(1, ran.get())
-      }
-    }
-  }
-
-  /** handle action completes normally with function value on normal completion of source
-   */
-  @Test def testHandle_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val f = new CompletableFuture[Item]
-          val ran = new AtomicInteger(0)
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.handle(
-            f,
-            (result: Item, t: Throwable) => {
-              m.checkExecutionMode()
-              assertSame(result, v1)
-              assertNull(t)
-              ran.getAndIncrement()
-              inc(v1)
-            }
-          )
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(g, inc(v1))
-          checkCompletedNormally(f, v1)
-          assertEquals(1, ran.get())
-        }
       }
     }
   }
