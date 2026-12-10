@@ -951,4 +951,52 @@ class IOPollerTest {
     assertNull(IOWait.currentPoller())
     assertNotNull(inVirtual(IOWait.currentPoller()))
   }
+
+  // Asynchronous waiters (awaitAsync) ----------------------------------------
+
+  private def asyncCallback(): (CountDownLatch, io.ReadyCallback) = {
+    val ran = new CountDownLatch(1)
+    (ran, () => ran.countDown())
+  }
+
+  @Test def awaitAsyncRunsCallbackOnReadiness(): Unit = {
+    builtinPoller()
+    val (r, w) = pipe()
+    try {
+      val (ran, cb) = asyncCallback()
+      assertTrue(io.BuiltinIOPoller.awaitAsync(r, IOPoller.Read, cb))
+      assertFalse(ran.await(30, TimeUnit.MILLISECONDS))
+      writeByte(w)
+      assertTrue(ran.await(Bound, TimeUnit.MILLISECONDS))
+    } finally {
+      io.BuiltinIOPoller.release(r)
+      release(r, w)
+    }
+  }
+
+  @Test def cancelAsyncDropsTheCallback(): Unit = {
+    builtinPoller()
+    val (r, w) = pipe()
+    try {
+      val (ran, cb) = asyncCallback()
+      assertTrue(io.BuiltinIOPoller.awaitAsync(r, IOPoller.Read, cb))
+      io.BuiltinIOPoller.cancelAsync(r, IOPoller.Read, cb)
+      writeByte(w)
+      assertFalse(ran.await(200, TimeUnit.MILLISECONDS))
+    } finally {
+      io.BuiltinIOPoller.release(r)
+      release(r, w)
+    }
+  }
+
+  @Test def releaseRunsPendingCallback(): Unit = {
+    builtinPoller()
+    val (r, w) = pipe()
+    try {
+      val (ran, cb) = asyncCallback()
+      assertTrue(io.BuiltinIOPoller.awaitAsync(r, IOPoller.Read, cb))
+      io.BuiltinIOPoller.release(r)
+      assertTrue(ran.await(Bound, TimeUnit.MILLISECONDS))
+    } finally release(r, w)
+  }
 }
