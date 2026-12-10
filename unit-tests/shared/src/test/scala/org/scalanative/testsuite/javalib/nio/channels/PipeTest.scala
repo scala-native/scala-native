@@ -6,7 +6,6 @@ import java.nio.channels._
 import java.nio.channels.spi.SelectorProvider
 
 import org.junit.Assert._
-import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -15,14 +14,7 @@ import org.scalanative.testsuite.utils.Platform
 import scala.scalanative.junit.utils.AssumesHelper._
 
 object PipeTest {
-  def assumePipeSupported(): Unit =
-    assumeFalse(
-      "Pipe is not yet supported on Windows",
-      Platform.executingInScalaNative && Platform.isWindows
-    )
-
   def withPipe[T](body: Pipe => T): T = {
-    assumePipeSupported()
     val p = Pipe.open()
     try body(p)
     finally { p.sink().close(); p.source().close() }
@@ -87,7 +79,6 @@ class PipeTest {
   }
 
   @Test def providerOpensPipe(): Unit = {
-    assumePipeSupported()
     val p = SelectorProvider.provider().openPipe()
     try {
       p.sink().write(bytes("x"))
@@ -433,7 +424,6 @@ class PipeTest {
    * close must end it however the two race.
    */
   @Test def closeRacingWithBlockedReadNeverHangs(): Unit = {
-    assumePipeSupported()
     assumeMultithreadingIsEnabled()
     var i = 0
     while (i < 200) {
@@ -450,7 +440,6 @@ class PipeTest {
   }
 
   @Test def closeRacingWithBlockedWriteNeverHangs(): Unit = {
-    assumePipeSupported()
     assumeMultithreadingIsEnabled()
     var i = 0
     while (i < 50) {

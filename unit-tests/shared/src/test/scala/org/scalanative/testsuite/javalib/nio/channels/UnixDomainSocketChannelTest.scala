@@ -31,7 +31,6 @@ class UnixDomainSocketChannelTest {
   }
 
   private def withDir[T](body: Path => T): T = {
-    assumeChannelsSupported()
     val dir = tempDir()
     try body(dir)
     finally deleteTree(dir)
@@ -110,7 +109,6 @@ class UnixDomainSocketChannelTest {
   // U2
 
   @Test def openUnixChannels(): Unit = {
-    assumeChannelsSupported()
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     val c = SocketChannel.open(StandardProtocolFamily.UNIX)
     try {
@@ -231,7 +229,6 @@ class UnixDomainSocketChannelTest {
   }
 
   @Test def socketAdapterIsUnsupported(): Unit = {
-    assumeChannelsSupported()
     val c = SocketChannel.open(StandardProtocolFamily.UNIX)
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     try {
@@ -359,7 +356,6 @@ class UnixDomainSocketChannelTest {
   // U3
 
   @Test def serverBindNullUsesTempDirectory(): Unit = {
-    assumeChannelsSupported()
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     var path: Path = null
     try {
@@ -378,7 +374,6 @@ class UnixDomainSocketChannelTest {
   }
 
   @Test def serverBindNullTwiceGivesDistinctPaths(): Unit = {
-    assumeChannelsSupported()
     val s1 = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     val s2 = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     val paths = new java.util.ArrayList[Path]()
@@ -441,7 +436,6 @@ class UnixDomainSocketChannelTest {
   }
 
   @Test def serverBindEmptyPathFails(): Unit = {
-    assumeChannelsSupported()
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     try {
       assertThrows(

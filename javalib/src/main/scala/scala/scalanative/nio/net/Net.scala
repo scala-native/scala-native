@@ -155,6 +155,34 @@ object Net {
   def reuseListenerAddress(fd: Int): Unit =
     if (!isWindows) setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
+  /** A connected pair of non-blocking `AF_UNIX` stream sockets, for `Pipe` on
+   *  Windows, which has no `pipe(2)` a poller can wait on.
+   */
+  def openSocketPair(): (Int, Int) = {
+    // No socketpair on Windows: connect through a listener that lives only
+    // for this call, bound to a fresh name in the temporary directory.
+    val listener = new NetFd(openStreamSocket(UNIX))
+    var path: java.nio.file.Path = null
+    try {
+      path = bindTempUnix(listener)
+      listen(listener, 1)
+      val client = openStreamSocket(UNIX)
+      try {
+        val cfd = new NetFd(client) // never closed: it owns nothing then
+        if (!startConnect(cfd, UNIX, UnixDomainSocketAddress.of(path)))
+          finishConnect(cfd, blocking = true)
+        (client, accept(listener, blocking = true).fd)
+      } catch {
+        case e: Throwable =>
+          closeFd(client)
+          throw e
+      }
+    } finally {
+      listener.close()
+      if (path != null) java.nio.file.Files.deleteIfExists(path)
+    }
+  }
+
   /** Binds a UNIX socket to a fresh name in the temporary directory. */
   def bindTempUnix(nfd: NetFd): java.nio.file.Path = {
     val dir = {
