@@ -7,8 +7,6 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
-import org.scalanative.testsuite.utils.Platform
-
 import scala.scalanative.junit.utils.AssumesHelper
 
 /* J3/J8: classic sockets on virtual threads. Blocking operations unmount,
@@ -22,10 +20,6 @@ object SocketVirtualThreadTest {
 
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse(
-      "Windows keeps the legacy socket implementation",
-      Platform.executingInScalaNative && Platform.isWindows
-    )
   }
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
