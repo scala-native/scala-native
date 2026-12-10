@@ -19,6 +19,8 @@ import java.util.regex.Pattern
 import org.junit.Assert._
 import org.junit.{After, BeforeClass}
 
+import org.scalanative.testsuite.utils.Platform
+
 import scala.scalanative.junit.utils.AssumesHelper
 
 /** Base class for JSR166 Junit TCK tests. Defines some constants, utility
@@ -887,7 +889,13 @@ abstract class JSR166Test {
     val savedTaskCount = p.getTaskCount()
     val savedCompletedTaskCount = p.getCompletedTaskCount()
     val savedQueueSize = p.getQueue().size()
-    val stock = true // (p.getClass().getClassLoader() == null)
+    val poolClass = p.getClass()
+    // Native uses one dummy classloader for both library and user classes.
+    val stock =
+      if (Platform.executingInJVM) poolClass.getClassLoader() == null
+      else
+        (poolClass eq classOf[ThreadPoolExecutor]) ||
+          (poolClass eq classOf[ScheduledThreadPoolExecutor])
 
     val r: Runnable = () => {}
     val c: Callable[Boolean] = () => java.lang.Boolean.TRUE
@@ -907,26 +915,26 @@ abstract class JSR166Test {
     // check custom handler is invoked exactly once per task
     val recorder = new Recorder()
     setRejectedExecutionHandler(p, recorder)
-    (2 to 0 by -1).foreach { i =>
+    (0 until 2).foreach { _ =>
       recorder.reset()
       p.execute(r)
-      if (stock && p.getClass() == classOf[ThreadPoolExecutor])
+      if (stock && (poolClass eq classOf[ThreadPoolExecutor]))
         assertSame(r, recorder.r)
       assertSame(p, recorder.p)
 
       recorder.reset()
       assertFalse(p.submit(r).isDone())
-      if (stock) assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+      if (stock) assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
       assertSame(p, recorder.p)
 
       recorder.reset()
       assertFalse(p.submit(r, java.lang.Boolean.TRUE).isDone())
-      if (stock) assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+      if (stock) assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
       assertSame(p, recorder.p)
 
       recorder.reset()
       assertFalse(p.submit(c).isDone())
-      if (stock) assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+      if (stock) assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
       assertSame(p, recorder.p)
 
       p match {
@@ -937,14 +945,14 @@ abstract class JSR166Test {
           future = s.schedule(r, randomTimeout(), randomTimeUnit())
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
           recorder.reset()
           future = s.schedule(c, randomTimeout(), randomTimeUnit())
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
           recorder.reset()
@@ -956,7 +964,7 @@ abstract class JSR166Test {
           )
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
           recorder.reset()
@@ -968,7 +976,7 @@ abstract class JSR166Test {
           )
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
         case _ => ()
