@@ -25,7 +25,6 @@ class SocketChannelTest {
 
   // C1: factories
   @Test def openIsUnconnectedAndBlocking(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       assertTrue(ch.isOpen())
@@ -45,7 +44,6 @@ class SocketChannelTest {
   }
 
   @Test def providerOpensSocketChannel(): Unit = {
-    assumeChannelsSupported()
     val ch = SelectorProvider.provider().openSocketChannel()
     try assertFalse(ch.isConnected())
     finally ch.close()
@@ -74,7 +72,6 @@ class SocketChannelTest {
   }
 
   @Test def openInet6IsSupportedOrUnsupported(): Unit = {
-    assumeChannelsSupported()
     // INET6 may be unavailable; then UnsupportedOperationException is the
     // documented outcome.
     try SocketChannel.open(StandardProtocolFamily.INET6).close()
@@ -82,7 +79,6 @@ class SocketChannelTest {
   }
 
   @Test def openWithNullFamilyThrowsNPE(): Unit = {
-    assumeChannelsSupported()
     assertThrows(
       classOf[NullPointerException],
       SocketChannel.open(null: ProtocolFamily)
@@ -90,7 +86,6 @@ class SocketChannelTest {
   }
 
   @Test def openWithRemoteRefusedThrowsAndClosesSocket(): Unit = {
-    assumeChannelsSupported()
     // A port that was just released: nothing listens there.
     val server = newServer()
     val addr = serverAddress(server)
@@ -100,7 +95,6 @@ class SocketChannelTest {
 
   // C2: connect
   @Test def connectFailureClosesChannel(): Unit = {
-    assumeChannelsSupported()
     val server = newServer()
     val addr = serverAddress(server)
     server.close()
@@ -121,7 +115,6 @@ class SocketChannelTest {
     }
 
   @Test def connectUnresolvedThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try
       assertThrows(
@@ -132,7 +125,6 @@ class SocketChannelTest {
   }
 
   @Test def connectUnsupportedAddressTypeThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try
       assertThrows(
@@ -152,7 +144,6 @@ class SocketChannelTest {
   }
 
   @Test def finishConnectWithoutPendingThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try
       assertThrows(classOf[NoConnectionPendingException], ch.finishConnect())
@@ -355,7 +346,6 @@ class SocketChannelTest {
   }
 
   @Test def readBeforeConnectThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       assertThrows(
@@ -471,7 +461,6 @@ class SocketChannelTest {
   }
 
   @Test def shutdownBeforeConnectThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       assertThrows(classOf[NotYetConnectedException], ch.shutdownInput())
@@ -507,7 +496,6 @@ class SocketChannelTest {
   }
 
   @Test def configureBlockingOnClosedThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     ch.close()
     assertThrows(classOf[ClosedChannelException], ch.configureBlocking(false))
@@ -528,7 +516,6 @@ class SocketChannelTest {
 
   // C8: bind
   @Test def bindNullBindsAutomatically(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       assertSame(ch, ch.bind(null))
@@ -558,7 +545,6 @@ class SocketChannelTest {
   }
 
   @Test def bindUnresolvedThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try
       assertThrows(
@@ -576,7 +562,6 @@ class SocketChannelTest {
   }
 
   @Test def bindOnClosedThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     ch.close()
     assertThrows(classOf[ClosedChannelException], ch.bind(null))
@@ -622,7 +607,6 @@ class SocketChannelTest {
   }
 
   @Test def ipv6LoopbackWhenAvailable(): Unit = {
-    assumeChannelsSupported()
     val v6 =
       try SocketChannel.open(StandardProtocolFamily.INET6)
       catch { case _: UnsupportedOperationException => null }
@@ -652,7 +636,6 @@ class SocketChannelTest {
   }
 
   @Test def inetChannelRejectsIpv6Address(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open(StandardProtocolFamily.INET)
     try {
       val v6 = new InetSocketAddress(InetAddress.getByName("::1"), 1)

@@ -84,8 +84,7 @@ private[channels] object ServerSocketChannelImpl {
       ipv6: Boolean
   ): ServerSocketChannelImpl = {
     val fd = Net.openStreamSocket(ipv6)
-    // Like other runtimes, a listener can rebind a port in TIME_WAIT.
-    Net.setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    Net.reuseListenerAddress(fd)
     new ServerSocketChannelImpl(provider, new NetFd(fd), ipv6)
   }
 }

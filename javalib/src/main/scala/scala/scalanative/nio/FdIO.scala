@@ -81,9 +81,14 @@ object FdIO {
   // <sys/fcntl.h> on Darwin; not in posixlib (not POSIX).
   private final val F_SETNOSIGPIPE_APPLE = 73
 
+  // Link-time guard: Windows has no readv/writev, and its pipes do not go here.
+  private def notOnWindows(): Nothing =
+    throw new UnsupportedOperationException("FdIO is not available on Windows")
+
   /** One `read(2)`; -1 with `errno` on failure. */
   def readOnce(fd: Int, buf: Ptr[Byte], len: Int, mayBlock: Boolean): Long =
-    if (mayBlock) unistd.read(fd, buf, len.toUSize).toLong
+    if (isWindows) notOnWindows()
+    else if (mayBlock) unistd.read(fd, buf, len.toUSize).toLong
     else NonBlocking.read(fd, buf, len.toUSize).toLong
 
   /** One `readv(2)`; -1 with `errno` on failure. */
@@ -93,12 +98,14 @@ object FdIO {
       count: Int,
       mayBlock: Boolean
   ): Long =
-    if (mayBlock) uio.readv(fd, iov, count).toLong
+    if (isWindows) notOnWindows()
+    else if (mayBlock) uio.readv(fd, iov, count).toLong
     else NonBlocking.readv(fd, iov, count).toLong
 
   /** One `write(2)` that raises no `SIGPIPE`; -1 with `errno` on failure. */
   def writeOnce(fd: Int, buf: Ptr[Byte], len: Int, mayBlock: Boolean): Long =
-    if (isApple || isWindows) rawWrite(fd, buf, len, mayBlock)
+    if (isWindows) notOnWindows()
+    else if (isApple) rawWrite(fd, buf, len, mayBlock)
     else {
       val block = stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[SigSet]]
       val saved = stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[SigSet]]
@@ -114,7 +121,8 @@ object FdIO {
       count: Int,
       mayBlock: Boolean
   ): Long =
-    if (isApple || isWindows) rawWritev(fd, iov, count, mayBlock)
+    if (isWindows) notOnWindows()
+    else if (isApple) rawWritev(fd, iov, count, mayBlock)
     else {
       val block = stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[SigSet]]
       val saved = stackalloc[Long](SigsetLongs).asInstanceOf[Ptr[SigSet]]

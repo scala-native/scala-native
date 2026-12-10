@@ -53,7 +53,6 @@ class SocketChannelAsyncCloseTest {
   }
 
   @Test def closeWakesBlockedConnect(): Unit = {
-    assumeChannelsSupported()
     assumeMultithreadingIsEnabled()
     // A non-routable address keeps connect pending; skip if it fails fast.
     val ch = SocketChannel.open()
@@ -172,7 +171,6 @@ class SocketChannelAsyncCloseTest {
   }
 
   @Test def closeRacingWithAcceptNeverHangs(): Unit = {
-    assumeChannelsSupported()
     assumeMultithreadingIsEnabled()
     var i = 0
     while (i < 300) {

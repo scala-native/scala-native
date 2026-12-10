@@ -32,20 +32,16 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
   }
 
   def openSocketChannel(): SocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else SocketChannelImpl.open(this, Net.ipv6Available)
+    SocketChannelImpl.open(this, Net.ipv6Available)
 
   override def openSocketChannel(family: ProtocolFamily): SocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else SocketChannelImpl.open(this, isIPv6(family))
+    SocketChannelImpl.open(this, isIPv6(family))
 
   def openServerSocketChannel(): ServerSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else ServerSocketChannelImpl.open(this, Net.ipv6Available)
+    ServerSocketChannelImpl.open(this, Net.ipv6Available)
 
   override def openServerSocketChannel(
       family: ProtocolFamily
   ): ServerSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else ServerSocketChannelImpl.open(this, isIPv6(family))
+    ServerSocketChannelImpl.open(this, isIPv6(family))
 }
