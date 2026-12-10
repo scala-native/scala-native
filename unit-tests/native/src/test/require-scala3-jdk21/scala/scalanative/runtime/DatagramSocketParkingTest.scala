@@ -11,7 +11,6 @@ import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
 /* Virtual threads blocked in DatagramSocket.receive park on fd readiness:
@@ -20,7 +19,6 @@ import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 object DatagramSocketParkingTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse("legacy datagram sockets on Windows", isWindows)
   }
 
   final val Bound = 60000L // ms

@@ -6,8 +6,7 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.{Collections, HashSet, Set => JSet}
 
 /* The delegate of a DatagramSocket over a DatagramSocketImpl: one from the
- * factory, a user's (the protected constructor), or the legacy impl on
- * Windows. It keeps the java.net state (created, bound, connected, closed)
+ * factory or a user's (the protected constructor). It keeps the java.net state (created, bound, connected, closed)
  * and checks arguments; the impl does the IO. Options reach the impl through
  * the int-keyed SocketOptions API, which every DatagramSocketImpl has.
  *
@@ -63,7 +62,7 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     locked {
       val i = ensureCreated()
       if (bound) throw new SocketException("Already bound")
-      // The wildcard of the IP stack in use, as the legacy impls expect.
+      // The wildcard of the IP stack in use.
       val host =
         if (isa.getAddress.isAnyLocalAddress())
           SocketHelpers.getWildcardAddressForBind()
