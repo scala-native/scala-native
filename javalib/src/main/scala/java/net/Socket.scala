@@ -5,11 +5,8 @@ import java.nio.channels.SocketChannel
 import java.util.concurrent.locks.ReentrantLock
 import java.util.{Collections, Objects, Set => JSet}
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
-
-/* A client socket over a SocketImpl: the system default (NetSocketImpl on
- * POSIX, the legacy plain impl on Windows), one from the factory, or a user's
- * through the protected constructor. This class keeps the java.net state
+/* A client socket over a SocketImpl: the system default (NetSocketImpl), one
+ * from the factory, or a user's through the protected constructor. This class keeps the java.net state
  * (created, bound, connected, closed, shut down) and checks arguments; the
  * impl does the IO. Sockets of channels are a subclass in java.nio.channels
  * that overrides every public method.
@@ -171,7 +168,7 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
     val i = ensureCreated()
     if (bound) throw new SocketException("Already bound")
     if (isa.isUnresolved) throw new SocketException("Unresolved address")
-    i.implBind(Socket.bindAddress(isa.getAddress), isa.getPort)
+    i.implBind(isa.getAddress, isa.getPort)
     locked {
       bound = true
       localPort = i.implLocalPort()
@@ -377,10 +374,10 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
   /* An interrupt of a virtual thread closes a system-default impl without
    * going through close().
    */
-  def isClosed(): Boolean = closed || (!isWindows && (impl match {
+  def isClosed(): Boolean = closed || (impl match {
     case n: NetSocketImpl => n.isClosed
     case _                => false
-  }))
+  })
 
   def isInputShutdown(): Boolean = inputShut
 
@@ -401,9 +398,7 @@ object Socket {
   }
 
   /** The system-default client impl. */
-  private[net] def defaultImpl(): SocketImpl =
-    if (isWindows) AbstractPlainSocketImpl()
-    else new NetSocketImpl(server = false)
+  private[net] def defaultImpl(): SocketImpl = new NetSocketImpl(server = false)
 
   private def newImpl(): SocketImpl = {
     val f = factory
@@ -443,16 +438,6 @@ object Socket {
   /** The IPv6 wildcard of a dual-stack socket is shown as the IPv4 one. */
   private[net] def displayAddress(a: InetAddress): InetAddress =
     if (a.isAnyLocalAddress()) anyLocal() else a
-
-  /* The legacy Windows impl binds the wildcard of the IP stack in use, not
-   * the IPv4 one.
-   */
-  private[net] def bindAddress(a: InetAddress): InetAddress =
-    if (isWindows) {
-      if (a == null || a.isAnyLocalAddress())
-        SocketHelpers.getWildcardAddressForBind()
-      else a
-    } else a
 
   /* The streams returned by getInputStream/getOutputStream: closing one
    * closes the socket.
