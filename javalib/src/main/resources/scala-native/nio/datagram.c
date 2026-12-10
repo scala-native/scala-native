@@ -1,11 +1,26 @@
 #if defined(SCALANATIVE_COMPILE_ALWAYS) ||                                     \
     defined(__SCALANATIVE_JAVALIB_NIO_DATAGRAM)
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <string.h>
+#pragma comment(lib, "ws2_32.lib")
+/* Winsock takes a SOCKET and a char pointer, and reports errors through
+ * WSASetLastError, where the Scala side reads them.
+ */
+#define SN_SETSOCKOPT(fd, level, name, value, len)                             \
+    setsockopt((SOCKET)(fd), level, name, (const char *)(value), (int)(len))
+#define SN_SET_EINVAL() WSASetLastError(WSAEINVAL)
+#else
 #include <errno.h>
 #include <string.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#define SN_SETSOCKOPT(fd, level, name, value, len)                             \
+    setsockopt(fd, level, name, value, len)
+#define SN_SET_EINVAL() (errno = EINVAL)
+#endif
 
 /* Multicast glue for java.nio.channels.DatagramChannel. The membership
  * structs (group_req, ip_mreq, ...) differ in layout between systems, so
@@ -93,10 +108,10 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
         memset(&mreq, 0, sizeof(mreq));
         memcpy(&mreq.ipv6mr_multiaddr, group, 16);
         mreq.ipv6mr_interface = ifIndex;
-        return setsockopt(fd, IPPROTO_IPV6,
-                          op == SN_MCAST_JOIN ? IPV6_JOIN_GROUP
-                                              : IPV6_LEAVE_GROUP,
-                          &mreq, sizeof(mreq));
+        return SN_SETSOCKOPT(fd, IPPROTO_IPV6,
+                             op == SN_MCAST_JOIN ? IPV6_JOIN_GROUP
+                                                 : IPV6_LEAVE_GROUP,
+                             &mreq, sizeof(mreq));
     }
 #ifdef MCAST_JOIN_GROUP
     (void)ifAddr4;
@@ -106,7 +121,7 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
         gr.gr_interface = ifIndex;
         sn_fill(&gr.gr_group, group, addrLen);
         int name = op == SN_MCAST_JOIN ? MCAST_JOIN_GROUP : MCAST_LEAVE_GROUP;
-        return setsockopt(fd, level, name, &gr, sizeof(gr));
+        return SN_SETSOCKOPT(fd, level, name, &gr, sizeof(gr));
     }
 #ifdef MCAST_JOIN_SOURCE_GROUP
     {
@@ -130,10 +145,10 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
             name = MCAST_UNBLOCK_SOURCE;
             break;
         default:
-            errno = EINVAL;
+            SN_SET_EINVAL();
             return -1;
         }
-        return setsockopt(fd, level, name, &gsr, sizeof(gsr));
+        return SN_SETSOCKOPT(fd, level, name, &gsr, sizeof(gsr));
     }
 #else
     return SN_MCAST_UNSUPPORTED;
@@ -146,7 +161,7 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
         memset(&mreq, 0, sizeof(mreq));
         memcpy(&mreq.ipv6mr_multiaddr, group, 16);
         mreq.ipv6mr_interface = ifIndex;
-        return setsockopt(
+        return SN_SETSOCKOPT(
             fd, level, op == SN_MCAST_JOIN ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP,
             &mreq, sizeof(mreq));
     }
@@ -155,10 +170,10 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
         memset(&mreq, 0, sizeof(mreq));
         memcpy(&mreq.imr_multiaddr, group, 4);
         memcpy(&mreq.imr_interface, ifAddr4, 4);
-        return setsockopt(fd, level,
-                          op == SN_MCAST_JOIN ? IP_ADD_MEMBERSHIP
-                                              : IP_DROP_MEMBERSHIP,
-                          &mreq, sizeof(mreq));
+        return SN_SETSOCKOPT(fd, level,
+                             op == SN_MCAST_JOIN ? IP_ADD_MEMBERSHIP
+                                                 : IP_DROP_MEMBERSHIP,
+                             &mreq, sizeof(mreq));
     }
 #ifdef IP_ADD_SOURCE_MEMBERSHIP
     {
@@ -182,10 +197,10 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
             name = IP_UNBLOCK_SOURCE;
             break;
         default:
-            errno = EINVAL;
+            SN_SET_EINVAL();
             return -1;
         }
-        return setsockopt(fd, level, name, &mreq, sizeof(mreq));
+        return SN_SETSOCKOPT(fd, level, name, &mreq, sizeof(mreq));
     }
 #else
     return SN_MCAST_UNSUPPORTED;
@@ -193,5 +208,4 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
 #endif
 }
 
-#endif // !_WIN32
 #endif
