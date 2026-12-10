@@ -10,7 +10,9 @@ import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.types.pthread_t
 import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.IOPoller
-import scala.scalanative.runtime.io.{IOWait, Wakeup}
+import scala.scalanative.runtime.io.{
+  BuiltinIOPoller, IOWait, ReadyCallback, Wakeup
+}
 import scala.scalanative.unsafe._
 
 /** Owns one non-blocking socket descriptor (N1, N3).
@@ -264,6 +266,33 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     if (c != null) c.close()
   }
 
+  /** Registers `callback` with the builtin poller for one readiness of `events`
+   *  (asynchronous channels: no thread waits). Like [[await]], call it only
+   *  after `EAGAIN`, at most once per direction at a time. The poller is
+   *  released at close like one parked on, and its [[IOPoller.release]] runs
+   *  every callback still pending, so none outlives the fd. Returns false when
+   *  the caller should retry at once; throws `AsynchronousCloseException` once
+   *  closed.
+   */
+  def awaitAsync(events: Int, callback: ReadyCallback): Boolean = {
+    lock.lock()
+    try {
+      if (closing) throw new AsynchronousCloseException()
+      addOwner(BuiltinIOPoller)
+      BuiltinIOPoller.awaitAsync(fd, events, callback)
+    } finally lock.unlock()
+  }
+
+  /** Drops a pending [[awaitAsync]] registration for `events`; its callback
+   *  then never runs.
+   */
+  def cancelAsync(events: Int, callback: ReadyCallback): Unit =
+    BuiltinIOPoller.cancelAsync(fd, events, callback)
+
+  // Under `lock`: a poller to release at close.
+  private def addOwner(p: IOPoller): Unit =
+    if (!owners.exists(_ eq p)) owners ::= p
+
   /** Waits until the fd may be ready for `events` (`IOPoller.Read` or
    *  `IOPoller.Write`), the deadline passes, or the fd is closed; spurious
    *  returns are allowed. The caller holds a lease and is the only waiter for
@@ -281,7 +310,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       } else {
         if (events == IOPoller.Read) readerPoller = poller
         else writerPoller = poller
-        if (!owners.exists(_ eq poller)) owners ::= poller
+        addOwner(poller)
       }
     } finally lock.unlock()
     try {
