@@ -61,9 +61,18 @@ import scala.scalanative.unsafe._
  *  wait only after `EAGAIN`), and the poller may keep the fd registered between
  *  waits. Every poller it parked on gets [[IOPoller.release]] right before the
  *  `close(2)`, so a reused fd number never inherits that registration.
+ *
+ *  An interrupt ends a virtual thread's park at once. Channels and sockets
+ *  close themselves on interrupt, so their next attempt fails. An owner that
+ *  must not react to interrupts (`interruptible = false`, the streams of a
+ *  `Process`) has the interrupt status cleared for each wait and restored after
+ *  it, so a pending interrupt cannot turn the IO loop into a spin.
  */
-final class NetFd(val fd: Int, stream: Boolean = true)
-    extends IOPoller.Cancellation {
+final class NetFd(
+    val fd: Int,
+    stream: Boolean = true,
+    interruptible: Boolean = true
+) extends IOPoller.Cancellation {
   import NetFd._
 
   // Waiter registration, the cancel fd and the blocking-mode flags.
@@ -326,11 +335,13 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         addOwner(poller)
       }
     } finally lock.unlock()
+    val cleared = poller != null && !interruptible && Thread.interrupted()
     try {
       if (poller != null)
         poller.parkOwned(fd.toLong, events, deadlineNanos, this)
       else IOWait.blockingWait(fd, events, deadlineNanos, cancelFd)
     } finally {
+      if (cleared) Thread.currentThread().interrupt()
       if (poller != null) {
         lock.lock()
         try {
