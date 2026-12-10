@@ -1,5 +1,7 @@
 package scala.scalanative.runtime
 
+import java.net.{InetAddress, InetSocketAddress}
+import java.nio.channels.{ServerSocketChannel, SocketChannel}
 import java.util.concurrent.atomic.AtomicBoolean
 
 import org.junit.Assert._
@@ -332,6 +334,30 @@ class IOPollerEdgeTest {
       BuiltinIOPoller.currentQueue.close()
       BuiltinIOPoller.release(a)
       release(a, b)
+    }
+  }
+
+  /** Connections queued while nobody waits must all be accepted: the listener's
+   *  edges are kept, and accept waits only after EAGAIN.
+   */
+  @Test def blockingAcceptTakesEveryQueuedConnection(): Unit = {
+    val server = ServerSocketChannel.open()
+    server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+    val addr = server.getLocalAddress()
+    val clients = (0 until 4).map(_ => SocketChannel.open())
+    try {
+      // The first accept parks (nothing queued yet), making the listener's
+      // entry persistent.
+      val first = startVirtual(server.accept().close())
+      Thread.sleep(20)
+      clients(0).connect(addr)
+      first.join(Bound)
+      assertFalse("first accept", first.isAlive())
+      clients.drop(1).foreach(_.connect(addr)) // queued in the backlog
+      inVirtual(for (_ <- 1 until clients.size) server.accept().close())
+    } finally {
+      clients.foreach(_.close())
+      server.close()
     }
   }
 }
