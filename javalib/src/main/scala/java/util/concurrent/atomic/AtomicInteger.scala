@@ -471,12 +471,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
     val expected = stackalloc[Int]()
     !expected = expectedValue
     valueRef
-      .compareExchangeStrong(
-        expected,
-        newValue,
-        memory_order_release,
-        memory_order_relaxed
-      )
+      .compareExchangeStrong(expected, newValue, memory_order_release)
     !expected
   }
 
@@ -536,11 +531,6 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
       newValue: Int
   ): Boolean = {
     valueRef
-      .compareExchangeWeak(
-        expectedValue,
-        newValue,
-        memory_order_release,
-        memory_order_relaxed
-      )
+      .compareExchangeWeak(expectedValue, newValue, memory_order_release)
   }
 }

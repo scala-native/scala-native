@@ -387,21 +387,10 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       _ => List(defn.ObjectType),
       _ => defn.ObjectType
     )
-    def isLiteralClass(tree: Tree): Boolean = tree match {
-      case Literal(c)        => c.tag == ClazzTag
-      case TypeApply(fun, _) => fun.symbol == defn.Predef_classOf
-      case Typed(inner, _)   => isLiteralClass(inner)
-      case _                 => false
-    }
-    // Inspect the physical Java field, not a Scala accessor's visibility.
-    val publicJavaLong =
-      factory == defnNir.AtomicFieldUpdater_createLongFieldUpdater &&
-        fieldSym.is(JavaDefined) && fieldSym.asSymDenotation.isPublic &&
-        fieldSym.owner == targetType.typeSymbol && isLiteralClass(args.head)
     val lambda = Lambda(
       lambdaType,
-      params => {
-        val binding = Apply(
+      params =>
+        Apply(
           TypeApply(
             ref(defnNir.RuntimePackage_fromRawPtr),
             List(TypeTree(expectedType))
@@ -422,21 +411,6 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
             ).withAttachment(VarHandleInterop.ResolvedField, fieldSym)
           )
         )
-        if publicJavaLong then
-          Block(
-            List(
-              If(
-                params.head
-                  .select(defn.Object_eq)
-                  .appliedTo(Literal(Constant(null))),
-                Throw(New(defn.ClassCastExceptionClass.typeRef, Nil)),
-                Literal(Constant(()))
-              )
-            ),
-            binding
-          )
-        else binding
-      }
     )
     val factoryTypeArgs =
       if expectedPrimitiveType.isDefined then List(targetType)
