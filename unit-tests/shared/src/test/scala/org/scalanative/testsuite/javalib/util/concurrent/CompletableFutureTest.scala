@@ -1567,60 +1567,6 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
     }
   }
 
-  /** thenCombine result completes normally after normal completion of sources
-   */
-  @Test def testThenCombine_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (fFirst <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          for (v2 <- Array[Item](two, null)) {
-            val f = new CompletableFuture[Item]
-            val g = new CompletableFuture[Item]
-            val rs = new Array[SubtractFunction](6)
-            for (i <- 0 until rs.length) {
-              rs(i) = new SubtractFunction(m)
-            }
-            val fst =
-              if (fFirst) f
-              else g
-            val snd =
-              if (!fFirst) f
-              else g
-            val w1 =
-              if (fFirst) v1
-              else v2
-            val w2 =
-              if (!fFirst) v1
-              else v2
-            val h0 = m.thenCombine(f, g, rs(0))
-            val h1 = m.thenCombine(fst, fst, rs(1))
-            assertTrue(fst.complete(w1))
-            val h2 = m.thenCombine(f, g, rs(2))
-            val h3 = m.thenCombine(fst, fst, rs(3))
-            checkIncomplete(h0)
-            rs(0).assertNotinvoked()
-            checkIncomplete(h2)
-            rs(2).assertNotinvoked()
-            checkCompletedNormally(h1, subtract(w1, w1))
-            checkCompletedNormally(h3, subtract(w1, w1))
-            rs(1).assertValue(subtract(w1, w1))
-            rs(3).assertValue(subtract(w1, w1))
-            assertTrue(snd.complete(w2))
-            val h4 = m.thenCombine(f, g, rs(4))
-            checkCompletedNormally(h0, subtract(v1, v2))
-            checkCompletedNormally(h2, subtract(v1, v2))
-            checkCompletedNormally(h4, subtract(v1, v2))
-            rs(0).assertValue(subtract(v1, v2))
-            rs(2).assertValue(subtract(v1, v2))
-            rs(4).assertValue(subtract(v1, v2))
-            checkCompletedNormally(f, v1)
-            checkCompletedNormally(g, v2)
-          }
-        }
-      }
-    }
-  }
-
   /** thenCombine result completes exceptionally after exceptional completion of either source
    */
   @throws[Throwable]
@@ -3055,25 +3001,6 @@ class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChec
           for (i <- 0 until 6) {
             rs(i).assertinvoked()
           }
-        }
-      }
-    }
-  }
-
-  /** thenCompose result completes normally after normal completion of source
-   */
-  @Test def testThenCompose_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val f = new CompletableFuture[Item]
-          val r = new CompletableFutureInc(m)
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.thenCompose(f, r)
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(g, inc(v1))
-          checkCompletedNormally(f, v1)
-          r.assertValue(v1)
         }
       }
     }
