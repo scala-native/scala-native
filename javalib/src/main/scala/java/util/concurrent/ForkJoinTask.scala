@@ -491,6 +491,11 @@ object ForkJoinTask {
 
   /** A version of "sneaky throw" to relay exceptions in other contexts.
    */
+  private[concurrent] def interruptIgnoringExceptions(t: Thread): Unit =
+    if (t != null)
+      try t.interrupt()
+      catch { case _: Throwable => () }
+
   private[concurrent] def rethrow(ex: Throwable): Unit = {
     uncheckedThrow[RuntimeException](ex)
   }
@@ -775,13 +780,9 @@ object ForkJoinTask {
       }
     }
     override final def run(): Unit = invoke()
-    override final def cancel(mayInterruptIfRunning: Boolean): Boolean = {
-      if (trySetCancelled() && mayInterruptIfRunning) runner match {
-        case null => ()
-        case t    =>
-          try t.interrupt()
-          catch { case _: Throwable => () }
-      }
+    override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
+      if (trySetCancelled() && mayInterruptIfRunning)
+        interruptIgnoringExceptions(runner)
       isCancelled()
     }
   }
