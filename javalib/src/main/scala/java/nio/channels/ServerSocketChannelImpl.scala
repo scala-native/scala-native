@@ -1,12 +1,9 @@
 package java.nio.channels
 
 import java.net.{
-  BindException, InetSocketAddress, ServerSocket, SocketAddress, SocketOption,
-  UnixDomainSocketAddress
+  BindException, InetSocketAddress, ServerSocket, SocketAddress, SocketOption
 }
 import java.nio.channels.spi.SelectorProvider
-import java.nio.file.Paths
-import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
@@ -58,34 +55,13 @@ private[channels] final class ServerSocketChannelImpl private (
    * left in place on close, like any bound UNIX socket's.
    */
   private def bindUnix(local: SocketAddress): Unit =
-    if (local == null) autoBind()
+    if (local == null) Net.bindTempUnix(nfd)
     else {
       val u = Net.checkUnixAddress(local)
       if (u.getPath().toString().isEmpty())
         throw new BindException("Cannot bind a listener to an unnamed address")
       Net.bind(nfd, family, u)
     }
-
-  private def autoBind(): Unit = {
-    val dir = {
-      val d = System.getProperty("jdk.net.unixdomain.tmpdir")
-      if (d != null && d.nonEmpty) d else System.getProperty("java.io.tmpdir")
-    }
-    val rnd = ThreadLocalRandom.current()
-    var attempts = 0
-    var done = false
-    while (!done) {
-      // Short names: macOS temporary directories already take ~50 bytes.
-      val name = "sn" + java.lang.Long.toHexString(rnd.nextLong() >>> 16)
-      val u = UnixDomainSocketAddress.of(Paths.get(dir, Array(name)))
-      try {
-        Net.bind(nfd, family, u)
-        done = true
-      } catch {
-        case e: BindException if attempts < 16 => attempts += 1
-      }
-    }
-  }
 
   def getLocalAddress(): SocketAddress = {
     ensureOpen()
