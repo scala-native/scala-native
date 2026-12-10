@@ -7,7 +7,7 @@ import java.nio.channels._
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{BeforeClass, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
@@ -15,11 +15,6 @@ import org.scalanative.testsuite.utils.Platform
 /* SocketChannel.socket() and ServerSocketChannel.socket(): java.net views
  * that delegate to their channel (J5), with channel interrupt rules (J3).
  */
-object SocketAdapterTest {
-  @BeforeClass def checkPlatform(): Unit =
-    NetChannelTestUtils.assumeChannelsSupported()
-}
-
 class SocketAdapterTest {
   import NetChannelTestUtils._
 
