@@ -12,8 +12,8 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
 /** Waits for descriptor readiness after `EAGAIN`: an unpinned virtual thread
- *  parks on its scheduler's poller, any other thread blocks in `poll(2)`. Same
- *  result as [[IOPoller.park]].
+ *  parks on its scheduler's poller, any other thread blocks in `poll(2)`, or on
+ *  Windows parks on [[BuiltinIOPoller]]. Same result as [[IOPoller.park]].
  */
 object IOWait {
   import NativeIO._
@@ -32,11 +32,12 @@ object IOWait {
 
   /** The poller the current thread would park on, or `null` when it has to
    *  block in `poll(2)` (a platform thread, a pinned virtual thread, or a
-   *  scheduler without a poller).
+   *  scheduler without a poller). Never `null` on Windows, which has no
+   *  `poll(2)` for every handle: there such threads use [[BuiltinIOPoller]].
    */
   def currentPoller(): IOPoller = Thread.currentThread() match {
     case vt: VirtualThread if !vt.isPinned => vt.scheduler.poller
-    case _                                 => null
+    case _ => if (isWindows) BuiltinIOPoller else null
   }
 
   /** Blocks the current (carrier) thread in `poll(2)`. Same argument checks as
@@ -55,8 +56,11 @@ object IOWait {
       deadlineNanos: Long,
       cancelFd: Int
   ): Boolean =
-    if (isWindows) throw new UnsupportedOperationException("IOWait")
-    else {
+    if (isWindows) {
+      if (cancelFd >= 0)
+        throw new UnsupportedOperationException("IOWait with a cancel fd")
+      BuiltinIOPoller.park(fd.toLong, events, deadlineNanos)
+    } else {
       checkArgs(fd, events)
       val timed = deadlineNanos != IOPoller.NoDeadline
       val nfds = if (cancelFd >= 0) 2 else 1
