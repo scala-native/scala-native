@@ -6,6 +6,7 @@ import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
 import scala.annotation.tailrec
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.{IOPoller, VirtualThread}
 
 /** The default [[IOPoller]]: one [[EventQueue]] and a daemon thread that
@@ -37,7 +38,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   import NativeIO._
 
   /** A parked thread, or (with `callback`) an [[awaitAsync]] registration of
-   *  `fd`, which no thread waits for.
+   *  `fd`, which no thread waits for. On Windows platform threads park here
+   *  too.
    */
   private final class Waiter(
       val thread: Thread,
@@ -260,8 +262,11 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       Thread.currentThread() match {
         case vt: VirtualThread if !vt.isPinned =>
           parkThread(vt, fd.toInt, events, deadlineNanos, cancel, owned)
-        case _ =>
-          IOWait.blockingWait(fd.toInt, events, deadlineNanos)
+        case t =>
+          // Windows has no poll(2) for every handle: every thread parks here.
+          if (isWindows)
+            parkThread(t, fd.toInt, events, deadlineNanos, cancel, owned)
+          else IOWait.blockingWait(fd.toInt, events, deadlineNanos)
       }
   }
 
