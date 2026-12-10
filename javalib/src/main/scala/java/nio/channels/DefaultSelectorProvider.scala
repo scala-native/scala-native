@@ -25,14 +25,12 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
   }
 
   def openDatagramChannel(): DatagramChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else DatagramChannelImpl.open(this, Net.family(Net.ipv6Available))
+    DatagramChannelImpl.open(this, Net.Family.of(Net.ipv6Available))
 
   /* Unix-domain datagram sockets are not supported (as in the javadoc). */
   def openDatagramChannel(family: ProtocolFamily): DatagramChannel = {
     Objects.requireNonNull(family, "'family' is null")
-    if (isWindows) throw unsupportedOnWindows()
-    else if (family == StandardProtocolFamily.UNIX)
+    if (family == StandardProtocolFamily.UNIX)
       throw new UnsupportedOperationException(
         "Unix domain datagram sockets are not supported"
       )
