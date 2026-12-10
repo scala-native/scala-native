@@ -306,11 +306,13 @@ abstract class MapTest extends JSR166Test {
       fi += 1
     }
 
-    var sum = 0L
-    val values = map.values().iterator()
-    while (values.hasNext()) {
-      sum += values.next().asInstanceOf[Integer].intValue()
-    }
+    val sum = map
+      .values()
+      .stream()
+      .mapToLong((value: AnyRef) =>
+        value.asInstanceOf[Integer].intValue().toLong
+      )
+      .sum()
     mustEqual(expectedSum.get(), sum)
   }
 }
