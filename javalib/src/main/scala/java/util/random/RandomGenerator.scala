@@ -827,30 +827,11 @@ trait RandomGenerator {
     StreamSupport.longStream(downstreamSpliter, parallel = false)
   }
 
-  /* Java 17 through 26 and counting state "As a rule, objects that
-   * implement the RandomGenerator interface need not be thread-safe"
-   * The initialization and use of the next{Exponential, Gaussian}Rng
-   * variables is not directly thread-safe.
-   *
-   * nextExponential() and nextGaussian() are expected to be used at
-   * scale and to be fast. Use a mono-thread next{Exponential, Gaussian}Rng
-   * to avoid complicated and time consuming initialization and checking
-   * for initialization.
-   *
-   * If a library user ever uses either of these two methods is called
-   * when the same RandomGenerator instance is used by separate threads
-   * the worst that can happen is expensive multiple initialization.
-   * Since each redundant instantiated next{Exponential, Gaussian}Rng will
-   * use 'this' as the uniform rng, there is no hit to correctness.
+  /* RandomGenerator must not carry state: user classes implementing it are
+   * compiled against the JDK interface, so any Scala trait field (and its
+   * accessors) would be missing from them at link time. The ziggurat
+   * samplers are therefore stateless and draw directly from 'this'.
    */
-
-  // JDK-interface implementations need not carry Scala trait state.
-  // Built-in generators provide their own cached fields.
-  def nextExponentialRng: ExponentialZiggurat = null
-  def nextExponentialRng_=(_sampler: ExponentialZiggurat): Unit = ()
-
-  // Keep the existing Native trait initialization for cached implementations.
-  nextExponentialRng = null
 
   /* Java 17 through 26 and counting state the "implementation uses
    * McFarland's fast modified ziggurat algorithm".
@@ -859,40 +840,25 @@ trait RandomGenerator {
    * "-Math.log(nextDouble()) with 1-u correction for nextDouble() possibly
    * returning 0.0" because it uses less expensive operations.
    */
-  def nextExponential(): scala.Double = {
-    var sampler = nextExponentialRng
-    if (sampler == null) {
-      sampler = ExponentialZiggurat.of(this, 1.0)
-      nextExponentialRng = sampler
-    }
-    sampler.sample()
-  }
-
-  // See thread-safety note above declaration of nextExponentialRng.
-  def nextGaussianRng: GaussianZiggurat = null
-  def nextGaussianRng_=(_sampler: GaussianZiggurat): Unit = ()
-
-  nextGaussianRng = null
+  def nextExponential(): scala.Double =
+    ExponentialZiggurat.sample(this)
 
   /* Java 17 through 26 and counting state the "implementation uses
    * McFarland's fast modified ziggurat algorithm".
    */
-  def nextGaussian(): scala.Double = {
-    var sampler = nextGaussianRng
-    if (sampler == null) {
-      sampler = GaussianZiggurat.of(this)
-      nextGaussianRng = sampler
-    }
-    sampler.sample()
-  }
+  def nextGaussian(): scala.Double =
+    GaussianZiggurat.sample(this)
 
-  def nextGaussian(mean: scala.Double, stddev: scala.Double): scala.Double =
-    mean + (stddev * nextGaussian())
+  def nextGaussian(mean: scala.Double, stddev: scala.Double): scala.Double = {
+    if (stddev < 0.0)
+      throw new IllegalArgumentException(s"Illegal stddev: $stddev")
+
+    // Uses the ziggurat sampler directly, not an overridable nextGaussian().
+    mean + (stddev * GaussianZiggurat.sample(this))
+  }
 }
 
 object RandomGenerator {
-  private[util] type ExponentialSampler = ExponentialZiggurat
-  private[util] type GaussianSampler = GaussianZiggurat
 
   trait ArbitrarilyJumpableGenerator extends LeapableGenerator {
 

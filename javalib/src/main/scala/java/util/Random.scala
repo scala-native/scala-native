@@ -29,9 +29,6 @@ class Random(seed_in: Long)
     with RandomGenerator
     with java.io.Serializable {
 
-  override var nextExponentialRng: RandomGenerator.ExponentialSampler = _
-  override var nextGaussianRng: RandomGenerator.GaussianSampler = _
-
   override def isDeprecated(): Boolean =
     JuRandomFactory.isDeprecated()
 
