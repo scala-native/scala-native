@@ -47,7 +47,6 @@ object NetChannelTestUtils {
   }
 
   def withServer[T](body: ServerSocketChannel => T): T = {
-    assumeChannelsSupported()
     val server = newServer()
     try body(server)
     finally server.close()

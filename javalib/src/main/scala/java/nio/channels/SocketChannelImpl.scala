@@ -165,7 +165,7 @@ private[channels] final class SocketChannelImpl private (
       ensureOpen()
       ensureConnected()
       if (!inputShut) {
-        Net.shutdown(nfd, SHUT_RD)
+        Net.shutdown(nfd, Net.SHUT_RD)
         inputShut = true
       }
     }
@@ -177,7 +177,7 @@ private[channels] final class SocketChannelImpl private (
       ensureOpen()
       ensureConnected()
       if (!outputShut) {
-        Net.shutdown(nfd, SHUT_WR)
+        Net.shutdown(nfd, Net.SHUT_WR)
         outputShut = true
       }
     }
