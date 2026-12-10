@@ -88,6 +88,17 @@ class PtrBoxingTest {
     assertTrue(nullRef.asInstanceOf[Ptr[Byte]] == nullPtr)
   }
 
+  @Test def nullableExternArgumentCanStillThrowOnDereference(): Unit = {
+    @noinline def parse(end: Ptr[CString]): CString = {
+      assertEquals(23L, libc.stdlib.strtol(c"23x", end, 10).toLong)
+      !end
+    }
+
+    val end = stackalloc[CString]()
+    assertEquals("x", fromCString(parse(end)))
+    assertThrows(classOf[NullPointerException], parse(null))
+  }
+
   @Test def hashCodeOnPtr(): Unit = {
     assertThrows(classOf[NullPointerException], nullPtr.hashCode)
     assertTrue(ptr.hashCode == ptr.toLong.hashCode)

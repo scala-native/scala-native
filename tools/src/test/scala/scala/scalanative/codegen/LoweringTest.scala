@@ -11,6 +11,40 @@ import scala.scalanative.{build, nir}
 
 class LoweringTest extends CodeGenSpec {
 
+  @Test def unboxTypedPtrAtExternCall(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|import scala.scalanative.unsafe._
+           |@extern object Native {
+           |  def usePtr(p: Ptr[Byte]): CInt = extern
+           |}
+           |object Main {
+           |  @noinline def invoke(p: Ptr[Byte]): CInt = Native.usePtr(p)
+           |  def main(args: Array[String]): Unit =
+           |    println(invoke(if (args.isEmpty) null else stackalloc[Byte]()))
+           |}""".stripMargin
+    ),
+    setupConfig = _.withOptimize(false)
+  ) { defns =>
+    val invoke = nir.Global.Top("Main$").member(
+      nir.Sig.Method("invoke", Seq(nir.Rt.BoxedPtr, nir.Type.Int))
+    )
+    val calls = defns.collectFirst {
+      case defn: nir.Defn.Define if defn.name == invoke =>
+        defn.insts.collect {
+          case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(name, _), _), _) =>
+            name
+        }
+    }.get
+    val extern = nir.Global.Top("Native$").member(nir.Sig.Extern("usePtr"))
+    assertTrue("missing call to usePtr", calls.contains(extern))
+    assertFalse(
+      "typed argument calls Boxes.unboxToPtr",
+      calls.contains(Lower.UnboxTo(nir.Rt.BoxedPtr))
+    )
+  }
+
   @Test def issue4010(): Unit = codegen(
     entry = "Main",
     sources = Map(
