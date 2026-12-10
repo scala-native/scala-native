@@ -148,8 +148,8 @@ object Commands {
       if (isSnapshot) s"++$version; publish; crossPublish"
       else s"++$version; publishSigned; crossPublishSigned"
 
-    val upload = if (isSnapshot) Nil else List("sonaUpload")
-    "clean" :: publishEachVersion ::: upload ::: state
+    val release = if (isSnapshot) Nil else List("sonaRelease")
+    "clean" :: publishEachVersion ::: release ::: state
   }
 
 }

@@ -54,5 +54,5 @@ jobs:
             ++${{ inputs.scala-version }} -v;
             nscplugin${{ env.project-version }}/publishSigned;
             junitPlugin${{ env.project-version }}/publishSigned;
-            sonaUpload;
+            sonaRelease;
           '
