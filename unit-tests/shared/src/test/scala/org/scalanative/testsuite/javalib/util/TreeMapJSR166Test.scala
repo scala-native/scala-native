@@ -123,6 +123,25 @@ class TreeMapJSR166Test {
     assertFalse(keys.containsAll(java.util.Arrays.asList(array: _*)))
   }
 
+  /** entrySet contains all key-value pairs. */
+  @Test def testEntrySet(): Unit = {
+    val entries = map5().entrySet()
+    mustEqual(5, entries.size())
+    val it = entries.iterator()
+    while (it.hasNext()) {
+      val entry = it.next()
+      val key = entry.getKey()
+      val value = entry.getValue()
+      assertTrue(
+        (key.equals(itemFor(1)) && value.equals("A")) ||
+        (key.equals(itemFor(2)) && value.equals("B")) ||
+        (key.equals(itemFor(3)) && value.equals("C")) ||
+        (key.equals(itemFor(4)) && value.equals("D")) ||
+        (key.equals(itemFor(5)) && value.equals("E"))
+      )
+    }
+  }
+
   /** entrySet.toArray contains all entries. */
   @Test def testEntrySetToArray(): Unit = {
     val map = map5()
