@@ -27,9 +27,11 @@ class LoweringTest extends CodeGenSpec {
     ),
     setupConfig = _.withOptimize(false)
   ) { defns =>
-    val invoke = nir.Global.Top("Main$").member(
-      nir.Sig.Method("invoke", Seq(nir.Rt.BoxedPtr, nir.Type.Int))
-    )
+    val invoke = nir.Global
+      .Top("Main$")
+      .member(
+        nir.Sig.Method("invoke", Seq(nir.Rt.BoxedPtr, nir.Type.Int))
+      )
     val calls = defns.collectFirst {
       case defn: nir.Defn.Define if defn.name == invoke =>
         defn.insts.collect {
