@@ -17,6 +17,14 @@ object ProcessUtils {
 
   final val EOL = System.lineSeparator()
 
+  /** Whether `cmd.exe` is in a PATH directory (Windows). */
+  def onPath(cmd: String): Boolean =
+    Option(System.getenv("PATH")).exists(
+      _.split(java.io.File.pathSeparator).exists(dir =>
+        new java.io.File(dir, cmd + ".exe").isFile()
+      )
+    )
+
   // Termux has no /bin. Use its installed shell for both JVM and native tests.
   val unixBinDir = sys.env
     .get("PREFIX")

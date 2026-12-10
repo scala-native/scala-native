@@ -1,7 +1,8 @@
 package java.lang.process
 
 import java.nio.file.WindowsException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import scala.annotation.tailrec
 // Required only for cross-compilation with Scala 2
@@ -9,6 +10,8 @@ import scala.language.existentials
 
 import scala.scalanative.javalib.io.ObjectHandle
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.runtime.VirtualThread
+import scala.scalanative.runtime.io.{ReadyCallback, WaitableHandle}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows._
@@ -28,6 +31,8 @@ private[process] class WindowsProcessHandle(
     ProcessThreadsApi.TerminateProcess(handle, 1.toUInt)
 
   override protected def close(): Unit = {
+    if (LinktimeInfo.isMultithreadingEnabled)
+      WaitableHandle.release(handle.toLong)
     CloseHandle(handle)
     super.close()
   }
@@ -66,12 +71,55 @@ object WindowsProcessHandle {
       override def waitAndReapSome(
           timeout: Long,
           unitOpt: Option[TimeUnit]
-      ): Boolean = unitOpt match {
-        case None       => waitUntil(None)
-        case Some(unit) =>
-          waitUntil(
-            Some(System.nanoTime() + Math.max(0L, unit.toNanos(timeout)))
-          )
+      ): Boolean = {
+        val deadline = unitOpt.map(unit =>
+          System.nanoTime() + Math.max(0L, unit.toNanos(timeout))
+        )
+        if (LinktimeInfo.isMultithreadingEnabled) waitOrPark(deadline)
+        else waitUntil(deadline)
+      }
+
+      private def waitOrPark(deadline: Option[Long]): Boolean =
+        Thread.currentThread() match {
+          case vt: VirtualThread if !vt.isPinned => parkUntil(deadline)
+          case _                                 => waitUntil(deadline)
+        }
+
+      // Released by the poller once the handle may be signaled.
+      private val signal = new AtomicReference[CountDownLatch]()
+      private def raw: Long = handle.toLong
+
+      private def armed(): CountDownLatch = {
+        val current = signal.get()
+        if (current != null) current
+        else {
+          val latch = new CountDownLatch(1)
+          if (signal.compareAndSet(null, latch)) {
+            val callback: ReadyCallback = () => {
+              WaitableHandle.done(raw)
+              signal.compareAndSet(latch, null)
+              latch.countDown()
+            }
+            if (!WaitableHandle.await(raw, callback)) {
+              signal.compareAndSet(latch, null)
+              latch.countDown()
+            }
+            latch
+          } else armed()
+        }
+      }
+
+      @tailrec
+      private def parkUntil(deadline: Option[Long]): Boolean = {
+        val left = deadline.fold(Long.MaxValue)(_ - System.nanoTime())
+        checkIfExited() || (left > 0L && {
+          val latch = armed()
+          if (!checkIfExited()) {
+            if (deadline.isEmpty) latch.await()
+            else latch.await(left, TimeUnit.NANOSECONDS)
+          }
+          parkUntil(deadline)
+        })
       }
 
       /* Constants.Infinite (0xFFFFFFFF) must never be passed for finite waits.

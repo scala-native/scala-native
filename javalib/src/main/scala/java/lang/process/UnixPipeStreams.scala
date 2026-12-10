@@ -25,7 +25,7 @@ import scala.scalanative.runtime.io.IOWait
  */
 private[process] final class UnixPipeInputStream(fd: Int)
     extends PipeIO.Stream {
-  import UnixPipeStreams.streamClosed
+  import PipeIO.streamClosed
 
   private val nfd = UnixPipeStreams.netFd(fd)
   // Serializes reads and the switch away from the descriptor.
@@ -126,7 +126,7 @@ private[process] final class UnixPipeInputStream(fd: Int)
 /* The write end gets its SIGPIPE policy (FdIO.noSigpipe) in createPipe. */
 private[process] final class UnixPipeOutputStream(fd: Int)
     extends OutputStream {
-  import UnixPipeStreams.streamClosed
+  import PipeIO.streamClosed
 
   private val nfd = UnixPipeStreams.netFd(fd)
   private val lock = new ReentrantLock()
@@ -160,7 +160,6 @@ private[process] final class UnixPipeOutputStream(fd: Int)
 }
 
 private object UnixPipeStreams {
-  def streamClosed(): IOException = new IOException("Stream closed")
 
   /** A pipe end: not a stream socket (close ends a blocking call with `dup2`
    *  and a signal), not interruptible, in blocking mode when a platform thread
