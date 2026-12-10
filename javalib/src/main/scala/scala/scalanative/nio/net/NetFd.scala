@@ -53,6 +53,11 @@ import scala.scalanative.unsafe._
  *      signalling, so a signal never reaches a thread that has moved on.
  *  Without the signal handler (the application has its own) such an fd stays
  *  non-blocking.
+ *
+ *  This object owns the fd, so it parks with [[IOPoller.parkOwned]] (callers
+ *  wait only after `EAGAIN`), and the poller may keep the fd registered between
+ *  waits. Every poller it parked on gets [[IOPoller.release]] right before the
+ *  `close(2)`, so a reused fd number never inherits that registration.
  */
 final class NetFd(val fd: Int, stream: Boolean = true)
     extends IOPoller.Cancellation {
@@ -74,6 +79,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   private var readerPoller: IOPoller = _
   private var writerPoller: IOPoller = _
   private var cancel: Wakeup = _
+  private var owners: List[IOPoller] = Nil // every poller parked on, to release
 
   private def closing: Boolean = (state.get() & Closing) != 0
 
@@ -246,9 +252,14 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   // Once, with no lease left after the Closing bit: nothing else uses the fd.
   private def closeFd(): Unit = {
     var c: Wakeup = null
+    var pollers: List[IOPoller] = Nil
     lock.lock()
-    try c = cancel
+    try { c = cancel; pollers = owners }
     finally lock.unlock()
+    pollers.foreach { p =>
+      try p.release(fd.toLong)
+      catch { case _: Throwable => () } // the fd is closed regardless
+    }
     unistd.close(fd)
     if (c != null) c.close()
   }
@@ -267,11 +278,15 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       if (poller == null) {
         if (cancel == null) cancel = new Wakeup()
         cancelFd = cancel.readFd
-      } else if (events == IOPoller.Read) readerPoller = poller
-      else writerPoller = poller
+      } else {
+        if (events == IOPoller.Read) readerPoller = poller
+        else writerPoller = poller
+        if (!owners.exists(_ eq poller)) owners ::= poller
+      }
     } finally lock.unlock()
     try {
-      if (poller != null) poller.park(fd.toLong, events, deadlineNanos, this)
+      if (poller != null)
+        poller.parkOwned(fd.toLong, events, deadlineNanos, this)
       else IOWait.blockingWait(fd, events, deadlineNanos, cancelFd)
     } finally {
       if (poller != null) {
