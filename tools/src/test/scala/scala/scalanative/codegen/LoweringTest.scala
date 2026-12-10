@@ -26,24 +26,52 @@ class LoweringTest extends CodeGenSpec {
            |}""".stripMargin
     ),
     setupConfig = _.withOptimize(false)
-  ) { defns =>
-    val invoke = nir.Global
-      .Top("Main$")
-      .member(
-        nir.Sig.Method("invoke", Seq(nir.Rt.BoxedPtr, nir.Type.Int))
-      )
-    val calls = defns.collectFirst {
-      case defn: nir.Defn.Define if defn.name == invoke =>
-        defn.insts.collect {
-          case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(name, _), _), _) =>
-            name
-        }
-    }.get
+  )(assertTypedPtrExternCall)
+
+  @Test def unboxTypedPtrAtOptimizedExternCall(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|import scala.scalanative.unsafe._
+           |@extern object Native {
+           |  def usePtr(p: Ptr[Byte]): Unit = extern
+           |}
+           |object Main {
+           |  @volatile var current: Ptr[Byte] = null
+           |  @noinline def invoke(): Unit = Native.usePtr(current)
+           |  def main(args: Array[String]): Unit = {
+           |    current = if (args.length == 0) null else stackalloc[Byte]()
+           |    invoke()
+           |  }
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  )(assertTypedPtrExternCall)
+
+  private def assertTypedPtrExternCall(defns: Seq[nir.Defn]): Unit = {
+    val main = nir.Global.Top("Main$")
     val extern = nir.Global.Top("Native$").member(nir.Sig.Extern("usePtr"))
-    assertTrue("missing call to usePtr", calls.contains(extern))
+    val calls = defns.collect {
+      case d: nir.Defn.Define if d.name.owner == main =>
+        d.insts.collect {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Call(_, nir.Val.Global(name, _), args),
+                _
+              ) =>
+            name -> args
+        }
+    }.flatten
+    assertTrue(
+      "missing call to usePtr with a runtime pointer",
+      calls.exists {
+        case (`extern`, Seq(nir.Val.Local(_, nir.Type.Ptr))) => true
+        case _                                               => false
+      }
+    )
     assertFalse(
       "typed argument calls Boxes.unboxToPtr",
-      calls.contains(Lower.UnboxTo(nir.Rt.BoxedPtr))
+      calls.exists(_._1 == Lower.UnboxTo(nir.Rt.BoxedPtr))
     )
   }
 
