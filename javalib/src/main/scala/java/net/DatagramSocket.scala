@@ -4,15 +4,12 @@ import java.io.{Closeable, IOException}
 import java.nio.channels.{DatagramChannel, DatagramSocketAdapters}
 import java.util.{Objects, Set => JSet}
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
-
 /* A datagram socket is a front for a delegate that does the work:
- *   - on POSIX, the system default is a socket of a private DatagramChannel
+ *   - the system default is a socket of a private DatagramChannel
  *     (java.nio.channels.DatagramSocketAdapter) with java.net rules for
  *     interrupts;
- *   - a socket over a DatagramSocketImpl (ImplDatagramSocket): the factory's,
- *     a user's through the protected constructor, or the legacy impl on
- *     Windows.
+ *   - a socket over a DatagramSocketImpl (ImplDatagramSocket): the factory's
+ *     or a user's through the protected constructor.
  * DatagramChannel.socket() returns an adapter directly. Delegates are
  * DatagramSocket subclasses that override every public method, so they have
  * no delegate of their own.
@@ -133,8 +130,6 @@ object DatagramSocket {
   private def newDelegate(): DatagramSocket = {
     val f = factory
     if (f != null) new ImplDatagramSocket(f.createDatagramSocketImpl())
-    else if (isWindows)
-      new ImplDatagramSocket(new WindowsPlainDatagramSocketImpl())
     else DatagramSocketAdapters.systemDefault()
   }
 

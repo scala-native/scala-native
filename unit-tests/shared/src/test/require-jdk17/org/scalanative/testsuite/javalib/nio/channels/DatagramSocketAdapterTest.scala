@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.channels._
 
 import org.junit.Assert._
-import org.junit.{BeforeClass, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
@@ -13,8 +13,6 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
  * with channel rules for blocking mode, close and interrupts.
  */
 object DatagramSocketAdapterTest {
-  @BeforeClass def checkPlatform(): Unit =
-    NetChannelTestUtils.assumeChannelsSupported()
 
   final val Bound = 20000L
   final val SettleMillis = 200L
