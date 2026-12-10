@@ -17,6 +17,7 @@ import org.scalanative.testsuite.javalib.util.concurrent.Item
 import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test.{
   itemFor, mustEqual
 }
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 class TreeMapRootNavigationTckTest {
 
@@ -38,6 +39,63 @@ class TreeMapRootNavigationTckTest {
     val map: SortedMap[Item, String] = map5()
     val map2 = new TreeMap[Item, String](map)
     mustEqual(map, map2)
+  }
+
+  /** putAll adds all key-value pairs from the given map. */
+  @Test def testPutAll(): Unit = {
+    val empty = new TreeMap[Item, String]()
+    val map = map5()
+    empty.putAll(map)
+    mustEqual(5, empty.size())
+    assertTrue(empty.containsKey(itemFor(1)))
+    assertTrue(empty.containsKey(itemFor(2)))
+    assertTrue(empty.containsKey(itemFor(3)))
+    assertTrue(empty.containsKey(itemFor(4)))
+    assertTrue(empty.containsKey(itemFor(5)))
+  }
+
+  /** pollFirstEntry returns entries in order. */
+  @Test def testPollFirstEntry(): Unit = {
+    val map = map5()
+    var e = map.pollFirstEntry()
+    mustEqual(itemFor(1), e.getKey())
+    mustEqual("A", e.getValue())
+    e = map.pollFirstEntry()
+    mustEqual(itemFor(2), e.getKey())
+    map.put(itemFor(1), "A")
+    e = map.pollFirstEntry()
+    mustEqual(itemFor(1), e.getKey())
+    mustEqual("A", e.getValue())
+    e = map.pollFirstEntry()
+    mustEqual(itemFor(3), e.getKey())
+    map.remove(itemFor(4))
+    e = map.pollFirstEntry()
+    mustEqual(itemFor(5), e.getKey())
+    assertThrows(classOf[UnsupportedOperationException], e.setValue("A"))
+    e = map.pollFirstEntry()
+    assertNull(e)
+  }
+
+  /** pollLastEntry returns entries in order. */
+  @Test def testPollLastEntry(): Unit = {
+    val map = map5()
+    var e = map.pollLastEntry()
+    mustEqual(itemFor(5), e.getKey())
+    mustEqual("E", e.getValue())
+    e = map.pollLastEntry()
+    mustEqual(itemFor(4), e.getKey())
+    map.put(itemFor(5), "E")
+    e = map.pollLastEntry()
+    mustEqual(itemFor(5), e.getKey())
+    mustEqual("E", e.getValue())
+    e = map.pollLastEntry()
+    mustEqual(itemFor(3), e.getKey())
+    map.remove(itemFor(2))
+    e = map.pollLastEntry()
+    mustEqual(itemFor(1), e.getKey())
+    assertThrows(classOf[UnsupportedOperationException], e.setValue("E"))
+    e = map.pollLastEntry()
+    assertNull(e)
   }
 
   @Test def testLowerEntry(): Unit = {
