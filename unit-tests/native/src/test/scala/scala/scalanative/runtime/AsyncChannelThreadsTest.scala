@@ -19,10 +19,12 @@ import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils.{
 
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
-/* Pending asynchronous socket operations occupy no thread: thousands of idle
+/* Pending asynchronous socket operations occupy no thread: hundreds of idle
  * reads leave the OS thread count at the group's pool plus a few (IOPoller,
  * timer), on Scala 2 as on Scala 3, and completing them all at once does not
- * start a thread per completion.
+ * start a thread per completion. The connection count stays well below the
+ * ephemeral port range: closed loopback connections hold their ports in
+ * TIME_WAIT, which on macOS (16k ports) would starve the tests after this one.
  */
 object AsyncChannelThreadsTest {
   @BeforeClass def checkRuntime(): Unit = assumeSupported()
@@ -41,12 +43,12 @@ object AsyncChannelThreadsTest {
 class AsyncChannelThreadsTest {
   import AsyncChannelThreadsTest._
 
-  @Test def thousandsOfPendingReadsUseNoThreads(): Unit = {
-    val wanted = 10000
+  @Test def hundredsOfPendingReadsUseNoThreads(): Unit = {
+    val wanted = 512
     // Each connection costs two fds (client and accepted end).
     val limit = raiseFdLimit(2L * wanted + 512)
     val n = Math.min(wanted, ((limit - 256) / 2).toInt)
-    assumeTrue(s"fd limit $limit too low", n >= 1000)
+    assumeTrue(s"fd limit $limit too low", n >= 256)
     if (n < wanted)
       System.err.println(
         s"AsyncChannelThreadsTest: scaled to $n reads (fd limit $limit)"
