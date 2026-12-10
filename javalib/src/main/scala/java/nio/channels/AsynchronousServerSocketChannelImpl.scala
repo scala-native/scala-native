@@ -7,7 +7,6 @@ import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
-import scala.scalanative.posix.sys.socket
 import scala.scalanative.runtime.io.EventQueue
 
 /* An asynchronous TCP listener: accept is an AsyncOp on the listening NetFd.
@@ -104,8 +103,7 @@ private[channels] object AsynchronousServerSocketChannelImpl {
   ): AsynchronousServerSocketChannelImpl = {
     val family = Net.family(Net.ipv6Available)
     val fd = Net.openStreamSocket(family)
-    // Like ServerSocketChannelImpl: a listener can rebind a port in TIME_WAIT.
-    Net.setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    Net.reuseListenerAddress(fd)
     AsyncNetChannelSupport.bound(group, fd) { nfd =>
       new AsynchronousServerSocketChannelImpl(provider, group, nfd, family)
     }

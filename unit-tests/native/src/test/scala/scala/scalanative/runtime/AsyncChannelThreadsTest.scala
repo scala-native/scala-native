@@ -130,8 +130,9 @@ class AsyncChannelThreadsTest {
         peak.get() - before <= 2 * cores + 4
       )
     } finally {
-      clients.foreach(c => if (c != null) c.close())
+      // Server ends close first, so TIME_WAIT does not hold client ports.
       accepted.foreach(c => if (c != null) c.close())
+      clients.foreach(c => if (c != null) c.close())
       group.shutdownNow()
       assertTrue(group.awaitTermination(Bound, TimeUnit.MILLISECONDS))
     }
