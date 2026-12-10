@@ -453,7 +453,7 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
     underlying.ceiling(e)
 
   override def headSet(toElement: E): SortedSet[E] =
-    new ReverseOrderSortedSetView(underlying.tailSet(toElement, false))
+    headSet(toElement, false)
 
   def headSet(toElement: E, inclusive: Boolean): NavigableSet[E] =
     new ReverseOrderNavigableSetView(underlying.tailSet(toElement, inclusive))
@@ -472,6 +472,9 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
 
   def pollLast(): E =
     underlying.pollFirst()
+
+  override def subSet(fromElement: E, toElement: E): SortedSet[E] =
+    subSet(fromElement, true, toElement, false)
 
   def subSet(
       fromElement: E,
@@ -498,7 +501,7 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
   }
 
   override def tailSet(fromElement: E): java.util.SortedSet[E] =
-    new ReverseOrderSortedSetView(underlying.headSet(fromElement, true))
+    tailSet(fromElement, true)
 
   def tailSet(fromElement: E, inclusive: Boolean): java.util.NavigableSet[E] =
     new ReverseOrderNavigableSetView(underlying.headSet(fromElement, inclusive))
