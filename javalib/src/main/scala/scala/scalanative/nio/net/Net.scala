@@ -65,7 +65,7 @@ object Net {
     else canBindIPv6(mapped = false) && canBindIPv6(mapped = true)
 
   private def canBindIPv6(mapped: Boolean): Boolean = {
-    val fd = socket.socket(socket.AF_INET6, socket.SOCK_STREAM, 0)
+    val fd = rawSocket(socket.AF_INET6)
     fd >= 0 && {
       try {
         setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0) && {
@@ -74,7 +74,7 @@ object Net {
           val len = encode(new InetSocketAddress(lo, 0), ipv6 = true, sa)
           socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) == 0
         }
-      } finally unistd.close(fd)
+      } finally closeFd(fd)
     }
   }
 
@@ -92,16 +92,46 @@ object Net {
         throw socketException("setsockopt(IPV6_V6ONLY)", errno)
     } catch {
       case e: Throwable =>
-        unistd.close(fd)
+        closeFd(fd)
         throw e
     }
     fd
   }
 
+  /** A stream socket of address family `af`, non-blocking and not inherited on
+   *  Windows only; -1 with [[lastError]] set on failure.
+   */
+  private def rawSocket(af: Int): Int =
+    if (isWindows) WinSock.socket(af, socket.SOCK_STREAM)
+    else socket.socket(af, socket.SOCK_STREAM, 0)
+
+  /** Closes a socket this core created and no [[NetFd]] owns. */
+  def closeFd(fd: Int): Unit =
+    if (isWindows) WinSock.close(fd) else unistd.close(fd)
+
+  /** `errno` of the last failed socket call; on Windows the Winsock error,
+   *  translated to the same `errno` values.
+   */
+  @inline def lastError(): Int =
+    if (isWindows) WinSock.lastError() else errno
+
+  /** Lets a new IP listener rebind a port in TIME_WAIT, like other runtimes.
+   *  Not on Windows: there `SO_REUSEADDR` would let it bind a port another
+   *  socket is listening on.
+   */
+  def reuseListenerAddress(fd: Int): Unit =
+    if (!isWindows) setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
   /** Non-blocking, close-on-exec, and no SIGPIPE where that is a socket option
    *  (Apple); elsewhere sends pass MSG_NOSIGNAL.
    */
-  def configure(fd: Int): Unit = {
+  def configure(fd: Int): Unit =
+    if (isWindows) {
+      if (!WinSock.configure(fd))
+        throw socketException("ioctlsocket", lastError())
+    } else configurePosix(fd)
+
+  private def configurePosix(fd: Int): Unit = {
     // FD_CLOEXEC is the only descriptor flag, so it can be set outright.
     if (fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC) == -1)
       throw socketException("fcntl", errno)
@@ -242,7 +272,7 @@ object Net {
     val len = stackalloc[socklen_t]()
     !len = SockaddrSize.toUInt
     if (socket.getsockname(fd, sa.asInstanceOf[Ptr[sockaddr]], len) != 0)
-      throw socketException("getsockname", errno)
+      throw socketException("getsockname", lastError())
     decode(sa)
   }
 
@@ -254,12 +284,12 @@ object Net {
       val sa = stackalloc[Byte](SockaddrSize)
       val len = encode(isa, ipv6, sa)
       if (socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) != 0)
-        throw bindException(errno)
+        throw bindException(lastError())
     }
 
   def listen(nfd: NetFd, backlog: Int): Unit = nfd.use { fd =>
     if (socket.listen(fd, backlog) != 0)
-      throw socketException("listen", errno)
+      throw socketException("listen", lastError())
   }
 
   /** Starts a connect; true when it completed at once, false when pending. */
@@ -277,12 +307,18 @@ object Net {
         ) == 0)
       true
     else {
-      val err = errno
+      val err = lastError()
       // After EINTR the connection is still being established.
-      if (err == EINPROGRESS || err == EINTR) false
+      if (connecting(err)) false
       else throw connectException(err)
     }
   }
+
+  /** A non-blocking connect is under way; Winsock says so with `EWOULDBLOCK`.
+   */
+  private def connecting(err: Int): Boolean =
+    err == EINPROGRESS || err == EINTR ||
+      (if (isWindows) err == EWOULDBLOCK else false)
 
   /** Completes a pending connect: waits in blocking mode, otherwise only
    *  checks. True once connected; throws when the attempt failed.
@@ -301,7 +337,21 @@ object Net {
   }
 
   /** False while the connect is pending; true or an exception once known. */
-  private def connectOutcome(fd: Int): Boolean = {
+  private def connectOutcome(fd: Int): Boolean =
+    if (isWindows) {
+      val failed = stackalloc[Boolean]()
+      val rc = WinSock.connectReady(fd, failed)
+      if (rc < 0) throw socketException("WSAPoll", lastError())
+      else if (rc == 0) false
+      else {
+        val err = intOption(fd, socket.SOL_SOCKET, socket.SO_ERROR)
+        if (err != 0) throw connectException(WinSock.translate(err))
+        if (!failed) throw new ConnectException("Connection failed")
+        true
+      }
+    } else connectOutcomePosix(fd)
+
+  private def connectOutcomePosix(fd: Int): Boolean = {
     val pfd = stackalloc[struct_pollfd]()
     pfd.fd = fd
     pfd.events = POLLOUT.toShort
@@ -359,11 +409,11 @@ object Net {
         new Accepted(newFd, decode(sa))
       } catch {
         case e: Throwable =>
-          unistd.close(newFd)
+          closeFd(newFd)
           throw e
       }
     } else {
-      val err = errno
+      val err = lastError()
       if (err == EAGAIN || err == EWOULDBLOCK) null
       // The peer gave up before we took the connection: try the next one
       // without waiting, since waits only follow EAGAIN (IOPoller.parkOwned).
@@ -372,9 +422,15 @@ object Net {
     }
   }
 
+  // Directions of shutdown(2); posixlib has no Windows values for them.
+  def SHUT_RD: Int = if (isWindows) WinSock.SHUT_RD else socket.SHUT_RD
+  def SHUT_WR: Int = if (isWindows) WinSock.SHUT_WR else socket.SHUT_WR
+  def SHUT_RDWR: Int = if (isWindows) WinSock.SHUT_RDWR else socket.SHUT_RDWR
+
+  /** `how` is [[SHUT_RD]], [[SHUT_WR]] or [[SHUT_RDWR]]. */
   def shutdown(nfd: NetFd, how: Int): Unit = nfd.use { fd =>
     if (socket.shutdown(fd, how) != 0) {
-      val err = errno
+      val err = lastError()
       if (err != ENOTCONN) throw socketException("shutdown", err)
     }
   }
@@ -428,13 +484,13 @@ object Net {
         nfd.beginDirect(events)
         try {
           rc = op(nfd.fd, true)
-          if (rc < 0) err = errno
+          if (rc < 0) err = lastError()
         } finally nfd.endDirect(events)
         // close() ends a blocked call early: EOF or an error.
         if (rc <= 0) nfd.checkNotClosed()
       } else {
         rc = op(nfd.fd, false)
-        if (rc < 0) err = errno
+        if (rc < 0) err = lastError()
       }
       if (rc >= 0) result = rc
       else if (err == EAGAIN || err == EWOULDBLOCK) {
@@ -501,11 +557,33 @@ object Net {
       lens: Array[Int],
       count: Int,
       mayBlock: Boolean
-  ): Long = {
-    val iov = stackalloc[iovec](count)
-    fillIovecs(iov, addrs, lens, 0, 0, count)
-    if (mayBlock) uio.readv(fd, iov, count).toLong
-    else NonBlocking.readv(fd, iov, count).toLong
+  ): Long =
+    if (isWindows) {
+      val bufs = stackalloc[Byte](count * WinSock.WsabufSize)
+      fillWsabufs(bufs, addrs, lens, 0, 0, count)
+      WinSock.readv(fd, bufs, count)
+    } else {
+      val iov = stackalloc[iovec](count)
+      fillIovecs(iov, addrs, lens, 0, 0, count)
+      if (mayBlock) uio.readv(fd, iov, count).toLong
+      else NonBlocking.readv(fd, iov, count).toLong
+    }
+
+  private[net] def fillWsabufs(
+      bufs: Ptr[Byte],
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int
+  ): Unit = {
+    var i = first
+    var off = skip
+    while (i < count) {
+      WinSock.setWsabuf(bufs, i - first, addrs(i) + off, lens(i) - off)
+      off = 0
+      i += 1
+    }
   }
 
   /** Fills `iov` with the pairs from `first` on, skipping `skip` bytes of the
@@ -523,7 +601,7 @@ object Net {
     var off = skip
     while (i < count) {
       val v = iov + (i - first)
-      v.iov_base = fromRawPtr[Byte](castLongToRawPtr(addrs(i) + off))
+      v.iov_base = (addrs(i) + off).toPtr[Byte]
       v.iov_len = (lens(i) - off).toUSize
       off = 0
       i += 1
@@ -559,9 +637,8 @@ object Net {
         val rc = attempt(nfd, Write, blocking, waitFirst = written > 0) {
           (fd, mayBlock) =>
             if (!isSocket) FdIO.writeOnce(fd, from, len - written, mayBlock)
-            else if (mayBlock)
-              socket.send(fd, from, n, sendFlags).toLong
-            else NonBlocking.send(fd, from, n, sendFlags).toLong
+            else if (mayBlock) ssize(socket.send(fd, from, n, sendFlags))
+            else ssize(NonBlocking.send(fd, from, n, sendFlags))
         }
         if (rc == WouldBlock) stop = true
         else {
@@ -661,13 +738,30 @@ object Net {
       mayBlock: Boolean
   ): Long = {
     val n = count - first
+    if (isWindows) {
+      val bufs = stackalloc[Byte](n * WinSock.WsabufSize)
+      fillWsabufs(bufs, addrs, lens, first, skip, count)
+      WinSock.writev(fd, bufs, n)
+    } else sendmsgPosix(fd, addrs, lens, first, skip, count, n, mayBlock)
+  }
+
+  private def sendmsgPosix(
+      fd: Int,
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int,
+      n: Int,
+      mayBlock: Boolean
+  ): Long = {
     val iov = stackalloc[iovec](n)
     fillIovecs(iov, addrs, lens, first, skip, count)
     val msg = stackalloc[socket.msghdr]()
     msg.msg_iov = iov
     msg.msg_iovlen = n
-    if (mayBlock) socket.sendmsg(fd, msg, sendFlags).toLong
-    else NonBlocking.sendmsg(fd, msg, sendFlags).toLong
+    if (mayBlock) ssize(socket.sendmsg(fd, msg, sendFlags))
+    else ssize(NonBlocking.sendmsg(fd, msg, sendFlags))
   }
 
   // ---------------------------------------------------------------------------
@@ -685,14 +779,15 @@ object Net {
     !v = 0
     !len = sizeof[CInt].toUInt
     if (socket.getsockopt(fd, level, name, v, len) != 0)
-      throw socketException("getsockopt", errno)
+      throw socketException("getsockopt", lastError())
     !v
   }
 
   // ---------------------------------------------------------------------------
   // errno mapping
 
-  def message(err: Int): String = LibcExt.strError(err)
+  def message(err: Int): String =
+    if (isWindows) WinSock.message(err) else LibcExt.strError(err)
 
   def socketException(what: String, err: Int): SocketException =
     new SocketException(s"$what failed: ${message(err)}")
@@ -713,6 +808,12 @@ object Net {
     if (err == ECONNRESET) new SocketException("Connection reset")
     else if (err == EPIPE) new SocketException("Broken pipe")
     else new SocketException(message(err))
+
+  /** The result of a call declared to return `ssize_t`: Winsock's return a
+   *  32-bit `int`, whose register's upper half carries nothing.
+   */
+  @inline private[net] def ssize(r: CSSize): Long =
+    if (isWindows) r.toInt.toLong else r.toLong
 
   /** Same symbols as posixlib, without `@blocking`: on a non-blocking
    *  descriptor these calls never wait, and parking happens in [[NetFd.await]].

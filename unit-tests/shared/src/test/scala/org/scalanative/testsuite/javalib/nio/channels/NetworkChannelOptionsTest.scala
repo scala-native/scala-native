@@ -16,7 +16,6 @@ class NetworkChannelOptionsTest {
   private def int(i: Int): Integer = Integer.valueOf(i)
 
   @Test def socketChannelSupportsStandardOptions(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       val opts = ch.supportedOptions()
@@ -39,7 +38,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def serverSocketChannelSupportsOptions(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     try {
       val opts = server.supportedOptions()
@@ -58,7 +56,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def booleanOptionsRoundTrip(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       for (opt <- List(SSO.TCP_NODELAY, SSO.SO_KEEPALIVE, SSO.SO_REUSEADDR)) {
@@ -71,7 +68,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def bufferSizes(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       ch.setOption(SSO.SO_SNDBUF, int(64 * 1024))
@@ -90,7 +86,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def linger(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       assertTrue(ch.getOption(SSO.SO_LINGER).intValue() < 0)
@@ -102,7 +97,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def ipTos(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       ch.setOption(SSO.IP_TOS, int(0x10))
@@ -115,7 +109,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def nullValueThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       assertThrows(
@@ -130,7 +123,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def unsupportedOptionThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     try {
       assertThrows(
@@ -153,7 +145,6 @@ class NetworkChannelOptionsTest {
   }
 
   @Test def optionsOnClosedChannelThrow(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     ch.close()
     assertThrows(

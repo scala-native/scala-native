@@ -32,7 +32,8 @@ import scala.scalanative.unsafe._
  *    - a platform (or pinned virtual) thread waits in `poll(2)` on the fd and
  *      on a cancel descriptor (an eventfd or a pipe, created on first such
  *      wait). `close` makes it readable for good, so a wait that starts after
- *      the close returns at once too.
+ *      the close returns at once too. On Windows such a thread parks on the
+ *      builtin poller like a virtual thread instead (see `IOWait`).
  *  Leases are a counter with a closing bit, changed by CAS, so an operation
  *  takes no lock. `close` sets the bit while holding a lease of its own, then
  *  wakes waiters under `lock`; registration and the closed check happen under
@@ -262,8 +263,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       try p.release(fd.toLong)
       catch { case _: Throwable => () } // the fd is closed regardless
     }
-    unistd.close(fd)
-    if (c != null) c.close()
+    if (isWindows) WinSock.close(fd)
+    else {
+      unistd.close(fd)
+      if (c != null) c.close()
+    }
   }
 
   /** Registers `callback` with the builtin poller for one readiness of `events`
@@ -305,8 +309,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     try {
       if (closing) throw new AsynchronousCloseException()
       if (poller == null) {
-        if (cancel == null) cancel = new Wakeup()
-        cancelFd = cancel.readFd
+        // Never on Windows, where every thread has a poller.
+        if (!isWindows) {
+          if (cancel == null) cancel = new Wakeup()
+          cancelFd = cancel.readFd
+        }
       } else {
         if (events == IOPoller.Read) readerPoller = poller
         else writerPoller = poller
