@@ -28,7 +28,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   def backend: Backend
 
   /** Whether [[EventQueue.EdgeTriggered]] is accepted. */
-  final def supportsEdgeTriggered: Boolean = backend != Backend.Poll
+  final def supportsEdgeTriggered: Boolean = backend.supportsEdgeTriggered
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
   protected final val lock = new ReentrantLock()
@@ -289,13 +289,16 @@ object EventQueue {
   final val Error = 4
   final val HangUp = 8
 
-  sealed abstract class Backend(val name: String) {
+  sealed abstract class Backend(
+      val name: String,
+      val supportsEdgeTriggered: Boolean
+  ) {
     override def toString(): String = name
   }
   object Backend {
-    case object Epoll extends Backend("epoll")
-    case object Kqueue extends Backend("kqueue")
-    case object Poll extends Backend("poll")
+    case object Epoll extends Backend("epoll", true)
+    case object Kqueue extends Backend("kqueue", true)
+    case object Poll extends Backend("poll", false)
   }
 
   /** Reusable, caller-owned result buffer. Not thread-safe. */
