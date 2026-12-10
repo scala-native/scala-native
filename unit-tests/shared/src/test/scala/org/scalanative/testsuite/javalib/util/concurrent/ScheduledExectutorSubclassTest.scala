@@ -687,7 +687,6 @@ class ScheduledExecutorSubclassTest extends JSR166Test {
         for (task <- tasks) { if (task != null) task.cancel(true) }
       }
     }
-    val p = new CustomExecutor(1)
     usingWrappedPoolCleaner(new CustomExecutor(1))(cleaner(_, releaser)) { p =>
       for (i <- 0 until tasks.length) {
         tasks(i) = p.schedule(
