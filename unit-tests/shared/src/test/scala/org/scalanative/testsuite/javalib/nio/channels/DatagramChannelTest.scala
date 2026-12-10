@@ -28,7 +28,6 @@ class DatagramChannelTest {
   private val lo4: InetAddress = InetAddress.getByName("127.0.0.1")
 
   private def open4(): DatagramChannel = {
-    assumeChannelsSupported()
     DatagramChannel.open(StandardProtocolFamily.INET)
   }
 
@@ -90,7 +89,6 @@ class DatagramChannelTest {
   // Factories
 
   @Test def openIsUnconnectedAndUnbound(): Unit = {
-    assumeChannelsSupported()
     val ch = DatagramChannel.open()
     try {
       assertTrue(ch.isOpen())
@@ -104,7 +102,6 @@ class DatagramChannelTest {
   }
 
   @Test def openWithFamilies(): Unit = {
-    assumeChannelsSupported()
     DatagramChannel.open(StandardProtocolFamily.INET).close()
     try DatagramChannel.open(StandardProtocolFamily.INET6).close()
     catch { case _: UnsupportedOperationException => () } // no IPv6 here
@@ -116,7 +113,6 @@ class DatagramChannelTest {
   }
 
   @Test def unixFamilyIsUnsupported(): Unit = {
-    assumeChannelsSupported()
     assertThrows(
       classOf[UnsupportedOperationException],
       DatagramChannel.open(StandardProtocolFamily.UNIX)
@@ -124,7 +120,6 @@ class DatagramChannelTest {
   }
 
   @Test def nullFamily(): Unit = {
-    assumeChannelsSupported()
     assertThrows(
       classOf[NullPointerException],
       DatagramChannel.open(null: java.net.ProtocolFamily)
@@ -176,7 +171,6 @@ class DatagramChannelTest {
   }
 
   @Test def ipv6ChannelTalksToIpv4(): Unit = {
-    assumeChannelsSupported()
     val v6 =
       try DatagramChannel.open(StandardProtocolFamily.INET6)
       catch {
@@ -198,7 +192,6 @@ class DatagramChannelTest {
 
   /** An INET6 channel, or a skipped test where IPv6 is unavailable. */
   private def open6(): DatagramChannel = {
-    assumeChannelsSupported()
     try DatagramChannel.open(StandardProtocolFamily.INET6)
     catch {
       case _: UnsupportedOperationException =>
@@ -207,7 +200,6 @@ class DatagramChannelTest {
   }
 
   @Test def defaultChannelTalksToIpv4Peer(): Unit = {
-    assumeChannelsSupported()
     val d = DatagramChannel.open()
     val v4 = bound4()
     try {
@@ -536,7 +528,6 @@ class DatagramChannelTest {
   }
 
   @Test def disconnectDualStackFromIPv4Peer(): Unit = {
-    assumeChannelsSupported()
     val a = DatagramChannel.open() // IPv6 where available
     val b = bound4()
     val c = bound4()

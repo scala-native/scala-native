@@ -6,9 +6,8 @@ import java.net.{StandardSocketOptions => SSO}
 import java.nio.channels.UnsupportedAddressTypeException
 import java.util.{Collections, HashSet, Set => JSet}
 
-import scala.scalanative.libc.errno.errno
 import scala.scalanative.libc.string.memset
-import scala.scalanative.meta.LinktimeInfo.isLinux
+import scala.scalanative.meta.LinktimeInfo.{isLinux, isWindows}
 import scala.scalanative.posix.errno._
 import scala.scalanative.posix.netinet.in
 import scala.scalanative.posix.sys.socket.{sockaddr, socklen_t}
@@ -46,20 +45,29 @@ object NetDatagram {
    */
   def open(family: Int): Int = {
     val af = if (family == Net.INET6) socket.AF_INET6 else socket.AF_INET
-    val fd = socket.socket(af, socket.SOCK_DGRAM, 0)
-    if (fd < 0) throw Net.socketException("socket", errno)
+    val fd =
+      if (isWindows) WinSock.socket(af, socket.SOCK_DGRAM)
+      else socket.socket(af, socket.SOCK_DGRAM, 0)
+    if (fd < 0) throw Net.socketException("socket", Net.lastError())
     try {
-      Net.configure(fd)
+      if (isWindows) reportPortUnreachable(fd, false)
+      else Net.configure(fd)
       if (family == Net.INET6 &&
           !Net.setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0))
-        throw Net.socketException("setsockopt(IPV6_V6ONLY)", errno)
+        throw Net.socketException("setsockopt(IPV6_V6ONLY)", Net.lastError())
     } catch {
       case e: Throwable =>
-        unistd.close(fd)
+        Net.closeFd(fd)
         throw e
     }
     fd
   }
+
+  /* Winsock reports an ICMP port unreachable as WSAECONNRESET on the next
+   * receive, also on an unconnected socket, where it must not surface.
+   */
+  private def reportPortUnreachable(fd: Int, on: Boolean): Unit =
+    if (isWindows) WinSock.setUdpConnReset(fd, on)
 
   /** Socket options of datagram channels. */
   lazy val options: JSet[SocketOption[_]] = {
@@ -68,13 +76,13 @@ object NetDatagram {
       SSO.SO_SNDBUF,
       SSO.SO_RCVBUF,
       SSO.SO_REUSEADDR,
-      SSO.SO_REUSEPORT,
       SSO.SO_BROADCAST,
       SSO.IP_TOS,
       SSO.IP_MULTICAST_IF,
       SSO.IP_MULTICAST_TTL,
       SSO.IP_MULTICAST_LOOP
     ).foreach(set.add)
+    if (!isWindows) set.add(SSO.SO_REUSEPORT)
     Collections.unmodifiableSet(set)
   }
 
@@ -104,13 +112,13 @@ object NetDatagram {
         nfd.beginDirect(events)
         try {
           rc = op(nfd.fd, true)
-          if (rc < 0) err = errno
+          if (rc < 0) err = Net.lastError()
         } finally nfd.endDirect(events)
         // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
         if (rc <= 0) nfd.checkNotClosed()
       } else {
         rc = op(nfd.fd, false)
-        if (rc < 0) err = errno
+        if (rc < 0) err = Net.lastError()
       }
       if (rc >= 0) result = rc
       else if (!retryAfter(nfd, events, blocking, err)) result = WouldBlock
@@ -198,15 +206,17 @@ object NetDatagram {
   ): Long =
     if (op == OpRecvFrom) receiveOnce(fd, buf, len, out, mayBlock)
     else if (op == OpRecv) {
-      if (mayBlock) socket.recv(fd, buf, len.toUSize, 0).toLong
-      else Calls.recv(fd, buf, len.toUSize, 0).toLong
+      val n =
+        if (mayBlock) Net.ssize(socket.recv(fd, buf, len.toUSize, 0))
+        else Net.ssize(Calls.recv(fd, buf, len.toUSize, 0))
+      if (truncated(n)) len.toLong else n
     } else if (target != null)
       sendToOnce(fd, buf, len, target, family, targets, mayBlock)
-    else if (mayBlock) socket.send(fd, buf, len.toUSize, 0).toLong
-    else Calls.send(fd, buf, len.toUSize, 0).toLong
+    else if (mayBlock) Net.ssize(socket.send(fd, buf, len.toUSize, 0))
+    else Net.ssize(Calls.send(fd, buf, len.toUSize, 0))
 
   def ioException(err: Int): IOException =
-    if (err == ECONNREFUSED)
+    if (err == ECONNREFUSED || (if (isWindows) err == ECONNRESET else false))
       new PortUnreachableException("ICMP Port Unreachable")
     else if (err == EMSGSIZE) new SocketException("Message too long")
     else Net.ioException(err)
@@ -278,8 +288,21 @@ object NetDatagram {
       else Calls.recvfrom(fd, into, n, 0, from, salen).toLong
     if (rc >= 0) {
       setSource(out, sa, Math.min((!salen).toInt, Net.SockaddrSize))
-      Math.min(rc, len.toLong)
+      if (rc >= 0) Math.min(rc, len.toLong) else len.toLong
     } else rc
+  }
+
+  /** Winsock fails a receive into a too small buffer with `WSAEMSGSIZE`, after
+   *  filling it with the start of the datagram; elsewhere that is a success.
+   */
+  @inline private def truncated(rc: Long): Boolean =
+    if (isWindows) rc < 0 && Net.lastError() == EMSGSIZE else false
+
+  private def total(lens: Array[Int], count: Int): Long = {
+    var n = 0L
+    var i = 0
+    while (i < count) { n += lens(i); i += 1 }
+    n
   }
 
   /* Decodes the source in `sa` (`n` bytes) into `out`, unless it is the
@@ -335,12 +358,18 @@ object NetDatagram {
       lens: Array[Int],
       count: Int,
       mayBlock: Boolean
-  ): Long = {
-    val iov = stackalloc[iovec](count)
-    fillIovecs(iov, addrs, lens, count)
-    if (mayBlock) uio.readv(fd, iov, count).toLong
-    else Calls.readv(fd, iov, count).toLong
-  }
+  ): Long =
+    if (isWindows) {
+      val bufs = stackalloc[Byte](Math.max(count, 1) * WinSock.WsabufSize)
+      Net.fillWsabufs(bufs, addrs, lens, 0, 0, count)
+      val n = WinSock.readv(fd, bufs, count)
+      if (truncated(n)) total(lens, count) else n
+    } else {
+      val iov = stackalloc[iovec](count)
+      fillIovecs(iov, addrs, lens, count)
+      if (mayBlock) uio.readv(fd, iov, count).toLong
+      else Calls.readv(fd, iov, count).toLong
+    }
 
   private def fillIovecs(
       iov: Ptr[iovec],
@@ -351,7 +380,7 @@ object NetDatagram {
     var i = 0
     while (i < count) {
       val v = iov + i
-      v.iov_base = fromRawPtr[Byte](castLongToRawPtr(addrs(i)))
+      v.iov_base = addrs(i).toPtr[Byte]
       v.iov_len = lens(i).toUSize
       i += 1
     }
@@ -411,8 +440,8 @@ object NetDatagram {
     }
     val to = sa.asInstanceOf[Ptr[sockaddr]]
     if (mayBlock)
-      socket.sendto(fd, buf, len.toUSize, 0, to, salen.toUInt).toLong
-    else Calls.sendto(fd, buf, len.toUSize, 0, to, salen.toUInt).toLong
+      Net.ssize(socket.sendto(fd, buf, len.toUSize, 0, to, salen.toUInt))
+    else Net.ssize(Calls.sendto(fd, buf, len.toUSize, 0, to, salen.toUInt))
   }
 
   /** Gather write of one datagram to the connected peer. */
@@ -437,6 +466,19 @@ object NetDatagram {
       lens: Array[Int],
       count: Int,
       mayBlock: Boolean
+  ): Long =
+    if (isWindows) {
+      val bufs = stackalloc[Byte](Math.max(count, 1) * WinSock.WsabufSize)
+      Net.fillWsabufs(bufs, addrs, lens, 0, 0, count)
+      WinSock.writev(fd, bufs, count)
+    } else sendmsgPosix(fd, addrs, lens, count, mayBlock)
+
+  private def sendmsgPosix(
+      fd: Int,
+      addrs: Array[Long],
+      lens: Array[Int],
+      count: Int,
+      mayBlock: Boolean
   ): Long = {
     val iov = stackalloc[iovec](Math.max(count, 1))
     fillIovecs(iov, addrs, lens, count)
@@ -454,9 +496,10 @@ object NetDatagram {
       val sa = stackalloc[Byte](Net.SockaddrSize)
       val salen = Net.encode(target, family == Net.INET6, sa)
       var rc = Calls.connect(fd, sa.asInstanceOf[Ptr[sockaddr]], salen.toUInt)
-      while (rc != 0 && errno == EINTR)
+      while (rc != 0 && Net.lastError() == EINTR)
         rc = Calls.connect(fd, sa.asInstanceOf[Ptr[sockaddr]], salen.toUInt)
-      if (rc != 0) throw Net.connectException(errno)
+      if (rc != 0) throw Net.connectException(Net.lastError())
+      reportPortUnreachable(fd, true)
     }
 
   /** Dissolves the association: a connect to an `AF_UNSPEC` address. The BSDs
@@ -468,10 +511,17 @@ object NetDatagram {
     memset(sa, 0, Net.SockaddrSize.toUSize)
     val len = if (family == Net.INET6) 28 else 16
     val p = sa.asInstanceOf[Ptr[sockaddr]]
-    p.sa_family = socket.AF_UNSPEC.toUShort
+    /* Winsock dissolves the association on a connect to the all-zero address
+     * of the socket's own family.
+     */
+    p.sa_family =
+      if (!isWindows) socket.AF_UNSPEC.toUShort
+      else if (family == Net.INET6) socket.AF_INET6.toUShort
+      else socket.AF_INET.toUShort
     p.sa_len = len.toUByte
+    reportPortUnreachable(fd, false)
     if (Calls.connect(fd, p, len.toUInt) != 0) {
-      val err = errno
+      val err = Net.lastError()
       if (err != EAFNOSUPPORT && err != EINVAL && err != EADDRNOTAVAIL)
         throw Net.socketException("disconnect", err)
     }
@@ -506,7 +556,10 @@ object NetDatagram {
                 C.ipv6MulticastIf,
                 ni.getIndex()
               ))
-            throw Net.socketException("setsockopt(IPV6_MULTICAST_IF)", errno)
+            throw Net.socketException(
+              "setsockopt(IPV6_MULTICAST_IF)",
+              Net.lastError()
+            )
           if (isLinux) { if (v4 != null) setInAddr(fd, v4) }
         } else {
           if (v4 == null)
@@ -514,7 +567,10 @@ object NetDatagram {
               s"Network interface not configured for IPv4: ${ni.getName()}"
             )
           if (!setInAddr(fd, v4))
-            throw Net.socketException("setsockopt(IP_MULTICAST_IF)", errno)
+            throw Net.socketException(
+              "setsockopt(IP_MULTICAST_IF)",
+              Net.lastError()
+            )
         }
       }
     } else if (name == SSO.IP_MULTICAST_TTL) {
@@ -526,10 +582,16 @@ object NetDatagram {
       nfd.use { fd =>
         if (ipv6) {
           if (!Net.setIntOption(fd, in.IPPROTO_IPV6, C.ipv6MulticastHops, ttl))
-            throw Net.socketException("setsockopt(IPV6_MULTICAST_HOPS)", errno)
+            throw Net.socketException(
+              "setsockopt(IPV6_MULTICAST_HOPS)",
+              Net.lastError()
+            )
           if (isLinux) setByteOption(fd, C.ipMulticastTtl, ttl)
         } else if (!setByteOption(fd, C.ipMulticastTtl, ttl))
-          throw Net.socketException("setsockopt(IP_MULTICAST_TTL)", errno)
+          throw Net.socketException(
+            "setsockopt(IP_MULTICAST_TTL)",
+            Net.lastError()
+          )
       }
     } else if (name == SSO.IP_MULTICAST_LOOP) {
       val on = value match {
@@ -539,10 +601,16 @@ object NetDatagram {
       nfd.use { fd =>
         if (ipv6) {
           if (!Net.setIntOption(fd, in.IPPROTO_IPV6, C.ipv6MulticastLoop, on))
-            throw Net.socketException("setsockopt(IPV6_MULTICAST_LOOP)", errno)
+            throw Net.socketException(
+              "setsockopt(IPV6_MULTICAST_LOOP)",
+              Net.lastError()
+            )
           if (isLinux) setByteOption(fd, C.ipMulticastLoop, on)
         } else if (!setByteOption(fd, C.ipMulticastLoop, on))
-          throw Net.socketException("setsockopt(IP_MULTICAST_LOOP)", errno)
+          throw Net.socketException(
+            "setsockopt(IP_MULTICAST_LOOP)",
+            Net.lastError()
+          )
       }
     } else throw new UnsupportedOperationException(s"'$name' not supported")
   }
@@ -596,7 +664,7 @@ object NetDatagram {
     val len = stackalloc[socklen_t]()
     !len = 16.toUInt // Linux may return an ip_mreqn-sized value
     if (socket.getsockopt(fd, in.IPPROTO_IP, C.ipMulticastIf, p, len) != 0)
-      throw Net.socketException("getsockopt(IP_MULTICAST_IF)", errno)
+      throw Net.socketException("getsockopt(IP_MULTICAST_IF)", Net.lastError())
     val raw = new Array[Byte](4)
     var i = 0
     while (i < 4) { raw(i) = p(i); i += 1 }
@@ -604,21 +672,29 @@ object NetDatagram {
   }
 
   /* IPv4 multicast TTL and loop are a u_char on the BSDs and Apple; Linux
-   * takes either size.
+   * takes either size; Winsock takes a DWORD.
    */
-  private def setByteOption(fd: Int, name: Int, value: Int): Boolean = {
+  private def setByteOption(fd: Int, name: Int, value: Int): Boolean =
+    if (isWindows) Net.setIntOption(fd, in.IPPROTO_IP, name, value)
+    else setUcharOption(fd, name, value)
+
+  private def setUcharOption(fd: Int, name: Int, value: Int): Boolean = {
     val p = stackalloc[Byte]()
     !p = value.toByte
     socket.setsockopt(fd, in.IPPROTO_IP, name, p, 1.toUInt) == 0
   }
 
-  private def byteOption(fd: Int, name: Int): Int = {
+  private def byteOption(fd: Int, name: Int): Int =
+    if (isWindows) Net.intOption(fd, in.IPPROTO_IP, name) & 0xff
+    else ucharOption(fd, name)
+
+  private def ucharOption(fd: Int, name: Int): Int = {
     val p = stackalloc[CInt]()
     !p = 0
     val len = stackalloc[socklen_t]()
     !len = 1.toUInt
     if (socket.getsockopt(fd, in.IPPROTO_IP, name, p, len) != 0)
-      throw Net.socketException("getsockopt", errno)
+      throw Net.socketException("getsockopt", Net.lastError())
     (!p.asInstanceOf[Ptr[Byte]]) & 0xff
   }
 
@@ -683,7 +759,7 @@ object NetDatagram {
     if (rc == -2)
       throw new UnsupportedOperationException("Source filtering not supported")
     if (rc != 0) {
-      val err = errno
+      val err = Net.lastError()
       if (err == ENOPROTOOPT || err == EOPNOTSUPP)
         throw new UnsupportedOperationException(Net.message(err))
       throw Net.socketException("setsockopt(membership)", err)
