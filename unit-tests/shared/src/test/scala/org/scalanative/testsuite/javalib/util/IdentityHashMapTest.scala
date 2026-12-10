@@ -10,7 +10,7 @@ import scala.reflect.ClassTag
 import org.junit.Assert._
 import org.junit.Test
 
-import org.scalanative.testsuite.utils.Platform._
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import Utils._
 
@@ -251,8 +251,8 @@ class IdentityHashMapTest extends MapTest {
     keySet.removeAll(coll1)
 
     assertFalse(mp.containsKey(testObj(1)))
-    if (!executingInJVM)
-      assertTrue(mp.containsKey(testObj(2)))
+    // Bulk removal matches with the argument's equality, as on the JDK
+    assertFalse(mp.containsKey(testObj(2)))
     assertFalse(mp.containsKey(testObj(3)))
 
     mp.put(testObj(1), TestObj(11))
@@ -268,8 +268,7 @@ class IdentityHashMapTest extends MapTest {
 
     assertTrue(mp.containsKey(testObj(1)))
     assertTrue(mp.containsKey(testObj(2)))
-    if (!executingInJVM)
-      assertFalse(mp.containsKey(testObj(3)))
+    assertTrue(mp.containsKey(testObj(3)))
     assertFalse(mp.containsKey(TestObj(3)))
 
     mp.put(null, TestObj(111))
@@ -363,8 +362,8 @@ class IdentityHashMapTest extends MapTest {
 
     assertFalse(mp.containsKey(testObj(1)))
     assertFalse(mp.containsKey(testObj(2)))
-    if (!executingInJVM)
-      assertTrue(mp.containsKey(testObj(3)))
+    // Bulk removal matches with the argument's equality, as on the JDK
+    assertFalse(mp.containsKey(testObj(3)))
 
     mp.put(testObj(1), testObj(11))
     mp.put(testObj(2), testObj(22))
@@ -380,8 +379,7 @@ class IdentityHashMapTest extends MapTest {
 
     assertTrue(mp.containsKey(testObj(1)))
     assertTrue(mp.containsKey(testObj(2)))
-    if (!executingInJVM)
-      assertFalse(mp.containsKey(testObj(3)))
+    assertTrue(mp.containsKey(testObj(3)))
 
     val key1 = TestObj(1)
     val val11 = TestObj(11)
@@ -395,6 +393,16 @@ class IdentityHashMapTest extends MapTest {
     values.remove(val11)
     assertFalse(mp.containsKey(testObj(1)))
     assertFalse(mp.containsKey(key1))
+  }
+
+  @Test def viewBulkRemovalRejectsNullOnEmptyMap(): Unit = {
+    val mp = factory.empty[TestObj, TestObj]
+    val views: Seq[ju.Collection[_]] =
+      Seq(mp.keySet(), mp.values(), mp.entrySet())
+    for (view <- views) {
+      assertThrows(classOf[NullPointerException], view.removeAll(null))
+      assertThrows(classOf[NullPointerException], view.retainAll(null))
+    }
   }
 }
 

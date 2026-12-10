@@ -138,7 +138,6 @@ object Charset {
           "ascii7",
           "ascii",
           "csascii",
-          "default",
           "cp367",
           "ibm367",
           "iso646-us",

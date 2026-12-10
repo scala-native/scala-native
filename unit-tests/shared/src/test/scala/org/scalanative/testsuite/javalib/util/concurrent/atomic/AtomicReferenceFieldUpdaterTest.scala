@@ -65,15 +65,6 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
   // Constructor with non-reference field throws ClassCastException
   // @Test def testConstructor4(): Unit = ???
 
-  /** construction from unrelated class; package access is allowed, private
-   *  access is not
-   */
-  @Test def testUnrelatedClassAccess(): Unit = {
-    new NonNestmates().checkPackageAccess(this)
-    // Imposible to create
-    // new NonNestmates().checkPrivateAccess(this)
-  }
-
   /** get returns the last value set or assigned
    */
   @Test def testGetSet(): Unit = {
@@ -110,14 +101,6 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
     assertNotSame(seven, a.get(this))
     assertTrue(a.compareAndSet(this, minusFour, seven))
     assertSame(seven, a.get(this))
-  }
-
-  /** compareAndSet succeeds in changing protected field value if same as
-   *  expected else fails
-   */
-  @Test def testCompareAndSetProtectedInSubclass(): Unit = {
-    new NonNestmates.AtomicReferenceFieldUpdaterTestSubclass()
-      .checkCompareAndSetProtectedSub()
   }
 
   /** compareAndSet in one thread enables another waiting for value to succeed

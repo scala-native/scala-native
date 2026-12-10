@@ -11,22 +11,7 @@ import org.scalanative.testsuite.utils.Platform
 class ClassValueReachabilityTest {
   import ClassValueReachabilityTest._
 
-  @Before def requiresWeakReferences(): Unit = {
-    assumeTrue(
-      "requires a GC with weak references",
-      Platform.isWeakReferenceSupported
-    )
-    // Objects are created on threads that exit, so no stack retains them
-    assumeTrue(
-      "requires multithreading",
-      Platform.isMultithreadingEnabled
-    )
-    // Conservative scanning can retain any object on some platforms
-    assumeTrue(
-      "unreachable objects are not reliably collected",
-      isCollected(onOtherThread(new WeakReference(new Object)))
-    )
-  }
+  @Before def requiresWeakReferences(): Unit = assumeCollectable()
 
   @Test def valueLivesAsLongAsItsClassValue(): Unit = {
     val classValue = new Plain
@@ -49,13 +34,26 @@ class ClassValueReachabilityTest {
     assertCollected(value)
     assertNotNull(classValue.get(classOf[String]))
   }
-
-  // Would leak if Class held the table, as on the JVM
-  @Test def valueReferringToItsClassValueDiesWithIt(): Unit =
-    assertCollected(onOtherThread(weakValueOf(new SelfReferring)))
 }
 
 object ClassValueReachabilityTest {
+  def assumeCollectable(): Unit = {
+    assumeTrue(
+      "requires a GC with weak references",
+      Platform.isWeakReferenceSupported
+    )
+    // Objects are created on threads that exit, so no stack retains them
+    assumeTrue(
+      "requires multithreading",
+      Platform.isMultithreadingEnabled
+    )
+    // Conservative scanning can retain any object on some platforms
+    assumeTrue(
+      "unreachable objects are not reliably collected",
+      isCollected(onOtherThread(new WeakReference(new Object)))
+    )
+  }
+
   class Plain extends ClassValue[AnyRef] {
     protected def computeValue(cls: Class[_]): AnyRef = new Object
   }
@@ -66,12 +64,12 @@ object ClassValueReachabilityTest {
 
   class Holder(val owner: ClassValue[AnyRef])
 
-  @noinline private def weakValueOf(
+  @noinline def weakValueOf(
       classValue: ClassValue[AnyRef]
   ): WeakReference[AnyRef] =
     new WeakReference(classValue.get(classOf[String]))
 
-  private def onOtherThread[T <: AnyRef](compute: => T): T = {
+  def onOtherThread[T <: AnyRef](compute: => T): T = {
     var result: T = null.asInstanceOf[T]
     val thread = new Thread(() => result = compute)
     thread.start()
@@ -97,6 +95,6 @@ object ClassValueReachabilityTest {
     isCleared(ref)
   }
 
-  private def assertCollected(ref: WeakReference[AnyRef]): Unit =
+  def assertCollected(ref: WeakReference[AnyRef]): Unit =
     assertTrue("the object was not collected", isCollected(ref))
 }

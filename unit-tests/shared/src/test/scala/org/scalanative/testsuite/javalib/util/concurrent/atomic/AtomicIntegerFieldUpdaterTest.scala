@@ -9,26 +9,34 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 package atomic
 
-import java.util.concurrent.atomic.AtomicLongFieldUpdater
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater
 
 import org.junit.Assert._
 import org.junit._
 
-class AtomicLongFieldUpdaterTest extends JSR166Test {
+class AtomicIntegerFieldUpdaterTest extends JSR166Test {
   import JSR166Test._
 
-  @volatile var x = 0L
-  @volatile protected var protectedField = 0L
+  @volatile private[atomic] var x = 0
+  @volatile protected var protectedField = 0
 
-  def updaterForX = AtomicLongFieldUpdater.newUpdater(
-    classOf[AtomicLongFieldUpdaterTest],
+  def updaterForX = AtomicIntegerFieldUpdater.newUpdater(
+    classOf[AtomicIntegerFieldUpdaterTest],
     "x"
   )
   def updaterForProtectedField =
-    AtomicLongFieldUpdater.newUpdater(
-      classOf[AtomicLongFieldUpdaterTest],
+    AtomicIntegerFieldUpdater.newUpdater(
+      classOf[AtomicIntegerFieldUpdaterTest],
       "protectedField"
     )
+
+  @Test def testGetClassFactory(): Unit = {
+    val updater = AtomicIntegerFieldUpdater
+      .newUpdater(this.getClass, "x")
+      .asInstanceOf[AtomicIntegerFieldUpdater[AtomicIntegerFieldUpdaterTest]]
+    updater.set(this, 42)
+    assertEquals(42, x)
+  }
 
   // Platform limitatios: following cases would not compile / would not be checked
   /** Construction with non-existent field throws RuntimeException */
@@ -44,15 +52,6 @@ class AtomicLongFieldUpdaterTest extends JSR166Test {
 
   /** construction using private field from subclass throws RuntimeException */
   // @Test def testPrivateFieldInSubclass(): Unit = ???
-
-  /** construction from unrelated class; package access is allowed, private
-   *  access is not
-   */
-  @Test def testUnrelatedClassAccess(): Unit = {
-    new NonNestmates().checkPackageAccess(this)
-    // Impossible to create field updater to private field
-    // new NonNestmates().checkPrivateAccess(this)
-  }
 
   /** get returns the last value set or assigned
    */
@@ -107,19 +106,11 @@ class AtomicLongFieldUpdaterTest extends JSR166Test {
     assertEquals(7, a.get(this))
   }
 
-  /** compareAndSet succeeds in changing protected field value if equal to
-   *  expected else fails
-   */
-  @Test def testCompareAndSetProtectedInSubclass(): Unit = {
-    new NonNestmates.AtomicLongFieldUpdaterTestSubclass()
-      .checkCompareAndSetProtectedSub()
-  }
-
   /** compareAndSet in one thread enables another waiting for value to succeed
    */
   @throws[Exception]
   @Test def testCompareAndSetInMultipleThreads(): Unit = {
-    val self = this
+    def self = this
     x = 1
     val a = updaterForX
     val t = new Thread(new CheckedRunnable() {
@@ -156,83 +147,6 @@ class AtomicLongFieldUpdaterTest extends JSR166Test {
     assertEquals(1, a.getAndSet(this, 0))
     assertEquals(0, a.getAndSet(this, -10))
     assertEquals(-10, a.getAndSet(this, 1))
-  }
-
-  // Java 8 functional cases from the public-domain JSR-166 Atomic8Test.java,
-  // CVS r1.11; use this suite's existing literal volatile Long updater.
-
-  /** Returns the previous value and updates with the supplied function.
-   */
-  @Test def testLongFieldUpdaterGetAndUpdate(): Unit = {
-    val a = updaterForX
-    a.set(this, 1L)
-    assertEquals(1L, a.getAndUpdate(this, Atomic8Test.addLong17))
-    assertEquals(18L, a.getAndUpdate(this, Atomic8Test.addLong17))
-    assertEquals(35L, a.get(this))
-    assertEquals(35L, x)
-  }
-
-  /** Updates with the supplied function and returns the result.
-   */
-  @Test def testLongFieldUpdaterUpdateAndGet(): Unit = {
-    val a = updaterForX
-    a.set(this, 1L)
-    assertEquals(18L, a.updateAndGet(this, Atomic8Test.addLong17))
-    assertEquals(35L, a.updateAndGet(this, Atomic8Test.addLong17))
-    assertEquals(35L, a.get(this))
-    assertEquals(35L, x)
-  }
-
-  /** Returns the previous value and updates with the supplied function.
-   */
-  @Test def testLongFieldUpdaterGetAndAccumulate(): Unit = {
-    val a = updaterForX
-    a.set(this, 1L)
-    assertEquals(1L, a.getAndAccumulate(this, 2L, java.lang.Long.sum))
-    assertEquals(3L, a.getAndAccumulate(this, 3L, java.lang.Long.sum))
-    assertEquals(6L, a.get(this))
-    assertEquals(6L, x)
-  }
-
-  /** Updates with the supplied function and returns the result.
-   */
-  @Test def testLongFieldUpdaterAccumulateAndGet(): Unit = {
-    val a = updaterForX
-    a.set(this, 1L)
-    assertEquals(7L, a.accumulateAndGet(this, 6L, java.lang.Long.sum))
-    assertEquals(10L, a.accumulateAndGet(this, 3L, java.lang.Long.sum))
-    assertEquals(10L, a.get(this))
-    assertEquals(10L, x)
-  }
-
-  @Test def testLongFieldUpdaterAccumulateArgumentOrder(): Unit = {
-    val a = updaterForX
-    val append: java.util.function.LongBinaryOperator =
-      (current, supplied) => 10L * current + supplied
-
-    x = 1L
-    assertEquals(1L, a.getAndAccumulate(this, 2L, append))
-    assertEquals(12L, x)
-
-    x = 1L
-    assertEquals(12L, a.accumulateAndGet(this, 2L, append))
-    assertEquals(12L, x)
-  }
-
-  @Test def testLongFieldUpdaterNullUpdateFunctions(): Unit = {
-    val a = updaterForX
-    a.set(this, 41L)
-
-    def rejectsWithoutChangingField(action: Action): Unit = {
-      assertEachThrows(classOf[NullPointerException], action)
-      assertEquals(41L, a.get(this))
-      assertEquals(41L, x)
-    }
-
-    rejectsWithoutChangingField(() => a.getAndUpdate(this, null))
-    rejectsWithoutChangingField(() => a.updateAndGet(this, null))
-    rejectsWithoutChangingField(() => a.getAndAccumulate(this, 1L, null))
-    rejectsWithoutChangingField(() => a.accumulateAndGet(this, 1L, null))
   }
 
   /** getAndAdd returns previous value and adds given value

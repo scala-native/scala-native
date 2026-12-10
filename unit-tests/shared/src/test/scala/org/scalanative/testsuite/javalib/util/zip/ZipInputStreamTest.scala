@@ -10,8 +10,6 @@ import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scala.scalanative.junit.utils.AssumesHelper._
-
 import ZipBytes.{brokenManifestBytes, zipFile}
 
 class ZipInputStreamTest {
@@ -113,7 +111,6 @@ class ZipInputStreamTest {
   }
 
   @Test def available(): Unit = {
-    assumeNotJVMCompliant()
     val zis1 = new ZipInputStream(new ByteArrayInputStream(zipFile))
     val entry = zis1.getNextEntry()
     assertTrue(entry != null)
@@ -125,11 +122,17 @@ class ZipInputStreamTest {
       zis1.skip(1)
       i += 1
     }
-    assertEquals(entrySize, i)
+    // available() stays 1 until a read finds the end of the entry, so the
+    // last skip(1) skips nothing
+    assertEquals(entrySize + 1, i)
     assertEquals(0, zis1.skip(1))
     assertEquals(0, zis1.available())
     zis1.closeEntry()
+    assertEquals(0, zis1.available())
+    // A stream not yet positioned at an entry
     assertTrue(zis.available() == 1)
+    zis.closeEntry()
+    assertEquals(0, zis.available())
     zis1.close()
 
     assertThrows(classOf[IOException], zis1.available())

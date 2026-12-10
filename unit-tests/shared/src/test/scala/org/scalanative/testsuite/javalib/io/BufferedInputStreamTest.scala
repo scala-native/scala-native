@@ -8,8 +8,6 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scalanative.junit.utils.AssumesHelper._
-
 class BufferedInputStreamTest {
   @Test def markedSkipAcrossRefills(): Unit = {
     val bytes = Array.tabulate[Byte](200)(i => (i % 127).toByte)
@@ -173,7 +171,6 @@ class BufferedInputStreamTest {
   }
 
   @Test def readArrayBehavesCorrectlyWhenAskingForElementsInBuffer(): Unit = {
-    assumeNotJVMCompliant()
     val arrayIn = new ByteArrayInputStream(exampleBytes0, 0, 10)
     // start with buffer of size 2 to force multiple refills of the buffer
     val in = new BufferedInputStream(arrayIn, 2)
