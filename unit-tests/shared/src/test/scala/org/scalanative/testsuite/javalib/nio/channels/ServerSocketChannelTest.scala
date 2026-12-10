@@ -19,7 +19,6 @@ class ServerSocketChannelTest {
 
   // S1
   @Test def openIsUnbound(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     try {
       assertTrue(server.isOpen())
@@ -31,12 +30,10 @@ class ServerSocketChannelTest {
   }
 
   @Test def providerOpensServerSocketChannel(): Unit = {
-    assumeChannelsSupported()
     SelectorProvider.provider().openServerSocketChannel().close()
   }
 
   @Test def openWithProtocolFamily(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open(StandardProtocolFamily.INET)
     try {
       server.bind(null)
@@ -51,7 +48,6 @@ class ServerSocketChannelTest {
   }
 
   @Test def bindNullUsesEphemeralPort(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     try {
       assertSame(server, server.bind(null))
@@ -60,7 +56,6 @@ class ServerSocketChannelTest {
   }
 
   @Test def bindWithBacklog(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     try {
       server.bind(new InetSocketAddress(loopback, 0), 0) // 0: default
@@ -89,7 +84,6 @@ class ServerSocketChannelTest {
   }
 
   @Test def bindUnresolvedOrUnsupportedThrows(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     try {
       assertThrows(
@@ -104,7 +98,6 @@ class ServerSocketChannelTest {
   }
 
   @Test def bindOnClosedThrows(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     server.close()
     assertThrows(classOf[ClosedChannelException], server.bind(null))
@@ -113,14 +106,12 @@ class ServerSocketChannelTest {
 
   // S2
   @Test def acceptBeforeBindThrows(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     try assertThrows(classOf[NotYetBoundException], server.accept())
     finally server.close()
   }
 
   @Test def acceptOnClosedThrows(): Unit = {
-    assumeChannelsSupported()
     val server = newServer()
     server.close()
     assertThrows(classOf[ClosedChannelException], server.accept())
@@ -195,7 +186,6 @@ class ServerSocketChannelTest {
   // S3 lives in SocketChannelAsyncCloseTest; S4 (socket()) is a later task.
 
   @Test def closeReleasesPort(): Unit = {
-    assumeChannelsSupported()
     val server = newServer()
     val addr = serverAddress(server)
     server.close()

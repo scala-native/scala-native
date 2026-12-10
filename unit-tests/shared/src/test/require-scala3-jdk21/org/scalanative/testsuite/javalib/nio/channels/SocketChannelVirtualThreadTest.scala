@@ -16,7 +16,6 @@ import scala.scalanative.junit.utils.AssumesHelper
 object SocketChannelVirtualThreadTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    NetChannelTestUtils.assumeChannelsSupported()
   }
 
   final class VBlocked(name: String)(op: => Unit) {
