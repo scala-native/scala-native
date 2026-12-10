@@ -100,13 +100,13 @@ object Net {
       if (family == INET6) socket.AF_INET6
       else if (family == UNIX) socket.AF_UNIX
       else socket.AF_INET
-    val fd = socket.socket(af, socket.SOCK_STREAM, 0)
-    if (fd < 0) throw socketException("socket", errno)
+    val fd = rawSocket(af)
+    if (fd < 0) throw socketException("socket", lastError())
     try {
-      configure(fd)
+      if (!isWindows) configure(fd) // WinSock.socket did
       if (family == INET6 &&
           !setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0))
-        throw socketException("setsockopt(IPV6_V6ONLY)", errno)
+        throw socketException("setsockopt(IPV6_V6ONLY)", lastError())
     } catch {
       case e: Throwable =>
         closeFd(fd)
@@ -138,6 +138,58 @@ object Net {
    */
   def reuseListenerAddress(fd: Int): Unit =
     if (!isWindows) setIntOption(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+  /** A connected pair of non-blocking `AF_UNIX` stream sockets, as (fds(0),
+   *  fds(1)), for `Pipe` on Windows, which has no `pipe(2)` a poller can wait
+   *  on.
+   */
+  def openSocketPair(): (Int, Int) = openLoopbackPair()
+
+  /* Windows has no socketpair: connect two AF_UNIX sockets through a listener
+   * that lives only for this call, bound to a fresh name in the temporary
+   * directory (no TCP ports are used).
+   */
+  private def openLoopbackPair(): (Int, Int) = {
+    val listener = new NetFd(openStreamSocket(UNIX))
+    var path: java.nio.file.Path = null
+    try {
+      path = bindTempUnix(listener)
+      listen(listener, 1)
+      val client = openStreamSocket(UNIX)
+      try {
+        val cfd = new NetFd(client) // never closed: it owns nothing then
+        if (!startConnect(cfd, UNIX, UnixDomainSocketAddress.of(path)))
+          finishConnect(cfd, blocking = true)
+        (client, accept(listener, blocking = true).fd)
+      } catch {
+        case e: Throwable =>
+          closeFd(client)
+          throw e
+      }
+    } finally {
+      listener.close()
+      if (path != null) java.nio.file.Files.deleteIfExists(path)
+    }
+  }
+
+  /** Binds a UNIX socket to a fresh name in the temporary directory. */
+  def bindTempUnix(nfd: NetFd): java.nio.file.Path = {
+    val dir = {
+      val d = System.getProperty("jdk.net.unixdomain.tmpdir")
+      if (d != null && d.nonEmpty) d else System.getProperty("java.io.tmpdir")
+    }
+    val rnd = java.util.concurrent.ThreadLocalRandom.current()
+    var attempts = 0
+    var bound: java.nio.file.Path = null
+    while (bound == null) {
+      // Short names: macOS temporary directories already take ~50 bytes.
+      val name = "sn" + java.lang.Long.toHexString(rnd.nextLong() >>> 16)
+      val path = java.nio.file.Paths.get(dir, Array(name))
+      try { bind(nfd, UNIX, UnixDomainSocketAddress.of(path)); bound = path }
+      catch { case _: BindException if attempts < 16 => attempts += 1 }
+    }
+    bound
+  }
 
   /** Non-blocking, close-on-exec, and no SIGPIPE where that is a socket option
    *  (Apple); elsewhere sends pass MSG_NOSIGNAL.
@@ -360,7 +412,7 @@ object Net {
     val len = stackalloc[socklen_t]()
     !len = SockaddrSize.toUInt
     if (socket.getsockname(fd, sa.asInstanceOf[Ptr[sockaddr]], len) != 0)
-      throw socketException("getsockname", errno)
+      throw socketException("getsockname", lastError())
     decodeUnix(sa, (!len).toInt)
   }
 
@@ -397,7 +449,7 @@ object Net {
       val sa = stackalloc[Byte](SockaddrSize)
       val len = encodeUnix(path, sa)
       if (socket.bind(fd, sa.asInstanceOf[Ptr[sockaddr]], len.toUInt) != 0)
-        throw bindException(errno)
+        throw bindException(lastError())
     }
   }
 
@@ -455,8 +507,8 @@ object Net {
           ) == 0)
         true
       else {
-        val err = errno
-        if (err == EINPROGRESS || err == EINTR) false
+        val err = lastError()
+        if (connecting(err)) false
         else throw connectException(err)
       }
     }
