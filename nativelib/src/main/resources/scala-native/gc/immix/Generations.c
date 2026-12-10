@@ -116,8 +116,9 @@ static inline void Generations_markCardRange(Heap *heap, Stack *stack,
 }
 
 // Keep mask decoding off the common single-slot path.
-static NOINLINE void Generations_markExtendedCard(
-    Heap *heap, Stack *stack, word_t **elements, word_t **end, size_t card) {
+static NOINLINE void Generations_markExtendedCard(Heap *heap, Stack *stack,
+                                                  word_t **elements,
+                                                  word_t **end, size_t card) {
     uint64_t bits = WriteBarrier_slotMasks[card];
     WriteBarrier_slotMasks[card] = 0;
     const size_t words = (1u << WRITE_BARRIER_SLOT_MASK_SHIFT) / sizeof(word_t);
@@ -187,7 +188,8 @@ static inline void Generations_scanCards(Heap *heap, Stack *stack,
     // clean batch there is no slot work, and dense runs can be marked in
     // a single call. Mixed batches still use the exact fine-grained mask.
     const size_t dirtyMask = (SIZE_MAX / UINT8_MAX) * WRITE_BARRIER_CARD_DIRTY;
-    const size_t traceMask = (SIZE_MAX / UINT8_MAX) * WRITE_BARRIER_CARD_TRACE_MASK;
+    const size_t traceMask =
+        (SIZE_MAX / UINT8_MAX) * WRITE_BARRIER_CARD_TRACE_MASK;
     while (limit - card >= sizeof(size_t)) {
         size_t group;
         // memcpy avoids requiring the card-table index to be word aligned.
@@ -207,7 +209,8 @@ static inline void Generations_scanCards(Heap *heap, Stack *stack,
                     while (limit - card >= sizeof(block)) {
                         memcpy(block, cards + card, sizeof(block));
                         size_t any = 0;
-                        for (size_t i = 0; i < sizeof(block) / sizeof(block[0]); i++)
+                        for (size_t i = 0; i < sizeof(block) / sizeof(block[0]);
+                             i++)
                             any |= block[i];
                         if (any & dirtyMask)
                             break;

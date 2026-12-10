@@ -14,7 +14,8 @@ void Marker_MarkRemembered(Heap *heap, Stack *stack, Object *object);
 // Traces the references in the slots from `from` up to `to`.
 void Marker_MarkSlots(Heap *heap, Stack *stack, word_t **from, word_t **to);
 #ifdef SCALANATIVE_GC_STICKY
-void Marker_MarkExactCard(Heap *heap, Stack *stack, word_t **card, uint64_t mask);
+void Marker_MarkExactCard(Heap *heap, Stack *stack, word_t **card,
+                          uint64_t mask);
 #endif
 
 #endif // IMMIX_MARKER_H

@@ -105,7 +105,8 @@ static inline bool WriteBarrier_isCardedArray(Object *object) {
 
 // No mutator or collector can interleave these managed calls in a
 // runtime built without multithreading. Keep the atomic protocol for MT.
-static inline bool WriteBarrier_tryTag(uint8_t *card, uint8_t *state, uint8_t next) {
+static inline bool WriteBarrier_tryTag(uint8_t *card, uint8_t *state,
+                                       uint8_t next) {
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     return __atomic_compare_exchange_n(card, state, next, false,
                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED);
@@ -124,7 +125,8 @@ static inline void WriteBarrier_addHeaderFlag(uint8_t *card, uint8_t bit) {
 #endif
 }
 
-static inline void WriteBarrier_addMask(WriteBarrier_slotmask *mask, WriteBarrier_slotmask bits) {
+static inline void WriteBarrier_addMask(WriteBarrier_slotmask *mask,
+                                        WriteBarrier_slotmask bits) {
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     __atomic_fetch_or(mask, bits, __ATOMIC_RELAXED);
 #else
@@ -152,11 +154,13 @@ static inline void WriteBarrier_queueCardedArray(word_t *object,
 
 // Outline multi-slot tracking so the common single-slot path does not
 // carry side-table addressing and update-loop register pressure.
-static NOINLINE bool WriteBarrier_recordAdditionalSlot(
-    size_t index, word_t *slot, uint8_t slotTag, uint8_t state, bool grouped) {
+static NOINLINE bool
+WriteBarrier_recordAdditionalSlot(size_t index, word_t *slot, uint8_t slotTag,
+                                  uint8_t state, bool grouped) {
     uint8_t *card = &WriteBarrier_cards[index];
-    const size_t byte = ((word_t)slot - (word_t)scalanative_GC_barrier_heap_start) &
-                        (((size_t)1 << WRITE_BARRIER_CARD_SHIFT) - 1);
+    const size_t byte =
+        ((word_t)slot - (word_t)scalanative_GC_barrier_heap_start) &
+        (((size_t)1 << WRITE_BARRIER_CARD_SHIFT) - 1);
     const WriteBarrier_slotmask bit =
         (WriteBarrier_slotmask)1 << (byte >> WRITE_BARRIER_SLOT_MASK_SHIFT);
     const uint8_t tagged = WRITE_BARRIER_CARD_DIRTY | slotTag;
@@ -176,14 +180,16 @@ static NOINLINE bool WriteBarrier_recordAdditionalSlot(
         WriteBarrier_slotmask bits = bit;
         const bool first = !state;
         if (!first) {
-            const unsigned position = (state >> WRITE_BARRIER_CARD_SLOT_SHIFT) - 1;
-            bits |= (WriteBarrier_slotmask)1 <<
-                    ((position * sizeof(word_t)) >> WRITE_BARRIER_SLOT_MASK_SHIFT);
+            const unsigned position =
+                (state >> WRITE_BARRIER_CARD_SLOT_SHIFT) - 1;
+            bits |= (WriteBarrier_slotmask)1 << ((position * sizeof(word_t)) >>
+                                                 WRITE_BARRIER_SLOT_MASK_SHIFT);
         } else if (grouped) {
             WriteBarrier_noteCardGroup(index);
         }
-        uint8_t *used = &WriteBarrier_usedSlotMaskPages
-            [index / WRITE_BARRIER_MASKS_PER_PAGE];
+        uint8_t *used =
+            &WriteBarrier_usedSlotMaskPages[index /
+                                            WRITE_BARRIER_MASKS_PER_PAGE];
         if (!__atomic_load_n(used, __ATOMIC_RELAXED))
             __atomic_store_n(used, 1, __ATOMIC_RELAXED);
         WriteBarrier_addMask(mask, bits);
@@ -249,7 +255,8 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
         const size_t index = WriteBarrier_CardIndex(slot);
         uint8_t *card = &WriteBarrier_cards[index];
         const uint8_t observed = __atomic_load_n(card, __ATOMIC_RELAXED);
-        if ((observed & WRITE_BARRIER_CARD_TRACE_MASK) == WRITE_BARRIER_CARD_DIRTY)
+        if ((observed & WRITE_BARRIER_CARD_TRACE_MASK) ==
+            WRITE_BARRIER_CARD_DIRTY)
             return;
         const size_t header = WriteBarrier_CardIndex(object);
         if (index == header) {
@@ -269,11 +276,13 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
                 if (grouped)
                     WriteBarrier_noteCardGroup(index);
                 if (WriteBarrier_tryTag(card, &state, tagged)) {
-                    WriteBarrier_queueCardedArray(object, &WriteBarrier_cards[header]);
+                    WriteBarrier_queueCardedArray(object,
+                                                  &WriteBarrier_cards[header]);
                     return;
                 }
             }
-            if (!WriteBarrier_recordAdditionalSlot(index, slot, tag, state, grouped))
+            if (!WriteBarrier_recordAdditionalSlot(index, slot, tag, state,
+                                                   grouped))
                 return;
         }
         WriteBarrier_queueCardedArray(object, &WriteBarrier_cards[header]);
@@ -285,7 +294,8 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
 
 #ifdef SCALANATIVE_GC_STICKY
 static inline bool WriteBarrier_isWholeDirtyCard(size_t card) {
-    const uint8_t flags = __atomic_load_n(&WriteBarrier_cards[card], __ATOMIC_RELAXED);
+    const uint8_t flags =
+        __atomic_load_n(&WriteBarrier_cards[card], __ATOMIC_RELAXED);
     return (flags & WRITE_BARRIER_CARD_TRACE_MASK) == WRITE_BARRIER_CARD_DIRTY;
 }
 
@@ -373,12 +383,14 @@ static NOINLINE void *WriteBarrier_copySlow(void *dest, const void *src,
             const size_t firstGroup = WriteBarrier_CardGroupIndex(first);
             const size_t lastGroup = WriteBarrier_CardGroupIndex(last);
             for (size_t group = firstGroup; group <= lastGroup; ++group)
-                WriteBarrier_noteCardGroup(group * WRITE_BARRIER_CARDS_PER_GROUP);
+                WriteBarrier_noteCardGroup(group *
+                                           WRITE_BARRIER_CARDS_PER_GROUP);
         }
         if (first == header) {
             // This card also carries the queue bit, which must be preserved.
             if (!WriteBarrier_isWholeDirtyCard(header))
-                WriteBarrier_addHeaderFlag(headerCard, WRITE_BARRIER_CARD_DIRTY);
+                WriteBarrier_addHeaderFlag(headerCard,
+                                           WRITE_BARRIER_CARD_DIRTY);
             first++;
         }
         // A copy can touch multiple slots in a card. Broaden hints before
@@ -513,8 +525,9 @@ static bool WriteBarrier_cardRecordsSlot(const ArrayHeader *array,
     const uint8_t tag = flags & WRITE_BARRIER_CARD_SLOT_MASK;
     if ((flags & WRITE_BARRIER_CARD_EXTENDED) != WRITE_BARRIER_CARD_EXTENDED)
         return !tag || tag == WriteBarrier_EncodeCardSlot(slot);
-    const size_t byte = ((word_t)slot - (word_t)scalanative_GC_barrier_heap_start) &
-                        (((size_t)1 << WRITE_BARRIER_CARD_SHIFT) - 1);
+    const size_t byte =
+        ((word_t)slot - (word_t)scalanative_GC_barrier_heap_start) &
+        (((size_t)1 << WRITE_BARRIER_CARD_SHIFT) - 1);
     const WriteBarrier_slotmask bit =
         (WriteBarrier_slotmask)1 << (byte >> WRITE_BARRIER_SLOT_MASK_SHIFT);
     return (WriteBarrier_slotMasks[card] & bit) != 0;

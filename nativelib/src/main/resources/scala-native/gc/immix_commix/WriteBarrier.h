@@ -102,9 +102,12 @@ void *scalanative_GC_copy_object_array(void *dest, const void *src, size_t size,
 // the extended tag on data cards and a queued array on its header card.
 // The extended tag still sets slot bits so bulk copies broaden it.
 #define WRITE_BARRIER_CARD_SLOT_SHIFT 2
-#define WRITE_BARRIER_CARD_SLOT_MASK (UINT8_MAX & ~((1 << WRITE_BARRIER_CARD_SLOT_SHIFT) - 1))
-#define WRITE_BARRIER_CARD_EXTENDED (WRITE_BARRIER_CARD_QUEUED | WRITE_BARRIER_CARD_SLOT_MASK)
-#define WRITE_BARRIER_CARD_TRACE_MASK (WRITE_BARRIER_CARD_DIRTY | WRITE_BARRIER_CARD_SLOT_MASK)
+#define WRITE_BARRIER_CARD_SLOT_MASK                                           \
+    (UINT8_MAX & ~((1 << WRITE_BARRIER_CARD_SLOT_SHIFT) - 1))
+#define WRITE_BARRIER_CARD_EXTENDED                                            \
+    (WRITE_BARRIER_CARD_QUEUED | WRITE_BARRIER_CARD_SLOT_MASK)
+#define WRITE_BARRIER_CARD_TRACE_MASK                                          \
+    (WRITE_BARRIER_CARD_DIRTY | WRITE_BARRIER_CARD_SLOT_MASK)
 // Low bit of a remembered set entry that is such an array.
 #define WRITE_BARRIER_CARDED_TAG ((word_t)1)
 
@@ -123,7 +126,8 @@ void WriteBarrier_ClearSlotMasks(size_t first, size_t limit);
 // A byte per heap block to avoid reading long clean spans of the fine
 // table for huge arrays. These arrays always start at block boundaries,
 // and no two of them share a block, including their last partial block.
-#define WRITE_BARRIER_CARDS_PER_GROUP (BLOCK_TOTAL_SIZE >> WRITE_BARRIER_CARD_SHIFT)
+#define WRITE_BARRIER_CARDS_PER_GROUP                                          \
+    (BLOCK_TOTAL_SIZE >> WRITE_BARRIER_CARD_SHIFT)
 #define WRITE_BARRIER_GROUP_THRESHOLD_BYTES ((size_t)4 * 1024 * 1024)
 extern uint8_t *WriteBarrier_dirtyCardGroups;
 
@@ -146,10 +150,12 @@ static inline word_t *WriteBarrier_CardStart(size_t card) {
 }
 
 static inline uint8_t WriteBarrier_EncodeCardSlot(const void *slot) {
-    const size_t byte = ((word_t)slot - (word_t)scalanative_GC_barrier_heap_start) &
-                        (((size_t)1 << WRITE_BARRIER_CARD_SHIFT) - 1);
+    const size_t byte =
+        ((word_t)slot - (word_t)scalanative_GC_barrier_heap_start) &
+        (((size_t)1 << WRITE_BARRIER_CARD_SHIFT) - 1);
     const size_t index = byte / sizeof(word_t);
-    if (byte % sizeof(word_t) || index >= (UINT8_MAX >> WRITE_BARRIER_CARD_SLOT_SHIFT))
+    if (byte % sizeof(word_t) ||
+        index >= (UINT8_MAX >> WRITE_BARRIER_CARD_SLOT_SHIFT))
         return 0;
     return (uint8_t)((index + 1) << WRITE_BARRIER_CARD_SLOT_SHIFT);
 }

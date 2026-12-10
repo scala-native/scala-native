@@ -276,7 +276,8 @@ void Marker_MarkSlots(Heap *heap, Stack *stack, word_t **from, word_t **to) {
 }
 
 #ifdef SCALANATIVE_GC_STICKY
-void Marker_MarkExactCard(Heap *heap, Stack *stack, word_t **card, uint64_t mask) {
+void Marker_MarkExactCard(Heap *heap, Stack *stack, word_t **card,
+                          uint64_t mask) {
     Bytemap *bytemap = heap->bytemap;
     const uintptr_t base = (uintptr_t)heap->heapStart;
     const uintptr_t bytes = (uintptr_t)heap->heapEnd - base;
