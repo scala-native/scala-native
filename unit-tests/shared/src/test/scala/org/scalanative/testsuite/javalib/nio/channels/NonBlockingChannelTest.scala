@@ -44,7 +44,6 @@ class NonBlockingChannelTest {
   }
 
   @Test def configureBlockingOnClosedChannelThrows(): Unit = {
-    assumeChannelsSupported()
     val ch = SocketChannel.open()
     ch.close()
     assertThrows(
@@ -74,7 +73,6 @@ class NonBlockingChannelTest {
   }
 
   @Test def nonBlockingAcceptOnUnboundThrows(): Unit = {
-    assumeChannelsSupported()
     val server = ServerSocketChannel.open()
     try {
       server.configureBlocking(false)
@@ -124,7 +122,6 @@ class NonBlockingChannelTest {
   }
 
   @Test def nonBlockingConnectFailureClosesChannel(): Unit = {
-    assumeChannelsSupported()
     // A port that was just free: nothing listens there.
     val probe = newServer()
     val addr = serverAddress(probe)
