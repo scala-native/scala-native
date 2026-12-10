@@ -5,7 +5,6 @@ import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
-import scala.scalanative.posix.sys.socket
 import scala.scalanative.runtime.io.EventQueue
 
 /* A listening TCP socket over the net core. accept() runs in blockingOp
