@@ -844,6 +844,10 @@ private[java] final class VirtualThread(
         // Avoid unmounting on yield: if the VT currently owns a monitor, a
         // suspended yield can starve contenders.
         yieldCarrier()
+      case State.Blocking | State.Blocked | State.TimedBlocked =>
+        // Recursive yield while suspending for Object.wait: keep the state,
+        // Pinned would hide it from notify/unblock and lose the wakeup.
+        yieldCarrier()
       case s if isRecursiveSuspendState(s) =>
         // Recursive yield while suspension is in progress must not suspend again.
         state = State.Pinned
