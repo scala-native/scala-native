@@ -37,7 +37,7 @@
  * change of what the callbacks read. None of this code has a safepoint, so
  * the pauses are no-ops for the other collectors.
  *
- * Windows: stacks grow on demand below a PAGE_GUARD page, like thread
+ * Windows: stacks grow on demand below a PAGE_GUARD region, like thread
  * stacks; the TEB stack fields are switched with the stack.
  */
 
@@ -375,17 +375,20 @@ static void releaseSlot(StackSlot *slot) {
 // Pages kept committed in a free stack.
 #define INITIAL_PAGES 2
 
-// Decommits all but the initial pages and re-arms the guard page.
+// Decommits all but the initial pages and re-arms the guard region. It is
+// as large as a thread's stack guarantee: with large processor state (AMX)
+// an exception frame spans several pages and must not skip the guard.
 static bool resetStack(Coroutine *coroutine) {
     size_t page = resolvePageSize();
+    size_t guardSize = scalanative_StackOverflowGuards_size();
     char *low = coroutine->teb.deallocation;
     char *limit = (char *)coroutine->teb.base - INITIAL_PAGES * page;
-    char *guard = limit - page;
+    char *guard = limit - guardSize;
     if (coroutine->teb.limit == limit)
-        return true; // never grew: the guard page is still armed
+        return true; // never grew: the guard region is still armed
     if (!VirtualFree(low, (size_t)(limit - low), MEM_DECOMMIT) ||
-        VirtualAlloc(guard, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD) ==
-            NULL)
+        VirtualAlloc(guard, guardSize, MEM_COMMIT,
+                     PAGE_READWRITE | PAGE_GUARD) == NULL)
         return false;
     coroutine->teb.limit = limit;
     return true;
@@ -431,7 +434,7 @@ static void unmapCoroutine(Coroutine *coroutine) {
     VirtualFree(coroutine->mapping, 0, MEM_RELEASE);
 }
 
-// A stack that overflowed has no guard page left.
+// A stack that overflowed has no guard region left.
 static bool overflowed(Coroutine *coroutine) {
     return (char *)coroutine->teb.limit <
            (char *)coroutine->bounds.guardPage +
