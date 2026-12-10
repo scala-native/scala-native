@@ -63,7 +63,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     def unpark(): Unit =
       if (callback == null) LockSupport.unpark(thread)
       else {
-        // What a woken thread does when its park ends.
+        // What a woken thread does when its park ends (parkThread).
         val e = entry
         if (e == null) unparkQuietly(locked(dequeue(fd, this)))
         else e.remove(this)
@@ -259,7 +259,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     else
       Thread.currentThread() match {
         case vt: VirtualThread if !vt.isPinned =>
-          parkVirtual(vt, fd.toInt, events, deadlineNanos, cancel, owned)
+          parkThread(vt, fd.toInt, events, deadlineNanos, cancel, owned)
         case _ =>
           IOWait.blockingWait(fd.toInt, events, deadlineNanos)
       }
@@ -361,8 +361,11 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       }
     }
 
-  private def parkVirtual(
-      vt: VirtualThread,
+  /** Parks `thread` (the current one). A virtual thread's park ends on
+   *  interrupt; a platform thread's does not, as a `poll(2)` wait would not.
+   */
+  private def parkThread(
+      thread: Thread,
       fd: Int,
       events: Int,
       deadline: Long,
@@ -372,7 +375,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     val timed = deadline != IOPoller.NoDeadline
     if (timed && deadline - System.nanoTime() <= 0) false
     else {
-      val waiter = new Waiter(vt.asInstanceOf[Thread], null, fd)
+      val waiter = new Waiter(thread, null, fd)
       val fast =
         if (owned && (events == Read || events == Write))
           parkPersistent(fd, events, waiter)
@@ -389,7 +392,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
         var detachedElsewhere = false
         // Checked after enqueue: a canceller's wakeup(fd) that ran before the
         // enqueue had already set the flag.
-        try awaitCompletion(waiter, timed, deadline, cancel)
+        try
+          awaitCompletion(waiter, timed, deadline, cancel, thread.isVirtual())
         finally {
           val e = waiter.entry
           if (e == null)
@@ -443,18 +447,20 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       waiter: Waiter,
       timed: Boolean,
       deadline: Long,
-      cancel: IOPoller.Cancellation
+      cancel: IOPoller.Cancellation,
+      interruptible: Boolean
   ): Unit =
-    if (waiter.isPending && !waiter.thread.isInterrupted() &&
+    if (waiter.isPending &&
+        !(interruptible && waiter.thread.isInterrupted()) &&
         !cancel.isCancelled) {
       if (!timed) {
         LockSupport.park(this)
-        awaitCompletion(waiter, timed, deadline, cancel)
+        awaitCompletion(waiter, timed, deadline, cancel, interruptible)
       } else {
         val remaining = deadline - System.nanoTime()
         if (remaining > 0) {
           LockSupport.parkNanos(this, remaining)
-          awaitCompletion(waiter, timed, deadline, cancel)
+          awaitCompletion(waiter, timed, deadline, cancel, interruptible)
         }
       }
     }
