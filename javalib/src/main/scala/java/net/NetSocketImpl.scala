@@ -16,9 +16,8 @@ import scala.scalanative.posix.sys.socket
 import scala.scalanative.runtime.ByteArray
 import scala.scalanative.runtime.io.IOWait
 
-/* The system-default SocketImpl on POSIX: a non-blocking descriptor owned by
- * a NetFd, with blocking operations waiting through the net core (a virtual
- * thread parks on its poller, other threads poll(2)).
+/* The system-default SocketImpl: a non-blocking descriptor owned by a NetFd,
+ * with blocking operations waiting through the net core.
  *
  * Concurrency: at most one thread reads, one writes and one accepts at a
  * time (each direction has a single waiter in NetFd); connect excludes
@@ -57,9 +56,7 @@ private[net] final class NetSocketImpl(server: Boolean)
     if (nfd != null) throw new SocketException("Already created")
     val v6 = Net.ipv6Available
     val fdNum = Net.openStreamSocket(v6)
-    // Like other runtimes, a listener can rebind a port in TIME_WAIT.
-    if (server)
-      Net.setIntOption(fdNum, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if (server) Net.reuseListenerAddress(fdNum)
     install(fdNum, v6)
   }
 
@@ -283,12 +280,12 @@ private[net] final class NetSocketImpl(server: Boolean)
   private[net] def availableFromStream(): Int = available()
 
   override protected def shutdownInput(): Unit = nonBlocking {
-    Net.shutdown(ensureOpen(), socket.SHUT_RD)
+    Net.shutdown(ensureOpen(), Net.SHUT_RD)
     inputShut = true
   }
 
   override protected def shutdownOutput(): Unit = nonBlocking {
-    Net.shutdown(ensureOpen(), socket.SHUT_WR)
+    Net.shutdown(ensureOpen(), Net.SHUT_WR)
     outputShut = true
   }
 
@@ -342,7 +339,7 @@ private[net] final class NetSocketImpl(server: Boolean)
           if (!Net.setIntOption(fd, socket.SOL_SOCKET, socket.SO_OOBINLINE, on))
             throw Net.socketException(
               "setsockopt(SO_OOBINLINE)",
-              scala.scalanative.libc.errno.errno
+              Net.lastError()
             )
         }
       case _ => throw new SocketException(s"Unsupported option $optID")

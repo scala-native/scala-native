@@ -7,7 +7,7 @@ import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{BeforeClass, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
@@ -19,12 +19,6 @@ import org.scalanative.testsuite.utils.Platform
 object SocketBehaviourTest {
   final val Bound = 20000L
   final val SettleMillis = 200L
-
-  @BeforeClass def checkPlatform(): Unit =
-    assumeFalse(
-      "Windows keeps the legacy socket implementation",
-      Platform.executingInScalaNative && Platform.isWindows
-    )
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
 

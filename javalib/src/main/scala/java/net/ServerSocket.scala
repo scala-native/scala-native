@@ -5,8 +5,6 @@ import java.nio.channels.ServerSocketChannel
 import java.util.concurrent.locks.ReentrantLock
 import java.util.{Collections, Objects, Set => JSet}
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
-
 /* A listening socket over a SocketImpl, like Socket. Sockets of
  * ServerSocketChannels are a subclass in java.nio.channels.
  */
@@ -72,7 +70,7 @@ class ServerSocket private[java] (
     val i = ensureCreated()
     if (bound) throw new SocketException("Already bound")
     if (isa.isUnresolved) throw new SocketException("Unresolved address")
-    i.implBind(Socket.bindAddress(isa.getAddress), isa.getPort)
+    i.implBind(isa.getAddress, isa.getPort)
     i.implListen(if (backlog < 1) 50 else backlog)
     val addr =
       try
@@ -129,10 +127,10 @@ class ServerSocket private[java] (
   /* An interrupt of a virtual thread closes a system-default impl without
    * going through close().
    */
-  def isClosed(): Boolean = closed || (!isWindows && (impl match {
+  def isClosed(): Boolean = closed || (impl match {
     case n: NetSocketImpl => n.isClosed
     case _                => false
-  }))
+  })
 
   def close(): Unit = {
     val wasCreated = locked {
@@ -223,7 +221,6 @@ object ServerSocket {
   private def newImpl(): SocketImpl = {
     val f = factory
     if (f != null) f.createSocketImpl()
-    else if (isWindows) AbstractPlainSocketImpl()
     else new NetSocketImpl(server = true)
   }
 
@@ -231,12 +228,6 @@ object ServerSocket {
    * client factory says; any other server gets what `new Socket()` gets.
    */
   private def acceptImplFor(server: SocketImpl): SocketImpl =
-    if (isWindows) {
-      if (server.isInstanceOf[AbstractPlainSocketImpl])
-        AbstractPlainSocketImpl()
-      else Socket.newImplForAccept()
-    } else {
-      if (server.isInstanceOf[NetSocketImpl]) new NetSocketImpl(server = false)
-      else Socket.newImplForAccept()
-    }
+    if (server.isInstanceOf[NetSocketImpl]) new NetSocketImpl(server = false)
+    else Socket.newImplForAccept()
 }
