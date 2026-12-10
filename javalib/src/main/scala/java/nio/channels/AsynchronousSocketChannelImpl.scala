@@ -8,7 +8,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.{Future, TimeUnit}
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
-import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
 import scala.scalanative.runtime.io.EventQueue
 
 /* An asynchronous TCP channel over the net core. Operations are AsyncOps:
@@ -61,13 +60,13 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   private val reads = new Direction(
     "Reading",
     EventQueue.Read,
-    SHUT_RD,
+    Net.SHUT_RD,
     () => new ReadPendingException()
   )
   private val writes = new Direction(
     "Writing",
     EventQueue.Write,
-    SHUT_WR,
+    Net.SHUT_WR,
     () => new WritePendingException()
   )
 
