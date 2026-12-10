@@ -12,10 +12,10 @@ import scala.scalanative.runtime.io.{EventQueue, IOWait}
  *  A platform thread, or a pinned virtual thread, blocks in `EventQueue.poll`;
  *  `EventQueue.wakeup` releases it. An unpinned virtual thread polls with a
  *  zero timeout and, when nothing is ready, parks on its scheduler's `IOPoller`
- *  until the queue's own descriptor (epoll or kqueue) is readable, which an
- *  event or a wakeup makes it; so it unmounts while it waits. The `poll(2)`
- *  backend has no such descriptor: there a virtual thread blocks its carrier
- *  like any other blocking call.
+ *  until the queue's readiness handle (epoll, kqueue or, on Windows, an event)
+ *  is ready, which an event or a wakeup makes it; so it unmounts while it
+ *  waits. The `poll(2)` backend has no such descriptor: there a virtual thread
+ *  blocks its carrier like any other blocking call.
  */
 object SelectorWait {
 

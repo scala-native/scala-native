@@ -11,7 +11,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
 /* Acceptance test for K1-K7/K9: a non-blocking echo server on one Selector
@@ -85,7 +84,6 @@ class SelectorEchoTest {
   }
 
   @Test def thousandConnectionEcho(): Unit = {
-    assumeFalse("no network channels on Windows yet", isWindows)
     assumeMultithreadingIsEnabled()
     val wanted = 1000
     // Two fds per connection, plus both selectors.

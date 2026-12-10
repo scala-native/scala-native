@@ -15,7 +15,6 @@ class SelectionKeyTest {
   import NetChannelTestUtils._
 
   def withSelector[T](body: Selector => T): T = {
-    assumeChannelsSupported()
     val sel = Selector.open()
     try body(sel)
     finally sel.close()
