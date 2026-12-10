@@ -2255,22 +2255,30 @@ object ForkJoinPool {
     new DefaultForkJoinWorkerThreadFactory()
 
   private object commonPoolConfig {
-    // Malformed values are ignored, so the defaults are used.
-    private def prop(sysProp: String): Option[Int] =
-      try scala.sys.Prop.IntProp(sysProp).option
-      catch { case _: NumberFormatException => None }
+    val (parallelismOpt, maximumSpares) = {
+      var parallelism = Option.empty[Int]
+      var spares = DEFAULT_COMMON_MAX_SPARES
+      // Read these in order. An invalid parallelism must not override the
+      // default spare budget, while invalid spares leave valid parallelism set.
+      try {
+        val pp = System.getProperty(
+          "java.util.concurrent.ForkJoinPool.common.parallelism"
+        )
+        if (pp != null) parallelism = Some(Integer.parseInt(pp).max(0))
+        val ms = System.getProperty(
+          "java.util.concurrent.ForkJoinPool.common.maximumSpares"
+        )
+        if (ms != null) spares = Integer.parseInt(ms).min(MAX_CAP).max(0)
+      } catch {
+        case _: Exception => ()
+      }
+      (parallelism, spares)
+    }
 
-    private val parallelismOpt =
-      prop("java.util.concurrent.ForkJoinPool.common.parallelism").map(_.max(0))
     val parallelism = parallelismOpt
       .getOrElse(1.max(Runtime.getRuntime().availableProcessors() - 1))
       .min(MAX_CAP)
     val presetParallelism = if (parallelismOpt.isDefined) PRESET_SIZE else 0
-
-    val maximumSpares =
-      prop("java.util.concurrent.ForkJoinPool.common.maximumSpares")
-        .map(_.min(MAX_CAP).max(0))
-        .getOrElse(DEFAULT_COMMON_MAX_SPARES)
   }
 
   private[concurrent] object common
