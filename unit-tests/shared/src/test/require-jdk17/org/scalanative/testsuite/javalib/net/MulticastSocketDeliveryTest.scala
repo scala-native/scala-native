@@ -41,7 +41,7 @@ class MulticastSocketDeliveryTest {
 
   private def assumeIface(): NetworkInterface = {
     assumeFalse(
-      "Windows keeps the legacy datagram implementation",
+      "NetworkInterface not implemented in Windows",
       Platform.isWindows
     )
     // #5419: FreeBSD and NetBSD JDKs cannot join IPv4 groups.

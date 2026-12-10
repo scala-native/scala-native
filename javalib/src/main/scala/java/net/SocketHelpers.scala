@@ -1,6 +1,6 @@
 package java.net
 
-import java.io.{FileDescriptor, IOException}
+import java.io.IOException
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.netinet.{in, inOps}
@@ -140,18 +140,6 @@ object SocketHelpers {
   private[net] def getPreferIPv6Addresses(): Option[Boolean] =
     preferIPv6Addresses
 
-  // Protocol used to set IP layer socket options must match active net stack.
-  private lazy val stackIpproto: Int =
-    if (getUseIPv4Stack()) in.IPPROTO_IP else in.IPPROTO_IPV6
-
-  private[net] def getIPPROTO(): Int = stackIpproto
-
-  private lazy val trafficClassSocketOption: Int =
-    if (getUseIPv4Stack()) in.IP_TOS else ip6.IPV6_TCLASS
-
-  private[net] def getTrafficClassSocketOption(): Int =
-    trafficClassSocketOption
-
   // Return text translation of getaddrinfo (gai) error code.
   private[net] def getGaiErrorMessage(gaiErrorCode: CInt): String = {
     if (isWindows) {
@@ -165,75 +153,6 @@ object SocketHelpers {
     val ptrInt = pb.asInstanceOf[Ptr[Int]]
     val ptrLong = pb.asInstanceOf[Ptr[Long]]
     (ptrInt(2) == 0xffff0000) && (ptrLong(0) == 0x0L)
-  }
-
-  private[net] def prepareSockaddrIn4(
-      inetAddress: InetAddress,
-      port: Int,
-      sa4: Ptr[in.sockaddr_in]
-  ): Unit = {
-    require(inetAddress.isInstanceOf[Inet4Address])
-
-    sa4.sin_family = AF_INET.toUShort
-    SocketHelpersNative.setSockaddrInPort(sa4, port)
-    val src = inetAddress.getAddress()
-    val from = src.asInstanceOf[scala.scalanative.runtime.Array[Byte]].at(0)
-    val dst = sa4.sin_addr.at1.asInstanceOf[Ptr[Byte]]
-    memcpy(dst, from, 4.toUInt)
-  }
-
-  /* Fill in the given sockaddr_in6 with the given InetAddress, either
-   * Inet4Address or Inet6Address, and the given port.
-   * Set the af_family for IPv6.  On return, the sockaddr_in6 should
-   * be ready to use in bind() or connect().
-   *
-   * By contract, all the bytes in sa6 are zero coming in.
-   */
-  private[net] def prepareSockaddrIn6(
-      inetAddress: InetAddress,
-      port: Int,
-      sa6: Ptr[in.sockaddr_in6]
-  ): Unit = {
-
-    /* BEWARE: This is Unix-only code.
-     *   Currently (2022-08-27) execution on Windows never get here. IPv4Only
-     *   is forced on.  If that ever changes, this method may need
-     *   Windows code.
-     *
-     *   Having the complexity in one place, it should make adding
-     *   Windows support easier.
-     */
-
-    sa6.sin6_family = AF_INET6.toUShort
-    SocketHelpersNative.setSockaddrIn6Port(sa6, port)
-
-    val src = inetAddress.getAddress()
-
-    if (inetAddress.isInstanceOf[Inet6Address]) {
-      val from = src.asInstanceOf[scala.scalanative.runtime.Array[Byte]].at(0)
-      val dst = sa6.sin6_addr.at1.at(0).asInstanceOf[Ptr[Byte]]
-      memcpy(dst, from, 16.toUInt)
-
-      sa6.sin6_scope_id = inetAddress
-        .asInstanceOf[Inet6Address]
-        .getScopeId()
-        .toUShort
-    } else { // Use IPv4mappedIPv6 address
-      // IPv4 addresses do not have a scope_id, so leave at current value 0
-
-      val dst = sa6.sin6_addr.toPtr.s6_addr
-
-      // By contract, the leading bytes are already zero.
-      val FF = 255.toUByte
-      dst(10) = FF // set the IPv4mappedIPv6 indicator bytes
-      dst(11) = FF
-
-      // add the IPv4 trailing bytes, unrolling small loop
-      dst(12) = src(0).toUByte
-      dst(13) = src(1).toUByte
-      dst(14) = src(2).toUByte
-      dst(15) = src(3).toUByte
-    }
   }
 
   private[net] def sockaddrToByteArray(sockAddr: Ptr[sockaddr]): Array[Byte] = {
@@ -259,21 +178,6 @@ object SocketHelpers {
     memcpy(byteArray.at(0), src, size.toUInt)
 
     byteArray
-  }
-
-  private def sockddrToPort(sockAddr: Ptr[sockaddr]): Int = {
-    val af = sockAddr.sa_family.toInt
-    if (af == AF_INET6) {
-      SocketHelpersNative.getSockaddrIn6Port(
-        sockAddr.asInstanceOf[Ptr[in.sockaddr_in6]]
-      )
-    } else if (af == AF_INET) {
-      SocketHelpersNative.getSockaddrInPort(
-        sockAddr.asInstanceOf[Ptr[in.sockaddr_in]]
-      )
-    } else {
-      throw new SocketException(s"Unsupported address family: ${af}")
-    }
   }
 
   private def extractIP4Bytes(pb: Ptr[Byte]): Array[Byte] = {
@@ -358,14 +262,6 @@ object SocketHelpers {
     }
   }
 
-  private[net] def sockaddrStorageToInetSocketAddress(
-      sockAddr: Ptr[sockaddr]
-  ): InetSocketAddress = {
-    val addr = sockaddrToInetAddress(sockAddr, "")
-    val port = sockddrToPort(sockAddr)
-    new InetSocketAddress(addr, port)
-  }
-
   /* InetAddress() & Inet6Address() make defensive copies of the Array[Byte].
    * As a result, these originals can never get changed.
    */
@@ -428,108 +324,5 @@ object SocketHelpers {
   private[net] def getWildcardAddressForBind(): InetAddress = {
     if (useIPv4Stack) wildcardIPv4
     else wildcardIPv6
-  }
-
-  private[net] def fetchFdLocalAddress(osFd: Int): InetAddress = {
-    // allocate largest possible buffer, then pass generic overlay 'sin' to C.
-    val storage = stackalloc[socket.sockaddr_storage]()
-    val sin = storage.asInstanceOf[Ptr[socket.sockaddr]]
-    val addressLen = stackalloc[socket.socklen_t]()
-    !addressLen = sizeof[in.sockaddr_in6].toUInt
-
-    if (socket.getsockname(
-          osFd,
-          sin,
-          addressLen
-        ) == -1) {
-      throw new SocketException("getsockname failed")
-    }
-
-    SocketHelpers.sockaddrToInetAddress(sin, "")
-  }
-
-}
-
-@extern
-@define("__SCALANATIVE_JAVALIB_SOCKET_HELPERS")
-private[net] object SocketHelpersNative {
-  /*
-   * RISC-V requires narrow C integer parameters to carry sign/zero-extension
-   * ABI attributes. NIR currently erases UShort to signed i16 and does not
-   * emit zeroext, so calling htons/ntohs(uint16_t) directly can use the wrong
-   * port. Passing ports through a 32-bit CInt avoids that broken narrow ABI.
-   */
-  @name("scalanative_sockaddr_in_set_port")
-  def setSockaddrInPort(addr: Ptr[sockaddr_in], port: CInt): Unit = extern
-
-  @name("scalanative_sockaddr_in6_set_port")
-  def setSockaddrIn6Port(addr: Ptr[sockaddr_in6], port: CInt): Unit = extern
-
-  @name("scalanative_sockaddr_in_get_port")
-  def getSockaddrInPort(addr: Ptr[sockaddr_in]): CInt = extern
-
-  @name("scalanative_sockaddr_in6_get_port")
-  def getSockaddrIn6Port(addr: Ptr[sockaddr_in6]): CInt = extern
-}
-
-/* Normally objects 'ip' and 'ip6' would be in a separate file.
- * The way that Scala Native javalib gets built means that can not be
- * easily done here.
- */
-
-/* As of this writing, there is no good home for this object in Scala Native.
- * Those definitions are not POSIX
- */
-@extern
-@define("__SCALANATIVE_JAVALIB_NETINET_IP")
-private[net] object ip {
-  type ip_mreq = CStruct2[
-    in_addr, // imr_multiaddr
-    in_addr // imr_address
-  ]
-
-  @name("scalanative_ip_multicast_ttl")
-  def IP_MULTICAST_TTL: CInt = extern
-
-  @name("scalanative_ip_add_membership")
-  def IP_ADD_MEMBERSHIP: CInt = extern
-
-  @name("scalanative_ip_drop_membership")
-  def IP_DROP_MEMBERSHIP: CInt = extern
-}
-
-private[net] object ipOps {
-  import ip._
-  implicit class ip_mreqOps(val ptr: Ptr[ip_mreq]) extends AnyVal {
-    def imr_multiaddr: in_addr = ptr._1
-    def imr_address: in_addr = ptr._2
-    def imr_multiaddr_=(v: in_addr): Unit = ptr._1 = v
-    def imr_address_=(v: in_addr): Unit = ptr._2 = v
-  }
-}
-
-/* As of this writing, there is no good home for this object in Scala Native.
- * This is and its matching C code are the Scala Native rendition of
- * ip6.h described in RFC 2553 and follow-ons.
- *
- * It is IETF (Internet Engineering Task Force) and neither POSIX nor
- * ISO C. The value it describes varies by operating system. Linux, macOS,
- * and FreeBSD each us a different one. The RFC suggests that it be
- * accessed by including netinet/in.h.
- *
- * This object implements only the IPV6_TCLASS needed by java.net. The
- * full implementation is complex and does not belong in javalib.
- *
- * When creativity strikes someone and a good home is found, this code
- * can and should be moved there.
- */
-@extern
-private[net] object ip6 {
-  @define("__SCALANATIVE_JAVALIB_NETINET_IN6")
-  @name("scalanative_ipv6_tclass")
-  def IPV6_TCLASS: CInt = extern
-
-  implicit class ip6Extension(self: ip6.type) {
-    def IPV6_MULTICAST_HOPS: CInt = in.IPV6_MULTICAST_HOPS
   }
 }

@@ -5,11 +5,9 @@ import java.net._
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
-import org.junit.Assume._
-import org.junit.{BeforeClass, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform
 
 /* DatagramSocket as the Java SE javadoc specifies it: timeouts, close from
  * another thread, connect/disconnect, packet addressing, the state kept after
@@ -18,12 +16,6 @@ import org.scalanative.testsuite.utils.Platform
 object DatagramSocketBehaviourTest {
   final val Bound = 20000L
   final val SettleMillis = 200L
-
-  @BeforeClass def checkRuntime(): Unit =
-    assumeFalse(
-      "Windows keeps the legacy datagram implementation",
-      Platform.executingInScalaNative && Platform.isWindows
-    )
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
 
