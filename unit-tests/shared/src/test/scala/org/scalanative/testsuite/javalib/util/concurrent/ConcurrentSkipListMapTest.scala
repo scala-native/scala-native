@@ -611,6 +611,75 @@ class ConcurrentSkipListMapTest extends JSR166Test {
     assertEquals("merged", stored)
   }
 
+  @Test def testSubMapComputeRetriesWithCurrentValue(): Unit = {
+    for (expected <- List[String]("computed", null)) {
+      val map = new ConcurrentSkipListMap[Item, String]()
+      map.put(one, "initial")
+      val view = map.subMap(zero, true, two, false)
+      var calls = 0
+      val result = view.compute(
+        one,
+        (_, value) => {
+          calls += 1
+          if (calls == 1) {
+            assertEquals("initial", value)
+            assertEquals("initial", map.put(one, "changed"))
+            "discarded"
+          } else {
+            assertEquals("changed", value)
+            expected
+          }
+        }
+      )
+      assertEquals(expected, result)
+      assertEquals(expected, map.get(one))
+    }
+  }
+
+  @Test def testSubMapMergeRetriesWithCurrentValue(): Unit = {
+    val map = new ConcurrentSkipListMap[Item, String]()
+    map.put(one, "initial")
+    val view = map.subMap(zero, true, two, false)
+    var calls = 0
+    val result = view.merge(
+      one,
+      "supplied",
+      (value, _) => {
+        calls += 1
+        if (calls == 1) {
+          assertEquals("initial", value)
+          assertEquals("initial", map.put(one, "changed"))
+          "discarded"
+        } else {
+          assertEquals("changed", value)
+          "merged"
+        }
+      }
+    )
+    assertEquals("merged", result)
+    assertEquals("merged", map.get(one))
+  }
+
+  @Test def testSubMapMergeAfterRemovalInsertsValue(): Unit = {
+    val map = new ConcurrentSkipListMap[Item, String]()
+    map.put(one, "initial")
+    val view = map.subMap(zero, true, two, false)
+    var calls = 0
+    val result = view.merge(
+      one,
+      "supplied",
+      (value, _) => {
+        calls += 1
+        assertEquals("remapped a removed mapping", 1, calls)
+        assertEquals("initial", value)
+        assertEquals("initial", map.remove(one))
+        "discarded"
+      }
+    )
+    assertEquals("supplied", result)
+    assertEquals("supplied", map.get(one))
+  }
+
   /** replace fails when the given key is not present
    */
   @Test def testReplace(): Unit = {

@@ -17,17 +17,19 @@ import java.util._
 
 @SerialVersionUID(-2479143111061671589L)
 class ConcurrentSkipListSet[E] private[concurrent] (
-    // Native cannot reset a final field on a clone. Only constructors and
-    // clone write this reference, before the set is published.
-    @volatile private var m: ConcurrentNavigableMap[E, AnyRef]
+    // Set only by the constructor and setMap, each followed by a release fence.
+    private var m: ConcurrentNavigableMap[E, AnyRef]
 ) extends AbstractSet[E]
     with NavigableSet[E]
     with Cloneable
     with Serializable {
 
-  // Keep the final-field publication fence after initialization, including
-  // constructors that populate the set and clones that replace its map.
   VarHandle.releaseFence()
+
+  @inline private def map(): ConcurrentNavigableMap[E, AnyRef] = {
+    VarHandle.acquireFence()
+    m
+  }
 
   def this() = {
     this(new ConcurrentSkipListMap[E, AnyRef]())
@@ -51,10 +53,9 @@ class ConcurrentSkipListSet[E] private[concurrent] (
 
   override def clone(): ConcurrentSkipListSet[E] = {
     try {
-      val copy = super.clone().asInstanceOf[ConcurrentSkipListSet[E]]
-      copy.m = new ConcurrentSkipListMap[E, AnyRef](m)
-      VarHandle.releaseFence()
-      copy
+      val clone = super.clone().asInstanceOf[ConcurrentSkipListSet[E]]
+      clone.setMap(new ConcurrentSkipListMap[E, AnyRef](map()))
+      clone
     } catch {
       case _: CloneNotSupportedException => throw new InternalError()
     }
@@ -63,35 +64,35 @@ class ConcurrentSkipListSet[E] private[concurrent] (
   /* ---------------- Set operations -------------- */
 
   def size(): Int = {
-    m.size()
+    map().size()
   }
 
   override def isEmpty(): Boolean = {
-    m.isEmpty()
+    map().isEmpty()
   }
 
   override def contains(o: Any): Boolean = {
-    m.containsKey(o)
+    map().containsKey(o)
   }
 
   override def add(e: E): Boolean = {
-    m.putIfAbsent(e, java.lang.Boolean.TRUE) == null
+    map().putIfAbsent(e, java.lang.Boolean.TRUE) == null
   }
 
   override def remove(o: Any): Boolean = {
-    m.remove(o, java.lang.Boolean.TRUE)
+    map().remove(o, java.lang.Boolean.TRUE)
   }
 
   override def clear(): Unit = {
-    m.clear()
+    map().clear()
   }
 
   def iterator(): Iterator[E] = {
-    m.navigableKeySet().iterator()
+    map().navigableKeySet().iterator()
   }
 
   def descendingIterator(): Iterator[E] = {
-    m.descendingKeySet().iterator()
+    map().descendingKeySet().iterator()
   }
 
   /* ---------------- AbstractSet Overrides -------------- */
@@ -126,43 +127,43 @@ class ConcurrentSkipListSet[E] private[concurrent] (
   /* ---------------- Relational operations -------------- */
 
   def lower(e: E): E = {
-    m.lowerKey(e)
+    map().lowerKey(e)
   }
 
   def floor(e: E): E = {
-    m.floorKey(e)
+    map().floorKey(e)
   }
 
   def ceiling(e: E): E = {
-    m.ceilingKey(e)
+    map().ceilingKey(e)
   }
 
   def higher(e: E): E = {
-    m.higherKey(e)
+    map().higherKey(e)
   }
 
   def pollFirst(): E = {
-    val e: Map.Entry[E, AnyRef] = m.pollFirstEntry()
+    val e: Map.Entry[E, AnyRef] = map().pollFirstEntry()
     if (e == null) null.asInstanceOf[E] else e.getKey()
   }
 
   def pollLast(): E = {
-    val e: Map.Entry[E, AnyRef] = m.pollLastEntry()
+    val e: Map.Entry[E, AnyRef] = map().pollLastEntry()
     if (e == null) null.asInstanceOf[E] else e.getKey()
   }
 
   /* ---------------- SortedSet operations -------------- */
 
   def comparator(): Comparator[_ >: E] = {
-    m.comparator()
+    map().comparator()
   }
 
   def first(): E = {
-    m.firstKey()
+    map().firstKey()
   }
 
   def last(): E = {
-    m.lastKey()
+    map().lastKey()
   }
 
   def subSet(
@@ -172,16 +173,16 @@ class ConcurrentSkipListSet[E] private[concurrent] (
       toInclusive: Boolean
   ): NavigableSet[E] = {
     new ConcurrentSkipListSet[E](
-      m.subMap(fromElement, fromInclusive, toElement, toInclusive)
+      map().subMap(fromElement, fromInclusive, toElement, toInclusive)
     )
   }
 
   def headSet(toElement: E, inclusive: Boolean): NavigableSet[E] = {
-    new ConcurrentSkipListSet[E](m.headMap(toElement, inclusive))
+    new ConcurrentSkipListSet[E](map().headMap(toElement, inclusive))
   }
 
   def tailSet(fromElement: E, inclusive: Boolean): NavigableSet[E] = {
-    new ConcurrentSkipListSet[E](m.tailMap(fromElement, inclusive))
+    new ConcurrentSkipListSet[E](map().tailMap(fromElement, inclusive))
   }
 
   def subSet(fromElement: E, toElement: E): NavigableSet[E] = {
@@ -197,19 +198,25 @@ class ConcurrentSkipListSet[E] private[concurrent] (
   }
 
   def descendingSet(): NavigableSet[E] = {
-    new ConcurrentSkipListSet[E](m.descendingMap())
+    new ConcurrentSkipListSet[E](map().descendingMap())
   }
 
   // The concurrent descending view supports both forms of subSet.
   override def reversed(): NavigableSet[E] = descendingSet()
 
   override def spliterator(): Spliterator[E] = {
-    val map = m
-    if (map.isInstanceOf[ConcurrentSkipListMap[_, _]])
-      map.asInstanceOf[ConcurrentSkipListMap[E, _]].keySpliterator()
+    val m = map()
+    if (m.isInstanceOf[ConcurrentSkipListMap[_, _]])
+      m.asInstanceOf[ConcurrentSkipListMap[E, _]].keySpliterator()
     else {
-      val _o = map.asInstanceOf[ConcurrentSkipListMap.SubMap[E, _]]
+      val _o = m.asInstanceOf[ConcurrentSkipListMap.SubMap[E, _]]
       new _o.SubMapKeyIterator()
     }
+  }
+
+  /** Initializes map field; for use in clone. */
+  private def setMap(map: ConcurrentNavigableMap[E, AnyRef]): Unit = {
+    m = map
+    VarHandle.releaseFence()
   }
 }

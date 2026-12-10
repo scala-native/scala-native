@@ -969,13 +969,14 @@ class ForkJoinPool private (
 
   private def poolSubmit[T](
       signalIfEmpty: Boolean,
-      task: ForkJoinTask[T]
+      task: ForkJoinTask[T],
+      external: Boolean = false
   ): ForkJoinTask[T] = {
     VarHandle.storeStoreFence()
     if (task == null) throw new NullPointerException()
 
     Thread.currentThread() match {
-      case wt: ForkJoinWorkerThread if wt.pool eq this =>
+      case wt: ForkJoinWorkerThread if !external && (wt.pool eq this) =>
         wt.workQueue.push(task, this, signalIfEmpty)
       case _ =>
         task.markPoolSubmission()
@@ -1178,6 +1179,10 @@ class ForkJoinPool private (
     poolSubmit(true, taskToUse)
   }
 
+  // Since JDK 20
+  def externalSubmit[T](task: ForkJoinTask[T]): ForkJoinTask[T] =
+    poolSubmit(true, task, external = true)
+
   // Since JDK 19
   def lazySubmit[T](task: ForkJoinTask[T]): ForkJoinTask[T] =
     poolSubmit(false, task)
@@ -1190,47 +1195,61 @@ class ForkJoinPool private (
     getAndSetParallelism(size)
   }
 
-  @throws[InterruptedException]
-  override def invokeAll[T](
-      tasks: Collection[_ <: Callable[T]]
-  ): List[Future[T]] = invokeAllUntimed(tasks, interruptible = true)
-
-  // Since JDK 22
-  def invokeAllUninterruptibly[T](
-      tasks: Collection[_ <: Callable[T]]
-  ): List[Future[T]] = invokeAllUntimed(tasks, interruptible = false)
-
-  private def invokeAllUntimed[T](
+  private def submitAll[T](
       tasks: Collection[_ <: Callable[T]],
       interruptible: Boolean
-  ): List[Future[T]] = {
+  ): ArrayList[Future[T]] = {
     val futures = new ArrayList[Future[T]](tasks.size())
     try {
       val it = tasks.iterator()
       while (it.hasNext()) {
         val callable = it.next()
-        // An in-pool join can run this task on the calling worker.
+        // An uninterruptible join can run this task inline on the calling
+        // worker. The interruptible adapter clears that worker's interrupt.
         val f =
           if (interruptible) ForkJoinTask.adaptInterruptible[T](callable)
           else ForkJoinTask.adapt[T](callable)
         futures.add(f)
         poolSubmit(true, f)
       }
+      futures
+    } catch {
+      case t: Throwable =>
+        futures.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
+        throw t
+    }
+  }
+
+  private def joinAll[T](
+      tasks: Collection[_ <: Callable[T]],
+      interruptible: Boolean
+  ): List[Future[T]] = {
+    val futures = submitAll(tasks, interruptible)
+    try {
       var i = futures.size() - 1
       while (i >= 0) {
-        val task = futures.get(i).asInstanceOf[ForkJoinTask[_]]
-        if (interruptible) task.quietlyJoinInterruptibly()
-        else task.quietlyJoin()
+        val f = futures.get(i).asInstanceOf[ForkJoinTask[_]]
+        if (interruptible) f.quietlyJoinInterruptibly()
+        else f.quietlyJoin()
         i -= 1
       }
       futures
     } catch {
       case t: Throwable =>
-        val it = futures.iterator()
-        while (it.hasNext()) ForkJoinTask.cancelIgnoringExceptions(it.next())
+        futures.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
         throw t
     }
   }
+
+  @throws[InterruptedException]
+  override def invokeAll[T](
+      tasks: Collection[_ <: Callable[T]]
+  ): List[Future[T]] = joinAll(tasks, interruptible = true)
+
+  // Since JDK 22
+  def invokeAllUninterruptibly[T](
+      tasks: Collection[_ <: Callable[T]]
+  ): List[Future[T]] = joinAll(tasks, interruptible = false)
 
   @throws[InterruptedException]
   override def invokeAll[T](
@@ -1239,14 +1258,8 @@ class ForkJoinPool private (
       unit: TimeUnit
   ): List[Future[T]] = {
     val nanos = unit.toNanos(timeout)
-    val futures = new ArrayList[Future[T]](tasks.size())
+    val futures = submitAll(tasks, interruptible = true)
     try {
-      val it = tasks.iterator()
-      while (it.hasNext()) {
-        val f = new ForkJoinTask.AdaptedInterruptibleCallable[T](it.next())
-        futures.add(f)
-        poolSubmit(true, f)
-      }
       val startTime = System.nanoTime()
       var ns = nanos
       var timedOut = ns < 0L

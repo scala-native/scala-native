@@ -6,7 +6,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 class TreeMapPollEntrySnapshotTest {
-  @Test def rootPollEntriesAreSnapshotsButCollectionEntryIsLive(): Unit = {
+  @Test def rootPollEntriesAreSnapshots(): Unit = {
     val map = new TreeMap[Integer, String]()
     map.put(1, "old")
     map.put(2, "last")

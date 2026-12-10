@@ -14,7 +14,7 @@ env:
 
 jobs:
   linux:
-    name: Test GC Linux (${{ matrix.mode }}, lto=${{ matrix.lto }})
+    name: Test GC Linux
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -38,7 +38,7 @@ jobs:
         run: sbt "test-gc 3"
 
   macos:
-    name: Test GC macOS (${{ matrix.mode }}, lto=${{ matrix.lto }})
+    name: Test GC macOS
     if: inputs.extended
     runs-on: macos-26
     strategy:
@@ -64,7 +64,7 @@ jobs:
         run: sbt "test-gc 3"
 
   windows:
-    name: Test GC Windows x64 (${{ matrix.mode }}, lto=${{ matrix.lto }})
+    name: Test GC Windows x64
     if: inputs.extended
     runs-on: windows-2025
     strategy:
@@ -94,7 +94,7 @@ jobs:
 
   # Boehm GC is not available for iOS
   ios-simulator:
-    name: Test GC iOS simulator (${{ matrix.mode }}, lto=${{ matrix.lto }})
+    name: Test GC iOS simulator
     if: inputs.extended
     runs-on: macos-26
     strategy:

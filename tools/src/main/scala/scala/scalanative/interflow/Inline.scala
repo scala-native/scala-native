@@ -57,8 +57,10 @@ private[interflow] trait Inline { self: Interflow =>
               hasHandlers || stackallocWithHandlers
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded
+          // With handlers, merging keeps a state per throwing instruction
+          def alwaysInlineLimits = defn.hasUnwind && calleeTooBig
 
-          if (alwaysInline) hardLimits
+          if (alwaysInline) hardLimits || alwaysInlineLimits
           else hardLimits || softLimits
         }
         withLogger { logger =>

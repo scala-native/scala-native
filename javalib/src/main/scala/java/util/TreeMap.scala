@@ -320,6 +320,7 @@ private object TreeMap {
       key: K,
       mappingFunction: Function[_ >: K, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(mappingFunction)
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
 
@@ -343,6 +344,7 @@ private object TreeMap {
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(remappingFunction)
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
     if ((node ne null) && node.getValue() != null)
@@ -360,6 +362,7 @@ private object TreeMap {
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(remappingFunction)
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
     if (node eq null) {
@@ -384,6 +387,7 @@ private object TreeMap {
       remappingFunction: BiFunction[_ >: V, _ >: V, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
     Objects.requireNonNull(value)
+    Objects.requireNonNull(remappingFunction)
 
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
