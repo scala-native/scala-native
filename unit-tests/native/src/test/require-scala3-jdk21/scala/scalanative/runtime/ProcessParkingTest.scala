@@ -141,11 +141,13 @@ class ProcessParkingTest {
 
       val done = new CountDownLatch(n)
       val failed = new AtomicInteger()
+      // More than a pipe holds; never modified, so all writers share it.
+      val data = new scala.Array[Byte](1024 * 1024)
       ps.foreach { p =>
         Thread.ofVirtual().start { () =>
           try {
             val out = p.getOutputStream()
-            out.write(new scala.Array[Byte](1024 * 1024))
+            out.write(data)
             out.flush()
           } catch { case _: java.io.IOException => failed.incrementAndGet() }
           finally done.countDown()
