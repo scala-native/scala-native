@@ -853,7 +853,8 @@ trait RandomGenerator {
     if (stddev < 0.0)
       throw new IllegalArgumentException(s"Illegal stddev: $stddev")
 
-    mean + (stddev * nextGaussian())
+    // Uses the ziggurat sampler directly, not an overridable nextGaussian().
+    mean + (stddev * GaussianZiggurat.sample(this))
   }
 }
 

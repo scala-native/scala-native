@@ -96,4 +96,28 @@ class JEP356_RandomGeneratorTestOnJDK17 {
       assertEquals("stddev 0.0", 5.0, rng.nextGaussian(5.0, 0.0), 0.0)
     }
   }
+
+  private final class CountingNextGaussian(seed: Long) extends RandomGenerator {
+    private val source = new java.util.SplittableRandom(seed)
+    var gaussianCalls = 0
+
+    override def nextLong(): Long = source.nextLong()
+
+    override def nextGaussian(): Double = {
+      gaussianCalls += 1
+      1000.0
+    }
+  }
+
+  /* The default nextGaussian(mean, stddev) samples by itself; it does not
+   * dispatch to an overridden nextGaussian().
+   */
+  @Test def nextGaussianMeanStddevDoesNotCallNextGaussian(): Unit = {
+    val rng = new CountingNextGaussian(1L)
+
+    val result = rng.nextGaussian(0.0, 1.0)
+
+    assertEquals("overridden nextGaussian() calls", 0, rng.gaussianCalls)
+    assertTrue(s"sample out of range: $result", Math.abs(result) < 20.0)
+  }
 }
