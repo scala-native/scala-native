@@ -4,19 +4,9 @@ import java.nio.channels.spi.AsynchronousChannelProvider
 import java.util.Objects
 import java.util.concurrent.{ExecutorService, Executors, ThreadFactory}
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
-
-/* The system-wide default provider. Socket channels need the POSIX net core;
- * on Windows every method that would reach it throws first, in a link-time
- * branch of its own, so Windows never links the POSIX code.
- */
+/* The system-wide default provider. */
 private[channels] object DefaultAsynchronousChannelProvider
     extends AsynchronousChannelProvider {
-
-  private def unsupportedOnWindows() =
-    new UnsupportedOperationException(
-      "Asynchronous socket channels are not yet supported on Windows"
-    )
 
   def openAsynchronousChannelGroup(
       nThreads: Int,
@@ -25,7 +15,6 @@ private[channels] object DefaultAsynchronousChannelProvider
     if (nThreads <= 0)
       throw new IllegalArgumentException("'nThreads' must be > 0")
     Objects.requireNonNull(threadFactory, "threadFactory")
-    if (isWindows) throw unsupportedOnWindows()
     new AsynchronousChannelGroupImpl(
       this,
       Executors.newFixedThreadPool(nThreads, threadFactory),
@@ -39,7 +28,6 @@ private[channels] object DefaultAsynchronousChannelProvider
       initialSize: Int
   ): AsynchronousChannelGroup = {
     Objects.requireNonNull(executor, "executor")
-    if (isWindows) throw unsupportedOnWindows()
     new AsynchronousChannelGroupImpl(
       this,
       executor,
@@ -57,19 +45,13 @@ private[channels] object DefaultAsynchronousChannelProvider
   def openAsynchronousServerSocketChannel(
       group: AsynchronousChannelGroup
   ): AsynchronousServerSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else AsynchronousServerSocketChannelImpl.open(this, groupOf(group))
+    AsynchronousServerSocketChannelImpl.open(this, groupOf(group))
 
   def openAsynchronousSocketChannel(
       group: AsynchronousChannelGroup
   ): AsynchronousSocketChannel =
-    if (isWindows) throw unsupportedOnWindows()
-    else AsynchronousSocketChannelImpl.open(this, groupOf(group))
+    AsynchronousSocketChannelImpl.open(this, groupOf(group))
 
-  /* The group of a new socket channel. The callers test isWindows: the
-   * linker cannot see that a call to a method that always throws never
-   * returns, so the code after it would still be linked.
-   */
   private def groupOf(
       group: AsynchronousChannelGroup
   ): AsynchronousChannelGroupImpl =
