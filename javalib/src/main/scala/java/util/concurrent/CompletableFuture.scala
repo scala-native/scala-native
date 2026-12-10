@@ -993,6 +993,8 @@ object CompletableFuture {
 
     override def getNow(valueIfAbsent: T): T = throw new UnsupportedOperationException
 
+    override def resultNow(): T = throw new UnsupportedOperationException
+
     override def join(): T = throw new UnsupportedOperationException
 
     override def complete(value: T): Boolean = throw new UnsupportedOperationException
@@ -1931,6 +1933,22 @@ class CompletableFuture[T <: AnyRef] extends Future[T] with CompletionStage[T] {
     var r: AnyRef = null
     return if ({ r = result; r == null }) valueIfAbsent
     else reportJoin(r).asInstanceOf[T]
+  }
+
+  override def resultNow(): T = {
+    // Read the completion once, without reaching the blocking get path.
+    result match {
+      case null         => throw new IllegalStateException("Task has not completed")
+      case r: AltResult =>
+        r.ex match {
+          case null                     => null.asInstanceOf[T]
+          case _: CancellationException =>
+            throw new IllegalStateException("Task was cancelled")
+          case _ =>
+            throw new IllegalStateException("Task completed with exception")
+        }
+      case value => value.asInstanceOf[T]
+    }
   }
 
   def complete(value: T): Boolean = {

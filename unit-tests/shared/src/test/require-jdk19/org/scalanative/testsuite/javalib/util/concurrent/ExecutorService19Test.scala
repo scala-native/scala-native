@@ -180,6 +180,32 @@ class ExecutorService19Test extends JSR166Test {
     assertThrows(classOf[IllegalStateException], () => future.exceptionNow())
   }
 
+  @Test def testCompletableFutureResultNowDoesNotDispatchToGet(): Unit = {
+    val expected = new Object()
+    val future = new CompletableFuture[Object]() {
+      override def get(): Object = throw new AssertionError("get called")
+      override def isDone(): Boolean = throw new AssertionError("isDone called")
+    }
+    assertTrue(future.complete(expected))
+    val view: Future[Object] = future
+    assertSame(expected, view.resultNow())
+  }
+
+  @Test def testCompletedStageResultNowThroughFutureView(): Unit = {
+    val expected = new Object()
+    val stage = CompletableFuture.completedStage(expected)
+    // CompletionStage itself does not expose Future methods.
+    stage match {
+      case future: Future[_] =>
+        assertThrows(
+          classOf[UnsupportedOperationException],
+          () => future.resultNow()
+        )
+      case _ => ()
+    }
+    assertSame(expected, stage.toCompletableFuture().resultNow())
+  }
+
   // Close
   /** Test close with no tasks running.
    */
