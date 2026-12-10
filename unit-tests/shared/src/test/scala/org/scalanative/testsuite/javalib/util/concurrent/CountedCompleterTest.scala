@@ -514,7 +514,7 @@ class CountedCompleterTest extends JSR166Test {
   // to better test propagation etc
   abstract class CCF(
       val parent: CountedCompleter[Any],
-      @volatile var number: Int
+      var number: Int
   ) extends CheckedCC(parent, 1) {
     var rnumber: Int = _
 
