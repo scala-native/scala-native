@@ -12,7 +12,6 @@ import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
 /* I1 acceptance: virtual threads blocked reading pipes park on fd readiness,
@@ -21,7 +20,6 @@ import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 object PipeParkingTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse("no pipe channels on Windows yet", isWindows)
   }
 
   final val Bound = 60000L // ms
