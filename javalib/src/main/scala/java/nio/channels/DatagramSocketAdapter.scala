@@ -10,8 +10,8 @@ import scala.scalanative.nio.net.{Net, NetOptions}
 
 private[java] object DatagramSocketAdapters {
 
-  /** The system-default DatagramSocket delegate on POSIX: a socket of a private
-   *  channel, with java.net interrupt rules.
+  /** The system-default DatagramSocket delegate: a socket of a private channel,
+   *  with java.net interrupt rules.
    */
   def systemDefault(): DatagramSocket = {
     val ch = DatagramChannelImpl.open(
