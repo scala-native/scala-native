@@ -31,6 +31,8 @@ private[process] class WindowsProcessHandle(
     ProcessThreadsApi.TerminateProcess(handle, 1.toUInt)
 
   override protected def close(): Unit = {
+    if (LinktimeInfo.isMultithreadingEnabled)
+      WaitableHandle.release(handle.toLong)
     CloseHandle(handle)
     super.close()
   }
