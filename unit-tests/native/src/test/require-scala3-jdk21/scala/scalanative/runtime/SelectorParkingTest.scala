@@ -10,7 +10,6 @@ import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
 /* K9: a virtual thread blocked in Selector.select unmounts (parks on the
@@ -19,7 +18,6 @@ import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 object SelectorParkingTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse("no network channels on Windows yet", isWindows)
   }
 
   final val Bound = 60000L // ms
