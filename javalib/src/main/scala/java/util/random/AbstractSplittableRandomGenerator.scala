@@ -9,6 +9,9 @@ import java.{lang => jl}
 private[util] trait AbstractSplittableRandomGenerator
     extends RandomGenerator.SplittableGenerator {
 
+  override var nextExponentialRng: ExponentialZiggurat = _
+  override var nextGaussianRng: GaussianZiggurat = _
+
   private def splitsImpl(
       streamSize: scala.Long,
       source: RandomGenerator.SplittableGenerator,

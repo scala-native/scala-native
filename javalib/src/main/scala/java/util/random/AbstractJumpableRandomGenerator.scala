@@ -16,6 +16,9 @@ import java.{lang => jl}
 private trait AbstractJumpableRandomGenerator
     extends RandomGenerator.JumpableGenerator {
 
+  override var nextExponentialRng: ExponentialZiggurat = _
+  override var nextGaussianRng: GaussianZiggurat = _
+
   final val jumpableCharacteristics =
     Spliterator.IMMUTABLE //  0x400, decimal 1024
 
