@@ -3,8 +3,7 @@ package scala.scalanative.nio.net
 import java.net.{SocketOption, StandardSocketOptions => SSO}
 import java.util.{Collections, HashSet, Objects, Set => JSet}
 
-import scala.scalanative.libc.errno.errno
-import scala.scalanative.meta.LinktimeInfo.isLinux
+import scala.scalanative.meta.LinktimeInfo.{isLinux, isWindows}
 import scala.scalanative.posix.netinet.{in, tcp}
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.socketOps._
@@ -38,6 +37,7 @@ object NetOptions {
   private def options(opts: SocketOption[_]*): JSet[SocketOption[_]] = {
     val set = new HashSet[SocketOption[_]]()
     opts.foreach(set.add)
+    if (isWindows) set.remove(SSO.SO_REUSEPORT) // Winsock has none
     Collections.unmodifiableSet(set)
   }
 
@@ -61,7 +61,7 @@ object NetOptions {
       else {
         val (level, opt) = levelAndName(name)
         if (!Net.setIntOption(fd, level, opt, v))
-          throw Net.socketException(s"setsockopt($name)", errno)
+          throw Net.socketException(s"setsockopt($name)", Net.lastError())
       }
     }
   }
@@ -125,7 +125,7 @@ object NetOptions {
           l,
           sizeof[socket.linger].toUInt
         ) != 0)
-      throw Net.socketException("setsockopt(SO_LINGER)", errno)
+      throw Net.socketException("setsockopt(SO_LINGER)", Net.lastError())
   }
 
   private def linger(fd: Int): Int = {
@@ -133,7 +133,7 @@ object NetOptions {
     val len = stackalloc[socket.socklen_t]()
     !len = sizeof[socket.linger].toUInt
     if (socket.getsockopt(fd, socket.SOL_SOCKET, socket.SO_LINGER, l, len) != 0)
-      throw Net.socketException("getsockopt(SO_LINGER)", errno)
+      throw Net.socketException("getsockopt(SO_LINGER)", Net.lastError())
     if (l.l_onoff == 0) -1 else l.l_linger
   }
 
@@ -143,10 +143,10 @@ object NetOptions {
   private def setTos(fd: Int, ipv6: Boolean, tos: Int): Unit =
     if (!ipv6) {
       if (!Net.setIntOption(fd, in.IPPROTO_IP, in.IP_TOS, tos))
-        throw Net.socketException("setsockopt(IP_TOS)", errno)
+        throw Net.socketException("setsockopt(IP_TOS)", Net.lastError())
     } else {
       if (!Net.setIntOption(fd, in.IPPROTO_IPV6, IPv6.IPV6_TCLASS, tos))
-        throw Net.socketException("setsockopt(IPV6_TCLASS)", errno)
+        throw Net.socketException("setsockopt(IPV6_TCLASS)", Net.lastError())
       if (isLinux) Net.setIntOption(fd, in.IPPROTO_IP, in.IP_TOS, tos)
     }
 
