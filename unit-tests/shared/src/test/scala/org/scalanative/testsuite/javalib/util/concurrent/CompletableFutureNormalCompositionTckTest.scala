@@ -18,8 +18,10 @@ class CompletableFutureNormalCompositionTckTest
     extends JSR166Test
     with CompletableFutureOutcomeChecks {
   import CompletableFutureTest.{
-    CompletableFutureInc, ExecutionMode, SubtractFunction, inc, subtract
+    CompletableFutureInc, ExecutionMode, IncFunction, Noop, NoopConsumer,
+    SubtractFunction, inc, subtract
   }
+  import CompletableFutureTestFixtures.CheckedAction
   import JSR166Test._
 
   private def forEachExecutionMode(
@@ -47,6 +49,12 @@ class CompletableFutureNormalCompositionTckTest
       }
     }
   }
+
+  private def assertInvokedInSync(
+      mode: ExecutionMode,
+      callbacks: CheckedAction*
+  ): Unit =
+    if (mode eq ExecutionMode.SYNC) callbacks.foreach(_.assertinvoked())
 
   /** thenCombine result completes normally after normal completion of sources
    */
@@ -197,6 +205,124 @@ class CompletableFutureNormalCompositionTckTest
           checkCompletedNormally(g, inc(v1))
           checkCompletedNormally(f, v1)
           assertEquals(1, ran.get())
+        }
+      }
+    }
+  }
+
+  /** thenRun result completes normally after normal completion of source
+   */
+  // seq completion methods
+  @Test def testThenRun_normalCompletion(): Unit = {
+    forEachExecutionMode { (m, checkCaller) =>
+      for (v1 <- Array[Item](one, null)) {
+        val f = new CompletableFuture[Item]
+        val rs = new Array[Noop](6)
+        for (i <- 0 until rs.length) {
+          rs(i) = new Noop(m) {
+            override def run(): Unit = {
+              checkCaller()
+              super.run()
+            }
+          }
+        }
+        val h0 = m.thenRun(f, rs(0))
+        val h1 = m.runAfterBoth(f, f, rs(1))
+        val h2 = m.runAfterEither(f, f, rs(2))
+        checkIncomplete(h0)
+        checkIncomplete(h1)
+        checkIncomplete(h2)
+        assertTrue(f.complete(v1))
+        assertInvokedInSync(m, rs(0), rs(1), rs(2))
+        val h3 = m.thenRun(f, rs(3))
+        assertInvokedInSync(m, rs(3))
+        val h4 = m.runAfterBoth(f, f, rs(4))
+        assertInvokedInSync(m, rs(4))
+        val h5 = m.runAfterEither(f, f, rs(5))
+        assertInvokedInSync(m, rs(5))
+        checkCompletedNormally(h0, null)
+        checkCompletedNormally(h1, null)
+        checkCompletedNormally(h2, null)
+        checkCompletedNormally(h3, null)
+        checkCompletedNormally(h4, null)
+        checkCompletedNormally(h5, null)
+        checkCompletedNormally(f, v1)
+        for (r <- rs) {
+          r.assertinvoked()
+        }
+      }
+    }
+  }
+
+  /** thenApply result completes normally after normal completion of source
+   */
+  @Test def testThenApply_normalCompletion(): Unit = {
+    forEachExecutionMode { (m, checkCaller) =>
+      for (v1 <- Array[Item](one, null)) {
+        val f = new CompletableFuture[Item]
+        val rs = new Array[IncFunction](4)
+        for (i <- 0 until rs.length) {
+          rs(i) = new IncFunction(m) {
+            override def apply(x: Item): Item = {
+              checkCaller()
+              super.apply(x)
+            }
+          }
+        }
+        val h0 = m.thenApply(f, rs(0))
+        val h1 = m.applyToEither(f, f, rs(1))
+        checkIncomplete(h0)
+        checkIncomplete(h1)
+        assertTrue(f.complete(v1))
+        assertInvokedInSync(m, rs(0), rs(1))
+        val h2 = m.thenApply(f, rs(2))
+        assertInvokedInSync(m, rs(2))
+        val h3 = m.applyToEither(f, f, rs(3))
+        assertInvokedInSync(m, rs(3))
+        checkCompletedNormally(h0, inc(v1))
+        checkCompletedNormally(h1, inc(v1))
+        checkCompletedNormally(h2, inc(v1))
+        checkCompletedNormally(h3, inc(v1))
+        checkCompletedNormally(f, v1)
+        for (r <- rs) {
+          r.assertValue(inc(v1))
+        }
+      }
+    }
+  }
+
+  /** thenAccept result completes normally after normal completion of source
+   */
+  @Test def testThenAccept_normalCompletion(): Unit = {
+    forEachExecutionMode { (m, checkCaller) =>
+      for (v1 <- Array[Item](one, null)) {
+        val f = new CompletableFuture[Item]
+        val rs = new Array[NoopConsumer](4)
+        for (i <- 0 until rs.length) {
+          rs(i) = new NoopConsumer(m) {
+            override def accept(x: Item): Unit = {
+              checkCaller()
+              super.accept(x)
+            }
+          }
+        }
+        val h0 = m.thenAccept(f, rs(0))
+        val h1 = m.acceptEither(f, f, rs(1))
+        checkIncomplete(h0)
+        checkIncomplete(h1)
+        assertTrue(f.complete(v1))
+        assertInvokedInSync(m, rs(0), rs(1))
+        val h2 = m.thenAccept(f, rs(2))
+        assertInvokedInSync(m, rs(2))
+        val h3 = m.acceptEither(f, f, rs(3))
+        assertInvokedInSync(m, rs(3))
+        checkCompletedNormally(h0, null)
+        checkCompletedNormally(h1, null)
+        checkCompletedNormally(h2, null)
+        checkCompletedNormally(h3, null)
+        checkCompletedNormally(f, v1)
+        for (r <- rs) {
+          r.assertValue(v1)
         }
       }
     }
