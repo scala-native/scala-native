@@ -2,35 +2,40 @@ name: Publish
 on:
   push:
     tags:
-    - 'v0.4.*'
+      - 'v0.4.*'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   check-compiles:
     name: Test compilation of all modules
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     if: github.repository == 'scala-native/scala-native'
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
         with:
-          scala-version: "2.13" #Unused, any version can be placed here
-          java-version: 8
+          scala-version: "3"
+          java-version: 17
+          native-toolchain: false
 
       - name: Compile everything
-        run: sbt "-v" "-J-Xmx7G" "++3.1.3; Test/compile; ++2.13.12; Test/compile; ++2.12.18; Test/compile"
+        run: sbt "-v" "-J-Xmx7G" "++3.1.3; Test/compile; ++2.13.17; Test/compile; ++2.12.20; Test/compile"
 
   publish:
     name: Publish
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     needs: [check-compiles]
     if: github.repository == 'scala-native/scala-native'
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
         with:
-          scala-version: "2.13.12" #Unused, any version can be placed here
-          java-version: 8
+          scala-version: "3"
+          java-version: 17
+          native-toolchain: false
 
       - name: Setup PGP Key
         run: |
@@ -40,7 +45,7 @@ jobs:
 
       - name: Publish release
         env:
-          MAVEN_USER: "${{ secrets.SONATYPE_USER }}"
-          MAVEN_PASSWORD: "${{ secrets.SONATYPE_PASSWORD }}"
+          SONATYPE_USER: "${{ secrets.SONATYPE_USER }}"
+          SONATYPE_PASSWORD: "${{ secrets.SONATYPE_PASSWORD }}"
           PGP_PASSPHRASE: "${{ secrets.PGP_PASSWORD }}"
-        run: sbt "-v" "-no-colors" "-J-Xmx5G" "clean; ++3.1.3; publishRelease"
+        run: sbt "-v" "-no-colors" "-J-Xmx7G" "-J-XX:+UseG1GC" "clean; ++3.1.3; publishRelease"

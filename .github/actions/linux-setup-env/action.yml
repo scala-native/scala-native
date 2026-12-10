@@ -1,21 +1,30 @@
 name: "Unix tests env setup"
-description: "Used to setup Unix tests environemt"
+description: "Used to setup Unix tests environment"
 inputs:
   scala-version:
     description: "Scala version used in the tests"
     required: true
   java-version:
     description: "Java version to use in tests"
-    default: "8"
+    default: "17"
   llvm-version:
     description: "LLVM toolchain version"
+    default: ""
+  native-toolchain:
+    description: "Install LLVM and native libraries, not needed only to compile or publish"
+    default: "true"
 runs:
   using: "composite"
   steps:
-    - uses: actions/setup-java@v3
+    - uses: coursier/cache-action@v8
+    - uses: coursier/setup-action@v3
+      # Installs sbt from the mirror, repo1 rate-limits parallel jobs
+      env:
+        COURSIER_REPOSITORIES: "https://maven-central.storage-download.googleapis.com/maven2"
       with:
-        distribution: "zulu"
-        java-version: ${{inputs.java-version}}
+        jvm: ${{ inputs.java-version }}
+        apps: sbt
+
     - name: Calculate binary version
       shell: bash
       run: |
@@ -24,30 +33,22 @@ runs:
           binaryVersion=${version%.*}
           echo "binary-version=${binaryVersion}" >> $GITHUB_ENV
           echo "project-version=${binaryVersion/./_}" >> $GITHUB_ENV
-        else 
+        else
           echo "binary-version=3" >> $GITHUB_ENV
           echo "project-version=3" >> $GITHUB_ENV
         fi
 
     - name: Install dependencies
+      if: ${{ inputs.native-toolchain == 'true' }}
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install libgc-dev
+        sudo apt-get install -y libgc-dev
 
     - name: Install explicit LLVM toolchain
       shell: bash
-      if: ${{ inputs.llvm-version != '' }}
+      if: ${{ inputs.native-toolchain == 'true' && inputs.llvm-version != '' }}
       run: |
         wget https://apt.llvm.org/llvm.sh
         chmod +x llvm.sh
         yes "" | sudo ./llvm.sh ${{ inputs.llvm-version }}
-        
-    # Loads cache with dependencies created in test-tools job
-    - name: Cache dependencies
-      uses: actions/cache@v3
-      with:
-        path: |
-          ~/.cache/coursier
-          ~/.sbt/boot
-        key: ${{ runner.os }}-deps-${{ env.binary-version }}-${{ hashFiles('**/*.sbt') }}-${{ hashFiles('**/build.properties') }}
