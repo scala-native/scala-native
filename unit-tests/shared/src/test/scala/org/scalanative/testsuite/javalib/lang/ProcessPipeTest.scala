@@ -9,6 +9,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{After, BeforeClass, Test}
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform._
 
 import scala.scalanative.junit.utils.AssumesHelper._
@@ -28,21 +29,19 @@ object ProcessPipeTest {
   final val Bound = 30000L // ms
   final val SettleMillis = 300L
 
-  /** Runs `body` on a new platform thread; the outcome is either its result or
-   *  the exception it threw.
+  /** Runs `body` on a thread from `start` (a platform daemon by default); the
+   *  outcome is either its result or the exception it threw.
    */
-  final class Blocked(name: String)(body: => Any) {
+  class Blocked(name: String, start: Runnable => Thread = daemon)(
+      body: => Any
+  ) {
     private val outcome = new AtomicReference[Either[Throwable, Any]]()
-    val thread = new Thread(
-      () =>
-        outcome.set(
-          try Right(body)
-          catch { case t: Throwable => Left(t) }
-        ),
-      name
+    val thread: Thread = start(() =>
+      outcome.set(
+        try Right(body)
+        catch { case t: Throwable => Left(t) }
+      )
     )
-    thread.setDaemon(true)
-    thread.start()
 
     def isDone: Boolean = outcome.get() != null
 
@@ -52,6 +51,13 @@ object ProcessPipeTest {
       assertNotNull(s"$name still blocked after $Bound ms", r)
       r
     }
+  }
+
+  def daemon(r: Runnable): Thread = {
+    val t = new Thread(r)
+    t.setDaemon(true)
+    t.start()
+    t
   }
 
   def sh(script: String): ProcessBuilder =
@@ -213,12 +219,4 @@ class ProcessPipeTest {
       p.getInputStream().read(new Array[Byte](4), 2, 3)
     )
   }
-
-  private def assertThrows(cls: Class[_ <: Throwable], body: => Any): Unit =
-    try {
-      body
-      fail(s"expected ${cls.getName}")
-    } catch {
-      case t: Throwable if cls.isInstance(t) => ()
-    }
 }

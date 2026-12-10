@@ -51,11 +51,26 @@ private[process] abstract class GenericProcess(val handle: GenericProcessHandle)
   override final def supportsNormalTermination(): Boolean =
     handle.supportsNormalTermination()
 
-  override final def destroy(): Unit = handle.destroy()
+  override final def destroy(): Unit = {
+    handle.destroy()
+    closeStreams()
+  }
   override final def destroyForcibly(): Process = {
     handle.destroyForcibly()
+    closeStreams()
     this
   }
+
+  /* Destroying a process closes the parent's ends of its pipes, which also
+   * releases threads blocked on them, even when a grandchild still holds the
+   * child's ends. Windows keeps its earlier behaviour.
+   */
+  private def closeStreams(): Unit =
+    if (!LinktimeInfo.isWindows) {
+      outputStream.close()
+      inputStream.close()
+      errorStream.close()
+    }
 
   override final def waitFor(): Int = {
     handle.waitFor()
