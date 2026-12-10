@@ -47,10 +47,22 @@ extern word_t *scalanative_GC_barrier_heap_start;
 extern size_t scalanative_GC_barrier_heap_size;
 extern ObjectMeta *scalanative_GC_barrier_bytemap;
 
+#ifdef SCALANATIVE_GC_STICKY
+typedef struct {
+    word_t start;
+    size_t size;
+} RememberedCopyRange;
+#endif
+
 typedef struct {
     word_t **items;
     size_t size;
     size_t capacity;
+#ifdef SCALANATIVE_GC_STICKY
+    // Two recently marked array ranges, valid until the set is cleared at a
+    // collection. Keeps alternating copies into two ranges on the fast path.
+    RememberedCopyRange copyRanges[2];
+#endif
 } RememberedSet;
 
 // The slow paths keep the caller's registers.
@@ -69,20 +81,63 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_slot(word_t *slot);
 WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
                                                                word_t *slot);
 
+// Remembers the destination range and copies it without a safepoint in between.
+void *scalanative_GC_copy_object_array(void *dest, const void *src, size_t size,
+                                       word_t *object);
+
 #ifdef SCALANATIVE_GC_STICKY
 // Sticky Immix remembers stores into a large object array by card: it keeps
 // the array unlogged, so that every store into it takes the slow path, which
 // marks the card of the written slot dirty, and remembers the array, tagged,
 // once per collection. A minor collection then scans only its dirty cards.
+// A copy covering every card sets om_old_logged while retaining the tagged
+// entry, which makes the collector scan the whole array once.
 #define WRITE_BARRIER_CARD_SHIFT 9
 #define WRITE_BARRIER_CARD_ARRAY_MIN_LENGTH 2048
 #define WRITE_BARRIER_CARD_DIRTY 1
 // Set on the card of the array's header while the array is remembered.
 #define WRITE_BARRIER_CARD_QUEUED 2
+// A dirty non-header card has either no tag (scan the whole card), an
+// inline slot tag, or the extended tag (read its side mask). Bit 1 marks
+// the extended tag on data cards and a queued array on its header card.
+// The extended tag still sets slot bits so bulk copies broaden it.
+#define WRITE_BARRIER_CARD_SLOT_SHIFT 2
+#define WRITE_BARRIER_CARD_SLOT_MASK                                           \
+    (UINT8_MAX & ~((1 << WRITE_BARRIER_CARD_SLOT_SHIFT) - 1))
+#define WRITE_BARRIER_CARD_EXTENDED                                            \
+    (WRITE_BARRIER_CARD_QUEUED | WRITE_BARRIER_CARD_SLOT_MASK)
+#define WRITE_BARRIER_CARD_TRACE_MASK                                          \
+    (WRITE_BARRIER_CARD_DIRTY | WRITE_BARRIER_CARD_SLOT_MASK)
 // Low bit of a remembered set entry that is such an array.
 #define WRITE_BARRIER_CARDED_TAG ((word_t)1)
 
 extern uint8_t *WriteBarrier_cards;
+// A 64-bit mask has one bit per reference. A 32-bit mask uses one bit
+// per 16-byte span, so its storage and atomic updates stay word-sized.
+typedef uintptr_t WriteBarrier_slotmask;
+#define WRITE_BARRIER_SLOT_MASK_SHIFT (sizeof(word_t) == 8 ? 3 : 4)
+extern WriteBarrier_slotmask *WriteBarrier_slotMasks;
+// Track touched 4 KiB side-table ranges until the next full collection.
+// A write to a side mask must flag its page before publication.
+#define WRITE_BARRIER_MASKS_PER_PAGE (4096 / sizeof(WriteBarrier_slotmask))
+extern uint8_t *WriteBarrier_usedSlotMaskPages;
+void WriteBarrier_ClearSlotMasks(size_t first, size_t limit);
+
+// A byte per heap block to avoid reading long clean spans of the fine
+// table for huge arrays. These arrays always start at block boundaries,
+// and no two of them share a block, including their last partial block.
+#define WRITE_BARRIER_CARDS_PER_GROUP                                          \
+    (BLOCK_TOTAL_SIZE >> WRITE_BARRIER_CARD_SHIFT)
+#define WRITE_BARRIER_GROUP_THRESHOLD_BYTES ((size_t)4 * 1024 * 1024)
+extern uint8_t *WriteBarrier_dirtyCardGroups;
+
+static inline bool WriteBarrier_UsesCardGroups(size_t length) {
+    return length >= WRITE_BARRIER_GROUP_THRESHOLD_BYTES / sizeof(word_t);
+}
+
+static inline size_t WriteBarrier_CardGroupIndex(size_t card) {
+    return card / WRITE_BARRIER_CARDS_PER_GROUP;
+}
 
 static inline size_t WriteBarrier_CardIndex(void *address) {
     return ((word_t)address - (word_t)scalanative_GC_barrier_heap_start) >>
@@ -92,6 +147,17 @@ static inline size_t WriteBarrier_CardIndex(void *address) {
 static inline word_t *WriteBarrier_CardStart(size_t card) {
     return (word_t *)((ubyte_t *)scalanative_GC_barrier_heap_start +
                       (card << WRITE_BARRIER_CARD_SHIFT));
+}
+
+static inline uint8_t WriteBarrier_EncodeCardSlot(const void *slot) {
+    const size_t byte =
+        ((word_t)slot - (word_t)scalanative_GC_barrier_heap_start) &
+        (((size_t)1 << WRITE_BARRIER_CARD_SHIFT) - 1);
+    const size_t index = byte / sizeof(word_t);
+    if (byte % sizeof(word_t) ||
+        index >= (UINT8_MAX >> WRITE_BARRIER_CARD_SLOT_SHIFT))
+        return 0;
+    return (uint8_t)((index + 1) << WRITE_BARRIER_CARD_SLOT_SHIFT);
 }
 
 // Forgets all dirty cards of the heap's first `heapBytes` bytes.
