@@ -3,7 +3,6 @@ package org.scalanative.testsuite.javalib.lang
 import java.io._
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent._
-import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -24,29 +23,17 @@ object ProcessVirtualThreadTest {
     assumeFalse("POSIX pipes only", isWindows)
   }
 
-  final val Bound = 30000L // ms
+  import ProcessPipeTest.{Blocked, Bound}
+
   final val SettleMillis = 300L
 
-  final class VBlocked(body: => Any) {
-    private val outcome = new AtomicReference[Either[Throwable, Any]]()
-    val thread: Thread = Thread.ofVirtual().start { () =>
-      outcome.set(
-        try Right(body)
-        catch { case t: Throwable => Left(t) }
-      )
-    }
-    def isDone: Boolean = outcome.get() != null
-    def await(): Either[Throwable, Any] = {
-      thread.join(Bound)
-      val r = outcome.get()
-      assertNotNull(s"virtual thread still blocked after $Bound ms", r)
-      r
-    }
-  }
+  final class VBlocked(body: => Any)
+      extends Blocked("virtual thread", r => Thread.ofVirtual().start(r))(body)
 }
 
 class ProcessVirtualThreadTest {
   import ProcessVirtualThreadTest._
+  import ProcessPipeTest.Bound
 
   private var procs: List[Process] = Nil
 
