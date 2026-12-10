@@ -335,12 +335,12 @@ class ZipEntryTest {
     assertThrows(classOf[IllegalArgumentException], ze.setSize(-25))
 
     if (!Platform.executingInJVM) {
-      // Cannot determine whether ZIP64 support is supported on Windows
       // From Java API: throws IllegalArgumentException if:
       // * the specified size is less than 0
       // * is greater than 0xFFFFFFFF when ZIP64 format is not supported
       // * or is less than 0 when ZIP64 is supported
-      // ScalaNative supports ZIP64
+      // Scala Native cannot write ZIP64 archives, so it rejects larger sizes.
+      // The JDK supports ZIP64 and accepts them.
       ze.setSize(4294967295L)
 
       assertThrows(

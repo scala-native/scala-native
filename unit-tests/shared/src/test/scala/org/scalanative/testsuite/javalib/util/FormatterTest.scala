@@ -1052,11 +1052,10 @@ class FormatterTest {
      * > After rounding for the precision, the formatting of the resulting
      * > magnitude m depends on its value.
      *
-     * but on the JVM this is affected by
+     * Older JDKs were affected by
      * https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262744
      */
-    if (!executingInJVM)
-      assertF("0.000100000", "%g", new BigDecimal("0.00009999999999999999995"))
+    assertF("0.000100000", "%g", new BigDecimal("0.00009999999999999999995"))
 
     // Limit between fixed and scientific again (default precision)
     assertF("999999", "%g", new BigDecimal("999.999432168754e+3"))
@@ -1079,15 +1078,14 @@ class FormatterTest {
      * > After rounding for the precision, the formatting of the resulting
      * > magnitude m depends on its value.
      *
-     * but on the JVM this is affected by
+     * Older JDKs were affected by
      * https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262744
      */
-    if (!executingInJVM)
-      assertF(
-        "1.00000000e+09",
-        "%.9g",
-        new BigDecimal("999999.999999432168754e+3")
-      )
+    assertF(
+      "1.00000000e+09",
+      "%.9g",
+      new BigDecimal("999999.999999432168754e+3")
+    )
   }
 
   @Test def formatF(): Unit = {
@@ -1537,8 +1535,8 @@ class FormatterTest {
   }
 
   @Test def formatA(): Unit = {
+    // Older JDKs zero-padded %a wrongly:
     // https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262351
-    val hasZeroPadBug = executingInJVM
 
     // Double values
 
@@ -1547,10 +1545,8 @@ class FormatterTest {
     assertF("0x0.0p0", "%5a", 0.0)
     assertF(" 0x0.0p0    ", "%- 12.0a", 0.0)
     assertF("0x000000.0p0", "%012.0a", 0.0)
-    if (!hasZeroPadBug) {
-      assertF(" 0x00000.0p0", "% 012.0a", 0.0)
-      assertF("+0x00000.0p0", "%+012.0a", 0.0)
-    }
+    assertF(" 0x00000.0p0", "% 012.0a", 0.0)
+    assertF("+0x00000.0p0", "%+012.0a", 0.0)
     assertF("+0X0.000000P0", "%#+01.6A", 0.0)
     assertF("+0x0.0000p0", "%-+8.4a", 0.0)
 
@@ -1558,11 +1554,9 @@ class FormatterTest {
     assertF("-0X0.000P0", "%#.3A", -0.0)
     assertF("-0x0.0p0", "%5a", -0.0)
     assertF("-0x0.0p0    ", "%- 12.0a", -0.0)
-    if (!hasZeroPadBug) {
-      assertF("-0x00000.0p0", "%012.0a", -0.0)
-      assertF("-0x00000.0p0", "% 012.0a", -0.0)
-      assertF("-0x00000.0p0", "%+012.0a", -0.0)
-    }
+    assertF("-0x00000.0p0", "%012.0a", -0.0)
+    assertF("-0x00000.0p0", "% 012.0a", -0.0)
+    assertF("-0x00000.0p0", "%+012.0a", -0.0)
     assertF("-0X0.000000P0", "%#+01.6A", -0.0)
     assertF("-0x0.0000p0", "%-+8.4a", -0.0)
 
@@ -1596,11 +1590,9 @@ class FormatterTest {
     assertF("-0x1.0p1", "%5a", -2.0)
     assertF("-0x1.0p1    ", "%- 12.0a", -2.0)
     assertF(" 0x1.0p1    ", "%- 12.0a", 2.0)
-    if (!hasZeroPadBug) {
-      assertF("-0x00001.0p1", "%012.0a", -2.0)
-      assertF(" 0x00001.0p1", "% 012.0a", 2.0)
-      assertF("+0x00001.0p1", "%+012.0a", 2.0)
-    }
+    assertF("-0x00001.0p1", "%012.0a", -2.0)
+    assertF(" 0x00001.0p1", "% 012.0a", 2.0)
+    assertF("+0x00001.0p1", "%+012.0a", 2.0)
     assertF("0x000001.0p1", "%012.0a", 2.0)
     assertF("-0x1.000000p1", "%#+01.6a", -2.0)
     assertF("-0x1.0000p1", "%-+8.4a", -2.0)
@@ -1611,11 +1603,9 @@ class FormatterTest {
     assertF("-0x1.26580b480ca46p30", "%5a", -1234567890.012345678)
     assertF("-0x1.2p30   ", "%- 12.0a", -1234567890.012345678)
     assertF(" 0x1.2p30   ", "%- 12.0a", 1234567890.012345678)
-    if (!hasZeroPadBug) {
-      assertF("-0x0001.2p30", "%012.0a", -1234567890.012345678)
-      assertF(" 0x0001.2p30", "% 012.0a", 1234567890.012345678)
-      assertF("+0x0001.2p30", "%+012.0a", 1234567890.012345678)
-    }
+    assertF("-0x0001.2p30", "%012.0a", -1234567890.012345678)
+    assertF(" 0x0001.2p30", "% 012.0a", 1234567890.012345678)
+    assertF("+0x0001.2p30", "%+012.0a", 1234567890.012345678)
     assertF("0x00001.2p30", "%012.0a", 1234567890.012345678)
     assertF("-0x1.26580bp30", "%#+01.6a", -1234567890.012345678)
     assertF("-0x1.2658p30", "%-+8.4a", -1234567890.012345678)
@@ -1668,10 +1658,8 @@ class FormatterTest {
     assertF("0x0.0p0", "%5a", 0.0f)
     assertF(" 0x0.0p0    ", "%- 12.0a", 0.0f)
     assertF("0x000000.0p0", "%012.0a", 0.0f)
-    if (!hasZeroPadBug) {
-      assertF(" 0x00000.0p0", "% 012.0a", 0.0f)
-      assertF("+0x00000.0p0", "%+012.0a", 0.0f)
-    }
+    assertF(" 0x00000.0p0", "% 012.0a", 0.0f)
+    assertF("+0x00000.0p0", "%+012.0a", 0.0f)
     assertF("+0X0.000000P0", "%#+01.6A", 0.0f)
     assertF("+0x0.0000p0", "%-+8.4a", 0.0f)
 
@@ -1679,11 +1667,9 @@ class FormatterTest {
     assertF("-0X0.000P0", "%#.3A", -0.0f)
     assertF("-0x0.0p0", "%5a", -0.0f)
     assertF("-0x0.0p0    ", "%- 12.0a", -0.0f)
-    if (!hasZeroPadBug) {
-      assertF("-0x00000.0p0", "%012.0a", -0.0f)
-      assertF("-0x00000.0p0", "% 012.0a", -0.0f)
-      assertF("-0x00000.0p0", "%+012.0a", -0.0f)
-    }
+    assertF("-0x00000.0p0", "%012.0a", -0.0f)
+    assertF("-0x00000.0p0", "% 012.0a", -0.0f)
+    assertF("-0x00000.0p0", "%+012.0a", -0.0f)
     assertF("-0X0.000000P0", "%#+01.6A", -0.0f)
     assertF("-0x0.0000p0", "%-+8.4a", -0.0f)
 
@@ -1717,11 +1703,9 @@ class FormatterTest {
     assertF("-0x1.0p1", "%5a", -2.0f)
     assertF("-0x1.0p1    ", "%- 12.0a", -2.0f)
     assertF(" 0x1.0p1    ", "%- 12.0a", 2.0f)
-    if (!hasZeroPadBug) {
-      assertF("-0x00001.0p1", "%012.0a", -2.0f)
-      assertF(" 0x00001.0p1", "% 012.0a", 2.0f)
-      assertF("+0x00001.0p1", "%+012.0a", 2.0f)
-    }
+    assertF("-0x00001.0p1", "%012.0a", -2.0f)
+    assertF(" 0x00001.0p1", "% 012.0a", 2.0f)
+    assertF("+0x00001.0p1", "%+012.0a", 2.0f)
     assertF("0x000001.0p1", "%012.0a", 2.0f)
     assertF("-0x1.000p1", "%#+01.3a", -2.0f)
     assertF("-0x1.0000p1", "%-+8.4a", -2.0f)
@@ -1732,11 +1716,9 @@ class FormatterTest {
     assertF("-0x1.e24074p16", "%5a", -123456.45f)
     assertF("-0x1.ep16   ", "%- 12.0a", -123456.45f)
     assertF(" 0x1.ep16   ", "%- 12.0a", 123456.45f)
-    if (!hasZeroPadBug) {
-      assertF("-0x0001.ep16", "%012.0a", -123456.45f)
-      assertF(" 0x0001.ep16", "% 012.0a", 123456.45f)
-      assertF("+0x0001.ep16", "%+012.0a", 123456.45f)
-    }
+    assertF("-0x0001.ep16", "%012.0a", -123456.45f)
+    assertF(" 0x0001.ep16", "% 012.0a", 123456.45f)
+    assertF("+0x0001.ep16", "%+012.0a", 123456.45f)
     assertF("0x00001.ep16", "%012.0a", 123456.45f)
     assertF("-0x1.e24p16", "%#+01.3a", -123456.45f)
     assertF("-0x1.e240p16", "%-+8.4a", -123456.45f)
@@ -1784,10 +1766,8 @@ class FormatterTest {
     /* https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8204229
      * 'width' is ignored before JDK 11.
      */
-    if (!executingInJVM) {
-      assertF("    %", "%5%")
-      assertF("%    ", "%-5%")
-    }
+    assertF("    %", "%5%")
+    assertF("%    ", "%-5%")
 
     expectIllegalFormatFlags("%0,+< (#%", "#+ 0,(<", null)
     expectIllegalFormatPrecision('%', null)
