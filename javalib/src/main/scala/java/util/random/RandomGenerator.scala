@@ -844,7 +844,13 @@ trait RandomGenerator {
    * use 'this' as the uniform rng, there is no hit to correctness.
    */
 
-  var nextExponentialRng: ExponentialZiggurat = null
+  // JDK-interface implementations need not carry Scala trait state.
+  // Built-in generators provide their own cached fields.
+  def nextExponentialRng: ExponentialZiggurat = null
+  def nextExponentialRng_=(_sampler: ExponentialZiggurat): Unit = ()
+
+  // Keep the existing Native trait initialization for cached implementations.
+  nextExponentialRng = null
 
   /* Java 17 through 26 and counting state the "implementation uses
    * McFarland's fast modified ziggurat algorithm".
@@ -854,23 +860,30 @@ trait RandomGenerator {
    * returning 0.0" because it uses less expensive operations.
    */
   def nextExponential(): scala.Double = {
-    if (nextExponentialRng == null)
-      nextExponentialRng = ExponentialZiggurat.of(this, 1.0)
-
-    nextExponentialRng.sample()
+    var sampler = nextExponentialRng
+    if (sampler == null) {
+      sampler = ExponentialZiggurat.of(this, 1.0)
+      nextExponentialRng = sampler
+    }
+    sampler.sample()
   }
 
   // See thread-safety note above declaration of nextExponentialRng.
-  var nextGaussianRng: GaussianZiggurat = null
+  def nextGaussianRng: GaussianZiggurat = null
+  def nextGaussianRng_=(_sampler: GaussianZiggurat): Unit = ()
+
+  nextGaussianRng = null
 
   /* Java 17 through 26 and counting state the "implementation uses
    * McFarland's fast modified ziggurat algorithm".
    */
   def nextGaussian(): scala.Double = {
-    if (nextGaussianRng == null)
-      nextGaussianRng = GaussianZiggurat.of(this)
-
-    nextGaussianRng.sample()
+    var sampler = nextGaussianRng
+    if (sampler == null) {
+      sampler = GaussianZiggurat.of(this)
+      nextGaussianRng = sampler
+    }
+    sampler.sample()
   }
 
   def nextGaussian(mean: scala.Double, stddev: scala.Double): scala.Double =
@@ -878,6 +891,8 @@ trait RandomGenerator {
 }
 
 object RandomGenerator {
+  private[util] type ExponentialSampler = ExponentialZiggurat
+  private[util] type GaussianSampler = GaussianZiggurat
 
   trait ArbitrarilyJumpableGenerator extends LeapableGenerator {
 
