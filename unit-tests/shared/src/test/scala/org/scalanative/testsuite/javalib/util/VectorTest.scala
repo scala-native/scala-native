@@ -17,7 +17,8 @@
 package org.scalanative.testsuite.javalib.util
 
 import java.util.{
-  Arrays, Collection, HashSet, LinkedList, List, NoSuchElementException, Vector
+  Arrays, Collection, HashSet, LinkedList, List, NoSuchElementException,
+  RandomAccess, Vector
 }
 
 import org.junit.Assert._
@@ -28,6 +29,7 @@ import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test.{
   SIZE, fortytwo, itemFor, minusOne, mustAdd, mustEqual
 }
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -368,6 +370,9 @@ class VectorTest {
    *    java.Vector#containsAll(java.Collection)
    */
   @Test def test_containsAllLjava_util_Collection(): Unit = {
+    // JSR-166 VectorTest.java (CVS r1.13), testContainsAll.
+    assertTrue(tVector.containsAll(java.util.Collections.emptyList[AnyRef]()))
+
     // Test for method boolean
     // java.Vector.containsAll(java.Collection)
     var s = new HashSet[AnyRef]
@@ -1243,6 +1248,24 @@ class VectorTest {
     }
   }
 
+  @Test def setSizePreservesThePrefixWhenGrowing(): Unit = {
+    val v = new Vector[AnyRef](1, 4)
+    val keep = new AnyRef
+    v.add(keep)
+    v.setSize(3)
+    assertEquals(5, v.capacity)
+    assertSame(keep, v.get(0))
+    assertNull(v.get(1))
+    assertNull(v.get(2))
+
+    v.set(2, new AnyRef)
+    v.setSize(1)
+    v.setSize(1)
+    v.setSize(3)
+    assertSame(keep, v.get(0))
+    assertNull(v.get(2))
+  }
+
   /** @tests
    *    java.Vector#setSize(int)
    */
@@ -1564,6 +1587,56 @@ class VectorTest {
   }
 
   /** @tests
+   *    java.Vector#subList(int, int)
+   */
+  @Test def test_subListII(): Unit = {
+    val subList = tVector.subList(10, 25)
+    val nested = subList.subList(2, 5)
+
+    def checkView(view: List[AnyRef], from: Int, to: Int): Unit = {
+      assertTrue(
+        "sublist should preserve random access",
+        view.isInstanceOf[RandomAccess]
+      )
+      assertEquals(to - from, view.size())
+      for (index <- from until to)
+        assertEquals(s"Test $index", view.get(index - from))
+    }
+
+    checkView(subList, 10, 25)
+    checkView(nested, 12, 15)
+    val replacement = new Object()
+    assertEquals("Test 12", nested.set(0, replacement))
+    assertSame(replacement, tVector.get(12))
+    assertSame(replacement, subList.get(2))
+  }
+
+  @Test def testSubListForEachHoldsVectorMonitor(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val subList = tVector.subList(10, 25)
+    val nested = subList.subList(2, 5)
+
+    def checkTraversal(view: List[AnyRef], from: Int, to: Int): Unit = {
+      assertFalse(Thread.holdsLock(tVector))
+      var index = from
+      // The traversal should hold the root monitor, not just lock each get.
+      view.forEach { value =>
+        assertTrue(
+          "traversal should hold the Vector monitor",
+          Thread.holdsLock(tVector)
+        )
+        assertEquals(s"Test $index", value)
+        index += 1
+      }
+      assertEquals(to, index)
+      assertFalse(Thread.holdsLock(tVector))
+    }
+
+    checkTraversal(subList, 10, 25)
+    checkTraversal(nested, 12, 15)
+  }
+
+  /** @tests
    *    java.Vector#toArray()
    */
   @Test def test_toArray(): Unit = {
@@ -1590,6 +1663,26 @@ class VectorTest {
     for (i <- 0 until tVector.size) {
       assertTrue("Returned incorrect array", tVector.elementAt(i) eq o(i))
     }
+  }
+
+  // JSR-166 VectorTest.java (CVS r1.13), testToArray_ArrayStoreException.
+  @Test def testToArray_ArrayStoreException(): Unit = {
+    Assume.assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
+    val list: List[Item] = new Vector[Item]()
+    // Items are not auto-converted to Longs.
+    list.add(itemFor(86))
+    list.add(itemFor(99))
+    assertThrows(
+      classOf[ArrayStoreException],
+      list.toArray(new Array[java.lang.Long](0))
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      list.toArray(new Array[java.lang.Long](5))
+    )
   }
 
   @SerialVersionUID(1L)

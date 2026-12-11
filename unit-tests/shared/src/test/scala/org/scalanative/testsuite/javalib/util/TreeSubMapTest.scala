@@ -7,7 +7,7 @@
 // Ported from JSR-166 TreeSubMapTest.java, CVS revision 1.26.
 package org.scalanative.testsuite.javalib.util
 
-import java.util.{NavigableMap, TreeMap}
+import java.util.{ArrayList, Arrays, NavigableMap, TreeMap}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -38,22 +38,18 @@ class TreeSubMapTest {
   }
 
   @Test def testHeadMapContents(): Unit = {
-    val map = ascendingBacking().subMap(item(1), true, item(7), false)
-    val sm = map.headMap(item(4))
-    assertTrue(sm.containsKey(item(1)))
-    assertTrue(sm.containsKey(item(2)))
-    assertTrue(sm.containsKey(item(3)))
-    assertFalse(sm.containsKey(item(4)))
-    assertFalse(sm.containsKey(item(5)))
-    val i = sm.keySet().iterator()
-    assertEquals(item(1), i.next())
-    assertEquals(item(2), i.next())
-    assertEquals(item(3), i.next())
-    assertFalse(i.hasNext())
-    sm.clear()
-    assertTrue(sm.isEmpty())
-    assertEquals(2, map.size())
-    assertEquals(item(4), map.firstKey())
+    val (one, two, three, four, five) =
+      (item(1), item(2), item(3), item(4), item(5))
+    val zero = item(0)
+    val seven = item(7)
+    val backing = ascendingBacking()
+    val map = backing.subMap(one, true, seven, false)
+    checkHeadMapContents(map, one, two, three, four, five)
+
+    // Clearing the nested view must also leave both outer sentinels alone.
+    assertEquals(4, backing.size())
+    assertEquals("Z", backing.get(zero))
+    assertEquals("F", backing.get(seven))
   }
 
   private def descendingBacking(): TreeMap[Item, String] = {
@@ -73,22 +69,18 @@ class TreeSubMapTest {
   }
 
   @Test def testDescendingHeadMapContents(): Unit = {
-    val map = descendingBacking().descendingMap()
-    val sm = map.headMap(item(-4))
-    assertTrue(sm.containsKey(item(-1)))
-    assertTrue(sm.containsKey(item(-2)))
-    assertTrue(sm.containsKey(item(-3)))
-    assertFalse(sm.containsKey(item(-4)))
-    assertFalse(sm.containsKey(item(-5)))
-    val i = sm.keySet().iterator()
-    assertEquals(item(-1), i.next())
-    assertEquals(item(-2), i.next())
-    assertEquals(item(-3), i.next())
-    assertFalse(i.hasNext())
-    sm.clear()
-    assertTrue(sm.isEmpty())
-    assertEquals(2, map.size())
-    assertEquals(item(-4), map.firstKey())
+    val (minusOne, minusTwo, minusThree, minusFour, minusFive) =
+      (item(-1), item(-2), item(-3), item(-4), item(-5))
+    val backing = descendingBacking()
+    val map = backing.descendingMap()
+    checkHeadMapContents(
+      map,
+      minusOne,
+      minusTwo,
+      minusThree,
+      minusFour,
+      minusFive
+    )
   }
 
   @Test def testKeySetOrder(): Unit = {
@@ -556,6 +548,38 @@ class TreeSubMapTest {
     assertTrue(view.contains("E"))
   }
 
+  @Test def testDescendingAscendingKeySetToArray(): Unit = {
+    val view = dmap5().keySet()
+    val array = view.toArray(new Array[Item](0))
+    assertTrue(view.containsAll(Arrays.asList(array: _*)))
+    assertEquals(5, array.length)
+    assertEquals(Set(-1, -2, -3, -4, -5), array.iterator.map(_.intValue).toSet)
+    array(0) = item(-10)
+    assertFalse(view.containsAll(Arrays.asList(array: _*)))
+  }
+
+  @Test def testDescendingDescendingKeySetToArray(): Unit = {
+    val view = dmap5().descendingKeySet()
+    val array = view.toArray(new Array[Item](0))
+    assertEquals(5, array.length)
+    assertTrue(view.containsAll(Arrays.asList(array: _*)))
+    assertEquals(Set(-1, -2, -3, -4, -5), array.iterator.map(_.intValue).toSet)
+    array(0) = item(-10)
+    assertFalse(view.containsAll(Arrays.asList(array: _*)))
+  }
+
+  @Test def testDescendingValuesToArray(): Unit = {
+    val values = dmap5().values()
+    val array = values.toArray(new Array[String](0))
+    val copy = new ArrayList[String](Arrays.asList(array: _*))
+    assertEquals(5, array.length)
+    assertTrue(copy.contains("A"))
+    assertTrue(copy.contains("B"))
+    assertTrue(copy.contains("C"))
+    assertTrue(copy.contains("D"))
+    assertTrue(copy.contains("E"))
+  }
+
   @Test def testDescendingEntrySet(): Unit = {
     val map = descendingBacking().descendingMap()
     val view = map.entrySet()
@@ -780,5 +804,37 @@ class TreeSubMapTest {
     for (i <- 1 to 5) {
       assertTrue(s.contains(i.toString))
     }
+  }
+
+  private def checkHeadMapContents(
+      map: NavigableMap[Item, String],
+      first: Item,
+      second: Item,
+      third: Item,
+      fourth: Item,
+      fifth: Item
+  ): Unit = {
+    val sm = map.headMap(fourth)
+    assertTrue(sm.containsKey(first))
+    assertTrue(sm.containsKey(second))
+    assertTrue(sm.containsKey(third))
+    assertFalse(sm.containsKey(fourth))
+    assertFalse(sm.containsKey(fifth))
+    val i = sm.keySet().iterator()
+    assertEquals(first, i.next())
+    assertEquals(second, i.next())
+    assertEquals(third, i.next())
+    assertFalse(i.hasNext())
+
+    sm.clear()
+    assertTrue(sm.isEmpty())
+    assertEquals(2, map.size())
+    assertEquals(fourth, map.firstKey())
+    val remaining = map.keySet().iterator()
+    assertEquals(fourth, remaining.next())
+    assertEquals(fifth, remaining.next())
+    assertFalse(remaining.hasNext())
+    assertEquals("D", map.get(fourth))
+    assertEquals("E", map.get(fifth))
   }
 }

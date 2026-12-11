@@ -42,11 +42,13 @@ class ConcurrentSkipListSet[E] private[concurrent] (
   def this(c: Collection[_ <: E]) = {
     this(new ConcurrentSkipListMap[E, AnyRef]())
     addAll(c)
+    VarHandle.releaseFence()
   }
 
   def this(s: SortedSet[E]) = {
     this(new ConcurrentSkipListMap[E, AnyRef](s.comparator()))
     addAll(s)
+    VarHandle.releaseFence()
   }
 
   override def clone(): ConcurrentSkipListSet[E] = {
@@ -198,6 +200,9 @@ class ConcurrentSkipListSet[E] private[concurrent] (
   def descendingSet(): NavigableSet[E] = {
     new ConcurrentSkipListSet[E](map().descendingMap())
   }
+
+  // The concurrent descending view supports both forms of subSet.
+  override def reversed(): NavigableSet[E] = descendingSet()
 
   override def spliterator(): Spliterator[E] = {
     val m = map()

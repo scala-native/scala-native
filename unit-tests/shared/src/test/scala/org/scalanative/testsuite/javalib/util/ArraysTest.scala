@@ -1611,6 +1611,97 @@ class ArraysTest {
     assertEquals("range concat", expected, arr(rangeEnd - 1))
   }
 
+  @Test def parallelPrefix_DoubleValidatesArguments(): Unit =
+    testParallelPrefixValidation[Double](
+      Array(2.0, 4.0, 7.0),
+      array => Arrays.parallelPrefix(array, null),
+      (array, from, to) => Arrays.parallelPrefix(array, from, to, null),
+      (array, from, to) =>
+        Arrays.parallelPrefix(array, from, to, (a: Double, b: Double) => a + b)
+    )
+
+  @Test def parallelPrefix_IntValidatesArguments(): Unit =
+    testParallelPrefixValidation[Int](
+      Array(2, 4, 7),
+      array => Arrays.parallelPrefix(array, null),
+      (array, from, to) => Arrays.parallelPrefix(array, from, to, null),
+      (array, from, to) =>
+        Arrays.parallelPrefix(array, from, to, (a: Int, b: Int) => a + b)
+    )
+
+  @Test def parallelPrefix_LongValidatesArguments(): Unit =
+    testParallelPrefixValidation[Long](
+      Array(2L, 4L, 7L),
+      array => Arrays.parallelPrefix(array, null),
+      (array, from, to) => Arrays.parallelPrefix(array, from, to, null),
+      (array, from, to) =>
+        Arrays.parallelPrefix(array, from, to, (a: Long, b: Long) => a + b)
+    )
+
+  @Test def parallelPrefix_AnyRefValidatesArguments(): Unit =
+    testParallelPrefixValidation[String](
+      Array("two", "four", "seven"),
+      array => Arrays.parallelPrefix(array, null),
+      (array, from, to) => Arrays.parallelPrefix(array, from, to, null),
+      (array, from, to) =>
+        Arrays.parallelPrefix(array, from, to, (a: String, b: String) => a + b)
+    )
+
+  private def testParallelPrefixValidation[T](
+      values: Array[T],
+      wholeWithNullOp: Array[T] => Unit,
+      rangeWithNullOp: (Array[T], Int, Int) => Unit,
+      rangeWithOp: (Array[T], Int, Int) => Unit
+  ): Unit = {
+    val empty = values.take(0)
+    val singleton = values.take(1)
+    assertThrows(classOf[NullPointerException], wholeWithNullOp(empty))
+    assertThrows(classOf[NullPointerException], wholeWithNullOp(singleton))
+    assertThrows(classOf[NullPointerException], rangeWithNullOp(empty, 0, 0))
+    assertArrayEquals(values.take(0), empty)
+    assertArrayEquals(values.take(1), singleton)
+
+    val array = values.clone()
+    val invalidEnd = values.length + 1
+    for ((from, to) <- List(
+          (1, 1),
+          (1, 2),
+          (1, 3),
+          (2, 1),
+          (-1, 2),
+          (0, invalidEnd)
+        )) {
+      assertThrows(
+        s"null operator for [$from, $to)",
+        classOf[NullPointerException],
+        rangeWithNullOp(array, from, to)
+      )
+      assertArrayEquals(values, array)
+    }
+
+    assertThrows(classOf[NullPointerException], wholeWithNullOp(null))
+    assertThrows(classOf[NullPointerException], rangeWithNullOp(null, 2, 1))
+    assertThrows(classOf[NullPointerException], rangeWithOp(null, 0, 0))
+    assertThrows(classOf[NullPointerException], rangeWithOp(null, 2, 1))
+
+    assertThrows(classOf[IllegalArgumentException], rangeWithOp(array, 2, 1))
+    assertThrows(
+      classOf[IllegalArgumentException],
+      rangeWithOp(array, invalidEnd, 0)
+    )
+    assertThrows(
+      classOf[ArrayIndexOutOfBoundsException],
+      rangeWithOp(array, -1, 2)
+    )
+    assertThrows(
+      classOf[ArrayIndexOutOfBoundsException],
+      rangeWithOp(array, 0, invalidEnd)
+    )
+    rangeWithOp(array, 1, 1)
+    rangeWithOp(array, 1, 2)
+    assertArrayEquals(values, array)
+  }
+
   /* The parallelSetAll_* Tests should use a srcSize  which large enough
    * that any truely parallel implemtation is likely to fork at least
    * once.

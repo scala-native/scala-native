@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit.{MILLISECONDS, SECONDS}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import java.util.concurrent.{
   Callable, CancellationException, CompletableFuture, CompletionException, CompletionStage, ExecutionException,
-  Executor, ForkJoinPool, ForkJoinTask, RejectedExecutionException, TimeoutException
+  Executor, ForkJoinPool, ForkJoinTask, RejectedExecutionException
 }
 import java.util.function.{BiConsumer, BiFunction, Consumer, Function, Predicate, Supplier}
 import java.util.stream.{Collectors, Stream}
@@ -27,31 +27,10 @@ import org.junit._
 
 import org.scalanative.testsuite.utils.Platform
 
+import CompletableFutureTestFixtures._
+
 object CompletableFutureTest {
   import JSR166Test._
-  class CFException extends RuntimeException {}
-
-  abstract class CheckedAction(val m: ExecutionMode) {
-    var invocationCount = 0
-
-    def invoked(): Unit = {
-      m.checkExecutionMode()
-      assertEquals(
-        0, {
-          invocationCount += 1; invocationCount - 1
-        }
-      )
-    }
-
-    def assertNotinvoked(): Unit = {
-      assertEquals(0, invocationCount)
-    }
-
-    def assertinvoked(): Unit = {
-      assertEquals(1, invocationCount)
-    }
-  }
-
   abstract class CheckedItemAction(m: ExecutionMode) extends CheckedAction(m) {
     var value: Item = null.asInstanceOf[Item]
 
@@ -187,28 +166,6 @@ object CompletableFutureTest {
     }
   }
 
-  class FailingExceptionalCompletableFutureFunction(m: ExecutionMode)
-      extends CheckedAction(m)
-      with Function[Throwable, CompletableFuture[Item]] {
-    final val ex: CFException = new CFException
-
-    override def apply(x: Throwable): CompletableFuture[Item] = {
-      invoked()
-      throw ex
-    }
-  }
-
-  class ExceptionalCompletableFutureFunction(m: ExecutionMode)
-      extends CheckedAction(m)
-      with Function[Throwable, CompletionStage[Item]] {
-    final val value = three
-
-    override def apply(x: Throwable): CompletionStage[Item] = {
-      invoked()
-      CompletableFuture.completedFuture(value)
-    }
-  }
-
   class FailingCompletableFutureFunction(m: ExecutionMode)
       extends CheckedItemAction(m)
       with Function[Item, CompletableFuture[Item]] {
@@ -231,29 +188,10 @@ object CompletableFutureTest {
     }
   }
 
-  // Used for explicit executor tests
-  object ThreadExecutor {
-    val tg = new ThreadGroup("ThreadExecutor")
-
-    def startedCurrentThread(): Boolean = Thread.currentThread.getThreadGroup() eq tg
-  }
-
-  final class ThreadExecutor extends Executor {
-    final val count = new AtomicInteger(0)
-
-    override def execute(r: Runnable): Unit = {
-      count.getAndIncrement()
-      new Thread(ThreadExecutor.tg, r).start()
-    }
-  }
-
-  val defaultExecutorIsCommonPool: Boolean = ForkJoinPool.getCommonPoolParallelism() > 1
-
   /** Permits the testing of parallel code for the 3 different execution modes without copy/pasting all the test
    *  methods.
    */
-  trait ExecutionMode {
-    def checkExecutionMode(): Unit
+  trait ExecutionMode extends ExecutionCheck {
     def runAsync(a: Runnable): CompletableFuture[Void]
     def supplyAsync[U <: AnyRef](a: Supplier[U]): CompletableFuture[U]
     def thenRun[T <: AnyRef](f: CompletableFuture[T], a: Runnable): CompletableFuture[Void]
@@ -367,10 +305,8 @@ object CompletableFutureTest {
     }
     case object ASYNC extends ASYNC
     abstract class ASYNC extends ExecutionMode {
-      def checkExecutionMode(): Unit = {
-        // Invalid on Scala Native, requires https://github.com/scala-native/scala-native/pull/4116
-        // assertEquals(defaultExecutorIsCommonPool, ForkJoinPool.commonPool() == ForkJoinTask.getPool())
-      }
+      def checkExecutionMode(): Unit = checkDefaultAsyncExecution()
+
       def runAsync(a: Runnable): CompletableFuture[Void] = CompletableFuture.runAsync(a)
       def supplyAsync[U <: AnyRef](a: Supplier[U]): CompletableFuture[U] = CompletableFuture.supplyAsync(a)
       def thenRun[T <: AnyRef](f: CompletableFuture[T], a: Runnable): CompletableFuture[Void] = f.thenRunAsync(a)
@@ -486,20 +422,6 @@ object CompletableFutureTest {
     }
   }
 
-  /** Demo utility method for external reliable toCompletableFuture */
-  def toCompletableFuture[T <: AnyRef](stage: CompletionStage[T]): CompletableFuture[T] = {
-    val f = new CompletableFuture[T]
-    stage.handle((t: T, ex: Throwable) => {
-      if (ex != null) f.completeExceptionally(ex)
-      else f.complete(t)
-      null.asInstanceOf[T]
-    })
-    f
-  }
-
-  /** Demo utility method to join a CompletionStage */
-  def join[T <: AnyRef](stage: CompletionStage[T]): T = toCompletableFuture(stage).join()
-
   // For testing default implementations
   // Only non-default interface methods defined.
   //     static <U> U.join()(CompletionStage<U> stage) {
@@ -522,6 +444,7 @@ object CompletableFutureTest {
   //     static <U> boolean isDone2(CompletionStage<U> stage) {
   //         return stage.toCompletableFuture().copy().isDone();
   //     }
+
   final class DelegatedCompletionStage[T](val cf: CompletableFuture[T]) extends CompletionStage[T] {
     override def toCompletableFuture: CompletableFuture[T] = cf
 
@@ -666,106 +589,9 @@ object CompletableFutureTest {
   }
 }
 
-class CompletableFutureTest extends JSR166Test {
+class CompletableFutureTest extends JSR166Test with CompletableFutureOutcomeChecks {
   import CompletableFutureTest._
   import JSR166Test._
-
-  def checkIncomplete[T <: AnyRef](f: CompletableFuture[T]): Unit = {
-    assertFalse(f.isDone)
-    assertFalse(f.isCancelled)
-    assertTrue(f.toString.matches(".*\\[.*Not completed.*\\]"))
-    val result =
-      try f.getNow(null.asInstanceOf[T])
-      catch { case fail: Throwable => threadUnexpectedException(fail) }
-    assertNull(result)
-    try {
-      f.get(randomExpiredTimeout(), randomTimeUnit())
-      shouldThrow()
-    } catch {
-      case success: TimeoutException =>
-      case fail: Throwable           => threadUnexpectedException(fail)
-    }
-  }
-
-  def checkCompletedNormally[T <: AnyRef](f: CompletableFuture[T], expectedValue: T): Unit = {
-    checkTimedGet(f, expectedValue)
-    assertEquals(expectedValue, f.join())
-    assertEquals(expectedValue, f.getNow(null.asInstanceOf[T]))
-    var result: T = null.asInstanceOf[T]
-    try result = f.get()
-    catch {
-      case fail: Throwable =>
-        threadUnexpectedException(fail)
-    }
-    assertEquals(expectedValue, result)
-    assertTrue(f.isDone)
-    assertFalse(f.isCancelled)
-    assertFalse(f.isCompletedExceptionally)
-    assertTrue(f.toString.matches(".*\\[.*Completed normally.*\\]"))
-  }
-
-  /** Returns the "raw" internal exceptional completion of f, without any additional wrapping with CompletionException.
-   */
-  def exceptionalCompletion[T <: AnyRef](f: CompletableFuture[T]): Throwable = {
-    // handle (and whenComplete and exceptionally) can distinguish
-    // between "direct" and "wrapped" exceptional completion
-    f.handle[Throwable]((u: T, t: Throwable) => t).join()
-  }
-
-  def checkCompletedExceptionally[T <: AnyRef](
-      f: CompletableFuture[T],
-      wrapped: Boolean,
-      checker: Consumer[Throwable]
-  ): Unit = {
-    var cause = exceptionalCompletion(f)
-    if (wrapped) {
-      assertTrue(cause.isInstanceOf[CompletionException])
-      cause = cause.getCause()
-    }
-    checker.accept(cause)
-    val startTime = System.nanoTime
-    try {
-      f.get(LONG_DELAY_MS, MILLISECONDS)
-      shouldThrow()
-    } catch {
-      case success: ExecutionException =>
-        assertSame(cause, success.getCause())
-      case fail: Throwable =>
-        threadUnexpectedException(fail)
-    }
-    assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS / 2)
-    try {
-      f.join()
-      shouldThrow()
-    } catch {
-      case success: CompletionException =>
-        assertSame(cause, success.getCause())
-      case fail: Throwable =>
-        threadUnexpectedException(fail)
-    }
-    try {
-      f.getNow(null.asInstanceOf[T])
-      shouldThrow()
-    } catch {
-      case success: CompletionException =>
-        assertSame(cause, success.getCause())
-      case fail: Throwable =>
-        threadUnexpectedException(fail)
-    }
-    try {
-      f.get()
-      shouldThrow()
-    } catch {
-      case success: ExecutionException =>
-        assertSame(cause, success.getCause())
-      case fail: Throwable =>
-        threadUnexpectedException(fail)
-    }
-    assertFalse(f.isCancelled)
-    assertTrue(f.isDone)
-    assertTrue(f.isCompletedExceptionally)
-    assertTrue(f.toString.matches(".*\\[.*Completed exceptionally.*\\]"))
-  }
 
   def checkCompletedWithWrappedCFException[T <: AnyRef](f: CompletableFuture[T]): Unit = {
     checkCompletedExceptionally(
@@ -777,18 +603,6 @@ class CompletableFutureTest extends JSR166Test {
 
   def checkCompletedWithWrappedCancellationException[T <: AnyRef](f: CompletableFuture[T]): Unit = {
     checkCompletedExceptionally(f, true, (t: Throwable) => assertTrue(t.isInstanceOf[CancellationException]))
-  }
-
-  def checkCompletedWithTimeoutException[T <: AnyRef](f: CompletableFuture[T]): Unit = {
-    checkCompletedExceptionally(f, false, (t: Throwable) => assertTrue(t.isInstanceOf[TimeoutException]))
-  }
-
-  def checkCompletedWithWrappedException[T <: AnyRef](f: CompletableFuture[T], ex: Throwable): Unit = {
-    checkCompletedExceptionally(f, true, (t: Throwable) => assertSame(t, ex))
-  }
-
-  def checkCompletedExceptionally[T <: AnyRef](f: CompletableFuture[T], ex: Throwable): Unit = {
-    checkCompletedExceptionally(f, false, (t: Throwable) => assertSame(t, ex))
   }
 
   def checkCancelled[T <: AnyRef](f: CompletableFuture[T]): Unit = {
@@ -1008,34 +822,6 @@ class CompletableFutureTest extends JSR166Test {
     checkCompletedNormally(f, "test")
   }
 
-  /** whenComplete action executes on normal completion, propagating source result.
-   */
-  @Test def testWhenComplete_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val ran = new AtomicInteger(0)
-          val f = new CompletableFuture[Item]
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.whenComplete(
-            f,
-            (result: Item, t: Throwable) => {
-              m.checkExecutionMode()
-              assertSame(result, v1)
-              assertNull(t)
-              ran.getAndIncrement()
-
-            }
-          )
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(g, v1)
-          checkCompletedNormally(f, v1)
-          assertEquals(1, ran.get())
-        }
-      }
-    }
-  }
-
   /** whenComplete action executes on exceptional completion, propagating source result.
    */
   @Test def testWhenComplete_exceptionalCompletion(): Unit = {
@@ -1066,7 +852,7 @@ class CompletableFutureTest extends JSR166Test {
   /** whenComplete action executes on cancelled source, propagating CancellationException.
    */
   @Test def testWhenComplete_sourceCancelled(): Unit = {
-    for (m <- ExecutionMode.values) {
+    def checkCancellation(m: ExecutionMode): Unit = {
       for (mayInterruptIfRunning <- Array[Boolean](true, false)) {
         for (createIncomplete <- Array[Boolean](true, false)) {
           val ran = new AtomicInteger(0)
@@ -1076,10 +862,11 @@ class CompletableFutureTest extends JSR166Test {
             f,
             (result: Item, t: Throwable) => {
               m.checkExecutionMode()
+              if (m eq ExecutionMode.SYNC)
+                threadAssertNull(ForkJoinTask.getPool())
               assertNull(result)
               assertTrue(t.isInstanceOf[CancellationException])
               ran.getAndIncrement()
-
             }
           )
           if (createIncomplete) assertTrue(f.cancel(mayInterruptIfRunning))
@@ -1087,6 +874,18 @@ class CompletableFutureTest extends JSR166Test {
           checkCancelled(f)
           assertEquals(1, ran.get())
         }
+      }
+    }
+
+    for (m <- ExecutionMode.values) {
+      if (m eq ExecutionMode.SYNC) {
+        // Native's test runner can already be on a ForkJoinPool worker.
+        // Run this synchronous case outside any pool, as in the original test.
+        awaitTermination(newStartedThread(new CheckedRunnable {
+          def realRun(): Unit = checkCancellation(m)
+        }))
+      } else {
+        checkCancellation(m)
       }
     }
   }
@@ -1164,34 +963,6 @@ class CompletableFutureTest extends JSR166Test {
           assertSame(ex2, ex1.getSuppressed()(0))
         }
         assertEquals(1, ran.get())
-      }
-    }
-  }
-
-  /** handle action completes normally with function value on normal completion of source
-   */
-  @Test def testHandle_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val f = new CompletableFuture[Item]
-          val ran = new AtomicInteger(0)
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.handle(
-            f,
-            (result: Item, t: Throwable) => {
-              m.checkExecutionMode()
-              assertSame(result, v1)
-              assertNull(t)
-              ran.getAndIncrement()
-              inc(v1)
-            }
-          )
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(g, inc(v1))
-          checkCompletedNormally(f, v1)
-          assertEquals(1, ran.get())
-        }
       }
     }
   }
@@ -1354,6 +1125,11 @@ class CompletableFutureTest extends JSR166Test {
     assertEquals(1, e.count.get())
   }
 
+  @Test def testSupplyAsync_defaultExecutionPool(): Unit = {
+    val observed = CompletableFuture.supplyAsync[ForkJoinPool](() => ForkJoinTask.getPool())
+    assertSame(expectedDefaultAsyncPool, observed.get(LONG_DELAY_MS, MILLISECONDS))
+  }
+
   /** supplyAsync completes with result of supplier
    */
   @Test def testSupplyAsync_normalCompletion(): Unit = {
@@ -1391,41 +1167,6 @@ class CompletableFutureTest extends JSR166Test {
         assertSame(e.ex, t)
     }
     assertEquals(1, e.count.get())
-  }
-
-  /** thenRun result completes normally after normal completion of source
-   */
-  // seq completion methods
-  @Test def testThenRun_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (v1 <- Array[Item](one, null)) {
-        val f = new CompletableFuture[Item]
-        val rs = new Array[Noop](6)
-        for (i <- 0 until rs.length) {
-          rs(i) = new Noop(m)
-        }
-        val h0 = m.thenRun(f, rs(0))
-        val h1 = m.runAfterBoth(f, f, rs(1))
-        val h2 = m.runAfterEither(f, f, rs(2))
-        checkIncomplete(h0)
-        checkIncomplete(h1)
-        checkIncomplete(h2)
-        assertTrue(f.complete(v1))
-        val h3 = m.thenRun(f, rs(3))
-        val h4 = m.runAfterBoth(f, f, rs(4))
-        val h5 = m.runAfterEither(f, f, rs(5))
-        checkCompletedNormally(h0, null)
-        checkCompletedNormally(h1, null)
-        checkCompletedNormally(h2, null)
-        checkCompletedNormally(h3, null)
-        checkCompletedNormally(h4, null)
-        checkCompletedNormally(h5, null)
-        checkCompletedNormally(f, v1)
-        for (r <- rs) {
-          r.assertinvoked()
-        }
-      }
-    }
   }
 
   /** thenRun result completes exceptionally after exceptional completion of source
@@ -1523,35 +1264,6 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
-  /** thenApply result completes normally after normal completion of source
-   */
-  @Test def testThenApply_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (v1 <- Array[Item](one, null)) {
-        val f = new CompletableFuture[Item]
-        val rs = new Array[IncFunction](4)
-        for (i <- 0 until rs.length) {
-          rs(i) = new IncFunction(m)
-        }
-        val h0 = m.thenApply(f, rs(0))
-        val h1 = m.applyToEither(f, f, rs(1))
-        checkIncomplete(h0)
-        checkIncomplete(h1)
-        assertTrue(f.complete(v1))
-        val h2 = m.thenApply(f, rs(2))
-        val h3 = m.applyToEither(f, f, rs(3))
-        checkCompletedNormally(h0, inc(v1))
-        checkCompletedNormally(h1, inc(v1))
-        checkCompletedNormally(h2, inc(v1))
-        checkCompletedNormally(h3, inc(v1))
-        checkCompletedNormally(f, v1)
-        for (r <- rs) {
-          r.assertValue(inc(v1))
-        }
-      }
-    }
-  }
-
   /** thenApply result completes exceptionally after exceptional completion of source
    */
   @Test def testThenApply_exceptionalCompletion(): Unit = {
@@ -1629,35 +1341,6 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
-  /** thenAccept result completes normally after normal completion of source
-   */
-  @Test def testThenAccept_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (v1 <- Array[Item](one, null)) {
-        val f = new CompletableFuture[Item]
-        val rs = new Array[NoopConsumer](4)
-        for (i <- 0 until rs.length) {
-          rs(i) = new NoopConsumer(m)
-        }
-        val h0 = m.thenAccept(f, rs(0))
-        val h1 = m.acceptEither(f, f, rs(1))
-        checkIncomplete(h0)
-        checkIncomplete(h1)
-        assertTrue(f.complete(v1))
-        val h2 = m.thenAccept(f, rs(2))
-        val h3 = m.acceptEither(f, f, rs(3))
-        checkCompletedNormally(h0, null)
-        checkCompletedNormally(h1, null)
-        checkCompletedNormally(h2, null)
-        checkCompletedNormally(h3, null)
-        checkCompletedNormally(f, v1)
-        for (r <- rs) {
-          r.assertValue(v1)
-        }
-      }
-    }
-  }
-
   /** thenAccept result completes exceptionally after exceptional completion of source
    */
   @Test def testThenAccept_exceptionalCompletion(): Unit = {
@@ -1731,60 +1414,6 @@ class CompletableFutureTest extends JSR166Test {
         checkCompletedWithWrappedException(h2, rs(2).ex)
         checkCompletedWithWrappedException(h3, rs(3).ex)
         checkCompletedNormally(f, v1)
-      }
-    }
-  }
-
-  /** thenCombine result completes normally after normal completion of sources
-   */
-  @Test def testThenCombine_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (fFirst <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          for (v2 <- Array[Item](two, null)) {
-            val f = new CompletableFuture[Item]
-            val g = new CompletableFuture[Item]
-            val rs = new Array[SubtractFunction](6)
-            for (i <- 0 until rs.length) {
-              rs(i) = new SubtractFunction(m)
-            }
-            val fst =
-              if (fFirst) f
-              else g
-            val snd =
-              if (!fFirst) f
-              else g
-            val w1 =
-              if (fFirst) v1
-              else v2
-            val w2 =
-              if (!fFirst) v1
-              else v2
-            val h0 = m.thenCombine(f, g, rs(0))
-            val h1 = m.thenCombine(fst, fst, rs(1))
-            assertTrue(fst.complete(w1))
-            val h2 = m.thenCombine(f, g, rs(2))
-            val h3 = m.thenCombine(fst, fst, rs(3))
-            checkIncomplete(h0)
-            rs(0).assertNotinvoked()
-            checkIncomplete(h2)
-            rs(2).assertNotinvoked()
-            checkCompletedNormally(h1, subtract(w1, w1))
-            checkCompletedNormally(h3, subtract(w1, w1))
-            rs(1).assertValue(subtract(w1, w1))
-            rs(3).assertValue(subtract(w1, w1))
-            assertTrue(snd.complete(w2))
-            val h4 = m.thenCombine(f, g, rs(4))
-            checkCompletedNormally(h0, subtract(v1, v2))
-            checkCompletedNormally(h2, subtract(v1, v2))
-            checkCompletedNormally(h4, subtract(v1, v2))
-            rs(0).assertValue(subtract(v1, v2))
-            rs(2).assertValue(subtract(v1, v2))
-            rs(4).assertValue(subtract(v1, v2))
-            checkCompletedNormally(f, v1)
-            checkCompletedNormally(g, v2)
-          }
-        }
       }
     }
   }
@@ -1934,53 +1563,6 @@ class CompletableFutureTest extends JSR166Test {
             r1.assertinvoked()
             r2.assertinvoked()
             r3.assertinvoked()
-            checkCompletedNormally(f, v1)
-            checkCompletedNormally(g, v2)
-          }
-        }
-      }
-    }
-  }
-
-  /** thenAcceptBoth result completes normally after normal completion of sources
-   */
-  @Test def testThenAcceptBoth_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (fFirst <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          for (v2 <- Array[Item](two, null)) {
-            val f = new CompletableFuture[Item]
-            val g = new CompletableFuture[Item]
-            val r1 = new SubtractAction(m)
-            val r2 = new SubtractAction(m)
-            val r3 = new SubtractAction(m)
-            val fst =
-              if (fFirst) f
-              else g
-            val snd =
-              if (!fFirst) f
-              else g
-            val w1 =
-              if (fFirst) v1
-              else v2
-            val w2 =
-              if (!fFirst) v1
-              else v2
-            val h1 = m.thenAcceptBoth(f, g, r1)
-            assertTrue(fst.complete(w1))
-            val h2 = m.thenAcceptBoth(f, g, r2)
-            checkIncomplete(h1)
-            checkIncomplete(h2)
-            r1.assertNotinvoked()
-            r2.assertNotinvoked()
-            assertTrue(snd.complete(w2))
-            val h3 = m.thenAcceptBoth(f, g, r3)
-            checkCompletedNormally(h1, null)
-            checkCompletedNormally(h2, null)
-            checkCompletedNormally(h3, null)
-            r1.assertValue(subtract(v1, v2))
-            r2.assertValue(subtract(v1, v2))
-            r3.assertValue(subtract(v1, v2))
             checkCompletedNormally(f, v1)
             checkCompletedNormally(g, v2)
           }
@@ -2142,53 +1724,6 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
-  /** runAfterBoth result completes normally after normal completion of sources
-   */
-  @Test def testRunAfterBoth_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (fFirst <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          for (v2 <- Array[Item](two, null)) {
-            val f = new CompletableFuture[Item]
-            val g = new CompletableFuture[Item]
-            val r1 = new Noop(m)
-            val r2 = new Noop(m)
-            val r3 = new Noop(m)
-            val fst =
-              if (fFirst) f
-              else g
-            val snd =
-              if (!fFirst) f
-              else g
-            val w1 =
-              if (fFirst) v1
-              else v2
-            val w2 =
-              if (!fFirst) v1
-              else v2
-            val h1 = m.runAfterBoth(f, g, r1)
-            assertTrue(fst.complete(w1))
-            val h2 = m.runAfterBoth(f, g, r2)
-            checkIncomplete(h1)
-            checkIncomplete(h2)
-            r1.assertNotinvoked()
-            r2.assertNotinvoked()
-            assertTrue(snd.complete(w2))
-            val h3 = m.runAfterBoth(f, g, r3)
-            checkCompletedNormally(h1, null)
-            checkCompletedNormally(h2, null)
-            checkCompletedNormally(h3, null)
-            r1.assertinvoked()
-            r2.assertinvoked()
-            r3.assertinvoked()
-            checkCompletedNormally(f, v1)
-            checkCompletedNormally(g, v2)
-          }
-        }
-      }
-    }
-  }
-
   /** runAfterBoth result completes exceptionally after exceptional completion of either source
    */
   @throws[Throwable]
@@ -2336,63 +1871,6 @@ class CompletableFutureTest extends JSR166Test {
             r3.assertinvoked()
             checkCompletedNormally(f, v1)
             checkCompletedNormally(g, v2)
-          }
-        }
-      }
-    }
-  }
-
-  /** applyToEither result completes normally after normal completion of either source
-   */
-  @Test def testApplyToEither_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (v1 <- Array[Item](one, null)) {
-        for (v2 <- Array[Item](two, null)) {
-          val f = new CompletableFuture[Item]
-          val g = new CompletableFuture[Item]
-          val rs = new Array[IncFunction](6)
-          for (i <- 0 until rs.length) {
-            rs(i) = new IncFunction(m)
-          }
-          val h0 = m.applyToEither(f, g, rs(0))
-          val h1 = m.applyToEither(g, f, rs(1))
-          checkIncomplete(h0)
-          checkIncomplete(h1)
-          rs(0).assertNotinvoked()
-          rs(1).assertNotinvoked()
-          f.complete(v1)
-          checkCompletedNormally(h0, inc(v1))
-          checkCompletedNormally(h1, inc(v1))
-          val h2 = m.applyToEither(f, g, rs(2))
-          val h3 = m.applyToEither(g, f, rs(3))
-          checkCompletedNormally(h2, inc(v1))
-          checkCompletedNormally(h3, inc(v1))
-          g.complete(v2)
-          // unspecified behavior - both source completions available
-          val h4 = m.applyToEither(f, g, rs(4))
-          val h5 = m.applyToEither(g, f, rs(5))
-          rs(4).assertValue(h4.join())
-          rs(5).assertValue(h5.join())
-          assertTrue(
-            Objects.equals(inc(v1), h4.join()) || Objects.equals(
-              inc(v2),
-              h4.join()
-            )
-          )
-          assertTrue(
-            Objects.equals(inc(v1), h5.join()) || Objects.equals(
-              inc(v2),
-              h5.join()
-            )
-          )
-          checkCompletedNormally(f, v1)
-          checkCompletedNormally(g, v2)
-          checkCompletedNormally(h0, inc(v1))
-          checkCompletedNormally(h1, inc(v1))
-          checkCompletedNormally(h2, inc(v1))
-          checkCompletedNormally(h3, inc(v1))
-          for (i <- 0 until 4) {
-            rs(i).assertValue(inc(v1))
           }
         }
       }
@@ -2683,57 +2161,6 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
-  /** acceptEither result completes normally after normal completion of either source
-   */
-  @Test def testAcceptEither_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (v1 <- Array[Item](one, null)) {
-        for (v2 <- Array[Item](two, null)) {
-          val f = new CompletableFuture[Item]
-          val g = new CompletableFuture[Item]
-          val rs = new Array[NoopConsumer](6)
-          for (i <- 0 until rs.length) {
-            rs(i) = new NoopConsumer(m)
-          }
-          val h0 = m.acceptEither(f, g, rs(0))
-          val h1 = m.acceptEither(g, f, rs(1))
-          checkIncomplete(h0)
-          checkIncomplete(h1)
-          rs(0).assertNotinvoked()
-          rs(1).assertNotinvoked()
-          f.complete(v1)
-          checkCompletedNormally(h0, null)
-          checkCompletedNormally(h1, null)
-          rs(0).assertValue(v1)
-          rs(1).assertValue(v1)
-          val h2 = m.acceptEither(f, g, rs(2))
-          val h3 = m.acceptEither(g, f, rs(3))
-          checkCompletedNormally(h2, null)
-          checkCompletedNormally(h3, null)
-          rs(2).assertValue(v1)
-          rs(3).assertValue(v1)
-          g.complete(v2)
-          // unspecified behavior - both source completions available
-          val h4 = m.acceptEither(f, g, rs(4))
-          val h5 = m.acceptEither(g, f, rs(5))
-          checkCompletedNormally(h4, null)
-          checkCompletedNormally(h5, null)
-          assertTrue(Objects.equals(v1, rs(4).value) || Objects.equals(v2, rs(4).value))
-          assertTrue(Objects.equals(v1, rs(5).value) || Objects.equals(v2, rs(5).value))
-          checkCompletedNormally(f, v1)
-          checkCompletedNormally(g, v2)
-          checkCompletedNormally(h0, null)
-          checkCompletedNormally(h1, null)
-          checkCompletedNormally(h2, null)
-          checkCompletedNormally(h3, null)
-          for (i <- 0 until 4) {
-            rs(i).assertValue(v1)
-          }
-        }
-      }
-    }
-  }
-
   /** acceptEither result completes exceptionally after exceptional completion of either source
    */
   @Test def testAcceptEither_exceptionalCompletion(): Unit = {
@@ -2954,60 +2381,6 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
-  /** runAfterEither result completes normally after normal completion of either source
-   */
-  @Test def testRunAfterEither_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (v1 <- Array[Item](one, null)) {
-        for (v2 <- Array[Item](two, null)) {
-          for (pushNop <- Array[Boolean](true, false)) {
-            val f = new CompletableFuture[Item]
-            val g = new CompletableFuture[Item]
-            val rs = new Array[Noop](6)
-            for (i <- 0 until rs.length) {
-              rs(i) = new Noop(m)
-            }
-            val h0 = m.runAfterEither(f, g, rs(0))
-            val h1 = m.runAfterEither(g, f, rs(1))
-            checkIncomplete(h0)
-            checkIncomplete(h1)
-            rs(0).assertNotinvoked()
-            rs(1).assertNotinvoked()
-            if (pushNop) { // ad hoc test of intra-completion interference
-              m.thenRun(f, () => {})
-              m.thenRun(g, () => {})
-            }
-            f.complete(v1)
-            checkCompletedNormally(h0, null)
-            checkCompletedNormally(h1, null)
-            rs(0).assertinvoked()
-            rs(1).assertinvoked()
-            val h2 = m.runAfterEither(f, g, rs(2))
-            val h3 = m.runAfterEither(g, f, rs(3))
-            checkCompletedNormally(h2, null)
-            checkCompletedNormally(h3, null)
-            rs(2).assertinvoked()
-            rs(3).assertinvoked()
-            g.complete(v2)
-            val h4 = m.runAfterEither(f, g, rs(4))
-            val h5 = m.runAfterEither(g, f, rs(5))
-            checkCompletedNormally(f, v1)
-            checkCompletedNormally(g, v2)
-            checkCompletedNormally(h0, null)
-            checkCompletedNormally(h1, null)
-            checkCompletedNormally(h2, null)
-            checkCompletedNormally(h3, null)
-            checkCompletedNormally(h4, null)
-            checkCompletedNormally(h5, null)
-            for (i <- 0 until 6) {
-              rs(i).assertinvoked()
-            }
-          }
-        }
-      }
-    }
-  }
-
   /** runAfterEither result completes exceptionally after exceptional completion of either source
    */
   @Test def testRunAfterEither_exceptionalCompletion(): Unit = {
@@ -3223,25 +2596,6 @@ class CompletableFutureTest extends JSR166Test {
           for (i <- 0 until 6) {
             rs(i).assertinvoked()
           }
-        }
-      }
-    }
-  }
-
-  /** thenCompose result completes normally after normal completion of source
-   */
-  @Test def testThenCompose_normalCompletion(): Unit = {
-    for (m <- ExecutionMode.values) {
-      for (createIncomplete <- Array[Boolean](true, false)) {
-        for (v1 <- Array[Item](one, null)) {
-          val f = new CompletableFuture[Item]
-          val r = new CompletableFutureInc(m)
-          if (!createIncomplete) assertTrue(f.complete(v1))
-          val g = m.thenCompose(f, r)
-          if (createIncomplete) assertTrue(f.complete(v1))
-          checkCompletedNormally(g, inc(v1))
-          checkCompletedNormally(f, v1)
-          r.assertValue(v1)
         }
       }
     }
@@ -3527,6 +2881,32 @@ class CompletableFutureTest extends JSR166Test {
     }
   }
 
+  @Test def testAnyOf_mixedNormalFirst(): Unit = {
+    val success = new CompletableFuture[AnyRef]
+    val failure = new CompletableFuture[AnyRef]
+    val f = CompletableFuture.anyOf(success, failure)
+    val value = new Object
+    assertFalse(f.isDone)
+    assertTrue(success.complete(value))
+    assertSame(value, f.getNow(null))
+    assertTrue(failure.completeExceptionally(new CFException))
+    assertSame(value, f.getNow(null))
+  }
+
+  @Test def testAnyOf_mixedExceptionalFirst(): Unit = {
+    val success = new CompletableFuture[AnyRef]
+    val failure = new CompletableFuture[AnyRef]
+    val f = CompletableFuture.anyOf(success, failure)
+    val ex = new CFException
+    assertFalse(f.isDone)
+    assertTrue(failure.completeExceptionally(ex))
+    val first = assertThrows(classOf[CompletionException], () => f.getNow(null))
+    assertSame(ex, first.getCause())
+    assertTrue(success.complete(new Object))
+    val after = assertThrows(classOf[CompletionException], () => f.getNow(null))
+    assertSame(ex, after.getCause())
+  }
+
   /** Completion methods throw NullPointerException with null arguments
    */
   @SuppressWarnings(Array("FutureReturnValueIgnored")) @Test def testNPE(): Unit = {
@@ -3736,18 +3116,25 @@ class CompletableFutureTest extends JSR166Test {
     val pending = new java.util.ArrayDeque[Runnable]()
     val executor: Executor = (r: Runnable) => pending.addLast(r)
     val fn: BiFunction[Item, Throwable, Item] = (v, _) => v
-    def runPending(): Unit = while (!pending.isEmpty()) pending.poll().run()
+    def runPending(): Unit = {
+      assertEquals(1, pending.size())
+      pending.removeFirst().run()
+      assertTrue(pending.isEmpty())
+    }
 
     val dep1 = completedFuture(itemFor(1)).handleAsync[Item](fn, executor)
     assertFalse(dep1.isDone())
     runPending()
+    assertTrue(dep1.isDone())
     assertSame(itemFor(1), dep1.join())
 
     val source = new CompletableFuture[Item]()
     val dep2 = source.handleAsync[Item](fn, executor)
+    assertTrue(pending.isEmpty())
     source.complete(itemFor(2))
     assertFalse(dep2.isDone())
     runPending()
+    assertTrue(dep2.isDone())
     assertSame(itemFor(2), dep2.join())
   }
 }

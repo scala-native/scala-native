@@ -14,7 +14,10 @@ import java.util.{
 }
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit._
+
+import org.scalanative.testsuite.utils.Platform
 
 object CopyOnWriteArrayListTest_JSR166 extends ConcurrentSkipListItems {
   import JSR166Test.{mustAdd, mustEqual}
@@ -640,8 +643,11 @@ class CopyOnWriteArrayListTest_JSR166 extends JSR166Test {
   /** toArray throws an ArrayStoreException when the given array can not store
    *  the objects inside the list
    */
-  @Ignore("No array object exact element type information in SN runtime")
   @Test def testToArray_ArrayStoreException(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val list: List[Item] = new CopyOnWriteArrayList[Item]()
     // Items are not auto-converted to Longs
     list.add(eightysix)
@@ -703,7 +709,7 @@ class CopyOnWriteArrayListTest_JSR166 extends JSR166Test {
       () => x.subList(start, start - 1)
     )
     val subList: List[Item] = x.subList(start, end)
-    testIndexOutOfBoundsException(x)
+    testIndexOutOfBoundsException(subList)
   }
 
   // /**

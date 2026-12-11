@@ -62,21 +62,16 @@ class ExecutorCompletionService9Test extends JSR166Test {
   @throws[ExecutionException]
   @Test def testSolveAll(): Unit = {
     results = null
-    val solvers = new java.util.HashSet[Callable[Integer]]
-    solvers.add(() => null)
-    solvers.add(() => 1: Integer)
-    solvers.add(() => 2: Integer)
-    solvers.add(() => 3: Integer)
-    solvers.add(() => null)
-    solveAll(cachedThreadPool, solvers)
-    // results.sort(Comparator.naturalOrder)
-    // assertEquals(List.of(1, 2, 3), results)
-    val resultsList = collection.mutable.ListBuffer.empty[Integer]
-    results.iterator().forEachRemaining(resultsList.append(_))
-    assertEquals(
-      resultsList.toList.sorted,
-      scala.List(1, 2, 3)
+    val solvers = Set.of[Callable[Integer]](
+      () => null,
+      () => Integer.valueOf(1),
+      () => Integer.valueOf(2),
+      () => Integer.valueOf(3),
+      () => null
     )
+    solveAll(cachedThreadPool, solvers)
+    results.sort(Comparator.naturalOrder[Integer]())
+    assertEquals(List.of[Integer](1, 2, 3), results)
   }
 
   /** The second "solvers" sample code in the class javadoc works.
@@ -84,18 +79,15 @@ class ExecutorCompletionService9Test extends JSR166Test {
   @throws[InterruptedException]
   @Test def testSolveAny(): Unit = {
     results = null
-    val solvers = new java.util.HashSet[Callable[Integer]]
-    solvers.add(() => {
-      def foo() = throw new ArithmeticException
-      foo()
-    })
-    solvers.add(() => null)
-    solvers.add(() => 1: Integer)
-    solvers.add(() => 2: Integer)
-
+    val solvers = Set.of[Callable[Integer]](
+      () => throw new ArithmeticException,
+      () => null,
+      () => Integer.valueOf(1),
+      () => Integer.valueOf(2)
+    )
     solveAny(cachedThreadPool, solvers)
     assertEquals(1, results.size)
     val elt = results.get(0)
-    assertTrue(elt == 1 || elt == 2)
+    assertTrue(elt.equals(Integer.valueOf(1)) || elt.equals(Integer.valueOf(2)))
   }
 }

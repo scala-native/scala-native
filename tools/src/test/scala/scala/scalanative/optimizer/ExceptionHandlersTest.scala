@@ -124,7 +124,9 @@ class ExceptionHandlersTest extends OptimizerSpec {
     """|object Test {
        |  final class Failure(val code: Int)
        |      extends Throwable(null, null, false, false)
-       |  def check(x: Int): Int = {
+       |  // Exercise exception handling after inlining regardless of the
+       |  // instruction count of Throwable's constructor.
+       |  @inline def check(x: Int): Int = {
        |    if (x < 0) throw new Failure(x)
        |    x
        |  }

@@ -976,7 +976,7 @@ object CompletableFuture {
   private[concurrent] final class Canceller(private[concurrent] val f: Future[_ <: AnyRef])
       extends BiConsumer[AnyRef, Throwable] {
     override def accept(ignore: AnyRef, ex: Throwable): Unit = {
-      if (ex == null && f != null && !f.isDone()) f.cancel(false)
+      if (f != null && !f.isDone()) f.cancel(false)
     }
   }
 
@@ -992,6 +992,12 @@ object CompletableFuture {
     override def get(timeout: Long, unit: TimeUnit): T = throw new UnsupportedOperationException
 
     override def getNow(valueIfAbsent: T): T = throw new UnsupportedOperationException
+
+    override def resultNow(): T = throw new UnsupportedOperationException
+
+    override def exceptionNow(): Throwable = throw new UnsupportedOperationException
+
+    override def state(): Future.State = throw new UnsupportedOperationException
 
     override def join(): T = throw new UnsupportedOperationException
 
@@ -1052,6 +1058,126 @@ object CompletableFuture {
   //   .findVarHandle(classOf[Completion], "next", classOf[Completion])
 }
 
+/*
+ * Implementation overview from JSR-166 CVS CompletableFuture.java r1.225:
+ *
+ * A CompletableFuture may have dependent completion actions,
+ * collected in a linked stack. It atomically completes by CASing
+ * a result field, and then pops off and runs those actions. This
+ * applies across normal vs exceptional outcomes, sync vs async
+ * actions, binary triggers, and various forms of completions.
+ *
+ * Non-nullness of volatile field "result" indicates done.  It may
+ * be set directly if known to be thread-confined, else via CAS.
+ * An AltResult is used to box null as a result, as well as to
+ * hold exceptions.  Using a single field makes completion simple
+ * to detect and trigger.  Result encoding and decoding is
+ * straightforward but tedious and adds to the sprawl of trapping
+ * and associating exceptions with targets.  Minor simplifications
+ * rely on (static) NIL (to box null results) being the only
+ * AltResult with a null exception field, so we don't usually need
+ * explicit comparisons.  Even though some of the generics casts
+ * are unchecked, they are placed to be appropriate even if checked.
+ *
+ * Dependent actions are represented by Completion objects linked
+ * as Treiber stacks headed by field "stack". There are Completion
+ * classes for each kind of action, grouped into:
+ * - single-input (UniCompletion),
+ * - two-input (BiCompletion),
+ * - projected (BiCompletions using exactly one of two inputs),
+ * - shared (CoCompletion, used by the second of two sources),
+ * - Signallers that unblock waiters.
+ * Class Completion extends ForkJoinTask to enable async execution
+ * (adding no space overhead because we exploit its "tag" methods
+ * to maintain claims). It is also declared as Runnable to allow
+ * usage with arbitrary executors. Zero-input source actions (AsyncSupply
+ * and AsyncRun) use separate ForkJoinTasks.
+ *
+ * Support for each kind of CompletionStage relies on a separate
+ * class, along with two CompletableFuture methods:
+ *
+ * * A Completion class with name X corresponding to function,
+ *   prefaced with "Uni", "Bi", or "Or". Each class contains
+ *   fields for source(s), actions, and dependent. They are
+ *   boringly similar, differing from others only with respect to
+ *   underlying functional forms. We do this so that users don't
+ *   encounter layers of adapters in common usages.
+ *
+ * * Boolean CompletableFuture method x(...) (for example
+ *   biApply) takes all of the arguments needed to check that an
+ *   action is triggerable, and then either runs the action or
+ *   arranges its async execution by executing its Completion
+ *   argument, if present. The method returns true if known to be
+ *   complete.
+ *
+ * * Completion method tryFire(mode: Int) invokes the associated x
+ *   method with its held arguments, and on success cleans up.
+ *   The mode argument allows tryFire to be called twice (SYNC,
+ *   then ASYNC); the first to screen and trap exceptions while
+ *   arranging to execute, and the second when called from a task.
+ *   (A few classes are not used async so take slightly different
+ *   forms.)  The claim() callback suppresses function invocation
+ *   if already claimed by another thread.
+ *
+ * * Some classes (for example UniApply) have separate handling
+ *   code for when known to be thread-confined ("now" methods) and
+ *   for when shared (in tryFire), for efficiency.
+ *
+ * * CompletableFuture method xStage(...) is called from a public
+ *   stage method of CompletableFuture f. It screens user
+ *   arguments and invokes and/or creates the stage object.  If
+ *   not async and already triggerable, the action is run
+ *   immediately.  Otherwise a Completion c is created, and
+ *   submitted to the executor if triggerable, or pushed onto f's
+ *   stack if not.  Completion actions are started via c.tryFire.
+ *   We recheck after pushing to a source future's stack to cover
+ *   possible races if the source completes while pushing.
+ *   Classes with two inputs (for example BiApply) deal with races
+ *   across both while pushing actions.  The second completion is
+ *   a CoCompletion pointing to the first, shared so that at most
+ *   one performs the action.  The multiple-arity methods allOf
+ *   does this pairwise to form trees of completions.  Method
+ *   anyOf is handled differently from allOf because completion of
+ *   any source should trigger a cleanStack of other sources.
+ *   Each AnyOf completion can reach others via a shared array.
+ *
+ * Note that the generic type parameters of methods vary according
+ * to whether "this" is a source, dependent, or completion.
+ *
+ * Method postComplete is called upon completion unless the target
+ * is guaranteed not to be observable (i.e., not yet returned or
+ * linked). Multiple threads can call postComplete, which
+ * atomically pops each dependent action, and tries to trigger it
+ * via method tryFire, in NESTED mode.  Triggering can propagate
+ * recursively, so NESTED mode returns its completed dependent (if
+ * one exists) for further processing by its caller (see method
+ * postFire).
+ *
+ * Blocking methods get() and join() rely on Signaller Completions
+ * that wake up waiting threads.  The mechanics are similar to
+ * Treiber stack wait-nodes used in FutureTask, Phaser, and
+ * SynchronousQueue. See their internal documentation for
+ * algorithmic details.
+ *
+ * Without precautions, CompletableFutures would be prone to
+ * garbage accumulation as chains of Completions build up, each
+ * pointing back to its sources. So we null out fields as soon as
+ * possible.  The screening checks needed anyway harmlessly ignore
+ * null arguments that may have been obtained during races with
+ * threads nulling out fields.  We also try to unlink non-isLive
+ * (fired or cancelled) Completions from stacks that might
+ * otherwise never be popped. Method cleanStack removes dead nodes from
+ * the head and may unlink one dead interior node per call; it does not
+ * sweep the entire stack.
+ *
+ * Completion action fields are safely published with the node. The
+ * stack link and a Signaller's waiter thread have their own volatile
+ * coordination.
+ *
+ * Scala Native uses AtomicRef instead of VarHandle. Without multithreading,
+ * the default async executor queues work on NativeExecutionContext.queue
+ * without linking the common pool.
+ */
 class CompletableFuture[T <: AnyRef] extends Future[T] with CompletionStage[T] {
   import CompletableFuture._
 
@@ -1811,6 +1937,47 @@ class CompletableFuture[T <: AnyRef] extends Future[T] with CompletionStage[T] {
     var r: AnyRef = null
     return if ({ r = result; r == null }) valueIfAbsent
     else reportJoin(r).asInstanceOf[T]
+  }
+
+  override def resultNow(): T = {
+    // Read the completion once, without reaching the blocking get path.
+    result match {
+      case null         => throw new IllegalStateException("Task has not completed")
+      case r: AltResult =>
+        r.ex match {
+          case null                     => null.asInstanceOf[T]
+          case _: CancellationException =>
+            throw new IllegalStateException("Task was cancelled")
+          case _ =>
+            throw new IllegalStateException("Task completed with exception")
+        }
+      case value => value.asInstanceOf[T]
+    }
+  }
+
+  override def exceptionNow(): Throwable = result match {
+    case null                         => throw new IllegalStateException("Task has not completed")
+    case r: AltResult if r.ex ne null =>
+      r.ex match {
+        case _: CancellationException =>
+          throw new IllegalStateException("Task was cancelled")
+        case ex: CompletionException =>
+          val cause = ex.getCause()
+          if (cause eq null) ex else cause
+        case ex => ex
+      }
+    case _ => throw new IllegalStateException("Task completed with a result")
+  }
+
+  override def state(): Future.State = result match {
+    case null         => Future.State.RUNNING
+    case r: AltResult =>
+      r.ex match {
+        case null                     => Future.State.SUCCESS
+        case _: CancellationException => Future.State.CANCELLED
+        case _                        => Future.State.FAILED
+      }
+    case _ => Future.State.SUCCESS
   }
 
   def complete(value: T): Boolean = {

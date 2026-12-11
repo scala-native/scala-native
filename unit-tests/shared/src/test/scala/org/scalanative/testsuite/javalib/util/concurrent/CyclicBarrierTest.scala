@@ -7,7 +7,7 @@
  */
 package org.scalanative.testsuite.javalib.util.concurrent
 
-import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeUnit.{MILLISECONDS, NANOSECONDS}
 import java.util.concurrent._
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -192,6 +192,82 @@ class CyclicBarrierTest extends JSR166Test {
       }
     })
     awaitTermination(t)
+  }
+
+  /** Nonpositive timeouts permit the last party to trip the barrier but break a
+   *  barrier that is still waiting for more parties.
+   */
+  @Test def testTimedAwait_NonPositiveTimeout(): Unit = {
+    val worker = newStartedThread(new CheckedRunnable {
+      override def realRun(): Unit = {
+        val current = Thread.currentThread()
+        for (timeout <- Seq(0L, -1L)) {
+          val label = s"timeout=$timeout ns"
+          val trips = new AtomicInteger(0)
+          val action: Runnable = () => { val _ = trips.incrementAndGet() }
+          val single = new CyclicBarrier(1, action)
+          assertEquals(label, 0, single.await(timeout, NANOSECONDS))
+          assertFalse(label, current.isInterrupted())
+          assertEquals(label, 1, trips.get())
+          assertFalse(label, single.isBroken())
+          assertEquals(label, 0, single.getNumberWaiting())
+
+          val incomplete = new CyclicBarrier(2, action)
+          val _ = assertThrows(
+            label,
+            classOf[TimeoutException],
+            () => { val _ = incomplete.await(timeout, NANOSECONDS) }
+          )
+          assertFalse(label, current.isInterrupted())
+          assertTrue(label, incomplete.isBroken())
+          assertEquals(label, 0, incomplete.getNumberWaiting())
+          assertEquals(label, 1, trips.get())
+
+          for (parties <- Seq(1, 2)) {
+            val barrier = new CyclicBarrier(parties, action)
+            val interruptedLabel = s"$label, parties=$parties"
+            try {
+              current.interrupt()
+              val _ = assertThrows(
+                interruptedLabel,
+                classOf[InterruptedException],
+                () => { val _ = barrier.await(timeout, NANOSECONDS) }
+              )
+              assertFalse(interruptedLabel, current.isInterrupted())
+            } finally {
+              val _ = Thread.interrupted()
+            }
+            assertTrue(interruptedLabel, barrier.isBroken())
+            assertEquals(interruptedLabel, 0, barrier.getNumberWaiting())
+            assertEquals(interruptedLabel, 1, trips.get())
+
+            // The already-broken check takes precedence without consuming
+            // the caller's new interrupt.
+            try {
+              current.interrupt()
+              val _ = assertThrows(
+                interruptedLabel,
+                classOf[BrokenBarrierException],
+                () => { val _ = barrier.await(timeout, NANOSECONDS) }
+              )
+              assertTrue(interruptedLabel, current.isInterrupted())
+            } finally {
+              val _ = Thread.interrupted()
+            }
+            assertTrue(interruptedLabel, barrier.isBroken())
+            assertEquals(interruptedLabel, 0, barrier.getNumberWaiting())
+            assertEquals(interruptedLabel, 1, trips.get())
+          }
+        }
+      }
+    })
+
+    // A bad wait must not tie up the test runner in join or interrupt.
+    val budgetNanos = LONG_DELAY_MS * 1000000L
+    val start = System.nanoTime()
+    while (worker.isAlive() && System.nanoTime() - start < budgetNanos)
+      Thread.sleep(1L)
+    assertFalse("timed barrier await did not finish", worker.isAlive())
   }
 
   /** A timeout in one party causes others waiting in timed await to throw

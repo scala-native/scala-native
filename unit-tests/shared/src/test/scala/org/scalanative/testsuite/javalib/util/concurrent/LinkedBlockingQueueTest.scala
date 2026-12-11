@@ -11,9 +11,14 @@ import java.util
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -40,6 +45,17 @@ object LinkedBlockingQueueTest {
     assertEquals(n, q.size)
     assertEquals(0.asInstanceOf[Integer], q.peek)
     return q
+  }
+
+  private def populatedQueueOfItem(n: Int): LinkedBlockingQueue[Item] = {
+    val q = new LinkedBlockingQueue[Item](n)
+    assertTrue(q.isEmpty())
+    for (i <- 0 until n) mustOffer(q, i)
+    assertFalse(q.isEmpty())
+    mustEqual(0, q.remainingCapacity())
+    mustEqual(n, q.size())
+    mustEqual(0, q.peek())
+    q
   }
 }
 class LinkedBlockingQueueTest extends JSR166Test {
@@ -189,10 +205,10 @@ class LinkedBlockingQueueTest extends JSR166Test {
    *  adding some elements
    */
   @Test def testAddAll3(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](SIZE)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE - 1) { ints(i) = Integer.valueOf(i) }
-    val elements: Collection[Integer] = Arrays.asList(ints: _*)
+    val q = new LinkedBlockingQueue[Item](SIZE)
+    val items = new Array[Item](2)
+    items(0) = itemFor(0)
+    val elements: Collection[Item] = Arrays.asList(items: _*)
     try {
       q.addAll(elements)
       shouldThrow()
@@ -205,10 +221,9 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** addAll throws IllegalStateException if not enough room
    */
   @Test def testAddAll4(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](SIZE - 1)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE) { ints(i) = Integer.valueOf(i) }
-    val elements: Collection[Integer] = Arrays.asList(ints: _*)
+    val q = new LinkedBlockingQueue[Item](SIZE - 1)
+    val items = defaultItems
+    val elements: Collection[Item] = Arrays.asList(items: _*)
     try {
       q.addAll(elements)
       shouldThrow()
@@ -221,13 +236,12 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** Queue contains all elements, in traversal order, of successful addAll
    */
   @Test def testAddAll5(): Unit = {
-    val empty: Array[Integer] = new Array[Integer](0)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    for (i <- 0 until SIZE) { ints(i) = Integer.valueOf(i) }
-    val q = new LinkedBlockingQueue[Integer](SIZE)
+    val empty = new Array[Item](0)
+    val items = defaultItems
+    val q = new LinkedBlockingQueue[Item](SIZE)
     assertFalse(q.addAll(Arrays.asList(empty: _*)))
-    assertTrue(q.addAll(Arrays.asList(ints: _*)))
-    for (i <- 0 until SIZE) { assertEquals(ints(i), q.poll) }
+    assertTrue(q.addAll(Arrays.asList(items: _*)))
+    for (i <- 0 until SIZE) { mustEqual(items(i), q.poll()) }
   }
 
   /** all elements successfully put are contained
@@ -422,8 +436,9 @@ class LinkedBlockingQueueTest extends JSR166Test {
     val q: LinkedBlockingQueue[Integer] =
       LinkedBlockingQueueTest.populatedQueue(SIZE)
     for (i <- 0 until SIZE) {
+      val expected: AnyRef = Integer.valueOf(i)
       val startTime: Long = System.nanoTime
-      assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+      assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
       assertTrue(millisElapsedSince(startTime) < LONG_DELAY_MS)
     }
     val startTime: Long = System.nanoTime
@@ -443,7 +458,8 @@ class LinkedBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          val expected: AnyRef = Integer.valueOf(i)
+          assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
@@ -555,6 +571,26 @@ class LinkedBlockingQueueTest extends JSR166Test {
     assertSame(element, q.poll())
   }
 
+  @Test def testContainsAndRemoveEqualButDistinctElements(): Unit = {
+    val q = new LinkedBlockingQueue[Item](2)
+    val kept = new Item(9)
+    val stored = new Item(7)
+    val probe = new Item(7)
+    assertNotSame(stored, probe)
+    assertEquals(stored, probe)
+
+    assertTrue(q.offer(kept))
+    assertTrue(q.offer(stored))
+    assertTrue(q.contains(probe))
+    assertEquals(0, q.remainingCapacity())
+
+    assertTrue(q.remove(probe))
+    assertEquals(1, q.remainingCapacity())
+    assertSame(kept, q.poll())
+    assertNull(q.poll())
+    assertEquals(2, q.remainingCapacity())
+  }
+
   /** clear removes all elements
    */
   @Test def testClear(): Unit = {
@@ -578,7 +614,7 @@ class LinkedBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) {
       assertTrue(q.containsAll(p))
       assertFalse(p.containsAll(q))
-      p.add(Integer.valueOf(i))
+      assertTrue(p.add(Integer.valueOf(i)))
     }
     assertTrue(p.containsAll(q))
   }
@@ -614,10 +650,27 @@ class LinkedBlockingQueueTest extends JSR166Test {
     }
   }
 
+  @Test def testRemoveIfAcrossBatchBoundary(): Unit = {
+    val q = LinkedBlockingQueueTest.populatedQueue(66)
+    // Index 63 uses the sign bit; index 64 starts the next batch.
+    val removeBoundaryElements: java.util.function.Predicate[Integer] =
+      e => e.intValue() == 63 || e.intValue() == 64
+
+    assertTrue(q.removeIf(removeBoundaryElements))
+    assertEquals(64, q.size())
+    assertEquals(2, q.remainingCapacity())
+    assertFalse(q.removeIf(removeBoundaryElements))
+
+    val it = q.iterator()
+    for (i <- 0 until 63) assertEquals(i, it.next().intValue())
+    assertEquals(65, it.next().intValue())
+    assertIteratorExhausted(it)
+  }
+
   /** toArray contains all elements in FIFO order
    */
   @Test def testToArray(): Unit = {
-    val q = LinkedBlockingQueueTest.populatedQueue(SIZE)
+    val q = LinkedBlockingQueueTest.populatedQueueOfItem(SIZE)
     val a: Array[AnyRef] = q.toArray
     assertSame(classOf[Array[AnyRef]], a.getClass)
     for (o <- a) { assertSame(o, q.poll) }
@@ -628,19 +681,22 @@ class LinkedBlockingQueueTest extends JSR166Test {
    */
   @throws[InterruptedException]
   @Test def testToArray2(): Unit = {
-    val q: LinkedBlockingQueue[Integer] =
-      LinkedBlockingQueueTest.populatedQueue(SIZE)
-    val ints: Array[Integer] = new Array[Integer](SIZE)
-    val array: Array[Integer] = q.toArray(ints)
-    assertSame(ints, array)
-    for (o <- ints) { assertSame(o, q.poll) }
+    val q: LinkedBlockingQueue[Item] =
+      LinkedBlockingQueueTest.populatedQueueOfItem(SIZE)
+    val items: Array[Item] = new Array[Item](SIZE)
+    val array: Array[Item] = q.toArray(items)
+    assertSame(items, array)
+    for (o <- items) { assertSame(o, q.poll) }
     assertTrue(q.isEmpty)
   }
 
   /** toArray(incompatible array type) throws ArrayStoreException
    */
-  @Ignore("No distinguishment in Array component types in Scala Native")
   @Test def testToArray1_BadArg(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = LinkedBlockingQueueTest.populatedQueue(SIZE)
     try {
       q.toArray(new Array[String](10))
@@ -684,7 +740,10 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** iterator.remove removes current element
    */
   @Test def testIteratorRemove(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](3)
+    val q = new LinkedBlockingQueue[Item](3)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val three = itemFor(3)
     q.add(two)
     q.add(one)
     q.add(three)
@@ -737,7 +796,10 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** offer transfers elements across Executor tasks
    */
   @Test def testOfferInExecutor(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](2)
+    val q = new LinkedBlockingQueue[Item](2)
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val three = itemFor(3)
     q.add(one)
     q.add(two)
     val threadsStarted = new CheckedBarrier(2)
@@ -764,7 +826,8 @@ class LinkedBlockingQueueTest extends JSR166Test {
   /** timed poll retrieves elements across Executor threads
    */
   @Test def testPollInExecutor(): Unit = {
-    val q = new LinkedBlockingQueue[Integer](2)
+    val q = new LinkedBlockingQueue[Item](2)
+    val one = itemFor(1)
     val threadsStarted = new CheckedBarrier(2)
     usingPoolCleaner(Executors.newFixedThreadPool(2)) { executor =>
       executor.execute(new CheckedRunnable() {
@@ -829,6 +892,99 @@ class LinkedBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) { assertEquals(l.get(i), Integer.valueOf(i)) }
     t.join()
     assertTrue(q.size + l.size >= SIZE)
+  }
+
+  /** Unlike testDrainToWithActivePut, this observes a parked put before freeing
+   *  capacity via the bounded overload of drainTo.
+   */
+  @Test def testDrainToReleasesWaitingPut(): Unit = {
+    val deadline = System.nanoTime() + MILLISECONDS.toNanos(LONG_DELAY_MS)
+    val cancelled = new Object()
+    // null -> running putter or cancelled; no registration after cancellation.
+    val producerSlot = new AtomicReference[AnyRef]()
+    val driverPassed = new AtomicBoolean()
+
+    def awaitUntil(reached: => Boolean): Boolean = {
+      var done = reached
+      while (!done && deadline - System.nanoTime() > 0L) {
+        Thread.sleep(1L)
+        done = reached
+      }
+      done
+    }
+
+    // Keep all queue operations off the test thread, including drainTo itself.
+    val driver = newStartedThread(new CheckedRunnable() {
+      override def realRun(): Unit = {
+        val q = new LinkedBlockingQueue[AnyRef](1)
+        val oldElement = new Object()
+        val newElement = new Object()
+        assertTrue(q.offer(oldElement))
+        val putter = newStartedThread(new CheckedRunnable() {
+          override def realRun(): Unit = {
+            // Register from inside run so rescue only targets a started thread.
+            if (producerSlot.compareAndSet(null, Thread.currentThread())) {
+              try q.put(newElement)
+              catch {
+                case _: InterruptedException
+                    if producerSlot.get() eq cancelled =>
+                  ()
+              }
+            }
+          }
+        })
+
+        assertTrue(
+          "put did not wait on the full queue",
+          awaitUntil {
+            val state = putter.getState()
+            assertFalse(
+              "putter exited before drainTo freed space",
+              state == Thread.State.TERMINATED
+            )
+            // offer has released its lock. This is the only producer and,
+            // before the drain, its only blocking operation is awaiting space.
+            (producerSlot.get() eq putter) &&
+              state == Thread.State.WAITING &&
+              LockSupport.getBlocker(putter) != null
+          }
+        )
+
+        val target = new ArrayList[AnyRef]()
+        assertEquals(1, q.drainTo(target, 1))
+        assertEquals(1, target.size())
+        assertSame(oldElement, target.get(0))
+        assertTrue(
+          "draining did not complete the blocked put",
+          awaitUntil(putter.getState() == Thread.State.TERMINATED)
+        )
+        assertEquals(1, q.size())
+        assertSame(newElement, q.poll())
+        assertTrue(q.isEmpty())
+        driverPassed.set(true)
+      }
+    })
+
+    try {
+      assertTrue(
+        "drain driver did not terminate",
+        awaitUntil(driver.getState() == Thread.State.TERMINATED)
+      )
+    } finally {
+      if (!driverPassed.get()) {
+        // A timeout or a CheckedRunnable failure has already failed the test.
+        // Never join or interrupt a stuck worker on the test thread itself.
+        producerSlot.getAndSet(cancelled) match {
+          case putter: Thread =>
+            val rescue = new Thread(() => {
+              if (putter.isAlive()) putter.interrupt()
+            })
+            rescue.setDaemon(true)
+            rescue.start()
+          case _ => ()
+        }
+      }
+    }
   }
 
   /** drainTo(c, n) empties first min(n, size) elements of queue into c

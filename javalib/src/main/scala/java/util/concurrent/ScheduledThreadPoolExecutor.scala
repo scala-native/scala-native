@@ -416,6 +416,7 @@ class ScheduledThreadPoolExecutor(
   private sealed trait ScheduledFutureTask[V <: AnyRef]
       extends RunnableScheduledFuture[V] { self: FutureTask[V] =>
 
+    // The concrete backing fields are volatile: getDelay need not hold the queue lock.
     protected var time: Long
 
     protected var period: Long

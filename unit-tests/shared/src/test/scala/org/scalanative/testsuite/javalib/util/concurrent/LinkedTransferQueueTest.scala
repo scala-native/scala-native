@@ -10,13 +10,16 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.mutable.ArrayBuffer
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -39,7 +42,7 @@ class LinkedTransferQueueTest extends JSR166Test {
 
   @Test def testConstructor3() = {
     val elements: java.util.Collection[Item] =
-      Arrays.asList(null)
+      Arrays.asList(new Array[Item](SIZE): _*)
 
     try {
       new LinkedTransferQueue(elements)
@@ -50,7 +53,9 @@ class LinkedTransferQueueTest extends JSR166Test {
   }
 
   @Test def testConstructor4() = {
-    val elements = Arrays.asList(new Item(zero), null)
+    val items = new Array[Item](2)
+    items(0) = itemFor(0)
+    val elements = Arrays.asList(items: _*)
     try {
       new LinkedTransferQueue(elements)
       shouldThrow()
@@ -448,18 +453,15 @@ class LinkedTransferQueueTest extends JSR166Test {
   }
 
   /** toArray(incompatible array type) throws ArrayStoreException
-   *
-   *  We don't have this, because SN doesn't yet do runtime variance check.
    */
-  // @Test def testToArray_incompatibleArrayType() = {
-  //   val q = populatedQueue(SIZE)
-  //   try {
-  //     val ss: Array[String] = q.toArray(new Array[String](10))
-  //     shouldThrow()
-  //   } catch {
-  //     case _: ArrayStoreException => {}
-  //   }
-  // }
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
+    val q = populatedQueue(SIZE)
+    assertThrows(classOf[ArrayStoreException], q.toArray(new Array[String](10)))
+  }
 
   /** iterator iterates through all elements
    */
@@ -541,12 +543,21 @@ class LinkedTransferQueueTest extends JSR166Test {
     mustEqual(0, q.size())
   }
 
+  /** toString contains toStrings of elements
+   */
+  @Test def testToString(): Unit = {
+    val q = populatedQueue(SIZE)
+    val s = q.toString()
+    for (i <- 0 until SIZE)
+      assertTrue(s.contains(String.valueOf(i)))
+  }
+
   /** offer transfers elements across Executor tasks
    */
   @Test def testOfferInExecutor(): Unit = {
     val q = new LinkedTransferQueue[Item]()
     val threadsStarted = new CheckedBarrier(2)
-    usingPoolCleaner(new ForkJoinPool()) { executor =>
+    usingPoolCleaner(Executors.newFixedThreadPool(2)) { executor =>
       executor.execute(new CheckedRunnable() {
         override def realRun() = {
           threadsStarted.await()
@@ -571,7 +582,7 @@ class LinkedTransferQueueTest extends JSR166Test {
   @Test def testPollInExecutor(): Unit = {
     val q = new LinkedTransferQueue[Item]()
     val threadsStarted = new CheckedBarrier(2)
-    usingPoolCleaner(new ForkJoinPool()) { executor =>
+    usingPoolCleaner(Executors.newFixedThreadPool(2)) { executor =>
       executor.execute(new CheckedRunnable() {
         override def realRun() = {
           assertNull(q.poll())
@@ -696,6 +707,31 @@ class LinkedTransferQueueTest extends JSR166Test {
     assertSame(second, target.poll())
     assertNull(source.poll())
     assertNull(target.poll())
+  }
+
+  @Test def testBoundedDrainToDistinctEqualQueue(): Unit = {
+    val source = new EqualQueue()
+    val target = new EqualQueue()
+    val first = new Item(1)
+    val second = new Item(2)
+    assertNotSame(source, target)
+    assertEquals(source, target)
+    assertTrue(source.offer(first))
+    assertTrue(source.offer(second))
+
+    assertThrows(classOf[IllegalArgumentException], source.drainTo(source, 1))
+    assertEquals(1, source.drainTo(target, 1))
+    for (limit <- Seq(0, -1)) {
+      assertThrows(
+        classOf[IllegalArgumentException],
+        source.drainTo(source, limit)
+      )
+      assertEquals(0, source.drainTo(target, limit))
+    }
+    assertSame(first, target.poll())
+    assertNull(target.poll())
+    assertSame(second, source.poll())
+    assertNull(source.poll())
   }
 
   /** timed poll() or take() increments the waiting consumer count offer(e)
@@ -917,6 +953,32 @@ class LinkedTransferQueueTest extends JSR166Test {
     awaitTermination(t)
   }
 
+  @Test def testTryTransferToWaitingConsumerDoesNotCallEquals(): Unit = {
+    val equalsCalled = new AtomicBoolean()
+    val element = new Object() {
+      override def equals(other: Any): Boolean = {
+        equalsCalled.set(true)
+        super.equals(other)
+      }
+    }
+    val q = new LinkedTransferQueue[Object]()
+    val result = new FutureTask[Object](() => q.take())
+    val consumer = newStartedThread(result)
+    try {
+      waitForThreadToEnterWaitState(consumer, () => q.hasWaitingConsumer())
+      assertTrue(q.tryTransfer(element))
+      assertSame(element, result.get(LONG_DELAY_MS, MILLISECONDS))
+      assertFalse(
+        "matching a request should not call equals",
+        equalsCalled.get()
+      )
+      checkEmpty(q)
+    } finally {
+      result.cancel(true)
+      awaitTermination(consumer)
+    }
+  }
+
   /** tryTransfer blocks interruptibly if no takers
    */
   @Test def testTryTransfer5() = {
@@ -1014,7 +1076,7 @@ class LinkedTransferQueueTest extends JSR166Test {
 
   private def populatedQueue(n: Int) = {
     val q = new LinkedTransferQueue[Item]()
-    // checkEmpty(q)
+    checkEmpty(q)
     for (i <- 0 until n) {
       mustEqual(i, q.size())
       mustOffer(q, i)

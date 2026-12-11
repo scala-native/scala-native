@@ -927,6 +927,7 @@ object Build {
         noPublishSettings,
         testsExtCommonSettings,
         sharedTestSource(withDenylist = true),
+        javaVersionTestSourceDirectories,
         libraryDependencies ++= Deps.JUnitJvm
       )
       .dependsOn(junitAsyncJVM % "test")

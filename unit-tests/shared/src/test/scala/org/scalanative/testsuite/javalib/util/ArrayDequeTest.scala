@@ -3,9 +3,12 @@ package org.scalanative.testsuite.javalib.util
 import java.util._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
 
+import org.scalanative.testsuite.javalib.util.concurrent.{Item, JSR166Test}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.CollectionConverters._
 
@@ -204,6 +207,65 @@ class ArrayDequeTest {
     assertTrue("must have different contents", ad1.toString != ad2.toString)
     ad2.add(element)
     assertTrue("must have same contents", ad1.toString == ad2.toString)
+  }
+
+  @Test def testCloneSubclass(): Unit =
+    checkSubclassClone(rotate = false)
+
+  @Test def testCloneWrappedSubclass(): Unit =
+    checkSubclassClone(rotate = true)
+
+  private def checkSubclassClone(rotate: Boolean): Unit = {
+    final class MarkedDeque(val marker: AnyRef) extends ArrayDeque[AnyRef](4)
+
+    def assertContents(
+        deque: ArrayDeque[AnyRef],
+        expected: Seq[AnyRef]
+    ): Unit = {
+      val iterator = deque.iterator()
+      expected.foreach { element =>
+        assertTrue(iterator.hasNext())
+        assertSame(element, iterator.next())
+      }
+      assertFalse(iterator.hasNext())
+    }
+
+    val marker = new Object()
+    val original = new MarkedDeque(marker)
+    val first = new Object()
+    val second = new Object()
+    val third = new Object()
+    val fourth = new Object()
+    Seq(first, second, third, fourth).foreach(original.addLast(_))
+    val expected =
+      if (rotate) {
+        // Move the tail across the backing array's boundary before cloning.
+        assertSame(first, original.removeFirst())
+        original.addLast(first)
+        assertSame(second, original.removeFirst())
+        original.addLast(second)
+        Seq(third, fourth, first, second)
+      } else Seq(first, second, third, fourth)
+
+    // Exercise the source's iterator before cloning; its cursor must not
+    // affect future iterators over the copy.
+    assertSame(expected.head, original.iterator().next())
+    val copied = original.clone()
+    assertNotSame(original, copied)
+    assertSame(
+      "clone must preserve the runtime class",
+      original.getClass(),
+      copied.getClass()
+    )
+    assertSame(marker, copied.asInstanceOf[MarkedDeque].marker)
+    assertContents(original, expected)
+    assertContents(copied, expected)
+
+    assertSame(expected.head, original.removeFirst())
+    assertContents(copied, expected)
+    assertSame(expected.last, copied.removeLast())
+    assertContents(original, expected.tail)
+    assertContents(copied, expected.init)
   }
 
   @Test def containsAny(): Unit = {
@@ -1029,20 +1091,14 @@ import java.util.concurrent.ThreadLocalRandom
  * https://gee.cs.oswego.edu/dl/concurrency-interest/index.html
  *
  */
-class ArrayDequeJSR166Test {
+object ArrayDequeJSR166Test {
+  private[util] def emptyDequeWithRandomLayout(): ArrayDeque[AnyRef] = {
+    // Fresh empty deque, with no typed alias and Object element storage.
+    populatedDeque(0).asInstanceOf[ArrayDeque[AnyRef]]
+  }
 
-  final val SIZE = 32
-  def mustEqual(x: Int, y: Int) = assertEquals(x, y)
-  def mustAdd(d: ArrayDeque[Integer], t: Int) = assertTrue(d.add(t))
-  def mustRemove(d: ArrayDeque[Integer], t: Int) = assertTrue(d.remove(t))
-  def mustNotRemove(d: ArrayDeque[Integer], t: Int) = assertFalse(d.remove(t))
-  def mustContain(d: ArrayDeque[Integer], t: Int) = assertTrue(d.contains(t))
-  def mustNotContain(d: ArrayDeque[Integer], t: Int) =
-    assertFalse(d.contains(t))
-  def itemFor(x: Int): Int = x
-  def assertIteratorExhausted[T](it: Iterator[T]) =
-    assertThrows(classOf[NoSuchElementException], it.next())
-  val defaultItems = Array.tabulate(SIZE)(i => i)
+  private def mustEqual(x: Int, y: Int): Unit = assertEquals(x, y)
+  private def itemFor(x: Int): Int = x
 
   /** Returns a new deque of given size containing consecutive Items 0 ... n -
    *  \1.
@@ -1085,6 +1141,27 @@ class ArrayDequeJSR166Test {
     }
     return q
   }
+}
+
+class ArrayDequeJSR166Test {
+
+  final val SIZE = 32
+  def mustEqual(x: Int, y: Int) = assertEquals(x, y)
+  def mustAdd(d: ArrayDeque[Integer], t: Int) = assertTrue(d.add(t))
+  def mustRemove(d: ArrayDeque[Integer], t: Int) = assertTrue(d.remove(t))
+  def mustNotRemove(d: ArrayDeque[Integer], t: Int) = assertFalse(d.remove(t))
+  def mustContain(d: ArrayDeque[Integer], t: Int) = assertTrue(d.contains(t))
+  def mustNotContain(d: ArrayDeque[Integer], t: Int) =
+    assertFalse(d.contains(t))
+  def itemFor(x: Int): Int = x
+  def assertIteratorExhausted[T](it: Iterator[T]): Unit = {
+    assertThrows(classOf[NoSuchElementException], it.next())
+    assertFalse(it.hasNext())
+  }
+  val defaultItems = Array.tabulate(SIZE)(i => i)
+
+  private def populatedDeque(n: Int): ArrayDeque[Integer] =
+    ArrayDequeJSR166Test.populatedDeque(n)
 
   /** new deque is empty
    */
@@ -1335,20 +1412,20 @@ class ArrayDequeJSR166Test {
     items(0) = 0
     assertThrows(
       classOf[NullPointerException],
-      q.addAll(Arrays.asList(new Array[Integer](SIZE): _*))
+      q.addAll(Arrays.asList(items: _*))
     )
   }
 
   /** Deque contains all elements, in traversal order, of successful addAll
    */
   @Test def testAddAll5(): Unit = {
-    val empty = new Array[Int](0)
-    val items = defaultItems
-    val q = new ArrayDeque[Int]()
+    val empty = new Array[Item](0)
+    val items = JSR166Test.defaultItems
+    val q = new ArrayDeque[Item]()
     assertFalse(q.addAll(Arrays.asList(empty: _*)))
     assertTrue(q.addAll(Arrays.asList(items: _*)))
-    for (i <- 0 until SIZE)
-      mustEqual(items(i), q.pollFirst())
+    for (i <- 0 until JSR166Test.SIZE)
+      JSR166Test.mustEqual(items(i), q.pollFirst())
   }
 
   /** pollFirst() succeeds unless empty
@@ -1708,6 +1785,26 @@ class ArrayDequeJSR166Test {
     assertThrows(
       classOf[NullPointerException],
       l.toArray(null: Array[Object])
+    )
+  }
+
+  /** toArray(incompatible array type) throws ArrayStoreException (JSR-166 CVS
+   *  ArrayDequeTest.java revision 1.61).
+   */
+  @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
+    val deque = new ArrayDeque[Item]()
+    deque.add(JSR166Test.itemFor(5))
+    assertThrows(
+      classOf[ArrayStoreException],
+      deque.toArray(new Array[String](10))
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      deque.toArray(new Array[String](0))
     )
   }
 

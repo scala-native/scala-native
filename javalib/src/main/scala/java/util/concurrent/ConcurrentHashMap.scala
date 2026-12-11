@@ -1723,7 +1723,8 @@ object ConcurrentHashMap {
 
     override def addAll(c: Collection[_ <: util.Map.Entry[K, V]]): Boolean = {
       var added = false
-      c.forEach { e => if (add(e)) added = true }
+      val it = c.iterator()
+      while (it.hasNext()) if (add(it.next())) added = true
       added
     }
 

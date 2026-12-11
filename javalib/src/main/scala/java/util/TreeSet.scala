@@ -48,10 +48,8 @@ class TreeSet[E] private (tree: RB.Tree[E, Any])(implicit
     )
   }
 
-  /* Ugly & partial workaround. Remove in favor of NavigableSet#reversed
-   * when TreeSet is eventually fixed.
-   * Not the obvious underlying.descendingSet(); See Scala Native Issue #4321.
-   */
+  // Keep the reverse view returning a real null endpoint when the comparator
+  // permits nulls. DescendingProjection still uses a null key to signal absence.
   override def reversed(): NavigableSet[E] =
     new ReverseOrderNavigableSetView[E](this)
 
@@ -96,6 +94,7 @@ class TreeSet[E] private (tree: RB.Tree[E, Any])(implicit
       toElement: E,
       toInclusive: Boolean
   ): NavigableSet[E] = {
+    checkRangeOrder(fromElement, toElement)
     new Projection(
       tree,
       fromElement,
@@ -189,6 +188,41 @@ class TreeSet[E] private (tree: RB.Tree[E, Any])(implicit
 }
 
 private[util] object TreeSet {
+
+  private def checkRangeOrder[A](lower: A, upper: A)(implicit
+      comp: Comparator[_ >: A]
+  ): Unit = {
+    if (comp.compare(lower, upper) > 0)
+      throw new IllegalArgumentException("fromElement > toElement")
+  }
+
+  private def checkSubviewBounds[A](
+      lowerBound: A,
+      lowerKind: RB.BoundKind,
+      upperBound: A,
+      upperKind: RB.BoundKind,
+      requestedLower: A,
+      requestedLowerKind: RB.BoundKind,
+      requestedUpper: A,
+      requestedUpperKind: RB.BoundKind
+  )(implicit comp: Comparator[_ >: A]): Unit = {
+    if (lowerKind != RB.NoBound || upperKind != RB.NoBound) {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        requestedLower,
+        requestedLowerKind,
+        requestedUpper,
+        requestedUpperKind
+      )
+    } else if (requestedLowerKind != RB.NoBound && requestedUpperKind != RB.NoBound) {
+      // Bounded parents already check order when validating their endpoints.
+      checkRangeOrder(requestedLower, requestedUpper)
+    }
+  }
+
   private[util] abstract class AbstractProjection[E, V](
       protected val tree: RB.Tree[E, V],
       protected val lowerBound: E,
@@ -387,7 +421,7 @@ private[util] object TreeSet {
         newToElement: E,
         newToBoundKind: RB.BoundKind
     ): NavigableSet[E] = {
-      RB.checkNestedBounds(
+      checkSubviewBounds(
         lowerBound,
         lowerKind,
         upperBound,
@@ -515,7 +549,7 @@ private[util] object TreeSet {
         newToElement: E,
         newToBoundKind: RB.BoundKind
     ): NavigableSet[E] = {
-      RB.checkNestedBounds(
+      checkSubviewBounds(
         lowerBound,
         lowerKind,
         upperBound,

@@ -38,9 +38,8 @@ class DoubleAccumulatorTest extends JSR166Test {
           0.0
         ))
       assertEquals(
-        identity,
-        new DoubleAccumulator(jl.Double.max, identity).get(),
-        0.0
+        Double.box(identity),
+        Double.box(new DoubleAccumulator(jl.Double.max, identity).get())
       )
   }
 
@@ -50,11 +49,11 @@ class DoubleAccumulatorTest extends JSR166Test {
   @Test def testAccumulateAndGet(): Unit = {
     val acc = new DoubleAccumulator(jl.Double.max, 0.0)
     acc.accumulate(2.0)
-    assertEquals("a1", 2.0, acc.get(), 0.0)
+    assertEquals("a1", Double.box(2.0), Double.box(acc.get()))
     acc.accumulate(-4.0)
-    assertEquals("a2", 2.0, acc.get(), 0.0)
+    assertEquals("a2", Double.box(2.0), Double.box(acc.get()))
     acc.accumulate(4.0)
-    assertEquals("a3", 4.0, acc.get(), 0.0)
+    assertEquals("a3", Double.box(4.0), Double.box(acc.get()))
   }
 
   /* reset() causes subsequent get() to return zero
@@ -62,9 +61,9 @@ class DoubleAccumulatorTest extends JSR166Test {
   @Test def testReset(): Unit = {
     val acc = new DoubleAccumulator(jl.Double.max, 0.0)
     acc.accumulate(2.0)
-    assertEquals("a1", 2.0, acc.get(), 0.0)
+    assertEquals("a1", Double.box(2.0), Double.box(acc.get()))
     acc.reset()
-    assertEquals("a2", 0.0, acc.get(), 0.0)
+    assertEquals("a2", Double.box(0.0), Double.box(acc.get()))
   }
 
   /* getThenReset() returns current value; subsequent get() returns zero
@@ -72,9 +71,9 @@ class DoubleAccumulatorTest extends JSR166Test {
   @Test def testGetThenReset(): Unit = {
     val acc = new DoubleAccumulator(jl.Double.max, 0.0)
     acc.accumulate(2.0)
-    assertEquals("a1", 2.0, acc.get(), 0.0)
-    assertEquals("a2", 2.0, acc.getThenReset(), 0.0)
-    assertEquals("a3", 0.0, acc.get(), 0.0)
+    assertEquals("a1", Double.box(2.0), Double.box(acc.get()))
+    assertEquals("a2", Double.box(2.0), Double.box(acc.getThenReset()))
+    assertEquals("a3", Double.box(0.0), Double.box(acc.get()))
   }
 
   /* toString returns current value.
@@ -108,18 +107,18 @@ class DoubleAccumulatorTest extends JSR166Test {
    */
   @Test def testFloatValue(): Unit = {
     val acc = new DoubleAccumulator(jl.Double.max, 0.0)
-    assertEquals("a1", 0.0f, acc.floatValue(), 0.0f)
+    assertEquals("a1", Float.box(0.0f), Float.box(acc.floatValue()))
     acc.accumulate(1.0)
-    assertEquals("a2", 1.0f, acc.floatValue(), 0.0f)
+    assertEquals("a2", Float.box(1.0f), Float.box(acc.floatValue()))
   }
 
   /* doubleValue returns current value.
    */
   @Test def testDoubleValue(): Unit = {
     val acc = new DoubleAccumulator(jl.Double.max, 0.0)
-    assertEquals("a1", 0.0, acc.doubleValue(), 0.0)
+    assertEquals("a1", Double.box(0.0), Double.box(acc.doubleValue()))
     acc.accumulate(1.0)
-    assertEquals("a2", 1.0, acc.doubleValue(), 0.0)
+    assertEquals("a2", Double.box(1.0), Double.box(acc.doubleValue()))
   }
 
   /* accumulates by multiple threads produce correct result
@@ -146,7 +145,7 @@ class DoubleAccumulatorTest extends JSR166Test {
         p.execute(task)
       phaser.arriveAndAwaitAdvance()
       phaser.arriveAndAwaitAdvance()
-      assertEquals(total, acc.get(), 0.0)
+      assertEquals(Double.box(total), Double.box(acc.get()))
     }
   }
 }

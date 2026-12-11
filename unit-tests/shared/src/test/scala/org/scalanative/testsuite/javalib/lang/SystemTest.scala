@@ -31,6 +31,27 @@ class SystemTest {
     assertTrue(s"After loop elapsed: $elapsed > 0L", elapsed > 0L)
   }
 
+  // Ported from Doug Lea's JSR-166 CVS SystemTest (CC0).
+  // Compare each inner interval with the outer interval from the other clock.
+  @Test def testNanoTime(): Unit = {
+    // Allow rounding on systems with a 60 Hz wall clock, as in the original test.
+    val millisRound = 17L
+    val m0 = System.currentTimeMillis()
+    val n0 = System.nanoTime()
+    Thread.sleep(1L)
+    val m1 = System.currentTimeMillis()
+    val n1 = System.nanoTime()
+    Thread.sleep(50L)
+    val m2 = System.currentTimeMillis()
+    val n2 = System.nanoTime()
+    Thread.sleep(1L)
+    val m3 = System.currentTimeMillis()
+    val n3 = System.nanoTime()
+
+    assertTrue((n2 - n1) / 1000000L <= m3 - m0 + millisRound)
+    assertTrue(m2 - m1 <= (n3 - n0) / 1000000L + millisRound)
+  }
+
   @Test def systemGetenvShouldContainKnownEnvVariables(): Unit = {
     assertTrue("home", System.getenv().containsKey("HOME"))
     assertTrue("user", System.getenv().containsKey("USER"))

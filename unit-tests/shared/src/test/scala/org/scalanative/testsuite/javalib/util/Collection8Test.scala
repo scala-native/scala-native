@@ -25,7 +25,9 @@ import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.javalib.util.concurrent.DelayQueueTest.PDelay
-import org.scalanative.testsuite.javalib.util.concurrent.{Item, JSR166Test}
+import org.scalanative.testsuite.javalib.util.concurrent.{
+  Item, JSR166Test, PriorityBlockingQueueTest
+}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
@@ -110,7 +112,7 @@ class Collection8Test extends JSR166Test {
       nulls = false
     ) {
       override def emptyCollection(): ju.Collection[AnyRef] =
-        new ju.ArrayDeque[AnyRef]()
+        ArrayDequeJSR166Test.emptyDequeWithRandomLayout()
     },
     arrayListImpl,
     new ItemCollectionImplementation(
@@ -155,6 +157,16 @@ class Collection8Test extends JSR166Test {
         new ju.PriorityQueue[AnyRef]()
     },
     new ItemCollectionImplementation(
+      "PriorityQueue (reverse comparator)",
+      classOf[ju.PriorityQueue[_]],
+      concurrent = false,
+      nulls = false
+    ) {
+      override def emptyCollection(): ju.Collection[AnyRef] =
+        new ju.PriorityQueue[Item](new PriorityQueueTest.MyReverseComparator)
+          .asInstanceOf[ju.Collection[AnyRef]]
+    },
+    new ItemCollectionImplementation(
       "ConcurrentLinkedQueue",
       classOf[juc.ConcurrentLinkedQueue[_]],
       concurrent = true,
@@ -178,8 +190,24 @@ class Collection8Test extends JSR166Test {
       concurrent = true,
       nulls = false
     ) {
-      override def emptyCollection(): ju.Collection[AnyRef] =
-        new juc.ArrayBlockingQueue[AnyRef](SIZE)
+      override def emptyCollection(): ju.Collection[AnyRef] = {
+        val cvsSize = 32 // JSR166TestCase.SIZE
+        val rnd = juc.ThreadLocalRandom.current()
+        val capacity = rnd.nextInt(cvsSize, 2 * cvsSize + 1)
+        val q = new juc.ArrayBlockingQueue[AnyRef](capacity)
+        assertTrue(q.isEmpty())
+
+        // ArrayBlockingQueueTest.java r1.100 primes the empty ring by
+        // advancing both indexes through real insertion and removal.
+        val offset = rnd.nextInt(capacity)
+        val padding = makeElement(42)
+        for (_ <- 0 until offset) { val _ = q.add(padding) }
+        for (_ <- 0 until offset) { val _ = q.remove() }
+        assertTrue(q.isEmpty())
+        assertEquals(capacity, q.remainingCapacity())
+        assertEquals(0, q.size())
+        q
+      }
     },
     new ItemCollectionImplementation(
       "LinkedBlockingQueue",
@@ -216,6 +244,20 @@ class Collection8Test extends JSR166Test {
     ) {
       override def emptyCollection(): ju.Collection[AnyRef] =
         new juc.PriorityBlockingQueue[AnyRef]()
+    },
+    new ItemCollectionImplementation(
+      "PriorityBlockingQueue (reverse comparator)",
+      classOf[juc.PriorityBlockingQueue[_]],
+      concurrent = true,
+      nulls = false
+    ) {
+      override def emptyCollection(): ju.Collection[AnyRef] = {
+        val initialCapacity = juc.ThreadLocalRandom.current().nextInt(1, 10)
+        new juc.PriorityBlockingQueue[AnyRef](
+          initialCapacity,
+          new PriorityBlockingQueueTest.MyReverseComparator
+        )
+      }
     },
     copyOnWriteArrayListImpl,
     new ItemCollectionImplementation(
@@ -275,8 +317,9 @@ class Collection8Test extends JSR166Test {
 
   @Test def testEmptyMeansEmpty(): Unit =
     forAllImplementations("testEmptyMeansEmpty") { impl =>
-      emptyMeansEmpty(impl, impl.emptyCollection())
-      cloneableClone(impl.emptyCollection()) match {
+      val c = impl.emptyCollection()
+      emptyMeansEmpty(impl, c)
+      cloneableClone(c) match {
         case null  =>
         case clone => emptyMeansEmpty(impl, clone)
       }
@@ -373,6 +416,9 @@ class Collection8Test extends JSR166Test {
         () => c.removeAll(null),
         () => c.removeIf(null),
         () => c.forEach(null),
+        () => c.iterator().forEachRemaining(null),
+        () => c.spliterator().forEachRemaining(null),
+        () => c.spliterator().tryAdvance(null),
         () => c.toArray(null.asInstanceOf[Array[Object]])
       )
       if (!impl.permitsNulls())
@@ -1141,14 +1187,30 @@ class Collection8Test extends JSR166Test {
 
   private def cloneableClone(c: ju.Collection[AnyRef]): ju.Collection[AnyRef] =
     c match {
+      case x: ju.ArrayDeque[_] =>
+        val clone = x.clone()
+        assertNotSame(x, clone)
+        assertSame(x.getClass(), clone.getClass())
+        clone.asInstanceOf[ju.Collection[AnyRef]]
       case x: ju.ArrayList[_] =>
-        x.clone().asInstanceOf[ju.Collection[AnyRef]]
+        checkedClone(c, x.clone())
+      case x: ju.LinkedList[_] =>
+        checkedClone(c, x.clone())
       case x: ju.Vector[_] =>
-        x.clone().asInstanceOf[ju.Collection[AnyRef]]
+        checkedClone(c, x.clone)
       case x: juc.CopyOnWriteArrayList[_] =>
-        x.clone().asInstanceOf[ju.Collection[AnyRef]]
+        checkedClone(c, x.clone())
       case _ => null
     }
+
+  private def checkedClone(
+      original: ju.Collection[AnyRef],
+      copy: AnyRef
+  ): ju.Collection[AnyRef] = {
+    assertNotSame(original, copy)
+    assertSame(original.getClass(), copy.getClass())
+    copy.asInstanceOf[ju.Collection[AnyRef]]
+  }
 
   private def adderRemover(c: ju.Collection[AnyRef], e: AnyRef): Runnable =
     chooseOne[Runnable](
@@ -1161,7 +1223,7 @@ class Collection8Test extends JSR166Test {
       () => {
         assertTrue(c.add(e))
         assertTrue(c.contains(e))
-        assertTrue(c.removeIf((x: AnyRef) => x == e))
+        assertTrue(c.removeIf((x: AnyRef) => x eq e))
         assertFalse(c.contains(e))
       },
       () => {
@@ -1170,7 +1232,7 @@ class Collection8Test extends JSR166Test {
         val it = c.iterator()
         var removed = false
         while (!removed)
-          if (it.next() == e) {
+          if (it.next() eq e) {
             try it.remove()
             catch { case _: UnsupportedOperationException => c.remove(e) }
             assertFalse(c.contains(e))

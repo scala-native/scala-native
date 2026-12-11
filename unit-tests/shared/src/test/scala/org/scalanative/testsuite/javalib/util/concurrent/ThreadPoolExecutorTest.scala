@@ -359,6 +359,28 @@ class ThreadPoolExecutorTest extends JSR166Test {
     }
   }
 
+  @Test def testExecuteRejectedTaskIdentityAfterTermination(): Unit = {
+    val p = defaltExecutor()
+    val rejectedTask = new AtomicReference[Runnable]()
+    val rejectedExecutor = new AtomicReference[ThreadPoolExecutor]()
+    val calls = new AtomicInteger()
+    p.setRejectedExecutionHandler((task, executor) => {
+      rejectedTask.set(task)
+      rejectedExecutor.set(executor)
+      calls.incrementAndGet()
+      ()
+    })
+    p.shutdown()
+    assertTrue(p.isTerminated())
+
+    val task = new TrackedNoOpRunnable
+    p.execute(task)
+    assertEquals(1, calls.get())
+    assertSame(task, rejectedTask.get())
+    assertSame(p, rejectedExecutor.get())
+    assertFalse(task.done)
+  }
+
   /** getLargestPoolSize increases, but doesn't overestimate, when multiple
    *  threads active
    */
@@ -579,7 +601,7 @@ class ThreadPoolExecutorTest extends JSR166Test {
     }
   }
 
-  /** isTerminating is not true when running or when terminated
+  /** isTerminating is true after shutdown while the pool still has a worker.
    */
   @throws[InterruptedException]
   @Test def testIsTerminating(): Unit = {
@@ -590,29 +612,60 @@ class ThreadPoolExecutorTest extends JSR166Test {
       MILLISECONDS,
       new ArrayBlockingQueue[Runnable](10)
     )
-    usingPoolCleaner(p) { p =>
-      val threadStarted = new CountDownLatch(1)
-      val done = new CountDownLatch(1)
+    val threadStarted = new CountDownLatch(1)
+    val done = new CountDownLatch(1)
+    var failure: Throwable = null
+
+    def cleanup(action: => Unit): Unit =
+      try action
+      catch {
+        case cleanupFailure: Throwable =>
+          if (failure eq null) failure = cleanupFailure
+          else if (failure ne cleanupFailure)
+            failure.addSuppressed(cleanupFailure)
+      }
+
+    try {
       assertFalse(p.isTerminating)
       p.execute(new CheckedRunnable() {
         @throws[InterruptedException]
         override def realRun(): Unit = {
           assertFalse(p.isTerminating)
           threadStarted.countDown()
-          await(done)
+          await(done, LONGER_DELAY_MS)
         }
       })
       await(threadStarted)
       assertFalse(p.isTerminating)
-      done.countDown()
-      try {
-        p.shutdown()
-        assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-        assertTrue(p.isTerminated)
-        assertFalse(p.isTerminating)
-      } catch { case ok: SecurityException => () }
 
+      try p.shutdown()
+      catch {
+        case denied: SecurityException =>
+          org.junit.Assume.assumeNoException(denied)
+      }
+      // A graceful shutdown has stopped accepting work, but the worker is held.
+      assertTrue(p.isTerminating)
+      done.countDown()
+      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+      assertTrue(p.isTerminated)
+      assertFalse(p.isTerminating)
+    } catch {
+      case t: Throwable => failure = t
+    } finally {
+      cleanup(done.countDown())
+      if (failure ne null) {
+        cleanup {
+          val _ = p.shutdownNow()
+        }
+        cleanup {
+          assertTrue(
+            "thread pool did not terminate during cleanup",
+            p.awaitTermination(LONG_DELAY_MS, MILLISECONDS)
+          )
+        }
+      }
     }
+    if (failure ne null) throw failure
   }
 
   /** getQueue returns the work queue, which contains queued tasks
@@ -1299,75 +1352,150 @@ class ThreadPoolExecutorTest extends JSR166Test {
   /** Submitted tasks are rejected when saturated or shutdown
    */
   @throws[InterruptedException]
-  @Ignore("Flaky, even on the JVM")
   @Test def testSubmittedTasksRejectedWhenSaturatedOrShutdown(): Unit = {
-    val p = new ThreadPoolExecutor(
-      1,
-      1,
-      1,
-      SECONDS,
-      new ArrayBlockingQueue[Runnable](1)
-    )
-    val saturatedSize = JSR166Test.saturatedSize(p)
-    val rnd = ThreadLocalRandom.current
-    val threadsStarted = new CountDownLatch(
-      p.getMaximumPoolSize
-    )
-    val done = new CountDownLatch(1)
-    val r: CheckedRunnable = () => {
-      def foo(): Unit = {
-        threadsStarted.countDown()
-        var break = true
-        while (!break) try {
-          done.await()
-          break = true
-        } catch {
-          case shutdownNowDeliberatelyIgnored: InterruptedException =>
-        }
+    // Give each admission form a turn as both the worker and the queued task.
+    for (shutdownNow <- Array(false, true); first <- 0 until 4) {
+      ForkJoinTask8Test.withOrdinaryCaller {
+        checkSubmittedTasksRejected(first, (first + 1) % 4, shutdownNow)
       }
-      foo()
     }
-    val c: CheckedCallable[java.lang.Boolean] = () => {
-      def foo() = {
-        threadsStarted.countDown()
-        var break = false
-        while (!break) try {
-          done.await()
-          break = true
-        } catch {
-          case shutdownNowDeliberatelyIgnored: InterruptedException =>
-        }
-        java.lang.Boolean.TRUE
-      }
-      foo()
-    }
-    val shutdownNow = rnd.nextBoolean
-    usingWrappedPoolCleaner(p)(cleaner(_, done)) { p => // saturate
-      for (i <- saturatedSize until 0 by -1) {
-        rnd.nextInt(4) match {
-          case 0 => p.execute(r)
-          case 1 => assertFalse(p.submit(r).isDone)
-          case 2 => assertFalse(p.submit(r, java.lang.Boolean.TRUE).isDone)
-          case 3 => assertFalse(p.submit(c).isDone)
-        }
-      }
-      await(threadsStarted)
-      assertTaskSubmissionsAreRejected(p)
-      if (shutdownNow) p.shutdownNow()
-      else p.shutdown()
-      // Pool is shutdown, but not yet terminated
-      assertTaskSubmissionsAreRejected(p)
-      assertFalse(p.isTerminated)
-      done.countDown() // release blocking tasks
+  }
 
-      assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
-      assertTaskSubmissionsAreRejected(p)
+  private def checkSubmittedTasksRejected(
+      runningForm: Int,
+      queuedForm: Int,
+      shutdownNow: Boolean
+  ): Unit = {
+    val clue =
+      s"running form $runningForm, queued form $queuedForm, shutdownNow=$shutdownNow"
+    val queue = new ArrayBlockingQueue[Runnable](1)
+    val defaultFactory = Executors.defaultThreadFactory()
+    val daemonFactory: ThreadFactory = task => {
+      val t = defaultFactory.newThread(task)
+      t.setDaemon(true)
+      t
     }
-    assertEquals(
-      JSR166Test.saturatedSize(p) -
-        (if (shutdownNow) p.getQueue.remainingCapacity else 0),
-      p.getCompletedTaskCount
-    )
+    val p = new ThreadPoolExecutor(1, 1, 1L, SECONDS, queue, daemonFactory)
+    val entered = new CountDownLatch(1)
+    val release = new CountDownLatch(1)
+    val runningCompleted = new AtomicInteger()
+    val queuedRuns = new AtomicInteger()
+
+    def holdWorker(): Unit = {
+      entered.countDown()
+      val deadline = System.nanoTime() + MILLISECONDS.toNanos(LONGER_DELAY_MS)
+      var released = false
+      while (!released) {
+        val remaining = deadline - System.nanoTime()
+        assertTrue(clue + ": worker release timed out", remaining > 0L)
+        try {
+          released = release.await(remaining, NANOSECONDS)
+          assertTrue(clue + ": worker release timed out", released)
+        } catch {
+          // Stay held across shutdownNow.
+          case _: InterruptedException => ()
+        }
+      }
+      val _ = runningCompleted.incrementAndGet()
+    }
+
+    def admit(form: Int)(body: => Unit): (AnyRef, Option[Future[_]]) = {
+      def submitted(f: Future[_]): (AnyRef, Option[Future[_]]) = (f, Some(f))
+      val r = new CheckedRunnable() {
+        override def realRun(): Unit = body
+      }
+      form match {
+        case 0 =>
+          p.execute(r)
+          (r, None)
+        case 1 => submitted(p.submit(r))
+        case 2 => submitted(p.submit(r, java.lang.Boolean.TRUE))
+        case 3 =>
+          submitted(p.submit(new CheckedCallable[java.lang.Boolean]() {
+            override def realCall(): java.lang.Boolean = {
+              body
+              java.lang.Boolean.TRUE
+            }
+          }))
+        case _ => throw new AssertionError("Unknown submission form: " + form)
+      }
+    }
+
+    def checkResult(form: Int, future: Option[Future[_]]): Unit =
+      future.foreach { f =>
+        val result = f.get(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[AnyRef]
+        if (form == 1) assertNull(clue, result)
+        else assertSame(clue, java.lang.Boolean.TRUE, result)
+      }
+
+    var failure: Throwable = null
+    var interrupted = false
+    def recordFailure(t: Throwable): Unit = {
+      if (t.isInstanceOf[InterruptedException]) interrupted = true
+      if (failure eq null) failure = t
+      else if (failure ne t) failure.addSuppressed(t)
+    }
+    def protect(body: => Unit): Unit =
+      try body
+      catch { case t: Throwable => recordFailure(t) }
+
+    try {
+      val (_, runningFuture) = admit(runningForm)(holdWorker())
+      assertTrue(
+        clue + ": worker never entered",
+        entered.await(LONG_DELAY_MS, MILLISECONDS)
+      )
+      runningFuture.foreach(f => assertFalse(clue, f.isDone()))
+      val (pending, pendingFuture) = admit(queuedForm) {
+        val _ = queuedRuns.incrementAndGet()
+      }
+      pendingFuture.foreach(f => assertFalse(clue, f.isDone()))
+      assertEquals(clue, 1, queue.size())
+      assertSame(clue, pending, queue.peek())
+      assertEquals(clue, 0, runningCompleted.get())
+      assertEquals(clue, 0, queuedRuns.get())
+      assertTaskSubmissionsAreRejected(p)
+
+      if (shutdownNow) {
+        val drained = p.shutdownNow()
+        assertEquals(clue, 1, drained.size())
+        assertSame(clue, pending, drained.get(0))
+        assertTrue(clue, queue.isEmpty())
+      } else {
+        p.shutdown()
+        assertSame(clue, pending, queue.peek())
+      }
+      assertTrue(clue, p.isShutdown())
+      assertFalse(clue, p.isTerminated())
+      assertEquals(clue, 0, runningCompleted.get())
+      assertEquals(clue, 0, queuedRuns.get())
+      assertTaskSubmissionsAreRejected(p)
+
+      release.countDown()
+      assertTrue(clue, p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
+      assertTrue(clue, p.isTerminated())
+      assertTrue(clue, queue.isEmpty())
+      assertTaskSubmissionsAreRejected(p)
+      assertEquals(clue, 1, runningCompleted.get())
+      assertEquals(clue, if (shutdownNow) 0 else 1, queuedRuns.get())
+      assertEquals(clue, if (shutdownNow) 1L else 2L, p.getCompletedTaskCount())
+      checkResult(runningForm, runningFuture)
+      if (!shutdownNow) checkResult(queuedForm, pendingFuture)
+    } catch { case t: Throwable => recordFailure(t) }
+    finally {
+      protect(release.countDown())
+      if (!p.isTerminated()) {
+        protect { val _ = p.shutdownNow() }
+        protect {
+          assertTrue(
+            clue + ": cleanup did not terminate",
+            p.awaitTermination(MEDIUM_DELAY_MS, MILLISECONDS)
+          )
+        }
+      }
+      if (interrupted) Thread.currentThread().interrupt()
+    }
+    if (failure ne null) throw failure
   }
 
   /** executor using DiscardOldestPolicy drops oldest task if saturated.
@@ -2297,7 +2425,7 @@ class ThreadPoolExecutorTest extends JSR166Test {
         })
       }
       await(done)
-
+      assertEquals(1, p.getLargestPoolSize())
     }
   }
 
@@ -2319,6 +2447,7 @@ class ThreadPoolExecutorTest extends JSR166Test {
         )
       finally p.shutdown()
     assertSame(first, thrown)
+    assertEquals(1, calls.get())
     assertTrue(p.awaitTermination(1L, SECONDS))
   }
 

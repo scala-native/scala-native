@@ -2749,3 +2749,24 @@ class JEP431_ReverseOrderConcurrentSkipListSetTestOnJDK21
     (new juc.ConcurrentSkipListSet[E]())
 
 }
+
+class JEP431_ReverseOrderConcurrentSkipListMapKeySetTestOnJDK21 {
+  @Test def subSet_FromReversedBoundedMapKeySet(): Unit = {
+    val map = new ju.concurrent.ConcurrentSkipListMap[jl.Integer, String]()
+    for (key <- Array(4, 1, 6, 3, 2, 5)) map.put(key, key.toString)
+
+    val reversed = map.subMap(1, false, 6, false).navigableKeySet().reversed()
+    val subset = reversed.subSet(5, 3)
+    val iterator = subset.iterator()
+    assertEquals(jl.Integer.valueOf(5), iterator.next())
+    assertEquals(jl.Integer.valueOf(4), iterator.next())
+    assertFalse(iterator.hasNext())
+    assertThrows(classOf[IllegalArgumentException], reversed.subSet(6, 3))
+
+    assertTrue(subset.remove(4))
+    assertEquals(
+      ju.Arrays.asList[jl.Integer](1, 2, 3, 5, 6),
+      new ju.ArrayList[jl.Integer](map.navigableKeySet())
+    )
+  }
+}

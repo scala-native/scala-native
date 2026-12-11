@@ -218,9 +218,15 @@ class LinkedHashMap[K, V](
   }
 
   override def clone(): AnyRef = {
-    val result = new LinkedHashMap[K, V](size(), loadFactor, accessOrder)
-    result.putAll(this)
-    result
+    // Rebuild on a plain map so cloning cannot call a subclass eviction hook.
+    val rebuilt = new LinkedHashMap[K, V](size(), loadFactor, accessOrder)
+    rebuilt.putAll(this)
+    val copy =
+      super.cloneWithRebuiltTable(rebuilt).asInstanceOf[LinkedHashMap[K, V]]
+    copy.eldest = rebuilt.eldest
+    copy.youngest = rebuilt.youngest
+    copy.nodeWasAddedAppends = true
+    copy
   }
 
   // JEP 431 SequencedMap methods. Since: Java 21

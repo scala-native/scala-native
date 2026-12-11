@@ -322,6 +322,18 @@ class HashMap[K, V](initialCapacity: Int, loadFactor: Float)
   override def clone(): AnyRef =
     new HashMap[K, V](this)
 
+  // The rebuilt map owns a fresh table and must not be mutated after this.
+  private[util] final def cloneWithRebuiltTable(
+      rebuilt: HashMap[K, V]
+  ): HashMap[K, V] = {
+    val copy = super.clone().asInstanceOf[HashMap[K, V]]
+    copy.table = rebuilt.table
+    copy.threshold = rebuilt.threshold
+    copy.contentSize = rebuilt.contentSize
+    copy.modCount = 0
+    copy
+  }
+
   // Elementary operations
 
   @inline private def index(hash: Int): Int =

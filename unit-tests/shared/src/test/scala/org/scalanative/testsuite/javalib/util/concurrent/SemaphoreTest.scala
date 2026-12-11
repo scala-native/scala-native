@@ -526,14 +526,14 @@ class SemaphoreTest extends JSR166Test {
   @Test def testReleaseAcquireSameThread_acquireUninterruptiblyN(): Unit = {
     testReleaseAcquireSameThread(
       false,
-      AcquireMethod.acquireUninterruptibly
+      AcquireMethod.acquireUninterruptiblyN
     )
   }
   @Test def testReleaseAcquireSameThread_acquireUninterruptiblyN_fair()
       : Unit = {
     testReleaseAcquireSameThread(
       true,
-      AcquireMethod.acquireUninterruptibly
+      AcquireMethod.acquireUninterruptiblyN
     )
   }
   @Test def testReleaseAcquireSameThread_tryAcquire(): Unit = {
@@ -633,14 +633,14 @@ class SemaphoreTest extends JSR166Test {
       : Unit = {
     testReleaseAcquireDifferentThreads(
       false,
-      AcquireMethod.acquireUninterruptibly
+      AcquireMethod.acquireUninterruptiblyN
     )
   }
   @Test def testReleaseAcquireDifferentThreads_acquireUninterruptiblyN_fair()
       : Unit = {
     testReleaseAcquireDifferentThreads(
       true,
-      AcquireMethod.acquireUninterruptibly
+      AcquireMethod.acquireUninterruptiblyN
     )
   }
   @Test def testReleaseAcquireDifferentThreads_tryAcquireTimed(): Unit = {

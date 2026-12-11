@@ -9,10 +9,14 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util._
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 object LinkedBlockingDequeTest {
   import JSR166Test._
@@ -547,6 +551,42 @@ class LinkedBlockingDequeTest extends JSR166Test {
     } catch {
       case _: IllegalArgumentException =>
     }
+  }
+
+  @Test def testAddAllDistinctEqualSourcePartiallyFillsDeque(): Unit = {
+    final class EqualDeque extends LinkedBlockingDeque[Item](2) {
+      override def equals(other: Any): Boolean =
+        other != null && (getClass() eq other.getClass())
+
+      override def hashCode(): Int = 1
+    }
+
+    val target = new EqualDeque
+    val source = new EqualDeque
+    val resident = new Item(11)
+    val first = new Item(22)
+    val second = new Item(33)
+    assertTrue(target.offerLast(resident))
+    assertTrue(source.offerLast(first))
+    assertTrue(source.offerLast(second))
+    assertNotSame(target, source)
+    assertTrue(source.equals(target))
+    assertTrue(target.equals(source))
+
+    assertThrows(classOf[IllegalArgumentException], () => target.addAll(target))
+    assertEquals(1, target.remainingCapacity())
+    assertSame(resident, target.peekFirst())
+
+    // The source is too large for the atomic append; the fallback can add one.
+    assertThrows(classOf[IllegalStateException], () => target.addAll(source))
+    assertEquals(2, target.size())
+    assertSame(resident, target.removeFirst())
+    assertSame(first, target.removeFirst())
+    assertTrue(target.isEmpty())
+
+    assertEquals(2, source.size())
+    assertSame(first, source.peekFirst())
+    assertSame(second, source.peekLast())
   }
 
   /* addAll of a collection with any null elements throws NPE */
@@ -1481,6 +1521,71 @@ class LinkedBlockingDequeTest extends JSR166Test {
     awaitTermination(t)
   }
 
+  @Test def testTimedPollLastWakesAfterOfferLast(): Unit = {
+    val q = new LinkedBlockingDeque[Item](1)
+    val item = it(1)
+    val outcome = new AtomicReference[Either[Throwable, Item]]()
+    val watchdogNanos = MILLISECONDS.toNanos(LONG_DELAY_MS)
+    val deadline = System.nanoTime() + watchdogNanos
+    def beforeDeadline: Boolean = deadline - System.nanoTime() > 0L
+
+    val consumer = newStartedThread(new Runnable {
+      override def run(): Unit = {
+        try {
+          // A missed signal must time out in the watchdog, not in pollLast.
+          outcome.set(Right(q.pollLast(20L * LONG_DELAY_MS, MILLISECONDS)))
+        } catch { case error: Throwable => outcome.set(Left(error)) }
+      }
+    })
+
+    var firstFailure: Throwable = null
+    try {
+      val timedWaiting = Thread.State.TIMED_WAITING
+      var state = consumer.getState()
+      while (state != timedWaiting && consumer.isAlive() && beforeDeadline) {
+        Thread.`yield`()
+        state = consumer.getState()
+      }
+      outcome.get() match {
+        case Left(error) => throw error
+        case _           => ()
+      }
+      assertTrue(
+        "pollLast did not enter timed waiting before the deadline",
+        state == timedWaiting && beforeDeadline
+      )
+      assertTrue(q.offerLast(item))
+
+      while ((outcome.get() eq null) && consumer.isAlive() && beforeDeadline)
+        Thread.`yield`()
+      outcome.get() match {
+        case Left(error)   => throw error
+        case Right(result) =>
+          assertTrue("pollLast returned after the deadline", beforeDeadline)
+          assertSame(item, result)
+        case null =>
+          fail("offerLast did not wake pollLast before the deadline")
+      }
+      assertTrue(q.isEmpty())
+    } catch {
+      case error: Throwable =>
+        firstFailure = error
+        throw error
+    } finally {
+      try {
+        val end = System.nanoTime() + watchdogNanos
+        if (consumer.isAlive()) consumer.interrupt()
+        while (consumer.isAlive() && end - System.nanoTime() > 0L)
+          Thread.`yield`()
+        assertFalse("pollLast consumer did not terminate", consumer.isAlive())
+      } catch {
+        case error: Throwable =>
+          if (firstFailure eq null) throw error
+          else if (firstFailure ne error) firstFailure.addSuppressed(error)
+      }
+    }
+  }
+
   /* element returns next element, or throws NSEE if empty */
   @Test def testElement(): Unit = {
     val q = populatedDeque(SIZE)
@@ -1579,10 +1684,11 @@ class LinkedBlockingDequeTest extends JSR166Test {
   }
 
   /* toArray(incompatible array type) throws ArrayStoreException */
-  @Ignore(
-    "Scala Native reference arrays do not preserve runtime component types"
-  )
   @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = populatedDeque(SIZE)
     try {
       q.toArray(new Array[String](10))

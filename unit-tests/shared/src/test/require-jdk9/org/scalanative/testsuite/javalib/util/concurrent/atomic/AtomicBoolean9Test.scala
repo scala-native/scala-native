@@ -163,6 +163,8 @@ class AtomicBoolean9Test extends JSR166Test {
    */
   @Test def testWeakCompareAndSetRelease(): Unit = {
     val ai = new AtomicBoolean(true)
+    assertFalse(ai.weakCompareAndSetRelease(false, false))
+    assertTrue(ai.get)
     while (!ai.weakCompareAndSetRelease(true, false)) ()
     while (!ai.weakCompareAndSetRelease(false, false)) ()
     assertEquals(false, ai.get)

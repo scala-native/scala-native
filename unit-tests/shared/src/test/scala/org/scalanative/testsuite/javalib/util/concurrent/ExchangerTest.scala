@@ -52,12 +52,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 class ExchangerTest extends JSR166Test {
   import JSR166Test._
 
-  /*  SN: JSR-166 code used [Item] but SN defines Item different to
-   *      JSR-166, so use SN definition of Integer.
-   *      This is OK, because Integer is still an Object/AnyRef and
-   *      not a primitive.
-   */
-
+  // The exception-only fixtures do not inspect a returned payload.
   type SnItemType = Integer
 
   /* SN: Ensure that failures in Runnables get reported to overall CI.
@@ -78,7 +73,9 @@ class ExchangerTest extends JSR166Test {
   @Test def testExchange(): Unit = {
     val t1Success = new AtomicBoolean()
 
-    val e = new Exchanger[SnItemType]()
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val e = new Exchanger[Item]()
     val t1 = newStartedThread(new CheckedRunnable() {
       def realRun(): Unit = {
         assertSame(one, e.exchange(two))
@@ -106,7 +103,9 @@ class ExchangerTest extends JSR166Test {
   @Test def testTimedExchange(): Unit = {
     val t1Success = new AtomicBoolean()
 
-    val e = new Exchanger[SnItemType]()
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val e = new Exchanger[Item]()
     val t1 = newStartedThread(new CheckedRunnable() {
       def realRun(): Unit = {
         assertSame(one, e.exchange(two, LONG_DELAY_MS, MILLISECONDS))
@@ -128,6 +127,71 @@ class ExchangerTest extends JSR166Test {
     ciAwaitTermination(t1, t1Success)
     ciAwaitTermination(t2, t2Success)
   }
+
+  private def assertNullExchangeDoesNotCallEquals(timed: Boolean): Unit = {
+    val exchanger = new Exchanger[AnyRef]()
+    val equalsCalled = new AtomicBoolean()
+    val payload = new Object() {
+      override def equals(other: Any): Boolean = {
+        equalsCalled.set(true)
+        super.equals(other)
+      }
+    }
+
+    // The peer sends the probe through the overload under test.
+    val peer = new FutureTask[AnyRef](() =>
+      if (timed) exchanger.exchange(payload, LONG_DELAY_MS, MILLISECONDS)
+      else exchanger.exchange(payload)
+    )
+    val thread = new Thread(peer)
+    thread.setDaemon(true)
+    var bodyFailure: Throwable = null
+    try {
+      thread.start()
+      assertSame(payload, exchanger.exchange(null, LONG_DELAY_MS, MILLISECONDS))
+      assertNull(peer.get(LONG_DELAY_MS, MILLISECONDS))
+      assertFalse("exchange should not call payload.equals", equalsCalled.get())
+    } catch {
+      case error: Throwable =>
+        bodyFailure = error
+        throw error
+    } finally {
+      var cancelFailure: Throwable = null
+      try {
+        val _ = peer.cancel(true)
+      } catch {
+        case error: Throwable => cancelFailure = error
+      }
+
+      // Still join if cancellation itself threw.
+      var joinFailure: Throwable = null
+      try {
+        if (thread.isAlive()) thread.join(LONG_DELAY_MS)
+        assertFalse("exchange peer did not terminate", thread.isAlive())
+      } catch {
+        case error: Throwable => joinFailure = error
+      }
+
+      val primary =
+        if (bodyFailure ne null) bodyFailure
+        else if (cancelFailure ne null) cancelFailure
+        else joinFailure
+      if (primary ne null) {
+        if ((cancelFailure ne null) && (cancelFailure ne primary))
+          primary.addSuppressed(cancelFailure)
+        if ((joinFailure ne null) && (joinFailure ne primary) &&
+            (joinFailure ne cancelFailure))
+          primary.addSuppressed(joinFailure)
+        if (bodyFailure eq null) throw primary
+      }
+    }
+  }
+
+  @Test def testExchangeWithNullDoesNotCallEquals(): Unit =
+    assertNullExchangeDoesNotCallEquals(timed = false)
+
+  @Test def testTimedExchangeWithNullDoesNotCallEquals(): Unit =
+    assertNullExchangeDoesNotCallEquals(timed = true)
 
   /** exchange returns the object provided by the other thread, even one that
    *  equals any object
@@ -230,7 +294,10 @@ class ExchangerTest extends JSR166Test {
     val t2Success = new AtomicBoolean()
     val t3Success = new AtomicBoolean()
 
-    val e = new Exchanger[SnItemType]()
+    val one = itemFor(1)
+    val two = itemFor(2)
+    val three = itemFor(3)
+    val e = new Exchanger[Item]()
 
     val exchanged = new CountDownLatch(2)
     val interrupted = new CountDownLatch(1)

@@ -17,6 +17,12 @@ object Platform {
 
   final val executingInScalaNative = false
 
+  @deprecated
+  private[testsuite] def checkSecurityManagerDenial(
+      denied: SecurityException
+  ): Unit =
+    org.junit.Assert.assertNotNull(denied.toString, System.getSecurityManager())
+
   final val hasCompliantArrayIndexOutOfBounds = true
 
   final val executingInJVMOnJDK8OrLower = jdkVersion <= 8

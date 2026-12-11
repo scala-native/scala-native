@@ -14,25 +14,38 @@ import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
 import org.junit.Assert._
 import org.junit._
 
+private[atomic] object AtomicReferenceFieldUpdaterItems {
+  val zero = JSR166Test.itemFor(0)
+  val one = JSR166Test.itemFor(1)
+  val two = JSR166Test.itemFor(2)
+  val three = JSR166Test.itemFor(3)
+  val seven = JSR166Test.itemFor(7)
+  val minusThree = JSR166Test.itemFor(-3)
+  val minusFour = JSR166Test.itemFor(-4)
+  val minusFive = JSR166Test.itemFor(-5)
+  val minusTen = JSR166Test.itemFor(-10)
+}
+
 class AtomicReferenceFieldUpdaterTest extends JSR166Test {
-  import JSR166Test._
+  import AtomicReferenceFieldUpdaterItems._
+  import JSR166Test.LONG_DELAY_MS
 
-  @volatile var x: Integer = null
-  @volatile protected var protectedField: Integer = null
+  @volatile var x: Item = null
+  @volatile protected var protectedField: Item = null
 
-  // Use the original Item fixture for unrelated-class access without changing the Integer cases.
+  // Keep the unrelated-class fixture package-scoped.
   @volatile private[atomic] var packageAccessItem: Item = null
 
   def updaterForX =
     AtomicReferenceFieldUpdater.newUpdater(
       classOf[AtomicReferenceFieldUpdaterTest],
-      classOf[Integer],
+      classOf[Item],
       "x"
     )
   def updaterForProtectedField =
     AtomicReferenceFieldUpdater.newUpdater(
       classOf[AtomicReferenceFieldUpdaterTest],
-      classOf[Integer],
+      classOf[Item],
       "protectedField"
     )
 
@@ -60,8 +73,8 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
     assertSame(one, a.get(this))
     a.set(this, two)
     assertSame(two, a.get(this))
-    a.set(this, m3)
-    assertSame(m3, a.get(this))
+    a.set(this, minusThree)
+    assertSame(minusThree, a.get(this))
   }
 
   /** get returns the last value lazySet by same thread
@@ -72,8 +85,8 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
     assertSame(one, a.get(this))
     a.lazySet(this, two)
     assertSame(two, a.get(this))
-    a.lazySet(this, m3)
-    assertSame(m3, a.get(this))
+    a.lazySet(this, minusThree)
+    assertSame(minusThree, a.get(this))
   }
 
   /** compareAndSet succeeds in changing value if same as expected else fails
@@ -82,11 +95,11 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
     val a = updaterForX
     x = one
     assertTrue(a.compareAndSet(this, one, two))
-    assertTrue(a.compareAndSet(this, two, m4))
-    assertSame(m4, a.get(this))
-    assertFalse(a.compareAndSet(this, m5, seven))
+    assertTrue(a.compareAndSet(this, two, minusFour))
+    assertSame(minusFour, a.get(this))
+    assertFalse(a.compareAndSet(this, minusFive, seven))
     assertNotSame(seven, a.get(this))
-    assertTrue(a.compareAndSet(this, m4, seven))
+    assertTrue(a.compareAndSet(this, minusFour, seven))
     assertSame(seven, a.get(this))
   }
 
@@ -116,9 +129,9 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
     val a = updaterForX
     x = one
     while (!a.weakCompareAndSet(this, one, two)) ()
-    while (!a.weakCompareAndSet(this, two, m4)) ()
-    assertSame(m4, a.get(this))
-    while (!a.weakCompareAndSet(this, m4, seven)) ()
+    while (!a.weakCompareAndSet(this, two, minusFour)) ()
+    assertSame(minusFour, a.get(this))
+    while (!a.weakCompareAndSet(this, minusFour, seven)) ()
     assertSame(seven, a.get(this))
   }
 
@@ -128,7 +141,7 @@ class AtomicReferenceFieldUpdaterTest extends JSR166Test {
     val a = updaterForX
     x = one
     assertSame(one, a.getAndSet(this, zero))
-    assertSame(zero, a.getAndSet(this, m10))
-    assertSame(m10, a.getAndSet(this, 1))
+    assertSame(zero, a.getAndSet(this, minusTen))
+    assertSame(minusTen, a.getAndSet(this, one))
   }
 }

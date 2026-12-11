@@ -5,15 +5,13 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
 
 import org.junit.Assert._
-import org.junit.{After, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import JSR166Test._
 
 class ForkJoinPool22Test extends JSR166Test {
-
-  @After def checkThreadFailure(): Unit = rethrowThreadFailure()
 
   /** invokeAll throws InterruptedException when interrupted while waiting and
    *  cancels the running task, interrupting it

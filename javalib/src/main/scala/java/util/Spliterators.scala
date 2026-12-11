@@ -20,7 +20,6 @@ import Spliterator._
  *
  *  Future evolutions should, over time, remove these limitations:
  *
- *    - spliterators specified by Java as late-binding may not be late-binding.
  *    - spliterators never check for concurrent modification.
  *    - A number of spliterator methods have JVM descriptions of what happens
  *      after iteration starts and one of certain methods, say, trySplit() is
@@ -68,6 +67,13 @@ object Spliterators {
     if (isMaskSet(characteristics, Spliterator.CONCURRENT)) characteristics
     else maskOn(characteristics, sizedCharacteristicsMask)
   }
+
+  // Abstract constructors preserve the supplied flags and only add SUBSIZED
+  // when SIZED was requested.
+  private def addSubsizedWhenSized(characteristics: Int): Int =
+    if (isMaskSet(characteristics, Spliterator.SIZED))
+      maskOn(characteristics, Spliterator.SUBSIZED)
+    else characteristics
 
   /* This implementation of trySplit() is reverse engineered from the
    * default JVM algorithm for Iterable and Collection, without having
@@ -134,12 +140,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfDouble {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -176,7 +183,7 @@ object Spliterators {
           batch, // of AnyVal primitives
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
@@ -186,12 +193,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfInt {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -221,7 +229,7 @@ object Spliterators {
           batch, // of AnyVal primitives
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
@@ -231,12 +239,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfLong {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -266,7 +275,7 @@ object Spliterators {
           batch, // of AnyVal primitives
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
@@ -276,12 +285,13 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator[T] {
+    private val flags = addSubsizedWhenSized(additionalCharacteristics)
     private var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int = flags
 
     def estimateSize(): Long = remaining
 
@@ -320,7 +330,7 @@ object Spliterators {
           batch, // of AnyRef Objects
           0,
           count,
-          additionalCharacteristics
+          flags
         )
       }
     }
@@ -466,17 +476,81 @@ object Spliterators {
   ): Spliterator[T] = {
     Objects.requireNonNull(c)
 
-    val harmonized = maybeSetSizedCharacteristics(characteristics)
-    new AbstractSpliterator[T](c.size(), harmonized) {
-      lazy val it = c.iterator()
+    new CollectionIteratorSpliterator[T](
+      c,
+      maybeSetSizedCharacteristics(characteristics)
+    )
+  }
 
-      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
-        Objects.requireNonNull(action)
-        if (!it.hasNext()) false
-        else {
-          action.accept(it.next())
-          true
+  private final class CollectionIteratorSpliterator[T](
+      private var source: Collection[_ <: T],
+      flags: Int
+  ) extends Spliterator[T] {
+    private var it: Iterator[_ <: T] = null
+    private var remaining = 0L
+    private var splitMultiplier = 1L
+
+    // Both observations belong to the first valid use. This does not make
+    // them an atomic observation of a concurrently changing collection.
+    private def bindIfNeeded(): Unit = {
+      val pending = source
+      if (pending != null) {
+        val iterator = pending.iterator()
+        val size = pending.size().toLong
+        it = iterator
+        remaining = size
+        source = null
+      }
+    }
+
+    def characteristics(): Int = flags
+
+    def estimateSize(): Long = {
+      bindIfNeeded()
+      remaining
+    }
+
+    def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+      Objects.requireNonNull(action)
+      bindIfNeeded()
+      if (!it.hasNext()) false
+      else {
+        action.accept(it.next())
+        true
+      }
+    }
+
+    override def forEachRemaining(action: Consumer[_ >: T]): Unit = {
+      Objects.requireNonNull(action)
+      bindIfNeeded()
+      val iterator = it
+      while (iterator.hasNext())
+        action.accept(iterator.next())
+    }
+
+    def trySplit(): Spliterator[T] = {
+      bindIfNeeded()
+      val iterator = it
+      if (remaining <= 1L || !iterator.hasNext()) null
+      else {
+        val limit =
+          Math
+            .min(remaining, getTrySplitBatchSize(splitMultiplier).toLong)
+            .toInt
+        val buf = new Array[Object](limit)
+        buf(0) = iterator.next().asInstanceOf[Object]
+        var count = 1
+        while (count < limit && iterator.hasNext()) {
+          buf(count) = iterator.next().asInstanceOf[Object]
+          count += 1
         }
+        remaining -= count
+        splitMultiplier += 1
+
+        val batch =
+          if (trySplitUsageRatioOK(count, limit)) buf
+          else Arrays.copyOf(buf, count)
+        Spliterators.spliterator[T](batch, 0, count, flags)
       }
     }
   }

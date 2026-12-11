@@ -22,6 +22,17 @@ import org.junit.{Ignore, Test}
 import org.scalanative.testsuite.utils.Platform
 
 object ScheduledExecutorTest {
+  // A denied shutdown may skip postconditions; observation errors may not.
+  private[concurrent] def shutdownIfPermitted(
+      pool: ScheduledThreadPoolExecutor
+  ): Boolean =
+    try {
+      pool.shutdown()
+      true
+    } catch {
+      case _: SecurityException => false
+    }
+
   class RunnableCounter extends Runnable {
     val count = new AtomicInteger(0)
     override def run(): Unit = { count.getAndIncrement }
@@ -30,6 +41,7 @@ object ScheduledExecutorTest {
 
 class ScheduledExecutorTest extends JSR166Test {
   import JSR166Test._
+  import ScheduledExecutorTest.shutdownIfPermitted
 
   /** execute successfully executes a runnable
    */
@@ -52,8 +64,8 @@ class ScheduledExecutorTest extends JSR166Test {
     usingPoolCleaner(new ScheduledThreadPoolExecutor(1)) { p =>
       val startTime = System.nanoTime
       val done = new CountDownLatch(1)
-      val task = new CheckedCallable[Boolean]() {
-        override def realCall(): Boolean = {
+      val task = new CheckedCallable[java.lang.Boolean]() {
+        override def realCall(): java.lang.Boolean = {
           done.countDown()
           assertTrue(millisElapsedSince(startTime) >= timeoutMillis())
           java.lang.Boolean.TRUE
@@ -502,11 +514,10 @@ class ScheduledExecutorTest extends JSR166Test {
       await(threadStarted)
       assertFalse(p.isTerminating)
       done.countDown()
-      try {
-        p.shutdown()
+      if (shutdownIfPermitted(p)) {
         assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
         assertTrue(p.isTerminated)
-      } catch { case ok: SecurityException => () }
+      }
     }
 
   /** isTerminating is not true when running or when terminated
@@ -528,12 +539,11 @@ class ScheduledExecutorTest extends JSR166Test {
       await(threadStarted)
       assertFalse(p.isTerminating)
       done.countDown()
-      try {
-        p.shutdown()
+      if (shutdownIfPermitted(p)) {
         assertTrue(p.awaitTermination(LONG_DELAY_MS, MILLISECONDS))
         assertTrue(p.isTerminated)
         assertFalse(p.isTerminating)
-      } catch { case ok: SecurityException => () }
+      }
     }
 
   /** getQueue returns the work queue, which contains queued tasks
@@ -559,6 +569,109 @@ class ScheduledExecutorTest extends JSR166Test {
       val q = p.getQueue
       assertTrue(q.contains(tasks(tasks.length - 1)))
       assertFalse(q.contains(tasks(0)))
+    }
+  }
+
+  /** A non-positive timeout does not wait for a task that is still delayed. It
+   *  can still return a task that is already ready.
+   */
+  @Test def testWorkQueueTimedPollWithNonPositiveTimeout(): Unit = {
+    val check = new FutureTask[Void](() => {
+      // Keep the real work queue free of competing executor workers.
+      val noWorkers: ThreadFactory = (_: Runnable) => null
+      val p = new ScheduledThreadPoolExecutor(1, noWorkers)
+      try {
+        val queue = p.getQueue()
+        val timeouts = Array(0L, -1L)
+        for (timeout <- timeouts)
+          assertNull(queue.poll(timeout, NANOSECONDS))
+
+        val noop: Runnable = () => ()
+        val delayed = p.schedule(noop, 1L, DAYS)
+        assertSame(delayed, queue.peek())
+        for (timeout <- timeouts) {
+          assertNull(queue.poll(timeout, NANOSECONDS))
+          assertSame(delayed, queue.peek())
+          val ready = p.schedule(noop, 0L, NANOSECONDS)
+          assertSame(ready, queue.poll(timeout, NANOSECONDS))
+          assertSame(delayed, queue.peek())
+        }
+        null
+      } finally {
+        p.shutdownNow()
+      }
+    })
+
+    // Bound the test even if timed poll unexpectedly blocks.
+    val thread = newStartedThread(check)
+    try {
+      check.get(LONG_DELAY_MS, MILLISECONDS)
+    } finally {
+      check.cancel(true)
+      awaitTermination(thread)
+    }
+  }
+
+  /** A null time unit is rejected without clearing a pending interrupt. */
+  @Test def testWorkQueueTimedPollValidatesUnitBeforeInterrupt(): Unit =
+    usingPoolCleaner(new ScheduledThreadPoolExecutor(1)) { p =>
+      val queue = p.getQueue()
+      val current = Thread.currentThread()
+      current.interrupt()
+      try {
+        assertThrows(
+          classOf[NullPointerException],
+          { () =>
+            val _ = queue.poll(0L, null)
+          }: ThrowingRunnable
+        )
+        assertTrue(current.isInterrupted())
+
+        assertThrows(
+          classOf[InterruptedException],
+          { () =>
+            val _ = queue.poll(0L, NANOSECONDS)
+          }: ThrowingRunnable
+        )
+        assertFalse(current.isInterrupted())
+      } finally {
+        val _ = Thread.interrupted()
+      }
+    }
+
+  @Test def testWorkQueueEmptinessTracksSizeTransitions(): Unit = {
+    val noWorkers: ThreadFactory = (_: Runnable) => null
+    val p = new ScheduledThreadPoolExecutor(1, noWorkers)
+    try {
+      val q = p.getQueue()
+      val noop: Runnable = () => ()
+
+      assertTrue(q.isEmpty())
+      assertFalse(q.remove(noop))
+      assertTrue(q.isEmpty())
+
+      val delayed = p.schedule(noop, 1L, DAYS)
+      assertFalse(q.isEmpty())
+      assertNull(q.poll())
+      assertFalse(q.isEmpty())
+
+      val ready = p.schedule(noop, 0L, NANOSECONDS)
+      assertSame(ready, q.poll())
+      assertFalse(q.isEmpty())
+      assertTrue(p.remove(delayed.asInstanceOf[Runnable]))
+      assertTrue(q.isEmpty())
+
+      val lastReady = p.schedule(noop, 0L, NANOSECONDS)
+      assertFalse(q.isEmpty())
+      assertSame(lastReady, q.poll())
+      assertTrue(q.isEmpty())
+
+      val _ = p.schedule(noop, 1L, DAYS)
+      assertFalse(q.isEmpty())
+      q.clear()
+      assertTrue(q.isEmpty())
+    } finally {
+      val _ = p.shutdownNow()
     }
   }
 

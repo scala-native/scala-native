@@ -17,7 +17,9 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import java.util.regex.Pattern
 
 import org.junit.Assert._
-import org.junit.BeforeClass
+import org.junit.{After, BeforeClass}
+
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -69,12 +71,25 @@ abstract class JSR166Test {
     if (threadFailure.compareAndSet(null, t)) () // dumpTestThreads()
   }
 
-  /** Rethrows the first failure recorded by a worker thread, if any. Call it
-   *  after the worker threads have terminated.
+  /** Triggers test case failure if any thread assertions have failed, by
+   *  rethrowing, in the test harness thread, any exception recorded earlier by
+   *  threadRecordFailure. Clears the test harness thread's interrupt status and
+   *  reports it as a failure if it was set and no worker failure was recorded.
    */
-  def rethrowThreadFailure(): Unit = threadFailure.get() match {
-    case null => ()
-    case t    => throw t
+  // Ported 2026-12-04 from JSR166TestCase.tearDown, CVS 1.276 (2022-11-25).
+  // Joining a thread does not propagate a task failure.
+  @After final def rethrowWorkerFailure(): Unit = {
+    val workerFailure = threadFailure.getAndSet(null)
+    // Unlike CVS, clear even on worker failure: Native JUnit runs the next
+    // test method on this thread.
+    val interrupted = Thread.interrupted()
+    workerFailure match {
+      case null =>
+        if (interrupted) fail("interrupt status set in main thread")
+      case t: Error     => throw t
+      case t: Exception => throw t
+      case t            => throw new AssertionError(t.toString, t)
+    }
   }
 
   /** Just like fail(reason), but additionally recording (using
@@ -490,28 +505,29 @@ abstract class JSR166Test {
       extends Thread {
     protected def realRun(): Unit
     override final def run(): Unit = {
-      try {
-        realRun()
-        threadShouldThrow(exceptionClass.getSimpleName())
-      } catch {
+      try realRun()
+      catch {
         case t: Throwable =>
           if (!exceptionClass.isInstance(t)) threadUnexpectedException(t)
+          return
       }
+      threadShouldThrow(exceptionClass.getSimpleName())
     }
   }
 
   abstract class CheckedInterruptedRunnable extends Runnable {
     protected def realRun(): Unit
 
+    // Ported from JSR166TestCase.java, CVS 1.276 (2022-11-25).
     final def run(): Unit = {
-      try
-        assertThrows(classOf[InterruptedException], () => realRun())
+      try realRun()
       catch {
-        case success: InterruptedException =>
+        case _: InterruptedException =>
           threadAssertFalse(Thread.interrupted())
+          return
         case fail: Throwable => threadUnexpectedException(fail)
       }
-
+      threadShouldThrow("InterruptedException")
     }
   }
 
@@ -784,7 +800,7 @@ abstract class JSR166Test {
     )
 
   def shuffle[T](array: Array[T]) = {
-    Collections.shuffle(Arrays.asList(array), ThreadLocalRandom.current())
+    Collections.shuffle(Arrays.asList(array: _*), ThreadLocalRandom.current())
   }
 
   /** Returns the same String as would be returned by {@link Object#toString},
@@ -873,7 +889,13 @@ abstract class JSR166Test {
     val savedTaskCount = p.getTaskCount()
     val savedCompletedTaskCount = p.getCompletedTaskCount()
     val savedQueueSize = p.getQueue().size()
-    val stock = true // (p.getClass().getClassLoader() == null)
+    val poolClass = p.getClass()
+    // Native uses one dummy classloader for both library and user classes.
+    val stock =
+      if (Platform.executingInJVM) poolClass.getClassLoader() == null
+      else
+        (poolClass eq classOf[ThreadPoolExecutor]) ||
+          (poolClass eq classOf[ScheduledThreadPoolExecutor])
 
     val r: Runnable = () => {}
     val c: Callable[Boolean] = () => java.lang.Boolean.TRUE
@@ -893,26 +915,26 @@ abstract class JSR166Test {
     // check custom handler is invoked exactly once per task
     val recorder = new Recorder()
     setRejectedExecutionHandler(p, recorder)
-    (2 to 0 by -1).foreach { i =>
+    (0 until 2).foreach { _ =>
       recorder.reset()
       p.execute(r)
-      if (stock && p.getClass() == classOf[ThreadPoolExecutor])
+      if (stock && (poolClass eq classOf[ThreadPoolExecutor]))
         assertSame(r, recorder.r)
       assertSame(p, recorder.p)
 
       recorder.reset()
       assertFalse(p.submit(r).isDone())
-      if (stock) assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+      if (stock) assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
       assertSame(p, recorder.p)
 
       recorder.reset()
       assertFalse(p.submit(r, java.lang.Boolean.TRUE).isDone())
-      if (stock) assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+      if (stock) assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
       assertSame(p, recorder.p)
 
       recorder.reset()
       assertFalse(p.submit(c).isDone())
-      if (stock) assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+      if (stock) assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
       assertSame(p, recorder.p)
 
       p match {
@@ -923,14 +945,14 @@ abstract class JSR166Test {
           future = s.schedule(r, randomTimeout(), randomTimeUnit())
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
           recorder.reset()
           future = s.schedule(c, randomTimeout(), randomTimeUnit())
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
           recorder.reset()
@@ -942,7 +964,7 @@ abstract class JSR166Test {
           )
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
           recorder.reset()
@@ -954,7 +976,7 @@ abstract class JSR166Test {
           )
           assertFalse(future.isDone())
           if (stock)
-            assertTrue(!(recorder.r.asInstanceOf[Future[_]]).isDone())
+            assertFalse(recorder.r.asInstanceOf[FutureTask[_]].isDone())
           assertSame(p, recorder.p)
 
         case _ => ()
@@ -1145,7 +1167,7 @@ object JSR166Test {
 
   /** The number of elements to place in collections, arrays, etc.
    */
-  final val SIZE = 20
+  final val SIZE = 32
 
   def seqItems(size: Int) = {
     val s = new Array[Item](size)

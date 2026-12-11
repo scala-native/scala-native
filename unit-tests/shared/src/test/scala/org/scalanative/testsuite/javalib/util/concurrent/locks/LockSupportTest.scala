@@ -324,16 +324,27 @@ class LockSupportTest extends JSR166Test {
   }
   @Test def testPark0_parkUntil(): Unit = {
     testPark0(ParkMethod.ParkUntil)
+    assertAbsoluteParkReturns(LockSupport.parkUntil(0L))
   }
   @Test def testPark0_parkNanosBlocker(): Unit = {
     testPark0(ParkMethod.ParkNanosBlocker)
   }
   @Test def testPark0_parkUntilBlocker(): Unit = {
     testPark0(ParkMethod.ParkUntilBlocker)
+    assertAbsoluteParkReturns(LockSupport.parkUntil(theBlocker, 0L))
   }
   def testPark0(parkMethod: ParkMethod): Unit = {
     val t = newStartedThread(new CheckedRunnable() {
       override def realRun(): Unit = { parkMethod.park(0L) }
+    })
+    awaitTermination(t)
+  }
+
+  // ParkMethod converts a relative duration, so test literal absolute
+  // deadlines separately on a fresh platform thread.
+  private def assertAbsoluteParkReturns(action: => Unit): Unit = {
+    val t = newStartedThread(new CheckedRunnable() {
+      override def realRun(): Unit = action
     })
     awaitTermination(t)
   }
@@ -345,12 +356,14 @@ class LockSupportTest extends JSR166Test {
   }
   @Test def testParkNeg_parkUntil(): Unit = {
     testParkNeg(ParkMethod.ParkUntil)
+    assertAbsoluteParkReturns(LockSupport.parkUntil(Long.MinValue))
   }
   @Test def testParkNeg_parkNanosBlocker(): Unit = {
     testParkNeg(ParkMethod.ParkNanosBlocker)
   }
   @Test def testParkNeg_parkUntilBlocker(): Unit = {
     testParkNeg(ParkMethod.ParkUntilBlocker)
+    assertAbsoluteParkReturns(LockSupport.parkUntil(theBlocker, Long.MinValue))
   }
   def testParkNeg(parkMethod: ParkMethod): Unit = repeat(10) {
     val t = newStartedThread(new CheckedRunnable() {

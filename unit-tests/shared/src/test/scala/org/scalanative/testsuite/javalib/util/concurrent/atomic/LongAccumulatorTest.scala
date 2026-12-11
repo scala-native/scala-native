@@ -98,18 +98,18 @@ class LongAccumulatorTest extends JSR166Test {
    */
   @Test def testFloatValue(): Unit = {
     val acc = new LongAccumulator(jl.Long.max, 0L)
-    assertEquals("a1", 0.0f, acc.floatValue(), 0.0f)
+    assertEquals("a1", Float.box(0.0f), Float.box(acc.floatValue()))
     acc.accumulate(1)
-    assertEquals("a2", 1.0f, acc.floatValue(), 0.0f)
+    assertEquals("a2", Float.box(1.0f), Float.box(acc.floatValue()))
   }
 
   /** doubleValue returns current value.
    */
   @Test def testDoubleValue(): Unit = {
     val acc = new LongAccumulator(jl.Long.max, 0L)
-    assertEquals("a1", 0.0, acc.doubleValue(), 0.0)
+    assertEquals("a1", Double.box(0.0), Double.box(acc.doubleValue()))
     acc.accumulate(1)
-    assertEquals("a2", 1.0, acc.doubleValue(), 0.0)
+    assertEquals("a2", Double.box(1.0), Double.box(acc.doubleValue()))
   }
 
   /** accumulates by multiple threads produce correct result

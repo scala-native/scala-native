@@ -13,6 +13,7 @@ import java.{util => ju}
 import scala.annotation.tailrec
 import scala.reflect.ClassTag
 
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -1195,13 +1196,7 @@ object Arrays extends ArraysJDK9Methods {
 
 // Scala Native additions --------------------------------------------------
 
-  /* Note:
-   *   For now all of parallelPrefix(), parallelSetAll() and parallelSort()
-   *   methods are restricted to a parallelism of 1, i.e. sequential.
-   *
-   *   Later evolutions could/should increase the parallelism when
-   *   multithreading has been enabled.
-   */
+  // parallelSetAll and parallelSort currently run sequentially.
 
   def parallelPrefix(array: Array[Double], op: DoubleBinaryOperator): Unit = {
     parallelPrefix(array, 0, array.length, op)
@@ -1213,8 +1208,17 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: DoubleBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
+
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (rangeSize > ArrayPrefixHelpers.MinPartition) {
+        ArrayPrefixHelpers.cumulate(array, fromIndex, toIndex, op)
+        return
+      }
+    }
 
     if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
       for (j <- (fromIndex + 1) until toIndex) {
@@ -1233,8 +1237,17 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: IntBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
+
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (rangeSize > ArrayPrefixHelpers.MinPartition) {
+        ArrayPrefixHelpers.cumulate(array, fromIndex, toIndex, op)
+        return
+      }
+    }
 
     if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
       for (j <- (fromIndex + 1) until toIndex) {
@@ -1253,8 +1266,17 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: LongBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
+
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (rangeSize > ArrayPrefixHelpers.MinPartition) {
+        ArrayPrefixHelpers.cumulate(array, fromIndex, toIndex, op)
+        return
+      }
+    }
 
     if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
       for (j <- (fromIndex + 1) until toIndex) {
@@ -1276,8 +1298,17 @@ object Arrays extends ArraysJDK9Methods {
       toIndex: Int,
       op: BinaryOperator[T]
   ): Unit = {
+    Objects.requireNonNull(op)
+    Objects.requireNonNull(array)
     checkRangeIndices(array, fromIndex, toIndex)
     val rangeSize = toIndex - fromIndex
+
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (rangeSize > ArrayPrefixHelpers.MinPartition) {
+        ArrayPrefixHelpers.cumulate(array, fromIndex, toIndex, op)
+        return
+      }
+    }
 
     if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
       for (j <- (fromIndex + 1) until toIndex) {

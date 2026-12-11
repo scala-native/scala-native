@@ -9,8 +9,10 @@ private[util] trait ReverseOrderDequeViewTrait[E] extends Deque[E] {
 
   val underlying: Deque[E]
 
-  override def add(e: E): Boolean =
-    underlying.offerFirst(e)
+  override def add(e: E): Boolean = {
+    underlying.addFirst(e)
+    true
+  }
 
   override def addFirst(e: E): Unit =
     underlying.addLast(e)
@@ -129,12 +131,15 @@ private[util] trait ReverseOrderListViewTrait[E] extends AbstractList[E] {
     highestValidUnderlyingIndex - index
   }
 
-  private def toUnderlyingIndexInclusive(index: Int): Int = {
-    val underlyingSize = underlying.size()
-    val highestValidUnderlyingIndex = underlyingSize
-    Objects.checkIndex(index, highestValidUnderlyingIndex + 1)
+  private def toUnderlyingIndexInclusive(index: Int): Int =
+    toUnderlyingIndexInclusive(index, underlying.size())
 
-    highestValidUnderlyingIndex - index
+  private def toUnderlyingIndexInclusive(
+      index: Int,
+      underlyingSize: Int
+  ): Int = {
+    Objects.checkIndex(index, underlyingSize + 1)
+    underlyingSize - index
   }
 
   override def add(index: Int, element: E): Unit =
@@ -218,8 +223,16 @@ private[util] trait ReverseOrderListViewTrait[E] extends AbstractList[E] {
   override def listIterator(): java.util.ListIterator[E] =
     this.listIterator(0)
 
-  override def listIterator(index: Int): java.util.ListIterator[E] =
-    new ReversedListIterator(underlying, toUnderlyingIndexInclusive(index))
+  override def listIterator(index: Int): java.util.ListIterator[E] = {
+    // Use the same size for the starting offset and the iterator's coordinates,
+    // even if the backing iterator traverses a snapshot.
+    val underlyingSize = underlying.size()
+    new ReversedListIterator(
+      underlying,
+      toUnderlyingIndexInclusive(index, underlyingSize),
+      underlyingSize
+    )
+  }
 
   override def remove(index: Int): E =
     underlying.remove(toUnderlyingIndex(index))
@@ -342,13 +355,26 @@ private[util] object ReverseOrderListView {
       uli.remove()
   }
 
-  class ReversedListIterator[E](underlying: List[E], underlyingIndex: Int)
-      extends ListIterator[E] {
+  class ReversedListIterator[E] private[util] (
+      underlying: List[E],
+      underlyingIndex: Int,
+      private var viewSize: Int
+  ) extends ListIterator[E] {
+
+    def this(underlying: List[E], underlyingIndex: Int) =
+      this(underlying, underlyingIndex, underlying.size())
 
     val uli = underlying.listIterator(underlyingIndex)
+    private var rewoundAfterAdd = false
 
-    def add(e: E): Unit =
+    def add(e: E): Unit = {
       uli.add(e)
+      viewSize += 1
+      // Adding advances the underlying cursor. Move it back to keep next()
+      // unchanged in the reversed view, without exposing this internal step.
+      rewoundAfterAdd = true
+      val _ = uli.previous()
+    }
 
     def hasNext(): Boolean =
       uli.hasPrevious()
@@ -356,24 +382,37 @@ private[util] object ReverseOrderListView {
     def hasPrevious(): Boolean =
       uli.hasNext()
 
-    def next(): E =
-      uli.previous()
+    def next(): E = {
+      val element = uli.previous()
+      if (rewoundAfterAdd) rewoundAfterAdd = false
+      element
+    }
+
+    private def nextViewIndex(): Int =
+      viewSize - uli.nextIndex()
 
     def nextIndex(): Int =
-      uli.previousIndex()
+      nextViewIndex()
 
-    def previous(): E =
-      uli.next()
+    def previous(): E = {
+      val element = uli.next()
+      if (rewoundAfterAdd) rewoundAfterAdd = false
+      element
+    }
 
     def previousIndex(): Int =
-      uli.nextIndex()
+      nextViewIndex() - 1
 
-    // Iterator interface default method always throws, we can do better.
-    override def remove(): Unit =
+    override def remove(): Unit = {
+      if (rewoundAfterAdd) throw new IllegalStateException()
       uli.remove()
+      viewSize -= 1
+    }
 
-    def set(e: E): Unit =
+    def set(e: E): Unit = {
+      if (rewoundAfterAdd) throw new IllegalStateException()
       uli.set(e)
+    }
   }
 }
 
@@ -414,7 +453,7 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
     underlying.ceiling(e)
 
   override def headSet(toElement: E): SortedSet[E] =
-    new ReverseOrderSortedSetView(underlying.tailSet(toElement, false))
+    headSet(toElement, false)
 
   def headSet(toElement: E, inclusive: Boolean): NavigableSet[E] =
     new ReverseOrderNavigableSetView(underlying.tailSet(toElement, inclusive))
@@ -433,6 +472,9 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
 
   def pollLast(): E =
     underlying.pollFirst()
+
+  override def subSet(fromElement: E, toElement: E): SortedSet[E] =
+    subSet(fromElement, true, toElement, false)
 
   def subSet(
       fromElement: E,
@@ -459,7 +501,7 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
   }
 
   override def tailSet(fromElement: E): java.util.SortedSet[E] =
-    new ReverseOrderSortedSetView(underlying.headSet(fromElement, true))
+    tailSet(fromElement, true)
 
   def tailSet(fromElement: E, inclusive: Boolean): java.util.NavigableSet[E] =
     new ReverseOrderNavigableSetView(underlying.headSet(fromElement, inclusive))

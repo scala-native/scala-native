@@ -855,11 +855,14 @@ class StampedLockTestOnJDK10 extends JSR166Test {
       val s = assertValid(lock, writeLocker.apply(lock))
       assertEquals(0L, lock.tryOptimisticRead())
       releaseWriteLock(lock, s)
+      val p = assertValid(lock, lock.tryOptimisticRead())
+      assertTrue(isOptimisticReadStamp(p))
     })
 
     readLockers().forEach(readLocker => {
       val s = assertValid(lock, readLocker.apply(lock))
       val p = assertValid(lock, lock.tryOptimisticRead())
+      assertTrue(isOptimisticReadStamp(p))
       releaseReadLock(lock, s)
       assertTrue(lock.validate(p))
     })

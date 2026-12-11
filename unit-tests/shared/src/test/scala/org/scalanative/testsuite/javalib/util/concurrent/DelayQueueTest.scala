@@ -9,11 +9,18 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util._
-import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeUnit.{MILLISECONDS, NANOSECONDS}
 import java.util.concurrent._
+import java.util.concurrent.atomic.{
+  AtomicBoolean, AtomicInteger, AtomicReference
+}
+import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Assume.assumeFalse
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform
 
 object DelayQueueTest {
   import JSR166Test._
@@ -52,6 +59,40 @@ object DelayQueueTest {
     def getTriggerTime(): Long = trigger
 
     override def toString(): String = String.valueOf(trigger)
+  }
+
+  private final class LeaderDelay(
+      private val deadline: Long,
+      onDelay: Runnable,
+      onCompare: Runnable
+  ) extends Delayed {
+    override def getDelay(unit: TimeUnit): Long = {
+      onDelay.run()
+      unit.convert(deadline - System.nanoTime(), NANOSECONDS)
+    }
+
+    override def compareTo(other: Delayed): Int = {
+      val that = other.asInstanceOf[LeaderDelay]
+      if (this ne that) onCompare.run()
+      java.lang.Long.compare(deadline, that.deadline)
+    }
+  }
+
+  private final class EqualConsumer(
+      action: Runnable,
+      observesEquality: Boolean,
+      comparisons: AtomicInteger
+  ) extends Thread(action) {
+    override def equals(other: Any): Boolean = other match {
+      case t: EqualConsumer =>
+        if (observesEquality && (this ne t) && (Thread.currentThread() eq t)) {
+          val _ = comparisons.incrementAndGet()
+        }
+        true
+      case _ => false
+    }
+
+    override def hashCode(): Int = 1
   }
 
   private final class EqualQueue extends DelayQueue[PDelay] {
@@ -411,27 +452,14 @@ class DelayQueueTest extends JSR166Test {
     }
   }
 
-  /* SN:
-   *   On JDKs < 21, DelayQueue remove(), no arguments, executes
-   *   AbstractQueue#remove(), which unconditionally removes the head,
-   *   if any, expired or not. The is the behavior the the original
-   *   JSR-166 test was constructed to test.
+  /* This fixture contains only expired PDelay values. It covers removal order
+   * and the empty-queue exception; DelayQueueTestOnJDK21 also covers
+   * remove() when only unexpired elements remain.
    *
-   *   JDK 21 introduced a DelayQueue#remove(), which will only remove
-   *   an _expired_ head, if any, else throw.
-   *
-   *   The PDelay class in this file is the JSR-166 original which
-   *   sets all elements to be expired.
-   *
-   *   That means that this test will/should pass when run on any
-   *   JDK version 8 or greater (exercised to JDK 26) but will silently
-   *   exercise different methods with different behaviors.
-   *   A false positive for JDK >= 21.
-   *
-   *   Data in the wild will probably not be always expired.
-   *
-   *   DelayQueueTestOnJDK21 contains two tests to exercise cases which
-   *   would fail on JDK 8 but should succeed in JDK 21 and higher.
+   * On JDK 8 the inherited AbstractQueue.remove() uses the expiry-aware
+   * DelayQueue.poll(). The explicit JDK 21 override describes the same
+   * behavior. Unlike remove(), remove(Object) can remove an unexpired
+   * element.
    */
   /* remove removes next element, or throws NSEE if empty */
   @Test def testRemove(): Unit = {
@@ -532,10 +560,11 @@ class DelayQueueTest extends JSR166Test {
   }
 
   /* toArray(incompatible array type) throws ArrayStoreException */
-  @Ignore(
-    "Scala Native reference arrays do not preserve runtime component types"
-  )
   @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q = populatedQueue(SIZE)
     try {
       q.toArray(new Array[String](10))
@@ -651,6 +680,210 @@ class DelayQueueTest extends JSR166Test {
     val startTime = System.nanoTime()
     assertNull(q.poll(timeoutMillis(), MILLISECONDS))
     assertTrue(millisElapsedSince(startTime) >= timeoutMillis())
+  }
+
+  @Test def testTakeLeaderHandoffUsesThreadIdentity(): Unit =
+    verifyLeaderHandoff(timed = false)
+
+  @Test def testTimedPollLeaderHandoffUsesThreadIdentity(): Unit =
+    verifyLeaderHandoff(timed = true)
+
+  private def verifyLeaderHandoff(timed: Boolean): Unit = {
+    val failure = new AtomicReference[Throwable]()
+    try
+      ForkJoinTask8Test.withOrdinaryCaller {
+        checkLeaderHandoff(timed, failure)
+      }
+    catch {
+      case t: Throwable => throw recordLeaderFailure(failure, t)
+    }
+  }
+
+  private def recordLeaderFailure(
+      failure: AtomicReference[Throwable],
+      error: Throwable
+  ): Throwable = {
+    if (failure.compareAndSet(null, error)) error
+    else {
+      val first = failure.get()
+      if (first ne error) first.addSuppressed(error)
+      first
+    }
+  }
+
+  private def checkLeaderHandoff(
+      timed: Boolean,
+      failure: AtomicReference[Throwable]
+  ): Unit = {
+    val clue = if (timed) "timed poll" else "take"
+    val q = new DelayQueue[LeaderDelay]()
+    val comparisons = new AtomicInteger()
+    val stoppedConsumers = new AtomicInteger()
+    val stopping = new AtomicBoolean()
+    val firstConsumer = new AtomicReference[Thread]()
+    val nextConsumer = new AtomicReference[Thread]()
+    val readOld = new CountDownLatch(1)
+    val comparing = new CountDownLatch(1)
+    val releaseOffer = new CountDownLatch(1)
+    val offerReturned = new CountDownLatch(1)
+    val firstReadNew = new CountDownLatch(1)
+    val nextReadNew = new CountDownLatch(1)
+
+    val start = System.nanoTime()
+    val budget = start + MILLISECONDS.toNanos(LONG_DELAY_MS / 2)
+    def remaining(): Long = budget - System.nanoTime()
+
+    def checkFailure(): Unit = {
+      val observed = failure.get()
+      if (observed ne null) throw observed
+    }
+
+    def awaitPhase(latch: CountDownLatch, detail: String): Unit = {
+      val nanos = remaining()
+      val reached = nanos > 0L && latch.await(nanos, NANOSECONDS)
+      checkFailure()
+      assertTrue(clue + ": " + detail, reached)
+    }
+
+    def awaitPark(thread: Thread, state: Thread.State): Unit = {
+      def parked =
+        thread.getState() == state && LockSupport.getBlocker(thread) != null
+      while (thread.isAlive() && !parked && remaining() > 0L && (failure
+            .get() eq null)) {
+        LockSupport.parkNanos(Math.min(100000L, remaining()))
+        if (Thread.interrupted())
+          throw new InterruptedException(
+            clue + ": interrupted waiting for " + state
+          )
+      }
+      checkFailure()
+      assertTrue(
+        clue + ": " + thread.getName() + " did not park in " + state,
+        parked
+      )
+    }
+
+    val pauseEarlierOffer: Runnable = () => {
+      comparing.countDown()
+      awaitPhase(releaseOffer, "earlier offer was not released")
+    }
+    // Keep both heads unexpired for all handoff observations.
+    val older = new LeaderDelay(
+      start + MILLISECONDS.toNanos(3 * LONGER_DELAY_MS),
+      () => {
+        if (Thread.currentThread() eq firstConsumer.get()) readOld.countDown()
+      },
+      pauseEarlierOffer
+    )
+    val earlier = new LeaderDelay(
+      start + MILLISECONDS.toNanos(2 * LONGER_DELAY_MS),
+      () => {
+        val reader = Thread.currentThread()
+        if (reader eq firstConsumer.get()) firstReadNew.countDown()
+        else if (reader eq nextConsumer.get()) nextReadNew.countDown()
+      },
+      pauseEarlierOffer
+    )
+
+    def consume(withTimeout: Boolean): Runnable = () => {
+      try {
+        val _ =
+          if (withTimeout) q.poll(4 * LONGER_DELAY_MS, MILLISECONDS)
+          else q.take()
+        fail(clue + ": consumer returned before cleanup")
+      } catch {
+        case _: InterruptedException if stopping.get() =>
+          if (Thread.interrupted()) {
+            val _ = recordLeaderFailure(
+              failure,
+              new AssertionError(clue + ": interrupt flag was not cleared")
+            )
+          } else {
+            val _ = stoppedConsumers.incrementAndGet()
+          }
+        case t: Throwable =>
+          val _ = recordLeaderFailure(failure, t)
+      }
+    }
+
+    val first: Thread = new EqualConsumer(consume(timed), false, comparisons)
+    val replacement: Thread =
+      new EqualConsumer(consume(false), true, comparisons)
+    val offerer = new Thread(() => {
+      try assertTrue(clue, q.offer(earlier))
+      catch {
+        case t: Throwable =>
+          val _ = recordLeaderFailure(failure, t)
+      } finally offerReturned.countDown()
+    })
+    val threads = Array[Thread](first, replacement, offerer)
+    threads.foreach(_.setDaemon(true))
+    firstConsumer.set(first)
+    nextConsumer.set(replacement)
+
+    var interrupted = false
+    def remember(t: Throwable): Unit = {
+      if (t.isInstanceOf[InterruptedException]) interrupted = true
+      val _ = recordLeaderFailure(failure, t)
+    }
+    def cleanup(action: => Unit): Unit =
+      try action
+      catch { case t: Throwable => remember(t) }
+
+    try {
+      assertNotSame(clue, first, replacement)
+      assertTrue(clue, first == replacement && replacement == first)
+      assertTrue(clue, q.offer(older))
+      first.start()
+      awaitPhase(readOld, "initial consumer did not read the old head")
+      awaitPark(first, Thread.State.TIMED_WAITING)
+
+      // The offer holds the queue lock while comparing the two distinct delays.
+      // Queue the replacement on that lock before the offer signals the old leader.
+      offerer.start()
+      awaitPhase(comparing, "earlier offer did not compare the heads")
+      replacement.start()
+      awaitPark(replacement, Thread.State.WAITING)
+      releaseOffer.countDown()
+      awaitPhase(offerReturned, "earlier offer did not return")
+
+      awaitPhase(nextReadNew, "replacement did not read the new head")
+      awaitPark(replacement, Thread.State.TIMED_WAITING)
+      // Reading this head requires the initial consumer to pass its old cleanup.
+      awaitPhase(
+        firstReadNew,
+        "old leader did not return from its first delay wait"
+      )
+      assertEquals(
+        clue + ": stale consumer invoked the replacement's equals",
+        0,
+        comparisons.get()
+      )
+      if (!timed) awaitPark(first, Thread.State.WAITING)
+      assertSame(clue, earlier, q.peek())
+    } catch { case t: Throwable => remember(t) }
+    finally {
+      stopping.set(true)
+      cleanup(releaseOffer.countDown())
+      threads.foreach { thread =>
+        cleanup(if (thread.isAlive()) thread.interrupt())
+      }
+      val deadline = System.nanoTime() + MILLISECONDS.toNanos(MEDIUM_DELAY_MS)
+      threads.foreach { thread =>
+        cleanup {
+          val nanos = deadline - System.nanoTime()
+          if (thread.isAlive() && nanos > 0L)
+            thread.join(NANOSECONDS.toMillis(nanos).max(1L))
+          assertFalse(
+            clue + ": worker still alive: " + thread.getName(),
+            thread.isAlive()
+          )
+        }
+      }
+      if (interrupted) Thread.currentThread().interrupt()
+    }
+    checkFailure()
+    assertEquals(clue + ": interrupted consumers", 2, stoppedConsumers.get())
   }
 
   /* drainTo(c) empties queue into another collection c */

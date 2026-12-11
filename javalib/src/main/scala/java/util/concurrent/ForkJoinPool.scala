@@ -980,14 +980,14 @@ class ForkJoinPool private (
     VarHandle.storeStoreFence()
     if (task == null) throw new NullPointerException()
 
-    val q = Thread.currentThread() match {
+    Thread.currentThread() match {
       case wt: ForkJoinWorkerThread if !external && (wt.pool eq this) =>
-        wt.workQueue
+        wt.workQueue.push(task, this, signalIfEmpty)
       case _ =>
         task.markPoolSubmission()
         submissionQueue(true)
+          .push(task, this, signalIfEmpty, externalSubmission = true)
     }
-    q.push(task, this, signalIfEmpty)
     task
   }
 
@@ -1270,13 +1270,19 @@ class ForkJoinPool private (
   }
 
   private def submitAll[T](
-      tasks: Collection[_ <: Callable[T]]
+      tasks: Collection[_ <: Callable[T]],
+      interruptible: Boolean
   ): ArrayList[Future[T]] = {
     val futures = new ArrayList[Future[T]](tasks.size())
     try {
       val it = tasks.iterator()
       while (it.hasNext()) {
-        val f = new ForkJoinTask.AdaptedInterruptibleCallable[T](it.next())
+        val callable = it.next()
+        // An uninterruptible join can run this task inline on the calling
+        // worker. The interruptible adapter clears that worker's interrupt.
+        val f =
+          if (interruptible) ForkJoinTask.adaptInterruptible[T](callable)
+          else ForkJoinTask.adapt[T](callable)
         futures.add(f)
         poolSubmit(true, f)
       }
@@ -1292,12 +1298,14 @@ class ForkJoinPool private (
       tasks: Collection[_ <: Callable[T]],
       interruptible: Boolean
   ): List[Future[T]] = {
-    val futures = submitAll(tasks)
+    val futures = submitAll(tasks, interruptible)
     try {
-      for (i <- futures.size() - 1 to 0 by -1) {
+      var i = futures.size() - 1
+      while (i >= 0) {
         val f = futures.get(i).asInstanceOf[ForkJoinTask[_]]
         if (interruptible) f.quietlyJoinInterruptibly()
         else f.quietlyJoin()
+        i -= 1
       }
       futures
     } catch {
@@ -1324,7 +1332,7 @@ class ForkJoinPool private (
       unit: TimeUnit
   ): List[Future[T]] = {
     val nanos = unit.toNanos(timeout)
-    val futures = submitAll(tasks)
+    val futures = submitAll(tasks, interruptible = true)
     try {
       val startTime = System.nanoTime()
       var ns = nanos
@@ -1884,10 +1892,19 @@ object ForkJoinPool {
       0.max(top - base) // ignore transient negative
     }
 
+    @alwaysinline
     final def push(
         _task: ForkJoinTask[_],
         pool: ForkJoinPool,
         signalIfEmpty: Boolean
+    ): Unit =
+      push(_task, pool, signalIfEmpty, externalSubmission = false)
+
+    private[concurrent] final def push(
+        _task: ForkJoinTask[_],
+        pool: ForkJoinPool,
+        signalIfEmpty: Boolean,
+        externalSubmission: Boolean
     ): Unit = {
       var task = _task
       var resize = false
@@ -1926,8 +1943,12 @@ object ForkJoinPool {
           a(m & s) = task
         }
         getAndSetAccess(0)
-        if ((resize || (a(m & (s - 1)) == null && signalIfEmpty)) &&
-            pool != null)
+        // An eager external submit can follow a lazy submit on a queue with
+        // no released worker. Try to wake it only after publishing the task.
+        if (pool != null &&
+            (resize || (a(m & (s - 1)) == null && signalIfEmpty) ||
+            (externalSubmission && signalIfEmpty &&
+            (pool.ctl >>> RC_SHIFT).toShort == 0 && pool.runState >= 0)))
           pool.signalWork()
       }
     }
@@ -2234,22 +2255,30 @@ object ForkJoinPool {
     new DefaultForkJoinWorkerThreadFactory()
 
   private object commonPoolConfig {
-    // Malformed values are ignored, so the defaults are used.
-    private def prop(sysProp: String): Option[Int] =
-      try scala.sys.Prop.IntProp(sysProp).option
-      catch { case _: NumberFormatException => None }
+    val (parallelismOpt, maximumSpares) = {
+      var parallelism = Option.empty[Int]
+      var spares = DEFAULT_COMMON_MAX_SPARES
+      // Read these in order. An invalid parallelism must not override the
+      // default spare budget, while invalid spares leave valid parallelism set.
+      try {
+        val pp = System.getProperty(
+          "java.util.concurrent.ForkJoinPool.common.parallelism"
+        )
+        if (pp != null) parallelism = Some(Integer.parseInt(pp).max(0))
+        val ms = System.getProperty(
+          "java.util.concurrent.ForkJoinPool.common.maximumSpares"
+        )
+        if (ms != null) spares = Integer.parseInt(ms).min(MAX_CAP).max(0)
+      } catch {
+        case _: Exception => ()
+      }
+      (parallelism, spares)
+    }
 
-    private val parallelismOpt =
-      prop("java.util.concurrent.ForkJoinPool.common.parallelism").map(_.max(0))
     val parallelism = parallelismOpt
       .getOrElse(1.max(Runtime.getRuntime().availableProcessors() - 1))
       .min(MAX_CAP)
     val presetParallelism = if (parallelismOpt.isDefined) PRESET_SIZE else 0
-
-    val maximumSpares =
-      prop("java.util.concurrent.ForkJoinPool.common.maximumSpares")
-        .map(_.min(MAX_CAP).max(0))
-        .getOrElse(DEFAULT_COMMON_MAX_SPARES)
   }
 
   private[concurrent] object common

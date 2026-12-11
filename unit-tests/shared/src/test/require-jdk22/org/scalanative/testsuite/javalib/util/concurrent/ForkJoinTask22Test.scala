@@ -4,15 +4,13 @@ import java.util.concurrent._
 import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert._
-import org.junit.{After, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import JSR166Test._
 
 class ForkJoinTask22Test extends JSR166Test {
-
-  @After def checkThreadFailure(): Unit = rethrowThreadFailure()
 
   /** adaptInterruptible(runnable) runs the action once and joins to null */
   @Test def testAdaptInterruptibleRunnable(): Unit = {

@@ -40,14 +40,48 @@ class TreeViewRangeValidationTest {
   }
 
   @Test def nestedMapKeySetRangesRejectOutsideEndpoints(): Unit = {
-    val map = newMap().subMap(3, false, 7, false)
+    val backing = newMap()
+    val map = backing.subMap(3, false, 7, false)
+    val keys = map.navigableKeySet()
+    val descendingKeys = map.descendingMap().navigableKeySet()
+
+    assertThrows(classOf[IllegalArgumentException], keys.headSet(9, false))
+    assertOnlyFive(keys.headSet(7, false))
+    assertTrue(keys.headSet(3, false).isEmpty())
+
     assertThrows(
       classOf[IllegalArgumentException],
-      map.navigableKeySet().headSet(9, false)
+      descendingKeys.headSet(1, false)
+    )
+    assertOnlyFive(descendingKeys.headSet(3, false))
+    assertTrue(descendingKeys.headSet(7, false).isEmpty())
+
+    assertEquals(
+      ju.Arrays.asList[Integer](1, 3, 5, 7, 9),
+      new ju.ArrayList[Integer](backing.navigableKeySet())
+    )
+  }
+
+  @Test def nestedEmptyRangeCannotReincludeItsExcludedEndpoint(): Unit = {
+    val parent = newMap().subMap(3, false, 7, false)
+    assertOnlyFive(parent.subMap(5, true, 5, true).navigableKeySet())
+
+    val mixed = parent.subMap(5, false, 5, true)
+    val descending = mixed.descendingMap()
+    assertTrue(mixed.isEmpty())
+    assertTrue(descending.isEmpty())
+    assertTrue(mixed.subMap(5, false, 5, false).isEmpty())
+    assertTrue(descending.subMap(5, false, 5, false).isEmpty())
+
+    // The opposite parent edge also excludes the endpoint, even though
+    // the endpoint itself is equal to both stored bounds.
+    assertThrows(
+      classOf[IllegalArgumentException],
+      mixed.subMap(5, false, 5, true)
     )
     assertThrows(
       classOf[IllegalArgumentException],
-      map.descendingMap().navigableKeySet().headSet(1, false)
+      descending.subMap(5, true, 5, false)
     )
   }
 }

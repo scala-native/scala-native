@@ -18,6 +18,11 @@ object Platform {
 
   final val executingInScalaNative = true
 
+  // A handler update must not be denied on Native, which has no security manager.
+  private[testsuite] def checkSecurityManagerDenial(
+      denied: SecurityException
+  ): Unit = throw denied
+
   final val hasCompliantArrayIndexOutOfBounds = true
 
   // historical usage, kept to avoid cascading changes.

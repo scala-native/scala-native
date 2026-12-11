@@ -325,17 +325,28 @@ class PhaserTest extends JSR166Test {
   }
 
   @Test def testValueEqualChildPropagatesArrival(): Unit = {
-    val root = new PhaserTest.GroupPhaser(null, 7)
-    val child = new PhaserTest.GroupPhaser(root, 7)
-    assertNotSame(root, child)
-    assertEquals(root, child)
-    assertEquals(child, root)
+    def laggingChild(): Phaser = {
+      val root = new PhaserTest.GroupPhaser(null, 7)
+      val child = new PhaserTest.GroupPhaser(root, 7)
+      assertNotSame(root, child)
+      assertEquals(root, child)
+      assertEquals(child, root)
 
-    assertEquals(2, root.getUnarrivedParties())
-    assertEquals(0, child.arrive())
-    assertEquals(1, root.getUnarrivedParties())
-    assertEquals(0, root.arrive())
-    assertEquals(1, root.getPhase())
+      assertEquals(2, root.getUnarrivedParties())
+      assertEquals(0, child.arrive())
+      assertEquals(1, root.getUnarrivedParties())
+      assertEquals(0, root.arrive())
+      assertEquals(1, root.getPhase())
+      child
+    }
+
+    // Each overload must reconcile a child still on its original phase.
+    assertEquals(1, laggingChild().awaitAdvance(2))
+    assertEquals(1, laggingChild().awaitAdvanceInterruptibly(2))
+    assertEquals(
+      1,
+      laggingChild().awaitAdvanceInterruptibly(2, 0L, MILLISECONDS)
+    )
   }
 
   /** arrive() on a registered phaser increments phase.
@@ -845,6 +856,28 @@ class PhaserTest extends JSR166Test {
     threads.forEach(awaitTermination(_))
 
     assertEquals(3, phaser.getRegisteredParties())
+  }
+
+  @Test def testForceTerminationFromDescendant(): Unit = {
+    val root = new Phaser(1)
+    // Terminate at a nonzero phase so resetting the phase would fail the test.
+    assertEquals(0, root.arrive())
+    val parent = new Phaser(root, 1)
+    val descendant = new Phaser(parent, 1)
+    val otherBranch = new Phaser(root, 4)
+    val phasers = Seq(root -> 3, parent -> 2, descendant -> 1, otherBranch -> 4)
+    phasers.foreach {
+      case (phaser, parties) =>
+        assertState(phaser, 1, parties, parties)
+    }
+
+    descendant.forceTermination()
+
+    phasers.foreach {
+      case (phaser, parties) =>
+        assertSame(root, phaser.getRoot())
+        assertTerminated(phaser, 1, parties)
+    }
   }
 
   /** arriveAndAwaitAdvance throws IllegalStateException with no unarrived

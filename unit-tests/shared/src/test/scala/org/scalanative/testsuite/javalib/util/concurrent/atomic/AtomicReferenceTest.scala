@@ -144,6 +144,8 @@ class AtomicReferenceRetryTest extends JSR166Test {
     val second = new String("same")
     val firstResult = new String("first result")
     val secondResult = new String("second result")
+    assertEquals(first, second)
+    assertNotSame(first, second)
     val reference = new AtomicReference[String](first)
     val firstRead = new CountDownLatch(1)
     val canRetry = new CountDownLatch(1)
@@ -151,7 +153,10 @@ class AtomicReferenceRetryTest extends JSR166Test {
     val update: UnaryOperator[String] = value =>
       if (value eq first) {
         firstRead.countDown()
-        assertTrue(canRetry.await(LONG_DELAY_MS, MILLISECONDS))
+        assertTrue(
+          "retry was not released",
+          canRetry.await(LONG_DELAY_MS, MILLISECONDS)
+        )
         firstResult
       } else {
         assertSame(second, value)
@@ -159,18 +164,58 @@ class AtomicReferenceRetryTest extends JSR166Test {
       }
 
     val result = new FutureTask[String](() => operation(reference, update))
-    val worker = newStartedThread(result)
+    val worker = new Thread(result, "atomic-reference-retry")
+    var primaryFailure: Throwable = null
     try {
-      assertTrue(firstRead.await(LONG_DELAY_MS, MILLISECONDS))
+      worker.setDaemon(true)
+      worker.start()
+      assertTrue(
+        "operator did not read the first reference",
+        firstRead.await(LONG_DELAY_MS, MILLISECONDS)
+      )
       // The update already saw first, so its first CAS cannot replace second.
       reference.set(second)
       canRetry.countDown()
       val returned = result.get(LONG_DELAY_MS, MILLISECONDS)
       assertSame(secondResult, reference.get())
       assertSame(if (returnsPrevious) second else secondResult, returned)
+    } catch {
+      case failure: Throwable =>
+        primaryFailure = failure
+        throw failure
     } finally {
-      canRetry.countDown()
-      awaitTermination(worker)
+      def cleanup(action: => Unit): Throwable =
+        try {
+          action
+          null
+        } catch {
+          case failure: Throwable => failure
+        }
+
+      val releaseFailure = cleanup(canRetry.countDown())
+      val cancelFailure = cleanup {
+        if (!result.isDone()) result.cancel(true)
+      }
+      val joinFailure = cleanup {
+        if (worker.getState() != Thread.State.NEW) {
+          worker.join(LONG_DELAY_MS)
+          assertFalse("retry worker did not terminate", worker.isAlive())
+        }
+      }
+
+      val bodyFailed = primaryFailure ne null
+      def recordCleanupFailure(failure: Throwable): Unit = {
+        if (failure ne null) {
+          if (primaryFailure eq null) primaryFailure = failure
+          else if (failure ne primaryFailure)
+            primaryFailure.addSuppressed(failure)
+        }
+      }
+      recordCleanupFailure(releaseFailure)
+      if (cancelFailure ne releaseFailure) recordCleanupFailure(cancelFailure)
+      if ((joinFailure ne releaseFailure) && (joinFailure ne cancelFailure))
+        recordCleanupFailure(joinFailure)
+      if (!bodyFailed && (primaryFailure ne null)) throw primaryFailure
     }
   }
 }

@@ -2,26 +2,44 @@ package java.lang
 
 import scala.scalanative.runtime.{Throwable => NativeThrowable}
 
-class Throwable protected (
+class Throwable private[lang] (
     s: String,
-    private var e: Throwable,
+    initialCause: Throwable,
     enableSuppression: scala.Boolean,
-    writableStackTrace: scala.Boolean
+    writableStackTrace: scala.Boolean,
+    causeProvided: scala.Boolean
 ) extends NativeThrowable(writableStackTrace = writableStackTrace)
     with java.io.Serializable {
 
+  protected def this(
+      s: String,
+      e: Throwable,
+      enableSuppression: scala.Boolean,
+      writableStackTrace: scala.Boolean
+  ) = this(s, e, enableSuppression, writableStackTrace, causeProvided = true)
+
   def this(message: String, cause: Throwable) =
-    this(message, cause, true, true)
+    this(message, cause, true, true, causeProvided = true)
 
-  def this() = this(null, null)
+  def this() = this(null, null, true, true, causeProvided = false)
 
-  def this(s: String) = this(s, null)
+  def this(s: String) = this(s, null, true, true, causeProvided = false)
 
   def this(e: Throwable) = this(if (e == null) null else e.toString, e)
 
   // We use an Array rather than, say, a List, so that Throwable does not
   // depend on the Scala collections.
   private var suppressed: Array[Throwable] = _
+
+  // fillInStackTrace can call initCause during superclass initialization.
+  // Keep that cause unless this constructor explicitly supplies one.
+  private var e: Throwable = _
+  private var causeInitialized: scala.Boolean = _
+
+  if (causeProvided) {
+    e = initialCause
+    causeInitialized = true
+  }
 
   final def addSuppressed(exception: Throwable): Unit = {
     if (exception eq null) {
@@ -73,23 +91,22 @@ class Throwable protected (
   }
 
   def initCause(cause: Throwable): Throwable = {
-    // Java 8 spec says initCause has "at-most-once" semantics,
-    // where implied use in a constructor counts.
-    if (cause eq this) {
-      throw new java.lang.IllegalArgumentException(
-        "Self-causation not permitted"
-      )
-    }
-
     this.synchronized {
-      if (e != null) {
+      // A previously assigned cause takes precedence over self-causation.
+      if ((e ne null) || causeInitialized) {
         val msg = if (cause eq null) "a null" else cause.toString
         throw new java.lang.IllegalStateException(
           s"Can't overwrite cause with ${msg}"
         )
-      } else {
-        e = cause
       }
+      if (cause eq this) {
+        throw new java.lang.IllegalArgumentException(
+          "Self-causation not permitted"
+        )
+      }
+
+      e = cause
+      causeInitialized = true
     }
 
     this
@@ -213,7 +230,13 @@ class Error protected (
     e: Throwable,
     enabledSuppression: scala.Boolean,
     writableStackTrace: scala.Boolean
-) extends Throwable(s, e, enabledSuppression, writableStackTrace) {
+) extends Throwable(
+      s,
+      e,
+      enabledSuppression,
+      writableStackTrace,
+      causeProvided = e ne null
+    ) {
   def this(s: String, e: Throwable) = this(s, e, true, true)
   def this() = this(null, null)
   def this(s: String) = this(s, null)
@@ -338,7 +361,13 @@ class Exception protected (
     e: Throwable,
     enabledSuppression: scala.Boolean,
     writableStackTrace: scala.Boolean
-) extends Throwable(s, e, enabledSuppression, writableStackTrace) {
+) extends Throwable(
+      s,
+      e,
+      enabledSuppression,
+      writableStackTrace,
+      causeProvided = e ne null
+    ) {
   def this(s: String, e: Throwable) = this(s, e, true, true)
   def this(e: Throwable) = this(if (e == null) null else e.toString, e)
   def this(s: String) = this(s, null)

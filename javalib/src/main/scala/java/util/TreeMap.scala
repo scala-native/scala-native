@@ -224,6 +224,7 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
       toKey: K,
       toInclusive: Boolean
   ): NavigableMap[K, V] = {
+    TreeMap.checkRangeOrder(fromKey, toKey)
     new TreeMap.Projection(
       tree,
       fromKey,
@@ -264,6 +265,15 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
 }
 
 private object TreeMap {
+
+  private def checkRangeOrder[K](lower: K, upper: K)(implicit
+      comp: Comparator[_ >: K]
+  ): Unit = {
+    if (comp.compare(lower, upper) > 0)
+      throw new IllegalArgumentException(
+        "Requested lower bound exceeds the upper bound"
+      )
+  }
 
   private def navigationSnapshot[K, V](node: RB.Node[K, V]): Map.Entry[K, V] =
     if (node eq null) null
@@ -633,6 +643,11 @@ private object TreeMap {
         toKey: K,
         toInclusive: Boolean
     ): NavigableMap[K, V] = {
+      // Bounded parents already validate the order in subMapGeneric.
+      if (lowerKind == RB.NoBound && upperKind == RB.NoBound) {
+        if (isDescending) checkRangeOrder(toKey, fromKey)
+        else checkRangeOrder(fromKey, toKey)
+      }
       subMapGeneric(
         fromKey,
         RB.boundKindFromIsInclusive(fromInclusive),

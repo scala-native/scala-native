@@ -13,7 +13,19 @@ import org.junit.Assert._
 import org.junit.Test
 
 class AtomicReferenceArray9Test extends JSR166Test {
-  import JSR166Test._
+  import JSR166Test.SIZE
+
+  // Reuse each Item reference across the CAS operations in a test.
+  private object ReferenceItems {
+    val one = new Item(1)
+    val two = new Item(2)
+    val seven = new Item(7)
+    val m3 = new Item(-3)
+    val m4 = new Item(-4)
+    val m5 = new Item(-5)
+  }
+
+  import ReferenceItems._
 
   /** get and set for out of bound indices throw IndexOutOfBoundsException
    */
@@ -45,7 +57,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testGetPlainSet(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertEquals(one, aa.getPlain(i))
@@ -60,7 +72,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testGetOpaqueSet(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertEquals(one, aa.getOpaque(i))
@@ -75,7 +87,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testGetAcquireSet(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertEquals(one, aa.getAcquire(i))
@@ -90,7 +102,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testGetSetPlain(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.setPlain(i, one)
       assertEquals(one, aa.get(i))
@@ -105,7 +117,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testGetSetOpaque(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.setOpaque(i, one)
       assertEquals(one, aa.get(i))
@@ -120,7 +132,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testGetSetRelease(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.setRelease(i, one)
       assertEquals(one, aa.get(i))
@@ -136,7 +148,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testCompareAndExchange(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertEquals(one, aa.compareAndExchange(i, one, two))
@@ -154,7 +166,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testCompareAndExchangeAcquire(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertEquals(one, aa.compareAndExchangeAcquire(i, one, two))
@@ -172,7 +184,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testCompareAndExchangeRelease(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       assertEquals(one, aa.compareAndExchangeRelease(i, one, two))
@@ -190,7 +202,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testWeakCompareAndSetPlain(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       while (!aa.weakCompareAndSetPlain(i, one, two)) ()
@@ -206,7 +218,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testWeakCompareAndSetVolatile(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       while (!aa.weakCompareAndSetVolatile(i, one, two)) ()
@@ -222,7 +234,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testWeakCompareAndSetAcquire(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       while (!aa.weakCompareAndSetAcquire(i, one, two)) ()
@@ -238,7 +250,7 @@ class AtomicReferenceArray9Test extends JSR166Test {
    */
   @Test def testWeakCompareAndSetRelease(): Unit = {
     val aa =
-      new AtomicReferenceArray[Integer](SIZE)
+      new AtomicReferenceArray[Item](SIZE)
     for (i <- 0 until SIZE) {
       aa.set(i, one)
       while (!aa.weakCompareAndSetRelease(i, one, two)) ()

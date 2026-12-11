@@ -13,7 +13,10 @@ import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{Ignore, Test}
+
+import org.scalanative.testsuite.utils.Platform
 
 import JSR166Test._
 
@@ -521,7 +524,8 @@ class ArrayBlockingQueueTest extends JSR166Test {
       @throws[InterruptedException]
       override def realRun(): Unit = {
         for (i <- 0 until SIZE) {
-          assertEquals(i, q.poll(LONG_DELAY_MS, MILLISECONDS).asInstanceOf[Int])
+          val expected: AnyRef = Integer.valueOf(i)
+          assertEquals(expected, q.poll(LONG_DELAY_MS, MILLISECONDS))
         }
         Thread.currentThread.interrupt()
         try {
@@ -651,7 +655,7 @@ class ArrayBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) {
       assertTrue(q.containsAll(p))
       assertFalse(p.containsAll(q))
-      p.add(Integer.valueOf(i))
+      assertTrue(p.add(Integer.valueOf(i)))
     }
     assertTrue(p.containsAll(q))
   }
@@ -723,7 +727,7 @@ class ArrayBlockingQueueTest extends JSR166Test {
     val q = new ArrayBlockingQueue[Integer](capacity)
     for (i <- 0 until size) {
       checkToArray(q)
-      q.add(i)
+      assertTrue(q.add(i))
     }
 // Provoke wraparound
     val added: Int = size * 2
@@ -740,8 +744,11 @@ class ArrayBlockingQueueTest extends JSR166Test {
 
   /** toArray(incompatible array type) throws ArrayStoreException
    */
-  @Ignore("No support for Array component type checks in SN")
   @Test def testToArray_incompatibleArrayType(): Unit = {
+    assumeFalse(
+      "Scala Native does not check reference-array component types yet (#4845)",
+      Platform.executingInScalaNative
+    )
     val q: BlockingQueue[Integer] = ArrayBlockingQueueTest.populatedQueue(SIZE)
     try {
       q.toArray(new Array[String](10))
@@ -803,6 +810,34 @@ class ArrayBlockingQueueTest extends JSR166Test {
     assertSame(it.next, one)
     assertSame(it.next, three)
     assertFalse(it.hasNext)
+  }
+
+  @Test def testIteratorRemoveAcrossWrappedArray(): Unit = {
+    for (fair <- Array(false, true)) {
+      val q = new ArrayBlockingQueue[AnyRef](5, fair)
+      val padding = new Object
+      // Advance the empty queue so that removing the second of four elements
+      // must shift its successors across the end of the backing array.
+      for (_ <- 0 until 3) {
+        assertTrue(q.add(padding))
+        assertSame(padding, q.remove())
+      }
+
+      val elements = Array.fill[AnyRef](4)(new Object)
+      elements.foreach(e => assertTrue(q.add(e)))
+      val it = q.iterator()
+      assertSame(elements(0), it.next())
+      assertSame(elements(1), it.next())
+      it.remove()
+      assertSame(elements(2), it.next())
+      assertSame(elements(3), it.next())
+      assertIteratorExhausted(it)
+
+      assertSame(elements(0), q.poll())
+      assertSame(elements(2), q.poll())
+      assertSame(elements(3), q.poll())
+      assertNull(q.poll())
+    }
   }
 
   /** iterator ordering is FIFO
@@ -965,6 +1000,64 @@ class ArrayBlockingQueueTest extends JSR166Test {
     for (q <- qs) {
       assertFalse(q.contains(null))
       assertFalse(q.remove(null))
+    }
+  }
+}
+
+/** The JSR-166 CVS r1.100 Item fixture, separate from the Integer identity
+ *  checks in ArrayBlockingQueueTest.
+ */
+class ArrayBlockingQueueItemArrayTckTest {
+  private def checkToArray(
+      q: ArrayBlockingQueue[Item],
+      size: Int,
+      firstValue: Int
+  ): Unit = {
+    val a1 = q.toArray()
+    mustEqual(size, a1.length)
+    val a2 = q.toArray(new Array[Item](0))
+    mustEqual(size, a2.length)
+    val a3 = q.toArray(new Array[Item](Math.max(0, size - 1)))
+    mustEqual(size, a3.length)
+    val a4 = new Array[Item](size)
+    assertSame(a4, q.toArray(a4))
+    val a5 = Array.fill(size + 1)(fortytwo)
+    assertSame(a5, q.toArray(a5))
+    val a6 = Array.fill(size + 2)(fortytwo)
+    assertSame(a6, q.toArray(a6))
+    val arrays = Seq[Array[_ <: AnyRef]](a1, a2, a3, a4, a5, a6)
+    for (a <- arrays) {
+      if (a.length > size) assertNull(a(size))
+      if (a.length > size + 1) mustEqual(fortytwo, a(size + 1))
+    }
+    val it = q.iterator()
+    for (i <- 0 until size) {
+      val expected = firstValue + i
+      mustEqual(expected, it.next())
+      for (a <- arrays) mustEqual(expected, a(i))
+    }
+  }
+
+  @Test def testToArray(): Unit = {
+    val rnd = ThreadLocalRandom.current()
+    val size = rnd.nextInt(6)
+    val capacity = Math.max(1, size + rnd.nextInt(size + 1))
+    val q = new ArrayBlockingQueue[Item](capacity)
+    for (i <- 0 until size) {
+      checkToArray(q, i, 0)
+      mustAdd(q, i)
+    }
+
+    // Provoke wraparound.
+    val added = size * 2
+    for (i <- 0 until added) {
+      checkToArray(q, size, i)
+      mustEqual(i, q.poll())
+      val _ = q.add(new Item(size + i))
+    }
+    for (i <- 0 until size) {
+      checkToArray(q, size - i, added + i)
+      mustEqual(added + i, q.poll())
     }
   }
 }

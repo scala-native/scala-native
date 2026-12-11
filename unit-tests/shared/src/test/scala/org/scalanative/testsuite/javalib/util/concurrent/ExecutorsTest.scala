@@ -8,6 +8,7 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
+import java.security.{PrivilegedAction, PrivilegedExceptionAction}
 import java.util._
 import java.util.concurrent.TimeUnit._
 import java.util.concurrent._
@@ -320,9 +321,19 @@ class ExecutorsTest extends JSR166Test {
 
   // @Test def testPrivilegedThreadFactory(): Unit = ???
   // @Test def testCreatePrivilegedCallableUsingCCLWithNoPrivs(): Unit = ???
-  // @Test def testPrivilegedCallableUsingCCLWithPrivs(): Unit = ???
   // @Test def testPrivilegedCallableWithNoPrivs(): Unit = ???
   // @Test def testPrivilegedCallableWithPrivs(): Unit = ???
+
+  // No-SecurityManager path of CVS r1.56
+  // testPrivilegedCallableUsingCCLWithPrivs. This tests delegation, not
+  // class loader switching or permission checks.
+  @deprecated @Test def testPrivilegedCallableUsingCCLWithoutSecurityManager()
+      : Unit = {
+    val expected = new Object()
+    val task: Callable[AnyRef] = () => expected
+    val wrapped = Executors.privilegedCallableUsingCurrentClassLoader(task)
+    assertSame(expected, wrapped.call())
+  }
 
   /** callable(Runnable) returns null when called
    */
@@ -341,9 +352,23 @@ class ExecutorsTest extends JSR166Test {
     assertSame(one, c.call)
   }
 
-  // privilagged callable
-  // @Test def testCallable3(): Unit = ???
-  // @Test def testCallable4(): Unit = ???
+  /** callable(PrivilegedAction) returns its result when called
+   */
+  @throws[Exception]
+  @Test def testCallable3(): Unit = {
+    val action: PrivilegedAction[AnyRef] = () => one
+    val c = Executors.callable(action)
+    assertSame(one, c.call().asInstanceOf[AnyRef])
+  }
+
+  /** callable(PrivilegedExceptionAction) returns its result when called
+   */
+  @throws[Exception]
+  @Test def testCallable4(): Unit = {
+    val action: PrivilegedExceptionAction[AnyRef] = () => one
+    val c = Executors.callable(action)
+    assertSame(one, c.call().asInstanceOf[AnyRef])
+  }
 
   /** callable(null Runnable) throws NPE
    */
@@ -367,9 +392,29 @@ class ExecutorsTest extends JSR166Test {
     }
   }
 
-  // privilleged
-  // @Test def testCallableNPE3(): Unit = ???
-  // @Test def testCallableNPE4(): Unit = ???
+  /** callable(null PrivilegedAction) throws NPE
+   */
+  @Test def testCallableNPE3(): Unit = {
+    val action: PrivilegedAction[AnyRef] = null
+    try {
+      val unused = Executors.callable(action)
+      shouldThrow()
+    } catch {
+      case success: NullPointerException => ()
+    }
+  }
+
+  /** callable(null PrivilegedExceptionAction) throws NPE
+   */
+  @Test def testCallableNPE4(): Unit = {
+    val action: PrivilegedExceptionAction[AnyRef] = null
+    try {
+      val unused = Executors.callable(action)
+      shouldThrow()
+    } catch {
+      case success: NullPointerException => ()
+    }
+  }
 
   /** callable(runnable, x).toString() contains toString of wrapped task
    */
