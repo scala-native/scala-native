@@ -179,13 +179,13 @@ object NetDatagram {
         nfd.beginDirect(events)
         try {
           rc = once(op, nfd.fd, true, buf, len, out, target, family, targets)
-          if (rc < 0) err = errno
+          if (rc < 0) err = Net.lastError()
         } finally nfd.endDirect(events)
         // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
         if (rc <= 0) nfd.checkNotClosed()
       } else {
         rc = once(op, nfd.fd, false, buf, len, out, target, family, targets)
-        if (rc < 0) err = errno
+        if (rc < 0) err = Net.lastError()
       }
       if (rc >= 0) result = rc
       else if (!retryAfter(nfd, events, blocking, err)) result = WouldBlock
@@ -286,7 +286,7 @@ object NetDatagram {
     val rc =
       if (mayBlock) Net.ssize(socket.recvfrom(fd, into, n, 0, from, salen))
       else Net.ssize(Calls.recvfrom(fd, into, n, 0, from, salen))
-    if (rc >= 0) {
+    if (rc >= 0 || truncated(rc)) {
       setSource(out, sa, Math.min((!salen).toInt, Net.SockaddrSize))
       if (rc >= 0) Math.min(rc, len.toLong) else len.toLong
     } else rc
