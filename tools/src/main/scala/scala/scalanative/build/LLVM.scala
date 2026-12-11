@@ -285,6 +285,18 @@ private[scalanative] object LLVM {
     }
   }
 
+  private[build] def windowsSubsystemFlags(implicit
+      config: Config
+  ): Seq[String] =
+    config.compilerConfig.windowsSubsystem match {
+      case WindowsSubsystem.Windows
+          if config.compilerConfig.buildTarget == BuildTarget.Application =>
+        if (config.targetsMsys || config.targetsCygwin) Seq("-mwindows")
+        // Keep the CRT entry calling main(argc, argv) instead of WinMain
+        else Seq("-Wl,/subsystem:windows", "-Wl,/entry:mainCRTStartup")
+      case _ => Nil
+    }
+
   private def prepareLinkCommand(
       objectsPaths: Seq[Path]
   )(implicit config: Config, analysis: ReachabilityAnalysis.Result) = {
@@ -326,7 +338,7 @@ private[scalanative] object LLVM {
       else {
         // https://github.com/scala-native/scala-native/issues/2372
         // Clang 22+ defaults to lld-link; allow duplicate UCRT/CPMT symbols.
-        Seq("-fuse-ld=lld", "-Wl,/force:multiple")
+        Seq("-fuse-ld=lld", "-Wl,/force:multiple") ++ windowsSubsystemFlags
       }
 
     // This is to ensure that the load path of the resulting dynamic library
