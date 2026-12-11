@@ -284,8 +284,8 @@ object NetDatagram {
     val n = Math.max(len, 1).toUSize
     val from = sa.asInstanceOf[Ptr[sockaddr]]
     val rc =
-      if (mayBlock) socket.recvfrom(fd, into, n, 0, from, salen).toLong
-      else Calls.recvfrom(fd, into, n, 0, from, salen).toLong
+      if (mayBlock) Net.ssize(socket.recvfrom(fd, into, n, 0, from, salen))
+      else Net.ssize(Calls.recvfrom(fd, into, n, 0, from, salen))
     if (rc >= 0) {
       setSource(out, sa, Math.min((!salen).toInt, Net.SockaddrSize))
       if (rc >= 0) Math.min(rc, len.toLong) else len.toLong
@@ -486,8 +486,8 @@ object NetDatagram {
     memset(msg.asInstanceOf[Ptr[Byte]], 0, sizeof[socket.msghdr])
     msg.msg_iov = iov
     msg.msg_iovlen = count
-    if (mayBlock) socket.sendmsg(fd, msg, 0).toLong
-    else Calls.sendmsg(fd, msg, 0).toLong
+    if (mayBlock) Net.ssize(socket.sendmsg(fd, msg, 0))
+    else Net.ssize(Calls.sendmsg(fd, msg, 0))
   }
 
   /** Connects to `target` (a UDP connect never waits). */
