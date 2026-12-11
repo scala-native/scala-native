@@ -5,7 +5,6 @@ import java.io.IOException
 import scala.scalanative.libc.LibcExt
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.meta.LinktimeInfo.{isApple, isWindows}
-import scala.scalanative.posix.errno._
 import scala.scalanative.posix.sys.uio
 import scala.scalanative.posix.sys.uio.iovec
 import scala.scalanative.posix.{fcntl, signal, unistd}
@@ -25,7 +24,7 @@ import scala.scalanative.unsigned._
  *    - on Apple, where the signal goes to the whole process, the write end is
  *      marked `F_SETNOSIGPIPE` ([[noSigpipe]]);
  *    - elsewhere the signal goes to the writing thread: each write blocks it
- *      for that thread, consumes the one the write raised on `EPIPE`, and
+ *      for that thread, consumes the one the write raised, and
  *      restores the signal mask, all on one OS thread before any wait.
  *
  *  Public only so `java.*` code can call it: javalib ships NIR, not class
@@ -175,7 +174,9 @@ object FdIO {
   }
 
   /** After the write: consumes the `SIGPIPE` it raised and restores the mask.
-   *  Returns `rc` with `errno` as the write left it.
+   *  Returns `rc` with `errno` as the write left it. The signal is consumed
+   *  whatever `rc` is: on Linux a pipe write that loses its reader after
+   *  moving some bytes raises `SIGPIPE` and returns that partial count.
    */
   private def restoreSigpipe(
       block: Ptr[SigSet],
@@ -184,8 +185,7 @@ object FdIO {
       rc: Long
   ): Long = {
     val err = errno
-    if (rc < 0 && err == EPIPE && (st & PendingBefore) == 0 &&
-        sigpipePending()) {
+    if ((st & PendingBefore) == 0 && sigpipePending()) {
       val sig = stackalloc[CInt]()
       NonBlocking.sigwait(block, sig) // returns at once: it is pending
     }
