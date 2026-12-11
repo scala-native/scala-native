@@ -721,7 +721,8 @@ private[interflow] final class MergeProcessor(
     }
     dropTrampolines(block)
 
-    block.start = newState.fullClone(block.id)
+    // Only compared with the state of a later merge, see `advance`
+    block.start = newState.comparableClone(block.id)
     block.end = newState
     block.cf = eval.run(
       insts = insts,

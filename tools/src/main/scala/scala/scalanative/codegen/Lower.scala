@@ -97,6 +97,8 @@ private[scalanative] object Lower {
     }
 
     private val blockInfo = mutable.Map.empty[Block, BlockInfo]
+    // The values checked in any block of the method so far
+    private val nullGuardedInMethod = mutable.HashSet.empty[nir.Val]
     private var currentBlock: Block = _
     private def getCurrentBlockInfo: BlockInfo = {
       assert(currentBlock != null)
@@ -142,7 +144,9 @@ private[scalanative] object Lower {
         }
         true
       }
-      checkedIn(currentBlock) || (!uncheckedOnEntry(currentBlock) && guarded())
+      // Every block is reachable from the entry, so a value that no block has
+      // checked yet is not checked on some path to this one
+      checkedIn(currentBlock) || (nullGuardedInMethod.contains(v) && guarded())
     }
 
     private def currentDefnRetType = {
@@ -203,7 +207,10 @@ private[scalanative] object Lower {
           intrinsicMethods := mutable.Map.empty
         ) {
           try super.onDefn(defn)
-          finally blockInfo.clear()
+          finally {
+            blockInfo.clear()
+            nullGuardedInMethod.clear()
+          }
         }
       case _ =>
         super.onDefn(defn)
@@ -757,6 +764,7 @@ private[scalanative] object Lower {
 
         case _ if !isNullGuarded(currentBlock, obj) =>
           getCurrentBlockInfo.nullGuardedVals += obj
+          nullGuardedInMethod += obj
           import buf._
           val v = genVal(buf, obj)
 

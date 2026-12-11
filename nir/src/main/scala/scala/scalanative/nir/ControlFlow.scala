@@ -20,8 +20,9 @@ private[scalanative] object ControlFlow {
       insts: Seq[Inst],
       isEntry: Boolean
   )(implicit val pos: SourcePosition) {
-    val inEdges = mutable.UnrolledBuffer.empty[Edge]
-    val outEdges = mutable.UnrolledBuffer.empty[Edge]
+    // Most blocks have one or two edges each way
+    val inEdges = new mutable.ArrayBuffer[Edge](2)
+    val outEdges = new mutable.ArrayBuffer[Edge](2)
 
     lazy val splitCount: Int = {
       var count = 0
@@ -38,6 +39,12 @@ private[scalanative] object ControlFlow {
     def succ = outEdges.map(_.to)
     def label = Inst.Label(id, params)
     def show = id.show
+
+    // A block is unique within its graph. Blocks are keys of maps and sets,
+    // and a structural hash would hash every instruction of the block.
+    override def equals(other: Any): Boolean =
+      this eq other.asInstanceOf[AnyRef]
+    override def hashCode(): Int = id.hashCode()
   }
 
   final class Graph(
@@ -59,16 +66,26 @@ private[scalanative] object ControlFlow {
       // Blocks are sliced out by index, which is linear in a list
       val insts = instructions.toIndexedSeq
 
+      // For each label: its index, the end (exclusive) of its block, i.e.
+      // the first control-flow instruction after it, and the label itself.
+      // Computed in one backward pass: searching for the end of each block
+      // with `indexWhere(_, from)` walks an iterator from the start of the
+      // method in Scala 2.12, which made the graph quadratic in method size.
       val locations = {
-        val entries = LocalMap.empty[(Int, Inst.Label)]
-        var i = 0
-        insts.foreach { inst =>
-          inst match {
-            case inst: Inst.Label => entries(inst.id) = (i, inst)
-            case _                => ()
+        val entries = LocalMap.empty[(Int, Int, Inst.Label)]
+        // 0 when no control-flow instruction follows, as `indexWhere + 1` gave
+        var end = 0
+        var i = insts.length - 1
+        val it = insts.reverseIterator
+        while (it.hasNext) {
+          it.next() match {
+            case inst: Inst.Label =>
+              // The last definition of a label wins, as in a forward pass
+              if (!entries.contains(inst.id)) entries(inst.id) = (i, end, inst)
+            case _: Inst.Cf => end = i + 1
+            case _          => ()
           }
-
-          i += 1
+          i -= 1
         }
 
         entries
@@ -90,15 +107,12 @@ private[scalanative] object ControlFlow {
             // tuple of the bound variables, boxing the Local `n`.
             val location = locations(local)
             val k = location._1
-            val label = location._2
+            val end = location._2
+            val label = location._3
 
             // copy all instruction up until and including
             // first control-flow instruction after the label
-            val firstInst = k + 1
-            val body = insts.slice(
-              firstInst,
-              insts.indexWhere(_.isInstanceOf[Inst.Cf], from = firstInst) + 1
-            )
+            val body = insts.slice(k + 1, end)
 
             val block = Block(label.id, label.params, body, isEntry = k == 0)
             todo ::= block

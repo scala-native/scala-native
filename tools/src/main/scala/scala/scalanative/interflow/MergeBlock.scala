@@ -17,7 +17,8 @@ private[interflow] final class MergeBlock(
   var cf: nir.Inst.Cf = _
   var invalidations: Int = 0
   // Blocks that the instructions of this block unwind to, see UnwindSite
-  val trampolines = mutable.UnrolledBuffer.empty[MergeBlock]
+  // Most blocks have none: a ListBuffer allocates nothing until it is used
+  val trampolines = mutable.ListBuffer.empty[MergeBlock]
   implicit def cfPos: nir.SourcePosition = {
     if (cf != null) cf.pos
     else label.pos

@@ -13,24 +13,40 @@ import scalanative.util.unreachable
  *  @param blockFresh
  *    names the blocks of the method being optimized
  */
-private[interflow] final class State(
+private[interflow] final class State private (
     val blockId: nir.Local,
     val inOuterRegion: Boolean,
-    blockFresh: nir.Fresh
+    blockFresh: nir.Fresh,
+    emptyMaps: Boolean
 )(preserveDebugInfo: Boolean) {
+  def this(blockId: nir.Local, inOuterRegion: Boolean, blockFresh: nir.Fresh)(
+      preserveDebugInfo: Boolean
+  ) = this(blockId, inOuterRegion, blockFresh, emptyMaps = true)(
+    preserveDebugInfo
+  )
+
   var fresh = nir.Fresh(blockId.id)
   /* Performance Note: nir.OpenHashMap/LongMap/AnyRefMap have a faster clone()
-   * operation. This really makes a difference on fullClone() */
-  var heap = mutable.LongMap.empty[Instance]
-  var locals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
-  var delayed = mutable.AnyRefMap.empty[nir.Op, nir.Val]
-  var emitted = mutable.AnyRefMap.empty[nir.Op, nir.Val.Local]
+   * operation. This really makes a difference on fullClone()
+   *
+   * The clones of a state replace the maps with copies of their own, so they
+   * are created without the empty ones (`emptyMaps = false`).
+   */
+  var heap: mutable.LongMap[Instance] =
+    if (emptyMaps) mutable.LongMap.empty else null
+  var locals: mutable.OpenHashMap[nir.Local, nir.Val] =
+    if (emptyMaps) mutable.OpenHashMap.empty else null
+  var delayed: mutable.AnyRefMap[nir.Op, nir.Val] =
+    if (emptyMaps) mutable.AnyRefMap.empty else null
+  var emitted: mutable.AnyRefMap[nir.Op, nir.Val.Local] =
+    if (emptyMaps) mutable.AnyRefMap.empty else null
   var emit = new nir.InstructionBuilder()(fresh)
   // Cache of `obj.getClass` materialized values, keyed by the SSA value of
   // `obj`. Reused across polymorphic-inline type switches emitted into this
   // state so that back-to-back virtual calls on the same receiver don't each
   // re-emit a getClass call (and subsequent icmp eq's can be CSE'd by LLVM).
-  var getClassCache = mutable.AnyRefMap.empty[nir.Val, nir.Val]
+  var getClassCache: mutable.AnyRefMap[nir.Val, nir.Val] =
+    if (emptyMaps) mutable.AnyRefMap.empty else null
 
   /* Exception handling context, see [[UnwindSite]].
    *
@@ -42,7 +58,8 @@ private[interflow] final class State(
    * `sites` collects those edges.
    */
   var handler: nir.Next = nir.Next.None
-  val sites = mutable.UnrolledBuffer.empty[UnwindSite]
+  // Most states have none: a ListBuffer allocates nothing until it is used
+  val sites = mutable.ListBuffer.empty[UnwindSite]
   def inTryRegion: Boolean = (handler ne nir.Next.None) || inOuterRegion
 
   /* Names of the locals and of the virtual instances, kept when debug
@@ -56,7 +73,7 @@ private[interflow] final class State(
   var localNames: mutable.OpenHashMap[nir.Local, String] = _
   var virtualNames: mutable.LongMap[String] = _
 
-  if (preserveDebugInfo) {
+  if (preserveDebugInfo && emptyMaps) {
     localNames = mutable.OpenHashMap.empty[nir.Local, String]
     virtualNames = mutable.LongMap.empty[String]
   }
@@ -387,7 +404,9 @@ private[interflow] final class State(
       emittedOps: mutable.AnyRefMap[nir.Op, nir.Val.Local] = emitted
   ): State = {
     val newstate =
-      new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
+      new State(block, inOuterRegion, blockFresh, emptyMaps = false)(
+        preserveDebugInfo
+      )
     newstate.heap = heap.mapValuesNow(_.clone())
     newstate.locals = locals.clone()
     newstate.delayed = delayed.clone()
@@ -403,6 +422,21 @@ private[interflow] final class State(
         newstate.localNames = localNames.clone()
       }
     }
+    newstate
+  }
+
+  /** A copy of what `equals` compares: the heap and the locals. It is enough
+   *  for a state that is only compared with a later one, and cheaper than
+   *  `fullClone`, which also copies the delayed and emitted operations.
+   */
+  def comparableClone(block: nir.Local): State = {
+    // Nothing else is read from it, the other maps are left out
+    val newstate =
+      new State(block, inOuterRegion, blockFresh, emptyMaps = false)(
+        preserveDebugInfo
+      )
+    newstate.heap = heap.mapValuesNow(_.clone())
+    newstate.locals = locals.clone()
     newstate
   }
 
@@ -436,9 +470,14 @@ private[interflow] final class State(
    */
   private def inheritableClone(block: nir.Local): State = {
     val newstate =
-      new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
+      new State(block, inOuterRegion, blockFresh, emptyMaps = false)(
+        preserveDebugInfo
+      )
     newstate.heap = heap.mapValuesNow(_.clone())
+    newstate.locals = mutable.OpenHashMap.empty
+    newstate.delayed = mutable.AnyRefMap.empty
     newstate.emitted = emitted.clone()
+    newstate.getClassCache = mutable.AnyRefMap.empty
     if (preserveDebugInfo) {
       newstate.virtualNames = virtualNames
       newstate.localNames = localNames
