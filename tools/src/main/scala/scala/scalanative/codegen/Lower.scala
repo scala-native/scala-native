@@ -1947,6 +1947,14 @@ private[scalanative] object Lower {
       )
     }
 
+    private lazy val boxedPtrRawField = {
+      val ptr = nir.Rt.BoxedPtr.name
+      val name = ptr.member(nir.Sig.Field("rawptr", nir.Sig.Scope.Private(ptr)))
+      FieldRef.unapply(name).collect {
+        case (cls: Class, field) if cls.subclasses.isEmpty && field.attrs.isFinal && field.ty == nir.Type.Ptr => name
+      }
+    }
+
     def genUnboxOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
@@ -1955,21 +1963,29 @@ private[scalanative] object Lower {
       val nir.Op.Unbox(ty, v) = op
       val from = genVal(buf, v)
 
-      val methodName = UnboxTo(ty)
-      val moduleName = methodName.top
+      (ty, from.ty, boxedPtrRawField) match {
+        case (nir.Rt.BoxedPtr, ref: nir.Type.Ref, Some(field)) if ref.name == nir.Rt.BoxedPtr.name =>
+          def load(id: nir.Local, obj: nir.Val): Unit =
+            genFieldloadOp(buf, id, nir.Op.Fieldload(nir.Type.Ptr, obj, field))
 
-      val unboxTy =
-        nir.Type.Function(Seq(nir.Type.Ref(moduleName), ty), nir.Type.unbox(ty))
-
-      buf.let(
-        n,
-        nir.Op.Call(
-          unboxTy,
-          nir.Val.Global(methodName, nir.Type.Ptr),
-          Seq(nir.Val.Null, from)
-        ),
-        unwind
-      )
+          if (!ref.nullable) load(n, from)
+          else {
+            // Only the field-load edge proves the box non-null. A later use of `from` can still throw.
+            val loadL, doneL = fresh()
+            val nonNull = nir.Val.Local(fresh(), ref.copy(nullable = false))
+            val raw = nir.Val.Local(fresh(), nir.Type.Ptr)
+            val isNull = buf.comp(nir.Comp.Ieq, ref, from, nir.Val.Null, unwind)
+            buf.branch(isNull, nir.Next.Label(doneL, Seq(nir.Val.Null)), nir.Next.Label(loadL, Seq(from)))
+            buf.label(loadL, Seq(nonNull))
+            load(raw.id, nonNull)
+            buf.jump(doneL, Seq(raw))
+            buf.label(doneL, Seq(nir.Val.Local(n, nir.Type.Ptr)))
+          }
+        case _ =>
+          val methodName = UnboxTo(ty)
+          val unboxTy = nir.Type.Function(Seq(nir.Type.Ref(methodName.top), ty), nir.Type.unbox(ty))
+          buf.let(n, nir.Op.Call(unboxTy, nir.Val.Global(methodName, nir.Type.Ptr), Seq(nir.Val.Null, from)), unwind)
+      }
     }
 
     def genModuleOp(

@@ -11,6 +11,70 @@ import scala.scalanative.{build, nir}
 
 class LoweringTest extends CodeGenSpec {
 
+  @Test def unboxTypedPtrAtExternCall(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|import scala.scalanative.unsafe._
+           |@extern object Native {
+           |  def usePtr(p: Ptr[Byte]): CInt = extern
+           |}
+           |object Main {
+           |  @noinline def invoke(p: Ptr[Byte]): CInt = Native.usePtr(p)
+           |  def main(args: Array[String]): Unit =
+           |    println(invoke(if (args.isEmpty) null else stackalloc[Byte]()))
+           |}""".stripMargin
+    ),
+    setupConfig = _.withOptimize(false)
+  )(assertTypedPtrExternCall)
+
+  @Test def unboxTypedPtrAtOptimizedExternCall(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|import scala.scalanative.unsafe._
+           |@extern object Native {
+           |  def usePtr(p: Ptr[Byte]): Unit = extern
+           |}
+           |object Main {
+           |  @volatile var current: Ptr[Byte] = null
+           |  @noinline def invoke(): Unit = Native.usePtr(current)
+           |  def main(args: Array[String]): Unit = {
+           |    current = if (args.length == 0) null else stackalloc[Byte]()
+           |    invoke()
+           |  }
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  )(assertTypedPtrExternCall)
+
+  private def assertTypedPtrExternCall(defns: Seq[nir.Defn]): Unit = {
+    val main = nir.Global.Top("Main$")
+    val extern = nir.Global.Top("Native$").member(nir.Sig.Extern("usePtr"))
+    val calls = defns.collect {
+      case d: nir.Defn.Define if d.name.owner == main =>
+        d.insts.collect {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Call(_, nir.Val.Global(name, _), args),
+                _
+              ) =>
+            name -> args
+        }
+    }.flatten
+    assertTrue(
+      "missing call to usePtr with a runtime pointer",
+      calls.exists {
+        case (`extern`, Seq(nir.Val.Local(_, nir.Type.Ptr))) => true
+        case _                                               => false
+      }
+    )
+    assertFalse(
+      "typed argument calls Boxes.unboxToPtr",
+      calls.exists(_._1 == Lower.UnboxTo(nir.Rt.BoxedPtr))
+    )
+  }
+
   @Test def issue4010(): Unit = codegen(
     entry = "Main",
     sources = Map(
