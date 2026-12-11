@@ -24,8 +24,8 @@ import scala.scalanative.unsigned._
  *    - on Apple, where the signal goes to the whole process, the write end is
  *      marked `F_SETNOSIGPIPE` ([[noSigpipe]]);
  *    - elsewhere the signal goes to the writing thread: each write blocks it
- *      for that thread, consumes the one the write raised, and
- *      restores the signal mask, all on one OS thread before any wait.
+ *      for that thread, consumes the one the write raised, and restores the
+ *      signal mask, all on one OS thread before any wait.
  *
  *  Public only so `java.*` code can call it: javalib ships NIR, not class
  *  files, so user code cannot compile against it. Not on Windows.
@@ -175,8 +175,8 @@ object FdIO {
 
   /** After the write: consumes the `SIGPIPE` it raised and restores the mask.
    *  Returns `rc` with `errno` as the write left it. The signal is consumed
-   *  whatever `rc` is: on Linux a pipe write that loses its reader after
-   *  moving some bytes raises `SIGPIPE` and returns that partial count.
+   *  whatever `rc` is: on Linux a pipe write that loses its reader after moving
+   *  some bytes raises `SIGPIPE` and returns that partial count.
    */
   private def restoreSigpipe(
       block: Ptr[SigSet],
