@@ -1,7 +1,7 @@
 package scala.scalanative.runtime
 package monitor
 
-import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.annotation.{alwaysinline, nospecialize}
 import scala.scalanative.runtime.Intrinsics._
 
 /** The objects a thread holds through lightweight locks, in the order it
@@ -50,9 +50,10 @@ final class LockStack {
 
   @alwaysinline private[monitor] def isFull: Boolean = top >= Capacity
 
-  private[monitor] def contains(obj: Object): Boolean = lastIndexOf(obj) >= 0
+  @nospecialize private[monitor] def contains(obj: Object): Boolean =
+    lastIndexOf(obj) >= 0
 
-  private[monitor] def lastIndexOf(obj: Object): Int =
+  @nospecialize private[monitor] def lastIndexOf(obj: Object): Int =
     lastIndexOf(obj, top - 1)
 
   /** Index of the last entry of `obj` at or below `from`, -1 if none. */
@@ -76,7 +77,7 @@ final class LockStack {
   }
 
   /** Removes every entry of `obj`, returns how many there were. */
-  private[monitor] def removeAll(obj: Object): Int = {
+  @nospecialize private[monitor] def removeAll(obj: Object): Int = {
     val size = top
     var kept = 0
     var i = 0

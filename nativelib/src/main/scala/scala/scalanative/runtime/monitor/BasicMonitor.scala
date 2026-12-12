@@ -1,7 +1,7 @@
 package scala.scalanative.runtime
 package monitor
 
-import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.annotation.{alwaysinline, nospecialize}
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi.stdatomic._
 import scala.scalanative.runtime.ffi.stdatomic.memory_order._
@@ -127,12 +127,18 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     )
   }
 
-  @noinline private def enterSlowPath(obj: Object, known: LockStack): Unit =
+  @nospecialize @noinline private def enterSlowPath(
+      obj: Object,
+      known: LockStack
+  ): Unit =
     if (known != null && stateHint == Inflated)
       monitorOf(obj, known).enter(known.thread)
     else enterUninflated(obj, known)
 
-  private def enterUninflated(obj: Object, known: LockStack): Unit = {
+  @nospecialize private def enterUninflated(
+      obj: Object,
+      known: LockStack
+  ): Unit = {
     val lockStack =
       if (known != null) known
       else {
@@ -175,7 +181,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
   /** The lock is held by a thread this one cannot identify. Asks the owner to
    *  inflate the lock when it exits, then enters through the monitor.
    */
-  private def awaitLightweightLock(
+  @nospecialize private def awaitLightweightLock(
       obj: Object,
       lockStack: LockStack,
       thread: Thread
@@ -219,7 +225,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
    *  `obj`. Returns false when the object got locked in the meantime; the
    *  monitor was not published then and can be used for the next attempt.
    */
-  private def lockInflated(
+  @nospecialize private def lockInflated(
       obj: Object,
       lockStack: LockStack,
       thread: Thread,
@@ -239,7 +245,10 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
   /** Inflates a lightweight lock held by the current thread, which stays the
    *  owner: the monitor counts its entries from then on.
    */
-  private def inflateOwned(obj: Object, lockStack: LockStack): ObjectMonitor = {
+  @nospecialize private def inflateOwned(
+      obj: Object,
+      lockStack: LockStack
+  ): ObjectMonitor = {
     val monitor = new ObjectMonitor(obj)
     MonitorTable.reserve()
     // No allocation from here on. The allocations above may have run code
@@ -257,13 +266,19 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     }
   }
 
-  @noinline private def exitSlowPath(obj: Object, known: LockStack): Unit =
+  @nospecialize @noinline private def exitSlowPath(
+      obj: Object,
+      known: LockStack
+  ): Unit =
     // A monitor is never in the lock stack: inflating removed its entries
     if (known != null && stateHint == Inflated)
       monitorOf(obj, known).exit(known.thread)
     else exitUninflated(obj, known)
 
-  private def exitUninflated(obj: Object, known: LockStack): Unit = {
+  @nospecialize private def exitUninflated(
+      obj: Object,
+      known: LockStack
+  ): Unit = {
     val lockStack = if (known != null) known else currentLockStack()
     val index = if (lockStack != null) lockStack.lastIndexOf(obj) else -1
     if (index >= 0) {
@@ -283,7 +298,10 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
    *  monitor. If inflating fails (e.g. OOM) release the lock anyway, contenders
    *  then acquire it themselves.
    */
-  private def exitContended(obj: Object, lockStack: LockStack): Unit = {
+  @nospecialize private def exitContended(
+      obj: Object,
+      lockStack: LockStack
+  ): Unit = {
     var monitor: ObjectMonitor = null
     try monitor = inflateOwned(obj, lockStack)
     finally {
@@ -360,7 +378,7 @@ private[runtime] object BasicMonitor {
     else monitorOfSlow(obj, hash, lockStack)
   }
 
-  @noinline private def monitorOfSlow(
+  @nospecialize @noinline private def monitorOfSlow(
       obj: Object,
       hash: Int,
       lockStack: LockStack

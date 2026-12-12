@@ -1,7 +1,7 @@
 package scala.scalanative.runtime
 package monitor
 
-import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.annotation.{alwaysinline, nospecialize}
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi.stdatomic._
 import scala.scalanative.runtime.ffi.stdatomic.memory_order._
@@ -40,7 +40,7 @@ private[monitor] object MonitorTable {
     loadObject(bucket).asInstanceOf[ObjectMonitor]
 
   /** The monitor of `obj`, whose lock word is tagged as inflated. */
-  def lookup(obj: Object, hash: Int): ObjectMonitor = {
+  @nospecialize def lookup(obj: Object, hash: Int): ObjectMonitor = {
     var monitor = find(buckets, obj, hash)
     if (monitor == null) {
       // Hidden by a concurrent resize, or not visible to this thread yet
@@ -53,7 +53,7 @@ private[monitor] object MonitorTable {
     monitor
   }
 
-  private def find(
+  @nospecialize private def find(
       table: scala.Array[ObjectMonitor],
       obj: Object,
       hash: Int
