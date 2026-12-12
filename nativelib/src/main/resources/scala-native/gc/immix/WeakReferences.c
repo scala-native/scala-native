@@ -3,7 +3,7 @@
 #include "WeakReferences.h"
 #include "immix_commix/datastructures/Stack.h"
 #include "immix_commix/metadata/ObjectMeta.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 #include "State.h"
 #include "nativeThreadTLS.h"
 #include <stdbool.h>

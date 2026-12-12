@@ -2,7 +2,7 @@
 #define IMMIX_COMMIX_STACK_H
 
 #include "shared/GCTypes.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 
 #define INITIAL_STACK_SIZE (256 * 1024)
 

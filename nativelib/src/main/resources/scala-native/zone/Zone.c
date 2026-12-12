@@ -1,5 +1,6 @@
 #if defined(SCALANATIVE_COMPILE_ALWAYS) ||                                     \
     defined(__SCALANATIVE_MEMORY_SAFEZONE)
+#include "objectHeader.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -62,7 +63,7 @@ void *scalanative_zone_alloc(void *_zone, void *info, size_t size) {
     void *current = (void *)(page->start + resOffset);
     memset(current, 0, size);
     void **alloc = (void **)current;
-    *alloc = info;
+    Object_SetRtti((Object *)alloc, (Rtti *)info);
     if (size <= MEMORYPOOL_PAGE_SIZE) {
         zone->page = page;
     } else {

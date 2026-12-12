@@ -216,7 +216,7 @@ void *scalanative_GC_alloc(Rtti *info, size_t size) {
 #ifndef GC_ASAN
     if (current + size < end) {
         Object *alloc = (Object *)current;
-        alloc->rtti = info;
+        Object_SetRtti((Object *)alloc, info);
         current += size;
         COUNT_ALLOCATED(size);
         return alloc;
@@ -231,7 +231,7 @@ void *scalanative_GC_alloc(Rtti *info, size_t size) {
     Object *alloc = (Object *)calloc(size, 1);
     if (alloc == NULL)
         throwOutOfMemory();
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     COUNT_ALLOCATED(size);
     return alloc;
 #endif

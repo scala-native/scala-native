@@ -230,7 +230,7 @@ static inline void countAllocation(size_t size) {
 void *scalanative_GC_alloc(Rtti *info, size_t size) {
     Object *alloc = (Object *)GC_malloc(size);
     countAllocation(size);
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 
@@ -251,7 +251,7 @@ void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
         alloc = (ArrayHeader *)GC_malloc_atomic(size);
     memset(alloc, 0, size);
     countAllocation(size);
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     alloc->length = length;
     alloc->stride = stride;
     return (void *)alloc;

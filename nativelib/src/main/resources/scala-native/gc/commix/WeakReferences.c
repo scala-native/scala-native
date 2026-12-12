@@ -1,7 +1,7 @@
 #if defined(SCALANATIVE_GC_COMMIX)
 
 #include "WeakReferences.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 #include "GCThread.h"
 #include "SyncGreyLists.h"
 #include "nativeThreadTLS.h"

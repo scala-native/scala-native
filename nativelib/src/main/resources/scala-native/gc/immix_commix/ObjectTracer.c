@@ -1,7 +1,7 @@
 #if defined(SCALANATIVE_GC_IMMIX) || defined(SCALANATIVE_GC_COMMIX)
 
 #include "immix_commix/ObjectTracer.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -16,7 +16,8 @@ void **scalanative_GC_trace_owned(void *owner, GC_ObjectTracerFn *ownerTracer,
     (void)anchorTracer;
     // The markers recognize traced objects by a flag of their class, set by
     // the toolchain.
-    if (!Rtti_HasFlag(((Object *)owner)->rtti, RTTI_FLAG_HAS_OBJECT_TRACER)) {
+    if (!Rtti_HasFlag(Object_Rtti((Object *)owner),
+                      RTTI_FLAG_HAS_OBJECT_TRACER)) {
         fprintf(stderr, "The class of the owner is not traced by the GC\n");
         abort();
     }

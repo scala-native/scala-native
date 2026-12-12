@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "gc/shared/ScalaNativeGC.h"
 #include "gc/shared/ThreadUtil.h"
+#include "objectHeader.h"
 
 #ifdef WIN32
 #include <windows.h>
@@ -124,7 +125,7 @@ __scalanative_waitForModuleInitialization(ModuleSlot slot, void *classInfo) {
     if (awaitingInitialization) {
         spinUntilInitialized(slot);
         module = atomic_load_explicit(slot, memory_order_acquire);
-        if (*module == classInfo)
+        if ((void *)Object_Rtti((Object *)module) == classInfo)
             return module;
     }
     return scalanative_awaitForInitialization(slot, classInfo);
@@ -161,7 +162,8 @@ INLINE ModuleRef __scalanative_loadModule(ModuleSlot slot, void *classInfo,
         return __scalanative_startAndWaitForModuleInitialization(
             slot, classInfo, size, ctor);
 
-    if (!isInitializationContext(module) && *module == classInfo)
+    if (!isInitializationContext(module) &&
+        (void *)Object_Rtti((Object *)module) == classInfo)
         return module;
     else
         return __scalanative_waitForModuleInitialization(slot, classInfo);

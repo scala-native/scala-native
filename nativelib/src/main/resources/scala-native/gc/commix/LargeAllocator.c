@@ -10,7 +10,7 @@
 #include "State.h"
 #include "Sweeper.h"
 #include "shared/Log.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
 #include "immix_commix/References.h"
 #include "shared/ThreadUtil.h"
 

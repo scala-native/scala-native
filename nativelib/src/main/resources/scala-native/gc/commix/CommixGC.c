@@ -62,7 +62,7 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)Allocator_Alloc(&heap, size);
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 
