@@ -1165,10 +1165,10 @@ private[codegen] abstract class AbstractCodeGen(
       case Lower.GCYield if useGCYieldPointTraps =>
         // We can't express volatile load in NIR, inline only expected usage.
         //
-        // @scalanative_GC_yieldpoint_trap points to the one trap page shared
-        // by all mutators and never changes after GC init, so loading the
-        // pointer may be hoisted. The poll through it must stay: it is a
-        // volatile load or an inline asm load.
+        // @scalanative_GC_yieldpoint_trap is set once in Synchronizer_init,
+        // before managed code runs. !invariant.load lets LLVM hoist the pointer
+        // load out of loops; without it the poll (a side effect) forces a
+        // reload every iteration. The poll itself must stay.
         val trap = fresh()
         val nir.Sig.Extern(safepointTrapField) =
           Lower.GCYieldPointTrapName.sig.unmangled: @unchecked
@@ -1182,15 +1182,15 @@ private[codegen] abstract class AbstractCodeGen(
         str {
           if (pollClobbersX16)
             s"""|
-                |  %_${trap.id} = load $pointerType, $trapPtrType @${safepointTrapField}
+                |  %_${trap.id} = load $pointerType, $trapPtrType @${safepointTrapField}, !invariant.load !{}
                 |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($pointerType %_${trap.id})""".stripMargin
           else if (useOpaquePointers)
             s"""|
-                |  %_${trap.id} = load ptr, ptr @${safepointTrapField}
+                |  %_${trap.id} = load ptr, ptr @${safepointTrapField}, !invariant.load !{}
                 |  %_${fresh().id} = load volatile ptr, ptr %_${trap.id}""".stripMargin
           else
             s"""|
-                |  %_${trap.id} = load i8**, i8*** bitcast(i8** @$safepointTrapField to i8***)
+                |  %_${trap.id} = load i8**, i8*** bitcast(i8** @$safepointTrapField to i8***), !invariant.load !{}
                 |  %_${fresh().id} = load volatile i8*, i8** %_${trap.id}""".stripMargin
         }
 
