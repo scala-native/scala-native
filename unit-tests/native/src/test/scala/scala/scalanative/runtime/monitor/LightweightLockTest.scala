@@ -217,10 +217,11 @@ class LightweightLockTest {
       System.gc()
     }
     val added = MonitorTable.size - before
-    // Entries are dropped lazily, yet most of them must be gone
+    // Dropped by the first inflation after a collection: what stays was
+    // created since the last but one collection
     assertTrue(
       s"$added of ${batches * perBatch} monitors of dead objects are kept",
-      added < batches * perBatch / 2
+      added < 3 * perBatch
     )
   }
 

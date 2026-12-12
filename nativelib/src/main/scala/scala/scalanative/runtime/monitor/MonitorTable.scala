@@ -1,6 +1,8 @@
 package scala.scalanative.runtime
 package monitor
 
+import java.lang.ref.WeakReference
+
 import scala.scalanative.annotation.{alwaysinline, nospecialize}
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi.stdatomic._
@@ -10,9 +12,11 @@ import scala.scalanative.runtime.ffi.stdatomic.memory_order._
  *
  *  A chained hash table keyed by the identity of the object. Monitors refer to
  *  their object weakly, so an entry never keeps an object alive; entries of
- *  collected objects are dropped when their bucket is next modified and before
- *  the table grows. Monitors are not deflated: an entry stays as long as its
- *  object is alive.
+ *  collected objects are dropped when their bucket is next modified, before the
+ *  table grows, and by the first inflation after a collection. So the entries
+ *  of collected objects are at most those of the monitors created between two
+ *  collections. Monitors are not deflated: an entry stays as long as its object
+ *  is alive.
  *
  *  Lookups take no lock. Modifications hold a spin lock, which is never held
  *  across an allocation: the collector may run weak reference processing inside
@@ -26,6 +30,13 @@ private[monitor] object MonitorTable {
   @volatile private var lockState: Byte = 0
   // Modified only with the lock held
   @volatile private var count: Int = 0
+
+  // Cleared by a collection, which also clears the references of the monitors
+  // whose objects it collected. Replaced with the lock held.
+  @volatile private var collectionWitness = newCollectionWitness()
+
+  private def newCollectionWitness(): WeakReference[Object] =
+    new WeakReference(new Object)
 
   @alwaysinline private def bucketPtr(
       table: scala.Array[ObjectMonitor],
@@ -68,6 +79,16 @@ private[monitor] object MonitorTable {
    *  is taken; `insertLocked` never fails for lack of room.
    */
   def reserve(): Unit = {
+    val witness = collectionWitness
+    if (witness.get() == null) {
+      val fresh = newCollectionWitness()
+      lock()
+      if (collectionWitness eq witness) {
+        collectionWitness = fresh
+        purgeLocked(buckets)
+      }
+      unlock()
+    }
     val table = buckets
     val size = table.length
     if (count >= size - (size >> 2) && size < MaxSize) {
