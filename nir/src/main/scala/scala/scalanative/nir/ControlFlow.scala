@@ -43,24 +43,14 @@ private[scalanative] object ControlFlow {
   final class Graph(
       val entry: Block,
       val all: Seq[Block],
-      blocksById: mutable.LongMap[Block]
+      blocks: LocalMap[Block]
   ) {
 
-    /** Keyed by the raw Long id internally: a mutable.Map[Local, _] boxes every
-     *  Local (an AnyVal wrapping a Long) on every insert and lookup. Built on
-     *  first use, `block` and `blockOption` don't need it.
-     */
-    lazy val find: mutable.Map[Local, Block] = {
-      val m = mutable.Map.empty[Local, Block]
-      blocksById.foreach { case (id, b) => m(Local(id)) = b }
-      m
-    }
+    /** The block labelled `id`. */
+    def block(id: Local): Block = blocks(id)
 
-    /** The block labelled `id`, without boxing it (unlike `find(id)`). */
-    def block(id: Local): Block = blocksById(id.id)
-
-    /** The block labelled `id` if it is reachable, without boxing `id`. */
-    def blockOption(id: Local): Option[Block] = blocksById.get(id.id)
+    /** The block labelled `id` if it is reachable. */
+    def blockOption(id: Local): Option[Block] = blocks.get(id)
   }
 
   object Graph {
@@ -70,11 +60,11 @@ private[scalanative] object ControlFlow {
       val insts = instructions.toIndexedSeq
 
       val locations = {
-        val entries = mutable.LongMap.empty[(Int, Inst.Label)]
+        val entries = LocalMap.empty[(Int, Inst.Label)]
         var i = 0
         insts.foreach { inst =>
           inst match {
-            case inst: Inst.Label => entries(inst.id.id) = (i, inst)
+            case inst: Inst.Label => entries(inst.id) = (i, inst)
             case _                => ()
           }
 
@@ -84,7 +74,7 @@ private[scalanative] object ControlFlow {
         entries
       }
 
-      val blocks = mutable.LongMap.empty[Block]
+      val blocks = LocalMap.empty[Block]
       var todo = List.empty[Block]
 
       def edge(from: Block, to: Block, next: Next) = {
@@ -95,10 +85,10 @@ private[scalanative] object ControlFlow {
 
       def block(local: Local)(implicit pos: SourcePosition): Block =
         blocks.getOrElseUpdate(
-          local.id, {
+          local, {
             // No `val (k, Inst.Label(n, params)) = ...` pattern: it builds a
             // tuple of the bound variables, boxing the Local `n`.
-            val location = locations(local.id)
+            val location = locations(local)
             val k = location._1
             val label = location._2
 
@@ -166,8 +156,8 @@ private[scalanative] object ControlFlow {
       }
 
       val all = insts.collect {
-        case Inst.Label(id, _) if blocks.contains(id.id) =>
-          blocks(id.id)
+        case Inst.Label(id, _) if blocks.contains(id) =>
+          blocks(id)
       }
 
       new Graph(entry, all, blocks)

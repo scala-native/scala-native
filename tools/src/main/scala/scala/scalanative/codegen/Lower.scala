@@ -69,20 +69,29 @@ private[scalanative] object Lower {
       def uncheckedOnEntry(block: Block) =
         block.isEntry || block.inEdges.isEmpty || block.inEdges.exists(_.next.isInstanceOf[nir.Next.Unwind])
       // Walks back through the blocks that do not check `v`, looking for one entered unchecked.
-      // The visited set is keyed by the raw block id: a Set[nir.Local] boxes every Local, and
-      // this runs for nearly every pointer-dereferencing instruction of the program.
+      // This runs for nearly every pointer-dereferencing instruction of the program, so the
+      // visited set is only allocated, small, once the walk goes past `currentBlock`: most
+      // walks end there, with every predecessor checking `v`. Until then only `currentBlock`
+      // has been visited.
       def guarded(): Boolean = {
-        val visited = mutable.LongMap.empty[Unit]
-        visited.update(currentBlock.id.id, ())
+        var visited = nir.LocalMap.unallocated[Unit]
         var todo: List[Block] = currentBlock :: Nil
         while (todo.nonEmpty) {
           val block = todo.head
           todo = todo.tail
           if (uncheckedOnEntry(block)) return false
-          block.inEdges.foreach { edge =>
-            val pred = edge.from
-            if (!visited.contains(pred.id.id) && !checkedIn(pred)) {
-              visited.update(pred.id.id, ())
+          val edges = block.inEdges.iterator
+          while (edges.hasNext) {
+            val pred = edges.next().from
+            val seen =
+              if (!visited.isAllocated) pred eq currentBlock
+              else visited.contains(pred.id)
+            if (!seen && !checkedIn(pred)) {
+              if (!visited.isAllocated) {
+                visited = nir.LocalMap.withInitialSize[Unit](8)
+                visited(currentBlock.id) = ()
+              }
+              visited(pred.id) = ()
               todo = pred :: todo
             }
           }
@@ -272,18 +281,17 @@ private[scalanative] object Lower {
 
       val nir.Inst.Label(firstLabel, _) = insts.head: @unchecked
       currentBlock = currentDefnGraph.get.block(firstLabel)
-      // Keyed by the raw Local id: a Map[nir.Local, Int] boxes every label.
-      val labelPositions = mutable.LongMap.empty[Int]
+      val labelPositions = nir.LocalMap.empty[Int]
       locally {
         var position = 0
         insts.foreach {
           case nir.Inst.Label(id, _) =>
-            labelPositions.update(id.id, position)
+            labelPositions(id) = position
             position += 1
           case _ => ()
         }
       }
-      var currentBlockPosition = labelPositions(firstLabel.id)
+      var currentBlockPosition = labelPositions(firstLabel)
 
       genThisValueNullGuardIfUsed(
         currentDefn.get,
@@ -338,14 +346,14 @@ private[scalanative] object Lower {
           implicit val pos: nir.SourcePosition = inst.pos
           // Generate GC yield points before backward jumps, e.g. in loops
           next match {
-            case nir.Next.Label(target, _) if labelPositions(target.id) <= currentBlockPosition =>
+            case nir.Next.Label(target, _) if labelPositions(target) <= currentBlockPosition =>
               genGCYieldpoint(buf)
             case _ => ()
           }
           buf += nir.Inst.Jump(genNext(buf, next))
 
         case inst @ nir.Inst.Label(id, params) =>
-          currentBlockPosition = labelPositions(id.id)
+          currentBlockPosition = labelPositions(id)
           currentBlock = currentDefnGraph.get
             .blockOption(id)
             .getOrElse {

@@ -17,7 +17,7 @@ object Next {
     def id: Local = next.id
   }
   final case class Label(id: Local, args: Seq[Val]) extends Next {
-    override def hashCode: Int = LocalHash(id, args)
+    override def hashCode: Int = LocalHash(LocalHash.LabelPrefix, id, args)
   }
 
   def apply(id: Local): Label = Label(id, Seq.empty)

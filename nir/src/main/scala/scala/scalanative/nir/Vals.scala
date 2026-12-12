@@ -333,7 +333,8 @@ object Val {
 
   /** A local SSA variable. */
   final case class Local(id: nir.Local, valty: nir.Type) extends Val {
-    override def hashCode: scala.Int = LocalHash(id, valty)
+    override def hashCode: scala.Int =
+      LocalHash(LocalHash.LocalPrefix, id, valty)
   }
 
   /** A reference to a global variable, constant, or method. */

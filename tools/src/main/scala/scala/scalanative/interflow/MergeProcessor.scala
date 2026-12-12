@@ -23,14 +23,13 @@ private[interflow] final class MergeProcessor(
     s"Too big function, ${insts.length} instructions, max allowed ${MergeBlockOffset}"
   )
 
-  // Label id (the raw Long of its Local) -> instruction offset: a
-  // Map[nir.Local, Int] boxes the Local of every label and every lookup.
-  val offsets: mutable.LongMap[Int] = {
-    val m = mutable.LongMap.empty[Int]
+  // Label -> instruction offset
+  val offsets: nir.LocalMap[Int] = {
+    val m = nir.LocalMap.empty[Int]
     var i = 0
     while (i < insts.length) {
       insts(i) match {
-        case nir.Inst.Label(local, _) => m(local.id) = i
+        case nir.Inst.Label(local, _) => m(local) = i
         case _                        => ()
       }
       i += 1
@@ -39,7 +38,7 @@ private[interflow] final class MergeProcessor(
   }
   val blocks = mutable.Map.empty[nir.Local, MergeBlock]
   val todo = mutable.SortedSet.empty[nir.Local](using
-    Ordering.by((l: nir.Local) => offsets(l.id))
+    Ordering.by((l: nir.Local) => offsets(l))
   )
 
   object currentSize extends Function0[Int] { // context-cached function
@@ -61,7 +60,7 @@ private[interflow] final class MergeProcessor(
 
   def findMergeBlock(id: nir.Local): MergeBlock = {
     def newMergeBlock = {
-      val label = insts(offsets(id.id)).asInstanceOf[nir.Inst.Label]
+      val label = insts(offsets(id)).asInstanceOf[nir.Inst.Label]
       this.newMergeBlock(label)
     }
     blocks.getOrElseUpdate(id, newMergeBlock)
@@ -75,9 +74,9 @@ private[interflow] final class MergeProcessor(
   )(implicit analysis: ReachabilityAnalysis.Result): (Seq[MergePhi], State) = {
     import block.cfPos
     // Has an incoming edge from a block that does not precede it
-    val isLoopHeader = offsets.get(block.label.id.id).exists { offset =>
+    val isLoopHeader = offsets.get(block.label.id).exists { offset =>
       block.incoming.keysIterator
-        .exists(l => offsets.get(l.id).exists(_ >= offset))
+        .exists(l => offsets.get(l).exists(_ >= offset))
     }
     merge(
       block.id,
@@ -85,7 +84,7 @@ private[interflow] final class MergeProcessor(
       block.incoming.toSeq.sortBy(_._1.id),
       isLoopHeader,
       liveLocals =
-        if (offsets.contains(block.label.id.id)) liveIn(block.label.id)
+        if (offsets.contains(block.label.id)) liveIn(block.label.id)
         else null
     )
   }
@@ -559,7 +558,7 @@ private[interflow] final class MergeProcessor(
       val fromName = from.label.id
       val name = block.label.id
       if (!invalid.contains(name)) {
-        if (offsets(name.id) > offsets(fromName.id)) {
+        if (offsets(name) > offsets(fromName)) {
           invalid(name) = block
           if (block.cf != null) {
             visitCf(from, block.cf)
@@ -753,7 +752,7 @@ private[interflow] final class MergeProcessor(
   def toSeq(retTy: nir.Type): Seq[MergeBlock] = {
     val sortedBlocks = blocks.values.toSeq
       .filter(_.cf != null)
-      .sortBy { block => offsets(block.label.id.id) }
+      .sortBy { block => offsets(block.label.id) }
 
     val retMergeBlocks = sortedBlocks.collect {
       case block if block.cf.isInstanceOf[nir.Inst.Ret] =>
