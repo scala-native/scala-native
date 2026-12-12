@@ -40,20 +40,20 @@ object SynchApi {
   ): Handle = extern
   def CreateEventExA(
       eventAttributes: Ptr[SecurityAttributes],
-      manualReset: Boolean,
-      initialState: Boolean,
+      manualReset: Bool,
+      initialState: Bool,
       name: CString
   ): Handle = extern
   def CreateEventExW(
       eventAttributes: Ptr[SecurityAttributes],
-      manualReset: Boolean,
-      initialState: Boolean,
+      manualReset: Bool,
+      initialState: Bool,
       name: CWString
   ): Handle = extern
   def CreateEventW(
       eventAttributes: Ptr[SecurityAttributes],
-      manualReset: Boolean,
-      initialState: Boolean,
+      manualReset: Bool,
+      initialState: Bool,
       name: CWString
   ): Handle = extern
   def ResetEvent(event: Handle): Boolean = extern

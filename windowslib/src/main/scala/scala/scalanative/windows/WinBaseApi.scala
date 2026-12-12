@@ -12,7 +12,7 @@ object WinBaseApi {
   import SecurityBaseApi._
 
   type SecurityInformation = DWord
-  type SecurityAttributes = CStruct3[DWord, CVoidPtr, Boolean]
+  type SecurityAttributes = CStruct3[DWord, CVoidPtr, Bool]
   type CallbackContext = CVoidPtr
   type WaitOrTimerCallback = CFuncPtr2[CallbackContext, Boolean, Unit]
   type LocalHandle = CVoidPtr
@@ -215,10 +215,10 @@ object WinBaseApiOps {
       extends AnyVal {
     def length: DWord = ref._1
     def securityDescriptor: CVoidPtr = ref._2
-    def inheritHandle: Boolean = ref._3
+    def inheritHandle: Boolean = ref._3 != FALSE
 
     def length_=(v: DWord): Unit = ref._1 = v
     def securityDescriptor_=(v: CVoidPtr): Unit = ref._2 = v
-    def inheritHandle_=(v: Boolean): Unit = ref._3 = v
+    def inheritHandle_=(v: Boolean): Unit = ref._3 = if (v) TRUE else FALSE
   }
 }

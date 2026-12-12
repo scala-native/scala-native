@@ -94,7 +94,13 @@ object BinaryIncompatibilities {
     exclude[Problem]("scala.scalanative.posix.pollEvents$") // not Open Group
   )
 
-  final val WindowsLib: Filters = Nil
+  final val WindowsLib: Filters = Seq(
+    // BOOL arguments were passed as i1 (Boolean), now as Bool (CInt)
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.HandleApi.DuplicateHandle"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.ProcessThreadsApi.CreateProcessW"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.ProcessThreadsApi.OpenThreadToken"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.SynchApi.CreateEvent*"),
+  )
 
   final val TestRunner: Filters = Nil
   final val TestInterface: Filters = Nil

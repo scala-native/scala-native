@@ -18,6 +18,7 @@ import scala.scalanative.windows.SynchApi._
 import scala.scalanative.windows.SynchApiExt._
 import scala.scalanative.windows.SysInfoApi._
 import scala.scalanative.windows.WinBaseApi._
+import scala.scalanative.windows.{FALSE, TRUE}
 
 private[java] class WindowsThread(
     val thread: Thread,
@@ -37,8 +38,8 @@ private[java] class WindowsThread(
   private val parkEvent: Handle = checkedHandle("create park event") {
     CreateEventW(
       eventAttributes = null,
-      manualReset = true,
-      initialState = false,
+      manualReset = TRUE,
+      initialState = FALSE,
       name = null
     )
   }
@@ -48,8 +49,8 @@ private[java] class WindowsThread(
       checkedHandle("create sleep interrupt event") {
         CreateEventW(
           eventAttributes = null,
-          manualReset = false,
-          initialState = false,
+          manualReset = FALSE,
+          initialState = FALSE,
           name = null
         )
       }
@@ -81,7 +82,7 @@ private[java] class WindowsThread(
             GetCurrentProcess(),
             duplicated,
             0.toUInt,
-            false,
+            FALSE,
             DuplicateSameAccess.toUInt
           ))
         throw new RuntimeException("Cannot adopt native thread handle")

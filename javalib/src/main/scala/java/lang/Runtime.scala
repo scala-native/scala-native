@@ -15,7 +15,7 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ConsoleApi._
 import scala.scalanative.windows.ConsoleApiExt._
-import scala.scalanative.windows.{Bool, crt}
+import scala.scalanative.windows.{Bool, TRUE, crt}
 
 class Runtime private () {
   import Runtime._
@@ -42,7 +42,7 @@ class Runtime private () {
 
   // Registered after the CRT handler of SIGINT and SIGBREAK, runs before it
   private lazy val setupConsoleCtrlHandler =
-    SetConsoleCtrlHandler(handleConsoleCtrl(_), add = 1)
+    SetConsoleCtrlHandler(handleConsoleCtrl(_), add = TRUE)
 
   // Only replaces SIG_DFL, keeps handlers and SIG_IGN set by the application
   private def installSignalHandler(sig: CInt): Unit = {
