@@ -159,8 +159,26 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     result
   }
 
-  private def getSeq[T: ClassTag](getT: => T): Seq[T] =
-    ArraySeqCompat.fill(getLebUnsignedInt())(getT)
+  /* Most sequences are short: the arguments of a call, the parameters of a
+   * block, the types of a signature. In Scala 2.12 `ArraySeqCompat` is a
+   * Vector, which holds an array of 32 elements however few it has, and so
+   * does every sequence mapped from it later. A list is smaller up to 8
+   * elements.
+   */
+  private[this] val shortSeqsAsLists =
+    (ArraySeqCompat: AnyRef) eq scala.collection.immutable.Vector
+  private def getSeq[T: ClassTag](getT: => T): Seq[T] = {
+    val length = getLebUnsignedInt()
+    def list(remaining: Int): List[T] =
+      if (remaining == 0) Nil
+      else {
+        val head = getT
+        head :: list(remaining - 1)
+      }
+    if (length == 0) Nil
+    else if (shortSeqsAsLists && length <= 8) list(length)
+    else ArraySeqCompat.fill(length)(getT)
+  }
   private def getOpt[T](getT: => T): Option[T] =
     if (get == 0) None
     else Some(getT)

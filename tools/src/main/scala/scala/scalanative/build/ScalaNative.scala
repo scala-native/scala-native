@@ -64,9 +64,13 @@ private[scalanative] object ScalaNative {
           dumpFile = "optimized",
           forceQuickCheck = false
         ) {
+          // The program is linked again once it is optimized, only the entry
+          // points of the previous result are needed then: capturing the
+          // result itself would keep the unoptimized program in memory
+          val entries = analysis.entries
           Interflow
             .optimize(config, analysis)
-            .map(Link(config, analysis.entries, _))
+            .map(Link(config, entries, _))
         }
       }
     else {
