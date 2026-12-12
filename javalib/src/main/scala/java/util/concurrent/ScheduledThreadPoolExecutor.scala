@@ -41,7 +41,7 @@ object ScheduledThreadPoolExecutor {
         DelayedWorkQueue.INITIAL_CAPACITY
       )
     private final val lock = new ReentrantLock
-    private var _size = 0
+    @volatile private var _size = 0
 
     /** Thread designated to wait for the task at the head of the queue. This
      *  variant of the Leader-Follower pattern
@@ -118,7 +118,7 @@ object ScheduledThreadPoolExecutor {
         val i = t.heapIndex
         // Sanity check; x could conceivably be a
         // ScheduledFutureTask from some other pool.
-        if (i >= 0 && i < _size && (queue(i) == x)) i
+        if (i >= 0 && i < _size && (queue(i) eq t)) i
         else -1
       case _ =>
         var i = 0
@@ -279,9 +279,10 @@ object ScheduledThreadPoolExecutor {
         }
       }
 
+      val nanos = unit.toNanos(timeout)
       val lock = this.lock
       lock.lockInterruptibly()
-      try loop(unit.toNanos(timeout))
+      try loop(nanos)
       finally {
         if (leader == null && queue(0) != null) available.signal()
         lock.unlock()
@@ -415,7 +416,6 @@ class ScheduledThreadPoolExecutor(
   private sealed trait ScheduledFutureTask[V <: AnyRef]
       extends RunnableScheduledFuture[V] { self: FutureTask[V] =>
 
-    @volatile
     protected var time: Long
 
     protected var period: Long
@@ -461,7 +461,7 @@ class ScheduledThreadPoolExecutor(
   private class ScheduledFutureRunableTask[V <: AnyRef](
       runnable: Runnable,
       result: V,
-      protected var time: Long,
+      @volatile protected var time: Long,
       protected var period: Long,
       protected val sequenceNumber: Long
   ) extends FutureTask(runnable, result)
@@ -500,7 +500,7 @@ class ScheduledThreadPoolExecutor(
 
   private class ScheduledFutureCallableTask[V <: AnyRef](
       callable: Callable[V],
-      protected var time: Long,
+      @volatile protected var time: Long,
       protected val sequenceNumber: Long
   ) extends FutureTask(callable)
       with ScheduledFutureTask[V] {

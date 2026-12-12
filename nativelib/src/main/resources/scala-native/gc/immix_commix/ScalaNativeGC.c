@@ -185,8 +185,35 @@ typedef struct {
     RoutineArgs args;
 } WrappedFunctionCallArgs;
 
-#ifndef _WIN32
 extern void scalanative_StackOverflowGuards_close(void);
+#ifdef _WIN32
+static INIT_ONCE proxyThreadKeyOnce = INIT_ONCE_STATIC_INIT;
+static DWORD proxyThreadKey = FLS_OUT_OF_INDEXES;
+typedef BOOLEAN(NTAPI *ShutdownInProgressFn)(void);
+static ShutdownInProgressFn shutdownInProgress;
+// Also runs when the routine ends with ExitThread, which skips the code after
+// the call in ProxyThreadStartRoutine.
+static void CALLBACK ProxyThreadCleanup(void *mutator) {
+    // Other threads may be gone holding the mutators lock.
+    if (mutator == NULL || (shutdownInProgress != NULL && shutdownInProgress()))
+        return;
+    // Compiler TLS can be released before FLS callbacks run.
+    currentMutatorThread = (MutatorThread *)mutator;
+    MutatorThread_delete(currentMutatorThread);
+}
+static BOOL CALLBACK ProxyThreadKey_init(PINIT_ONCE once, PVOID arg,
+                                         PVOID *context) {
+    (void)once;
+    (void)arg;
+    (void)context;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    FARPROC probe =
+        ntdll ? GetProcAddress(ntdll, "RtlDllShutdownInProgress") : NULL;
+    shutdownInProgress = (ShutdownInProgressFn)(uintptr_t)probe;
+    proxyThreadKey = FlsAlloc(ProxyThreadCleanup);
+    return proxyThreadKey != FLS_OUT_OF_INDEXES;
+}
+#else
 // Also runs on pthread_exit, which does not return to the code below.
 static void ProxyThreadCleanup(void *unused) {
     (void)unused;
@@ -220,7 +247,13 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
     if (!MutatorThread_init((Field_t *)stackBottom))
         abort();
 #ifdef _WIN32
+    if (!InitOnceExecuteOnce(&proxyThreadKeyOnce, ProxyThreadKey_init, NULL,
+                             NULL) ||
+        !FlsSetValue(proxyThreadKey, currentMutatorThread))
+        abort();
     originalFn(originalArgs);
+    FlsSetValue(proxyThreadKey, NULL);
+    scalanative_StackOverflowGuards_close();
     MutatorThread_delete(currentMutatorThread);
 #else
 #ifdef __GLIBC__

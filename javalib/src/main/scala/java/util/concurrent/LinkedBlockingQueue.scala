@@ -266,7 +266,7 @@ class LinkedBlockingQueue[E <: AnyRef](
       var pred = head
       var p = pred.next
       while ({ p != null }) {
-        if (o == p.item) {
+        if (o.equals(p.item)) {
           unlink(p, pred)
           return true
         }
@@ -284,7 +284,7 @@ class LinkedBlockingQueue[E <: AnyRef](
     try {
       var p = head.next
       while ({ p != null }) {
-        if (o == p.item) return true
+        if (o.equals(p.item)) return true
         p = p.next
       }
       false

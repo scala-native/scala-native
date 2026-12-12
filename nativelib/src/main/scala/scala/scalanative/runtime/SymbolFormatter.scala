@@ -1,9 +1,8 @@
 package scala.scalanative.runtime
 
-import scala.scalanative.meta.LinktimeInfo.{isWindows, sourceLevelDebuging}
 import scala.scalanative.runtime.ffi._
 import scala.scalanative.unsafe._
-import scalanative.unsigned._
+import scala.scalanative.unsigned._
 
 object SymbolFormatter {
 
@@ -16,8 +15,16 @@ object SymbolFormatter {
       sym: CString,
       classNameOut: CString,
       methodNameOut: CString,
-      fileNameOut: CString, // Windows only
-      lineOut: Ptr[Int] // Windows only
+      fileNameOut: CString, // unused, kept for binary compatibility
+      lineOut: Ptr[Int] // unused, kept for binary compatibility
+  ): Unit = fromSymbol(sym, classNameOut, methodNameOut, Int.MaxValue)
+
+  /** Names longer than `nameCapacity - 1` bytes are truncated. */
+  private[runtime] def fromSymbol(
+      sym: CString,
+      classNameOut: CString,
+      methodNameOut: CString,
+      nameCapacity: Int
   ): Unit = {
 
     val len = strlen(sym)
@@ -40,22 +47,12 @@ object SymbolFormatter {
       readGlobal()
     }
 
-    def readSymbol(): Boolean = {
-      // Accept ordinary, decorated, and legacy Scala Native symbols.
-      // Windows debug names may also use class.method:(file:line).
-      def mayHaveLinkageSymbol =
-        isWindows && sourceLevelDebuging.generateFunctionSourcePositions
-      val hasFqcnLinkageName = isWindows && strchr(sym, '.') != null
-      if (readScalaNativeMangled()) true
-      else {
+    // Ordinary, decorated (__S) and legacy (S) Scala Native symbols
+    def readSymbol(): Boolean =
+      readScalaNativeMangled() || {
         pos = 0
-        if (read() == 'S' && readGlobal()) true
-        else if (mayHaveLinkageSymbol || hasFqcnLinkageName) {
-          pos = 0
-          readLinkageSymbol()
-        } else false
+        read() == 'S' && readGlobal()
       }
-    }
 
     def readGlobal(): Boolean = read() match {
       case 'M' => readIdent(classNameOut) && readSig()
@@ -77,7 +74,9 @@ object SymbolFormatter {
     def readIdent(output: CString): Boolean = {
       val n = readNumber()
       (n > 0 && inBounds(pos) && inBounds(pos + n)) && {
-        strncpy(output, sym + pos, Intrinsics.castIntToRawSize(n))
+        val copied = n.min(nameCapacity - 1)
+        strncpy(output, sym + pos, Intrinsics.castIntToRawSize(copied))
+        output(copied) = 0.toByte
         pos += n
         true
       }
@@ -118,69 +117,11 @@ object SymbolFormatter {
     def inBounds(pos: Int) =
       pos >= 0 && pos < len.toLong
 
-    // Windows only
-    def readLinkageSymbol(): Boolean = {
-      fileNameOut(0) = 0.toByte
-      val location = strchr(sym, ':')
-      if (location == null) {
-        // No location part, simplifield
-        val methodNamePos = strrchr(sym, '.')
-        if (methodNamePos != null) {
-          strncpy(classNameOut, sym, toRawSize(methodNamePos - sym))
-          strcpy(methodNameOut, methodNamePos + 1)
-          true
-        } else false
-      } else {
-        val lineSeparator = strrchr(location, ':')
-        val fileName = strrchr(location, '\\')
-        val fileOffset = 2 // ':('
-        if (lineSeparator != null) {
-          // skip ':(', take until line number ':num)'
-          if (fileName != null) {
-            strncpy(
-              fileNameOut,
-              fileName + 1,
-              toRawSize(strlen(fileName) - strlen(lineSeparator) - 1.toUSize)
-            )
-          } else {
-            strncpy(
-              fileNameOut,
-              location + fileOffset,
-              toRawSize(
-                strlen(location) - strlen(lineSeparator) - fileOffset.toUSize
-              )
-            )
-          }
-          pos = (lineSeparator - sym).toInt + 1
-          !lineOut = readNumber()
-        } else if (fileName != null) strcpy(fileNameOut, fileName + 1)
-        else strcpy(fileNameOut, location + fileOffset)
-
-        // Find methodStart, we cannot use strrchr becouse there is no last index limitter and filename would contain extension
-        var methodStart = sym
-        while ({
-          val nextDot = strchr(methodStart, '.')
-          val isBeforeLocation =
-            nextDot != null && (nextDot.toLong < location.toLong)
-          if (isBeforeLocation) methodStart = nextDot + 1
-          isBeforeLocation
-        }) ()
-        if (methodStart != null) {
-          strncpy(
-            methodNameOut,
-            methodStart,
-            toRawSize(location - methodStart)
-          )
-        }
-        if (methodStart == sym) strcpy(classNameOut, c"<none>")
-        else strncpy(classNameOut, sym, toRawSize(methodStart - sym - 1))
-        true
-      }
-    }
-
     if (!readSymbol()) {
       strcpy(classNameOut, c"<none>")
-      strcpy(methodNameOut, sym)
+      val copied = len.toInt.min(nameCapacity - 1)
+      strncpy(methodNameOut, sym, Intrinsics.castIntToRawSize(copied))
+      methodNameOut(copied) = 0.toByte
     }
   }
 }

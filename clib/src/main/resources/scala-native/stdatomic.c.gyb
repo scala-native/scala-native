@@ -11,6 +11,17 @@ memory_order scalanative_atomic_memory_order_release() { return memory_order_rel
 memory_order scalanative_atomic_memory_order_acq_rel() { return memory_order_acq_rel;}
 memory_order scalanative_atomic_memory_order_seq_cst() { return memory_order_seq_cst;}
 
+// C11 7.17.7.4p2: the failure order of a compare-exchange can be neither
+// release nor acq_rel. Derive it from the given order the way C++ derives
+// the failure order of its single-order compare_exchange overloads.
+static inline memory_order scalanative_atomic_cas_failure_order(memory_order order) {
+  switch (order) {
+    case memory_order_release: return memory_order_relaxed;
+    case memory_order_acq_rel: return memory_order_acquire;
+    default: return order;
+  }
+}
+
 void scalanative_atomic_thread_fence(memory_order order) { atomic_thread_fence(order);}
 void scalanative_atomic_signal_fence(memory_order order) { atomic_signal_fence(order);}
 %{
@@ -40,7 +51,7 @@ ${T} scalanative_atomic_exchange_${N}(_Atomic(${T})* atm, ${T} val) { return ato
 ${T} scalanative_atomic_exchange_explicit_${N}(_Atomic(${T})* atm, ${T} val, memory_order memoryOrder) { return atomic_exchange_explicit(atm, val, memoryOrder);}
 % for cmp in ['strong', 'weak']:
 bool scalanative_atomic_compare_exchange_${cmp}_${N}(_Atomic(${T})* atm, ${T}* expected, ${T} desired) { return atomic_compare_exchange_${cmp}(atm, expected, desired);}
-bool scalanative_atomic_compare_exchange_${cmp}_explicit_${N}(_Atomic(${T})* atm, ${T}* expected, ${T} desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_${cmp}_explicit(atm, expected, desired, onSucc, onFail);}
+bool scalanative_atomic_compare_exchange_${cmp}_explicit_${N}(_Atomic(${T})* atm, ${T}* expected, ${T} desired, memory_order onSucc, memory_order onFail) { return atomic_compare_exchange_${cmp}_explicit(atm, expected, desired, onSucc, scalanative_atomic_cas_failure_order(onFail));}
 % end
 % for op in ['add', 'sub', 'and', 'or', 'xor']:
 ${T} scalanative_atomic_fetch_${op}_${N}(_Atomic(${T})* atm, ${T} val) { return atomic_fetch_${op}(atm, val);}

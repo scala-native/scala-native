@@ -26,7 +26,7 @@ object ScalaVersions {
     // windowslib fails to compile with 3.1.{0-1}
     crossScalaVersions("3.1", 2 to 3),
     crossScalaVersions("3.2", 0 to 2),
-    crossScalaVersions("3.3", 0 to 8), // LTS
+    crossScalaVersions("3.3", 0 to 9), // LTS
     crossScalaVersions("3.4", 0 to 3),
     crossScalaVersions("3.5", 0 to 2),
     crossScalaVersions("3.6", 2 to 4), // 3.6.0 is broken, 3.6.1 is hotfix

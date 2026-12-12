@@ -360,4 +360,10 @@ class LockSupportTest extends JSR166Test {
     })
     awaitTermination(t)
   }
+
+  /** parkUntil returns for a deadline far in the past */
+  @Test def testParkUntilMinDeadline(): Unit = {
+    LockSupport.parkUntil(Long.MinValue)
+    LockSupport.parkUntil(theBlocker, Long.MinValue)
+  }
 }

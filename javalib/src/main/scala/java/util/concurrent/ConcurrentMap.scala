@@ -94,6 +94,7 @@ trait ConcurrentMap[K, V] extends Map[K, V] {
       if (newValue != null) {
         if (oldValue != null) {
           if (replace(key, oldValue, newValue)) return newValue
+          oldValue = get(key)
         } else {
           oldValue = putIfAbsent(key, newValue)
           if (oldValue == null) return newValue
@@ -121,7 +122,7 @@ trait ConcurrentMap[K, V] extends Map[K, V] {
         if (newValue != null) {
           if (replace(key, oldValue, newValue)) return newValue
         } else if (remove(key, oldValue)) return null.asInstanceOf[V]
-        else oldValue = get(key)
+        oldValue = get(key)
       } else {
         oldValue = putIfAbsent(key, value)
         if (oldValue == null) return value

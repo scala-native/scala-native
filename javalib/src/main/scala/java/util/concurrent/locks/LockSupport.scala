@@ -28,7 +28,8 @@ object LockSupport {
   }
 
   def parkNanos(nanos: Long): Unit = Thread.currentThread() match {
-    case vThread: VirtualThread => vThread.parkNanos(nanos)
+    case vThread: VirtualThread =>
+      if (nanos > 0) vThread.parkNanos(nanos)
     case thread => thread.platformCtx.nativeThread.parkNanos(nanos)
   }
 
@@ -42,8 +43,9 @@ object LockSupport {
   def parkUntil(deadline: Long): Unit =
     Thread.currentThread() match {
       case vThread: VirtualThread =>
-        val millis = deadline - System.currentTimeMillis()
-        vThread.parkNanos(TimeUnit.MILLISECONDS.toNanos(millis))
+        val now = System.currentTimeMillis()
+        if (deadline > now)
+          vThread.parkNanos(TimeUnit.MILLISECONDS.toNanos(deadline - now))
       case thread => thread.platformCtx.nativeThread.parkUntil(deadline)
     }
 

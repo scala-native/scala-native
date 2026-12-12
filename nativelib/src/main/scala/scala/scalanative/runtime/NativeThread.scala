@@ -122,13 +122,11 @@ trait NativeThread {
   final def parkUntil(deadlineEpoch: scala.Long): Unit =
     if (isMultithreadingEnabled) park(deadlineEpoch, isAbsolute = true)
     else {
-      val timeout = deadlineEpoch - System.currentTimeMillis()
-      // The range that a FiniteDuration of milliseconds accepts
-      require(
-        timeout >= -MaxDurationMillis && timeout <= MaxDurationMillis,
-        "Duration is limited to +-(2^63-1)ns (ca. 292 years)"
-      )
-      NativeExecutionContext.queueInternal.stealWorkMillis(timeout)
+      val now = System.currentTimeMillis()
+      if (deadlineEpoch > now)
+        NativeExecutionContext.queueInternal.stealWorkMillis(
+          (deadlineEpoch - now).min(MaxDurationMillis)
+        )
     }
 
   @alwaysinline

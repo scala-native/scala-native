@@ -116,4 +116,20 @@ object Platform {
 
   // Scala Native has no settable default locale.
   def withDefaultLocale[T](languageTag: String)(body: => T): T = body
+
+  /** Zeroes the stack below the caller, so that stale slots there do not keep
+   *  objects reachable for the conservative GC.
+   */
+  @noinline def clobberStack(): Unit = {
+    import scala.scalanative.unsafe._
+    import scala.scalanative.unsigned._
+    val size = 64 * 1024
+    val buf = stackalloc[Byte](size)
+    scala.scalanative.libc.string.memset(buf, 0, size.toCSize)
+    keep(buf)
+  }
+
+  // Keeps the stores above
+  @noinline private def keep(buf: scala.scalanative.unsafe.Ptr[Byte]): Unit =
+    if (buf(0) != 0) throw new IllegalStateException
 }

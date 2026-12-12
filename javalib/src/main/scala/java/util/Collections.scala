@@ -470,6 +470,12 @@ object Collections {
   def synchronizedList[T](list: List[T]): List[T] =
     SynchronizedList(list, null)
 
+  private[util] def synchronizedListWithMutex[T](
+      list: List[T],
+      mutex: AnyRef
+  ): List[T] =
+    SynchronizedList(list, mutex)
+
   def synchronizedMap[K, V](m: Map[K, V]): Map[K, V] =
     new SynchronizedMap[K, V, Map[K, V]](m, null)
 

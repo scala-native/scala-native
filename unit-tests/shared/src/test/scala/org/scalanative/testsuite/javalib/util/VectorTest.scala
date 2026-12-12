@@ -23,6 +23,12 @@ import java.util.{
 import org.junit.Assert._
 import org.junit._
 
+import org.scalanative.testsuite.javalib.util.concurrent.Item
+import org.scalanative.testsuite.javalib.util.concurrent.JSR166Test.{
+  SIZE, fortytwo, itemFor, minusOne, mustAdd, mustEqual
+}
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 import scala.scalanative.junit.utils.AssumesHelper
 
 class VectorTest {
@@ -1198,6 +1204,45 @@ class VectorTest {
     }
   }
 
+  // From the public-domain JSR-166 TCK by Doug Lea and Martin Buchholz.
+  // JSR-166 VectorTest.java (CVS r1.13).
+  @Test def testAddAll(): Unit = {
+    val list: List[Item] = populatedList(3)
+    val items = Arrays.asList(itemFor(3), itemFor(4), itemFor(5))
+    assertTrue(list.addAll(items))
+    mustEqual(6, list.size())
+    assertTrue(list.addAll(items))
+    mustEqual(9, list.size())
+  }
+
+  // JSR-166 VectorTest.java (CVS r1.13).
+  @Test def testAddIndex(): Unit = {
+    val list: List[Item] = populatedList(3)
+    list.add(0, minusOne)
+    mustEqual(4, list.size())
+    mustEqual(minusOne, list.get(0))
+    mustEqual(0, list.get(1))
+    val minusTwo = itemFor(-2)
+    list.add(2, minusTwo)
+    mustEqual(5, list.size())
+    mustEqual(minusTwo, list.get(2))
+    mustEqual(2, list.get(4))
+  }
+
+  @Test def testSetSize(): Unit = {
+    val v = new Vector[Item]()
+    for (n <- Array(100, 5, 50)) {
+      v.setSize(n)
+      assertEquals(n, v.size())
+      assertNull(v.get(0))
+      assertNull(v.get(n - 1))
+      assertThrows(classOf[ArrayIndexOutOfBoundsException], v.setSize(-1))
+      assertEquals(n, v.size())
+      assertNull(v.get(0))
+      assertNull(v.get(n - 1))
+    }
+  }
+
   /** @tests
    *    java.Vector#setSize(int)
    */
@@ -1268,22 +1313,254 @@ class VectorTest {
     v.removeElementAt(0)
   }
 
-  /** @tests
-   *    java.Vector#subList(int, int)
+  // Ported from the public-domain JSR-166 TCK by Doug Lea and Martin Buchholz,
+  // VectorTest.java (CVS r1.13), https://creativecommons.org/publicdomain/zero/1.0/.
+  private def populatedList(n: Int): Vector[Item] = {
+    val list = new Vector[Item]()
+    assertTrue(list.isEmpty())
+    for (i <- 0 until n)
+      mustAdd(list, i)
+    mustEqual(n <= 0, list.isEmpty())
+    mustEqual(n, list.size())
+    list
+  }
+
+  /** indexOf(Object) returns the index of the first occurrence of the specified
+   *  element in this list, or -1 if this list does not contain the element.
    */
-  @Ignore("SynchronizedRandomAccessList not implemented")
-  @Test def test_subListII(): Unit = {
-    // Test for method java.List java.Vector.subList(int, int)
-    val sl = tVector.subList(10, 25)
-    assertEquals("Returned sublist of incorrect size", 15, sl.size)
-    for (i <- 10 until 25) {
-      assertTrue("Returned incorrect sublist", sl.contains(tVector.get(i)))
+  @Test def testIndexOf(): Unit = {
+    val list: List[Item] = populatedList(3)
+    mustEqual(-1, list.indexOf(itemFor(-10)))
+    val size = list.size()
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.indexOf(item))
+      mustEqual(i, list.subList(0, size).indexOf(item))
+      mustEqual(i, list.subList(0, i + 1).indexOf(item))
+      mustEqual(-1, list.subList(0, i).indexOf(item))
+      mustEqual(0, list.subList(i, size).indexOf(item))
+      mustEqual(-1, list.subList(i + 1, size).indexOf(item))
     }
-    assertEquals(
-      "Not synchronized random access",
-      "java.util.Collections$SynchronizedRandomAccessList",
-      sl.getClass.getName
+
+    val one = itemFor(1)
+    list.add(one)
+    mustEqual(1, list.indexOf(one))
+    mustEqual(1, list.subList(0, size + 1).indexOf(one))
+    mustEqual(0, list.subList(1, size + 1).indexOf(one))
+    mustEqual(size - 2, list.subList(2, size + 1).indexOf(one))
+    mustEqual(0, list.subList(size, size + 1).indexOf(one))
+    mustEqual(-1, list.subList(size + 1, size + 1).indexOf(one))
+  }
+
+  /** lastIndexOf(Object) returns the index of the last occurrence of the
+   *  specified element in this list, or -1 if this list does not contain it.
+   */
+  @Test def testLastIndexOf1(): Unit = {
+    val list: List[Item] = populatedList(3)
+    mustEqual(-1, list.lastIndexOf(itemFor(-10)))
+    val size = list.size()
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.lastIndexOf(item))
+      mustEqual(i, list.subList(0, size).lastIndexOf(item))
+      mustEqual(i, list.subList(0, i + 1).lastIndexOf(item))
+      mustEqual(-1, list.subList(0, i).lastIndexOf(item))
+      mustEqual(0, list.subList(i, size).lastIndexOf(item))
+      mustEqual(-1, list.subList(i + 1, size).lastIndexOf(item))
+    }
+
+    val one = itemFor(1)
+    list.add(one)
+    mustEqual(size, list.lastIndexOf(one))
+    mustEqual(size, list.subList(0, size + 1).lastIndexOf(one))
+    mustEqual(1, list.subList(0, size).lastIndexOf(one))
+    mustEqual(0, list.subList(1, 2).lastIndexOf(one))
+    mustEqual(-1, list.subList(0, 1).indexOf(one))
+  }
+
+  /** Sublists contain elements at indexes offset from their base.
+   */
+  @Test def testSubList(): Unit = {
+    val list: List[Item] = populatedList(10)
+    assertTrue(list.subList(1, 1).isEmpty())
+    for (j <- 0 until 9; i <- j until 10) {
+      val view = list.subList(j, i)
+      for (k <- j until i)
+        mustEqual(k, view.get(k - j))
+    }
+
+    val view = list.subList(2, 5)
+    mustEqual(3, view.size())
+    view.set(2, minusOne)
+    mustEqual(list.get(4), minusOne)
+    view.clear()
+    mustEqual(7, list.size())
+
+    assertThrows(classOf[IndexOutOfBoundsException], view.get(0))
+    assertThrows(classOf[IndexOutOfBoundsException], view.set(0, fortytwo))
+  }
+
+  // JSR-166 VectorTest.java (CVS r1.13), testClone.
+  @Test def testClone(): Unit = {
+    val list = populatedList(SIZE)
+    val cloned = list.clone().asInstanceOf[Vector[Item]]
+    mustEqual(list, cloned)
+    list.clear()
+    assertFalse(list.equals(cloned))
+  }
+
+  // testEquals: equality, containment, and hashing around a mutation.
+  @Test def testEquals(): Unit = {
+    val a: List[Item] = populatedList(3)
+    val b: List[Item] = populatedList(3)
+    assertTrue(a.equals(b))
+    assertTrue(b.equals(a))
+    assertTrue(a.containsAll(b))
+    assertTrue(b.containsAll(a))
+    mustEqual(a.hashCode(), b.hashCode())
+    a.add(minusOne)
+    assertFalse(a.equals(b))
+    assertFalse(b.equals(a))
+    assertTrue(a.containsAll(b))
+    assertFalse(b.containsAll(a))
+    b.add(minusOne)
+    assertTrue(a.equals(b))
+    assertTrue(b.equals(a))
+    assertTrue(a.containsAll(b))
+    assertTrue(b.containsAll(a))
+    mustEqual(a.hashCode(), b.hashCode())
+    assertFalse(a.equals(null))
+  }
+
+  @Test def testIndexOf2(): Unit = {
+    val list = populatedList(3)
+    val size = list.size()
+    mustEqual(-1, list.indexOf(itemFor(-10), 0))
+
+    // we might expect IOOBE, but spec says otherwise
+    mustEqual(-1, list.indexOf(itemFor(0), size))
+    mustEqual(-1, list.indexOf(itemFor(0), Integer.MAX_VALUE))
+
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.indexOf(itemFor(0), -1)
     )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.indexOf(itemFor(0), Integer.MIN_VALUE)
+    )
+
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.indexOf(item, 0))
+      mustEqual(i, list.indexOf(item, i))
+      mustEqual(-1, list.indexOf(item, i + 1))
+    }
+    val one = itemFor(1)
+    list.add(one)
+    mustEqual(1, list.indexOf(one, 0))
+    mustEqual(1, list.indexOf(one, 1))
+    mustEqual(size, list.indexOf(one, 2))
+    mustEqual(size, list.indexOf(one, size))
+  }
+
+  @Test def testLastIndexOf2(): Unit = {
+    val list = populatedList(3)
+
+    // we might expect IOOBE, but spec says otherwise
+    mustEqual(-1, list.lastIndexOf(itemFor(0), -1))
+
+    val size = list.size()
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.lastIndexOf(itemFor(0), size)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      list.lastIndexOf(itemFor(0), Integer.MAX_VALUE)
+    )
+
+    for (i <- 0 until size) {
+      val item = itemFor(i)
+      mustEqual(i, list.lastIndexOf(item, i))
+      mustEqual(list.indexOf(item), list.lastIndexOf(item, i))
+      if (i > 0)
+        mustEqual(-1, list.lastIndexOf(item, i - 1))
+    }
+    val one = itemFor(1)
+    val three = itemFor(3)
+    list.add(one)
+    list.add(three)
+    mustEqual(1, list.lastIndexOf(one, 1))
+    mustEqual(1, list.lastIndexOf(one, 2))
+    mustEqual(3, list.lastIndexOf(one, 3))
+    mustEqual(3, list.lastIndexOf(one, 4))
+    mustEqual(-1, list.lastIndexOf(three, 3))
+  }
+
+  // testSize: zero-width views of an empty or populated root.
+  @Test def testSize(): Unit = {
+    val empty: List[Item] = new Vector[Item]()
+    mustEqual(0, empty.size())
+    mustEqual(0, empty.subList(0, 0).size())
+
+    val full: List[Item] = populatedList(SIZE)
+    mustEqual(SIZE, full.size())
+    mustEqual(0, full.subList(0, 0).size())
+    mustEqual(0, full.subList(SIZE, SIZE).size())
+  }
+
+  // JSR-166 VectorTest.java (CVS r1.13), testIndexOutOfBoundsException.
+  @Test def testIndexOutOfBoundsException(): Unit = {
+    val rnd = java.util.concurrent.ThreadLocalRandom.current()
+    val x = populatedList(rnd.nextInt(5)).asInstanceOf[List[AnyRef]]
+    checkIndexOutOfBoundsException(x)
+
+    val start = rnd.nextInt(x.size() + 1)
+    val end = rnd.nextInt(start, x.size() + 1)
+    assertThrows(classOf[IllegalArgumentException], x.subList(start, start - 1))
+
+    // The original creates a view but repeats the bounds checks on the root.
+    x.subList(start, end)
+    checkIndexOutOfBoundsException(x)
+  }
+
+  private def checkIndexOutOfBoundsException(list: List[AnyRef]): Unit = {
+    val size = list.size()
+    val outOfBounds = classOf[IndexOutOfBoundsException]
+    assertThrows(outOfBounds, list.get(-1))
+    assertThrows(outOfBounds, list.get(size))
+    assertThrows(outOfBounds, list.set(-1, "qwerty"))
+    assertThrows(outOfBounds, list.set(size, "qwerty"))
+    assertThrows(outOfBounds, list.add(-1, "qwerty"))
+    assertThrows(outOfBounds, list.add(size + 1, "qwerty"))
+    assertThrows(outOfBounds, list.remove(-1))
+    assertThrows(outOfBounds, list.remove(size))
+    assertThrows(
+      outOfBounds,
+      list.addAll(-1, java.util.Collections.emptyList[AnyRef]())
+    )
+    assertThrows(
+      outOfBounds,
+      list.addAll(size + 1, java.util.Collections.emptyList[AnyRef]())
+    )
+    assertThrows(outOfBounds, list.listIterator(-1))
+    assertThrows(outOfBounds, list.listIterator(size + 1))
+    assertThrows(outOfBounds, list.subList(-1, size))
+    assertThrows(outOfBounds, list.subList(0, size + 1))
+
+    list.addAll(0, java.util.Collections.emptyList[AnyRef]())
+    list.addAll(size, java.util.Collections.emptyList[AnyRef]())
+    list.add(0, "qwerty")
+    list.add(list.size(), "qwerty")
+    list.get(0)
+    list.get(list.size() - 1)
+    list.set(0, "azerty")
+    list.set(list.size() - 1, "azerty")
+    list.listIterator(0)
+    list.listIterator(list.size())
+    list.subList(0, list.size())
+    list.remove(list.size() - 1)
   }
 
   /** @tests

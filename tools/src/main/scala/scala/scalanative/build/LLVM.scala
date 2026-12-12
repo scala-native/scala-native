@@ -88,6 +88,7 @@ private[scalanative] object LLVM {
     val isCpp = inpath.endsWith(cppExt)
     val isLl = inpath.endsWith(llExt)
     val workDir = config.workDir
+    val keepsFramePointers = config.keepsFramePointers
 
     val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
     val langOptions = {
@@ -117,16 +118,25 @@ private[scalanative] object LLVM {
         else Nil
       val allowTargetOverrrides =
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
-      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides
+      val framePointers =
+        if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
+        else Nil
+      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
+        framePointers
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)
+    // See Config.keepsFramePointers; sanitizers need them too
+    val framePointerFlags =
+      if (keepsFramePointers || config.compilerConfig.sanitizer.nonEmpty)
+        Seq("-fno-omit-frame-pointer")
+      else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
         target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
-        Seq("-fomit-frame-pointer") ++
+        framePointerFlags ++
         config.compileOptions ++ fileOptions
     val compilec: Seq[String] =
       Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
@@ -288,9 +298,8 @@ private[scalanative] object LLVM {
       // We need extra linking dependencies for:
       // * libdl for our vendored libunwind implementation.
       // * libpthread for process APIs and parallel garbage collection.
-      // * dbghelp for Windows symbol/line lookup (embedded DWARF is primary when it matches)
       val platformsLinks =
-        if (config.targetsWindows) Seq("dbghelp")
+        if (config.targetsWindows) Nil
         else if (config.targetsOpenBSD) Seq("pthread")
         else if (config.targetsNetBSD) Seq("pthread", "m")
         else Seq("pthread", "dl", "m")
@@ -484,16 +493,15 @@ private[scalanative] object LLVM {
     if (config.isDebuggerBuild) Seq("-mllvm", "-use-unknown-locations=Disable")
     else Nil
 
-  /** DWARF debug sections embedded in the binary (PE or ELF), used by stack
-   *  traces.
+  /** Embedded DWARF (PE or ELF) when source-level debugging is enabled. Stack
+   *  traces otherwise use the compiler-emitted symbol table on Windows.
    */
   private def sourceLevelDebugFlags(implicit config: Config): Seq[String] =
     if (config.compilerConfig.sourceLevelDebuggingConfig.enabled) {
       // newer LLVM defaults to DWARFv5 on some targets; runtime supports only v4 for now
       Seq("-gdwarf-4")
-    } else if (config.targetsWindows) {
-      // CodeView/PDB symbols are needed for DbgHelp stack traces even when
-      // source-level debugging (and embedded DWARF) is disabled.
+    } else if (config.targetsWindows && config.mode == Mode.debug) {
+      // A PDB for debuggers and for resolving `module+0xrva` frames
       Seq("-g")
     } else Nil
 
@@ -519,7 +527,7 @@ private[scalanative] object LLVM {
   private def sanitizer(implicit config: Config): Seq[String] =
     config.compilerConfig.sanitizer match {
       case Some(sanitizer) =>
-        Seq(s"-fsanitize=${sanitizer.name}", "-fno-omit-frame-pointer")
+        Seq(s"-fsanitize=${sanitizer.name}")
       case _ => Seq.empty
     }
 

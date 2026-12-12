@@ -909,7 +909,8 @@ object Build {
           _.withLinkStubs(true)
         },
         testsExtCommonSettings,
-        sharedTestSource(withDenylist = false)
+        sharedTestSource(withDenylist = false),
+        javaVersionTestSourceDirectories
       )
       .withNativeCompilerPlugin
       .withJUnitPlugin

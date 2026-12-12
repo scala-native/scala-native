@@ -87,20 +87,25 @@ ok:
   movq  16 (%rdi), %rsp       /* restore the stack pointer */
   jmpq *(%rdi)                /* and jump to rip */
 
-_lh_boundary_entry: 
+/* Frame record at the bottom of a captured fragment (return address at
+   btm - 8), linked to the resumer's on resume. No unwind info: libunwind
+   stops here. */
+_lh_boundary_entry:
 __lh_boundary_entry: /* rdi: arg 1, rsi : arg 2, (rdx: arg 3) */
   movq  %rsi, %rdx
   movq  %rdi, %rsi
   movq  %rsp, %rdi
   addq  $8, %rdi
-  pushq %rbx /* for rsp alignment */
+  pushq %rbp
+  movq  %rsp, %rbp
   call  __continuation_boundary_impl
-  popq  %rbx
+  popq  %rbp
   ret
 
 _lh_resume_entry: /* rdi = cont_size, rsi = cont, rdx = arg */
 __lh_resume_entry:
   movq  0 (%rsp), %rcx /* store lr */
+  movq  %rbp, %r8 /* and fp */
   movq  %rsp, %rax /* store sp */
   subq  %rdi, %rsp /* move sp */
   movq  %rax, %rdi /* pass old sp as arg 1 */
@@ -396,15 +401,16 @@ _lh_boundary_entry:
     ret
 .seh_endproc
 #else
+/* Frame record at the bottom of a captured fragment (lr at btm - 8), linked
+   to the resumer's on resume. No unwind info: libunwind stops here. */
 _lh_boundary_entry:
+    stp   x29, x30, [sp, #-16]!
+    mov   x29, sp
     mov   x2, x1
     mov   x1, x0
-    mov   x0, sp
-    sub   sp, sp, #16
-    str	  x30, [sp, #8]                  // 8-byte Folded Spill
+    add   x0, sp, #16
     bl    __continuation_boundary_impl
-    ldr	  x30, [sp, #8]                  // 8-byte Folded Spill
-    add   sp, sp, #16
+    ldp   x29, x30, [sp], #16
     ret
 #endif
 
@@ -496,6 +502,7 @@ _lh_resume_returned:
     sub   sp, sp, x0
     add   x0, sp, x0
     mov   x3, x30 /* copy lr */
+    mov   x4, x29 /* and fp */
     bl    __continuation_resume_impl /* it will just return from here */
 #endif
 

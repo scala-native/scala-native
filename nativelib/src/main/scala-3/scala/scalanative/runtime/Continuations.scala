@@ -243,7 +243,11 @@ object Continuations {
    *
    *  The suspended computation is copied to the stack of every resumer, so it
    *  must not hold addresses of its own stack: no `stackalloc` between
-   *  `boundary` and `suspend`.
+   *  `boundary` and `suspend`. Where frame pointers are kept, the frames
+   *  between them have to keep frame records too: C code called in between has
+   *  to be compiled with frame pointers. `suspend` may throw
+   *  `IllegalStateException` where a frame reuses the frame pointer register;
+   *  it cannot detect every such frame, nor one that only saves the register.
    */
   object multi extends Api {
     opaque type BoundaryLabel[T] = CUnsignedLong
@@ -266,10 +270,24 @@ object Continuations {
     protected def capture[R, T](
         label: this.BoundaryLabel[T],
         onSuspend: (R => T) => T
+    ): R = capture(label, onSuspend, resumable = true)
+
+    protected def leave[T](label: this.BoundaryLabel[T], value: T): Nothing =
+      capture[Nothing, T](label, _ => value, resumable = false)
+
+    private def capture[R, T](
+        label: this.BoundaryLabel[T],
+        onSuspend: (R => T) => T,
+        resumable: Boolean
     ): R =
       if !FFI.onCurrentStack(label) then
         throw new IllegalStateException(
           "A `multi` continuation cannot be captured: its boundary was entered on another stack, across a `single` boundary or a resume"
+        )
+      // Only a resume rebases the frame records, see delimcc_multishot.c
+      if resumable && !FFI.framesLinked(label) then
+        throw new IllegalStateException(
+          "A `multi` continuation cannot be captured: a frame between it and its boundary keeps no frame record, e.g. of a C library"
         )
       val continuation = new MultiShotContinuation[R, T]
       val call: OnSuspend = native =>
@@ -277,9 +295,6 @@ object Continuations {
         onSuspend(continuation)
       try FFI.suspend[R](label, runOnSuspend, call, continuation)
       finally GC.reachabilityFence(continuation)
-
-    protected def leave[T](label: this.BoundaryLabel[T], value: T): Nothing =
-      capture[Nothing, T](label, _ => value)
 
     /** Drops the boundaries known to the current thread. */
     def handlersReset(): Unit = FFI.handlersReset()
@@ -331,6 +346,9 @@ object Continuations {
 
       @name("scalanative_continuation_multishot_on_current_stack")
       def onCurrentStack(label: Label): Boolean = extern
+
+      @name("scalanative_continuation_multishot_frames_linked")
+      def framesLinked(label: Label): Boolean = extern
 
       @name("scalanative_continuation_multishot_boundary_probe")
       def boundaryProbe(): Ptr[?] = extern

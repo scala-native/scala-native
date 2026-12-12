@@ -43,8 +43,9 @@ class CharsetTest {
   def javaSet[A](elems: A*): java.util.Set[A] =
     new java.util.HashSet(TrivialImmutableCollection(elems: _*))
 
+  // Since JDK 18 US-ASCII is no longer aliased as "default"
   val USASCIICharsetIsDefaultAlias =
-    !executingInJVM || (executingInJVMOnJDK17 || executingInJVMOnLowerThanJDK17)
+    executingInJVM && (executingInJVMOnJDK17 || executingInJVMOnLowerThanJDK17)
 
   @Test def defaultCharset(): Unit = {
     assertSame(UTF_8, Charset.defaultCharset())
@@ -60,6 +61,11 @@ class CharsetTest {
     assertSame(US_ASCII, Charset.forName("US-ASCII"))
     if (USASCIICharsetIsDefaultAlias) {
       assertSame(US_ASCII, Charset.forName("Default"))
+    } else {
+      assertThrows(
+        classOf[UnsupportedCharsetException],
+        Charset.forName("Default")
+      )
     }
 
     assertSame(UTF_8, Charset.forName("UTF-8"))

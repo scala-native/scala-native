@@ -665,14 +665,73 @@ static void rebase_saved_registers(lh_jmp_buf buf, void *old_top,
 }
 #endif
 
+#if (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32)
+// stack_btm - this is the frame record {fp, lr} of `_lh_boundary_entry`
+#define BOUNDARY_FRAME_RECORD_OFFSET (BOUNDARY_LR_OFFSET + 8)
+#endif
+
+#ifdef SCALANATIVE_FRAME_POINTERS
+/* Rebases the chain of copied frame records, which still link the old copy,
+ * from `record` up to `bottom`. Stops at a link that does not point higher
+ * into the fragment, e.g. past a frame without a frame record: frames above
+ * it keep frame pointers into the old copy. Returns whether it got to
+ * `bottom`. */
+static bool rebase_frame_records(void **record, void *low, void **bottom,
+                                 ptrdiff_t diff) {
+    if ((uintptr_t)record < (uintptr_t)low)
+        return false;
+    while (record < bottom) {
+        uintptr_t next = (uintptr_t)record[0] + diff;
+        if (next <= (uintptr_t)record || next > (uintptr_t)bottom ||
+            (next & (sizeof(void *) - 1)) != 0)
+            return false;
+        record = record[0] = (void **)next;
+    }
+    return record == bottom;
+}
+#endif
+
+#if defined(SCALANATIVE_FRAME_POINTERS) && defined(BOUNDARY_FRAME_RECORD_OFFSET)
+/* Whether the frame records from the caller's one link up to the boundary
+ * `label`, so that resuming can rebase them all. Not after a frame without a
+ * frame record that reuses the frame pointer register, e.g. of a library:
+ * it would restore its caller's frame pointer into the old copy. */
+NO_SANITIZE __attribute__((noinline)) bool
+scalanative_continuation_multishot_frames_linked(
+    ContinuationBoundaryLabel label) {
+    Handler *it = handlers_load();
+    while (it != NULL && it->id != label)
+        it = it->next;
+    // A missing boundary is reported by suspend
+    if (it == NULL || it->stack_btm == NULL)
+        return true;
+    uintptr_t bottom = (uintptr_t)it->stack_btm - BOUNDARY_FRAME_RECORD_OFFSET;
+    uintptr_t record = (uintptr_t)__builtin_frame_address(0);
+    while (record < bottom) {
+        uintptr_t next = *(uintptr_t *)record;
+        if (next <= record || next > bottom ||
+            (next & (sizeof(void *) - 1)) != 0)
+            return false;
+        record = next;
+    }
+    return record == bottom;
+}
+#else
+bool scalanative_continuation_multishot_frames_linked(
+    ContinuationBoundaryLabel label) {
+    return true;
+}
+#endif
+
 /* Extra bytes below the copied fragment when using heap fallback, so the
  * resumed code can push new frames without SIGBUS. */
 #define HEAP_FRAGMENT_SLACK ((size_t)(64 * 1024))
 
-// Resumes the continuation to [tail - size, tail).
+// Resumes the continuation to [tail - size, tail), returning to `ret_addr`.
+// `ret_fp`, the resumer's frame pointer, is passed on 64-bit outside Windows.
 NO_SANITIZE
 void __continuation_resume_impl(void *tail, Continuation *continuation,
-                                void *out, void *ret_addr) {
+                                void *out, void *ret_addr, void *ret_fp) {
     // Allocate all values up front so we know how many to deal with.
     Handler *h_tail, *h_head; // new handler chain
     ptrdiff_t diff;           // pointer difference and stack size
@@ -900,6 +959,22 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     // fix the return address of the bottom of our new stack fragment.
     *(void **)((char *)target + continuation->size - BOUNDARY_LR_OFFSET) =
         ret_addr;
+#ifdef BOUNDARY_FRAME_RECORD_OFFSET
+    // and link its frame record to the resumer's
+    void **bottom = (void **)((char *)target + continuation->size -
+                              BOUNDARY_FRAME_RECORD_OFFSET);
+    bottom[0] = ret_fp;
+#endif
+#ifdef SCALANATIVE_FRAME_POINTERS
+    // Only reported: foreign code in the fragment may keep no frame records
+    bool rebased = rebase_frame_records(
+        (void **)return_buf[JMPBUF_FRAME_POINTER_OFFSET], target, bottom, diff);
+    if (!rebased)
+        debug_printf("continuation %p: frame records not rebased up to the "
+                     "boundary\n",
+                     (void *)continuation);
+    (void)rebased;
+#endif
 #ifdef _WIN32
     rebase_saved_registers(return_buf, continuation->stack_top,
                            continuation->size, target, ret_addr);

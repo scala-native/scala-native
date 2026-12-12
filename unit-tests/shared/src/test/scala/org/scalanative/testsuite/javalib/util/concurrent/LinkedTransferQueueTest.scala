@@ -16,6 +16,8 @@ import scala.collection.mutable.ArrayBuffer
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 import JSR166Test._
 
 class LinkedTransferQueueTest extends JSR166Test {
@@ -671,6 +673,31 @@ class LinkedTransferQueueTest extends JSR166Test {
     }
   }
 
+  private final class EqualQueue extends LinkedTransferQueue[Item] {
+    override def equals(other: Any): Boolean =
+      other != null && (getClass() eq other.getClass())
+
+    override def hashCode(): Int = 0
+  }
+
+  @Test def testDrainToDistinctEqualQueue(): Unit = {
+    val source = new EqualQueue()
+    val target = new EqualQueue()
+    val first = new Item(1)
+    val second = new Item(2)
+    assertNotSame(source, target)
+    assertEquals(source, target)
+    assertTrue(source.offer(first))
+    assertTrue(source.offer(second))
+
+    assertThrows(classOf[IllegalArgumentException], source.drainTo(source))
+    assertEquals(2, source.drainTo(target))
+    assertSame(first, target.poll())
+    assertSame(second, target.poll())
+    assertNull(source.poll())
+    assertNull(target.poll())
+  }
+
   /** timed poll() or take() increments the waiting consumer count offer(e)
    *  decrements the waiting consumer count
    */
@@ -1032,9 +1059,7 @@ class LinkedTransferQueueTest extends JSR166Test {
   }
 }
 
-object LinkedTransferQueueTest {
-  class Generic extends BlockingQueueTest {
-    protected def emptyCollection(): LinkedTransferQueue[Any] =
-      new LinkedTransferQueue()
-  }
+class LinkedTransferQueueBlockingQueueTest extends BlockingQueueTest {
+  override protected def emptyCollection(): LinkedTransferQueue[Any] =
+    new LinkedTransferQueue()
 }
