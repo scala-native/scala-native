@@ -46,8 +46,8 @@ private[scalanative] object ClassReference {
     if (totalRttiSize > MaxSpan) throw new OutOfRange(totalRttiSize)
   private final val MaxSpan = Int.MaxValue.toLong - 4096
 
-  /** The program has more class metadata than class references can address:
-   *  the build starts over with class pointers, see build.Build.
+  /** The program has more class metadata than class references can address: the
+   *  build starts over with class pointers, see build.Build.
    */
   final class OutOfRange(val totalRttiSize: Long)
       extends Exception(
