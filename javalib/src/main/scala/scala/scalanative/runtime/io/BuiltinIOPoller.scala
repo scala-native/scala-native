@@ -187,10 +187,35 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
   private val lock = new ReentrantLock()
+
+  /** Takes `lock`; true if the thread was interrupted meanwhile (its status is
+   *  then clear). `lock.lock()` would re-assert such an interrupt with
+   *  `Thread.interrupt` while holding `lock`, which runs the thread's
+   *  `Interruptible`: a channel closing on interrupt, whose close wakes its
+   *  waiters through this poller and so needs `lock` too. The thread that
+   *  interrupted holds the channel's close lock meanwhile, so both would wait
+   *  on each other. [[unlock]] re-asserts the interrupt after releasing.
+   */
+  private def acquire(): Boolean = {
+    var interrupted = false
+    var held = false
+    while (!held)
+      try {
+        lock.lockInterruptibly()
+        held = true
+      } catch { case _: InterruptedException => interrupted = true }
+    interrupted
+  }
+
+  private def unlock(interrupted: Boolean): Unit = {
+    lock.unlock()
+    if (interrupted) Thread.currentThread().interrupt()
+  }
+
   @inline private def locked[T](body: => T): T = {
-    lock.lock()
+    val interrupted = acquire()
     try body
-    finally lock.unlock()
+    finally unlock(interrupted)
   }
   // Written under `lock`; read without it by the lock-free paths, which fall
   // back to the lock when they miss an entry.
@@ -330,14 +355,14 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     if (fd >= 0 && fd <= Int.MaxValue) {
       var reader: Waiter = null
       var writer: Waiter = null
-      lock.lock()
+      val interrupted = acquire()
       try {
         val e = entry(fd.toInt)
         if (e != null) {
           reader = resolved(e.takeReader(), ready = false)
           writer = resolved(e.takeWriter(), ready = false)
         }
-      } finally lock.unlock()
+      } finally unlock(interrupted)
       unparkAll(reader, writer)
     }
 
@@ -345,7 +370,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     if (fd >= 0 && fd <= Int.MaxValue) {
       var reader: Waiter = null
       var writer: Waiter = null
-      lock.lock()
+      val interrupted = acquire()
       try {
         val e = entry(fd.toInt)
         if (e != null) {
@@ -360,7 +385,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
             catch { case _: IllegalStateException => () } // closed meanwhile
         }
       } finally {
-        lock.unlock()
+        unlock(interrupted)
         unparkQuietly(reader)
         unparkQuietly(writer)
       }
@@ -740,7 +765,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       i += 1
     }
     if (nLocking > 0) {
-      lock.lock()
+      val interrupted = acquire()
       try {
         var k = 0
         while (k < nLocking) {
@@ -749,7 +774,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
           catch { case _: Throwable => () }
           k += 1
         }
-      } finally lock.unlock()
+      } finally unlock(interrupted)
     }
     i = 0
     while (i < count) {
