@@ -827,24 +827,12 @@ trait RandomGenerator {
     StreamSupport.longStream(downstreamSpliter, parallel = false)
   }
 
-  /* Java 17 through 26 and counting state "As a rule, objects that
-   * implement the RandomGenerator interface need not be thread-safe"
-   * The initialization and use of the next{Exponential, Gaussian}Rng
-   * variables is not directly thread-safe.
-   *
-   * nextExponential() and nextGaussian() are expected to be used at
-   * scale and to be fast. Use a mono-thread next{Exponential, Gaussian}Rng
-   * to avoid complicated and time consuming initialization and checking
-   * for initialization.
-   *
-   * If a library user ever uses either of these two methods is called
-   * when the same RandomGenerator instance is used by separate threads
-   * the worst that can happen is expensive multiple initialization.
-   * Since each redundant instantiated next{Exponential, Gaussian}Rng will
-   * use 'this' as the uniform rng, there is no hit to correctness.
+  /* Both ExponentialZiggurat and GaussianZiggurate have an unchecked
+   * pre-condition that the rng passed in sample from the Uniform distribution.
+   * The closer 'this' is to a Uniform distribution, the better the results.
+   * In particular, interleaved calls which alter the 'this' distribution,
+   * such as nextLong() may invalidate the Ziggurat sampler results.
    */
-
-  var nextExponentialRng: ExponentialZiggurat = null
 
   /* Java 17 through 26 and counting state the "implementation uses
    * McFarland's fast modified ziggurat algorithm".
@@ -853,28 +841,25 @@ trait RandomGenerator {
    * "-Math.log(nextDouble()) with 1-u correction for nextDouble() possibly
    * returning 0.0" because it uses less expensive operations.
    */
-  def nextExponential(): scala.Double = {
-    if (nextExponentialRng == null)
-      nextExponentialRng = ExponentialZiggurat.of(this, 1.0)
-
-    nextExponentialRng.sample()
-  }
-
-  // See thread-safety note above declaration of nextExponentialRng.
-  var nextGaussianRng: GaussianZiggurat = null
+  def nextExponential(): scala.Double =
+    ExponentialZiggurat.sample(this)
 
   /* Java 17 through 26 and counting state the "implementation uses
    * McFarland's fast modified ziggurat algorithm".
    */
-  def nextGaussian(): scala.Double = {
-    if (nextGaussianRng == null)
-      nextGaussianRng = GaussianZiggurat.of(this)
+  def nextGaussian(): scala.Double =
+    GaussianZiggurat.sample(this)
 
-    nextGaussianRng.sample()
+  def nextGaussian(mean: scala.Double, stddev: scala.Double): scala.Double = {
+    if (stddev < 0.0)
+      throw new IllegalArgumentException(s"Illegal stddev: $stddev")
+
+    /* JVM uses the ziggurat sampler directly, not an overridable
+     * nextGaussian(). One would expect the orridden method to be used.
+     */
+
+    mean + (stddev * GaussianZiggurat.sample(this))
   }
-
-  def nextGaussian(mean: scala.Double, stddev: scala.Double): scala.Double =
-    mean + (stddev * nextGaussian())
 }
 
 object RandomGenerator {
