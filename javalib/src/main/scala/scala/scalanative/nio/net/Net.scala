@@ -851,7 +851,7 @@ object Net {
     }
 
   /** Throws `SocketTimeoutException(msg)` once `deadlineNanos` has passed. */
-  private def checkDeadline(deadlineNanos: Long, msg: String): Unit =
+  private[net] def checkDeadline(deadlineNanos: Long, msg: String): Unit =
     if (deadlineNanos != NoDeadline && System.nanoTime() - deadlineNanos >= 0)
       throw new SocketTimeoutException(msg)
 
@@ -1145,7 +1145,7 @@ object Net {
   /** `MSG_DONTWAIT`: one non-blocking call on an fd in blocking mode; 0 when
    *  unavailable.
    */
-  private lazy val dontWait: CInt =
+  private[net] lazy val dontWait: CInt =
     if (isWindows) 0 else NetFlags.msgDontWait()
 
   @extern
