@@ -19,17 +19,17 @@ class LightweightLockTest {
 
   @Test def uncontendedLockIsLightweight(): Unit = {
     val lock = new Object
-    assertEquals(LockWord.Unlocked, state(lock))
+    assertEquals(LockWord.Tag.Unlocked, state(lock))
     lock.synchronized {
-      assertEquals(LockWord.Lightweight, state(lock))
+      assertEquals(LockWord.Tag.Lightweight, state(lock))
       assertTrue(Thread.holdsLock(lock))
       lock.synchronized {
-        lock.synchronized(assertEquals(LockWord.Lightweight, state(lock)))
-        assertEquals(LockWord.Lightweight, state(lock))
+        lock.synchronized(assertEquals(LockWord.Tag.Lightweight, state(lock)))
+        assertEquals(LockWord.Tag.Lightweight, state(lock))
       }
       assertTrue(Thread.holdsLock(lock))
     }
-    assertEquals(LockWord.Unlocked, state(lock))
+    assertEquals(LockWord.Tag.Unlocked, state(lock))
     assertFalse(Thread.holdsLock(lock))
   }
 
@@ -37,8 +37,8 @@ class LightweightLockTest {
     val outer, inner = new Object
     try outer.synchronized(inner.synchronized(throw new RuntimeException))
     catch { case _: RuntimeException => () }
-    assertEquals(LockWord.Unlocked, state(outer))
-    assertEquals(LockWord.Unlocked, state(inner))
+    assertEquals(LockWord.Tag.Unlocked, state(outer))
+    assertEquals(LockWord.Tag.Unlocked, state(inner))
     assertLockableByAnotherThread(Seq(outer, inner))
   }
 
@@ -50,12 +50,12 @@ class LightweightLockTest {
         if (depth == 0) state(lock) else recurse(depth - 1)
       }
     // Deeper than the lock stack
-    assertEquals(LockWord.Inflated, recurse(4 * LockStack.Capacity))
+    assertEquals(LockWord.Tag.Inflated, recurse(4 * LockStack.Capacity))
     assertFalse(Thread.holdsLock(lock))
     assertLockableByAnotherThread(Seq(lock))
     // Other locks are still lightweight
     val other = new Object
-    other.synchronized(assertEquals(LockWord.Lightweight, state(other)))
+    other.synchronized(assertEquals(LockWord.Tag.Lightweight, state(other)))
   }
 
   @Test def nestingDeeperThanTheLockStack(): Unit = {
@@ -66,8 +66,8 @@ class LightweightLockTest {
           assertTrue(Thread.holdsLock(lock))
           assertOnlyState(lock)
         }
-        assertEquals(LockWord.Lightweight, state(locks.head))
-        assertEquals(LockWord.Inflated, state(locks.last))
+        assertEquals(LockWord.Tag.Lightweight, state(locks.head))
+        assertEquals(LockWord.Tag.Inflated, state(locks.last))
       case lock :: rest => lock.synchronized(nest(rest))
     }
     nest(locks.toList)
@@ -81,7 +81,7 @@ class LightweightLockTest {
       lock.synchronized {
         lock.synchronized {
           lock.wait(1)
-          assertEquals(LockWord.Inflated, state(lock))
+          assertEquals(LockWord.Tag.Inflated, state(lock))
           assertTrue(Thread.holdsLock(lock))
         }
         assertTrue(Thread.holdsLock(lock))
@@ -97,7 +97,7 @@ class LightweightLockTest {
     lock.synchronized {
       lock.notify()
       lock.notifyAll()
-      assertEquals(LockWord.Lightweight, state(lock))
+      assertEquals(LockWord.Tag.Lightweight, state(lock))
     }
   }
 
@@ -120,7 +120,7 @@ class LightweightLockTest {
     owner.start()
     try {
       assertTrue(held.await(20, TimeUnit.SECONDS))
-      assertEquals(LockWord.Lightweight, state(lock))
+      assertEquals(LockWord.Tag.Lightweight, state(lock))
       assertFalse(Thread.holdsLock(lock))
       assertThrows(classOf[IllegalMonitorStateException], () => lock.notify())
       assertThrows(classOf[IllegalMonitorStateException], () => lock.wait(1))
@@ -199,11 +199,11 @@ class LightweightLockTest {
     val literal = "lightweight lock test literal"
     val cls = classOf[LightweightLockTest]
     Seq[AnyRef](literal, cls, LightweightLockTest).foreach { obj =>
-      obj.synchronized(assertEquals(LockWord.Lightweight, state(obj)))
+      obj.synchronized(assertEquals(LockWord.Tag.Lightweight, state(obj)))
       obj.synchronized(obj.wait(1))
-      assertEquals(LockWord.Inflated, state(obj))
+      assertEquals(LockWord.Tag.Inflated, state(obj))
       obj.synchronized(assertTrue(Thread.holdsLock(obj)))
-      assertEquals(LockWord.Inflated, state(obj))
+      assertEquals(LockWord.Tag.Inflated, state(obj))
     }
   }
 
@@ -229,11 +229,11 @@ class LightweightLockTest {
     val original = new CloneableLock
     original.synchronized {
       val copy = original.copy()
-      assertEquals(LockWord.Unlocked, state(copy))
+      assertEquals(LockWord.Tag.Unlocked, state(copy))
       assertFalse(Thread.holdsLock(copy))
     }
     original.synchronized(original.wait(1))
-    assertEquals(LockWord.Unlocked, state(original.copy()))
+    assertEquals(LockWord.Tag.Unlocked, state(original.copy()))
   }
 }
 
@@ -273,7 +273,7 @@ object LightweightLockTest {
   // Tag of the lock word, also checks that no other bit is used
   private def state(obj: AnyRef): Int = {
     assertOnlyState(obj)
-    lockWord(obj).intValue & LockWord.TagMask
+    lockWord(obj).intValue & LockWord.Tag.Mask
   }
 
   private def assertLockableByAnotherThread(locks: Seq[AnyRef]): Unit =

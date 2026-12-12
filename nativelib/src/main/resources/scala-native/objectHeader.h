@@ -52,7 +52,7 @@
 
 /* A lock word holds only the lock state: a 2-bit tag and the contended bit,
  * see runtime.monitor.LockWord. It never refers to the heap. */
-#define LOCK_WORD_STATE_MASK ((word_t)7)
+#define LOCK_WORD_STATE_MASK ((word_t)0x7)
 
 #endif
 

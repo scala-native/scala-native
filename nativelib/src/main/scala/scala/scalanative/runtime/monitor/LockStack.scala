@@ -76,6 +76,14 @@ final class LockStack {
     popAt(last)
   }
 
+  /** Whether `obj` has an entry below `index`. Not inlined: it is the uncommon
+   *  part of the inlined monitor exit.
+   */
+  @nospecialize @noinline private[monitor] def containsBelow(
+      obj: Object,
+      index: Int
+  ): Boolean = lastIndexOf(obj, index - 1) >= 0
+
   /** Removes every entry of `obj`, returns how many there were. */
   @nospecialize private[monitor] def removeAll(obj: Object): Int = {
     val size = top

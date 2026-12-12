@@ -69,7 +69,8 @@ trait NativeThread {
    *  uses its own.
    */
   private[runtime] val lockStack: monitor.LockStack =
-    if (isMultithreadingEnabled) new monitor.LockStack else null
+    if (isMultithreadingEnabled) new monitor.LockStack
+    else null
 
   @volatile private var _state: State = State.New
   def state: State = _state

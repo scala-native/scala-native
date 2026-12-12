@@ -32,35 +32,45 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     extends AnyVal {
   import BasicMonitor._
 
+  /* `enter` and `exit` are inlined into synchronized blocks. They hold only
+   * the paths that succeed without contention: everything else is behind a
+   * call to a slow path that is never inlined.
+   */
   @inline def enter(obj: Object): Unit = {
     val lockStack = NativeThread.TLS.currentLockStack
-    if (lockStack != null) {
+    if (lockStack == null) enterSlowPath(obj, null)
+    else {
       val top = lockStack.top
-      if (top < LockStack.Capacity) {
-        // Held by this thread and entered last: the header does not change
-        if (top > 0 && (lockStack.slot(top - 1) eq obj))
-          lockStack.pushAt(top, obj)
-        // A failed CAS costs several times more than a successful one, and
-        // it always fails for a monitor: read the state first
-        else if (stateHint == Unlocked && casState(Unlocked, Lightweight))
-          lockStack.pushAt(top, obj)
-        else enterSlowPath(obj, lockStack)
-      } else enterSlowPath(obj, lockStack)
-    } else enterSlowPath(obj, null)
+      if (top >= LockStack.Capacity) enterSlowPath(obj, lockStack)
+      // Held by this thread and entered last: the header does not change
+      else if (top > 0 && (lockStack.slot(top - 1) eq obj))
+        lockStack.pushAt(top, obj)
+      // A failed CAS costs several times more than a successful one, and
+      // it always fails for a monitor: read the state first
+      else if (stateHint == Tag.Unlocked &&
+          casState(Tag.Unlocked, Tag.Lightweight))
+        lockStack.pushAt(top, obj)
+      else enterSlowPath(obj, lockStack)
+    }
   }
 
   @inline def exit(obj: Object): Unit = {
     val lockStack = NativeThread.TLS.currentLockStack
-    if (lockStack != null) {
+    if (lockStack == null) exitSlowPath(obj, null)
+    else {
       val last = lockStack.top - 1
-      if (last >= 0 && (lockStack.slot(last) eq obj)) {
-        // The header is released by the outermost exit only
-        if (last > 0 && lockStack.lastIndexOf(obj, last - 1) >= 0)
-          lockStack.popAt(last)
-        else if (casState(Lightweight, Unlocked)) lockStack.popAt(last)
-        else exitSlowPath(obj, lockStack)
-      } else exitSlowPath(obj, lockStack)
-    } else exitSlowPath(obj, null)
+      if (last < 0 || (lockStack.slot(last) ne obj))
+        exitSlowPath(obj, lockStack)
+      // Entered recursively, the header is released by the outermost exit
+      // only. The entry right below is checked here, the rest of the stack
+      // behind a call.
+      else if (last > 0 && (lockStack.slot(last - 1) eq obj))
+        lockStack.popAt(last)
+      else if (last > 1 && lockStack.containsBelow(obj, last - 1))
+        lockStack.popAt(last)
+      else if (casState(Tag.Lightweight, Tag.Unlocked)) lockStack.popAt(last)
+      else exitSlowPath(obj, lockStack)
+    }
   }
 
   @alwaysinline def _notify(): Unit = {
@@ -81,8 +91,8 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
   @alwaysinline def _wait(timeout: Long, nanos: Int): Unit =
     ownedMonitor(inflate = true)._wait(timeout, nanos)
 
-  /** Lightweight locks of other threads are not visible: this is exact only for
-   *  the current thread and for inflated monitors.
+  /** Tag.Lightweight locks of other threads are not visible: this is exact only
+   *  for the current thread and for inflated monitors.
    */
   def isLockedBy(thread: Thread): Boolean = {
     val obj = self
@@ -131,7 +141,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       obj: Object,
       known: LockStack
   ): Unit =
-    if (known != null && stateHint == Inflated)
+    if (known != null && stateHint == Tag.Inflated)
       monitorOf(obj, known).enter(known.thread)
     else enterUninflated(obj, known)
 
@@ -158,7 +168,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
         done = true
       } else if (word.isUnlocked) {
         if (lockStack != null && !lockStack.isFull) {
-          if (casState(Unlocked, Lightweight)) {
+          if (casState(Tag.Unlocked, Tag.Lightweight)) {
             lockStack.pushAt(lockStack.top, obj)
             done = true
           }
@@ -205,7 +215,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
         NativeThread.onSpinWait()
       } else {
         if (!word.isContended)
-          casState(Lightweight, Lightweight | ContendedMask)
+          casState(Tag.Lightweight, Tag.Lightweight | ContendedMask)
         thread match {
           case _: VirtualThread =>
             // Avoid pinning a carrier while contending on a lightweight lock.
@@ -235,7 +245,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     MonitorTable.reserve()
     // No allocation from here on
     MonitorTable.lock()
-    val locked = casState(Unlocked, Inflated)
+    val locked = casState(Tag.Unlocked, Tag.Inflated)
     if (locked) MonitorTable.insertLocked(monitor)
     MonitorTable.unlock()
     if (locked && lockStack != null) lockStack.cacheMonitor(monitor)
@@ -259,7 +269,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       monitor.initOwner(lockStack.thread, entries - 1)
       MonitorTable.lock()
       MonitorTable.insertLocked(monitor)
-      storeState(Inflated)
+      storeState(Tag.Inflated)
       MonitorTable.unlock()
       lockStack.cacheMonitor(monitor)
       monitor
@@ -271,7 +281,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       known: LockStack
   ): Unit =
     // A monitor is never in the lock stack: inflating removed its entries
-    if (known != null && stateHint == Inflated)
+    if (known != null && stateHint == Tag.Inflated)
       monitorOf(obj, known).exit(known.thread)
     else exitUninflated(obj, known)
 
@@ -284,7 +294,8 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     if (index >= 0) {
       // Recursive entry: the header stays locked
       if (lockStack.lastIndexOf(obj, index - 1) >= 0) lockStack.removeAt(index)
-      else if (casState(Lightweight, Unlocked)) lockStack.removeAt(index)
+      else if (casState(Tag.Lightweight, Tag.Unlocked))
+        lockStack.removeAt(index)
       else exitContended(obj, lockStack)
     } else if (lockWord.isInflated) {
       val thread =
@@ -310,7 +321,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
         if (lockWord.isInflated) monitor = monitorOf(obj, lockStack)
         else {
           lockStack.removeAll(obj)
-          storeState(Unlocked)
+          storeState(Tag.Unlocked)
         }
       }
       if (monitor != null) monitor.exit(lockStack.thread)

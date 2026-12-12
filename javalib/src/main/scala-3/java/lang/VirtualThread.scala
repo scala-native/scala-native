@@ -13,6 +13,7 @@ import scala.scalanative.libc.stdatomic.{AtomicBool, AtomicInt, AtomicRef}
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isVirtualThreadsSupported}
 import scala.scalanative.runtime
 import scala.scalanative.runtime.javalib.Proxy
+import scala.scalanative.runtime.monitor.LockStack
 import scala.scalanative.runtime.{
   Continuations, Intrinsics, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler, fromRawPtr
 }
@@ -251,7 +252,7 @@ private[java] final class VirtualThread(
   }
 
   // Lightweight locks held by this virtual thread; they stay with it while it is unmounted or changes carriers.
-  override protected val doLockStack = new scala.scalanative.runtime.monitor.LockStack
+  override protected val doLockStack = new LockStack
 
   // ---------------------------------------------------------------------------
   // ObjectMonitor integration (Object.wait / contended monitor enter)

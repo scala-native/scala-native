@@ -24,13 +24,18 @@ package object monitor {
    * the class reference of a compact object header.
    */
   private[runtime] object LockWord {
-    // For information why we use `def` instead of `val` see comments in the runtime/MemoryLayout
-    @alwaysinline def TagMask = 3
-    @alwaysinline def Unlocked = 0
-    @alwaysinline def Lightweight = 1
-    @alwaysinline def Inflated = 2
-    @alwaysinline def ContendedMask = 4
-    @alwaysinline def StateMask = 7
+
+    /** The 2-bit tag of the lock word. */
+    object Tag {
+      final val Unlocked = 0
+      final val Lightweight = 1
+      final val Inflated = 2
+      final val Mask = 0x3
+    }
+    final val ContendedMask = 0x4
+
+    /** The tag and the contended bit. */
+    final val StateMask = 0x7
   }
 
   @inline private[runtime] implicit class LockWord(val value: RawPtr)
@@ -40,9 +45,9 @@ package object monitor {
     // The state bits fit an Int on every platform
     @alwaysinline def intValue = castRawPtrToInt(value)
 
-    @alwaysinline def isUnlocked = (intValue & TagMask) == Unlocked
-    @alwaysinline def isLightweight = (intValue & TagMask) == Lightweight
-    @alwaysinline def isInflated = (intValue & TagMask) == Inflated
+    @alwaysinline def isUnlocked = (intValue & Tag.Mask) == Tag.Unlocked
+    @alwaysinline def isLightweight = (intValue & Tag.Mask) == Tag.Lightweight
+    @alwaysinline def isInflated = (intValue & Tag.Mask) == Tag.Inflated
     @alwaysinline def isContended = (intValue & ContendedMask) != 0
 
     /** No bit outside of the lock state is set. */
