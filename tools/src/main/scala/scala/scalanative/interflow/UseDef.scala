@@ -47,16 +47,11 @@ object UseDef {
   /** Makes the definitions of the locals and of the labels that an instruction
    *  refers to dependencies of `of`.
    */
-  private final class CollectDeps(defs: mutable.LongMap[Def])
+  private final class CollectDeps(defs: nir.LocalMap[Def])
       extends nir.Traverse {
     var of: Def = _
 
-    private def dep(local: nir.Local): Unit = {
-      val ddef = defs.getOrNull(local.id)
-      if (ddef == null)
-        throw new NoSuchElementException("key not found: " + local)
-      of += ddef
-    }
+    private def dep(local: nir.Local): Unit = of += defs(local)
 
     override def onVal(value: nir.Val): Unit = {
       value match {
@@ -85,18 +80,17 @@ object UseDef {
       false
   }
 
-  // Keyed by the id of the local: a `Local` key is boxed on every access
   private def apply(
       cfg: nir.ControlFlow.Graph,
       keep: nir.Inst.Let => Boolean
-  ): mutable.LongMap[Def] = {
-    val defs = mutable.LongMap.empty[Def]
+  ): nir.LocalMap[Def] = {
+    val defs = nir.LocalMap.empty[Def]
     val blocks = cfg.all
 
     def enter(n: nir.Local, what: String): Def = {
       val ndef = new Def
-      assert(!defs.contains(n.id), s"duplicate $what: $n")
-      defs(n.id) = ndef
+      assert(!defs.contains(n), s"duplicate $what: $n")
+      defs(n) = ndef
       ndef
     }
     def enterBlock(n: nir.Local, params: Seq[nir.Val.Local]) = {
@@ -130,10 +124,10 @@ object UseDef {
     // enter deps
     val collect = new CollectDeps(defs)
     blocks.foreach { block =>
-      val blockDef = defs(block.id.id)
+      val blockDef = defs(block.id)
       block.insts.foreach {
         case inst: nir.Inst.Let =>
-          val instDef = defs(inst.id.id)
+          val instDef = defs(inst.id)
           collect.of = instDef
           collect.onInst(inst)
           if (!isPure(inst) || keep(inst)) blockDef += instDef
@@ -145,7 +139,7 @@ object UseDef {
       }
     }
 
-    defs(cfg.entry.id.id).markAlive()
+    defs(cfg.entry.id).markAlive()
 
     defs
   }
@@ -163,11 +157,11 @@ object UseDef {
     val buf = new nir.InstructionBuilder()(fresh)
 
     cfg.all.foreach { block =>
-      if (usedef(block.id.id).alive) {
+      if (usedef(block.id).alive) {
         buf += block.label
         block.insts.foreach {
           case inst @ nir.Inst.Let(n, _, _) =>
-            if (usedef(n.id).alive) buf += inst
+            if (usedef(n).alive) buf += inst
           case inst: nir.Inst.Cf =>
             buf += inst
           case _ =>

@@ -17,8 +17,6 @@ package interflow
 private[interflow] final class LocalsMap private (initialSize: Int) {
   import LocalsMap._
 
-  def this() = this(LocalsMap.InitialSize)
-
   private var mask = initialSize - 1
   private var keys = new Array[Long](initialSize)
   // null in a free slot, `Deleted` in one whose entry was removed
@@ -27,7 +25,6 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
   private var deleted = 0
 
   def size: Int = count
-  def isEmpty: Boolean = count == 0
 
   private def growTable(): Unit = {
     val oldKeys = keys
@@ -39,9 +36,9 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     var idx = 0
     while (idx < oldValues.length) {
       val value = oldValues(idx)
-      if ((value ne null) && (value ne Deleted)) {
+      if (isLive(value)) {
         val key = oldKeys(idx)
-        val slot = findIndex(key, hashOf(key))
+        val slot = findIndex(key)
         keys(slot) = key
         values(slot) = value
       }
@@ -51,8 +48,8 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
   }
 
   /** The slot of the key, or the one a new entry for it goes to. */
-  private def findIndex(key: Long, hash: Int): Int = {
-    var index = hash & mask
+  private def findIndex(key: Long): Int = {
+    var index = hashOf(key) & mask
     var j = 0
     var firstDeletedIndex = -1
     var value = values(index)
@@ -71,7 +68,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
 
   private def put(key: Long, value: nir.Val): Unit = {
     if (2 * (count + deleted) > mask) growTable()
-    val index = findIndex(key, hashOf(key))
+    val index = findIndex(key)
     val current = values(index)
     if (current eq null) {
       keys(index) = key
@@ -107,8 +104,6 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     value
   }
 
-  def contains(local: nir.Local): Boolean = getOrNull(local) ne null
-
   /** Removes the entries one by one, as `clear()` of a `mutable.Map` does:
    *  their slots stay taken until the table grows.
    */
@@ -116,7 +111,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     var idx = 0
     while (idx < values.length) {
       val value = values(idx)
-      if ((value ne null) && (value ne Deleted)) {
+      if (isLive(value)) {
         keys(idx) = 0L
         values(idx) = Deleted
         count -= 1
@@ -133,7 +128,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     var idx = 0
     while (idx < values.length) {
       val value = values(idx)
-      if ((value ne null) && (value ne Deleted))
+      if (isLive(value))
         f(nir.Local(keys(idx)), value.asInstanceOf[nir.Val])
       idx += 1
     }
@@ -160,7 +155,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
       var idx = 0
       while (idx < values.length) {
         val value = values(idx)
-        if ((value ne null) && (value ne Deleted)) copy.add(keys(idx), value)
+        if (isLive(value)) copy.add(keys(idx), value)
         idx += 1
       }
     } else {
@@ -172,7 +167,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
         var found = 0
         while (found < n) {
           val value = values(idx)
-          if ((value ne null) && (value ne Deleted)) {
+          if (isLive(value)) {
             order(found) = idx
             found += 1
           }
@@ -260,7 +255,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     var found = 0
     while (found < count) {
       val value = values(idx)
-      if ((value ne null) && (value ne Deleted)) {
+      if (isLive(value)) {
         entryKeys(found) = keys(idx)
         entryValues(found) = value.asInstanceOf[nir.Val]
         found += 1
@@ -269,45 +264,20 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     }
     (entryKeys, entryValues)
   }
-
-  override def equals(other: Any): Boolean = other match {
-    case other: LocalsMap =>
-      (this eq other) || (count == other.count && {
-        var same = true
-        var idx = 0
-        while (same && idx < values.length) {
-          val value = values(idx)
-          if ((value ne null) && (value ne Deleted))
-            same = value == other.getOrNull(nir.Local(keys(idx)))
-          idx += 1
-        }
-        same
-      })
-    case _ => false
-  }
-
-  override def hashCode(): Int = {
-    var hash = count
-    var idx = 0
-    while (idx < values.length) {
-      val value = values(idx)
-      if ((value ne null) && (value ne Deleted))
-        hash += hashOf(keys(idx)) ^ value.hashCode()
-      idx += 1
-    }
-    hash
-  }
 }
 
 private[interflow] object LocalsMap {
   private final val InitialSize = 8
   private val Deleted = new AnyRef
 
+  private def isLive(value: AnyRef): Boolean =
+    (value ne null) && (value ne Deleted)
+
   trait Visitor {
     def apply(local: nir.Local, value: nir.Val): Unit
   }
 
-  def empty: LocalsMap = new LocalsMap
+  def empty: LocalsMap = new LocalsMap(InitialSize)
 
   /** Buffers of a thread for `clone`. The tables are all zeros between two
    *  uses.

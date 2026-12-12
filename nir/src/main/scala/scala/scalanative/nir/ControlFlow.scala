@@ -50,20 +50,14 @@ private[scalanative] object ControlFlow {
   final class Graph(
       val entry: Block,
       val all: Seq[Block],
-      blocks: mutable.LongMap[Block]
+      blocks: LocalMap[Block]
   ) {
 
     /** The block labelled `id`. */
-    def block(id: Local): Block = {
-      val block = blocks.getOrNull(id.id)
-      if (block == null)
-        throw new NoSuchElementException("key not found: " + id)
-      block
-    }
+    def block(id: Local): Block = blocks(id)
 
     /** The block labelled `id` if it is reachable. */
-    def blockOption(id: Local): Option[Block] =
-      Option(blocks.getOrNull(id.id))
+    def blockOption(id: Local): Option[Block] = Option(blocks.getOrNull(id))
   }
 
   /** The instructions of a block: a view of a range of the instructions of the
@@ -98,8 +92,7 @@ private[scalanative] object ControlFlow {
       // backward pass: searching for the end of each block with
       // `indexWhere(_, from)` walks an iterator from the start of the method
       // in Scala 2.12, which made the graph quadratic in method size.
-      // Keyed by the id of the label: a `Local` key is boxed on every access.
-      val starts = mutable.LongMap.empty[Int]
+      val starts = LocalMap.empty[Int]
       val ends = new Array[Int](insts.length)
       locally {
         // 0 when no control-flow instruction follows, as `indexWhere + 1` gave
@@ -109,7 +102,7 @@ private[scalanative] object ControlFlow {
           insts(i) match {
             case inst: Inst.Label =>
               // The last definition of a label wins, as in a forward pass
-              if (!starts.contains(inst.id.id)) starts(inst.id.id) = i
+              if (!starts.contains(inst.id)) starts(inst.id) = i
               ends(i) = end
             case _: Inst.Cf => end = i + 1
             case _          => ()
@@ -118,7 +111,7 @@ private[scalanative] object ControlFlow {
         }
       }
 
-      val blocks = mutable.LongMap.empty[Block]
+      val blocks = LocalMap.empty[Block]
       var todo = List.empty[Block]
 
       def edge(from: Block, to: Block, next: Next) = {
@@ -128,15 +121,11 @@ private[scalanative] object ControlFlow {
       }
 
       def block(local: Local)(implicit pos: SourcePosition): Block = {
-        val known = blocks.getOrNull(local.id)
+        val known = blocks.getOrNull(local)
         if (known != null) known
         else {
-          val k = starts.getOrElse(
-            local.id,
-            throw new NoSuchElementException("key not found: " + local)
-          )
-          // No `val Inst.Label(n, params) = ...` pattern: it builds a tuple of
-          // the bound variables, boxing the Local `n`.
+          val k = starts(local)
+          // Not matched with `Inst.Label(n, params)`, which boxes the Local
           val label = insts(k).asInstanceOf[Inst.Label]
 
           // all instructions up until and including
@@ -144,7 +133,7 @@ private[scalanative] object ControlFlow {
           val body = new InstSlice(insts, k + 1, math.max(ends(k) - k - 1, 0))
 
           val block = Block(label.id, label.params, body, isEntry = k == 0)
-          blocks(local.id) = block
+          blocks(local) = block
           todo ::= block
           block
         }
@@ -207,7 +196,7 @@ private[scalanative] object ControlFlow {
       val all = Vector.newBuilder[Block]
       insts.foreach {
         case Inst.Label(id, _) =>
-          val block = blocks.getOrNull(id.id)
+          val block = blocks.getOrNull(id)
           if (block != null) all += block
         case _ => ()
       }

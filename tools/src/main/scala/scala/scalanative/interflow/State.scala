@@ -14,34 +14,49 @@ import scalanative.util.unreachable
  *  @param blockFresh
  *    names the blocks of the method being optimized
  */
-private[interflow] final class State private (
+private[interflow] final class State(
     val blockId: nir.Local,
     val inOuterRegion: Boolean,
     blockFresh: nir.Fresh,
-    emptyMaps: Boolean
+    var heap: mutable.LongMap[Instance],
+    var locals: LocalsMap,
+    var localNames: mutable.OpenHashMap[nir.Local, String],
+    var virtualNames: mutable.LongMap[String]
 )(preserveDebugInfo: Boolean) {
+
+  /** A state with no values yet. */
   def this(blockId: nir.Local, inOuterRegion: Boolean, blockFresh: nir.Fresh)(
       preserveDebugInfo: Boolean
-  ) = this(blockId, inOuterRegion, blockFresh, emptyMaps = true)(
-    preserveDebugInfo
-  )
+  ) = this(
+    blockId,
+    inOuterRegion,
+    blockFresh,
+    mutable.LongMap.empty[Instance],
+    LocalsMap.empty,
+    if (preserveDebugInfo) mutable.OpenHashMap.empty[nir.Local, String]
+    else null,
+    if (preserveDebugInfo) mutable.LongMap.empty[String] else null
+  )(preserveDebugInfo)
 
   var fresh = nir.Fresh(blockId.id)
   /* Performance Note: a state is copied for every block and every unwind
    * site, so what a copy costs matters more than what an update does.
    *
-   * The heap and the locals are copied. The clones of a state replace them
-   * with copies of their own, so they are created without the empty ones
-   * (`emptyMaps = false`).
+   * The heap and the locals are copied: a clone is created with its copies
+   * of them.
    *
    * The delayed and the emitted operations only grow and are never iterated
    * in an order that matters: they are persistent maps, which a copy of the
    * state shares.
+   *
+   * The names of the locals and of the virtual instances are kept when debug
+   * information is preserved. A name is added for a value that has just been
+   * defined and is never changed, so the copy of a state made for an unwind
+   * site uses the maps of its block rather than copies of them: the names
+   * added later belong to values the handler cannot refer to. A handler has
+   * a predecessor per site, and copying the names for each of them made the
+   * optimizer quadratic in the size of a try region.
    */
-  var heap: mutable.LongMap[Instance] =
-    if (emptyMaps) mutable.LongMap.empty else null
-  var locals: LocalsMap =
-    if (emptyMaps) LocalsMap.empty else null
   var delayed: HashMap[nir.Op, nir.Val] = HashMap.empty
   var emitted: HashMap[nir.Op, nir.Val.Local] = HashMap.empty
   var emit = new nir.InstructionBuilder()(fresh)
@@ -69,22 +84,6 @@ private[interflow] final class State private (
     ownSites += site
   }
   def inTryRegion: Boolean = (handler ne nir.Next.None) || inOuterRegion
-
-  /* Names of the locals and of the virtual instances, kept when debug
-   * information is preserved. A name is added for a value that has just been
-   * defined and is never changed, so the copy of a state made for an unwind
-   * site uses the maps of its block rather than copies of them: the names
-   * added later belong to values the handler cannot refer to. A handler has
-   * a predecessor per site, and copying the names for each of them made the
-   * optimizer quadratic in the size of a try region.
-   */
-  var localNames: mutable.OpenHashMap[nir.Local, String] = _
-  var virtualNames: mutable.LongMap[String] = _
-
-  if (preserveDebugInfo && emptyMaps) {
-    localNames = mutable.OpenHashMap.empty[nir.Local, String]
-    virtualNames = mutable.LongMap.empty[String]
-  }
 
   private def alloc(
       kind: Kind,
@@ -413,40 +412,39 @@ private[interflow] final class State private (
       shareNames: Boolean = false,
       emittedOps: HashMap[nir.Op, nir.Val.Local] = emitted
   ): State = {
-    val newstate =
-      new State(block, inOuterRegion, blockFresh, emptyMaps = false)(
-        preserveDebugInfo
-      )
-    newstate.heap = heap.mapValuesNow(_.clone())
-    newstate.locals = locals.clone()
+    val ownNames = preserveDebugInfo && !shareNames
+    val newstate = new State(
+      block,
+      inOuterRegion,
+      blockFresh,
+      heap.mapValuesNow(_.clone()),
+      locals.clone(),
+      if (ownNames) localNames.clone() else localNames,
+      if (ownNames) virtualNames.mapValuesNow(identity) else virtualNames
+    )(preserveDebugInfo)
     newstate.delayed = delayed
     newstate.emitted = emittedOps
     newstate.getClassCache = getClassCache
-
-    if (preserveDebugInfo) {
-      if (shareNames) {
-        newstate.virtualNames = virtualNames
-        newstate.localNames = localNames
-      } else {
-        newstate.virtualNames = virtualNames.mapValuesNow(identity)
-        newstate.localNames = localNames.clone()
-      }
-    }
     newstate
   }
 
-  /** What `equals` compares, the heap and the locals, as they are now. It is
-   *  enough for a state that is only compared with a later one, and much
-   *  smaller than a copy of the state: it has no hash tables.
+  /** The heap and the locals as they are now. It is enough for a state that is
+   *  only compared with a later one, and much smaller than a copy of the state:
+   *  it has no hash tables.
    */
   def snapshot(): State.Snapshot = {
     val heapKeys = new Array[Long](heap.size)
     val heapValues = new Array[Instance](heap.size)
+    // Keys and values are visited in the same order
     var idx = 0
     heap.foreachKey { addr =>
       heapKeys(idx) = addr
+      idx += 1
+    }
+    idx = 0
+    heap.foreachValue { instance =>
       // Virtual instances are updated in place
-      heapValues(idx) = heap.getOrNull(addr).clone()
+      heapValues(idx) = instance.clone()
       idx += 1
     }
     val (localKeys, localValues) = locals.entries()
@@ -482,25 +480,19 @@ private[interflow] final class State private (
    *  unwind sites.
    */
   private def inheritableClone(block: nir.Local): State = {
-    val newstate =
-      new State(block, inOuterRegion, blockFresh, emptyMaps = false)(
-        preserveDebugInfo
-      )
-    newstate.heap = heap.mapValuesNow(_.clone())
-    newstate.locals = LocalsMap.empty
+    val newstate = new State(
+      block,
+      inOuterRegion,
+      blockFresh,
+      heap.mapValuesNow(_.clone()),
+      LocalsMap.empty,
+      localNames,
+      virtualNames
+    )(preserveDebugInfo)
     newstate.emitted = emitted
-    if (preserveDebugInfo) {
-      newstate.virtualNames = virtualNames
-      newstate.localNames = localNames
-    }
     newstate
   }
-  override def equals(other: Any): Boolean = other match {
-    case other: State =>
-      other.heap == this.heap && other.locals == this.locals
-    case _ =>
-      false
-  }
+
   def materialize(
       rootValue: nir.Val
   )(implicit analysis: ReachabilityAnalysis.Result): nir.Val = {

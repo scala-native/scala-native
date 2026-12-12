@@ -158,7 +158,10 @@ private[codegen] abstract class AbstractCodeGen(
       val mn = mangled(defn.name)
       if (!generated.contains(mn)) {
         newline()
-        genDefn(defn)
+        genDefn(defn match {
+          case defn: nir.Defn.Define => lowered(defn)
+          case _                     => defn
+        })
         generated += mn
       }
     }
@@ -170,15 +173,8 @@ private[codegen] abstract class AbstractCodeGen(
     defns.foreach { defn =>
       if (defn.isInstanceOf[nir.Defn.Declare]) onDefn(defn)
     }
-    defns.foreach {
-      case defn: nir.Defn.Define =>
-        val mn = mangled(defn.name)
-        if (!generated.contains(mn)) {
-          newline()
-          genDefn(lowered(defn))
-          generated += mn
-        }
-      case _ => ()
+    defns.foreach { defn =>
+      if (defn.isInstanceOf[nir.Defn.Define]) onDefn(defn)
     }
 
   }

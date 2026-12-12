@@ -143,15 +143,11 @@ object CodeGen {
           case (dir, unlowered) =>
             Future {
               // The reuse of a file is decided by its lowered definitions
-              val defns =
-                if (!lowerDefinitions) unlowered
-                else {
-                  val lower = definitions()
-                  unlowered.map {
-                    case defn: nir.Defn.Define => lower(defn)
-                    case defn                  => defn
-                  }
-                }
+              val lower = definitions()
+              val defns = unlowered.map {
+                case defn: nir.Defn.Define => lower(defn)
+                case defn                  => defn
+              }
               val hash = dir.hashCode().toHexString
               val outFile = outputDirPath.resolve(s"$hash.ll")
               val ownerDirectory = outFile.getParent()

@@ -500,7 +500,9 @@ private[interflow] final class MergeProcessor(
            * States that continue the same one share most of these maps, or
            * all of them, and so does the result.
            */
-          def inAll[K, V](entries: State => HashMap[K, V]): HashMap[K, V] = {
+          def sharedByAll[K, V](
+              entries: State => HashMap[K, V]
+          ): HashMap[K, V] = {
             val head = entries(headState)
             if (lastFirst.forall(entries(_) eq head)) head
             else
@@ -513,13 +515,13 @@ private[interflow] final class MergeProcessor(
           }
 
           // 4. Merge delayed ops
-          val delayedInAll = inAll(_.delayed)
+          val delayedInAll = sharedByAll(_.delayed)
           mergeDelayed =
             if (mergeDelayed.isEmpty) delayedInAll
             else mergeDelayed ++ delayedInAll
 
           // 5. Merge emitted ops
-          mergeEmitted = inAll(_.emitted)
+          mergeEmitted = sharedByAll(_.emitted)
         }
 
         def restart(): Nothing =
@@ -553,18 +555,21 @@ private[interflow] final class MergeProcessor(
 
         // Wrap up anre rturn a new merge state
 
-        val mergeState =
-          new State(merge, inOuterRegion, blockFresh)(eval.preserveDebugInfo)
+        if (eval.preserveDebugInfo) {
+          localNames.foreach(mergeLocalNames.addMissing(_))
+          virtualNames.foreach(mergeVirtualNames.addMissing(_))
+        }
+        val mergeState = new State(
+          merge,
+          inOuterRegion,
+          blockFresh,
+          mergeHeap,
+          mergeLocals,
+          if (eval.preserveDebugInfo) mergeLocalNames else null,
+          if (eval.preserveDebugInfo) mergeVirtualNames else null
+        )(eval.preserveDebugInfo)
         mergeState.emit = new nir.InstructionBuilder()(mergeFresh)
         mergeState.fresh = mergeFresh
-        mergeState.locals = mergeLocals
-        if (eval.preserveDebugInfo) {
-          mergeState.localNames = mergeLocalNames
-          mergeState.virtualNames = mergeVirtualNames
-          localNames.foreach(mergeState.localNames.addMissing(_))
-          virtualNames.foreach(mergeState.virtualNames.addMissing(_))
-        }
-        mergeState.heap = mergeHeap
         mergeState.delayed = mergeDelayed
         mergeState.emitted = mergeEmitted
         (mergePhis.toSeq, mergeState)
