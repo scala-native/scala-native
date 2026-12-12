@@ -29,16 +29,18 @@ object WinOverlapped {
     val p = stackalloc[Long]()
     val err = WinIocp.createPort(p)
     if (err != 0) throw IocpQueue.winException("CreateIoCompletionPort", err)
+    // Read here: `p` is this frame's stack, gone once the thread runs.
+    val handle = !p
     val t = new Thread(
       null,
-      () => completionLoop(!p),
+      () => completionLoop(handle),
       "IOCompletion-0",
       0L,
       /* inheritThreadLocals = */ false
     )
     t.setDaemon(true)
     t.start()
-    !p
+    handle
   }
 
   /** Lets `handle` (opened with `FILE_FLAG_OVERLAPPED`) be used here. */
@@ -115,7 +117,12 @@ object WinOverlapped {
     val entries = new NativeBuffer().ensure(max, WinIocp.entrySize)
     val count = stackalloc[CInt]()
     while (true) {
-      if (WinIocp.await(port, entries, max, -1, count) == 0) {
+      val err = WinIocp.await(port, entries, max, -1, count)
+      // Without a limit the wait only fails if the port is unusable; every
+      // request would then wait forever, so fail where it shows.
+      if (err != 0)
+        throw IocpQueue.winException("GetQueuedCompletionStatusEx", err)
+      else {
         var i = 0
         while (i < !count) {
           val op = WinIocp.entryOverlapped(entries, i)
