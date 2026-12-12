@@ -18,6 +18,25 @@
 __attribute__((used)) static void *const scalanative_unwind_api =
     (void *)&_Unwind_GetIPInfo;
 
+/* Land in the first handler without _Unwind_RaiseException's cleanup phase
+ * (throwToFirstHandler). Not on ARM EHABI, whose personality steps frames
+ * itself, nor with shadow stacks, which the cleanup phase pops frame by frame.
+ */
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__arm__) &&          \
+    !(defined(__CET__) && defined(__SHSTK__)) &&                               \
+    !defined(__ARM_FEATURE_GCS_DEFAULT)
+#define SCALANATIVE_THROW_TO_FIRST_HANDLER
+#include "platform/posix/libunwind/libunwind.h"
+// Exported by libunwind, declared in its private libunwind_ext.h
+extern int unw_resume_with_frames_walked(unw_cursor_t *, unsigned);
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP2_MTE
+#define HWCAP2_MTE (1 << 18)
+#endif
+#endif
+#endif
+
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
 #include "delimcc_multishot.h"
 #include <setjmp.h>
@@ -533,12 +552,64 @@ unhandledAtEndOfStack(int version, _Unwind_Action actions,
     return _URC_NO_REASON;
 }
 
+#ifdef SCALANATIVE_THROW_TO_FIRST_HANDLER
+/* The search phase of _Unwind_RaiseException up to the first frame with a
+ * personality. If that frame is ours and catches, no cleanup runs before it,
+ * so the cleanup phase would only step through the same frames again: land
+ * in the handler now. Otherwise returns, at a cleanup, a foreign personality
+ * or the end of the stack, for _Unwind_RaiseException to unwind. */
+__attribute__((noinline)) static void
+throwToFirstHandler(_Unwind_Exception *unwindException) {
+#if defined(__aarch64__) && defined(__linux__)
+    // With MTE the cleanup phase untags the stack of the frames it leaves
+    if (getauxval(AT_HWCAP2) & HWCAP2_MTE)
+        return;
+#endif
+    unw_context_t context;
+    unw_cursor_t cursor;
+    if (unw_getcontext(&context) != UNW_ESUCCESS ||
+        unw_init_local(&cursor, &context) != UNW_ESUCCESS)
+        return;
+    // libunwind's _Unwind_Context is its cursor
+    _Unwind_Context *unwindContext = (_Unwind_Context *)&cursor;
+    // Frames that will not return: this one and its callers below the handler
+    unsigned walkedFrames = 0;
+    while (unw_step(&cursor) > 0) {
+        ++walkedFrames;
+        unw_proc_info_t info;
+        if (unw_get_proc_info(&cursor, &info) != UNW_ESUCCESS)
+            return;
+        if (info.handler == 0)
+            continue;
+        if (info.handler != (unw_word_t)&scalanative_personality)
+            return;
+        CallSite callSite;
+        findCallSite(unwindContext, &callSite);
+        if (callSite.kind == CallSiteNone)
+            continue;
+        if (callSite.kind != CallSiteHandler)
+            return;
+        unw_word_t sp;
+        unw_get_reg(&cursor, UNW_REG_SP, &sp);
+        unwindException->private_1 = 0;
+        unwindException->private_2 = sp;
+        set_landing_pad(unwindContext, unwindException, callSite.landingPad,
+                        callSite.handlerType);
+        unw_resume_with_frames_walked(&cursor, walkedFrames);
+        return;
+    }
+}
+#endif
+
 __attribute__((noreturn)) void scalanative_throw(Exception obj) {
     ExceptionWrapper *exceptionWrapper = acquireExceptionWrapper(obj);
     exceptionWrapper->unwindException.exception_cleanup =
         generic_exception_cleanup;
     exceptionWrapper->obj = obj;
     _Unwind_Exception *unwindException = &exceptionWrapper->unwindException;
+#ifdef SCALANATIVE_THROW_TO_FIRST_HANDLER
+    throwToFirstHandler(unwindException);
+#endif
     _Unwind_Reason_Code code = _Unwind_RaiseException(unwindException);
 
     if (code == _URC_END_OF_STACK) {
