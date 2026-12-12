@@ -227,6 +227,7 @@ package object runtime {
     throw new UndefinedBehaviorError
 
   /** Called by the generated code in case of out of bounds on array access. */
+  @noinline
   private[scalanative] def throwOutOfBounds(i: Int, length: Int): Nothing =
     throw new ArrayIndexOutOfBoundsException(
       s"Index $i out of bounds for length $length"
