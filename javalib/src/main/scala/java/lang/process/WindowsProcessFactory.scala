@@ -8,6 +8,7 @@ import java.util.ScalaOps._
 // Required only for cross-compilation with Scala 2
 import scala.language.existentials
 
+import scala.scalanative.runtime.io.WinOverlapped
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows._
@@ -318,17 +319,13 @@ private[process] object WindowsProcessFactory {
 
     redirect.`type`() match {
       case Redirect.Type.PIPE =>
-        val pipe: PipeHandles = !stackalloc[PipeHandles]()
-        if (!CreatePipe(pipe.at(readEnd), pipe.at(writeEnd), null, 0.toUInt))
-          throw WindowsException(
-            if (isStdIn) "Couldn't create std input pipe"
-            else "Couldn't create std output pipe"
-          )
-        val (read, write) = (pipe(readEnd), pipe(writeEnd))
-        val (childEnd, parentEnd) =
-          if (isStdIn) (read, write) else (write, read)
-        opened.child(childEnd)
-        opened.parent(parentEnd)
+        // The parent's end is overlapped, so a virtual thread blocked on it
+        // parks on the builtin poller (WindowsPipeStreams).
+        val (parent, child) = WinOverlapped.createPipe(parentReads = !isStdIn)
+        val parentEnd = opened.parent(parent.toPtr[Byte])
+        val childEnd = opened.child(child.toPtr[Byte])
+        val (read, write) =
+          if (isStdIn) (childEnd, parentEnd) else (parentEnd, childEnd)
         if (!SetHandleInformation(childEnd, HANDLE_FLAG_INHERIT, 1.toUInt))
           throw WindowsException("Couldn't make pipe handle inheritable")
         (read, write)
