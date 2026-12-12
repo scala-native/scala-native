@@ -462,7 +462,7 @@ private[codegen] abstract class AbstractCodeGen(
   private def hasGCYieldPoint(insts: Seq[nir.Inst]): Boolean =
     insts.exists {
       case nir.Inst.Let(_, nir.Op.Call(_, Lower.GCYield, _), _) => true
-      case _                                                     => false
+      case _                                                    => false
     }
 
   /* The trap pointer never changes after GC init. LLVM would not hoist a load
