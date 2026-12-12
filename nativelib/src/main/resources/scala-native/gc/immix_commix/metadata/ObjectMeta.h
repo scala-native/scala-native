@@ -20,6 +20,16 @@ typedef enum {
 
 typedef ubyte_t ObjectMeta;
 
+// The write barrier can read bytemap entries concurrently with other
+// mutators, including allocation entries when using a masked heap window.
+static inline void ObjectMeta_Store(ObjectMeta *metadata, ObjectMeta value) {
+#ifdef SCALANATIVE_GC_WRITE_BARRIER
+    __atomic_store_n(metadata, value, __ATOMIC_RELAXED);
+#else
+    *metadata = value;
+#endif
+}
+
 static inline bool ObjectMeta_IsFree(ObjectMeta *metadata) {
     return *metadata == om_free;
 }
@@ -37,7 +47,7 @@ static inline bool ObjectMeta_IsMarked(ObjectMeta *metadata) {
 }
 
 static inline bool ObjectMeta_IsOldUnlogged(ObjectMeta *metadata) {
-    return *metadata == om_old_unlogged;
+    return __atomic_load_n(metadata, __ATOMIC_RELAXED) == om_old_unlogged;
 }
 
 static inline bool ObjectMeta_IsOldLogged(ObjectMeta *metadata) {
@@ -59,19 +69,19 @@ static inline void ObjectMeta_SetOldUnlogged(ObjectMeta *metadata) {
 }
 
 static inline void ObjectMeta_SetOldLogged(ObjectMeta *metadata) {
-    *metadata = om_old_logged;
+    ObjectMeta_Store(metadata, om_old_logged);
 }
 
 static inline void ObjectMeta_SetFree(ObjectMeta *metadata) {
-    *metadata = om_free;
+    ObjectMeta_Store(metadata, om_free);
 }
 
 static inline void ObjectMeta_SetPlaceholder(ObjectMeta *metadata) {
-    *metadata = om_placeholder;
+    ObjectMeta_Store(metadata, om_placeholder);
 }
 
 static inline void ObjectMeta_SetAllocated(ObjectMeta *metadata) {
-    *metadata = om_allocated;
+    ObjectMeta_Store(metadata, om_allocated);
 }
 
 static inline void ObjectMeta_SetMarked(ObjectMeta *metadata) {
@@ -80,7 +90,12 @@ static inline void ObjectMeta_SetMarked(ObjectMeta *metadata) {
 
 static inline void ObjectMeta_ClearLineAt(ObjectMeta *cursor) {
     for (size_t i = 0; i < WORDS_IN_LINE / ALLOCATION_ALIGNMENT_WORDS; i++) {
+#ifdef SCALANATIVE_GC_IMMIX
+        // Immix clears lines with the mutators stopped.
+        cursor[i] = om_free;
+#else
         ObjectMeta_SetFree(&cursor[i]);
+#endif
     }
 }
 
@@ -93,11 +108,8 @@ static inline void ObjectMeta_ClearBlockAt(ObjectMeta *cursor) {
 static inline void ObjectMeta_Sweep(ObjectMeta *cursor) {
 #ifdef SCALANATIVE_GC_STICKY
     // Survivors become old, and remembered objects are forgotten: the
-    // collection traced what they referenced.
-    if (ObjectMeta_IsLive(cursor))
-        ObjectMeta_SetOldUnlogged(cursor);
-    else
-        ObjectMeta_SetFree(cursor);
+    // collection traced what they referenced with the mutators stopped.
+    *cursor = ObjectMeta_IsLive(cursor) ? om_old_unlogged : om_free;
 #else
     if (ObjectMeta_IsMarked(cursor))
         ObjectMeta_SetAllocated(cursor);
