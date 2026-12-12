@@ -698,7 +698,6 @@ private[interflow] final class MergeProcessor(
             new MergeBlock(nir.Inst.Label(name, params), site.trampoline)
           val handler = findMergeBlock(handlerName)
           trampoline.phis = params.map(MergePhi(_, Seq.empty))
-          trampoline.start = state
           trampoline.end = state
           trampoline.cf = nir.Inst.Jump(nir.Next.Label(handlerName, args))
           trampoline.incoming(block.label.id) = (Seq.empty, block.end)
@@ -729,8 +728,8 @@ private[interflow] final class MergeProcessor(
     }
     dropTrampolines(block)
 
-    // Only compared with the state of a later merge, see `advance`
-    block.start = newState.comparableClone(block.id)
+    // Compared with the state of a later merge, see `advance`
+    block.start = newState.snapshot()
     block.end = newState
     block.cf = eval.run(
       insts = insts,
@@ -753,15 +752,27 @@ private[interflow] final class MergeProcessor(
     val (newPhis, newState) = merge(block)
     block.phis = newPhis
 
-    if (newState != block.start) {
+    if (block.start == null || !block.start.matches(newState)) {
       visit(block, newPhis, newState)
     }
   }
 
   def toSeq(retTy: nir.Type): Seq[MergeBlock] = {
-    val sortedBlocks = blocks.values.toSeq
-      .filter(_.cf != null)
-      .sortBy { block => offsets(block.label.id) }
+    val sortedBlocks: Seq[MergeBlock] = {
+      // Sorted by the offset of the label, looked up once for each block
+      val evaluated = blocks.valuesIterator.filter(_.cf != null).toArray
+      val keyed = new Array[Long](evaluated.length)
+      var idx = 0
+      while (idx < evaluated.length) {
+        keyed(idx) =
+          (offsets(evaluated(idx).label.id).toLong << 32) | idx.toLong
+        idx += 1
+      }
+      java.util.Arrays.sort(keyed)
+      val sorted = Vector.newBuilder[MergeBlock]
+      keyed.foreach(key => sorted += evaluated(key.toInt))
+      sorted.result()
+    }
 
     val retMergeBlocks = sortedBlocks.collect {
       case block if block.cf.isInstanceOf[nir.Inst.Ret] =>
@@ -846,7 +857,6 @@ private[interflow] final class MergeProcessor(
       val (phis, state) = merge(resultMergeBlock)
       val syntheticScopeId: nir.ScopeId = scopeMapping(nir.ScopeId.TopLevel)
       resultMergeBlock.phis = phis
-      resultMergeBlock.start = state
       resultMergeBlock.end = state
       resultMergeBlock.cf = nir.Inst.Ret(
         eval.eval(syntheticParam)(state, synthticPos, syntheticScopeId)

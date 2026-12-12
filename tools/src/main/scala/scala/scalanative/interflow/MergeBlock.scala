@@ -12,7 +12,8 @@ private[interflow] final class MergeBlock(
   var incoming = mutable.Map.empty[nir.Local, (Seq[nir.Val], State)]
   var outgoing = mutable.Map.empty[nir.Local, MergeBlock]
   var phis: Seq[MergePhi] = _
-  var start: State = _
+  // What the state was when the block was last evaluated
+  var start: State.Snapshot = _
   var end: State = _
   var cf: nir.Inst.Cf = _
   var invalidations: Int = 0

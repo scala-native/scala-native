@@ -430,19 +430,22 @@ private[interflow] final class State private (
     newstate
   }
 
-  /** A copy of what `equals` compares: the heap and the locals. It is enough
-   *  for a state that is only compared with a later one, and cheaper than
-   *  `fullClone`.
+  /** What `equals` compares, the heap and the locals, as they are now. It is
+   *  enough for a state that is only compared with a later one, and much
+   *  smaller than a copy of the state: it has no hash tables.
    */
-  def comparableClone(block: nir.Local): State = {
-    // Nothing else is read from it, the other maps are left out
-    val newstate =
-      new State(block, inOuterRegion, blockFresh, emptyMaps = false)(
-        preserveDebugInfo
-      )
-    newstate.heap = heap.mapValuesNow(_.clone())
-    newstate.locals = locals.clone()
-    newstate
+  def snapshot(): State.Snapshot = {
+    val heapKeys = new Array[Long](heap.size)
+    val heapValues = new Array[Instance](heap.size)
+    var idx = 0
+    heap.foreachKey { addr =>
+      heapKeys(idx) = addr
+      // Virtual instances are updated in place
+      heapValues(idx) = heap.getOrNull(addr).clone()
+      idx += 1
+    }
+    val (localKeys, localValues) = locals.entries()
+    new State.Snapshot(heapKeys, heapValues, localKeys, localValues)
   }
 
   /** A copy of this state, the one of a caller at a call, for the handler of an
@@ -729,4 +732,41 @@ private[interflow] final class State private (
     escapedVal(rootValue)
   }
 
+}
+
+private[interflow] object State {
+
+  /** The heap and the locals that a state had, see [[State.snapshot]]. */
+  final class Snapshot(
+      heapKeys: Array[Long],
+      heapValues: Array[Instance],
+      localKeys: Array[Long],
+      localValues: Array[nir.Val]
+  ) {
+
+    /** Whether the state is equal to the one this is a snapshot of. */
+    def matches(state: State): Boolean =
+      state.heap.size == heapKeys.length &&
+        state.locals.size == localKeys.length &&
+        sameHeap(state.heap) && sameLocals(state.locals)
+
+    private def sameHeap(heap: mutable.LongMap[Instance]): Boolean = {
+      var idx = 0
+      while (idx < heapKeys.length) {
+        if (heapValues(idx) != heap.getOrNull(heapKeys(idx))) return false
+        idx += 1
+      }
+      true
+    }
+
+    private def sameLocals(locals: LocalsMap): Boolean = {
+      var idx = 0
+      while (idx < localKeys.length) {
+        if (localValues(idx) != locals.getOrNull(nir.Local(localKeys(idx))))
+          return false
+        idx += 1
+      }
+      true
+    }
+  }
 }

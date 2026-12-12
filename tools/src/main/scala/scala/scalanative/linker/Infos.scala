@@ -298,14 +298,16 @@ object ReachabilityAnalysis {
           symbol: nir.Global.Member,
           from: nir.Global.Member
       ): Boolean = {
-        val todo = mutable.Queue.empty[nir.Global.Member]
-        methodDirectSymbolRefs.get(from).foreach(todo ++= _)
+        val todo = new java.util.ArrayDeque[nir.Global.Member]
+        def enqueueRefs(of: nir.Global.Member): Unit =
+          methodDirectSymbolRefs.get(of).foreach(_.foreach(todo.add(_)))
+        enqueueRefs(from)
         val visited = mutable.HashSet.empty[nir.Global.Member]
-        while (todo.nonEmpty) {
-          val next = todo.dequeue()
+        while (!todo.isEmpty()) {
+          val next = todo.poll()
           if (visited.add(next)) {
             if (next == symbol) return true
-            methodDirectSymbolRefs.get(next).foreach(todo ++= _)
+            enqueueRefs(next)
           }
         }
         false
