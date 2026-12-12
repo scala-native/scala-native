@@ -45,8 +45,8 @@ private[java] final class FileChannelImpl(
     fd: FileDescriptor,
     file: Option[File],
     deleteFileOnClose: Boolean,
-    openForReading: Boolean,
-    openForWriting: Boolean,
+    private[channels] val openForReading: Boolean,
+    private[channels] val openForWriting: Boolean,
     openForAppending: Boolean = false,
     initialKind: Int = FileChannelImpl.KindUnknown
 ) extends FileChannel {
@@ -194,22 +194,39 @@ private[java] final class FileChannelImpl(
   // File identity for FileLockTable; computed with a lease held.
   @volatile private var lockKey: FileLockTable.Key = null
 
+  // No begin(): tryLock ignores the interrupt status.
   override def tryLock(
       position: Long,
       size: Long,
       shared: Boolean
-  ): FileLock = {
-    // No begin(): tryLock ignores the interrupt status.
-    val lock = newLock(position, size, shared, waiter = null)
-    try if (attemptLock(lock)) lock else null
+  ): FileLock = tryLockFor(this, position, size, shared)
+
+  override def lock(position: Long, size: Long, shared: Boolean): FileLock = {
+    val lock = newLock(position, size, shared, this)
+    acquireLock(lock)
+    lock
+  }
+
+  // Shared with AsynchronousFileChannelImpl (the owner acquiredBy() reports):
+  // the checks and the overlap test run on the caller, so their exceptions
+  // are thrown directly; acquireLock waits on the calling thread, which
+  // becomes the lock's waiter.
+
+  private[channels] def acquireLock(lock: FileLockImpl): Unit = {
+    lock.waiter = Thread.currentThread()
+    try awaitLock(lock)
     finally FileLockTable.cancel(lock) // no-op once granted
   }
 
-  override def lock(position: Long, size: Long, shared: Boolean): FileLock = {
-    val lock = newLock(position, size, shared, Thread.currentThread())
-    try awaitLock(lock)
+  private[channels] def tryLockFor(
+      owner: Channel,
+      position: Long,
+      size: Long,
+      shared: Boolean
+  ): FileLock = {
+    val lock = newLock(position, size, shared, owner)
+    try if (attemptLock(lock)) lock else null
     finally FileLockTable.cancel(lock) // no-op once granted
-    lock
   }
 
   /* Retries a non-blocking attempt with capped backoff: no carrier thread
@@ -233,11 +250,11 @@ private[java] final class FileChannelImpl(
     }
 
   // Checks, then registers a pending lock; throws on overlap.
-  private def newLock(
+  private[channels] def newLock(
       position: Long,
       size: Long,
       shared: Boolean,
-      waiter: Thread
+      owner: Channel
   ): FileLockImpl = {
     if (shared) ensureOpenForRead() else ensureOpenForWrite()
     if (position < 0) throw new IllegalArgumentException("Negative position")
@@ -247,7 +264,7 @@ private[java] final class FileChannelImpl(
     // Like JDK 25, size 0 means to the end of any file.
     val length = if (size == 0) Long.MaxValue - position else size
     val lock =
-      new FileLockImpl(this, position, length, shared, fileKey(), waiter)
+      new FileLockImpl(this, owner, position, length, shared, fileKey())
     FileLockTable.add(lock)
     lock
   }
@@ -363,7 +380,10 @@ private[java] final class FileChannelImpl(
         if (lock.state == FileLockImpl.Releasing)
           try unlock(lock)
           catch { case _: IOException => () }
-        else if (lock.waiter != null) LockSupport.unpark(lock.waiter)
+        else {
+          val w = lock.waiter
+          if (w != null) LockSupport.unpark(w)
+        }
         i += 1
       }
     }

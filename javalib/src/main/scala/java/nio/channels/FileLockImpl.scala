@@ -2,16 +2,20 @@ package java.nio.channels
 
 /* A lock of a FileChannelImpl. It is in FileLockTable from its overlap check
  * until its OS lock is gone; `state` changes only under that table's lock.
+ * `owner` is the channel acquiredBy() reports: `impl` itself, or the
+ * AsynchronousFileChannel that wraps it.
  */
 private[java] final class FileLockImpl(
-    channel: FileChannelImpl,
+    private[channels] val impl: FileChannelImpl,
+    owner: Channel,
     position: Long,
     size: Long,
     shared: Boolean,
-    private[channels] val key: FileLockTable.Key,
-    // The thread waiting in lock(), woken by close(); null for tryLock.
-    private[channels] val waiter: Thread
-) extends FileLock(channel, position, size, shared) {
+    private[channels] val key: FileLockTable.Key
+) extends FileLock(owner, position, size, shared) {
+  // The thread waiting in lock(), woken by close(); null for tryLock and
+  // until the waiting starts.
+  @volatile private[channels] var waiter: Thread = null
   @volatile private[channels] var state: Int = FileLockImpl.Pending
   // Pending and inside an OS attempt; under the table's lock.
   private[channels] var attempting = false
@@ -19,13 +23,13 @@ private[java] final class FileLockImpl(
   // Still valid while a release is in progress: it may fail.
   override def isValid(): Boolean = {
     val s = state
-    (s == FileLockImpl.Held || s == FileLockImpl.Releasing) && channel.isOpen()
+    (s == FileLockImpl.Held || s == FileLockImpl.Releasing) && impl.isOpen()
   }
 
   // Serialized, so a second call waits for the first one's unlock.
   override def release(): Unit = synchronized {
-    if (!channel.isOpen()) throw new ClosedChannelException()
-    if (FileLockTable.startRelease(this)) channel.unlock(this)
+    if (!impl.isOpen()) throw new ClosedChannelException()
+    if (FileLockTable.startRelease(this)) impl.unlock(this)
   }
 }
 
