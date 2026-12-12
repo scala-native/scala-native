@@ -188,7 +188,7 @@ private[interflow] trait PolyInline { self: Interflow =>
           )
       val res = callState.materialize(value)
       emit ++= callState.emit
-      state.sites ++= callState.sites
+      callState.sites.foreach(state.addSite)
       if (preserveDebugInfo) {
         state.localNames.addMissing(callState.localNames)
         state.virtualNames.addMissing(callState.virtualNames)

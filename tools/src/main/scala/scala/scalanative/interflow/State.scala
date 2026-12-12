@@ -61,8 +61,13 @@ private[interflow] final class State private (
    * `sites` collects those edges.
    */
   var handler: nir.Next = nir.Next.None
-  // Most states have none: a ListBuffer allocates nothing until it is used
-  val sites = mutable.ListBuffer.empty[UnwindSite]
+  // Most states have none
+  private var ownSites: mutable.ListBuffer[UnwindSite] = _
+  def sites: Iterable[UnwindSite] = if (ownSites == null) Nil else ownSites
+  def addSite(site: UnwindSite): Unit = {
+    if (ownSites == null) ownSites = mutable.ListBuffer.empty
+    ownSites += site
+  }
   def inTryRegion: Boolean = (handler ne nir.Next.None) || inOuterRegion
 
   /* Names of the locals and of the virtual instances, kept when debug
@@ -186,7 +191,7 @@ private[interflow] final class State private (
         else inheritableClone(trampoline),
       ownHandler = handler
     )
-    sites += site
+    addSite(site)
     site
   }
 
@@ -200,7 +205,7 @@ private[interflow] final class State private (
       value = value,
       origin = this
     )
-    sites += site
+    addSite(site)
     site
   }
 
@@ -499,7 +504,12 @@ private[interflow] final class State private (
   def materialize(
       rootValue: nir.Val
   )(implicit analysis: ReachabilityAnalysis.Result): nir.Val = {
-    val locals = mutable.Map.empty[Addr, nir.Val]
+    // Most values are not virtual and need no map
+    var materialized: mutable.Map[Addr, nir.Val] = null
+    def locals: mutable.Map[Addr, nir.Val] = {
+      if (materialized == null) materialized = mutable.Map.empty
+      materialized
+    }
     def reachAddr(addr: Addr): Unit = {
       if (!locals.contains(addr)) {
         val local = reachAlloc(addr)

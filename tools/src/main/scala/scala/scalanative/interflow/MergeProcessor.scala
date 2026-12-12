@@ -82,7 +82,9 @@ private[interflow] final class MergeProcessor(
     merge(
       block.id,
       block.label.params,
-      block.incoming.toSeq.sortBy(_._1.id),
+      // Most blocks have one predecessor
+      if (block.incoming.size == 1) block.incoming.head :: Nil
+      else block.incoming.toSeq.sortBy(_._1.id),
       isLoopHeader,
       liveLocals =
         if (offsets.contains(block.label.id)) liveIn(block.label.id)
@@ -107,17 +109,15 @@ private[interflow] final class MergeProcessor(
       isLoopHeader: Boolean,
       liveLocals: nir.Local => Boolean
   )(implicit analysis: ReachabilityAnalysis.Result): (Seq[MergePhi], State) = {
-    val localIds = incoming.map { case (n, (_, _)) => n }
-    val states = incoming.map { case (_, (_, s)) => s }
-
     incoming match {
       case Seq() =>
         unreachable
       case Seq((nir.Local(id), (values, state))) =>
         val newstate = state.fullClone(merge)
-        params.zip(values).foreach {
-          case (param, value) => newstate.storeLocal(param.id, value)
-        }
+        val paramsIt = params.iterator
+        val valuesIt = values.iterator
+        while (paramsIt.hasNext && valuesIt.hasNext)
+          newstate.storeLocal(paramsIt.next().id, valuesIt.next())
         val phis =
           if (id == -1 && !doInline) {
             values.map { value =>
@@ -137,6 +137,8 @@ private[interflow] final class MergeProcessor(
 
         (phis, newstate)
       case _ =>
+        val localIds = incoming.map { case (n, (_, _)) => n }
+        val states = incoming.map { case (_, (_, s)) => s }
         val headState = states.head
         /* Only what all the incoming states have is merged, and the last
          * state is asked first. A handler has an incoming state per unwind
@@ -398,16 +400,25 @@ private[interflow] final class MergeProcessor(
 
           // 1. Merge locals
           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
-            var values = List.empty[nir.Val]
             var idx = 0
             var inAll = true
+            // Most locals have the same value in all the states: the one of
+            // the head state, which is what merging them results in
+            var same = true
             while (inAll && idx < lastFirst.length) {
               val incoming = lastFirst(idx).locals.getOrNull(local)
-              if (incoming ne null) values = incoming :: values
-              else inAll = false
+              if (incoming eq null) inAll = false
+              else if (same && !(incoming == value)) same = false
               idx += 1
             }
-            if (inAll) {
+            if (inAll && same) mergeLocals(local) = value
+            else if (inAll) {
+              var values = List.empty[nir.Val]
+              idx = 0
+              while (idx < lastFirst.length) {
+                values = lastFirst(idx).locals.getOrNull(local) :: values
+                idx += 1
+              }
               mergeLocals(local) = mergePhi(
                 values,
                 Some(value.ty),
@@ -519,15 +530,19 @@ private[interflow] final class MergeProcessor(
         while ({
           retries += 1
           mergeFresh = nir.Fresh(merge.id)
-          mergeLocals.clear()
-          mergeLocalNames.clear()
-          mergeHeap.clear()
-          mergePhis.clear()
-          mergeDelayed = HashMap.empty
-          mergeEmitted = HashMap.empty
-          newEscapes.clear()
-          mergedBoxes.clear()
-          mergeVirtualNames.clear()
+          // Nothing to clear the first time, and some of these would
+          // allocate their storage again
+          if (retries > 1) {
+            mergeLocals.clear()
+            mergeLocalNames.clear()
+            mergeHeap.clear()
+            mergePhis.clear()
+            mergeDelayed = HashMap.empty
+            mergeEmitted = HashMap.empty
+            newEscapes.clear()
+            mergedBoxes.clear()
+            mergeVirtualNames.clear()
+          }
           try computeMerge()
           catch { case MergeProcessor.Restart => () }
           if (retries > 128) {
