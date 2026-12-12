@@ -195,7 +195,7 @@ class TreeSet[E] private (tree: RB.Tree[E, Any])(implicit
 
   // Scala Native
   override def spliterator(): Spliterator[E] =
-    Spliterators.spliteratorWithCharacteristicsAndComparator(
+    Spliterators.spliteratorWithCharacteristicsAndComparator[E](
       this,
       Spliterator.SIZED |
         Spliterator.ORDERED |
