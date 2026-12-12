@@ -585,6 +585,7 @@ object NativeConfigJsonFormats {
       final val OptimizerConfig = "optimizerConfig"
       final val SourceLevelDebuggingConfig = "sourceLevelDebuggingConfig"
       final val SemanticsConfig = "semanticsConfig"
+      final val ObjectHeaderLayout = "objectHeaderLayout"
     }
 
     override def write[J](obj: NativeConfig, builder: Builder[J]): Unit = {
@@ -619,6 +620,7 @@ object NativeConfigJsonFormats {
       builder.addField(Field.OptimizerConfig, obj.optimizerConfig)
       builder.addField(Field.SourceLevelDebuggingConfig, obj.sourceLevelDebuggingConfig)
       builder.addField(Field.SemanticsConfig, obj.semanticsConfig)
+      builder.addField(Field.ObjectHeaderLayout, obj.objectHeaderLayout.name)
       builder.endObject()
     }
 
@@ -664,6 +666,7 @@ object NativeConfigJsonFormats {
             unbuilder.readField[SourceLevelDebuggingConfig](Field.SourceLevelDebuggingConfig)
           )
           .withSemanticsConfig(_ => unbuilder.readField[SemanticsConfig](Field.SemanticsConfig))
+          .withObjectHeaderLayout(ObjectHeaderLayout(unbuilder.readField[String](Field.ObjectHeaderLayout)))
       finally unbuilder.endObject()
     }
   }

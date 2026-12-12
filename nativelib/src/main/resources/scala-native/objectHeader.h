@@ -63,9 +63,39 @@ struct Rtti;
 
 /* Header of every object, of arrays and of the RTTI itself, which is an
  * instance of java.lang.Class. Read and write it only with the Object_*
- * functions defined below. */
+ * functions defined below.
+ *
+ * On 64-bit targets the class is named by a class reference: the signed
+ * offset in bytes of the class RTTI from __scalanative_class_base, stored in
+ * the bits SCALANATIVE_COMPACT_CLASS_REF_SHIFT and above of the first word.
+ * The bits below are reserved and zero. The build defines the shift from
+ * codegen.ClassReference.Shift, the single definition shared with generated
+ * code. On 32-bit targets, where the shift is not defined, the first word is
+ * a pointer to the class RTTI. */
+#ifdef SCALANATIVE_COMPACT_CLASS_REF_SHIFT
+#define USES_COMPACT_CLASS_REF 1
+_Static_assert(sizeof(void *) == 8,
+               "compact class references need a 64-bit target");
+_Static_assert(SCALANATIVE_COMPACT_CLASS_REF_SHIFT == 32,
+               "class references are the 32 high bits of the header word");
+#define OBJECT_HEADER_RESERVED_MASK                                            \
+    ((((uint64_t)1) << SCALANATIVE_COMPACT_CLASS_REF_SHIFT) - 1)
+
+/* Defined by generated code, see codegen.ClassBase. Hidden: addressed
+ * directly, without the global offset table. */
+#ifdef _WIN32
+extern char __scalanative_class_base[];
+#else
+extern char __scalanative_class_base[] __attribute__((visibility("hidden")));
+#endif
+#endif
+
 typedef struct ObjectHeader {
+#ifdef USES_COMPACT_CLASS_REF
+    uint64_t classRef; // class reference and reserved bits
+#else
     struct Rtti *rtti; // class of the object
+#endif
 #ifdef USES_LOCKWORD
     word_t *lockWord; // thin lock or inflated monitor, see MONITOR_*
 #endif
@@ -143,14 +173,48 @@ typedef struct {
     Object *referent;
 } ReferenceObject;
 
+#ifdef USES_COMPACT_CLASS_REF
+/* Checks, in builds with GC_ASSERTIONS or without NDEBUG, that nothing wrote
+ * the reserved bits of a header: the collectors decode the header of every
+ * object they mark. */
+static inline void ObjectHeader_CheckReserved(uint64_t classRef) {
+#if defined(GC_ASSERTIONS) || !defined(NDEBUG)
+    if ((classRef & OBJECT_HEADER_RESERVED_MASK) != 0) {
+        fprintf(stderr,
+                "Fatal error: reserved bits of an object header are set: "
+                "0x%016llx\n",
+                (unsigned long long)classRef);
+        abort();
+    }
+#else
+    (void)classRef;
+#endif
+}
+#endif
+
 /* The class of an object */
 static inline Rtti *Object_Rtti(const Object *object) {
+#ifdef USES_COMPACT_CLASS_REF
+    uint64_t classRef = object->header.classRef;
+    ObjectHeader_CheckReserved(classRef);
+    return (Rtti *)(__scalanative_class_base +
+                    ((int64_t)classRef >> SCALANATIVE_COMPACT_CLASS_REF_SHIFT));
+#else
     return object->header.rtti;
+#endif
 }
 
-/* Sets the class of a new object, the rest of its header has to be zeroed */
+/* Sets the class of a new object, reserved bits included; the rest of its
+ * header has to be zeroed */
 static inline void Object_SetRtti(Object *object, Rtti *rtti) {
+#ifdef USES_COMPACT_CLASS_REF
+    ptrdiff_t offset = (const char *)rtti - __scalanative_class_base;
+    assert(offset == (ptrdiff_t)(int32_t)offset);
+    object->header.classRef = ((uint64_t)offset)
+                              << SCALANATIVE_COMPACT_CLASS_REF_SHIFT;
+#else
     object->header.rtti = rtti;
+#endif
 }
 
 #ifdef USES_LOCKWORD

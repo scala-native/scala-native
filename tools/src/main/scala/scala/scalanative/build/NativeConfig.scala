@@ -140,6 +140,9 @@ sealed trait NativeConfig {
   /** Configuration for semantics of generated program */
   def semanticsConfig: SemanticsConfig
 
+  /** The layout of object headers, chosen by the toolchain */
+  private[scalanative] def objectHeaderLayout: ObjectHeaderLayout
+
   /** Configuration for LLVM metadata generation controlling source level
    *  debugging support
    */
@@ -348,6 +351,10 @@ sealed trait NativeConfig {
 
   /** Modify a semantics configuration */
   def withSemanticsConfig(update: Mapping[SemanticsConfig]): NativeConfig
+
+  private[scalanative] def withObjectHeaderLayout(
+      value: ObjectHeaderLayout
+  ): NativeConfig
 }
 
 object NativeConfig {
@@ -397,7 +404,8 @@ object NativeConfig {
       baseName = "",
       optimizerConfig = OptimizerConfig.empty,
       sourceLevelDebuggingConfig = SourceLevelDebuggingConfig.disabled,
-      semanticsConfig = SemanticsConfig.default
+      semanticsConfig = SemanticsConfig.default,
+      objectHeaderLayout = ObjectHeaderLayout.default
     )
 
   private final case class Impl(
@@ -430,7 +438,8 @@ object NativeConfig {
       baseName: String,
       optimizerConfig: OptimizerConfig,
       sourceLevelDebuggingConfig: SourceLevelDebuggingConfig,
-      semanticsConfig: SemanticsConfig
+      semanticsConfig: SemanticsConfig,
+      objectHeaderLayout: ObjectHeaderLayout
   ) extends NativeConfig {
 
     def withClang(value: Path): NativeConfig =
@@ -555,6 +564,10 @@ object NativeConfig {
     override def withSemanticsConfig(
         update: Mapping[SemanticsConfig]
     ): NativeConfig = copy(semanticsConfig = update(semanticsConfig))
+
+    override private[scalanative] def withObjectHeaderLayout(
+        value: ObjectHeaderLayout
+    ): NativeConfig = copy(objectHeaderLayout = value)
 
     override def toString: String = {
       def showSeq(it: Iterable[Any]) = it.mkString("[", ", ", "]")

@@ -263,14 +263,44 @@ private[codegen] abstract class AbstractCodeGen(
     str(" = ")
     val section =
       if (attrs.isExtern) None else meta.globalSections.forGlobal(name)
+    val classBaseOffset =
+      if (attrs.isExtern) None else meta.classBase.offsetOf(name)
     str(
-      if (attrs.isExtern) "external "
+      // Addressed directly in every compilation unit: decoding a class
+      // reference must not load the address from the global offset table
+      if (attrs.isExtern && name == ClassReference.BaseName) "external hidden "
+      else if (attrs.isExtern) "external "
       else if (section.exists(_.anonymous)) "private "
       else "hidden "
     )
+    if (classBaseOffset.isDefined) {
+      // RTTI stored in the class base, see ClassBase: the name is an alias
+      // of its position there. Requires the base to be defined in this module.
+      val baseTy = lookup(ClassReference.BaseName)
+      str("alias ")
+      genType(ty)
+      if (useOpaquePointers) {
+        str(", getelementptr (i8, ptr @")
+        genGlobal(ClassReference.BaseName)
+        str(s", i64 ${classBaseOffset.get})")
+      } else {
+        str(", bitcast (i8* getelementptr (i8, i8* bitcast (")
+        genType(baseTy)
+        str("* @")
+        genGlobal(ClassReference.BaseName)
+        str(s" to i8*), i64 ${classBaseOffset.get}) to ")
+        genType(ty)
+        str("*)")
+      }
+      return
+    }
     str(if (isConst) "constant" else "global")
     str(" ")
-    if (attrs.isExtern) {
+    if (attrs.isExtern && name == ClassReference.BaseName) {
+      // Only its address is used: keep the layout of the class base out of
+      // the other compilation units
+      str("i8")
+    } else if (attrs.isExtern) {
       genType(ty)
     } else {
       genVal(rhs)
