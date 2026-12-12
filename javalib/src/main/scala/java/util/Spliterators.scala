@@ -505,6 +505,37 @@ object Spliterators {
     }
   }
 
+  private[util] def spliteratorWithCharacteristicsAndComparator[T](
+      c: Collection[_ <: T],
+      characteristics: Int,
+      comparator: Comparator[_ >: T]
+  ): Spliterator[T] = {
+    Objects.requireNonNull(c)
+
+    /* Create a spliterator with the given characteristics and no other.
+     * Since this is an internal method there is no validity check of
+     * the incoming characteristics.
+     *
+     * If this method is called, the unchecked assumption is that SORTED was
+     * specified, so override getComparator() to use the supplied comparator.
+     */
+    new AbstractSpliterator[T](c.size(), characteristics) {
+      lazy val it = c.iterator()
+
+      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        Objects.requireNonNull(action)
+        if (!it.hasNext()) false
+        else {
+          action.accept(it.next())
+          true
+        }
+      }
+
+      override def getComparator(): Comparator[_ >: T] =
+        comparator
+    }
+  }
+
   private final class SpliteratorFromArrayDouble(
       array: Array[Double],
       fromIndex: Int,
