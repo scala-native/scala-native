@@ -1,6 +1,7 @@
 package scala.scalanative
 package interflow
 
+import scala.collection.immutable.HashMap
 import scala.collection.mutable
 
 import scalanative.codegen.Lower
@@ -26,27 +27,29 @@ private[interflow] final class State private (
   )
 
   var fresh = nir.Fresh(blockId.id)
-  /* Performance Note: nir.OpenHashMap/LongMap/AnyRefMap have a faster clone()
-   * operation. This really makes a difference on fullClone()
+  /* Performance Note: a state is copied for every block and every unwind
+   * site, so what a copy costs matters more than what an update does.
    *
-   * The clones of a state replace the maps with copies of their own, so they
-   * are created without the empty ones (`emptyMaps = false`).
+   * The heap and the locals are copied. The clones of a state replace them
+   * with copies of their own, so they are created without the empty ones
+   * (`emptyMaps = false`).
+   *
+   * The delayed and the emitted operations only grow and are never iterated
+   * in an order that matters: they are persistent maps, which a copy of the
+   * state shares.
    */
   var heap: mutable.LongMap[Instance] =
     if (emptyMaps) mutable.LongMap.empty else null
-  var locals: mutable.OpenHashMap[nir.Local, nir.Val] =
-    if (emptyMaps) mutable.OpenHashMap.empty else null
-  var delayed: mutable.AnyRefMap[nir.Op, nir.Val] =
-    if (emptyMaps) mutable.AnyRefMap.empty else null
-  var emitted: mutable.AnyRefMap[nir.Op, nir.Val.Local] =
-    if (emptyMaps) mutable.AnyRefMap.empty else null
+  var locals: LocalsMap =
+    if (emptyMaps) LocalsMap.empty else null
+  var delayed: HashMap[nir.Op, nir.Val] = HashMap.empty
+  var emitted: HashMap[nir.Op, nir.Val.Local] = HashMap.empty
   var emit = new nir.InstructionBuilder()(fresh)
   // Cache of `obj.getClass` materialized values, keyed by the SSA value of
   // `obj`. Reused across polymorphic-inline type switches emitted into this
   // state so that back-to-back virtual calls on the same receiver don't each
   // re-emit a getClass call (and subsequent icmp eq's can be CSE'd by LLVM).
-  var getClassCache: mutable.AnyRefMap[nir.Val, nir.Val] =
-    if (emptyMaps) mutable.AnyRefMap.empty else null
+  var getClassCache: HashMap[nir.Val, nir.Val] = HashMap.empty
 
   /* Exception handling context, see [[UnwindSite]].
    *
@@ -136,13 +139,15 @@ private[interflow] final class State private (
   def delay(
       op: nir.Op
   )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): nir.Val = {
-    delayed.getOrElseUpdate(
-      op, {
-        val addr = fresh().id
-        heap(addr) = DelayedInstance(op)
-        nir.Val.Virtual(addr)
-      }
-    )
+    val known = delayed.getOrElse[nir.Val](op, null)
+    if (known != null) known
+    else {
+      val addr = fresh().id
+      heap(addr) = DelayedInstance(op)
+      val value = nir.Val.Virtual(addr)
+      delayed = delayed.updated(op, value)
+      value
+    }
   }
   def emit(
       op: nir.Op,
@@ -158,11 +163,11 @@ private[interflow] final class State private (
       } else emit.let(op, nir.Next.None)
 
     if (op.isIdempotent || idempotent) {
-      if (emitted.contains(op)) {
-        emitted(op)
-      } else {
+      val known = emitted.getOrElse[nir.Val.Local](op, null)
+      if (known != null) known
+      else {
         val value = let()
-        emitted(op) = value
+        emitted = emitted.updated(op, value)
         value
       }
     } else let()
@@ -288,7 +293,7 @@ private[interflow] final class State private (
   }
   def inherit(other: State, roots: Seq[nir.Val]): Unit = {
     inheritHeap(other, roots)
-    emitted ++= other.emitted
+    if (other.emitted ne emitted) emitted = emitted ++ other.emitted
     inheritNames(other)
   }
 
@@ -309,7 +314,7 @@ private[interflow] final class State private (
       val clone = obj.clone()
       clone match {
         case DelayedInstance(op) =>
-          delayed(op) = nir.Val.Virtual(addr)
+          delayed = delayed.updated(op, nir.Val.Virtual(addr))
         case _ =>
           ()
       }
@@ -401,7 +406,7 @@ private[interflow] final class State private (
   def fullClone(
       block: nir.Local,
       shareNames: Boolean = false,
-      emittedOps: mutable.AnyRefMap[nir.Op, nir.Val.Local] = emitted
+      emittedOps: HashMap[nir.Op, nir.Val.Local] = emitted
   ): State = {
     val newstate =
       new State(block, inOuterRegion, blockFresh, emptyMaps = false)(
@@ -409,9 +414,9 @@ private[interflow] final class State private (
       )
     newstate.heap = heap.mapValuesNow(_.clone())
     newstate.locals = locals.clone()
-    newstate.delayed = delayed.clone()
-    newstate.emitted = emittedOps.clone()
-    newstate.getClassCache = getClassCache.clone()
+    newstate.delayed = delayed
+    newstate.emitted = emittedOps
+    newstate.getClassCache = getClassCache
 
     if (preserveDebugInfo) {
       if (shareNames) {
@@ -427,7 +432,7 @@ private[interflow] final class State private (
 
   /** A copy of what `equals` compares: the heap and the locals. It is enough
    *  for a state that is only compared with a later one, and cheaper than
-   *  `fullClone`, which also copies the delayed and emitted operations.
+   *  `fullClone`.
    */
   def comparableClone(block: nir.Local): State = {
     // Nothing else is read from it, the other maps are left out
@@ -474,10 +479,8 @@ private[interflow] final class State private (
         preserveDebugInfo
       )
     newstate.heap = heap.mapValuesNow(_.clone())
-    newstate.locals = mutable.OpenHashMap.empty
-    newstate.delayed = mutable.AnyRefMap.empty
-    newstate.emitted = emitted.clone()
-    newstate.getClassCache = mutable.AnyRefMap.empty
+    newstate.locals = LocalsMap.empty
+    newstate.emitted = emitted
     if (preserveDebugInfo) {
       newstate.virtualNames = virtualNames
       newstate.localNames = localNames

@@ -1,6 +1,7 @@
 package scala.scalanative
 package interflow
 
+import scala.collection.immutable.HashMap
 import scala.collection.mutable
 
 import scala.scalanative.linker._
@@ -146,13 +147,13 @@ private[interflow] final class MergeProcessor(
         val lastFirst = states.reverseIterator.toArray
 
         var mergeFresh = nir.Fresh(merge.id)
-        val mergeLocals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
+        val mergeLocals = LocalsMap.empty
         val mergeLocalNames =
           mutable.OpenHashMap.empty[nir.Local, nir.LocalName]
         val mergeHeap = mutable.LongMap.empty[Instance]
         val mergePhis = mutable.UnrolledBuffer.empty[MergePhi]
-        val mergeDelayed = mutable.AnyRefMap.empty[nir.Op, nir.Val]
-        val mergeEmitted = mutable.AnyRefMap.empty[nir.Op, nir.Val.Local]
+        var mergeDelayed = HashMap.empty[nir.Op, nir.Val]
+        var mergeEmitted = HashMap.empty[nir.Op, nir.Val.Local]
         val newEscapes = mutable.Set.empty[Addr]
         val mergedBoxes = mutable.Map.empty[Seq[nir.Val], nir.Val]
         val mergeVirtualNames = mutable.LongMap.empty[nir.LocalName]
@@ -289,7 +290,13 @@ private[interflow] final class MergeProcessor(
             virtual(VirtualInstance(BoxKind, head.cls, Array(value), None))
           else {
             val op = nir.Op.Box(boxTy, value)
-            mergeDelayed.getOrElseUpdate(op, virtual(DelayedInstance(op)))
+            mergeDelayed.getOrElse(op, null) match {
+              case null =>
+                val value = virtual(DelayedInstance(op))
+                mergeDelayed = mergeDelayed.updated(op, value)
+                value
+              case value => value
+            }
           }
         }
 
@@ -381,8 +388,8 @@ private[interflow] final class MergeProcessor(
                 val roots = mutable.UnrolledBuffer.empty[nir.Val]
                 roots ++= args
                 roots ++= entryArgs
-                state.locals.foreach {
-                  case (local, value) => if (isLive(local)) roots += value
+                state.locals.foreach { (local, value) =>
+                  if (isLive(local)) roots += value
                 }
                 reachable ++= state.heapClosure(roots.toSeq)
             }
@@ -395,10 +402,9 @@ private[interflow] final class MergeProcessor(
             var idx = 0
             var inAll = true
             while (inAll && idx < lastFirst.length) {
-              lastFirst(idx).locals.get(local) match {
-                case Some(incoming) => values = incoming :: values
-                case None           => inAll = false
-              }
+              val incoming = lastFirst(idx).locals.getOrNull(local)
+              if (incoming ne null) values = incoming :: values
+              else inAll = false
               idx += 1
             }
             if (inAll) {
@@ -409,8 +415,8 @@ private[interflow] final class MergeProcessor(
               )
             }
           }
-          headState.locals.foreach {
-            case (local, value) => if (isLive(local)) mergeLocal(local, value)
+          headState.locals.foreach { (local, value) =>
+            if (isLive(local)) mergeLocal(local, value)
           }
 
           // 2. Merge heap
@@ -479,28 +485,30 @@ private[interflow] final class MergeProcessor(
               )
           }
 
-          // 4. Merge delayed ops
-          def includeDelayedOp(op: nir.Op, v: nir.Val): Boolean = {
-            lastFirst.forall { s =>
-              s.delayed.contains(op) && s.delayed(op) == v
-            }
-          }
-          states.head.delayed.foreach {
-            case (op, v) =>
-              if (includeDelayedOp(op, v)) {
-                mergeDelayed(op) = v
+          /* The entries of the head state that every incoming state has.
+           * States that continue the same one share most of these maps, or
+           * all of them, and so does the result.
+           */
+          def inAll[K, V](entries: State => HashMap[K, V]): HashMap[K, V] = {
+            val head = entries(headState)
+            if (lastFirst.forall(entries(_) eq head)) head
+            else
+              head.filter {
+                case (key, value) =>
+                  lastFirst.forall(
+                    entries(_).getOrElse[Any](key, null) == value
+                  )
               }
           }
 
-          // 4. Merge emitted ops
-          def includeEmittedOp(op: nir.Op, v: nir.Val): Boolean =
-            lastFirst.forall(_.emitted.get(op).contains(v))
-          states.head.emitted.foreach {
-            case (op, v) =>
-              if (includeEmittedOp(op, v)) {
-                mergeEmitted(op) = v
-              }
-          }
+          // 4. Merge delayed ops
+          val delayedInAll = inAll(_.delayed)
+          mergeDelayed =
+            if (mergeDelayed.isEmpty) delayedInAll
+            else mergeDelayed ++ delayedInAll
+
+          // 5. Merge emitted ops
+          mergeEmitted = inAll(_.emitted)
         }
 
         def restart(): Nothing =
@@ -515,8 +523,8 @@ private[interflow] final class MergeProcessor(
           mergeLocalNames.clear()
           mergeHeap.clear()
           mergePhis.clear()
-          mergeDelayed.clear()
-          mergeEmitted.clear()
+          mergeDelayed = HashMap.empty
+          mergeEmitted = HashMap.empty
           newEscapes.clear()
           mergedBoxes.clear()
           mergeVirtualNames.clear()

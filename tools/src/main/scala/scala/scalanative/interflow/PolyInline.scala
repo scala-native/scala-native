@@ -109,13 +109,15 @@ private[interflow] trait PolyInline { self: Interflow =>
       (0 until targets.size).map(i => impls.indexOf(targets(i)._2)).toIndexedSeq
     val mergeLabel = fresh()
 
-    val objcls = state.getClassCache.getOrElseUpdate(
-      obj, {
+    val objcls = state.getClassCache.getOrElse(obj, null) match {
+      case null =>
         val meth = state.emit(nir.Op.Method(obj, nir.Rt.GetClassSig))
         val methty = nir.Type.Function(Seq(nir.Rt.Object), nir.Rt.Class)
-        state.emit(nir.Op.Call(methty, meth, Seq(obj)))
-      }
-    )
+        val cls = state.emit(nir.Op.Call(methty, meth, Seq(obj)))
+        state.getClassCache = state.getClassCache.updated(obj, cls)
+        cls
+      case cls => cls
+    }
 
     for (idx <- 0.until(checkLabels.length)) {
       val checkLabel = checkLabels(idx)

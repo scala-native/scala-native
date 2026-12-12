@@ -1,35 +1,74 @@
 package scala.scalanative
 package nir
 
-import scala.collection.mutable
-
 /** A class to build sequences of NIR instructions. */
 class InstructionBuilder(implicit fresh: Fresh) {
 
-  private val buffer = mutable.UnrolledBuffer.empty[Inst]
-  def +=(inst: Inst): Unit = buffer += inst
-  def ++=(insts: Seq[Inst]): Unit = buffer ++= insts
-  def ++=(other: InstructionBuilder): Unit = buffer ++= other.buffer
+  // Many builders stay empty or get a few instructions: nothing is allocated
+  // until the first one is added
+  private var buffer: Array[Inst] = InstructionBuilder.NoInsts
+  private var length: Int = 0
 
-  def toSeq: Seq[Inst] = buffer.toVector
-  def size: Int = buffer.size
-  def foreach(fn: Inst => Unit) = buffer.foreach(fn)
-  def exists(pred: Inst => Boolean) = buffer.exists(pred)
+  private def grow(minSize: Int): Unit = {
+    var newSize = if (buffer.length == 0) 8 else buffer.length * 2
+    while (newSize < minSize) newSize *= 2
+    buffer = java.util.Arrays.copyOf(buffer, newSize)
+  }
+
+  def +=(inst: Inst): Unit = {
+    if (length == buffer.length) grow(length + 1)
+    buffer(length) = inst
+    length += 1
+  }
+  def ++=(insts: Seq[Inst]): Unit = insts.foreach(this += _)
+  def ++=(other: InstructionBuilder): Unit = {
+    val newLength = length + other.length
+    if (newLength > buffer.length) grow(newLength)
+    System.arraycopy(other.buffer, 0, buffer, length, other.length)
+    length = newLength
+  }
+
+  def toSeq: Seq[Inst] = {
+    val builder = Vector.newBuilder[Inst]
+    var idx = 0
+    while (idx < length) {
+      builder += buffer(idx)
+      idx += 1
+    }
+    builder.result()
+  }
+  def size: Int = length
+  def foreach(fn: Inst => Unit): Unit = {
+    var idx = 0
+    while (idx < length) {
+      fn(buffer(idx))
+      idx += 1
+    }
+  }
+  def exists(pred: Inst => Boolean): Boolean = {
+    var idx = 0
+    while (idx < length) {
+      if (pred(buffer(idx))) return true
+      idx += 1
+    }
+    false
+  }
 
   private[scalanative] def updateLetInst(
       expectedId: Local
   )(fn: Inst.Let => Inst.Let): Option[Inst.Let] = {
-    val idx = buffer.indexWhere {
-      case Inst.Let(id, _, _) => expectedId == id
-      case _                  => false
+    var idx = 0
+    while (idx < length) {
+      buffer(idx) match {
+        case inst: Inst.Let if inst.id == expectedId =>
+          val patched = fn(inst)
+          buffer(idx) = patched
+          return Some(patched)
+        case _ => ()
+      }
+      idx += 1
     }
-    if (idx < 0) None
-    else {
-      val inst = buffer(idx).asInstanceOf[Inst.Let]
-      val patched = fn(inst)
-      buffer.update(idx, patched)
-      Some(patched)
-    }
+    None
   }
 
   // Control-flow ops
@@ -257,4 +296,8 @@ class InstructionBuilder(implicit fresh: Fresh) {
       Op.Fence(memoryOrder = memoryOrder),
       Next.None
     )
+}
+
+private object InstructionBuilder {
+  val NoInsts = new Array[Inst](0)
 }
