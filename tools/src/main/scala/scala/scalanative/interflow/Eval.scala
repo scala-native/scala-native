@@ -15,7 +15,7 @@ private[interflow] trait Eval { self: Interflow =>
 
   def run(
       insts: Array[nir.Inst],
-      offsets: Map[nir.Local, Int],
+      offsets: nir.LocalMap[Int],
       from: nir.Local,
       debugInfo: DebugInfo,
       scopeMapping: nir.ScopeId => nir.ScopeId

@@ -2,7 +2,6 @@
 package scala.scalanative
 package codegen
 
-import scala.annotation.tailrec
 import scala.collection.mutable
 
 import scalanative.interflow.Interflow.LLVMIntrinsics
@@ -113,15 +112,37 @@ private[scalanative] object Lower {
       def checkedIn(block: Block) = blockInfo.get(block).exists(_.nullGuardedVals.contains(v))
       def uncheckedOnEntry(block: Block) =
         block.isEntry || block.inEdges.isEmpty || block.inEdges.exists(_.next.isInstanceOf[nir.Next.Unwind])
-      // Walks back through the blocks that do not check `v`, looking for one entered unchecked
-      @tailrec def guarded(todo: List[Block], visited: Set[nir.Local]): Boolean = todo match {
-        case Nil                                   => true
-        case block :: _ if uncheckedOnEntry(block) => false
-        case block :: rest                         =>
-          val preds = block.pred.filterNot(pred => visited(pred.id) || checkedIn(pred)).toList
-          guarded(preds ::: rest, visited ++ preds.map(_.id))
+      // Walks back through the blocks that do not check `v`, looking for one entered unchecked.
+      // This runs for nearly every pointer-dereferencing instruction of the program, so the
+      // visited set is only allocated, small, once the walk goes past `currentBlock`: most
+      // walks end there, with every predecessor checking `v`. Until then only `currentBlock`
+      // has been visited.
+      def guarded(): Boolean = {
+        var visited = nir.LocalMap.unallocated[Unit]
+        var todo: List[Block] = currentBlock :: Nil
+        while (todo.nonEmpty) {
+          val block = todo.head
+          todo = todo.tail
+          if (uncheckedOnEntry(block)) return false
+          val edges = block.inEdges.iterator
+          while (edges.hasNext) {
+            val pred = edges.next().from
+            val seen =
+              if (!visited.isAllocated) pred eq currentBlock
+              else visited.contains(pred.id)
+            if (!seen && !checkedIn(pred)) {
+              if (!visited.isAllocated) {
+                visited = nir.LocalMap.withInitialSize[Unit](8)
+                visited(currentBlock.id) = ()
+              }
+              visited(pred.id) = ()
+              todo = pred :: todo
+            }
+          }
+        }
+        true
       }
-      checkedIn(currentBlock) || guarded(List(currentBlock), Set(currentBlock.id))
+      checkedIn(currentBlock) || (!uncheckedOnEntry(currentBlock) && guarded())
     }
 
     private def currentDefnRetType = {
@@ -308,11 +329,17 @@ private[scalanative] object Lower {
       }
 
       val nir.Inst.Label(firstLabel, _) = insts.head: @unchecked
-      currentBlock = currentDefnGraph.get.find(firstLabel)
-      val labelPositions = insts
-        .collect { case nir.Inst.Label(id, _) => id }
-        .zipWithIndex
-        .toMap
+      currentBlock = currentDefnGraph.get.block(firstLabel)
+      val labelPositions = nir.LocalMap.empty[Int]
+      locally {
+        var position = 0
+        insts.foreach {
+          case nir.Inst.Label(id, _) =>
+            labelPositions(id) = position
+            position += 1
+          case _ => ()
+        }
+      }
       var currentBlockPosition = labelPositions(firstLabel)
 
       genThisValueNullGuardIfUsed(
@@ -376,8 +403,8 @@ private[scalanative] object Lower {
 
         case inst @ nir.Inst.Label(id, params) =>
           currentBlockPosition = labelPositions(id)
-          currentBlock = currentDefnGraph.get.find
-            .get(id)
+          currentBlock = currentDefnGraph.get
+            .blockOption(id)
             .getOrElse {
               // Block is not reachable, it's not a part of control flow graph
               val instIdx = insts.indexOf(inst)

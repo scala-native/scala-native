@@ -23,13 +23,23 @@ private[interflow] final class MergeProcessor(
     s"Too big function, ${insts.length} instructions, max allowed ${MergeBlockOffset}"
   )
 
-  val offsets: Map[nir.Local, Int] =
-    insts.zipWithIndex.collect {
-      case (nir.Inst.Label(local, _), offset) =>
-        local -> offset
-    }.toMap
+  // Label -> instruction offset
+  val offsets: nir.LocalMap[Int] = {
+    val m = nir.LocalMap.empty[Int]
+    var i = 0
+    while (i < insts.length) {
+      insts(i) match {
+        case nir.Inst.Label(local, _) => m(local) = i
+        case _                        => ()
+      }
+      i += 1
+    }
+    m
+  }
   val blocks = mutable.Map.empty[nir.Local, MergeBlock]
-  val todo = mutable.SortedSet.empty[nir.Local](using Ordering.by(offsets))
+  val todo = mutable.SortedSet.empty[nir.Local](using
+    Ordering.by((l: nir.Local) => offsets(l))
+  )
 
   object currentSize extends Function0[Int] { // context-cached function
     var lastBlocksHash: Int = _
@@ -65,7 +75,8 @@ private[interflow] final class MergeProcessor(
     import block.cfPos
     // Has an incoming edge from a block that does not precede it
     val isLoopHeader = offsets.get(block.label.id).exists { offset =>
-      block.incoming.keysIterator.exists(offsets.get(_).exists(_ >= offset))
+      block.incoming.keysIterator
+        .exists(l => offsets.get(l).exists(_ >= offset))
     }
     merge(
       block.id,
