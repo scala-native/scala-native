@@ -165,7 +165,7 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
    * does every sequence mapped from it later. A list is smaller up to 8
    * elements.
    */
-  private[this] val shortSeqsAsLists =
+  private val shortSeqsAsLists =
     (ArraySeqCompat: AnyRef) eq scala.collection.immutable.Vector
   private def getSeq[T: ClassTag](getT: => T): Seq[T] = {
     val length = getLebUnsignedInt()

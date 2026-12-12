@@ -27,7 +27,7 @@ final class Sig(val mangle: String) {
   // Parsed once: asked again and again for the names of the methods that
   // the optimizer visits. Not synchronized, the result is immutable and
   // parsing twice gives equal results.
-  private[this] var _unmangled: Sig.Unmangled = _
+  private var _unmangled: Sig.Unmangled = _
   final def unmangled: Sig.Unmangled = {
     var result = _unmangled
     if (result == null) {
