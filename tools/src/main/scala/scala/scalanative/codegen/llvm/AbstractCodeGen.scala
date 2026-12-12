@@ -44,6 +44,8 @@ private[codegen] abstract class AbstractCodeGen(
 
   private var currentBlockName: nir.Local = _
   private var currentBlockSplit: Int = _
+  // Trap pointer loaded in the entry block of a function with GC yield points
+  private var gcYieldTrap: Option[nir.Local] = None
 
   private val copies = mutable.Map.empty[nir.Local, nir.Val]
   private var cleanupPads = CleanupLandingPads.empty
@@ -357,6 +359,13 @@ private[codegen] abstract class AbstractCodeGen(
           case _                                  => ()
         }
         collectLocalVariables(insts, debugInfo)
+        gcYieldTrap =
+          if (useGCYieldPointTraps && insts.exists {
+                case nir.Inst.Let(_, nir.Op.Call(_, Lower.GCYield, _), _) =>
+                  true
+                case _ => false
+              }) Some(fresh())
+          else None
         implicit val cfg: CFG = CFG(insts)
         implicit val _fresh: nir.Fresh = fresh
         if (os.supportsCleanupLandingPads) cleanupPads = CleanupLandingPads(cfg)
@@ -446,11 +455,32 @@ private[codegen] abstract class AbstractCodeGen(
     genBlockHeader()
     indent()
     os.genBlockAlloca(block)
-    if (isEntry) genSpillSlots()
+    if (isEntry) {
+      genSpillSlots()
+      genGCYieldTrapLoad()
+    }
     genBlockPrologue(block)
     rep(insts)(genInst)
     unindent()
   }
+
+  /** Loads the safepoint trap pointer once per function. It never changes after
+   *  GC init, but each poll is a memory side effect, so a load next to every
+   *  poll would be repeated on each loop iteration.
+   */
+  private def genGCYieldTrapLoad()(implicit sb: ShowBuilder): Unit =
+    gcYieldTrap.foreach { trap =>
+      val nir.Sig.Extern(safepointTrapField) =
+        Lower.GCYieldPointTrapName.sig.unmangled: @unchecked
+      touch(Lower.GCYieldPointTrapName)
+      sb.newline()
+      sb.str {
+        if (useOpaquePointers)
+          s"%_${trap.id} = load ptr, ptr @$safepointTrapField"
+        else
+          s"%_${trap.id} = load i8**, i8*** bitcast(i8** @$safepointTrapField to i8***)"
+      }
+    }
 
   private[codegen] def genBlockHeader()(implicit sb: ShowBuilder): Unit = {
     import sb._
@@ -1164,33 +1194,24 @@ private[codegen] abstract class AbstractCodeGen(
 
       case Lower.GCYield if useGCYieldPointTraps =>
         // We can't express volatile load in NIR, inline only expected usage.
-        //
-        // @scalanative_GC_yieldpoint_trap is set once in Synchronizer_init,
-        // before managed code runs. !invariant.load lets LLVM hoist the pointer
-        // load out of loops; without it the poll (a side effect) forces a
-        // reload every iteration. The poll itself must stay.
-        val trap = fresh()
-        val nir.Sig.Extern(safepointTrapField) =
-          Lower.GCYieldPointTrapName.sig.unmangled: @unchecked
-        touch(Lower.GCYieldPointTrapName)
+        // The poll through the trap pointer (see genGCYieldTrapLoad) is a
+        // volatile load or an inline asm load.
+        val trap = gcYieldTrap.get
         // The aarch64 safepoint trampoline resumes through x16, which the poll
         // also loads into: LLDB takes a load into xzr for one into sp, and
         // then unwinds the rest of the function from a wrong frame.
         val pollClobbersX16 = meta.buildConfig.targetsAarch64 &&
           (meta.buildConfig.targetsLinux || meta.buildConfig.targetsApple)
-        val trapPtrType = if (useOpaquePointers) "ptr" else "i8**"
+        val trapType = if (useOpaquePointers) "ptr" else "i8**"
         str {
           if (pollClobbersX16)
             s"""|
-                |  %_${trap.id} = load $pointerType, $trapPtrType @${safepointTrapField}, !invariant.load !{}
-                |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($pointerType %_${trap.id})""".stripMargin
+                |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($trapType %_${trap.id})""".stripMargin
           else if (useOpaquePointers)
             s"""|
-                |  %_${trap.id} = load ptr, ptr @${safepointTrapField}, !invariant.load !{}
                 |  %_${fresh().id} = load volatile ptr, ptr %_${trap.id}""".stripMargin
           else
             s"""|
-                |  %_${trap.id} = load i8**, i8*** bitcast(i8** @$safepointTrapField to i8***), !invariant.load !{}
                 |  %_${fresh().id} = load volatile i8*, i8** %_${trap.id}""".stripMargin
         }
 
