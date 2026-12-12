@@ -44,8 +44,8 @@ private[codegen] abstract class AbstractCodeGen(
 
   private var currentBlockName: nir.Local = _
   private var currentBlockSplit: Int = _
-  // Trap pointer loaded in the entry block of a function with GC yield points
-  private var gcYieldTrap: Option[nir.Local] = None
+  // Whether the function being generated polls the GC yield point trap
+  private var usesGCYieldTrap = false
 
   private val copies = mutable.Map.empty[nir.Local, nir.Val]
   private var cleanupPads = CleanupLandingPads.empty
@@ -359,13 +359,7 @@ private[codegen] abstract class AbstractCodeGen(
           case _                                  => ()
         }
         collectLocalVariables(insts, debugInfo)
-        gcYieldTrap =
-          if (useGCYieldPointTraps && insts.exists {
-                case nir.Inst.Let(_, nir.Op.Call(_, Lower.GCYield, _), _) =>
-                  true
-                case _ => false
-              }) Some(fresh())
-          else None
+        usesGCYieldTrap = useGCYieldPointTraps && hasGCYieldPoint(insts)
         implicit val cfg: CFG = CFG(insts)
         implicit val _fresh: nir.Fresh = fresh
         if (os.supportsCleanupLandingPads) cleanupPads = CleanupLandingPads(cfg)
@@ -390,6 +384,7 @@ private[codegen] abstract class AbstractCodeGen(
         copies.clear()
         clearLocalVariables()
         cleanupPads = CleanupLandingPads.empty
+        usesGCYieldTrap = false
       case _ => unreachable
     }
   }
@@ -464,22 +459,28 @@ private[codegen] abstract class AbstractCodeGen(
     unindent()
   }
 
-  /** Loads the safepoint trap pointer once per function. It never changes after
-   *  GC init, but each poll is a memory side effect, so a load next to every
-   *  poll would be repeated on each loop iteration.
+  private def hasGCYieldPoint(insts: Seq[nir.Inst]): Boolean =
+    insts.exists {
+      case nir.Inst.Let(_, nir.Op.Call(_, Lower.GCYield, _), _) => true
+      case _                                                     => false
+    }
+
+  /* The trap pointer never changes after GC init. LLVM would not hoist a load
+   * of it across the polls (volatile or asm), so it is loaded once per function.
    */
+  private val gcYieldTrap = "%gc.yieldpoint.trap"
+  private val gcYieldTrapType = if (useOpaquePointers) "ptr" else "i8**"
+
   private def genGCYieldTrapLoad()(implicit sb: ShowBuilder): Unit =
-    gcYieldTrap.foreach { trap =>
-      val nir.Sig.Extern(safepointTrapField) =
-        Lower.GCYieldPointTrapName.sig.unmangled: @unchecked
+    if (usesGCYieldTrap) {
+      import sb._
+      val global = mangled(Lower.GCYieldPointTrapName)
+      val globalPtr =
+        if (useOpaquePointers) s"ptr @$global"
+        else s"i8*** bitcast(i8** @$global to i8***)"
       touch(Lower.GCYieldPointTrapName)
-      sb.newline()
-      sb.str {
-        if (useOpaquePointers)
-          s"%_${trap.id} = load ptr, ptr @$safepointTrapField"
-        else
-          s"%_${trap.id} = load i8**, i8*** bitcast(i8** @$safepointTrapField to i8***)"
-      }
+      newline()
+      str(s"$gcYieldTrap = load $gcYieldTrapType, $globalPtr")
     }
 
   private[codegen] def genBlockHeader()(implicit sb: ShowBuilder): Unit = {
@@ -1193,26 +1194,21 @@ private[codegen] abstract class AbstractCodeGen(
         )
 
       case Lower.GCYield if useGCYieldPointTraps =>
-        // We can't express volatile load in NIR, inline only expected usage.
-        // The poll through the trap pointer (see genGCYieldTrapLoad) is a
-        // volatile load or an inline asm load.
-        val trap = gcYieldTrap.get
+        // NIR has no volatile load: poll through the pointer that
+        // genGCYieldTrapLoad loaded in the entry block.
+        //
         // The aarch64 safepoint trampoline resumes through x16, which the poll
         // also loads into: LLDB takes a load into xzr for one into sp, and
         // then unwinds the rest of the function from a wrong frame.
         val pollClobbersX16 = meta.buildConfig.targetsAarch64 &&
           (meta.buildConfig.targetsLinux || meta.buildConfig.targetsApple)
-        val trapType = if (useOpaquePointers) "ptr" else "i8**"
         str {
           if (pollClobbersX16)
             s"""|
-                |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($trapType %_${trap.id})""".stripMargin
-          else if (useOpaquePointers)
-            s"""|
-                |  %_${fresh().id} = load volatile ptr, ptr %_${trap.id}""".stripMargin
+                |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($gcYieldTrapType $gcYieldTrap)""".stripMargin
           else
             s"""|
-                |  %_${fresh().id} = load volatile i8*, i8** %_${trap.id}""".stripMargin
+                |  %_${fresh().id} = load volatile $pointerType, $gcYieldTrapType $gcYieldTrap""".stripMargin
         }
 
       case nir.Val.Global(pointee: nir.Global.Member, _)
