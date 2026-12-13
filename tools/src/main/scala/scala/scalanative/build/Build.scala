@@ -134,37 +134,30 @@ object Build {
       checkWorkdirExists(initialConfig)
 
       // validate Config
-      val validated = Validator.validate(initialConfig)
-      validated.logger.debug(validated.toString())
-      buildValidated(validated)
+      var config = Validator.validate(initialConfig)
+      config.logger.debug(config.toString())
+      def linkNIRForEntries = ScalaNative.link(config, entries(config))
+
+      linkNIRForEntries
+        .flatMap { linkerResult =>
+          val (updatedConfig, needsToReload) =
+            postReachabilityAnalysisConfigUpdate(config, linkerResult)
+          config = updatedConfig
+          if (needsToReload) linkNIRForEntries
+          else Future.successful(linkerResult)
+        }
+        .flatMap(optimize(config, _))
+        .flatMap { linkerResult =>
+          ScalaNative
+            .codegen(config, linkerResult)
+            .flatMap { irGenerators =>
+              compile(config, linkerResult, irGenerators)
+            }
+            .map(objects => link(config, linkerResult, objects))
+            .map(artifact => postProcess(config, artifact))
+        }
+        .andThen { case Success(_) => dumpUserConfigHash(config) }
     }
-  }
-
-  private def buildValidated(
-      validated: Config
-  )(implicit scope: Scope, ec: ExecutionContext): Future[Path] = {
-    var config = validated
-    def linkNIRForEntries = ScalaNative.link(config, entries(config))
-
-    linkNIRForEntries
-      .flatMap { linkerResult =>
-        val (updatedConfig, needsToReload) =
-          postReachabilityAnalysisConfigUpdate(config, linkerResult)
-        config = updatedConfig
-        if (needsToReload) linkNIRForEntries
-        else Future.successful(linkerResult)
-      }
-      .flatMap(optimize(config, _))
-      .flatMap { linkerResult =>
-        ScalaNative
-          .codegen(config, linkerResult)
-          .flatMap { irGenerators =>
-            compile(config, linkerResult, irGenerators)
-          }
-          .map(objects => link(config, linkerResult, objects))
-          .map(artifact => postProcess(config, artifact))
-      }
-      .andThen { case Success(_) => dumpUserConfigHash(config) }
   }
 
   /** Compiles `generatedIR`, which is a sequence of LLVM IR files. */

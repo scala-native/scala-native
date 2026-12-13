@@ -9,21 +9,19 @@ import scalanative.linker.Class
  *  hold the class reference: the signed offset in bytes of the class RTTI from
  *  the symbol `BaseName`. The bits below `Shift` are zero and reserved. On
  *  32-bit targets the word is a pointer to the RTTI. Which one is used follows
- *  from the target alone, see `isUsed`: it is not a setting of the build.
+ *  from the target, see `isUsed`: it is not a setting of the build.
  *
- *  This is the only definition of the encoding: the build passes `Shift` to the
- *  C runtime as `CDefine`, see ObjectHeader.h, and the Scala runtime reads and
- *  writes headers through the functions lowered by `Lower`.
+ *  The encoding is defined here: the build passes `Shift` to the C runtime as
+ *  `CDefine`, see objectHeader.h, and the Scala runtime reads and writes
+ *  headers through the functions lowered by `Lower`.
+ *  ScalaNativeLLDBFormatter.py has its own copy.
  */
 private[scalanative] object ClassReference {
 
   /** Position of the class reference in the header word */
   final val Shift = 32
 
-  /** Bits of a class reference */
-  final val Bits = 64 - Shift
-
-  /** Name of the preprocessor definition carrying `Shift` to ObjectHeader.h */
+  /** Name of the preprocessor definition carrying `Shift` to objectHeader.h */
   final val CDefine = "SCALANATIVE_COMPACT_CLASS_REF_SHIFT"
 
   /** Symbol class references are relative to, defined by `ClassBase` */
@@ -39,7 +37,10 @@ private[scalanative] object ClassReference {
 
   def isUsed(config: build.NativeConfig): Boolean =
     !config.is32BitPlatform &&
-      !sys.props.get(InternalSwitch).exists(_.trim.equalsIgnoreCase("false"))
+      sys.props
+        .get(InternalSwitch)
+        .flatMap(build.BooleanOption.tryParse(_).toOption)
+        .getOrElse(true)
 
   /** Options defining the encoding when compiling the C runtime */
   def compileOptions(config: build.NativeConfig): Seq[String] =
@@ -98,7 +99,7 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
       def cls(name: nir.Global) = meta.analysis.infos(name).asInstanceOf[Class]
       val wellKnown = Seq(
         cls(nir.Rt.Class.name),
-        cls(ClassBase.CharArrayName),
+        cls(Lower.CharArrayName),
         cls(nir.Rt.StringName)
       )
       val constantModules = meta.classes
@@ -124,9 +125,7 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
 
   /** Offset in the block of the RTTI named `name`, if it is stored there */
   def offsetOf(rttiName: nir.Global): Option[Long] =
-    if (members.isEmpty) None else offsets.get(rttiName)
-
-  def contains(cls: Class): Boolean = offsetOf(meta.rtti(cls).name).isDefined
+    offsets.get(rttiName)
 
   /** Header word of a statically allocated instance of `cls` */
   def headerWord(cls: Class): nir.Val =
@@ -139,6 +138,9 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
         )
     }
 
+  /** Without a source position, as the RTTI stored here, see Generate: they
+   *  have to be emitted to the same compilation unit.
+   */
   def defn: nir.Defn.Var =
     meta.globalSections.define(
       GlobalSections.ClassInfo,
@@ -146,9 +148,4 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
         nir.SourcePosition.NoPosition
       )
     )
-}
-
-private[codegen] object ClassBase {
-  val CharArrayName: nir.Global.Top =
-    nir.Global.Top("scala.scalanative.runtime.CharArray")
 }

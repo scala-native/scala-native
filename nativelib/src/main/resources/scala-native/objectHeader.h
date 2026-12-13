@@ -70,14 +70,12 @@ struct Rtti;
  * the bits SCALANATIVE_COMPACT_CLASS_REF_SHIFT and above of the first word.
  * The bits below are reserved and zero. The build defines the shift from
  * codegen.ClassReference.Shift, the single definition shared with generated
- * code. On 32-bit targets, where the shift is not defined, the first word is
- * a pointer to the class RTTI. */
+ * code. Without the definition, as on 32-bit targets, the first word is a
+ * pointer to the class RTTI. */
 #ifdef SCALANATIVE_COMPACT_CLASS_REF_SHIFT
 #define USES_COMPACT_CLASS_REF 1
 _Static_assert(sizeof(void *) == 8,
                "compact class references need a 64-bit target");
-_Static_assert(SCALANATIVE_COMPACT_CLASS_REF_SHIFT == 32,
-               "class references are the 32 high bits of the header word");
 #define OBJECT_HEADER_RESERVED_MASK                                            \
     ((((uint64_t)1) << SCALANATIVE_COMPACT_CLASS_REF_SHIFT) - 1)
 

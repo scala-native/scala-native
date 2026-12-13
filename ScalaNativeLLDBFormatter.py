@@ -786,21 +786,24 @@ class Runtime(object):
     @property
     def class_base(self):
         '''Address class references are relative to, 0 when objects hold a class pointer.'''
-        if self.ptr_size != 8:
-            return 0
-        if not self._class_base:
-            # Unknown until the program is loaded
-            self._class_base = find_symbol_address(self.target, CLASS_BASE_SYMBOL) or 0
+        if self._class_base is None:
+            base = 0
+            if self.ptr_size == 8:
+                base = find_symbol_address(self.target, CLASS_BASE_SYMBOL)
+                if base is None and self.class_rtti == 0:
+                    # Unknown until the program is loaded
+                    return 0
+            self._class_base = base or 0
         return self._class_base
 
     def read_rtti(self, addr):
         '''Runtime type information named by the header of the object at an address.'''
-        word = self.read_ptr(addr)
         base = self.class_base
-        if not word or not base:
+        if not base:
+            return self.read_ptr(addr)
+        word = self.read_int(addr, 8)
+        if not word:
             return word
-        if word >= 1 << 63:
-            word -= 1 << 64
         return base + (word >> CLASS_REFERENCE_SHIFT)
 
     def is_rtti(self, addr):

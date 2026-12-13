@@ -121,8 +121,8 @@ private[scalanative] object LLVM {
       val framePointers =
         if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
         else Nil
-      multithreadingEnabled ++ usingCppExceptions ++
-        allowTargetOverrrides ++ framePointers
+      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
+        framePointers
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isLl) steppingFlags else Nil)

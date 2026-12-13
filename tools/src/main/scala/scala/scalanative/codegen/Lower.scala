@@ -505,33 +505,32 @@ private[scalanative] object Lower {
     ): nir.Val =
       if (!meta.usesCompactClassRefs) buf.let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
       else {
-        // The class reference in the high bits of the header word is the
-        // signed offset of the RTTI from the class base, see ClassReference
-        val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
-        val offset = buf.let(
-          nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
-          unwind
-        )
+        val offset = genLoadClassRef(buf, obj)
         buf.let(nir.Op.Elem(nir.Type.Byte, ClassReference.Base, Seq(offset)), unwind)
       }
 
-    /** Tests if the non-null object is an instance of exactly the class whose RTTI is `clsRtti`.
-     *
-     *  Class references are compared as integers, it is cheaper than decoding the reference of the object: the reference of `cls` is either a constant or a
-     *  value independent of the object.
+    /** Loads the class reference of a non-null object: the signed offset of the RTTI of its class from the class base, see ClassReference.
      */
+    private def genLoadClassRef(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val = {
+      val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
+      buf.let(
+        nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
+        unwind
+      )
+    }
+
+    /** Tests if the non-null object is an instance of exactly the class whose RTTI is `clsRtti`. */
     def genIsExactClass(buf: nir.InstructionBuilder, obj: nir.Val, clsRtti: nir.Val.Global)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
     ): nir.Val =
       meta.classBase.offsetOf(clsRtti.name) match {
         // The reference of a class stored in the base block is a constant
-        case Some(known) if meta.usesCompactClassRefs =>
-          val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
-          val reference = buf.let(
-            nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
-            unwind
-          )
+        case Some(known) =>
+          val reference = genLoadClassRef(buf, obj)
           buf.let(
             nir.Op.Comp(nir.Comp.Ieq, nir.Type.Long, reference, nir.Val.Long(known)),
             unwind
@@ -539,7 +538,7 @@ private[scalanative] object Lower {
         // The reference of any other class is the difference of two addresses.
         // Comparing it would compute one difference for each class tested,
         // decoding the header takes a single addition for all of them.
-        case _ =>
+        case None =>
           val typeptr = genLoadRtti(buf, obj)
           buf.let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, clsRtti), unwind)
       }
@@ -2424,8 +2423,6 @@ private[scalanative] object Lower {
    * objectHeader.c.
    */
   val ObjectRttiName: nir.Global.Member = Extern("scalanative_object_rtti")
-  val ObjectRttiSig: nir.Type.Function = nir.Type.Function(Seq(nir.Type.Ptr), nir.Type.Ptr)
-  val ObjectRtti: nir.Val.Global = nir.Val.Global(ObjectRttiName, nir.Type.Ptr)
 
   /** Tests if the class of a non-null object is the one with the given RTTI, always lowered: `(object, rtti constant) => Boolean`
    */

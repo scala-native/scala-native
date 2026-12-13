@@ -53,8 +53,10 @@ private[codegen] object Generate {
     // RTTI of every class and trait, and its class list entry
     def genTypeMetadata(): Unit = {
       buf += ITable.emptyDefn
+      var totalRttiSize = 0L
       (meta.classes ++ meta.traits).foreach { info =>
         val rtti = meta.rtti(info)
+        totalRttiSize += MemoryLayout.sizeOf(rtti.struct)(meta.platform)
         val pos = info.position
         if (meta.classBase.offsetOf(rtti.name).isDefined)
           // Stored in the class base, which defines the name as an alias:
@@ -71,11 +73,7 @@ private[codegen] object Generate {
       }
       if (meta.usesCompactClassRefs) {
         buf += meta.classBase.defn
-        ClassReference.checkRange(
-          (meta.classes ++ meta.traits).iterator
-            .map(info => MemoryLayout.sizeOf(meta.rtti(info).struct)(meta.platform))
-            .sum
-        )
+        ClassReference.checkRange(totalRttiSize)
       }
     }
 
