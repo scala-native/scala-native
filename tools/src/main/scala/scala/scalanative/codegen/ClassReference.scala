@@ -46,6 +46,10 @@ private[scalanative] object ClassReference {
    *  in one section, thus the total size of the RTTI is a safe limit.
    */
   def checkRange(totalRttiSize: Long): Unit =
+    // Not expected in practice. The unit tests of this repository have
+    // 24,800 classes and traits and 4.2 MB of RTTI: 168 bytes for each. The
+    // limit is then 12.8 million classes, 500 times as many. A program of that
+    // size would have 24 GB of machine code.
     if (totalRttiSize > MaxSpan)
       throw new build.BuildException(
         s"The metadata of the classes of the program takes $totalRttiSize " +
