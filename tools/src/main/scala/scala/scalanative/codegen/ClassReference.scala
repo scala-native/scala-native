@@ -24,16 +24,13 @@ private[scalanative] object ClassReference {
   val BaseName: nir.Global.Member = Extern("__scalanative_class_base")
   val Base: nir.Val.Global = nir.Val.Global(BaseName, nir.Type.Ptr)
 
-  /** For internal use and benchmarks only. Set this system property to `false`
-   *  in the JVM that runs the build to use RTTI pointers on 64-bit targets.
-   */
-  private final val InternalSwitch =
-    "scalanative.internal.compactClassReferences"
-
   def isUsed(config: build.NativeConfig): Boolean =
     !config.is32BitPlatform &&
+      // For internal use and benchmarks only. Set this system property to
+      // `false` in the JVM that runs the build to use RTTI pointers on 64-bit
+      // targets.
       sys.props
-        .get(InternalSwitch)
+        .get("scalanative.internal.compactClassReferences")
         .flatMap(build.BooleanOption.tryParse(_).toOption)
         .getOrElse(true)
 
