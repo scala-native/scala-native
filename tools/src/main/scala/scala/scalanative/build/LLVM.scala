@@ -123,7 +123,7 @@ private[scalanative] object LLVM {
         else Nil
       // Layout of the object header word shared with generated code
       val classReference =
-        codegen.ClassReference.compileOptions(config.compilerConfig)
+        codegen.ClassReference.compileOptions(config)
       multithreadingEnabled ++ usingCppExceptions ++ classReference ++
         allowTargetOverrrides ++ framePointers
     }

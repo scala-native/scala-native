@@ -1,10 +1,11 @@
 package scala.scalanative.build
 
-/** The layout of the header of objects. It is chosen by the toolchain, it is
- *  not a setting of the build: programs behave the same with each, only their
- *  performance differs. 64-bit targets use [[CompactClassReference]], unless
- *  the program has more class metadata than a class reference can address;
- *  32-bit targets use [[Legacy]].
+/** The layout of the header of objects. It is chosen by the toolchain, see
+ *  [[Config.objectHeaderLayout]], and cannot be set: programs behave the same
+ *  with each, only their performance differs. 64-bit targets use
+ *  [[CompactClassReference]], unless the program does not allow it, as when it
+ *  has more class metadata than a class reference can address, then the build
+ *  falls back to [[Legacy]]; 32-bit targets always use [[Legacy]].
  */
 private[scalanative] sealed abstract class ObjectHeaderLayout(
     val name: String
@@ -25,25 +26,4 @@ private[scalanative] object ObjectHeaderLayout {
    */
   case object CompactClassReference
       extends ObjectHeaderLayout("compact-class-reference")
-
-  val values: Seq[ObjectHeaderLayout] = Seq(Legacy, CompactClassReference)
-
-  /** Overrides the layout chosen by the toolchain. Used to compare the layouts
-   *  while they are developed, not a supported setting.
-   */
-  final val OverrideEnv = "SCALANATIVE_OBJECT_HEADER"
-
-  def default: ObjectHeaderLayout =
-    sys.env.get(OverrideEnv).filter(_.nonEmpty) match {
-      case Some(name) => apply(name)
-      case None       => CompactClassReference
-    }
-
-  def apply(name: String): ObjectHeaderLayout =
-    values.find(_.name == name.trim.toLowerCase).getOrElse {
-      throw new IllegalArgumentException(
-        s"Unknown object header layout '$name', expected one of: " +
-          values.map(_.name).mkString(", ")
-      )
-    }
 }

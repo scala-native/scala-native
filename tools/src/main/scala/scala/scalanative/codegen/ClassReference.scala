@@ -30,12 +30,11 @@ private[scalanative] object ClassReference {
   val BaseName: nir.Global.Member = Extern("__scalanative_class_base")
   val Base: nir.Val.Global = nir.Val.Global(BaseName, nir.Type.Ptr)
 
-  def isUsed(config: build.NativeConfig): Boolean =
-    config.objectHeaderLayout != build.ObjectHeaderLayout.Legacy &&
-      !config.is32BitPlatform
+  def isUsed(config: build.Config): Boolean =
+    config.objectHeaderLayout == build.ObjectHeaderLayout.CompactClassReference
 
   /** Options defining the encoding when compiling the C runtime */
-  def compileOptions(config: build.NativeConfig): Seq[String] =
+  def compileOptions(config: build.Config): Seq[String] =
     if (isUsed(config)) Seq(s"-D$CDefine=$Shift")
     else Nil
 

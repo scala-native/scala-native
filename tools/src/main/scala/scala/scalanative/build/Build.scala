@@ -140,14 +140,12 @@ object Build {
         // The object header layout is a part of the linked program, not only
         // of the generated code: start over with class pointers
         case ex: scala.scalanative.codegen.ClassReference.OutOfRange
-            if validated.compilerConfig.objectHeaderLayout != ObjectHeaderLayout.Legacy =>
+            if validated.objectHeaderLayout != ObjectHeaderLayout.Legacy =>
           validated.logger.warn(
             s"${ex.getMessage}. Building with class pointers in object headers."
           )
           buildValidated(
-            validated.withCompilerConfig(
-              _.withObjectHeaderLayout(ObjectHeaderLayout.Legacy)
-            )
+            validated.withObjectHeaderLayout(ObjectHeaderLayout.Legacy)
           )
       }
     }
