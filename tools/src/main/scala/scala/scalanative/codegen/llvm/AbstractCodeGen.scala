@@ -42,6 +42,26 @@ private[codegen] abstract class AbstractCodeGen(
 
   val pointerType = if (useOpaquePointers) "ptr" else "i8*"
 
+  // With typed pointers the class base has a named type in the compilation
+  // unit that defines it, and is a byte everywhere else: its layout names the
+  // RTTI of every class stored there, which is not to be repeated at each use.
+  private val classBaseType = "%__scalanative_class_base.type"
+  private lazy val definesClassBase =
+    defns.exists(_.name == ClassReference.BaseName)
+
+  /** Address of the class base as `i8*`, typed pointers only. */
+  private def genTypedClassBasePointer()(implicit sb: ShowBuilder): Unit = {
+    import sb._
+    if (definesClassBase) {
+      str(s"bitcast ($classBaseType* @")
+      genGlobal(ClassReference.BaseName)
+      str(" to i8*)")
+    } else {
+      str("@")
+      genGlobal(ClassReference.BaseName)
+    }
+  }
+
   private var currentBlockName: nir.Local = _
   private var currentBlockSplit: Int = _
   // Whether the function being generated polls the GC yield point trap
@@ -258,6 +278,14 @@ private[codegen] abstract class AbstractCodeGen(
       rhs: nir.Val
   )(implicit sb: ShowBuilder): Unit = {
     import sb._
+    val isTypedClassBase =
+      !useOpaquePointers && !attrs.isExtern && name == ClassReference.BaseName
+    if (isTypedClassBase) {
+      str(classBaseType)
+      str(" = type ")
+      genType(ty)
+      newline()
+    }
     str("@")
     genGlobal(name)
     str(" = ")
@@ -276,7 +304,7 @@ private[codegen] abstract class AbstractCodeGen(
     if (classBaseOffset.isDefined) {
       // RTTI stored in the class base, see ClassBase: the name is an alias
       // of its position there. Requires the base to be defined in this module.
-      val baseTy = lookup(ClassReference.BaseName)
+      lookup(ClassReference.BaseName)
       str("alias ")
       genType(ty)
       if (useOpaquePointers) {
@@ -284,11 +312,9 @@ private[codegen] abstract class AbstractCodeGen(
         genGlobal(ClassReference.BaseName)
         str(s", i64 ${classBaseOffset.get})")
       } else {
-        str(", bitcast (i8* getelementptr (i8, i8* bitcast (")
-        genType(baseTy)
-        str("* @")
-        genGlobal(ClassReference.BaseName)
-        str(s" to i8*), i64 ${classBaseOffset.get}) to ")
+        str(", bitcast (i8* getelementptr (i8, i8* ")
+        genTypedClassBasePointer()
+        str(s", i64 ${classBaseOffset.get}) to ")
         genType(ty)
         str("*)")
       }
@@ -303,7 +329,11 @@ private[codegen] abstract class AbstractCodeGen(
     } else if (attrs.isExtern) {
       genType(ty)
     } else {
-      genVal(rhs)
+      if (isTypedClassBase) {
+        str(classBaseType)
+        str(" ")
+        genJustVal(rhs)
+      } else genVal(rhs)
       section.foreach { section =>
         genStaticObjectSection(section)
         if (section.used) usedGlobals += name
@@ -742,6 +772,9 @@ private[codegen] abstract class AbstractCodeGen(
           lookup(n)
           str("@")
           genGlobal(n)
+        } else if (n == ClassReference.BaseName) {
+          lookup(n)
+          genTypedClassBasePointer()
         } else {
           str("bitcast (")
           genType(lookup(n))
