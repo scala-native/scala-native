@@ -40,9 +40,11 @@ trait SortedSet[E] extends Set[E] with SequencedSet[E] {
   override def spliterator(): Spliterator[E] =
     Spliterators.spliterator(
       this,
-      Spliterator.SIZED |
-        Spliterator.SUBSIZED |
-        Spliterator.DISTINCT
+      Spliterator.DISTINCT |
+        Spliterator.SORTED |
+        Spliterator.ORDERED |
+        Spliterator.SIZED |
+        Spliterator.SUBSIZED
     )
 
   def subSet(fromElement: E, toElement: E): SortedSet[E]
