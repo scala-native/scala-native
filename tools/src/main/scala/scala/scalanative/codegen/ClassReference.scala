@@ -34,7 +34,6 @@ private[scalanative] object ClassReference {
         .flatMap(build.BooleanOption.tryParse(_).toOption)
         .getOrElse(true)
 
-  /** Compile options for the C runtime */
   def compileOptions(config: build.NativeConfig): Seq[String] =
     if (isUsed(config)) Seq(s"-D$CDefine=$Shift")
     else Nil
@@ -85,6 +84,8 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
     if (!meta.usesCompactClassRefs) Nil
     else {
       def cls(name: nir.Global) = meta.analysis.infos(name).asInstanceOf[Class]
+      // First: all compilation units use their offsets. The offsets must not
+      // change with the set of constant modules.
       val wellKnown = Seq(
         cls(nir.Rt.Class.name),
         cls(Lower.CharArrayName),
@@ -115,7 +116,6 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
   def offsetOf(rttiName: nir.Global): Option[Long] =
     offsets.get(rttiName)
 
-  /** The header word of a statically allocated instance of `cls` */
   def headerWord(cls: Class): nir.Val =
     offsetOf(meta.rtti(cls).name) match {
       case Some(offset) => nir.Val.Long(ClassReference.headerWord(offset))

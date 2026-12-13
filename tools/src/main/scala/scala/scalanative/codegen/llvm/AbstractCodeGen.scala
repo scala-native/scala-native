@@ -44,12 +44,11 @@ private[codegen] abstract class AbstractCodeGen(
 
   // Typed pointers only. The compilation unit that defines the class base
   // gives it a named type. Other units declare it as a byte, because the type
-  // is large.
+  // is large. `genTypedClassBasePointer` writes its address as `i8*`.
   private val classBaseType = "%__scalanative_class_base.type"
   private lazy val definesClassBase =
     defns.exists(_.name == ClassReference.BaseName)
 
-  /** Address of the class base as `i8*`, typed pointers only. */
   private def genTypedClassBasePointer()(implicit sb: ShowBuilder): Unit = {
     import sb._
     if (definesClassBase) {

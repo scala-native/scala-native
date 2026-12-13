@@ -28,9 +28,7 @@ private[scalanative] class Metadata(
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
 
-  /** Object headers hold a class reference, not an RTTI pointer, see
-   *  ClassReference
-   */
+  /** See ClassReference */
   final val usesCompactClassRefs = ClassReference.isUsed(config)
   val headerWordType: nir.Type =
     if (usesCompactClassRefs) nir.Type.Long else nir.Type.Ptr

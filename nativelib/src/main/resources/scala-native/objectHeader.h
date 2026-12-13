@@ -89,7 +89,7 @@ extern char __scalanative_class_base[] __attribute__((visibility("hidden")));
 
 typedef struct ObjectHeader {
 #ifdef USES_COMPACT_CLASS_REF
-    uint64_t classRef; // class reference and reserved bits
+    uint64_t classRef; // reserved bits, then the class reference
 #else
     struct Rtti *rtti; // class of the object
 #endif
