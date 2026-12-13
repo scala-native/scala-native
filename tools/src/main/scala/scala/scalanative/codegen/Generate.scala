@@ -59,8 +59,8 @@ private[codegen] object Generate {
         totalRttiSize += MemoryLayout.sizeOf(rtti.struct)(meta.platform)
         val pos = info.position
         if (meta.classBase.offsetOf(rtti.name).isDefined)
-          // Stored in the class base, which defines the name as an alias:
-          // the value is unused, see AbstractCodeGen.genGlobalDefn
+          // The class base holds the value. This name becomes an alias, see
+          // AbstractCodeGen.genGlobalDefn
           buf += nir.Defn.Var(nir.Attrs.None, rtti.name, rtti.struct, nir.Val.Zero(rtti.struct))(
             nir.SourcePosition.NoPosition
           )
@@ -295,8 +295,7 @@ private[codegen] object Generate {
               meta.layouts.ObjectHeader.layout,
               instanceVal
             )(
-              // A compact header holds the offset of the class in the class
-              // base: keep it in the compilation unit of the base
+              // Keep the instance in the compilation unit of the class base
               if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition
               else pos
             )
@@ -419,7 +418,6 @@ private[codegen] object Generate {
                   nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, self),
                   nir.Next.None
                 ),
-                // Lowered to the comparison of the class in the header
                 nir.Inst.Let(
                   rttiOk.id,
                   nir.Op.Call(Lower.ObjectHasRttiSig, Lower.ObjectHasRtti, Seq(selfPtr, rtti)),

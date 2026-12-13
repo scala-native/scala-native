@@ -463,9 +463,8 @@ class SummaryBuilder(object):
 OBJECT_HEADER = 'scala.scalanative.runtime.ObjectHeader'
 ARRAY_HEADER = 'scala.scalanative.runtime.ArrayHeader'
 CLASS_RTTI_SYMBOL = '_SM15java.lang.ClassG4type'
-# Defined by programs whose objects name their class with a class reference:
-# the offset of the runtime type information from this symbol, kept in the
-# upper half of the first word of the object header
+# Programs with this symbol keep a class reference in the upper half of the
+# first header word: the offset from the symbol to the runtime type information
 CLASS_BASE_SYMBOL = '__scalanative_class_base'
 CLASS_REFERENCE_SHIFT = 32
 
@@ -785,7 +784,7 @@ class Runtime(object):
 
     @property
     def class_base(self):
-        '''Address class references are relative to, 0 when objects hold a class pointer.'''
+        '''Address that class references are relative to, 0 if objects hold a class pointer.'''
         if self._class_base is None:
             base = 0
             if self.ptr_size == 8:
@@ -797,7 +796,7 @@ class Runtime(object):
         return self._class_base
 
     def read_rtti(self, addr):
-        '''Runtime type information named by the header of the object at an address.'''
+        '''Runtime type information of the class of the object at an address.'''
         base = self.class_base
         if not base:
             return self.read_ptr(addr)

@@ -19,8 +19,8 @@ private[runtime] object MemoryLayout {
     "Field available only in multithreading mode"
   )
 
-  /* The first word of objects and of their RTTI names the class. It is not
-   * a pointer on 64-bit targets: read it with ObjectHeader.rtti.
+  /* The first word of an object holds its class. Read it with
+   * ObjectHeader.rtti: it is not a pointer on 64-bit targets.
    */
   object Rtti {
     @alwaysinline def ClassOffset = 0

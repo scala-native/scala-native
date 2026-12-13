@@ -42,9 +42,9 @@ private[codegen] abstract class AbstractCodeGen(
 
   val pointerType = if (useOpaquePointers) "ptr" else "i8*"
 
-  // With typed pointers the class base has a named type in the compilation
-  // unit that defines it, and is a byte everywhere else: its layout names the
-  // RTTI of every class stored there, which is not to be repeated at each use.
+  // Typed pointers only. The compilation unit that defines the class base
+  // gives it a named type. Other units declare it as a byte, because the type
+  // is large.
   private val classBaseType = "%__scalanative_class_base.type"
   private lazy val definesClassBase =
     defns.exists(_.name == ClassReference.BaseName)
@@ -294,16 +294,15 @@ private[codegen] abstract class AbstractCodeGen(
     val classBaseOffset =
       if (attrs.isExtern) None else meta.classBase.offsetOf(name)
     str(
-      // Addressed directly in every compilation unit: decoding a class
-      // reference must not load the address from the global offset table
+      // Hidden: do not load the address from the global offset table
       if (attrs.isExtern && name == ClassReference.BaseName) "external hidden "
       else if (attrs.isExtern) "external "
       else if (section.exists(_.anonymous)) "private "
       else "hidden "
     )
     if (classBaseOffset.isDefined) {
-      // RTTI stored in the class base, see ClassBase: the name is an alias
-      // of its position there. Requires the base to be defined in this module.
+      // The RTTI is in the class base. The name is an alias of its position
+      // there. The class base must be in this module.
       lookup(ClassReference.BaseName)
       str("alias ")
       genType(ty)
@@ -323,8 +322,7 @@ private[codegen] abstract class AbstractCodeGen(
     str(if (isConst) "constant" else "global")
     str(" ")
     if (attrs.isExtern && name == ClassReference.BaseName) {
-      // Only its address is used: keep the layout of the class base out of
-      // the other compilation units
+      // Other compilation units use only the address
       str("i8")
     } else if (attrs.isExtern) {
       genType(ty)

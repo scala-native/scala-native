@@ -3,34 +3,29 @@ package codegen
 
 import scalanative.linker.Class
 
-/** How the first word of an object header names the class of the object.
+/** The encoding of the class in the first word of an object header.
  *
- *  On 64-bit targets the word is a 64-bit integer. Its bits from `Shift` up
- *  hold the class reference: the signed offset in bytes of the class RTTI from
- *  the symbol `BaseName`. The bits below `Shift` are zero and reserved. On
- *  32-bit targets the word is a pointer to the RTTI. Which one is used follows
- *  from the target, see `isUsed`: it is not a setting of the build.
+ *  On 64-bit targets the word is a 64-bit integer. The bits from `Shift` up
+ *  hold the class reference: the signed offset in bytes from the symbol
+ *  `BaseName` to the class RTTI. The bits below `Shift` are reserved and zero.
+ *  On 32-bit targets the word is a pointer to the RTTI.
  *
- *  The encoding is defined here: the build passes `Shift` to the C runtime as
- *  `CDefine`, see objectHeader.h, and the Scala runtime reads and writes
- *  headers through the functions lowered by `Lower`.
- *  ScalaNativeLLDBFormatter.py has its own copy.
+ *  The C runtime gets `Shift` as `CDefine`, see objectHeader.h.
+ *  ScalaNativeLLDBFormatter.py has a copy of the encoding.
  */
 private[scalanative] object ClassReference {
 
-  /** Position of the class reference in the header word */
+  /** First bit of the class reference in the header word */
   final val Shift = 32
 
-  /** Name of the preprocessor definition carrying `Shift` to objectHeader.h */
   final val CDefine = "SCALANATIVE_COMPACT_CLASS_REF_SHIFT"
 
-  /** Symbol class references are relative to, defined by `ClassBase` */
+  /** The symbol that class references are relative to, see `ClassBase` */
   val BaseName: nir.Global.Member = Extern("__scalanative_class_base")
   val Base: nir.Val.Global = nir.Val.Global(BaseName, nir.Type.Ptr)
 
-  /** Internal switch, for the development of the toolchain and benchmarks only:
-   *  the JVM running the build started with this system property set to `false`
-   *  keeps a pointer to the RTTI in object headers of 64-bit targets.
+  /** For internal use and benchmarks only. Set this system property to `false`
+   *  in the JVM that runs the build to use RTTI pointers on 64-bit targets.
    */
   private final val InternalSwitch =
     "scalanative.internal.compactClassReferences"
@@ -42,13 +37,13 @@ private[scalanative] object ClassReference {
         .flatMap(build.BooleanOption.tryParse(_).toOption)
         .getOrElse(true)
 
-  /** Options defining the encoding when compiling the C runtime */
+  /** Compile options for the C runtime */
   def compileOptions(config: build.NativeConfig): Seq[String] =
     if (isUsed(config)) Seq(s"-D$CDefine=$Shift")
     else Nil
 
-  /** A class reference reaches RTTI up to 2 GB away from the base. All RTTI is
-   *  emitted to one section, so it is within reach when its total size is.
+  /** A class reference can address RTTI up to 2 GB from the base. All RTTI is
+   *  in one section, thus the total size of the RTTI is a safe limit.
    */
   def checkRange(totalRttiSize: Long): Unit =
     if (totalRttiSize > MaxSpan)
@@ -58,8 +53,7 @@ private[scalanative] object ClassReference {
       )
   private final val MaxSpan = Int.MaxValue.toLong - 4096
 
-  /** Header word of an object whose class RTTI is `offset` bytes after the base
-   */
+  /** The header word for a class with RTTI at `offset` bytes from the base */
   def headerWord(offset: Long): Long = {
     require(
       offset == offset.toInt && (offset & 7) == 0,
@@ -69,23 +63,16 @@ private[scalanative] object ClassReference {
   }
 }
 
-/** The block of static data class references are relative to.
+/** The block of static data that class references are relative to.
  *
- *  A class reference stored in the header of a statically allocated object has
- *  to be a constant of the object file. No object format supported on x86-64
- *  and AArch64 ELF, or on x86-64 Mach-O, can relocate the difference of two
- *  symbols defined in other object files, so the classes of such objects are
- *  laid out here, in one variable, and are referred to by their offset in it: a
- *  plain integer. The RTTI of any other class is a variable of its own, only
- *  generated code and the runtime compute its reference, from the two
- *  addresses.
+ *  The header of a statically allocated object must be a constant of the object
+ *  file. Object files cannot hold the difference of two symbols from other
+ *  object files. Thus the RTTI of the classes of such objects is stored in this
+ *  block, and the class reference is the offset in the block.
  *
- *  The block starts with a zero word, so a zeroed header is not a class
- *  reference, followed by the RTTI of java.lang.Class (the class of every
- *  RTTI), of the character array and of java.lang.String (string literals), and
- *  then of constant modules. Only the offsets of the first three are used
- *  outside of the compilation unit of the block, and they depend only on the
- *  virtual tables of java.lang.Class and CharArray.
+ *  The block starts with a zero word, so that a zeroed header is not a class
+ *  reference. Then it holds the RTTI of java.lang.Class, CharArray and
+ *  java.lang.String, and then the RTTI of constant modules.
  */
 private[codegen] final class ClassBase(implicit meta: Metadata) {
   import meta.platform
@@ -123,11 +110,11 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
       .toMap
   }
 
-  /** Offset in the block of the RTTI named `name`, if it is stored there */
+  /** The offset of the RTTI in the block, if the block contains it */
   def offsetOf(rttiName: nir.Global): Option[Long] =
     offsets.get(rttiName)
 
-  /** Header word of a statically allocated instance of `cls` */
+  /** The header word of a statically allocated instance of `cls` */
   def headerWord(cls: Class): nir.Val =
     offsetOf(meta.rtti(cls).name) match {
       case Some(offset) => nir.Val.Long(ClassReference.headerWord(offset))
@@ -138,8 +125,8 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
         )
     }
 
-  /** Without a source position, as the RTTI stored here, see Generate: they
-   *  have to be emitted to the same compilation unit.
+  /** Has no source position, as the RTTI stored here, see Generate. This keeps
+   *  them in the same compilation unit.
    */
   def defn: nir.Defn.Var =
     meta.globalSections.define(

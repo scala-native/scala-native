@@ -498,7 +498,7 @@ private[scalanative] object Lower {
         case _ => onVal(value)
       }
 
-    /** Loads the RTTI of the class of a non-null object from its header. */
+    /** Loads the RTTI of the class of a non-null object. */
     def genLoadRtti(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
@@ -509,8 +509,7 @@ private[scalanative] object Lower {
         buf.let(nir.Op.Elem(nir.Type.Byte, ClassReference.Base, Seq(offset)), unwind)
       }
 
-    /** Loads the class reference of a non-null object: the signed offset of the RTTI of its class from the class base, see ClassReference.
-     */
+    /** Loads the class reference of a non-null object, see ClassReference. */
     private def genLoadClassRef(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
@@ -522,22 +521,21 @@ private[scalanative] object Lower {
       )
     }
 
-    /** Tests if the non-null object is an instance of exactly the class whose RTTI is `clsRtti`. */
+    /** Tests if the class of a non-null object is the class with the RTTI `clsRtti`. */
     def genIsExactClass(buf: nir.InstructionBuilder, obj: nir.Val, clsRtti: nir.Val.Global)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
     ): nir.Val =
       meta.classBase.offsetOf(clsRtti.name) match {
-        // The reference of a class stored in the base block is a constant
+        // The class is in the class base: its reference is a constant
         case Some(known) =>
           val reference = genLoadClassRef(buf, obj)
           buf.let(
             nir.Op.Comp(nir.Comp.Ieq, nir.Type.Long, reference, nir.Val.Long(known)),
             unwind
           )
-        // The reference of any other class is the difference of two addresses.
-        // Comparing it would compute one difference for each class tested,
-        // decoding the header takes a single addition for all of them.
+        // The reference of other classes is not a constant. It is cheaper to
+        // decode the header once than to compute a reference for each test.
         case None =>
           val typeptr = genLoadRtti(buf, obj)
           buf.let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, clsRtti), unwind)
@@ -1301,7 +1299,6 @@ private[scalanative] object Lower {
       )
 
       ptr match {
-        // Reads the class from an object header, see ClassReference
         case nir.Val.Global(nir.Global.Member(_, Lower.ObjectRttiName.sig), _) =>
           buf.let(n, nir.Op.Copy(genLoadRtti(buf, genVal(buf, args.head))), unwind)
 
@@ -2417,15 +2414,11 @@ private[scalanative] object Lower {
   def allocSig(clsType: nir.Type.RefKind): nir.Type.Function =
     allocSig.copy(ret = clsType)
 
-  /* runtime.ObjectHeader.rtti, the only way the Scala runtime reads the class
-   * of an object: calls are lowered to the load of the class reference. The
-   * C runtime defines the function for the calls that are not, see
-   * objectHeader.c.
-   */
+  // runtime.ObjectHeader.rtti. Lowered to a load from the object header.
   val ObjectRttiName: nir.Global.Member = Extern("scalanative_object_rtti")
 
-  /** Tests if the class of a non-null object is the one with the given RTTI, always lowered: `(object, rtti constant) => Boolean`
-   */
+  // `(object, rtti constant) => Boolean`, see genIsExactClass. Has no
+  // definition: always lowered.
   val ObjectHasRttiName: nir.Global.Member = Extern("scalanative_object_has_rtti")
   val ObjectHasRttiSig: nir.Type.Function =
     nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Ptr), nir.Type.Bool)

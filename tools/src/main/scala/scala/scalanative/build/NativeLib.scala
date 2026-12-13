@@ -110,7 +110,7 @@ private[scalanative] object NativeLib {
       val preprocessorFlags = analysis.preprocessorDefinitions.map {
         case Attr.Define(name) => s"-D$name"
       }
-      // The layout of the object header word shared with generated code
+      // The C runtime and generated code must use the same object header
       val classReference =
         codegen.ClassReference.compileOptions(config.compilerConfig)
       config.withCompilerConfig(

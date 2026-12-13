@@ -28,8 +28,8 @@ private[scalanative] class Metadata(
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
 
-  /** The first word of object headers holds a class reference instead of a
-   *  pointer to the RTTI, see ClassReference
+  /** Object headers hold a class reference, not an RTTI pointer, see
+   *  ClassReference
    */
   final val usesCompactClassRefs = ClassReference.isUsed(config)
   val headerWordType: nir.Type =
@@ -56,10 +56,9 @@ private[scalanative] class Metadata(
   initTraitMetadata()
   initClassMetadata()
 
-  /** Classes with statically allocated instances, see ClassBase */
   val classBase = new ClassBase
 
-  /** The first word of the header of a statically allocated instance */
+  /** The first header word of a statically allocated instance */
   private[codegen] def staticHeaderWord(cls: Class): nir.Val =
     if (usesCompactClassRefs) classBase.headerWord(cls)
     else rtti(cls).const

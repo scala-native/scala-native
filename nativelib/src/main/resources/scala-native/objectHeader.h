@@ -65,13 +65,12 @@ struct Rtti;
  * instance of java.lang.Class. Read and write it only with the Object_*
  * functions defined below.
  *
- * On 64-bit targets the class is named by a class reference: the signed
- * offset in bytes of the class RTTI from __scalanative_class_base, stored in
- * the bits SCALANATIVE_COMPACT_CLASS_REF_SHIFT and above of the first word.
- * The bits below are reserved and zero. The build defines the shift from
- * codegen.ClassReference.Shift, the single definition shared with generated
- * code. Without the definition, as on 32-bit targets, the first word is a
- * pointer to the class RTTI. */
+ * On 64-bit targets the first word holds a class reference: the signed
+ * offset in bytes from __scalanative_class_base to the class RTTI. It is in
+ * the bits SCALANATIVE_COMPACT_CLASS_REF_SHIFT and above. The bits below are
+ * reserved and zero. The build sets the shift, see codegen.ClassReference.
+ * If the shift is not defined, the first word is a pointer to the class
+ * RTTI. */
 #ifdef SCALANATIVE_COMPACT_CLASS_REF_SHIFT
 #define USES_COMPACT_CLASS_REF 1
 _Static_assert(sizeof(void *) == 8,
@@ -79,8 +78,8 @@ _Static_assert(sizeof(void *) == 8,
 #define OBJECT_HEADER_RESERVED_MASK                                            \
     ((((uint64_t)1) << SCALANATIVE_COMPACT_CLASS_REF_SHIFT) - 1)
 
-/* Defined by generated code, see codegen.ClassBase. Hidden: addressed
- * directly, without the global offset table. */
+/* Defined by generated code, see codegen.ClassBase. Hidden: do not load its
+ * address from the global offset table. */
 #ifdef _WIN32
 extern char __scalanative_class_base[];
 #else
@@ -172,9 +171,8 @@ typedef struct {
 } ReferenceObject;
 
 #ifdef USES_COMPACT_CLASS_REF
-/* Checks, in builds with GC_ASSERTIONS or without NDEBUG, that nothing wrote
- * the reserved bits of a header: the collectors decode the header of every
- * object they mark. */
+/* Checks that the reserved bits of a header are zero. Only in builds with
+ * GC_ASSERTIONS or without NDEBUG. */
 static inline void ObjectHeader_CheckReserved(uint64_t classRef) {
 #if defined(GC_ASSERTIONS) || !defined(NDEBUG)
     if ((classRef & OBJECT_HEADER_RESERVED_MASK) != 0) {
@@ -202,8 +200,7 @@ static inline Rtti *Object_Rtti(const Object *object) {
 #endif
 }
 
-/* Sets the class of a new object, reserved bits included; the rest of its
- * header has to be zeroed */
+/* Sets the class of a new object and clears the reserved bits */
 static inline void Object_SetRtti(Object *object, Rtti *rtti) {
 #ifdef USES_COMPACT_CLASS_REF
     ptrdiff_t offset = (const char *)rtti - __scalanative_class_base;
