@@ -226,7 +226,8 @@ class LocalNamesTest extends OptimizerSpec {
             checkHasLetEither[nir.Op.SizeOf, nir.Op.Copy]("sizeOf")
             checkHasLet[nir.Op.Copy]("alignmentOf")
             checkHasLetEither[nir.Op.Box, nir.Op.Call]("box") // optimized out
-            checkHasLetEither[nir.Op.Unbox, nir.Op.Call]("unbox")
+            if (beforeLowering) checkHasLet[nir.Op.Unbox]("unbox")
+            else checkHasVal("unbox")
             checkNotHasLet[nir.Op.Var]("var") // optimized out
             checkHasVal("var")
             checkNotHasLet[nir.Op.Varstore]("varStore")
