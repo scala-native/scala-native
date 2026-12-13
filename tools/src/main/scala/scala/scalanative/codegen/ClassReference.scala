@@ -8,8 +8,8 @@ import scalanative.linker.Class
  *  On 64-bit targets the word is a 64-bit integer. Its bits from `Shift` up
  *  hold the class reference: the signed offset in bytes of the class RTTI from
  *  the symbol `BaseName`. The bits below `Shift` are zero and reserved. On
- *  32-bit targets, or with `build.ObjectHeaderLayout.Legacy`, the word is a
- *  pointer to the RTTI.
+ *  32-bit targets the word is a pointer to the RTTI. Which one is used follows
+ *  from the target alone, see `isUsed`: it is not a setting of the build.
  *
  *  This is the only definition of the encoding: the build passes `Shift` to the
  *  C runtime as `CDefine`, see ObjectHeader.h, and the Scala runtime reads and
@@ -30,11 +30,19 @@ private[scalanative] object ClassReference {
   val BaseName: nir.Global.Member = Extern("__scalanative_class_base")
   val Base: nir.Val.Global = nir.Val.Global(BaseName, nir.Type.Ptr)
 
-  def isUsed(config: build.Config): Boolean =
-    config.objectHeaderLayout == build.ObjectHeaderLayout.CompactClassReference
+  /** Internal switch, for the development of the toolchain and benchmarks only:
+   *  the JVM running the build started with this system property set to `false`
+   *  keeps a pointer to the RTTI in object headers of 64-bit targets.
+   */
+  private final val InternalSwitch =
+    "scalanative.internal.compactClassReferences"
+
+  def isUsed(config: build.NativeConfig): Boolean =
+    !config.is32BitPlatform &&
+      !sys.props.get(InternalSwitch).exists(_.trim.equalsIgnoreCase("false"))
 
   /** Options defining the encoding when compiling the C runtime */
-  def compileOptions(config: build.Config): Seq[String] =
+  def compileOptions(config: build.NativeConfig): Seq[String] =
     if (isUsed(config)) Seq(s"-D$CDefine=$Shift")
     else Nil
 
@@ -42,18 +50,12 @@ private[scalanative] object ClassReference {
    *  emitted to one section, so it is within reach when its total size is.
    */
   def checkRange(totalRttiSize: Long): Unit =
-    if (totalRttiSize > MaxSpan) throw new OutOfRange(totalRttiSize)
-  private final val MaxSpan = Int.MaxValue.toLong - 4096
-
-  /** The program has more class metadata than class references can address: the
-   *  build starts over with class pointers, see build.Build.
-   */
-  final class OutOfRange(val totalRttiSize: Long)
-      extends Exception(
+    if (totalRttiSize > MaxSpan)
+      throw new build.BuildException(
         s"The metadata of the classes of the program takes $totalRttiSize " +
           s"bytes, a class reference in an object header can address $MaxSpan"
       )
-      with scala.util.control.NoStackTrace
+  private final val MaxSpan = Int.MaxValue.toLong - 4096
 
   /** Header word of an object whose class RTTI is `offset` bytes after the base
    */

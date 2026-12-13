@@ -136,18 +136,7 @@ object Build {
       // validate Config
       val validated = Validator.validate(initialConfig)
       validated.logger.debug(validated.toString())
-      buildValidated(validated).recoverWith {
-        // The object header layout is a part of the linked program, not only
-        // of the generated code: start over with class pointers
-        case ex: scala.scalanative.codegen.ClassReference.OutOfRange
-            if validated.objectHeaderLayout != ObjectHeaderLayout.Legacy =>
-          validated.logger.warn(
-            s"${ex.getMessage}. Building with class pointers in object headers."
-          )
-          buildValidated(
-            validated.withObjectHeaderLayout(ObjectHeaderLayout.Legacy)
-          )
-      }
+      buildValidated(validated)
     }
   }
 

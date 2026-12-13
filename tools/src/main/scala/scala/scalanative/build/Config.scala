@@ -110,13 +110,6 @@ sealed trait Config {
    */
   def withCompilerConfig(fn: NativeConfig => NativeConfig): Config
 
-  /** The layout of object headers. Not a setting: chosen by the toolchain, see
-   *  [[ObjectHeaderLayout]].
-   */
-  private[scalanative] def objectHeaderLayout: ObjectHeaderLayout
-
-  private[build] def withObjectHeaderLayout(value: ObjectHeaderLayout): Config
-
   // delegated methods
 
   /** The garbage collector to use. */
@@ -283,8 +276,7 @@ object Config {
       mainClass = None,
       classPath = Seq.empty,
       sourcesClassPath = Seq.empty,
-      compilerConfig = NativeConfig.empty,
-      preferredObjectHeaderLayout = ObjectHeaderLayout.CompactClassReference
+      compilerConfig = NativeConfig.empty
     )(Logger.default)
 
   private final case class Impl(
@@ -294,8 +286,7 @@ object Config {
       mainClass: Option[String],
       classPath: Seq[Path],
       sourcesClassPath: Seq[Path],
-      compilerConfig: NativeConfig,
-      preferredObjectHeaderLayout: ObjectHeaderLayout
+      compilerConfig: NativeConfig
   )(implicit
       val logger: Logger // Exclude logger from hashCode calculation https://stackoverflow.com/questions/10373715/scala-ignore-case-class-field-for-equals-hascode
   ) extends Config {
@@ -326,14 +317,6 @@ object Config {
 
     override def withLogger(value: Logger): Config =
       copy()(value)
-
-    override private[scalanative] def objectHeaderLayout: ObjectHeaderLayout =
-      if (compilerConfig.is32BitPlatform) ObjectHeaderLayout.Legacy
-      else preferredObjectHeaderLayout
-
-    override private[build] def withObjectHeaderLayout(
-        value: ObjectHeaderLayout
-    ): Config = copy(preferredObjectHeaderLayout = value)
 
     override lazy val workDir: Path =
       baseDir.resolve(s"native$nameSuffix")

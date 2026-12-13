@@ -121,10 +121,7 @@ private[scalanative] object LLVM {
       val framePointers =
         if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
         else Nil
-      // Layout of the object header word shared with generated code
-      val classReference =
-        codegen.ClassReference.compileOptions(config)
-      multithreadingEnabled ++ usingCppExceptions ++ classReference ++
+      multithreadingEnabled ++ usingCppExceptions ++
         allowTargetOverrrides ++ framePointers
     }
     val debugFlags =

@@ -22,7 +22,7 @@ private[scalanative] class Metadata(
    *  IncrementalCodeGenContext.
    */
   def emissionFacts: Seq[Any] =
-    Seq(keepFramePointers, buildConfig.objectHeaderLayout.name)
+    Seq(keepFramePointers, usesCompactClassRefs)
 
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
@@ -31,7 +31,7 @@ private[scalanative] class Metadata(
   /** The first word of object headers holds a class reference instead of a
    *  pointer to the RTTI, see ClassReference
    */
-  final val usesCompactClassRefs = ClassReference.isUsed(buildConfig)
+  final val usesCompactClassRefs = ClassReference.isUsed(config)
   val headerWordType: nir.Type =
     if (usesCompactClassRefs) nir.Type.Long else nir.Type.Ptr
 

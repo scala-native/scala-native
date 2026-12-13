@@ -51,7 +51,19 @@ private[scalanative] object NativeLib {
     val nativeCodePath = destPath.resolve(nativeCodeDir)
     val descriptor = loadDescriptor(nativeCodePath)
     val projConfig =
-      configureNativeLibrary(config, analysis, nativeCodePath, descriptor)
+      configureNativeLibrary(
+        // The layout of the object header word shared with generated code. A
+        // part of the config, so that the library is compiled again when it
+        // changes
+        config.withCompilerConfig(
+          _.withCompileOptions(
+            _ ++ codegen.ClassReference.compileOptions(config.compilerConfig)
+          )
+        ),
+        analysis,
+        nativeCodePath,
+        descriptor
+      )
     val perFileOptions = descriptor.toSeq.flatMap(_.perFileOptions)
     /* `projConfig` extends the user's config with flags derived from the
      * linked program (e.g. `@define`s) and the environment, so it is
