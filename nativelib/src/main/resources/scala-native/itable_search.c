@@ -1,4 +1,4 @@
-#include "gc/immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 #include <stdint.h>
 
 /* Continues an itable lookup for `trait` after slot `pos`, which holds

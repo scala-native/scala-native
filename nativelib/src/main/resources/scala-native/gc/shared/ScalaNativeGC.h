@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "shared/GCTypes.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN

@@ -40,7 +40,7 @@ INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
     } else {
         alloc = (Object *)Allocator_Alloc(&heap, size);
     }
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 
@@ -48,7 +48,7 @@ INLINE void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)LargeAllocator_Alloc(&heap, size);
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 

@@ -4,7 +4,7 @@
 #include "immix_commix/datastructures/Bytemap.h"
 #include "shared/GCTypes.h"
 #include "Constants.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
 #include "BlockAllocator.h"
 #include "Heap.h"
 
