@@ -267,7 +267,7 @@ object Build {
       config,
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
       Discover.compactUnwindOptOut,
-      codegen.ClassReference.isUsed(config.compilerConfig),
+      scalanative.codegen.ClassReference.isUsed(config.compilerConfig),
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()
