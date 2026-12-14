@@ -108,6 +108,7 @@ static bool Allocator_useRecycledBlock(Allocator *allocator, BlockMeta *block,
         allocator->blockStart = blockStart;
         Allocator_setCursor(allocator, cursor);
         allocator->limit = limit;
+        Allocator_zeroRun(cursor, limit);
         return true;
     }
     bool found = Allocator_takeMediumHole(allocator, block, blockStart, size);
@@ -272,6 +273,7 @@ bool Allocator_getNextLine(Allocator *allocator) {
     BlockMeta_SetFirstFreeLine(block, lineMeta->next);
     allocator->limit = line + (size * WORDS_IN_LINE);
     assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+    Allocator_zeroRun(line, allocator->limit);
 
     return true;
 }
@@ -318,6 +320,7 @@ bool Allocator_newBlock(Allocator *allocator) {
         Allocator_setCursor(allocator, line);
         allocator->limit = line + (size * WORDS_IN_LINE);
         assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+        Allocator_zeroRun(line, allocator->limit);
     } else {
         block = BlockAllocator_GetFreeBlock(allocator->blockAllocator);
         GC_LOG_DEBUG("Allocator_newBlock %p %" PRIu32 " for %p", block,
@@ -330,6 +333,7 @@ bool Allocator_newBlock(Allocator *allocator) {
 
         Allocator_setCursor(allocator, blockStart);
         allocator->limit = Block_GetBlockEnd(blockStart);
+        Allocator_zeroRun(blockStart, allocator->limit);
         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
     }
 
@@ -400,6 +404,8 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
 #ifdef GC_ASSERTIONS
             ObjectMeta_AssertIsValidAllocation(objectMeta, size);
 #endif
+            // Small objects come from a run that is already zero (see
+            // Allocator_zeroRun), medium ones may come from an overflow run
             memset(object, 0, size);
             ObjectMeta_SetAllocated(objectMeta);
             return object;
@@ -471,7 +477,7 @@ INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
 #ifdef GC_ASSERTIONS
     ObjectMeta_AssertIsValidAllocation(objectMeta, size);
 #endif
-    memset(start, 0, size);
+    // Already zero, see Allocator_zeroRun
     ObjectMeta_SetAllocated(objectMeta);
 
     // prefetch starting from 36 words away from the object start
