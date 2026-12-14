@@ -119,11 +119,12 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[R]()
 
-    val jvmCharacteristics = Spliterator.ORDERED
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
     val spl = new Spliterators.AbstractSpliterator[R](
       Long.MaxValue,
-      jvmCharacteristics
+      downstreamCharacteristics
     ) {
       def tryAdvance(action: Consumer[_ >: R]): Boolean = {
         var advanced = false
@@ -162,12 +163,13 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[Double]()
 
-    val jvmCharacteristics = Spliterator.ORDERED
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
     val spl =
       new Spliterators.AbstractDoubleSpliterator(
         Long.MaxValue,
-        jvmCharacteristics
+        downstreamCharacteristics
       ) {
         val dc: DoubleConsumer = doubleValue => buffer.add(doubleValue)
 
@@ -212,12 +214,13 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[Int]()
 
-    val jvmCharacteristics = Spliterator.ORDERED
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
     val spl =
       new Spliterators.AbstractIntSpliterator(
         Long.MaxValue,
-        jvmCharacteristics
+        downstreamCharacteristics
       ) {
         val dc: IntConsumer = intValue => buffer.add(intValue)
 
@@ -262,12 +265,13 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[Long]()
 
-    val jvmCharacteristics = Spliterator.ORDERED
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
     val spl =
       new Spliterators.AbstractLongSpliterator(
         Long.MaxValue,
-        jvmCharacteristics
+        downstreamCharacteristics
       ) {
         val dc: LongConsumer = longValue => buffer.add(longValue)
 

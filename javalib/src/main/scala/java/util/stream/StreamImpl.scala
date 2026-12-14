@@ -508,9 +508,13 @@ private[stream] class StreamImpl[T](
   ): Stream[R] = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractSpliterator[R](
       _spliter.estimateSize(),
-      Spliterator.ORDERED
+      downstreamCharacteristics
     ) {
       def tryAdvance(action: Consumer[_ >: R]): Boolean =
         _spliter.tryAdvance((e) => action.accept(mapper(e)))
@@ -531,9 +535,13 @@ private[stream] class StreamImpl[T](
   def mapToDouble(mapper: ToDoubleFunction[_ >: T]): DoubleStream = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractDoubleSpliterator(
       _spliter.estimateSize(),
-      Spliterator.ORDERED
+      downstreamCharacteristics
     ) {
       def tryAdvance(action: DoubleConsumer): Boolean =
         _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsDouble(e)))
@@ -552,9 +560,13 @@ private[stream] class StreamImpl[T](
   def mapToInt(mapper: ToIntFunction[_ >: T]): IntStream = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractIntSpliterator(
       _spliter.estimateSize(),
-      Spliterator.ORDERED
+      downstreamCharacteristics
     ) {
       def tryAdvance(action: IntConsumer): Boolean =
         _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsInt(e)))
@@ -573,9 +585,13 @@ private[stream] class StreamImpl[T](
   def mapToLong(mapper: ToLongFunction[_ >: T]): LongStream = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractLongSpliterator(
       _spliter.estimateSize(),
-      Spliterator.ORDERED
+      downstreamCharacteristics
     ) {
       def tryAdvance(action: LongConsumer): Boolean =
         _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsLong(e)))
@@ -1023,9 +1039,14 @@ object StreamImpl {
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() &
+          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
       new ju.Spliterator[R] {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = Spliterator.ORDERED // aligned with JVM
+        def characteristics(): Int = downstreamCharacteristics
+
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator[R] = null.asInstanceOf[Spliterator[R]]
 
@@ -1096,9 +1117,13 @@ object StreamImpl {
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() &
+          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
       new ju.Spliterator.OfDouble {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = Spliterator.ORDERED // aligned with JVM
+        def characteristics(): Int = downstreamCharacteristics
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator.OfDouble =
           null.asInstanceOf[Spliterator.OfDouble]
@@ -1170,9 +1195,13 @@ object StreamImpl {
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() &
+          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
       new ju.Spliterator.OfInt {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = Spliterator.ORDERED // aligned with JVM
+        def characteristics(): Int = downstreamCharacteristics
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator.OfInt =
           null.asInstanceOf[Spliterator.OfInt]
@@ -1244,9 +1273,13 @@ object StreamImpl {
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() &
+          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
       new ju.Spliterator.OfLong {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = Spliterator.ORDERED // aligned with JVM
+        def characteristics(): Int = downstreamCharacteristics
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator.OfLong =
           null.asInstanceOf[Spliterator.OfLong]
