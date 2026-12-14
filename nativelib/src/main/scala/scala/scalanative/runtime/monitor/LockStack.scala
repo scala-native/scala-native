@@ -24,12 +24,15 @@ final class LockStack {
   /** The thread this stack belongs to, set when it is first resolved. */
   private[monitor] var thread: Thread = _
 
-  private val slots = new scala.Array[Object](Capacity)
+  /** Number of slots; grows when the thread holds more objects at once. */
+  private[monitor] var capacity: Int = InitialCapacity
+
+  private var slots = new scala.Array[Object](InitialCapacity)
 
   /** Entries of the object in the same slot beyond the first, 0 for unused
    *  slots.
    */
-  private val recursions = new scala.Array[Int](Capacity)
+  private var recursions = new scala.Array[Int](InitialCapacity)
 
   /** Monitors this thread used recently, indexed by a hash of their object. A
    *  hit has to be confirmed with `ObjectMonitor.isFor`.
@@ -54,7 +57,7 @@ final class LockStack {
   ): Unit =
     storeInt(recursionPtr(index), count)
 
-  /** `index` must be `top` and below `Capacity`. */
+  /** `index` must be `top` and below `capacity`. */
   @alwaysinline private[monitor] def pushAt(index: Int, obj: Object): Unit = {
     storeObject(slotPtr(index), obj)
     top = index + 1
@@ -66,7 +69,30 @@ final class LockStack {
     top = index
   }
 
-  @alwaysinline private[monitor] def isFull: Boolean = top >= Capacity
+  @alwaysinline private[monitor] def isFull: Boolean = top >= capacity
+
+  /** Doubles the capacity. Allocates, and the allocation may run code that
+   *  locks through this stack, even grows it: the entries are copied only
+   *  afterwards.
+   */
+  @nospecialize private[monitor] def grow(): Unit = {
+    val size = capacity
+    val newSlots = new scala.Array[Object](size << 1)
+    val newRecursions = new scala.Array[Int](size << 1)
+    if (capacity == size) {
+      val newSlotsPtr = newSlots.asInstanceOf[ObjectArray]
+      val newRecursionsPtr = newRecursions.asInstanceOf[IntArray]
+      var i = 0
+      while (i < top) {
+        storeObject(newSlotsPtr.atRawUnsafe(i), slot(i))
+        storeInt(newRecursionsPtr.atRawUnsafe(i), recursion(i))
+        i += 1
+      }
+      slots = newSlots
+      recursions = newRecursions
+      capacity = size << 1
+    }
+  }
 
   @nospecialize private[monitor] def contains(obj: Object): Boolean =
     indexOf(obj) >= 0
@@ -123,8 +149,8 @@ final class LockStack {
 
 private[runtime] object LockStack {
 
-  /** Holding more objects at once inflates the lock being entered. */
-  @alwaysinline def Capacity = 16
+  /** Enough for the nesting of most programs, see `LockStack.grow`. */
+  @alwaysinline def InitialCapacity = 8
 
   /** The identity hash code of an object, the key of its monitor. */
   @alwaysinline def hashOf(obj: Object): Int = {

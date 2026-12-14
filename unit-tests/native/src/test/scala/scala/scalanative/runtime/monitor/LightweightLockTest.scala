@@ -50,7 +50,10 @@ class LightweightLockTest {
         if (depth == 0) state(lock) else recurse(depth - 1)
       }
     // Recursion is counted, it takes no room in the lock stack
-    assertEquals(LockWord.Tag.Lightweight, recurse(4 * LockStack.Capacity))
+    assertEquals(
+      LockWord.Tag.Lightweight,
+      recurse(4 * LockStack.InitialCapacity)
+    )
     assertEquals(LockWord.Tag.Unlocked, state(lock))
     assertFalse(Thread.holdsLock(lock))
     assertLockableByAnotherThread(Seq(lock))
@@ -98,7 +101,7 @@ class LightweightLockTest {
 
     val before = MonitorTable.size
     var i = 0
-    while (i < 4 * LockStack.Capacity) {
+    while (i < 4 * LockStack.InitialCapacity) {
       receiver().synchronized(())
       (new Object).synchronized(())
       i += 1
@@ -108,8 +111,9 @@ class LightweightLockTest {
     assertEquals(before, MonitorTable.size)
   }
 
-  @Test def nestingDeeperThanTheLockStack(): Unit = {
-    val locks = Seq.fill(3 * LockStack.Capacity)(new Object)
+  // The lock stack grows, holding many locks at once inflates none of them
+  @Test def nestingDeeperThanTheInitialLockStack(): Unit = {
+    val locks = Seq.fill(3 * LockStack.InitialCapacity)(new Object)
     def nest(remaining: List[Object]): Unit = remaining match {
       case Nil =>
         locks.foreach { lock =>
@@ -117,7 +121,7 @@ class LightweightLockTest {
           assertOnlyState(lock)
         }
         assertEquals(LockWord.Tag.Lightweight, state(locks.head))
-        assertEquals(LockWord.Tag.Inflated, state(locks.last))
+        assertEquals(LockWord.Tag.Lightweight, state(locks.last))
       case lock :: rest => lock.synchronized(nest(rest))
     }
     nest(locks.toList)

@@ -46,7 +46,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
         lockStack.setRecursion(top - 1, lockStack.recursion(top - 1) + 1)
       // A failed CAS costs several times more than a successful one, and
       // it always fails for a monitor: read the state first
-      else if (top < LockStack.Capacity && stateHint == Tag.Unlocked &&
+      else if (top < lockStack.capacity && stateHint == Tag.Unlocked &&
           casState(Tag.Unlocked, Tag.Lightweight))
         lockStack.pushAt(top, obj)
       else enterSlowPath(obj, lockStack)
@@ -165,8 +165,10 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
         monitorOf(obj, lockStack).enter(thread)
         done = true
       } else if (word.isUnlocked) {
-        if (lockStack != null && !lockStack.isFull) {
-          if (casState(Tag.Unlocked, Tag.Lightweight)) {
+        if (lockStack != null) {
+          // Before the lock is taken: growing allocates
+          if (lockStack.isFull) lockStack.grow()
+          else if (casState(Tag.Unlocked, Tag.Lightweight)) {
             lockStack.pushAt(lockStack.top, obj)
             done = true
           }
