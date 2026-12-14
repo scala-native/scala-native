@@ -176,7 +176,7 @@ BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
         BlockMeta_SetSuperblockSize(superblock, size);
         BlockMeta *limit = superblock + size;
         for (BlockMeta *current = superblock + 1; current < limit; current++) {
-            BlockMeta_SetFlag(current, block_superblock_middle);
+            BlockMeta_SetSuperblockMiddle(current, superblock);
         }
         atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, size,
                                   memory_order_relaxed);
