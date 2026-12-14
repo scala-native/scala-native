@@ -64,13 +64,14 @@ class PhantomReferenceTestOnJDK9 {
       sys.env.contains("CI") && Platform.isWindows
     )
     val queue = new ReferenceQueue[AnyRef]()
-    val refs = allocPhantomRefs(queue, 3)
+    // Conservative stack scanning can retain some of the referents
+    val refs = allocPhantomRefs(queue, 16)
     clobberStack()
 
-    val enqueued = collectUntilEnqueued(queue, refs.size)
-    assertEquals("enqueued references", refs.toSet, enqueued.toSet)
-    refs.foreach { ref => assertNull("get() after enqueue", ref.get()) }
-    assertNull("nothing else enqueued", queue.poll())
+    val enqueued = collectUntilEnqueued(queue, refs.size / 2)
+    assertEquals("enqueued once", enqueued.size, enqueued.toSet.size)
+    assertTrue("enqueued references", enqueued.forall(e => refs.contains(e)))
+    enqueued.foreach { ref => assertNull("get() after enqueue", ref.get()) }
   }
 
   @Test def notEnqueuedWhileReferentIsReachable(): Unit = {
@@ -106,6 +107,24 @@ object PhantomReferenceTestOnJDK9 {
     System.gc()
   }
 
+  /** Collects until `count` references were enqueued on `queue` or the timeout
+   *  elapsed.
+   */
+  def collectEnqueued(
+      queue: ReferenceQueue[AnyRef],
+      count: Int,
+      timeoutSeconds: Int
+  ): List[Reference[_ <: AnyRef]] = {
+    val deadline = System.nanoTime() + timeoutSeconds * 1000000000L
+    var enqueued = List.empty[Reference[_ <: AnyRef]]
+    while (enqueued.size < count && System.nanoTime() - deadline < 0) {
+      collect()
+      val ref = queue.remove(200)
+      if (ref != null) enqueued ::= ref
+    }
+    enqueued
+  }
+
   /** Collects until `count` references were enqueued on `queue`, fails after a
    *  minute.
    */
@@ -113,15 +132,9 @@ object PhantomReferenceTestOnJDK9 {
       queue: ReferenceQueue[AnyRef],
       count: Int
   ): List[Reference[_ <: AnyRef]] = {
-    val deadline = System.currentTimeMillis() + 60 * 1000L
-    var enqueued = List.empty[Reference[_ <: AnyRef]]
-    while (enqueued.size < count) {
-      if (System.currentTimeMillis() >= deadline)
-        fail(s"only ${enqueued.size} of $count references enqueued")
-      collect()
-      val ref = queue.remove(200)
-      if (ref != null) enqueued ::= ref
-    }
+    val enqueued = collectEnqueued(queue, count, timeoutSeconds = 60)
+    if (enqueued.size < count)
+      fail(s"only ${enqueued.size} of $count references enqueued")
     enqueued
   }
 }
