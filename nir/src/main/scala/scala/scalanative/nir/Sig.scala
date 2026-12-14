@@ -24,16 +24,7 @@ final class Sig(val mangle: String) {
     mangle.##
   override final def toString: String =
     mangle
-  // Parsed once. Not synchronized: parsing twice gives equal results
-  private var _unmangled: Sig.Unmangled = _
-  final def unmangled: Sig.Unmangled = {
-    var result = _unmangled
-    if (result == null) {
-      result = Unmangle.unmangleSig(mangle)
-      _unmangled = result
-    }
-    result
-  }
+  final lazy val unmangled: Sig.Unmangled = Unmangle.unmangleSig(mangle)
 
   final def isField: Boolean = mangle(0) == 'F'
   final def isCtor: Boolean = mangle(0) == 'R'
