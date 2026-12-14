@@ -1,6 +1,7 @@
 package scala.scalanative.runtime
 
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{
   CountDownLatch, LinkedBlockingQueue, ThreadPoolExecutor, TimeUnit
 }
@@ -78,6 +79,37 @@ class VirtualThreadBlockingExternTest {
     assertFalse("virtual thread did not terminate", vt.isAlive())
     assertEquals("select", 1, afterSelect)
     assertEquals("open", 2, afterOpen)
+  }
+
+  /** With the default scheduler: the unparker goes straight from `unpark` into
+   *  a blocking call, without unmounting.
+   */
+  @Test def unparkedRunsWhileUnparkerBlocksInSelect(): Unit = if (!isWindows) {
+    val blockMillis = 3000
+    val parked = new CountDownLatch(1)
+    val ran = new CountDownLatch(1)
+    val waiter = Thread.ofVirtual().start { () =>
+      parked.countDown()
+      LockSupport.park()
+      ran.countDown()
+    }
+    assertTrue(parked.await(10, TimeUnit.SECONDS))
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (waiter.getState() != Thread.State.WAITING &&
+        System.nanoTime() < deadline) Thread.sleep(1)
+    assertEquals(Thread.State.WAITING, waiter.getState())
+
+    val unparker = Thread.ofVirtual().start { () =>
+      LockSupport.unpark(waiter)
+      sleepInSelect(blockMillis)
+    }
+    assertTrue(
+      "the unparked virtual thread waited for its unparker blocked in select",
+      ran.await(blockMillis / 3, TimeUnit.MILLISECONDS)
+    )
+    assertTrue("unparker left select early", unparker.isAlive())
+    unparker.join(10000)
+    assertFalse("unparker did not terminate", unparker.isAlive())
   }
 
   @Test def blockingSelectLetsOtherVirtualThreadsRun(): Unit = if (!isWindows) {

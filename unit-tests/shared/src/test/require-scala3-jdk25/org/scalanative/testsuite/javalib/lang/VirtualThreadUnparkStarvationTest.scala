@@ -1,0 +1,133 @@
+package org.scalanative.testsuite.javalib.lang
+
+import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
+
+import org.junit.Assert._
+import org.junit.Assume._
+import org.junit._
+
+import scala.scalanative.junit.utils.AssumesHelper
+
+/** A virtual thread unparked by another virtual thread must run even if the
+ *  unparker keeps its carrier: the unparker here never parks, yields or blocks
+ *  before it sees the unparked thread run.
+ */
+object VirtualThreadUnparkStarvationTest {
+  @BeforeClass def checkRuntime(): Unit =
+    AssumesHelper.assumeSupportsVirtualThreads()
+}
+
+class VirtualThreadUnparkStarvationTest {
+  private val TimeoutSeconds = 30L
+
+  private def assumeCarriers(n: Int): Unit =
+    assumeTrue(
+      s"needs $n carriers",
+      Runtime.getRuntime().availableProcessors() >= n
+    )
+
+  private def awaitState(thread: Thread, state: Thread.State): Unit = {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TimeoutSeconds)
+    while (thread.getState() != state && System.nanoTime() < deadline)
+      Thread.sleep(1)
+    assertEquals(state, thread.getState())
+  }
+
+  /** Spins on the carrier until `done`, or gives up at the deadline. */
+  private def spinUntil(done: () => Boolean): Boolean = {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TimeoutSeconds)
+    var ok = done()
+    while (!ok && System.nanoTime() < deadline) {
+      Thread.onSpinWait()
+      ok = done()
+    }
+    ok
+  }
+
+  @Test def unparkedRunsWhileUnparkerSpins(): Unit = {
+    assumeCarriers(2)
+    val rounds = 20
+    val woken = new AtomicInteger()
+    val failed = new AtomicInteger(-1)
+    val waiter = Thread.ofVirtual().start { () =>
+      var i = 0
+      while (i < rounds) {
+        while (woken.get() != 2 * i + 1) LockSupport.park()
+        woken.incrementAndGet()
+        i += 1
+      }
+    }
+    val unparker = Thread.ofVirtual().start { () =>
+      var i = 0
+      while (i < rounds && failed.get() < 0) {
+        awaitParked(waiter)
+        woken.incrementAndGet()
+        LockSupport.unpark(waiter)
+        if (!spinUntil(() => woken.get() == 2 * i + 2)) failed.set(i)
+        i += 1
+      }
+    }
+    unparker.join(4000 * TimeoutSeconds)
+    assertFalse("unparker did not finish", unparker.isAlive())
+    assertEquals(
+      "round in which the unparked thread did not run",
+      -1,
+      failed.get()
+    )
+    waiter.join(1000 * TimeoutSeconds)
+    assertFalse("waiter did not finish", waiter.isAlive())
+  }
+
+  /** Spins as well: the unparker must not give up its carrier here. Goes on for
+   *  a while after the thread parked, to let its carrier go idle.
+   */
+  private def awaitParked(thread: Thread): Unit = {
+    spinUntil(() => thread.getState() == Thread.State.WAITING)
+    val idleAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5)
+    while (System.nanoTime() < idleAt) Thread.onSpinWait()
+  }
+
+  @Test def fanOutRunsInParallelWhileUnparkerSpins(): Unit = {
+    assumeCarriers(4)
+    val count = 16
+    val started = new CountDownLatch(count)
+    val running = new AtomicInteger()
+    val overlapped = new AtomicInteger()
+    val finished = new AtomicInteger()
+    val waiters = Array.fill(count) {
+      Thread.ofVirtual().unstarted { () =>
+        started.countDown()
+        LockSupport.park()
+        running.incrementAndGet()
+        // Stay on the carrier until a second unparked thread runs alongside.
+        if (spinUntil(() => running.get() >= 2 || overlapped.get() > 0))
+          overlapped.incrementAndGet()
+        finished.incrementAndGet()
+      }
+    }
+    waiters.foreach(_.start())
+    assertTrue(started.await(TimeoutSeconds, TimeUnit.SECONDS))
+    waiters.foreach(awaitState(_, Thread.State.WAITING))
+
+    val allRan = new AtomicInteger()
+    val unparker = Thread.ofVirtual().start { () =>
+      awaitParked(waiters(count - 1))
+      waiters.foreach(LockSupport.unpark(_))
+      if (spinUntil(() => finished.get() == count)) allRan.set(1)
+    }
+    unparker.join(4000 * TimeoutSeconds)
+    assertFalse("unparker did not finish", unparker.isAlive())
+    assertEquals(
+      "all unparked threads ran while the unparker spun",
+      1,
+      allRan.get()
+    )
+    assertEquals(
+      "unparked threads that ran alongside another one",
+      count,
+      overlapped.get()
+    )
+  }
+}

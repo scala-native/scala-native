@@ -70,6 +70,34 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
   override def lazyExecute(task: Runnable): Unit =
     pool.lazySubmit(ForkJoinTask.adapt(task))
 
+  /** Submits `task` from the virtual thread mounted on `carrier`, without waking another carrier when it is the only
+   *  task in the carrier's queue: the carrier runs it as soon as the virtual thread unmounts, which is what a thread
+   *  that unparks another one usually does next.
+   *
+   *  The carrier then owes the pool the wake-up it skipped, and the task must not wait for a virtual thread that keeps
+   *  its carrier. The debt is paid by whichever comes first:
+   *    - the next submit from the same mounted thread that finds the queue non-empty (a fan-out), after which the
+   *      pool's own signal propagation spreads the rest;
+   *    - the mounted thread parking or yielding without unmounting, see `VirtualThreadCarrier.signalDeferredWork`;
+   *    - the compensation monitor, once the debt is older than one of its ticks. This covers a thread that keeps
+   *      computing or sits in native code. Blocking calls are left to the monitor too, as their compensation is: most
+   *      return at once, and a wake-up for each would undo the saving.
+   *
+   *  A wake-up for a task that was already taken is harmless: the woken carrier finds nothing and parks again.
+   */
+  def executeDeferringSignal(carrier: VirtualThreadCarrier, task: Runnable): Unit =
+    if (carrier.getQueuedTaskCount() == 0) {
+      lazyExecute(task)
+      carrier.deferSignal()
+    } else {
+      carrier.signalDeferredWork()
+      execute(task)
+    }
+
+  /** Whether `carrier` belongs to this scheduler, so that [[executeDeferringSignal]] can be used on it. */
+  def defersSignals(carrier: Thread): scala.Boolean =
+    carrier.isInstanceOf[VirtualThreadCarrier] && carrier.asInstanceOf[VirtualThreadCarrier].getPool().eq(pool)
+
   override def schedule(
       task: Runnable,
       delay: scala.Long,
@@ -128,6 +156,39 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
   private val state = new AtomicLong(NotBlocking)
   private var compensationValue: scala.Long = 0L
   private[lang] var compensateImmediately = false
+
+  /** `NoDeferredSignal`, or the monitor tick at which the mounted virtual thread left a task in the local queue without
+   *  signalling the pool, see `DefaultVirtualThreadScheduler.executeDeferringSignal`. Written by this carrier, after
+   *  the push, and reset by whoever signals.
+   */
+  private val deferredSignal = new AtomicInteger(NoDeferredSignal)
+
+  private[lang] def deferSignal(): Unit = {
+    deferredSignal.set(deferredAt(CompensationMonitor.tick))
+    // After the store, as in beginBlocking: either the monitor is awake or its last scan sees the debt.
+    CompensationMonitor.wakeup()
+  }
+
+  /** Wakes a carrier for a task submitted with `deferSignal`, if that is still owed. Called on this carrier. */
+  private[lang] def signalDeferredWork(): Unit =
+    if (deferredSignal.get() != NoDeferredSignal) {
+      deferredSignal.set(NoDeferredSignal)
+      getPool().signalWork()
+    }
+
+  /** Monitor side of `signalDeferredWork`, for a debt that began at or before `tick`; returns whether one is pending.
+   *  The debt is read before the queue, so the push that preceded it is visible here.
+   */
+  private[lang] def signalIfDeferredSince(tick: Int): scala.Boolean = {
+    val current = deferredSignal.get()
+    if (current == NoDeferredSignal) false
+    else if (getQueuedTaskCount() == 0) false // taken by this carrier or stolen; the stale debt is left to the carrier
+    else {
+      if (deferredTick(current) - tick <= 0 && deferredSignal.compareAndSet(current, NoDeferredSignal))
+        getPool().signalWork()
+      true
+    }
+  }
 
   override protected def onStart(): Unit = {
     super.onStart()
@@ -188,11 +249,17 @@ object VirtualThreadCarrier {
   private final val Compensating = 2L
   private final val Compensated = 3L
 
+  private final val NoDeferredSignal = 0
+  private def deferredAt(tick: Int): Int = (tick << 1) | 1
+  private def deferredTick(deferred: Int): Int = deferred >> 1
+
   private def blocking(tick: Int): scala.Long = (tick.toLong << 2) | 1L
   private def isBlocking(state: scala.Long): scala.Boolean = (state & 3L) == 1L
   private def blockedAt(state: scala.Long): Int = (state >> 2).toInt
 
-  /** Compensates carriers blocked for at least one full tick. */
+  /** Compensates carriers blocked for at least one full tick, and signals the pool for tasks that waited as long for a
+   *  deferred signal.
+   */
   private object CompensationMonitor {
     private final val TickNanos = 1000000L
     private final val IdleTicks = 100
@@ -231,7 +298,9 @@ object VirtualThreadCarrier {
       var blocked = false
       var i = 0
       while (i < snapshot.length) {
-        if (snapshot(i).compensateIfBlockedSince(previous - lag)) blocked = true
+        val carrier = snapshot(i)
+        if (carrier.compensateIfBlockedSince(previous - lag)) blocked = true
+        if (carrier.signalIfDeferredSince(previous - lag)) blocked = true
         i += 1
       }
       blocked
