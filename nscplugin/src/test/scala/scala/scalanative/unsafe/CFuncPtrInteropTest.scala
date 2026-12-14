@@ -3,24 +3,15 @@ package scala.scalanative.unsafe
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.linker.compileAndLoad
+import scala.scalanative.linker._
 import scala.scalanative.nir._
 
 class CFuncPtrInteropTest {
-  private val layoutIntrinsics = Set("sizeOf", "alignmentOf")
-
   private def unresolvedIntrinsics(defns: Seq[Defn]): Seq[String] =
-    defns.collect {
-      case defn: Defn.Define if defn.insts.exists {
-            case Inst.Let(_, Op.Method(_, sig), _) =>
-              sig.unmangled match {
-                case Sig.Method(name, _, _) => layoutIntrinsics.contains(name)
-                case _                      => false
-              }
-            case _ => false
-          } =>
-        defn.show
-    }
+    unresolvedLayoutIntrinsics(insts(defns))
+
+  private def insts(defns: Seq[Defn]): Seq[Inst] =
+    defns.collect { case defn: Defn.Define => defn.insts }.flatten
 
   @Test def resolvesIntrinsicsInCallArguments(): Unit = compileAndLoad(
     "Test.scala" ->
@@ -53,12 +44,9 @@ class CFuncPtrInteropTest {
         |""".stripMargin
   ) { defns =>
     assertEquals(Nil, unresolvedIntrinsics(defns))
-    val stackallocs = defns.collect {
-      case defn: Defn.Define =>
-        defn.insts.collect {
-          case Inst.Let(_, Op.Stackalloc(ty, _), _) => ty
-        }
-    }.flatten
+    val stackallocs = insts(defns).collect {
+      case Inst.Let(_, Op.Stackalloc(ty, _), _) => ty
+    }
     assertEquals(Seq(Type.Int, Type.Int), stackallocs)
   }
 }

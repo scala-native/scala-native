@@ -435,7 +435,6 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             val runtime = q"_root_.scala.scalanative.runtime"
             val elements = TermName(unit.fresh.newName("nativeElements"))
             val byteCount = TermName(unit.fresh.newName("nativeByteCount"))
-            // Bind the byte count to keep getUnboxedSize from stripping conversions inside the product.
             val byteAlloc = localTyper.typed(
               q"""{
               val $elements = $count
@@ -447,12 +446,9 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             )
             return transform(byteAlloc).setPos(tree.pos)
           }
-          val tpe = fun match {
-            case TypeApply(_, Seq(argTpe)) => widenDealiasType(argTpe.tpe)
-          }
-          treeCopy
-            .Apply(tree, fun, args.map(transform))
-            .updateAttachment(NonErasedType(tpe))
+          super
+            .transform(tree)
+            .updateAttachment(NonErasedType(widenDealiasType(originalType)))
 
         case Apply(fun, args)
             if isExternType(fun.symbol.owner) &&

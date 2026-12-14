@@ -2426,7 +2426,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         .fold(value)(buf.conv(_, toty, value, unwind))
 
     private lazy val optimizedFunctions = {
-      // Included functions should be pure, and should not not narrow the result type
+      // Included functions should be pure, and should not narrow the result type or change its signedness
       Set[Symbol](
         CastIntToRawSize,
         CastLongToRawSize,

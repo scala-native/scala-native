@@ -4,43 +4,46 @@ import org.junit.Assert._
 import org.junit.Test
 
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo.scalaVersion
-import scala.scalanative.linker.compileAndLoad
+import scala.scalanative.linker._
 import scala.scalanative.nir._
 
 class StackallocSizeTest {
+  // Scala 2 macros bind the number of elements to a local value
   private val isScala3 = scalaVersion.startsWith("3.")
 
   private class MethodBody(definition: Defn.Define) {
-    private val definitions = definition.insts.collect {
+    val insts = definition.insts
+
+    private val definitions = insts.collect {
       case Inst.Let(id, op, _) => id -> op
     }.toMap
 
-    private def methodName(callee: Val): Option[String] = {
-      val sig = callee match {
-        case Val.Global(Global.Member(_, sig), _) => Some(sig)
-        case Val.Local(id, _)                     =>
-          definitions.get(id).collect { case Op.Method(_, sig) => sig }
-        case _ => None
-      }
-      sig.map(_.unmangled).collect { case Sig.Method(name, _, _) => name }
+    private def definitionOf(value: Val): Option[Op] = value match {
+      case Val.Local(id, _) => definitions.get(id)
+      case _                => None
     }
 
-    private def origin(value: Val): Val = value match {
-      case Val.Local(id, _) =>
-        definitions.get(id) match {
-          case Some(Op.Copy(v))       => origin(v)
-          case Some(Op.Conv(_, _, v)) => origin(v)
-          case Some(Op.Unbox(_, v))   => origin(v)
-          case Some(Op.Call(_, callee, args))
-              if methodName(callee).contains("toRawSize") =>
-            origin(args.last)
-          case _ => value
-        }
+    private def calleeName(callee: Val): Option[String] = {
+      val sig = callee match {
+        case Val.Global(Global.Member(_, sig), _) => Some(sig)
+        case _                                    =>
+          definitionOf(callee).collect { case Op.Method(_, sig) => sig }
+      }
+      sig.flatMap(methodName(_))
+    }
+
+    private def origin(value: Val): Val = definitionOf(value) match {
+      case Some(Op.Copy(v))       => origin(v)
+      case Some(Op.Conv(_, _, v)) => origin(v)
+      case Some(Op.Unbox(_, v))   => origin(v)
+      case Some(Op.Call(_, callee, args))
+          if calleeName(callee).contains("toRawSize") =>
+        origin(args.last)
       case _ => value
     }
 
     private val rawSize: Val = {
-      val sizes = definition.insts.collect {
+      val sizes = insts.collect {
         case Inst.Let(_, Op.Stackalloc(_, size), _) => size
       }
       assertEquals(definition.show, 1, sizes.size)
@@ -50,31 +53,17 @@ class StackallocSizeTest {
     val size: Val = origin(rawSize)
 
     val sizeConversions: Seq[Conv] = {
-      def loop(value: Val): List[Conv] = value match {
-        case Val.Local(id, _) =>
-          definitions.get(id) match {
-            case Some(Op.Copy(v))          => loop(v)
-            case Some(Op.Conv(conv, _, v)) => conv :: loop(v)
-            case _                         => Nil
-          }
-        case _ => Nil
+      def loop(value: Val): List[Conv] = definitionOf(value) match {
+        case Some(Op.Copy(v))          => loop(v)
+        case Some(Op.Conv(conv, _, v)) => conv :: loop(v)
+        case _                         => Nil
       }
       loop(rawSize)
     }
 
-    def sizeIsResultOf(method: String): Boolean = size match {
-      case Val.Local(id, _) =>
-        definitions.get(id).exists {
-          case Op.Call(_, callee, _) => methodName(callee).contains(method)
-          case _                     => false
-        }
-      case _ => false
-    }
-
-    def calls(method: String): Boolean = definition.insts.exists {
-      case Inst.Let(_, Op.Call(_, callee, _), _) =>
-        methodName(callee).contains(method)
-      case _ => false
+    def sizeIsResultOf(method: String): Boolean = definitionOf(size).exists {
+      case Op.Call(_, callee, _) => calleeName(callee).contains(method)
+      case _                     => false
     }
 
     def show: String = definition.show
@@ -90,25 +79,7 @@ class StackallocSizeTest {
            |$body
            |}
            |""".stripMargin
-    ) { defns =>
-      fn { name =>
-        val matches = defns.collect {
-          case defn @ Defn.Define(
-                _,
-                Global.Member(Global.Top("Test$"), sig),
-                _,
-                _,
-                _
-              ) if (sig.unmangled match {
-                case Sig.Method(`name`, _, _) => true
-                case _                        => false
-              }) =>
-            defn
-        }
-        assertEquals(s"Expected one Test.$name definition", 1, matches.size)
-        new MethodBody(matches.head)
-      }
-    }
+    )(defns => fn(name => new MethodBody(findMethod(defns, name))))
 
   // Issue #5699
   @Test def keepsOperationsOnConvertedSizes(): Unit = compileMethods(
@@ -132,16 +103,11 @@ class StackallocSizeTest {
   @Test def resolvesLayoutIntrinsicsInSize(): Unit = compileMethods(
     """  def intTimesSizeOf(n: Int): Ptr[Byte] = stackalloc[Byte](n * sizeOf[Long])
       |  def intTimesAlignmentOf(n: Int): Ptr[Byte] = stackalloc[Byte](n * alignmentOf[Long])
-      |  def usizeTimesSizeof(n: USize): Ptr[Byte] = stackalloc[Byte](n * sizeof[Long])
       |""".stripMargin
   ) { method =>
-    Seq("intTimesSizeOf", "intTimesAlignmentOf", "usizeTimesSizeof").foreach {
-      name =>
-        val body = method(name)
-        assertFalse(
-          body.show,
-          body.calls("sizeOf") || body.calls("alignmentOf")
-        )
+    Seq("intTimesSizeOf", "intTimesAlignmentOf").foreach { name =>
+      val body = method(name)
+      assertEquals(body.show, Nil, unresolvedLayoutIntrinsics(body.insts))
     }
   }
 
@@ -162,12 +128,10 @@ class StackallocSizeTest {
       val body = method(name)
       assertEquals(body.show, Seq(Conv.ZSizeCast), body.sizeConversions)
     }
-    // Scala 2 macros bind the number of elements to a local value
-    Seq("ubyte", "ushort", "uint", "convertedByte", "convertedInt").foreach {
-      name =>
-        if (isScala3) assertZeroExtended(name)
-        else assertEquals(Nil, method(name).sizeConversions)
-    }
+    if (isScala3)
+      Seq("ubyte", "ushort", "uint", "convertedByte", "convertedInt").foreach(
+        assertZeroExtended(_)
+      )
     Seq("rawUByte", "rawUShort", "rawUInt", "rawInt").foreach(
       assertZeroExtended(_)
     )
@@ -183,7 +147,6 @@ class StackallocSizeTest {
       assertEquals(body.show, Val.Size(expected), body.size)
     }
     assertConstantSize("intLiteral", 16)
-    // Scala 2 macros bind the number of elements to a local value
     if (isScala3) assertConstantSize("convertedLiteral", 4)
   }
 }

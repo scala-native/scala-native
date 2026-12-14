@@ -7,28 +7,13 @@ import org.junit.Test
 import scala.scalanative.NIRCompiler
 import scala.scalanative.api.CompilationFailedException
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo.scalaVersion
-import scala.scalanative.linker.compileAndLoad
+import scala.scalanative.linker.{compileAndLoad, findMethod, methodName}
 import scala.scalanative.nir._
 
 class LayoutIntrinsicsTest {
-  private def methodName(sig: Sig): Option[String] = sig.unmangled match {
-    case Sig.Method(name, _, _) => Some(name)
-    case _                      => None
-  }
-
   private class Methods(defns: Seq[Defn]) {
-    def apply(name: String, owner: String = "Test$"): MethodBody = {
-      val matches = defns.collect {
-        case d: Defn.Define if (d.name match {
-              case Global.Member(Global.Top(`owner`), sig) =>
-                methodName(sig).contains(name)
-              case _ => false
-            }) =>
-          d
-      }
-      assertEquals(s"Expected one $owner.$name definition", 1, matches.size)
-      new MethodBody(matches.head)
-    }
+    def apply(name: String, owner: String = "Test$"): MethodBody =
+      new MethodBody(findMethod(defns, name, owner))
   }
 
   private case class CallResult(value: Val, args: Seq[Val])

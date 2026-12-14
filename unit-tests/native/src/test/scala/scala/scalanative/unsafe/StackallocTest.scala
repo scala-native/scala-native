@@ -7,6 +7,7 @@ import org.junit.Test
 import scalanative.unsigned._
 
 class StackallocTest {
+  import StackallocTest._
 
   @Test def stackallocInt(): Unit = {
     val ptr = stackalloc[Int]()
@@ -75,8 +76,6 @@ class StackallocTest {
 
   // Issue #5699
   @Test def stackallocSizeExpression(): Unit = {
-    // Start addresses of allocations which are both alive need to be at least as far apart as their size
-    def distance(a: Ptr[_], b: Ptr[_]): Long = math.abs(a.toLong - b.toLong)
     val elements = StackallocTest.elements(32)
     val n = elements.toUSize
 
@@ -111,7 +110,6 @@ class StackallocTest {
   }
 
   @Test def stackallocUnsignedSize(): Unit = {
-    def distance(a: Ptr[_], b: Ptr[_]): Long = math.abs(a.toLong - b.toLong)
     val ubyte = StackallocTest.elements(200).toUByte
     val ushort = StackallocTest.elements(40000).toUShort
 
@@ -139,6 +137,9 @@ class StackallocTest {
 
 object StackallocTest {
   @noinline def elements(n: Int): Int = n
+
+  // Start addresses of allocations which are both alive need to be at least as far apart as their size
+  def distance(a: Ptr[_], b: Ptr[_]): Long = math.abs(a.toLong - b.toLong)
 }
 
 object CList {

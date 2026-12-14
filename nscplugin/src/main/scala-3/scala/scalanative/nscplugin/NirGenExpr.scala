@@ -2556,7 +2556,7 @@ trait NirGenExpr(using Context) {
     }
 
     private lazy val optimizedFunctions = {
-      // Included functions should be pure, and should not narrow the result type
+      // Included functions should be pure, and should not narrow the result type or change its signedness
       Set[Symbol](
         defnNir.Intrinsics_castIntToRawSize,
         defnNir.Intrinsics_castLongToRawSize,

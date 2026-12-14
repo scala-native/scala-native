@@ -15,6 +15,14 @@ class ExternVarArgsTest {
     case _                  => false
   }
 
+  private val MainMethod =
+    nir.Global.Top("Test$").member(nir.Sig.Method("main", Seq(nir.Type.Unit)))
+
+  private def mainInsts(defns: Seq[nir.Defn]): Seq[nir.Inst] = defns
+    .collectFirst { case nir.Defn.Define(_, MainMethod, _, insts, _) => insts }
+    .ensuring(_.isDefined, "Not found main method")
+    .head
+
   @Test def unboxesVarArgs(): Unit = {
     compileAndLoad(
       "Test.scala" ->
@@ -38,9 +46,6 @@ class ExternVarArgsTest {
            |}
            |""".stripMargin
     ) { defns =>
-      val TestModule = nir.Global.Top("Test$")
-      val MainMethod =
-        TestModule.member(nir.Sig.Method("main", Seq(nir.Type.Unit)))
       val FFIModule = nir.Global.Top("FFI$")
       val FFITrait = nir.Global.Top("FFI")
       val PrintfSig = nir.Sig.Extern("printf")
@@ -67,12 +72,7 @@ class ExternVarArgsTest {
         nir.Type.Ptr, // Ptr[Long]
         nir.Type.Double // float extended to double
       )
-      defns
-        .collectFirst {
-          case defn @ nir.Defn.Define(_, MainMethod, _, insts, _) => insts
-        }
-        .ensuring(_.isDefined, "Not found main method")
-        .head
+      mainInsts(defns)
         .collect {
           case nir.Inst.Let(
                 _,
@@ -110,39 +110,22 @@ class ExternVarArgsTest {
            |}
            |""".stripMargin
     ) { defns =>
-      val MainMethod =
-        nir.Global
-          .Top("Test$")
-          .member(nir.Sig.Method("main", Seq(nir.Type.Unit)))
       val PrintfMethod = nir.Global.Top("FFI$").member(nir.Sig.Extern("printf"))
-      val insts = defns
-        .collectFirst {
-          case nir.Defn.Define(_, MainMethod, _, insts, _) => insts
-        }
-        .ensuring(_.isDefined, "Not found main method")
-        .head
-      val ops = insts.collect { case nir.Inst.Let(_, op, _) => op }
+      val insts = mainInsts(defns)
+      val show = insts.map(_.show).mkString("\n")
 
-      def show = insts.map(_.show).mkString("\n")
-      val intrinsics = Set("sizeOf", "alignmentOf")
-      assertFalse(
-        show,
-        ops.exists {
-          case nir.Op.Method(_, sig) =>
-            sig.unmangled match {
-              case nir.Sig.Method(name, _, _) => intrinsics.contains(name)
-              case _                          => false
-            }
-          case _ => false
-        }
-      )
+      assertEquals(show, Nil, unresolvedLayoutIntrinsics(insts))
       assertEquals(
         show,
         Seq(
           Seq(nir.Type.Ptr, nir.Type.Int, nir.Type.Size, nir.Type.Int)
         ),
-        ops.collect {
-          case nir.Op.Call(_, nir.Val.Global(PrintfMethod, _), args) =>
+        insts.collect {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Call(_, nir.Val.Global(PrintfMethod, _), args),
+                _
+              ) =>
             args.map(_.ty)
         }
       )
