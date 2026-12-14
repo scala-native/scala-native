@@ -26,7 +26,9 @@ private[interflow] final class MergeProcessor(
 
   // Label -> instruction offset
   val offsets: nir.LocalMap[Int] = {
-    val m = nir.LocalMap.empty[Int]
+    // Most methods have few blocks, some have thousands
+    val labels = insts.count(_.isInstanceOf[nir.Inst.Label])
+    val m = nir.LocalMap.withInitialSize[Int](2 * labels)
     var i = 0
     while (i < insts.length) {
       insts(i) match {
@@ -37,7 +39,8 @@ private[interflow] final class MergeProcessor(
     }
     m
   }
-  val blocks = nir.LocalMap.empty[MergeBlock]
+  val blocks =
+    nir.LocalMap.withInitialSize[MergeBlock](2 * offsets.underlying.size)
 
   /* How many instructions refer to each label, by the offset of the label and
    * counted up to two. A label with one reference has one predecessor, which
@@ -101,9 +104,10 @@ private[interflow] final class MergeProcessor(
   def currentSize(): Int = {
     if (blocks.underlying.size != sizedBlocks) {
       sizedBlocks = blocks.underlying.size
-      lastSize = blocks.underlying.valuesIterator.map { block =>
-        if (block.end == null) 0 else block.end.emit.size
-      }.sum
+      lastSize = 0
+      blocks.underlying.foreachValue { block =>
+        if (block.end != null) lastSize += block.end.emit.size
+      }
     }
     lastSize
   }
@@ -419,10 +423,10 @@ private[interflow] final class MergeProcessor(
         def partiallyAllocatedBox(addr: Addr): Boolean =
           // Most of the heap is not a box: checked first
           states.forall { state =>
-            state.heap.get(addr) match {
-              case Some(VirtualInstance(BoxKind, _, _, _)) => true
-              case Some(_: EscapedInstance)                => true
-              case _                                       => false
+            state.heap.getOrNull(addr) match {
+              case VirtualInstance(BoxKind, _, _, _) => true
+              case _: EscapedInstance                => true
+              case _                                 => false
             }
           } &&
             states.exists(_.hasEscaped(addr)) &&
@@ -430,8 +434,11 @@ private[interflow] final class MergeProcessor(
         var liveOnly = false
 
         def computeMerge(): Unit = {
-          liveOnly ||= liveLocals != null &&
-            states.head.heap.keysIterator.exists(partiallyAllocatedBox)
+          // `keysIterator` would box every address
+          if (!liveOnly && liveLocals != null)
+            headState.heap.foreachKey { addr =>
+              liveOnly ||= partiallyAllocatedBox(addr)
+            }
           def isLive(local: nir.Local) = !liveOnly || liveLocals(local)
           // Allocations reachable from what is still going to be used
           lazy val reachable: mutable.Set[Addr] = {
@@ -484,13 +491,12 @@ private[interflow] final class MergeProcessor(
           def escapes(addr: Addr): Boolean =
             states.exists(_.hasEscaped(addr))
 
-          states.head.heap.keysIterator
-            .filter(includeAddr)
-            .filterNot { addr =>
-              liveOnly && partiallyAllocatedBox(addr) && !reachable(addr)
-            }
-            .foreach { addr =>
-              val headInstance = states.head.deref(addr)
+          def skipAddr(addr: Addr): Boolean =
+            liveOnly && partiallyAllocatedBox(addr) && !reachable(addr)
+
+          headState.heap.foreachKey { addr =>
+            if (includeAddr(addr) && !skipAddr(addr)) {
+              val headInstance = headState.deref(addr)
               headInstance match {
                 case _ if escapes(addr) =>
                   val values = states.map { s =>
@@ -530,6 +536,7 @@ private[interflow] final class MergeProcessor(
                 case _ => util.unreachable
               }
             }
+          }
 
           // 3. Merge params
           params.zipWithIndex.foreach {
@@ -837,15 +844,16 @@ private[interflow] final class MergeProcessor(
   }
 
   def toSeq(retTy: nir.Type): Seq[MergeBlock] = {
-    val sortedBlocks: Seq[MergeBlock] = {
-      // The offset of a label is looked up once for each block
-      blocks.underlying.valuesIterator
-        .filter(_.cf != null)
-        .map(block => (offsets(block.label.id), block))
-        .toVector
-        .sortBy(_._1)
-        .map(_._2)
-    }
+    // In the order of their labels
+    val sortedBlocks: Seq[MergeBlock] = insts.iterator
+      .collect {
+        case label: nir.Inst.Label =>
+          val block = blocks.getOrNull(label.id)
+          // A label defined twice has the block of its last definition
+          if (block != null && (block.label eq label)) block else null
+      }
+      .filter(block => block != null && block.cf != null)
+      .toVector
 
     val retMergeBlocks = sortedBlocks.collect {
       case block if block.cf.isInstanceOf[nir.Inst.Ret] =>
