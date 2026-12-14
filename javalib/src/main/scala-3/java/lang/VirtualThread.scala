@@ -736,16 +736,16 @@ private[java] final class VirtualThread(
 
   /** Unparks this thread still submits with a signal, after it kept running past a deferred one. */
   private var eagerUnparks: Int = 0
-  private var eagerUnparksPenalty: Int = 0
 
   /** A thread that unparks again before unmounting did not park after the previous unpark: pays that debt now, whether
    *  or not this unpark submits anything.
    */
   private def payDeferredUnpark(): Unit =
     if (deferredUnparkAt != 0L) {
+      val elapsed = System.nanoTime() - deferredUnparkAt
       deferredUnparkAt = 0L
       signalDeferredWork()
-      deferredUnparkMissed()
+      deferredUnparkMissed(elapsed)
     }
 
   /** Whether the next unpark by this thread may defer its signal. */
@@ -760,17 +760,17 @@ private[java] final class VirtualThread(
     if (deferredUnparkAt != 0L) {
       val elapsed = System.nanoTime() - deferredUnparkAt
       deferredUnparkAt = 0L
-      if (elapsed > VirtualThread.DeferredUnparkBudgetNanos) deferredUnparkMissed()
-      else eagerUnparksPenalty = 0
+      if (elapsed > VirtualThread.DeferredUnparkBudgetNanos) deferredUnparkMissed(elapsed)
     }
 
-  private def deferredUnparkMissed(): Unit = {
-    val penalty =
-      if (eagerUnparksPenalty == 0) VirtualThread.MinEagerUnparks
-      else (eagerUnparksPenalty << 1).min(VirtualThread.MaxEagerUnparks)
-    eagerUnparksPenalty = penalty
-    eagerUnparks = penalty
-  }
+  /** The unparked thread may have waited `elapsedNanos` for a carrier: stays eager for long enough to keep that under
+   *  `1 << EagerUnparksShift` nanoseconds per unpark on average.
+   */
+  private def deferredUnparkMissed(elapsedNanos: scala.Long): Unit =
+    eagerUnparks = (elapsedNanos >> VirtualThread.EagerUnparksShift)
+      .max(VirtualThread.MinEagerUnparks)
+      .min(VirtualThread.MaxEagerUnparks)
+      .toInt
 
   // ---------------------------------------------------------------------------
   // Carrier mount / unmount (native TLS)
@@ -1094,9 +1094,12 @@ object VirtualThread {
    */
   private final val DeferredUnparkBudgetNanos = 20000L
 
-  /** Unparks submitted with a signal after such a loss; doubles with every loss in a row. */
-  private final val MinEagerUnparks = 8
-  private final val MaxEagerUnparks = 256
+  /** Unparks submitted with a signal after such a loss: one for every `1 << EagerUnparksShift` nanoseconds the thread
+   *  stayed mounted, within these bounds. The upper bound covers a wait for the compensation monitor.
+   */
+  private final val EagerUnparksShift = 8
+  private final val MinEagerUnparks = 8L
+  private final val MaxEagerUnparks = 8192L
 
   private[java] type Boundary = Continuations.BoundaryLabel[Unit]
   private[java] type Continuation = () => Unit
