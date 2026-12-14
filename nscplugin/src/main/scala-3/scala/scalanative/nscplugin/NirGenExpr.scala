@@ -2559,7 +2559,6 @@ trait NirGenExpr(using Context) {
       // Included functions should be pure, and should not narrow the result type
       Set[Symbol](
         defnNir.Intrinsics_castIntToRawSize,
-        defnNir.Intrinsics_castIntToRawSizeUnsigned,
         defnNir.Intrinsics_castLongToRawSize,
         defnNir.Intrinsics_castRawSizeToInt,
         defnNir.Intrinsics_castRawSizeToLong,
@@ -2572,7 +2571,9 @@ trait NirGenExpr(using Context) {
         defnNir.USize_fromUInt,
         defnNir.RuntimePackage_fromRawSize,
         defnNir.RuntimePackage_fromRawUSize
-      ) ++ defnNir.Intrinsics_unsignedOfAlts ++ defnNir.RuntimePackage_toRawSizeAlts
+      ) ++ defnNir.Intrinsics_unsignedOfAlts.filter(
+        _.info.resultType.typeSymbol == defnNir.USizeClass
+      ) ++ defnNir.RuntimePackage_toRawSizeAlts
     }
 
     private def getUnboxedSize(sizep: Tree)(using nir.SourcePosition): nir.Val =
@@ -2580,10 +2581,12 @@ trait NirGenExpr(using Context) {
         // Optimize call, strip numeric conversions
         case Literal(Constant(size: Int)) => nir.Val.Size(size)
         case Block(Nil, expr)             => getUnboxedSize(expr)
-        case Apply(fun, List(arg))
-            if optimizedFunctions.contains(fun.symbol) ||
-              arg.symbol.exists && optimizedFunctions.contains(arg.symbol) =>
+        case Apply(fun, List(arg)) if optimizedFunctions.contains(fun.symbol) =>
           getUnboxedSize(arg)
+        case Apply(fun, List(Literal(Constant(size: Int))))
+            if size >= 0 &&
+              fun.symbol == defnNir.Intrinsics_castIntToRawSizeUnsigned =>
+          nir.Val.Size(size)
         case Typed(expr, _) => getUnboxedSize(expr)
         case _              =>
           // actual unboxing
@@ -2602,7 +2605,12 @@ trait NirGenExpr(using Context) {
             }
 
           if (unboxed.ty == nir.Type.Size) unboxed
-          else buf.conv(nir.Conv.SSizeCast, nir.Type.Size, unboxed, unwind)
+          else {
+            val conv =
+              if nir.Type.isUnsignedType(sizeTy) then nir.Conv.ZSizeCast
+              else nir.Conv.SSizeCast
+            buf.conv(conv, nir.Type.Size, unboxed, unwind)
+          }
       }
 
     def genStackalloc(app: Apply): nir.Val = {

@@ -94,4 +94,58 @@ class ExternVarArgsTest {
         }
     }
   }
+
+  @Test def resolvesLayoutIntrinsicsInVarArgs(): Unit = {
+    compileAndLoad(
+      "Test.scala" ->
+        """|import scala.scalanative.unsafe._
+           |
+           |@extern object FFI {
+           |  def printf(format: CString, args: Any*): Unit = extern
+           |}
+           |
+           |object Test{
+           |  def main(): Unit =
+           |    FFI.printf(c"", sizeOf[Long], sizeof[Long], alignmentOf[Long])
+           |}
+           |""".stripMargin
+    ) { defns =>
+      val MainMethod =
+        nir.Global
+          .Top("Test$")
+          .member(nir.Sig.Method("main", Seq(nir.Type.Unit)))
+      val PrintfMethod = nir.Global.Top("FFI$").member(nir.Sig.Extern("printf"))
+      val insts = defns
+        .collectFirst {
+          case nir.Defn.Define(_, MainMethod, _, insts, _) => insts
+        }
+        .ensuring(_.isDefined, "Not found main method")
+        .head
+      val ops = insts.collect { case nir.Inst.Let(_, op, _) => op }
+
+      def show = insts.map(_.show).mkString("\n")
+      val intrinsics = Set("sizeOf", "alignmentOf")
+      assertFalse(
+        show,
+        ops.exists {
+          case nir.Op.Method(_, sig) =>
+            sig.unmangled match {
+              case nir.Sig.Method(name, _, _) => intrinsics.contains(name)
+              case _                          => false
+            }
+          case _ => false
+        }
+      )
+      assertEquals(
+        show,
+        Seq(
+          Seq(nir.Type.Ptr, nir.Type.Int, nir.Type.Size, nir.Type.Int)
+        ),
+        ops.collect {
+          case nir.Op.Call(_, nir.Val.Global(PrintfMethod, _), args) =>
+            args.map(_.ty)
+        }
+      )
+    }
+  }
 }

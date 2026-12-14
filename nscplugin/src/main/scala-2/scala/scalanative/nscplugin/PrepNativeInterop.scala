@@ -450,7 +450,9 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           val tpe = fun match {
             case TypeApply(_, Seq(argTpe)) => widenDealiasType(argTpe.tpe)
           }
-          tree.updateAttachment(NonErasedType(tpe))
+          treeCopy
+            .Apply(tree, fun, args.map(transform))
+            .updateAttachment(NonErasedType(tpe))
 
         case Apply(fun, args)
             if isExternType(fun.symbol.owner) &&
@@ -458,7 +460,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           args.foreach { arg =>
             arg.updateAttachment(NonErasedType(widenDealiasType(arg.tpe)))
           }
-          tree
+          super.transform(tree)
 
         // Catch the definition of scala.Enumeration itself
         case cldef: ClassDef if cldef.symbol == EnumerationClass =>
@@ -578,7 +580,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           val paramTypes =
             args.map(t => widenDealiasType(t.tpe)) :+
               widenDealiasType(tree.tpe.finalResultType)
-          tree.updateAttachment(NonErasedTypes(paramTypes))
+          super.transform(tree).updateAttachment(NonErasedTypes(paramTypes))
 
         case Apply(fun, List(lambda))
             if CFuncPtrFromFunctionMethods.contains(fun.symbol) =>
@@ -594,7 +596,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
                 s"CFuncPtr lambda can only refer to statically reachable symbols, but it's using ${show(selfRef.symbol)}"
               )
             }
-          tree
+          super.transform(tree)
 
         case _ =>
           super.transform(tree)

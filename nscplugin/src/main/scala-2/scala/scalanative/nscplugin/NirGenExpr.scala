@@ -2429,7 +2429,6 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       // Included functions should be pure, and should not not narrow the result type
       Set[Symbol](
         CastIntToRawSize,
-        CastIntToRawSizeUnsigned,
         CastLongToRawSize,
         CastRawSizeToInt,
         CastRawSizeToLong,
@@ -2442,7 +2441,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         USize_fromUInt,
         RuntimePackage_fromRawSize,
         RuntimePackage_fromRawUSize
-      ) ++ UnsignedOfMethods ++ RuntimePackage_toRawSizeAlts
+      ) ++ UnsignedOfMethods.filter(
+        _.tpe.resultType.typeSymbol == USizeClass
+      ) ++ RuntimePackage_toRawSizeAlts
     }
 
     private def getUnboxedSize(
@@ -2452,10 +2453,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         // Optimize call, strip numeric conversions
         case Literal(Constant(size: Int)) => nir.Val.Size(size)
         case Block(Nil, expr)             => getUnboxedSize(expr)
-        case Apply(fun, List(arg))
-            if optimizedFunctions.contains(fun.symbol) ||
-              arg.symbol.exists && optimizedFunctions.contains(arg.symbol) =>
+        case Apply(fun, List(arg)) if optimizedFunctions.contains(fun.symbol) =>
           getUnboxedSize(arg)
+        case Apply(fun, List(Literal(Constant(size: Int))))
+            if size >= 0 && fun.symbol == CastIntToRawSizeUnsigned =>
+          nir.Val.Size(size)
         case Typed(expr, _) => getUnboxedSize(expr)
         case _              =>
           // actual unboxing
@@ -2473,7 +2475,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             }
 
           if (unboxed.ty == nir.Type.Size) unboxed
-          else buf.conv(nir.Conv.SSizeCast, nir.Type.Size, unboxed, unwind)
+          else {
+            val conv =
+              if (nir.Type.isUnsignedType(sizeTy)) nir.Conv.ZSizeCast
+              else nir.Conv.SSizeCast
+            buf.conv(conv, nir.Type.Size, unboxed, unwind)
+          }
       }
 
     private def genStackalloc(app: Apply): nir.Val = app match {
