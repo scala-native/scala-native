@@ -94,17 +94,20 @@ object MachineInput {
       val pos = _pos + start
       if (pos < end) {
         val c = str.charAt(pos)
-        if (!Character.isSurrogate(c)) (c << 3) | 1
-        else {
-          val rune = Character.codePointAt(str, pos)
-          rune << 3 | Character.charCount(rune)
-        }
+        if (Character.isHighSurrogate(c) && pos + 1 < end) {
+          val d = str.charAt(pos + 1)
+          if (Character.isLowSurrogate(d))
+            (Character.toCodePoint(c, d) << 3) | 2
+          else (c << 3) | 1
+        } else (c << 3) | 1
       } else EOF
     }
 
     override def index(re2: RE2, _pos: Int): Int = {
       val pos = _pos + start
-      val i = str.indexOf(re2.prefix, pos)
+      val i =
+        if (end == str.length()) str.indexOf(re2.prefix, pos)
+        else indexOfBounded(str, re2.prefix, pos)
       if (i < 0) i else i - pos
     }
 
@@ -197,7 +200,7 @@ object MachineInput {
       var r1 = -1
       if (pos > this.start && pos <= this.end) {
         var start = pos - 1
-        r1 = b(start)
+        r1 = b(start) & 0xff
         start -= 1
         if (r1 >= 0x80) { // decode UTF-8
           // Find start, up to 4 bytes earlier.
@@ -211,7 +214,7 @@ object MachineInput {
           if (start < this.start) {
             start = this.start
           }
-          r1 = step(start) >> 3
+          r1 = step(start - this.start) >> 3
         }
       }
       val s2 = step(_pos)
@@ -231,10 +234,14 @@ object MachineInput {
       var pos = _pos
       pos += start
       if (pos < end) {
-        val rune = Character.codePointAt(str, pos)
-        val nextPos = pos + Character.charCount(rune)
-        val width = nextPos - pos
-        rune << 3 | width
+        // A surrogate pair is decoded only if both units are in the input.
+        val c = str.charAt(pos)
+        if (Character.isHighSurrogate(c) && pos + 1 < end) {
+          val d = str.charAt(pos + 1)
+          if (Character.isLowSurrogate(d))
+            (Character.toCodePoint(c, d) << 3) | 2
+          else (c << 3) | 1
+        } else (c << 3) | 1
       } else {
         EOF
       }
@@ -245,7 +252,9 @@ object MachineInput {
     override def index(re2: RE2, _pos: Int): Int = {
       var pos = _pos
       pos += start
-      val i = indexOf(str, re2.prefix, pos)
+      val i =
+        if (end == str.length()) indexOf(str, re2.prefix, pos)
+        else indexOfBounded(str, re2.prefix, pos)
       if (i < 0) i else i - pos
     }
 
@@ -253,8 +262,14 @@ object MachineInput {
       var pos = _pos
       pos += start
       val r1 =
-        if (pos > start && pos <= end) Character.codePointBefore(str, pos)
-        else -1
+        if (pos > start && pos <= end) {
+          val d = str.charAt(pos - 1)
+          if (Character.isLowSurrogate(d) && pos - 2 >= start) {
+            val c = str.charAt(pos - 2)
+            if (Character.isHighSurrogate(c)) Character.toCodePoint(c, d)
+            else d.toInt
+          } else d.toInt
+        } else -1
       val s2 = step(_pos)
       val r2 = s2 >> 3
       Utils.emptyOpContext(r1, r2) |
@@ -272,18 +287,19 @@ object MachineInput {
         case hayStack: collection.mutable.StringBuilder =>
           hayStack.indexOf(needle, pos)
         case _ =>
-          indexOfFallback(hayStack, needle, pos)
+          indexOfBounded(hayStack, needle, pos)
       }
 
-    // Modified version of {@link String#indexOf(String) that allows a CharSequence.
-    private def indexOfFallback(
+    // Modified version of {@link String#indexOf(String) that allows a
+    // CharSequence and does not look past the end of the input.
+    protected final def indexOfBounded(
         hayStack: CharSequence,
         needle: String,
         _fromIndex: Int
     ): Int = {
       var fromIndex = _fromIndex
 
-      if (fromIndex >= hayStack.length()) {
+      if (fromIndex >= end) {
         return if (needle.isEmpty()) 0 else -1
       }
       if (fromIndex < 0) {
@@ -294,7 +310,7 @@ object MachineInput {
       }
 
       val first = needle.charAt(0)
-      val max = hayStack.length() - needle.length()
+      val max = end - needle.length()
       var i = fromIndex
 
       while (i <= max) {
@@ -307,13 +323,13 @@ object MachineInput {
         // Found first character, now look at the rest of v2
         if (i <= max) {
           var j = i + 1
-          val end = j + needle.length() - 1
+          val last = j + needle.length() - 1
           var k = 1
-          while (j < end && hayStack.charAt(j) == needle.charAt(k)) {
+          while (j < last && hayStack.charAt(j) == needle.charAt(k)) {
             j += 1
             k += 1
           }
-          if (j == end) {
+          if (j == last) {
             // Found whole string.
             return i
           }

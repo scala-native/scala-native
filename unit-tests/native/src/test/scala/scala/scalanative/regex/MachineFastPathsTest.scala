@@ -2,6 +2,8 @@ package scala.scalanative
 package regex
 
 import java.nio.CharBuffer
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.atomic.AtomicReference
 import java.{lang => jl}
 
 import org.junit.Assert._
@@ -98,6 +100,46 @@ class MachineFastPathsTest {
     }
   }
 
+  @Test def regionEndBoundsTheInput(): Unit = {
+    def check(input: CharSequence): Unit = {
+      // A surrogate pair is not decoded across the bounds of the region.
+      val dot = Pattern.compile(".").matcher(input)
+      dot.region(1, 2)
+      assertTrue(dot.find())
+      assertEquals(1, dot.start())
+      assertEquals(2, dot.end())
+      assertFalse(dot.find())
+      dot.region(2, 3)
+      assertTrue(dot.find())
+      assertEquals(3, dot.end())
+      dot.region(1, 3)
+      assertTrue(dot.find())
+      assertEquals(3, dot.end())
+
+      // Neither is a literal prefix found across or past the end.
+      val lit = Pattern.compile("abb").matcher(input)
+      lit.region(0, 6)
+      assertFalse(lit.find())
+      lit.region(0, 7)
+      assertTrue(lit.find())
+      assertEquals(4, lit.start())
+      assertEquals(7, lit.end())
+    }
+    val input = "x😀xabbxab"
+    check(input)
+    check(new jl.StringBuilder(input))
+    check(CharBuffer.wrap(input))
+  }
+
+  @Test def utf8ContextAfterSkippedRunes(): Unit = {
+    def matches(regex: String, input: String): Boolean =
+      RE2.compile(regex).matchUTF8(input.getBytes(UTF_8))
+    assertFalse(matches("(?m)^a", "éa"))
+    assertFalse(matches("(?m)^a", "x😀a"))
+    assertTrue(matches("(?m)^a", "é\na"))
+    assertTrue(matches("(?m)^a", "é😀\na"))
+  }
+
   @Test def longestMatchSemantics(): Unit = {
     assertEquals("aa", RE2.compile("a+|a+b").find("xaab"))
     assertEquals("aab", RE2.compilePOSIX("a+|a+b").find("xaab"))
@@ -110,24 +152,32 @@ class MachineFastPathsTest {
     val pattern = Pattern.compile("(\\d+)-(\\w+)")
     val input = "10-ab 200-cde x 3-f"
     val failures = new java.util.concurrent.atomic.AtomicInteger
+    val thrown = new AtomicReference[Throwable]
     val threads = Array.tabulate(4) { _ =>
       new Thread(() => {
-        var i = 0
-        while (i < 2000) {
-          val m = pattern.matcher(input)
-          var n = 0
-          var sum = 0
-          while (m.find()) {
-            n += 1
-            sum += m.group(1).length + m.group(2).length
+        try {
+          var i = 0
+          while (i < 2000) {
+            val m = pattern.matcher(input)
+            var n = 0
+            var sum = 0
+            while (m.find()) {
+              n += 1
+              sum += m.group(1).length + m.group(2).length
+            }
+            if (n != 3 || sum != 12) failures.incrementAndGet()
+            i += 1
           }
-          if (n != 3 || sum != 12) failures.incrementAndGet()
-          i += 1
+        } catch {
+          case t: Throwable =>
+            thrown.compareAndSet(null, t)
+            ()
         }
       })
     }
     threads.foreach(_.start())
     threads.foreach(_.join())
+    if (thrown.get() != null) throw thrown.get()
     assertEquals(0, failures.get())
   }
 }
