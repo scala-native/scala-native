@@ -42,20 +42,70 @@ class LightweightLockTest {
     assertLockableByAnotherThread(Seq(outer, inner))
   }
 
-  @Test def deepRecursionInflates(): Unit = {
+  @Test def deepRecursionStaysLightweight(): Unit = {
     val lock = new Object
     def recurse(depth: Int): Int =
       lock.synchronized {
         assertTrue(Thread.holdsLock(lock))
         if (depth == 0) state(lock) else recurse(depth - 1)
       }
-    // Deeper than the lock stack
-    assertEquals(LockWord.Tag.Inflated, recurse(4 * LockStack.Capacity))
+    // Recursion is counted, it takes no room in the lock stack
+    assertEquals(LockWord.Tag.Lightweight, recurse(4 * LockStack.Capacity))
+    assertEquals(LockWord.Tag.Unlocked, state(lock))
     assertFalse(Thread.holdsLock(lock))
     assertLockableByAnotherThread(Seq(lock))
-    // Other locks are still lightweight
-    val other = new Object
-    other.synchronized(assertEquals(LockWord.Tag.Lightweight, state(other)))
+  }
+
+  @Test def recursionBelowOtherLocks(): Unit = {
+    val outer, inner = new Object
+    outer.synchronized {
+      inner.synchronized {
+        outer.synchronized {
+          inner.synchronized {
+            assertEquals(LockWord.Tag.Lightweight, state(outer))
+            assertEquals(LockWord.Tag.Lightweight, state(inner))
+          }
+          assertTrue(Thread.holdsLock(inner))
+        }
+        assertTrue(Thread.holdsLock(outer))
+        assertEquals(LockWord.Tag.Lightweight, state(outer))
+      }
+      assertEquals(LockWord.Tag.Unlocked, state(inner))
+      assertTrue(Thread.holdsLock(outer))
+      // Waiting inflates a lock entered recursively below another one
+      inner.synchronized {
+        outer.synchronized {
+          outer.wait(1)
+          assertEquals(LockWord.Tag.Inflated, state(outer))
+        }
+        assertTrue(Thread.holdsLock(outer))
+      }
+    }
+    assertFalse(Thread.holdsLock(outer))
+    assertLockableByAnotherThread(Seq(outer, inner))
+  }
+
+  // The receiver used to be evaluated again for the exit: a receiver that is
+  // not a stable value exited another object and stayed in the lock stack.
+  @Test def receiverIsEvaluatedOnce(): Unit = {
+    var evaluations = 0
+    def receiver(): Object = {
+      evaluations += 1
+      new Object
+    }
+    receiver().synchronized(())
+    assertEquals(1, evaluations)
+
+    val before = MonitorTable.size
+    var i = 0
+    while (i < 4 * LockStack.Capacity) {
+      receiver().synchronized(())
+      (new Object).synchronized(())
+      i += 1
+    }
+    val lock = new Object
+    lock.synchronized(assertEquals(LockWord.Tag.Lightweight, state(lock)))
+    assertEquals(before, MonitorTable.size)
   }
 
   @Test def nestingDeeperThanTheLockStack(): Unit = {

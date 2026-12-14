@@ -73,6 +73,8 @@ object BinaryIncompatibilities {
     // GC handle for the allocated bytes of the thread
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.scala$scalanative$runtime$NativeThread$$_gcThreadHandle*"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doParkCarrierForMonitorWait"),
+    // Internal: lightweight locks held by a virtual thread
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doLockStack"),
     exclude[Problem]("scala.scalanative.runtime._Class.*"),
     exclude[Problem]("scala.scalanative.runtime.unwind.*"),
     exclude[DirectMissingMethodProblem]("scala.scalanative.unsafe.package.toCWideStringImpl"),

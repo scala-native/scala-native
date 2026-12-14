@@ -252,7 +252,15 @@ private[java] final class VirtualThread(
   }
 
   // Lightweight locks held by this virtual thread; they stay with it while it is unmounted or changes carriers.
-  override protected val doLockStack = new LockStack
+  // Created when the thread first locks: an allocation may itself lock.
+  private var _lockStack: LockStack = _
+  override protected def doLockStack: LockStack = {
+    if (_lockStack == null) {
+      val created = new LockStack
+      if (_lockStack == null) _lockStack = created
+    }
+    _lockStack
+  }
 
   // ---------------------------------------------------------------------------
   // ObjectMonitor integration (Object.wait / contended monitor enter)

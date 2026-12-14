@@ -41,13 +41,12 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     if (lockStack == null) enterSlowPath(obj, null)
     else {
       val top = lockStack.top
-      if (top >= LockStack.Capacity) enterSlowPath(obj, lockStack)
       // Held by this thread and entered last: the header does not change
-      else if (top > 0 && (lockStack.slot(top - 1) eq obj))
-        lockStack.pushAt(top, obj)
+      if (top > 0 && (lockStack.slot(top - 1) eq obj))
+        lockStack.setRecursion(top - 1, lockStack.recursion(top - 1) + 1)
       // A failed CAS costs several times more than a successful one, and
       // it always fails for a monitor: read the state first
-      else if (stateHint == Tag.Unlocked &&
+      else if (top < LockStack.Capacity && stateHint == Tag.Unlocked &&
           casState(Tag.Unlocked, Tag.Lightweight))
         lockStack.pushAt(top, obj)
       else enterSlowPath(obj, lockStack)
@@ -61,15 +60,14 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       val last = lockStack.top - 1
       if (last < 0 || (lockStack.slot(last) ne obj))
         exitSlowPath(obj, lockStack)
-      // Entered recursively, the header is released by the outermost exit
-      // only. The entry right below is checked here, the rest of the stack
-      // behind a call.
-      else if (last > 0 && (lockStack.slot(last - 1) eq obj))
-        lockStack.popAt(last)
-      else if (last > 1 && lockStack.containsBelow(obj, last - 1))
-        lockStack.popAt(last)
-      else if (casState(Tag.Lightweight, Tag.Unlocked)) lockStack.popAt(last)
-      else exitSlowPath(obj, lockStack)
+      else {
+        // Entered recursively: the header is released by the last exit only
+        val recursion = lockStack.recursion(last)
+        if (recursion > 0) lockStack.setRecursion(last, recursion - 1)
+        else if (casState(Tag.Lightweight, Tag.Unlocked))
+          lockStack.popAt(last)
+        else exitSlowPath(obj, lockStack)
+      }
     }
   }
 
@@ -176,16 +174,20 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
           if (spare == null) spare = new ObjectMonitor(obj)
           done = lockInflated(lockStack, thread, spare)
         }
-      } else if (lockStack != null && lockStack.contains(obj)) {
-        // Recursive
-        if (!lockStack.isFull) lockStack.pushAt(lockStack.top, obj)
-        else inflateOwned(obj, lockStack).recursion += 1
-        done = true
-      } else {
+      } else if (lockStack != null && reenter(obj, lockStack)) done = true
+      else {
         waitingOnMonitorEnter(awaitLightweightLock(obj, lockStack, thread))
         done = true
       }
     }
+  }
+
+  // Counts another entry of a lightweight lock this thread holds
+  @alwaysinline private def reenter(obj: Object, lockStack: LockStack) = {
+    val index = lockStack.indexOf(obj)
+    if (index >= 0)
+      lockStack.setRecursion(index, lockStack.recursion(index) + 1)
+    index >= 0
   }
 
   /** The lock is held by a thread this one cannot identify. Asks the owner to
@@ -264,9 +266,9 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     // that entered and inflated this very lock.
     if (lockWord.isInflated) monitorOf(obj, lockStack)
     else {
-      val entries = lockStack.removeAll(obj)
-      monitor.initOwner(lockStack.thread, entries - 1)
       MonitorTable.lock()
+      val entries = lockStack.remove(obj)
+      monitor.initOwner(lockStack.thread, entries - 1)
       MonitorTable.insertLocked(monitor)
       storeState(Tag.Inflated)
       MonitorTable.unlock()
@@ -289,10 +291,11 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       known: LockStack
   ): Unit = {
     val lockStack = if (known != null) known else currentLockStack()
-    val index = if (lockStack != null) lockStack.lastIndexOf(obj) else -1
+    val index = if (lockStack != null) lockStack.indexOf(obj) else -1
     if (index >= 0) {
       // Recursive entry: the header stays locked
-      if (lockStack.containsBelow(obj, index)) lockStack.removeAt(index)
+      val recursion = lockStack.recursion(index)
+      if (recursion > 0) lockStack.setRecursion(index, recursion - 1)
       else if (casState(Tag.Lightweight, Tag.Unlocked))
         lockStack.removeAt(index)
       else exitContended(obj, lockStack)
@@ -319,7 +322,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
         // Code run by the failed allocation may have inflated the lock
         if (lockWord.isInflated) monitor = monitorOf(obj, lockStack)
         else {
-          lockStack.removeAll(obj)
+          lockStack.remove(obj)
           storeState(Tag.Unlocked)
         }
       }
