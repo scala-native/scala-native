@@ -376,10 +376,24 @@ object LightweightLockTest {
   private def assertHasNoMonitor(lock: AnyRef): Unit =
     assertNull(MonitorTable.lookup(lock, LockStack.hashOf(lock)))
 
-  /** Threads lock, wait on and notify a few shared objects, whose monitors are
-   *  deflated and inflated again all along.
+  /** Threads lock, wait on and notify a few shared objects. Contended monitors
+   *  are not kept for the duration of the test: they are deflated and inflated
+   *  again while the threads run.
    */
   private[monitor] def assertExclusionAcrossDeflation(
+      newThread: Runnable => Thread
+  ): Unit = {
+    val kept = ObjectMonitor.KeptAfterContentionNanos
+    ObjectMonitor.KeptAfterContentionNanos = 0L
+    try {
+      val before = MonitorTable.deflations
+      runExclusionAcrossDeflation(newThread)
+      val deflations = MonitorTable.deflations - before
+      assertTrue(s"only $deflations monitors were deflated", deflations > 100)
+    } finally ObjectMonitor.KeptAfterContentionNanos = kept
+  }
+
+  private def runExclusionAcrossDeflation(
       newThread: Runnable => Thread
   ): Unit = {
     val threads = 8

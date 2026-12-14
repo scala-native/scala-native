@@ -900,7 +900,7 @@ private object ObjectMonitor {
    *  the longest sleep of a thread polling a lightweight lock, also with coarse
    *  timers.
    */
-  final val KeptAfterContentionNanos = 50000000L
+  @volatile var KeptAfterContentionNanos = 50000000L
   final val ExitsPerClockRead = 16
 
   /** Sentinel on WaiterNode.resumeForWait so ObjectMonitor spin-waits for real

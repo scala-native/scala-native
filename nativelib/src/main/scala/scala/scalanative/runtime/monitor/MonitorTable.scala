@@ -161,8 +161,12 @@ private[monitor] object MonitorTable {
       if (prev == null) storeObject(bucket, monitor.tableNext)
       else prev.tableNext = monitor.tableNext
       count -= 1
+      deflations += 1
     }
   }
+
+  /** Monitors deflated so far. For tests. */
+  @volatile var deflations: Long = 0L
 
   // Unlinks the monitors of collected objects, returns how many
   private def purgeBucketLocked(bucket: RawPtr): Int = {
