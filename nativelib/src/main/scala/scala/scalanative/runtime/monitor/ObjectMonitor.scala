@@ -120,8 +120,8 @@ private[monitor] class ObjectMonitor(obj: Object) {
    */
   @volatile private var waiters: Int = 0
 
-  /** Idle exits left before the monitor is deflated. Counted down by the
-   *  owner, reset by contenders: a lost update only changes when it deflates.
+  /** Idle exits left before the monitor is deflated. Counted down by the owner,
+   *  reset by contenders: a lost update only changes when it deflates.
    */
   @volatile private var exitsToKeep: Int = 0
 
@@ -145,8 +145,8 @@ private[monitor] class ObjectMonitor(obj: Object) {
     else waitingOnMonitorEnter(enterMonitor(currentThread)) // slowpath
   }
 
-  /** True when this was the last entry of the owner and the monitor is idle:
-   *  it is still owned, the caller deflates it instead of releasing it.
+  /** True when this was the last entry of the owner and the monitor is idle: it
+   *  is still owned, the caller deflates it instead of releasing it.
    */
   @inline def exit(currentThread: Thread, mayDeflate: Boolean): Boolean = {
     checkOwnership(currentThread)
@@ -172,8 +172,8 @@ private[monitor] class ObjectMonitor(obj: Object) {
       keep == 0
     } else false
 
-  /** The lock is contended: deflating it at once would only have its
-   *  contenders poll the lock word and inflate it again.
+  /** The lock is contended: deflating it at once would only have its contenders
+   *  poll the lock word and inflate it again.
    */
   @alwaysinline private[monitor] def keepInflated(): Unit =
     exitsToKeep = ExitsKeptAfterContention
@@ -184,8 +184,8 @@ private[monitor] class ObjectMonitor(obj: Object) {
   @alwaysinline private[monitor] def isDeflated: Boolean =
     (ownerThread: Object) eq this
 
-  /** By the owner, with the table lock held: no allocation, and no module
-   *  whose initialization would use a monitor.
+  /** By the owner, with the table lock held: no allocation, and no module whose
+   *  initialization would use a monitor.
    */
   @alwaysinline private[monitor] def markDeflated(): Unit = {
     atomic_store_intptr(

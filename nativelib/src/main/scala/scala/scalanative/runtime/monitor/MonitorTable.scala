@@ -14,8 +14,8 @@ import scala.scalanative.runtime.ffi.stdatomic.memory_order._
  *  collected objects are dropped when their bucket is next modified, before the
  *  table grows, and by the first inflation after a collection. So the entries
  *  of collected objects are at most those of the monitors created between two
- *  collections. An idle monitor is deflated when its owner exits, which
- *  removes its entry.
+ *  collections. An idle monitor is deflated when its owner exits, which removes
+ *  its entry.
  *
  *  Lookups take no lock. Modifications hold a spin lock, which is never held
  *  across an allocation: the collector may run weak reference processing inside
