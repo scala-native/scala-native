@@ -105,11 +105,19 @@ object MachineInput {
 
     override def index(re2: RE2, _pos: Int): Int = {
       val pos = _pos + start
-      val i =
-        if (end == str.length()) str.indexOf(re2.prefix, pos)
-        else indexOfBounded(str, re2.prefix, pos)
+      val prefix = re2.prefix
+      var i = indexOfPrefix(prefix, pos)
+      // See UTF16Input.index().
+      while (i > pos && Character.isLowSurrogate(str.charAt(i)) &&
+          Character.isHighSurrogate(str.charAt(i - 1))) {
+        i = indexOfPrefix(prefix, i + 1)
+      }
       if (i < 0) i else i - pos
     }
+
+    private def indexOfPrefix(prefix: String, from: Int): Int =
+      if (end == str.length()) str.indexOf(prefix, from)
+      else indexOfBounded(str, prefix, from)
 
     override private[regex] def skipToFirst(
         _pos: Int,
@@ -252,11 +260,20 @@ object MachineInput {
     override def index(re2: RE2, _pos: Int): Int = {
       var pos = _pos
       pos += start
-      val i =
-        if (end == str.length()) indexOf(str, re2.prefix, pos)
-        else indexOfBounded(str, re2.prefix, pos)
+      val prefix = re2.prefix
+      var i = indexOfPrefix(prefix, pos)
+      // A hit on the low half of a surrogate pair is inside a rune: skip it,
+      // unless the search starts there.
+      while (i > pos && Character.isLowSurrogate(str.charAt(i)) &&
+          Character.isHighSurrogate(str.charAt(i - 1))) {
+        i = indexOfPrefix(prefix, i + 1)
+      }
       if (i < 0) i else i - pos
     }
+
+    private def indexOfPrefix(prefix: String, from: Int): Int =
+      if (end == str.length()) indexOf(str, prefix, from)
+      else indexOfBounded(str, prefix, from)
 
     override def context(_pos: Int): Int = {
       var pos = _pos

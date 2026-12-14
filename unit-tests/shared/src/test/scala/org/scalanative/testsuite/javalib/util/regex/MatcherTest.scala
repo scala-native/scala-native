@@ -1405,4 +1405,164 @@ class MatcherTest {
     )
   }
 
+  // The groups of the current match, each as text@start-end.
+  private def groups(m: Matcher): String =
+    (0 to m.groupCount())
+      .map(g => s"${m.group(g)}@${m.start(g)}-${m.end(g)}")
+      .mkString(",")
+
+  @Test def groupsDependOnTextAfterMatch(): Unit = {
+    def firstMatch(regex: String, text: String): String = {
+      val m = matcher(regex, text)
+      assertTrue(m.find())
+      val result = groups(m)
+      assertEquals(result, groups(m))
+      result
+    }
+    assertEquals(
+      "22 @0-3,22@0-2,null@-1--1, @2-3",
+      firstMatch("(\\d{2} ?(\\d|[a-z])?)($|[^a-zA-Z])", "22 bored")
+    )
+    assertEquals("a\r@0-2,a@0-1,\r@1-2", firstMatch("(a)($|\\r)", "a\r\nb"))
+    assertEquals(
+      "ab@0-2,a@0-1,null@-1--1,b@1-2",
+      firstMatch("(a)(b$)?(b)?", "abc")
+    )
+    assertEquals("ab@0-2,a@0-1,b@1-2", firstMatch("(a)(\\b|b)", "ab"))
+    assertEquals("ab@0-2,a@0-1,b@1-2", firstMatch("(a)(\\z|b)", "abab"))
+    assertEquals("ab@0-2,a@0-1,b@1-2", firstMatch("(?m)(a)($|b)", "ab\nab"))
+
+    val m = matcher("(a)($|b)", "xabcx").region(1, 4)
+    assertTrue(m.find())
+    assertEquals("ab@1-3,a@1-2,b@2-3", groups(m))
+    m.region(1, 2)
+    assertTrue(m.find())
+    assertEquals("a@1-2,a@1-2,@2-2", groups(m))
+  }
+
+  @Test def failedFindDiscardsPreviousMatch(): Unit = {
+    val m = matcher("(a)bc", "abc")
+    assertTrue(m.find())
+    assertEquals("abc", m.group())
+    assertFalse(m.find())
+    assertThrows(classOf[IllegalStateException], m.group())
+    assertThrows(classOf[IllegalStateException], m.start())
+    assertThrows(classOf[IllegalStateException], m.end())
+    assertThrows(classOf[IllegalStateException], m.group(1))
+    assertThrows(classOf[IllegalStateException], m.start(1))
+    assertThrows(
+      classOf[IllegalStateException],
+      m.appendReplacement(new StringBuffer, "x")
+    )
+    assertTrue(m.toString.endsWith("lastmatch=]"))
+    assertFalse(m.find())
+    assertTrue(m.find(0))
+    assertEquals("abc", m.group())
+  }
+
+  @Test def toMatchResultIsNotChangedByLaterMatches(): Unit = {
+    val m = matcher("(a)(x)?", "ba-a")
+    assertTrue(m.find())
+    val first = m.toMatchResult()
+    assertTrue(m.find())
+    val second = m.toMatchResult()
+    assertFalse(m.find())
+    val none = m.toMatchResult()
+    assertFalse(m.matches())
+
+    assertEquals(2, first.groupCount())
+    assertEquals("a", first.group())
+    assertEquals(1, first.start())
+    assertEquals(2, first.end())
+    assertEquals("a", first.group(1))
+    assertNull(first.group(2))
+    assertEquals(-1, first.start(2))
+    assertEquals(3, second.start(1))
+    assertThrows(classOf[IndexOutOfBoundsException], first.group(3))
+
+    assertEquals(2, none.groupCount())
+    assertThrows(classOf[IllegalStateException], none.group())
+    assertThrows(classOf[IllegalStateException], none.start(1))
+  }
+
+  @Test def failedMatchesAndLookingAtDiscardPreviousMatch(): Unit = {
+    val m1 = matcher("a", "aba")
+    assertTrue(m1.find())
+    assertFalse(m1.matches())
+    assertThrows(classOf[IllegalStateException], m1.group())
+    // The search goes on from the end of the last match.
+    assertTrue(m1.find())
+    assertEquals(2, m1.start())
+
+    val m2 = matcher("b", "abab")
+    assertTrue(m2.find())
+    assertFalse(m2.lookingAt())
+    assertThrows(classOf[IllegalStateException], m2.group())
+    assertTrue(m2.find())
+    assertEquals(3, m2.start())
+    assertFalse(m2.find())
+    assertFalse(m2.find())
+  }
+
+  @Test def matchesIsAnchoredToRegion(): Unit = {
+    assertTrue(matcher("a|ab", "xab").region(1, 3).matches())
+    assertFalse(matcher("x*", "zab").region(1, 3).matches())
+    assertFalse(matcher("a", "xab").region(1, 3).matches())
+    assertTrue(matcher("^ab$", "xaby").region(1, 3).matches())
+    assertTrue(matcher("\\bab\\b", "xaby").region(1, 3).matches())
+
+    val lazyStar = matcher("a*?", "xaab").region(1, 3)
+    assertTrue(lazyStar.matches())
+    assertEquals(1, lazyStar.start())
+    assertEquals(3, lazyStar.end())
+
+    val empty = matcher("", "xab").region(1, 1)
+    assertTrue(empty.matches())
+    assertEquals(1, empty.start())
+
+    val m = matcher("(a|ab)(c|bcd)?", "xabcdy").region(1, 5)
+    assertTrue(m.matches())
+    assertEquals("abcd@1-5,a@1-2,bcd@2-5", groups(m))
+  }
+
+  @Test def lookingAtIsAnchoredToRegion(): Unit = {
+    val empty = matcher("x*", "zab").region(1, 3)
+    assertTrue(empty.lookingAt())
+    assertEquals(1, empty.start())
+    assertEquals(1, empty.end())
+
+    assertFalse(matcher("b|ab", "xaab").region(1, 4).lookingAt())
+    assertTrue(matcher("^ab$", "xaby").region(1, 3).lookingAt())
+
+    val m = matcher("(a)|(ab)", "xab").region(1, 3)
+    assertTrue(m.lookingAt())
+    assertEquals("a@1-2,a@1-2,null@-1--1", groups(m))
+  }
+
+  @Test def replacementGroupNumberStopsAtGroupCount(): Unit = {
+    def replace(regex: String, text: String, replacement: String): String = {
+      val m = matcher(regex, text)
+      assertTrue(m.find())
+      val sb = new StringBuffer
+      m.appendReplacement(sb, replacement)
+      sb.toString
+    }
+    assertEquals("a0", replace("(a)", "a", "$10"))
+    assertEquals("a00", replace("(a)", "a", "$100"))
+    assertEquals("a", replace("(a)", "a", "$01"))
+    assertEquals("a1", replace("(a)", "a", "$011"))
+    assertEquals("a1", replace("a", "a", "$01"))
+    assertEquals("a0", replace("(a)", "a", "$1\\0"))
+
+    val eleven = "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)"
+    assertEquals("j,k,a2,a", replace(eleven, "abcdefghijk", "$10,$11,$12,$1"))
+    assertEquals("k0", replace(eleven, "abcdefghijk", "$110"))
+    assertEquals("a0b", "ab".replaceAll("(a)", "$10"))
+
+    for (replacement <- Seq("$2", "$9", "$20"))
+      assertThrows(
+        classOf[IndexOutOfBoundsException],
+        replace("(a)", "a", replacement)
+      )
+  }
 }

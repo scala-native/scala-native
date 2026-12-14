@@ -247,10 +247,16 @@ class MatcherTest {
       re2jAppendReplacement(m, "what$2ever${bag}")
     )
 
-    assertThrows(
-      "`$21` exceeds number of groups (5)",
-      classOf[IndexOutOfBoundsException],
+    // `$21` is group 2 then `1`, as in the JDK.
+    assertEquals(
+      "whatbbarrrrr1ever",
       re2jAppendReplacement(m, "what$21ever")
+    )
+
+    assertThrows(
+      "`$6` exceeds number of groups (5)",
+      classOf[IndexOutOfBoundsException],
+      re2jAppendReplacement(m, "what$6ever")
     )
 
     assertThrows(
@@ -303,10 +309,16 @@ class MatcherTest {
       re2jAppendReplacement(m, "what$2ever${bag}")
     )
 
-    assertThrows(
-      "`$21` exceeds number of groups (5)",
-      classOf[IndexOutOfBoundsException],
+    // `$21` is group 2 then `1`, as in the JDK.
+    assertEquals(
+      "whatbbarrrrr1ever",
       re2jAppendReplacement(m, "what$21ever")
+    )
+
+    assertThrows(
+      "`$6` exceeds number of groups (5)",
+      classOf[IndexOutOfBoundsException],
+      re2jAppendReplacement(m, "what$6ever")
     )
 
     assertThrows(

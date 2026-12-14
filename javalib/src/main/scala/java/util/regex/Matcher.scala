@@ -11,6 +11,29 @@ import scalanative.regex.{Matcher => rMatcher}
 object Matcher {
 
   def quoteReplacement(s: String): String = rMatcher.quoteReplacement(s)
+
+  private final class MatchResultCopy(
+      hasMatch: Boolean,
+      starts: Array[Int],
+      ends: Array[Int],
+      groups: Array[String]
+  ) extends MatchResult {
+    private def checkGroup(group: Int): Unit = {
+      if (!hasMatch) throw new IllegalStateException("No match available")
+      if (group < 0 || group >= groups.length)
+        throw new IndexOutOfBoundsException(s"No group $group")
+    }
+
+    def groupCount(): Int = groups.length - 1
+
+    def start(): Int = start(0)
+    def end(): Int = end(0)
+    def group(): String = group(0)
+
+    def start(group: Int): Int = { checkGroup(group); starts(group) }
+    def end(group: Int): Int = { checkGroup(group); ends(group) }
+    def group(group: Int): String = { checkGroup(group); groups(group) }
+  }
 }
 
 final class Matcher private[regex] (
@@ -117,7 +140,30 @@ final class Matcher private[regex] (
 
   def start(name: String): Int = underlying.start(name)
 
-  def toMatchResult(): MatchResult = this.clone.asInstanceOf[MatchResult]
+  // A copy of the current match, unchanged by later operations on the matcher.
+  def toMatchResult(): MatchResult = {
+    val n = groupCount()
+    val starts = new Array[Int](n + 1)
+    val ends = new Array[Int](n + 1)
+    val groups = new Array[String](n + 1)
+    val hasMatch =
+      try {
+        start()
+        true
+      } catch {
+        case _: IllegalStateException => false
+      }
+    if (hasMatch) {
+      var g = 0
+      while (g <= n) {
+        starts(g) = start(g)
+        ends(g) = end(g)
+        groups(g) = group(g)
+        g += 1
+      }
+    }
+    new Matcher.MatchResultCopy(hasMatch, starts, ends, groups)
+  }
 
   override def toString = {
 

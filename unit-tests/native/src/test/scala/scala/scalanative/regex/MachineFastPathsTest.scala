@@ -194,4 +194,24 @@ class MachineFastPathsTest {
     if (thrown.get() != null) throw thrown.get()
     assertEquals(0, failures.get())
   }
+
+  @Test def prefixSearchSkipsSurrogatePairInterior(): Unit = {
+    val pair = "a\uD801\uDC21b" // U+10421, its low half is \uDC21
+    def check(wrap: String => CharSequence): Unit = {
+      assertEquals("", findAll("\uDC21", wrap(pair)))
+      assertEquals("", findAll("(\uDC21)b", wrap(pair)))
+      assertEquals("2-3", findAll("\uDC21", wrap("\uD801\uDC21\uDC21")))
+      assertEquals("4-6", findAll("(\uDC21)b", wrap(pair + "\uDC21b")))
+      assertEquals("1-3", findAll("\uD801\uDC21", wrap(pair)))
+
+      // An explicit start inside of a pair is a position like any other.
+      val m = Pattern.compile("(\uDC21)b").matcher(wrap(pair))
+      assertTrue(m.find(2))
+      assertEquals(2, m.start())
+      assertEquals(3, m.end(1))
+    }
+    check(identity)
+    check(new jl.StringBuilder(_))
+    check(CharBuffer.wrap(_))
+  }
 }

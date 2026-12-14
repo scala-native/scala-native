@@ -692,6 +692,11 @@ object FindTest {
       0,
       31
     ),
+    RETest("(|a)*", "aa", 3, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2),
+    RETest("(|a)+", "aa", 3, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2),
+    RETest("(?i:Z)x|Z", "z", 0),
+    RETest("(?i:Z)x|Z", "zx Z", 2, 0, 2, 3, 4),
+    RETest("..|.#|..", "a#bc", 2, 0, 2, 2, 4),
     RETest("\\`", "`", 1, 0, 1),
     RETest("[\\`]+", "`", 1, 0, 1), // long set of matches
     RETest(
