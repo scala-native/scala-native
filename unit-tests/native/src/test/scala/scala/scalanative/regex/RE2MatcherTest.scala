@@ -240,24 +240,13 @@ class RE2MatcherTest {
       num: Int,
       end: Int
   ): Unit = {
-    val pattern = "[" + string + "]"
-    val re = new RE2(pattern) {
-      override def match_(
-          input: CharSequence,
-          start: Int,
-          e: Int,
-          anchor: Int,
-          group: Array[Int],
-          ngroup: Int
-      ): Boolean = {
-        assertTrue(end == e)
-        super.match_(input, start, e, anchor, group, ngroup)
-      }
-    }
-    val pat = new Pattern(pattern, 0, re)
-    val m = pat.matcher(string)
+    val m = Pattern.compile("[" + string + "]").matcher(string)
+    val width = end / num
     var found = 0
-    while (m.find()) found += 1
+    while (m.find()) {
+      found += 1
+      assertEquals("end of match " + found, found * width, m.end())
+    }
     assertTrue(
       "Matches Expected " + num + " but found " + found + ", for input " + string,
       num == found
