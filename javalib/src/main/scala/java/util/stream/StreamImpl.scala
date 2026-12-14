@@ -525,7 +525,7 @@ private[stream] class StreamImpl[T](
       def tryAdvance(action: Consumer[_ >: R]): Boolean = {
         val result = _spliter.tryAdvance((e) => action.accept(mapper(e)))
 
-        if (result)
+        if (result && remaining > 0L)
           remaining -= 1
 
         result
@@ -558,7 +558,8 @@ private[stream] class StreamImpl[T](
       def tryAdvance(action: DoubleConsumer): Boolean = {
         val result =
           _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsDouble(e)))
-        if (result)
+
+        if (result && remaining > 0L)
           remaining -= 1
 
         result
@@ -590,7 +591,7 @@ private[stream] class StreamImpl[T](
         val result =
           _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsInt(e)))
 
-        if (result)
+        if (result && remaining > 0L)
           remaining -= 1
 
         result
@@ -622,7 +623,7 @@ private[stream] class StreamImpl[T](
         val result =
           _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsLong(e)))
 
-        if (result)
+        if (result && remaining > 0L)
           remaining -= 1
 
         result
