@@ -4,7 +4,7 @@ package java.lang
 
 import java.util.Objects
 import java.util.concurrent.locks.LockSupport
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.{CountDownLatch, ForkJoinTask, TimeUnit}
 
 import scala.noinline
 
@@ -663,11 +663,14 @@ private[java] final class VirtualThread(
   // ---------------------------------------------------------------------------
 
   /** Submits [[executeContinuation]] to `scheduler`, optionally using `lazyExecute` for carrier-local batching. */
-  private def submitScheduledRun(lazily: scala.Boolean = false): Unit = {
-    val taskContinuation = new VirtualThread.RunLoop(this)
-    if (lazily) scheduler.lazyExecute(taskContinuation)
-    else scheduler.execute(taskContinuation)
-  }
+  private def submitScheduledRun(lazily: scala.Boolean = false): Unit =
+    if (lazily) scheduler.lazyExecute(runLoop)
+    else scheduler.execute(runLoop)
+
+  /** The one task this thread is ever scheduled with. `runDispatchState` keeps it from being queued twice; it may be
+   *  queued and start again while a previous run is returning, so it holds no state of a run.
+   */
+  private val runLoop = new VirtualThread.RunLoop(this)
 
   /** Ensures the run loop is queued: coordinates `runDispatchState`, pins during self-submit, and picks lazy vs eager
    *  `execute` when permitted.
@@ -696,7 +699,7 @@ private[java] final class VirtualThread(
                   DefaultVirtualThreadScheduler.defersSignals(submitter))
                 deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(
                   submitter.asInstanceOf[VirtualThreadCarrier],
-                  new VirtualThread.RunLoop(this)
+                  runLoop
                 )
               else {
                 val useLazy =
@@ -1108,11 +1111,19 @@ object VirtualThread {
   /** `Runnable` submitted to `VirtualThreadScheduler`: owns the outer run loop, `mount`/`unmount`, and either starts
    *  the root `task` inside a delimcc boundary or resumes a published continuation.
    */
-  private class RunLoop(private var vThread: VirtualThread | Null) extends Runnable {
+  private final class RunLoop(vt: VirtualThread) extends ForkJoinTask[Void] with Runnable {
+
+    // As a ForkJoinTask it is queued by the default scheduler without a wrapper. It never completes, so that it can
+    // be submitted again: `exec` returns false and must not throw.
+    override def getRawResult(): Void = null
+    override protected def setRawResult(value: Void): Unit = ()
+    override protected def exec(): scala.Boolean = {
+      try run()
+      catch { case _: Throwable => () }
+      false
+    }
 
     override def run(): Unit = {
-      val vt = vThread
-      if (vt == null) return
 
       // Recovery guard: if a previous VT left TLS currentThread mapped to a VT,
       // reset to the platform carrier before dispatching this continuation.
@@ -1246,7 +1257,6 @@ object VirtualThread {
         exitedNormally = true
       } finally {
         if (!exitedNormally) vt.recoverRunLoopOnUnexpectedExit()
-        if (vt.isTerminated()) vThread = null
       }
     }
   }

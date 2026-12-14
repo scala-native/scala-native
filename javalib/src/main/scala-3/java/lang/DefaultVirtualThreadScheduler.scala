@@ -68,7 +68,10 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
   override def execute(task: Runnable): Unit = pool.execute(task)
 
   override def lazyExecute(task: Runnable): Unit =
-    pool.lazySubmit(ForkJoinTask.adapt(task))
+    task match {
+      case task: ForkJoinTask[?] => pool.lazySubmit(task) // avoid re-wrap, as execute does
+      case _                     => pool.lazySubmit(ForkJoinTask.adapt(task))
+    }
 
   /** Submits `task` from the virtual thread mounted on `carrier`, without waking another carrier when it is the only
    *  task in the carrier's queue: the carrier runs it as soon as the virtual thread unmounts, which is what a thread
