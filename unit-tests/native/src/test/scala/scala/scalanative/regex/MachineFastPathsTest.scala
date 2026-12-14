@@ -131,6 +131,20 @@ class MachineFastPathsTest {
     check(CharBuffer.wrap(input))
   }
 
+  @Test def groupsDoNotSplitTheRuneAfterTheMatch(): Unit = {
+    def check(input: CharSequence): Unit = {
+      val m = Pattern.compile("(a)([\\x{0000}-\\x{FFFF}])?").matcher(input)
+      assertTrue(m.find())
+      assertEquals("a", m.group(1))
+      assertNull(m.group(2))
+      assertEquals(1, m.end(0))
+      assertEquals(1, m.end())
+    }
+    check("a😀x")
+    check(new jl.StringBuilder("a😀x"))
+    check(CharBuffer.wrap("a😀x"))
+  }
+
   @Test def utf8ContextAfterSkippedRunes(): Unit = {
     def matches(regex: String, input: String): Boolean =
       RE2.compile(regex).matchUTF8(input.getBytes(UTF_8))

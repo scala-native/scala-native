@@ -310,7 +310,15 @@ final class Matcher private (private var _pattern: Pattern) {
     // If we don't, they evaluate to new String[] {"ab", "a", "b", null}
     // We know it won't affect the total matched because the previous call
     // to match included the extra character, and it was not matched then.
-    val end = (_lastMatchEnd + 1).min(regionLength)
+    // A surrogate pair is included whole, so that its high half is not seen
+    // as a character of its own.
+    val next = _regionStart + _lastMatchEnd
+    val width =
+      if (next + 1 < _regionEnd &&
+          Character.isHighSurrogate(_inputSequence.charAt(next)) &&
+          Character.isLowSurrogate(_inputSequence.charAt(next + 1))) 2
+      else 1
+    val end = (_lastMatchEnd + width).min(regionLength)
 
     val ok = _pattern.re2.match_(
       MachineInput.fromUTF16(_inputSequence, _regionStart, _regionStart + end),
