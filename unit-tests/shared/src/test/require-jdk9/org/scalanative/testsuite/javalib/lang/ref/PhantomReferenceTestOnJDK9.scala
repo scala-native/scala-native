@@ -107,34 +107,25 @@ object PhantomReferenceTestOnJDK9 {
     System.gc()
   }
 
-  /** Collects until `count` references were enqueued on `queue` or the timeout
-   *  elapsed.
-   */
-  def collectEnqueued(
-      queue: ReferenceQueue[AnyRef],
-      count: Int,
-      timeoutSeconds: Int
-  ): List[Reference[_ <: AnyRef]] = {
-    val deadline = System.nanoTime() + timeoutSeconds * 1000000000L
-    var enqueued = List.empty[Reference[_ <: AnyRef]]
-    while (enqueued.size < count && System.nanoTime() - deadline < 0) {
-      collect()
-      val ref = queue.remove(200)
-      if (ref != null) enqueued ::= ref
-    }
-    enqueued
-  }
-
-  /** Collects until `count` references were enqueued on `queue`, fails after a
-   *  minute.
+  /** Collects until at least `count` references were enqueued on `queue`, fails
+   *  after a minute.
    */
   def collectUntilEnqueued(
       queue: ReferenceQueue[AnyRef],
       count: Int
   ): List[Reference[_ <: AnyRef]] = {
-    val enqueued = collectEnqueued(queue, count, timeoutSeconds = 60)
-    if (enqueued.size < count)
-      fail(s"only ${enqueued.size} of $count references enqueued")
+    val deadline = System.currentTimeMillis() + 60 * 1000L
+    var enqueued = List.empty[Reference[_ <: AnyRef]]
+    while (enqueued.size < count) {
+      if (System.currentTimeMillis() >= deadline)
+        fail(s"only ${enqueued.size} of $count references enqueued")
+      collect()
+      var ref = queue.remove(200)
+      while (ref != null) {
+        enqueued ::= ref
+        ref = queue.poll()
+      }
+    }
     enqueued
   }
 }

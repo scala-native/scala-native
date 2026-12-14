@@ -115,14 +115,12 @@ class ThreadTest {
 
   @Test def sleepShouldSuspendForAtLeastSpecifiedMillis(): Unit = {
     val sleepForMillis = 10
-    val sleepForNanos = sleepForMillis * 1000000L
-    // Monotonic clock, the wall clock is coarser and can be adjusted
     val start = System.nanoTime()
     Thread.sleep(sleepForMillis)
     val elapsedNanos = System.nanoTime() - start
     assertTrue(
-      s"Slept for $elapsedNanos ns, expected at least $sleepForNanos ns",
-      elapsedNanos >= sleepForNanos
+      s"Slept for $elapsedNanos ns",
+      elapsedNanos >= sleepForMillis * 1000000L
     )
   }
 
