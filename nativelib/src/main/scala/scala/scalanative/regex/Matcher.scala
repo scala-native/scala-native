@@ -3,8 +3,7 @@
 package scala.scalanative
 package regex
 
-import java.nio.CharBuffer
-import java.util.Map
+import java.util.{Arrays, Map}
 import java.{lang => jl}
 
 // A stateful iterator that interprets a regex {@code Pattern} on a
@@ -52,7 +51,9 @@ final class Matcher private (private var _pattern: Pattern) {
   }
 
   private def createGroups(nGroups: Int): Array[Int] = {
-    Array.fill(2 * (nGroups + 1))(-1) // All groups now return null.
+    val groups = new Array[Int](2 * (nGroups + 1))
+    Arrays.fill(groups, -1) // All groups now return null.
+    groups
   }
 
   // The group indexes, in [start, end) pairs.	Zeroth pair is overall match.
@@ -83,6 +84,9 @@ final class Matcher private (private var _pattern: Pattern) {
   private var _regionStart = 0
   private var _regionEnd = 0
 
+  // The input region as seen by the regexp machine, created on first use.
+  private var _regionInput: MachineInput = _
+
   // Creates a new {@code Matcher} with the given pattern and input.
   def this(pattern: Pattern, input: CharSequence) = {
     this(pattern)
@@ -109,6 +113,7 @@ final class Matcher private (private var _pattern: Pattern) {
     _lastMatchEnd = -1
     _regionStart = regionStart
     _regionEnd = regionEnd
+    _regionInput = null
     this
   }
 
@@ -243,8 +248,12 @@ final class Matcher private (private var _pattern: Pattern) {
 
   private def regionLength: Int = _regionEnd - _regionStart
 
-  private def inputRegion: CharSequence =
-    CharBuffer.wrap(_inputSequence, _regionStart, _regionEnd)
+  private def regionInput: MachineInput = {
+    if (_regionInput == null)
+      _regionInput =
+        MachineInput.fromUTF16(_inputSequence, _regionStart, _regionEnd)
+    _regionInput
+  }
 
   // Returns the most recent match.
   //
@@ -304,9 +313,8 @@ final class Matcher private (private var _pattern: Pattern) {
     val end = (_lastMatchEnd + 1).min(regionLength)
 
     val ok = _pattern.re2.match_(
-      inputRegion,
+      MachineInput.fromUTF16(_inputSequence, _regionStart, _regionStart + end),
       _lastMatchStart,
-      end,
       _anchorFlag,
       _groups,
       1 + _groupCount
@@ -401,14 +409,8 @@ final class Matcher private (private var _pattern: Pattern) {
 
   // Helper: does match starting at start, with RE2 anchor flag.
   private def genMatch(startByte: Int, anchor: Int): Boolean = {
-    val ok = _pattern.re2.match_(
-      inputRegion,
-      startByte,
-      regionLength,
-      anchor,
-      _groups,
-      1
-    )
+    val ok = startByte <= regionLength &&
+      _pattern.re2.match_(regionInput, startByte, anchor, _groups, 1)
     if (!ok) {
       false
     } else {

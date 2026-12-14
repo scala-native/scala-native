@@ -270,6 +270,7 @@ object Compiler {
     val f = c.compile(re)
     c.prog.patch(f.out, c.newInst(IOP.MATCH).i)
     c.prog.start = f.i
+    c.prog.freeze()
     c.prog
   }
 

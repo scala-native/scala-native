@@ -20,6 +20,7 @@ package scala.scalanative
 package regex
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicReference
 import java.util.{ArrayDeque, ArrayList, Arrays, List, Map, Queue}
 import java.{lang => jl}
 
@@ -50,10 +51,17 @@ class RE2 private {
   var prefixComplete: Boolean = _ // true iff prefix is the entire regexp
   var prefixRune: Int = _ // first rune in prefix
 
-  // Cache of machines for running regexp.
+  // Start-position prefilter, see Prog.firstSet(). Shared by all threads
+  // matching this RE2, hence a lazy val.
+  private[regex] lazy val firstSet: Prog.FirstSet = prog.firstSet()
+
+  // Cache of machines for running regexp: the most recently used one sits in
+  // |cachedMachine|, taken and returned with a single atomic operation each,
+  // any further ones (concurrent matches) in |machine|.
+  private val cachedMachine = new AtomicReference[Machine]()
+
   // Accesses must be serialized using |this| monitor.
   // @GuardedBy("this")
-
   private val machine: Queue[Machine] = new ArrayDeque[Machine]()
 
   var namedGroups: Map[String, Int] = _
@@ -91,22 +99,16 @@ class RE2 private {
   // machine cache if possible, to avoid unnecessary allocation.
 
   def get(): Machine = {
-    /// Scala Native: Having a return statement in the middle of the code is an
-    /// eyesore that comes directly from the re2j base code.
-    /// Its saving grace is that it _vastly_ simplifies the mutual
-    /// exclusion logic.
-
-    synchronized {
-      if (!machine.isEmpty()) {
-        return machine.remove()
-      }
+    val cached = cachedMachine.getAndSet(null)
+    if (cached != null) cached
+    else {
+      val pooled = synchronized(machine.poll())
+      if (pooled != null) pooled else new Machine(this)
     }
-
-    new Machine(this)
   }
 
-  // Clears the memory associated with this machine.
   def reset(): Unit = synchronized {
+    cachedMachine.set(null) // not guarded by the monitor
     machine.clear()
   }
 
@@ -114,9 +116,10 @@ class RE2 private {
   // limit the size of the cache, so it will grow to the maximum number of
   // simultaneous matches run using |this|.  (The cache empties when |this|
   // gets garbage collected.)
-  def put(m: Machine): Unit = synchronized {
-    machine.add(m)
-  }
+  def put(m: Machine): Unit =
+    if (!cachedMachine.compareAndSet(null, m)) synchronized {
+      machine.add(m)
+    }
 
   override def toString: String = expr
 
@@ -129,16 +132,30 @@ class RE2 private {
       anchor: Int,
       ncap: Int
   ): Array[Int] = {
+    val cap = if (ncap == 0) Array.emptyIntArray else new Array[Int](ncap)
+    if (doExecuteInto(in, pos, anchor, ncap, cap)) cap else null
+  }
+
+  // Like doExecute(), but stores the positions in |group| (if not null)
+  // instead of allocating an array for them.
+  private def doExecuteInto(
+      in: MachineInput,
+      pos: Int,
+      anchor: Int,
+      ncap: Int,
+      group: Array[Int]
+  ): Boolean = {
     val m = get()
     m.init(ncap)
-    val cap = if (m.match_(in, pos, anchor)) m.submatches() else null
+    val ok = m.match_(in, pos, anchor)
+    if (ok && group != null) m.submatches(group)
     put(m)
-    cap
+    ok
   }
 
   // Returns true iff this regexp matches the string {@code s}.
   def match_(s: CharSequence): Boolean =
-    doExecute(MachineInput.fromUTF16(s), 0, UNANCHORED, 0) != null
+    doExecuteInto(MachineInput.fromUTF16(s), 0, UNANCHORED, 0, null)
 
   // Matches the regular expression against input starting at position start
   // and ending at position end, with the given anchoring.
@@ -166,29 +183,24 @@ class RE2 private {
       return false
     }
 
-    val groupMatch = doExecute(
-      MachineInput.fromUTF16(input, 0, end),
-      start,
-      anchor,
-      2 * ngroup
-    )
-
-    if (groupMatch == null) {
-      return false
-    }
-
-    if (group != null) {
-      System.arraycopy(groupMatch, 0, group, 0, groupMatch.length)
-    }
-
-    true
+    match_(MachineInput.fromUTF16(input, 0, end), start, anchor, group, ngroup)
   }
+
+  // Matches the regular expression against |in| starting at position |start|,
+  // see the overload above.
+  private[regex] def match_(
+      in: MachineInput,
+      start: Int,
+      anchor: Int,
+      group: Array[Int],
+      ngroup: Int
+  ): Boolean = doExecuteInto(in, start, anchor, 2 * ngroup, group)
 
   // Returns true iff this regexp matches the UTF-8 byte array {@code b}.
   //
   // This is visible for testing.
   def matchUTF8(b: Array[Byte]): Boolean =
-    doExecute(MachineInput.fromUTF8(b), 0, UNANCHORED, 0) != null
+    doExecuteInto(MachineInput.fromUTF8(b), 0, UNANCHORED, 0, null)
 
   // Returns a copy of {@code src} in which all matches for this regexp
   // have been replaced by {@code repl}.  No support is provided for

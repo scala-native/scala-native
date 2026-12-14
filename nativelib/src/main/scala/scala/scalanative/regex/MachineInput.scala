@@ -30,6 +30,19 @@ abstract class MachineInput {
   // Returns a bitmask of EMPTY_* flags.
   def context(pos: Int): Int
 
+  // Returns the first position >= pos whose rune is in |first|, or -1 if
+  // there is none.
+  private[regex] def skipToFirst(pos: Int, first: Prog.FirstSet): Int = {
+    var p = pos
+    while (true) {
+      val r = step(p)
+      if (r == MachineInput.EOF) return -1
+      if (first.contains(r >> 3)) return p
+      p += r & 7
+    }
+    -1
+  }
+
   // Returns the end position in the same units as step().
   def endPos(): Int
 
@@ -65,10 +78,48 @@ object MachineInput {
     new UTF8Input(b, start, end)
 
   def fromUTF16(s: CharSequence): MachineInput =
-    new UTF16Input(s, 0, s.length())
+    fromUTF16(s, 0, s.length())
 
   def fromUTF16(s: CharSequence, start: Int, end: Int): MachineInput =
-    new UTF16Input(s, start, end)
+    s match {
+      case str: String => new StringInput(str, start, end)
+      case _           => new UTF16Input(s, start, end)
+    }
+
+  // UTF16Input specialised for java.lang.String: direct, devirtualised charAt.
+  private[regex] final class StringInput(str: String, start: Int, end: Int)
+      extends UTF16Input(str, start, end) {
+
+    override def step(_pos: Int): Int = {
+      val pos = _pos + start
+      if (pos < end) {
+        val c = str.charAt(pos)
+        if (!Character.isSurrogate(c)) (c << 3) | 1
+        else {
+          val rune = Character.codePointAt(str, pos)
+          rune << 3 | Character.charCount(rune)
+        }
+      } else EOF
+    }
+
+    override def index(re2: RE2, _pos: Int): Int = {
+      val pos = _pos + start
+      val i = str.indexOf(re2.prefix, pos)
+      if (i < 0) i else i - pos
+    }
+
+    override private[regex] def skipToFirst(
+        _pos: Int,
+        first: Prog.FirstSet
+    ): Int = {
+      var p = _pos + start
+      while (p < end) {
+        if (first.contains(str.charAt(p))) return p - start
+        p += 1
+      }
+      -1
+    }
+  }
 
   // An implementation of MachineInput for UTF-8 byte arrays.
   // |pos| and |width| are byte indices.
@@ -169,11 +220,11 @@ object MachineInput {
         finalLineTerminatorContext(_pos, r1, r2, s2 & 7)
     }
 
-    override def endPos(): Int = end
+    override def endPos(): Int = end - start
   }
 
   // |pos| and |width| are in Java "char" units.
-  private class UTF16Input(str: CharSequence, start: Int, end: Int)
+  private[regex] class UTF16Input(str: CharSequence, start: Int, end: Int)
       extends MachineInput {
 
     override def step(_pos: Int): Int = {
@@ -210,7 +261,7 @@ object MachineInput {
         finalLineTerminatorContext(_pos, r1, r2, s2 & 7)
     }
 
-    override def endPos(): Int = end
+    override def endPos(): Int = end - start
 
     private def indexOf(hayStack: CharSequence, needle: String, pos: Int): Int =
       hayStack match {
