@@ -1040,8 +1040,7 @@ object StreamImpl {
         }
 
       val downstreamCharacteristics =
-        spliter.characteristics() &
-          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+        spliter.characteristics() & Spliterator.ORDERED
 
       new ju.Spliterator[R] {
         override def getExactSizeIfKnown(): Long = -1
@@ -1118,8 +1117,7 @@ object StreamImpl {
         }
 
       val downstreamCharacteristics =
-        spliter.characteristics() &
-          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+        spliter.characteristics() & Spliterator.ORDERED
 
       new ju.Spliterator.OfDouble {
         override def getExactSizeIfKnown(): Long = -1
@@ -1196,8 +1194,7 @@ object StreamImpl {
         }
 
       val downstreamCharacteristics =
-        spliter.characteristics() &
-          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+        spliter.characteristics() & Spliterator.ORDERED
 
       new ju.Spliterator.OfInt {
         override def getExactSizeIfKnown(): Long = -1
@@ -1274,8 +1271,7 @@ object StreamImpl {
         }
 
       val downstreamCharacteristics =
-        spliter.characteristics() &
-          (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+        spliter.characteristics() & Spliterator.ORDERED
 
       new ju.Spliterator.OfLong {
         override def getExactSizeIfKnown(): Long = -1
