@@ -2557,6 +2557,7 @@ class JavaThread(object):
         self.id = thread.int('tid')
         context = thread.obj('platformCtx')
         self.daemon = bool(context.int('daemon')) if context is not None else False
+        self.native = native
         self.os_id = 0
         self.runtime_state = None
         if native is not None:
@@ -2645,19 +2646,62 @@ class JavaThread(object):
         return 'parking to wait for %s' % identity(obj)
 
 
+MONITOR_TABLE_MODULE = 'scala.scalanative.runtime.monitor.MonitorTable$'
+LOCK_TAG_MASK, LOCK_TAG_LIGHTWEIGHT, LOCK_TAG_INFLATED = 3, 1, 2
+
+
 def lock_state(rt, obj):
-    '''Who holds the monitor of an object, as (thin lock owner, inflated monitor).'''
+    '''Who holds the monitor of an object, as (lightweight lock owner, inflated monitor).
+
+    The lock word holds only a state: the owner of a lightweight lock is the
+    thread whose lock stack has the object, an inflated monitor is found in
+    the monitor table.
+    '''
     if rt.header_size < 2 * rt.ptr_size:
         return None, None  # no lock word without multithreading
-    word = rt.read_ptr(obj.addr + rt.ptr_size)
-    if not word:
-        return None, None
-    if word & 1:
-        return None, rt.object(word & ~1)
-    # A thin lock keeps the address of the owning java.lang.Thread
-    if rt.ptr_size == 8:
-        return rt.object(word >> 8), None
+    tag = (rt.read_ptr(obj.addr + rt.ptr_size) or 0) & LOCK_TAG_MASK
+    if tag == LOCK_TAG_INFLATED:
+        return None, inflated_monitor(rt, obj)
+    if tag == LOCK_TAG_LIGHTWEIGHT:
+        return lightweight_owner(rt, obj), None
     return None, None
+
+
+def lock_stack_holds(rt, lock_stack, obj):
+    slots = rt.array(lock_stack.obj('slots')) if lock_stack is not None else None
+    if slots is None:
+        return False
+    top = min(lock_stack.int('top') or 0, slots.length)
+    return any(slots.elem_ptr(index) == obj.addr for index in range(top))
+
+
+def lightweight_owner(rt, obj):
+    '''The platform thread whose lock stack has the object. None when a virtual
+    thread holds it: its lock stack is not looked up.'''
+    for thread in java_threads(rt):
+        native = thread.native
+        if native is not None and lock_stack_holds(rt, native.obj('lockStack'), obj):
+            return thread.thread
+    return None
+
+
+def inflated_monitor(rt, obj):
+    table = module_instance(rt, MONITOR_TABLE_MODULE)
+    buckets = rt.array(table.obj('buckets')) if table is not None else None
+    if buckets is None:
+        return None
+    for index in range(buckets.length):
+        monitor = rt.object(buckets.elem_ptr(index))
+        steps = 0
+        while monitor is not None and steps < 4096:
+            reference = monitor.obj('objectRef')
+            referent = (reference.ptr('_gc_modified_referent') if reference is not None
+                        else monitor.ptr('staticObject'))
+            if referent == obj.addr:
+                return monitor
+            monitor = monitor.obj('tableNext')
+            steps += 1
+    return None
 
 
 def monitor_frames(rt, thread):
@@ -2961,8 +3005,8 @@ def cmd_obj(debugger, args, exe_ctx, result):
         size = rt.read_int(info.rtti + offset, 4) if offset is not None else None
         if size:
             result.AppendMessage('size: %d bytes' % size)
-    thin_owner, monitor = lock_state(rt, obj)
-    owner = thin_owner or (monitor.obj('ownerThread') if monitor is not None else None)
+    light_owner, monitor = lock_state(rt, obj)
+    owner = light_owner or (monitor.obj('ownerThread') if monitor is not None else None)
     if owner is not None:
         result.AppendMessage('monitor: held by "%s"%s' % (
             owner.string('name') or '?',
