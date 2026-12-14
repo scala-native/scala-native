@@ -105,9 +105,15 @@ class InteriorPointerTest {
       }
     }
     def inThread(body: () => Unit): Unit = {
-      val thread = new Thread(() => body())
+      // join() makes the write visible here
+      var failure: Throwable = null
+      val thread = new Thread(() =>
+        try body()
+        catch { case ex: Throwable => failure = ex }
+      )
       thread.start()
       thread.join()
+      if (failure != null) throw failure
     }
 
     inThread(() => allocate(keep = true))
