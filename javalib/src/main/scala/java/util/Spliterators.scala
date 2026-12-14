@@ -320,11 +320,15 @@ object Spliterators {
       val action: Consumer[_ >: T] =
         (e: T) => { buf(count) = e.asInstanceOf[Object]; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) {
+        /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator[T]]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         // See comment in corresponding place in AbstractDoubleSpliterator
