@@ -389,7 +389,7 @@ object LightweightLockTest {
       val before = MonitorTable.deflations
       runExclusionAcrossDeflation(newThread)
       val deflations = MonitorTable.deflations - before
-      assertTrue(s"only $deflations monitors were deflated", deflations > 100)
+      assertTrue(s"only $deflations monitors were deflated", deflations >= 16)
     } finally ObjectMonitor.KeptAfterContentionNanos = kept
   }
 

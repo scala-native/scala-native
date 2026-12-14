@@ -27,34 +27,31 @@ import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
  *      unpark (or schedule VT via scheduleWithResume). No list modification on
  *      exit.
  */
-private[monitor] class ObjectMonitor(obj: Object) {
+private[monitor] class ObjectMonitor(obj: Object)
+    extends WeakReference[Object](ObjectMonitor.weakReferent(obj)) {
   import ObjectMonitor._
 
-  /** Identity hash of the object, the key in the MonitorTable. */
-  private[monitor] val hash: Int = LockStack.hashOf(obj)
-
-  /** The monitor must not keep its object alive. Objects in static storage are
-   *  never collected, and no collector is asked to watch them.
+  /* The monitor is itself the weak reference to its object, which it must not
+   * keep alive. Objects in static storage are never collected, and no
+   * collector is asked to watch them.
    */
   private val staticObject: Object =
-    if (StaticRoots.isStaticObject(castObjectToRawPtr(obj))) obj else null
-  private val objectRef: WeakReference[Object] =
-    if (staticObject == null) new WeakReference(obj) else null
+    if (weakReferent(obj) == null) obj else null
 
   /* Under Boehm `get` takes the GC lock to reveal the referent, too much for
    * every use of a monitor: the hidden referent is compared instead. It is
    * the first field of a reference, see java.lang.ref.Reference.
    */
-  @alwaysinline private def refersTo(obj: Object): Boolean =
+  @alwaysinline private def holds(obj: Object): Boolean =
     if (LinktimeInfo.gc.isBoehm)
       GC.Boehm.weakRefRefersTo(
         elemRawPtr(
-          castObjectToRawPtr(objectRef),
+          castObjectToRawPtr(this),
           castIntToRawSize(MemoryLayout.Object.FieldsOffset)
         ),
         obj
       )
-    else objectRef.get() eq obj
+    else get() eq obj
 
   /** Next monitor in the same bucket of the MonitorTable. */
   @volatile private[monitor] var tableNext: ObjectMonitor = _
@@ -63,12 +60,12 @@ private[monitor] class ObjectMonitor(obj: Object) {
    *  for is collected, also for a new object at the same address.
    */
   @alwaysinline private[monitor] def isFor(obj: Object): Boolean =
-    if (objectRef != null) refersTo(obj)
+    if (staticObject == null) holds(obj)
     else staticObject eq obj
 
   /** The object of this monitor was collected. */
   @alwaysinline private[monitor] def isDead: Boolean =
-    objectRef != null && refersTo(null)
+    staticObject == null && holds(null)
 
   /** Makes `thread` the owner of a monitor no other thread can reach yet. */
   @alwaysinline private[monitor] def initOwner(
@@ -112,22 +109,25 @@ private[monitor] class ObjectMonitor(obj: Object) {
    */
   @volatile private var waitQueue: WaiterNode = _
   @volatile private var waiting: Int = 0
-  @volatile private var waitListModifcationLock: Byte = 0
   @volatile private[monitor] var recursion: Int = 0
+
+  /** Identity hash of the object, the key in the MonitorTable. */
+  private[monitor] val hash: Int = LockStack.hashOf(obj)
 
   /** Threads inside `wait`: from releasing the monitor there until they own it
    *  again. Read and written by the owner only.
    */
   private var waiters: Int = 0
+  private var idleExits: Int = 0
+  @volatile private var waitListModifcationLock: Byte = 0
 
   /** Set by a thread that has to queue, cleared by the owner. */
   @volatile private var contended: Boolean = false
 
-  /** When the owner last found the monitor contended, 0 if never, and its idle
-   *  exits since. Read and written by the owner only.
+  /** When the owner last found the monitor contended, 0 if never; `idleExits`
+   *  counts its idle exits since. Read and written by the owner only.
    */
   private var contendedAt: Long = 0L
-  private var idleExits: Int = 0
 
   /** Number of unmounted virtual threads on the entry list. When positive,
    *  platform threads use timed park with recheck to avoid deadlock when all
@@ -891,6 +891,11 @@ private[monitor] class ObjectMonitor(obj: Object) {
 }
 
 private object ObjectMonitor {
+
+  /** The referent of the monitor of `obj`: none for objects in static storage.
+   */
+  @alwaysinline def weakReferent(obj: Object): Object =
+    if (StaticRoots.isStaticObject(castObjectToRawPtr(obj))) null else obj
 
   /** How long an entry-list waiter may lose to barging threads. */
   final val StarvationThresholdNanos = 1000000L

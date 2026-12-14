@@ -2694,9 +2694,9 @@ def inflated_monitor(rt, obj):
         monitor = rt.object(buckets.elem_ptr(index))
         steps = 0
         while monitor is not None and steps < 4096:
-            reference = monitor.obj('objectRef')
-            referent = (reference.ptr('_gc_modified_referent') if reference is not None
-                        else monitor.ptr('staticObject'))
+            # The monitor is the weak reference to its object, unless it is static
+            referent = (monitor.ptr('staticObject')
+                        or monitor.ptr('_gc_modified_referent'))
             if referent == obj.addr:
                 return monitor
             monitor = monitor.obj('tableNext')
