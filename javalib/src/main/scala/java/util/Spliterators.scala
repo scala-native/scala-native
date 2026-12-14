@@ -139,7 +139,11 @@ object Spliterators {
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -191,7 +195,11 @@ object Spliterators {
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -236,7 +244,11 @@ object Spliterators {
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -281,7 +293,11 @@ object Spliterators {
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -483,7 +499,7 @@ object Spliterators {
 
   private[util] def spliteratorVerbatimCharacteristics[T](
       c: Collection[_ <: T],
-      characteristics: Int
+      verbatimCharacteristics: Int
   ): Spliterator[T] = {
     Objects.requireNonNull(c)
 
@@ -491,7 +507,7 @@ object Spliterators {
      * Since this is an internal method there is no validity check of
      * the incoming characteristics.
      */
-    new AbstractSpliterator[T](c.size(), characteristics) {
+    new AbstractSpliterator[T](c.size(), verbatimCharacteristics) {
       lazy val it = c.iterator()
 
       def tryAdvance(action: Consumer[_ >: T]): Boolean = {
@@ -502,12 +518,16 @@ object Spliterators {
           true
         }
       }
+
+      // Avoid AbstractSpliterator helpfully adding SUBSIZED if SIZED
+      override def characteristics(): Int =
+        verbatimCharacteristics // Verbatim
     }
   }
 
   private[util] def spliteratorWithCharacteristicsAndComparator[T](
       c: Collection[_ <: T],
-      characteristics: Int,
+      verbatimCharacteristics: Int,
       comparator: Comparator[_ >: T]
   ): Spliterator[T] = {
     Objects.requireNonNull(c)
@@ -519,7 +539,7 @@ object Spliterators {
      * If this method is called, the unchecked assumption is that SORTED was
      * specified, so override getComparator() to use the supplied comparator.
      */
-    new AbstractSpliterator[T](c.size(), characteristics) {
+    new AbstractSpliterator[T](c.size(), verbatimCharacteristics) {
       lazy val it = c.iterator()
 
       def tryAdvance(action: Consumer[_ >: T]): Boolean = {
@@ -530,6 +550,10 @@ object Spliterators {
           true
         }
       }
+
+      // Avoid AbstractSpliterator helpfully adding SUBSIZED if SIZED
+      override def characteristics(): Int =
+        verbatimCharacteristics // Verbatim
 
       override def getComparator(): Comparator[_ >: T] =
         comparator
