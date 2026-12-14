@@ -7,7 +7,7 @@ import org.junit.Test
 import scala.scalanative.NIRCompiler
 import scala.scalanative.api.CompilationFailedException
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo.scalaVersion
-import scala.scalanative.linker.{compileAndLoad, findMethod, methodName}
+import scala.scalanative.linker._
 import scala.scalanative.nir._
 
 class LayoutIntrinsicsTest {
@@ -139,6 +139,19 @@ class LayoutIntrinsicsTest {
 
   private def inspect(source: String)(check: Methods => Unit): Unit =
     compileAndLoad("Test.scala" -> source)(defns => check(new Methods(defns)))
+
+  @Test def resolvesIntrinsicsInEnumerationValues(): Unit = compileAndLoad(
+    "Test.scala" ->
+      """import scala.scalanative.unsafe._
+        |
+        |object Test extends Enumeration {
+        |  val A = Value(sizeOf[Int])
+        |}
+        |""".stripMargin
+  ) { defns =>
+    val insts = defns.collect { case defn: Defn.Define => defn.insts }.flatten
+    assertEquals(Nil, unresolvedLayoutIntrinsics(insts))
+  }
 
   @Test def layoutEvidenceCountsAsUsed(): Unit = {
     assumeFalse(scalaVersion.startsWith("3."))

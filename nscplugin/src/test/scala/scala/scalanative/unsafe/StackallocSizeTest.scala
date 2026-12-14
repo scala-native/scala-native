@@ -149,4 +149,19 @@ class StackallocSizeTest {
     assertConstantSize("intLiteral", 16)
     if (isScala3) assertConstantSize("convertedLiteral", 4)
   }
+
+  @Test def keepsNarrowingConversions(): Unit = compileMethods(
+    """  import scala.scalanative.runtime.{Intrinsics, RawPtr, RawSize}
+      |  def narrowed(n: RawSize): RawPtr = Intrinsics.stackalloc[Byte](
+      |    Intrinsics.castIntToRawSize(Intrinsics.castRawSizeToInt(n))
+      |  )
+      |""".stripMargin
+  ) { method =>
+    val body = method("narrowed")
+    assertEquals(
+      body.show,
+      Seq(Conv.SSizeCast, Conv.SSizeCast),
+      body.sizeConversions
+    )
+  }
 }

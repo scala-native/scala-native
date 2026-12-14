@@ -2430,7 +2430,6 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       Set[Symbol](
         CastIntToRawSize,
         CastLongToRawSize,
-        CastRawSizeToInt,
         CastRawSizeToLong,
         CastRawSizeToLongUnsigned,
         Size_fromByte,
@@ -2442,6 +2441,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         RuntimePackage_fromRawSize,
         RuntimePackage_fromRawUSize
       ) ++ UnsignedOfMethods.filter(
+        // Other overloads take signed integers, stripped they would be sign-extended
         _.tpe.resultType.typeSymbol == USizeClass
       ) ++ RuntimePackage_toRawSizeAlts
     }
@@ -3167,10 +3167,13 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           argp.pos.orElse(fallbackSourcePosition)
         implicit def exprBuf: ExprBuffer = buf
         val rawValue = genExpr(argp)
-        val maybeUnboxed =
-          if (isVarArg) ensureUnboxed(rawValue, paramTpe.finalResultType)
-          else rawValue
         val externType = genExternType(paramTpe.finalResultType)
+        val isUnboxed = rawValue.ty == externType &&
+          !externType.isInstanceOf[nir.Type.RefKind]
+        val maybeUnboxed =
+          if (isVarArg && !isUnboxed)
+            ensureUnboxed(rawValue, paramTpe.finalResultType)
+          else rawValue
         val value = (maybeUnboxed, nir.Type.box.get(externType)) match {
           case (value @ nir.Val.Null, Some(unboxedType)) =>
             externType match {
@@ -3202,7 +3205,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
                   val sym = tree.symbol
                   val tpe =
                     tree.attachments
-                      .get[NonErasedType]
+                      .get[VarArgType]
                       .map(_.tpe)
                       .getOrElse {
                         if (tree.symbol != null && tree.symbol.exists)

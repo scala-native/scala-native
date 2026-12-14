@@ -453,10 +453,14 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         case Apply(fun, args)
             if isExternType(fun.symbol.owner) &&
               fun.tpe.paramss.exists(isScalaVarArgs(_)) =>
-          args.foreach { arg =>
-            arg.updateAttachment(NonErasedType(widenDealiasType(arg.tpe)))
+          super.transform(tree) match {
+            case transformed @ Apply(_, args) =>
+              args.foreach { arg =>
+                arg.updateAttachment(VarArgType(widenDealiasType(arg.tpe)))
+              }
+              transformed
+            case transformed => transformed
           }
-          super.transform(tree)
 
         // Catch the definition of scala.Enumeration itself
         case cldef: ClassDef if cldef.symbol == EnumerationClass =>
@@ -526,7 +530,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         // Catch ValDefs in enumerations with simple calls to Value
         case ValDef(mods, name, tpt, ScalaEnumValue.NoName(optPar))
             if anyEnclosingOwner is OwnerKind.Enum =>
-          val nrhs = scalaEnumValName(tree.symbol.owner, tree.symbol, optPar)
+          val nrhs = scalaEnumValName(
+            tree.symbol.owner,
+            tree.symbol,
+            optPar.map(transform)
+          )
           treeCopy.ValDef(tree, mods, name, transform(tpt), nrhs)
 
         // Catch Select on Enumeration.Value we couldn't transform but need to

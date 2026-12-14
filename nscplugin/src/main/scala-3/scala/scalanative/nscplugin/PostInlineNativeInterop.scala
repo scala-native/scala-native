@@ -252,7 +252,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           .flatten
           .foreach { varArg =>
             varArg.pushAttachment(
-              NirDefinitions.NonErasedType,
+              NirDefinitions.VarArgType,
               varArg.typeOpt.widenDealias
             )
           }

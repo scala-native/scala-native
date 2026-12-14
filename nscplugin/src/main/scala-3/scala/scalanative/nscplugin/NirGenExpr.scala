@@ -1780,8 +1780,11 @@ trait NirGenExpr(using Context) {
         given ExprBuffer = buf
         val externType = genExternType(paramTpe.finalResultType)
         val rawValue = genExpr(argp)
+        val isUnboxed = rawValue.ty == externType &&
+          !externType.isInstanceOf[nir.Type.RefKind]
         val maybeUnboxed =
-          if (isVarArg) ensureUnboxed(rawValue, paramTpe.finalResultType)
+          if (isVarArg && !isUnboxed)
+            ensureUnboxed(rawValue, paramTpe.finalResultType)
           else rawValue
         val value = (maybeUnboxed, nir.Type.box.get(externType)) match {
           case (value @ nir.Val.Null, Some(unboxedType)) =>
@@ -1811,7 +1814,7 @@ trait NirGenExpr(using Context) {
                 do
                   given nir.SourcePosition = tree.span
                   val tpe = tree
-                    .getAttachment(NirDefinitions.NonErasedType)
+                    .getAttachment(NirDefinitions.VarArgType)
                     .getOrElse(tree.tpe)
                   val arg = genArg(tree, tpe, isVarArg = true)
                   def isUnsigned = nir.Type.isUnsignedType(genType(tpe))
@@ -2560,7 +2563,6 @@ trait NirGenExpr(using Context) {
       Set[Symbol](
         defnNir.Intrinsics_castIntToRawSize,
         defnNir.Intrinsics_castLongToRawSize,
-        defnNir.Intrinsics_castRawSizeToInt,
         defnNir.Intrinsics_castRawSizeToLong,
         defnNir.Intrinsics_castRawSizeToLongUnsigned,
         defnNir.Size_fromByte,
@@ -2572,6 +2574,7 @@ trait NirGenExpr(using Context) {
         defnNir.RuntimePackage_fromRawSize,
         defnNir.RuntimePackage_fromRawUSize
       ) ++ defnNir.Intrinsics_unsignedOfAlts.filter(
+        // Other overloads take signed integers, stripped they would be sign-extended
         _.info.resultType.typeSymbol == defnNir.USizeClass
       ) ++ defnNir.RuntimePackage_toRawSizeAlts
     }

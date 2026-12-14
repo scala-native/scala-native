@@ -131,4 +131,54 @@ class ExternVarArgsTest {
       )
     }
   }
+
+  @Test def keepsLayoutTypesOfIntrinsicVarArgs(): Unit = {
+    compileAndLoad(
+      "Test.scala" ->
+        """|import scala.scalanative.unsafe._
+           |import scala.scalanative.runtime.Intrinsics
+           |
+           |@extern object FFI {
+           |  def printf(format: CString, args: Any*): Unit = extern
+           |}
+           |
+           |object Test{
+           |  def main(): Unit = FFI.printf(
+           |    c"",
+           |    Intrinsics.sizeOf[Long],
+           |    Intrinsics.alignmentOf[Long],
+           |    Intrinsics.stackalloc[Long]()
+           |  )
+           |}
+           |""".stripMargin
+    ) { defns =>
+      val PrintfMethod = nir.Global.Top("FFI$").member(nir.Sig.Extern("printf"))
+      val insts = mainInsts(defns)
+      val show = insts.map(_.show).mkString("\n")
+
+      assertEquals(
+        show,
+        Seq(nir.Type.Long, nir.Type.Long, nir.Type.Long),
+        insts.collect {
+          case nir.Inst.Let(_, nir.Op.SizeOf(ty), _)        => ty
+          case nir.Inst.Let(_, nir.Op.AlignmentOf(ty), _)   => ty
+          case nir.Inst.Let(_, nir.Op.Stackalloc(ty, _), _) => ty
+        }
+      )
+      assertEquals(
+        show,
+        Seq(
+          Seq(nir.Type.Ptr, nir.Type.Size, nir.Type.Size, nir.Type.Ptr)
+        ),
+        insts.collect {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Call(_, nir.Val.Global(PrintfMethod, _), args),
+                _
+              ) =>
+            args.map(_.ty)
+        }
+      )
+    }
+  }
 }

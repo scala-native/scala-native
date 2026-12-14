@@ -13,6 +13,7 @@ trait NirDefinitions {
   object nirDefinitions {
     case class NonErasedType(tpe: Type) extends PlainAttachment
     case class NonErasedTypes(tpes: List[Type]) extends PlainAttachment
+    case class VarArgType(tpe: Type) extends PlainAttachment
 
     // Native library
 
