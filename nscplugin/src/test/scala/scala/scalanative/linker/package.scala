@@ -51,6 +51,9 @@ package object linker {
     matches.head
   }
 
+  def allInsts(defns: Seq[nir.Defn]): Seq[nir.Inst] =
+    defns.collect { case defn: nir.Defn.Define => defn.insts }.flatten
+
   /** Names of layout intrinsics left unresolved by the compiler plugin */
   def unresolvedLayoutIntrinsics(insts: Seq[nir.Inst]): Seq[String] =
     insts

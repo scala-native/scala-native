@@ -18,6 +18,9 @@ class ExternVarArgsTest {
   private val MainMethod =
     nir.Global.Top("Test$").member(nir.Sig.Method("main", Seq(nir.Type.Unit)))
 
+  private val PrintfMethod =
+    nir.Global.Top("FFI$").member(nir.Sig.Extern("printf"))
+
   private def mainInsts(defns: Seq[nir.Defn]): Seq[nir.Inst] = defns
     .collectFirst { case nir.Defn.Define(_, MainMethod, _, insts, _) => insts }
     .ensuring(_.isDefined, "Not found main method")
@@ -46,11 +49,8 @@ class ExternVarArgsTest {
            |}
            |""".stripMargin
     ) { defns =>
-      val FFIModule = nir.Global.Top("FFI$")
-      val FFITrait = nir.Global.Top("FFI")
-      val PrintfSig = nir.Sig.Extern("printf")
-      val PrintfMethod = FFIModule.member(PrintfSig)
-      val PrintfTraitMethod = FFITrait.member(PrintfSig)
+      val PrintfTraitMethod =
+        nir.Global.Top("FFI").member(nir.Sig.Extern("printf"))
 
       // Enusre has correct signature
       defns
@@ -95,90 +95,61 @@ class ExternVarArgsTest {
     }
   }
 
-  @Test def resolvesLayoutIntrinsicsInVarArgs(): Unit = {
+  private def compilePrintf(args: String)(fn: Seq[nir.Inst] => Unit): Unit =
     compileAndLoad(
       "Test.scala" ->
-        """|import scala.scalanative.unsafe._
-           |
-           |@extern object FFI {
-           |  def printf(format: CString, args: Any*): Unit = extern
-           |}
-           |
-           |object Test{
-           |  def main(): Unit =
-           |    FFI.printf(c"", sizeOf[Long], sizeof[Long], alignmentOf[Long])
-           |}
-           |""".stripMargin
-    ) { defns =>
-      val PrintfMethod = nir.Global.Top("FFI$").member(nir.Sig.Extern("printf"))
-      val insts = mainInsts(defns)
-      val show = insts.map(_.show).mkString("\n")
+        s"""|import scala.scalanative.unsafe._
+            |import scala.scalanative.runtime.Intrinsics
+            |
+            |@extern object FFI {
+            |  def printf(format: CString, args: Any*): Unit = extern
+            |}
+            |
+            |object Test{
+            |  def main(): Unit = FFI.printf(c"", $args)
+            |}
+            |""".stripMargin
+    )(defns => fn(mainInsts(defns)))
 
-      assertEquals(show, Nil, unresolvedLayoutIntrinsics(insts))
+  private def printfArgTypes(insts: Seq[nir.Inst]): Seq[Seq[nir.Type]] =
+    insts.collect {
+      case nir.Inst.Let(
+            _,
+            nir.Op.Call(_, nir.Val.Global(PrintfMethod, _), args),
+            _
+          ) =>
+        args.map(_.ty)
+    }
+
+  private def show(insts: Seq[nir.Inst]): String =
+    insts.map(_.show).mkString("\n")
+
+  @Test def resolvesLayoutIntrinsicsInVarArgs(): Unit =
+    compilePrintf("sizeOf[Long], sizeof[Long], alignmentOf[Long]") { insts =>
+      assertEquals(show(insts), Nil, unresolvedLayoutIntrinsics(insts))
       assertEquals(
-        show,
-        Seq(
-          Seq(nir.Type.Ptr, nir.Type.Int, nir.Type.Size, nir.Type.Int)
-        ),
-        insts.collect {
-          case nir.Inst.Let(
-                _,
-                nir.Op.Call(_, nir.Val.Global(PrintfMethod, _), args),
-                _
-              ) =>
-            args.map(_.ty)
-        }
+        show(insts),
+        Seq(Seq(nir.Type.Ptr, nir.Type.Int, nir.Type.Size, nir.Type.Int)),
+        printfArgTypes(insts)
       )
     }
-  }
 
-  @Test def keepsLayoutTypesOfIntrinsicVarArgs(): Unit = {
-    compileAndLoad(
-      "Test.scala" ->
-        """|import scala.scalanative.unsafe._
-           |import scala.scalanative.runtime.Intrinsics
-           |
-           |@extern object FFI {
-           |  def printf(format: CString, args: Any*): Unit = extern
-           |}
-           |
-           |object Test{
-           |  def main(): Unit = FFI.printf(
-           |    c"",
-           |    Intrinsics.sizeOf[Long],
-           |    Intrinsics.alignmentOf[Long],
-           |    Intrinsics.stackalloc[Long]()
-           |  )
-           |}
-           |""".stripMargin
-    ) { defns =>
-      val PrintfMethod = nir.Global.Top("FFI$").member(nir.Sig.Extern("printf"))
-      val insts = mainInsts(defns)
-      val show = insts.map(_.show).mkString("\n")
-
-      assertEquals(
-        show,
-        Seq(nir.Type.Long, nir.Type.Long, nir.Type.Long),
-        insts.collect {
-          case nir.Inst.Let(_, nir.Op.SizeOf(ty), _)        => ty
-          case nir.Inst.Let(_, nir.Op.AlignmentOf(ty), _)   => ty
-          case nir.Inst.Let(_, nir.Op.Stackalloc(ty, _), _) => ty
-        }
-      )
-      assertEquals(
-        show,
-        Seq(
-          Seq(nir.Type.Ptr, nir.Type.Size, nir.Type.Size, nir.Type.Ptr)
-        ),
-        insts.collect {
-          case nir.Inst.Let(
-                _,
-                nir.Op.Call(_, nir.Val.Global(PrintfMethod, _), args),
-                _
-              ) =>
-            args.map(_.ty)
-        }
-      )
-    }
+  @Test def keepsLayoutTypesOfIntrinsicVarArgs(): Unit = compilePrintf(
+    "Intrinsics.sizeOf[Long], Intrinsics.alignmentOf[Long], Intrinsics.stackalloc[Long]()"
+  ) { insts =>
+    assertEquals(
+      show(insts),
+      Seq(nir.Type.Long, nir.Type.Long, nir.Type.Long),
+      insts.collect {
+        case nir.Inst.Let(_, nir.Op.SizeOf(ty), _)        => ty
+        case nir.Inst.Let(_, nir.Op.AlignmentOf(ty), _)   => ty
+        case nir.Inst.Let(_, nir.Op.Stackalloc(ty, _), _) => ty
+      }
+    )
+    assertEquals(
+      show(insts),
+      Seq(Seq(nir.Type.Ptr, nir.Type.Size, nir.Type.Size, nir.Type.Ptr)),
+      printfArgTypes(insts)
+    )
   }
 }

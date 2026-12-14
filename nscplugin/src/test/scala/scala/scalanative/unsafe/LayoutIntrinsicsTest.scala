@@ -148,10 +148,7 @@ class LayoutIntrinsicsTest {
         |  val A = Value(sizeOf[Int])
         |}
         |""".stripMargin
-  ) { defns =>
-    val insts = defns.collect { case defn: Defn.Define => defn.insts }.flatten
-    assertEquals(Nil, unresolvedLayoutIntrinsics(insts))
-  }
+  )(defns => assertEquals(Nil, unresolvedLayoutIntrinsics(allInsts(defns))))
 
   @Test def layoutEvidenceCountsAsUsed(): Unit = {
     assumeFalse(scalaVersion.startsWith("3."))

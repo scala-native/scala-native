@@ -1780,11 +1780,8 @@ trait NirGenExpr(using Context) {
         given ExprBuffer = buf
         val externType = genExternType(paramTpe.finalResultType)
         val rawValue = genExpr(argp)
-        val isUnboxed = rawValue.ty == externType &&
-          !externType.isInstanceOf[nir.Type.RefKind]
         val maybeUnboxed =
-          if (isVarArg && !isUnboxed)
-            ensureUnboxed(rawValue, paramTpe.finalResultType)
+          if (isVarArg) ensureUnboxed(rawValue, paramTpe.finalResultType)
           else rawValue
         val value = (maybeUnboxed, nir.Type.box.get(externType)) match {
           case (value @ nir.Val.Null, Some(unboxedType)) =>
@@ -2294,6 +2291,11 @@ trait NirGenExpr(using Context) {
             argsp = Nil
           )
 
+        case tpe
+            if !value.ty.isInstanceOf[nir.Type.RefKind] &&
+              genType(tpe) == value.ty =>
+          value
+
         case tpe =>
           val unboxed = buf.unboxValue(tpe, partial = true, value)
           if (unboxed == value) // no need to or cannot unbox, we should cast
@@ -2559,7 +2561,7 @@ trait NirGenExpr(using Context) {
     }
 
     private lazy val optimizedFunctions = {
-      // Included functions should be pure, and should not narrow the result type or change its signedness
+      // Included functions should be pure, and should not narrow the value below Size or change how it is extended
       Set[Symbol](
         defnNir.Intrinsics_castIntToRawSize,
         defnNir.Intrinsics_castLongToRawSize,

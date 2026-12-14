@@ -450,17 +450,14 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             .transform(tree)
             .updateAttachment(NonErasedType(widenDealiasType(originalType)))
 
-        case Apply(fun, args)
+        case Apply(fun, _)
             if isExternType(fun.symbol.owner) &&
               fun.tpe.paramss.exists(isScalaVarArgs(_)) =>
-          super.transform(tree) match {
-            case transformed @ Apply(_, args) =>
-              args.foreach { arg =>
-                arg.updateAttachment(VarArgType(widenDealiasType(arg.tpe)))
-              }
-              transformed
-            case transformed => transformed
+          val transformed @ Apply(_, args) = super.transform(tree)
+          args.foreach { arg =>
+            arg.updateAttachment(VarArgType(widenDealiasType(arg.tpe)))
           }
+          transformed
 
         // Catch the definition of scala.Enumeration itself
         case cldef: ClassDef if cldef.symbol == EnumerationClass =>

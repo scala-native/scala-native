@@ -1107,6 +1107,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             argsp = Nil
           )
 
+        case tpe
+            if !value.ty.isInstanceOf[nir.Type.RefKind] &&
+              genType(tpe) == value.ty =>
+          value
+
         case tpe =>
           val unboxed = buf.unboxValue(tpe, partial = true, value)
           if (unboxed == value) // no need to or cannot unbox, we should cast
@@ -2426,7 +2431,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         .fold(value)(buf.conv(_, toty, value, unwind))
 
     private lazy val optimizedFunctions = {
-      // Included functions should be pure, and should not narrow the result type or change its signedness
+      // Included functions should be pure, and should not narrow the value below Size or change how it is extended
       Set[Symbol](
         CastIntToRawSize,
         CastLongToRawSize,
@@ -3167,13 +3172,10 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           argp.pos.orElse(fallbackSourcePosition)
         implicit def exprBuf: ExprBuffer = buf
         val rawValue = genExpr(argp)
-        val externType = genExternType(paramTpe.finalResultType)
-        val isUnboxed = rawValue.ty == externType &&
-          !externType.isInstanceOf[nir.Type.RefKind]
         val maybeUnboxed =
-          if (isVarArg && !isUnboxed)
-            ensureUnboxed(rawValue, paramTpe.finalResultType)
+          if (isVarArg) ensureUnboxed(rawValue, paramTpe.finalResultType)
           else rawValue
+        val externType = genExternType(paramTpe.finalResultType)
         val value = (maybeUnboxed, nir.Type.box.get(externType)) match {
           case (value @ nir.Val.Null, Some(unboxedType)) =>
             externType match {

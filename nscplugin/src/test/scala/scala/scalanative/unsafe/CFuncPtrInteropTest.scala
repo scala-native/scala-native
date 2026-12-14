@@ -7,12 +7,6 @@ import scala.scalanative.linker._
 import scala.scalanative.nir._
 
 class CFuncPtrInteropTest {
-  private def unresolvedIntrinsics(defns: Seq[Defn]): Seq[String] =
-    unresolvedLayoutIntrinsics(insts(defns))
-
-  private def insts(defns: Seq[Defn]): Seq[Inst] =
-    defns.collect { case defn: Defn.Define => defn.insts }.flatten
-
   @Test def resolvesIntrinsicsInCallArguments(): Unit = compileAndLoad(
     "Test.scala" ->
       """import scala.scalanative.unsafe._
@@ -22,7 +16,7 @@ class CFuncPtrInteropTest {
         |    fn(sizeOf[Long], alignmentof[Long])
         |}
         |""".stripMargin
-  ) { defns => assertEquals(Nil, unresolvedIntrinsics(defns)) }
+  ) { defns => assertEquals(Nil, unresolvedLayoutIntrinsics(allInsts(defns))) }
 
   @Test def resolvesIntrinsicsInFunctionBody(): Unit = compileAndLoad(
     "Test.scala" ->
@@ -43,8 +37,8 @@ class CFuncPtrInteropTest {
         |}
         |""".stripMargin
   ) { defns =>
-    assertEquals(Nil, unresolvedIntrinsics(defns))
-    val stackallocs = insts(defns).collect {
+    assertEquals(Nil, unresolvedLayoutIntrinsics(allInsts(defns)))
+    val stackallocs = allInsts(defns).collect {
       case Inst.Let(_, Op.Stackalloc(ty, _), _) => ty
     }
     assertEquals(Seq(Type.Int, Type.Int), stackallocs)
