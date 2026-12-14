@@ -214,10 +214,6 @@ static inline void Object_SetRtti(Object *object, Rtti *rtti) {
 
 #ifdef USES_LOCKWORD
 /* The lock word of an object, see runtime.monitor in Scala */
-static inline Field_t *Object_LockWordRef(Object *object) {
-    return (Field_t *)&object->header.lockWord;
-}
-
 static inline Field_t Object_LockWord(const Object *object) {
     return (Field_t)object->header.lockWord;
 }

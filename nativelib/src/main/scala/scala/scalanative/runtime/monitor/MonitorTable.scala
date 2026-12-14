@@ -1,9 +1,8 @@
 package scala.scalanative.runtime
 package monitor
 
-import java.lang.ref.WeakReference
-
 import scala.scalanative.annotation.{alwaysinline, nospecialize}
+import scala.scalanative.meta.LinktimeInfo.isWeakReferenceSupported
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi.stdatomic._
 import scala.scalanative.runtime.ffi.stdatomic.memory_order._
@@ -31,12 +30,14 @@ private[monitor] object MonitorTable {
   // Modified only with the lock held
   @volatile private var count: Int = 0
 
-  // Cleared by a collection, which also clears the references of the monitors
-  // whose objects it collected. Replaced with the lock held.
-  @volatile private var collectionWitness = newCollectionWitness()
+  // Collections counted when the table was last purged; a collection clears
+  // the references of the monitors whose objects it collected. Written with
+  // the lock held.
+  @volatile private var purgedAtCollection: Long = 0L
 
-  private def newCollectionWitness(): WeakReference[Object] =
-    new WeakReference(new Object)
+  // Without weak references no monitor is ever found dead
+  @alwaysinline private def collections: Long =
+    if (isWeakReferenceSupported) GC.getStatsCollectionTotal().toLong else 0L
 
   @alwaysinline private def bucketPtr(
       table: scala.Array[ObjectMonitor],
@@ -79,31 +80,27 @@ private[monitor] object MonitorTable {
    *  is taken; `insertLocked` never fails for lack of room.
    */
   def reserve(): Unit = {
-    val witness = collectionWitness
-    if (witness.get() == null) {
-      val fresh = newCollectionWitness()
-      lock()
-      if (collectionWitness eq witness) {
-        collectionWitness = fresh
-        purgeLocked(buckets)
-      }
-      unlock()
-    }
     val table = buckets
     val size = table.length
-    if (count >= size - (size >> 2) && size < MaxSize) {
-      val bigger = new scala.Array[ObjectMonitor](size << 1)
+    val collected = collections
+    val full = count >= size - (size >> 2) && size < MaxSize
+    if (full || collected != purgedAtCollection) {
       lock()
-      if (buckets eq table) {
-        purgeLocked(table)
-        // Growing only when purging did not help much keeps purges amortized
-        if (count >= (size >> 1)) {
+      purgedAtCollection = collected
+      purgeLocked(buckets)
+      // Growing only when purging did not help much keeps purges amortized
+      val grow = full && (buckets eq table) && count >= (size >> 1)
+      unlock()
+      if (grow) {
+        val bigger = new scala.Array[ObjectMonitor](size << 1)
+        lock()
+        if (buckets eq table) {
           rehashLocked(table, bigger)
           atomic_thread_fence(memory_order_seq_cst)
           buckets = bigger
         }
+        unlock()
       }
-      unlock()
     }
   }
 

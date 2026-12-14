@@ -16,8 +16,8 @@ import scala.scalanative.runtime.{
 }
 import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
 
-/** Heavy-weight monitor created only upon detection of access from multiple
- *  threads is inflated in ObjectMonitor.
+/** Heavy-weight monitor of an object: created when its lightweight lock is
+ *  contended, waited on, or does not fit the lock stack of its owner.
  *
  *    - Entry list: contenders CAS onto head; successor is the tail (FIFO).
  *    - Handoff succession: the exiting thread does not unlink the successor; it

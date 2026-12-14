@@ -106,7 +106,6 @@ class LightweightLockTest {
     assertThrows(classOf[IllegalMonitorStateException], () => lock.notify())
     assertThrows(classOf[IllegalMonitorStateException], () => lock.notifyAll())
     assertThrows(classOf[IllegalMonitorStateException], () => lock.wait(1))
-    assumeTrue(LinktimeInfo.isMultithreadingEnabled)
     // Lightweight-locked by another thread
     val held = new CountDownLatch(1)
     val release = new CountDownLatch(1)
@@ -129,7 +128,6 @@ class LightweightLockTest {
   }
 
   @Test def waitAndNotifyAcrossThreads(): Unit = {
-    assumeTrue(LinktimeInfo.isMultithreadingEnabled)
     val lock = new Object
     @volatile var ready = false
     @volatile var signalled = false
@@ -156,7 +154,6 @@ class LightweightLockTest {
   }
 
   @Test def contendedLocksKeepMutualExclusion(): Unit = {
-    assumeTrue(LinktimeInfo.isMultithreadingEnabled)
     val threads = 8
     val rounds = 2000
     // Each round takes a fresh lock: it starts lightweight and is inflated

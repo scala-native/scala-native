@@ -375,8 +375,7 @@ object Val {
    *  Note that, althrough they are currently emitted as global variables,
    *  instances of this type could be constants. However, when we added
    *  multithreading and object monitors, we needed to edit one of its fields
-   *  (specifically, `lockWord`), which contains an `ObjectMonitor` or a bit set
-   *  of lock word.
+   *  (specifically, `lockWord`), which contains the state of its lock.
    */
   final case class ClassOf(name: nir.Global.Top) extends Val
 

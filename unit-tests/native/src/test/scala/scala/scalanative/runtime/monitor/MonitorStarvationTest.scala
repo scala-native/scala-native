@@ -40,12 +40,12 @@ class MonitorStarvationTest {
 
       val waiter = worker(failure)(enterRepeatedly(lock, entries))
       waiter.start()
-      // The waiter asks the thin lock owner to inflate the monitor on exit
+      // The waiter asks the lightweight lock owner to inflate the monitor on exit
       val deadline = System.nanoTime() + DeadlineNanos
       while (!lockWord(lock).isContended && System.nanoTime() < deadline)
         Thread.sleep(1)
       assertTrue(
-        "thin lock was not flagged contended",
+        "lightweight lock was not flagged contended",
         lockWord(lock).isContended
       )
       release.countDown()
@@ -56,7 +56,7 @@ class MonitorStarvationTest {
     }
     awaitWorkers(Seq(owner), failure)
     assertTrue(
-      "contended thin lock was not inflated by its owner on exit",
+      "contended lightweight lock was not inflated by its owner on exit",
       inflatedAfterFirstExit
     )
     entries.assertEnough()

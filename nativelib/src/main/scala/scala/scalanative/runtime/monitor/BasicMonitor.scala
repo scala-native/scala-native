@@ -174,7 +174,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
           }
         } else {
           if (spare == null) spare = new ObjectMonitor(obj)
-          done = lockInflated(obj, lockStack, thread, spare)
+          done = lockInflated(lockStack, thread, spare)
         }
       } else if (lockStack != null && lockStack.contains(obj)) {
         // Recursive
@@ -209,7 +209,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       } else if (word.isUnlocked) {
         // Taken as a monitor: other contenders then queue instead of polling
         if (spare == null) spare = new ObjectMonitor(obj)
-        done = lockInflated(obj, lockStack, thread, spare)
+        done = lockInflated(lockStack, thread, spare)
       } else if (spins <= 8) {
         spins += 1
         NativeThread.onSpinWait()
@@ -231,12 +231,11 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     }
   }
 
-  /** Takes an unlocked object directly through `monitor`, a new monitor of
-   *  `obj`. Returns false when the object got locked in the meantime; the
-   *  monitor was not published then and can be used for the next attempt.
+  /** Takes this unlocked object directly through `monitor`, a new monitor of
+   *  it. Returns false when the object got locked in the meantime; the monitor
+   *  was not published then and can be used for the next attempt.
    */
   @nospecialize private def lockInflated(
-      obj: Object,
       lockStack: LockStack,
       thread: Thread,
       monitor: ObjectMonitor
@@ -293,7 +292,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     val index = if (lockStack != null) lockStack.lastIndexOf(obj) else -1
     if (index >= 0) {
       // Recursive entry: the header stays locked
-      if (lockStack.lastIndexOf(obj, index - 1) >= 0) lockStack.removeAt(index)
+      if (lockStack.containsBelow(obj, index)) lockStack.removeAt(index)
       else if (casState(Tag.Lightweight, Tag.Unlocked))
         lockStack.removeAt(index)
       else exitContended(obj, lockStack)
