@@ -288,7 +288,7 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator[T] {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
@@ -485,12 +485,15 @@ object Spliterators {
     val harmonized = maybeSetSizedCharacteristics(characteristics)
     new AbstractSpliterator[T](c.size(), harmonized) {
       lazy val it = c.iterator()
+      val isSIZED = (harmonized & Spliterator.SIZED) != 0
 
       def tryAdvance(action: Consumer[_ >: T]): Boolean = {
         Objects.requireNonNull(action)
         if (!it.hasNext()) false
         else {
           action.accept(it.next())
+          if (isSIZED)
+            remaining -= 1
           true
         }
       }
@@ -502,6 +505,8 @@ object Spliterators {
       verbatimCharacteristics: Int
   ): Spliterator[T] = {
     Objects.requireNonNull(c)
+
+    val isSIZED = (verbatimCharacteristics & Spliterator.SIZED) != 0
 
     /* Create a spliterator with the given characteristics and no other.
      * Since this is an internal method there is no validity check of
@@ -515,6 +520,8 @@ object Spliterators {
         if (!it.hasNext()) false
         else {
           action.accept(it.next())
+          if (isSIZED)
+            remaining -= 1
           true
         }
       }
@@ -532,6 +539,8 @@ object Spliterators {
   ): Spliterator[T] = {
     Objects.requireNonNull(c)
 
+    val isSIZED = (verbatimCharacteristics & Spliterator.SIZED) != 0
+
     /* Create a spliterator with the given characteristics and no other.
      * Since this is an internal method there is no validity check of
      * the incoming characteristics.
@@ -547,6 +556,8 @@ object Spliterators {
         if (!it.hasNext()) false
         else {
           action.accept(it.next())
+          if (isSIZED)
+            remaining -= 1
           true
         }
       }
