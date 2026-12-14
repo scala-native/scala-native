@@ -461,7 +461,51 @@ object Net {
       events: Int,
       blocking: Boolean,
       waitFirst: Boolean = false
-  )(op: (Int, Boolean) => Long): Long = {
+  )(op: (Int, Boolean) => Long): Long =
+    ioLoop(
+      nfd,
+      events,
+      blocking,
+      waitFirst,
+      OpCall,
+      null,
+      0,
+      null,
+      null,
+      0,
+      0,
+      0,
+      op
+    )
+
+  // What [[ioLoop]] calls once per attempt, with its arguments.
+  private final val OpRecv = 0 // recv into buf/len
+  private final val OpRead = 1 // read(2) into buf/len
+  private final val OpReadv = 2 // readv into addrs/lens up to count
+  private final val OpSend = 3 // send from buf/len
+  private final val OpWrite = 4 // write(2) from buf/len
+  private final val OpSendmsg = 5 // sendmsg of addrs/lens from first/skip
+  private final val OpWritev = 6 // writev(2) of addrs/lens from first/skip
+  private final val OpCall = 7 // fn
+
+  /** [[attempt]] for the read and write calls, without a closure: the hot paths
+   *  otherwise allocate one per call, plus boxes for what it captures.
+   */
+  private def ioLoop(
+      nfd: NetFd,
+      events: Int,
+      blocking: Boolean,
+      waitFirst: Boolean,
+      op: Int,
+      buf: Ptr[Byte],
+      len: Int,
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int,
+      fn: (Int, Boolean) => Long
+  ): Long = {
     var pendingWait = waitFirst && blocking
     var result = Long.MinValue
     while (result == Long.MinValue) {
@@ -483,13 +527,26 @@ object Net {
       if (direct) {
         nfd.beginDirect(events)
         try {
-          rc = op(nfd.fd, true)
+          rc = once(
+            op,
+            nfd.fd,
+            true,
+            buf,
+            len,
+            addrs,
+            lens,
+            first,
+            skip,
+            count,
+            fn
+          )
           if (rc < 0) err = lastError()
         } finally nfd.endDirect(events)
         // close() ends a blocked call early: EOF or an error.
         if (rc <= 0) nfd.checkNotClosed()
       } else {
-        rc = op(nfd.fd, false)
+        rc =
+          once(op, nfd.fd, false, buf, len, addrs, lens, first, skip, count, fn)
         if (rc < 0) err = lastError()
       }
       if (rc >= 0) result = rc
@@ -504,6 +561,34 @@ object Net {
     result
   }
 
+  private def once(
+      op: Int,
+      fd: Int,
+      mayBlock: Boolean,
+      buf: Ptr[Byte],
+      len: Int,
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int,
+      fn: (Int, Boolean) => Long
+  ): Long =
+    if (op == OpRecv) {
+      if (mayBlock) ssize(socket.recv(fd, buf, len.toUSize, 0))
+      else ssize(NonBlocking.recv(fd, buf, len.toUSize, 0))
+    } else if (op == OpSend) {
+      if (mayBlock) ssize(socket.send(fd, buf, len.toUSize, sendFlags))
+      else ssize(NonBlocking.send(fd, buf, len.toUSize, sendFlags))
+    } else if (op == OpRead) FdIO.readOnce(fd, buf, len, mayBlock)
+    else if (op == OpWrite) FdIO.writeOnce(fd, buf, len, mayBlock)
+    else if (op == OpReadv) readvOnce(fd, addrs, lens, count, mayBlock)
+    else if (op == OpSendmsg)
+      sendmsgOnce(fd, addrs, lens, first, skip, count, mayBlock)
+    else if (op == OpWritev)
+      writevOnce(fd, addrs, lens, first, skip, count, mayBlock)
+    else fn(fd, mayBlock)
+
   /** A read result: -1 at end of stream, 0 when non-blocking and empty. */
   private def readResult(rc: Long): Long =
     if (rc == WouldBlock) 0L else if (rc == 0L) -1L else rc
@@ -514,11 +599,23 @@ object Net {
   def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
     try
-      readResult(attempt(nfd, Read, blocking) { (fd, mayBlock) =>
-        val n = len.toUSize
-        if (mayBlock) ssize(socket.recv(fd, buf, n, 0))
-        else ssize(NonBlocking.recv(fd, buf, n, 0))
-      }).toInt
+      readResult(
+        ioLoop(
+          nfd,
+          Read,
+          blocking,
+          false,
+          OpRecv,
+          buf,
+          len,
+          null,
+          null,
+          0,
+          0,
+          0,
+          null
+        )
+      ).toInt
     finally nfd.release()
   }
 
@@ -527,9 +624,23 @@ object Net {
   def readFd(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
     try
-      readResult(attempt(nfd, Read, blocking) { (fd, mayBlock) =>
-        FdIO.readOnce(fd, buf, len, mayBlock)
-      }).toInt
+      readResult(
+        ioLoop(
+          nfd,
+          Read,
+          blocking,
+          false,
+          OpRead,
+          buf,
+          len,
+          null,
+          null,
+          0,
+          0,
+          0,
+          null
+        )
+      ).toInt
     finally nfd.release()
   }
 
@@ -545,9 +656,23 @@ object Net {
   ): Long = {
     nfd.acquire()
     try
-      readResult(attempt(nfd, Read, blocking) { (fd, mayBlock) =>
-        readvOnce(fd, addrs, lens, count, mayBlock)
-      })
+      readResult(
+        ioLoop(
+          nfd,
+          Read,
+          blocking,
+          false,
+          OpReadv,
+          null,
+          0,
+          addrs,
+          lens,
+          0,
+          0,
+          count,
+          null
+        )
+      )
     finally nfd.release()
   }
 
@@ -632,14 +757,22 @@ object Net {
       var written = 0
       var stop = false
       while (!stop && written < len) {
-        val from = buf + written
-        val n = (len - written).toUSize
-        val rc = attempt(nfd, Write, blocking, waitFirst = written > 0) {
-          (fd, mayBlock) =>
-            if (!isSocket) FdIO.writeOnce(fd, from, len - written, mayBlock)
-            else if (mayBlock) ssize(socket.send(fd, from, n, sendFlags))
-            else ssize(NonBlocking.send(fd, from, n, sendFlags))
-        }
+        val op = if (isSocket) OpSend else OpWrite
+        val rc = ioLoop(
+          nfd,
+          Write,
+          blocking,
+          written > 0,
+          op,
+          buf + written,
+          len - written,
+          null,
+          null,
+          0,
+          0,
+          0,
+          null
+        )
         if (rc == WouldBlock) stop = true
         else {
           written += rc.toInt
@@ -688,14 +821,22 @@ object Net {
       var off = 0 // bytes of pair i already written
       var stop = false
       while (!stop && i < count) {
-        val first = i
-        val skip = off
-        val rc = attempt(nfd, Write, blocking, waitFirst = total > 0) {
-          (fd, mayBlock) =>
-            if (isSocket)
-              sendmsgOnce(fd, addrs, lens, first, skip, count, mayBlock)
-            else writevOnce(fd, addrs, lens, first, skip, count, mayBlock)
-        }
+        val op = if (isSocket) OpSendmsg else OpWritev
+        val rc = ioLoop(
+          nfd,
+          Write,
+          blocking,
+          total > 0,
+          op,
+          null,
+          0,
+          addrs,
+          lens,
+          i,
+          off,
+          count,
+          null
+        )
         if (rc == WouldBlock) stop = true
         else {
           total += rc
