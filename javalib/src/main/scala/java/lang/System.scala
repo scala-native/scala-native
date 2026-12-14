@@ -363,7 +363,16 @@ private[java] object SystemProperties {
 
   @volatile private var currentState = defaultState()
 
-  def getProperties(): ju.Properties = currentState.getProperties()
+  // `currentState` is still null when a property is read while this object is
+  // being initialised, e.g. by a module initialiser reached from the
+  // setOSProps callback. Only the OS properties exist at that point.
+  private def state(): PropertyState = {
+    val state = currentState
+    if (state != null) state
+    else new PropertyState(osProperties, false)
+  }
+
+  def getProperties(): ju.Properties = state().getProperties()
 
   def setProperties(properties: ju.Properties): Unit = {
     currentState =
@@ -372,7 +381,7 @@ private[java] object SystemProperties {
   }
 
   private def propertiesFor(name: String): ju.Properties = {
-    val state = currentState
+    val state = this.state()
     state.maybeInitializeProperty(name)
     state.properties
   }
