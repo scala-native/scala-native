@@ -7,12 +7,13 @@ import java.util.concurrent.locks.LockSupport
 import scala.annotation.{nowarn, switch, tailrec}
 
 import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi._
 import scala.scalanative.runtime.ffi.stdatomic._
 import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 import scala.scalanative.runtime.{
-  Intrinsics, NativeThread, RawPtr, StaticRoots, VirtualThread
+  GC, Intrinsics, MemoryLayout, NativeThread, RawPtr, StaticRoots, VirtualThread
 }
 import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
 
@@ -40,6 +41,21 @@ private[monitor] class ObjectMonitor(obj: Object) {
   private val objectRef: WeakReference[Object] =
     if (staticObject == null) new WeakReference(obj) else null
 
+  /* Under Boehm `get` takes the GC lock to reveal the referent, too much for
+   * every use of a monitor: the hidden referent is compared instead. It is
+   * the first field of a reference, see java.lang.ref.Reference.
+   */
+  @alwaysinline private def refersTo(obj: Object): Boolean =
+    if (LinktimeInfo.gc.isBoehm)
+      GC.Boehm.weakRefRefersTo(
+        elemRawPtr(
+          castObjectToRawPtr(objectRef),
+          castIntToRawSize(MemoryLayout.Object.FieldsOffset)
+        ),
+        obj
+      )
+    else objectRef.get() eq obj
+
   /** Next monitor in the same bucket of the MonitorTable. */
   @volatile private[monitor] var tableNext: ObjectMonitor = _
 
@@ -47,12 +63,12 @@ private[monitor] class ObjectMonitor(obj: Object) {
    *  for is collected, also for a new object at the same address.
    */
   @alwaysinline private[monitor] def isFor(obj: Object): Boolean =
-    if (objectRef != null) objectRef.get() eq obj
+    if (objectRef != null) refersTo(obj)
     else staticObject eq obj
 
   /** The object of this monitor was collected. */
   @alwaysinline private[monitor] def isDead: Boolean =
-    objectRef != null && objectRef.get() == null
+    objectRef != null && refersTo(null)
 
   /** Makes `thread` the owner of a monitor no other thread can reach yet. */
   @alwaysinline private[monitor] def initOwner(

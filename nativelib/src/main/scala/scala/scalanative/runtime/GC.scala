@@ -239,6 +239,10 @@ object GC {
     @name("scalanative_GC_weak_ref_get")
     private[runtime] def weakRefGet(field: RawPtr): RawPtr = extern
 
+    @name("scalanative_GC_weak_ref_refers_to")
+    private[runtime] def weakRefRefersTo(field: RawPtr, obj: Object): Boolean =
+      extern
+
     @name("scalanative_GC_weak_ref_clear")
     private[runtime] def weakRefClear(field: RawPtr): Unit = extern
   }
