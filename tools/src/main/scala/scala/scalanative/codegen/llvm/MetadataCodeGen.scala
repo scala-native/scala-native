@@ -438,8 +438,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
               case LockWordIdx => "objectMonitor"
             }
             val baseType = idx match {
-              case RttiIdx     => toMetadataType(nir.Rt.Class)
-              case LockWordIdx => ObjectMonitorUnionType
+              case RttiIdx if meta.usesCompactClassRefs => DIBasicTypes(nir.Type.Long)
+              case RttiIdx                              => toMetadataType(nir.Rt.Class)
+              case LockWordIdx                          => ObjectMonitorUnionType
             }
             DIDerivedType(
               DWTag.Member,

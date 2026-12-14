@@ -463,6 +463,10 @@ class SummaryBuilder(object):
 OBJECT_HEADER = 'scala.scalanative.runtime.ObjectHeader'
 ARRAY_HEADER = 'scala.scalanative.runtime.ArrayHeader'
 CLASS_RTTI_SYMBOL = '_SM15java.lang.ClassG4type'
+# Programs with this symbol keep a class reference in the upper half of the
+# first header word: the offset from the symbol to the runtime type information
+CLASS_BASE_SYMBOL = '__scalanative_class_base'
+CLASS_REFERENCE_SHIFT = 32
 
 # Runtime array classes: kind of the elements, as named in `scala.Array[kind]`.
 _ARRAY_CLASSES = {
@@ -677,6 +681,7 @@ class Runtime(object):
         self.classes = {}
         self.class_names = {}
         self._class_rtti = None
+        self._class_base = None
         # Suspended continuations by slot and capture number, see `Continuation`
         self.continuations = {}
         self.valid = self._load_layouts()
@@ -777,15 +782,38 @@ class Runtime(object):
             self._class_rtti = find_symbol_address(self.target, CLASS_RTTI_SYMBOL) or 0
         return self._class_rtti
 
+    @property
+    def class_base(self):
+        '''Address that class references are relative to, 0 if objects hold a class pointer.'''
+        if self._class_base is None:
+            base = 0
+            if self.ptr_size == 8:
+                base = find_symbol_address(self.target, CLASS_BASE_SYMBOL)
+                if base is None and self.class_rtti == 0:
+                    # Unknown until the program is loaded
+                    return 0
+            self._class_base = base or 0
+        return self._class_base
+
+    def read_rtti(self, addr):
+        '''Runtime type information of the class of the object at an address.'''
+        base = self.class_base
+        if not base:
+            return self.read_ptr(addr)
+        word = self.read_int(addr, 8)
+        if not word:
+            return word
+        return base + (word >> CLASS_REFERENCE_SHIFT)
+
     def is_rtti(self, addr):
         '''Every runtime type information is an instance of `java.lang.Class`.'''
-        cls = self.read_ptr(addr)
+        cls = self.read_rtti(addr)
         if not cls:
             return False
         expected = self.class_rtti
         if expected:
             return cls == expected
-        return self.read_ptr(cls) == cls
+        return self.read_rtti(cls) == cls
 
     def class_name(self, rtti):
         try:
@@ -835,7 +863,7 @@ class Runtime(object):
         '''The object at an address, None when there is none.'''
         if not addr or addr % self.ptr_size != 0:
             return None
-        rtti = self.read_ptr(addr)
+        rtti = self.read_rtti(addr)
         if not rtti:
             return None
         info = self.class_info(rtti)
@@ -3147,7 +3175,7 @@ def _virtual_thread_of(rt, stack):
         if stack.saved_sp <= word <= stack.bottom:
             continue
         seen.add(word)
-        if rt.read_ptr(word) == rtti:
+        if rt.read_rtti(word) == rtti:
             return rt.object(word)
     return None
 

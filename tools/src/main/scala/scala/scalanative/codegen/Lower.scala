@@ -498,6 +498,49 @@ private[scalanative] object Lower {
         case _ => onVal(value)
       }
 
+    /** Loads the RTTI of the class of a non-null object. */
+    def genLoadRtti(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val =
+      if (!meta.usesCompactClassRefs) buf.let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+      else {
+        val offset = genLoadClassRef(buf, obj)
+        buf.let(nir.Op.Elem(nir.Type.Byte, ClassReference.Base, Seq(offset)), unwind)
+      }
+
+    /** Loads the class reference of a non-null object, see ClassReference. */
+    private def genLoadClassRef(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val = {
+      val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
+      buf.let(
+        nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
+        unwind
+      )
+    }
+
+    /** Tests if the class of a non-null object is the class with the RTTI `clsRtti`. */
+    def genIsExactClass(buf: nir.InstructionBuilder, obj: nir.Val, clsRtti: nir.Val.Global)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val =
+      meta.classBase.offsetOf(clsRtti.name) match {
+        // The class is in the class base: its reference is a constant
+        case Some(known) =>
+          val reference = genLoadClassRef(buf, obj)
+          buf.let(
+            nir.Op.Comp(nir.Comp.Ieq, nir.Type.Long, reference, nir.Val.Long(known)),
+            unwind
+          )
+        // The reference of other classes is not a constant. It is cheaper to
+        // decode the header once than to compute a reference for each test.
+        case None =>
+          val typeptr = genLoadRtti(buf, obj)
+          buf.let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, clsRtti), unwind)
+      }
+
     def genNullPointerSlowPath(
         buf: nir.InstructionBuilder
     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
@@ -550,7 +593,7 @@ private[scalanative] object Lower {
             val toty = nir.Val.Local(fresh(), nir.Type.Ptr)
 
             buf.label(slowPath, Seq(obj, toty))
-            val fromty = buf.let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+            val fromty = genLoadRtti(buf, obj)
             buf.call(
               throwClassCastTy,
               throwClassCastVal,
@@ -1256,6 +1299,13 @@ private[scalanative] object Lower {
       )
 
       ptr match {
+        case nir.Val.Global(nir.Global.Member(_, Lower.ObjectRttiName.sig), _) =>
+          buf.let(n, nir.Op.Copy(genLoadRtti(buf, genVal(buf, args.head))), unwind)
+
+        case nir.Val.Global(nir.Global.Member(_, Lower.ObjectHasRttiName.sig), _) =>
+          val Seq(obj, clsRtti: nir.Val.Global) = args.map(genVal(buf, _)): @unchecked
+          buf.let(n, nir.Op.Copy(genIsExactClass(buf, obj, clsRtti)), unwind)
+
         case nir.Val.Global(global: nir.Global.Member, _) =>
           // Notify GC about entering blocking external call
           def maybeSwitchThreadState(body: => Unit): Unit = {
@@ -1314,7 +1364,7 @@ private[scalanative] object Lower {
           s"The virtual table of ${cls.name} does not contain $sig"
         )
 
-        val typeptr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+        val typeptr = genLoadRtti(buf, obj)
         val methptrptr = let(
           nir.Op.Elem(
             rtti(cls).struct,
@@ -1333,7 +1383,7 @@ private[scalanative] object Lower {
             .indexOf(sig)
             .ensuring(_ >= 0, s"Not found ${sig.show} entry in ${trt.name.id} methods")
         )
-        val rttiPtr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+        val rttiPtr = genLoadRtti(buf, obj)
 
         def genLoadMethod(itables: nir.Val, pos: nir.Val): nir.Val = {
           val methodsPtr = let(nir.Op.Elem(ITable.layout, itables, Seq(pos, nir.Val.Int(ITable.MethodsIdx))), unwind)
@@ -1450,7 +1500,7 @@ private[scalanative] object Lower {
 
       def genReflectiveLookup(): nir.Val = {
         // The program's reflective proxy table, see ReflectiveProxyTable
-        val typeptr = load(nir.Type.Ptr, obj, unwind)
+        val typeptr = genLoadRtti(buf, obj)
         val proxy = call(
           dyndispatchSig,
           dyndispatch,
@@ -1515,13 +1565,12 @@ private[scalanative] object Lower {
 
       ty match {
         case ClassRef(cls) if cls.subclasses.isEmpty =>
-          val typeptr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
-          let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, rtti(cls).const), unwind)
+          genIsExactClass(buf, obj, rtti(cls).const)
 
         case ClassRef(cls) =>
           // In the lineage of an instance of `cls`, `cls` is at index superclassCount(cls)
           val superclassCount = meta.superclassCount(cls)
-          val typeptr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+          val typeptr = genLoadRtti(buf, obj)
           if (superclassCount < CommonMemoryLayouts.LineageSize) {
             val ancestorPtr = let(
               nir.Op.Elem(ClassRtti.layout, typeptr, Seq(zero, nir.Val.Int(ClassRtti.LineageIdx), nir.Val.Int(superclassCount))),
@@ -1564,13 +1613,13 @@ private[scalanative] object Lower {
         case TraitRef(trt) if meta.alwaysAtHomeSlot(trt) =>
           // A class implementing `trt` holds it in the slot where its lookup
           // starts, any other trait there means the class does not implement it
-          val rttiPtr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+          val rttiPtr = genLoadRtti(buf, obj)
           val (_, itables, pos) = genItableStart(buf, rttiPtr, trt)
           val entryTrait = genLoadEntryTrait(buf, itables, pos)
           let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, entryTrait, rtti(trt).const), unwind)
 
         case TraitRef(trt) =>
-          val rttiPtr = let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
+          val rttiPtr = genLoadRtti(buf, obj)
           val foundL, missingL, resultL = fresh()
           genItableProbe(buf, rttiPtr, trt, implemented = false)(found = foundL, missing = missingL)
 
@@ -2210,7 +2259,7 @@ private[scalanative] object Lower {
       val charsConst = meta.globalSections.constant(
         GlobalSections.Strings,
         nir.Val.StructValue(
-          rtti(CharArrayCls).const ::
+          meta.staticHeaderWord(CharArrayCls) ::
             meta.lockWordVals :::
             charsLength ::
             nir.Val.Int(2) :: // stride is used only by GC
@@ -2237,7 +2286,7 @@ private[scalanative] object Lower {
       meta.globalSections.constant(
         GlobalSections.Strings,
         nir.Val.StructValue(
-          rtti(StringCls).const ::
+          meta.staticHeaderWord(StringCls) ::
             meta.lockWordVals ++
             fieldValues
         )
@@ -2364,6 +2413,16 @@ private[scalanative] object Lower {
     nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Size), nir.Type.Ptr)
   def allocSig(clsType: nir.Type.RefKind): nir.Type.Function =
     allocSig.copy(ret = clsType)
+
+  // runtime.ObjectHeader.rtti. Lowered to a load from the object header.
+  val ObjectRttiName: nir.Global.Member = Extern("scalanative_object_rtti")
+
+  // `(object, rtti constant) => Boolean`, see genIsExactClass. Has no
+  // definition: always lowered.
+  val ObjectHasRttiName: nir.Global.Member = Extern("scalanative_object_has_rtti")
+  val ObjectHasRttiSig: nir.Type.Function =
+    nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Ptr), nir.Type.Bool)
+  val ObjectHasRtti: nir.Val.Global = nir.Val.Global(ObjectHasRttiName, nir.Type.Ptr)
 
   val allocSmallName = Extern("scalanative_GC_alloc_small")
   val alloc = nir.Val.Global(allocSmallName, allocSig)

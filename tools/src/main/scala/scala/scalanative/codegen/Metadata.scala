@@ -21,11 +21,17 @@ private[scalanative] class Metadata(
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
    */
-  def emissionFacts: Seq[Any] = Seq(keepFramePointers)
+  def emissionFacts: Seq[Any] =
+    Seq(keepFramePointers, usesCompactClassRefs)
 
   final val usesLockWords = platform.isMultithreadingEnabled
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
+
+  /** See ClassReference */
+  final val usesCompactClassRefs = ClassReference.isUsed(config)
+  val headerWordType: nir.Type =
+    if (usesCompactClassRefs) nir.Type.Long else nir.Type.Ptr
 
   val layouts = new CommonMemoryLayouts()
   val globalSections = new GlobalSections
@@ -47,6 +53,13 @@ private[scalanative] class Metadata(
   checkDynsigKeys()
   initTraitMetadata()
   initClassMetadata()
+
+  val classBase = new ClassBase
+
+  /** The first header word of a statically allocated instance */
+  private[codegen] def staticHeaderWord(cls: Class): nir.Val =
+    if (usesCompactClassRefs) classBase.headerWord(cls)
+    else rtti(cls).const
 
   // Traits some class does not store in the itable slot where their lookup
   // starts, with the largest number of slots between. Computed before

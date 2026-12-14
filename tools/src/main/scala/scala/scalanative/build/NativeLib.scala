@@ -110,7 +110,12 @@ private[scalanative] object NativeLib {
       val preprocessorFlags = analysis.preprocessorDefinitions.map {
         case Attr.Define(name) => s"-D$name"
       }
-      config.withCompilerConfig(_.withCompileOptions(_ ++ preprocessorFlags))
+      // The C runtime and generated code must use the same object header
+      val classReference =
+        codegen.ClassReference.compileOptions(config.compilerConfig)
+      config.withCompilerConfig(
+        _.withCompileOptions(_ ++ preprocessorFlags ++ classReference)
+      )
     }
 
     // Apply dependency specific configuration based on descriptor if found
