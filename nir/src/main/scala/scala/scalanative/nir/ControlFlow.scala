@@ -134,6 +134,8 @@ private[scalanative] object ControlFlow {
 
       def visit(node: Block): Unit = {
         val insts = node.insts
+        if (insts.isEmpty)
+          unsupported(s"block ${node.id.show} has no terminator")
         val cf = insts.last
         insts.iterator.take(insts.length - 1).foreach {
           case inst @ Inst.Let(_, op, unwind) if unwind ne Next.None =>

@@ -38,7 +38,9 @@ object CodeGen {
     val embedded = ResourceEmbedder(config)
     val input = generated ++ embedded
     if (config.dump)
-      // The lowered program is dumped as a whole
+      // The lowered program is dumped as a whole. This is not the pipeline
+      // of a build without `dump`: there methods are lowered by the code
+      // generation tasks, grouped by output file
       lower(input)
         .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
         .map(emit(config, _, lowerDefinitions = false))

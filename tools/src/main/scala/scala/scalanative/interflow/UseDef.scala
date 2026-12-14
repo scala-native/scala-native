@@ -115,6 +115,9 @@ object UseDef {
           collect.of = instDef
           collect.onInst(inst)
           if (!isPure(inst) || keep(inst)) blockDef += instDef
+        // Not traversed, so its targets would be left without a dependency
+        case _: nir.Inst.LinktimeCf =>
+          unreachable
         case inst: nir.Inst.Cf =>
           collect.of = blockDef
           collect.onInst(inst)

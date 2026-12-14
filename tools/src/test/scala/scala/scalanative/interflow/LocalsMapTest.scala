@@ -77,10 +77,40 @@ class LocalsMapTest {
       }
     }
 
+  @Test def iteratesInTheOrderOfOpenHashMap(): Unit =
+    (0 to 300).foreach { seed =>
+      val random = new scala.util.Random(seed)
+      val map = LocalsMap.empty
+      val expected = mutable.OpenHashMap.empty[nir.Local, nir.Val]
+      (0 until 3 * seed).foreach { _ =>
+        val local = nir.Local(random.nextInt(2 * seed + 1).toLong - seed / 2)
+        val v = value(random.nextInt())
+        map(local) = v
+        expected(local) = v
+        if (random.nextInt(200) == 0) {
+          map.clear()
+          expected.clear()
+        }
+      }
+      assertEquals(
+        s"seed $seed",
+        expected.iterator.map { case (local, v) => (local.id, v) }.toSeq,
+        entries(map)
+      )
+    }
+
   @Test def listsEntriesInTheOrderOfIteration(): Unit = {
-    val left = LocalsMap.empty
-    (1L to 40L).foreach(id => left(nir.Local(id)) = value(id))
-    val (keys, values) = left.entries()
-    assertEquals(entries(left), keys.toSeq.zip(values.toSeq))
+    val map = LocalsMap.empty
+    def check(): Unit = {
+      val (keys, values) = map.entries()
+      assertEquals(entries(map), keys.toSeq.zip(values.toSeq))
+    }
+    (1L to 40L).foreach(id => map(nir.Local(id)) = value(id))
+    check()
+    // Leaves deleted entries behind
+    map.clear()
+    check()
+    (30L to 50L).foreach(id => map(nir.Local(id)) = value(id))
+    check()
   }
 }
