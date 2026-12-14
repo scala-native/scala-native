@@ -133,6 +133,7 @@ private[interflow] final class State(
   def delay(
       op: nir.Op
   )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): nir.Val = {
+    // Not `getOrElse(op, ...)`: its closure is allocated for every operation
     val known = delayed.getOrElse[nir.Val](op, null)
     if (known != null) known
     else {
@@ -741,23 +742,14 @@ private[interflow] object State {
         state.locals.size == localKeys.length &&
         sameHeap(state.heap) && sameLocals(state.locals)
 
-    private def sameHeap(heap: mutable.LongMap[Instance]): Boolean = {
-      var idx = 0
-      while (idx < heapKeys.length) {
-        if (heapValues(idx) != heap.getOrNull(heapKeys(idx))) return false
-        idx += 1
+    private def sameHeap(heap: mutable.LongMap[Instance]): Boolean =
+      heapKeys.indices.forall { idx =>
+        heapValues(idx) == heap.getOrNull(heapKeys(idx))
       }
-      true
-    }
 
-    private def sameLocals(locals: LocalsMap): Boolean = {
-      var idx = 0
-      while (idx < localKeys.length) {
-        if (localValues(idx) != locals.getOrNull(nir.Local(localKeys(idx))))
-          return false
-        idx += 1
+    private def sameLocals(locals: LocalsMap): Boolean =
+      localKeys.indices.forall { idx =>
+        localValues(idx) == locals.getOrNull(nir.Local(localKeys(idx)))
       }
-      true
-    }
   }
 }

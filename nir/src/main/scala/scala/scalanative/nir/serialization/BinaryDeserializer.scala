@@ -159,23 +159,8 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     result
   }
 
-  /* Most sequences are short. In Scala 2.12 `ArraySeqCompat` is a Vector,
-   * which holds an array of 32 elements: a list is smaller up to 8 elements.
-   */
-  private val shortSeqsAsLists =
-    (ArraySeqCompat: AnyRef) eq scala.collection.immutable.Vector
-  private def getSeq[T: ClassTag](getT: => T): Seq[T] = {
-    val length = getLebUnsignedInt()
-    def list(remaining: Int): List[T] =
-      if (remaining == 0) Nil
-      else {
-        val head = getT
-        head :: list(remaining - 1)
-      }
-    if (length == 0) Nil
-    else if (shortSeqsAsLists && length <= 8) list(length)
-    else ArraySeqCompat.fill(length)(getT)
-  }
+  private def getSeq[T: ClassTag](getT: => T): Seq[T] =
+    ArraySeqCompat.fill(getLebUnsignedInt())(getT)
   private def getOpt[T](getT: => T): Option[T] =
     if (get == 0) None
     else Some(getT)

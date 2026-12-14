@@ -134,19 +134,13 @@ private[scalanative] object ControlFlow {
 
       def visit(node: Block): Unit = {
         val insts = node.insts
-        val last = insts.length - 1
-        if (last < 0) throw new MatchError(insts)
-        var idx = 0
-        while (idx < last) {
-          insts(idx) match {
-            case inst @ Inst.Let(_, op, unwind) if unwind ne Next.None =>
-              edge(node, block(unwind.id)(inst.pos), unwind)
-            case _ =>
-              ()
-          }
-          idx += 1
+        val cf = insts.last
+        insts.iterator.take(insts.length - 1).foreach {
+          case inst @ Inst.Let(_, op, unwind) if unwind ne Next.None =>
+            edge(node, block(unwind.id)(inst.pos), unwind)
+          case _ =>
+            ()
         }
-        val cf = insts(last)
         implicit val pos: SourcePosition = cf.pos
 
         cf match {
@@ -186,15 +180,11 @@ private[scalanative] object ControlFlow {
         visit(block)
       }
 
-      val all = Vector.newBuilder[Block]
-      insts.foreach {
-        case Inst.Label(id, _) =>
-          val block = blocks.getOrNull(id)
-          if (block != null) all += block
-        case _ => ()
-      }
+      val all = insts.iterator.collect {
+        case Inst.Label(id, _) if blocks.contains(id) => blocks(id)
+      }.toVector
 
-      new Graph(entry, all.result(), blocks)
+      new Graph(entry, all, blocks)
     }
   }
 

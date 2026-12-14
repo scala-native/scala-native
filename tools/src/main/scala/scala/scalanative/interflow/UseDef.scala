@@ -12,36 +12,22 @@ object UseDef {
    *  are the definitions it needs when it is alive.
    */
   private final class Def {
-    private var deps: Array[Def] = Def.NoDeps
-    private var size = 0
+    private var deps: List[Def] = Nil
     var alive: Boolean = false
 
-    def +=(dep: Def): Unit = {
-      if (size == deps.length)
-        deps = java.util.Arrays.copyOf(deps, if (size == 0) 4 else size * 2)
-      deps(size) = dep
-      size += 1
-    }
+    def +=(dep: Def): Unit = deps ::= dep
 
-    def markAlive(): Unit = if (!alive) {
-      val todo = new java.util.ArrayDeque[Def]()
-      todo.push(this)
-      while (!todo.isEmpty()) {
-        val ndef = todo.pop()
+    def markAlive(): Unit = {
+      var todo = this :: Nil
+      while (todo.nonEmpty) {
+        val ndef = todo.head
+        todo = todo.tail
         if (!ndef.alive) {
           ndef.alive = true
-          var idx = 0
-          while (idx < ndef.size) {
-            val dep = ndef.deps(idx)
-            if (!dep.alive) todo.push(dep)
-            idx += 1
-          }
+          ndef.deps.foreach(dep => if (!dep.alive) todo ::= dep)
         }
       }
     }
-  }
-  private object Def {
-    val NoDeps = new Array[Def](0)
   }
 
   /** Makes what an instruction refers to dependencies of `of`. */

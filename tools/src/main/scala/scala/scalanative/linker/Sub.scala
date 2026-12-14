@@ -72,11 +72,12 @@ object Sub {
   def lub(tys: Seq[nir.Type], bound: Option[nir.Type])(implicit
       analysis: ReachabilityAnalysis.Result
   ): nir.Type = {
-    val it = tys.iterator
-    if (!it.hasNext) unreachable
-    var result = it.next()
-    while (it.hasNext) result = lub(result, it.next(), bound)
-    result
+    tys match {
+      case Seq() =>
+        unreachable
+      case head +: tail =>
+        tail.foldLeft[nir.Type](head)(lub(_, _, bound))
+    }
   }
 
   def lub(lty: nir.Type, rty: nir.Type, bound: Option[nir.Type])(implicit

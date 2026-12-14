@@ -114,10 +114,9 @@ private[interflow] final class MergeProcessor(
         unreachable
       case Seq((nir.Local(id), (values, state))) =>
         val newstate = state.fullClone(merge)
-        val paramsIt = params.iterator
-        val valuesIt = values.iterator
-        while (paramsIt.hasNext && valuesIt.hasNext)
-          newstate.storeLocal(paramsIt.next().id, valuesIt.next())
+        params.iterator.zip(values.iterator).foreach {
+          case (param, value) => newstate.storeLocal(param.id, value)
+        }
         val phis =
           if (id == -1 && !doInline) {
             values.map { value =>
@@ -292,13 +291,13 @@ private[interflow] final class MergeProcessor(
             virtual(VirtualInstance(BoxKind, head.cls, Array(value), None))
           else {
             val op = nir.Op.Box(boxTy, value)
-            mergeDelayed.getOrElse(op, null) match {
-              case null =>
+            mergeDelayed.getOrElse(
+              op, {
                 val value = virtual(DelayedInstance(op))
                 mergeDelayed = mergeDelayed.updated(op, value)
                 value
-              case value => value
-            }
+              }
+            )
           }
         }
 
@@ -400,6 +399,7 @@ private[interflow] final class MergeProcessor(
 
           // 1. Merge locals
           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
+            // Runs for every local of every merge: loops, not closures
             var idx = 0
             var inAll = true
             // Most locals have the same value in all the states
@@ -412,11 +412,8 @@ private[interflow] final class MergeProcessor(
             }
             if (inAll && same) mergeLocals(local) = value
             else if (inAll) {
-              var values = List.empty[nir.Val]
-              idx = 0
-              while (idx < lastFirst.length) {
-                values = lastFirst(idx).locals.getOrNull(local) :: values
-                idx += 1
+              val values = lastFirst.foldLeft(List.empty[nir.Val]) {
+                (values, state) => state.locals.getOrNull(local) :: values
               }
               mergeLocals(local) = mergePhi(
                 values,
@@ -774,19 +771,13 @@ private[interflow] final class MergeProcessor(
 
   def toSeq(retTy: nir.Type): Seq[MergeBlock] = {
     val sortedBlocks: Seq[MergeBlock] = {
-      // Sorted by the offset of the label, looked up once for each block
-      val evaluated = blocks.valuesIterator.filter(_.cf != null).toArray
-      val keyed = new Array[Long](evaluated.length)
-      var idx = 0
-      while (idx < evaluated.length) {
-        keyed(idx) =
-          (offsets(evaluated(idx).label.id).toLong << 32) | idx.toLong
-        idx += 1
-      }
-      java.util.Arrays.sort(keyed)
-      val sorted = Vector.newBuilder[MergeBlock]
-      keyed.foreach(key => sorted += evaluated(key.toInt))
-      sorted.result()
+      // The offset of a label is looked up once for each block
+      blocks.valuesIterator
+        .filter(_.cf != null)
+        .map(block => (offsets(block.label.id), block))
+        .toVector
+        .sortBy(_._1)
+        .map(_._2)
     }
 
     val retMergeBlocks = sortedBlocks.collect {
