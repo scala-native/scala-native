@@ -419,6 +419,40 @@ private[interflow] final class State(
     newstate
   }
 
+  /** Successors of the block that have yet to merge this state, its end state,
+   *  when none of them can merge it twice; zero otherwise.
+   */
+  var takers: Int = 0
+
+  /** The state a successor with no other predecessor starts with. A copy, but
+   *  the last of the `takers` gets the heap and the locals themselves, which
+   *  this state gives up.
+   */
+  def continueIn(block: nir.Local): State =
+    if (takers != 1) {
+      if (takers > 1) takers -= 1
+      fullClone(block)
+    } else {
+      takers = 0
+      val newstate = new State(
+        block,
+        inOuterRegion,
+        blockFresh,
+        heap,
+        locals.cloneInPlace(),
+        if (preserveDebugInfo) localNames.clone() else localNames,
+        if (preserveDebugInfo) virtualNames.mapValuesNow(identity)
+        else virtualNames
+      )(preserveDebugInfo)
+      newstate.delayed = delayed
+      newstate.emitted = emitted
+      newstate.getClassCache = getClassCache
+      // Any later use is a mistake that should not go unnoticed
+      heap = null
+      locals = null
+      newstate
+    }
+
   /** The heap and the locals as they are now, to compare with a later state:
    *  much smaller than a copy.
    */

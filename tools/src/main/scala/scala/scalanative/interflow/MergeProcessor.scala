@@ -38,6 +38,35 @@ private[interflow] final class MergeProcessor(
     m
   }
   val blocks = mutable.Map.empty[nir.Local, MergeBlock]
+
+  /* How many instructions refer to each label, by the offset of the label and
+   * counted up to two. A label with one reference has one predecessor, which
+   * is known before the block is reached.
+   */
+  private lazy val labelRefs: Array[Byte] = {
+    val refs = new Array[Byte](insts.length)
+    def onNext(next: nir.Next): Unit = next match {
+      case nir.Next.Label(id, _) =>
+        val offset = offsets(id)
+        if (refs(offset) < 2) refs(offset) = (refs(offset) + 1).toByte
+      case nir.Next.Unwind(_, next) => onNext(next)
+      case nir.Next.Case(_, next)   => onNext(next)
+      case nir.Next.None            => ()
+    }
+    insts.foreach {
+      case nir.Inst.Let(_, _, unwind)         => onNext(unwind)
+      case nir.Inst.Jump(next)                => onNext(next)
+      case nir.Inst.If(_, thenp, elsep)       => onNext(thenp); onNext(elsep)
+      case nir.Inst.Switch(_, default, cases) =>
+        onNext(default); cases.foreach(onNext)
+      case nir.Inst.Throw(_, unwind)    => onNext(unwind)
+      case nir.Inst.Unreachable(unwind) => onNext(unwind)
+      case _                            => ()
+    }
+    refs
+  }
+  private def hasOneRef(label: nir.Local): Boolean =
+    labelRefs(offsets(label)) == 1
   val todo = mutable.SortedSet.empty[nir.Local](using
     Ordering.by((l: nir.Local) => offsets(l))
   )
@@ -113,7 +142,7 @@ private[interflow] final class MergeProcessor(
       case Seq() =>
         unreachable
       case Seq((nir.Local(id), (values, state))) =>
-        val newstate = state.fullClone(merge)
+        val newstate = state.continueIn(merge)
         params.iterator.zip(values.iterator).foreach {
           case (param, value) => newstate.storeLocal(param.id, value)
         }
@@ -649,6 +678,19 @@ private[interflow] final class MergeProcessor(
       block.outgoing(next.id) = nextMergeBlock
       nextMergeBlock.incoming(block.label.id) = (next.args, block.end)
       todo += next.id
+    }
+    /* A successor that only this block jumps to merges the end state of
+     * the block once, and is not merged again before the block is evaluated
+     * again: when all the successors are such, the last one to merge the
+     * state may take it instead of copying it.
+     */
+    block.cf match {
+      case nir.Inst.Jump(next: nir.Next.Label) if hasOneRef(next.id) =>
+        block.end.takers = 1
+      case nir.Inst.If(_, thenNext: nir.Next.Label, elseNext: nir.Next.Label)
+          if hasOneRef(thenNext.id) && hasOneRef(elseNext.id) =>
+        block.end.takers = 2
+      case _ => ()
     }
     block.cf match {
       case _: nir.Inst.Ret =>

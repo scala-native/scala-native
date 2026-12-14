@@ -127,16 +127,11 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
   }
 
   /** A copy with the table that adding the entries to an empty map, in the
-   *  order of this table, ends with. The smaller tables it would grow through
-   *  (full at half, then four times the size) are only simulated, as slot
-   *  indices in reused buffers.
+   *  order of this table, ends with.
    */
   override def clone(): LocalsMap = {
-    val n = count
-    var size = InitialSize
-    while (n > size / 2) size *= 4
+    val size = sizeOfClone
     val copy = new LocalsMap(size)
-
     if (size == InitialSize) {
       var idx = 0
       while (idx < values.length) {
@@ -144,77 +139,116 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
         if (isLive(value)) copy.add(keys(idx), value)
         idx += 1
       }
+    } else fill(copy, layoutOfClone(size))
+    copy
+  }
+
+  /** What `clone` gives, in the tables of this map when the entries of the copy
+   *  are where they are here, as they mostly are. This map must not be used
+   *  afterwards.
+   */
+  def cloneInPlace(): LocalsMap = {
+    val size = sizeOfClone
+    val layout = layoutOfClone(size)
+    var same = deleted == 0 && size == values.length
+    var idx = 0
+    while (same && idx < size) {
+      val slot = layout(idx)
+      same = if (slot == 0) values(idx) eq null else slot == idx + 1
+      idx += 1
+    }
+    if (same) {
+      java.util.Arrays.fill(layout, 0, size, 0)
+      this
     } else {
-      val scratch = Scratch.get()
-      // The slots of the entries, in the order of the table
-      val order = scratch.order(n)
-      locally {
-        var idx = 0
-        var found = 0
-        while (found < n) {
-          val value = values(idx)
-          if (isLive(value)) {
-            order(found) = idx
-            found += 1
-          }
-          idx += 1
-        }
-      }
+      val copy = new LocalsMap(size)
+      fill(copy, layout)
+      copy
+    }
+  }
 
-      // The slot `findIndex` gives a new key in a table without deletions
-      def place(table: Array[Int], mask: Int, slot: Int): Unit = {
-        var index = hashOf(keys(slot)) & mask
-        var j = 0
-        while (table(index) != 0) {
-          j += 1
-          index = (index + j) & mask
-        }
-        table(index) = slot + 1
-      }
+  private def sizeOfClone: Int = {
+    var size = InitialSize
+    while (count > size / 2) size *= 4
+    size
+  }
 
-      var prevSize = InitialSize
-      var prev = scratch.table(0, prevSize)
-      var added = 0
-      while (added < prevSize / 2) {
-        place(prev, prevSize - 1, order(added))
-        added += 1
-      }
-      var level = 1
-      while (prevSize * 4 < size) {
-        val nextSize = prevSize * 4
-        val next = scratch.table(level & 1, nextSize)
-        var idx = 0
-        while (idx < prevSize) {
-          if (prev(idx) != 0) {
-            place(next, nextSize - 1, prev(idx) - 1)
-            prev(idx) = 0
-          }
-          idx += 1
-        }
-        while (added < nextSize / 2) {
-          place(next, nextSize - 1, order(added))
-          added += 1
-        }
-        prev = next
-        prevSize = nextSize
-        level += 1
-      }
+  /** The table of a clone of the given size: for every slot, one more than the
+   *  slot of this table its entry comes from, zero if it has none. The smaller
+   *  tables the clone would grow through (full at half, then four times the
+   *  size) are simulated in the same way. The result is a buffer of the thread,
+   *  to be zeroed after use.
+   */
+  private def layoutOfClone(size: Int): Array[Int] = {
+    val n = count
+    val scratch = Scratch.get()
+    // The slots of the entries, in the order of the table
+    val order = scratch.order(n)
+    locally {
       var idx = 0
-      while (idx < prevSize) {
-        if (prev(idx) != 0) {
-          val slot = prev(idx) - 1
-          copy.add(keys(slot), values(slot))
-          prev(idx) = 0
+      var found = 0
+      while (found < n) {
+        if (isLive(values(idx))) {
+          order(found) = idx
+          found += 1
         }
         idx += 1
       }
-      while (added < n) {
-        val slot = order(added)
-        copy.add(keys(slot), values(slot))
+    }
+
+    // The slot `findIndex` gives a new key in a table without deletions
+    def place(table: Array[Int], mask: Int, slot: Int): Unit = {
+      var index = hashOf(keys(slot)) & mask
+      var j = 0
+      while (table(index) != 0) {
+        j += 1
+        index = (index + j) & mask
+      }
+      table(index) = slot + 1
+    }
+
+    var level = 0
+    var tableSize = InitialSize
+    var table = scratch.table(0, tableSize)
+    var added = 0
+    while ({
+      val limit = if (tableSize == size) n else tableSize / 2
+      while (added < limit) {
+        place(table, tableSize - 1, order(added))
         added += 1
       }
+      tableSize < size
+    }) {
+      level += 1
+      val nextSize = tableSize * 4
+      val next = scratch.table(level & 1, nextSize)
+      var idx = 0
+      while (idx < tableSize) {
+        if (table(idx) != 0) {
+          place(next, nextSize - 1, table(idx) - 1)
+          table(idx) = 0
+        }
+        idx += 1
+      }
+      table = next
+      tableSize = nextSize
     }
-    copy
+    table
+  }
+
+  /** Gives an empty map the entries of this one, placed by the layout. */
+  private def fill(copy: LocalsMap, layout: Array[Int]): Unit = {
+    var idx = 0
+    while (idx < copy.values.length) {
+      val slot = layout(idx)
+      if (slot != 0) {
+        copy.keys(idx) = keys(slot - 1)
+        copy.values(idx) = values(slot - 1)
+        layout(idx) = 0
+      }
+      idx += 1
+    }
+    copy.count = count
   }
 
   /** Adds a new key to a table with room for it and no deleted entries. */
@@ -265,7 +299,7 @@ private[interflow] object LocalsMap {
   /** Buffers of a thread for `clone`. The tables are zeroed after use. */
   private final class Scratch {
     private var orderBuffer = new Array[Int](64)
-    private val tables = Array(new Array[Int](32), new Array[Int](128))
+    private val tables = Array(new Array[Int](128), new Array[Int](32))
 
     def order(size: Int): Array[Int] = {
       if (orderBuffer.length < size)
