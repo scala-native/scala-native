@@ -222,7 +222,7 @@ class ForkJoinPool private (
   /*
    * Tries to create or release a worker if too few are running.
    */
-  private[concurrent] final def signalWork(): Unit = {
+  private[java] final def signalWork(): Unit = {
     var c: Long = ctl
     val pc = parallelism
     val qs = queues

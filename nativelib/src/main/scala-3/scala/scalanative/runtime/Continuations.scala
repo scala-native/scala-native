@@ -124,16 +124,11 @@ object Continuations {
         onSuspend: (R => T) => T
     ): R =
       checkNoMultiShotBoundary(label)
-      val call: OnSuspend = native =>
-        val continuation =
-          try new Continuation[R, T]
-          catch
-            case ex: Throwable =>
-              FFI.discard(native)
-              throw ex
-        continuation.inner = native
-        onSuspend(continuation)
-      FFI.suspend[R](label, runOnSuspend, call)
+      // Created before the stack is left: it carries `onSuspend` to the
+      // callback, which then needs no closure of its own.
+      val continuation = new Continuation[R, T]
+      continuation.onSuspend = onSuspend.asInstanceOf[Any => Any]
+      FFI.suspend[R](label, runCaptured, continuation)
 
     /** What `break` runs; use `break`. */
     def leave[T](label: this.BoundaryLabel[T], value: T): Nothing =
@@ -172,8 +167,8 @@ object Continuations {
       @name("scalanative_continuation_oneshot_suspend")
       def suspend[R](
           label: Label,
-          run: CFuncPtr2[NativeContinuation, OnSuspend, Try[Any]],
-          onSuspend: OnSuspend
+          run: CFuncPtr2[NativeContinuation, Continuation[?, ?], Try[Any]],
+          continuation: Continuation[?, ?]
       ): R = extern
 
       @name("scalanative_continuation_oneshot_leave")
@@ -213,6 +208,15 @@ object Continuations {
     private var stacks: SuspendedStacks = null
     // Kept reachable for a GC that traces the stacks through it; else null.
     private var anchor: RawPtr = null
+    // What `suspend` was given, until it is called.
+    private[Continuations] var onSuspend: Any => Any = null
+
+    /** Called once the suspended computation left its stack. */
+    private[Continuations] def captured(native: NativeContinuation): Any =
+      val onSuspend = this.onSuspend
+      this.onSuspend = null
+      inner = native
+      onSuspend(this)
 
     def inner: NativeContinuation = fromRawPtr(stacks.stacks)
 
@@ -378,9 +382,22 @@ object Continuations {
       catching(onSuspend(native))
     )
 
+  private val runCaptured
+      : CFuncPtr2[NativeContinuation, Continuation[?, ?], Try[Any]] =
+    CFuncPtr2.fromScalaFunction((native, continuation) =>
+      catching(continuation.captured(native))
+    )
+
   private inline def catching(inline body: Any): Try[Any] =
-    try Success(body)
+    try
+      val result = body
+      // What every `suspend` of a `Unit` boundary returns, e.g. a virtual
+      // thread that parks.
+      if result.isInstanceOf[scala.runtime.BoxedUnit] then unitSuccess
+      else Success(result)
     catch case ex: Throwable => Failure(ex)
+
+  private val unitSuccess: Try[Any] = Success(())
 
   // ==========================================================================
   // Default interface: `Continuations.boundary` is `single.boundary`

@@ -24,7 +24,9 @@ private[codegen] object Metadata {
   }
   case class Tuple(values: Seq[Metadata]) extends Node
   object Tuple {
-    val empty = Tuple(Nil)
+    // Make a new node each time. A node keeps the id from the first module
+    // that wrote it, thus modules cannot share it.
+    def empty: Tuple = Tuple(Nil)
   }
   sealed abstract class SpecializedNode extends Node with Product {
     def nodeName: String = getClass().getSimpleName()

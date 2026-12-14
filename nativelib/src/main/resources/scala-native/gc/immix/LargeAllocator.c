@@ -8,7 +8,7 @@
 #include "immix_commix/utils/MathUtils.h"
 #include "immix_commix/Object.h"
 #include "immix/State.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
 #include "immix_commix/References.h"
 
 inline static int LargeAllocator_sizeToLinkedListIndex(size_t size) {

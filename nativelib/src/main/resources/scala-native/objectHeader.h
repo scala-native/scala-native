@@ -1,5 +1,9 @@
-#ifndef IMMIX_OBJECTHEADER_H
-#define IMMIX_OBJECTHEADER_H
+#ifndef SCALANATIVE_OBJECT_HEADER_H
+#define SCALANATIVE_OBJECT_HEADER_H
+
+/* Layout of objects and of their class metadata (RTTI), shared by the runtime
+ * and by every GC. Keep in sync with codegen.CommonMemoryLayouts and
+ * codegen.RuntimeTypeInformation. */
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -7,9 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
-#include "immix_commix/CommonConstants.h"
-#include "immix_commix/utils/MathUtils.h"
-#include "shared/GCTypes.h"
+#include "gc/shared/GCTypes.h"
 #include "limits.h"
 #include "assert.h"
 
@@ -57,6 +59,44 @@
 typedef struct StringObject StringObject;
 
 struct BaseRtti;
+struct Rtti;
+
+/* Header of every object, of arrays and of the RTTI itself, which is an
+ * instance of java.lang.Class. Read and write it only with the Object_*
+ * functions defined below.
+ *
+ * On 64-bit targets the first word holds a class reference: the signed
+ * offset in bytes from __scalanative_class_base to the class RTTI. It is in
+ * the bits SCALANATIVE_COMPACT_CLASS_REF_SHIFT and above. The bits below are
+ * reserved and zero. The build sets the shift, see codegen.ClassReference.
+ * If the shift is not defined, the first word is a pointer to the class
+ * RTTI. */
+#ifdef SCALANATIVE_COMPACT_CLASS_REF_SHIFT
+#define USES_COMPACT_CLASS_REF 1
+_Static_assert(sizeof(void *) == 8,
+               "compact class references need a 64-bit target");
+#define OBJECT_HEADER_RESERVED_MASK                                            \
+    ((((uint64_t)1) << SCALANATIVE_COMPACT_CLASS_REF_SHIFT) - 1)
+
+/* Defined by generated code, see codegen.ClassBase. Hidden: do not load its
+ * address from the global offset table. */
+#ifdef _WIN32
+extern char __scalanative_class_base[];
+#else
+extern char __scalanative_class_base[] __attribute__((visibility("hidden")));
+#endif
+#endif
+
+typedef struct ObjectHeader {
+#ifdef USES_COMPACT_CLASS_REF
+    uint64_t classRef; // reserved bits, then the class reference
+#else
+    struct Rtti *rtti; // class of the object
+#endif
+#ifdef USES_LOCKWORD
+    word_t *lockWord; // thin lock or inflated monitor, see MONITOR_*
+#endif
+} ObjectHeader;
 
 /* Slot of an open-addressing table of implemented traits, see codegen.ITable.
  * A NULL trait marks an empty slot. */
@@ -68,11 +108,8 @@ typedef struct ITableEntry {
 typedef struct Rtti {
     // Fields shared by all classes
     struct BaseRtti {
-        word_t *cls;
-#ifdef USES_LOCKWORD
-        word_t *lockWord;
-#endif
-        int32_t flags; // RTTI_FLAG_*
+        ObjectHeader header; // of a java.lang.Class
+        int32_t flags;       // RTTI_FLAG_*
         int32_t interfacesCount;
         struct BaseRtti **interfaces; // all implemented traits
         StringObject *name;
@@ -101,18 +138,12 @@ typedef struct Rtti {
 typedef word_t *Field_t;
 
 typedef struct {
-    Rtti *rtti;
-#ifdef USES_LOCKWORD
-    word_t *lockWord;
-#endif
+    ObjectHeader header;
     Field_t fields[0];
 } Object;
 
 typedef struct {
-    Rtti *rtti;
-#ifdef USES_LOCKWORD
-    word_t *lockWord;
-#endif
+    ObjectHeader header;
     int32_t length;
     int32_t stride;
 } ArrayHeader;
@@ -123,11 +154,7 @@ typedef struct {
 } CharArray;
 
 typedef struct StringObject {
-    // ObjectHeader
-    Rtti *rtti;
-#ifdef USES_LOCKWORD
-    word_t *lockWord;
-#endif
+    ObjectHeader header;
     // Object fields
     // Best effort, order of fields is not guaranteed
     CharArray *value;
@@ -139,28 +166,69 @@ typedef struct StringObject {
 /* java.lang.ref.Reference: codegen.FieldLayout pins the referent right after
  * the header in every reference object */
 typedef struct {
-    // ObjectHeader
-    Rtti *rtti;
-#ifdef USES_LOCKWORD
-    word_t *lockWord;
-#endif
+    ObjectHeader header;
     Object *referent;
 } ReferenceObject;
 
-typedef struct Chunk Chunk;
+#ifdef USES_COMPACT_CLASS_REF
+/* Checks that the reserved bits of a header are zero. Only in builds with
+ * GC_ASSERTIONS or without NDEBUG. */
+static inline void ObjectHeader_CheckReserved(uint64_t classRef) {
+#if defined(GC_ASSERTIONS) || !defined(NDEBUG)
+    if ((classRef & OBJECT_HEADER_RESERVED_MASK) != 0) {
+        fprintf(stderr,
+                "Fatal error: reserved bits of an object header are set: "
+                "0x%016llx\n",
+                (unsigned long long)classRef);
+        abort();
+    }
+#else
+    (void)classRef;
+#endif
+}
+#endif
 
-struct Chunk {
-    void *nothing;
-    size_t size;
-    Chunk *next;
-};
+/* The class of an object */
+static inline Rtti *Object_Rtti(const Object *object) {
+#ifdef USES_COMPACT_CLASS_REF
+    uint64_t classRef = object->header.classRef;
+    ObjectHeader_CheckReserved(classRef);
+    return (Rtti *)(__scalanative_class_base +
+                    ((int64_t)classRef >> SCALANATIVE_COMPACT_CLASS_REF_SHIFT));
+#else
+    return object->header.rtti;
+#endif
+}
+
+/* Sets the class of a new object and clears the reserved bits */
+static inline void Object_SetRtti(Object *object, Rtti *rtti) {
+#ifdef USES_COMPACT_CLASS_REF
+    ptrdiff_t offset = (const char *)rtti - __scalanative_class_base;
+    assert(offset == (ptrdiff_t)(int32_t)offset);
+    object->header.classRef = ((uint64_t)offset)
+                              << SCALANATIVE_COMPACT_CLASS_REF_SHIFT;
+#else
+    object->header.rtti = rtti;
+#endif
+}
+
+#ifdef USES_LOCKWORD
+/* The lock word of an object, see runtime.monitor in Scala */
+static inline Field_t *Object_LockWordRef(Object *object) {
+    return (Field_t *)&object->header.lockWord;
+}
+
+static inline Field_t Object_LockWord(const Object *object) {
+    return (Field_t)object->header.lockWord;
+}
+#endif
 
 static inline bool Rtti_HasFlag(const Rtti *rtti, int32_t flag) {
     return (rtti->rt.flags & flag) != 0;
 }
 
 static inline bool Object_IsArray(const Object *object) {
-    return Rtti_HasFlag(object->rtti, RTTI_FLAG_IS_ARRAY);
+    return Rtti_HasFlag(Object_Rtti(object), RTTI_FLAG_IS_ARRAY);
 }
 
 static inline int32_t Rtti_ArrayScan(const Rtti *rtti) {
@@ -175,22 +243,11 @@ static inline size_t Array_Stride(const ArrayHeader *header) {
 }
 
 static inline size_t BlobArray_ScannableLimit(const ArrayHeader *header) {
-    assert(Rtti_ArrayScan(header->rtti) == RTTI_ARRAY_SCAN_CONSERVATIVE);
+    assert(Rtti_ArrayScan(Object_Rtti((const Object *)header)) ==
+           RTTI_ARRAY_SCAN_CONSERVATIVE);
     size_t length = (size_t)header->length;
     size_t limit = (size_t)-header->stride; // limit is stored as negative
     return (limit < length) ? limit : length;
-}
-
-static inline size_t Object_Size(const Object *object) {
-    if (Object_IsArray(object)) {
-        ArrayHeader *arrayHeader = (ArrayHeader *)object;
-        size_t size = sizeof(ArrayHeader) +
-                      (size_t)arrayHeader->length * Array_Stride(arrayHeader);
-        return MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
-    } else {
-        return MathUtils_RoundToNextMultiple((size_t)object->rtti->size,
-                                             ALLOCATION_ALIGNMENT);
-    }
 }
 
 static inline int32_t Rtti_ReferenceKind(const Rtti *rtti) {
@@ -199,7 +256,7 @@ static inline int32_t Rtti_ReferenceKind(const Rtti *rtti) {
 
 /* RTTI_REFERENCE_KIND_*, 0 for objects other than references */
 static inline int32_t Object_ReferenceKind(const Object *object) {
-    return Rtti_ReferenceKind(object->rtti);
+    return Rtti_ReferenceKind(Object_Rtti(object));
 }
 
 /* Not in the reference map, see immix_commix/References.h */
@@ -226,7 +283,7 @@ static inline Field_t Field_allignedLockRef(const Field_t field) {
 static inline wchar_t *Object_nameWString(Object *object) {
     // Depending on platform wchar_t might be 2 or 4 bytes
     // Always convert Scala Char to wchar_t
-    CharArray *strChars = object->rtti->rt.name->value;
+    CharArray *strChars = Object_Rtti(object)->rt.name->value;
     int nameLength = strChars->header.length;
     wchar_t *buf = calloc(nameLength + 1, sizeof(wchar_t));
     for (int i = 0; i < nameLength; i++) {
@@ -236,4 +293,4 @@ static inline wchar_t *Object_nameWString(Object *object) {
     return buf;
 }
 
-#endif // IMMIX_OBJECTHEADER_H
+#endif // SCALANATIVE_OBJECT_HEADER_H

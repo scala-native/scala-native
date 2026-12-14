@@ -1227,7 +1227,6 @@ trait NirGenExpr(using Context) {
       given nir.SourcePosition = app.span
 
       val funSym = fun.symbol
-      genExpr(receiverp)
       if (funSym == defn.Object_synchronized)
         assert(argsp.size == 1, "synchronized with wrong number of args")
         genSynchronized(receiverp, argsp.head)
@@ -2024,11 +2023,16 @@ trait NirGenExpr(using Context) {
       val handler = fresh()
       val mergen = fresh()
 
+      // The receiver is evaluated once, and the exits release the object the
+      // entry locked: evaluating it again could return another object, and
+      // keeping it live across the block keeps it pinned for a moving GC.
+      val receiver = ValTree(receiverp)(genExpr(receiverp))
+
       // scalanative.runtime.`package`.enterMonitor(receiver)
       genApplyStaticMethod(
         defnNir.RuntimePackage_enterMonitor,
         defnNir.RuntimePackageClass,
-        List(receiverp)
+        List(receiver)
       )
 
       // synchronized block
@@ -2057,7 +2061,7 @@ trait NirGenExpr(using Context) {
           _.genApplyStaticMethod(
             defnNir.RuntimePackage_exitMonitor,
             defnNir.RuntimePackageClass,
-            List(receiverp)
+            List(receiver)
           )
         ),
         nested.toSeq

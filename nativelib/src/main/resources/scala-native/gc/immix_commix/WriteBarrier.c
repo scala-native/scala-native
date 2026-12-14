@@ -44,7 +44,7 @@ static_assert(MIN_BLOCK_SIZE % (1 << WRITE_BARRIER_CARD_SHIFT) == 0,
 
 static inline bool WriteBarrier_isCardedArray(Object *object) {
     return Object_IsArray(object) &&
-           Rtti_ArrayScan(object->rtti) == RTTI_ARRAY_SCAN_REFERENCES &&
+           Rtti_ArrayScan(Object_Rtti(object)) == RTTI_ARRAY_SCAN_REFERENCES &&
            ((ArrayHeader *)object)->length >=
                WRITE_BARRIER_CARD_ARRAY_MIN_LENGTH;
 }
@@ -207,7 +207,7 @@ static size_t WriteBarrier_countReferences(Object *object, size_t *firstOffset,
     }
 #endif
     if (Object_IsArray(object)) {
-        if (Rtti_ArrayScan(object->rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
+        if (Rtti_ArrayScan(Object_Rtti(object)) == RTTI_ARRAY_SCAN_REFERENCES) {
             ArrayHeader *array = (ArrayHeader *)object;
             word_t **elements = (word_t **)(array + 1);
             for (size_t i = 0; i < array->length; i++) {
@@ -222,7 +222,7 @@ static size_t WriteBarrier_countReferences(Object *object, size_t *firstOffset,
             }
         }
     } else {
-        int32_t *offsets = object->rtti->refFieldOffsets;
+        int32_t *offsets = Object_Rtti(object)->refFieldOffsets;
         for (int i = 0; offsets[i] != LAST_FIELD_OFFSET; i++) {
             size_t offset = (size_t)offsets[i];
             Field_t field = *(Field_t *)((int8_t *)object + offset);

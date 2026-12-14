@@ -1055,8 +1055,12 @@ object RyuDouble {
       value /= 5
       count += 1
     }
-    throw new IllegalArgumentException("" + value)
+    illegalArgument(value)
   }
+
+  // Kept out of the callers, which are small enough to be inlined without it
+  private def illegalArgument(value: Long): Nothing =
+    throw new IllegalArgumentException("" + value)
 
   /** Compute the high digits of m * 5^p / 10^q = m * 5^(p - q) / 2^q = m * 5^i
    *  / 2^j, with q chosen such that m * 5^i / 2^j has sufficiently many decimal
@@ -1076,7 +1080,7 @@ object RyuDouble {
     val bits00 = mLow * POW5_SPLIT((i * POW5_ARRAY_NCOL) + 3)
     val actualShift = j - 3 * 31 - 21
     if (actualShift < 0) {
-      throw new IllegalArgumentException("" + actualShift)
+      illegalArgument(actualShift)
     }
     ((((((((bits00 >>> 31) + bits01 + bits10) >>> 31) + bits02 +
       bits11) >>>
@@ -1105,7 +1109,7 @@ object RyuDouble {
     val bits00 = mLow * POW5_INV_SPLIT((i * POW5_ARRAY_NCOL) + 3)
     val actualShift = j - 3 * 31 - 21
     if (actualShift < 0) {
-      throw new IllegalArgumentException("" + actualShift)
+      illegalArgument(actualShift)
     }
     ((((((((bits00 >>> 31) + bits01 + bits10) >>> 31) + bits02 +
       bits11) >>>

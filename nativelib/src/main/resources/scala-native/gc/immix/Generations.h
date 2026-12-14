@@ -20,7 +20,7 @@
 #include <stdbool.h>
 #include "Heap.h"
 #include "immix_commix/WriteBarrier.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 
 void Generations_Init(void);
 

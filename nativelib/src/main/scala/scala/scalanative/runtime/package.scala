@@ -328,8 +328,8 @@ package object runtime {
             if (initializingInstance != null) return initializingInstance
             awaitNotification()
           } else {
-            // Assumes Class[?] is always 1st filed in the object header
-            val rtti = Intrinsics.loadObject(moduleRef)
+            val rtti =
+              Intrinsics.castRawPtrToObject(ObjectHeader.rtti(moduleRef))
             if (rtti eq cls)
               return Intrinsics.castRawPtrToObject(moduleRef) // happy-path
 
@@ -368,7 +368,7 @@ package object runtime {
         moduleSlot.rawptr,
         ffi.stdatomic.memory_order.memory_order_acquire
       )
-      val rtti = Intrinsics.loadObject(moduleRef)
+      val rtti = Intrinsics.castRawPtrToObject(ObjectHeader.rtti(moduleRef))
       if (rtti eq cls) return Intrinsics.castRawPtrToObject(moduleRef)
       if (rtti eq classOf[ExceptionInInitializerError]) {
         val ex = Intrinsics

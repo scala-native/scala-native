@@ -43,8 +43,15 @@ private[scalanative] object ControlFlow {
   final class Graph(
       val entry: Block,
       val all: Seq[Block],
-      val find: mutable.Map[Local, Block]
-  )
+      blocks: LocalMap[Block]
+  ) {
+
+    /** The block labelled `id`. */
+    def block(id: Local): Block = blocks(id)
+
+    /** The block labelled `id` if it is reachable. */
+    def blockOption(id: Local): Option[Block] = blocks.get(id)
+  }
 
   object Graph {
     def apply(instructions: Seq[Inst]): Graph = {
@@ -53,7 +60,7 @@ private[scalanative] object ControlFlow {
       val insts = instructions.toIndexedSeq
 
       val locations = {
-        val entries = mutable.Map.empty[Local, (Int, Inst.Label)]
+        val entries = LocalMap.empty[(Int, Inst.Label)]
         var i = 0
         insts.foreach { inst =>
           inst match {
@@ -67,7 +74,7 @@ private[scalanative] object ControlFlow {
         entries
       }
 
-      val blocks = mutable.Map.empty[Local, Block]
+      val blocks = LocalMap.empty[Block]
       var todo = List.empty[Block]
 
       def edge(from: Block, to: Block, next: Next) = {
@@ -79,7 +86,11 @@ private[scalanative] object ControlFlow {
       def block(local: Local)(implicit pos: SourcePosition): Block =
         blocks.getOrElseUpdate(
           local, {
-            val (k, Inst.Label(n, params)) = locations(local)
+            // No `val (k, Inst.Label(n, params)) = ...` pattern: it builds a
+            // tuple of the bound variables, boxing the Local `n`.
+            val location = locations(local)
+            val k = location._1
+            val label = location._2
 
             // copy all instruction up until and including
             // first control-flow instruction after the label
@@ -89,7 +100,7 @@ private[scalanative] object ControlFlow {
               insts.indexWhere(_.isInstanceOf[Inst.Cf], from = firstInst) + 1
             )
 
-            val block = Block(n, params, body, isEntry = k == 0)
+            val block = Block(label.id, label.params, body, isEntry = k == 0)
             todo ::= block
             block
           }
@@ -134,20 +145,18 @@ private[scalanative] object ControlFlow {
 
       val entryInst = insts.head.asInstanceOf[Inst.Label]
       val entry = block(entryInst.id)(entryInst.pos)
-      val visited = mutable.Set.empty[Local]
 
+      // No separate "visited" set needed: `block()` only ever pushes a given
+      // local onto `todo` the first time it's discovered (getOrElseUpdate),
+      // so every element popped here is visited exactly once.
       while (todo.nonEmpty) {
         val block = todo.head
         todo = todo.tail
-        val id = block.id
-        if (!visited(id)) {
-          visited += id
-          visit(block)
-        }
+        visit(block)
       }
 
       val all = insts.collect {
-        case Inst.Label(id, _) if visited.contains(id) =>
+        case Inst.Label(id, _) if blocks.contains(id) =>
           blocks(id)
       }
 

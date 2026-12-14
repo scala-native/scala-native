@@ -122,7 +122,7 @@ static bool containsObject(const SNStaticSection *section, void *object) {
 SN_SECTION_LOCAL void scalanative_register_object_roots(void *object) {
     if (containsObject(scalanative_static_classinfo_section(), object) ||
         containsObject(scalanative_static_strings_section(), object)) {
-        registerLockWord((void **)&((Object *)object)->lockWord);
+        registerLockWord((void **)Object_LockWordRef((Object *)object));
     }
 }
 

@@ -42,8 +42,29 @@ private[codegen] abstract class AbstractCodeGen(
 
   val pointerType = if (useOpaquePointers) "ptr" else "i8*"
 
+  // Typed pointers only. The compilation unit that defines the class base
+  // gives it a named type. Other units declare it as a byte, because the type
+  // is large. `genTypedClassBasePointer` writes its address as `i8*`.
+  private val classBaseType = "%__scalanative_class_base.type"
+  private lazy val definesClassBase =
+    defns.exists(_.name == ClassReference.BaseName)
+
+  private def genTypedClassBasePointer()(implicit sb: ShowBuilder): Unit = {
+    import sb._
+    if (definesClassBase) {
+      str(s"bitcast ($classBaseType* @")
+      genGlobal(ClassReference.BaseName)
+      str(" to i8*)")
+    } else {
+      str("@")
+      genGlobal(ClassReference.BaseName)
+    }
+  }
+
   private var currentBlockName: nir.Local = _
   private var currentBlockSplit: Int = _
+  // Whether the function being generated polls the GC yield point trap
+  private var usesGCYieldTrap = false
 
   private val copies = mutable.Map.empty[nir.Local, nir.Val]
   private var cleanupPads = CleanupLandingPads.empty
@@ -262,26 +283,64 @@ private[codegen] abstract class AbstractCodeGen(
       rhs: nir.Val
   )(implicit sb: ShowBuilder): Unit = {
     import sb._
+    val isTypedClassBase =
+      !useOpaquePointers && !attrs.isExtern && name == ClassReference.BaseName
+    if (isTypedClassBase) {
+      str(classBaseType)
+      str(" = type ")
+      genType(ty)
+      newline()
+    }
     str("@")
     genGlobal(name)
     str(" = ")
     val section =
       if (attrs.isExtern) None else meta.globalSections.forGlobal(name)
+    val classBaseOffset =
+      if (attrs.isExtern) None else meta.classBase.offsetOf(name)
     str(
-      if (attrs.isExtern) "external "
+      // Hidden: do not load the address from the global offset table
+      if (attrs.isExtern && name == ClassReference.BaseName) "external hidden "
+      else if (attrs.isExtern) "external "
       else if (section.exists(_.anonymous)) "private "
       else "hidden "
     )
+    if (classBaseOffset.isDefined) {
+      // The RTTI is in the class base. The name is an alias of its position
+      // there. The class base must be in this module.
+      lookup(ClassReference.BaseName)
+      str("alias ")
+      genType(ty)
+      if (useOpaquePointers) {
+        str(", getelementptr (i8, ptr @")
+        genGlobal(ClassReference.BaseName)
+        str(s", i64 ${classBaseOffset.get})")
+      } else {
+        str(", bitcast (i8* getelementptr (i8, i8* ")
+        genTypedClassBasePointer()
+        str(s", i64 ${classBaseOffset.get}) to ")
+        genType(ty)
+        str("*)")
+      }
+      return
+    }
     str(
       if (isConst || (attrs.isExtern && isWriteBarrierConstant(name)))
         "constant"
       else "global"
     )
     str(" ")
-    if (attrs.isExtern) {
+    if (attrs.isExtern && name == ClassReference.BaseName) {
+      // Other compilation units use only the address
+      str("i8")
+    } else if (attrs.isExtern) {
       genType(ty)
     } else {
-      genVal(rhs)
+      if (isTypedClassBase) {
+        str(classBaseType)
+        str(" ")
+        genJustVal(rhs)
+      } else genVal(rhs)
       section.foreach { section =>
         genStaticObjectSection(section)
         if (section.used) usedGlobals += name
@@ -370,6 +429,7 @@ private[codegen] abstract class AbstractCodeGen(
           case _                                  => ()
         }
         collectLocalVariables(insts, debugInfo)
+        usesGCYieldTrap = useGCYieldPointTraps && hasGCYieldPoint(insts)
         implicit val cfg: CFG = CFG(insts)
         implicit val _fresh: nir.Fresh = fresh
         if (os.supportsCleanupLandingPads) cleanupPads = CleanupLandingPads(cfg)
@@ -394,6 +454,7 @@ private[codegen] abstract class AbstractCodeGen(
         copies.clear()
         clearLocalVariables()
         cleanupPads = CleanupLandingPads.empty
+        usesGCYieldTrap = false
       case _ => unreachable
     }
   }
@@ -459,11 +520,38 @@ private[codegen] abstract class AbstractCodeGen(
     genBlockHeader()
     indent()
     os.genBlockAlloca(block)
-    if (isEntry) genSpillSlots()
+    if (isEntry) {
+      genSpillSlots()
+      genGCYieldTrapLoad()
+    }
     genBlockPrologue(block)
     rep(insts)(genInst)
     unindent()
   }
+
+  private def hasGCYieldPoint(insts: Seq[nir.Inst]): Boolean =
+    insts.exists {
+      case nir.Inst.Let(_, nir.Op.Call(_, Lower.GCYield, _), _) => true
+      case _                                                    => false
+    }
+
+  /* The trap pointer never changes after GC init. LLVM would not hoist a load
+   * of it across the polls (volatile or asm), so it is loaded once per function.
+   */
+  private val gcYieldTrap = "%gc.yieldpoint.trap"
+  private val gcYieldTrapType = if (useOpaquePointers) "ptr" else "i8**"
+
+  private def genGCYieldTrapLoad()(implicit sb: ShowBuilder): Unit =
+    if (usesGCYieldTrap) {
+      import sb._
+      val global = mangled(Lower.GCYieldPointTrapName)
+      val globalPtr =
+        if (useOpaquePointers) s"ptr @$global"
+        else s"i8*** bitcast(i8** @$global to i8***)"
+      touch(Lower.GCYieldPointTrapName)
+      newline()
+      str(s"$gcYieldTrap = load $gcYieldTrapType, $globalPtr")
+    }
 
   private[codegen] def genBlockHeader()(implicit sb: ShowBuilder): Unit = {
     import sb._
@@ -694,6 +782,9 @@ private[codegen] abstract class AbstractCodeGen(
           lookup(n)
           str("@")
           genGlobal(n)
+        } else if (n == ClassReference.BaseName) {
+          lookup(n)
+          genTypedClassBasePointer()
         } else {
           str("bitcast (")
           genType(lookup(n))
@@ -1182,35 +1273,21 @@ private[codegen] abstract class AbstractCodeGen(
         )
 
       case Lower.GCYield if useGCYieldPointTraps =>
-        // We can't express volatile load in NIR, inline only expected usage.
+        // NIR has no volatile load: poll through the pointer that
+        // genGCYieldTrapLoad loaded in the entry block.
         //
-        // @scalanative_GC_yieldpoint_trap points to the one trap page shared
-        // by all mutators and never changes after GC init, so loading the
-        // pointer may be hoisted. The poll through it must stay: it is a
-        // volatile load or an inline asm load.
-        val trap = fresh()
-        val nir.Sig.Extern(safepointTrapField) =
-          Lower.GCYieldPointTrapName.sig.unmangled: @unchecked
-        touch(Lower.GCYieldPointTrapName)
         // The aarch64 safepoint trampoline resumes through x16, which the poll
         // also loads into: LLDB takes a load into xzr for one into sp, and
         // then unwinds the rest of the function from a wrong frame.
         val pollClobbersX16 = meta.buildConfig.targetsAarch64 &&
           (meta.buildConfig.targetsLinux || meta.buildConfig.targetsApple)
-        val trapPtrType = if (useOpaquePointers) "ptr" else "i8**"
         str {
           if (pollClobbersX16)
             s"""|
-                |  %_${trap.id} = load $pointerType, $trapPtrType @${safepointTrapField}
-                |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($pointerType %_${trap.id})""".stripMargin
-          else if (useOpaquePointers)
-            s"""|
-                |  %_${trap.id} = load ptr, ptr @${safepointTrapField}
-                |  %_${fresh().id} = load volatile ptr, ptr %_${trap.id}""".stripMargin
+                |  call void asm sideeffect "ldr x16, [$$0]", "r,~{x16}"($gcYieldTrapType $gcYieldTrap)""".stripMargin
           else
             s"""|
-                |  %_${trap.id} = load i8**, i8*** bitcast(i8** @$safepointTrapField to i8***)
-                |  %_${fresh().id} = load volatile i8*, i8** %_${trap.id}""".stripMargin
+                |  %_${fresh().id} = load volatile $pointerType, $gcYieldTrapType $gcYieldTrap""".stripMargin
         }
 
       case nir.Val.Global(pointee: nir.Global.Member, _)

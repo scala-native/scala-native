@@ -7,7 +7,7 @@
 #include "immix_commix/Object.h"
 #include "State.h"
 #include "immix_commix/datastructures/Stack.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
 #include "immix_commix/References.h"
 #include "Block.h"
 #include "shared/GCTypes.h"
@@ -24,7 +24,7 @@ static void Marker_markRange(Heap *heap, Stack *stack, word_t **from,
 void Marker_markObject(Heap *heap, Stack *stack, Bytemap *bytemap,
                        Object *object, ObjectMeta *objectMeta) {
     assert(ObjectMeta_IsAllocated(objectMeta));
-    assert(object->rtti != NULL);
+    assert(Object_Rtti(object) != NULL);
 
     Marker_markLockWords(heap, stack, object);
     // Cleared after marking unless something else marks the referent
@@ -53,12 +53,12 @@ static inline void Marker_markLockWords(Heap *heap, Stack *stack,
                                         Object *object) {
 #ifdef USES_LOCKWORD
     if (object != NULL) {
-        Field_t rttiLock = object->rtti->rt.lockWord;
+        Field_t rttiLock = Object_LockWord((const Object *)Object_Rtti(object));
         if (Field_isInflatedLock(rttiLock)) {
             Marker_markField(heap, stack, Field_allignedLockRef(rttiLock));
         }
 
-        Field_t objectLock = object->lockWord;
+        Field_t objectLock = Object_LockWord(object);
         if (Field_isInflatedLock(objectLock)) {
             Field_t field = Field_allignedLockRef(objectLock);
             Marker_markField(heap, stack, field);
@@ -105,7 +105,7 @@ void Marker_Mark(Heap *heap, Stack *stack) {
     Bytemap *bytemap = heap->bytemap;
     while (!Stack_IsEmpty(stack)) {
         Object *object = Stack_Pop(stack);
-        const Rtti *rtti = object->rtti;
+        const Rtti *rtti = Object_Rtti(object);
         if (Object_IsArray(object)) {
             ArrayHeader *arrayHeader = (ArrayHeader *)object;
             if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
@@ -126,7 +126,7 @@ void Marker_Mark(Heap *heap, Stack *stack) {
             }
             // non-object arrays do not contain pointers
         } else {
-            int32_t *refFieldOffsets = object->rtti->refFieldOffsets;
+            int32_t *refFieldOffsets = Object_Rtti(object)->refFieldOffsets;
             int i = 0;
             for (; refFieldOffsets[i] != LAST_FIELD_OFFSET; i++) {
                 size_t fieldOffset = (size_t)refFieldOffsets[i];

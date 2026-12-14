@@ -3,7 +3,7 @@
 
 #include "Heap.h"
 #include "immix_commix/datastructures/Stack.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 
 // A minor collection also traces from remembered objects (Sticky Immix).
 void Marker_MarkRoots(Heap *heap, Stack *stack, bool minor);

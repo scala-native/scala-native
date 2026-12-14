@@ -41,6 +41,12 @@ private[interflow] trait Inline { self: Interflow =>
         def hasHandlers = defn.hasUnwind && mode == build.Mode.Debug
         // See [[Frame]]
         def stackallocWithHandlers = !mergeProcessor.frame.admits(defn)
+        // Throw helpers are cold, inlining them only bloats the caller
+        def isCold = defn.ty match {
+          case nir.Type.Function(_, nir.Type.Nothing) =>
+            !isSmall && !state.inTryRegion
+          case _ => false
+        }
         val shall = mode match {
           case build.Mode.Debug =>
             alwaysInline || isCtor
@@ -56,7 +62,7 @@ private[interflow] trait Inline { self: Interflow =>
             isRecursive || isDenylisted || noInline || isExtern ||
               hasHandlers || stackallocWithHandlers
           def softLimits =
-            calleeTooBig || callerTooBig || inlineDepthLimitExceeded
+            calleeTooBig || callerTooBig || inlineDepthLimitExceeded || isCold
           // With handlers, merging keeps a state per throwing instruction
           def alwaysInlineLimits = defn.hasUnwind && calleeTooBig
 
@@ -85,6 +91,7 @@ private[interflow] trait Inline { self: Interflow =>
                 logger("* brings stack allocations and handlers together")
               if (inlineDepthLimitExceeded)
                 logger("* inline depth limit exceeded")
+              if (isCold) logger("* never returns")
             }
           } else {
             logger(

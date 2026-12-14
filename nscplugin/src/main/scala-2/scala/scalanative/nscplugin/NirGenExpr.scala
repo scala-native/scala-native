@@ -2689,11 +2689,16 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val handler = fresh()
       val mergen = fresh()
 
+      // The receiver is evaluated once, and the exits release the object the
+      // entry locked: evaluating it again could return another object, and
+      // keeping it live across the block keeps it pinned for a moving GC.
+      val receiver = ValTree(receiverp)(genExpr(receiverp))
+
       // scalanative.runtime.`package`.enterMonitor(receiver)
       genApplyStaticMethod(
         sym = RuntimeEnterMonitorMethod,
         receiver = RuntimePackageClass,
-        argsp = List(receiverp)
+        argsp = List(receiver)
       )
       // synchronized block
       val retValue = scoped(curUnwindHandler := Some(handler)) {
@@ -2720,7 +2725,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           _.genApplyStaticMethod(
             sym = RuntimeExitMonitorMethod,
             receiver = RuntimePackageClass,
-            argsp = List(receiverp)
+            argsp = List(receiver)
           )
         ),
         insts = nested.toSeq
