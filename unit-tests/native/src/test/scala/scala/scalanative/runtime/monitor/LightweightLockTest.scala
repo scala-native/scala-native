@@ -287,16 +287,15 @@ class LightweightLockTest {
       lock.wait(1)
       BasicMonitor.monitorOf(lock, null).keepInflated()
     }
-    // Leaving the block above was the first uncontended exit
+    // Leaving the block above was the first exit; the owner does not look at
+    // the clock before the last of these
     var exits = 1
-    while (exits < ObjectMonitor.ExitsKeptAfterContention) {
+    while (exits < ObjectMonitor.ExitsPerClockRead - 1) {
       lock.synchronized(assertTrue(Thread.holdsLock(lock)))
       assertEquals(LockWord.Tag.Inflated, state(lock))
       exits += 1
     }
-    lock.synchronized(assertEquals(LockWord.Tag.Inflated, state(lock)))
-    assertEquals(LockWord.Tag.Unlocked, state(lock))
-    assertHasNoMonitor(lock)
+    exitUntilDeflated(lock)
     assertLockableByAnotherThread(Seq(lock))
   }
 
@@ -358,11 +357,17 @@ object LightweightLockTest {
     }
   }
 
+  // A monitor that was contended is deflated by an exit some time later
   private def exitUntilDeflated(lock: AnyRef): Unit = {
-    var exits = 0
-    while (exits <= ObjectMonitor.ExitsKeptAfterContention) {
-      lock.synchronized(())
-      exits += 1
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    while (state(lock) != LockWord.Tag.Unlocked &&
+        System.nanoTime() < deadline) {
+      var exits = 0
+      while (exits < ObjectMonitor.ExitsPerClockRead) {
+        lock.synchronized(())
+        exits += 1
+      }
+      Thread.sleep(5)
     }
     assertEquals(LockWord.Tag.Unlocked, state(lock))
     assertHasNoMonitor(lock)

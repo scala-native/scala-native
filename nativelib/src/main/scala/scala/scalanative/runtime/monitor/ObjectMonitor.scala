@@ -116,14 +116,18 @@ private[monitor] class ObjectMonitor(obj: Object) {
   @volatile private[monitor] var recursion: Int = 0
 
   /** Threads inside `wait`: from releasing the monitor there until they own it
-   *  again. Written by the owner only.
+   *  again. Read and written by the owner only.
    */
-  @volatile private var waiters: Int = 0
+  private var waiters: Int = 0
 
-  /** Idle exits left before the monitor is deflated. Counted down by the owner,
-   *  reset by contenders: a lost update only changes when it deflates.
+  /** Set by a thread that has to queue, cleared by the owner. */
+  @volatile private var contended: Boolean = false
+
+  /** When the owner last found the monitor contended, 0 if never, and its idle
+   *  exits since. Read and written by the owner only.
    */
-  @volatile private var exitsToKeep: Int = 0
+  private var contendedAt: Long = 0L
+  private var idleExits: Int = 0
 
   /** Number of unmounted virtual threads on the entry list. When positive,
    *  platform threads use timed park with recheck to avoid deadlock when all
@@ -160,23 +164,35 @@ private[monitor] class ObjectMonitor(obj: Object) {
     }
   }
 
-  /** Nobody is queued and no thread is inside `wait`, for long enough. Called
-   *  by the owner. Threads about to queue are not seen: they find the monitor
-   *  deflated and start again.
+  /** Nobody is queued and no thread is inside `wait`, and the monitor was not
+   *  contended lately. Called by the owner. Threads about to queue are not
+   *  seen: they find the monitor deflated and start again.
    */
   @alwaysinline private def isIdle(): Boolean =
-    if (waiters == 0 && entryList == null && successorThread == null &&
-        starvingThread == null) {
-      val keep = exitsToKeep
-      if (keep > 0) exitsToKeep = keep - 1
-      keep == 0
-    } else false
+    waiters == 0 && entryList == null && successorThread == null &&
+      starvingThread == null &&
+      ((!contended && contendedAt == 0L) || isQuiet())
 
-  /** The lock is contended: deflating it at once would only have its contenders
-   *  poll the lock word and inflate it again.
+  // Looks at the clock once in a few exits
+  private def isQuiet(): Boolean = {
+    val exits = idleExits + 1
+    idleExits = exits
+    (exits & (ExitsPerClockRead - 1)) == 0 && {
+      val now = System.nanoTime()
+      if (contended) {
+        contended = false
+        contendedAt = now | 1L
+        false
+      } else now - contendedAt > KeptAfterContentionNanos
+    }
+  }
+
+  /** The lock is contended. Deflated at once, the contenders of a lightweight
+   *  lock, which poll the lock word, would not find the monitor they asked for
+   *  and its owner could keep them out for long.
    */
   @alwaysinline private[monitor] def keepInflated(): Unit =
-    exitsToKeep = ExitsKeptAfterContention
+    if (!contended) contended = true
 
   /** Deflated monitors are never owned again. Their owner field refers to the
    *  monitor itself instead of a thread, so every attempt to take them fails.
@@ -880,8 +896,12 @@ private object ObjectMonitor {
   final val StarvationThresholdNanos = 1000000L
   final val StarvingSpinNanos = 50000L
 
-  /** Uncontended exits a monitor stays inflated for after it was contended. */
-  final val ExitsKeptAfterContention = 16
+  /** How long a monitor stays inflated after it was last contended: well above
+   *  the longest sleep of a thread polling a lightweight lock, also with coarse
+   *  timers.
+   */
+  final val KeptAfterContentionNanos = 50000000L
+  final val ExitsPerClockRead = 16
 
   /** Sentinel on WaiterNode.resumeForWait so ObjectMonitor spin-waits for real
    *  resume.
