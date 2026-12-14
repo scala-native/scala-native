@@ -134,7 +134,7 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfDouble {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
@@ -157,11 +157,14 @@ object Spliterators {
       val action: DoubleConsumer =
         (e: Double) => { buf(count) = e; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator.OfDouble]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         /* Passing an Array down allows the created spliterator to
@@ -190,7 +193,7 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfInt {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
@@ -213,11 +216,14 @@ object Spliterators {
       val action: IntConsumer =
         (e: Int) => { buf(count) = e; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator.OfInt]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         // See comment in corresponding place in AbstractDoubleSpliterator
@@ -239,7 +245,7 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfLong {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
@@ -262,11 +268,14 @@ object Spliterators {
       val action: LongConsumer =
         (e: Long) => { buf(count) = e; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator.OfLong]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         // See comment in corresponding place in AbstractDoubleSpliterator
@@ -320,8 +329,7 @@ object Spliterators {
       val action: Consumer[_ >: T] =
         (e: T) => { buf(count) = e.asInstanceOf[Object]; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) {
-        /* side-effect */
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
         /* A successful tryAdvance() on a SIZED spliterator will decrement
          * remaining.
          */

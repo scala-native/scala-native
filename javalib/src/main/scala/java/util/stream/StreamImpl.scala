@@ -479,6 +479,9 @@ private[stream] class StreamImpl[T](
       downstreamSize,
       newStreamCharacteristics
     ) {
+      val isSized =
+        (newStreamCharacteristics & Spliterator.SIZED) != 0
+
       def tryAdvance(action: Consumer[_ >: T]): Boolean =
         if (nSeen >= maxSize) false
         else {
@@ -487,6 +490,9 @@ private[stream] class StreamImpl[T](
           nSeen =
             if (advanced) nSeen + 1
             else Long.MaxValue
+
+          if (advanced & isSized)
+            remaining -= 1
 
           advanced
         }
@@ -516,8 +522,14 @@ private[stream] class StreamImpl[T](
       _spliter.estimateSize(),
       downstreamCharacteristics
     ) {
-      def tryAdvance(action: Consumer[_ >: R]): Boolean =
-        _spliter.tryAdvance((e) => action.accept(mapper(e)))
+      def tryAdvance(action: Consumer[_ >: R]): Boolean = {
+        val result = _spliter.tryAdvance((e) => action.accept(mapper(e)))
+
+        if (result)
+          remaining -= 1
+
+        result
+      }
     }
 
     /* Ugly type handling! but part of map()'s job is to mung types.
@@ -543,8 +555,14 @@ private[stream] class StreamImpl[T](
       _spliter.estimateSize(),
       downstreamCharacteristics
     ) {
-      def tryAdvance(action: DoubleConsumer): Boolean =
-        _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsDouble(e)))
+      def tryAdvance(action: DoubleConsumer): Boolean = {
+        val result =
+          _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsDouble(e)))
+        if (result)
+          remaining -= 1
+
+        result
+      }
     }
 
     val coercedPriorStages = pipeline
@@ -568,8 +586,15 @@ private[stream] class StreamImpl[T](
       _spliter.estimateSize(),
       downstreamCharacteristics
     ) {
-      def tryAdvance(action: IntConsumer): Boolean =
-        _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsInt(e)))
+      def tryAdvance(action: IntConsumer): Boolean = {
+        val result =
+          _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsInt(e)))
+
+        if (result)
+          remaining -= 1
+
+        result
+      }
     }
 
     val coercedPriorStages = pipeline
@@ -593,8 +618,15 @@ private[stream] class StreamImpl[T](
       _spliter.estimateSize(),
       downstreamCharacteristics
     ) {
-      def tryAdvance(action: LongConsumer): Boolean =
-        _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsLong(e)))
+      def tryAdvance(action: LongConsumer): Boolean = {
+        val result =
+          _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsLong(e)))
+
+        if (result)
+          remaining -= 1
+
+        result
+      }
     }
 
     val coercedPriorStages = pipeline
@@ -655,16 +687,25 @@ private[stream] class StreamImpl[T](
 
     val peekAction = action
 
+    val srcCharacteristics = _spliter.characteristics()
+    val isSized = (srcCharacteristics & Spliterator.SIZED) != 0
+
     val spl = new Spliterators.AbstractSpliterator[T](
       _spliter.estimateSize(),
-      _spliter.characteristics()
+      srcCharacteristics
     ) {
 
-      def tryAdvance(action: Consumer[_ >: T]): Boolean =
-        _spliter.tryAdvance((e) => {
-          peekAction.accept(e)
-          action.accept(e)
-        })
+      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        val result =
+          _spliter.tryAdvance((e) => {
+            peekAction.accept(e)
+            action.accept(e)
+          })
+        if (result & isSized)
+          remaining -= 1
+
+        result
+      }
     }
 
     new StreamImpl[T](spl, _parallel, pipeline)
@@ -741,8 +782,14 @@ private[stream] class StreamImpl[T](
             preSkipSize - nSkipped,
             _spliter.characteristics()
           ) {
-            def tryAdvance(action: Consumer[_ >: T]): Boolean =
-              _spliter.tryAdvance((e) => action.accept(e))
+
+            def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+              val result =
+                _spliter.tryAdvance((e) => action.accept(e))
+              if (result)
+                remaining -= 1
+              result
+            }
           }
         }
       }
@@ -1033,9 +1080,15 @@ object StreamImpl {
           spliter.characteristics()
         ) {
           def tryAdvance(action: Consumer[_ >: Stream[T]]): Boolean = {
-            spliter.tryAdvance(e =>
-              action.accept(mapper(e).asInstanceOf[Stream[T]])
-            )
+            val result =
+              spliter.tryAdvance(e =>
+                action.accept(mapper(e).asInstanceOf[Stream[T]])
+              )
+
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
@@ -1111,8 +1164,14 @@ object StreamImpl {
           Long.MaxValue,
           spliter.characteristics()
         ) {
+
           def tryAdvance(action: Consumer[_ >: DoubleStream]): Boolean = {
-            spliter.tryAdvance(e => action.accept(mapper(e)))
+            val result =
+              spliter.tryAdvance(e => action.accept(mapper(e)))
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
@@ -1189,7 +1248,12 @@ object StreamImpl {
           spliter.characteristics()
         ) {
           def tryAdvance(action: Consumer[_ >: IntStream]): Boolean = {
-            spliter.tryAdvance(e => action.accept(mapper(e)))
+            val result =
+              spliter.tryAdvance(e => action.accept(mapper(e)))
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
@@ -1266,7 +1330,12 @@ object StreamImpl {
           spliter.characteristics()
         ) {
           def tryAdvance(action: Consumer[_ >: LongStream]): Boolean = {
-            spliter.tryAdvance(e => action.accept(mapper(e)))
+            val result =
+              spliter.tryAdvance(e => action.accept(mapper(e)))
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
