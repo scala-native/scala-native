@@ -81,6 +81,29 @@ class VirtualThreadBlockingExternTest {
     assertEquals("open", 2, afterOpen)
   }
 
+  /** Makes the calling virtual thread one that parks right after its unparks:
+   *  only such a thread leaves the wake-up of a carrier for later.
+   */
+  private def parkAfterUnparks(): Unit = {
+    val self = Thread.currentThread()
+    val rounds = 200
+    val turn = new AtomicInteger()
+    val helper = Thread.ofVirtual().start { () =>
+      while (turn.get() < 2 * rounds) {
+        while ((turn.get() & 1) == 0) LockSupport.park()
+        turn.incrementAndGet()
+        LockSupport.unpark(self)
+      }
+    }
+    while (turn.get() < 2 * rounds) {
+      while (helper.getState() != Thread.State.WAITING) Thread.onSpinWait()
+      turn.incrementAndGet()
+      LockSupport.unpark(helper)
+      while ((turn.get() & 1) != 0) LockSupport.park()
+    }
+    helper.join()
+  }
+
   /** With the default scheduler: the unparker goes straight from `unpark` into
    *  a blocking call, without unmounting.
    */
@@ -100,6 +123,7 @@ class VirtualThreadBlockingExternTest {
     assertEquals(Thread.State.WAITING, waiter.getState())
 
     val unparker = Thread.ofVirtual().start { () =>
+      parkAfterUnparks()
       LockSupport.unpark(waiter)
       sleepInSelect(blockMillis)
     }
