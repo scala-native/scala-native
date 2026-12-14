@@ -25,14 +25,15 @@ private[scalanative] object ClassReference {
   val Base: nir.Val.Global = nir.Val.Global(BaseName, nir.Type.Ptr)
 
   def isUsed(config: build.NativeConfig): Boolean =
-    !config.is32BitPlatform &&
-      // For internal use and benchmarks only. Set this system property to
-      // `false` in the JVM that runs the build to use RTTI pointers on 64-bit
-      // targets.
-      sys.props
-        .get("scalanative.internal.compactClassReferences")
-        .flatMap(build.BooleanOption.tryParse(_).toOption)
-        .getOrElse(true)
+    !config.is32BitPlatform && isEnabled
+
+  /** For internal use and benchmarks only. Set this system property to `false`
+   *  in the JVM that runs the build to use RTTI pointers on 64-bit targets.
+   */
+  def isEnabled: Boolean = sys.props
+    .get("scalanative.internal.compactClassReferences")
+    .flatMap(build.BooleanOption.tryParse(_).toOption)
+    .getOrElse(true)
 
   def compileOptions(config: build.NativeConfig): Seq[String] =
     if (isUsed(config)) Seq(s"-D$CDefine=$Shift")

@@ -261,13 +261,13 @@ object Build {
     // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
     // - settings of the garbage collector and unwind info in the environment of the build
     // - the toolchain version
-    // - the object header layout, see ClassReference.isUsed
+    // - the internal switch of the object header layout; the target is in the config
     (
       nir.Versions.current,
       config,
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
       Discover.compactUnwindOptOut,
-      scalanative.codegen.ClassReference.isUsed(config.compilerConfig),
+      scalanative.codegen.ClassReference.isEnabled,
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()
@@ -336,7 +336,7 @@ object Build {
     config.compilerConfig,
     GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
     Discover.compactUnwindOptOut,
-    scalanative.codegen.ClassReference.isUsed(config.compilerConfig)
+    scalanative.codegen.ClassReference.isEnabled
   ).##.toString()
 
   private[scalanative] def userConfigHasChanged(config: Config): Boolean =
