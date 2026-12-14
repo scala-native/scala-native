@@ -10,6 +10,9 @@ class ClassValueSelfReferenceTest {
 
   @Before def requiresWeakReferences(): Unit = assumeCollectable()
 
+  // Conservative scanning can retain one of the cycles, a leak retains all
   @Test def valueReferringToItsClassValueDiesWithIt(): Unit =
-    assertCollected(onOtherThread(weakValueOf(new SelfReferring)))
+    assertAnyCollected(
+      Seq.fill(8)(onOtherThread(weakValueOf(new SelfReferring)))
+    )
 }

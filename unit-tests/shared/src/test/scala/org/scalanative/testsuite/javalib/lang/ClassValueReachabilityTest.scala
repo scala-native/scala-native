@@ -86,15 +86,21 @@ object ClassValueReachabilityTest {
     Thread.sleep(10)
   }
 
-  private def isCollected(ref: WeakReference[AnyRef]): Boolean = {
+  private def isAnyCollected(refs: Seq[WeakReference[AnyRef]]): Boolean = {
     var attempts = 100
-    while (!isCleared(ref) && attempts > 0) {
+    while (!refs.exists(isCleared) && attempts > 0) {
       collect()
       attempts -= 1
     }
-    isCleared(ref)
+    refs.exists(isCleared)
   }
+
+  private def isCollected(ref: WeakReference[AnyRef]): Boolean =
+    isAnyCollected(Seq(ref))
 
   def assertCollected(ref: WeakReference[AnyRef]): Unit =
     assertTrue("the object was not collected", isCollected(ref))
+
+  def assertAnyCollected(refs: Seq[WeakReference[AnyRef]]): Unit =
+    assertTrue("none of the objects was collected", isAnyCollected(refs))
 }
