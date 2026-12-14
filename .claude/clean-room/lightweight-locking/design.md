@@ -13,7 +13,7 @@ code path and the 24-bit owner truncation of the old 32-bit layout disappears.
 
 ## Lock stack (per logical thread)
 
-`LockStack`: a heap object with `slots: Array[Object]` (8), `top`, the owning `Thread` and a small
+`LockStack`: a heap object with `slots: Array[Object]` (8, doubled on demand), `top`, the owning `Thread` and a small
 monitor cache. One per `NativeThread` (platform threads) and one per virtual thread (a field of the
 runtime `VirtualThread` trait), so it travels with the virtual thread across yields and carriers.
 
@@ -31,13 +31,14 @@ lightweight locks, it inflates and owns the monitor by its `Thread` identity.
 - Fast paths (measured, see Results): enter checks the top of the lock stack first (recursion
   without touching the header), then reads the lock word with a plain load and tries the CAS only
   when it reads unlocked. A failed CAS is expensive here (the variant without the read was about
-  16 ns slower per inflated enter) and for a monitor it always fails. A plain read of `10` is final (no deflation) and goes straight
-  to the monitor; any other value is confirmed by the CAS or re-read atomically out of line. Exit
+  16 ns slower per inflated enter) and for a monitor it always fails. A plain read of `10` goes straight
+  to the monitor, which refuses the operation if it was deflated since; any other value is
+  confirmed by the CAS or re-read atomically out of line. Exit
   pops recursive and nested entries inline. The per-thread monitor cache is probed inline;
   only a miss calls into the table.
 - Unstructured exit (object not on top): the entry is removed where it is.
-- Full stack: the lock being taken is inflated (unlocked: straight to a monitor; recursive: the
-  thread's own lightweight lock is inflated).
+- Full stack: it grows before the lock is taken. Recursive entries are counted in the slot of the
+  object and take no room.
 - Thread exit while holding lightweight locks: the header stays locked forever, as a monitor owned
   by a dead thread does.
 
@@ -62,8 +63,30 @@ monitors.
 
 A monitor refers to its object through a `WeakReference` (heap objects) or strongly (static
 objects: classes, string literals, constant modules, which never die). Entries whose reference was
-cleared are dropped when their bucket is touched and when the table would grow. Monitors are never
-deflated (as today); a monitor lives as long as its object.
+cleared are dropped when their bucket is touched, when the table would grow and by the first
+inflation after a collection.
+
+## Deflation
+
+A monitor reached only through the table is marked by the collection that finds its object dead,
+and freed by the next one at the earliest. With monitors kept for the life of their object the
+heap grew with every batch of short-lived objects that were waited on. So an idle monitor is
+turned back into an unlocked lock word by its owner, at the exit that would release it.
+
+- Idle: the owner is at its last exit, no thread is queued (entry list, successor, starving
+  thread) and no thread is inside `wait`. Waiters are counted from before they release the monitor
+  until they own it again; the count is written by the owner only.
+- With the table lock held, without allocating or loading a module: the owner field is set to the
+  monitor itself, the monitor is unlinked from its bucket (its own link stays, for lock-free
+  readers that are at it) and the lock word is set to unlocked.
+- The mark is terminal. Every acquisition is a CAS of the owner field from null, so a deflated
+  monitor is never taken again. A thread that reached it earlier, through the table or its
+  per-thread cache, gets a refusal from `enter` and starts again from the lock word; one that
+  queued in the meantime sees the mark before it parks and is woken by the deflating thread.
+  A table lookup that finds nothing means the same.
+- A contended monitor is kept for 16 uncontended exits: deflated at once, its contenders would
+  poll the lock word and inflate it again. Contenders reset the count when they queue.
+- `exitContended` does not deflate: it has just inflated the lock for a contender that polls.
 
 Publication: insert into the table and store the tag while holding the table lock, so a `10` word
 always has an entry.
@@ -145,7 +168,8 @@ Only code the runtime and the compiler emit counts; misuse through unsafe access
 - Plain read of the lock word before the CAS. The runtime is the only reader. The word only ever
   holds 0, 1, 2 or 5 and is written whole, so a racing read returns one of them, possibly stale.
   Stale unlocked: the CAS fails and the slow path reads atomically. Stale lightweight: the slow
-  path reads atomically. Inflated is never written back to anything else, so it cannot be stale.
+  path reads atomically. Stale inflated: the monitor is gone from the table or refuses the
+  operation, and the slow path reads atomically.
   No loop waits on the plain read, so a hoisted or merged load cannot hang a thread.
 - Unbalanced or unstructured exits. Every enter and exit is emitted by the compiler for a
   `synchronized` block (`LazyVals` uses the same construct), so they are balanced and LIFO per

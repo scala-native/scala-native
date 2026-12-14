@@ -10,16 +10,19 @@ import LockWord._
 
 /** Lightweight lock: the lock word of an object only tells whether it is
  *  locked. The owner is the thread whose [[LockStack]] contains the object.
- *  Contention, `wait` and a full lock stack inflate the lock to an
- *  [[ObjectMonitor]], found through the [[MonitorTable]].
+ *  Contention and `wait` inflate the lock to an [[ObjectMonitor]], found
+ *  through the [[MonitorTable]], until the monitor is idle again.
  *
  *  Invariants:
  *    - an object is in the lock stack of a thread exactly while that thread
  *      holds it through a lightweight lock, once per entry;
  *    - only the owner of a lightweight lock inflates it, and removes the object
  *      from its lock stack when it does;
- *    - a lock word tagged as inflated has its monitor in the table, and keeps
- *      it for as long as the object lives.
+ *    - a lock word tagged as inflated has its monitor in the table, until the
+ *      owner of the monitor deflates it: it marks the monitor as deflated, then
+ *      removes it and unlocks the lock word. A deflated monitor is never
+ *      acquired again; a thread that reached one starts over from the lock
+ *      word.
  *
  *  Inflating allocates. An allocation can run code that uses monitors, so
  *  everything is allocated before the state of the lock is changed.
@@ -95,7 +98,9 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
   def isLockedBy(thread: Thread): Boolean = {
     val obj = self
     val lockStack = currentLockStack()
-    if (lockWord.isInflated) monitorOf(obj, lockStack).isLockedBy(thread)
+    val monitor = if (lockWord.isInflated) monitorOf(obj, lockStack) else null
+    // No monitor, or deflated since: by a thread other than the current one
+    if (monitor != null) monitor.isLockedBy(thread)
     else
       lockStack != null && (lockStack.thread eq thread) &&
         lockStack.contains(obj)
@@ -112,8 +117,8 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     atomic_load_intptr(lockWordRef, memory_order_acquire)
 
   /** The lock state as a plain read, to choose a path without the cost of an
-   *  atomic operation. `Inflated` is final, it can be acted upon; anything else
-   *  has to be confirmed by a CAS or by the lock stack.
+   *  atomic operation. Whatever it says has to be confirmed: by a CAS, by the
+   *  lock stack, or by the monitor accepting the operation.
    */
   @alwaysinline private def stateHint: Int =
     castRawSizeToInt(loadRawSize(lockWordRef)) & StateMask
@@ -139,9 +144,19 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       obj: Object,
       known: LockStack
   ): Unit =
-    if (known != null && stateHint == Tag.Inflated)
-      monitorOf(obj, known).enter(known.thread)
+    if (known != null && stateHint == Tag.Inflated &&
+        enterInflated(obj, known, known.thread)) ()
     else enterUninflated(obj, known)
+
+  // False when the monitor was deflated in the meantime
+  @alwaysinline private def enterInflated(
+      obj: Object,
+      lockStack: LockStack,
+      thread: Thread
+  ): Boolean = {
+    val monitor = monitorOf(obj, lockStack)
+    monitor != null && monitor.enter(thread)
+  }
 
   @nospecialize private def enterUninflated(
       obj: Object,
@@ -161,10 +176,8 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     var done = false
     while (!done) {
       val word = lockWord
-      if (word.isInflated) {
-        monitorOf(obj, lockStack).enter(thread)
-        done = true
-      } else if (word.isUnlocked) {
+      if (word.isInflated) done = enterInflated(obj, lockStack, thread)
+      else if (word.isUnlocked) {
         if (lockStack != null) {
           // Before the lock is taken: growing allocates
           if (lockStack.isFull) lockStack.grow()
@@ -207,12 +220,13 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     var done = false
     while (!done) {
       val word = lockWord
-      if (word.isInflated) {
-        monitorOf(obj, lockStack).enter(thread)
-        done = true
-      } else if (word.isUnlocked) {
+      if (word.isInflated) done = enterInflated(obj, lockStack, thread)
+      else if (word.isUnlocked) {
         // Taken as a monitor: other contenders then queue instead of polling
-        if (spare == null) spare = new ObjectMonitor(obj)
+        if (spare == null) {
+          spare = new ObjectMonitor(obj)
+          spare.keepInflated()
+        }
         done = lockInflated(lockStack, thread, spare)
       } else if (spins <= 8) {
         spins += 1
@@ -285,8 +299,32 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
   ): Unit =
     // A monitor is never in the lock stack: inflating removed its entries
     if (known != null && stateHint == Tag.Inflated)
-      monitorOf(obj, known).exit(known.thread)
+      exitInflated(obj, known, known.thread)
     else exitUninflated(obj, known)
+
+  @alwaysinline private def exitInflated(
+      obj: Object,
+      lockStack: LockStack,
+      thread: Thread
+  ): Unit = {
+    val monitor = monitorOf(obj, lockStack)
+    // The monitor of a lock this thread holds is not deflated by another
+    if (monitor == null) throwNotOwner()
+    else if (monitor.exit(thread, mayDeflate = true)) deflate(monitor)
+  }
+
+  /** Releases a lock by turning its idle monitor, owned by the current thread,
+   *  back into an unlocked lock word. The monitor is marked first: a thread
+   *  that already found it must not take it once the lock word is free.
+   */
+  private def deflate(monitor: ObjectMonitor): Unit = {
+    MonitorTable.lock()
+    monitor.markDeflated()
+    MonitorTable.removeLocked(monitor)
+    storeState(Tag.Unlocked)
+    MonitorTable.unlock()
+    monitor.wakeEntrants()
+  }
 
   @nospecialize private def exitUninflated(
       obj: Object,
@@ -304,7 +342,7 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     } else if (lockWord.isInflated) {
       val thread =
         if (lockStack != null) lockStack.thread else Thread.currentThread()
-      monitorOf(obj, lockStack).exit(thread)
+      exitInflated(obj, lockStack, thread)
     }
     // Otherwise not held by this thread: nothing to release
   }
@@ -328,7 +366,11 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
           storeState(Tag.Unlocked)
         }
       }
-      if (monitor != null) monitor.exit(lockStack.thread)
+      // Inflated for its contenders, which are about to queue
+      if (monitor != null) {
+        monitor.keepInflated()
+        monitor.exit(lockStack.thread, mayDeflate = false)
+      }
     }
   }
 
@@ -339,7 +381,8 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
   private def ownedMonitor(inflate: Boolean): ObjectMonitor = {
     val obj = self
     val lockStack = currentLockStack()
-    if (lockWord.isInflated) monitorOf(obj, lockStack)
+    val monitor = if (lockWord.isInflated) monitorOf(obj, lockStack) else null
+    if (monitor != null) monitor
     else if (lockStack != null && lockStack.contains(obj))
       if (inflate) inflateOwned(obj, lockStack) else null
     else throwNotOwner()
@@ -347,7 +390,9 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
 
   def show: String = {
     val word = lockWord
-    if (word.isInflated) monitorOf(self, currentLockStack()).toString
+    val monitor =
+      if (word.isInflated) monitorOf(self, currentLockStack()) else null
+    if (monitor != null) monitor.toString
     else
       s"BasicMonitor(locked=${!word.isUnlocked}, contended=${word.isContended})"
   }
@@ -399,7 +444,7 @@ private[runtime] object BasicMonitor {
       lockStack: LockStack
   ): ObjectMonitor = {
     val monitor = MonitorTable.lookup(obj, hash)
-    if (lockStack != null) lockStack.cacheMonitor(monitor)
+    if (monitor != null && lockStack != null) lockStack.cacheMonitor(monitor)
     monitor
   }
 

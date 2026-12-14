@@ -115,24 +115,94 @@ private[monitor] class ObjectMonitor(obj: Object) {
   @volatile private var waitListModifcationLock: Byte = 0
   @volatile private[monitor] var recursion: Int = 0
 
+  /** Threads inside `wait`: from releasing the monitor there until they own it
+   *  again. Written by the owner only.
+   */
+  @volatile private var waiters: Int = 0
+
+  /** Idle exits left before the monitor is deflated. Counted down by the
+   *  owner, reset by contenders: a lost update only changes when it deflates.
+   */
+  @volatile private var exitsToKeep: Int = 0
+
   /** Number of unmounted virtual threads on the entry list. When positive,
    *  platform threads use timed park with recheck to avoid deadlock when all
    *  carriers are busy with pinned VTs.
    */
   @volatile private[monitor] var unmountedVThreads: Long = 0L
 
-  @inline def enter(currentThread: Thread): Unit = {
-    if (casOwnerThread(expected = null, currentThread)) ()
+  /** False when the monitor was deflated: it is no longer the monitor of its
+   *  object, the caller has to start again from the lock word.
+   */
+  @inline def enter(currentThread: Thread): Boolean = {
+    if (casOwnerThread(expected = null, currentThread)) true
     else if ((ownerThread eq currentThread) &&
-        NativeThread.currentNativeThread != null) recursion += 1
-    else if (trySpinAndLock(currentThread)) ()
+        NativeThread.currentNativeThread != null) {
+      recursion += 1
+      true
+    } else if (isDeflated) false
+    else if (trySpinAndLock(currentThread)) true
     else waitingOnMonitorEnter(enterMonitor(currentThread)) // slowpath
   }
 
-  @inline def exit(currentThread: Thread): Unit = {
+  /** True when this was the last entry of the owner and the monitor is idle:
+   *  it is still owned, the caller deflates it instead of releasing it.
+   */
+  @inline def exit(currentThread: Thread, mayDeflate: Boolean): Boolean = {
     checkOwnership(currentThread)
-    if (recursion != 0) recursion -= 1
-    else exitMonitor(currentThread)
+    if (recursion != 0) {
+      recursion -= 1
+      false
+    } else if (mayDeflate && isIdle()) true
+    else {
+      exitMonitor(currentThread)
+      false
+    }
+  }
+
+  /** Nobody is queued and no thread is inside `wait`, for long enough. Called
+   *  by the owner. Threads about to queue are not seen: they find the monitor
+   *  deflated and start again.
+   */
+  @alwaysinline private def isIdle(): Boolean =
+    if (waiters == 0 && entryList == null && successorThread == null &&
+        starvingThread == null) {
+      val keep = exitsToKeep
+      if (keep > 0) exitsToKeep = keep - 1
+      keep == 0
+    } else false
+
+  /** The lock is contended: deflating it at once would only have its
+   *  contenders poll the lock word and inflate it again.
+   */
+  @alwaysinline private[monitor] def keepInflated(): Unit =
+    exitsToKeep = ExitsKeptAfterContention
+
+  /** Deflated monitors are never owned again. Their owner field refers to the
+   *  monitor itself instead of a thread, so every attempt to take them fails.
+   */
+  @alwaysinline private[monitor] def isDeflated: Boolean =
+    (ownerThread: Object) eq this
+
+  /** By the owner, with the table lock held: no allocation, and no module
+   *  whose initialization would use a monitor.
+   */
+  @alwaysinline private[monitor] def markDeflated(): Unit = {
+    atomic_store_intptr(
+      ownerThreadPtr,
+      castObjectToRawPtr(this),
+      memory_order_release
+    )
+    atomic_thread_fence(memory_order_seq_cst)
+  }
+
+  /** Threads that queued while the monitor was being deflated. */
+  private[monitor] def wakeEntrants(): Unit = {
+    var node = entryList
+    while (node != null) {
+      wakePlatformWaiter(node.thread)
+      node = node.next
+    }
   }
 
   @inline def _notify(): Unit = {
@@ -167,7 +237,8 @@ private[monitor] class ObjectMonitor(obj: Object) {
   @alwaysinline def isLockedBy(thread: Thread): Boolean = ownerThread eq thread
 
   // Slow path: join entry list, then park or suspend until the lock is acquired.
-  private def enterMonitor(currentThread: Thread): Unit = {
+  private def enterMonitor(currentThread: Thread): Boolean = {
+    keepInflated()
     val isVT = currentThread.isInstanceOf[VirtualThread]
     if (isVT) incrementUnmountedVThreads()
     val node = new WaiterNode(currentThread, WaiterNode.InEnterQueue)
@@ -177,13 +248,16 @@ private[monitor] class ObjectMonitor(obj: Object) {
       !casWaitList(entryListPtr, next, node)
     }) if (tryLock(currentThread)) {
       if (isVT) decrementUnmountedVThreads()
-      return
+      return true
     }
 
     enterMonitor(currentThread, node)
   }
 
-  private def enterMonitor(currentThread: Thread, node: WaiterNode): Unit = {
+  private def enterMonitor(
+      currentThread: Thread,
+      node: WaiterNode
+  ): Boolean = {
     // Try to lock upon spinning, otherwise park the thread and try again upon wake up.
     // Virtual threads: suspend (blockForMonitorEnter) so carrier can run other VTs; exit will call scheduleWithResume.
     def awaitLock(): Unit = {
@@ -202,7 +276,8 @@ private[monitor] class ObjectMonitor(obj: Object) {
 
       val native = NativeThread.currentNativeThread
       val waitStart = System.nanoTime()
-      while (!(ownerThread eq currentThread) && !tryLockThenSpin()) {
+      while (!(ownerThread eq currentThread) && !isDeflated &&
+          !tryLockThenSpin()) {
         if ((starvingThread eq null) &&
             System.nanoTime() - waitStart > StarvationThresholdNanos)
           casStarvingThread(null, currentThread)
@@ -233,8 +308,11 @@ private[monitor] class ObjectMonitor(obj: Object) {
     val isVT = currentThread.isInstanceOf[VirtualThread]
     if (!tryLock(currentThread)) awaitLock()
 
-    // Current thread now owns the monitor; unlink self from the entry list.
     if (isVT) decrementUnmountedVThreads()
+    // Deflated while this thread was queued: nothing is left to maintain
+    if (!(ownerThread eq currentThread)) return false
+
+    // Current thread now owns the monitor; unlink self from the entry list.
     node.clearTimedParkHint()
     node.resumeForEnter = null
     node.resumeForEnterGeneration = 0L
@@ -272,6 +350,7 @@ private[monitor] class ObjectMonitor(obj: Object) {
     if (successorThread eq currentThread) successorThread = null
     node.state = WaiterNode.Active
     atomic_thread_fence(memory_order_seq_cst)
+    true
   }
 
   // The starving waiter spins briefly so a handoff does not wait for unpark.
@@ -440,6 +519,8 @@ private[monitor] class ObjectMonitor(obj: Object) {
       node.resumeForWait = RESUME_SENTINEL
       node.resumeForWaitGeneration = 0L
     }
+    // Keeps the monitor from being deflated until this thread owns it again
+    waiters += 1
     exitMonitor(currentThread)
     // assert(ownerThread != currentThread)
 
@@ -527,6 +608,7 @@ private[monitor] class ObjectMonitor(obj: Object) {
       }
     } finally nativeThread.state = stateBeforeWait
     this.recursion = savedRecursion
+    waiters -= 1
     // assert(ownerThread == currentThread, "reenter")
     if (blockFailure != null) throw blockFailure
 
@@ -797,6 +879,9 @@ private object ObjectMonitor {
   /** How long an entry-list waiter may lose to barging threads. */
   final val StarvationThresholdNanos = 1000000L
   final val StarvingSpinNanos = 50000L
+
+  /** Uncontended exits a monitor stays inflated for after it was contended. */
+  final val ExitsKeptAfterContention = 16
 
   /** Sentinel on WaiterNode.resumeForWait so ObjectMonitor spin-waits for real
    *  resume.

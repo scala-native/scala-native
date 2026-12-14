@@ -251,12 +251,61 @@ class LightweightLockTest {
     val cls = classOf[LightweightLockTest]
     Seq[AnyRef](literal, cls, LightweightLockTest).foreach { obj =>
       obj.synchronized(assertEquals(LockWord.Tag.Lightweight, state(obj)))
-      obj.synchronized(obj.wait(1))
+      obj.synchronized {
+        obj.wait(1)
+        assertEquals(LockWord.Tag.Inflated, state(obj))
+        BasicMonitor.monitorOf(obj, null).keepInflated()
+      }
       assertEquals(LockWord.Tag.Inflated, state(obj))
       obj.synchronized(assertTrue(Thread.holdsLock(obj)))
       assertEquals(LockWord.Tag.Inflated, state(obj))
+      exitUntilDeflated(obj)
     }
   }
+
+  @Test def idleMonitorIsDeflated(): Unit = {
+    val lock = new Object
+    lock.synchronized {
+      lock.synchronized {
+        lock.wait(1)
+        assertEquals(LockWord.Tag.Inflated, state(lock))
+      }
+      // Still entered once
+      assertEquals(LockWord.Tag.Inflated, state(lock))
+      assertTrue(Thread.holdsLock(lock))
+    }
+    assertEquals(LockWord.Tag.Unlocked, state(lock))
+    assertFalse(Thread.holdsLock(lock))
+    assertHasNoMonitor(lock)
+    lock.synchronized(assertEquals(LockWord.Tag.Lightweight, state(lock)))
+    assertLockableByAnotherThread(Seq(lock))
+  }
+
+  @Test def contendedMonitorIsDeflatedOnceQuiet(): Unit = {
+    val lock = new Object
+    lock.synchronized {
+      lock.wait(1)
+      BasicMonitor.monitorOf(lock, null).keepInflated()
+    }
+    // Leaving the block above was the first uncontended exit
+    var exits = 1
+    while (exits < ObjectMonitor.ExitsKeptAfterContention) {
+      lock.synchronized(assertTrue(Thread.holdsLock(lock)))
+      assertEquals(LockWord.Tag.Inflated, state(lock))
+      exits += 1
+    }
+    lock.synchronized(assertEquals(LockWord.Tag.Inflated, state(lock)))
+    assertEquals(LockWord.Tag.Unlocked, state(lock))
+    assertHasNoMonitor(lock)
+    assertLockableByAnotherThread(Seq(lock))
+  }
+
+  @Test def deflationKeepsMutualExclusion(): Unit =
+    assertExclusionAcrossDeflation { body =>
+      val thread = new Thread(body)
+      thread.setDaemon(true)
+      thread
+    }
 
   @Test def monitorsOfCollectedObjectsLeaveTheTable(): Unit = {
     assumeTrue(LinktimeInfo.isWeakReferenceSupported)
@@ -300,9 +349,80 @@ object LightweightLockTest {
     var i = 0
     while (i < count) {
       val obj = new Object
-      obj.synchronized(obj.wait(0, 1))
+      // Left inflated: only the purge removes its monitor
+      obj.synchronized {
+        obj.wait(0, 1)
+        BasicMonitor.monitorOf(obj, null).keepInflated()
+      }
       i += 1
     }
+  }
+
+  private def exitUntilDeflated(lock: AnyRef): Unit = {
+    var exits = 0
+    while (exits <= ObjectMonitor.ExitsKeptAfterContention) {
+      lock.synchronized(())
+      exits += 1
+    }
+    assertEquals(LockWord.Tag.Unlocked, state(lock))
+    assertHasNoMonitor(lock)
+  }
+
+  private def assertHasNoMonitor(lock: AnyRef): Unit =
+    assertNull(MonitorTable.lookup(lock, LockStack.hashOf(lock)))
+
+  /** Threads lock, wait on and notify a few shared objects, whose monitors are
+   *  deflated and inflated again all along.
+   */
+  private[monitor] def assertExclusionAcrossDeflation(
+      newThread: Runnable => Thread
+  ): Unit = {
+    val threads = 8
+    val rounds = 3000
+    val locks = Array.fill(4)(new Object)
+    val counters = new Array[Int](locks.length)
+    val failure = new AtomicReference[Throwable]()
+    val start = new CountDownLatch(1)
+    val done = new CountDownLatch(threads)
+    val workers = (0 until threads).map { id =>
+      newThread { () =>
+        try {
+          start.await(20, TimeUnit.SECONDS)
+          var round = 0
+          while (round < rounds) {
+            val index = (round + id) % locks.length
+            val lock = locks(index)
+            lock.synchronized {
+              ((round ^ id) & 15) match {
+                case 0 => lock.wait(0, 20000)
+                case 1 => lock.notifyAll()
+                case 2 => lock.synchronized(assertTrue(Thread.holdsLock(lock)))
+                case _ => ()
+              }
+              val seen = counters(index)
+              if ((round & 127) == 0) Thread.`yield`()
+              counters(index) = seen + 1
+              assertOnlyState(lock)
+            }
+            round += 1
+          }
+        } catch {
+          case error: Throwable =>
+            failure.compareAndSet(null, error)
+            ()
+        } finally done.countDown()
+      }
+    }
+    workers.foreach(_.start())
+    start.countDown()
+    assertTrue(
+      s"workers did not finish, ${done.getCount()} left",
+      done.await(120, TimeUnit.SECONDS)
+    )
+    val error = failure.get()
+    if (error != null) throw new AssertionError("monitor worker failed", error)
+    assertEquals(threads * rounds, counters.sum)
+    locks.foreach(exitUntilDeflated(_))
   }
 
   private def lockWord(obj: AnyRef): LockWord =

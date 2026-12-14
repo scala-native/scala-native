@@ -237,9 +237,13 @@ object ClassMonitorRootTest {
     BasicMonitor.monitorOf(obj, null)
   }
 
-  // Waiting inflates the monitor
+  // Waiting inflates the monitor; as if contended, it stays inflated for the
+  // next exits of its owner
   @noinline private def inflate(obj: AnyRef): Unit =
-    obj.synchronized(obj.wait(1))
+    obj.synchronized {
+      obj.wait(1)
+      BasicMonitor.monitorOf(obj, null).keepInflated()
+    }
 
   @noinline private def monitorOf(obj: AnyRef): WeakReference[ObjectMonitor] =
     new WeakReference(currentMonitor(obj))

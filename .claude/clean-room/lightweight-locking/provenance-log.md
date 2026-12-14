@@ -16,6 +16,10 @@ Review: a subagent of this session ran the `code-review` (CodeRabbit, which uplo
 
 See `design.md`.
 
+Deflation (2026-12-14): derived from the invariants of this implementation (acquisition is a CAS
+of the owner field from null; waiters hold the monitor reference across `wait`; lookups are
+lock-free). No external source was consulted.
+
 ## Contamination notes
 
 I know from public prose that HotSpot keeps a per-thread "lock stack" and a monitor table with a

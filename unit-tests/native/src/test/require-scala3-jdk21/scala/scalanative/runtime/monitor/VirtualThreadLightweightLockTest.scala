@@ -15,6 +15,13 @@ import scala.scalanative.runtime.NativeThread
 // and continues on another carrier.
 class VirtualThreadLightweightLockTest {
 
+  @Test def deflationKeepsMutualExclusion(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+    LightweightLockTest.assertExclusionAcrossDeflation(
+      Thread.ofVirtual().unstarted(_)
+    )
+  }
+
   @Test def lightweightLocksFollowTheVirtualThread(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
     val threads = 64

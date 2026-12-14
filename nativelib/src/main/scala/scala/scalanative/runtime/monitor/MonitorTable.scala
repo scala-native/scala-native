@@ -14,8 +14,8 @@ import scala.scalanative.runtime.ffi.stdatomic.memory_order._
  *  collected objects are dropped when their bucket is next modified, before the
  *  table grows, and by the first inflation after a collection. So the entries
  *  of collected objects are at most those of the monitors created between two
- *  collections. Monitors are not deflated: an entry stays as long as its object
- *  is alive.
+ *  collections. An idle monitor is deflated when its owner exits, which
+ *  removes its entry.
  *
  *  Lookups take no lock. Modifications hold a spin lock, which is never held
  *  across an allocation: the collector may run weak reference processing inside
@@ -51,7 +51,9 @@ private[monitor] object MonitorTable {
   @alwaysinline private def head(bucket: RawPtr): ObjectMonitor =
     loadObject(bucket).asInstanceOf[ObjectMonitor]
 
-  /** The monitor of `obj`, whose lock word is tagged as inflated. */
+  /** The monitor of `obj`, whose lock word was read as inflated. Null when it
+   *  was deflated since: the lock word has to be read again.
+   */
   @nospecialize def lookup(obj: Object, hash: Int): ObjectMonitor = {
     var monitor = find(buckets, obj, hash)
     if (monitor == null) {
@@ -59,8 +61,6 @@ private[monitor] object MonitorTable {
       lock()
       monitor = find(buckets, obj, hash)
       unlock()
-      if (monitor == null)
-        throw new IllegalStateException("Object monitor is missing")
     }
     monitor
   }
@@ -144,6 +144,24 @@ private[monitor] object MonitorTable {
     atomic_thread_fence(memory_order_seq_cst)
     storeObject(bucket, monitor)
     count = count - removed + 1
+  }
+
+  /** Removes a monitor that is being deflated. Lock-free readers may be at it:
+   *  its link to the rest of the bucket stays.
+   */
+  def removeLocked(monitor: ObjectMonitor): Unit = {
+    val bucket = bucketPtr(buckets, monitor.hash)
+    var prev: ObjectMonitor = null
+    var current = head(bucket)
+    while (current != null && (current ne monitor)) {
+      prev = current
+      current = current.tableNext
+    }
+    if (current != null) {
+      if (prev == null) storeObject(bucket, monitor.tableNext)
+      else prev.tableNext = monitor.tableNext
+      count -= 1
+    }
   }
 
   // Unlinks the monitors of collected objects, returns how many

@@ -139,7 +139,9 @@ final class LockStack {
       hash: Int
   ): ObjectMonitor = {
     val cached = loadObject(cachePtr(hash)).asInstanceOf[ObjectMonitor]
-    if (cached != null && cached.hash == hash && cached.isFor(obj)) cached
+    // A deflated monitor stays cached, its object may have a new one
+    if (cached != null && cached.hash == hash && cached.isFor(obj) &&
+        !cached.isDeflated) cached
     else null
   }
 

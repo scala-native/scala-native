@@ -65,7 +65,10 @@ class MonitorStarvationTest {
   @Test def waiterOnInflatedMonitorIsNotStarved(): Unit = {
     assumeTrue(LinktimeInfo.isMultithreadingEnabled)
     val lock = new Object
-    lock.synchronized(lock.wait(1))
+    lock.synchronized {
+      lock.wait(1)
+      BasicMonitor.monitorOf(lock, null).keepInflated()
+    }
     assertTrue("monitor not inflated", lockWord(lock).isInflated)
     val failure = new AtomicReference[Throwable]()
     val ownerRunning = new CountDownLatch(1)
