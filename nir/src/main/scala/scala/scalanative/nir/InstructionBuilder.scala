@@ -6,29 +6,61 @@ import scala.collection.mutable
 /** A class to build sequences of NIR instructions. */
 class InstructionBuilder(implicit fresh: Fresh) {
 
-  // Many builders stay empty
-  private val buffer = new mutable.ArrayBuffer[Inst](0)
-  def +=(inst: Inst): Unit = buffer += inst
-  def ++=(insts: Seq[Inst]): Unit = buffer ++= insts
-  def ++=(other: InstructionBuilder): Unit = buffer ++= other.buffer
+  // Many builders stay empty: nothing is allocated before the first one
+  private var insts = InstructionBuilder.NoInsts
+  private var count = 0
 
-  def toSeq: Seq[Inst] = buffer.toVector
-  def size: Int = buffer.size
-  def foreach(fn: Inst => Unit) = buffer.foreach(fn)
-  def exists(pred: Inst => Boolean) = buffer.exists(pred)
+  private def ensureRoom(added: Int): Unit =
+    if (count + added > insts.length) {
+      val size = math.max(count + added, math.max(4, 2 * insts.length))
+      insts = java.util.Arrays.copyOf(insts, size)
+    }
+
+  def +=(inst: Inst): Unit = {
+    ensureRoom(1)
+    insts(count) = inst
+    count += 1
+  }
+  def ++=(added: Seq[Inst]): Unit = {
+    added match {
+      case added: scala.collection.IndexedSeq[_] => ensureRoom(added.length)
+      case _                                     => ()
+    }
+    added.foreach(this += _)
+  }
+  def ++=(other: InstructionBuilder): Unit = {
+    ensureRoom(other.count)
+    System.arraycopy(other.insts, 0, insts, count, other.count)
+    count += other.count
+  }
+
+  def toSeq: Seq[Inst] = insts.iterator.take(count).toVector
+  def size: Int = count
+  private def indexWhere(pred: Inst => Boolean): Int = {
+    var idx = 0
+    while (idx < count && !pred(insts(idx))) idx += 1
+    if (idx < count) idx else -1
+  }
+  def foreach(fn: Inst => Unit): Unit = {
+    var idx = 0
+    while (idx < count) {
+      fn(insts(idx))
+      idx += 1
+    }
+  }
+  def exists(pred: Inst => Boolean): Boolean = indexWhere(pred) >= 0
 
   private[scalanative] def updateLetInst(
       expectedId: Local
   )(fn: Inst.Let => Inst.Let): Option[Inst.Let] = {
-    val idx = buffer.indexWhere {
+    val idx = indexWhere {
       case Inst.Let(id, _, _) => expectedId == id
       case _                  => false
     }
     if (idx < 0) None
     else {
-      val inst = buffer(idx).asInstanceOf[Inst.Let]
-      val patched = fn(inst)
-      buffer.update(idx, patched)
+      val patched = fn(insts(idx).asInstanceOf[Inst.Let])
+      insts(idx) = patched
       Some(patched)
     }
   }
@@ -258,4 +290,8 @@ class InstructionBuilder(implicit fresh: Fresh) {
       Op.Fence(memoryOrder = memoryOrder),
       Next.None
     )
+}
+
+private object InstructionBuilder {
+  private val NoInsts = new Array[Inst](0)
 }
