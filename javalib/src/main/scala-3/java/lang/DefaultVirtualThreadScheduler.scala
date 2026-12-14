@@ -84,14 +84,19 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
    *      return at once, and a wake-up for each would undo the saving.
    *
    *  A wake-up for a task that was already taken is harmless: the woken carrier finds nothing and parks again.
+   *
+   *  @return
+   *    whether the signal was deferred
    */
-  def executeDeferringSignal(carrier: VirtualThreadCarrier, task: Runnable): Unit =
+  def executeDeferringSignal(carrier: VirtualThreadCarrier, task: Runnable): scala.Boolean =
     if (carrier.getQueuedTaskCount() == 0) {
       lazyExecute(task)
       carrier.deferSignal()
+      true
     } else {
       carrier.signalDeferredWork()
       execute(task)
+      false
     }
 
   /** Whether `carrier` belongs to this scheduler, so that [[executeDeferringSignal]] can be used on it. */
