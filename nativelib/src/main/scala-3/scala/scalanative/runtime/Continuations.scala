@@ -127,7 +127,7 @@ object Continuations {
       // Created before the stack is left: it carries `onSuspend` to the
       // callback, which then needs no closure of its own.
       val continuation = new Continuation[R, T]
-      continuation.onSuspend = onSuspend
+      continuation.onSuspend = onSuspend.asInstanceOf[Any => Any]
       FFI.suspend[R](label, runCaptured, continuation)
 
     /** What `break` runs; use `break`. */
@@ -209,11 +209,11 @@ object Continuations {
     // Kept reachable for a GC that traces the stacks through it; else null.
     private var anchor: RawPtr = null
     // What `suspend` was given, until it is called.
-    private[Continuations] var onSuspend: AnyRef = null
+    private[Continuations] var onSuspend: Any => Any = null
 
     /** Called once the suspended computation left its stack. */
     private[Continuations] def captured(native: NativeContinuation): Any =
-      val onSuspend = this.onSuspend.asInstanceOf[Any => Any]
+      val onSuspend = this.onSuspend
       this.onSuspend = null
       inner = native
       onSuspend(this)

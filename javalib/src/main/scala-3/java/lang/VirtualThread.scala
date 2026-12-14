@@ -280,9 +280,8 @@ private[java] final class VirtualThread(
       nanos: scala.Long
   ): Unit = {
     val previous = state
-    signalDeferredWork()
     // Pinned states let unpark and interrupt wake the carrier.
-    state = if (nanos == 0) State.Pinned else State.TimedPinned
+    pinForCarrierPark(if (nanos == 0) State.Pinned else State.TimedPinned)
     try
       if (!interruptedState) {
         if (nanos == 0) NativeThread.currentNativeThread.park()
@@ -492,8 +491,7 @@ private[java] final class VirtualThread(
     state match {
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
-        signalDeferredWork()
-        state = State.TimedPinned
+        pinForCarrierPark(State.TimedPinned)
         // unpark sets the permit before reading the state: re-check it.
         if (!getAndSetParkPermit(false))
           NativeThread.currentNativeThread.parkNanos(nanos)
@@ -522,8 +520,7 @@ private[java] final class VirtualThread(
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension
-        signalDeferredWork()
-        state = State.TimedPinned
+        pinForCarrierPark(State.TimedPinned)
         NativeThread.currentNativeThread.parkNanos(nanos)
         state = s
       case _ =>
@@ -542,8 +539,7 @@ private[java] final class VirtualThread(
     state match {
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
-        signalDeferredWork()
-        state = State.Pinned
+        pinForCarrierPark(State.Pinned)
         // unpark sets the permit before reading the state: re-check it.
         if (!getAndSetParkPermit(false))
           NativeThread.currentNativeThread.park()
@@ -568,8 +564,7 @@ private[java] final class VirtualThread(
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension, need to pin carrier thread
-        signalDeferredWork()
-        state = State.Pinned
+        pinForCarrierPark(State.Pinned)
         NativeThread.currentNativeThread.park()
         setParkPermit(false) // consume
         state = s
@@ -597,11 +592,13 @@ private[java] final class VirtualThread(
     // submissions, while skipping the request can strand a parked continuation
     // when a prior race left the permit set.
     getAndSetParkPermit(true)
-    Thread.currentThread() match {
-      case current: VirtualThread =>
-        if (current eq this) return
-        current.payDeferredUnpark()
-      case _ => ()
+    val unparker = Thread.currentThread() match {
+      case current: VirtualThread => current
+      case _                      => null
+    }
+    if (unparker != null) {
+      if (unparker eq this) return
+      unparker.payDeferredUnpark()
     }
 
     var s = state
@@ -610,15 +607,20 @@ private[java] final class VirtualThread(
       s match {
         case State.Parked | State.TimedParked =>
           if (compareAndSetState(s, State.Unparked)) {
-            Thread.currentThread() match {
-              case current: VirtualThread =>
-                // Submit to the carrier's local queue, ahead of external work.
-                val carrier = current.carrierThread
-                val defer = current.mayDeferUnpark()
-                NativeThread.setCurrentThread(carrier)
-                try if (requestRun(lazily, deferSignal = defer)) current.deferredUnparkAt = System.nanoTime()
-                finally NativeThread.setCurrentThread(current)
-              case _ => requestRun(lazily)
+            if (unparker == null) requestRun(lazily)
+            else {
+              // Submit to the carrier's local queue, ahead of external work.
+              val carrier = unparker.carrierThread
+              val deferTo = carrier match {
+                case carrier: VirtualThreadCarrier
+                    if unparker.mayDeferUnpark() && (scheduler eq DefaultVirtualThreadScheduler) &&
+                      scheduler.isCarrierThread(carrier) =>
+                  carrier
+                case _ => null
+              }
+              NativeThread.setCurrentThread(carrier)
+              try if (requestRun(lazily, deferTo)) unparker.deferredUnparkAt = System.nanoTime()
+              finally NativeThread.setCurrentThread(unparker)
             }
             done = true
           } else {
@@ -675,13 +677,13 @@ private[java] final class VirtualThread(
   /** Ensures the run loop is queued: coordinates `runDispatchState`, pins during self-submit, and picks lazy vs eager
    *  `execute` when permitted.
    *
-   *  @param deferSignal
-   *    the caller is a carrier of the default scheduler acting for the virtual thread mounted on it, and that thread is
-   *    expected to unmount soon
+   *  @param deferTo
+   *    when not null, the calling carrier of the default scheduler: it acts for the virtual thread mounted on it, and
+   *    that thread is expected to unmount soon
    *  @return
    *    whether the run was submitted with a deferred signal
    */
-  private def requestRun(lazily: scala.Boolean = false, deferSignal: scala.Boolean = false): scala.Boolean = {
+  private def requestRun(lazily: scala.Boolean = false, deferTo: VirtualThreadCarrier = null): scala.Boolean = {
     import VirtualThread.DispatchState
     var deferred = false
     var done = false
@@ -695,12 +697,8 @@ private[java] final class VirtualThread(
             val needsPin = submitter eq this
             if (needsPin) pinnedForSubmit = true
             try {
-              if (deferSignal && (scheduler eq DefaultVirtualThreadScheduler) &&
-                  DefaultVirtualThreadScheduler.defersSignals(submitter))
-                deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(
-                  submitter.asInstanceOf[VirtualThreadCarrier],
-                  runLoop
-                )
+              if (deferTo != null)
+                deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(deferTo, runLoop)
               else {
                 val useLazy =
                   !needsPin && lazily &&
@@ -949,6 +947,12 @@ private[java] final class VirtualThread(
       case _                             => ()
     }
 
+  /** Enters a state in which this thread parks on its carrier, having paid what it deferred. */
+  private def pinForCarrierPark(pinned: State): Unit = {
+    signalDeferredWork()
+    state = pinned
+  }
+
   /** The VT keeps its carrier, so compensate at once to let other VTs run. */
   private def yieldCarrier(): Unit =
     carrierThread match {
@@ -1124,7 +1128,6 @@ object VirtualThread {
     }
 
     override def run(): Unit = {
-
       // Recovery guard: if a previous VT left TLS currentThread mapped to a VT,
       // reset to the platform carrier before dispatching this continuation.
       val platformThread = Thread.currentPlatformThread

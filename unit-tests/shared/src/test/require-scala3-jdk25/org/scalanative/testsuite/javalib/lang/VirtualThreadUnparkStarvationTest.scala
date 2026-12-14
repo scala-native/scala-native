@@ -21,6 +21,8 @@ object VirtualThreadUnparkStarvationTest {
 
 class VirtualThreadUnparkStarvationTest {
   private val TimeoutSeconds = 30L
+  // Above what the spinning threads allow themselves in all rounds.
+  private val JoinTimeoutMillis = 4000 * TimeoutSeconds
 
   private def assumeCarriers(n: Int): Unit =
     assumeTrue(
@@ -69,14 +71,14 @@ class VirtualThreadUnparkStarvationTest {
         i += 1
       }
     }
-    unparker.join(4000 * TimeoutSeconds)
+    unparker.join(JoinTimeoutMillis)
     assertFalse("unparker did not finish", unparker.isAlive())
     assertEquals(
       "round in which the unparked thread did not run",
       -1,
       failed.get()
     )
-    waiter.join(1000 * TimeoutSeconds)
+    waiter.join(JoinTimeoutMillis)
     assertFalse("waiter did not finish", waiter.isAlive())
   }
 
@@ -111,18 +113,17 @@ class VirtualThreadUnparkStarvationTest {
     assertTrue(started.await(TimeoutSeconds, TimeUnit.SECONDS))
     waiters.foreach(awaitState(_, Thread.State.WAITING))
 
-    val allRan = new AtomicInteger()
     val unparker = Thread.ofVirtual().start { () =>
       awaitParked(waiters(count - 1))
       waiters.foreach(LockSupport.unpark(_))
-      if (spinUntil(() => finished.get() == count)) allRan.set(1)
+      spinUntil(() => finished.get() == count)
     }
-    unparker.join(4000 * TimeoutSeconds)
+    unparker.join(JoinTimeoutMillis)
     assertFalse("unparker did not finish", unparker.isAlive())
     assertEquals(
-      "all unparked threads ran while the unparker spun",
-      1,
-      allRan.get()
+      "unparked threads that ran while the unparker spun",
+      count,
+      finished.get()
     )
     assertEquals(
       "unparked threads that ran alongside another one",

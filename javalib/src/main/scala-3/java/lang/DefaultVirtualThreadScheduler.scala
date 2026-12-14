@@ -79,8 +79,8 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
    *
    *  The carrier then owes the pool the wake-up it skipped, and the task must not wait for a virtual thread that keeps
    *  its carrier. The debt is paid by whichever comes first:
-   *    - the next submit from the same mounted thread that finds the queue non-empty (a fan-out), after which the
-   *      pool's own signal propagation spreads the rest;
+   *    - the next unpark by the same mounted thread (a fan-out), see `VirtualThread.payDeferredUnpark`, or its next
+   *      submit that finds the queue non-empty; the pool's own signal propagation spreads the rest;
    *    - the mounted thread parking or yielding without unmounting, see `VirtualThreadCarrier.signalDeferredWork`;
    *    - the compensation monitor, once the debt is older than one of its ticks. This covers a thread that keeps
    *      computing or sits in native code. Blocking calls are left to the monitor too, as their compensation is: most
@@ -91,20 +91,16 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
    *  @return
    *    whether the signal was deferred
    */
-  def executeDeferringSignal(carrier: VirtualThreadCarrier, task: Runnable): scala.Boolean =
+  def executeDeferringSignal(carrier: VirtualThreadCarrier, task: ForkJoinTask[?]): scala.Boolean =
     if (carrier.getQueuedTaskCount() == 0) {
-      lazyExecute(task)
+      pool.lazySubmit(task)
       carrier.deferSignal()
       true
     } else {
       carrier.signalDeferredWork()
-      execute(task)
+      pool.execute(task)
       false
     }
-
-  /** Whether `carrier` belongs to this scheduler, so that [[executeDeferringSignal]] can be used on it. */
-  def defersSignals(carrier: Thread): scala.Boolean =
-    carrier.isInstanceOf[VirtualThreadCarrier] && carrier.asInstanceOf[VirtualThreadCarrier].getPool().eq(pool)
 
   override def schedule(
       task: Runnable,
@@ -177,11 +173,13 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
     CompensationMonitor.wakeup()
   }
 
-  /** Wakes a carrier for a task submitted with `deferSignal`, if that is still owed. Called on this carrier. */
+  /** Settles the debt of `deferSignal`: wakes a carrier if this one has not taken the task itself yet. Called on this
+   *  carrier.
+   */
   private[lang] def signalDeferredWork(): Unit =
     if (deferredSignal.get() != NoDeferredSignal) {
       deferredSignal.set(NoDeferredSignal)
-      getPool().signalWork()
+      if (getQueuedTaskCount() != 0) getPool().signalWork()
     }
 
   /** Monitor side of `signalDeferredWork`, for a debt that began at or before `tick`; returns whether one is pending.
@@ -297,7 +295,9 @@ object VirtualThreadCarrier {
         LockSupport.unpark(thread)
       }
 
-    /** Compensates blocks that began at least `lag` ticks ago. */
+    /** Compensates blocks and pays deferred signals that began at least `lag` ticks ago; returns whether any is
+     *  pending.
+     */
     private def scan(lag: Int): scala.Boolean = {
       val previous = tick
       tick = previous + 1
