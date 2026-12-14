@@ -41,7 +41,7 @@ private[scalanative] object ClassReference {
   /** A class reference can address RTTI up to 2 GB from the base. All RTTI is
    *  in one section, thus the total size of the RTTI is a safe limit.
    */
-  def checkRange(totalRttiSize: Long): Unit =
+  def checkRange(totalRttiSize: Long): Unit = {
     // Not expected in practice. The unit tests of this repository have
     // 24,800 classes and traits and 4.2 MB of RTTI: 168 bytes for each. The
     // limit is then 12.8 million classes, 500 times as many. A program of that
@@ -51,6 +51,8 @@ private[scalanative] object ClassReference {
         s"The metadata of the classes of the program takes $totalRttiSize " +
           s"bytes, a class reference in an object header can address $MaxSpan"
       )
+  }
+
   private final val MaxSpan = Int.MaxValue.toLong - 4096
 
   /** The header word for a class with RTTI at `offset` bytes from the base */
