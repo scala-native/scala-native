@@ -379,8 +379,15 @@ object Continuations {
     )
 
   private inline def catching(inline body: Any): Try[Any] =
-    try Success(body)
+    try
+      val result = body
+      // What every `suspend` of a `Unit` boundary returns, e.g. a virtual
+      // thread that parks.
+      if result.isInstanceOf[scala.runtime.BoxedUnit] then unitSuccess
+      else Success(result)
     catch case ex: Throwable => Failure(ex)
+
+  private val unitSuccess: Try[Any] = Success(())
 
   // ==========================================================================
   // Default interface: `Continuations.boundary` is `single.boundary`
