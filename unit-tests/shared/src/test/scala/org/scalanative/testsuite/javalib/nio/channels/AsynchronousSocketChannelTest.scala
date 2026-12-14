@@ -353,6 +353,36 @@ class AsynchronousSocketChannelTest {
     } finally { a.close(); b.close() }
   }
 
+  /* The deadline covers the wait for data, not for a group thread: data that
+   * arrives in time completes the read even when every group thread is busy
+   * past the deadline.
+   */
+  @Test def dataInTimeWinsOverBusyGroup(): Unit = {
+    assumeSupported()
+    val pool =
+      Executors.newSingleThreadExecutor(NetChannelTestUtils.daemons("busy"))
+    val group = AsynchronousChannelGroup.withThreadPool(pool)
+    try {
+      val (a, b) = pair(group)
+      try {
+        val r = new Recorder[Integer]
+        val buf = ByteBuffer.allocate(4)
+        b.read(buf, 100L, TimeUnit.MILLISECONDS, null, r)
+        val release = new CountDownLatch(1)
+        pool.execute(() => release.await())
+        a.write(bytes("ping")).get(Bound, TimeUnit.MILLISECONDS)
+        Thread.sleep(300) // past the deadline, the group still busy
+        release.countDown()
+        assertEquals(4, r.awaitResult().intValue())
+        assertEquals("ping", string(buf))
+        assertTrue(b.isOpen())
+      } finally { a.close(); b.close() }
+    } finally {
+      group.shutdownNow()
+      assertTrue(group.awaitTermination(Bound, TimeUnit.MILLISECONDS))
+    }
+  }
+
   @Test def cancelWithInterruptClosesChannel(): Unit =
     withGroup(1, "cancel") { group =>
       val (a, b) = pair(group)

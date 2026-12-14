@@ -21,7 +21,10 @@ import scala.scalanative.runtime.io.ReadyCallback
  *   - timeout:   Waiting -> Done, after cancelling the registration; in any
  *                other state it sets `expired`, and the next EAGAIN delivers
  *                the timeout. So a timed-out operation never took bytes, and
- *                the channel stays usable.
+ *                the channel stays usable. The deadline covers the wait for
+ *                readiness, not for a group thread: once readiness came in
+ *                time, a retry that runs late still takes the data, as the
+ *                JDK reads at readiness and only delays the handler.
  *   - cancel(false): the same with `cancelled`.
  *
  * The timer starts at the first EAGAIN: most operations complete at once.
