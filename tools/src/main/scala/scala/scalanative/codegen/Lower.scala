@@ -18,16 +18,13 @@ private[scalanative] object Lower {
   )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
     (new Impl).onDefns(defns)
 
-  /** Lowers everything but the method bodies, which are left as they are for [[definitions]]. Lowering changes neither the name, nor the attributes or the type
-   *  of a method.
-   */
+  /** Lowers everything but the method bodies, see [[definitions]]. */
   def declarations(
       defns: Seq[nir.Defn]
   )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
     (new Impl).onDefns(defns, lowerDefinitions = false)
 
-  /** Lowers method bodies one by one. Not thread-safe: each thread needs a function of its own.
-   */
+  /** Lowers method bodies one by one. Not thread-safe. */
   def definitions()(implicit
       meta: Metadata,
       logger: build.Logger
@@ -162,8 +159,7 @@ private[scalanative] object Lower {
         }
         true
       }
-      // Every block is reachable from the entry, so a value that no block has
-      // checked yet is not checked on some path to this one
+      // A value that no block has checked yet is unchecked on some path
       checkedIn(currentBlock) || (nullGuardedInMethod.contains(v) && guarded())
     }
 

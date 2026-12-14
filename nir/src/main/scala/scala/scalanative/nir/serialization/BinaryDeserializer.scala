@@ -159,11 +159,8 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     result
   }
 
-  /* Most sequences are short: the arguments of a call, the parameters of a
-   * block, the types of a signature. In Scala 2.12 `ArraySeqCompat` is a
-   * Vector, which holds an array of 32 elements however few it has, and so
-   * does every sequence mapped from it later. A list is smaller up to 8
-   * elements.
+  /* Most sequences are short. In Scala 2.12 `ArraySeqCompat` is a Vector,
+   * which holds an array of 32 elements: a list is smaller up to 8 elements.
    */
   private val shortSeqsAsLists =
     (ArraySeqCompat: AnyRef) eq scala.collection.immutable.Vector

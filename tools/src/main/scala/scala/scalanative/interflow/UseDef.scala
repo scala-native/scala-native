@@ -44,9 +44,7 @@ object UseDef {
     val NoDeps = new Array[Def](0)
   }
 
-  /** Makes the definitions of the locals and of the labels that an instruction
-   *  refers to dependencies of `of`.
-   */
+  /** Makes what an instruction refers to dependencies of `of`. */
   private final class CollectDeps(defs: nir.LocalMap[Def])
       extends nir.Traverse {
     var of: Def = _

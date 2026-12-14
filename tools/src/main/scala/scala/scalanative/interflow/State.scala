@@ -39,23 +39,13 @@ private[interflow] final class State(
   )(preserveDebugInfo)
 
   var fresh = nir.Fresh(blockId.id)
-  /* Performance Note: a state is copied for every block and every unwind
-   * site, so what a copy costs matters more than what an update does.
+  /* A state is copied for every block and every unwind site, so the cost of
+   * a copy matters most. The heap and the locals are copied. The delayed and
+   * the emitted operations only grow, in persistent maps that copies share.
    *
-   * The heap and the locals are copied: a clone is created with its copies
-   * of them.
-   *
-   * The delayed and the emitted operations only grow and are never iterated
-   * in an order that matters: they are persistent maps, which a copy of the
-   * state shares.
-   *
-   * The names of the locals and of the virtual instances are kept when debug
-   * information is preserved. A name is added for a value that has just been
-   * defined and is never changed, so the copy of a state made for an unwind
-   * site uses the maps of its block rather than copies of them: the names
-   * added later belong to values the handler cannot refer to. A handler has
-   * a predecessor per site, and copying the names for each of them made the
-   * optimizer quadratic in the size of a try region.
+   * The names, kept when debug information is preserved, are only added to:
+   * the copy for an unwind site shares the maps of its block, as copying them
+   * per site made the optimizer quadratic in the size of a try region.
    */
   var delayed: HashMap[nir.Op, nir.Val] = HashMap.empty
   var emitted: HashMap[nir.Op, nir.Val.Local] = HashMap.empty
@@ -428,9 +418,8 @@ private[interflow] final class State(
     newstate
   }
 
-  /** The heap and the locals as they are now. It is enough for a state that is
-   *  only compared with a later one, and much smaller than a copy of the state:
-   *  it has no hash tables.
+  /** The heap and the locals as they are now, to compare with a later state:
+   *  much smaller than a copy.
    */
   def snapshot(): State.Snapshot = {
     val heapKeys = new Array[Long](heap.size)

@@ -402,8 +402,7 @@ private[interflow] final class MergeProcessor(
           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
             var idx = 0
             var inAll = true
-            // Most locals have the same value in all the states: the one of
-            // the head state, which is what merging them results in
+            // Most locals have the same value in all the states
             var same = true
             while (inAll && idx < lastFirst.length) {
               val incoming = lastFirst(idx).locals.getOrNull(local)
@@ -496,10 +495,7 @@ private[interflow] final class MergeProcessor(
               )
           }
 
-          /* The entries of the head state that every incoming state has.
-           * States that continue the same one share most of these maps, or
-           * all of them, and so does the result.
-           */
+          // The entries of the head state that every incoming state has
           def sharedByAll[K, V](
               entries: State => HashMap[K, V]
           ): HashMap[K, V] = {
@@ -532,8 +528,7 @@ private[interflow] final class MergeProcessor(
         while ({
           retries += 1
           mergeFresh = nir.Fresh(merge.id)
-          // Nothing to clear the first time, and some of these would
-          // allocate their storage again
+          // Nothing to clear the first time
           if (retries > 1) {
             mergeLocals.clear()
             mergeLocalNames.clear()

@@ -43,10 +43,8 @@ object CodeGen {
         .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
         .map(emit(config, _, lowerDefinitions = false))
     else
-      /* The methods are lowered where their code is generated, file by
-       * file, and their lowered bodies are dropped once written. Lowering
-       * all of them first keeps a second copy of the program in memory.
-       */
+      // Methods are lowered file by file where their code is generated:
+      // lowering all first keeps a second copy of the program in memory
       Future(Lower.declarations(input))
         .map(emit(config, _, lowerDefinitions = true))
   }
@@ -75,8 +73,7 @@ object CodeGen {
   /** Generate code for given assembly.
    *
    *  @param lowerDefinitions
-   *    the methods of the assembly are not lowered yet, see
-   *    [[Lower.declarations]]
+   *    the methods are not lowered yet, see [[Lower.declarations]]
    */
   private def emit(
       config: build.Config,

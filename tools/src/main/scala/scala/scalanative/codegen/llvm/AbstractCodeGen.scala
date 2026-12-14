@@ -179,10 +179,7 @@ private[codegen] abstract class AbstractCodeGen(
 
   }
 
-  /** The definition to generate code for. The methods in `defns` may be passed
-   *  before lowering and be lowered here one by one, so that the lowered code
-   *  of a program is never held as a whole.
-   */
+  /** The definition to generate code for: lowers it if `defns` are not. */
   protected def lowered(defn: nir.Defn.Define): nir.Defn.Define = defn
 
   protected final def touch(n: nir.Global.Member): Unit =

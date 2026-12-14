@@ -40,8 +40,7 @@ private[scalanative] object ControlFlow {
     def label = Inst.Label(id, params)
     def show = id.show
 
-    // A block is unique within its graph. Blocks are keys of maps and sets,
-    // and a structural hash would hash every instruction of the block.
+    // Unique within its graph: a structural hash would hash every instruction
     override def equals(other: Any): Boolean =
       this eq other.asInstanceOf[AnyRef]
     override def hashCode(): Int = id.hashCode()
@@ -60,9 +59,7 @@ private[scalanative] object ControlFlow {
     def blockOption(id: Local): Option[Block] = Option(blocks.getOrNull(id))
   }
 
-  /** The instructions of a block: a view of a range of the instructions of the
-   *  method, which are not copied.
-   */
+  /** The instructions of a block, a view of those of the method. */
   private final class InstSlice(insts: Array[Inst], from: Int, val length: Int)
       extends scala.collection.immutable.IndexedSeq[Inst] {
     def apply(idx: Int): Inst = {
@@ -87,11 +84,8 @@ private[scalanative] object ControlFlow {
       assert(instructions.nonEmpty)
       val insts = instructions.toArray
 
-      // The index of each label and the end (exclusive) of its block, i.e.
-      // the first control-flow instruction after it. Computed in one
-      // backward pass: searching for the end of each block with
-      // `indexWhere(_, from)` walks an iterator from the start of the method
-      // in Scala 2.12, which made the graph quadratic in method size.
+      // The index of each label and the end (exclusive) of its block, found
+      // in one backward pass: `indexWhere(_, from)` is linear in Scala 2.12
       val starts = LocalMap.empty[Int]
       val ends = new Array[Int](insts.length)
       locally {
@@ -128,8 +122,7 @@ private[scalanative] object ControlFlow {
           // Not matched with `Inst.Label(n, params)`, which boxes the Local
           val label = insts(k).asInstanceOf[Inst.Label]
 
-          // all instructions up until and including
-          // first control-flow instruction after the label
+          // up to and including the first control-flow instruction
           val body = new InstSlice(insts, k + 1, math.max(ends(k) - k - 1, 0))
 
           val block = Block(label.id, label.params, body, isEntry = k == 0)

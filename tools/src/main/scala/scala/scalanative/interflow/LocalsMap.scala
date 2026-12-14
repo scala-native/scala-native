@@ -1,18 +1,12 @@
 package scala.scalanative
 package interflow
 
-/** The values of the locals of a [[State]], by the id of the local.
+/** The values of the locals of a [[State]]: an open addressing hash map with
+ *  the keys and the values in two arrays, with no boxing and no entry objects.
  *
- *  An open addressing hash map that keeps the keys and the values in two
- *  arrays. `mutable.OpenHashMap[nir.Local, nir.Val]` did this job before: it
- *  boxes the key on every access and holds an entry and an `Option` for each
- *  value, all of which were allocated again for every copy of a state.
- *
- *  The order of iteration decides the order of the phis of a merged block and
- *  with it the names of the values that follow, so this map hashes, probes,
- *  grows, deletes and copies exactly as the `OpenHashMap` of Scala 2.12 does.
- *  The code generated for a program is the same as it was with that map, on
- *  every Scala version the tools are built for.
+ *  The order of iteration decides the order of the phis of a merged block, so
+ *  this map hashes, probes, grows, deletes and copies exactly as the
+ *  `mutable.OpenHashMap` of Scala 2.12 it replaced.
  */
 private[interflow] final class LocalsMap private (initialSize: Int) {
   import LocalsMap._
@@ -104,9 +98,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     value
   }
 
-  /** Removes the entries one by one, as `clear()` of a `mutable.Map` does:
-   *  their slots stay taken until the table grows.
-   */
+  /** Removes the entries one by one: slots stay taken until the table grows. */
   def clear(): Unit = {
     var idx = 0
     while (idx < values.length) {
@@ -134,16 +126,10 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     }
   }
 
-  /** A copy with the entries of this map added to an empty one in the order of
-   *  its table, which may give the copy another order.
-   *
-   *  The copy has the table that adding them one by one would end with, but the
-   *  smaller tables it would grow through are not allocated. A table is full at
-   *  half of its size and the next one has four times the size: each of them
-   *  gets the entries of the previous one in the order of its slots, then the
-   *  entries that follow in this map. For the tables before the last it is
-   *  enough to know which entry takes which slot, kept in buffers that are
-   *  reused.
+  /** A copy with the table that adding the entries to an empty map, in the
+   *  order of this table, ends with. The smaller tables it would grow through
+   *  (full at half, then four times the size) are only simulated, as slot
+   *  indices in reused buffers.
    */
   override def clone(): LocalsMap = {
     val n = count
@@ -175,8 +161,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
         }
       }
 
-      // Takes the slot that `findIndex` would give the entry in a table that
-      // has no entry for its key and no deleted ones
+      // The slot `findIndex` gives a new key in a table without deletions
       def place(table: Array[Int], mask: Int, slot: Int): Unit = {
         var index = hashOf(keys(slot)) & mask
         var j = 0
@@ -232,9 +217,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     copy
   }
 
-  /** Adds an entry for a key that has none, to a table that has room for it and
-   *  no deleted entries.
-   */
+  /** Adds a new key to a table with room for it and no deleted entries. */
   private def add(key: Long, value: AnyRef): Unit = {
     var index = hashOf(key) & mask
     var j = 0
@@ -279,9 +262,7 @@ private[interflow] object LocalsMap {
 
   def empty: LocalsMap = new LocalsMap(InitialSize)
 
-  /** Buffers of a thread for `clone`. The tables are all zeros between two
-   *  uses.
-   */
+  /** Buffers of a thread for `clone`. The tables are zeroed after use. */
   private final class Scratch {
     private var orderBuffer = new Array[Int](64)
     private val tables = Array(new Array[Int](32), new Array[Int](128))

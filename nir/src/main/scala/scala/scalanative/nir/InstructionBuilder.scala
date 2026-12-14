@@ -4,8 +4,7 @@ package nir
 /** A class to build sequences of NIR instructions. */
 class InstructionBuilder(implicit fresh: Fresh) {
 
-  // Many builders stay empty or get a few instructions: nothing is allocated
-  // until the first one is added
+  // Many builders stay empty: allocated when the first instruction is added
   private var buffer: Array[Inst] = InstructionBuilder.NoInsts
   private var length: Int = 0
 

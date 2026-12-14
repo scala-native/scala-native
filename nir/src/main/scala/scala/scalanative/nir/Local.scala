@@ -22,9 +22,7 @@ private[scalanative] final class LocalMap[V](
   def apply(local: Local): V = underlying(local.id)
   def get(local: Local): Option[V] = underlying.get(local.id)
 
-  /** The value of the local, null if it has none: unlike `get`, allocates
-   *  nothing.
-   */
+  /** Unlike `get`, allocates nothing. */
   def getOrNull(local: Local): V =
     underlying.getOrNull(local.id).asInstanceOf[V]
   def contains(local: Local): Boolean = underlying.contains(local.id)
