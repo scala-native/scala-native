@@ -141,6 +141,7 @@ static bool Allocator_reserveHole(Allocator *allocator, BlockMeta *block,
                 allocator->block = NULL;
                 Allocator_setCursor(allocator, cursor);
                 allocator->limit = limit;
+                Allocator_zeroRun(cursor, limit);
             }
             return true;
         }
@@ -215,6 +216,7 @@ bool Allocator_getNextLine(Allocator *allocator) {
     BlockMeta_SetFirstFreeLine(block, lineMeta->next);
     allocator->limit = line + (size * WORDS_IN_LINE);
     assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+    Allocator_zeroRun(line, allocator->limit);
 
     return true;
 }
@@ -251,6 +253,7 @@ bool Allocator_newBlock(Allocator *allocator) {
         Allocator_setCursor(allocator, line);
         allocator->limit = line + (size * WORDS_IN_LINE);
         assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+        Allocator_zeroRun(line, allocator->limit);
     } else {
         block = BlockAllocator_GetFreeBlockForSmallAllocation(
             allocator->blockAllocator, allocator->canUseReserve);
@@ -263,6 +266,7 @@ bool Allocator_newBlock(Allocator *allocator) {
 
         Allocator_setCursor(allocator, blockStart);
         allocator->limit = Block_GetBlockEnd(blockStart);
+        Allocator_zeroRun(blockStart, allocator->limit);
         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
     }
 
@@ -282,6 +286,8 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
         if (object != NULL) {
             assert(Heap_IsWordInHeap(heap, object));
             assert(object != NULL);
+            // Small objects come from a run that is already zero (see
+            // Allocator_zeroRun), medium ones may come from an overflow run
             memset(object, 0, size);
             ObjectMeta *objectMeta = Bytemap_Get(allocator->bytemap, object);
 #ifdef GC_ASSERTIONS

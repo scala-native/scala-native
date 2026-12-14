@@ -7,6 +7,7 @@
 #include "BlockAllocator.h"
 #include "Heap.h"
 #include <stdatomic.h>
+#include <string.h>
 #include <assert.h>
 
 typedef struct {
@@ -60,6 +61,20 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
 
 word_t *Allocator_Alloc(Heap *heap, uint32_t size);
 
+/* Zeroes the run [cursor, limit) when the allocator takes it, so that the
+ * fast path below does not have to zero each object. Objects are small and
+ * their size is only known at run time, so zeroing them one by one costs a
+ * libc call per allocation, while a run is one or more lines, or a whole
+ * block, zeroed in one call. Every assignment of a new cursor/limit run must
+ * call this, after reading the free-line header at the start of the hole.
+ * Runs never survive a collection (Heap_Recycle clears every allocator before
+ * sweeping), so nothing else writes to a run after it is zeroed. Overflow runs
+ * (largeCursor/largeLimit) are not zeroed here: Allocator_allocSlow zeroes
+ * each object allocated from them. */
+static inline void Allocator_zeroRun(word_t *cursor, word_t *limit) {
+    memset(cursor, 0, (size_t)((uint8_t *)limit - (uint8_t *)cursor));
+}
+
 // Keep the dedicated small-object entry point inlineable without LTO.
 static INLINE word_t *Allocator_AllocInline(Allocator *allocator, Heap *heap,
                                             uint32_t size) {
@@ -75,8 +90,7 @@ static INLINE word_t *Allocator_AllocInline(Allocator *allocator, Heap *heap,
     }
 
     allocator->cursor = end;
-
-    memset(start, 0, size);
+    // Already zero, see Allocator_zeroRun
 
     word_t *object = start;
     ObjectMeta *objectMeta = Bytemap_Get(heap->bytemap, object);

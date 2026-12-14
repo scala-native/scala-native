@@ -160,6 +160,7 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     allocator->blockStart = blockStart;
     Allocator_setCursor(allocator, blockStart);
     allocator->limit = Block_GetBlockEnd(blockStart);
+    Allocator_zeroRun(blockStart, allocator->limit);
     atomic_thread_fence(memory_order_release);
     return true;
 }
