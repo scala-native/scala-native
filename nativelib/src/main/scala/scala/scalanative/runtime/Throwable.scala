@@ -10,7 +10,10 @@ abstract class Throwable @noinline protected (
 ) {
   self: java.lang.Throwable =>
 
-  protected var stackTrace: scala.Array[StackTraceElement] = _
+  // Volatile: `getStackTrace` reads it without the lock, and must see the
+  // elements of an array published by `setStackTrace` on another thread (on
+  // weakly ordered CPUs a plain read can see the array before its contents).
+  @volatile protected var stackTrace: scala.Array[StackTraceElement] = _
   private var rawStackTrace: scala.Array[Long] = _
   private[runtime] var onCatchHandler: CFuncPtr1[Throwable, Unit] = null
   private val exceptionWrapper: BlobArray =
@@ -69,15 +72,22 @@ abstract class Throwable @noinline protected (
     // If writableStackTrace is true, then fillInStackTrace has already
     // been called in the constructor. If the stack is not writable, then
     // it can not be filled in.
-    if (stackTrace != null) stackTrace.clone()
-    else if (rawStackTrace != null) this.synchronized {
-      if (stackTrace == null) {
-        stackTrace = StackTrace.materializeStackTrace(rawStackTrace)
-        rawStackTrace = null
+    //
+    // Only a published `stackTrace` is read without the lock: deciding there is
+    // no stack trace takes the lock, as another thread may be between setting
+    // `stackTrace` and clearing `rawStackTrace`.
+    val published = stackTrace
+    if (published != null) published.clone()
+    else
+      this.synchronized {
+        if (stackTrace == null && rawStackTrace != null) {
+          stackTrace = StackTrace.materializeStackTrace(rawStackTrace)
+          rawStackTrace = null
+        }
+        val st = stackTrace
+        if (st != null) st.clone()
+        else new scala.Array[StackTraceElement](0) // as specified by Java 8.
       }
-      stackTrace.clone()
-    }
-    else new scala.Array[StackTraceElement](0) // as specified by Java 8.
   }
 
   // Variation of Throwable.printStackTrace that prints using printf (System.out requires synchronization)

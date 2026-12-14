@@ -42,7 +42,7 @@ class Runtime private () {
 
   // Registered after the CRT handler of SIGINT and SIGBREAK, runs before it
   private lazy val setupConsoleCtrlHandler =
-    SetConsoleCtrlHandler(handleConsoleCtrl(_), add = true)
+    SetConsoleCtrlHandler(handleConsoleCtrl(_), add = 1)
 
   // Only replaces SIG_DFL, keeps handlers and SIG_IGN set by the application
   private def installSignalHandler(sig: CInt): Unit = {

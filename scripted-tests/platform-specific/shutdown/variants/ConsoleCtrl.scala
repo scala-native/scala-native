@@ -66,7 +66,7 @@ object ConsoleCtrl {
         }
       case _ =>
         attached(pid, exited) {
-          SetConsoleCtrlHandler(null, add = true)
+          SetConsoleCtrlHandler(null, add = 1)
           // CTRL_C_EVENT reaches the whole console, here only the child
           val (event, group) =
             if (mode == "c") (CTRL_C_EVENT, 0.toUInt)
@@ -98,7 +98,7 @@ object ConsoleCtrl {
         CREATE_NEW_CONSOLE
     }
     // The child inherits whether CTRL_C_EVENT is ignored
-    SetConsoleCtrlHandler(null, add = false)
+    SetConsoleCtrlHandler(null, add = 0)
     val info = alloc[ProcessInformation]()
     assert(
       CreateProcessW(

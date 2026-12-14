@@ -5,6 +5,9 @@ package org.scalanative.testsuite.javalib.lang
 //
 // The rest is an original contribution to Scala Native.
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
+
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
@@ -456,5 +459,66 @@ class ThrowablesTest {
       new RuntimeException(msg, throwable),
       new RuntimeException(msg, throwable, false, false) {}
     ).foreach(assertNotNull(_))
+  }
+
+  // Runs `body(threadId)` on several threads at once and fails with the first
+  // error any of them reported.
+  private def runConcurrently(threads: Int)(body: Int => Unit): Unit = {
+    val failure = new AtomicReference[Throwable](null)
+    val start = new CountDownLatch(1)
+    val workers = Seq.tabulate(threads) { id =>
+      val t = new Thread(() => {
+        start.await()
+        try body(id)
+        catch { case e: Throwable => failure.compareAndSet(null, e) }
+        ()
+      })
+      t.start()
+      t
+    }
+    start.countDown()
+    workers.foreach { t =>
+      t.join(60000)
+      assertFalse(s"${t.getName()} did not finish", t.isAlive())
+    }
+    val e = failure.get()
+    if (e != null) throw e
+  }
+
+  private def concurrentThreads =
+    Math.min(Math.max(Runtime.getRuntime().availableProcessors(), 4), 8)
+
+  @Test def getStackTraceRacingSetStackTrace(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val shared = new Exception("shared")
+    runConcurrently(concurrentThreads) { id =>
+      val replacement = Array.tabulate(4) { i =>
+        new StackTraceElement(s"Thread$id", s"method$i", "File.scala", i)
+      }
+      var i = 0
+      while (i < 200000) {
+        val trace = shared.getStackTrace()
+        trace.foreach { element =>
+          assertNotNull("getStackTrace returned a null element", element)
+        }
+        shared.setStackTrace(replacement)
+        i += 1
+      }
+    }
+  }
+
+  @Test def concurrentGetStackTraceMaterializesOnce(): Unit = {
+    assumeMultithreadingIsEnabled()
+    assumeSupportsStackTraces()
+    val throwables = Array.fill(500)(new Exception())
+    runConcurrently(concurrentThreads) { _ =>
+      throwables.foreach { throwable =>
+        val trace = throwable.getStackTrace()
+        assertTrue("getStackTrace returned an empty trace", trace.length > 0)
+        trace.foreach { element =>
+          assertNotNull("getStackTrace returned a null element", element)
+        }
+      }
+    }
   }
 }
