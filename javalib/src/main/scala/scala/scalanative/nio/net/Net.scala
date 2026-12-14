@@ -580,9 +580,20 @@ object Net {
         // close() ends a blocked call early: EOF or an error.
         if (rc <= 0) nfd.checkNotClosed()
       } else {
-        rc =
-          once(op, nfd.fd, false, timed, buf, len, addrs, lens, first, skip,
-            count, fn)
+        rc = once(
+          op,
+          nfd.fd,
+          false,
+          timed,
+          buf,
+          len,
+          addrs,
+          lens,
+          first,
+          skip,
+          count,
+          fn
+        )
         if (rc < 0) err = lastError()
       }
       if (rc >= 0) result = rc
