@@ -73,23 +73,12 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
       case _                     => pool.lazySubmit(ForkJoinTask.adapt(task))
     }
 
-  /** Submits `task` from the virtual thread mounted on `carrier`, without waking another carrier when it is the only
-   *  task in the carrier's queue: the carrier runs it as soon as the virtual thread unmounts, which is what a thread
-   *  that unparks another one usually does next.
-   *
-   *  The carrier then owes the pool the wake-up it skipped, and the task must not wait for a virtual thread that keeps
-   *  its carrier. The debt is paid by whichever comes first:
-   *    - the next unpark by the same mounted thread (a fan-out), see `VirtualThread.payDeferredUnpark`, or its next
-   *      submit that finds the queue non-empty; the pool's own signal propagation spreads the rest;
-   *    - the mounted thread parking or yielding without unmounting, see `VirtualThreadCarrier.signalDeferredWork`;
-   *    - the compensation monitor, once the debt is older than one of its ticks. This covers a thread that keeps
-   *      computing or sits in native code. Blocking calls are left to the monitor too, as their compensation is: most
-   *      return at once, and a wake-up for each would undo the saving.
-   *
-   *  A wake-up for a task that was already taken is harmless: the woken carrier finds nothing and parks again.
+  /** Submits `task` from the virtual thread mounted on `carrier`. If it is the only task in the carrier's queue, no
+   *  other carrier is woken: the carrier runs it once the virtual thread unmounts. The skipped wake-up is made up for
+   *  by the thread's next unpark, pinned park or yield, or else by the compensation monitor.
    *
    *  @return
-   *    whether the signal was deferred
+   *    whether the wake-up was skipped
    */
   def executeDeferringSignal(carrier: VirtualThreadCarrier, task: ForkJoinTask[?]): scala.Boolean =
     if (carrier.getQueuedTaskCount() == 0) {
@@ -161,9 +150,8 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
   private var compensationValue: scala.Long = 0L
   private[lang] var compensateImmediately = false
 
-  /** `NoDeferredSignal`, or the monitor tick at which the mounted virtual thread left a task in the local queue without
-   *  signalling the pool, see `DefaultVirtualThreadScheduler.executeDeferringSignal`. Written by this carrier, after
-   *  the push, and reset by whoever signals.
+  /** `NoDeferredSignal`, or the monitor tick of a wake-up skipped by `executeDeferringSignal`. Set by this carrier
+   *  after the push.
    */
   private val deferredSignal = new AtomicInteger(NoDeferredSignal)
 
@@ -173,17 +161,14 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
     CompensationMonitor.wakeup()
   }
 
-  /** Settles the debt of `deferSignal`: wakes a carrier if this one has not taken the task itself yet. Called on this
-   *  carrier.
-   */
+  /** Makes up for a skipped wake-up, unless this carrier took the task itself. Called on this carrier. */
   private[lang] def signalDeferredWork(): Unit =
     if (deferredSignal.get() != NoDeferredSignal) {
       deferredSignal.set(NoDeferredSignal)
       if (getQueuedTaskCount() != 0) getPool().signalWork()
     }
 
-  /** Monitor side of `signalDeferredWork`, for a debt that began at or before `tick`; returns whether one is pending.
-   *  The debt is read before the queue, so the push that preceded it is visible here.
+  /** Monitor side of `signalDeferredWork`, for a wake-up skipped at or before `tick`; returns whether one is pending.
    */
   private[lang] def signalIfDeferredSince(tick: Int): scala.Boolean = {
     val current = deferredSignal.get()
@@ -295,9 +280,7 @@ object VirtualThreadCarrier {
         LockSupport.unpark(thread)
       }
 
-    /** Compensates blocks and pays deferred signals that began at least `lag` ticks ago; returns whether any is
-     *  pending.
-     */
+    /** Handles blocks and skipped wake-ups at least `lag` ticks old; returns whether any is pending. */
     private def scan(lag: Int): scala.Boolean = {
       val previous = tick
       tick = previous + 1

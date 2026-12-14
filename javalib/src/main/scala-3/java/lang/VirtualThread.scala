@@ -577,10 +577,8 @@ private[java] final class VirtualThread(
    *  Parking transition, the post-yield path consumes the permit and performs the submit. For Pinned, unpark the
    *  carrier.
    *
-   *  An unpark from another virtual thread leaves the continuation in the unparker's carrier queue and defers the
-   *  wake-up of another carrier (see `DefaultVirtualThreadScheduler.executeDeferringSignal`): the unparker usually
-   *  parks next, and its carrier then runs the continuation without a thread hand-off. Unparks from any other thread
-   *  wake a carrier at once.
+   *  An unpark from another virtual thread may skip the wake-up of another carrier, see
+   *  `DefaultVirtualThreadScheduler.executeDeferringSignal`.
    *
    *  @param lazily
    *    when true, use ForkJoinPool.lazySubmit when the current thread is a pool carrier with an empty local queue
@@ -669,17 +667,14 @@ private[java] final class VirtualThread(
     if (lazily) scheduler.lazyExecute(runLoop)
     else scheduler.execute(runLoop)
 
-  /** The one task this thread is ever scheduled with. `runDispatchState` keeps it from being queued twice; it may be
-   *  queued and start again while a previous run is returning, so it holds no state of a run.
-   */
+  /** The one task this thread is scheduled with; it holds no state of a run. */
   private val runLoop = new VirtualThread.RunLoop(this)
 
   /** Ensures the run loop is queued: coordinates `runDispatchState`, pins during self-submit, and picks lazy vs eager
    *  `execute` when permitted.
    *
    *  @param deferTo
-   *    when not null, the calling carrier of the default scheduler: it acts for the virtual thread mounted on it, and
-   *    that thread is expected to unmount soon
+   *    when not null, the calling carrier, for `DefaultVirtualThreadScheduler.executeDeferringSignal`
    *  @return
    *    whether the run was submitted with a deferred signal
    */
@@ -727,26 +722,19 @@ private[java] final class VirtualThread(
   }
 
   // ---------------------------------------------------------------------------
-  // Deferred unpark signals: does this thread unmount soon after it unparks another one?
-  // Used by this thread while mounted and by its run loop after unmount, so by one carrier at a time.
+  // Deferred unpark signals: only a thread that unmounts soon after its unparks defers them.
   // ---------------------------------------------------------------------------
 
-  /** Set once this thread unmounted right after an unpark. Until then its unparks signal, as those of a thread that
-   *  goes on computing must: a new thread costs nobody a wait for the compensation monitor.
-   */
+  /** Set once this thread unmounted right after an unpark; until then its unparks signal. */
   private var deferralEarned = false
 
-  /** `System.nanoTime` of the last unpark by this thread since it was mounted, or 0: of one with a deferred signal, or
-   *  of any before `deferralEarned`.
-   */
+  /** `System.nanoTime` of the unpark this thread is judged by at unmount, or 0. */
   private var unparkedAt: scala.Long = 0L
 
-  /** Unparks this thread still submits with a signal, after it kept running past a deferred one. */
+  /** Unparks left to submit with a signal after a deferred one was missed. */
   private var eagerUnparks: Int = 0
 
-  /** A thread that unparks again before unmounting did not park after the previous unpark: pays that debt now, whether
-   *  or not this unpark submits anything.
-   */
+  /** Another unpark before unmounting: the previous one was not followed by a park. */
   private def payDeferredUnpark(): Unit =
     if (unparkedAt != 0L) {
       if (deferralEarned) {
@@ -764,7 +752,7 @@ private[java] final class VirtualThread(
       false
     } else true
 
-  /** On unmount: deferring pays off if this thread left its carrier within the time a wake-up would take. */
+  /** On unmount: deferring pays off if the thread left its carrier soon enough. */
   private def settleDeferredUnpark(): Unit =
     if (unparkedAt != 0L) {
       val elapsed = System.nanoTime() - unparkedAt
@@ -773,9 +761,7 @@ private[java] final class VirtualThread(
       else if (deferralEarned) deferredUnparkMissed(elapsed)
     }
 
-  /** The unparked thread may have waited `elapsedNanos` for a carrier: stays eager for long enough to keep that under
-   *  `1 << EagerUnparksShift` nanoseconds per unpark on average.
-   */
+  /** The unparked thread may have waited `elapsedNanos`: signal for a number of unparks in proportion. */
   private def deferredUnparkMissed(elapsedNanos: scala.Long): Unit =
     eagerUnparks = (elapsedNanos >> VirtualThread.EagerUnparksShift)
       .max(VirtualThread.MinEagerUnparks)
@@ -948,16 +934,14 @@ private[java] final class VirtualThread(
         yieldCarrier()
   }
 
-  /** This mounted thread is about to stop running without unmounting: wakes a carrier for a continuation it left in its
-   *  carrier's queue, see `DefaultVirtualThreadScheduler.executeDeferringSignal`.
-   */
+  /** Before this thread stops running without unmounting: makes up for a wake-up its unpark skipped. */
   private def signalDeferredWork(): Unit =
     carrierThread match {
       case carrier: VirtualThreadCarrier => carrier.signalDeferredWork()
       case _                             => ()
     }
 
-  /** Enters a state in which this thread parks on its carrier, having paid what it deferred. */
+  /** Enters a state in which this thread parks on its carrier. */
   private def pinForCarrierPark(pinned: State): Unit = {
     signalDeferredWork()
     state = pinned
@@ -1099,14 +1083,10 @@ object VirtualThread {
     def swapContext(context: RawPtr): RawPtr = extern
   }
 
-  /** How long a thread may stay mounted after an unpark with a deferred signal before deferring counts as a loss: about
-   *  the time it takes to wake an idle carrier.
-   */
+  /** How soon after an unpark a thread has to unmount for deferring to pay off: about one carrier wake-up. */
   private final val DeferredUnparkBudgetNanos = 20000L
 
-  /** Unparks submitted with a signal after such a loss: one for every `1 << EagerUnparksShift` nanoseconds the thread
-   *  stayed mounted, within these bounds. The upper bound covers a wait for the compensation monitor.
-   */
+  /** After a miss: one unpark with a signal per `1 << EagerUnparksShift` ns the thread stayed mounted. */
   private final val EagerUnparksShift = 8
   private final val MinEagerUnparks = 8L
   private final val MaxEagerUnparks = 8192L
@@ -1130,8 +1110,7 @@ object VirtualThread {
    */
   private final class RunLoop(vt: VirtualThread) extends ForkJoinTask[Void] with Runnable {
 
-    // As a ForkJoinTask it is queued by the default scheduler without a wrapper. It never completes, so that it can
-    // be submitted again: `exec` returns false and must not throw.
+    // A ForkJoinTask, so that the default scheduler needs no wrapper. It never completes: it is submitted again.
     override def getRawResult(): Void = null
     override protected def setRawResult(value: Void): Unit = ()
     override protected def exec(): scala.Boolean = {
