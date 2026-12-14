@@ -743,7 +743,8 @@ object Show {
         m => scala.util.matching.Regex.quoteReplacement(m.group(1)) + raw"\\n"
       )
 
-    private def escapeQuotes(s: String): String = {
+    private def escapeQuotes(s: String): String = if (s.indexOf('"') < 0) s
+    else {
       val chars = s.toArray
       val out = mutable.UnrolledBuffer.empty[Char]
       var i = 0

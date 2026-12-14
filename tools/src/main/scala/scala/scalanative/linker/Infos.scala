@@ -165,7 +165,8 @@ final class Class(
     isModule && (isAllowlisted || attrs.isExtern || (hasEmptyOrNoCtor && hasNoFields))
   }
   def resolve(sig: nir.Sig): Option[nir.Global.Member] = {
-    responds.get(sig).orElse(defaultResponds.get(sig))
+    val own = responds.get(sig)
+    if (own.isDefined) own else defaultResponds.get(sig)
   }
   def targets(sig: nir.Sig): mutable.Set[nir.Global.Member] = {
     val out = mutable.Set.empty[nir.Global.Member]
