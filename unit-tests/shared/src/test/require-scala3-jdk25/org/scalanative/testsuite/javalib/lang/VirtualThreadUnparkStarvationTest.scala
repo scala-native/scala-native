@@ -48,6 +48,32 @@ class VirtualThreadUnparkStarvationTest {
     ok
   }
 
+  /** Makes the calling virtual thread one that parks right after it unparks
+   *  another one, by handing a turn back and forth: only such a thread leaves
+   *  the wake-up of a carrier for later. An unoptimized build can be too slow
+   *  for the thread to count as one: the tests then pass with wake-ups that
+   *  were never left for later.
+   */
+  private def parkAfterUnparks(): Unit = {
+    val self = Thread.currentThread()
+    val rounds = 200
+    val turn = new AtomicInteger()
+    val helper = Thread.ofVirtual().start { () =>
+      while (turn.get() < 2 * rounds) {
+        while ((turn.get() & 1) == 0) LockSupport.park()
+        turn.incrementAndGet()
+        LockSupport.unpark(self)
+      }
+    }
+    while (turn.get() < 2 * rounds) {
+      spinUntil(() => helper.getState() == Thread.State.WAITING)
+      turn.incrementAndGet()
+      LockSupport.unpark(helper)
+      while ((turn.get() & 1) != 0) LockSupport.park()
+    }
+    helper.join()
+  }
+
   @Test def unparkedRunsWhileUnparkerSpins(): Unit = {
     assumeCarriers(2)
     val rounds = 20
@@ -62,6 +88,7 @@ class VirtualThreadUnparkStarvationTest {
       }
     }
     val unparker = Thread.ofVirtual().start { () =>
+      parkAfterUnparks()
       var i = 0
       while (i < rounds && failed.get() < 0) {
         awaitParked(waiter)
@@ -114,6 +141,7 @@ class VirtualThreadUnparkStarvationTest {
     waiters.foreach(awaitState(_, Thread.State.WAITING))
 
     val unparker = Thread.ofVirtual().start { () =>
+      parkAfterUnparks()
       awaitParked(waiters(count - 1))
       waiters.foreach(LockSupport.unpark(_))
       spinUntil(() => finished.get() == count)

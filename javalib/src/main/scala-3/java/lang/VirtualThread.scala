@@ -619,7 +619,7 @@ private[java] final class VirtualThread(
                 case _ => null
               }
               NativeThread.setCurrentThread(carrier)
-              try if (requestRun(lazily, deferTo)) unparker.deferredUnparkAt = System.nanoTime()
+              try if (requestRun(lazily, deferTo) || !unparker.deferralEarned) unparker.unparkedAt = System.nanoTime()
               finally NativeThread.setCurrentThread(unparker)
             }
             done = true
@@ -731,8 +731,15 @@ private[java] final class VirtualThread(
   // Used by this thread while mounted and by its run loop after unmount, so by one carrier at a time.
   // ---------------------------------------------------------------------------
 
-  /** `System.nanoTime` of the unpark this thread deferred the signal for since it was mounted, or 0. */
-  private var deferredUnparkAt: scala.Long = 0L
+  /** Set once this thread unmounted right after an unpark. Until then its unparks signal, as those of a thread that
+   *  goes on computing must: a new thread costs nobody a wait for the compensation monitor.
+   */
+  private var deferralEarned = false
+
+  /** `System.nanoTime` of the last unpark by this thread since it was mounted, or 0: of one with a deferred signal, or
+   *  of any before `deferralEarned`.
+   */
+  private var unparkedAt: scala.Long = 0L
 
   /** Unparks this thread still submits with a signal, after it kept running past a deferred one. */
   private var eagerUnparks: Int = 0
@@ -741,26 +748,29 @@ private[java] final class VirtualThread(
    *  or not this unpark submits anything.
    */
   private def payDeferredUnpark(): Unit =
-    if (deferredUnparkAt != 0L) {
-      val elapsed = System.nanoTime() - deferredUnparkAt
-      deferredUnparkAt = 0L
-      signalDeferredWork()
-      deferredUnparkMissed(elapsed)
+    if (unparkedAt != 0L) {
+      if (deferralEarned) {
+        signalDeferredWork()
+        deferredUnparkMissed(System.nanoTime() - unparkedAt)
+      }
+      unparkedAt = 0L
     }
 
   /** Whether the next unpark by this thread may defer its signal. */
   private def mayDeferUnpark(): scala.Boolean =
-    if (eagerUnparks > 0) {
+    if (!deferralEarned) false
+    else if (eagerUnparks > 0) {
       eagerUnparks -= 1
       false
     } else true
 
-  /** On unmount: a deferred signal paid off if this thread left its carrier within the time a wake-up would take. */
+  /** On unmount: deferring pays off if this thread left its carrier within the time a wake-up would take. */
   private def settleDeferredUnpark(): Unit =
-    if (deferredUnparkAt != 0L) {
-      val elapsed = System.nanoTime() - deferredUnparkAt
-      deferredUnparkAt = 0L
-      if (elapsed > VirtualThread.DeferredUnparkBudgetNanos) deferredUnparkMissed(elapsed)
+    if (unparkedAt != 0L) {
+      val elapsed = System.nanoTime() - unparkedAt
+      unparkedAt = 0L
+      if (elapsed <= VirtualThread.DeferredUnparkBudgetNanos) deferralEarned = true
+      else if (deferralEarned) deferredUnparkMissed(elapsed)
     }
 
   /** The unparked thread may have waited `elapsedNanos` for a carrier: stays eager for long enough to keep that under
