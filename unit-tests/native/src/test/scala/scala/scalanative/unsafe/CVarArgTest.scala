@@ -5,6 +5,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
+import org.scalanative.testsuite.utils.Platform
+
 import scala.scalanative.junit.utils.AssumesHelper._
 import scalanative.libc.{stdio, stdlib, string}
 import scalanative.unsafe._
@@ -23,7 +25,7 @@ class CVarArgTest {
   @Test def empty(): Unit =
     vatest(c"hello", "hello")(stdio.sprintf(_, _))
   @Test def layoutIntrinsics(): Unit =
-    vatest(c"%zu %zu", "8 8")(
+    vatest(c"%zu %zu", s"8 ${Platform.alignmentOf64BitPrimitives}")(
       stdio.sprintf(
         _,
         _,
