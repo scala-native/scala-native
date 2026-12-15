@@ -277,6 +277,9 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
       lockStack: LockStack
   ): ObjectMonitor = {
     val monitor = new ObjectMonitor(obj)
+    // Inflated again by the same thread, as by waiting in a loop: kept for a
+    // while, not to allocate a monitor each time
+    if (lockStack.sawDeflatedMonitor(obj)) monitor.keepInflated()
     MonitorTable.reserve()
     // No allocation from here on. The allocations above may have run code
     // that entered and inflated this very lock.

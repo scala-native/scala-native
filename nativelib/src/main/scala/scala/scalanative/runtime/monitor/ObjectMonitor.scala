@@ -511,6 +511,8 @@ private[monitor] class ObjectMonitor(obj: Object)
     // Read while this thread owns the monitor. Later, notify may set
     // WaitingOnMonitorEnter on this thread while it is parked.
     val stateBeforeWait = NativeThread.currentNativeThread.state
+    // A monitor kept inflated stays so while it is waited on
+    if (contendedAt != 0L) keepInflated()
     val node = new WaiterNode(currentThread, WaiterNode.Waiting)
     atomic_thread_fence(memory_order_seq_cst)
 

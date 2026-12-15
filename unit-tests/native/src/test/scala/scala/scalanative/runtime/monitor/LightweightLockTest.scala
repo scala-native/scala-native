@@ -263,6 +263,20 @@ class LightweightLockTest {
     }
   }
 
+  // A thread waiting on an object in a loop does not allocate a monitor each time
+  @Test def monitorWaitedOnAgainIsKept(): Unit = {
+    val lock = new Object
+    lock.synchronized(lock.wait(1))
+    assertEquals(LockWord.Tag.Unlocked, state(lock))
+    lock.synchronized(lock.wait(1))
+    assertEquals(LockWord.Tag.Inflated, state(lock))
+    val monitor = MonitorTable.lookup(lock, LockStack.hashOf(lock))
+    lock.synchronized(lock.wait(1))
+    assertSame(monitor, MonitorTable.lookup(lock, LockStack.hashOf(lock)))
+    exitUntilDeflated(lock)
+    assertHasNoMonitor(lock)
+  }
+
   @Test def idleMonitorIsDeflated(): Unit = {
     val lock = new Object
     lock.synchronized {

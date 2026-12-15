@@ -145,6 +145,16 @@ final class LockStack {
     else null
   }
 
+  /** This thread used a monitor of `obj` that was deflated since. */
+  @alwaysinline private[monitor] def sawDeflatedMonitor(
+      obj: Object
+  ): Boolean = {
+    val hash = LockStack.hashOf(obj)
+    val cached = loadObject(cachePtr(hash)).asInstanceOf[ObjectMonitor]
+    cached != null && cached.hash == hash && cached.isFor(obj) &&
+      cached.isDeflated
+  }
+
   private[monitor] def cacheMonitor(monitor: ObjectMonitor): Unit =
     storeObject(cachePtr(monitor.hash), monitor)
 }
