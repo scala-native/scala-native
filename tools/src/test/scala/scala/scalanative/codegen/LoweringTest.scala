@@ -111,8 +111,11 @@ class LoweringTest extends CodeGenSpec {
           ) =>
         (id, args)
     }
-    val begins = callsTo(Lower.RuntimeBlockerBeginName)
-    val ends = callsTo(Lower.RuntimeBlockerEndName)
+    // The compiler-inserted calls; those written in the runtime pass the module
+    def inserted(calls: Seq[(nir.Local, Seq[nir.Val])]) =
+      calls.filter(_._2.headOption.contains(nir.Val.Null))
+    val begins = inserted(callsTo(Lower.RuntimeBlockerBeginName))
+    val ends = inserted(callsTo(Lower.RuntimeBlockerEndName))
     assertTrue("no Blocker.begin call generated", begins.nonEmpty)
     assertEquals(begins.size, ends.size)
     begins.foreach { case (_, args) => assertEquals(Seq(nir.Val.Null), args) }
