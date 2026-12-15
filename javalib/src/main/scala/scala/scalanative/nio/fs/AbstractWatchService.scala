@@ -3,42 +3,93 @@ package scala.scalanative.nio.fs
 import java.nio.file.StandardWatchEventKinds._
 import java.nio.file._
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.{util => ju}
 
 /** Platform-independent part of a WatchService: the queue of signalled keys,
- *  the closed state and the blocking `poll`/`take` loop. Subclasses deliver
- *  events to their keys from `awaitEvents`.
+ *  the closed state and the `poll`/`take` loop. Native notifications are
+ *  collected by the calling threads in `awaitEvents`; native resources are
+ *  freed by `closeNative` once the service is closed and no thread uses them.
  */
 private[scalanative] abstract class AbstractWatchService extends WatchService {
   import AbstractWatchService._
 
   private val signalled = new ju.ArrayDeque[AbstractWatchKey]()
   @volatile private var closed = false
+  // One reference held while open, plus one per thread using native state.
+  private val nativeRefs = new AtomicInteger(1)
 
-  /** Collects pending native notifications, blocking up to `timeoutNanos`.
-   *  Returns early when the service gets closed or `wakeup` is called.
+  /** Delivers pending native notifications to keys, blocking up to
+   *  `timeoutNanos`; returns early after `wakeup`.
    */
   protected def awaitEvents(timeoutNanos: Long): Unit
 
-  /** Wakes threads blocked in `awaitEvents`. Must not take any locks. */
+  /** Makes one thread blocked in `awaitEvents` return. */
   protected def wakeup(): Unit
 
+  /** Invalidates all keys; called once by `close`. */
   protected def implClose(): Unit
+
+  protected def closeNative(): Unit
 
   final def isOpen(): Boolean = !closed
 
   final def checkOpen(): Unit =
     if (closed) throw new ClosedWatchServiceException()
 
+  protected final def registeredKinds(
+      events: Array[WatchEvent.Kind[_]],
+      modifiers: Array[WatchEvent.Modifier]
+  ): Set[WatchEvent.Kind[_]] = {
+    if (modifiers.nonEmpty)
+      throw new UnsupportedOperationException(
+        s"Modifier not supported: ${modifiers.head.name()}"
+      )
+    val kinds = events.toSet[WatchEvent.Kind[_]].filter {
+      case null => throw new NullPointerException()
+      case ENTRY_CREATE | ENTRY_DELETE | ENTRY_MODIFY => true
+      case OVERFLOW                                   => false
+      case other => throw new UnsupportedOperationException(other.name())
+    }
+    if (kinds.isEmpty)
+      throw new IllegalArgumentException("No events to register")
+    checkOpen()
+    kinds
+  }
+
+  private def acquireNative(): Boolean = {
+    var n = nativeRefs.get()
+    while (n > 0) {
+      if (nativeRefs.compareAndSet(n, n + 1)) return true
+      n = nativeRefs.get()
+    }
+    false
+  }
+
+  private def releaseNative(): Unit =
+    if (nativeRefs.decrementAndGet() == 0) closeNative()
+
+  private def wakeupAll(): Unit =
+    if (acquireNative()) {
+      try {
+        var waiters = nativeRefs.get() - 2
+        while (waiters > 0) {
+          wakeup()
+          waiters -= 1
+        }
+      } finally releaseNative()
+    }
+
   private[fs] final def collectPending(): Unit =
-    if (!closed) awaitEvents(0L)
+    if (!closed && acquireNative()) {
+      try awaitEvents(0L)
+      finally releaseNative()
+    }
 
   private[fs] final def enqueue(key: AbstractWatchKey): Unit = {
     signalled.synchronized(signalled.addLast(key))
-    wakeup()
+    if (nativeRefs.get() > 1) wakeupAll()
   }
-
-  private def dequeue(): WatchKey = signalled.synchronized(signalled.poll())
 
   override def poll(): WatchKey = await(0L)
 
@@ -47,12 +98,13 @@ private[scalanative] abstract class AbstractWatchService extends WatchService {
 
   override def take(): WatchKey = await(-1L)
 
+  // Waits in slices so that Thread.interrupt is noticed.
   private def await(timeoutNanos: Long): WatchKey = {
     val start = System.nanoTime()
     var first = true
     while (true) {
       checkOpen()
-      val key = dequeue()
+      val key = signalled.synchronized(signalled.poll())
       if (key != null) return key
       val remaining =
         if (timeoutNanos < 0) MaxWaitSliceNanos
@@ -60,7 +112,10 @@ private[scalanative] abstract class AbstractWatchService extends WatchService {
       if (!first && remaining <= 0L) return null
       if (Thread.interrupted()) throw new InterruptedException()
       first = false
-      awaitEvents(math.min(math.max(remaining, 0L), MaxWaitSliceNanos))
+      if (acquireNative()) {
+        try awaitEvents(math.min(math.max(remaining, 0L), MaxWaitSliceNanos))
+        finally releaseNative()
+      }
     }
     null
   }
@@ -74,6 +129,8 @@ private[scalanative] abstract class AbstractWatchService extends WatchService {
     if (wasOpen) {
       implClose()
       signalled.synchronized(signalled.clear())
+      wakeupAll()
+      releaseNative()
     }
   }
 }
@@ -100,7 +157,8 @@ private[scalanative] final class WatchEventImpl[T](
  */
 private[scalanative] abstract class AbstractWatchKey(
     service: AbstractWatchService,
-    dir: Path
+    dir: Path,
+    @volatile private[scalanative] var kinds: Set[WatchEvent.Kind[_]]
 ) extends WatchKey {
   import AbstractWatchKey._
 
@@ -124,10 +182,11 @@ private[scalanative] abstract class AbstractWatchKey(
     }
   }
 
+  /** Records an event unless its kind is not registered; OVERFLOW always is. */
   private[scalanative] final def signalEvent[T](
       kind: WatchEvent.Kind[T],
       context: T
-  ): Unit = synchronized {
+  ): Unit = if (kind == OVERFLOW || kinds.contains(kind)) synchronized {
     val size = events.size()
     val last = if (size == 0) null else events.get(size - 1)
     if (last != null && (last.kind() == OVERFLOW ||
@@ -135,11 +194,11 @@ private[scalanative] abstract class AbstractWatchKey(
       last.counter += 1
     else if (kind == ENTRY_MODIFY && pendingModify.containsKey(context))
       pendingModify.get(context).counter += 1
-    else if (size >= MaxEvents || kind == OVERFLOW) {
-      if (kind != OVERFLOW) {
-        events.clear()
-        pendingModify.clear()
-      }
+    else if (kind == OVERFLOW)
+      events.add(new WatchEventImpl[Object](OVERFLOW, null))
+    else if (size >= MaxEvents) {
+      events.clear()
+      pendingModify.clear()
       events.add(new WatchEventImpl[Object](OVERFLOW, null))
     } else {
       val event = new WatchEventImpl[T](kind, context)
@@ -152,8 +211,7 @@ private[scalanative] abstract class AbstractWatchKey(
   override def pollEvents(): ju.List[WatchEvent[_]] = {
     service.collectPending()
     synchronized {
-      val result = new ju.ArrayList[WatchEvent[_]](events.size())
-      events.forEach(e => result.add(e))
+      val result = events.asInstanceOf[ju.List[WatchEvent[_]]]
       events = new ju.ArrayList[WatchEventImpl[_]]()
       pendingModify.clear()
       result

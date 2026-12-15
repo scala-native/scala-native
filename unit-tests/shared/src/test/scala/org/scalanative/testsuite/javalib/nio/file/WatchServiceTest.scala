@@ -10,6 +10,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{Before, Test}
 
+import org.scalanative.testsuite.javalib.io.IoTestHelpers.withTemporaryDirectory
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
@@ -25,24 +26,13 @@ class WatchServiceTest {
       Platform.isWindows || (Platform.executingInJVM && Platform.isLinux)
     )
 
-  private def withWatcher(body: (Path, WatchService) => Unit): Unit = {
-    val dir = Files.createTempDirectory("watch")
-    val ws = dir.getFileSystem().newWatchService()
-    try body(dir, ws)
-    finally {
-      ws.close()
-      deleteRecursively(dir)
+  private def withWatcher(body: (Path, WatchService) => Unit): Unit =
+    withTemporaryDirectory { tmp =>
+      val dir = tmp.toPath()
+      val ws = dir.getFileSystem().newWatchService()
+      try body(dir, ws)
+      finally ws.close()
     }
-  }
-
-  private def deleteRecursively(path: Path): Unit = {
-    if (Files.isDirectory(path)) {
-      val stream = Files.newDirectoryStream(path)
-      try stream.forEach(p => deleteRecursively(p))
-      finally stream.close()
-    }
-    Files.deleteIfExists(path)
-  }
 
   private case class Event(kind: String, name: String, count: Int)
 
@@ -74,21 +64,27 @@ class WatchServiceTest {
   private def has(kind: String, name: String)(events: Seq[Event]) =
     overflowed(events) || events.exists(e => e.kind == kind && e.name == name)
 
+  private def expectEvent(
+      ws: WatchService,
+      key: WatchKey,
+      kind: String,
+      name: String
+  ): Seq[Event] = {
+    val events = collectUntil(ws, key)(has(kind, name))
+    assertTrue(s"$kind $name: $events", has(kind, name)(events))
+    events
+  }
+
   @Test def createModifyDelete(): Unit = withWatcher { (dir, ws) =>
     val key = dir.register(ws, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)
     val file = dir.resolve("a.txt")
 
     Files.write(file, "hello".getBytes())
-    val created = collectUntil(ws, key)(has("ENTRY_CREATE", "a.txt"))
-    assertTrue(s"create: $created", has("ENTRY_CREATE", "a.txt")(created))
-
+    expectEvent(ws, key, "ENTRY_CREATE", "a.txt")
     Files.write(file, "changed".getBytes())
-    val modified = collectUntil(ws, key)(has("ENTRY_MODIFY", "a.txt"))
-    assertTrue(s"modify: $modified", has("ENTRY_MODIFY", "a.txt")(modified))
-
+    expectEvent(ws, key, "ENTRY_MODIFY", "a.txt")
     Files.delete(file)
-    val deleted = collectUntil(ws, key)(has("ENTRY_DELETE", "a.txt"))
-    assertTrue(s"delete: $deleted", has("ENTRY_DELETE", "a.txt")(deleted))
+    expectEvent(ws, key, "ENTRY_DELETE", "a.txt")
     assertTrue(key.isValid())
   }
 
@@ -107,12 +103,10 @@ class WatchServiceTest {
     val file = Files.createFile(dir.resolve("f"))
     Files.write(file, "x".getBytes())
     Files.delete(file)
-    val events = collectUntil(ws, key)(has("ENTRY_DELETE", "f"))
-    assertTrue(s"delete: $events", has("ENTRY_DELETE", "f")(events))
-    val unexpected = events.filter(e => e.kind != "ENTRY_DELETE")
+    val events = expectEvent(ws, key, "ENTRY_DELETE", "f")
     assertTrue(
       s"unexpected: $events",
-      unexpected.forall(_.kind == "OVERFLOW")
+      events.forall(e => e.kind == "ENTRY_DELETE" || e.kind == "OVERFLOW")
     )
   }
 
@@ -120,8 +114,7 @@ class WatchServiceTest {
     val key = dir.register(ws, ENTRY_CREATE, ENTRY_DELETE)
     val sub = Files.createDirectory(dir.resolve("sub"))
     Files.createFile(sub.resolve("nested"))
-    val events = collectUntil(ws, key)(has("ENTRY_CREATE", "sub"))
-    assertTrue(s"create: $events", has("ENTRY_CREATE", "sub")(events))
+    val events = expectEvent(ws, key, "ENTRY_CREATE", "sub")
     assertFalse(s"nested: $events", events.exists(_.name == "nested"))
   }
 
