@@ -424,7 +424,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
       if (isWindows) {
         withFileOpen(
           path,
-          access = FILE_GENERIC_READ,
+          access = FILE_READ_ATTRIBUTES,
+          attributes = FILE_FLAG_BACKUP_SEMANTICS,
           allowInvalidHandle = true
         ) {
           case INVALID_HANDLE_VALUE => 0L
@@ -481,7 +482,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
         if (isWindows) {
           withFileOpen(
             path,
-            access = FILE_GENERIC_WRITE,
+            access = FILE_WRITE_ATTRIBUTES,
+            attributes = FILE_FLAG_BACKUP_SEMANTICS,
             allowInvalidHandle = true
           ) {
             case INVALID_HANDLE_VALUE => false
