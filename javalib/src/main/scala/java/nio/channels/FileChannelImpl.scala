@@ -8,6 +8,7 @@ import java.nio.file.{
 }
 import java.nio.{ByteBuffer, MappedByteBuffer, MappedByteBufferImpl}
 import java.util.Objects
+import java.util.WindowsHelperMethods.toWindowsPath
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
@@ -1491,7 +1492,7 @@ private[java] object FileChannelImpl {
       flagsAndAttributes |= FILE_FLAG_OPEN_REPARSE_POINT
 
     val handle = CreateFileW(
-      toCWideStringUTF16LE(path),
+      toWindowsPath(path),
       desiredAccess = access,
       shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
       securityAttributes = null,

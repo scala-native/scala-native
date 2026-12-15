@@ -1,13 +1,14 @@
 package java.io
 
 import java.nio.channels.{FileChannel, FileChannelImpl}
+import java.util.WindowsHelperMethods.toWindowsPath
 import java.{lang => jl}
 
 import scala.scalanative.windows
 import scalanative.meta.LinktimeInfo.isWindows
 import scalanative.posix.fcntl
 import scalanative.posix.sys.stat
-import scalanative.unsafe.{Zone, toCString, toCWideStringUTF16LE}
+import scalanative.unsafe.{Zone, toCString}
 
 import windows.FileApiExt._
 import windows._
@@ -273,8 +274,9 @@ private object RandomAccessFile {
         case _ => invalidFlags()
       }
 
+      def fail() = throw new FileNotFoundException(file.getName())
       val handle = FileApi.CreateFileW(
-        toCWideStringUTF16LE(file.getPath()),
+        toWindowsPath(file.getPath()),
         desiredAccess = access,
         shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
         securityAttributes = null,
@@ -283,8 +285,7 @@ private object RandomAccessFile {
         templateFile = null
       )
 
-      if (handle == HandleApiExt.INVALID_HANDLE_VALUE)
-        throw new FileNotFoundException(file.getName())
+      if (handle == HandleApiExt.INVALID_HANDLE_VALUE) fail()
 
       new FileDescriptor(handle, readOnly = _flags == "r")
     }

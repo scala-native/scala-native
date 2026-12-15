@@ -1,6 +1,7 @@
 package java.io
 
 import java.io.FileDescriptor._
+import java.util.WindowsHelperMethods.toWindowsPath
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.javalib.io._
@@ -91,7 +92,7 @@ object FileDescriptor {
 
       val fileHandle = if (isWindows) {
         val handle = CreateFileW(
-          filename = toCWideStringUTF16LE(file.getPath()),
+          filename = toWindowsPath(file.getPath()),
           desiredAccess = FILE_GENERIC_READ,
           shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
           securityAttributes = null,
