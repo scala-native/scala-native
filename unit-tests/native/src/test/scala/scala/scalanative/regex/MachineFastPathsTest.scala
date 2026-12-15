@@ -154,6 +154,96 @@ class MachineFastPathsTest {
     assertTrue(matches("(?m)^a", "é😀\na"))
   }
 
+  @Test def fastPathsAgreeWithTheNfa(): Unit = {
+    // Matches found on the DFA, with submatches found by backtracking, must
+    // be those of the NFA.
+    val rng = new java.util.Random(5701)
+    val atoms = Array(
+      "a",
+      "b",
+      "c",
+      "é",
+      "😀",
+      ".",
+      "[ab]",
+      "[^a]",
+      "(?i)A",
+      "\\w",
+      "[é-ü]",
+      "^",
+      "$",
+      "\\b",
+      "\\B",
+      "\\A",
+      "\\z",
+      "\\Z"
+    )
+    val ops = Array("*", "+", "?", "*?", "+?", "??", "{1,2}", "{0,2}?")
+    def gen(depth: Int): String = rng.nextInt(if (depth > 3) 2 else 6) match {
+      case 0 | 1 => atoms(rng.nextInt(atoms.length))
+      case 2     => gen(depth + 1) + gen(depth + 1)
+      case 3     => gen(depth + 1) + "|" + gen(depth + 1)
+      case 4     => "(" + gen(depth + 1) + ")" + ops(rng.nextInt(ops.length))
+      case _     => "(?:" + gen(depth + 1) + ")" + ops(rng.nextInt(ops.length))
+    }
+    val chars = Array("a", "b", "c", "é", "😀", "\n", "ü", "\r", " ", "\u2028")
+    val flagSets = Array(
+      0,
+      Pattern.MULTILINE,
+      Pattern.UNIX_LINES,
+      Pattern.MULTILINE | Pattern.UNIX_LINES,
+      Pattern.DOTALL
+    )
+
+    // The bounds of the match and of the first |n| - 1 groups, if any.
+    def run(re: RE2, input: String, from: Int, anchor: Int, n: Int) = {
+      val g = new Array[Int](2 * n)
+      if (re.match_(input, from, input.length, anchor, g, n)) g.toSeq
+      else Nil
+    }
+    // The bounds of all the groups of successive matches, as Matcher finds
+    // them.
+    def all(regex: String, flags: Int, re: RE2, input: String) = {
+      val m = new Pattern(regex, flags, re).matcher(input)
+      val found = Seq.newBuilder[Int]
+      while (m.find()) {
+        for (g <- 0 to m.groupCount()) found += m.start(g) += m.end(g)
+      }
+      found.result()
+    }
+
+    for (_ <- 0 until 3000) {
+      val regex = gen(0)
+      val flags = flagSets(rng.nextInt(flagSets.length))
+      val re = Pattern.compile(regex, flags).re2
+      re.dfaWarmUp = 0
+      val nfa = Pattern.compile(regex, flags).re2
+      nfa.dfaWarmUp = RE2.NfaOnly
+      val ngroup = (1 + re.numberOfCapturingGroups()) max 2
+      for (_ <- 0 until 8) {
+        val input = Seq
+          .fill(rng.nextInt(10))(chars(rng.nextInt(chars.length)))
+          .mkString
+        for (anchor <- 0 until 3) {
+          val from =
+            if (anchor == RE2.UNANCHORED) rng.nextInt(input.length + 1) else 0
+          val what =
+            s"$regex ($flags) on '$input' from $from, anchor $anchor"
+          val expected = run(nfa, input, from, anchor, ngroup)
+          // Bounds only, on the DFA.
+          assertEquals(what, expected.take(2), run(re, input, from, anchor, 1))
+          // Submatches, from the bounds found by the DFA.
+          assertEquals(what, expected, run(re, input, from, anchor, ngroup))
+        }
+        assertEquals(
+          s"$regex ($flags) on '$input'",
+          all(regex, flags, nfa, input),
+          all(regex, flags, re, input)
+        )
+      }
+    }
+  }
+
   @Test def longestMatchSemantics(): Unit = {
     assertEquals("aa", RE2.compile("a+|a+b").find("xaab"))
     assertEquals("aab", RE2.compilePOSIX("a+|a+b").find("xaab"))

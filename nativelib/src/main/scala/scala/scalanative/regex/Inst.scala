@@ -85,6 +85,17 @@ class Inst(var op: Inst.Op) {
       r >= 0 && (((if (r < 64) asciiLo else asciiHi) >>> r) & 1L) != 0
     } else matchNonAscii(r)
 
+  // Returns true if this rune instruction (of any rune op) matches r.
+  @inline private[regex] def matches(r: Int): Boolean =
+    (op: @scala.annotation.switch) match {
+      case RUNE            => matchRune(r)
+      case RUNE1           => r == rune0
+      case RUNE_ANY        => true
+      case RUNE_ANY_NOT_NL => r != '\n'
+      case RUNE_ANY_NOT_LT => !Utils.isLineTerminator(r)
+      case _               => throw new IllegalStateException("bad inst")
+    }
+
   private def matchNonAscii(r: Int): Boolean = {
     // Special case: single-rune slice is from literal string, not char
     // class.

@@ -55,6 +55,14 @@ class RE2 private {
   // matching this RE2, hence a lazy val.
   private[regex] lazy val firstSet: Prog.FirstSet = prog.firstSet()
 
+  // Runes left for the NFA to scan before machines use DFAs, see
+  // Machine.useDfa(). NfaOnly to keep to the NFA, for tests.
+  private[regex] var dfaWarmUp = RE2.DfaWarmUp
+
+  // The alphabet of the DFAs running this RE2.
+  private[regex] lazy val runeClasses: RuneClasses =
+    new RuneClasses(prog)
+
   // Cache of machines for running regexp: the most recently used one sits in
   // |cachedMachine|, taken and returned with a single atomic operation each,
   // any further ones (concurrent matches) in |machine|.
@@ -757,6 +765,10 @@ object RE2 {
   //// Anchors
 
   type anchor_t = Int
+
+  // Initial RE2.dfaWarmUp.
+  private[regex] final val DfaWarmUp = 2048
+  private[regex] final val NfaOnly = Int.MaxValue
 
   final val UNANCHORED = 0
   final val ANCHOR_START = 1

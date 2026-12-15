@@ -28,6 +28,7 @@ class Prog {
   // The instructions as an array and facts derived from them, set by freeze().
   private var instArray: Array[Inst] = _
   private var emptyWidth: Boolean = _
+  private var emptyOps: Int = _
 
   // Completes the program. Called by the Compiler once all instructions are
   // in place, before the program is run or shared between threads.
@@ -35,7 +36,10 @@ class Prog {
     val arr = inst.toArray(new Array[Inst](inst.size()))
     var i = 0
     while (i < arr.length) {
-      if (arr(i).op == IOP.EMPTY_WIDTH) emptyWidth = true
+      if (arr(i).op == IOP.EMPTY_WIDTH) {
+        emptyWidth = true
+        emptyOps |= arr(i).arg
+      }
       arr(i).prepare()
       i += 1
     }
@@ -47,6 +51,9 @@ class Prog {
   // Whether the program has empty-width instructions, i.e. whether matching
   // has to track the EMPTY_* flags of each position.
   private[regex] def hasEmptyWidth(): Boolean = emptyWidth
+
+  // The EMPTY_* flags the empty-width instructions test.
+  private[regex] def emptyWidthOps(): Int = emptyOps
 
   // Returns the set of runes a non-empty match can start with, or null when
   // an empty match is possible or any rune can start a match.
