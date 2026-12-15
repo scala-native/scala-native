@@ -344,6 +344,10 @@ trait NirGenExpr(using Context) {
         samMethods
           .map(_.symbol)
           .toList
+          .flatMap { sym =>
+            sym :: atPhase(Phases.erasurePhase)(sym.allOverriddenSymbols.toList)
+          }
+          .distinctBy(genMethodName(_).sig)
       }
 
       def genAnonClassMethod(sym: Symbol): nir.Defn = {
