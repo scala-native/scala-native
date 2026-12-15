@@ -394,4 +394,36 @@ class RE2MatcherTest {
     assertTrue("a" == m.group(2))
     assertFalse(m.find())
   }
+
+  // Zero-width assertions of a group see the input after the match.
+  @Test def groupZeroWidthAssertions(): Unit = {
+    val m =
+      Pattern.compile("(\\d{2} ?(\\d|[a-z])?)($|[^a-zA-Z])").matcher("22 bored")
+    assertTrue(m.find())
+    assertEquals("22", m.group(1))
+    assertEquals(-1, m.start(2))
+    assertEquals(" ", m.group(3))
+    assertEquals("22 ", m.group())
+  }
+
+  @Test def matchesAndLookingAtOfRegion(): Unit = {
+    for (in <- Seq[CharSequence](
+          "xabcdy",
+          new java.lang.StringBuilder("xabcdy")
+        )) {
+      val m = Pattern.compile("(a|ab)(c|bcd)?").matcher(in).region(1, 5)
+      assertTrue(m.matches())
+      assertEquals(5, m.end())
+      assertEquals("a", m.group(1))
+      assertEquals("bcd", m.group(2))
+
+      val m2 = Pattern.compile("(a|ab)(c)?").matcher(in).region(1, 5)
+      assertTrue(m2.lookingAt())
+      assertEquals(2, m2.end())
+      assertEquals(-1, m2.start(2))
+
+      assertFalse(Pattern.compile("x*").matcher(in).region(1, 5).matches())
+      assertFalse(Pattern.compile("b").matcher(in).region(1, 5).lookingAt())
+    }
+  }
 }

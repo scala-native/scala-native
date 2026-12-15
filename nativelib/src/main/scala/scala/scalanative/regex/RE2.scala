@@ -143,11 +143,12 @@ class RE2 private {
       pos: Int,
       anchor: Int,
       ncap: Int,
-      group: Array[Int]
+      group: Array[Int],
+      matchEnd: Int = Int.MaxValue
   ): Boolean = {
     val m = get()
     m.init(ncap)
-    val ok = m.match_(in, pos, anchor)
+    val ok = m.match_(in, pos, anchor, matchEnd)
     if (ok && group != null) m.submatches(group)
     put(m)
     ok
@@ -195,6 +196,16 @@ class RE2 private {
       group: Array[Int],
       ngroup: Int
   ): Boolean = doExecuteInto(in, start, anchor, 2 * ngroup, group)
+
+  // Like match_(), for a match found on |in| and known to end at |matchEnd|.
+  private[regex] def matchGroups(
+      in: MachineInput,
+      start: Int,
+      matchEnd: Int,
+      anchor: Int,
+      group: Array[Int],
+      ngroup: Int
+  ): Boolean = doExecuteInto(in, start, anchor, 2 * ngroup, group, matchEnd)
 
   // Returns true iff this regexp matches the UTF-8 byte array {@code b}.
   //

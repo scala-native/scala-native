@@ -105,7 +105,16 @@ class Machine(re2: RE2) {
   // RE2 Anchor |anchor|.
   // It reports whether a match was found.
   // If so, matchcap holds the submatch information.
-  def match_(in: MachineInput, pos: Int, anchor: Int): Boolean = {
+  def match_(in: MachineInput, pos: Int, anchor: Int): Boolean =
+    match_(in, pos, anchor, Int.MaxValue)
+
+  // Like match_() above, but stops at |matchEnd|, the known end of the match.
+  private[regex] def match_(
+      in: MachineInput,
+      pos: Int,
+      anchor: Int,
+      matchEnd: Int
+  ): Boolean = {
     if (re2.cond == Utils.EMPTY_ALL) { // impossible
       return false
     }
@@ -118,12 +127,12 @@ class Machine(re2: RE2) {
     matched = false
     if (ncap <= 2) {
       // Only the bounds of the match are recorded, see stepBounds().
-      run(in, pos, anchor)
+      run(in, pos, anchor, matchEnd)
       q0.size = 0
       q1.size = 0
     } else {
       Arrays.fill(matchcap, 0, ncap, -1)
-      run(in, pos, anchor)
+      run(in, pos, anchor, matchEnd)
       clear(q0)
       clear(q1)
     }
@@ -139,7 +148,12 @@ class Machine(re2: RE2) {
   ): Int = if (str != null) str.step(pos) else in.step(pos)
 
   // The main loop of match_().
-  private def run(in: MachineInput, _pos: Int, anchor: Int): Unit = {
+  private def run(
+      in: MachineInput,
+      _pos: Int,
+      anchor: Int,
+      matchEnd: Int
+  ): Unit = {
     val bounds = ncap <= 2
     val str = in match {
       case str: MachineInput.StringInput => str
@@ -242,9 +256,10 @@ class Machine(re2: RE2) {
         return
       }
 
-      if (ncap == 0 && matched) {
+      if (matched && (ncap == 0 || pos >= matchEnd)) {
         // Found a match and not paying attention
         // to where it is, so any match will do.
+        // Or this is the known end of the match.
         return
       }
 
