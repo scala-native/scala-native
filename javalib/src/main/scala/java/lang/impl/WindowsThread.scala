@@ -176,17 +176,22 @@ private[java] class WindowsThread(
           WaitForSingleObject(parkEvent, 0.toUInt)
         ) == WAIT_OBJECT_0)
       ResetEvent(parkEvent)
-    else
-      // Compensate once per park, not per wait.
-      withCarrierCompensation[Unit] {
-        withState[Unit](
+    else {
+      // Compensate once per park, not per wait. Not through
+      // withCarrierCompensation and withState: a park would allocate their
+      // closures.
+      val compensation = beginCarrierCompensation()
+      try {
+        val previousState = beginState(
           if (untimed) State.ParkedWaiting else State.ParkedWaitingTimed
-        ) {
+        )
+        try {
           if (untimed) WaitForSingleObject(parkEvent, Infinite)
           else waitNanos(parkEvent, nanos)
           ResetEvent(parkEvent)
-        }
-      }
+        } finally endState(previousState)
+      } finally endCarrierCompensation(compensation)
+    }
   }
 
   private def waitNanos(event: Handle, nanos: Long): Unit = {

@@ -65,6 +65,41 @@ trait NativeThread {
       withoutCarrierCompensation(body)
     }
 
+  /* The wrappers above and `withState` take their body by name: each call
+   * allocates closures. A park runs the same steps through these halves.
+   */
+
+  /** First half of `withCarrierCompensation`, its result goes to
+   *  `endCarrierCompensation`.
+   */
+  protected final def beginCarrierCompensation(): Int = {
+    val attempted = Blocker.begin()
+    val caller = NativeThread.currentNativeThread
+    var token = if (attempted) CompensationAttempted else 0
+    if (caller != null) {
+      if (caller.carrierCompensationSuppressed) token |= WasSuppressed
+      else caller.carrierCompensationSuppressed = true
+    }
+    token
+  }
+
+  protected final def endCarrierCompensation(token: Int): Unit = {
+    val caller = NativeThread.currentNativeThread
+    if (caller != null && (token & WasSuppressed) == 0)
+      caller.carrierCompensationSuppressed = false
+    Blocker.end((token & CompensationAttempted) != 0)
+  }
+
+  /** First half of `withState`, its result goes to `endState`. */
+  @alwaysinline protected final def beginState(newState: State): State = {
+    val previous = _state
+    if (previous ne State.WaitingOnMonitorEnter) state = newState
+    previous
+  }
+
+  @alwaysinline protected final def endState(previous: State): Unit =
+    state = previous
+
   @volatile private var _state: State = State.New
   def state: State = _state
   protected[runtime] def state_=(newState: State): Unit = _state match {
@@ -187,6 +222,9 @@ private object ThreadStackSize {
 }
 
 object NativeThread {
+
+  private final val CompensationAttempted = 1
+  private final val WasSuppressed = 2
   private def MainThreadId = 0L
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
