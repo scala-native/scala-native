@@ -260,7 +260,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
       scopeId: nir.ScopeId
   ): Unit = {
     sb.newline()
-    sb.str("call void @llvm.dbg.value(metadata ")
+    sb.str("call void @\"llvm.dbg.value\"(metadata ")
     genVal(address.value)
     sb.str(", metadata ")
     description.intern().write(sb)
@@ -282,7 +282,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
       scopeId: nir.ScopeId
   ): Unit = {
     sb.newline()
-    sb.str("call void @llvm.dbg.declare(metadata ")
+    sb.str("call void @\"llvm.dbg.declare\"(metadata ")
     genAddress
     sb.str(", metadata ")
     description.intern().write(sb)
@@ -572,9 +572,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           identifier = ty.mangle,
           size = ArrayHeaderType.size,
           flags = DIFlags(
-            DIFlag.DIFlagNonTrivial,
             DIFlag.DIFlagArtificial,
-            DIFlag.DIFlagTypePassByReference
+            DIFlag.DIFlagTypePassByReference,
+            DIFlag.DIFlagNonTrivial
           )
         ).withDependentElements { structRef =>
           Seq(
@@ -693,7 +693,8 @@ private[codegen] object MetadataCodeGen {
 
     private[MetadataCodeGen] val specializedBuilder: Specialized.Builder[_] =
       new Specialized.Builder[Any]()(this)
-    private[MetadataCodeGen] val fresh: nir.Fresh = nir.Fresh()
+    // Numbered from 0, as LLVM numbers metadata
+    private[MetadataCodeGen] val fresh: nir.Fresh = nir.Fresh(-1L)
     private[MetadataCodeGen] val diTypesCache = mutable.Map.empty[nir.Type, Metadata.Type]
     private[MetadataCodeGen] var typeGeneratatorBacktrace = List.empty[nir.Type]
     private[MetadataCodeGen] val publishedIds = mutable.Set.empty[Metadata.Id]

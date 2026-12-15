@@ -20,7 +20,7 @@ private[codegen] class WindowsCompat(codegen: AbstractCodeGen)
   val typeDescriptor = "%rtti.TypeDescriptor34"
   val ehVar = "%eslot"
 
-  override protected val osPersonalityType: String = "@__CxxFrameHandler3"
+  override protected val osPersonalityType: String = "@\"__CxxFrameHandler3\""
 
   override def genBlockAlloca(
       block: nir.ControlFlow.Block
@@ -33,8 +33,8 @@ private[codegen] class WindowsCompat(codegen: AbstractCodeGen)
   }
 
   override def genPrelude()(implicit sb: ShowBuilder): Unit = {
-    import sb._
-    line(s"declare i32 @llvm.eh.typeid.for($ptrT)")
+    def line(s: String) = { sb.newline(); sb.str(s) }
+    line(s"declare i32 @\"llvm.eh.typeid.for\"($ptrT)")
     line(s"declare i32 $osPersonalityType(...)")
     line(s"$typeDescriptor = type { $ptrT, $ptrT, [35 x i8] }")
     line(s"%$stdExceptionData = type { $ptrT, i8 }")

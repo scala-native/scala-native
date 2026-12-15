@@ -31,7 +31,7 @@ private[codegen] object SymbolTableCodeGen {
   private final val HeaderSize = 16
   private final val EntrySize = 12
   private final val EntryType = "<{ i32, i32, i32 }>"
-  private final val Table = "@__scalanative_symbol_table"
+  private final val Table = "@\"__scalanative_symbol_table\""
 
   def methodName(sig: nir.Sig): String = sig.unmangled match {
     case nir.Sig.Method(id, _, _) => id
@@ -116,22 +116,23 @@ private[codegen] object SymbolTableCodeGen {
 
       implicit val sb: FileShowBuilder = new FileShowBuilder(writer)
       import sb._
-      targetTriple.foreach(target => line(s"""target triple = "$target""""))
-      functions.keys.foreach(symbol => line(s"""declare void @"$symbol"()"""))
+      targetTriple.foreach(target => str(s"""target triple = "$target""""))
+      functions.keys.foreach { symbol =>
+        newline()
+        str(s"""declare void @"$symbol"()""")
+      }
+      newline()
       str(s"$Table = constant $tableType <{ ")
       str(s"i32 $Magic, i32 $Version, i32 ${entries.size}, ")
-      str(s"i32 ${HeaderSize + entries.size * EntrySize}, $entriesType [")
-      rep(entries, sep = ",") {
+      str(s"i32 ${HeaderSize + entries.size * EntrySize}, $entriesType [ ")
+      rep(entries, sep = ", ") {
         case (symbol, owner, method) =>
-          newline()
-          str(
-            s"  $EntryType <{ ${relative(symbol)}, i32 $owner, i32 $method }>"
-          )
+          str(s"$EntryType <{ ${relative(symbol)}, i32 $owner, i32 $method }>")
       }
-      str(s"], [${bytes.length} x i8] ")
+      str(s" ], [${bytes.length} x i8] ")
       // genByteString adds the last NUL itself
       genByteString(bytes.toSeq.init)
-      line(" }>, align 4")
+      str(" }>, align 4")
     }
   }
 }

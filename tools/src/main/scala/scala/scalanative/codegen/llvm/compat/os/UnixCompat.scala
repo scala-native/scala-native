@@ -14,19 +14,20 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
 
   val excRecTy = s"{ $ptrT, i32 }"
 
-  final val scalanativeCatch = "@scalanative_catch"
-  final val scalanativeEnterCleanup = "@scalanative_enter_cleanup"
-  final val scalanativeRethrow = "@scalanative_rethrow"
+  final val scalanativeCatch = "@\"scalanative_catch\""
+  final val scalanativeEnterCleanup = "@\"scalanative_enter_cleanup\""
+  final val scalanativeRethrow = "@\"scalanative_rethrow\""
 
-  final val cppExceptionWrapperTy = "@_ZTIN11scalanative16ExceptionWrapperE"
-  final val cxaBeginCatch = "@__cxa_begin_catch"
-  final val cxaEndCatch = "@__cxa_end_catch"
+  final val cppExceptionWrapperTy =
+    "@\"_ZTIN11scalanative16ExceptionWrapperE\""
+  final val cxaBeginCatch = "@\"__cxa_begin_catch\""
+  final val cxaEndCatch = "@\"__cxa_end_catch\""
 
   val usingCppExceptions = codegen.meta.buildConfig.usingCppExceptions
 
   protected val osPersonalityType: String =
-    if (usingCppExceptions) "@__gxx_personality_v0"
-    else "@scalanative_personality"
+    if (usingCppExceptions) "@\"__gxx_personality_v0\""
+    else "@\"scalanative_personality\""
 
   // ARM EHABI needs `_Unwind_Resume` called from the landing pad's own frame
   private val usingArmEHABI = {
@@ -98,7 +99,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     line(s"$rec = landingpad $excRecTy catch $catchSig")
     line(s"$r0 = extractvalue $excRecTy $rec, 0")
     line(s"$r1 = extractvalue $excRecTy $rec, 1")
-    line(s"$id = call i32 @llvm.eh.typeid.for($catchSig)")
+    line(s"$id = call i32 @\"llvm.eh.typeid.for\"($catchSig)")
     line(s"$cmp = icmp eq i32 $r1, $id")
     line(s"br i1 $cmp, label %$excsucc, label %$excfail")
     unindent()
@@ -109,7 +110,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     line(s"$w2 = getelementptr ptr, ptr $w0, i32 1")
     line(s"$exc = load ptr, ptr $w2")
     line(s"call void $cxaEndCatch()")
-    str("br ")
+    line("br ")
     codegen.genNext(next)
     unindent()
 
@@ -180,10 +181,10 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   }
 
   def genPrelude()(implicit builder: ShowBuilder): Unit = {
-    import builder._
+    def line(s: String) = { builder.newline(); builder.str(s) }
     line(s"declare i32 $osPersonalityType(...)")
     if (usingCppExceptions) {
-      line(s"declare i32 @llvm.eh.typeid.for($ptrT)")
+      line(s"declare i32 @\"llvm.eh.typeid.for\"($ptrT)")
       line(s"declare $ptrT $cxaBeginCatch($ptrT)")
       line(s"declare void $cxaEndCatch()")
       line(

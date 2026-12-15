@@ -205,13 +205,13 @@ private[codegen] abstract class AbstractCodeGen(
       str("target triple = \"")
       str(target)
       str("\"")
-      newline()
     }
     os.genPrelude()
     if (config.sourceLevelDebuggingConfig.generateLocalVariables) {
       newline()
-      line("declare void @llvm.dbg.declare(metadata, metadata, metadata)")
-      line("declare void @llvm.dbg.value(metadata, metadata, metadata)")
+      str("declare void @\"llvm.dbg.declare\"(metadata, metadata, metadata)")
+      newline()
+      str("declare void @\"llvm.dbg.value\"(metadata, metadata, metadata)")
     }
   }
 
@@ -284,7 +284,7 @@ private[codegen] abstract class AbstractCodeGen(
       lookup(ClassReference.BaseName)
       str("alias ")
       genType(ty)
-      str(", getelementptr (i8, ptr @")
+      str(", ptr getelementptr (i8, ptr @")
       genGlobal(ClassReference.BaseName)
       str(s", i64 ${classBaseOffset.get})")
       return
@@ -312,12 +312,12 @@ private[codegen] abstract class AbstractCodeGen(
       import sb._
       newline()
       str(
-        s"@llvm.used = appending global [${usedGlobals.size} x $pointerType] ["
+        s"@\"llvm.used\" = appending global [${usedGlobals.size} x $pointerType] [ "
       )
       rep(usedGlobals, sep = ", ")(name =>
         genVal(nir.Val.Global(name, nir.Type.Ptr))
       )
-      str("""], section "llvm.metadata"""")
+      str(""" ], section "llvm.metadata"""")
     }
 
   private[codegen] def genFunctionDefn(
@@ -340,7 +340,8 @@ private[codegen] abstract class AbstractCodeGen(
 
     val isDecl = insts.isEmpty
 
-    newline()
+    // A blank line before each definition
+    if (!isDecl) newline()
     str(if (isDecl) "declare " else "define ")
     if (targetsWindows && !isDecl && attrs.isExtern) {
       // Generate export modifier only for extern (C-ABI compliant) signatures
@@ -499,7 +500,7 @@ private[codegen] abstract class AbstractCodeGen(
     if (usesGCYieldTrap) {
       import sb._
       val global = mangled(Lower.GCYieldPointTrapName)
-      val globalPtr = s"ptr @$global"
+      val globalPtr = s"ptr @\"$global\""
       touch(Lower.GCYieldPointTrapName)
       newline()
       str(s"$gcYieldTrap = load $gcYieldTrapType, $globalPtr")
@@ -709,7 +710,7 @@ private[codegen] abstract class AbstractCodeGen(
         if (!platform.is32Bit) str(v)
         else if (v.toInt == v) str(v.toInt)
         else unsupported("Emitting size values that exceed the platform bounds")
-      case nir.Val.Char(v)         => str(v.toInt)
+      case nir.Val.Char(v)         => str(v.toShort) // signed, as LLVM writes it
       case nir.Val.Short(v)        => str(v)
       case nir.Val.Int(v)          => str(v)
       case nir.Val.Long(v)         => str(v)
@@ -1038,7 +1039,7 @@ private[codegen] abstract class AbstractCodeGen(
         str("store ")
         if (isAtomic) str("atomic ")
         genVal(value)
-        str(", ptr")
+        str(", ptr ")
         genJustVal(ptr)
         if (isAtomic) memoryOrder.foreach {
           str(" ")
@@ -1055,10 +1056,7 @@ private[codegen] abstract class AbstractCodeGen(
         str("getelementptr ")
         genType(ty)
         str(", ")
-        if (ty.isInstanceOf[nir.Type.AggregateKind]) {
-          genType(ty)
-          str("*")
-        } else str(pointerType)
+        str(pointerType)
         str(" ")
         genJustVal(ptr)
         str(", ")
