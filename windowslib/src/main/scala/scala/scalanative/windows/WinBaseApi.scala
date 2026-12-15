@@ -12,7 +12,7 @@ object WinBaseApi {
   import SecurityBaseApi._
 
   type SecurityInformation = DWord
-  type SecurityAttributes = CStruct3[DWord, CVoidPtr, Bool]
+  type SecurityAttributes = CStruct3[DWord, CVoidPtr, BOOL]
   type CallbackContext = CVoidPtr
   type WaitOrTimerCallback = CFuncPtr2[CallbackContext, Boolean, Unit]
   type LocalHandle = CVoidPtr

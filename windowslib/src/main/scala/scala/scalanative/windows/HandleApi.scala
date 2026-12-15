@@ -19,7 +19,7 @@ object HandleApi {
       targetProcess: Handle,
       target: Ptr[Handle],
       desiredAccess: DWord,
-      inheritHandle: Bool,
+      inheritHandle: BOOL,
       options: DWord
   ): Boolean = extern
 

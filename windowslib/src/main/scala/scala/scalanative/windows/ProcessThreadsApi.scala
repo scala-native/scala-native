@@ -40,7 +40,7 @@ object ProcessThreadsApi {
       commandLine: CWString,
       processAttributres: Ptr[SecurityAttributes],
       threadAttributes: Ptr[SecurityAttributes],
-      inheritHandle: Bool,
+      inheritHandle: BOOL,
       creationFlags: DWord,
       environment: CVoidPtr,
       currentDirectory: CWString,
@@ -87,14 +87,14 @@ object ProcessThreadsApi {
 
   def OpenThread(
       desiredAccess: DWord,
-      inheritHandle: Bool,
+      inheritHandle: BOOL,
       threadId: DWord
   ): Handle = extern
 
   def OpenThreadToken(
       thread: Handle,
       desiredAccess: DWord,
-      openAsSelf: Bool,
+      openAsSelf: BOOL,
       tokenHandle: Ptr[Handle]
   ): Boolean = extern
   def OpenProcessToken(

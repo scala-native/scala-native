@@ -132,7 +132,14 @@ object NirMiMaPlugin extends AutoPlugin {
 
   private val moduleFilters: Map[String, Seq[String]] = Map(
     // Internal contract between the runtime and its C code
-    "nativelib" -> Seq("scala.scalanative.runtime.*")
+    "nativelib" -> Seq("scala.scalanative.runtime.*"),
+    // BOOL arguments were passed as i1 (Boolean), read as garbage int32
+    "windowslib" -> Seq(
+      "scala.scalanative.windows.HandleApi$.DuplicateHandle",
+      "scala.scalanative.windows.ProcessThreadsApi$.CreateProcessW",
+      "scala.scalanative.windows.ProcessThreadsApi$.OpenThreadToken",
+      "scala.scalanative.windows.SynchApi$.CreateEvent*"
+    )
   )
 
   // Accepted as they are, any other problem of these externs is reported

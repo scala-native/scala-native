@@ -15,7 +15,7 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ConsoleApi._
 import scala.scalanative.windows.ConsoleApiExt._
-import scala.scalanative.windows.{Bool, TRUE, crt}
+import scala.scalanative.windows.{BOOL, TRUE, crt}
 
 class Runtime private () {
   import Runtime._
@@ -263,7 +263,7 @@ object Runtime extends Runtime() {
 
   private val signalShutdownStarted = new AtomicBoolean(false)
 
-  private def handleConsoleCtrl(event: UInt): Bool = {
+  private def handleConsoleCtrl(event: UInt): BOOL = {
     // Later events would reach the CRT or default handler and end the process
     if (signalShutdownStarted.get() || getRuntime().shutdownStarted)
       awaitExit()

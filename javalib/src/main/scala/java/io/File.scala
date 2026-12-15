@@ -667,7 +667,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
       access: windows.DWord
   )(implicit zone: Zone): Boolean = {
     // based on this article https://blog.aaronballman.com/2011/08/how-to-check-access-rights/
-    val accessStatus = stackalloc[windows.Bool]()
+    val accessStatus = stackalloc[windows.BOOL]()
 
     def withFileSecurityDescriptor(
         fn: Ptr[SecurityDescriptor] => Unit

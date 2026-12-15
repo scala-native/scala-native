@@ -36,7 +36,7 @@ object SecurityBaseApi {
       privilegeSet: PrivilegeSetPtr,
       privilegeSetLength: Ptr[DWord],
       grantedAccess: Ptr[DWord],
-      accessStatus: Ptr[Bool]
+      accessStatus: Ptr[BOOL]
   ): DWord =
     extern
 
