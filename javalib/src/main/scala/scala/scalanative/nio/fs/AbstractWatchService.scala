@@ -163,8 +163,9 @@ private[scalanative] final class WatchEventImpl[T](
 }
 
 /** Event bookkeeping of a WatchKey, following the JDK: an event repeating the
- *  last one, or modifying an entry with a pending ENTRY_MODIFY, only increments
- *  a count; past `MaxEvents` pending events the list collapses into OVERFLOW.
+ *  last one, or modifying an entry with a pending ENTRY_MODIFY and no later
+ *  event, only increments a count; on overflow, or past `MaxEvents` pending
+ *  events, the list collapses into OVERFLOW.
  */
 private[scalanative] abstract class AbstractWatchKey(
     service: AbstractWatchService,
@@ -205,15 +206,14 @@ private[scalanative] abstract class AbstractWatchKey(
       last.counter += 1
     else if (kind == ENTRY_MODIFY && pendingModify.containsKey(context))
       pendingModify.get(context).counter += 1
-    else if (kind == OVERFLOW)
-      events.add(new WatchEventImpl[Object](OVERFLOW, null))
-    else if (size >= MaxEvents) {
+    else if (kind == OVERFLOW || size >= MaxEvents) {
       events.clear()
       pendingModify.clear()
       events.add(new WatchEventImpl[Object](OVERFLOW, null))
     } else {
       val event = new WatchEventImpl[T](kind, context)
       if (kind == ENTRY_MODIFY) pendingModify.put(context, event)
+      else pendingModify.remove(context)
       events.add(event)
     }
     signal()

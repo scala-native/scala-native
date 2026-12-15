@@ -88,6 +88,24 @@ class WatchServiceTest {
     assertTrue(key.isValid())
   }
 
+  @Test def modifyAfterRecreateIsNotMerged(): Unit = withWatcher { (dir, ws) =>
+    val file = Files.createFile(dir.resolve("x"))
+    val key = dir.register(ws, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)
+    Files.write(file, "a".getBytes())
+    Files.delete(file)
+    Files.createFile(file)
+    Files.write(file, "b".getBytes())
+    Thread.sleep(500) // let all changes land in one batch
+    def done(events: Seq[Event]) = overflowed(events) || {
+      val created =
+        events.lastIndexWhere(e => e.kind == "ENTRY_CREATE" && e.name == "x")
+      created >= 0 &&
+        events.drop(created).exists(e => e.kind == "ENTRY_MODIFY")
+    }
+    val events = collectUntil(ws, key)(done)
+    assertTrue(s"modify after create: $events", done(events))
+  }
+
   @Test def renameIsDeleteAndCreate(): Unit = withWatcher { (dir, ws) =>
     val from = Files.createFile(dir.resolve("from"))
     val key = dir.register(ws, ENTRY_CREATE, ENTRY_DELETE)

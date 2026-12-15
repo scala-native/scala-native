@@ -36,8 +36,14 @@ private[windows] final class WindowsWatchService extends AbstractWatchService {
   private val keysByFile = new ju.HashMap[WindowsFileKey, WindowsWatchKey]()
   private var nextKeyId = 1L
 
-  private val port: Handle =
-    CreateIoCompletionPort(INVALID_HANDLE_VALUE, null, 0.toUSize, 0.toUInt)
+  // Pollers may run user code between drains, so they must not throttle
+  // each other as active completion port threads.
+  private val port: Handle = CreateIoCompletionPort(
+    INVALID_HANDLE_VALUE,
+    null,
+    0.toUSize,
+    Int.MaxValue.toUInt
+  )
   if (port == null) throw WindowsException("CreateIoCompletionPort")
 
   private[windows] def register(
