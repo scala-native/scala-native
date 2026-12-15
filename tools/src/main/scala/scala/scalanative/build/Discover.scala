@@ -26,6 +26,12 @@ object Discover {
   def optimize(): Boolean =
     getenv("SCALANATIVE_OPTIMIZE").forall(BooleanOption.parse)
 
+  /** Whether to write textual LLVM IR instead of bitcode, from the
+   *  SCALANATIVE_EMIT_TEXTUAL_IR env var, false by default.
+   */
+  def emitTextualIR(): Boolean =
+    getenv("SCALANATIVE_EMIT_TEXTUAL_IR").exists(BooleanOption.parse)
+
   /** LTO variant used for release mode from SCALANATIVE_LTO env var or default.
    */
   def LTO(): LTO =

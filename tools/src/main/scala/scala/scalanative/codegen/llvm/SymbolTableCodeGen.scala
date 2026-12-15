@@ -2,7 +2,7 @@ package scala.scalanative
 package codegen
 package llvm
 
-import java.io.{BufferedWriter, ByteArrayOutputStream, OutputStreamWriter}
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 
@@ -25,7 +25,7 @@ import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
 private[codegen] object SymbolTableCodeGen {
   final val Magic = 0x54534e53 // "SNST"
   final val Version = 1
-  final val FileName = "__symbolTable.ll"
+  final val BaseName = "__symbolTable"
 
   private final val HeaderSize = 16
   private final val EntrySize = 12
@@ -47,12 +47,12 @@ private[codegen] object SymbolTableCodeGen {
       outputDir: Path,
       withEntries: Boolean
   )(implicit meta: CodeGenMetadata): Path = {
-    val out = new ByteArrayOutputStream()
-    val writer = new BufferedWriter(new OutputStreamWriter(out, UTF_8))
-    new Impl(env, assembly, withEntries).render(writer)
-    writer.flush()
-    val content = out.toByteArray()
-    val path = outputDir.resolve(FileName)
+    val module = new Impl(env, assembly, withEntries).render()
+    val writer = ir.ModuleWriter(meta.config.emitTextualIR)
+    val encoded = writer.encode(module)
+    val content =
+      java.util.Arrays.copyOfRange(encoded.array, 0, encoded.limit)
+    val path = outputDir.resolve(s"$BaseName.${writer.fileExtension}")
     def unchanged =
       Files.exists(path) && Files.size(path) == content.length &&
         java.util.Arrays.equals(Files.readAllBytes(path), content)
@@ -72,7 +72,7 @@ private[codegen] object SymbolTableCodeGen {
     override def sourceCodeCache: SourceCodeCache =
       throw new UnsupportedOperationException()
 
-    def render(writer: java.io.Writer): Unit = {
+    def render(): ir.Module = {
       val defined = if (withEntries) assembly else Nil
       val functions = SortedMap(defined.collect {
         // Inlined at every direct call, so rarely a frame of its own
@@ -168,7 +168,7 @@ private[codegen] object SymbolTableCodeGen {
         )
       )
       moduleBuilder.place(table)
-      ir.TextWriter.write(moduleBuilder.finish(), writer)
+      moduleBuilder.finish()
     }
   }
 }

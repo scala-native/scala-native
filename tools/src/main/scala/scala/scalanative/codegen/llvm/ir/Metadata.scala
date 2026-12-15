@@ -173,6 +173,7 @@ private[scalanative] object DW {
   final val TAG_typedef = 0x16
   final val TAG_union_type = 0x17
   final val TAG_inheritance = 0x1c
+  final val TAG_base_type = 0x24
 
   def tagName(tag: Int): String = tag match {
     case TAG_array_type     => "DW_TAG_array_type"
