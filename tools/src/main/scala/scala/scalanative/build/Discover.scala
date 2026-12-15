@@ -238,10 +238,10 @@ object Discover {
   }
 
   /** Minimum version of clang */
-  private[scalanative] final val MinimumSupportedClangVersion = 6
+  private[scalanative] final val MinimumSupportedClangVersion = 15
 
   /** Minimum clang version that does not emit a deprecation warning. */
-  private[scalanative] final val WarnOnClangOlderThan = 16
+  private[scalanative] final val WarnOnClangOlderThan = 17
 
   private var lastCheckedClangPath: Option[Path] = None
   private val warnedAboutDeprecatedClangVersion = new AtomicBoolean(false)
@@ -343,23 +343,6 @@ object Discover {
 
   private[scalanative] object features {
     import FeatureSupport._
-
-    def opaquePointers(implicit config: NativeConfig): FeatureSupport =
-      cache("opaque-pointers") { _ =>
-        try {
-          val version = clangInfo.majorVersion
-          // if version == 13 EnabledWithFlag("--force-opaque-pointers"): works on Unix and probably on Homebrew Clang; on Apple Clang missing or exists with different name
-          // if version == 14 EnabledWithFlag("--opaque-pointers"): might require additional flag `--plugin-opt=opaque-pointers` to ld.lld linker on Unix, this opt is missing on ld64.lld in MacOS
-          if (version < 15) Unavailable
-          else Enabled
-        } catch {
-          case ex: Exception =>
-            System.err.println(
-              "Failed to detect version of clang, assuming opaque-pointers are not supported"
-            )
-            Unavailable
-        }
-      }
 
     /** Compact unwind info for functions with a personality other than C++'s or
      *  Objective-C's, which LLVM otherwise gives DWARF unwind info on Apple

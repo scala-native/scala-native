@@ -88,10 +88,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
 
     val exc = "%_" + excname.id
     val rec, r0, r1, id, cmp = "%_" + fresh().id
-    val w0, w1, w2 = "%_" + fresh().id
-    val catchSig =
-      if (useOpaquePointers) s"$ptrT $cppExceptionWrapperTy"
-      else s"i8* bitcast ({ i8*, i8*, i8* }* $cppExceptionWrapperTy to i8*)"
+    val w0, w2 = "%_" + fresh().id
+    val catchSig = s"$ptrT $cppExceptionWrapperTy"
 
     def line(s: String) = { newline(); str(s) }
 
@@ -108,14 +106,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
     line(s"$excsucc:")
     indent()
     line(s"$w0 = call $ptrT $cxaBeginCatch($ptrT $r0)")
-    if (useOpaquePointers) {
-      line(s"$w2 = getelementptr ptr, ptr $w0, i32 1")
-      line(s"$exc = load ptr, ptr $w2")
-    } else {
-      line(s"$w1 = bitcast i8* $w0 to i8**")
-      line(s"$w2 = getelementptr i8*, i8** $w1, i32 1")
-      line(s"$exc = load i8*, i8** $w2")
-    }
+    line(s"$w2 = getelementptr ptr, ptr $w0, i32 1")
+    line(s"$exc = load ptr, ptr $w2")
     line(s"call void $cxaEndCatch()")
     str("br ")
     codegen.genNext(next)

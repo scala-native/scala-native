@@ -12,8 +12,6 @@ private[codegen] abstract class OsCompat(
 
   protected def osPersonalityType: String
 
-  def useOpaquePointers = codegen.meta.platform.useOpaquePointers
-
   def genPrelude()(implicit sb: ShowBuilder): Unit
   def genLandingPad(
       unwind: nir.Next.Unwind
@@ -50,8 +48,6 @@ private[codegen] abstract class OsCompat(
       sb: ShowBuilder
   ): Unit
 
-  final lazy val gxxPersonality =
-    if (useOpaquePointers) s"personality ptr $osPersonalityType"
-    else s"personality i8* bitcast (i32 (...)* $osPersonalityType to i8*)"
+  final lazy val gxxPersonality = s"personality ptr $osPersonalityType"
 
 }
