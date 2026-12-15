@@ -61,18 +61,22 @@ trait NativeThread {
    *  its locks. Called by this thread; not a by-name wrapper, whose closure a
    *  park would allocate.
    */
-  @alwaysinline protected final def beginCarrierCompensation(): Int =
-    if (carrierCompensationSuppressed) -1
+  @alwaysinline
+  protected final def beginCarrierCompensation(): CarrierCompensation =
+    if (carrierCompensationSuppressed) CarrierCompensation.Nested
     else {
-      val attempted = Blocker.begin()
+      val started = Blocker.begin()
       carrierCompensationSuppressed = true
-      if (attempted) 1 else 0
+      if (started) CarrierCompensation.Started
+      else CarrierCompensation.NotStarted
     }
 
-  @alwaysinline protected final def endCarrierCompensation(token: Int): Unit =
-    if (token >= 0) {
+  @alwaysinline protected final def endCarrierCompensation(
+      compensation: CarrierCompensation
+  ): Unit =
+    if (compensation != CarrierCompensation.Nested) {
       carrierCompensationSuppressed = false
-      Blocker.end(token > 0)
+      Blocker.end(compensation == CarrierCompensation.Started)
     }
 
   @volatile private var _state: State = State.New
@@ -206,6 +210,22 @@ private object ThreadStackSize {
 }
 
 object NativeThread {
+
+  /** What `beginCarrierCompensation` did, undone by `endCarrierCompensation`.
+   */
+  type CarrierCompensation = Int
+  object CarrierCompensation {
+
+    /** Inside a region that suppressed compensation, which also ends it. */
+    final val Nested = -1
+
+    /** Suppressed from here on; no carrier was compensated. */
+    final val NotStarted = 0
+
+    /** Suppressed from here on, after compensating the carrier. */
+    final val Started = 1
+  }
+
   private def MainThreadId = 0L
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
