@@ -48,7 +48,7 @@ private[windows] final class WindowsWatchService extends AbstractWatchService {
     val pathName = dir.toString
     val handle = Zone.acquire { implicit z =>
       CreateFileW(
-        toCWideStringUTF16LE(pathName),
+        toCWideStringUTF16LE(dir.toAbsolutePath().toString),
         desiredAccess = FILE_LIST_DIRECTORY,
         shareMode = FILE_SHARE_ALL,
         securityAttributes = null,
@@ -117,6 +117,7 @@ private[windows] final class WindowsWatchService extends AbstractWatchService {
     val keyId = stackalloc[CSize]()
     val overlapped = stackalloc[Ptr[OVERLAPPED]]()
     var timeoutMillis = TimeUnit.NANOSECONDS.toMillis(timeoutNanos + 999999L)
+    var budget = MaxPacketsPerCall
     var running = isOpen()
     while (running) {
       val ok = GetQueuedCompletionStatus(
@@ -132,7 +133,8 @@ private[windows] final class WindowsWatchService extends AbstractWatchService {
           val key = keysById.get((!keyId).toLong)
           if (key != null) onCompletion(key, ok, !bytes, err)
         }
-      running = (ok || !overlapped != null) && isOpen()
+      budget -= 1
+      running = (ok || !overlapped != null) && budget > 0 && isOpen()
       timeoutMillis = 0L
     }
   }
@@ -170,6 +172,7 @@ private[windows] final class WindowsWatchService extends AbstractWatchService {
 
 private object WindowsWatchService {
   final val BufferSize = 64 * 1024
+  final val MaxPacketsPerCall = 64
 
   final val NotifyFilter =
     FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
@@ -188,12 +191,25 @@ private[windows] final class WindowsWatchKey(
 ) extends AbstractWatchKey(service, dir, initialKinds) {
   import WindowsWatchService._
 
-  private var buffer: Ptr[Byte] =
+  private var released = false
+  private val buffer: Ptr[Byte] =
     stdlib.malloc(BufferSize.toUSize).asInstanceOf[Ptr[Byte]]
-  private var overlapped: Ptr[OVERLAPPED] =
+  private val overlapped: Ptr[OVERLAPPED] =
     stdlib.malloc(sizeof[OVERLAPPED]).asInstanceOf[Ptr[OVERLAPPED]]
   // Signalled when the pending read completes, so release() can wait for it.
   private val completed = CreateEventW(null, true, false, null)
+
+  locally {
+    val failure: Throwable =
+      if (completed == null) WindowsException("CreateEventW")
+      else if (buffer == null || overlapped == null)
+        new OutOfMemoryError("WatchKey buffers")
+      else null
+    if (failure != null) {
+      release()
+      throw failure
+    }
+  }
 
   override protected def implCancel(): Unit = service.cancel(this)
 
@@ -241,17 +257,16 @@ private[windows] final class WindowsWatchKey(
    *  kernel no longer uses the buffers, then frees them. Called with the
    *  service's stateLock held.
    */
-  private[windows] def release(): Unit = if (buffer != null) {
+  private[windows] def release(): Unit = if (!released) {
+    released = true
     invalidate()
-    if (CancelIoEx(handle, overlapped)) {
+    if (overlapped != null && CancelIoEx(handle, overlapped)) {
       val bytes = stackalloc[DWord]()
       GetOverlappedResult(handle, overlapped, bytes, true)
     }
     CloseHandle(handle)
-    CloseHandle(completed)
+    if (completed != null) CloseHandle(completed)
     stdlib.free(buffer)
     stdlib.free(overlapped)
-    buffer = null
-    overlapped = null
   }
 }

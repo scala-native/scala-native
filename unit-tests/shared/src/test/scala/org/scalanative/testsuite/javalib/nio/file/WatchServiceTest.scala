@@ -219,6 +219,28 @@ class WatchServiceTest {
     )
   }
 
+  @Test def pollIgnoresInterrupt(): Unit = withWatcher { (dir, ws) =>
+    dir.register(ws, ENTRY_CREATE)
+    Thread.currentThread().interrupt()
+    try assertNull(ws.poll())
+    finally assertTrue(Thread.interrupted())
+  }
+
+  @Test def registerRelativePath(): Unit = withWatcher { (dir, ws) =>
+    val cwd = Paths.get("")
+    val other = dir.getFileSystem().newWatchService()
+    try assertEquals(cwd, cwd.register(other, ENTRY_CREATE).watchable())
+    finally other.close()
+
+    val absCwd = cwd.toAbsolutePath()
+    assumeTrue(absCwd.getRoot() == dir.getRoot())
+    val relative = absCwd.relativize(dir)
+    val key = relative.register(ws, ENTRY_CREATE)
+    assertEquals(relative, key.watchable())
+    Files.createFile(dir.resolve("rel"))
+    expectEvent(ws, key, "ENTRY_CREATE", "rel")
+  }
+
   @Test def closeWakesBlockedTake(): Unit = {
     assumeTrue(Platform.isMultithreadingEnabled)
     withWatcher { (dir, ws) =>

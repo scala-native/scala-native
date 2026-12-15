@@ -91,7 +91,18 @@ private[scalanative] abstract class AbstractWatchService extends WatchService {
     if (nativeRefs.get() > 1) wakeupAll()
   }
 
-  override def poll(): WatchKey = await(0L)
+  private def pollSignalled(): AbstractWatchKey =
+    signalled.synchronized(signalled.poll())
+
+  override def poll(): WatchKey = {
+    checkOpen()
+    val key = pollSignalled()
+    if (key != null) key
+    else {
+      collectPending()
+      pollSignalled()
+    }
+  }
 
   override def poll(timeout: Long, unit: TimeUnit): WatchKey =
     await(math.max(0L, unit.toNanos(timeout)))
@@ -104,7 +115,7 @@ private[scalanative] abstract class AbstractWatchService extends WatchService {
     var first = true
     while (true) {
       checkOpen()
-      val key = signalled.synchronized(signalled.poll())
+      val key = pollSignalled()
       if (key != null) return key
       val remaining =
         if (timeoutNanos < 0) MaxWaitSliceNanos
