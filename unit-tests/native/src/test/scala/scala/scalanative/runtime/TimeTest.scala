@@ -1,8 +1,10 @@
 package scala.scalanative.runtime
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit.Test
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.unsafe._
 
 @extern object TimeTestFFI {
@@ -20,6 +22,21 @@ class TimeTest {
     // println(s"Time zone offset: ${offset}s")
     assertTrue("time_zone_offset >= -43200", offset >= -43200)
     assertTrue("time_zone_offset <= 50400", offset <= 50400)
+    assertEquals("time_zone_offset in quarter hours", 0, offset % 900)
+  }
+
+  @Test def testTimeZoneOffsetMatchesDateOnWindows(): Unit = {
+    assumeTrue("Date prints the offset only on Windows", isWindows)
+    val offset = TimeTestFFI.scalanative_time_zone_offset()
+    val zone = new java.util.Date().toString.split(" ")(4)
+    val expected =
+      if (offset == 0) "UTC"
+      else {
+        val abs = Math.abs(offset) / 60
+        val sign = if (offset < 0) "-" else "+"
+        f"GMT$sign${abs / 60}%02d:${abs % 60}%02d"
+      }
+    assertEquals(expected, zone)
   }
 
   private def checkTicksToNanos(count: Long, freq: Long): Unit = {

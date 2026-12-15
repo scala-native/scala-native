@@ -3,7 +3,6 @@ package org.scalanative.testsuite.javalib.util
 import java.util._
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform._
@@ -64,12 +63,6 @@ class DateTest {
   }
 
   @Test def testToString(): Unit = {
-    // Due to problems with timezone abbreviation on Windows
-    assumeFalse(
-      "SN Windows implementation does not contain timezone",
-      executingInScalaNative && isWindows
-    )
-
     /*
      * The JDK Date.toString() description defines the format for most of
      * the fields returned by toString(). One can expect "Mon" instead of, say
@@ -106,6 +99,43 @@ class DateTest {
       s"""Result "${result}" does not match regex "${expected}"""",
       result.matches(expected)
     )
+  }
+
+  @Test def toStringZoneMatchesLocalTime(): Unit = {
+    val GmtOffset = "GMT([+-])(\\d\\d):(\\d\\d)".r
+    // 12:00 UTC on 2023-01-15 and 2023-07-15, to cover standard and DST time
+    for ((utcSeconds, month) <- Seq(
+          1673784000L -> "Jan",
+          1689422400L -> "Jul"
+        )) {
+      val str = new Date(utcSeconds * 1000L).toString
+      val parts = str.split(" ")
+      assertEquals(str, 6, parts.length)
+      assertEquals(str, month, parts(1))
+      assertEquals(str, "2023", parts(5))
+
+      val offsetMinutes = parts(4) match {
+        case "UTC" | "GMT"           => Some(0)
+        case GmtOffset(sign, hh, mm) =>
+          val abs = hh.toInt * 60 + mm.toInt
+          Some(if (sign == "-") -abs else abs)
+        case _ => None
+      }
+      if (executingInScalaNative && isWindows)
+        assertTrue(s"Unexpected zone in $str", offsetMinutes.isDefined)
+
+      offsetMinutes.foreach { offset =>
+        val localMinutes = 12 * 60 + offset
+        val Array(h, m, sec) = parts(3).split(":").map(_.toInt)
+        assertEquals(str, Math.floorMod(localMinutes, 24 * 60), h * 60 + m)
+        assertEquals(str, 0, sec)
+        assertEquals(
+          str,
+          15 + Math.floorDiv(localMinutes, 24 * 60),
+          parts(2).toInt
+        )
+      }
+    }
   }
 
   @Test def subclassOverridingGetTime(): Unit = {
