@@ -65,8 +65,7 @@ object FileOutputStream {
       if (isWindows) {
         def fail() = throw new FileNotFoundException(file.toString())
         val handle = CreateFileW(
-          try toWindowsPath(file.getPath())
-          catch { case _: IOException => fail() },
+          toWindowsPath(file.getPath()),
           desiredAccess = if (append) FILE_APPEND_DATA else FILE_GENERIC_WRITE,
           shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
           securityAttributes = null,

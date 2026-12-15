@@ -626,13 +626,11 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def renameTo(dest: File): Boolean =
     Zone.acquire { implicit z =>
       if (isWindows)
-        try
-          MoveFileExW(
-            toWindowsPath(properPath),
-            toWindowsPath(dest.properPath),
-            MOVEFILE_COPY_ALLOWED
-          )
-        catch { case _: IOException => false }
+        MoveFileExW(
+          toWindowsPath(properPath),
+          toWindowsPath(dest.properPath),
+          MOVEFILE_COPY_ALLOWED
+        )
       else rename(toCString(properPath), toCString(dest.properPath)) == 0
     }
 

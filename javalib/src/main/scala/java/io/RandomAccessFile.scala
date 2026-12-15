@@ -276,8 +276,7 @@ private object RandomAccessFile {
 
       def fail() = throw new FileNotFoundException(file.getName())
       val handle = FileApi.CreateFileW(
-        try toWindowsPath(file.getPath())
-        catch { case _: IOException => fail() },
+        toWindowsPath(file.getPath()),
         desiredAccess = access,
         shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
         securityAttributes = null,

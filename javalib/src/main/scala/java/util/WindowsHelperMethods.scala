@@ -29,11 +29,13 @@ object WindowsHelperMethods {
         absolute.startsWith("\\\\.\\"))
       toCWideStringUTF16LE(path)
     else {
-      val normalized = fullPathName(absolute)
       val extended =
-        if (normalized.startsWith("\\\\"))
-          "\\\\?\\UNC\\" + normalized.substring(2)
-        else "\\\\?\\" + normalized
+        try {
+          val normalized = fullPathName(absolute)
+          if (normalized.startsWith("\\\\"))
+            "\\\\?\\UNC\\" + normalized.substring(2)
+          else "\\\\?\\" + normalized
+        } catch { case _: java.io.IOException => path } // let the API fail
       toCWideStringUTF16LE(extended)
     }
   }
