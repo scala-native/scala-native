@@ -74,8 +74,7 @@ class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
 
   override def isReadOnly(): Boolean = false
 
-  override def newWatchService(): WatchService =
-    throw new UnsupportedOperationException()
+  override def newWatchService(): WatchService = new WindowsWatchService()
 
   override def supportedFileAttributeViews(): Set[String] = {
     val set = new java.util.HashSet[String]()
