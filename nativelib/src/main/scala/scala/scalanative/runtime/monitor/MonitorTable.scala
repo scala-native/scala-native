@@ -43,9 +43,10 @@ private[monitor] object MonitorTable {
       table: scala.Array[ObjectMonitor],
       hash: Int
   ): RawPtr = {
-    // Fibonacci hashing, the upper bits select the bucket
-    val shift = java.lang.Integer.numberOfLeadingZeros(table.length) + 1
-    table.asInstanceOf[ObjectArray].atRawUnsafe((hash * 0x9e3779b9) >>> shift)
+    // Loads no module, not even java.lang.Integer: the lock may be held
+    val mixed = hash * 0x9e3779b9
+    val index = (mixed ^ (mixed >>> 15)) & (table.length - 1)
+    table.asInstanceOf[ObjectArray].atRawUnsafe(index)
   }
 
   @alwaysinline private def head(bucket: RawPtr): ObjectMonitor =
