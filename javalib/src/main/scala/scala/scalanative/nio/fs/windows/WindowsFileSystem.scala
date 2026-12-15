@@ -1,5 +1,6 @@
 package scala.scalanative.nio.fs.windows
 
+import java.io.IOException
 import java.lang.{Iterable, StringBuilder}
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.UserPrincipalLookupService
@@ -11,7 +12,6 @@ import java.{lang => jl}
 
 import scala.annotation.tailrec
 
-import scalanative.annotation.stub
 import scalanative.unsafe._
 import scalanative.unsigned._
 import scalanative.windows.FileApi._
@@ -22,8 +22,14 @@ class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
   override def provider(): WindowsFileSystemProvider = fsProvider
   override def close(): Unit = throw new UnsupportedOperationException()
 
-  @stub
-  override def getFileStores(): Iterable[FileStore] = ???
+  override def getFileStores(): Iterable[FileStore] = {
+    val stores = new LinkedList[FileStore]()
+    getRootDirectories().forEach { root =>
+      try stores.add(WindowsFileStore(root.toString(), fsProvider))
+      catch { case _: IOException => () }
+    }
+    stores
+  }
 
   override def getPath(first: String, more: Array[String]): Path = {
     if (more.length == 0) WindowsPathParser(first)(this)

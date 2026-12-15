@@ -1,8 +1,8 @@
 package scala.scalanative.nio.fs.windows
 
 import java.net.URI
-import java.nio.file.FileSystem
 import java.nio.file.attribute._
+import java.nio.file.{FileStore, FileSystem, Path}
 
 import scala.collection.immutable.{Map => SMap}
 
@@ -24,6 +24,9 @@ class WindowsFileSystemProvider extends GenericFileSystemProvider {
       classOf[FileOwnerAttributeView] -> Acl
     )
   }
+
+  override def getFileStore(path: Path): FileStore =
+    WindowsFileStore.ofPath(path, this)
 
   override protected def pathOf(uri: URI): String = {
     def reject(what: String) =

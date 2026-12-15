@@ -19,6 +19,9 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   protected def fs: FileSystem
   protected def knownFileAttributeViews: AttributeViewMapping
 
+  private[fs] def supportsFileAttributeView(tpe: AttributeViewClass): Boolean =
+    knownFileAttributeViews.contains(tpe)
+
   override def getScheme(): String = "file"
 
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem =

@@ -114,6 +114,12 @@ object FileApi {
   def FindClose(searchHandle: Handle): Boolean = extern
   @blocking
   def FlushFileBuffers(handle: Handle): Boolean = extern
+  def GetDiskFreeSpaceExW(
+      directoryName: CWString,
+      freeBytesAvailableToCaller: Ptr[ULargeInteger],
+      totalNumberOfBytes: Ptr[ULargeInteger],
+      totalNumberOfFreeBytes: Ptr[ULargeInteger]
+  ): Boolean = extern
   def GetFileAttributesA(filename: CString): DWord = extern
   def GetFileAttributesW(filename: CWString): DWord = extern
 
@@ -172,6 +178,17 @@ object FileApi {
 
   def GetTempPathA(bufferLength: DWord, buffer: CString): DWord = extern
   def GetTempPathW(bufferLength: DWord, buffer: CWString): DWord = extern
+
+  def GetVolumeInformationW(
+      rootPathName: CWString,
+      volumeNameBuffer: CWString,
+      volumeNameSize: DWord,
+      volumeSerialNumber: Ptr[DWord],
+      maximumComponentLength: Ptr[DWord],
+      fileSystemFlags: Ptr[DWord],
+      fileSystemNameBuffer: CWString,
+      fileSystemNameSize: DWord
+  ): Boolean = extern
 
   def GetVolumePathNameW(
       filename: CWString,
@@ -335,6 +352,9 @@ object FileApiExt {
   final val VOLUME_NAME_GUID = 0x01.toUInt
   final val VOLUME_NAME_NT = 0x02.toUInt
   final val VOLUME_NAME_NONE = 0x04.toUInt
+
+  // File system flags
+  final val FILE_READ_ONLY_VOLUME = 0x00080000.toUInt
 
   final val FILE_LIST_DIRECTORY = 0x0001.toUInt
 

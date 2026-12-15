@@ -1,0 +1,131 @@
+package org.scalanative.testsuite.javalib.nio.file
+
+import java.io.File
+import java.nio.file._
+import java.nio.file.attribute._
+
+import org.junit.Assert._
+import org.junit.Assume._
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
+
+class FileStoreTest {
+
+  private def withTempFile(body: Path => Unit): Unit = {
+    val file = Files.createTempFile("filestore", ".tmp")
+    try body(file)
+    finally Files.deleteIfExists(file)
+  }
+
+  private def missingPath(): Path =
+    Paths
+      .get(System.getProperty("java.io.tmpdir"))
+      .resolve("filestore-missing-" + System.nanoTime())
+      .resolve("child")
+
+  private def assertSpaceRelations(
+      total: Long,
+      free: Long,
+      usable: Long
+  ): Unit = {
+    assertTrue(s"total $total > 0", total > 0)
+    assertTrue(s"total $total >= free $free", total >= free)
+    assertTrue(s"free $free >= usable $usable", free >= usable)
+    assertTrue(s"usable $usable >= 0", usable >= 0)
+  }
+
+  @Test def fileStoreOfExistingFile(): Unit = withTempFile { file =>
+    val store = Files.getFileStore(file)
+    assertNotNull(store.name())
+    assertNotNull(store.`type`())
+    assertFalse(store.isReadOnly())
+    assertSpaceRelations(
+      store.getTotalSpace(),
+      store.getUnallocatedSpace(),
+      store.getUsableSpace()
+    )
+    assertEquals(store, Files.getFileStore(file.getParent()))
+    assertEquals(
+      store.getTotalSpace(),
+      store.getAttribute("totalSpace").asInstanceOf[java.lang.Long].longValue()
+    )
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      store.getAttribute("unknownAttribute")
+    )
+  }
+
+  @Test def fileStoreOfMissingPath(): Unit = {
+    assertThrows(
+      classOf[NoSuchFileException],
+      Files.getFileStore(missingPath())
+    )
+  }
+
+  @Test def supportedViewsMatchFileSystem(): Unit = withTempFile { file =>
+    val store = Files.getFileStore(file)
+    assertTrue(store.supportsFileAttributeView(classOf[BasicFileAttributeView]))
+    assertTrue(store.supportsFileAttributeView("basic"))
+    assertTrue(store.supportsFileAttributeView("owner"))
+    assertFalse(store.supportsFileAttributeView("unknown"))
+    assertEquals(Platform.isWindows, store.supportsFileAttributeView("dos"))
+    assertEquals(Platform.isWindows, store.supportsFileAttributeView("acl"))
+    assertEquals(
+      Platform.isWindows,
+      store.supportsFileAttributeView(classOf[DosFileAttributeView])
+    )
+    assertEquals(!Platform.isWindows, store.supportsFileAttributeView("posix"))
+    assertEquals(
+      !Platform.isWindows,
+      store.supportsFileAttributeView(classOf[PosixFileAttributeView])
+    )
+    assertNull(
+      store.getFileStoreAttributeView(classOf[FileStoreAttributeView])
+    )
+  }
+
+  @Test def fileStoresContainStoreOfTempFile(): Unit = {
+    assumeTrue(
+      "mount table is only read on Linux",
+      Platform.executingInJVM || Platform.isWindows || Platform.isLinux
+    )
+    withTempFile { file =>
+      val store = Files.getFileStore(file)
+      val stores = FileSystems.getDefault().getFileStores()
+      var found = false
+      stores.forEach { s =>
+        assertNotNull(s.name())
+        assertNotNull(s.`type`())
+        if (s == store) found = true
+      }
+      assertTrue(s"$store in getFileStores", found)
+    }
+  }
+
+  @Test def fileSpaceOfExistingFile(): Unit = withTempFile { path =>
+    val file = path.toFile()
+    assertSpaceRelations(
+      file.getTotalSpace(),
+      file.getFreeSpace(),
+      file.getUsableSpace()
+    )
+    assertEquals(
+      file.getTotalSpace(),
+      file.getParentFile().getTotalSpace()
+    )
+    assertEquals(
+      Files.getFileStore(path).getTotalSpace(),
+      file.getTotalSpace()
+    )
+  }
+
+  @Test def fileSpaceOfMissingFile(): Unit = {
+    for (file <- Seq(missingPath().toFile(), new File(""))) {
+      assertEquals(0L, file.getTotalSpace())
+      assertEquals(0L, file.getFreeSpace())
+      assertEquals(0L, file.getUsableSpace())
+    }
+  }
+}
