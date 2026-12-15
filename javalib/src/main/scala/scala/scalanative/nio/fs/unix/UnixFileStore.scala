@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import java.{lang => jl}
 
+import scala.collection.mutable
+
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.nio.fs.GenericFileStore
@@ -12,25 +14,29 @@ import scala.scalanative.posix.sys.statOps.statOps
 import scala.scalanative.posix.sys.{stat, statvfs}
 import scala.scalanative.unsafe._
 
+import UnixFileStore._
+
 private[unix] final class UnixFileStore private (
     private val mountPoint: String,
-    private val device: String,
-    fileSystemType: String,
+    knownEntry: Option[MountEntry],
     provider: UnixFileSystemProvider
 ) extends GenericFileStore(provider) {
 
-  override def name(): String = device
-  override def `type`(): String = fileSystemType
+  private lazy val entry: Option[MountEntry] =
+    knownEntry.orElse(visibleMountEntries().find(_.dir == mountPoint))
+
+  override def name(): String = entry.fold(mountPoint)(_.device)
+  override def `type`(): String = entry.fold("unknown")(_.tpe)
 
   override def isReadOnly(): Boolean = withStatvfs { buf =>
     (buf._10 & statvfs.ST_RDONLY) == statvfs.ST_RDONLY
   }
-  override def getTotalSpace(): Long =
-    withStatvfs(buf => buf._3.toLong * buf._2.toLong)
-  override def getUsableSpace(): Long =
-    withStatvfs(buf => buf._5.toLong * buf._2.toLong)
-  override def getUnallocatedSpace(): Long =
-    withStatvfs(buf => buf._4.toLong * buf._2.toLong)
+  override def getTotalSpace(): Long = bytes(_._3)
+  override def getUsableSpace(): Long = bytes(_._5)
+  override def getUnallocatedSpace(): Long = bytes(_._4)
+
+  private def bytes(blocks: Ptr[statvfs.statvfs] => statvfs.fsblkcnt_t): Long =
+    withStatvfs(buf => blocks(buf).toLong * buf._2.toLong)
 
   private def withStatvfs[T](fn: Ptr[statvfs.statvfs] => T): T =
     Zone.acquire { implicit z =>
@@ -41,39 +47,29 @@ private[unix] final class UnixFileStore private (
     }
 
   override def equals(other: Any): Boolean = other match {
-    case that: UnixFileStore =>
-      mountPoint == that.mountPoint && device == that.device
-    case _ => false
+    case that: UnixFileStore => mountPoint == that.mountPoint
+    case _                   => false
   }
   override def hashCode(): Int = mountPoint.hashCode()
-  override def toString(): String = s"$mountPoint ($device)"
+  override def toString(): String = s"$mountPoint (${name()})"
 }
 
 private[unix] object UnixFileStore {
-  private case class MountEntry(device: String, dir: String, tpe: String)
+  private[unix] case class MountEntry(device: String, dir: String, tpe: String)
 
-  def ofPath(path: Path, provider: UnixFileSystemProvider): UnixFileStore = {
-    val mountPoint = findMountPoint(path.toRealPath(Array.empty))
-    mountEntries().reverse.find(_.dir == mountPoint) match {
-      case Some(entry) => forEntry(entry, provider)
-      case None        =>
-        new UnixFileStore(mountPoint, mountPoint, "unknown", provider)
-    }
-  }
+  def ofPath(path: Path, provider: UnixFileSystemProvider): UnixFileStore =
+    new UnixFileStore(
+      findMountPoint(path.toRealPath(Array.empty)),
+      None,
+      provider
+    )
 
   def all(provider: UnixFileSystemProvider): Seq[UnixFileStore] =
-    mountEntries() match {
+    visibleMountEntries() match {
       case Nil     => Seq(ofPath(Paths.get("/", Array.empty), provider))
       case entries =>
-        val visible = entries.foldRight(List.empty[MountEntry]) {
-          (entry, acc) =>
-            if (acc.exists(_.dir == entry.dir)) acc else entry :: acc
-        }
-        visible.map(forEntry(_, provider))
+        entries.map(e => new UnixFileStore(e.dir, Some(e), provider))
     }
-
-  private def forEntry(entry: MountEntry, provider: UnixFileSystemProvider) =
-    new UnixFileStore(entry.dir, entry.device, entry.tpe, provider)
 
   private def findMountPoint(realPath: Path): String = {
     val dev = deviceOf(realPath)
@@ -91,6 +87,12 @@ private[unix] object UnixFileStore {
     if (stat.stat(toCString(path.toString()), buf) != 0)
       throw UnixException(path.toString(), errno)
     buf.st_dev
+  }
+
+  // A later mount on the same directory hides the earlier ones.
+  private def visibleMountEntries(): List[MountEntry] = {
+    val seen = mutable.HashSet.empty[String]
+    mountEntries().reverse.filter(e => seen.add(e.dir)).reverse
   }
 
   private def mountEntries(): List[MountEntry] =
@@ -129,9 +131,8 @@ private[unix] object UnixFileStore {
       sb.toString()
     }
 
-  private def isOctal(s: String, from: Int): Boolean =
-    from + 3 <= s.length &&
-      (from until from + 3).forall(i =>
-        s.charAt(i) >= '0' && s.charAt(i) <= '7'
-      )
+  private def isOctal(s: String, from: Int): Boolean = {
+    def octal(i: Int) = s.charAt(i) >= '0' && s.charAt(i) <= '7'
+    from + 3 <= s.length && octal(from) && octal(from + 1) && octal(from + 2)
+  }
 }

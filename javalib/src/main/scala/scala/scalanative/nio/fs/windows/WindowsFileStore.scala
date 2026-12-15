@@ -1,7 +1,7 @@
 package scala.scalanative.nio.fs.windows
 
 import java.nio.charset.StandardCharsets.UTF_16LE
-import java.nio.file.{Files, NoSuchFileException, Path, WindowsException}
+import java.nio.file.{Path, WindowsException}
 import java.util.WindowsHelperMethods._
 
 import scala.scalanative.nio.fs.GenericFileStore
@@ -11,18 +11,17 @@ import scala.scalanative.windows.FileApi._
 import scala.scalanative.windows.FileApiExt._
 import scala.scalanative.windows._
 
-private[windows] final class WindowsFileStore private (
+private[windows] final class WindowsFileStore(
     private val root: String,
-    label: String,
-    fileSystemName: String,
-    flags: DWord,
     provider: WindowsFileSystemProvider
 ) extends GenericFileStore(provider) {
 
-  override def name(): String = label
-  override def `type`(): String = fileSystemName
+  private lazy val volume = volumeInformation()
+
+  override def name(): String = volume._1
+  override def `type`(): String = volume._2
   override def isReadOnly(): Boolean =
-    (flags & FILE_READ_ONLY_VOLUME) != 0.toUInt
+    (volume._3 & FILE_READ_ONLY_VOLUME) != 0.toUInt
 
   override def getTotalSpace(): Long =
     diskFreeSpace((r, out) => GetDiskFreeSpaceExW(r, null, out, null))
@@ -40,55 +39,49 @@ private[windows] final class WindowsFileStore private (
     (!out).toLong
   }
 
+  private def volumeInformation(): (String, String, DWord) =
+    Zone.acquire { implicit z =>
+      val size = MAX_PATH + 1.toUInt
+      val label = alloc[WChar](size)
+      val fileSystemName = alloc[WChar](size)
+      val flags = alloc[DWord]()
+      if (!GetVolumeInformationW(
+            toCWideStringUTF16LE(root),
+            label,
+            size,
+            null,
+            null,
+            flags,
+            fileSystemName,
+            size
+          ))
+        throw WindowsException.onPath(root)
+      (
+        fromCWideString(label, UTF_16LE),
+        fromCWideString(fileSystemName, UTF_16LE),
+        !flags
+      )
+    }
+
   override def equals(other: Any): Boolean = other match {
     case that: WindowsFileStore => root.equalsIgnoreCase(that.root)
     case _                      => false
   }
   override def hashCode(): Int = root.toLowerCase().hashCode()
-  override def toString(): String = s"$label (${root.stripSuffix("\\")})"
+  override def toString(): String = s"${name()} (${root.stripSuffix("\\")})"
 }
 
 private[windows] object WindowsFileStore {
-  private final val NameBufferSize = MAX_PATH + 1.toUInt
-
-  def apply(
-      root: String,
-      provider: WindowsFileSystemProvider
-  ): WindowsFileStore = Zone.acquire { implicit z =>
-    val label = alloc[WChar](NameBufferSize)
-    val fileSystemName = alloc[WChar](NameBufferSize)
-    val flags = alloc[DWord]()
-    if (!GetVolumeInformationW(
-          toCWideStringUTF16LE(root),
-          label,
-          NameBufferSize,
-          null,
-          null,
-          flags,
-          fileSystemName,
-          NameBufferSize
-        ))
-      throw WindowsException.onPath(root)
-    new WindowsFileStore(
-      root,
-      fromCWideString(label, UTF_16LE),
-      fromCWideString(fileSystemName, UTF_16LE),
-      !flags,
-      provider
-    )
-  }
-
   def ofPath(
       path: Path,
       provider: WindowsFileSystemProvider
   ): WindowsFileStore = Zone.acquire { implicit z =>
-    if (!Files.exists(path, Array.empty))
-      throw new NoSuchFileException(path.toString())
-    val absolute = path.toAbsolutePath().toString()
-    val bufferSize = (absolute.length + 16).toUInt
+    val realPath = path.toRealPath(Array.empty).toString()
+    val bufferSize = (realPath.length + 16).toUInt
     val volume = alloc[WChar](bufferSize)
-    if (!GetVolumePathNameW(toWindowsPath(absolute), volume, bufferSize))
-      throw WindowsException.onPath(absolute)
-    apply(fromWindowsPath(fromCWideString(volume, UTF_16LE)), provider)
+    if (!GetVolumePathNameW(toWindowsPath(realPath), volume, bufferSize))
+      throw WindowsException.onPath(realPath)
+    val root = fromWindowsPath(fromCWideString(volume, UTF_16LE))
+    new WindowsFileStore(root, provider)
   }
 }

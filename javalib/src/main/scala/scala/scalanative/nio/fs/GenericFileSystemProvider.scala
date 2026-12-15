@@ -22,6 +22,19 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   private[fs] def supportsFileAttributeView(tpe: AttributeViewClass): Boolean =
     knownFileAttributeViews.contains(tpe)
 
+  private[fs] def supportsFileAttributeView(name: String): Boolean =
+    GenericFileSystemProvider.viewsByName
+      .get(name)
+      .exists(supportsFileAttributeView(_))
+
+  private[fs] def supportedFileAttributeViews(): Set[String] = {
+    val names = new java.util.HashSet[String]()
+    GenericFileSystemProvider.viewsByName.foreach {
+      case (name, tpe) => if (supportsFileAttributeView(tpe)) names.add(name)
+    }
+    names
+  }
+
   override def getScheme(): String = "file"
 
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem =
@@ -155,4 +168,15 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   ): Unit =
     Files.setAttribute(path, attribute, value, options)
 
+}
+
+private object GenericFileSystemProvider {
+  private val viewsByName: SMap[String, Class[_ <: FileAttributeView]] = SMap(
+    "acl" -> classOf[AclFileAttributeView],
+    "basic" -> classOf[BasicFileAttributeView],
+    "dos" -> classOf[DosFileAttributeView],
+    "owner" -> classOf[FileOwnerAttributeView],
+    "posix" -> classOf[PosixFileAttributeView],
+    "user" -> classOf[UserDefinedFileAttributeView]
+  )
 }

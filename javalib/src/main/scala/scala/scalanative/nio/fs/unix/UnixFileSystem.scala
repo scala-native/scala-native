@@ -78,11 +78,7 @@ class UnixFileSystem(
   override def newWatchService(): WatchService =
     throw new UnsupportedOperationException()
 
-  override def supportedFileAttributeViews(): ju.Set[String] = {
-    val set = new java.util.HashSet[String]()
-    set.add("basic")
-    set.add("posix")
-    set
-  }
+  override def supportedFileAttributeViews(): ju.Set[String] =
+    fsProvider.supportedFileAttributeViews()
 
 }

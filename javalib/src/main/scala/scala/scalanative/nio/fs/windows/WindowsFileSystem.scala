@@ -25,8 +25,11 @@ class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
   override def getFileStores(): Iterable[FileStore] = {
     val stores = new LinkedList[FileStore]()
     getRootDirectories().forEach { root =>
-      try stores.add(WindowsFileStore(root.toString(), fsProvider))
-      catch { case _: IOException => () }
+      val store = new WindowsFileStore(root.toString(), fsProvider)
+      try {
+        store.name() // skips drives that are not ready
+        stores.add(store)
+      } catch { case _: IOException => () }
     }
     stores
   }
@@ -82,13 +85,7 @@ class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
 
   override def newWatchService(): WatchService = new WindowsWatchService()
 
-  override def supportedFileAttributeViews(): Set[String] = {
-    val set = new java.util.HashSet[String]()
-    set.add("basic")
-    set.add("owner")
-    set.add("dos")
-    set.add("acl")
-    set
-  }
+  override def supportedFileAttributeViews(): Set[String] =
+    fsProvider.supportedFileAttributeViews()
 
 }

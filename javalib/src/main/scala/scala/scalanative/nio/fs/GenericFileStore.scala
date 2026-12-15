@@ -12,9 +12,7 @@ private[fs] abstract class GenericFileStore(provider: GenericFileSystemProvider)
   ): Boolean = provider.supportsFileAttributeView(tpe)
 
   override def supportsFileAttributeView(name: String): Boolean =
-    GenericFileStore.viewsByName
-      .get(name)
-      .exists(provider.supportsFileAttributeView(_))
+    provider.supportsFileAttributeView(name)
 
   override def getFileStoreAttributeView[V <: FileStoreAttributeView](
       tpe: Class[V]
@@ -27,15 +25,4 @@ private[fs] abstract class GenericFileStore(provider: GenericFileSystemProvider)
     case _                  =>
       throw new UnsupportedOperationException(s"'$attribute' not recognized")
   }
-}
-
-private object GenericFileStore {
-  private val viewsByName: Map[String, Class[_ <: FileAttributeView]] = Map(
-    "acl" -> classOf[AclFileAttributeView],
-    "basic" -> classOf[BasicFileAttributeView],
-    "dos" -> classOf[DosFileAttributeView],
-    "owner" -> classOf[FileOwnerAttributeView],
-    "posix" -> classOf[PosixFileAttributeView],
-    "user" -> classOf[UserDefinedFileAttributeView]
-  )
 }
