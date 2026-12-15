@@ -18,9 +18,10 @@ private[interflow] sealed abstract class Instance(implicit
       nir.Type.Ref(cls.name, exact = true, nullable = false)
   }
 
+  /** A copy for the clone of a state. Only virtual instances change. */
   override def clone(): Instance = this match {
-    case inst: EscapedInstance => inst.copy()
-    case inst: DelayedInstance => inst.copy()
+    case inst: EscapedInstance => inst
+    case inst: DelayedInstance => inst
     case inst: VirtualInstance => inst.copy(values = inst.values.clone())
   }
 

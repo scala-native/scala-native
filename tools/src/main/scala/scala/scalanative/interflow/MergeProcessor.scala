@@ -1,6 +1,7 @@
 package scala.scalanative
 package interflow
 
+import scala.collection.immutable.HashMap
 import scala.collection.mutable
 
 import scala.scalanative.linker._
@@ -81,7 +82,9 @@ private[interflow] final class MergeProcessor(
     merge(
       block.id,
       block.label.params,
-      block.incoming.toSeq.sortBy(_._1.id),
+      // Most blocks have one predecessor
+      if (block.incoming.size == 1) block.incoming.head :: Nil
+      else block.incoming.toSeq.sortBy(_._1.id),
       isLoopHeader,
       liveLocals =
         if (offsets.contains(block.label.id)) liveIn(block.label.id)
@@ -106,15 +109,12 @@ private[interflow] final class MergeProcessor(
       isLoopHeader: Boolean,
       liveLocals: nir.Local => Boolean
   )(implicit analysis: ReachabilityAnalysis.Result): (Seq[MergePhi], State) = {
-    val localIds = incoming.map { case (n, (_, _)) => n }
-    val states = incoming.map { case (_, (_, s)) => s }
-
     incoming match {
       case Seq() =>
         unreachable
       case Seq((nir.Local(id), (values, state))) =>
         val newstate = state.fullClone(merge)
-        params.zip(values).foreach {
+        params.iterator.zip(values.iterator).foreach {
           case (param, value) => newstate.storeLocal(param.id, value)
         }
         val phis =
@@ -136,6 +136,8 @@ private[interflow] final class MergeProcessor(
 
         (phis, newstate)
       case _ =>
+        val localIds = incoming.map { case (n, (_, _)) => n }
+        val states = incoming.map { case (_, (_, s)) => s }
         val headState = states.head
         /* Only what all the incoming states have is merged, and the last
          * state is asked first. A handler has an incoming state per unwind
@@ -146,13 +148,13 @@ private[interflow] final class MergeProcessor(
         val lastFirst = states.reverseIterator.toArray
 
         var mergeFresh = nir.Fresh(merge.id)
-        val mergeLocals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
+        val mergeLocals = LocalsMap.empty
         val mergeLocalNames =
           mutable.OpenHashMap.empty[nir.Local, nir.LocalName]
         val mergeHeap = mutable.LongMap.empty[Instance]
         val mergePhis = mutable.UnrolledBuffer.empty[MergePhi]
-        val mergeDelayed = mutable.AnyRefMap.empty[nir.Op, nir.Val]
-        val mergeEmitted = mutable.AnyRefMap.empty[nir.Op, nir.Val.Local]
+        var mergeDelayed = HashMap.empty[nir.Op, nir.Val]
+        var mergeEmitted = HashMap.empty[nir.Op, nir.Val.Local]
         val newEscapes = mutable.Set.empty[Addr]
         val mergedBoxes = mutable.Map.empty[Seq[nir.Val], nir.Val]
         val mergeVirtualNames = mutable.LongMap.empty[nir.LocalName]
@@ -289,7 +291,13 @@ private[interflow] final class MergeProcessor(
             virtual(VirtualInstance(BoxKind, head.cls, Array(value), None))
           else {
             val op = nir.Op.Box(boxTy, value)
-            mergeDelayed.getOrElseUpdate(op, virtual(DelayedInstance(op)))
+            mergeDelayed.getOrElse(
+              op, {
+                val value = virtual(DelayedInstance(op))
+                mergeDelayed = mergeDelayed.updated(op, value)
+                value
+              }
+            )
           }
         }
 
@@ -381,8 +389,8 @@ private[interflow] final class MergeProcessor(
                 val roots = mutable.UnrolledBuffer.empty[nir.Val]
                 roots ++= args
                 roots ++= entryArgs
-                state.locals.foreach {
-                  case (local, value) => if (isLive(local)) roots += value
+                state.locals.foreach { (local, value) =>
+                  if (isLive(local)) roots += value
                 }
                 reachable ++= state.heapClosure(roots.toSeq)
             }
@@ -391,17 +399,22 @@ private[interflow] final class MergeProcessor(
 
           // 1. Merge locals
           def mergeLocal(local: nir.Local, value: nir.Val): Unit = {
-            var values = List.empty[nir.Val]
+            // Runs for every local of every merge: loops, not closures
             var idx = 0
             var inAll = true
+            // Most locals have the same value in all the states
+            var same = true
             while (inAll && idx < lastFirst.length) {
-              lastFirst(idx).locals.get(local) match {
-                case Some(incoming) => values = incoming :: values
-                case None           => inAll = false
-              }
+              val incoming = lastFirst(idx).locals.getOrNull(local)
+              if (incoming eq null) inAll = false
+              else if (same && !(incoming == value)) same = false
               idx += 1
             }
-            if (inAll) {
+            if (inAll && same) mergeLocals(local) = value
+            else if (inAll) {
+              val values = lastFirst.foldLeft(List.empty[nir.Val]) {
+                (values, state) => state.locals.getOrNull(local) :: values
+              }
               mergeLocals(local) = mergePhi(
                 values,
                 Some(value.ty),
@@ -409,8 +422,8 @@ private[interflow] final class MergeProcessor(
               )
             }
           }
-          headState.locals.foreach {
-            case (local, value) => if (isLive(local)) mergeLocal(local, value)
+          headState.locals.foreach { (local, value) =>
+            if (isLive(local)) mergeLocal(local, value)
           }
 
           // 2. Merge heap
@@ -479,28 +492,29 @@ private[interflow] final class MergeProcessor(
               )
           }
 
-          // 4. Merge delayed ops
-          def includeDelayedOp(op: nir.Op, v: nir.Val): Boolean = {
-            lastFirst.forall { s =>
-              s.delayed.contains(op) && s.delayed(op) == v
-            }
-          }
-          states.head.delayed.foreach {
-            case (op, v) =>
-              if (includeDelayedOp(op, v)) {
-                mergeDelayed(op) = v
+          // The entries of the head state that every incoming state has
+          def sharedByAll[K, V](
+              entries: State => HashMap[K, V]
+          ): HashMap[K, V] = {
+            val head = entries(headState)
+            if (lastFirst.forall(entries(_) eq head)) head
+            else
+              head.filter {
+                case (key, value) =>
+                  lastFirst.forall(
+                    entries(_).getOrElse[Any](key, null) == value
+                  )
               }
           }
 
-          // 4. Merge emitted ops
-          def includeEmittedOp(op: nir.Op, v: nir.Val): Boolean =
-            lastFirst.forall(_.emitted.get(op).contains(v))
-          states.head.emitted.foreach {
-            case (op, v) =>
-              if (includeEmittedOp(op, v)) {
-                mergeEmitted(op) = v
-              }
-          }
+          // 4. Merge delayed ops
+          val delayedInAll = sharedByAll(_.delayed)
+          mergeDelayed =
+            if (mergeDelayed.isEmpty) delayedInAll
+            else mergeDelayed ++ delayedInAll
+
+          // 5. Merge emitted ops
+          mergeEmitted = sharedByAll(_.emitted)
         }
 
         def restart(): Nothing =
@@ -511,15 +525,18 @@ private[interflow] final class MergeProcessor(
         while ({
           retries += 1
           mergeFresh = nir.Fresh(merge.id)
-          mergeLocals.clear()
-          mergeLocalNames.clear()
-          mergeHeap.clear()
-          mergePhis.clear()
-          mergeDelayed.clear()
-          mergeEmitted.clear()
-          newEscapes.clear()
-          mergedBoxes.clear()
-          mergeVirtualNames.clear()
+          // Nothing to clear the first time
+          if (retries > 1) {
+            mergeLocals.clear()
+            mergeLocalNames.clear()
+            mergeHeap.clear()
+            mergePhis.clear()
+            mergeDelayed = HashMap.empty
+            mergeEmitted = HashMap.empty
+            newEscapes.clear()
+            mergedBoxes.clear()
+            mergeVirtualNames.clear()
+          }
           try computeMerge()
           catch { case MergeProcessor.Restart => () }
           if (retries > 128) {
@@ -530,18 +547,21 @@ private[interflow] final class MergeProcessor(
 
         // Wrap up anre rturn a new merge state
 
-        val mergeState =
-          new State(merge, inOuterRegion, blockFresh)(eval.preserveDebugInfo)
+        if (eval.preserveDebugInfo) {
+          localNames.foreach(mergeLocalNames.addMissing(_))
+          virtualNames.foreach(mergeVirtualNames.addMissing(_))
+        }
+        val mergeState = new State(
+          merge,
+          inOuterRegion,
+          blockFresh,
+          mergeHeap,
+          mergeLocals,
+          if (eval.preserveDebugInfo) mergeLocalNames else null,
+          if (eval.preserveDebugInfo) mergeVirtualNames else null
+        )(eval.preserveDebugInfo)
         mergeState.emit = new nir.InstructionBuilder()(mergeFresh)
         mergeState.fresh = mergeFresh
-        mergeState.locals = mergeLocals
-        if (eval.preserveDebugInfo) {
-          mergeState.localNames = mergeLocalNames
-          mergeState.virtualNames = mergeVirtualNames
-          localNames.foreach(mergeState.localNames.addMissing(_))
-          virtualNames.foreach(mergeState.virtualNames.addMissing(_))
-        }
-        mergeState.heap = mergeHeap
         mergeState.delayed = mergeDelayed
         mergeState.emitted = mergeEmitted
         (mergePhis.toSeq, mergeState)
@@ -690,7 +710,6 @@ private[interflow] final class MergeProcessor(
             new MergeBlock(nir.Inst.Label(name, params), site.trampoline)
           val handler = findMergeBlock(handlerName)
           trampoline.phis = params.map(MergePhi(_, Seq.empty))
-          trampoline.start = state
           trampoline.end = state
           trampoline.cf = nir.Inst.Jump(nir.Next.Label(handlerName, args))
           trampoline.incoming(block.label.id) = (Seq.empty, block.end)
@@ -721,7 +740,8 @@ private[interflow] final class MergeProcessor(
     }
     dropTrampolines(block)
 
-    block.start = newState.fullClone(block.id)
+    // Compared with the state of a later merge, see `advance`
+    block.start = newState.snapshot()
     block.end = newState
     block.cf = eval.run(
       insts = insts,
@@ -744,15 +764,21 @@ private[interflow] final class MergeProcessor(
     val (newPhis, newState) = merge(block)
     block.phis = newPhis
 
-    if (newState != block.start) {
+    if (block.start == null || !block.start.matches(newState)) {
       visit(block, newPhis, newState)
     }
   }
 
   def toSeq(retTy: nir.Type): Seq[MergeBlock] = {
-    val sortedBlocks = blocks.values.toSeq
-      .filter(_.cf != null)
-      .sortBy { block => offsets(block.label.id) }
+    val sortedBlocks: Seq[MergeBlock] = {
+      // The offset of a label is looked up once for each block
+      blocks.valuesIterator
+        .filter(_.cf != null)
+        .map(block => (offsets(block.label.id), block))
+        .toVector
+        .sortBy(_._1)
+        .map(_._2)
+    }
 
     val retMergeBlocks = sortedBlocks.collect {
       case block if block.cf.isInstanceOf[nir.Inst.Ret] =>
@@ -837,7 +863,6 @@ private[interflow] final class MergeProcessor(
       val (phis, state) = merge(resultMergeBlock)
       val syntheticScopeId: nir.ScopeId = scopeMapping(nir.ScopeId.TopLevel)
       resultMergeBlock.phis = phis
-      resultMergeBlock.start = state
       resultMergeBlock.end = state
       resultMergeBlock.cf = nir.Inst.Ret(
         eval.eval(syntheticParam)(state, synthticPos, syntheticScopeId)

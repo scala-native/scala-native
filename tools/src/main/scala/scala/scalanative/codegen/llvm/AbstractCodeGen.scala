@@ -177,7 +177,10 @@ private[codegen] abstract class AbstractCodeGen(
       val mn = mangled(defn.name)
       if (!generated.contains(mn)) {
         newline()
-        genDefn(defn)
+        genDefn(defn match {
+          case defn: nir.Defn.Define => lowered(defn)
+          case _                     => defn
+        })
         generated += mn
       }
     }
@@ -194,6 +197,9 @@ private[codegen] abstract class AbstractCodeGen(
     }
 
   }
+
+  /** The definition to generate code for: lowers it if `defns` are not. */
+  protected def lowered(defn: nir.Defn.Define): nir.Defn.Define = defn
 
   protected final def touch(n: nir.Global.Member): Unit =
     deps += n

@@ -18,6 +18,21 @@ private[scalanative] object Lower {
   )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
     (new Impl).onDefns(defns)
 
+  /** Lowers everything but the method bodies, see [[definitions]]. */
+  def declarations(
+      defns: Seq[nir.Defn]
+  )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
+    (new Impl).onDefns(defns, lowerDefinitions = false)
+
+  /** Lowers method bodies one by one. Not thread-safe. */
+  def definitions()(implicit
+      meta: Metadata,
+      logger: build.Logger
+  ): nir.Defn.Define => nir.Defn.Define = {
+    val impl = new Impl
+    defn => impl.onDefn(defn).asInstanceOf[nir.Defn.Define]
+  }
+
   private final class Impl(implicit meta: Metadata, logger: build.Logger) extends nir.Transform {
     import meta._
     import meta.layouts.{ArrayHeader, ClassRtti, ITable, Rtti}
@@ -97,6 +112,8 @@ private[scalanative] object Lower {
     }
 
     private val blockInfo = mutable.Map.empty[Block, BlockInfo]
+    // The values checked in any block of the method so far
+    private val nullGuardedInMethod = mutable.HashSet.empty[nir.Val]
     private var currentBlock: Block = _
     private def getCurrentBlockInfo: BlockInfo = {
       assert(currentBlock != null)
@@ -142,7 +159,8 @@ private[scalanative] object Lower {
         }
         true
       }
-      checkedIn(currentBlock) || (!uncheckedOnEntry(currentBlock) && guarded())
+      // A value that no block has checked yet is unchecked on some path
+      checkedIn(currentBlock) || (nullGuardedInMethod.contains(v) && guarded())
     }
 
     private def currentDefnRetType = {
@@ -169,7 +187,13 @@ private[scalanative] object Lower {
         nir.Next.Unwind(exc, nir.Next.Label(handler, Seq(exc)))
       }
 
-    override def onDefns(defns: Seq[nir.Defn]): Seq[nir.Defn] = {
+    override def onDefns(defns: Seq[nir.Defn]): Seq[nir.Defn] =
+      onDefns(defns, lowerDefinitions = true)
+
+    def onDefns(
+        defns: Seq[nir.Defn],
+        lowerDefinitions: Boolean
+    ): Seq[nir.Defn] = {
       val buf = mutable.UnrolledBuffer.empty[nir.Defn]
 
       defns.foreach {
@@ -179,6 +203,8 @@ private[scalanative] object Lower {
           ()
         case nir.Defn.Var(attrs, FieldRef(_: Class, _), _, _) if !attrs.isExtern =>
           ()
+        case defn: nir.Defn.Define if !lowerDefinitions =>
+          buf += defn
         case defn =>
           buf += onDefn(defn)
       }
@@ -203,7 +229,10 @@ private[scalanative] object Lower {
           intrinsicMethods := mutable.Map.empty
         ) {
           try super.onDefn(defn)
-          finally blockInfo.clear()
+          finally {
+            blockInfo.clear()
+            nullGuardedInMethod.clear()
+          }
         }
       case _ =>
         super.onDefn(defn)
@@ -800,6 +829,7 @@ private[scalanative] object Lower {
 
         case _ if !isNullGuarded(currentBlock, obj) =>
           getCurrentBlockInfo.nullGuardedVals += obj
+          nullGuardedInMethod += obj
           import buf._
           val v = genVal(buf, obj)
 
