@@ -13,21 +13,25 @@ object Matcher {
   def quoteReplacement(s: String): String = rMatcher.quoteReplacement(s)
 
   private final class MatchResultCopy(
-      hasMatch: Boolean,
+      matchStart: Int,
+      matchEnd: Int,
       starts: Array[Int],
       ends: Array[Int],
       groups: Array[String]
   ) extends MatchResult {
+    private def checkMatch(): Unit =
+      if (matchStart < 0) throw new IllegalStateException("No match available")
+
     private def checkGroup(group: Int): Unit = {
-      if (!hasMatch) throw new IllegalStateException("No match available")
+      checkMatch()
       if (group < 0 || group >= groups.length)
         throw new IndexOutOfBoundsException(s"No group $group")
     }
 
     def groupCount(): Int = groups.length - 1
 
-    def start(): Int = start(0)
-    def end(): Int = end(0)
+    def start(): Int = { checkMatch(); matchStart }
+    def end(): Int = { checkMatch(); matchEnd }
     def group(): String = group(0)
 
     def start(group: Int): Int = { checkGroup(group); starts(group) }
@@ -146,14 +150,16 @@ final class Matcher private[regex] (
     val starts = new Array[Int](n + 1)
     val ends = new Array[Int](n + 1)
     val groups = new Array[String](n + 1)
-    val hasMatch =
-      try {
-        start()
-        true
-      } catch {
-        case _: IllegalStateException => false
-      }
-    if (hasMatch) {
+    // start() and end() differ from start(0) and end(0) after usePattern().
+    var matchStart = -1
+    var matchEnd = -1
+    try {
+      matchStart = start()
+      matchEnd = end()
+    } catch {
+      case _: IllegalStateException => ()
+    }
+    if (matchStart >= 0) {
       var g = 0
       while (g <= n) {
         starts(g) = start(g)
@@ -162,7 +168,7 @@ final class Matcher private[regex] (
         g += 1
       }
     }
-    new Matcher.MatchResultCopy(hasMatch, starts, ends, groups)
+    new Matcher.MatchResultCopy(matchStart, matchEnd, starts, ends, groups)
   }
 
   override def toString = {

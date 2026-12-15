@@ -1485,6 +1485,22 @@ class MatcherTest {
     assertThrows(classOf[IllegalStateException], none.start(1))
   }
 
+  @Test def toMatchResultAfterUsePattern(): Unit = {
+    // JDK 20+ toMatchResult() throws StringIndexOutOfBoundsException here.
+    assumeFalse(executingInJVMWithJDKIn(20 to 99))
+    // usePattern() keeps start() and end() but drops the groups.
+    val m = matcher("(a)", "a")
+    assertTrue(m.find())
+    m.usePattern(Pattern.compile("(b)"))
+    val kept = m.toMatchResult()
+    m.reset()
+    assertEquals(0, kept.start())
+    assertEquals(1, kept.end())
+    assertEquals(-1, kept.start(0))
+    assertEquals(-1, kept.end(0))
+    assertNull(kept.group())
+  }
+
   @Test def failedMatchesAndLookingAtDiscardPreviousMatch(): Unit = {
     val m1 = matcher("a", "aba")
     assertTrue(m1.find())
