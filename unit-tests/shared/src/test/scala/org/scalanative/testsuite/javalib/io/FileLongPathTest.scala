@@ -119,7 +119,9 @@ class FileLongPathTest {
 
     val other = new File(base, "other.txt")
     assertTrue(other.createNewFile())
-    assertFalse("existing target", other.renameTo(target))
+    // POSIX rename replaces an existing target, MoveFileExW does not
+    assertEquals("existing target", !isWindows, other.renameTo(target))
+    if (!isWindows) assertTrue(new File(base, "other.txt").createNewFile())
     assertFalse("missing source", source.renameTo(new File(base, "x.txt")))
     assertFalse(
       "missing target directory",
