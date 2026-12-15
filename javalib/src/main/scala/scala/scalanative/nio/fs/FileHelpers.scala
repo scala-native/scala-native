@@ -2,7 +2,7 @@ package scala.scalanative.nio.fs
 
 import java.io.{File, IOException}
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Path, PosixException, WindowsException}
+import java.nio.file.{Path, WindowsException}
 import java.util.WindowsHelperMethods._
 import java.util.concurrent.ThreadLocalRandom
 import java.{lang => jl, util => ju}
@@ -18,12 +18,11 @@ import scala.scalanative.windows.FileApiOps._
 import scala.scalanative.windows.HandleApiExt.INVALID_HANDLE_VALUE
 import scala.scalanative.windows._
 import scala.scalanative.windows.winnt.AccessRights._
-import scalanative.libc._
 import scalanative.meta.LinktimeInfo.isWindows
 import scalanative.posix.DirentImpl.scalanative_readdirImpl
 import scalanative.posix.dirent._
 // Import posix name errno as variable, not class or type.
-import scalanative.posix.{errno => posixErrno, fcntl, stdlib, unistd}
+import scalanative.posix.{errno => posixErrno, fcntl, unistd}
 import scalanative.unsafe._
 import scalanative.unsigned._
 
@@ -132,10 +131,7 @@ object FileHelpers {
     if (path.isEmpty()) throw new IOException("No such file or directory")
     else
       try createNewFileExclusive(path)
-      catch {
-        case _: IOException if !throwOnError                        => false
-        case _: java.nio.file.AccessDeniedException if exists(path) => false
-      }
+      catch { case _: IOException if !throwOnError => false }
 
   def createTempFile(
       prefix: String,
@@ -170,7 +166,10 @@ object FileHelpers {
   /* Atomically creates a new, empty file. Returns false when something
    * already exists at path; throws on any other error.
    */
-  private def createNewFileExclusive(path: String): Boolean =
+  def createNewFileExclusive(
+      path: String,
+      mode: Int = 0x1b6 // 0666, masked by umask
+  ): Boolean =
     Zone.acquire { implicit z =>
       if (isWindows) {
         val handle = CreateFileW(
@@ -190,14 +189,15 @@ object FileHelpers {
             case ErrorCodes.ERROR_FILE_EXISTS |
                 ErrorCodes.ERROR_ALREADY_EXISTS =>
               false
-            case errCode =>
+            case ErrorCodes.ERROR_ACCESS_DENIED if exists(path) => false
+            case errCode                                        =>
               throw WindowsException.onPathWithLastEror(path, errCode)
           }
       } else {
         val fd = fcntl.open(
           toCString(path),
           fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_EXCL,
-          0x1b6.toUInt // 0666, masked by umask
+          mode.toUInt
         )
         if (fd != -1) {
           unistd.close(fd)

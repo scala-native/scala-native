@@ -485,10 +485,7 @@ object Files {
 
   def createFile(path: Path, attrs: Array[FileAttribute[_]]): Path = {
     val mode = creationMode(attrs, default = 0x1b6) // 0666
-    if (isWindows) {
-      if (!FileHelpers.createNewFile(path.toString, throwOnError = true))
-        throw new FileAlreadyExistsException(path.toString)
-    } else if (!createNewUnixFile(path.toString, mode))
+    if (!FileHelpers.createNewFileExclusive(path.toString, mode))
       throw new FileAlreadyExistsException(path.toString)
     path
   }
@@ -530,21 +527,6 @@ object Files {
     }
     mode
   }
-
-  // false if path already exists
-  private def createNewUnixFile(path: String, mode: Int): Boolean =
-    Zone.acquire { implicit z =>
-      val fd = fcntl.open(
-        toCString(path),
-        fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_EXCL,
-        mode.toUInt
-      )
-      if (fd >= 0) {
-        unistd.close(fd)
-        true
-      } else if (errno == EEXIST) false
-      else throw UnixException(path, errno)
-    }
 
   def createLink(link: Path, existing: Path): Path = Zone.acquire {
     implicit z =>
@@ -658,17 +640,10 @@ object Files {
     checkTempNamePart(prefix)
     val mode = creationMode(attrs, default = 0x1c0) // 0700
     createTempPath(dir.toString, prefix, "") { path =>
-      Zone.acquire { implicit z =>
-        if (isWindows) {
-          if (FileApi.CreateDirectoryW(toWindowsPath(path), null)) true
-          else
-            GetLastError() match {
-              case ErrorCodes.ERROR_ALREADY_EXISTS => false
-              case err => throw WindowsException.onPathWithLastEror(path, err)
-            }
-        } else if (stat.mkdir(toCString(path), mode.toUInt) == 0) true
-        else if (errno == EEXIST) false
-        else throw UnixException(path, errno)
+      tryMkdir(Path.of(path, Array.empty), mode) match {
+        case None                                => true
+        case Some(_: FileAlreadyExistsException) => false
+        case Some(e)                             => throw e
       }
     }
   }
@@ -697,21 +672,11 @@ object Files {
     checkTempNamePart(prefix)
     checkTempNamePart(suffix)
     val mode = creationMode(attrs, default = 0x180) // 0600
-    if (!isWindows) {
-      val dirName = if (dir == null) FileHelpers.tempDir else dir.toString
-      val sfx = if (suffix == null) ".tmp" else suffix
-      createTempPath(dirName, prefix, sfx)(createNewUnixFile(_, mode))
-    } else {
-      val p = if (prefix == null) "" else prefix
-      val temp = FileHelpers.createTempFile(
-        p,
-        suffix,
-        dir,
-        minLength = false,
-        throwOnError = true
-      )
-      temp.toPath()
-    }
+    val dirName = if (dir == null) FileHelpers.tempDir else dir.toString
+    val sfx = if (suffix == null) ".tmp" else suffix
+    createTempPath(dirName, prefix, sfx)(
+      FileHelpers.createNewFileExclusive(_, mode)
+    )
   }
 
   private def checkTempNamePart(part: String): Unit =
@@ -1432,9 +1397,9 @@ object Files {
     }
   }
 
-  /* The size reported by stat is only a hint: files in /proc report 0,
-   * files in /sys report 4096 while holding less, FIFOs report 0.
-   * Read until read() reports end of file. SN Issue #5238.
+  /* The reported size is only a hint: files in /proc report 0, files in
+   * /sys report 4096 while holding less, FIFOs report 0, and files may grow
+   * while open. Read until readOrThrow returns 0. SN Issue #5238.
    */
   private def readFully(sizeHint: Int)(
       readOrThrow: (Ptr[Byte], Int) => Int
