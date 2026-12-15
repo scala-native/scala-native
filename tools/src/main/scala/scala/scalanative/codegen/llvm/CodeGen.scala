@@ -16,7 +16,7 @@ import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.linker.ReachabilityAnalysis
-import scala.scalanative.util.{Scope, ShowBuilder, partitionBy, procs}
+import scala.scalanative.util.{Scope, partitionBy, procs}
 
 object CodeGen {
   type IRGenerator = Future[Path]
@@ -248,24 +248,26 @@ object CodeGen {
         if (config.targetsLinux) Some(gen("", dir))
         else None
 
-      override def gen(unused: String, dir: VirtualDirectory): Path = {
-        dir.write(Paths.get(s"__buildInfo.ll")) { writer =>
-          implicit val metadata: MetadataCodeGen.Context =
-            new MetadataCodeGen.Context(
-              this,
-              new ShowBuilder.FileShowBuilder(writer)
-            )
+      // Only metadata
+      override protected def moduleTriple: String = null
 
+      override def gen(unused: String, dir: VirtualDirectory): Path = {
+        if (generateDebugMetadata) {
           val snVersion = scala.scalanative.nir.Versions.current
           val compilerInfo = s"Scala Native v$snVersion"
           val buildInfo = buildInfos
             .map { case (key, value) => s"$key: $value" }
             .mkString(", ")
 
-          import Metadata.conversions.{tuple, stringToStr}
           // From lld.llvm.org doc: readelf --string-dump .comment <output-file>
-          dbg("llvm.ident")(tuple(s"$compilerInfo ($buildInfo)"))
+          moduleBuilder.namedMetadata(
+            "llvm.ident",
+            moduleBuilder.metadata.tuple(
+              moduleBuilder.metadata.str(s"$compilerInfo ($buildInfo)")
+            )
+          )
         }
+        write(dir, Paths.get(s"__buildInfo.ll"))
       }
       override def sourceCodeCache: SourceCodeCache =
         throw new UnsupportedOperationException()

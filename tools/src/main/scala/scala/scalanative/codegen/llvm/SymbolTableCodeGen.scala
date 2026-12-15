@@ -10,7 +10,6 @@ import scala.collection.immutable.SortedMap
 import scala.collection.mutable
 
 import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
-import scala.scalanative.util.ShowBuilder.FileShowBuilder
 
 /** Names of all defined methods, used to symbolicate stack traces without debug
  *  info. Layout (all fields 32-bit, little endian), read by symbolTable.c:
@@ -30,8 +29,6 @@ private[codegen] object SymbolTableCodeGen {
 
   private final val HeaderSize = 16
   private final val EntrySize = 12
-  private final val EntryType = "<{ i32, i32, i32 }>"
-  private final val Table = "@\"__scalanative_symbol_table\""
 
   def methodName(sig: nir.Sig): String = sig.unmangled match {
     case nir.Sig.Method(id, _, _) => id
@@ -103,36 +100,75 @@ private[codegen] object SymbolTableCodeGen {
       }
       val bytes = strings.toByteArray()
 
-      val entriesType = s"[${entries.size} x $EntryType]"
-      val tableType =
-        s"<{ i32, i32, i32, i32, $entriesType, [${bytes.length} x i8] }>"
-      val intPtr = s"i$sizeOfPtrBits"
-      def asInt(ref: String) = s"ptrtoint (ptr $ref to $intPtr)"
-      def relative(symbol: String) = {
-        val diff = s"sub ($intPtr ${asInt(s"""@"$symbol"""")}, " +
-          s"$intPtr ${asInt(Table)})"
-        if (is32Bit) s"i32 $diff" else s"i32 trunc ($intPtr $diff to i32)"
-      }
+      val i32 = types.i32
+      val intPtr = types.int(sizeOfPtrBits)
+      val entryType = types.struct(ir.TypeIds(i32, i32, i32), packed = true)
+      val entriesType = types.array(entries.size, entryType)
+      val bytesType = types.array(bytes.length, types.i8)
+      val tableType = types.struct(
+        ir.TypeIds(i32, i32, i32, i32, entriesType, bytesType),
+        packed = true
+      )
+      def int(v: Int) = ir.Value.const(constants.int(i32, v))
 
-      implicit val sb: FileShowBuilder = new FileShowBuilder(writer)
-      import sb._
-      targetTriple.foreach(target => str(s"""target triple = "$target""""))
-      functions.keys.foreach { symbol =>
-        newline()
-        str(s"""declare void @"$symbol"()""")
+      val symbols = functions.keys.toSeq.map { symbol =>
+        val id = moduleBuilder.function(
+          symbol,
+          types.function(types.void, ir.TypeIds.empty, varargs = false)
+        )
+        moduleBuilder.place(id)
+        symbol -> id
+      }.toMap
+      val table = moduleBuilder.variable(
+        "__scalanative_symbol_table",
+        tableType,
+        isConstant = true,
+        ir.GlobalAttrs(align = ir.Alignment(4))
+      )
+      def asInt(g: ir.GlobalId) =
+        ir.Value.const(
+          moduleBuilder.castExpr(ir.CastOp.PtrToInt, ir.Value.global(g), intPtr)
+        )
+      def relative(symbol: String) = {
+        val diff = ir.Value.const(
+          moduleBuilder.binExpr(
+            ir.BinaryOp.Sub,
+            asInt(symbols(symbol)),
+            asInt(table)
+          )
+        )
+        if (is32Bit) diff
+        else ir.Value.const(moduleBuilder.castExpr(ir.CastOp.Trunc, diff, i32))
       }
-      newline()
-      str(s"$Table = constant $tableType <{ ")
-      str(s"i32 $Magic, i32 $Version, i32 ${entries.size}, ")
-      str(s"i32 ${HeaderSize + entries.size * EntrySize}, $entriesType [ ")
-      rep(entries, sep = ", ") {
+      val entryValues = entries.map {
         case (symbol, owner, method) =>
-          str(s"$EntryType <{ ${relative(symbol)}, i32 $owner, i32 $method }>")
+          ir.Value.const(
+            moduleBuilder.aggregate(
+              entryType,
+              ir.Values(relative(symbol), int(owner), int(method))
+            )
+          )
       }
-      str(s" ], [${bytes.length} x i8] ")
-      // genByteString adds the last NUL itself
-      genByteString(bytes.toSeq.init)
-      str(" }>, align 4")
+      moduleBuilder.setInitializer(
+        table,
+        ir.Value.const(
+          moduleBuilder.aggregate(
+            tableType,
+            ir.Values(
+              int(Magic),
+              int(Version),
+              int(entries.size),
+              int(HeaderSize + entries.size * EntrySize),
+              ir.Value.const(
+                moduleBuilder.aggregate(entriesType, ir.Values(entryValues: _*))
+              ),
+              ir.Value.const(constants.data(bytesType, bytes))
+            )
+          )
+        )
+      )
+      moduleBuilder.place(table)
+      ir.TextWriter.write(moduleBuilder.finish(), writer)
     }
   }
 }
