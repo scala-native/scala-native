@@ -1,6 +1,7 @@
 package java.io
 
 import java.nio.channels.{FileChannel, FileChannelImpl}
+import java.util.WindowsHelperMethods.toWindowsPath
 
 import scala.scalanative.libc._
 import scala.scalanative.meta.LinktimeInfo.isWindows
@@ -63,7 +64,7 @@ object FileOutputStream {
     Zone.acquire { implicit z =>
       if (isWindows) {
         val handle = CreateFileW(
-          toCWideStringUTF16LE(file.getPath()),
+          toWindowsPath(file.getPath()),
           desiredAccess = if (append) FILE_APPEND_DATA else FILE_GENERIC_WRITE,
           shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
           securityAttributes = null,

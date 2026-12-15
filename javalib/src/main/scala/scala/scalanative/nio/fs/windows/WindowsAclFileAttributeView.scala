@@ -2,6 +2,7 @@ package scala.scalanative.nio.fs.windows
 
 import java.nio.file.attribute._
 import java.nio.file.{LinkOption, Path, WindowsException}
+import java.util.WindowsHelperMethods.toWindowsPath
 import java.{util => ju}
 
 import scala.scalanative.windows._
@@ -19,7 +20,7 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
 
   def getOwner(): UserPrincipal =
     Zone.acquire { implicit z =>
-      val filename = toCWideStringUTF16LE(path.toString)
+      val filename = toWindowsPath(path.toString)
       val ownerSid = stackalloc[SIDPtr]()
 
       if (AclApi.GetNamedSecurityInfoW(
@@ -38,7 +39,7 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
     }
 
   def setOwner(owner: UserPrincipal): Unit = Zone.acquire { implicit z =>
-    val filename = toCWideStringUTF16LE(path.toString)
+    val filename = toWindowsPath(path.toString)
 
     val sidCString = owner match {
       case WindowsUserPrincipal.User(sidString, _, _) =>

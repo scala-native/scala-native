@@ -279,12 +279,30 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def getCanonicalPath(): String =
     Zone.acquire { implicit z =>
-      if (exists()) {
-        simplifyExistingPath(properPath)
-      } else {
-        simplifyNonExistingPath(fromCString(resolve(toCString(properPath))))
-      }
+      if (isWindows) windowsCanonicalPath(properPath)
+      else if (exists()) simplifyExistingPath(properPath)
+      else simplifyNonExistingPath(fromCString(resolve(toCString(properPath))))
     }
+
+  /** Resolves the longest existing prefix and appends the normalized rest. */
+  private def windowsCanonicalPath(path: String)(implicit z: Zone): String = {
+    val normalized = fullPathName(path)
+    val rootLength = windowsRootLength(normalized)
+    val full = stripTrailingSeparator(normalized, rootLength)
+    var existing = full
+    while (existing.length > rootLength && !new File(existing).exists())
+      existing = existing.substring(
+        0,
+        Math.max(existing.lastIndexOf(separatorChar), rootLength)
+      )
+    val resolved =
+      if (!new File(existing).exists()) existing
+      else stripTrailingSeparator(simplifyExistingPath(existing), 3)
+    val tail = full.substring(existing.length).stripPrefix(separator)
+    if (tail.isEmpty) resolved
+    else if (resolved.endsWith(separator)) resolved + tail
+    else resolved + separator + tail
+  }
 
   /** Resolves the canonical path of an existing file, following symbolic links.
    */
@@ -320,18 +338,13 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   /** Finds the canonical path for `path`.
    */
-  private def simplifyNonExistingPath(path: String): String = {
-    val rootDirectory =
-      if (isWindows) path.take(path.indexOf(s":$separator") + 2)
-      else separator
-
+  private def simplifyNonExistingPath(path: String): String =
     path
-      .stripPrefix(rootDirectory)
+      .stripPrefix(separator)
       .split(separatorChar)
       .foldLeft(List.empty[String]) {
         case (acc, "..") =>
           if (acc.nonEmpty) acc.tail
-          else if (isWindows) Nil
           else List("..")
         case (acc, ".") => acc
         case (acc, "")  => acc
@@ -339,8 +352,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
       }
       .reverse
       .filterNot(_.isEmpty())
-      .mkString(rootDirectory, separator, "")
-  }
+      .mkString(separator, separator, "")
 
   @throws(classOf[IOException])
   def getCanonicalFile(): File = new File(getCanonicalPath())
@@ -609,7 +621,13 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def renameTo(dest: File): Boolean =
     Zone.acquire { implicit z =>
-      rename(toCString(properPath), toCString(dest.properPath)) == 0
+      if (isWindows)
+        MoveFileExW(
+          toWindowsPath(properPath),
+          toWindowsPath(dest.properPath),
+          MOVEFILE_COPY_ALLOWED
+        )
+      else rename(toCString(properPath), toCString(dest.properPath)) == 0
     }
 
   override def toString(): String = path
@@ -855,6 +873,15 @@ object File {
       if (shareEnd < 0) userdir else userdir.substring(0, shareEnd)
     } else userdir.substring(0, 2)
 
+  private def windowsRootLength(path: String): Int =
+    if (path.startsWith(separator + separator)) windowsRoot(path).length
+    else Math.min(3, path.length)
+
+  private def stripTrailingSeparator(path: String, rootLength: Int): String =
+    if (path.length > rootLength && path.endsWith(separator))
+      path.substring(0, path.length - 1)
+    else path
+
   private def driveCurrentDirectory(drive: String): String =
     Zone.acquire { implicit z =>
       val name = toCWideStringUTF16LE(drive)
@@ -894,12 +921,7 @@ object File {
 
         // found an absolute path. continue from there.
         case link if link(0) == separatorChar =>
-          if (isWindows)
-            if (strncmp(link, c"\\\\?\\", 4.toUInt) == 0)
-              path
-            else resolveLink(link, resolveAbsolute, restart = resolveAbsolute)
-          else
-            resolveLink(link, resolveAbsolute, restart = resolveAbsolute)
+          resolveLink(link, resolveAbsolute, restart = resolveAbsolute)
 
         // found a relative path. append to the current path, and continue.
         case link =>
@@ -926,10 +948,7 @@ object File {
   @tailrec private def resolve(path: CString, start: UInt = 0.toUInt)(implicit
       z: Zone
   ): CString = {
-    val partSize =
-      if (isWindows) windows.FileApiExt.MAX_PATH
-      else limits.PATH_MAX.toUInt
-    val part: CString = alloc[Byte](partSize)
+    val part: CString = alloc[Byte](limits.PATH_MAX.toUInt)
     val `1U` = 1.toUInt
     // Find the next separator
     var i = start
@@ -961,38 +980,15 @@ object File {
    *  Otherwise, returns `None`.
    */
   private def readLink(link: CString)(implicit z: Zone): CString = {
-    val bufferSize: CSize =
-      if (isWindows) FileApiExt.MAX_PATH
-      else limits.PATH_MAX - `1U`
+    val bufferSize: CSize = limits.PATH_MAX - `1U`
     val buffer: CString = alloc[Byte](bufferSize)
-    if (isWindows) {
-      withFileOpen(
-        fromCString(link),
-        access = FILE_GENERIC_READ,
-        attributes = FILE_FLAG_BACKUP_SEMANTICS | FILE_ATTRIBUTE_DIRECTORY,
-        allowInvalidHandle = true
-      ) { fileHandle =>
-        val finalPathFlags = FileApiExt.FILE_NAME_NORMALIZED
-        def pathLength = GetFinalPathNameByHandleA(
-          fileHandle,
-          buffer = buffer,
-          bufferSize = bufferSize.toUInt,
-          flags = finalPathFlags
-        )
-
-        if (fileHandle == HandleApiExt.INVALID_HANDLE_VALUE || pathLength == 0)
-          null
-        else buffer
-      }
-    } else {
-      readlink(link, buffer, bufferSize) match {
-        case -1 =>
-          null
-        case read =>
-          // readlink doesn't null-terminate the result.
-          buffer(read) = 0.toByte
-          buffer
-      }
+    readlink(link, buffer, bufferSize) match {
+      case -1 =>
+        null
+      case read =>
+        // readlink doesn't null-terminate the result.
+        buffer(read) = 0.toByte
+        buffer
     }
   }
 

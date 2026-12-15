@@ -6,6 +6,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.isWindows
 
 class PathMatcherTest {
 
@@ -23,6 +24,19 @@ class PathMatcherTest {
 
   @Test def throwsIllegalArgumentExceptionIfParamIsNotSyntaxPattern(): Unit = {
     assertThrows(classOf[IllegalArgumentException], getMatcher("helloworld"))
+  }
+
+  @Test def matchingIsCaseInsensitiveOnlyOnWindows(): Unit = {
+    def matches(pattern: String, path: String) =
+      getMatcher(pattern).matches(Paths.get(path))
+    assertEquals(isWindows, matches("glob:*.TXT", "a.txt"))
+    assertEquals(isWindows, matches("glob:**/foo/*.c", "x/FOO/B.C"))
+    assertEquals(isWindows, matches("glob:[A-C]Ł.{zip,gz}", "bł.GZ"))
+    assertFalse(matches("glob:[!A-C]x", "bX"))
+    assertEquals(isWindows, matches("glob:[!A-C]x", "dX"))
+    assertEquals(isWindows, matches("regex:A\\.txt", "a.TXT"))
+    assertEquals(isWindows, matches("regex:ŻÓŁW", "żółw"))
+    assertTrue(matches("glob:*.txt", "a.txt"))
   }
 
   private def getMatcher(syntaxAndPattern: String): PathMatcher =

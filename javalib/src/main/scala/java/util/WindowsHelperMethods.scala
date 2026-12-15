@@ -29,21 +29,25 @@ object WindowsHelperMethods {
         absolute.startsWith("\\\\.\\"))
       toCWideStringUTF16LE(path)
     else {
-      val filename = toCWideStringUTF16LE(absolute)
-      val capacity = FileApi.GetFullPathNameW(filename, 0.toUInt, null, null)
-      if (capacity == 0.toUInt) throw WindowsException.onPath(path)
-      val buffer = alloc[WChar](capacity)
-      val length = FileApi.GetFullPathNameW(filename, capacity, buffer, null)
-      if (length == 0.toUInt || length >= capacity)
-        throw WindowsException.onPath(path)
-      val normalized =
-        fromCWideString(buffer, java.nio.charset.StandardCharsets.UTF_16LE)
+      val normalized = fullPathName(absolute)
       val extended =
         if (normalized.startsWith("\\\\"))
           "\\\\?\\UNC\\" + normalized.substring(2)
         else "\\\\?\\" + normalized
       toCWideStringUTF16LE(extended)
     }
+  }
+
+  /** Absolute path with `.` and `..` segments resolved by GetFullPathNameW. */
+  def fullPathName(path: String)(implicit z: Zone): String = {
+    val filename = toCWideStringUTF16LE(path)
+    val capacity = FileApi.GetFullPathNameW(filename, 0.toUInt, null, null)
+    if (capacity == 0.toUInt) throw WindowsException.onPath(path)
+    val buffer = alloc[WChar](capacity)
+    val length = FileApi.GetFullPathNameW(filename, capacity, buffer, null)
+    if (length == 0.toUInt || length >= capacity)
+      throw WindowsException.onPath(path)
+    fromCWideString(buffer, java.nio.charset.StandardCharsets.UTF_16LE)
   }
 
   def fromWindowsPath(path: String): String =

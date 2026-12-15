@@ -6,6 +6,17 @@ import scala.scalanative.meta.LinktimeInfo.isWindows
 
 class GlobMatcher(glob: GlobNode, inputPath: String) {
 
+  private def sameChar(a: Char, b: Char): Boolean =
+    a == b || (isWindows && foldCase(a) == foldCase(b))
+
+  private def inSet(set: Set[Char], c: Char): Boolean =
+    set.contains(c) || (isWindows &&
+    (set.contains(Character.toUpperCase(c)) ||
+    set.contains(Character.toLowerCase(c))))
+
+  private def foldCase(c: Char): Char =
+    Character.toLowerCase(Character.toUpperCase(c))
+
   def matches(): Boolean = {
     val input =
       if (isWindows) inputPath.replace("\\", "/")
@@ -31,11 +42,11 @@ class GlobMatcher(glob: GlobNode, inputPath: String) {
             case DoubleAsterisk =>
               List(node, previous) ++
                 next.flatMap(reachableStates(inputChar, _, node))
-            case AnyChar if inputChar != '/'                      => List(node)
-            case GlobChar(char) if char == inputChar              => List(node)
-            case Bracket(set) if set.contains(inputChar)          => List(node)
-            case NegationBracket(set) if !set.contains(inputChar) => List(node)
-            case Groups(_)                                        =>
+            case AnyChar if inputChar != '/'                    => List(node)
+            case GlobChar(char) if sameChar(char, inputChar)    => List(node)
+            case Bracket(set) if inSet(set, inputChar)          => List(node)
+            case NegationBracket(set) if !inSet(set, inputChar) => List(node)
+            case Groups(_)                                      =>
               next.flatMap(reachableStates(inputChar, _, node))
             case _ => Nil
           }
