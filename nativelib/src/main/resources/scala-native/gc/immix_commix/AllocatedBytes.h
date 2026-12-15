@@ -5,8 +5,10 @@
 // bumps `cursor`, the slow path adds [spanStart, cursor) when replacing the
 // span. Overflow and large objects are added directly. Include after Allocator.
 
+#include <assert.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <string.h>
 #include "shared/GCTypes.h"
 #include "shared/GCConfig.h"
 
@@ -30,6 +32,25 @@ static inline void Allocator_setCursor(Allocator *allocator, word_t *cursor) {
     allocator->cursor = cursor;
     allocator->spanStart = cursor;
 }
+
+// Starts the run [cursor, limit) and zeroes it, so the fast path does not have
+// to zero each object. Call after reading the hole's free-line header. A taken
+// run is unlinked from the free-line list and the next collection clears the
+// allocator, so nothing else writes to it.
+static inline void Allocator_setRun(Allocator *allocator, word_t *cursor,
+                                    word_t *limit) {
+    Allocator_setCursor(allocator, cursor);
+    allocator->limit = limit;
+    memset(cursor, 0, (size_t)((uint8_t *)limit - (uint8_t *)cursor));
+}
+
+#ifdef GC_ASSERTIONS
+// Catches a run set without Allocator_setRun at the allocation that uses it.
+static inline void Allocator_assertZeroed(word_t *start, word_t *end) {
+    for (word_t *word = start; word < end; word++)
+        assert(*word == 0);
+}
+#endif
 
 // Exact for the owner or a stopped thread
 static inline uint64_t Allocator_getAllocatedBytes(Allocator *allocator) {
