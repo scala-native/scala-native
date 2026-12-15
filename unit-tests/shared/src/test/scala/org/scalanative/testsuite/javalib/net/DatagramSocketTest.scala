@@ -336,14 +336,13 @@ class DatagramSocketTest {
       packet.setSocketAddress(ds2.getLocalSocketAddress())
       ds1.send(packet)
 
-      val buffer = Array.fill[Byte](6)(0)
+      val buffer = new Array[Byte](6)
       val result = new DatagramPacket(buffer, 1, 4)
       ds2.setSoTimeout(500)
       ds2.receive(result)
 
       assertEquals(4, result.getLength())
-      assertArrayEquals("Test".getBytes() :+ 0.toByte, buffer.drop(1))
-      assertEquals(0.toByte, buffer(0))
+      assertArrayEquals(0.toByte +: "Test".getBytes() :+ 0.toByte, buffer)
       assertEquals(ds1.getLocalPort(), result.getPort())
     } finally {
       ds1.close()
