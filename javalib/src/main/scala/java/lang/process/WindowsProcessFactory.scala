@@ -299,8 +299,12 @@ private[process] object WindowsProcessFactory {
 
     def openFile(access: DWord, disposition: DWord, kind: String): Handle = {
       val handle = Zone.acquire { implicit z =>
+        val file = redirect.file()
         FileApi.CreateFileW(
-          filename = toWindowsPath(redirect.file().getAbsolutePath()),
+          filename =
+            if (file.getPath().equalsIgnoreCase("NUL"))
+              toCWideStringUTF16LE("\\\\.\\NUL")
+            else toWindowsPath(file.getAbsolutePath()),
           desiredAccess = access,
           shareMode = FILE_SHARE_ALL,
           securityAttributes = null,

@@ -274,8 +274,10 @@ private object RandomAccessFile {
         case _ => invalidFlags()
       }
 
+      def fail() = throw new FileNotFoundException(file.getName())
       val handle = FileApi.CreateFileW(
-        toWindowsPath(file.getPath()),
+        try toWindowsPath(file.getPath())
+        catch { case _: IOException => fail() },
         desiredAccess = access,
         shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
         securityAttributes = null,
@@ -284,8 +286,7 @@ private object RandomAccessFile {
         templateFile = null
       )
 
-      if (handle == HandleApiExt.INVALID_HANDLE_VALUE)
-        throw new FileNotFoundException(file.getName())
+      if (handle == HandleApiExt.INVALID_HANDLE_VALUE) fail()
 
       new FileDescriptor(handle, readOnly = _flags == "r")
     }

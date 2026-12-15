@@ -11,6 +11,7 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.javalib.io.IoTestHelpers.withTemporaryDirectory
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.isWindows
 
 class FileLongPathTest {
@@ -106,6 +107,25 @@ class FileLongPathTest {
     )
 
     assertTrue("delete", moved.toFile().delete())
+  }
+
+  @Test def pathsTooLongForTheSystem(): Unit = withTemporaryDirectory { base =>
+    val file = new File(base, "x" * 40000)
+    assertFalse(file.renameTo(new File(base, "y")))
+    assertFalse(new File(base, "missing").renameTo(file))
+    assertThrows(
+      classOf[FileNotFoundException],
+      new FileOutputStream(file).close()
+    )
+    assertThrows(
+      classOf[FileNotFoundException],
+      new FileInputStream(file).close()
+    )
+    for (mode <- Seq("r", "rw"))
+      assertThrows(
+        classOf[FileNotFoundException],
+        new RandomAccessFile(file, mode).close()
+      )
   }
 
   @Test def renameToNonAsciiNames(): Unit = withTemporaryDirectory { base =>

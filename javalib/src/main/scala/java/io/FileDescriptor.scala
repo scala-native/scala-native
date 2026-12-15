@@ -92,7 +92,9 @@ object FileDescriptor {
 
       val fileHandle = if (isWindows) {
         val handle = CreateFileW(
-          filename = toWindowsPath(file.getPath()),
+          filename =
+            try toWindowsPath(file.getPath())
+            catch { case _: IOException => fail() },
           desiredAccess = FILE_GENERIC_READ,
           shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
           securityAttributes = null,

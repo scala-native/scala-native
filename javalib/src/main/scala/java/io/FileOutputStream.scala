@@ -63,8 +63,10 @@ object FileOutputStream {
   private def fileDescriptor(file: File, append: Boolean) =
     Zone.acquire { implicit z =>
       if (isWindows) {
+        def fail() = throw new FileNotFoundException(file.toString())
         val handle = CreateFileW(
-          toWindowsPath(file.getPath()),
+          try toWindowsPath(file.getPath())
+          catch { case _: IOException => fail() },
           desiredAccess = if (append) FILE_APPEND_DATA else FILE_GENERIC_WRITE,
           shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
           securityAttributes = null,
@@ -75,9 +77,7 @@ object FileOutputStream {
           templateFile = null
         )
 
-        if (handle == INVALID_HANDLE_VALUE) {
-          throw new FileNotFoundException(file.toString())
-        }
+        if (handle == INVALID_HANDLE_VALUE) fail()
         new FileDescriptor(handle, readOnly = false)
       } else {
         import scala.scalanative.posix.sys.stat._

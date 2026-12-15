@@ -626,11 +626,13 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def renameTo(dest: File): Boolean =
     Zone.acquire { implicit z =>
       if (isWindows)
-        MoveFileExW(
-          toWindowsPath(properPath),
-          toWindowsPath(dest.properPath),
-          MOVEFILE_COPY_ALLOWED
-        )
+        try
+          MoveFileExW(
+            toWindowsPath(properPath),
+            toWindowsPath(dest.properPath),
+            MOVEFILE_COPY_ALLOWED
+          )
+        catch { case _: IOException => false }
       else rename(toCString(properPath), toCString(dest.properPath)) == 0
     }
 
@@ -889,7 +891,7 @@ object File {
   private def driveCurrentDirectory(drive: String): String =
     Zone.acquire { implicit z =>
       try fullPathName(drive)
-      catch { case _: WindowsException => drive + separator }
+      catch { case _: IOException => drive + separator }
     }
 
   def isAbsolute(path: String): Boolean =

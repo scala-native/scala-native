@@ -73,7 +73,7 @@ class GlobPattern(pattern: String) {
         !closedBracket
       }) ()
 
-      set.toSet
+      set.iterator.map(GlobMatcher.fold).toSet
     }
 
     def parseGroups() = {
@@ -110,10 +110,10 @@ class GlobPattern(pattern: String) {
               toNextGroup = true
               i += 1
             case ('\\', Some(char)) =>
-              groupBuffer.append(GlobChar(char))
+              groupBuffer.append(GlobChar(GlobMatcher.fold(char)))
               i += 2
             case (char, _) =>
-              groupBuffer.append(GlobChar(char))
+              groupBuffer.append(GlobChar(GlobMatcher.fold(char)))
               i += 1
           }
 
@@ -158,10 +158,10 @@ class GlobPattern(pattern: String) {
           parsingList.append(Separator)
           i += 1
         case ('\\', Some(char)) =>
-          parsingList.append(GlobChar(char))
+          parsingList.append(GlobChar(GlobMatcher.fold(char)))
           i += 2
         case (char, _) =>
-          parsingList.append(GlobChar(char))
+          parsingList.append(GlobChar(GlobMatcher.fold(char)))
           i += 1
       }
     }

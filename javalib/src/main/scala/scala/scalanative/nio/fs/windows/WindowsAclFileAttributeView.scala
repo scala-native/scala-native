@@ -22,6 +22,7 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
     Zone.acquire { implicit z =>
       val filename = toWindowsPath(path.toString)
       val ownerSid = stackalloc[SIDPtr]()
+      val securityDescriptor = stackalloc[Ptr[SecurityDescriptor]]()
 
       if (AclApi.GetNamedSecurityInfoW(
             filename,
@@ -31,11 +32,12 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
             sidGroup = null,
             dacl = null,
             sacl = null,
-            securityDescriptor = null
+            securityDescriptor = securityDescriptor
           ) != 0) {
         throw WindowsException("Failed to get ownership info")
       }
-      WindowsUserPrincipal(!ownerSid)
+      try WindowsUserPrincipal(!ownerSid)
+      finally WinBaseApi.LocalFree(!securityDescriptor)
     }
 
   def setOwner(owner: UserPrincipal): Unit = Zone.acquire { implicit z =>
