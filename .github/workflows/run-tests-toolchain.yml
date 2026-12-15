@@ -60,6 +60,25 @@ jobs:
         timeout-minutes: 120
         run: sbt "test-cross-compile ${{ matrix.scala }}"
 
+  # Code generation writes bitcode by default: the runtime tests built from textual IR
+  textual-ir:
+    name: Runtime textual IR
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_EMIT_TEXTUAL_IR: "true"
+        run: sbt "test-runtime-native 3"
+
   # `zig cc` as the C/C++ compiler
   zig:
     name: Runtime zig
