@@ -23,7 +23,7 @@ object IoApiSet {
       file: Handle,
       overlapped: Ptr[OVERLAPPED],
       numberOfBytesTransferred: Ptr[DWord],
-      wait: Boolean
+      wait: BOOL
   ): Boolean = extern
 
   @blocking def GetQueuedCompletionStatus(
