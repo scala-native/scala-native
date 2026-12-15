@@ -556,13 +556,26 @@ private[interflow] final class MergeProcessor(
               entries: State => HashMap[K, V]
           ): HashMap[K, V] = {
             val head = entries(headState)
-            if (lastFirst.forall(entries(_) eq head)) head
+            // Many states share a map: each is asked once, the head never
+            val others = new Array[HashMap[K, V]](lastFirst.length)
+            var count = 0
+            lastFirst.foreach { state =>
+              val map = entries(state)
+              var idx = 0
+              while (idx < count && (others(idx) ne map)) idx += 1
+              if (idx == count && (map ne head)) {
+                others(count) = map
+                count += 1
+              }
+            }
+            if (count == 0) head
             else
               head.filter {
                 case (key, value) =>
-                  lastFirst.forall(
-                    entries(_).getOrElse[Any](key, null) == value
-                  )
+                  var idx = 0
+                  while (idx < count &&
+                      others(idx).getOrElse[Any](key, null) == value) idx += 1
+                  idx == count
               }
           }
 
