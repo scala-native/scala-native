@@ -95,12 +95,11 @@ class WatchServiceTest {
     Files.delete(file)
     Files.createFile(file)
     Files.write(file, "b".getBytes())
-    Thread.sleep(500) // let all changes land in one batch
+    Thread.sleep(200) // let all changes land in one batch
     def done(events: Seq[Event]) = overflowed(events) || {
       val created =
         events.lastIndexWhere(e => e.kind == "ENTRY_CREATE" && e.name == "x")
-      created >= 0 &&
-        events.drop(created).exists(e => e.kind == "ENTRY_MODIFY")
+      created >= 0 && has("ENTRY_MODIFY", "x")(events.drop(created))
     }
     val events = collectUntil(ws, key)(done)
     assertTrue(s"modify after create: $events", done(events))
