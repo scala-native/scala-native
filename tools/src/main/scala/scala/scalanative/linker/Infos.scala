@@ -313,7 +313,66 @@ object ReachabilityAnalysis {
       }
 
       def isSelfRecursive(symbol: nir.Global.Member): Boolean =
-        isReachable(symbol = symbol, from = symbol)
+        recursive.contains(symbol)
+
+      /* The symbols that reach themselves: the ones that refer to themselves
+       * and the members of the strongly connected components of the graph
+       * that have more of them. Found in one pass (Tarjan's algorithm, with
+       * an explicit stack), rather than by a search of the graph per symbol.
+       */
+      private lazy val recursive: collection.Set[nir.Global.Member] = {
+        type Symbol = nir.Global.Member
+        val refs = methodDirectSymbolRefs
+        val result = mutable.HashSet.empty[Symbol]
+        // The order of discovery and the first symbol each one reaches back
+        val index = mutable.HashMap.empty[Symbol, Int]
+        val lowest = mutable.HashMap.empty[Symbol, Int]
+        // Discovered symbols whose component is not complete yet
+        val open = mutable.ArrayBuffer.empty[Symbol]
+        val isOpen = mutable.HashSet.empty[Symbol]
+        // The path of the search, with the references left to follow
+        val path = mutable.ArrayBuffer.empty[Symbol]
+        val pending = mutable.ArrayBuffer.empty[Iterator[Symbol]]
+
+        def enter(symbol: Symbol): Unit = {
+          index(symbol) = index.size
+          lowest(symbol) = index(symbol)
+          open += symbol
+          isOpen += symbol
+          path += symbol
+          pending += refs.getOrElse(symbol, Set.empty[Symbol]).iterator
+        }
+
+        refs.keysIterator.filterNot(index.contains).foreach { root =>
+          enter(root)
+          while (path.nonEmpty) {
+            val symbol = path.last
+            if (pending.last.hasNext) {
+              val ref = pending.last.next()
+              if (ref == symbol) result += symbol
+              if (!index.contains(ref)) enter(ref)
+              else if (isOpen(ref))
+                lowest(symbol) = math.min(lowest(symbol), index(ref))
+            } else {
+              path.remove(path.length - 1)
+              pending.remove(pending.length - 1)
+              if (path.nonEmpty)
+                lowest(path.last) = math.min(lowest(path.last), lowest(symbol))
+              if (lowest(symbol) == index(symbol)) {
+                // The component is what was discovered from the symbol on
+                val start = open.lastIndexOf(symbol)
+                val size = open.length - start
+                (start until open.length).foreach { idx =>
+                  isOpen -= open(idx)
+                  if (size > 1) result += open(idx)
+                }
+                open.remove(start, size)
+              }
+            }
+          }
+        }
+        result
+      }
 
       // Graph of direct references between symbols
       lazy val methodDirectSymbolRefs
