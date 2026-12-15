@@ -3,6 +3,7 @@ package scala.scalanative.nio.fs.windows
 import java.nio.charset.StandardCharsets
 import java.nio.file.StandardWatchEventKinds._
 import java.nio.file._
+import java.util.WindowsHelperMethods.toWindowsPath
 import java.util.concurrent.TimeUnit
 import java.{util => ju}
 
@@ -48,7 +49,7 @@ private[windows] final class WindowsWatchService extends AbstractWatchService {
     val pathName = dir.toString
     val handle = Zone.acquire { implicit z =>
       CreateFileW(
-        toCWideStringUTF16LE(dir.toAbsolutePath().toString),
+        toWindowsPath(dir.toAbsolutePath().toString),
         desiredAccess = FILE_LIST_DIRECTORY,
         shareMode = FILE_SHARE_ALL,
         securityAttributes = null,
@@ -192,24 +193,23 @@ private[windows] final class WindowsWatchKey(
   import WindowsWatchService._
 
   private var released = false
-  private val buffer: Ptr[Byte] =
-    stdlib.malloc(BufferSize.toUSize).asInstanceOf[Ptr[Byte]]
-  private val overlapped: Ptr[OVERLAPPED] =
-    stdlib.malloc(sizeof[OVERLAPPED]).asInstanceOf[Ptr[OVERLAPPED]]
+  private val memory: Ptr[Byte] = stdlib
+    .malloc(sizeof[OVERLAPPED] + BufferSize.toUSize)
+    .asInstanceOf[Ptr[Byte]]
+  if (memory == null) {
+    CloseHandle(handle)
+    throw new OutOfMemoryError("WatchKey buffer")
+  }
   // Signalled when the pending read completes, so release() can wait for it.
   private val completed = CreateEventW(null, true, false, null)
-
-  locally {
-    val failure: Throwable =
-      if (completed == null) WindowsException("CreateEventW")
-      else if (buffer == null || overlapped == null)
-        new OutOfMemoryError("WatchKey buffers")
-      else null
-    if (failure != null) {
-      release()
-      throw failure
-    }
+  if (completed == null) {
+    val failure = WindowsException("CreateEventW")
+    stdlib.free(memory)
+    CloseHandle(handle)
+    throw failure
   }
+  private val overlapped = memory.asInstanceOf[Ptr[OVERLAPPED]]
+  private val buffer = memory + sizeof[OVERLAPPED]
 
   override protected def implCancel(): Unit = service.cancel(this)
 
@@ -260,13 +260,12 @@ private[windows] final class WindowsWatchKey(
   private[windows] def release(): Unit = if (!released) {
     released = true
     invalidate()
-    if (overlapped != null && CancelIoEx(handle, overlapped)) {
+    if (CancelIoEx(handle, overlapped)) {
       val bytes = stackalloc[DWord]()
       GetOverlappedResult(handle, overlapped, bytes, true)
     }
     CloseHandle(handle)
-    if (completed != null) CloseHandle(completed)
-    stdlib.free(buffer)
-    stdlib.free(overlapped)
+    CloseHandle(completed)
+    stdlib.free(memory)
   }
 }
