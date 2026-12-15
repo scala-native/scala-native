@@ -40,6 +40,14 @@ class PathMatcherTest {
     assertEquals(!isWindows, matches("glob:[!ς]x", "σx"))
     assertEquals(!isWindows, matches("glob:[!σ]", "ς"))
     assertTrue(matches("glob:[!ς]x", "ax"))
+    val deseretUpper = new String(Character.toChars(0x10400))
+    val deseretLower = new String(Character.toChars(0x10428))
+    assertEquals(isWindows, matches("glob:" + deseretUpper, deseretLower))
+    assertEquals(
+      isWindows,
+      matches("glob:*" + deseretLower, "a" + deseretUpper)
+    )
+    assertTrue(matches("glob:" + deseretUpper + "*", deseretUpper + "x"))
     assertEquals(isWindows, matches("regex:A\\.txt", "a.TXT"))
     assertEquals(isWindows, matches("regex:ŻÓŁW", "żółw"))
     assertTrue(matches("glob:*.txt", "a.txt"))
