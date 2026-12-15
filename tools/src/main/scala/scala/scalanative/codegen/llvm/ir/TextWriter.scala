@@ -144,8 +144,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
       }
       if (mod.triple != null) {
         line()
-        out.str("target triple = ")
-        out.quoted(mod.triple)
+        out.str("target triple = ").quoted(mod.triple)
       }
       var i = 0
       while (i < count) {
@@ -169,23 +168,20 @@ private[scalanative] object TextWriter extends ModuleWriter {
         case Entity.Kind.NamedType => namedType(TypeId(e.index))
         case _                     =>
           val c = m.comdat(ComdatId(e.index))
-          out.char('$')
-          out.quoted(c.name)
-          out.str(" = comdat ")
-          out.str(c.kind.name)
+          out.char('$').quoted(c.name).str(" = comdat ").str(c.kind.name)
       }
     }
 
     // Types
 
     def ty(id: TypeId): Unit = types(id) match {
-      case Type.Integer(bits)           => out.char('i'); out.int(bits)
+      case Type.Integer(bits)           => out.char('i').int(bits)
       case Type.Ptr(as) if as.isDefault => out.str("ptr")
       case Type.Double                  => out.str("double")
       case Type.Float                   => out.str("float")
       case Type.Void                    => out.str("void")
       case Type.ArrayOf(n, e)           =>
-        out.char('['); out.long(n); out.str(" x "); ty(e); out.char(']')
+        out.char('[').long(n).str(" x "); ty(e); out.char(']')
       case Type.Struct(fields, packed) =>
         out.str(if (packed) "<{ " else "{ ")
         var i = 0
@@ -195,7 +191,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
           i += 1
         }
         out.str(if (packed) " }>" else " }")
-      case Type.Named(name) => out.char('%'); out.name(name)
+      case Type.Named(name) => out.char('%').name(name)
       case _                => appendType(types, id, out)
     }
 
@@ -210,24 +206,23 @@ private[scalanative] object TextWriter extends ModuleWriter {
     // Globals
 
     private def globalName(g: Global): Unit = {
-      out.char('@')
-      out.quoted(g.name)
+      out.char('@').quoted(g.name)
     }
 
     private def prefix(a: GlobalAttrs, linkage: Boolean): Unit = {
-      if (linkage) { out.str(a.linkage.name); out.char(' ') }
+      if (linkage) out.str(a.linkage.name).char(' ')
       if (a.dsoLocal) out.str("dso_local ")
       if (a.visibility != Visibility.Default) {
-        out.str(a.visibility.name); out.char(' ')
+        out.str(a.visibility.name).char(' ')
       }
       if (a.dllStorage != DLLStorageClass.Default) {
-        out.str(a.dllStorage.name); out.char(' ')
+        out.str(a.dllStorage.name).char(' ')
       }
       if (a.threadLocal != ThreadLocalMode.NotThreadLocal) {
-        out.str(a.threadLocal.name); out.char(' ')
+        out.str(a.threadLocal.name).char(' ')
       }
       if (a.unnamedAddr != UnnamedAddr.None) {
-        out.str(a.unnamedAddr.name); out.char(' ')
+        out.str(a.unnamedAddr.name).char(' ')
       }
     }
 
@@ -235,16 +230,16 @@ private[scalanative] object TextWriter extends ModuleWriter {
      */
     private def suffix(g: Global, a: GlobalAttrs, separator: String): Unit = {
       if (a.section != null) {
-        out.str(separator); out.str("section "); out.quoted(a.section)
+        out.str(separator).str("section ").quoted(a.section)
       }
       if (!a.comdat.isNone) {
         val c = m.comdat(a.comdat)
         out.str(separator)
         if (c.name == g.name) out.str("comdat")
-        else { out.str("comdat($"); out.quoted(c.name); out.char(')') }
+        else out.str("comdat($").quoted(c.name).char(')')
       }
       if (a.align.isSpecified) {
-        out.str(separator); out.str("align "); out.int(a.align.bytes)
+        out.str(separator).str("align ").int(a.align.bytes)
       }
     }
 
@@ -254,7 +249,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
       out.str(" = ")
       prefix(a, linkage = a.linkage != Linkage.External || v.init.isNone)
       if (!a.addrSpace.isDefault) {
-        out.str("addrspace("); out.int(a.addrSpace.number); out.str(") ")
+        out.str("addrspace(").int(a.addrSpace.number).str(") ")
       }
       out.str(if (v.isConstant) "constant " else "global ")
       if (v.init.isNone) ty(v.valueType)
@@ -281,13 +276,13 @@ private[scalanative] object TextWriter extends ModuleWriter {
           case Attribute.Enum(k)       => out.str(k.name)
           case Attribute.IntAttr(k, v) =>
             out.str(k.name)
-            if (k == AttributeKind.Align) { out.char(' '); out.long(v) }
-            else { out.char('('); out.long(v); out.char(')') }
+            if (k == AttributeKind.Align) out.char(' ').long(v)
+            else out.char('(').long(v).char(')')
           case Attribute.TypeAttr(k, t) =>
-            out.str(k.name); out.char('('); ty(t); out.char(')')
+            out.str(k.name).char('('); ty(t); out.char(')')
           case Attribute.Str(key, value) =>
             out.quoted(key)
-            if (value.nonEmpty) { out.char('='); out.quoted(value) }
+            if (value.nonEmpty) out.char('=').quoted(value)
         }
         i += 1
       }
@@ -340,7 +335,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
       case CallingConv.Fast => out.str("fastcc ")
       case CallingConv.Cold => out.str("coldcc ")
       case CallingConv.Tail => out.str("tailcc ")
-      case _                => out.str("cc "); out.int(cc.code); out.char(' ')
+      case _                => out.str("cc ").int(cc.code).char(' ')
     }
 
     // Bodies
@@ -448,17 +443,14 @@ private[scalanative] object TextWriter extends ModuleWriter {
             val count = b.attachmentPool(start)
             var k = 0
             while (k < count) {
-              out.str(", !")
-              out.str(MetadataKind.byId(b.attachmentPool(start + 1 + 2 * k)).name)
-              out.char(' ')
+              out.str(", !").str(MetadataKind.byId(b.attachmentPool(start + 1 + 2 * k)).name).char(' ')
               metadataOperand(MetadataRef(b.attachmentPool(start + 2 + 2 * k)))
               k += 1
             }
           }
           val loc = b.debugLoc(i)
           if (!loc.isNone) {
-            out.str(", !dbg !")
-            out.int(b.locSlot(loc.raw))
+            out.str(", !dbg !").int(b.locSlot(loc.raw))
           }
           i += 1
         }
@@ -513,15 +505,14 @@ private[scalanative] object TextWriter extends ModuleWriter {
       case Constant.FloatingPoint(t, bits) =>
         types(t) match {
           case Type.Double =>
-            out.str("0x"); out.str(java.lang.Long.toHexString(bits))
+            out.str("0x").str(java.lang.Long.toHexString(bits))
           case Type.Float =>
             val d = java.lang.Float.intBitsToFloat(bits.toInt).toDouble
-            out.str("0x")
-            out.str(java.lang.Long.toHexString(java.lang.Double.doubleToRawLongBits(d)))
+            out.str("0x").str(java.lang.Long.toHexString(java.lang.Double.doubleToRawLongBits(d)))
           case Type.Half =>
-            out.str("0xH"); out.str(f"${bits & 0xffff}%04X")
+            out.str("0xH").str(f"${bits & 0xffff}%04X")
           case _ =>
-            out.str("0xR"); out.str(f"${bits & 0xffff}%04X")
+            out.str("0xR").str(f"${bits & 0xffff}%04X")
         }
       case _: Constant.Null             => out.str("null")
       case _: Constant.Undef            => out.str("undef")
@@ -583,9 +574,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
         if (c.sideEffect) out.str("sideeffect ")
         if (c.alignStack) out.str("alignstack ")
         if (c.intelDialect) out.str("inteldialect ")
-        out.quoted(c.asm)
-        out.str(", ")
-        out.quoted(c.constraints)
+        out.quoted(c.asm).str(", ").quoted(c.constraints)
     }
 
     private def intFlags(flags: InstFlags): Unit = {
@@ -617,14 +606,13 @@ private[scalanative] object TextWriter extends ModuleWriter {
 
     private def atomic(ordering: AtomicOrdering, scope: SyncScope): Unit = {
       if (scope != SyncScope.System) {
-        out.str(" syncscope("); out.quoted(scope.name); out.char(')')
+        out.str(" syncscope(").quoted(scope.name).char(')')
       }
-      out.char(' ')
-      out.str(ordering.name)
+      out.char(' ').str(ordering.name)
     }
 
     private def align(a: Alignment): Unit =
-      if (a.isSpecified) { out.str(", align "); out.int(a.bytes) }
+      if (a.isSpecified) out.str(", align ").int(a.bytes)
 
     private def callee(fnTy: TypeId, callee: Value, attrs: AttributeListId, cc: CallingConv): Unit = {
       val al = m.attributes(attrs)
@@ -658,7 +646,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
 
     private def indices(is: Array[Int]): Unit = {
       var i = 0
-      while (i < is.length) { out.str(", "); out.int(is(i)); i += 1 }
+      while (i < is.length) { out.str(", ").int(is(i)); i += 1 }
     }
 
     def inst(inst: Inst): Unit = inst match {
@@ -681,18 +669,14 @@ private[scalanative] object TextWriter extends ModuleWriter {
       case Inst.ICmp(pred, lhs, rhs, flags) =>
         out.str("icmp")
         intFlags(flags)
-        out.char(' ')
-        out.str(pred.name)
-        out.char(' ')
+        out.char(' ').str(pred.name).char(' ')
         typedValue(lhs)
         out.str(", ")
         value(rhs)
       case Inst.FCmp(pred, lhs, rhs, flags) =>
         out.str("fcmp")
         fastMath(flags)
-        out.char(' ')
-        out.str(pred.name)
-        out.char(' ')
+        out.char(' ').str(pred.name).char(' ')
         typedValue(lhs)
         out.str(", ")
         value(rhs)
@@ -716,7 +700,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
         typedValue(idx)
       case Inst.ShuffleVector(a, b, mask) =>
         out.str("shufflevector "); typedValue(a); out.str(", "); typedValue(b)
-        out.str(", <"); out.int(mask.length); out.str(" x i32> <")
+        out.str(", <").int(mask.length).str(" x i32> <")
         var i = 0
         while (i < mask.length) {
           if (i > 0) out.str(", ")
@@ -732,7 +716,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
         if (!count.isNone) { out.str(", "); typedValue(count) }
         align(a)
         if (!as.isDefault) {
-          out.str(", addrspace("); out.int(as.number); out.char(')')
+          out.str(", addrspace(").int(as.number).char(')')
         }
       case Inst.Load(t, ptr, a, volatile, ordering, scope) =>
         out.str("load ")
@@ -762,14 +746,12 @@ private[scalanative] object TextWriter extends ModuleWriter {
         typedValue(ptr); out.str(", "); typedValue(cmp); out.str(", ");
         typedValue(nv)
         atomic(success, scope)
-        out.char(' ')
-        out.str(failure.name)
+        out.char(' ').str(failure.name)
         align(a)
       case Inst.AtomicRMW(op, ptr, v, a, volatile, ordering, scope) =>
         out.str("atomicrmw ")
         if (volatile) out.str("volatile ")
-        out.str(op.name)
-        out.char(' ')
+        out.str(op.name).char(' ')
         typedValue(ptr); out.str(", "); typedValue(v)
         atomic(ordering, scope)
         align(a)
@@ -798,7 +780,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
           i += 1
         }
       case Inst.Call(fnTy, fn, as, cc, attrs, tail, flags) =>
-        if (tail != TailCallKind.None) { out.str(tail.name); out.char(' ') }
+        if (tail != TailCallKind.None) out.str(tail.name).char(' ')
         out.str("call")
         fastMath(flags)
         out.char(' ')
@@ -901,7 +883,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
           case n @ (_: MetadataNode.Str | _: MetadataNode.ConstAsMD | _: MetadataNode.LocalAsMD) =>
             inlineMetadata(n)
           case t @ MetadataNode.Tuple(_, true) => metadataNodeText(t)
-          case _                               => out.char('!'); out.int(slotOf(r))
+          case _                               => out.char('!').int(slotOf(r))
         }
 
     def metadata(m: Module): Unit = {
@@ -918,19 +900,13 @@ private[scalanative] object TextWriter extends ModuleWriter {
         e.kind match {
           case MetadataOrderEntry.Kind.Node =>
             val part = if (owner.isModule) m.metadata else body.metadata
-            out.char('!')
-            out.int(part.slot(index))
-            out.str(" = ")
+            out.char('!').int(part.slot(index)).str(" = ")
             if (part.isDistinct(index)) out.str("distinct ")
             metadataNodeText(part.node(index))
           case MetadataOrderEntry.Kind.DebugLoc =>
-            out.char('!')
-            out.int(body.locSlot(index))
+            out.char('!').int(body.locSlot(index))
             out.str(" = !DILocation(line: ")
-            out.long(body.locLine(index))
-            out.str(", column: ")
-            out.long(body.locColumn(index))
-            out.str(", scope: ")
+            out.long(body.locLine(index)).str(", column: ").long(body.locColumn(index)).str(", scope: ")
             metadataOperand(MetadataRef(body.locScope(index)))
             val inlinedAt = MetadataRef(body.locInlinedAt(index))
             if (inlinedAt.isDefined) {
@@ -939,9 +915,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
             out.char(')')
           case _ =>
             val (name, refs) = m.namedMetadata(index)
-            out.char('!')
-            out.str(name)
-            out.str(" = !{")
+            out.char('!').str(name).str(" = !{")
             var k = 0
             while (k < refs.length) {
               if (k > 0) out.str(", ")
@@ -958,13 +932,12 @@ private[scalanative] object TextWriter extends ModuleWriter {
     // Fields of specialized nodes
     private var firstField = true
     private def open(name: String): Unit = {
-      out.char('!'); out.str(name); out.char('(')
+      out.char('!').str(name).char('(')
       firstField = true
     }
     private def field(name: String): Unit = {
       if (!firstField) out.str(", ")
-      out.str(name)
-      out.str(": ")
+      out.str(name).str(": ")
       firstField = false
     }
     private def strField(name: String, v: String): Unit =
@@ -1105,7 +1078,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
 
     /** A string or a value as metadata, written where it is used */
     private def inlineMetadata(n: MetadataNode): Unit = n match {
-      case MetadataNode.Str(s)       => out.char('!'); out.quoted(s)
+      case MetadataNode.Str(s)       => out.char('!').quoted(s)
       case MetadataNode.ConstAsMD(v) => typedValue(v)
       case MetadataNode.LocalAsMD(l) =>
         ty(body.localType(l)); out.char(' '); local(l)

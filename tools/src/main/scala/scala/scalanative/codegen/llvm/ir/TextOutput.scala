@@ -12,30 +12,31 @@ private[ir] final class TextOutput(writer: Writer) extends Appendable {
   private val buffer = new java.lang.StringBuilder(BufferSize + 1024)
   private val chunk = new Array[Char](BufferSize)
 
-  def char(c: Char): Unit = { buffer.append(c); drainIfFull() }
-  def str(s: String): Unit = { buffer.append(s); drainIfFull() }
-  def int(v: Int): Unit = { buffer.append(v); drainIfFull() }
-  def long(v: Long): Unit = { buffer.append(v); drainIfFull() }
+  def char(c: Char): this.type = { buffer.append(c); drainIfFull() }
+  def str(s: String): this.type = { buffer.append(s); drainIfFull() }
+  def int(v: Int): this.type = { buffer.append(v); drainIfFull() }
+  def long(v: Long): this.type = { buffer.append(v); drainIfFull() }
 
   /** The string quoted, `"` and `\` escaped. */
-  def quoted(s: String): Unit = { appendQuoted(s, buffer); drainIfFull() }
+  def quoted(s: String): this.type = { appendQuoted(s, buffer); drainIfFull() }
 
   /** The name, quoted if it must be. */
-  def name(s: String): Unit = { appendName(s, buffer); drainIfFull() }
+  def name(s: String): this.type = { appendName(s, buffer); drainIfFull() }
 
-  def append(csq: CharSequence): Appendable = { buffer.append(csq); drainIfFull(); this }
-  def append(csq: CharSequence, start: Int, end: Int): Appendable = {
-    buffer.append(csq, start, end); drainIfFull(); this
-  }
-  def append(c: Char): Appendable = { char(c); this }
+  def append(csq: CharSequence): this.type = { buffer.append(csq); drainIfFull() }
+  def append(csq: CharSequence, start: Int, end: Int): this.type = { buffer.append(csq, start, end); drainIfFull() }
+  def append(c: Char): this.type = char(c)
 
-  def flush(): Unit = {
+  def flush(): this.type = {
     drain()
     writer.flush()
+    this
   }
 
-  @inline private def drainIfFull(): Unit =
+  @inline private def drainIfFull(): this.type = {
     if (buffer.length >= BufferSize) drain()
+    this
+  }
 
   private def drain(): Unit = {
     val length = buffer.length
