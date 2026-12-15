@@ -1494,7 +1494,7 @@ private[java] object FileChannelImpl {
     val handle = CreateFileW(
       toWindowsPath(path),
       desiredAccess = access,
-      shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
+      shareMode = FILE_SHARE_ALL,
       securityAttributes = null,
       creationDisposition = disposition,
       flagsAndAttributes = flagsAndAttributes,

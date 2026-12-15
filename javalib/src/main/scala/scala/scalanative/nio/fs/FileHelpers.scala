@@ -27,7 +27,6 @@ import scalanative.posix.{errno => posixErrno, fcntl, stdlib, unistd}
 import scalanative.unsafe._
 import scalanative.unsigned._
 
-import stdio._
 import unistd.access
 
 import posixErrno._
@@ -130,40 +129,12 @@ object FileHelpers {
   }
 
   def createNewFile(path: String, throwOnError: Boolean = false): Boolean =
-    if (path.isEmpty()) {
-      throw new IOException("No such file or directory")
-    } else if (exists(path)) {
-      false
-    } else
-      Zone.acquire { implicit z =>
-        if (isWindows) {
-          val handle = CreateFileW(
-            toWindowsPath(path),
-            desiredAccess = FILE_GENERIC_WRITE,
-            shareMode = FILE_SHARE_ALL,
-            securityAttributes = null,
-            creationDisposition = CREATE_ALWAYS,
-            flagsAndAttributes = FILE_ATTRIBUTE_NORMAL,
-            templateFile = null
-          )
-          val lastError = GetLastError()
-          if (handle != INVALID_HANDLE_VALUE) HandleApi.CloseHandle(handle)
-          lastError match {
-            case ErrorCodes.ERROR_FILE_EXISTS => false
-            case errCode                      =>
-              if (handle != INVALID_HANDLE_VALUE) true
-              else if (throwOnError)
-                throw WindowsException.onPathWithLastEror(path, errCode)
-              else false
-          }
-        } else {
-          fopen(toCString(path), c"w") match {
-            case null =>
-              if (throwOnError) throw UnixException(path, posixErrno.errno)
-              else false
-            case fd => fclose(fd); exists(path)
-          }
-        }
+    if (path.isEmpty()) throw new IOException("No such file or directory")
+    else
+      try createNewFileExclusive(path)
+      catch {
+        case _: IOException if !throwOnError                        => false
+        case _: java.nio.file.AccessDeniedException if exists(path) => false
       }
 
   def createTempFile(
