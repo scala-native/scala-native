@@ -257,6 +257,19 @@ object ReachabilityAnalysis {
       val resolvedVals: mutable.Map[String, nir.Val],
       val foundServiceProviders: FoundServiceProviders
   ) extends ReachabilityAnalysis {
+    private val targetsOf = scala.collection.concurrent.TrieMap
+      .empty[(ScopeInfo, nir.Sig), collection.Set[nir.Global.Member]]
+
+    /** The methods a call of `sig` on a `scope` may dispatch to. Found once: no
+     *  class is added or allocated after the analysis, and the search goes
+     *  through every subclass or implementor of the scope.
+     */
+    def targets(
+        scope: ScopeInfo,
+        sig: nir.Sig
+    ): collection.Set[nir.Global.Member] =
+      targetsOf.getOrElseUpdate((scope, sig), scope.targets(sig))
+
     lazy val ObjectClass = infos(nir.Rt.Object.name).asInstanceOf[Class]
     lazy val StringClass = infos(nir.Rt.StringName).asInstanceOf[Class]
     lazy val StringValueField =

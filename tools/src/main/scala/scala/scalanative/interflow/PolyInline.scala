@@ -52,6 +52,9 @@ private[interflow] trait PolyInline { self: Interflow =>
     }
   }
 
+  private val scopeTargets = scala.collection.concurrent.TrieMap
+    .empty[(ScopeInfo, nir.Sig), IndexedSeq[(Class, nir.Global.Member)]]
+
   private def polyTargets(
       op: nir.Op.Method
   )(implicit state: State): IndexedSeq[(Class, nir.Global.Member)] = {
@@ -70,13 +73,14 @@ private[interflow] trait PolyInline { self: Interflow =>
       case ClassRef(cls) if !sig.isVirtual =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ScopeRef(scope) =>
-        val targets = mutable.UnrolledBuffer.empty[(Class, nir.Global.Member)]
-        scope.implementors.foreach { cls =>
-          if (cls.allocated) {
-            cls.resolve(sig).foreach { g => targets += ((cls, g)) }
-          }
-        }
-        targets.toIndexedSeq
+        // Goes through every implementor of the scope: found once
+        scopeTargets.getOrElseUpdate(
+          (scope, sig),
+          scope.implementors.iterator
+            .filter(_.allocated)
+            .flatMap(cls => cls.resolve(sig).map(impl => (cls, impl)))
+            .toIndexedSeq
+        )
       case _ =>
         IndexedSeq.empty
     }

@@ -1424,7 +1424,7 @@ private[scalanative] object Lower {
       }
 
       def genMethodLookup(scope: ScopeInfo): Unit = {
-        scope.targets(sig).toSeq match {
+        meta.analysis.targets(scope, sig).toSeq match {
           case Seq() =>
             // logger.warn(s"Unable to call ${sig.show} on instance of ${scope.name.id} in ${srcPosition.show}. It would result in NullPointerException at runtime")
             let(n, nir.Op.Copy(nir.Val.Null), unwind)
