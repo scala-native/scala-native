@@ -10,13 +10,16 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
-import org.scalanative.testsuite.javalib.io.IoTestHelpers.withTemporaryDirectory
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.isWindows
 
 class FileLongPathTest {
 
   private def path(parts: String*): String = parts.mkString(File.separator)
+
+  // the temp dir can sit behind a symlink, e.g. /var -> /private/var on macOS
+  private def inCanonicalTempDir(f: File => Unit): Unit =
+    IoTestHelpers.withTemporaryDirectory(dir => f(dir.getCanonicalFile()))
 
   private def longDirectory(base: File): File = {
     val segments = (0 until 7).map(i => s"segment-$i-" + "x" * 40)
@@ -25,7 +28,7 @@ class FileLongPathTest {
     dir
   }
 
-  @Test def fileOperationsOnLongPath(): Unit = withTemporaryDirectory { base =>
+  @Test def fileOperationsOnLongPath(): Unit = inCanonicalTempDir { base =>
     val dir = longDirectory(base)
     assertTrue("mkdirs", dir.mkdirs())
     assertTrue("isDirectory", dir.isDirectory())
@@ -109,7 +112,7 @@ class FileLongPathTest {
     assertTrue("delete", moved.toFile().delete())
   }
 
-  @Test def pathsTooLongForTheSystem(): Unit = withTemporaryDirectory { base =>
+  @Test def pathsTooLongForTheSystem(): Unit = inCanonicalTempDir { base =>
     val file = new File(base, "x" * 40000)
     assertFalse(file.renameTo(new File(base, "y")))
     assertFalse(new File(base, "missing").renameTo(file))
@@ -128,7 +131,7 @@ class FileLongPathTest {
       )
   }
 
-  @Test def renameToNonAsciiNames(): Unit = withTemporaryDirectory { base =>
+  @Test def renameToNonAsciiNames(): Unit = inCanonicalTempDir { base =>
     val source = new File(base, "zażółć gęślą jaźń.txt")
     val target = new File(base, "日本語ファイル.txt")
     assertTrue(source.createNewFile())
@@ -149,25 +152,24 @@ class FileLongPathTest {
     )
   }
 
-  @Test def canonicalPathOfNonAsciiNames(): Unit = withTemporaryDirectory {
-    base =>
-      val canonicalBase = base.getCanonicalPath()
-      val dir = new File(base, "źdźbło-漢字")
-      assertTrue(dir.mkdir())
-      assertEquals(
-        path(canonicalBase, dir.getName()),
-        dir.getCanonicalPath()
-      )
-      assertEquals(
-        path(canonicalBase, dir.getName(), "b"),
-        new File(dir, path("a", "..", "b"))
-          .getCanonicalPath()
-      )
+  @Test def canonicalPathOfNonAsciiNames(): Unit = inCanonicalTempDir { base =>
+    val canonicalBase = base.getCanonicalPath()
+    val dir = new File(base, "źdźbło-漢字")
+    assertTrue(dir.mkdir())
+    assertEquals(
+      path(canonicalBase, dir.getName()),
+      dir.getCanonicalPath()
+    )
+    assertEquals(
+      path(canonicalBase, dir.getName(), "b"),
+      new File(dir, path("a", "..", "b"))
+        .getCanonicalPath()
+    )
   }
 
   @Test def canonicalPathUsesActualCaseOnWindows(): Unit = {
     assumeTrue("Windows only", isWindows)
-    withTemporaryDirectory { base =>
+    inCanonicalTempDir { base =>
       val canonicalBase = base.getCanonicalPath()
       assertTrue(new File(base, "Żółw").mkdir())
       assertEquals(
