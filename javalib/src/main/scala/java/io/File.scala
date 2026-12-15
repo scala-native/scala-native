@@ -290,18 +290,22 @@ class File(_path: String) extends Serializable with Comparable[File] {
     val rootLength = windowsRootLength(normalized)
     val full = stripTrailingSeparator(normalized, rootLength)
     var existing = full
-    while (existing.length > rootLength && !new File(existing).exists())
+    var found = new File(existing).exists()
+    while (!found && existing.length > rootLength) {
       existing = existing.substring(
         0,
         Math.max(existing.lastIndexOf(separatorChar), rootLength)
       )
+      found = new File(existing).exists()
+    }
     val resolved =
-      if (!new File(existing).exists()) existing
-      else stripTrailingSeparator(simplifyExistingPath(existing), 3)
+      if (!found) existing
+      else {
+        val finalPath = simplifyExistingPath(existing)
+        stripTrailingSeparator(finalPath, windowsRootLength(finalPath))
+      }
     val tail = full.substring(existing.length).stripPrefix(separator)
-    if (tail.isEmpty) resolved
-    else if (resolved.endsWith(separator)) resolved + tail
-    else resolved + separator + tail
+    if (tail.isEmpty) resolved else joinPath(resolved, tail)
   }
 
   /** Resolves the canonical path of an existing file, following symbolic links.
@@ -884,13 +888,8 @@ object File {
 
   private def driveCurrentDirectory(drive: String): String =
     Zone.acquire { implicit z =>
-      val name = toCWideStringUTF16LE(drive)
-      val capacity = GetFullPathNameW(name, 0.toUInt, null, null)
-      val buffer = alloc[windows.WChar](capacity + 1.toUInt)
-      val length = GetFullPathNameW(name, capacity, buffer, null)
-      if (capacity == 0.toUInt || length == 0.toUInt || length >= capacity)
-        drive + separator
-      else fromCWideString(buffer, StandardCharsets.UTF_16LE)
+      try fullPathName(drive)
+      catch { case _: WindowsException => drive + separator }
     }
 
   def isAbsolute(path: String): Boolean =

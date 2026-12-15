@@ -7,15 +7,14 @@ import scala.scalanative.meta.LinktimeInfo.isWindows
 class GlobMatcher(glob: GlobNode, inputPath: String) {
 
   private def sameChar(a: Char, b: Char): Boolean =
-    a == b || (isWindows && foldCase(a) == foldCase(b))
+    a == b || (isWindows &&
+    (Character.toUpperCase(a) == Character.toUpperCase(b) ||
+    Character.toLowerCase(a) == Character.toLowerCase(b)))
 
   private def inSet(set: Set[Char], c: Char): Boolean =
     set.contains(c) || (isWindows &&
     (set.contains(Character.toUpperCase(c)) ||
     set.contains(Character.toLowerCase(c))))
-
-  private def foldCase(c: Char): Char =
-    Character.toLowerCase(Character.toUpperCase(c))
 
   def matches(): Boolean = {
     val input =

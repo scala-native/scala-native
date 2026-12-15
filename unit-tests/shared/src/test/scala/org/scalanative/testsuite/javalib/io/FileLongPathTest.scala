@@ -15,9 +15,11 @@ import org.scalanative.testsuite.utils.Platform.isWindows
 
 class FileLongPathTest {
 
+  private def path(parts: String*): String = parts.mkString(File.separator)
+
   private def longDirectory(base: File): File = {
     val segments = (0 until 7).map(i => s"segment-$i-" + "x" * 40)
-    val dir = new File(base, segments.mkString(File.separator))
+    val dir = new File(base, path(segments: _*))
     assertTrue(dir.getAbsolutePath(), dir.getAbsolutePath().length > 300)
     dir
   }
@@ -94,12 +96,12 @@ class FileLongPathTest {
       canonicalDir
     )
     assertEquals(
-      canonicalDir + File.separator + "moved.txt",
-      new File(dir, "." + File.separator + "moved.txt").getCanonicalPath()
+      path(canonicalDir, "moved.txt"),
+      new File(dir, path(".", "moved.txt")).getCanonicalPath()
     )
     assertEquals(
-      canonicalDir + File.separator + "missing",
-      new File(dir, "nope" + File.separator + ".." + File.separator + "missing")
+      path(canonicalDir, "missing"),
+      new File(dir, path("nope", "..", "missing"))
         .getCanonicalPath()
     )
 
@@ -131,12 +133,12 @@ class FileLongPathTest {
       val dir = new File(base, "źdźbło-漢字")
       assertTrue(dir.mkdir())
       assertEquals(
-        canonicalBase + File.separator + dir.getName(),
+        path(canonicalBase, dir.getName()),
         dir.getCanonicalPath()
       )
       assertEquals(
-        canonicalBase + File.separator + dir.getName() + File.separator + "b",
-        new File(dir, "a" + File.separator + ".." + File.separator + "b")
+        path(canonicalBase, dir.getName(), "b"),
+        new File(dir, path("a", "..", "b"))
           .getCanonicalPath()
       )
   }
