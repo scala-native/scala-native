@@ -101,41 +101,34 @@ class DateTest {
     )
   }
 
-  @Test def toStringZoneMatchesLocalTime(): Unit = {
+  // Checks toString of 12:00 UTC on the 15th when it prints a numeric zone
+  private def checkToStringAtNoonUtc(utcSeconds: Long, month: String): Unit = {
     val GmtOffset = "GMT([+-])(\\d\\d):(\\d\\d)".r
-    // 12:00 UTC on 2023-01-15 and 2023-07-15, to cover standard and DST time
-    for ((utcSeconds, month) <- Seq(
-          1673784000L -> "Jan",
-          1689422400L -> "Jul"
-        )) {
-      val str = new Date(utcSeconds * 1000L).toString
-      val parts = str.split(" ")
-      assertEquals(str, 6, parts.length)
-      assertEquals(str, month, parts(1))
-      assertEquals(str, "2023", parts(5))
+    val str = new Date(utcSeconds * 1000L).toString
+    val parts = str.split(" ")
+    assertEquals(str, 6, parts.length)
+    assertEquals(str, month, parts(1))
+    assertEquals(str, "2023", parts(5))
 
-      val offsetMinutes = parts(4) match {
-        case "UTC" | "GMT"           => Some(0)
-        case GmtOffset(sign, hh, mm) =>
-          val abs = hh.toInt * 60 + mm.toInt
-          Some(if (sign == "-") -abs else abs)
-        case _ => None
-      }
-      if (executingInScalaNative && isWindows)
-        assertTrue(s"Unexpected zone in $str", offsetMinutes.isDefined)
-
-      offsetMinutes.foreach { offset =>
-        val localMinutes = 12 * 60 + offset
-        val Array(h, m, sec) = parts(3).split(":").map(_.toInt)
-        assertEquals(str, Math.floorMod(localMinutes, 24 * 60), h * 60 + m)
-        assertEquals(str, 0, sec)
-        assertEquals(
-          str,
-          15 + Math.floorDiv(localMinutes, 24 * 60),
-          parts(2).toInt
-        )
-      }
+    val offset = parts(4) match {
+      case "UTC" | "GMT"           => 0
+      case GmtOffset(sign, hh, mm) =>
+        val abs = hh.toInt * 60 + mm.toInt
+        if (sign == "-") -abs else abs
+      case _ =>
+        if (executingInScalaNative && isWindows) fail(s"Unexpected zone: $str")
+        return
     }
+    val localMinutes = 12 * 60 + offset
+    val Array(h, m, sec) = parts(3).split(":").map(_.toInt)
+    assertEquals(str, Math.floorMod(localMinutes, 24 * 60), h * 60 + m)
+    assertEquals(str, 0, sec)
+    assertEquals(str, 15 + Math.floorDiv(localMinutes, 24 * 60), parts(2).toInt)
+  }
+
+  @Test def toStringZoneMatchesLocalTime(): Unit = {
+    checkToStringAtNoonUtc(1673784000L, "Jan")
+    checkToStringAtNoonUtc(1689422400L, "Jul")
   }
 
   @Test def subclassOverridingGetTime(): Unit = {

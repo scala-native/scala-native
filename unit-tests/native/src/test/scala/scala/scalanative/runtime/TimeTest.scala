@@ -27,16 +27,14 @@ class TimeTest {
 
   @Test def testTimeZoneOffsetMatchesDateOnWindows(): Unit = {
     assumeTrue("Date prints the offset only on Windows", isWindows)
-    val offset = TimeTestFFI.scalanative_time_zone_offset()
-    val zone = new java.util.Date().toString.split(" ")(4)
-    val expected =
-      if (offset == 0) "UTC"
-      else {
-        val abs = Math.abs(offset) / 60
-        val sign = if (offset < 0) "-" else "+"
-        f"GMT$sign${abs / 60}%02d:${abs % 60}%02d"
-      }
-    assertEquals(expected, zone)
+    val offsetMinutes = TimeTestFFI.scalanative_time_zone_offset() / 60
+    val GmtOffset = "GMT([+-])(\\d\\d):(\\d\\d)".r
+    val dateOffset = new java.util.Date().toString.split(" ")(4) match {
+      case "UTC"                   => 0
+      case GmtOffset(sign, hh, mm) =>
+        (if (sign == "-") -1 else 1) * (hh.toInt * 60 + mm.toInt)
+    }
+    assertEquals(dateOffset.toLong, offsetMinutes)
   }
 
   private def checkTicksToNanos(count: Long, freq: Long): Unit = {

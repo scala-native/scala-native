@@ -4,6 +4,7 @@ import java.time.Instant
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scalanative.posix.time._
+import scalanative.posix.timeOps.tmOps
 import scalanative.unsafe._
 import scalanative.unsigned._
 import scalanative.windows.crt.{time => winTime}
@@ -60,23 +61,18 @@ object Date {
 
   private def secondsToString(seconds: Long, default: => String): String =
     if (isWindows) windowsSecondsToString(seconds, default)
-    else
-      Zone.acquire { implicit z =>
-        val ttPtr = alloc[time_t]()
-        !ttPtr = seconds.toSize
-
-        val tmPtr = alloc[tm]()
-        if (localtime_r(ttPtr, tmPtr) == null) default
-        else {
-          // 40 is over-provisioning.
-          // Most result strings should be about 28 + 1 for terminal NULL
-          // + 2 because some IANA timezone abbreviation can have 5 characters.
-          val bufSize = 40.toUSize
-          val buf: Ptr[Byte] = alloc[Byte](bufSize)
-          val n = strftime(buf, bufSize, c"%a %b %d %T %Z %Y", tmPtr)
-          if (n.toInt == 0) default else fromCString(buf)
-        }
+    else {
+      val ttPtr = stackalloc[time_t]()
+      !ttPtr = seconds.toSize
+      val tmPtr = stackalloc[tm]()
+      val bufSize = 40.toUSize
+      val buf = stackalloc[Byte](bufSize)
+      if (localtime_r(ttPtr, tmPtr) == null) default
+      else {
+        val n = strftime(buf, bufSize, c"%a %b %d %T %Z %Y", tmPtr)
+        if (n.toInt == 0) default else fromCString(buf)
       }
+    }
 
   // Windows zone names are long and localized, so use JDK's custom zone format
   private def windowsSecondsToString(
@@ -85,10 +81,13 @@ object Date {
   ): String = {
     val ttPtr = stackalloc[CLongLong]()
     !ttPtr = seconds
-    val tmPtr = stackalloc[winTime.tm]()
-    if (winTime.localtime64_s(tmPtr, ttPtr) != 0) default
+    val tmPtr = stackalloc[tm]()
+    val winTm = tmPtr.asInstanceOf[Ptr[winTime.tm]]
+    val bufSize = 32.toUSize
+    val buf = stackalloc[Byte](bufSize)
+    if (winTime.localtime64_s(winTm, ttPtr) != 0) default
     else {
-      val offsetMinutes = (winTime.mkgmtime64(tmPtr) - seconds) / 60
+      val offsetMinutes = (winTime.mkgmtime64(winTm) - seconds) / 60
       val zone =
         if (offsetMinutes == 0) "UTC"
         else {
@@ -97,11 +96,9 @@ object Date {
           def pad(n: Long) = if (n < 10) s"0$n" else n.toString
           s"GMT$sign${pad(abs / 60)}:${pad(abs % 60)}"
         }
-      val bufSize = 32.toUSize
-      val buf = stackalloc[Byte](bufSize)
-      val n = winTime.strftime(buf, bufSize, c"%a %b %d %T", tmPtr)
+      val n = winTime.strftime(buf, bufSize, c"%a %b %d %T", winTm)
       if (n.toInt == 0) default
-      else s"${fromCString(buf)} $zone ${tmPtr._6 + 1900}"
+      else s"${fromCString(buf)} $zone ${tmPtr.tm_year + 1900}"
     }
   }
 
