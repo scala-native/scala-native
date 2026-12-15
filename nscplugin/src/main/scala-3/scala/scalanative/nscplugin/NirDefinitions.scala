@@ -16,6 +16,7 @@ object NirDefinitions {
   def get(using Context): NirDefinitions = cached.get
   object NonErasedType extends StickyKey[Type]
   object NonErasedTypes extends StickyKey[List[Type]]
+  object VarArgType extends StickyKey[Type]
 }
 
 // scalafmt: { maxColumn = 120}

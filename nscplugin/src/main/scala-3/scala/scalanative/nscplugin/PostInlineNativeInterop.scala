@@ -233,7 +233,6 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           val allocation = ref(defnNir.Intrinsics_stackallocAlts.find(_.info.paramInfoss.flatten.nonEmpty).get)
             .appliedToType(defn.ByteType).appliedTo(ref(byteCount))
             .withAttachment(NirDefinitions.NonErasedType, defn.ByteType).withSpan(tree.span)
-          // Bind the byte count to keep getUnboxedSize from stripping conversions inside the product.
           return Block(List(ValDef(elements, count), ValDef(byteCount, rawBytes)), allocation).withSpan(tree.span)
           // format: on
         }
@@ -253,7 +252,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           .flatten
           .foreach { varArg =>
             varArg.pushAttachment(
-              NirDefinitions.NonErasedType,
+              NirDefinitions.VarArgType,
               varArg.typeOpt.widenDealias
             )
           }
