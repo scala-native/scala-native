@@ -126,11 +126,7 @@ private[codegen] abstract class AbstractCodeGen(
     genConsts()
     genUsedGlobals()
     genDeps()
-    var i = 0
-    while (i < definedGlobals.size) {
-      moduleBuilder.place(ir.GlobalId(definedGlobals(i)))
-      i += 1
-    }
+    definedGlobals.foreach(id => moduleBuilder.place(ir.GlobalId(id)))
     // Need to be generated after traversing all compilation units
     dbg("llvm.dbg.cu")(compilationUnits: _*)
 

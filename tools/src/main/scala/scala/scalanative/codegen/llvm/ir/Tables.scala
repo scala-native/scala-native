@@ -27,6 +27,10 @@ private[scalanative] final class IntBuf(initial: Int = 16) {
   def removeLast(): Int = { count -= 1; data(count) }
   def clear(): Unit = count = 0
   def toArray: Array[Int] = java.util.Arrays.copyOf(data, count)
+  def foreach(f: Int => Unit): Unit = {
+    var i = 0
+    while (i < count) { f(data(i)); i += 1 }
+  }
 }
 
 /** A growable array of Longs. */
