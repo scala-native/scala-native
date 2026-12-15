@@ -2676,12 +2676,15 @@ def lock_stack_holds(rt, lock_stack, obj):
 
 
 def lightweight_owner(rt, obj):
-    '''The platform thread whose lock stack has the object. None when a virtual
-    thread holds it: its lock stack is not looked up.'''
+    '''The thread whose lock stack has the object. A virtual thread has a lock
+    stack of its own, which it keeps while it is suspended.'''
     for thread in java_threads(rt):
         native = thread.native
         if native is not None and lock_stack_holds(rt, native.obj('lockStack'), obj):
             return thread.thread
+    for thread in virtual_threads(rt):
+        if lock_stack_holds(rt, thread.obj('_lockStack'), obj):
+            return thread
     return None
 
 
@@ -2690,6 +2693,8 @@ def inflated_monitor(rt, obj):
     buckets = rt.array(table.obj('buckets')) if table is not None else None
     if buckets is None:
         return None
+    # Boehm keeps the complement of a weak referent, never the address of an object
+    hidden = ~obj.addr & ((1 << (8 * rt.ptr_size)) - 1)
     for index in range(buckets.length):
         monitor = rt.object(buckets.elem_ptr(index))
         steps = 0
@@ -2697,7 +2702,7 @@ def inflated_monitor(rt, obj):
             # The monitor is the weak reference to its object, unless it is static
             referent = (monitor.ptr('staticObject')
                         or monitor.ptr('_gc_modified_referent'))
-            if referent == obj.addr:
+            if referent in (obj.addr, hidden):
                 return monitor
             monitor = monitor.obj('tableNext')
             steps += 1
@@ -3038,6 +3043,7 @@ register_command(cmd_obj, 'obj')
 CONTINUATIONS_DEBUG_INFO = 'scalanative_continuations_debug_info'
 CONTINUATIONS_DEBUG_VERSION = 1
 VIRTUAL_THREAD_CLASS = 'java.lang.VirtualThread'
+VIRTUAL_THREAD_LOOP = 'java.lang.VirtualThread$RunLoop'
 # Shown as threads of the debugger; `sn vthreads` lists all of them
 MAX_CONTINUATION_THREADS = 256
 # First identifier of the threads standing for continuations
@@ -3231,11 +3237,28 @@ def mounted_virtual_threads(rt):
         if thread.GetThreadID() >= CONTINUATION_THREAD_ID:
             continue
         for frame, demangled in scala_frames(thread, 96):
-            obj = frame_this(rt, frame) if demangled.owner == VIRTUAL_THREAD_CLASS else None
+            obj = None
+            if demangled.owner == VIRTUAL_THREAD_CLASS:
+                obj = frame_this(rt, frame)
+            elif demangled.owner == VIRTUAL_THREAD_LOOP:
+                # The outermost frames: the only ones while it runs its own code
+                loop = frame_this(rt, frame)
+                obj = loop.obj('vt') if loop is not None else None
             if obj is not None:
                 mounted.append((thread, obj))
                 break
     return mounted
+
+
+def virtual_threads(rt):
+    '''The mounted virtual threads, then the suspended ones.'''
+    for _, obj in mounted_virtual_threads(rt):
+        yield obj
+    layout = ContinuationsLayout.load(rt)
+    if layout is not None:
+        for continuation in itertools.islice(suspended_continuations(rt, layout), 4096):
+            if continuation.thread is not None:
+                yield continuation.thread
 
 
 # --- as threads of the debugger
