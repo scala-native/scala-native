@@ -67,6 +67,23 @@ class TextWriterTest {
     )
 
   /** A loop over the arguments `n` and `p`, a phi and a switch. */
+  @Test def writesWholeNamesLikeNamesInParts(): Unit = {
+    val m = new ModuleBuilder
+    import m.{names, types}
+    val f = m.function("f", types.function(types.void, TypeIds.empty, varargs = false))
+    val fb = m.define(f)
+    val parts = fb.newBlock(names.name("_", 1, ".0"))
+    val whole = fb.newBlock(names.whole("_1.3000"))
+    fb.startBlock(parts)
+    fb.br(whole)
+    fb.startBlock(whole)
+    fb.retVoid()
+    fb.finish()
+    m.place(f)
+    val text = TextWriter.show(m.finish())
+    assertTrue(text, text.contains("_1.0:\n  br label %_1.3000\n_1.3000:"))
+  }
+
   private def loop(): Module = {
     val m = new ModuleBuilder
     import m.{constants, names, types}

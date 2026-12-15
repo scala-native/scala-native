@@ -102,8 +102,9 @@ private[scalanative] final class ConstTable(types: TypeTable) {
       hash(Kind.Aggregate, ty.raw, 0, 0, vs.raw)
     case Constant.DataArray(ty, bytes) =>
       hash(Kind.DataArray, ty.raw, 0, 0, bytes)
-    case Constant.Expr(op, ty, vs, flags, src) =>
-      Hash.mix(hash(Kind.Expr, ty.raw, flags.bits, src.raw, vs.raw), op.hashCode)
+    // Without the operator: `expr` looks up with the same hash, and compares the operators
+    case Constant.Expr(_, ty, vs, flags, src) =>
+      hash(Kind.Expr, ty.raw, flags.bits, src.raw, vs.raw)
     case c: Constant.InlineAsm =>
       hash(Kind.Asm, c.ty.raw, 0, c.fnTy.raw, InlineAsmKey(c))
   }

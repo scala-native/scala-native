@@ -645,6 +645,7 @@ private[codegen] abstract class AbstractCodeGen(
   protected[llvm] final def freshLocal(ty: ir.TypeId): ir.LocalId =
     localOf(fresh(), ty)
 
+  private final val MaxSplitSuffixes = 256
   private val splitSuffixes = new ir.IntBuf(8)
   private def splitSuffix(split: Int): Int = {
     while (splitSuffixes.size <= split)
@@ -661,9 +662,12 @@ private[codegen] abstract class AbstractCodeGen(
     val known = blockIds.get(key)
     if (known >= 0) ir.BlockId(known)
     else {
-      val b = functionBuilder.newBlock(
-        ir.Name(nirNamePrefix, id.id, splitSuffix(split))
-      )
+      // The parts of a module are few: names of rare high splits are whole
+      val name =
+        if (split < MaxSplitSuffixes)
+          ir.Name(nirNamePrefix, id.id, splitSuffix(split))
+        else moduleBuilder.names.whole(s"_${id.id}.$split")
+      val b = functionBuilder.newBlock(name)
       blockIds(key) = b.raw
       b
     }

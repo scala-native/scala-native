@@ -39,6 +39,7 @@ private[scalanative] final class ModuleBuilder(val triple: String = null) extend
 
   def global(id: GlobalId): Global = globals(id.raw)
   def name(part: Int): String = names(part)
+  def wholeName(index: Int): String = names.wholeName(index)
   def comdat(id: ComdatId): Comdat = comdats(id.raw)
   def moduleNode(r: MetadataRef): MetadataNode = metadata(r)
   def moduleSlot(r: MetadataRef): Int = metadata.slot(r)
@@ -223,6 +224,7 @@ private[scalanative] final class ModuleBuilder(val triple: String = null) extend
       constants,
       attributes,
       names.copy(),
+      names.copyWholes(),
       globals.toArray,
       comdats.toArray,
       entities.toArray,

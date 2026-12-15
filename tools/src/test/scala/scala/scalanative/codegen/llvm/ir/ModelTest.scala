@@ -54,7 +54,7 @@ class ModelTest {
     assertNotEquals(constants.int(types.i32, 7), constants.int(types.i64, 7))
     // Values are truncated to the width
     assertEquals(constants.int(types.i8, -1), constants.int(types.i8, 255))
-    assertEquals(constants.int(types.i32, 1L << 40), constants.int(types.i32, 1L << 40))
+    assertEquals(constants.int(types.i32, 0), constants.int(types.i32, 1L << 40))
     assertEquals(constants.double(1.5), constants.double(1.5))
     assertNotEquals(constants.double(0.0), constants.double(-0.0))
     assertEquals(constants.double(Double.NaN), constants.double(Double.NaN))
@@ -69,6 +69,16 @@ class ModelTest {
     assertEquals(m.aggregate(s, elems), m.aggregate(s, elems))
     // Elements are checked
     assertFails(m.aggregate(s, Values(elems(1), elems(0))))
+  }
+
+  @Test def expressionsAreInternedAfterTheTableGrows(): Unit = {
+    val m = new ModuleBuilder
+    import m.{constants, types}
+    val g = m.variable("g", types.i32, isConstant = false)
+    val cast = m.castExpr(CastOp.PtrToInt, Value.global(g), types.i64)
+    // Enough constants for the table to grow and rehash its entries
+    (0 until 4096).foreach(i => constants.int(types.i64, 100000L + i))
+    assertEquals(cast, m.castExpr(CastOp.PtrToInt, Value.global(g), types.i64))
   }
 
   @Test def attributeListsAreInterned(): Unit = {

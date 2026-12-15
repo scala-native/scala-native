@@ -211,6 +211,7 @@ private[scalanative] trait ModuleView {
   def constants: ConstTable
   def attributes: AttributeTable
   def name(part: Int): String
+  def wholeName(index: Int): String
   def global(id: GlobalId): Global
   def comdat(id: ComdatId): Comdat
 
@@ -236,6 +237,7 @@ private[scalanative] final class Module(
     val constants: ConstTable,
     val attributes: AttributeTable,
     val names: Array[String],
+    val wholeNames: Array[String],
     val globals: Array[Global],
     val comdats: Array[Comdat],
     /** The module's entities, see [[Entity]] */
@@ -248,6 +250,7 @@ private[scalanative] final class Module(
 ) extends ModuleView {
   def global(id: GlobalId): Global = globals(id.raw)
   def name(part: Int): String = names(part)
+  def wholeName(index: Int): String = wholeNames(index)
   def comdat(id: ComdatId): Comdat = comdats(id.raw)
   def moduleNode(r: MetadataRef): MetadataNode = metadata.node(r.index)
   def moduleSlot(r: MetadataRef): Int = metadata.slot(r.index)

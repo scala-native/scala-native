@@ -387,7 +387,11 @@ private[scalanative] object TextWriter extends ModuleWriter {
       identParts(i) == Identifier
     }
 
-    private def nameHint(name: Name): Unit = {
+    private def nameHint(name: Name): Unit =
+      if (name.isWhole) out.name(m.wholeName(name.whole))
+      else partsNameHint(name)
+
+    private def partsNameHint(name: Name): Unit = {
       val p = m.name(name.prefix)
       val s = m.name(name.suffix)
       val n = name.number

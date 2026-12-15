@@ -220,21 +220,27 @@ private[scalanative] object MetadataRefs {
  *
  *  Packed in a Long: the prefix in [[Name.PrefixShift]] and up, the suffix in [[Name.SuffixShift]] and up, each
  *  [[Name.PartBits]] wide, the number plus one below. [[Name.DefinedBit]] keeps every name non-zero, the top bit stays
- *  clear.
+ *  clear. As the parts of a module are few, a name with parts unlikely to repeat is a whole string instead, in the low
+ *  bits, with [[Name.WholeBit]] set.
  */
 private[scalanative] final class Name(val bits: Long) extends AnyVal {
   import Name._
   def isDefined: Boolean = bits != None.bits
+  def isWhole: Boolean = (bits & WholeBit) != 0
   def prefix: Int = ((bits >>> PrefixShift) & PartMask).toInt
   def suffix: Int = ((bits >>> SuffixShift) & PartMask).toInt
   def number: Long = (bits & NumberMask) - 1
+
+  /** The index of a whole name in the [[NameTable]] */
+  def whole: Int = bits.toInt
 }
 private[scalanative] object Name {
-  final val NumberBits = 40
+  final val NumberBits = 39
   final val PartBits = 11
   final val SuffixShift = NumberBits
   final val PrefixShift = SuffixShift + PartBits
   final val DefinedBit = 1L << (PrefixShift + PartBits)
+  final val WholeBit = DefinedBit << 1
   private final val NumberMask = (1L << NumberBits) - 1
   private final val PartMask = (1L << PartBits) - 1
 
@@ -248,11 +254,11 @@ private[scalanative] object Name {
   def apply(prefix: Int, number: Long, suffix: Int): Name = {
     if (number < NoNumber || number > MaxNumber) Checks.fail(s"name number out of range: $number")
     if (prefix < 0 || prefix >= MaxParts || suffix < 0 || suffix >= MaxParts) Checks.fail("name part out of range")
-    new Name(
-      prefix.toLong << PrefixShift | suffix.toLong << SuffixShift |
-        (number + 1) | DefinedBit
-    )
+    new Name(prefix.toLong << PrefixShift | suffix.toLong << SuffixShift | (number + 1) | DefinedBit)
   }
+
+  /** The whole name at `index` of the [[NameTable]]. */
+  def whole(index: Int): Name = new Name(index.toLong | WholeBit | DefinedBit)
 }
 
 /** Read-only view of a list of names. */
@@ -292,8 +298,19 @@ private[scalanative] final class NameTable {
   /** The name `s`. */
   def name(s: String): Name = Name(intern(s), Name.NoNumber, 0)
 
+  // Names not split into parts: unbounded, not interned
+  private val wholes = scala.collection.mutable.ArrayBuffer.empty[String]
+
+  /** The name `s`, kept whole: for names whose parts would not repeat. */
+  def whole(s: String): Name = {
+    wholes += s
+    Name.whole(wholes.size - 1)
+  }
+  def wholeName(index: Int): String = wholes(index)
+
   def show(name: Name): String =
     if (!name.isDefined) ""
+    else if (name.isWhole) wholeName(name.whole)
     else {
       val n = name.number
       apply(name.prefix) + (if (n >= 0) n.toString else "") +
@@ -301,4 +318,5 @@ private[scalanative] final class NameTable {
     }
 
   private[ir] def copy(): Array[String] = strings.toArray
+  private[ir] def copyWholes(): Array[String] = wholes.toArray
 }
