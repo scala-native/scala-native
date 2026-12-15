@@ -32,7 +32,8 @@ object WindowsHelperMethods {
       val extended =
         try {
           val normalized = fullPathName(absolute)
-          if (normalized.startsWith("\\\\"))
+          if (normalized.startsWith("\\\\.\\")) normalized
+          else if (normalized.startsWith("\\\\"))
             "\\\\?\\UNC\\" + normalized.substring(2)
           else "\\\\?\\" + normalized
         } catch { case _: java.io.IOException => path } // let the API fail

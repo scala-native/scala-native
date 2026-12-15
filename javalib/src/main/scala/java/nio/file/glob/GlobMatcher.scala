@@ -99,6 +99,8 @@ class GlobMatcher(glob: GlobNode, inputPath: String) {
 }
 
 object GlobMatcher {
+  private val ignoreCase: Boolean = isWindows
+
   private[glob] def fold(c: Char): Char =
-    if (isWindows) Character.toLowerCase(Character.toUpperCase(c)) else c
+    if (ignoreCase) Character.toLowerCase(Character.toUpperCase(c)) else c
 }
