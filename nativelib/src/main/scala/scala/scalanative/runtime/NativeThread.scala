@@ -57,48 +57,23 @@ trait NativeThread {
 
   /** Start compensation before entering a blocking region whose runtime locks
    *  must not be held when compensation runs. Suppress nested compensation and
-   *  finish only after the body has released its locks.
+   *  finish with `endCarrierCompensation` only after the region has released
+   *  its locks. Called by this thread; not a by-name wrapper, whose closure a
+   *  park would allocate.
    */
-  @alwaysinline
-  protected final def withCarrierCompensation[T](body: => T): T =
-    Blocker {
-      withoutCarrierCompensation(body)
+  @alwaysinline protected final def beginCarrierCompensation(): Int =
+    if (carrierCompensationSuppressed) -1
+    else {
+      val attempted = Blocker.begin()
+      carrierCompensationSuppressed = true
+      if (attempted) 1 else 0
     }
 
-  /* The wrappers above and `withState` take their body by name: each call
-   * allocates closures. A park runs the same steps through these halves.
-   */
-
-  /** First half of `withCarrierCompensation`, its result goes to
-   *  `endCarrierCompensation`.
-   */
-  protected final def beginCarrierCompensation(): Int = {
-    val attempted = Blocker.begin()
-    val caller = NativeThread.currentNativeThread
-    var token = if (attempted) CompensationAttempted else 0
-    if (caller != null) {
-      if (caller.carrierCompensationSuppressed) token |= WasSuppressed
-      else caller.carrierCompensationSuppressed = true
+  @alwaysinline protected final def endCarrierCompensation(token: Int): Unit =
+    if (token >= 0) {
+      carrierCompensationSuppressed = false
+      Blocker.end(token > 0)
     }
-    token
-  }
-
-  protected final def endCarrierCompensation(token: Int): Unit = {
-    val caller = NativeThread.currentNativeThread
-    if (caller != null && (token & WasSuppressed) == 0)
-      caller.carrierCompensationSuppressed = false
-    Blocker.end((token & CompensationAttempted) != 0)
-  }
-
-  /** First half of `withState`, its result goes to `endState`. */
-  @alwaysinline protected final def beginState(newState: State): State = {
-    val previous = _state
-    if (previous ne State.WaitingOnMonitorEnter) state = newState
-    previous
-  }
-
-  @alwaysinline protected final def endState(previous: State): Unit =
-    state = previous
 
   @volatile private var _state: State = State.New
   def state: State = _state
@@ -114,11 +89,20 @@ trait NativeThread {
    */
   @alwaysinline
   protected[runtime] final def withState[T](newState: State)(body: => T): T = {
+    val previous = beginState(newState)
+    try body
+    finally endState(previous)
+  }
+
+  /** `withState` without a closure, ended by `endState`. */
+  @alwaysinline protected final def beginState(newState: State): State = {
     val previous = _state
     if (previous ne State.WaitingOnMonitorEnter) state = newState
-    try body
-    finally state = previous
+    previous
   }
+
+  @alwaysinline protected final def endState(previous: State): Unit =
+    state = previous
 
   if (isMainThread) {
     TLS.assignCurrentThread(thread, this)
@@ -222,9 +206,6 @@ private object ThreadStackSize {
 }
 
 object NativeThread {
-
-  private final val CompensationAttempted = 1
-  private final val WasSuppressed = 2
   private def MainThreadId = 0L
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
