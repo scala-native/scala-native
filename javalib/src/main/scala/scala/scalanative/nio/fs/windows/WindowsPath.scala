@@ -238,8 +238,12 @@ class WindowsPath private[windows] (
       watcher: WatchService,
       events: Array[WatchEvent.Kind[_]],
       modifiers: Array[WatchEvent.Modifier]
-  ): WatchKey =
-    throw new ProviderMismatchException
+  ): WatchKey = watcher match {
+    case null                         => throw new NullPointerException()
+    case service: WindowsWatchService =>
+      service.register(this, events, modifiers)
+    case _ => throw new ProviderMismatchException
+  }
 
   override def toFile(): File = new File(path)
 
