@@ -519,9 +519,12 @@ __attribute__((noinline)) static void
 throwToFirstHandler(_Unwind_Exception *unwindException) {
 #if defined(__aarch64__) && defined(__linux__)
     // With MTE the cleanup phase untags the stack of the frames it leaves
-    static int hasMTE = -1;
-    if (hasMTE < 0)
+    static atomic_int hasMTEcache = -1;
+    int hasMTE = atomic_load_explicit(&hasMTEcache, memory_order_relaxed);
+    if (hasMTE < 0) {
         hasMTE = (getauxval(AT_HWCAP2) & HWCAP2_MTE) != 0;
+        atomic_store_explicit(&hasMTEcache, hasMTE, memory_order_relaxed);
+    }
     if (hasMTE)
         return;
 #endif
