@@ -17,6 +17,7 @@ private[regex] final class RuneClasses(prog: Prog) {
   private var classes: Array[Int] = _
   // A rune of each class.
   private[regex] var reps: Array[Int] = _
+  // Number of classes, 0 if the partition takes too much work to find.
   private[regex] var count: Int = _
 
   build()
@@ -84,32 +85,58 @@ private[regex] final class RuneClasses(prog: Prog) {
     }
     cuts = Arrays.copyOf(cuts, m)
 
-    // Refine the partition by the membership of the intervals in each range
-    // set.
+    // Refine the partition by each range set: the intervals of a class in
+    // the set split from those which are not. That takes work for the
+    // intervals in the set only, up to a bound past which there is no
+    // alphabet.
     val cls = new Array[Int](m)
-    var ncls = 1
+    // Number of intervals of each class.
+    val size = new Array[Int](m)
+    size(0) = m
+    // Number of intervals of each class in the set, and the class they move
+    // to.
+    val inSet = new Array[Int](m)
+    val moveTo = new Array[Int](m)
     val member = new Array[Boolean](m)
+    val touched = new Array[Int](m)
+    var ncls = 1
+    var work = 0L
     i = 0
     while (i < ranges.size()) {
       val r = ranges.get(i)
-      Arrays.fill(member, false)
+      var nt = 0
       var j = 0
       while (j < r.length) {
         var k = Arrays.binarySearch(cuts, r(j))
-        while (k < m && cuts(k) <= r(j + 1)) { member(k) = true; k += 1 }
+        while (k < m && cuts(k) <= r(j + 1)) {
+          if (!member(k)) { member(k) = true; touched(nt) = k; nt += 1 }
+          k += 1
+        }
         j += 2
       }
-      val renum = new Array[Int](2 * ncls)
-      Arrays.fill(renum, -1)
-      var next = 0
-      var k = 0
-      while (k < m) {
-        val key = 2 * cls(k) + (if (member(k)) 1 else 0)
-        if (renum(key) < 0) { renum(key) = next; next += 1 }
-        cls(k) = renum(key)
-        k += 1
+      work += nt
+      if (work > MaxWork) return
+      var t = 0
+      while (t < nt) { inSet(cls(touched(t))) += 1; t += 1 }
+      t = 0
+      while (t < nt) {
+        val k = touched(t)
+        val c = cls(k)
+        if (inSet(c) > 0) {
+          // The first interval of the class in the set.
+          if (inSet(c) == size(c)) moveTo(c) = c
+          else {
+            moveTo(c) = ncls
+            size(ncls) = inSet(c)
+            size(c) -= inSet(c)
+            ncls += 1
+          }
+          inSet(c) = 0
+        }
+        cls(k) = moveTo(c)
+        member(k) = false
+        t += 1
       }
-      ncls = next
       i += 1
     }
     count = ncls
@@ -149,6 +176,10 @@ private[regex] final class RuneClasses(prog: Prog) {
 
 private[regex] object RuneClasses {
   private final val MAX = Unicode.MAX_RUNE // for brevity below
+
+  // Bound of the number of intervals in all range sets, as the partition is
+  // refined by each of them.
+  private final val MaxWork = 1 << 22
 
   // The runes matched by a rune instruction as [lo, hi] pairs, null for
   // other instructions and for those matching any rune.
@@ -350,6 +381,8 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
         else lastEnd
       }
       val r = MachineInput.stepAt(in, str, p)
+      // A truncated UTF-8 sequence ends the input early, as the NFA sees it.
+      if (r < 0) return GiveUp
       val rune = r >> 3
       val c = alphabet.classOf(rune)
       val extra =

@@ -230,6 +230,12 @@ class MachineFastPathsTest {
           val what =
             s"$regex ($flags) on '$input' from $from, anchor $anchor"
           val expected = run(nfa, input, from, anchor, ngroup)
+          // Whether there is a match, on the DFA stopping at the first one.
+          assertEquals(
+            what,
+            expected.nonEmpty,
+            re.match_(input, from, input.length, anchor, null, 0)
+          )
           // Bounds only, on the DFA.
           assertEquals(what, expected.take(2), run(re, input, from, anchor, 1))
           // Submatches, from the bounds found by the DFA.
@@ -249,6 +255,57 @@ class MachineFastPathsTest {
     assertEquals("aab", RE2.compilePOSIX("a+|a+b").find("xaab"))
     assertTrue(RE2.compile("b+").match_("abbc"))
     assertFalse(RE2.compile("b+").match_("ac"))
+  }
+
+  @Test def longestMatchSetAfterMatching(): Unit = {
+    val re = RE2.compile("(a+|a+b)")
+    re.dfaWarmUp = 0
+    assertEquals("aa", re.find("xaab"))
+    re.longest = true
+    assertEquals("aab", re.find("xaab"))
+    val g = new Array[Int](4)
+    assertTrue(re.match_("xaab", 0, 4, RE2.UNANCHORED, g, 2))
+    assertEquals(Seq(1, 4, 1, 4), g.toSeq)
+  }
+
+  @Test def truncatedUtf8EndsTheInput(): Unit = {
+    val inputs = Seq(Array(0x61, 0xc2), Array(0x61, 0xc2, 0x7a), Array(0x61))
+    for (regex <- Seq("a.*z", "a.*", "a.*$", "\\w+\\b")) {
+      val re = RE2.compile(regex)
+      re.dfaWarmUp = 0
+      val nfa = RE2.compile(regex)
+      nfa.dfaWarmUp = RE2.NfaOnly
+      for (input <- inputs.map(_.map(_.toByte))) {
+        assertEquals(
+          s"$regex on ${input.mkString(" ")}",
+          nfa.matchUTF8(input),
+          re.matchUTF8(input)
+        )
+      }
+    }
+  }
+
+  @Test def alphabetOfManyRunes(): Unit = {
+    // A class of its own for each rune of the literal and for x, and one for
+    // the rest.
+    val literal = (0 until 8192).map(i => (0x4e00 + i).toChar).mkString
+    val re = RE2.compile(literal + "|x")
+    assertEquals(8194, re.runeClasses.count)
+    re.dfaWarmUp = 0
+    assertEquals(
+      "2-8194",
+      findAll(new Pattern(literal + "|x", 0, re), "yy" + literal)
+    )
+
+    // Nested ranges take too long to tell apart: the NFA matches instead.
+    val nested =
+      (1 to 3000).map(i => f"[\\x{4e00}-\\x{${0x4e00 + i}%x}]").mkString
+    val big = RE2.compile(nested)
+    assertEquals(0, big.runeClasses.count)
+    big.dfaWarmUp = 0
+    val input = "x" + "一" * 3000
+    assertEquals("1-3001", findAll(new Pattern(nested, 0, big), input))
+    assertFalse(big.match_(input.replace('一', 'y')))
   }
 
   @Test def patternSharedByThreads(): Unit = {

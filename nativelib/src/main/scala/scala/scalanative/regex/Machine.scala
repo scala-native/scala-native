@@ -148,17 +148,22 @@ class Machine(re2: RE2) {
     matched
   }
 
+  // Whether the DFAs and backtracking can be used: they find leftmost-first
+  // matches only, and the semantics can be changed after the Machine is
+  // created.
+  private def fastPaths: Boolean = dfas != null && !re2.longest
+
   // Whether to use the DFAs for a search from |pos|: once the NFA scanned
   // enough input with the program, as their states are built while matching,
   // or for a search through enough input.
   private def useDfa(in: MachineInput, pos: Int): Boolean =
-    dfas != null && {
+    fastPaths && {
       val left = re2.dfaWarmUp
       left <= 0 || (left != RE2.NfaOnly && in.endPos() - pos >= left && {
         re2.dfaWarmUp = 0
         true
       })
-    }
+    } && re2.runeClasses.count > 0
 
   // Finds the bounds of the match, into matchcap(0) and matchcap(1).
   private def matchBounds(
@@ -184,7 +189,8 @@ class Machine(re2: RE2) {
       anchor: Int
   ): Boolean = {
     val d = dfa(anchor)
-    val end = d.search(in, pos)
+    // Without submatches, any match will do.
+    val end = d.search(in, pos, earliest = ncap == 0)
     if (end == DFA.GiveUp) return false
     if (end >= 0) {
       matchcap(0) =
@@ -236,7 +242,7 @@ class Machine(re2: RE2) {
       end = matchcap(1)
       matched = false
     }
-    if (end != Int.MaxValue && dfas != null && re2.dfaWarmUp != RE2.NfaOnly) {
+    if (end != Int.MaxValue && fastPaths && re2.dfaWarmUp != RE2.NfaOnly) {
       if (bitState == null) bitState = new BitState(re2)
       if (bitState.canSearch(end - start)) {
         matched = bitState.search(in, start, end, matchcap, ncap)
