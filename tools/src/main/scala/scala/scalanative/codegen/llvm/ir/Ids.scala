@@ -184,6 +184,10 @@ private[scalanative] final class TypeIds(val raw: Array[Int]) extends AnyVal {
   def length: Int = raw.length
   def apply(i: Int): TypeId = TypeId(raw(i))
   def isEmpty: Boolean = raw.length == 0
+  @inline def foreach(f: TypeId => Unit): Unit = {
+    var i = 0
+    while (i < raw.length) { f(TypeId(raw(i))); i += 1 }
+  }
 }
 private[scalanative] object TypeIds {
   val empty: TypeIds = new TypeIds(new Array[Int](0))
@@ -208,6 +212,10 @@ private[scalanative] final class MetadataRefs(val raw: Array[Int]) extends AnyVa
   def length: Int = raw.length
   def apply(i: Int): MetadataRef = MetadataRef(raw(i))
   def isEmpty: Boolean = raw.length == 0
+  @inline def foreach(f: MetadataRef => Unit): Unit = {
+    var i = 0
+    while (i < raw.length) { f(MetadataRef(raw(i))); i += 1 }
+  }
 }
 private[scalanative] object MetadataRefs {
   val empty: MetadataRefs = new MetadataRefs(new Array[Int](0))

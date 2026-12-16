@@ -27,7 +27,7 @@ private[scalanative] final class IntBuf(initial: Int = 16) {
   def removeLast(): Int = { count -= 1; data(count) }
   def clear(): Unit = count = 0
   def toArray: Array[Int] = java.util.Arrays.copyOf(data, count)
-  def foreach(f: Int => Unit): Unit = {
+  @inline def foreach(f: Int => Unit): Unit = {
     var i = 0
     while (i < count) { f(data(i)); i += 1 }
   }
@@ -236,6 +236,17 @@ private[scalanative] final class LongIntMap(initialSize: Int = 16) {
 
 private[scalanative] object LongIntMap {
   final val Absent = -1
+}
+
+/** Loops for code that runs once per module or per function. Loops per instruction, operand, constant, metadata node,
+ *  record field or byte are `while` loops: not every `@inline` call is inlined, and a call left behind allocates its
+ *  closure and the variables it captures.
+ */
+private[ir] object Loops {
+  @inline def forEachIndex(n: Int)(f: Int => Unit): Unit = {
+    var i = 0
+    while (i < n) { f(i); i += 1 }
+  }
 }
 
 private[ir] object Checks {

@@ -58,9 +58,14 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
       def spill(id: nir.Local, ty: nir.Type): Unit =
         if (debugInfo.localNames.contains(id) && canHaveDebugValue(ty))
           spilledLocals(id) = ty
-      if (spillLocalVariables) insts.foreach {
+      val it = insts.iterator
+      if (spillLocalVariables) while (it.hasNext) it.next() match {
         case nir.Inst.Label(_, params) =>
-          params.foreach { case nir.Val.Local(id, ty) => spill(id, ty) }
+          val paramsIt = params.iterator
+          while (paramsIt.hasNext) {
+            val nir.Val.Local(id, ty) = paramsIt.next(): @unchecked
+            spill(id, ty)
+          }
         // Described by its own alloca
         case nir.Inst.Let(_, _: nir.Op.Stackalloc, _)                                   => ()
         case nir.Inst.Let(id, _: nir.Op.Copy, _) if namesMutableVariable(id, debugInfo) => ()

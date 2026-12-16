@@ -203,7 +203,8 @@ private[scalanative] object MetadataKind {
   )
   private val byIds: Array[MetadataKind] = {
     val a = new Array[MetadataKind](all.map(_.id).max + 1)
-    all.foreach(k => a(k.id) = k)
+    var i = 0
+    while (i < all.length) { a(all(i).id) = all(i); i += 1 }
     a
   }
   def byId(id: Int): MetadataKind = {

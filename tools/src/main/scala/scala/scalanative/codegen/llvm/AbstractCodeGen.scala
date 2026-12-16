@@ -47,6 +47,22 @@ private[codegen] abstract class AbstractCodeGen(
   // The prefix of the names of NIR locals and blocks
   private val nirNamePrefix = moduleBuilder.names.intern("_")
 
+  /** The names of the parameters of a function, which they are the first locals
+   *  of.
+   */
+  private def paramNames(params: Seq[nir.Val.Local]): ir.Names = {
+    val names = new Array[Long](params.size)
+    val it = params.iterator
+    var i = 0
+    while (it.hasNext) {
+      val p = it.next()
+      names(i) = nirName(p.id.id).bits
+      localIds(p.id.id) = i
+      i += 1
+    }
+    new ir.Names(names)
+  }
+
   /** The name `_<id><suffix>` of a NIR local or block. */
   protected[llvm] final def nirName(id: Long, suffix: String = ""): ir.Name =
     ir.Name(
@@ -536,10 +552,15 @@ private[codegen] abstract class AbstractCodeGen(
   private def touchGlobals(v: nir.Val): Unit = v match {
     case nir.Val.Global(n: nir.Global.Member, _) if !isConstName(n) =>
       touch(n)
-    case nir.Val.StructValue(vs)   => vs.foreach(touchGlobals)
-    case nir.Val.ArrayValue(_, vs) => vs.foreach(touchGlobals)
+    case nir.Val.StructValue(vs)   => touchAllGlobals(vs)
+    case nir.Val.ArrayValue(_, vs) => touchAllGlobals(vs)
     case nir.Val.Const(_)          => ()
     case _                         => ()
+  }
+
+  private def touchAllGlobals(vs: Seq[nir.Val]): Unit = {
+    val it = vs.iterator
+    while (it.hasNext) touchGlobals(it.next())
   }
 
   // Values
@@ -547,8 +568,9 @@ private[codegen] abstract class AbstractCodeGen(
   /** The values as operands, unboxed. */
   private def values(vs: Seq[nir.Val]): ir.Values = {
     val bits = new Array[Int](vs.size)
+    val it = vs.iterator
     var i = 0
-    vs.foreach { v => bits(i) = value(v).bits; i += 1 }
+    while (it.hasNext) { bits(i) = value(it.next()).bits; i += 1 }
     new ir.Values(bits)
   }
 
@@ -882,19 +904,13 @@ private[codegen] abstract class AbstractCodeGen(
         val nir.Inst.Label(_, params) = insts.head: @unchecked
         functionBuilder = moduleBuilder.define(
           id,
-          new ir.Names(
-            params.iterator
-              .map(p => nirName(p.id.id).bits)
-              .toArray
-          )
+          paramNames(params)
         )
-        params.zipWithIndex.foreach {
-          case (p, i) => localIds(p.id.id) = i
-        }
         this.fresh = fresh
         this.debugInfo = debugInfo
         defnScopes = new DefnScopes(defn)
-        insts.foreach {
+        val it = insts.iterator
+        while (it.hasNext) it.next() match {
           case nir.Inst.Let(n, nir.Op.Copy(v), _) => copies(n.id) = v
           case _                                  => ()
         }
@@ -953,7 +969,8 @@ private[codegen] abstract class AbstractCodeGen(
       genGCYieldTrapLoad()
     }
     genBlockPrologue(block)
-    insts.foreach(genInst)
+    val it = insts.iterator
+    while (it.hasNext) genInst(it.next())
   }
 
   private def hasGCYieldPoint(insts: Seq[nir.Inst]): Boolean =
@@ -979,8 +996,9 @@ private[codegen] abstract class AbstractCodeGen(
     val params = block.params
     if (!block.isEntry) {
       var n = 0
-      params.foreach { param =>
-        param match {
+      val it = params.iterator
+      while (it.hasNext) {
+        it.next() match {
           case nir.Val.Local(_, nir.Type.Unit) => () // skip
           case nir.Val.Local(id, ty)           =>
             val edges = block.inEdges
@@ -1035,14 +1053,17 @@ private[codegen] abstract class AbstractCodeGen(
           block.insts
             .collectFirst { case let: nir.Inst.Let => let.scopeId }
             .getOrElse(nir.ScopeId.TopLevel)
-      params.zipWithIndex.foreach {
-        case (nir.Val.Local(id, ty), idx) =>
-          // arg should be non-zero value
-          val argIdx = if (block.isEntry) Some(idx + 1) else None
-          dbgLocalValue(id, ty, argIdx)(
-            srcPosition = block.pos,
-            scopeId = scopeId
-          )
+      var idx = 0
+      val it = params.iterator
+      while (it.hasNext) {
+        val nir.Val.Local(id, ty) = it.next(): @unchecked
+        // arg should be non-zero value
+        val argIdx = if (block.isEntry) Some(idx + 1) else None
+        dbgLocalValue(id, ty, argIdx)(
+          srcPosition = block.pos,
+          scopeId = scopeId
+        )
+        idx += 1
       }
     }
   }
@@ -1057,8 +1078,9 @@ private[codegen] abstract class AbstractCodeGen(
       case _ => unreachable
     }
 
-  private def genBlockLandingPads(block: Block): Unit =
-    block.insts.foreach {
+  private def genBlockLandingPads(block: Block): Unit = {
+    val it = block.insts.iterator
+    while (it.hasNext) it.next() match {
       case inst @ nir.Inst.Let(_, _, unwind: nir.Next.Unwind) =>
         val nir.Next.Unwind(nir.Val.Local(exc, _), _) = unwind: @unchecked
         if (cleanupPads.contains(exc))
@@ -1066,6 +1088,7 @@ private[codegen] abstract class AbstractCodeGen(
         else os.genLandingPad(unwind, inst.pos, inst.scopeId)
       case _ => ()
     }
+  }
 
   private[codegen] def mangled(g: nir.Global): String = g match {
     case nir.Global.None =>
@@ -1161,11 +1184,16 @@ private[codegen] abstract class AbstractCodeGen(
       val d = target(default)
       val values = new Array[Int](cases.size)
       val targets = new Array[Int](cases.size)
-      cases.zipWithIndex.foreach {
-        case (nir.Next.Case(v, next), i) =>
-          values(i) = value(v).bits
-          targets(i) = target(next).raw
-        case (next, i) => unsupported(next)
+      val it = cases.iterator
+      var i = 0
+      while (it.hasNext) {
+        it.next() match {
+          case nir.Next.Case(v, next) =>
+            values(i) = value(v).bits
+            targets(i) = target(next).raw
+          case next => unsupported(next)
+        }
+        i += 1
       }
       functionBuilder.switch(
         c,
@@ -1336,7 +1364,9 @@ private[codegen] abstract class AbstractCodeGen(
       val values = new Array[Int](argCount)
       if (paramAttrs.length < argCount) paramAttrs = new Array[Int](argCount)
       var i = 0
-      args.foreach { arg =>
+      val it = args.iterator
+      while (it.hasNext) {
+        val arg = it.next()
         arg match {
           case nir.Val.Local(_, refty: nir.Type.RefKind) =>
             paramAttrs(i) = referenceAttrs(refty).raw

@@ -117,26 +117,42 @@ private[scalanative] object MetadataNode {
   final case class DISubrange(count: Long, lowerBound: Long) extends MetadataNode
 
   /** Calls `f` with each node the node refers to. */
-  def foreachRef(node: MetadataNode)(f: MetadataRef => Unit): Unit =
-    node match {
-      case _: Str | _: ConstAsMD | _: LocalAsMD | _: DIExpression | _: DIFile | _: DIBasicType | _: DISubrange =>
-        ()
-      case Tuple(elems, _) =>
-        var i = 0
-        while (i < elems.length) { f(elems(i)); i += 1 }
-      case n: DICompileUnit => f(n.file)
-      case n: DISubprogram  =>
-        f(n.scope); f(n.file); f(n.tpe); f(n.unit); f(n.retainedNodes)
-      case n: DILexicalBlock  => f(n.scope); f(n.file)
-      case n: DILocation      => f(n.scope); f(n.inlinedAt)
-      case n: DILocalVariable =>
-        f(n.scope); f(n.file); f(n.tpe)
-      case n: DIDerivedType =>
-        f(n.scope); f(n.file); f(n.baseType); f(n.extraData)
-      case n: DICompositeType =>
-        f(n.scope); f(n.file); f(n.elements); f(n.baseType); f(n.dataLocation)
-      case n: DISubroutineType => f(n.types)
-    }
+  @inline def foreachRef(node: MetadataNode)(f: MetadataRef => Unit): Unit = {
+    val n = refCount(node)
+    var i = 0
+    while (i < n) { f(ref(node, i)); i += 1 }
+  }
+
+  /** The number of nodes the node refers to, see [[ref]]. */
+  def refCount(node: MetadataNode): Int = node match {
+    case _: Str | _: ConstAsMD | _: LocalAsMD | _: DIExpression | _: DIFile | _: DIBasicType | _: DISubrange => 0
+    case Tuple(elems, _)                        => elems.length
+    case _: DICompileUnit | _: DISubroutineType => 1
+    case _: DILexicalBlock | _: DILocation      => 2
+    case _: DILocalVariable                     => 3
+    case _: DIDerivedType                       => 4
+    case _: DISubprogram | _: DICompositeType   => 5
+  }
+
+  /** The node `i` of those the node refers to, `i` below [[refCount]]. */
+  def ref(node: MetadataNode, i: Int): MetadataRef = node match {
+    case Tuple(elems, _)     => elems(i)
+    case n: DICompileUnit    => n.file
+    case n: DISubroutineType => n.types
+    case n: DILexicalBlock   => if (i == 0) n.scope else n.file
+    case n: DILocation       => if (i == 0) n.scope else n.inlinedAt
+    case n: DILocalVariable  =>
+      i match { case 0 => n.scope; case 1 => n.file; case _ => n.tpe }
+    case n: DIDerivedType =>
+      i match { case 0 => n.scope; case 1 => n.file; case 2 => n.baseType; case _ => n.extraData }
+    case n: DISubprogram =>
+      i match { case 0 => n.scope; case 1 => n.file; case 2 => n.tpe; case 3 => n.unit; case _ => n.retainedNodes }
+    case n: DICompositeType =>
+      i match {
+        case 0 => n.scope; case 1 => n.file; case 2 => n.elements; case 3 => n.baseType; case _ => n.dataLocation
+      }
+    case other => throw new IndexOutOfBoundsException(s"$other refers to no node")
+  }
 
   /** Whether text writes the node where it is used: it has no number. */
   def isInline(node: MetadataNode): Boolean = node match {
@@ -526,20 +542,22 @@ private[scalanative] final class MetadataBuilder private[ir] (
     unique(MetadataNode.Tuple(MetadataRefs(elems: _*), isInline = true))
 
   private def isMergeable(node: MetadataNode): Boolean = {
-    var ok = true
-    MetadataNode.foreachRef(node)(r => if (isUndefined(r)) ok = false)
-    ok
+    val n = MetadataNode.refCount(node)
+    var i = 0
+    while (i < n && !isUndefined(MetadataNode.ref(node, i))) i += 1
+    i == n
   }
 
   private def check(node: MetadataNode): Unit = {
-    MetadataNode.foreachRef(node) { r =>
+    val n = MetadataNode.refCount(node)
+    var i = 0
+    while (i < n) {
+      val r = MetadataNode.ref(node, i)
       if (r.isDefined) {
-        if (r.isLocal && !isLocal)
-          fail(s"module metadata cannot refer to function metadata $r")
-        if (r.isLocal == isLocal) {
-          if (r.index >= nodes.size) fail(s"no node $r")
-        }
+        if (r.isLocal && !isLocal) fail(s"module metadata cannot refer to function metadata $r")
+        if (r.isLocal == isLocal && r.index >= nodes.size) fail(s"no node $r")
       }
+      i += 1
     }
     node match {
       case _: MetadataNode.LocalAsMD =>
