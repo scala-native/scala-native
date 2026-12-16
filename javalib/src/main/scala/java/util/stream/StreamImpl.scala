@@ -3,7 +3,7 @@ package java.util.stream
 import java.util._
 import java.util.function._
 import java.util.stream.Collector._
-import java.{util => ju}
+import java.{lang => jl, util => ju}
 
 private[stream] class StreamImpl[T](
     val pipeline: ArrayDeque[StreamImpl[T]]
@@ -1401,51 +1401,76 @@ object StreamImpl {
   }
 
   def concat[T](a: Stream[_ <: T], b: Stream[_ <: T]): Stream[T] = {
-    /* Design Note:
-     *  This implementation may not comply with the following section
-     *  of the JVM description of the Stream#concat method.
-     *     "This method operates on the two input streams and binds each
-     *      stream to its source. As a result subsequent modifications to an
-     *      input stream source may not be reflected in the concatenated
-     *      stream result."
+    /* Requirements from the Java 27 Stream#concat description.
      *
-     *  If I understand correctly, this implementation is late binding
-     *  and the specification is for early binding. This is a rare event.
-     *  Usually the defect is the other way around: early when late needed.
+     *   -- The resulting stream is:
+     *     - ordered if both of the input streams are ordered,
+     *     - parallel if either of the input streams is parallel.
+     *
+     *   -- When the resulting stream is closed, the close handlers for
+     *      both input streams are invoked.
      */
 
-    /* Design Note:
-     *   At first impression, concat could be succinctly implemented as:
-     *     Stream.of(a, b).flatMap[T](Function.identity())
-     *
-     *   This implementation exists because JVM flatMap(), hence SN flatMap(),
-     *   closes each stream as it touches it. JVM concat() closes zero
-     *   streams until a final explicit close() happens. A subtle difference,
-     *   until the bug reports start pouring in.
-     */
+    val downstreamIsParallel = a.isParallel() | b.isParallel()
 
-    val aImpl = a.asInstanceOf[StreamImpl[T]]
-    val bImpl = b.asInstanceOf[StreamImpl[T]]
+    val aSpliter = a.spliterator()
+    val bSpliter = b.spliterator()
 
-    aImpl.commenceOperation()
-    bImpl.commenceOperation()
+    val aExactSize = aSpliter.getExactSizeIfKnown()
+    val bExactSize = bSpliter.getExactSizeIfKnown()
 
-    val arr = new Array[Object](2)
-    arr(0) = aImpl
-    arr(1) = bImpl
+    val isSIZED =
+      (aExactSize != -1) && (bExactSize == -1)
 
-    val csf = new CompoundSpliteratorFactory[Stream[T], T](
-      Arrays.spliterator[Stream[T]](arr),
-      Function.identity(),
-      closeOnFirstTouch = false
-    )
+    val downstreamSize =
+      if (isSIZED) (aExactSize + bExactSize)
+      else jl.Long.MAX_VALUE
 
-    val pipelineA = aImpl.pipeline
-    val pipelineB = bImpl.pipeline
-    val pipelines = new ArrayDeque[StreamImpl[T]](pipelineA)
-    pipelines.addAll(pipelineB)
+    val aCharacteristics = aSpliter.characteristics()
+    val bCharacteristics = bSpliter.characteristics()
+    val downstreamCharacteristics =
+      Spliterators.maskOff(
+        aCharacteristics & bCharacteristics,
+        Spliterator.SORTED | Spliterator.DISTINCT
+      )
 
-    new StreamImpl[T](csf.get(), parallel = false, pipelines)
+    val downstreamSpliter = new Spliterators.AbstractSpliterator[T](
+      downstreamSize,
+      downstreamCharacteristics
+    ) {
+      var aSpliterIsExhausted = false
+      var bSpliterIsExhausted = false
+
+      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        var advanced = false
+
+        if (!aSpliterIsExhausted) {
+          advanced = aSpliter.tryAdvance((e) => action.accept(e))
+
+          if (!advanced) aSpliterIsExhausted = true
+          else if (isSIZED) remaining -= 1
+        }
+
+        if (!advanced && !bSpliterIsExhausted) {
+          advanced = bSpliter.tryAdvance((e) => action.accept(e))
+
+          if (!advanced) bSpliterIsExhausted = true
+          else if (isSIZED) remaining -= 1
+        }
+
+        advanced
+      }
+    }
+
+    class Closer(s1: Stream[_ <: T], s2: Stream[_ <: T]) extends Runnable {
+      override def run(): Unit = {
+        s1.close()
+        s2.close()
+      }
+    }
+
+    new StreamImpl[T](downstreamSpliter, downstreamIsParallel)
+      .onClose(new Closer(a, b))
   }
 
   def throwIllegalStateException(): Unit = {
@@ -1453,5 +1478,4 @@ object StreamImpl {
       "stream has already been operated upon or closed"
     )
   }
-
 }
