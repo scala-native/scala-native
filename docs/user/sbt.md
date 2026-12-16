@@ -216,6 +216,11 @@ Scala Native supports three distinct linking modes:
     clang's `-Oz` with addition of link-time optimization over the
     whole application code.
 
+    Stack traces name methods from a table emitted by the compiler,
+    except on Apple platforms. This mode leaves the table empty, so
+    without debug info, frames are named `<file>+0x<offset>`; use
+    `addr2line` or a debugger with an unstripped build to resolve them.
+
 5.  **release-full.** (introduced in 0.4.0)
 
     Optimized for best runtime performance, even if hurts compilation
@@ -285,6 +290,22 @@ currently supported:
     mode](https://clang.llvm.org/docs/ThinLTO.html). Offers both better
     compilation speed and better runtime performance of the generated
     code than the legacy FullLTO mode.
+
+## Packed relocations
+
+On Linux, position independent executables carry a dynamic relocation
+for every pointer in static data. Packing them in the compact `RELR`
+format makes binaries noticeably smaller, in any compilation mode:
+
+``` scala
+nativeConfig ~= { c =>
+  c.withLinkingOptions(_ :+ "-Wl,-z,pack-relative-relocs")
+}
+```
+
+It needs a linker that supports it, e.g. lld 15 or newer, and the
+program then fails to start on glibc older than 2.36 with
+`` version `GLIBC_ABI_DT_RELR' not found ``.
 
 ## Cross compilation using target triple
 
