@@ -39,7 +39,7 @@ class FileStoreTest {
     val store = Files.getFileStore(file)
     assertNotNull(store.name())
     assertNotNull(store.`type`())
-    assertFalse(store.isReadOnly())
+    assertFalse(s"$store is read-only", store.isReadOnly())
     assertSpaceRelations(
       store.getTotalSpace(),
       store.getUnallocatedSpace(),
@@ -97,8 +97,8 @@ class FileStoreTest {
 
   @Test def fileStoresContainStoreOfTempFile(): Unit = {
     assumeTrue(
-      "mount table is only read on Linux",
-      Platform.executingInJVM || Platform.isWindows || Platform.isLinux
+      "mount table is only read on Linux; JDK results vary in containers",
+      Platform.isWindows || (Platform.executingInScalaNative && Platform.isLinux)
     )
     withTempFile { file =>
       val store = Files.getFileStore(file)

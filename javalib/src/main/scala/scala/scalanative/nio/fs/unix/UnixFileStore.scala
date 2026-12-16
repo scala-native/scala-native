@@ -18,6 +18,7 @@ import UnixFileStore._
 
 private[unix] final class UnixFileStore private (
     private val mountPoint: String,
+    statPath: String,
     knownEntry: Option[MountEntry],
     provider: UnixFileSystemProvider
 ) extends GenericFileStore(provider) {
@@ -41,8 +42,8 @@ private[unix] final class UnixFileStore private (
   private def withStatvfs[T](fn: Ptr[statvfs.statvfs] => T): T =
     Zone.acquire { implicit z =>
       val buf = alloc[statvfs.statvfs]()
-      if (statvfs.statvfs(toCString(mountPoint), buf) != 0)
-        throw UnixException(mountPoint, errno)
+      if (statvfs.statvfs(toCString(statPath), buf) != 0)
+        throw UnixException(statPath, errno)
       fn(buf)
     }
 
@@ -57,18 +58,21 @@ private[unix] final class UnixFileStore private (
 private[unix] object UnixFileStore {
   private[unix] case class MountEntry(device: String, dir: String, tpe: String)
 
-  def ofPath(path: Path, provider: UnixFileSystemProvider): UnixFileStore =
+  def ofPath(path: Path, provider: UnixFileSystemProvider): UnixFileStore = {
+    val realPath = path.toRealPath(Array.empty)
     new UnixFileStore(
-      findMountPoint(path.toRealPath(Array.empty)),
+      findMountPoint(realPath),
+      realPath.toString(),
       None,
       provider
     )
+  }
 
   def all(provider: UnixFileSystemProvider): Seq[UnixFileStore] =
     visibleMountEntries() match {
       case Nil     => Seq(ofPath(Paths.get("/", Array.empty), provider))
       case entries =>
-        entries.map(e => new UnixFileStore(e.dir, Some(e), provider))
+        entries.map(e => new UnixFileStore(e.dir, e.dir, Some(e), provider))
     }
 
   private def findMountPoint(realPath: Path): String = {
