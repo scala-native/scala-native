@@ -147,11 +147,12 @@ private[codegen] abstract class AbstractCodeGen(
     dbg("llvm.dbg.cu")(compilationUnits: _*)
 
     val module = moduleBuilder.finish()
+    // The headers replace the file of an earlier run: written last, so a failure leaves it whole
+    dir.write(metadata)(ir.TextWriter.writeMetadata(module, _))
     dir.write(headers) { writer =>
       val count = module.entities.length - definedGlobals.size
       ir.TextWriter.writeEntities(module, count, writer)
     }
-    dir.write(metadata)(ir.TextWriter.writeMetadata(module, _))
     dir.merge(Seq(body, metadata), headers)
   }
 
