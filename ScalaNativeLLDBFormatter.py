@@ -2657,7 +2657,7 @@ def lock_state(rt, obj):
     thread whose lock stack has the object, an inflated monitor is found in
     the monitor table.
     '''
-    if rt.header_size < 2 * rt.ptr_size:
+    if rt.header_size < 2 * rt.ptr_size or legacy_lock_layout(rt):
         return None, None  # no lock word without multithreading
     tag = (rt.read_ptr(obj.addr + rt.ptr_size) or 0) & LOCK_TAG_MASK
     if tag == LOCK_TAG_INFLATED:
@@ -2665,6 +2665,18 @@ def lock_state(rt, obj):
     if tag == LOCK_TAG_LIGHTWEIGHT:
         return lightweight_owner(rt, obj), None
     return None, None
+
+
+def legacy_lock_layout(rt):
+    '''Whether the program predates lightweight locking: its lock word is
+    decoded by the formatter of its own release.'''
+    legacy = getattr(rt, '_legacy_lock_layout', None)
+    if legacy is None:
+        prefix = '_SM' + mangle_ident(MONITOR_TABLE_MODULE)
+        legacy = (find_symbol_address(rt.target, prefix + 'G4slot') is None
+                  and find_symbol_address(rt.target, prefix + 'G8instance') is None)
+        rt._legacy_lock_layout = legacy
+    return legacy
 
 
 def lock_stack_holds(rt, lock_stack, obj):
@@ -3018,6 +3030,11 @@ def cmd_obj(debugger, args, exe_ctx, result):
             '' if monitor is None else ', inflated at 0x%x' % monitor.addr))
     elif monitor is not None:
         result.AppendMessage('monitor: not held, inflated at 0x%x' % monitor.addr)
+    elif rt.header_size >= 2 * rt.ptr_size and legacy_lock_layout(rt):
+        lock_word = rt.read_ptr(obj.addr + rt.ptr_size) or 0
+        if lock_word:
+            result.AppendMessage('monitor: lock word 0x%x of an older runtime, '
+                                 'decoded by the formatter of its release' % lock_word)
     # The fields themselves, not the elements the summary shows
     handler = info.handler if array is not None else _DEFAULT_HANDLER
     slots = iter(handler.children(obj))
