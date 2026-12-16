@@ -135,7 +135,8 @@ static void *ownImageBase(void) {
 }
 
 // Mangled names are not exported, so the nearest dladdr symbol may belong to
-// another function: trust it only at ip's function start or in other images
+// another function: trust it only at ip's function start or in other images.
+// Our own exports without unwind info (e.g. assembly) get a module offset.
 static bool dladdrTrusted(const Dl_info *info, uintptr_t start) {
     if (info->dli_sname == NULL) {
         return false;
