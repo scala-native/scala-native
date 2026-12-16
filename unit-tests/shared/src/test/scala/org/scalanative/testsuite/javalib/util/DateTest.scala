@@ -110,9 +110,11 @@ class DateTest {
     assertEquals(str, month, parts(1))
     assertEquals(str, "2023", parts(5))
 
+    // libc takes zone names verbatim from TZ, e.g. "GMT" for TZ=GMT-3
+    val trustZoneName = !(executingInScalaNative && !isWindows)
     val offset = parts(4) match {
-      case "UTC" | "GMT"           => 0
-      case GmtOffset(sign, hh, mm) =>
+      case "UTC" | "GMT" if trustZoneName => 0
+      case GmtOffset(sign, hh, mm)        =>
         val abs = hh.toInt * 60 + mm.toInt
         if (sign == "-") -abs else abs
       case _ =>
@@ -129,6 +131,14 @@ class DateTest {
   @Test def toStringZoneMatchesLocalTime(): Unit = {
     checkToStringAtNoonUtc(1673784000L, "Jan")
     checkToStringAtNoonUtc(1689422400L, "Jul")
+  }
+
+  @Test def toStringWeekdayAtEpoch(): Unit = {
+    val str = new Date(0L).toString
+    assertTrue(
+      str,
+      str.startsWith("Thu Jan 01") || str.startsWith("Wed Dec 31")
+    )
   }
 
   @Test def subclassOverridingGetTime(): Unit = {

@@ -87,7 +87,9 @@ object Date {
     val buf = stackalloc[Byte](bufSize)
     if (winTime.localtime64_s(winTm, ttPtr) != 0) default
     else {
-      val offsetMinutes = (winTime.mkgmtime64(winTm) - seconds) / 60
+      val utcTm = stackalloc[winTime.tm]()
+      !utcTm = !winTm
+      val offsetMinutes = (winTime.mkgmtime64(utcTm) - seconds) / 60
       val zone =
         if (offsetMinutes == 0) "UTC"
         else {
