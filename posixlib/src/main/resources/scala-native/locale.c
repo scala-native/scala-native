@@ -20,19 +20,19 @@ locale_t scalanative_lc_global_locale() { return LC_GLOBAL_LOCALE; }
 
 int scalanative_lc_messages() { return LC_MESSAGES; }
 
-int scalanative_lc_all_mask() { return (1 << LC_ALL); }
+int scalanative_lc_all_mask() { return LC_ALL_MASK; }
 
-int scalanative_lc_collate_mask() { return (1 << LC_COLLATE); }
+int scalanative_lc_collate_mask() { return LC_COLLATE_MASK; }
 
-int scalanative_lc_ctype_mask() { return (1 << LC_CTYPE); }
+int scalanative_lc_ctype_mask() { return LC_CTYPE_MASK; }
 
-int scalanative_lc_monetary_mask() { return (1 << LC_MONETARY); }
+int scalanative_lc_monetary_mask() { return LC_MONETARY_MASK; }
 
-int scalanative_lc_messages_mask() { return (1 << LC_MESSAGES); }
+int scalanative_lc_messages_mask() { return LC_MESSAGES_MASK; }
 
-int scalanative_lc_numeric_mask() { return (1 << LC_NUMERIC); }
+int scalanative_lc_numeric_mask() { return LC_NUMERIC_MASK; }
 
-int scalanative_lc_time_mask() { return (1 << LC_TIME); }
+int scalanative_lc_time_mask() { return LC_TIME_MASK; }
 
 #endif // POSIX
 #endif // ! _WIN32

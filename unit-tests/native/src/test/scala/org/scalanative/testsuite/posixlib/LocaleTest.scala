@@ -6,6 +6,7 @@ import org.junit.{AfterClass, BeforeClass, Test}
 
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.errno.errno
+import scala.scalanative.posix.langinfo.{CODESET, nl_langinfo_l}
 import scala.scalanative.posix.locale._
 import scala.scalanative.posix.localeOps._
 import scala.scalanative.posix.{stdlib, string}
@@ -75,6 +76,85 @@ object LocaleTest {
 class LocaleTest {
 
   import LocaleTest.savedLocale
+
+  // Issue #5736
+  @Test def lcMasksAreDistinctCategoryBits(): Unit = {
+    if (!LinktimeInfo.isWindows) {
+      val masks = Seq(
+        "LC_COLLATE_MASK" -> LC_COLLATE_MASK,
+        "LC_CTYPE_MASK" -> LC_CTYPE_MASK,
+        "LC_MONETARY_MASK" -> LC_MONETARY_MASK,
+        "LC_MESSAGES_MASK" -> LC_MESSAGES_MASK,
+        "LC_NUMERIC_MASK" -> LC_NUMERIC_MASK,
+        "LC_TIME_MASK" -> LC_TIME_MASK
+      )
+
+      for ((name, mask) <- masks) {
+        assertNotEquals(s"$name is zero", 0, mask)
+        assertEquals(s"$name is not a single bit", 1, Integer.bitCount(mask))
+        assertEquals(
+          s"LC_ALL_MASK does not include $name",
+          mask,
+          LC_ALL_MASK & mask
+        )
+      }
+
+      assertEquals(
+        "LC_*_MASK values are not distinct",
+        masks.size,
+        masks.map(_._2).distinct.size
+      )
+    }
+  }
+
+  // Issue #5736
+  @Test def newlocaleWithLcCtypeMaskSetsCodeset(): Unit = {
+    if (!LinktimeInfo.isWindows) {
+      val locale = Seq(c"en_US.UTF-8", c"en_US.utf8", c"C.UTF-8").iterator
+        .map { name =>
+          errno = 0
+          newlocale(LC_CTYPE_MASK, name, null)
+        }
+        .find(_ != null)
+        .orNull
+
+      assumeTrue("newlocale() found no UTF-8 locale", locale != null)
+
+      def codesetOf(loc: locale_t): String =
+        fromCString(nl_langinfo_l(CODESET, loc))
+
+      val utf8Codeset = codesetOf(locale)
+      assertTrue(
+        s"unexpected LC_CTYPE codeset: $utf8Codeset",
+        utf8Codeset.equalsIgnoreCase("UTF-8") ||
+          utf8Codeset.equalsIgnoreCase("utf8")
+      )
+
+      // Replacing only LC_CTYPE of a UTF-8 base must change the codeset.
+      // With a wrong mask another category is replaced and the codeset stays.
+      // On success newlocale() takes ownership of the base locale.
+      errno = 0
+      val cLocale = newlocale(LC_CTYPE_MASK, c"C", locale)
+      if (cLocale == null) {
+        freelocale(locale)
+        fail(s"newlocale(LC_CTYPE_MASK, C, base) failed, errno: $errno")
+      }
+
+      try {
+        // musl's C locale may still report UTF-8
+        if (!LinktimeInfo.isMusl) {
+          val cCodeset = codesetOf(cLocale)
+          assertNotEquals(
+            "LC_CTYPE_MASK did not replace the LC_CTYPE category",
+            utf8Codeset,
+            cCodeset
+          )
+        }
+      } finally {
+        freelocale(cLocale)
+      }
+    }
+  }
 
   @Test def localeconv_Using_en_US(): Unit = {
 
