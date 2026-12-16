@@ -17,7 +17,8 @@ private[regex] final class RuneClasses(prog: Prog) {
   private var classes: Array[Int] = _
   // A rune of each class.
   private[regex] var reps: Array[Int] = _
-  // Number of classes, 0 if the partition takes too much work to find.
+  // Number of classes, 0 if the partition takes too much work to find or
+  // has too many classes for a DFA.
   private[regex] var count: Int = _
 
   build()
@@ -88,7 +89,7 @@ private[regex] final class RuneClasses(prog: Prog) {
     // Refine the partition by each range set: the intervals of a class in
     // the set split from those which are not. That takes work for the
     // intervals in the set only, up to a bound past which there is no
-    // alphabet.
+    // alphabet, as there is none with too many classes.
     val cls = new Array[Int](m)
     // Number of intervals of each class.
     val size = new Array[Int](m)
@@ -137,6 +138,7 @@ private[regex] final class RuneClasses(prog: Prog) {
         member(k) = false
         t += 1
       }
+      if (ncls > DFA.MaxClasses) return
       i += 1
     }
     count = ncls
@@ -239,7 +241,8 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
   // Where a match can start, used when no thread runs.
   private val first = if (unanchored) re2.firstSet else null
   private val hasPrefix = unanchored && !re2.prefix.isEmpty()
-  private val maxStates = (CacheCells / stride).max(MinStates)
+  // At least MinStates, as the alphabet is bounded.
+  private val maxStates = CacheCells / stride
 
   // Whether $ or \Z can hold before a line terminator, if it is the last one
   // of the input: that depends on the runes after it, so the transitions
@@ -608,6 +611,8 @@ private[regex] object DFA {
   private final val CacheCells = 1 << 18
   private final val MinStates = 64
   private final val MaxResets = 4
+  // Bound of the size of an alphabet, for MinStates rows to fit the table.
+  private[regex] final val MaxClasses = CacheCells / MinStates - 1
 
   // Whether a DFA can run |re2|.
   def canRun(re2: RE2): Boolean = !re2.longest

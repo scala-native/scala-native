@@ -79,7 +79,7 @@ class RE2 private {
   }
 
   // The alphabet of the DFAs running this RE2, null if it takes too much
-  // work to find.
+  // work to find or is too large.
   private[regex] lazy val runeClasses: RuneClasses = {
     val c = new RuneClasses(prog)
     if (c.count > 0) c else null

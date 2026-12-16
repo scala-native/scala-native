@@ -295,13 +295,27 @@ class MachineFastPathsTest {
   }
 
   @Test def alphabetOfManyRunes(): Unit = {
+    def literal(n: Int) = (0 until n).map(i => (0x4e00 + i).toChar).mkString
     // A class of its own for each rune of the literal and for x, and one for
     // the rest.
-    val literal = (0 until 8192).map(i => (0x4e00 + i).toChar).mkString
-    val regex = literal + "|x"
+    val regex = literal(4000) + "|x"
     val re = onDfa(regex)
-    assertEquals(8194, re.runeClasses.count)
-    assertEquals("2-8194", findAll(new Pattern(regex, 0, re), "yy" + literal))
+    assertEquals(4002, re.runeClasses.count)
+    assertEquals(0, re.dfaWarmUp)
+    assertEquals(
+      "2-4002",
+      findAll(new Pattern(regex, 0, re), "yy" + literal(4000))
+    )
+
+    // Too many classes for the transition table: the NFA matches instead.
+    val large = literal(DFA.MaxClasses) + "|x"
+    val tooLarge = onDfa(large)
+    assertNull(tooLarge.runeClasses)
+    assertEquals(RE2.NoDfa, tooLarge.dfaWarmUp)
+    assertEquals(
+      "2-4097",
+      findAll(new Pattern(large, 0, tooLarge), "yy" + literal(DFA.MaxClasses))
+    )
 
     // Nested ranges take too long to tell apart: the NFA matches instead.
     val nested =
