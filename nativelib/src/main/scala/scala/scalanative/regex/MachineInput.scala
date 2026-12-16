@@ -23,6 +23,11 @@ abstract class MachineInput {
   // can we look ahead without losing info?
   def canCheckPrefix(): Boolean
 
+  // Whether the input is UTF-16 or well-formed UTF-8. Only such input is
+  // decoded the same way forward and backward, from any position, which the
+  // DFAs and backtracking rely on to see it as the NFA does.
+  private[regex] def isWellFormed: Boolean = true
+
   // Returns the index relative to |pos| at which |re2.prefix| is found
   // in this input stream, or a negative value if not found.
   def index(re2: RE2, pos: Int): Int
@@ -170,6 +175,44 @@ object MachineInput {
       throw new ArrayIndexOutOfBoundsException(
         "end is greater than length: " + end + " > " + b.length
       )
+    }
+
+    // 1 if the input is well-formed UTF-8, -1 if not, 0 if not checked yet.
+    private var wellFormed = 0
+
+    override private[regex] def isWellFormed: Boolean = {
+      if (wellFormed == 0) wellFormed = if (checkWellFormed()) 1 else -1
+      wellFormed > 0
+    }
+
+    private def checkWellFormed(): Boolean = {
+      var i = start
+      while (i < end) {
+        val x = b(i) & 0xff
+        if (x < 0x80) i += 1
+        else {
+          // Continuation bytes of the sequence led by x.
+          val n =
+            if (x >= 0xc2 && x <= 0xdf) 1
+            else if (x >= 0xe0 && x <= 0xef) 2
+            else if (x >= 0xf0 && x <= 0xf4) 3
+            else return false
+          if (end - i <= n) return false
+          var r = x & (0x3f >> n)
+          var k = 1
+          while (k <= n) {
+            val y = b(i + k) & 0xff
+            if ((y & 0xc0) != 0x80) return false
+            r = r << 6 | y & 0x3f
+            k += 1
+          }
+          val min = if (n == 1) 0x80 else if (n == 2) 0x800 else 0x10000
+          if (r < min || r > Unicode.MAX_RUNE || (r >= 0xd800 && r <= 0xdfff))
+            return false
+          i += n + 1
+        }
+      }
+      true
     }
 
     override def step(_i: Int): Int = {

@@ -292,24 +292,35 @@ class MachineFastPathsTest {
       Array(0x61, 0xc2),
       Array(0x61, 0xc2, 0x7a),
       Array(0x61),
+      // Past U+10FFFF, and U+10FFFF.
       Array(0xf4, 0x90, 0x80, 0x80),
-      Array(0xf4, 0x8f, 0xbf, 0xbf)
+      Array(0xf4, 0x8f, 0xbf, 0xbf),
+      // An overlong CR before LF.
+      Array(0x61, 0xf0, 0x80, 0x80, 0x8d, 0x0a),
+      // U+2028 before a truncated sequence.
+      Array(0x61, 0xe2, 0x80, 0xa8, 0xf0, 0x90, 0x80),
+      // U+00E1 with an ASCII byte for its continuation.
+      Array(0xc3, 0x61, 0x62)
     )
     for (regex <- Seq(
           "a.*z",
           "a.*",
           "a.*$",
+          "^a$",
           "\\w+\\b",
           "[x\\x{10ffff}]",
-          "."
+          ".",
+          "([^a])(?:\\b(b)|(b))"
         )) {
       val re = onDfa(regex)
       val nfa = onNfa(regex)
       for (input <- inputs.map(_.map(_.toByte))) {
+        val what = s"$regex on ${input.mkString(" ")}"
+        assertEquals(what, nfa.matchUTF8(input), re.matchUTF8(input))
         assertEquals(
-          s"$regex on ${input.mkString(" ")}",
-          nfa.matchUTF8(input),
-          re.matchUTF8(input)
+          what,
+          Option(nfa.findUTF8SubmatchIndex(input)).map(_.toSeq),
+          Option(re.findUTF8SubmatchIndex(input)).map(_.toSeq)
         )
       }
     }
