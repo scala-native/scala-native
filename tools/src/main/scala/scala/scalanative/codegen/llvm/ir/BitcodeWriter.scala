@@ -45,9 +45,9 @@ private[ir] final class BitcodeEncoder(m: Module) {
   import m.{attributes, constants, types}
 
   import BitcodeEncoder._
-  import BitstreamWriter.{abbrev, array, bitsFor, blob, char6Op, fixed, isChar6, literal, vbr}
+  import BitstreamWriter.{abbrev, array, bitsFor, blob, char6Op, fixed, isChar6, literal}
 
-  private val s = new BitstreamWriter(1 << 16)
+  private val s = new BitstreamWriter(initialBytes = 1 << 16)
   private val rec = s.record
   // Scratch bytes of strings
   private val bytes = new ByteBuf(256)
@@ -406,15 +406,9 @@ private[ir] final class BitcodeEncoder(m: Module) {
   private var retVoidAbbrev, retValueAbbrev, unreachableAbbrev, gepAbbrev: Code.Abbrev = 0
 
   def encode(): ByteBuf = {
-    // The magic number: 'BC' 0xC0DE
-    s.emit('B', 8)
-    s.emit('C', 8)
-    s.emit(0x0, 4)
-    s.emit(0xc, 4)
-    s.emit(0xe, 4)
-    s.emit(0xd, 4)
+    s.emit(Code.Magic, 32)
     writeIdentification()
-    s.enterBlock(Code.Block.Module, 3)
+    s.enterBlock(Code.Block.Module, CodeWidth.Module)
     rec += Code.Module.CurrentVersion
     s.emitRecord(Code.Module.Version)
     writeBlockInfo()
@@ -445,11 +439,11 @@ private[ir] final class BitcodeEncoder(m: Module) {
   }
 
   private def writeIdentification(): Unit = {
-    s.enterBlock(Code.Block.Identification, 5)
+    s.enterBlock(Code.Block.Identification, CodeWidth.Identification)
     // [producer: char6 array]
     val stringAbbrev = s.defineAbbrev(abbrev(literal(Code.Identification.String), array, char6Op))
     // [epoch]
-    val epochAbbrev = s.defineAbbrev(abbrev(literal(Code.Identification.Epoch), vbr(6)))
+    val epochAbbrev = s.defineAbbrev(abbrev(literal(Code.Identification.Epoch), Field.small))
     pushChars(BitcodeWriter.Producer)
     s.emitRecord(Code.Identification.String, stringAbbrev)
     rec += Code.Identification.CurrentEpoch
@@ -466,65 +460,74 @@ private[ir] final class BitcodeEncoder(m: Module) {
     constSetTypeAbbrev =
       s.defineBlockInfoAbbrev(Code.Block.Constants, abbrev(literal(Code.Constant.SetType), fixed(typeBits)))
     // [value: signed VBR]
-    constIntegerAbbrev = s.defineBlockInfoAbbrev(Code.Block.Constants, abbrev(literal(Code.Constant.Integer), vbr(8)))
+    constIntegerAbbrev =
+      s.defineBlockInfoAbbrev(Code.Block.Constants, abbrev(literal(Code.Constant.Integer), Field.large))
     // [opcode, operand type, operand: absolute value id]
     constCastAbbrev = s.defineBlockInfoAbbrev(
       Code.Block.Constants,
-      abbrev(literal(Code.Constant.ExprCast), fixed(4), fixed(typeBits), vbr(8))
+      abbrev(literal(Code.Constant.ExprCast), Field.opcode, fixed(typeBits), Field.large)
     )
     // []
     constNullAbbrev = s.defineBlockInfoAbbrev(Code.Block.Constants, abbrev(literal(Code.Constant.Null)))
     // [pointer, loaded type, alignment: log2 + 1, volatile]
     loadAbbrev = s.defineBlockInfoAbbrev(
       Code.Block.Function,
-      abbrev(literal(Code.Function.Load), vbr(6), fixed(typeBits), vbr(4), fixed(1))
+      abbrev(literal(Code.Function.Load), Field.relativeValue, fixed(typeBits), Field.alignment, Field.flag)
     )
     // [operand, opcode]
-    unopAbbrev = s.defineBlockInfoAbbrev(Code.Block.Function, abbrev(literal(Code.Function.Unop), vbr(6), fixed(4)))
+    unopAbbrev = s.defineBlockInfoAbbrev(
+      Code.Block.Function,
+      abbrev(literal(Code.Function.Unop), Field.relativeValue, Field.opcode)
+    )
     // [operand, opcode, flags]
-    unopFlagsAbbrev =
-      s.defineBlockInfoAbbrev(Code.Block.Function, abbrev(literal(Code.Function.Unop), vbr(6), fixed(4), fixed(8)))
+    unopFlagsAbbrev = s.defineBlockInfoAbbrev(
+      Code.Block.Function,
+      abbrev(literal(Code.Function.Unop), Field.relativeValue, Field.opcode, Field.operatorFlags)
+    )
     // [lhs, rhs, opcode]
-    binopAbbrev =
-      s.defineBlockInfoAbbrev(Code.Block.Function, abbrev(literal(Code.Function.Binop), vbr(6), vbr(6), fixed(4)))
+    binopAbbrev = s.defineBlockInfoAbbrev(
+      Code.Block.Function,
+      abbrev(literal(Code.Function.Binop), Field.relativeValue, Field.relativeValue, Field.opcode)
+    )
     // [lhs, rhs, opcode, flags]
     binopFlagsAbbrev = s.defineBlockInfoAbbrev(
       Code.Block.Function,
-      abbrev(literal(Code.Function.Binop), vbr(6), vbr(6), fixed(4), fixed(8))
+      abbrev(literal(Code.Function.Binop), Field.relativeValue, Field.relativeValue, Field.opcode, Field.operatorFlags)
     )
     // [operand, result type, opcode]
     castAbbrev = s.defineBlockInfoAbbrev(
       Code.Block.Function,
-      abbrev(literal(Code.Function.Cast), vbr(6), fixed(typeBits), fixed(4))
+      abbrev(literal(Code.Function.Cast), Field.relativeValue, fixed(typeBits), Field.opcode)
     )
     // []
     retVoidAbbrev = s.defineBlockInfoAbbrev(Code.Block.Function, abbrev(literal(Code.Function.Ret)))
     // [value]
-    retValueAbbrev = s.defineBlockInfoAbbrev(Code.Block.Function, abbrev(literal(Code.Function.Ret), vbr(6)))
+    retValueAbbrev =
+      s.defineBlockInfoAbbrev(Code.Block.Function, abbrev(literal(Code.Function.Ret), Field.relativeValue))
     // []
     unreachableAbbrev = s.defineBlockInfoAbbrev(Code.Block.Function, abbrev(literal(Code.Function.Unreachable)))
     // [inbounds, source element type, n x operand]
     gepAbbrev = s.defineBlockInfoAbbrev(
       Code.Block.Function,
-      abbrev(literal(Code.Function.GEP), fixed(1), fixed(typeBits), array, vbr(6))
+      abbrev(literal(Code.Function.GEP), Field.flag, fixed(typeBits), array, Field.relativeValue)
     )
     s.exitBlock()
   }
 
   private def writeTypes(): Unit = {
-    s.enterBlock(Code.Block.Type, 4)
+    s.enterBlock(Code.Block.Type, CodeWidth.Type)
     // [address space: 0]
-    val pointerAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.OpaquePointer), literal(0)))
+    val pointerAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.OpaquePointer), literal(AddressSpace.Default.number)))
     // [varargs, return type then n x parameter type]
-    val functionAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.Function), fixed(1), array, fixed(typeBits)))
+    val functionAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.Function), Field.flag, array, fixed(typeBits)))
     // [packed, n x field type]
-    val structAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.StructAnon), fixed(1), array, fixed(typeBits)))
+    val structAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.StructAnon), Field.flag, array, fixed(typeBits)))
     // [name: char6 array]
     val nameAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.StructName), array, char6Op))
     // [packed, n x field type]
-    val namedAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.StructNamed), fixed(1), array, fixed(typeBits)))
+    val namedAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.StructNamed), Field.flag, array, fixed(typeBits)))
     // [length, element type]
-    val arrayAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.Array), vbr(8), fixed(typeBits)))
+    val arrayAbbrev = s.defineAbbrev(abbrev(literal(Code.Type.Array), Field.large, fixed(typeBits)))
     rec += typeOrder.size
     s.emitRecord(Code.Type.NumEntry)
     def fields(ts: TypeIds): Unit = {
@@ -593,7 +596,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
   }
 
   private def writeAttributes(): Unit = if (groupSet.size > 0) {
-    s.enterBlock(Code.Block.ParamAttrGroup, 3)
+    s.enterBlock(Code.Block.ParamAttrGroup, CodeWidth.ParamAttrGroup)
     var g = 0
     while (g < groupSet.size) {
       rec += g + 1
@@ -632,7 +635,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
     }
     s.exitBlock()
 
-    s.enterBlock(Code.Block.ParamAttr, 3)
+    s.enterBlock(Code.Block.ParamAttr, CodeWidth.ParamAttr)
     var l = 1
     while (l < attributes.listCount) {
       val list = attributes(AttributeListId(l))
@@ -715,14 +718,14 @@ private[ir] final class BitcodeEncoder(m: Module) {
         s.defineAbbrev(
           abbrev(
             literal(Code.Module.GlobalVar),
-            vbr(8), // name: offset in the string table
-            vbr(8), // name: length
+            Field.large, // name: offset in the string table
+            Field.large, // name: length
             fixed(bitsFor(maxVariableType)), // value type
-            vbr(6), // Code.GlobalVar flags and address space
-            vbr(6), // initializer: value id + 1, 0 if none
-            fixed(5), // linkage: up to Code.Linkage.LinkOnceODR, 19
-            if (maxAlign == 0) literal(0) else fixed(bitsFor(maxAlign)), // alignment: log2 + 1, 0 if none
-            if (sections.isEmpty) literal(0) else fixed(bitsFor(sections.size)) // section: index + 1, 0 if none
+            Field.small, // Code.GlobalVar flags and address space
+            Field.small, // initializer: value id + 1, 0 if none
+            Field.linkage,
+            if (maxAlign == 0) Field.zero else fixed(bitsFor(maxAlign)), // alignment: log2 + 1, 0 if none
+            if (sections.isEmpty) Field.zero else fixed(bitsFor(sections.size)) // section: index + 1, 0 if none
           )
         )
 
@@ -793,22 +796,22 @@ private[ir] final class BitcodeEncoder(m: Module) {
     }
 
     // [offset of the value symbol table in words], patched once written: a fixed field, as its size is not known yet
-    val vstOffsetAbbrev = s.defineAbbrev(abbrev(literal(Code.Module.VSTOffset), fixed(32)))
+    val vstOffsetAbbrev = s.defineAbbrev(abbrev(literal(Code.Module.VSTOffset), Field.word))
     rec += 0
     s.emitRecord(Code.Module.VSTOffset, vstOffsetAbbrev)
     s.bitPosition - 32
   }
 
   private def writeConstants(cs: Array[Int], isModule: Boolean): Unit = {
-    s.enterBlock(Code.Block.Constants, 4)
+    s.enterBlock(Code.Block.Constants, CodeWidth.Constants)
     var aggregateAbbrev, string8Abbrev, cstring7Abbrev, cstring6Abbrev = 0
     if (isModule) {
       // [n x element: absolute value id]
       aggregateAbbrev = s.defineAbbrev(abbrev(literal(Code.Constant.Aggregate), array, fixed(bitsFor(numModuleValues))))
       // [n x byte]
-      string8Abbrev = s.defineAbbrev(abbrev(literal(Code.Constant.String), array, fixed(8)))
+      string8Abbrev = s.defineAbbrev(abbrev(literal(Code.Constant.String), array, Field.char8))
       // [n x 7-bit char], the terminating NUL implied
-      cstring7Abbrev = s.defineAbbrev(abbrev(literal(Code.Constant.CString), array, fixed(7)))
+      cstring7Abbrev = s.defineAbbrev(abbrev(literal(Code.Constant.CString), array, Field.char7))
       // [n x char6], the terminating NUL implied
       cstring6Abbrev = s.defineAbbrev(abbrev(literal(Code.Constant.CString), array, char6Op))
     }
@@ -919,7 +922,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
   }
 
   private def writeMetadataKinds(): Unit = {
-    s.enterBlock(Code.Block.MetadataKind, 3)
+    s.enterBlock(Code.Block.MetadataKind, CodeWidth.MetadataKind)
     var i = 0
     while (i < MetadataKind.all.length) {
       val k = MetadataKind.all(i)
@@ -933,12 +936,12 @@ private[ir] final class BitcodeEncoder(m: Module) {
 
   private def writeModuleMetadata(): Unit =
     if (m.metadata.size > 0 || m.namedMetadata.nonEmpty) {
-      s.enterBlock(Code.Block.Metadata, 4)
+      s.enterBlock(Code.Block.Metadata, CodeWidth.Metadata)
       writeMetadataStrings(moduleStrings)
       writeMetadataNodes(m.metadata)
       if (m.namedMetadata.nonEmpty) {
         // [name: n x byte]
-        val nameAbbrev = s.defineAbbrev(abbrev(literal(Code.Metadata.Name), array, fixed(8)))
+        val nameAbbrev = s.defineAbbrev(abbrev(literal(Code.Metadata.Name), array, Field.char8))
         var i = 0
         while (i < m.namedMetadata.length) {
           val (name, refs) = m.namedMetadata(i)
@@ -974,7 +977,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
     val offset = blobBytes.size
     blobBytes ++= (chars.array, 0, chars.size)
     // [count, offset of the characters in the blob, blob: the lengths then the characters]
-    val stringsAbbrev = s.defineAbbrev(abbrev(literal(Code.Metadata.Strings), vbr(6), vbr(6), blob))
+    val stringsAbbrev = s.defineAbbrev(abbrev(literal(Code.Metadata.Strings), Field.small, Field.small, blob))
     rec += strings.size
     rec += offset
     s.emitRecordWithBlob(Code.Metadata.Strings, stringsAbbrev, blobBytes.array, blobBytes.size)
@@ -1183,7 +1186,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
 
   private def writeSyncScopeNames(): Unit = {
     // In the order of their ids: singlethread, then the system scope
-    s.enterBlock(Code.Block.SyncScopeNames, 2)
+    s.enterBlock(Code.Block.SyncScopeNames, CodeWidth.SyncScopeNames)
     pushChars(SyncScope.SingleThread.name)
     s.emitRecord(Code.SyncScope.Name)
     s.emitRecord(Code.SyncScope.Name)
@@ -1195,7 +1198,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
   private def writeFunction(f: Global.Function): Unit = {
     val b = f.body
     body = b
-    s.enterBlock(Code.Block.Function, 4)
+    s.enterBlock(Code.Block.Function, CodeWidth.Function)
 
     // Blocks are numbered in the order of their instructions
     blockIndex = atLeast(blockIndex, b.blocks.length)
@@ -1253,7 +1256,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
     functionMetadataId = atLeast(functionMetadataId, b.metadata.size)
     numberMetadata(b.metadata, numModuleMetadata, functionStrings, functionStringIds, functionMetadataId)
     if (b.metadata.size > 0) {
-      s.enterBlock(Code.Block.Metadata, 3)
+      s.enterBlock(Code.Block.Metadata, CodeWidth.FunctionMetadata)
       writeMetadataStrings(functionStrings)
       writeMetadataNodes(b.metadata)
       s.exitBlock()
@@ -1283,7 +1286,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
     }
 
     if (f.subprogram.isDefined || b.attachments != null) {
-      s.enterBlock(Code.Block.MetadataAttachment, 3)
+      s.enterBlock(Code.Block.MetadataAttachment, CodeWidth.MetadataAttachment)
       if (f.subprogram.isDefined) {
         rec += MetadataKind.Dbg.id
         rec += metadataId(f.subprogram)
@@ -1629,9 +1632,9 @@ private[ir] final class BitcodeEncoder(m: Module) {
   private def writeValueSymbolTable(vstOffsetAt: Long, functionOffsets: IntBuf): Unit = {
     // In words from the start of the bitcode
     s.backpatchWord(vstOffsetAt, (s.bitPosition / 32).toInt)
-    s.enterBlock(Code.Block.ValueSymtab, 4)
+    s.enterBlock(Code.Block.ValueSymtab, CodeWidth.ValueSymtab)
     // [function: value id, offset of its block in words]
-    val entryAbbrev = s.defineAbbrev(abbrev(literal(Code.ValueSymtab.FunctionEntry), vbr(8), vbr(8)))
+    val entryAbbrev = s.defineAbbrev(abbrev(literal(Code.ValueSymtab.FunctionEntry), Field.large, Field.large))
     var i = 0
     var k = 0
     while (i < numGlobals) {
@@ -1649,7 +1652,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
   }
 
   private def writeStrtab(): Unit = {
-    s.enterBlock(Code.Block.Strtab, 3)
+    s.enterBlock(Code.Block.Strtab, CodeWidth.Strtab)
     // [blob: the names, not terminated]
     val blobAbbrev = s.defineAbbrev(abbrev(literal(Code.Strtab.Blob), blob))
     s.emitRecordWithBlob(Code.Strtab.Blob, blobAbbrev, strtab.array, strtab.size)
@@ -1673,4 +1676,63 @@ private[ir] object BitcodeEncoder {
 
   /** The number of a basic block in its function, in the order of its instructions */
   type BlockIndex = Int
+
+  /** The width of the abbreviation ids of each block, as LLVM writes them: room for its fixed and defined ones */
+  object CodeWidth {
+    final val Identification = 5
+    final val Module = 3
+    final val ParamAttr = 3
+    final val ParamAttrGroup = 3
+    final val Type = 4
+    final val Constants = 4
+    final val MetadataKind = 3
+    final val Metadata = 4
+    final val FunctionMetadata = 3
+    final val SyncScopeNames = 2
+    final val Function = 4
+    final val MetadataAttachment = 3
+    final val ValueSymtab = 4
+    final val Strtab = 3
+  }
+
+  /** The encodings of the fields of abbreviations, as LLVM writes them. A VBR's chunk is as wide as the usual value. */
+  object Field {
+    import BitstreamWriter.{Operand, fixed, literal, vbr}
+
+    /** A boolean */
+    val flag: Operand = fixed(1)
+
+    /** A cast, unary or binary opcode: all are below 16 */
+    val opcode: Operand = fixed(4)
+
+    /** The optional or fast-math flags of an instruction */
+    val operatorFlags: Operand = fixed(8)
+
+    /** A linkage: all are below 32 */
+    val linkage: Operand = fixed(5)
+
+    /** A byte of a string */
+    val char8: Operand = fixed(8)
+
+    /** A character of a string all of whose characters are 7-bit */
+    val char7: Operand = fixed(7)
+
+    /** A word, so that it can be patched once its value is known */
+    val word: Operand = fixed(32)
+
+    /** An operand of an instruction: a value id relative to it */
+    val relativeValue: Operand = vbr(6)
+
+    /** An alignment: log2 + 1, 0 if none */
+    val alignment: Operand = vbr(4)
+
+    /** A number usually small */
+    val small: Operand = vbr(6)
+
+    /** A number usually large: an absolute value id, an offset, a length */
+    val large: Operand = vbr(8)
+
+    /** A field always 0: it takes no bits */
+    val zero: Operand = literal(0)
+  }
 }

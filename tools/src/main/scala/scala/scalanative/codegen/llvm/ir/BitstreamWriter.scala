@@ -179,17 +179,19 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
 
   private def emitAbbreviation(a: Abbreviation): Unit = {
     emit(Code.Abbrev.DefineAbbrev, codeWidth)
-    emitVBR(a.length, 5)
+    emitVBR(a.length, Code.Width.AbbrevOperandCount)
     var i = 0
     while (i < a.length) {
       val op = a(i)
       val kind: Op = (op >>> 32).toInt
       val v = op & 0xffffffffL
-      if (kind == Op.Literal) { emit(1, 1); emitVBR(v, 8) }
-      else {
-        emit(0, 1)
-        emit(kind, 3)
-        if (kind == Op.Fixed || kind == Op.VBR) emitVBR(v, 5)
+      if (kind == Op.Literal) {
+        emit(1, Code.Width.AbbrevIsLiteral)
+        emitVBR(v, Code.Width.AbbrevLiteral)
+      } else {
+        emit(0, Code.Width.AbbrevIsLiteral)
+        emit(kind, Code.Width.AbbrevEncoding)
+        if (kind == Op.Fixed || kind == Op.VBR) emitVBR(v, Code.Width.AbbrevEncodingData)
       }
       i += 1
     }
@@ -204,7 +206,7 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
   }
 
   def enterBlockInfo(): Unit = {
-    enterBlock(Code.Block.BlockInfo, 2)
+    enterBlock(Code.Block.BlockInfo, Code.Width.BlockInfoCodeLength)
     blockInfoTarget = -1
   }
 
@@ -229,10 +231,10 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
     val r = record
     if (abbrev == 0) {
       emit(Code.Abbrev.UnabbrevRecord, codeWidth)
-      emitVBR(code, 6)
-      emitVBR(r.size, 6)
+      emitVBR(code, Code.Width.UnabbrevField)
+      emitVBR(r.size, Code.Width.UnabbrevField)
       var i = 0
-      while (i < r.size) { emitVBR(r(i), 6); i += 1 }
+      while (i < r.size) { emitVBR(r(i), Code.Width.UnabbrevField); i += 1 }
     } else {
       emit(abbrev, codeWidth)
       val ops = abbreviation(abbrev)
@@ -244,7 +246,7 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
         if ((op >>> 32).toInt == Op.Array) {
           // The rest of the fields, each as the next operand says
           val elem = ops(i + 1)
-          emitVBR(r.size - field, 6)
+          emitVBR(r.size - field, Code.Width.ArrayLength)
           while (field < r.size) { emitScalar(elem, r(field)); field += 1 }
           i = ops.length
         } else {
@@ -272,7 +274,7 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
       emitScalar(ops(i), r(i - 1))
       i += 1
     }
-    emitVBR(length, 6)
+    emitVBR(length, Code.Width.BlobLength)
     alignToWord()
     out ++= (blob, 0, length)
     while ((out.size & 3) != 0) out += 0
@@ -286,7 +288,7 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
         if (value != v) throw new IllegalStateException(s"literal $v expected, $value found")
       case Op.Fixed => emit(value, v)
       case Op.VBR   => emitVBR(value, v)
-      case Op.Char6 => emit(char6(value.toInt), 6)
+      case Op.Char6 => emit(char6(value.toInt), Code.Width.Char6)
       case other    => throw new IllegalStateException(s"operand kind $other")
     }
   }

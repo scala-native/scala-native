@@ -15,6 +15,9 @@ package scala.scalanative.codegen.llvm.ir
  */
 private[ir] object BitcodeCodes {
 
+  /** The first word of a bitcode file, little-endian: 'B', 'C', 0xC0DE */
+  final val Magic = 0xdec04342L
+
   type Record = Int
 
   type Block = Int
@@ -56,11 +59,31 @@ private[ir] object BitcodeCodes {
     final val FirstApplication = 4
   }
 
-  /** `StandardWidths`: the widths of the fields of a block's header */
+  /** The widths, in bits, the bitstream fixes: `StandardWidths` and those of `BitstreamWriter.h` */
   object Width {
-    final val CodeLength = 4
+    // The header of a block: its id, the width of its abbreviation ids, its size in words
     final val BlockId = 8
+    final val CodeLength = 4
     final val BlockSize = 32
+
+    /** The width of the abbreviation ids of BLOCKINFO, as LLVM writes it */
+    final val BlockInfoCodeLength = 2
+
+    /** Each field of an unabbreviated record, VBR: its code, its number of operands and each operand */
+    final val UnabbrevField = 6
+
+    // The definition of an abbreviation: its number of operands, VBR, then each operand: a literal flag and its value,
+    // VBR, or its encoding and, for a fixed or VBR one, its width, VBR
+    final val AbbrevOperandCount = 5
+    final val AbbrevIsLiteral = 1
+    final val AbbrevLiteral = 8
+    final val AbbrevEncoding = 3
+    final val AbbrevEncodingData = 5
+
+    // In an abbreviated record, VBR: the length of an array or a blob
+    final val ArrayLength = 6
+    final val BlobLength = 6
+    final val Char6 = 6
   }
 
   /** `BlockInfoCodes` */
