@@ -1,11 +1,15 @@
 package org.scalanative.testsuite.javalib.nio.file
 
 import java.io.File
-import java.nio.file.attribute.FileTime
+import java.nio.file.attribute.{
+  DosFileAttributes, FileTime, PosixFilePermission
+}
 import java.nio.file.{Files, Path, StandardCopyOption}
 
 import org.junit.Assert._
 import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform.isWindows
 
 class FileTimesTest {
   private val time1 = 1000000000000L
@@ -31,6 +35,15 @@ class FileTimesTest {
     file
   }
 
+  // canWrite() is always true for root on Unix
+  private def isReadOnly(path: Path): Boolean =
+    if (isWindows)
+      Files.readAttributes(path, classOf[DosFileAttributes]).isReadOnly()
+    else
+      !Files
+        .getPosixFilePermissions(path)
+        .contains(PosixFilePermission.OWNER_WRITE)
+
   private def checkTimes(file: File): Unit = {
     assertTrue("lastModified > 0", file.lastModified() > 0L)
     assertTrue("setLastModified", file.setLastModified(time1))
@@ -50,7 +63,7 @@ class FileTimesTest {
   @Test def readOnlyFileTimes(): Unit = withTempDir { dir =>
     val file = readOnlyFile(dir, "ro")
     checkTimes(file)
-    assertFalse("still read-only", file.canWrite())
+    assertTrue("still read-only", isReadOnly(file.toPath()))
   }
 
   @Test def copyAttributesOfReadOnlyFile(): Unit = withTempDir { dir =>
@@ -59,6 +72,6 @@ class FileTimesTest {
     val target = dir.resolve("target")
     Files.copy(source.toPath(), target, StandardCopyOption.COPY_ATTRIBUTES)
     assertEquals(time1, Files.getLastModifiedTime(target).toMillis())
-    assertFalse("target read-only", target.toFile().canWrite())
+    assertTrue("target read-only", isReadOnly(target))
   }
 }
