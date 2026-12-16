@@ -143,8 +143,8 @@ private[ir] final class BitstreamWriter(initialBytes: Int = 1 << 16) {
 
   def enterBlock(blockId: Code.Block, newCodeWidth: Int): Unit = {
     emit(Code.Abbrev.EnterSubblock, codeWidth)
-    emitVBR(blockId, 8)
-    emitVBR(newCodeWidth, 4)
+    emitVBR(blockId, Code.Width.BlockId)
+    emitVBR(newCodeWidth, Code.Width.CodeLength)
     alignToWord()
     blockLengthAt += out.size
     writeWord(0)
