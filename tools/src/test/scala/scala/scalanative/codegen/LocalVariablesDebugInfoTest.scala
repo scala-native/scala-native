@@ -52,8 +52,8 @@ class LocalVariablesDebugInfoTest extends CodeGenSpec {
 
   private val Variables = Seq("computed", "constant", "casted", "args")
   private val SlotAlloca = ".dbg = alloca "
-  private val DebugValue = "call void @llvm.dbg.value("
-  private val DebugDeclare = "call void @llvm.dbg.declare("
+  private val DebugValue = "call void @\"llvm.dbg.value\"("
+  private val DebugDeclare = "call void @\"llvm.dbg.declare\"("
 
   @Test def unoptimizedBuildsKeepLocalsInStackSlots(): Unit = {
     val ir = llvmIR(Mode.debug)

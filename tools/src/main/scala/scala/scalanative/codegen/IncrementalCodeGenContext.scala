@@ -112,10 +112,10 @@ private[codegen] class IncrementalCodeGenContext(
     )
 
   /** Key of the class layouts that code emitted for `defns` reads besides them:
-   *  the size of each referenced class, see AbstractCodeGen.toDereferenceable,
-   *  and with debug metadata the classes it describes, with their parents,
-   *  traits and fields, see MetadataCodeGen. Those of other files change
-   *  without changing `defns`.
+   *  the size of each referenced class, see
+   *  AbstractCodeGen.dereferenceableSize, and with debug metadata the classes
+   *  it describes, with their parents, traits and fields, see MetadataCodeGen.
+   *  Those of other files change without changing `defns`.
    */
   private def layoutsKey(defns: Seq[nir.Defn]): Long = {
     val seen = mutable.Set.empty[nir.Global.Top]
