@@ -3,6 +3,7 @@ package scala.scalanative.runtime
 import java.util.concurrent.atomic.{
   AtomicBoolean, AtomicInteger, AtomicReference
 }
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
@@ -87,7 +88,8 @@ object VirtualThreadYieldpointStressTest {
     var i = 0
     while (i < 200) {
       head = new Node(i, scala.Array.fill(4)(i), head)
-      if (i % 50 == 0) Thread.`yield`()
+      // Unlike Thread.yield, unmounts and may resume on another carrier
+      if (i % 50 == 0) LockSupport.parkNanos(1000L)
       i += 1
     }
     var node = head
