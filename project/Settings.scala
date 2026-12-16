@@ -802,7 +802,9 @@ object Settings {
       /*The syntax `x: _* is */ "no longer supported for vararg splice",
       "The syntax `<function> _` is no longer supported",
       "with as a type operator has been deprecated",
-      "Implicit parameters should be provided with a `using` clause"
+      "Implicit parameters should be provided with a `using` clause",
+      // Cross-compiled with Scala 2, which requires .asInstanceOf[...] on VarHandle calls
+      "signature polymorphic method"
     ).map(msg => s"-Wconf:msg=$msg:s")
 
     CrossVersion
