@@ -207,7 +207,7 @@ private[windows] final class WindowsWatchKey(
     throw new OutOfMemoryError("WatchKey buffer")
   }
   // Signalled when the pending read completes, so release() can wait for it.
-  private val completed = CreateEventW(null, true, false, null)
+  private val completed = CreateEventW(null, TRUE, FALSE, null)
   if (completed == null) {
     val failure = WindowsException("CreateEventW")
     stdlib.free(memory)
@@ -226,7 +226,7 @@ private[windows] final class WindowsWatchKey(
       handle,
       buffer,
       BufferSize.toUInt,
-      watchSubtree = false,
+      watchSubtree = FALSE,
       NotifyFilter,
       null,
       overlapped,
@@ -268,7 +268,7 @@ private[windows] final class WindowsWatchKey(
     invalidate()
     if (CancelIoEx(handle, overlapped)) {
       val bytes = stackalloc[DWord]()
-      GetOverlappedResult(handle, overlapped, bytes, true)
+      GetOverlappedResult(handle, overlapped, bytes, TRUE)
     }
     CloseHandle(handle)
     CloseHandle(completed)

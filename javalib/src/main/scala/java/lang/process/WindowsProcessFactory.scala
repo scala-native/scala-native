@@ -124,7 +124,7 @@ private[process] object WindowsProcessFactory {
           commandLine = argv,
           processAttributres = null,
           threadAttributes = null,
-          inheritHandle = inheritedCount > 0,
+          inheritHandle = if (inheritedCount > 0) TRUE else FALSE,
           creationFlags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
             EXTENDED_STARTUPINFO_PRESENT,
           environment = envp.asInstanceOf[Ptr[Byte]],
@@ -289,7 +289,7 @@ private[process] object WindowsProcessFactory {
         targetProcess = GetCurrentProcess(),
         target = target,
         desiredAccess = 0.toUInt,
-        inheritHandle = true,
+        inheritHandle = TRUE,
         options = DUPLICATE_SAME_ACCESS
       )
       if (!hasSucceded)

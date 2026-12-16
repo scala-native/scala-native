@@ -8,6 +8,7 @@ import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
+import scala.scalanative.windows
 import scala.scalanative.windows.HandleApi.CloseHandle
 import scala.scalanative.windows.{
   IoApiSet, ProcessThreadsApi, ProcessThreadsApiExt, SynchApi
@@ -208,7 +209,7 @@ private[java] object SharedHandle {
           // CancelSynchronousIo needs THREAD_TERMINATE.
           val thread = ProcessThreadsApi.OpenThread(
             ProcessThreadsApiExt.THREAD_TERMINATE,
-            false,
+            windows.FALSE,
             id.toUInt
           )
           if (thread != null) {

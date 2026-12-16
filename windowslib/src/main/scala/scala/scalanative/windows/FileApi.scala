@@ -192,7 +192,7 @@ object FileApi {
       directory: Handle,
       buffer: CVoidPtr,
       bufferLength: DWord,
-      watchSubtree: Boolean,
+      watchSubtree: BOOL,
       notifyFilter: DWord,
       bytesReturned: Ptr[DWord],
       overlapped: Ptr[OVERLAPPED],

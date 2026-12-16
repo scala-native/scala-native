@@ -65,7 +65,7 @@ object WindowsHelperMethods {
       OpenThreadToken(
         GetCurrentThread(),
         desiredAccess,
-        openAsSelf = true,
+        openAsSelf = TRUE,
         tokenHandle
       )
     if (getProcessToken || getThreadToken) {
