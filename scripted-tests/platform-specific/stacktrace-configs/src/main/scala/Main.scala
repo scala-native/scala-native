@@ -10,8 +10,8 @@ import scala.scalanative.meta.LinktimeInfo
  *
  *  Symbol resolution varies by configuration:
  *    - With source-level debugging: DWARF-based symbol lookup
- *    - Without source-level debugging: dladdr (macOS); the compiler-emitted
- *      symbol table (elsewhere), which needs no PDB or exported names
+ *    - Without source-level debugging: dladdr (macOS) or the compiler-emitted
+ *      symbol table
  *
  *  In debug mode: all methods should be present in stack trace In release mode:
  *  LLVM may inline functions, so only key methods are required
@@ -92,7 +92,6 @@ object Main {
     val trace = names.mkString("\n  ", "\n  ", "")
     println(s"Captured ${names.length} frames:$trace")
 
-    // Release-size emits an empty symbol table, macOS uses dladdr instead
     if (System.getenv("FRAME_NAMES") == "module-offsets") {
       assert(
         names.count(_.matches("""<none>\..+\+0x[0-9a-f]+""")) >= 2,

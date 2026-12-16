@@ -47,7 +47,7 @@ static inline int32_t entryFunction(const SymbolTableEntry *entry) {
 static atomic_bool indexStarted = false;
 static _Atomic(SortedEntry *) sortedIndex = NULL;
 
-// Emitted by codegen, empty in release-size mode. Hidden on ELF.
+// Emitted by SymbolTableCodeGen
 #if defined(_WIN32)
 #define SN_HIDDEN
 #else

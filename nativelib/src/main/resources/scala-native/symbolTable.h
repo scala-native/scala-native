@@ -4,14 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Codegen emits the table everywhere but on Apple platforms, keep in sync
- * with Config.usesSymbolTable. */
+/* Keep in sync with Config.usesSymbolTable */
 #if !defined(__APPLE__)
 #define SCALANATIVE_SYMBOL_TABLE
 #endif
 
-/* Thumb function symbols and relocations have bit 0 set, mask it to get the
- * address of the first instruction. */
+/* Set in Thumb function addresses */
 #if defined(__arm__)
 #define SCALANATIVE_THUMB_BIT ((uintptr_t)1)
 #else

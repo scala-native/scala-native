@@ -100,8 +100,7 @@ static int dladdrName(const Dl_info *info, size_t ip, char *buffer,
 }
 
 #if defined(SCALANATIVE_SYMBOL_TABLE)
-// Start of the function containing ip, from its unwind info, 0 if unknown.
-// Unlike _Unwind_FindEnclosingFunction, rejects unwind info not covering ip.
+// Start of ip's function from its unwind info, 0 if unknown
 static uintptr_t functionStart(size_t ip) {
     unw_context_t context;
     unw_cursor_t cursor;
@@ -120,7 +119,7 @@ static uintptr_t functionStart(size_t ip) {
     return (uintptr_t)info.start_ip;
 }
 
-// Load address of the image containing this code, looked up once
+// Load address of our own image
 static void *ownImageBase(void) {
     static void *base = NULL;
     if (base == NULL) {
@@ -132,9 +131,8 @@ static void *ownImageBase(void) {
     return base;
 }
 
-// Mangled names are not exported, so the nearest dladdr symbol below ip may
-// belong to another function: trust it only at the exact start of ip's
-// function or, without unwind info, outside of our own image.
+// Mangled names are not exported, so the nearest dladdr symbol may belong to
+// another function: trust it only at ip's function start or in other images
 static bool dladdrTrusted(const Dl_info *info, uintptr_t start) {
     if (info->dli_sname == NULL) {
         return false;
@@ -145,7 +143,7 @@ static bool dladdrTrusted(const Dl_info *info, uintptr_t start) {
     return info->dli_fbase != ownImageBase();
 }
 
-// Names ip as <file>+0x<offset>, as on Windows, when no name is known
+// Names ip as <file>+0x<offset>
 static int moduleOffsetName(const Dl_info *info, size_t ip, char *buffer,
                             size_t length, size_t *offset) {
     buffer[0] = '\0';
@@ -180,7 +178,6 @@ int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
         return UNW_EINVAL;
     }
 #if defined(SCALANATIVE_SYMBOL_TABLE)
-    // Scala methods are named from the table emitted by codegen
     uintptr_t start = functionStart(ip);
     if (scalanative_symbol_table_lookup((uintptr_t)ip, start, buffer, length,
                                         offset) == 0) {

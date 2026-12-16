@@ -22,10 +22,8 @@ import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
  *  relocations. Entries are in no particular order. symbolTable.c refers to the
  *  table by name, so it is linked also from a static library.
  *
- *  On ELF (see Config.hidesMangledSymbols) the table lists only the hidden
- *  functions with mangled names. Functions with C names stay exported, so
- *  dladdr names them, and may be preemptible in a shared library, so they
- *  cannot be referred to by a relative offset.
+ *  On ELF, functions with C names stay exported and are left to dladdr: they
+ *  may be preemptible, so cannot be referred to by a relative offset.
  */
 private[codegen] object SymbolTableCodeGen {
   final val Magic = 0x54534e53 // "SNST"

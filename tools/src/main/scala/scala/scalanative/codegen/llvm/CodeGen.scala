@@ -184,8 +184,7 @@ object CodeGen {
         if (config.compilerConfig.useIncrementalCompilation)
           separateIncrementally()
         else separate()
-      // See Config.usesSymbolTable. Release-size emits an empty table to keep
-      // binaries small, frames are then named `module+0xoffset`
+      // Release-size keeps binaries small, frames are named `module+0xoffset`
       val maybeSymbolTableGenerator =
         if (config.usesSymbolTable) Some(Future {
           val withEntries = config.mode != build.Mode.releaseSize

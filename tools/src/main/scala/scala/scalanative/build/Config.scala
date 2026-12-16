@@ -223,16 +223,13 @@ sealed trait Config {
       !compilerConfig.is32BitPlatform &&
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
 
-  /** Stack traces name Scala methods from a table emitted by codegen, see
-   *  SymbolTableCodeGen and symbolTable.c. PE binaries have no symbol table,
-   *  and on ELF only exported names reach dladdr. Apple platforms do not need
-   *  it: dladdr reads the full Mach-O symbol table, which `strip` removes.
+  /** Stack traces name Scala methods from a table emitted by codegen. Not
+   *  needed on Apple platforms, where dladdr reads the full symbol table.
    */
   private[scalanative] lazy val usesSymbolTable: Boolean = !targetsApple
 
-  /** Gives functions with mangled names hidden visibility, keeping them out of
-   *  the ELF dynamic symbol table, which `strip` cannot remove. Functions with
-   *  C names, e.g. `@exported` ones, stay exported.
+  /** Keeps mangled names out of the ELF dynamic symbol table, which `strip`
+   *  cannot remove.
    */
   private[scalanative] lazy val hidesMangledSymbols: Boolean =
     usesSymbolTable && !targetsWindows

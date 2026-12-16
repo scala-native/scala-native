@@ -46,7 +46,7 @@ runStackTraceTest := {
   log.info(s"  sourceLevelDebugging: ${config.sourceLevelDebuggingConfig}")
 
   val bin = nativeExecutable((Compile / nativeLink).value)
-  // Release-size emits an empty symbol table, macOS uses dladdr instead
+  // Release-size emits an empty symbol table, unused on macOS
   val names =
     if (!isMac && config.mode == Mode.releaseSize &&
         !config.sourceLevelDebuggingConfig.generateFunctionSourcePositions)
