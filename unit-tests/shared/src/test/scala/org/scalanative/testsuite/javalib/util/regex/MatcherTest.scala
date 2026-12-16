@@ -817,10 +817,6 @@ class MatcherTest {
   }
 
   @Test def namedGroupJavaSyntax(): Unit = {
-    assumeFalse(
-      "Fails in JVM, expected:<java.lang.IllegalStateException> but was:<java.lang.IllegalArgumentException>",
-      executingInJVM
-    )
     val m = matcher(
       "from (?<S>.*) to (?<D>.*)",
       "from Montreal, Canada to Lausanne, Switzerland"
@@ -830,8 +826,8 @@ class MatcherTest {
     assertEquals(m.group("S"), "Montreal, Canada")
     assertEquals(m.group("D"), "Lausanne, Switzerland")
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.group("foo")
     )
   }
@@ -848,8 +844,8 @@ class MatcherTest {
     assertTrue("A2", m.group("S") == "Montreal, Canada")
     assertTrue("A3", m.group("D") == "Lausanne, Switzerland")
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.group("foo")
     )
   }
@@ -1084,16 +1080,63 @@ class MatcherTest {
     assertEquals(m.end("D"), 46)
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.start("foo")
     )
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.end("foo")
     )
+  }
+
+  @Test def namedGroupLookupErrors(): Unit = {
+    val m = matcher("(?<digit>\\d)(?<x>x)?", "a1")
+    val nullName = null.asInstanceOf[String]
+
+    // Without a match the name is not looked up, but must not be null.
+    assertThrows(classOf[IllegalStateException], m.group("digit"))
+    assertThrows(classOf[IllegalStateException], m.group("nosuch"))
+    assertThrows(classOf[IllegalStateException], m.start("nosuch"))
+    assertThrows(classOf[IllegalStateException], m.end("nosuch"))
+    assertThrows(classOf[NullPointerException], m.group(nullName))
+    assertThrows(classOf[NullPointerException], m.start(nullName))
+    assertThrows(classOf[NullPointerException], m.end(nullName))
+
+    assertTrue(m.find())
+    assertEquals("1", m.group("digit"))
+    assertNull(m.group("x"))
+    assertEquals(-1, m.start("x"))
+    assertEquals(-1, m.end("x"))
+    assertThrows(classOf[IllegalArgumentException], m.group("nosuch"))
+    assertThrows(classOf[IllegalArgumentException], m.start("nosuch"))
+    assertThrows(classOf[IllegalArgumentException], m.end("nosuch"))
+    assertThrows(classOf[IllegalArgumentException], m.group(""))
+    assertThrows(classOf[NullPointerException], m.group(nullName))
+
+    assertFalse(m.find())
+    assertThrows(classOf[IllegalStateException], m.group("nosuch"))
+  }
+
+  @Test def appendReplacementNamedGroupErrors(): Unit = {
+    val m = matcher("(?<digit>\\d)", "a1")
+    assertTrue(m.find())
+    assertThrows(
+      classOf[IllegalArgumentException],
+      m.appendReplacement(new StringBuffer, "${nosuch}")
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      m.appendReplacement(new StringBuffer, "${digit")
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      m.appendReplacement(new StringBuffer, "${digit x}")
+    )
+    // No match, so the replacement is not looked at.
+    assertEquals("a", matcher("(?<digit>\\d)", "a").replaceAll("${nosuch}"))
   }
 
   @Test def issue852StringIndexOutOfBoundsException(): Unit = {

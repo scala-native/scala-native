@@ -3,7 +3,7 @@
 package scala.scalanative
 package regex
 
-import java.util.{Arrays, Map}
+import java.util.{Arrays, Map, Objects}
 import java.{lang => jl}
 
 // A stateful iterator that interprets a regex {@code Pattern} on a
@@ -60,7 +60,7 @@ final class Matcher private (private var _pattern: Pattern) {
   // By convention a pair (-1, -1) indicates no or null match.
   private var _groups: Array[Int] = createGroups(_groupCount)
 
-  private val namedGroups: Map[String, Int] = _pattern.re2.namedGroups
+  private def namedGroups: Map[String, Int] = _pattern.re2.namedGroups
 
   private var _inputSequence: CharSequence = ""
 
@@ -178,13 +178,15 @@ final class Matcher private (private var _pattern: Pattern) {
     abspos(_groups(2 * group + 1))
   }
 
-  private def getNamedGroupOrThrow(key: String, msg: String): Int = {
-    val v = namedGroups.get(key)
-    // Use knowledge about how the map is used to save execution cycles
-    // on error path. There will never be a _named_ group with index 0,
-    // so any 0 here truely means the name was not found.
+  // The number of a named group of the current match. As in the JDK, the
+  // name is checked for null, then the match, then the name itself.
+  private def namedGroup(name: String): Int = {
+    Objects.requireNonNull(name, "Group name")
+    checkHasMatch()
+    // There is never a _named_ group with index 0, so 0 means not found.
+    val v = namedGroups.get(name)
     if (v == 0) {
-      throw new IllegalStateException(msg)
+      throw new IllegalArgumentException(s"No group with name <$name>")
     }
     v
   }
@@ -195,10 +197,12 @@ final class Matcher private (private var _pattern: Pattern) {
    *  @param group
    *    the group name
    *  @throws java.lang.IllegalStateException
+   *    if there is no match
+   *  @throws java.lang.IllegalArgumentException
    *    if no group with that name exists
    */
   def start(_group: String): Int = {
-    val g = getNamedGroupOrThrow(_group, "No match found")
+    val g = namedGroup(_group)
     start(g)
   }
 
@@ -208,10 +212,12 @@ final class Matcher private (private var _pattern: Pattern) {
    *  @param group
    *    the group name
    *  @throws java.lang.IllegalStateException
+   *    if there is no match
+   *  @throws java.lang.IllegalArgumentException
    *    if no group with that name exists
    */
   def end(_group: String): Int = {
-    val g = getNamedGroupOrThrow(_group, "No match found")
+    val g = namedGroup(_group)
     end(g)
   }
 
@@ -221,10 +227,12 @@ final class Matcher private (private var _pattern: Pattern) {
    *  @param group
    *    the group name
    *  @throws java.lang.IllegalStateException
+   *    if there is no match
+   *  @throws java.lang.IllegalArgumentException
    *    if no group with that name exists
    */
   def group(_group: String): String = {
-    val g = getNamedGroupOrThrow(_group, "No match found")
+    val g = namedGroup(_group)
     group(g)
   }
 
@@ -289,6 +297,9 @@ final class Matcher private (private var _pattern: Pattern) {
   //
   // @return the number of subgroups the overall match (group 0) does not count
   def groupCount(): Int = _groupCount
+
+  // Whether the last match operation succeeded.
+  def hasMatch(): Boolean = _hasMatch
 
   private def checkHasMatch(): Unit =
     if (!_hasMatch) {
@@ -512,12 +523,17 @@ final class Matcher private (private var _pattern: Pattern) {
             i += 1
           }
           if (i == replacement.length || replacement.charAt(i) == ' ') {
-            throw new IllegalStateException("No match available")
+            throw new IllegalArgumentException(
+              "named capturing group is missing trailing '}'"
+            )
           }
           val groupName = replacement.substring(off, i)
-          // JVM uses slightly different Exception message for non-extant
-          // named group in replacement string.
-          val gid = getNamedGroupOrThrow(groupName, "No match available")
+          val gid = namedGroups.get(groupName)
+          if (gid == 0) {
+            throw new IllegalArgumentException(
+              s"No group with name {$groupName}"
+            )
+          }
           sb.append(this.group(gid))
           last = i + 1 // after '}'
         }
