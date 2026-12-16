@@ -84,7 +84,7 @@ class DateTest {
       java.lang.Boolean.parseBoolean(System.getenv("GITHUB_ACTIONS"))
 
     val tzRegex =
-      if (haveCI) "[A-Z]{2,5} "
+      if (haveCI) "([A-Z]{2,5}|GMT[+-]\\d{2}:\\d{2}) "
       else ".*"
 
     /* regex should match, but not be: "Fri Mar 31 14:47:44 EDT 2020"
