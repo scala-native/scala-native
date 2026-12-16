@@ -107,12 +107,10 @@ private[codegen] object SymbolTableCodeGen {
       val tableType =
         s"<{ i32, i32, i32, i32, $entriesType, [${bytes.length} x i8] }>"
       val intPtr = s"i$sizeOfPtrBits"
-      def asInt(ref: String, tpe: String) =
-        if (useOpaquePointers) s"ptrtoint (ptr $ref to $intPtr)"
-        else s"ptrtoint ($tpe* $ref to $intPtr)"
+      def asInt(ref: String) = s"ptrtoint (ptr $ref to $intPtr)"
       def relative(symbol: String) = {
-        val diff = s"sub ($intPtr ${asInt(s"""@"$symbol"""", "void ()")}, " +
-          s"$intPtr ${asInt(Table, tableType)})"
+        val diff = s"sub ($intPtr ${asInt(s"""@"$symbol"""")}, " +
+          s"$intPtr ${asInt(Table)})"
         if (is32Bit) s"i32 $diff" else s"i32 trunc ($intPtr $diff to i32)"
       }
 

@@ -93,11 +93,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   }
 
   private def genSpillSlotRef(id: nir.Local, ty: nir.Type)(implicit sb: ShowBuilder): Unit = {
-    if (meta.platform.useOpaquePointers) sb.str("ptr ")
-    else {
-      genType(ty)
-      sb.str("* ")
-    }
+    sb.str("ptr ")
     genSpillSlot(id)
   }
 

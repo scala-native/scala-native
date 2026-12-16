@@ -15,9 +15,7 @@ private[codegen] class WindowsGnuCompat(codegen: AbstractCodeGen)
   val excRecTy = s"{ $ptrT, i32 }"
   val beginCatch = "@__cxa_begin_catch"
   val endCatch = "@__cxa_end_catch"
-  val catchSig =
-    if (useOpaquePointers) s"$ptrT $ehWrapperTy"
-    else s"i8* bitcast ({ i8*, i8*, i8* }* $ehWrapperTy to i8*)"
+  val catchSig = s"$ptrT $ehWrapperTy"
   val landingpad =
     s"landingpad $excRecTy catch $catchSig"
   val typeid =
@@ -69,7 +67,7 @@ private[codegen] class WindowsGnuCompat(codegen: AbstractCodeGen)
 
     val exc = "%_" + excname.id
     val rec, r0, r1, id, cmp = "%_" + fresh().id
-    val w0, w1, w2 = "%_" + fresh().id
+    val w0, w2 = "%_" + fresh().id
 
     def line(s: String) = { newline(); str(s) }
 
@@ -86,14 +84,8 @@ private[codegen] class WindowsGnuCompat(codegen: AbstractCodeGen)
     line(s"$excsucc:")
     indent()
     line(s"$w0 = call $ptrT $beginCatch($ptrT $r0)")
-    if (useOpaquePointers) {
-      line(s"$w2 = getelementptr ptr, ptr $w0, i32 1")
-      line(s"$exc = load ptr, ptr $w2")
-    } else {
-      line(s"$w1 = bitcast i8* $w0 to i8**")
-      line(s"$w2 = getelementptr i8*, i8** $w1, i32 1")
-      line(s"$exc = load i8*, i8** $w2")
-    }
+    line(s"$w2 = getelementptr ptr, ptr $w0, i32 1")
+    line(s"$exc = load ptr, ptr $w2")
     line(s"call void $endCatch()")
     str("br ")
     codegen.genNext(next)

@@ -952,21 +952,10 @@ private[scalanative] object Lower {
         // LLVM is not providing synchronization on booleans
         case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder @ Some(_)) =>
           val valueAsByte = fresh()
-          val asPtr =
-            if (platform.useOpaquePointers) ptr
-            else {
-              val asPtr = fresh()
-              genConvOp(
-                buf,
-                asPtr,
-                nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, ptr)
-              )
-              nir.Val.Local(asPtr, nir.Type.Ptr)
-            }
           genLoadOp(
             buf,
             valueAsByte,
-            nir.Op.Load(nir.Type.Byte, asPtr, memoryOrder)
+            nir.Op.Load(nir.Type.Byte, ptr, memoryOrder)
           )
           genConvOp(
             buf,
@@ -997,17 +986,6 @@ private[scalanative] object Lower {
         // LLVM is not providing synchronization on booleans
         case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder @ Some(_)) =>
           val valueAsByte = fresh()
-          val asPtr =
-            if (platform.useOpaquePointers) ptr
-            else {
-              val asPtr = fresh()
-              genConvOp(
-                buf,
-                asPtr,
-                nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, ptr)
-              )
-              nir.Val.Local(asPtr, nir.Type.Ptr)
-            }
           genConvOp(
             buf,
             valueAsByte,
@@ -1018,7 +996,7 @@ private[scalanative] object Lower {
             n,
             nir.Op.Store(
               nir.Type.Byte,
-              asPtr,
+              ptr,
               nir.Val.Local(valueAsByte, nir.Type.Byte),
               memoryOrder
             )
@@ -1697,10 +1675,7 @@ private[scalanative] object Lower {
           )
 
           label(castL)
-          if (platform.useOpaquePointers)
-            let(n, copyOrNamedValue(n, ty, v), unwind)
-          else
-            let(n, nir.Op.Conv(nir.Conv.Bitcast, ty, v), unwind)
+          let(n, copyOrNamedValue(n, ty, v), unwind)
 
         case nir.Op.As(to, v) =>
           util.unsupported(s"can't cast from ${v.ty} to $to")
@@ -1874,7 +1849,7 @@ private[scalanative] object Lower {
           label(resultL, Seq(nir.Val.Local(n, op.resty)))
 
         // Remove redundant `bitcast ptr %x to ptr`
-        case nir.Op.Conv(nir.Conv.Bitcast, toty, value) if platform.useOpaquePointers && isPtrInLLVM(toty) && isPtrInLLVM(value.ty) =>
+        case nir.Op.Conv(nir.Conv.Bitcast, toty, value) if isPtrInLLVM(toty) && isPtrInLLVM(value.ty) =>
           let(n, nir.Op.Copy(genVal(buf, value)), unwind)
 
         case nir.Op.Conv(conv, ty, value) =>

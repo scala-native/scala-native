@@ -40,26 +40,7 @@ private[codegen] abstract class AbstractCodeGen(
 
   import AbstractCodeGen.ConstantKey
 
-  val pointerType = if (useOpaquePointers) "ptr" else "i8*"
-
-  // Typed pointers only. The compilation unit that defines the class base
-  // gives it a named type. Other units declare it as a byte, because the type
-  // is large. `genTypedClassBasePointer` writes its address as `i8*`.
-  private val classBaseType = "%__scalanative_class_base.type"
-  private lazy val definesClassBase =
-    defns.exists(_.name == ClassReference.BaseName)
-
-  private def genTypedClassBasePointer()(implicit sb: ShowBuilder): Unit = {
-    import sb._
-    if (definesClassBase) {
-      str(s"bitcast ($classBaseType* @")
-      genGlobal(ClassReference.BaseName)
-      str(" to i8*)")
-    } else {
-      str("@")
-      genGlobal(ClassReference.BaseName)
-    }
-  }
+  val pointerType = "ptr"
 
   private var currentBlockName: nir.Local = _
   private var currentBlockSplit: Int = _
@@ -283,14 +264,6 @@ private[codegen] abstract class AbstractCodeGen(
       rhs: nir.Val
   )(implicit sb: ShowBuilder): Unit = {
     import sb._
-    val isTypedClassBase =
-      !useOpaquePointers && !attrs.isExtern && name == ClassReference.BaseName
-    if (isTypedClassBase) {
-      str(classBaseType)
-      str(" = type ")
-      genType(ty)
-      newline()
-    }
     str("@")
     genGlobal(name)
     str(" = ")
@@ -311,17 +284,9 @@ private[codegen] abstract class AbstractCodeGen(
       lookup(ClassReference.BaseName)
       str("alias ")
       genType(ty)
-      if (useOpaquePointers) {
-        str(", getelementptr (i8, ptr @")
-        genGlobal(ClassReference.BaseName)
-        str(s", i64 ${classBaseOffset.get})")
-      } else {
-        str(", bitcast (i8* getelementptr (i8, i8* ")
-        genTypedClassBasePointer()
-        str(s", i64 ${classBaseOffset.get}) to ")
-        genType(ty)
-        str("*)")
-      }
+      str(", getelementptr (i8, ptr @")
+      genGlobal(ClassReference.BaseName)
+      str(s", i64 ${classBaseOffset.get})")
       return
     }
     str(if (isConst) "constant" else "global")
@@ -332,11 +297,7 @@ private[codegen] abstract class AbstractCodeGen(
     } else if (attrs.isExtern) {
       genType(ty)
     } else {
-      if (isTypedClassBase) {
-        str(classBaseType)
-        str(" ")
-        genJustVal(rhs)
-      } else genVal(rhs)
+      genVal(rhs)
       section.foreach { section =>
         genStaticObjectSection(section)
         if (section.used) usedGlobals += name
@@ -532,15 +493,13 @@ private[codegen] abstract class AbstractCodeGen(
    * of it across the polls (volatile or asm), so it is loaded once per function.
    */
   private val gcYieldTrap = "%gc.yieldpoint.trap"
-  private val gcYieldTrapType = if (useOpaquePointers) "ptr" else "i8**"
+  private val gcYieldTrapType = "ptr"
 
   private def genGCYieldTrapLoad()(implicit sb: ShowBuilder): Unit =
     if (usesGCYieldTrap) {
       import sb._
       val global = mangled(Lower.GCYieldPointTrapName)
-      val globalPtr =
-        if (useOpaquePointers) s"ptr @$global"
-        else s"i8*** bitcast(i8** @$global to i8***)"
+      val globalPtr = s"ptr @$global"
       touch(Lower.GCYieldPointTrapName)
       newline()
       str(s"$gcYieldTrap = load $gcYieldTrapType, $globalPtr")
@@ -771,20 +730,9 @@ private[codegen] abstract class AbstractCodeGen(
         str("%")
         genLocal(n)
       case nir.Val.Global(n: nir.Global.Member, ty) =>
-        if (useOpaquePointers) {
-          lookup(n)
-          str("@")
-          genGlobal(n)
-        } else if (n == ClassReference.BaseName) {
-          lookup(n)
-          genTypedClassBasePointer()
-        } else {
-          str("bitcast (")
-          genType(lookup(n))
-          str("* @")
-          genGlobal(n)
-          str(" to i8*)")
-        }
+        lookup(n)
+        str("@")
+        genGlobal(n)
       case _: nir.Val.Global | _: nir.Val.Const | _: nir.Val.String |
           _: nir.Val.Virtual | _: nir.Val.ClassOf =>
         unsupported(v)
@@ -1046,19 +994,7 @@ private[codegen] abstract class AbstractCodeGen(
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
       case nir.Op.Load(ty, ptr, memoryOrder) =>
-        val pointee = fresh()
         val isAtomic = isMultithreadingEnabled && memoryOrder.isDefined
-
-        if (!useOpaquePointers) {
-          newline()
-          str("%")
-          genLocal(pointee)
-          str(" = bitcast ")
-          genVal(ptr)
-          str(" to ")
-          genType(ty)
-          str("*")
-        }
 
         newline()
         genBind()
@@ -1066,12 +1002,7 @@ private[codegen] abstract class AbstractCodeGen(
         if (isAtomic) str("atomic ")
         genType(ty)
         str(", ")
-        if (useOpaquePointers) genVal(ptr)
-        else {
-          genType(ty)
-          str("* %")
-          genLocal(pointee)
-        }
+        genVal(ptr)
         if (isAtomic) {
           str(" ")
           memoryOrder.foreach(genMemoryOrder)
@@ -1100,34 +1031,15 @@ private[codegen] abstract class AbstractCodeGen(
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
       case nir.Op.Store(ty, ptr, value, memoryOrder) =>
-        val pointee = fresh()
         val isAtomic = isMultithreadingEnabled && memoryOrder.isDefined
-
-        if (!useOpaquePointers) {
-          newline()
-          str("%")
-          genLocal(pointee)
-          str(" = bitcast ")
-          genVal(ptr)
-          str(" to ")
-          genType(ty)
-          str("*")
-        }
 
         newline()
         genBind()
         str("store ")
         if (isAtomic) str("atomic ")
         genVal(value)
-        if (useOpaquePointers) {
-          str(", ptr")
-          genJustVal(ptr)
-        } else {
-          str(", ")
-          genType(ty)
-          str("* %")
-          genLocal(pointee)
-        }
+        str(", ptr")
+        genJustVal(ptr)
         if (isAtomic) memoryOrder.foreach {
           str(" ")
           genMemoryOrder(_)
@@ -1137,80 +1049,32 @@ private[codegen] abstract class AbstractCodeGen(
         genDbgLine(inst.pos, inst.scopeId)
 
       case nir.Op.Elem(ty, ptr, indexes) =>
-        val pointee = fresh()
-        val derived = fresh()
-
-        if (!useOpaquePointers) {
-          newline()
-          str("%")
-          genLocal(pointee)
-          str(" = bitcast ")
-          genVal(ptr)
-          str(" to ")
-          genType(ty)
-          str("*")
-        }
 
         newline()
-        if (useOpaquePointers) genBind()
-        else {
-          str("%")
-          genLocal(derived)
-          str(" = ")
-        }
+        genBind()
         str("getelementptr ")
         genType(ty)
         str(", ")
-        if (ty.isInstanceOf[nir.Type.AggregateKind] || !useOpaquePointers) {
+        if (ty.isInstanceOf[nir.Type.AggregateKind]) {
           genType(ty)
           str("*")
         } else str(pointerType)
         str(" ")
-        if (useOpaquePointers) genJustVal(ptr)
-        else {
-          str("%")
-          genLocal(pointee)
-        }
+        genJustVal(ptr)
         str(", ")
         rep(indexes, sep = ", ")(genVal)
-
-        if (!useOpaquePointers) {
-          newline()
-          genBind()
-          str("bitcast ")
-          genType(ty.elemty(indexes.tail))
-          str("* %")
-          genLocal(derived)
-          str(" to i8*")
-        }
         dbgLocalValue(id, nir.Type.Ptr)(inst.pos, inst.scopeId)
 
       case nir.Op.Stackalloc(ty, n) =>
-        val pointee = fresh()
 
         newline()
-        if (useOpaquePointers) genBind()
-        else {
-          str("%")
-          genLocal(pointee)
-          str(" = ")
-        }
+        genBind()
         str("alloca ")
         genType(ty)
         str(", ")
         genVal(n)
         str(", align ")
         str(platform.sizeOfPtr)
-
-        if (!useOpaquePointers) {
-          newline()
-          genBind()
-          str("bitcast ")
-          genType(ty)
-          str("* %")
-          genLocal(pointee)
-          str(" to i8*")
-        }
         dbgLocalVariable(inst.id, ty)(inst.pos, inst.scopeId)
 
       case _ =>
@@ -1247,18 +1111,6 @@ private[codegen] abstract class AbstractCodeGen(
 
     val nir.Op.Call(ty, pointee, args) = call
     pointee match {
-      // Lower emits an alloc function with exact result type of the class instead of a raw pointer
-      // It's probablatic to emit when not using opaque pointers. Retry with simplified signature
-      case Lower.alloc | Lower.largeAlloc
-          if !useOpaquePointers && ty != Lower.allocSig =>
-        genCall(
-          genBind,
-          call.copy(ty = Lower.allocSig),
-          unwind,
-          srcPos,
-          scopeId
-        )
-
       case Lower.GCYield if useGCYieldPointTraps =>
         // NIR has no volatile load: poll through the pointer that
         // genGCYieldTrapLoad loaded in the entry block.
@@ -1308,29 +1160,12 @@ private[codegen] abstract class AbstractCodeGen(
       case ptr =>
         val nir.Type.Function(_, resty) = ty
 
-        val pointee = fresh()
-
-        if (!useOpaquePointers) {
-          newline()
-          str("%")
-          genLocal(pointee)
-          str(" = bitcast ")
-          genVal(ptr)
-          str(" to ")
-          genType(ty)
-          str("*")
-        }
-
         newline()
         genBind()
         str(if (unwind ne nir.Next.None) "invoke " else "call ")
         genCallFunctionType(ty)
         str(" ")
-        if (useOpaquePointers) genJustVal(ptr)
-        else {
-          str("%")
-          genLocal(pointee)
-        }
+        genJustVal(ptr)
         str("(")
         rep(args, sep = ", ")(genCallArgument)
         str(")")
