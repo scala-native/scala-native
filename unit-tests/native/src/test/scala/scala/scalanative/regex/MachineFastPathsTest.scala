@@ -30,6 +30,20 @@ class MachineFastPathsTest {
   private def findAll(regex: String, input: CharSequence): String =
     findAll(Pattern.compile(regex), input)
 
+  // |regex| compiled to run on the DFAs at once, if they can.
+  private def onDfa(regex: String, flags: Int = 0): RE2 = {
+    val re = Pattern.compile(regex, flags).re2
+    re.endWarmUp()
+    re
+  }
+
+  // |regex| compiled to run on the NFA only.
+  private def onNfa(regex: String, flags: Int = 0): RE2 = {
+    val re = Pattern.compile(regex, flags).re2
+    re.dfaWarmUp = RE2.NfaOnly
+    re
+  }
+
   @Test def boundsOnlyAndGroupExecutionsAlternate(): Unit = {
     val m = Pattern.compile("(\\w+)@(\\w+)").matcher("a@b cc@dd")
     assertTrue(m.find())
@@ -154,11 +168,215 @@ class MachineFastPathsTest {
     assertTrue(matches("(?m)^a", "é😀\na"))
   }
 
+  @Test def fastPathsAgreeWithTheNfa(): Unit = {
+    // Matches found on the DFA, with submatches found by backtracking, must
+    // be those of the NFA.
+    val rng = new java.util.Random(5701)
+    val atoms = Array(
+      "a",
+      "b",
+      "c",
+      "é",
+      "😀",
+      ".",
+      "[ab]",
+      "[^a]",
+      "(?i)A",
+      "\\w",
+      "[é-ü]",
+      "^",
+      "$",
+      "\\b",
+      "\\B",
+      "\\A",
+      "\\z",
+      "\\Z"
+    )
+    val ops = Array("*", "+", "?", "*?", "+?", "??", "{1,2}", "{0,2}?")
+    def gen(depth: Int): String = rng.nextInt(if (depth > 3) 2 else 6) match {
+      case 0 | 1 => atoms(rng.nextInt(atoms.length))
+      case 2     => gen(depth + 1) + gen(depth + 1)
+      case 3     => gen(depth + 1) + "|" + gen(depth + 1)
+      case 4     => "(" + gen(depth + 1) + ")" + ops(rng.nextInt(ops.length))
+      case _     => "(?:" + gen(depth + 1) + ")" + ops(rng.nextInt(ops.length))
+    }
+    val chars = Array("a", "b", "c", "é", "😀", "\n", "ü", "\r", " ", "\u2028")
+    val flagSets = Array(
+      0,
+      Pattern.MULTILINE,
+      Pattern.UNIX_LINES,
+      Pattern.MULTILINE | Pattern.UNIX_LINES,
+      Pattern.DOTALL
+    )
+
+    // The bounds of the match and of the first |n| - 1 groups, if any.
+    def run(re: RE2, input: String, from: Int, anchor: Int, n: Int) = {
+      val g = new Array[Int](2 * n)
+      if (re.match_(input, from, input.length, anchor, g, n)) g.toSeq
+      else Nil
+    }
+    // The bounds of all the groups of successive matches, as Matcher finds
+    // them.
+    def all(regex: String, flags: Int, re: RE2, input: String) = {
+      val m = new Pattern(regex, flags, re).matcher(input)
+      val found = Seq.newBuilder[Int]
+      while (m.find()) {
+        for (g <- 0 to m.groupCount()) found += m.start(g) += m.end(g)
+      }
+      found.result()
+    }
+
+    for (_ <- 0 until 3000) {
+      val regex = gen(0)
+      val flags = flagSets(rng.nextInt(flagSets.length))
+      val re = onDfa(regex, flags)
+      val nfa = onNfa(regex, flags)
+      val ngroup = (1 + re.numberOfCapturingGroups()) max 2
+      for (_ <- 0 until 8) {
+        val input = Seq
+          .fill(rng.nextInt(10))(chars(rng.nextInt(chars.length)))
+          .mkString
+        for (anchor <- 0 until 3) {
+          val from =
+            if (anchor == RE2.UNANCHORED) rng.nextInt(input.length + 1) else 0
+          val what =
+            s"$regex ($flags) on '$input' from $from, anchor $anchor"
+          val expected = run(nfa, input, from, anchor, ngroup)
+          // Whether there is a match, on the DFA stopping at the first one.
+          assertEquals(
+            what,
+            expected.nonEmpty,
+            re.match_(input, from, input.length, anchor, null, 0)
+          )
+          // Bounds only, on the DFA.
+          assertEquals(what, expected.take(2), run(re, input, from, anchor, 1))
+          // Submatches, from the bounds found by the DFA.
+          assertEquals(what, expected, run(re, input, from, anchor, ngroup))
+        }
+        assertEquals(
+          s"$regex ($flags) on '$input'",
+          all(regex, flags, nfa, input),
+          all(regex, flags, re, input)
+        )
+      }
+    }
+  }
+
   @Test def longestMatchSemantics(): Unit = {
     assertEquals("aa", RE2.compile("a+|a+b").find("xaab"))
     assertEquals("aab", RE2.compilePOSIX("a+|a+b").find("xaab"))
     assertTrue(RE2.compile("b+").match_("abbc"))
     assertFalse(RE2.compile("b+").match_("ac"))
+  }
+
+  @Test def longestMatchSetAfterMatching(): Unit = {
+    val re = onDfa("(a+|a+b)")
+    assertEquals("aa", re.find("xaab"))
+    re.longest = true
+    assertEquals("aab", re.find("xaab"))
+    val g = new Array[Int](4)
+    assertTrue(re.match_("xaab", 0, 4, RE2.UNANCHORED, g, 2))
+    assertEquals(Seq(1, 4, 1, 4), g.toSeq)
+  }
+
+  @Test def longestMatchSetWhileMatching(): Unit = {
+    val re = onDfa("(a+|a+b)")
+    val m = re.get()
+    re.longest = true
+    re.put(m)
+    assertEquals("aab", re.find("xaab"))
+  }
+
+  @Test def malformedUtf8MatchesAsOnTheNfa(): Unit = {
+    val inputs = Seq(
+      Array(0x61, 0xc2),
+      Array(0x61, 0xc2, 0x7a),
+      Array(0x61),
+      // Past U+10FFFF, and U+10FFFF.
+      Array(0xf4, 0x90, 0x80, 0x80),
+      Array(0xf4, 0x8f, 0xbf, 0xbf),
+      // An overlong CR before LF.
+      Array(0x61, 0xf0, 0x80, 0x80, 0x8d, 0x0a),
+      // U+2028 before a truncated sequence.
+      Array(0x61, 0xe2, 0x80, 0xa8, 0xf0, 0x90, 0x80),
+      // U+00E1 with an ASCII byte for its continuation.
+      Array(0xc3, 0x61, 0x62)
+    )
+    for (regex <- Seq(
+          "a.*z",
+          "a.*",
+          "a.*$",
+          "^a$",
+          "\\w+\\b",
+          "[x\\x{10ffff}]",
+          ".",
+          "([^a])(?:\\b(b)|(b))"
+        )) {
+      val re = onDfa(regex)
+      val nfa = onNfa(regex)
+      for (input <- inputs.map(_.map(_.toByte))) {
+        val what = s"$regex on ${input.mkString(" ")}"
+        assertEquals(what, nfa.matchUTF8(input), re.matchUTF8(input))
+        assertEquals(
+          what,
+          Option(nfa.findUTF8SubmatchIndex(input)).map(_.toSeq),
+          Option(re.findUTF8SubmatchIndex(input)).map(_.toSeq)
+        )
+      }
+    }
+  }
+
+  @Test def inputOfUnknownKindMatchesOnTheNfa(): Unit = {
+    // Ends early: EOF after "ab", before endPos().
+    val in = new MachineInput {
+      def step(pos: Int): Int =
+        if (pos < 2) "ab".charAt(pos) << 3 | 1 else MachineInput.EOF
+      def canCheckPrefix(): Boolean = false
+      def index(re2: RE2, pos: Int): Int = -1
+      def endPos(): Int = 4096
+    }
+    for (regex <- Seq("b$", "ab", "a.*", "x")) {
+      def run(re: RE2) = {
+        val m = new Machine(re)
+        m.init(2)
+        if (m.match_(in, 0, RE2.UNANCHORED)) m.submatches().toSeq else Nil
+      }
+      assertEquals(regex, run(onNfa(regex)), run(onDfa(regex)))
+    }
+  }
+
+  @Test def alphabetOfManyRunes(): Unit = {
+    def literal(n: Int) = (0 until n).map(i => (0x4e00 + i).toChar).mkString
+    // A class of its own for each rune of the literal and for x, and one for
+    // the rest.
+    val regex = literal(4000) + "|x"
+    val re = onDfa(regex)
+    assertEquals(4002, re.runeClasses.count)
+    assertEquals(0, re.dfaWarmUp)
+    assertEquals(
+      "2-4002",
+      findAll(new Pattern(regex, 0, re), "yy" + literal(4000))
+    )
+
+    // Too many classes for the transition table: the NFA matches instead.
+    val large = literal(DFA.MaxClasses) + "|x"
+    val tooLarge = onDfa(large)
+    assertNull(tooLarge.runeClasses)
+    assertEquals(RE2.NoDfa, tooLarge.dfaWarmUp)
+    assertEquals(
+      "2-4097",
+      findAll(new Pattern(large, 0, tooLarge), "yy" + literal(DFA.MaxClasses))
+    )
+
+    // Nested ranges take too long to tell apart: the NFA matches instead.
+    val nested =
+      (1 to 3000).map(i => f"[\\x{4e00}-\\x{${0x4e00 + i}%x}]").mkString
+    val big = onDfa(nested)
+    assertNull(big.runeClasses)
+    assertEquals(RE2.NoDfa, big.dfaWarmUp)
+    val input = "x" + "一" * 3000
+    assertEquals("1-3001", findAll(new Pattern(nested, 0, big), input))
+    assertFalse(big.match_(input.replace('一', 'y')))
   }
 
   @Test def patternSharedByThreads(): Unit = {

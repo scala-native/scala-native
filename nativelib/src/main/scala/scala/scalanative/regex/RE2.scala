@@ -55,6 +55,26 @@ class RE2 private {
   // matching this RE2, hence a lazy val.
   private[regex] lazy val firstSet: Prog.FirstSet = prog.firstSet()
 
+  // Runes left for the NFA to scan before machines use DFAs, see
+  // Machine.useDfa(). NoDfa if the DFAs cannot run, NfaOnly to keep to the
+  // NFA, for tests.
+  private[regex] var dfaWarmUp = RE2.DfaWarmUp
+
+  // Ends the warm-up, returns whether the DFAs can run: not without an
+  // alphabet.
+  private[regex] def endWarmUp(): Boolean = {
+    val ok = runeClasses != null
+    dfaWarmUp = if (ok) 0 else RE2.NoDfa
+    ok
+  }
+
+  // The alphabet of the DFAs running this RE2, null if it takes too much
+  // work to find or is too large.
+  private[regex] lazy val runeClasses: RuneClasses = {
+    val c = new RuneClasses(prog)
+    if (c.count > 0) c else null
+  }
+
   // Cache of machines for running regexp: the most recently used one sits in
   // |cachedMachine|, taken and returned with a single atomic operation each,
   // any further ones (concurrent matches) in |machine|.
@@ -757,6 +777,11 @@ object RE2 {
   //// Anchors
 
   type anchor_t = Int
+
+  // Initial RE2.dfaWarmUp.
+  private[regex] final val DfaWarmUp = 2048
+  private[regex] final val NfaOnly = Int.MaxValue
+  private[regex] final val NoDfa = Int.MaxValue - 1
 
   final val UNANCHORED = 0
   final val ANCHOR_START = 1

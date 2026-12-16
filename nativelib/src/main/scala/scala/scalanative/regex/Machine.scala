@@ -43,6 +43,24 @@ class Machine(re2: RE2) {
     new Array[Int](if (prog.numCap < 2) 2 else prog.numCap)
   private var ncap = 0
 
+  // DFAs finding the bounds of matches, by anchor, created on first use.
+  // Used, as is backtracking, only while they can run the program with the
+  // semantics of matching of the RE2, which may change between matches.
+  private val dfas = new Array[DFA](3)
+
+  // Finds submatches once the bounds of the match are known, created on
+  // first use.
+  private var bitState: BitState = _
+
+  private def dfa(anchor: Int): DFA = {
+    var d = dfas(anchor)
+    if (d == null) {
+      d = new DFA(re2, anchor)
+      dfas(anchor) = d
+    }
+    d
+  }
+
   // init() reinitializes an existing Machine for re-use on a new input.
   def init(ncap: Int): Unit = {
     this.ncap = ncap
@@ -125,40 +143,126 @@ class Machine(re2: RE2) {
     }
 
     matched = false
-    if (ncap <= 2) {
-      // Only the bounds of the match are recorded, see stepBounds().
-      run(in, pos, anchor, matchEnd)
-      q0.size = 0
-      q1.size = 0
-    } else {
-      Arrays.fill(matchcap, 0, ncap, -1)
-      run(in, pos, anchor, matchEnd)
-      clear(q0)
-      clear(q1)
-    }
-
+    if (ncap <= 2) matchBounds(in, pos, anchor, matchEnd)
+    else matchSubmatches(in, pos, anchor, matchEnd)
     matched
   }
 
-  // Reads the rune at |pos|, with a direct call for String inputs.
-  @inline private def stepAt(
+  // Whether to use the DFAs for a search from |pos|: once the NFA scanned
+  // enough input with the program, as their states are built while matching,
+  // or for a search through enough input.
+  private def useDfa(in: MachineInput, pos: Int): Boolean =
+    DFA.canRun(re2) && {
+      val left = re2.dfaWarmUp
+      left <= 0 ||
+        (left < RE2.NoDfa && in.endPos() - pos >= left && re2.endWarmUp())
+    }
+
+  // Finds the bounds of the match, into matchcap(0) and matchcap(1).
+  private def matchBounds(
       in: MachineInput,
-      str: MachineInput.StringInput,
-      pos: Int
-  ): Int = if (str != null) str.step(pos) else in.step(pos)
+      pos: Int,
+      anchor: Int,
+      matchEnd: Int
+  ): Unit =
+    if (!useDfa(in, pos) || !matchBoundsOnDfa(in, pos, anchor)) {
+      run(in, pos, anchor, matchEnd, bounds = true)
+      q0.size = 0
+      q1.size = 0
+      val left = re2.dfaWarmUp
+      if (left > 0 && left < RE2.NoDfa && DFA.canRun(re2)) {
+        val rest =
+          left - ((if (matched) matchcap(1) else in.endPos()) - pos + 1)
+        if (rest > 0) re2.dfaWarmUp = rest
+        else re2.endWarmUp()
+      }
+    }
+
+  // Like matchBounds(), on the DFAs. Returns false if they cannot run.
+  private def matchBoundsOnDfa(
+      in: MachineInput,
+      pos: Int,
+      anchor: Int
+  ): Boolean = {
+    val d = dfa(anchor)
+    // Without submatches, any match will do.
+    val end = d.search(in, pos, earliest = ncap == 0)
+    if (end == DFA.GiveUp) return false
+    if (end >= 0) {
+      matchcap(0) =
+        if (ncap == 0 || anchor != RE2.UNANCHORED) pos
+        else matchStart(in, d.restart, end)
+      matchcap(1) = end
+      matched = true
+    }
+    true
+  }
+
+  // Returns where the leftmost-first match ending at |end| starts: the first
+  // position from |from| a match starts at. A few positions are tried on the
+  // DFA anchored at them, past them the NFA finds it. (C++ RE2 runs a DFA of
+  // the reversed program backwards from |end| instead.)
+  private def matchStart(in: MachineInput, _from: Int, end: Int): Int = {
+    val a = dfa(RE2.ANCHOR_START)
+    var from = _from
+    var tries = MaxStartTries
+    while (tries > 0) {
+      val found = a.search(in, from, earliest = true, limit = end)
+      if (found >= 0) return from
+      if (found == DFA.GiveUp || from >= end) tries = 0
+      else {
+        from += in.step(from) & 7
+        tries -= 1
+      }
+    }
+    run(in, from, RE2.UNANCHORED, end, bounds = true)
+    q0.size = 0
+    q1.size = 0
+    matchcap(0)
+  }
+
+  // Finds the submatches of the match: by backtracking once its bounds are
+  // known, on the NFA otherwise.
+  private def matchSubmatches(
+      in: MachineInput,
+      pos: Int,
+      anchor: Int,
+      matchEnd: Int
+  ): Unit = {
+    var start = pos
+    var end = matchEnd
+    if (end == Int.MaxValue && useDfa(in, pos) &&
+        matchBoundsOnDfa(in, pos, anchor)) {
+      if (!matched) return
+      start = matchcap(0)
+      end = matchcap(1)
+      matched = false
+    }
+    if (end != Int.MaxValue && re2.dfaWarmUp != RE2.NfaOnly &&
+        DFA.canRun(re2) &&
+        in.wellFormedThrough(end)) {
+      if (bitState == null) bitState = new BitState(re2)
+      if (bitState.canSearch(end - start)) {
+        matched = bitState.search(in, start, end, matchcap, ncap)
+        if (matched) return
+      }
+    }
+    Arrays.fill(matchcap, 0, ncap, -1)
+    run(in, start, anchor, end, bounds = false)
+    clear(q0)
+    clear(q1)
+  }
 
   // The main loop of match_().
+  // Records only the bounds of the match with |bounds|, see stepBounds().
   private def run(
       in: MachineInput,
       _pos: Int,
       anchor: Int,
-      matchEnd: Int
+      matchEnd: Int,
+      bounds: Boolean
   ): Unit = {
-    val bounds = ncap <= 2
-    val str = in match {
-      case str: MachineInput.StringInput => str
-      case _                             => null
-    }
+    val str = MachineInput.asString(in)
     val unanchored = anchor == RE2.UNANCHORED
     val beginText = (re2.cond & Utils.EMPTY_BEGIN_TEXT) != 0
     val hasPrefix = !re2.prefix.isEmpty() && in.canCheckPrefix()
@@ -170,14 +274,14 @@ class Machine(re2: RE2) {
     var runq = q0
     var nextq = q1
     var pos = _pos
-    var r = stepAt(in, str, pos)
+    var r = MachineInput.stepAt(in, str, pos)
     var rune = r >> 3
     var width = r & 7
     var rune1 = -1
     var width1 = 0
 
     if (r != MachineInput.EOF) {
-      r = stepAt(in, str, pos + width)
+      r = MachineInput.stepAt(in, str, pos + width)
       rune1 = r >> 3
       width1 = r & 7
     }
@@ -218,10 +322,10 @@ class Machine(re2: RE2) {
         if (next < 0) return
         if (next != pos) {
           pos = next
-          r = stepAt(in, str, pos)
+          r = MachineInput.stepAt(in, str, pos)
           rune = r >> 3
           width = r & 7
-          r = stepAt(in, str, pos + width)
+          r = MachineInput.stepAt(in, str, pos + width)
           rune1 = r >> 3
           width1 = r & 7
           if (needFlags) flag = in.context(pos)
@@ -268,7 +372,7 @@ class Machine(re2: RE2) {
       width = width1
 
       if (rune != -1) {
-        r = stepAt(in, str, pos + width)
+        r = MachineInput.stepAt(in, str, pos + width)
         rune1 = r >> 3
         width1 = r & 7
       }
@@ -512,6 +616,9 @@ class Machine(re2: RE2) {
 }
 
 object Machine {
+
+  // Positions tried on a DFA for the start of a match.
+  private final val MaxStartTries = 8
 
   // A logical thread in the NFA.
   private final class Thread(n: Int) {
