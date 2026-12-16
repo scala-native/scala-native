@@ -220,6 +220,8 @@ Scala Native supports three distinct linking modes:
     except on Apple platforms. This mode leaves the table empty, so
     without debug info, frames are named `<file>+0x<offset>`; use
     `addr2line` or a debugger with an unstripped build to resolve them.
+    The offset is relative to the start of the file's image: for a
+    non-PIE executable, add its load address (e.g. `0x400000`).
 
 5.  **release-full.** (introduced in 0.4.0)
 

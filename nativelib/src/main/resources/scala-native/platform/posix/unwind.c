@@ -10,6 +10,7 @@
 #include "../unwind.h"
 #include "libunwind/libunwind.h"
 #include <dlfcn.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -121,14 +122,16 @@ static uintptr_t functionStart(size_t ip) {
 
 // Load address of our own image
 static void *ownImageBase(void) {
-    static void *base = NULL;
-    if (base == NULL) {
+    static _Atomic(void *) base = NULL;
+    void *result = atomic_load_explicit(&base, memory_order_relaxed);
+    if (result == NULL) {
         Dl_info self;
         if (dladdr((void *)&ownImageBase, &self) != 0) {
-            base = self.dli_fbase;
+            result = self.dli_fbase;
+            atomic_store_explicit(&base, result, memory_order_relaxed);
         }
     }
-    return base;
+    return result;
 }
 
 // Mangled names are not exported, so the nearest dladdr symbol may belong to
@@ -141,6 +144,14 @@ static bool dladdrTrusted(const Dl_info *info, uintptr_t start) {
         return ((uintptr_t)info->dli_saddr & ~SCALANATIVE_THUMB_BIT) == start;
     }
     return info->dli_fbase != ownImageBase();
+}
+
+// Without ip's function start, the table names the nearest Scala method below
+// ip, an exported function between them is closer
+static bool exportedCloser(const Dl_info *info, size_t ip, size_t tableOffset) {
+    return info->dli_sname != NULL &&
+           ((uintptr_t)info->dli_saddr & ~SCALANATIVE_THUMB_BIT) >
+               ip - tableOffset;
 }
 
 // Names ip as <file>+0x<offset>
@@ -179,13 +190,25 @@ int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
     }
 #if defined(SCALANATIVE_SYMBOL_TABLE)
     uintptr_t start = functionStart(ip);
-    if (scalanative_symbol_table_lookup((uintptr_t)ip, start, buffer, length,
-                                        offset) == 0) {
+    size_t tableOffset = 0;
+    bool inTable = scalanative_symbol_table_lookup((uintptr_t)ip, start, buffer,
+                                                   length, &tableOffset) == 0;
+#endif
+    Dl_info info;
+    bool found = false;
+#if defined(SCALANATIVE_SYMBOL_TABLE)
+    if (inTable && start == 0) {
+        found = dladdr((void *)ip, &info) != 0;
+    }
+    if (inTable &&
+        (start != 0 || !found || !exportedCloser(&info, ip, tableOffset))) {
+        if (offset != NULL) {
+            *offset = tableOffset;
+        }
         return 0;
     }
 #endif
-    Dl_info info;
-    if (dladdr((void *)ip, &info) == 0) {
+    if (!found && dladdr((void *)ip, &info) == 0) {
         buffer[0] = '\0';
         return UNW_ENOINFO;
     }

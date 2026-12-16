@@ -143,7 +143,8 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
     }
     const SymbolTableEntry *entries = (const SymbolTableEntry *)(header + 1);
 
-    int64_t key = (int64_t)((start != 0 ? start : ip) - (uintptr_t)header);
+    int64_t key =
+        (int64_t)(intptr_t)((start != 0 ? start : ip) - (uintptr_t)header);
     if (key < INT32_MIN || key > INT32_MAX) {
         return -1;
     }
