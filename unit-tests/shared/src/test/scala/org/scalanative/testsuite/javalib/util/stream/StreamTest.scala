@@ -400,6 +400,377 @@ class StreamTest {
     assertFalse("stream should be empty", it.hasNext())
   }
 
+  @Test def streamConcat_SIZEDetAl(): Unit = {
+    val a = Stream.of("Q", "R", "X", "Y", "Z")
+    val b = Stream.of("A", "B", "C")
+
+    val s = Stream.concat(a, b)
+
+    val spliter = s.spliterator()
+
+    val expectedCharacteristics = // decimal: 0x4450 hex: 0x4450
+      Spliterator.SIZED |
+        Spliterator.SUBSIZED |
+        Spliterator.ORDERED |
+        Spliterator.IMMUTABLE
+
+    val expectedHex = jl.Integer.toHexString(expectedCharacteristics)
+
+    val resultDecimal = spliter.characteristics()
+    val resultHex = jl.Integer.toHexString(resultDecimal)
+
+    assertEquals(
+      s"SIZED hex: 0x${expectedHex} result: 0x${resultHex} --",
+      expectedCharacteristics,
+      resultDecimal
+    )
+  }
+
+  // SN Issue #5705
+  @Test def streamConcat_NotSIZEDetAl(): Unit = {
+    locally {
+      val a = Stream.generate(() => "Z").limit(1)
+      val b = Stream.of("A", "B", "C")
+
+      val s = Stream.concat(a, b)
+
+      val spliter = s.spliterator()
+
+      val expectedCharacteristics = 0 // Not SIZED, not ORDERED
+
+      val expectedHex = jl.Integer.toHexString(expectedCharacteristics)
+
+      val resultDecimal = spliter.characteristics()
+      val resultHex = jl.Integer.toHexString(resultDecimal)
+
+      assertEquals(
+        s"not SIZED case 1, hex: 0x${expectedHex} result: 0x${resultHex} --",
+        expectedCharacteristics,
+        resultDecimal
+      )
+    }
+
+    locally {
+      val a = Stream.of("A", "B", "C")
+      val b = Stream.generate(() => "Z").limit(1)
+
+      val s = Stream.concat(a, b)
+
+      val spliter = s.spliterator()
+
+      val expectedCharacteristics = 0 // Not SIZED, not ORDERED
+
+      val expectedHex = jl.Integer.toHexString(expectedCharacteristics)
+
+      val resultDecimal = spliter.characteristics()
+      val resultHex = jl.Integer.toHexString(resultDecimal)
+
+      assertEquals(
+        s"not SIZED case 2, hex: 0x${expectedHex} result: 0x${resultHex} --",
+        expectedCharacteristics,
+        resultDecimal
+      )
+    }
+
+    locally {
+      val a = Stream.generate(() => "Z").limit(1)
+      val b = Stream.generate(() => "Z").limit(1)
+
+      val s = Stream.concat(a, b)
+
+      val spliter = s.spliterator()
+
+      val expectedCharacteristics = 0 // Not SIZED, not ORDERED
+
+      val expectedHex = jl.Integer.toHexString(expectedCharacteristics)
+
+      val resultDecimal = spliter.characteristics()
+      val resultHex = jl.Integer.toHexString(resultDecimal)
+
+      assertEquals(
+        s"not SIZED case 3, hex: 0x${expectedHex} result: 0x${resultHex} --",
+        expectedCharacteristics,
+        resultDecimal
+      )
+    }
+  }
+
+  @Test def streamConcat_parallel(): Unit = {
+    locally {
+      locally {
+        val a = Stream.of("Q", "R", "X", "Y", "Z").parallel()
+        val b = Stream.of("A", "B", "C")
+
+        assertTrue("streamA should be parallel", a.isParallel())
+
+        val s = Stream.concat(a, b)
+
+        assertTrue("Concat streamAB should be parallel", s.isParallel())
+
+        val it = s.iterator()
+        assertNotNull("s.iterator() should not be NULL", it)
+
+        assertTrue("stream should not be empty", it.hasNext())
+
+        assertEquals(s"element", "Q", it.next())
+        assertEquals(s"element", "R", it.next())
+        assertEquals(s"element", "X", it.next())
+        assertEquals(s"element", "Y", it.next())
+        assertEquals(s"element", "Z", it.next())
+
+        assertEquals(s"element", "A", it.next())
+        assertEquals(s"element", "B", it.next())
+        assertEquals(s"element", "C", it.next())
+
+        assertFalse("stream should be empty", it.hasNext())
+      }
+
+      locally {
+        val a = Stream.of("Q", "R", "X", "Y", "Z").parallel()
+        val b = Stream.of("A", "B", "C")
+
+        assertTrue("streamA should be parallel", a.isParallel())
+
+        val s = Stream.concat(a, b)
+
+        assertTrue("Concat streamAB should be parallel", s.isParallel())
+
+        val spliter = s.spliterator()
+
+        val expectedCharacteristics = // decimal: 0x4450 hex: 0x4450
+          Spliterator.SIZED |
+            Spliterator.SUBSIZED |
+            Spliterator.ORDERED |
+            Spliterator.IMMUTABLE
+
+        val expectedHex = jl.Integer.toHexString(expectedCharacteristics)
+
+        val resultDecimal = spliter.characteristics()
+        val resultHex = jl.Integer.toHexString(resultDecimal)
+
+        val msg =
+          s"hex: 0x${expectedHex} result: 0x${resultHex} --"
+
+        assertEquals(
+          s"parallel SIZED case 1 ${msg}",
+          expectedCharacteristics,
+          resultDecimal
+        )
+      }
+    }
+  }
+
+  @Test def streamConcat_keySet_CONCURRENT(): Unit = {
+    locally {
+      val chm = new ju.concurrent.ConcurrentHashMap[String, Int]()
+      chm.put("Q", 1)
+      chm.put("R", 2)
+      chm.put("X", 3)
+      chm.put("Y", 4)
+      chm.put("Z", 5)
+
+      assertTrue(
+        "source for StreamA should have CONCURRENT characteristic",
+        chm.keySet().spliterator().hasCharacteristics(Spliterator.CONCURRENT)
+      )
+
+      val characteristicsStreamA =
+        chm.keySet().spliterator().characteristics()
+
+      val expected0 = // decimal: 0x4353 hex: 0x1101
+        Spliterator.CONCURRENT |
+          Spliterator.NONNULL |
+          Spliterator.DISTINCT
+
+      val hex0 = jl.Integer.toHexString(expected0)
+      val result0 = jl.Integer.toHexString(characteristicsStreamA)
+
+      assertEquals(
+        s"streamA characteristics, expected: 0x${hex0} result: 0x${result0}",
+        expected0,
+        characteristicsStreamA
+      )
+
+      val a = jus.StreamSupport.stream(chm.keySet().spliterator(), false)
+      val b = Stream.of("A", "B", "C")
+
+      val s = Stream.concat(a, b)
+
+      val spliter = s.spliterator()
+
+      val expectedCharacteristics = 0 // All characteristics dropped
+
+      val expectedHex = jl.Integer.toHexString(expectedCharacteristics)
+
+      val resultDecimal = spliter.characteristics()
+      val resultHex = jl.Integer.toHexString(resultDecimal)
+
+      assertEquals(
+        s"CONCURRENT hex: 0x${expectedHex} result: 0x${resultHex} --",
+        expectedCharacteristics,
+        resultDecimal
+      )
+    }
+
+    locally {
+      val chm_A = new ju.concurrent.ConcurrentHashMap[String, Int]()
+      chm_A.put("Q", 1)
+      chm_A.put("R", 2)
+      chm_A.put("X", 3)
+      chm_A.put("Y", 4)
+      chm_A.put("Z", 5)
+
+      assertTrue(
+        "source for StreamA should have CONCURRENT characteristic",
+        chm_A.keySet().spliterator().hasCharacteristics(Spliterator.CONCURRENT)
+      )
+
+      val chm_B = new ju.concurrent.ConcurrentHashMap[String, Int]()
+
+      chm_B.put("A", 1)
+      chm_B.put("B", 2)
+      chm_B.put("C", 3)
+
+      assertTrue(
+        "source for StreamB should have CONCURRENT characteristic",
+        chm_B.keySet().spliterator().hasCharacteristics(Spliterator.CONCURRENT)
+      )
+
+      val expected0 = // decimal: 0x4353 hex: 0x1101
+        Spliterator.CONCURRENT |
+          Spliterator.NONNULL |
+          Spliterator.DISTINCT
+
+      val characteristicsStreamA =
+        chm_A.keySet().spliterator().characteristics()
+
+      val hex0A = jl.Integer.toHexString(characteristicsStreamA)
+
+      assertEquals(
+        s"streamA characteristics, hex: $hex0A",
+        expected0,
+        characteristicsStreamA
+      )
+
+      val characteristicsStreamB =
+        chm_B.keySet().spliterator().characteristics()
+
+      val hex0B = jl.Integer.toHexString(characteristicsStreamA)
+
+      assertEquals(
+        s"streamB characteristics, hex: $hex0B",
+        expected0,
+        characteristicsStreamB
+      )
+
+      val a = jus.StreamSupport.stream(chm_A.keySet().spliterator(), false)
+      val b = jus.StreamSupport.stream(chm_B.keySet().spliterator(), false)
+
+      val s = Stream.concat(a, b)
+
+      val spliter = s.spliterator()
+
+      /* See JEP431_StreamConsolidatedTestOnJDK21.scala for
+       * equivalent test using sequencedKeySet().
+       */
+      val expectedCharacteristics = // decimal: 0x1100 hex: 0x4352
+        Spliterator.CONCURRENT |
+          Spliterator.NONNULL
+
+      val expectedHex = jl.Integer.toHexString(expectedCharacteristics)
+
+      val resultDecimal = spliter.characteristics()
+      val resultHex = jl.Integer.toHexString(resultDecimal)
+
+      assertEquals(
+        s"CONCURRENT hex: 0x${expectedHex} result: 0x${resultHex} --",
+        expectedCharacteristics,
+        resultDecimal
+      )
+    }
+  }
+
+  @Test def streamConcat_onClose(): Unit = {
+    val a = Stream.of("Q", "R", "X", "Y", "Z")
+    val b = Stream.of("A", "B", "C")
+
+    @volatile var aIsClosed = false
+    @volatile var bIsClosed = false
+
+    var latchA = new CountDownLatch(1)
+    var latchB = new CountDownLatch(1)
+    var latchAB = new CountDownLatch(1)
+
+    class InnerCloserA() extends Runnable {
+      override def run(): Unit = {
+        a.close()
+        aIsClosed = true
+        latchA.countDown()
+      }
+    }
+
+    class InnerCloserB() extends Runnable {
+      override def run(): Unit = {
+        b.close()
+        bIsClosed = true
+        latchB.countDown()
+      }
+    }
+
+    val timeout = 30L
+
+    class OuterCloser() extends Runnable {
+      override def run(): Unit = {
+        assertTrue(
+          "concat streamA close handler did not run within ${timeout} seconds",
+          latchA.await(timeout, TimeUnit.SECONDS)
+        )
+
+        assertTrue(
+          "concat streamB close handler did not run within ${timeout} seconds",
+          latchB.await(timeout, TimeUnit.SECONDS)
+        )
+
+        latchAB.countDown()
+      }
+    }
+
+    val a2 = a.onClose(new InnerCloserA())
+    val b2 = b.onClose(new InnerCloserB())
+
+    val sAB = Stream.concat(a, b)
+    val sAB2 = sAB.onClose(new OuterCloser())
+
+    assertFalse(
+      "concat closed streamA",
+      aIsClosed
+    )
+
+    assertFalse(
+      "concat closed streamb",
+      bIsClosed
+    )
+
+    sAB2.close() // should close all three
+
+    assertTrue(
+      "concat outer close handler did not run within ${timeout} seconds",
+      latchAB.await(timeout, TimeUnit.SECONDS)
+    )
+
+    assertTrue(
+      "concat streamA onClose action did not run",
+      aIsClosed
+    )
+
+    assertTrue(
+      "concat streamB onClose action did not run",
+      bIsClosed
+    )
+  }
+
+// generate() ...........................................................
+
   @Test def streamGenerate(): Unit = {
     val nElements = 5
     val data = new ArrayList[String](nElements)
