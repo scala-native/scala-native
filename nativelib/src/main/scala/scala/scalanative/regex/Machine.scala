@@ -148,16 +148,11 @@ class Machine(re2: RE2) {
     matched
   }
 
-  // Whether the DFAs and backtracking can run the program on |in| with the
-  // semantics of matching of the RE2.
-  private def fastPaths(in: MachineInput): Boolean =
-    DFA.canRun(re2) && in.isWellFormed
-
   // Whether to use the DFAs for a search from |pos|: once the NFA scanned
   // enough input with the program, as their states are built while matching,
   // or for a search through enough input.
   private def useDfa(in: MachineInput, pos: Int): Boolean =
-    fastPaths(in) && {
+    DFA.canRun(re2) && {
       val left = re2.dfaWarmUp
       left <= 0 ||
         (left < RE2.NoDfa && in.endPos() - pos >= left && re2.endWarmUp())
@@ -244,7 +239,8 @@ class Machine(re2: RE2) {
       matched = false
     }
     if (end != Int.MaxValue && re2.dfaWarmUp != RE2.NfaOnly &&
-        fastPaths(in)) {
+        DFA.canRun(re2) &&
+        in.wellFormedThrough(end)) {
       if (bitState == null) bitState = new BitState(re2)
       if (bitState.canSearch(end - start)) {
         matched = bitState.search(in, start, end, matchcap, ncap)

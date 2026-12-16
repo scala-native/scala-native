@@ -283,6 +283,9 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
       }
     var row = initialRows(k)
     if (row < 0) {
+      // No other state is in use when a search starts from an initial one:
+      // a full cache can be emptied.
+      if (numStates >= maxStates) clear()
       next.clear()
       if (!unanchored) {
         if (hasEmptyWidth) next.addLeaf(prog.start)
@@ -313,6 +316,8 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
       else stop
     val text = if (str != null) str.text else null
     val base = if (str != null) str.base else 0
+    var checked = checkAhead(in, pos, endPos)
+    if (checked < 0) return GiveUp
     var s = initialRow(in, pos)
     if (s < 0) return GiveUp
     var p = pos
@@ -351,6 +356,10 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
             shortSkips += 1
             if (shortSkips == MaxShortSkips) skip = false
           }
+          if (p > checked - MachineInput.ContextSpan) {
+            checked = checkAhead(in, p, endPos)
+            if (checked < 0) return GiveUp
+          }
           if (p != from && hasEmptyWidth) {
             s = initialRow(in, p)
             if (s < 0) return GiveUp
@@ -382,6 +391,10 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
         restart = z
         return if (p >= endPos && (trans(s + nc) & EofMatch) != 0) p
         else lastEnd
+      }
+      if (p > checked - MachineInput.ContextSpan) {
+        checked = checkAhead(in, p, endPos)
+        if (checked < 0) return GiveUp
       }
       val r = MachineInput.stepAt(in, str, p)
       val rune = r >> 3
@@ -422,10 +435,21 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
   // Empties the cache, keeping the state at row |s|, returns its new row.
   private def reset(s: Int): Int = {
     val key = states(s / stride)
+    clear()
+    add(key)
+  }
+
+  private def clear(): Unit = {
     index.clear()
     numStates = 0
     Arrays.fill(initialRows, -1)
-    add(key)
+  }
+
+  // Returns up to where |in| is known to be well-formed, for reading at |p|:
+  // a bounded share of the input ahead, -1 if it is not.
+  private def checkAhead(in: MachineInput, p: Int, endPos: Int): Int = {
+    val to = if (endPos - p > CheckSpan) p + CheckSpan else endPos
+    if (in.wellFormedTo(to)) to else -1
   }
 
   // Computes the transition from the state at row |s| on a rune of class
@@ -583,6 +607,9 @@ private[regex] object DFA {
   // The units of the input after which a line terminator can be the last one,
   // at most: \r\n, or a 3-byte UTF-8 one.
   private final val FinalTerminatorsSpan = 4
+
+  // The units of the input checked to be well-formed at once.
+  private final val CheckSpan = 4096
 
   // Kinds of the rune before a state, those empty-width assertions tell
   // apart: the beginning of the input, then the runes of each of

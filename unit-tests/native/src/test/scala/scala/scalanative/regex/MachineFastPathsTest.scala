@@ -326,6 +326,25 @@ class MachineFastPathsTest {
     }
   }
 
+  @Test def inputOfUnknownKindMatchesOnTheNfa(): Unit = {
+    // Ends early: EOF after "ab", before endPos().
+    val in = new MachineInput {
+      def step(pos: Int): Int =
+        if (pos < 2) "ab".charAt(pos) << 3 | 1 else MachineInput.EOF
+      def canCheckPrefix(): Boolean = false
+      def index(re2: RE2, pos: Int): Int = -1
+      def endPos(): Int = 4096
+    }
+    for (regex <- Seq("b$", "ab", "a.*", "x")) {
+      def run(re: RE2) = {
+        val m = new Machine(re)
+        m.init(2)
+        if (m.match_(in, 0, RE2.UNANCHORED)) m.submatches().toSeq else Nil
+      }
+      assertEquals(regex, run(onNfa(regex)), run(onDfa(regex)))
+    }
+  }
+
   @Test def alphabetOfManyRunes(): Unit = {
     def literal(n: Int) = (0 until n).map(i => (0x4e00 + i).toChar).mkString
     // A class of its own for each rune of the literal and for x, and one for

@@ -23,10 +23,19 @@ abstract class MachineInput {
   // can we look ahead without losing info?
   def canCheckPrefix(): Boolean
 
-  // Whether the input is UTF-16 or well-formed UTF-8. Only such input is
-  // decoded the same way forward and backward, from any position, which the
-  // DFAs and backtracking rely on to see it as the NFA does.
-  private[regex] def isWellFormed: Boolean = true
+  // Whether the input up to |pos| reads the same forward from the start and
+  // backward from any position, without EOF before endPos(), which the DFAs
+  // and backtracking rely on to see it as the NFA does: UTF-16, or
+  // well-formed UTF-8. False if this input cannot tell.
+  private[regex] def wellFormedTo(pos: Int): Boolean = false
+
+  // Whether the input is well-formed to read it, and the context of matching,
+  // up to |pos|.
+  private[regex] final def wellFormedThrough(pos: Int): Boolean = {
+    val end = endPos()
+    val span = MachineInput.ContextSpan
+    wellFormedTo(if (end - pos > span) pos + span else end)
+  }
 
   // Returns the index relative to |pos| at which |re2.prefix| is found
   // in this input stream, or a negative value if not found.
@@ -88,6 +97,10 @@ object MachineInput {
   final val EOF = (-1 << 3) | 0
 
   private[regex] final val Unknown = -2
+
+  // The units after a position read to find the context of matching there,
+  // at most: a rune, then a line terminator and the rune after it.
+  private[regex] final val ContextSpan = 8
 
   // |in| as a StringInput, null if it is not one.
   @inline private[regex] def asString(in: MachineInput): StringInput =
@@ -177,42 +190,39 @@ object MachineInput {
       )
     }
 
-    // 1 if the input is well-formed UTF-8, -1 if not, 0 if not checked yet.
-    private var wellFormed = 0
+    // The input before |checked| is well-formed UTF-8, unless |malformed|.
+    private var checked = 0
+    private var malformed = false
 
-    override private[regex] def isWellFormed: Boolean = {
-      if (wellFormed == 0) wellFormed = if (checkWellFormed()) 1 else -1
-      wellFormed > 0
-    }
-
-    private def checkWellFormed(): Boolean = {
-      var i = start
-      while (i < end) {
-        val x = b(i) & 0xff
-        if (x < 0x80) i += 1
-        else {
-          // Continuation bytes of the sequence led by x.
-          val n =
-            if (x >= 0xc2 && x <= 0xdf) 1
-            else if (x >= 0xe0 && x <= 0xef) 2
-            else if (x >= 0xf0 && x <= 0xf4) 3
-            else return false
-          if (end - i <= n) return false
-          var r = x & (0x3f >> n)
-          var k = 1
-          while (k <= n) {
-            val y = b(i + k) & 0xff
-            if ((y & 0xc0) != 0x80) return false
-            r = r << 6 | y & 0x3f
-            k += 1
+    override private[regex] def wellFormedTo(pos: Int): Boolean = {
+      if (!malformed && checked < pos) {
+        val stop = start + pos.min(end - start)
+        var i = start + checked
+        while (i < stop && !malformed) {
+          val x = b(i) & 0xff
+          if (x < 0x80) i += 1
+          else {
+            // Continuation bytes of the sequence led by x.
+            val n =
+              if (x >= 0xc2 && x <= 0xdf) 1
+              else if (x >= 0xe0 && x <= 0xef) 2
+              else if (x >= 0xf0 && x <= 0xf4) 3
+              else 0
+            var r = x & (0x3f >> n)
+            var k = 1
+            while (k <= n && i + k < end && (b(i + k) & 0xc0) == 0x80) {
+              r = r << 6 | b(i + k) & 0x3f
+              k += 1
+            }
+            val min = if (n == 1) 0x80 else if (n == 2) 0x800 else 0x10000
+            malformed = n == 0 || k <= n || r < min ||
+              r > Unicode.MAX_RUNE || (r >= 0xd800 && r <= 0xdfff)
+            i += n + 1
           }
-          val min = if (n == 1) 0x80 else if (n == 2) 0x800 else 0x10000
-          if (r < min || r > Unicode.MAX_RUNE || (r >= 0xd800 && r <= 0xdfff))
-            return false
-          i += n + 1
         }
+        checked = i - start
       }
-      true
+      !malformed
     }
 
     override def step(_i: Int): Int = {
@@ -307,6 +317,8 @@ object MachineInput {
   // |pos| and |width| are in Java "char" units.
   private[regex] class UTF16Input(str: CharSequence, start: Int, end: Int)
       extends MachineInput {
+
+    override private[regex] def wellFormedTo(pos: Int): Boolean = true
 
     override def step(_pos: Int): Int = {
       var pos = _pos
