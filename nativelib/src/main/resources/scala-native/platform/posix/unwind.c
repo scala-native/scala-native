@@ -213,7 +213,8 @@ int scalanative_unwind_get_proc_name_by_ip(size_t ip, char *buffer,
         return UNW_ENOINFO;
     }
 #if defined(SCALANATIVE_SYMBOL_TABLE)
-    if (!dladdrTrusted(&info, start)) {
+    // A closer exported function than the table's guess is trusted
+    if (!inTable && !dladdrTrusted(&info, start)) {
         return moduleOffsetName(&info, ip, buffer, length, offset);
     }
 #endif
