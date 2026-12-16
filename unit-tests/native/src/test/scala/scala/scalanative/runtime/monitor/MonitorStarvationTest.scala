@@ -8,7 +8,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.MemoryLayout
 
 // Issue #3594: a thread re-entering a monitor right after exiting it must not

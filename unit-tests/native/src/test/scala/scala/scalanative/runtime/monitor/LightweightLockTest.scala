@@ -8,7 +8,6 @@ import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.MemoryLayout
 
 // The lock word holds a 2-bit tag and the contended bit, nothing else: the
@@ -477,7 +476,7 @@ object LightweightLockTest {
   private[monitor] def assertOnlyState(obj: AnyRef): Unit = {
     val word = lockWord(obj)
     assertTrue(
-      s"lock word 0x${castRawPtrToLong(word.value).toHexString} has bits outside of the lock state",
+      s"lock word 0x${word.value.toHexString} has bits outside of the lock state",
       word.hasOnlyStateBits
     )
   }

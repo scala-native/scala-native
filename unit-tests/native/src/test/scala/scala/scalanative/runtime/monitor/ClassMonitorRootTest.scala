@@ -9,7 +9,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.MemoryLayout
 
 // Once the monitor of a class without instances is inflated, nothing in the
