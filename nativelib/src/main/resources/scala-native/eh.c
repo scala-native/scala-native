@@ -210,15 +210,15 @@ typedef struct CallSite {
 } CallSite;
 
 /* Finds the call site of the frame's IP in its LSDA. */
-static void findCallSite(_Unwind_Context *context, LSDA_ptr lsda,
-                         uintptr_t funcStart, CallSite *result) {
+static void findCallSite(LSDA_ptr lsda, uintptr_t funcStart, uintptr_t ip,
+                         CallSite *result) {
     result->landingPad = 0;
     result->handlerType = 0;
     result->hasCleanup = false;
     if (lsda == NULL)
         return;
     // The call returns to IP, the call itself is one byte earlier
-    uintptr_t ip = _Unwind_GetIP(context) - 1 - funcStart;
+    ip = ip - 1 - funcStart;
 
     // Header: landing pad base encoding (omitted), type table encoding and
     // offset, call-site table encoding and length.
@@ -286,8 +286,9 @@ static _Unwind_Reason_Code personality_impl(_Unwind_Action actions,
                                             _Unwind_Exception *unwindException,
                                             _Unwind_Context *context) {
     CallSite callSite;
-    findCallSite(context, (LSDA_ptr)_Unwind_GetLanguageSpecificData(context),
-                 _Unwind_GetRegionStart(context), &callSite);
+    findCallSite((LSDA_ptr)_Unwind_GetLanguageSpecificData(context),
+                 _Unwind_GetRegionStart(context), _Unwind_GetIP(context),
+                 &callSite);
     if (callSite.landingPad == 0)
         return _URC_CONTINUE_UNWIND;
     // A forced unwind runs only cleanups
@@ -529,8 +530,6 @@ throwToFirstHandler(_Unwind_Exception *unwindException) {
     if (unw_getcontext(&context) != UNW_ESUCCESS ||
         unw_init_local(&cursor, &context) != UNW_ESUCCESS)
         return;
-    // libunwind's _Unwind_Context is its cursor
-    _Unwind_Context *unwindContext = (_Unwind_Context *)&cursor;
     // Frames that will not return: this one and its callers below the handler
     unsigned walkedFrames = 0;
     while (unw_step(&cursor) > 0) {
@@ -542,9 +541,11 @@ throwToFirstHandler(_Unwind_Exception *unwindException) {
             continue;
         if (info.handler != (unw_word_t)&scalanative_personality)
             return;
+        unw_word_t ip;
+        if (unw_get_reg(&cursor, UNW_REG_IP, &ip) != UNW_ESUCCESS)
+            return;
         CallSite callSite;
-        findCallSite(unwindContext, (LSDA_ptr)info.lsda, info.start_ip,
-                     &callSite);
+        findCallSite((LSDA_ptr)info.lsda, info.start_ip, ip, &callSite);
         if (callSite.landingPad == 0)
             continue;
         if (callSite.handlerType == 0)
@@ -553,8 +554,12 @@ throwToFirstHandler(_Unwind_Exception *unwindException) {
         unw_get_reg(&cursor, UNW_REG_SP, &sp);
         unwindException->private_1 = 0;
         unwindException->private_2 = sp;
-        set_landing_pad(unwindContext, unwindException, callSite.landingPad,
-                        callSite.handlerType);
+        // Only unw_* here: a host's unwinder may provide the _Unwind_* API
+        unw_set_reg(&cursor, __builtin_eh_return_data_regno(0),
+                    (unw_word_t)unwindException);
+        unw_set_reg(&cursor, __builtin_eh_return_data_regno(1),
+                    callSite.handlerType);
+        unw_set_reg(&cursor, UNW_REG_IP, callSite.landingPad);
         unw_resume_with_frames_walked(&cursor, walkedFrames);
         return;
     }
