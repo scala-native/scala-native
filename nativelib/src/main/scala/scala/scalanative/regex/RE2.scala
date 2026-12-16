@@ -44,7 +44,7 @@ class RE2 private {
   var cond: Int = _ // EMPTY_* bitmask: empty-width conditions
   // required at start of match
   var numSubexp: Int = _
-  private var _longest: Boolean = _
+  var longest: Boolean = _
 
   var prefix: String = _ // required UTF-16 prefix in unanchored matches
   var prefixUTF8: Array[Byte] = _ // required UTF-8 prefix in unanchored matches
@@ -54,16 +54,6 @@ class RE2 private {
   // Start-position prefilter, see Prog.firstSet(). Shared by all threads
   // matching this RE2, hence a lazy val.
   private[regex] lazy val firstSet: Prog.FirstSet = prog.firstSet()
-
-  def longest: Boolean = _longest
-
-  // Sets leftmost-longest matching. The cached machines are dropped: they
-  // are set up for the semantics they were created with.
-  def longest_=(longest: Boolean): Unit =
-    if (longest != _longest) {
-      _longest = longest
-      reset()
-    }
 
   // Runes left for the NFA to scan before machines use DFAs, see
   // Machine.useDfa(). NoDfa if the DFAs cannot run, NfaOnly to keep to the
@@ -105,7 +95,7 @@ class RE2 private {
     this.prog = re2.prog
     this.cond = re2.cond
     this.numSubexp = re2.numSubexp
-    this._longest = re2.longest
+    this.longest = re2.longest
     this.prefix = re2.prefix
     this.prefixUTF8 = re2.prefixUTF8
     this.prefixComplete = re2.prefixComplete
@@ -118,7 +108,7 @@ class RE2 private {
     this.prog = prog
     this.numSubexp = numSubexp
     this.cond = prog.startCond()
-    this._longest = longest
+    this.longest = longest
   }
 
   // Returns the number of parenthesized subexpressions in this regular

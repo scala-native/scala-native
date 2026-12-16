@@ -43,12 +43,10 @@ class Machine(re2: RE2) {
     new Array[Int](if (prog.numCap < 2) 2 else prog.numCap)
   private var ncap = 0
 
-  // DFAs finding the bounds of matches, by anchor, created on first use. Null
-  // if they cannot run the program with the semantics of matching of the RE2,
-  // which drops its machines when those change. Backtracking is used only
-  // with them too.
-  private val dfas: Array[DFA] =
-    if (DFA.canRun(re2)) new Array[DFA](3) else null
+  // DFAs finding the bounds of matches, by anchor, created on first use.
+  // Used, as is backtracking, only while they can run the program with the
+  // semantics of matching of the RE2, which may change between matches.
+  private val dfas = new Array[DFA](3)
 
   // Finds submatches once the bounds of the match are known, created on
   // first use.
@@ -154,7 +152,7 @@ class Machine(re2: RE2) {
   // enough input with the program, as their states are built while matching,
   // or for a search through enough input.
   private def useDfa(in: MachineInput, pos: Int): Boolean =
-    dfas != null && {
+    DFA.canRun(re2) && {
       val left = re2.dfaWarmUp
       left <= 0 ||
         (left < RE2.NoDfa && in.endPos() - pos >= left && re2.endWarmUp())
@@ -172,7 +170,7 @@ class Machine(re2: RE2) {
       q0.size = 0
       q1.size = 0
       val left = re2.dfaWarmUp
-      if (dfas != null && left > 0 && left < RE2.NoDfa) {
+      if (left > 0 && left < RE2.NoDfa && DFA.canRun(re2)) {
         val rest =
           left - ((if (matched) matchcap(1) else in.endPos()) - pos + 1)
         if (rest > 0) re2.dfaWarmUp = rest
@@ -240,7 +238,8 @@ class Machine(re2: RE2) {
       end = matchcap(1)
       matched = false
     }
-    if (end != Int.MaxValue && dfas != null && re2.dfaWarmUp != RE2.NfaOnly) {
+    if (end != Int.MaxValue && DFA.canRun(re2) &&
+        re2.dfaWarmUp != RE2.NfaOnly) {
       if (bitState == null) bitState = new BitState(re2)
       if (bitState.canSearch(end - start)) {
         matched = bitState.search(in, start, end, matchcap, ncap)

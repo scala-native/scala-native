@@ -279,9 +279,30 @@ class MachineFastPathsTest {
     assertEquals(Seq(1, 4, 1, 4), g.toSeq)
   }
 
-  @Test def truncatedUtf8EndsTheInput(): Unit = {
-    val inputs = Seq(Array(0x61, 0xc2), Array(0x61, 0xc2, 0x7a), Array(0x61))
-    for (regex <- Seq("a.*z", "a.*", "a.*$", "\\w+\\b")) {
+  @Test def longestMatchSetWhileMatching(): Unit = {
+    val re = onDfa("(a+|a+b)")
+    val m = re.get()
+    re.longest = true
+    re.put(m)
+    assertEquals("aab", re.find("xaab"))
+  }
+
+  @Test def malformedUtf8MatchesAsOnTheNfa(): Unit = {
+    val inputs = Seq(
+      Array(0x61, 0xc2),
+      Array(0x61, 0xc2, 0x7a),
+      Array(0x61),
+      Array(0xf4, 0x90, 0x80, 0x80),
+      Array(0xf4, 0x8f, 0xbf, 0xbf)
+    )
+    for (regex <- Seq(
+          "a.*z",
+          "a.*",
+          "a.*$",
+          "\\w+\\b",
+          "[x\\x{10ffff}]",
+          "."
+        )) {
       val re = onDfa(regex)
       val nfa = onNfa(regex)
       for (input <- inputs.map(_.map(_.toByte))) {

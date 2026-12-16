@@ -384,9 +384,11 @@ private[regex] final class DFA(re2: RE2, kind: Int) {
         else lastEnd
       }
       val r = MachineInput.stepAt(in, str, p)
-      // A truncated UTF-8 sequence ends the input early, as the NFA sees it.
-      if (r < 0) return GiveUp
       val rune = r >> 3
+      // A truncated UTF-8 sequence ends the input early, as the NFA sees it,
+      // and the NFA matches no rune past MAX_RUNE, while the alphabet maps it
+      // to the class of MAX_RUNE.
+      if (r < 0 || rune > Unicode.MAX_RUNE) return GiveUp
       val c = alphabet.classOf(rune)
       val extra =
         if (p < cachedStop) 0
