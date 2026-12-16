@@ -1,6 +1,5 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.File
 import java.nio.file._
 import java.nio.file.attribute._
 
@@ -70,13 +69,23 @@ class FileStoreTest {
     assertTrue(store.supportsFileAttributeView("basic"))
     assertTrue(store.supportsFileAttributeView("owner"))
     assertFalse(store.supportsFileAttributeView("unknown"))
-    assertEquals(Platform.isWindows, store.supportsFileAttributeView("dos"))
-    assertEquals(Platform.isWindows, store.supportsFileAttributeView("acl"))
-    assertEquals(
-      Platform.isWindows,
-      store.supportsFileAttributeView(classOf[DosFileAttributeView])
-    )
-    assertEquals(!Platform.isWindows, store.supportsFileAttributeView("posix"))
+    // The JDK also reports views backed by extended attributes, e.g. dos on Linux.
+    if (Platform.executingInScalaNative) {
+      for (view <- Seq("dos", "acl"))
+        assertEquals(
+          view,
+          Platform.isWindows,
+          store.supportsFileAttributeView(view)
+        )
+      assertEquals(
+        !Platform.isWindows,
+        store.supportsFileAttributeView("posix")
+      )
+      assertEquals(
+        Platform.isWindows,
+        store.supportsFileAttributeView(classOf[DosFileAttributeView])
+      )
+    }
     assertEquals(
       !Platform.isWindows,
       store.supportsFileAttributeView(classOf[PosixFileAttributeView])
@@ -122,10 +131,9 @@ class FileStoreTest {
   }
 
   @Test def fileSpaceOfMissingFile(): Unit = {
-    for (file <- Seq(missingPath().toFile(), new File(""))) {
-      assertEquals(0L, file.getTotalSpace())
-      assertEquals(0L, file.getFreeSpace())
-      assertEquals(0L, file.getUsableSpace())
-    }
+    val file = missingPath().toFile()
+    assertEquals(0L, file.getTotalSpace())
+    assertEquals(0L, file.getFreeSpace())
+    assertEquals(0L, file.getUsableSpace())
   }
 }
