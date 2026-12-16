@@ -4,6 +4,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Codegen emits the table everywhere but on Apple platforms, keep in sync
+ * with Config.usesSymbolTable. */
+#if !defined(__APPLE__)
+#define SCALANATIVE_SYMBOL_TABLE
+#endif
+
+/* Thumb function symbols and relocations have bit 0 set, mask it to get the
+ * address of the first instruction. */
+#if defined(__arm__)
+#define SCALANATIVE_THUMB_BIT ((uintptr_t)1)
+#else
+#define SCALANATIVE_THUMB_BIT ((uintptr_t)0)
+#endif
+
 /* Names the Scala method containing ip using the table emitted by the
  * compiler. start is the exact start address of the enclosing function when
  * known (e.g. from unwind info), 0 otherwise. The name has the form

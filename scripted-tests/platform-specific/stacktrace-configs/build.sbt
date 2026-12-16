@@ -24,6 +24,7 @@ def nativeExecutable(
   }
 
 val isWindows = sys.props("os.name").toLowerCase.contains("windows")
+val isMac = sys.props("os.name").toLowerCase.contains("mac")
 // Windows counterpart of stripping: link without a PDB
 val noPdb = "-Wl,/DEBUG:NONE"
 lazy val withoutPdb = taskKey[Seq[String]]("Linking options without a PDB")
@@ -45,9 +46,9 @@ runStackTraceTest := {
   log.info(s"  sourceLevelDebugging: ${config.sourceLevelDebuggingConfig}")
 
   val bin = nativeExecutable((Compile / nativeLink).value)
-  // Release-size Windows binaries have an empty symbol table
+  // Release-size emits an empty symbol table, macOS uses dladdr instead
   val names =
-    if (isWindows && config.mode == Mode.releaseSize &&
+    if (!isMac && config.mode == Mode.releaseSize &&
         !config.sourceLevelDebuggingConfig.generateFunctionSourcePositions)
       "module-offsets"
     else "symbols"

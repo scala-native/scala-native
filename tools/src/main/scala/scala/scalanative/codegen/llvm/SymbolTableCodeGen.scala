@@ -21,6 +21,11 @@ import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
  *  Entries are relative to the table start, so the table needs no dynamic
  *  relocations. Entries are in no particular order. symbolTable.c refers to the
  *  table by name, so it is linked also from a static library.
+ *
+ *  On ELF (see Config.hidesMangledSymbols) the table lists only the hidden
+ *  functions with mangled names. Functions with C names stay exported, so
+ *  dladdr names them, and may be preemptible in a shared library, so they
+ *  cannot be referred to by a relative offset.
  */
 private[codegen] object SymbolTableCodeGen {
   final val Magic = 0x54534e53 // "SNST"
@@ -73,11 +78,13 @@ private[codegen] object SymbolTableCodeGen {
       throw new UnsupportedOperationException()
 
     def render(writer: java.io.Writer): Unit = {
+      val hidden = meta.buildConfig.hidesMangledSymbols
       val defined = if (withEntries) assembly else Nil
       val functions = SortedMap(defined.collect {
         // Inlined at every direct call, so rarely a frame of its own
         case nir.Defn.Define(attrs, name: nir.Global.Member, _, _, _)
-            if attrs.inlineHint ne nir.Attr.AlwaysInline =>
+            if (attrs.inlineHint ne nir.Attr.AlwaysInline) &&
+              !(hidden && hasCName(name)) =>
           mangled(name) -> name
       }: _*)
 
@@ -95,7 +102,7 @@ private[codegen] object SymbolTableCodeGen {
       val entries = functions.toSeq.map {
         case (symbol, name) =>
           // Functions with C names (e.g. main) have no owner, as with dladdr
-          val owner = if (symbol.startsWith("_S")) name.owner.id else ""
+          val owner = if (hasCName(name)) "" else name.owner.id
           (symbol, offsetOf(owner), offsetOf(methodName(name.sig)))
       }
       val bytes = strings.toByteArray()
@@ -111,10 +118,14 @@ private[codegen] object SymbolTableCodeGen {
       )
       def int(v: Int) = ir.Value.const(constants.int(i32, v))
 
+      val attrs = ir.GlobalAttrs(
+        visibility = if (hidden) ir.Visibility.Hidden else ir.Visibility.Default
+      )
       val symbols = functions.keys.toSeq.map { symbol =>
         val id = moduleBuilder.function(
           symbol,
-          types.function(types.void, ir.TypeIds.empty, varargs = false)
+          types.function(types.void, ir.TypeIds.empty, varargs = false),
+          attrs = attrs
         )
         moduleBuilder.place(id)
         symbol -> id
@@ -123,7 +134,7 @@ private[codegen] object SymbolTableCodeGen {
         "__scalanative_symbol_table",
         tableType,
         isConstant = true,
-        ir.GlobalAttrs(align = ir.Alignment(4))
+        attrs.copy(align = ir.Alignment(4))
       )
       def asInt(g: ir.GlobalId) =
         ir.Value.const(
