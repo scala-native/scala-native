@@ -358,7 +358,7 @@ object Build {
     val executor = Executors.newFixedThreadPool(
       Runtime.getRuntime().availableProcessors(),
       (task: Runnable) => {
-        val thread = Executors.defaultThreadFactory().newThread(task)
+        val thread = BuildThreads.newThread(task)
         val defaultExceptionHandler = thread.getUncaughtExceptionHandler()
         thread.setUncaughtExceptionHandler { (thread: Thread, ex: Throwable) =>
           promise.tryFailure(ex)

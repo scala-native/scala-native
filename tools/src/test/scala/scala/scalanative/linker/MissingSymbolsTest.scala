@@ -5,13 +5,13 @@ import java.io.File
 import java.nio.file.{Files, Paths}
 import java.sql.Time
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration._
 
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build.{Config, Discover, IO, Logger, ScalaNative}
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 import scala.scalanative.checker.Check

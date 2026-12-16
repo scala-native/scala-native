@@ -3,12 +3,12 @@ package codegen
 
 import java.nio.file.Path
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration._
 
 import org.junit.Assert._
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build.NativeConfig
 import scala.scalanative.linker.ReachabilityAnalysis
 import scalanative.build.{Config, ScalaNative}

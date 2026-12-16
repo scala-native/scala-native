@@ -4,13 +4,13 @@ import java.io.{File, PrintWriter}
 import java.nio.file.attribute.FileTime
 import java.nio.file.{Files, Path, Paths}
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.{Await, duration}
 import scala.util.Try
 
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build._
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 import scala.scalanative.util.Scope
