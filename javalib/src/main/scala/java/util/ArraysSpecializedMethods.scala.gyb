@@ -1,0 +1,364 @@
+%{
+## ArraysSpecializedMethods.scala.gyb
+##
+## To generate this file's output, run `scripts/gyb_all.sh` from the project
+## root, or for this file alone:
+##
+##   scripts/gyb.py \
+##     javalib/src/main/scala/java/util/ArraysSpecializedMethods.scala.gyb \
+##     --line-directive '' \
+##     -o javalib/src/main/scala/java/util/ArraysSpecializedMethods.scala
+}%
+%{
+   variants = [
+     # scala.T,  javaType,       kind
+     ('Boolean', 'jl.Boolean',   'boolean'),
+     ('Byte',    'jl.Byte',      'integral'),
+     ('Char',    'jl.Character', 'integral'),
+     ('Double',  'jl.Double',    'floating'),
+     ('Float',   'jl.Float',     'floating'),
+     ('Int',     'jl.Integer',   'integral'),
+     ('Long',    'jl.Long',      'integral'),
+     ('Short',   'jl.Short',     'integral'),
+     ('AnyRef',  None,           'reference')
+   ]
+
+   # `x op y` in the ordering used by `sort` and `binarySearch`.
+   def cmp(javaType, kind, op, x, y):
+     if kind == 'floating':
+       return '%s.compare(%s, %s) %s 0' % (javaType, x, y, op)
+     if kind == 'reference':
+       return 'cmp.compare(%s, %s) %s 0' % (x, y, op)
+     return '%s %s %s' % (x, op, y)
+}%
+package java.util
+
+/* This code is generated from ArraysSpecializedMethods.scala.gyb.
+ * Any edits here and not in the .gyb will be lost when this file is next
+ * generated.
+ */
+
+// format: off
+
+import scala.annotation.tailrec
+
+import java.{lang => jl}
+
+/* Per element type copies of the helpers behind the public `Arrays`
+ * overloads. This simply replaces specialization: a generic helper would go
+ * through generic array access and box every primitive element it touches,
+ * and `@specialized` is ignored by Scala 3.
+ *
+ * Ordering used by `sort` and `binarySearch`: floating point elements follow
+ * `jl.Double.compare` / `jl.Float.compare` (`-0.0` is below `0.0` and `NaN`
+ * equals itself, above everything else), references follow the given
+ * `Comparator`.
+ */
+private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
+
+  private[util] final val inPlaceSortThreshold = 16
+
+  /** Orders references by their `Comparable` implementation. */
+  private[util] final val naturalOrder: Comparator[AnyRef] =
+    new Comparator[AnyRef] {
+      def compare(x: AnyRef, y: AnyRef): Int =
+        x.asInstanceOf[_Comparable[AnyRef]].compareTo(y)
+    }
+
+  @inline
+  private[util] final def toComparator[T <: AnyRef](
+      c: Comparator[_ >: T]
+  ): Comparator[AnyRef] =
+    if (c == null) naturalOrder else c.asInstanceOf[Comparator[AnyRef]]
+
+  @inline
+  private[util] final def checkRangeIndices(
+      length: Int,
+      start: Int,
+      end: Int
+  ): Unit = {
+    if (start > end)
+      throw new IllegalArgumentException(
+        "fromIndex(" + start + ") > toIndex(" + end + ")"
+      )
+    if (start < 0)
+      throw new ArrayIndexOutOfBoundsException(
+        "Index " + start + " out of bounds for length " + length
+      )
+    if (end > length)
+      throw new ArrayIndexOutOfBoundsException(
+        "Index " + (end - 1) + " out of bounds for length " + length
+      )
+  }
+
+  @inline
+  private[util] final def checkArrayLength(len: Int): Unit = {
+    if (len < 0)
+      throw new NegativeArraySizeException
+  }
+% for (T, javaType, kind) in variants:
+%   def lt(x, y): return cmp(javaType, kind, '<', x, y)
+%   def gt(x, y): return cmp(javaType, kind, '>', x, y)
+%   def lteq(x, y): return cmp(javaType, kind, '<=', x, y)
+%   cmpParam = ',\n      cmp: Comparator[AnyRef]' if kind == 'reference' else ''
+%   cmpArg = ', cmp' if kind == 'reference' else ''
+%   A = 'Array[scala.%s]' % T
+
+  // ${T}
+
+  @inline
+  final private[util] def fillImpl(
+      a: ${A},
+      fromIndex: Int,
+      toIndex: Int,
+      value: scala.${T}
+  ): Unit = {
+    var i = fromIndex
+    while (i != toIndex) {
+      a(i) = value
+      i += 1
+    }
+  }
+
+  @inline
+  final private[util] def copyOfImpl(
+      original: ${A},
+      newLength: Int
+  ): ${A} = {
+    checkArrayLength(newLength)
+    val copyLength = Math.min(newLength, original.length)
+    val ret = new ${A}(newLength)
+    System.arraycopy(original, 0, ret, 0, copyLength)
+    ret
+  }
+
+  @inline
+  final private[util] def copyOfRangeImpl(
+      original: ${A},
+      start: Int,
+      end: Int
+  ): ${A} = {
+    if (start > end)
+      throw new IllegalArgumentException("" + start + " > " + end)
+    val retLength = end - start
+    val copyLength = Math.min(retLength, original.length - start)
+    val ret = new ${A}(retLength)
+    System.arraycopy(original, start, ret, 0, copyLength)
+    ret
+  }
+
+  @inline
+  final private[util] def hashCodeImpl(a: ${A}): Int = {
+    if (a == null) {
+      0
+    } else {
+      var acc = 1
+      var i = 0
+      while (i != a.length) {
+%   if kind == 'reference':
+        acc = 31 * acc + Objects.hashCode(a(i))
+%   else:
+        acc = 31 * acc + ${javaType}.hashCode(a(i))
+%   end
+        i += 1
+      }
+      acc
+    }
+  }
+
+  @inline
+  final private[util] def toStringImpl(a: ${A}): String = {
+    if (a == null) {
+      "null"
+    } else {
+      val len = a.length
+      val sb = new jl.StringBuilder(
+        Math.min(len.toLong * 3 + 2, 1L << 16).toInt
+      )
+      sb.append('[')
+      var i = 0
+      while (i != len) {
+        if (i != 0)
+          sb.append(", ")
+%   if T in ('Byte', 'Short'):
+        sb.append(a(i).toInt)
+%   else:
+        sb.append(a(i))
+%   end
+        i += 1
+      }
+      sb.append(']').toString()
+    }
+  }
+%   if kind != 'floating':
+
+%     if kind == 'reference':
+  // Elements are equal as by `Objects.equals`.
+%     else:
+  // Floating point arrays compare elements with `equals` semantics instead.
+%     end
+  @inline
+  final private[util] def equalsImpl(a: ${A}, b: ${A}): Boolean = {
+    // scalastyle:off return
+    if (a eq b)
+      return true
+    if (a == null || b == null)
+      return false
+    val len = a.length
+    if (b.length != len)
+      return false
+    var i = 0
+    while (i != len) {
+%     if kind == 'reference':
+      if (!Objects.equals(a(i), b(i)))
+%     else:
+      if (a(i) != b(i))
+%     end
+        return false
+      i += 1
+    }
+    true
+    // scalastyle:on return
+  }
+%   end
+%   if kind != 'boolean':
+
+  /* `startIndex == endIndex` means not found. Indices are unsigned 31-bit
+   * integers, so the sum used for `mid` does not overflow once shifted.
+   */
+  @inline
+  @tailrec
+  final private[util] def binarySearchImpl(
+      a: ${A},
+      startIndex: Int,
+      endIndex: Int,
+      key: scala.${T}${cmpParam}
+  ): Int = {
+    if (startIndex == endIndex) {
+      -startIndex - 1
+    } else {
+      val mid = (startIndex + endIndex) >>> 1
+      val elem = a(mid)
+%     if kind == 'integral':
+      if (elem > key)
+        binarySearchImpl(a, startIndex, mid, key)
+      else if (elem < key)
+        binarySearchImpl(a, mid + 1, endIndex, key)
+      else
+        mid
+%     else:
+%       compare = 'cmp.compare' if kind == 'reference' else javaType + '.compare'
+      val comparison = ${compare}(elem, key)
+      if (comparison > 0)
+        binarySearchImpl(a, startIndex, mid, key${cmpArg})
+      else if (comparison < 0)
+        binarySearchImpl(a, mid + 1, endIndex, key${cmpArg})
+      else
+        mid
+%     end
+    }
+  }
+
+  /** Stable sort of `a(start until end)`: merge sort, with insertion sort for
+   *  short runs.
+   */
+  @inline
+  final private[util] def sortImpl(
+      a: ${A},
+      start: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    if (end - start > inPlaceSortThreshold)
+      stableSplitMerge(a, new ${A}(a.length), start, end${cmpArg})
+    else
+      insertionSort(a, start, end${cmpArg})
+  }
+
+  @noinline
+  final private[util] def stableSplitMerge(
+      a: ${A},
+      temp: ${A},
+      start: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    val length = end - start
+    if (length > inPlaceSortThreshold) {
+      val middle = start + (length / 2)
+      stableSplitMerge(a, temp, start, middle${cmpArg})
+      stableSplitMerge(a, temp, middle, end${cmpArg})
+      stableMerge(a, temp, start, middle, end${cmpArg})
+      System.arraycopy(temp, start, a, start, length)
+    } else {
+      insertionSort(a, start, end${cmpArg})
+    }
+  }
+
+  @inline
+  final private[util] def stableMerge(
+      a: ${A},
+      temp: ${A},
+      start: Int,
+      middle: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    var outIndex = start
+    var leftInIndex = start
+    var rightInIndex = middle
+    while (outIndex < end) {
+      if (leftInIndex < middle &&
+          (rightInIndex >= end ||
+            ${lteq('a(leftInIndex)', 'a(rightInIndex)')})) {
+        temp(outIndex) = a(leftInIndex)
+        leftInIndex += 1
+      } else {
+        temp(outIndex) = a(rightInIndex)
+        rightInIndex += 1
+      }
+      outIndex += 1
+    }
+  }
+
+  // Binary search variant of insertion sort.
+  // Caller must pass end >= start or math will fail. Also, start >= 0.
+  @noinline
+  final private[util] def insertionSort(
+      a: ${A},
+      start: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    val n = end - start
+    if (n >= 2) {
+      if (${gt('a(start)', 'a(start + 1)')}) {
+        val temp = a(start)
+        a(start) = a(start + 1)
+        a(start + 1) = temp
+      }
+      var m = 2
+      while (m < n) {
+        // Speed up already-sorted case by checking last element first
+        val next = a(start + m)
+        if (${lt('next', 'a(start + m - 1)')}) {
+          var iA = start
+          var iB = start + m - 1
+          while (iB - iA > 1) {
+            val ix = (iA + iB) >>> 1 // Use bit shift to get unsigned div by 2
+            if (${lt('next', 'a(ix)')})
+              iB = ix
+            else
+              iA = ix
+          }
+          val ix = iA + (if (${lt('next', 'a(iA)')}) 0 else 1)
+          var i = start + m
+          while (i > ix) {
+            a(i) = a(i - 1)
+            i -= 1
+          }
+          a(ix) = next
+        }
+        m += 1
+      }
+    }
+  }
+%   end
+% end
+}

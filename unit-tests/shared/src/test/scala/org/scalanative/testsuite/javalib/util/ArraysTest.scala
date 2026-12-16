@@ -508,6 +508,65 @@ class ArraysTest {
     assertEquals(-7, ret)
   }
 
+  /* Floating point keys are ordered like jl.Double.compare: -0.0 is below
+   * 0.0, NaN equals itself and is above everything else.
+   */
+  @Test def binarySearch_on_DoubleAndFloat_SignedZerosAndNaN(): Unit = {
+    def check(
+        doubles: Array[Double],
+        from: Int,
+        to: Int,
+        key: Double,
+        expected: Int
+    ): Unit = {
+      val floats = doubles.map(_.toFloat)
+      val msg = s"$key in ${doubles.mkString("[", ", ", "]")} from $from to $to"
+      assertEquals(
+        s"double $msg",
+        expected,
+        Arrays.binarySearch(doubles, from, to, key)
+      )
+      assertEquals(
+        s"float $msg",
+        expected,
+        Arrays.binarySearch(floats, from, to, key.toFloat)
+      )
+      if (from == 0 && to == doubles.length) {
+        assertEquals(
+          s"double $msg, whole array",
+          expected,
+          Arrays.binarySearch(doubles, key)
+        )
+        assertEquals(
+          s"float $msg, whole array",
+          expected,
+          Arrays.binarySearch(floats, key.toFloat)
+        )
+      }
+    }
+
+    val negInf = Double.NegativeInfinity
+    val nan = Double.NaN
+
+    val all = Array(negInf, -1.0, -0.0, 0.0, 1.0, Double.PositiveInfinity, nan)
+    check(all, 0, 7, -0.0, 2)
+    check(all, 0, 7, 0.0, 3)
+    check(all, 0, 7, nan, 6)
+    check(all, 2, 4, -0.0, 2)
+    check(all, 2, 4, 0.0, 3)
+    check(all, 2, 4, nan, -5)
+    check(all, 2, 4, negInf, -3)
+
+    val noNegativeZero = Array(-1.0, 0.0, 1.0)
+    check(noNegativeZero, 0, 3, -0.0, -2)
+    check(noNegativeZero, 0, 3, nan, -4)
+    check(noNegativeZero, 1, 3, -0.0, -2)
+
+    val noPositiveZero = Array(-1.0, -0.0, 1.0)
+    check(noPositiveZero, 0, 3, 0.0, -3)
+    check(noPositiveZero, 0, 2, 0.0, -3)
+  }
+
   @Test def binarySearch_with_start_and_end_index_on_AnyRef(): Unit = {
     val strings: Array[AnyRef] = Array("aa", "abc", "cc", "zz", "zzzs", "zzzt")
     var ret = Arrays.binarySearch(strings, 0, 6, "zz")
@@ -1015,6 +1074,19 @@ class ArraysTest {
     assertFalse(Arrays.equals(a1, Array[AnyRef]()))
     assertFalse(Arrays.equals(a1, Array[AnyRef](A(1), null, A(11))))
     assertFalse(Arrays.equals(a1, Array[AnyRef](A(1), A(-7), A(11), A(20))))
+  }
+
+  // Elements are compared with Objects.equals, not Scala's cooperative ==
+  @Test def equals_AnyRefs_BoxedNumbersOfDifferentTypes(): Unit = {
+    val ints = Array[AnyRef](jl.Integer.valueOf(1), jl.Integer.valueOf(2))
+    val longs = Array[AnyRef](jl.Long.valueOf(1L), jl.Long.valueOf(2L))
+    assertFalse(Arrays.equals(ints, longs))
+    assertTrue(
+      Arrays.equals(
+        ints,
+        Array[AnyRef](jl.Integer.valueOf(1), jl.Integer.valueOf(2))
+      )
+    )
   }
 
   @Test def deepEquals(): Unit = {
