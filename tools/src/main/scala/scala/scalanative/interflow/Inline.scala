@@ -252,7 +252,7 @@ private[interflow] trait Inline { self: Interflow =>
           block.end.sites.foreach { site =>
             if (site.handler eq nir.Next.None) {
               site.passTo(callerState, roots, state.handler)
-              state.sites += site
+              state.addSite(site)
             }
           }
         }

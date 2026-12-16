@@ -18,6 +18,7 @@ import scala.scalanative.windows.SynchApi._
 import scala.scalanative.windows.SynchApiExt._
 import scala.scalanative.windows.SysInfoApi._
 import scala.scalanative.windows.WinBaseApi._
+import scala.scalanative.windows.{FALSE, TRUE}
 
 private[java] class WindowsThread(
     val thread: Thread,
@@ -37,8 +38,8 @@ private[java] class WindowsThread(
   private val parkEvent: Handle = checkedHandle("create park event") {
     CreateEventW(
       eventAttributes = null,
-      manualReset = true,
-      initialState = false,
+      manualReset = TRUE,
+      initialState = FALSE,
       name = null
     )
   }
@@ -48,8 +49,8 @@ private[java] class WindowsThread(
       checkedHandle("create sleep interrupt event") {
         CreateEventW(
           eventAttributes = null,
-          manualReset = false,
-          initialState = false,
+          manualReset = FALSE,
+          initialState = FALSE,
           name = null
         )
       }
@@ -81,7 +82,7 @@ private[java] class WindowsThread(
             GetCurrentProcess(),
             duplicated,
             0.toUInt,
-            false,
+            FALSE,
             DuplicateSameAccess.toUInt
           ))
         throw new RuntimeException("Cannot adopt native thread handle")
@@ -176,17 +177,21 @@ private[java] class WindowsThread(
           WaitForSingleObject(parkEvent, 0.toUInt)
         ) == WAIT_OBJECT_0)
       ResetEvent(parkEvent)
-    else
+    else {
+      val parkedState =
+        if (untimed) State.ParkedWaiting else State.ParkedWaitingTimed
       // Compensate once per park, not per wait.
-      withCarrierCompensation[Unit] {
-        withState[Unit](
-          if (untimed) State.ParkedWaiting else State.ParkedWaitingTimed
-        ) {
-          if (untimed) WaitForSingleObject(parkEvent, Infinite)
-          else waitNanos(parkEvent, nanos)
-          ResetEvent(parkEvent)
-        }
+      val compensation = beginCarrierCompensation()
+      val previousState = beginState(parkedState)
+      try {
+        if (untimed) WaitForSingleObject(parkEvent, Infinite)
+        else waitNanos(parkEvent, nanos)
+        ResetEvent(parkEvent)
+      } finally {
+        endState(previousState)
+        endCarrierCompensation(compensation)
       }
+    }
   }
 
   private def waitNanos(event: Handle, nanos: Long): Unit = {

@@ -301,16 +301,20 @@ private[stream] class StreamImpl[T](
   def filter(pred: Predicate[_ >: T]): Stream[T] = {
     commenceOperation()
 
-    /* Create an unsized spliterator with characteristics matching JVM.
-     * JVM drops some upstream spliterator characteristics. IMMUTABLE
-     * is definitely dropped. Time will tell if others also need to be dropped.
-     */
+    val startingBits = _spliter.characteristics()
+
+    val juicyBits = // bits of interest, if present
+      Spliterator.ORDERED |
+        Spliterator.SORTED |
+        Spliterator.DISTINCT
+
+    val jvmCharacteristics =
+      startingBits & juicyBits
+
+    // Create an unsized spliterator with characteristics matching JVM.
     val spl = new Spliterators.AbstractSpliterator[T](
       Long.MaxValue,
-      Spliterators.maskOff(
-        _spliter.characteristics(),
-        Spliterators.sizedCharacteristicsMask | Spliterator.IMMUTABLE
-      )
+      jvmCharacteristics
     ) {
       def tryAdvance(action: Consumer[_ >: T]): Boolean = {
         var success = false
@@ -330,7 +334,16 @@ private[stream] class StreamImpl[T](
         }
         success
       }
+
+      // Since SORTED is being reported must provide an override
+      override def getComparator(): Comparator[_ >: T] = {
+        if ((startingBits & Spliterator.SORTED) == 0)
+          throw new IllegalStateException()
+        else
+          _spliter.getComparator()
+      }
     }
+
     new StreamImpl[T](spl, _parallel, pipeline)
   }
 
@@ -466,6 +479,9 @@ private[stream] class StreamImpl[T](
       downstreamSize,
       newStreamCharacteristics
     ) {
+      val isSized =
+        (newStreamCharacteristics & Spliterator.SIZED) != 0
+
       def tryAdvance(action: Consumer[_ >: T]): Boolean =
         if (nSeen >= maxSize) false
         else {
@@ -475,8 +491,19 @@ private[stream] class StreamImpl[T](
             if (advanced) nSeen + 1
             else Long.MaxValue
 
+          if (advanced & isSized)
+            remaining -= 1
+
           advanced
         }
+
+      // Since SORTED is being reported must provide an override
+      override def getComparator(): Comparator[_ >: T] = {
+        if ((startingBits & Spliterator.SORTED) == 0)
+          throw new IllegalStateException()
+        else
+          _spliter.getComparator()
+      }
     }
 
     new StreamImpl[T](spl, _parallel, pipeline)
@@ -487,12 +514,22 @@ private[stream] class StreamImpl[T](
   ): Stream[R] = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractSpliterator[R](
       _spliter.estimateSize(),
-      _spliter.characteristics()
+      downstreamCharacteristics
     ) {
-      def tryAdvance(action: Consumer[_ >: R]): Boolean =
-        _spliter.tryAdvance((e) => action.accept(mapper(e)))
+      def tryAdvance(action: Consumer[_ >: R]): Boolean = {
+        val result = _spliter.tryAdvance((e) => action.accept(mapper(e)))
+
+        if (result && remaining > 0L)
+          remaining -= 1
+
+        result
+      }
     }
 
     /* Ugly type handling! but part of map()'s job is to mung types.
@@ -510,12 +547,23 @@ private[stream] class StreamImpl[T](
   def mapToDouble(mapper: ToDoubleFunction[_ >: T]): DoubleStream = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractDoubleSpliterator(
       _spliter.estimateSize(),
-      _spliter.characteristics()
+      downstreamCharacteristics
     ) {
-      def tryAdvance(action: DoubleConsumer): Boolean =
-        _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsDouble(e)))
+      def tryAdvance(action: DoubleConsumer): Boolean = {
+        val result =
+          _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsDouble(e)))
+
+        if (result && remaining > 0L)
+          remaining -= 1
+
+        result
+      }
     }
 
     val coercedPriorStages = pipeline
@@ -531,12 +579,23 @@ private[stream] class StreamImpl[T](
   def mapToInt(mapper: ToIntFunction[_ >: T]): IntStream = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractIntSpliterator(
       _spliter.estimateSize(),
-      _spliter.characteristics()
+      downstreamCharacteristics
     ) {
-      def tryAdvance(action: IntConsumer): Boolean =
-        _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsInt(e)))
+      def tryAdvance(action: IntConsumer): Boolean = {
+        val result =
+          _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsInt(e)))
+
+        if (result && remaining > 0L)
+          remaining -= 1
+
+        result
+      }
     }
 
     val coercedPriorStages = pipeline
@@ -552,12 +611,23 @@ private[stream] class StreamImpl[T](
   def mapToLong(mapper: ToLongFunction[_ >: T]): LongStream = {
     commenceOperation()
 
+    val downstreamCharacteristics =
+      _spliter.characteristics() &
+        (Spliterator.SIZED | Spliterator.SUBSIZED | Spliterator.ORDERED)
+
     val spl = new Spliterators.AbstractLongSpliterator(
       _spliter.estimateSize(),
-      _spliter.characteristics()
+      downstreamCharacteristics
     ) {
-      def tryAdvance(action: LongConsumer): Boolean =
-        _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsLong(e)))
+      def tryAdvance(action: LongConsumer): Boolean = {
+        val result =
+          _spliter.tryAdvance((e: T) => action.accept(mapper.applyAsLong(e)))
+
+        if (result && remaining > 0L)
+          remaining -= 1
+
+        result
+      }
     }
 
     val coercedPriorStages = pipeline
@@ -618,16 +688,25 @@ private[stream] class StreamImpl[T](
 
     val peekAction = action
 
+    val srcCharacteristics = _spliter.characteristics()
+    val isSized = (srcCharacteristics & Spliterator.SIZED) != 0
+
     val spl = new Spliterators.AbstractSpliterator[T](
       _spliter.estimateSize(),
-      _spliter.characteristics()
+      srcCharacteristics
     ) {
 
-      def tryAdvance(action: Consumer[_ >: T]): Boolean =
-        _spliter.tryAdvance((e) => {
-          peekAction.accept(e)
-          action.accept(e)
-        })
+      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        val result =
+          _spliter.tryAdvance((e) => {
+            peekAction.accept(e)
+            action.accept(e)
+          })
+        if (result & isSized)
+          remaining -= 1
+
+        result
+      }
     }
 
     new StreamImpl[T](spl, _parallel, pipeline)
@@ -704,8 +783,14 @@ private[stream] class StreamImpl[T](
             preSkipSize - nSkipped,
             _spliter.characteristics()
           ) {
-            def tryAdvance(action: Consumer[_ >: T]): Boolean =
-              _spliter.tryAdvance((e) => action.accept(e))
+
+            def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+              val result =
+                _spliter.tryAdvance((e) => action.accept(e))
+              if (result)
+                remaining -= 1
+              result
+            }
           }
         }
       }
@@ -717,23 +802,7 @@ private[stream] class StreamImpl[T](
   def sorted(): Stream[T] = {
     // No commenceOperation() here. This is an intermediate operation.
 
-    /* Be aware that this method will/should throw on first use if type
-     * T is not Comparable[T]. This is described in the Java Stream doc.
-     *
-     * Implementation note:
-     *   It would seem that Comparator.naturalOrder()
-     *   could be used here. The SN complier complains, rightly, that
-     *   T is not known to be  [T <: Comparable[T]]. That is because
-     *   T may actually not _be_ comparable. The comparator below punts
-     *   the issue and raises an exception if T is, indeed, not comparable.
-     */
-
-    val comparator = new Comparator[T] {
-      def compare(o1: T, o2: T): Int =
-        o1.asInstanceOf[Comparable[Any]].compareTo(o2)
-    }
-
-    sorted(comparator)
+    sorted(null) // null implies NaturalOrder without type futzing.
   }
 
   def sorted(comparator: Comparator[_ >: T]): Stream[T] = {
@@ -799,7 +868,11 @@ private[stream] class StreamImpl[T](
           val newCharacteristics =
             (startingBits | alwaysSetBits) & ~alwaysClearedBits
 
-          Spliterators.spliterator[T](buffer, newCharacteristics)
+          Spliterators.spliteratorWithCharacteristicsAndComparator[T](
+            ju.Arrays.asList(buffer.asInstanceOf[Array[AnyRef & T]]),
+            newCharacteristics,
+            comparator
+          )
         }
       }
     }
@@ -1008,15 +1081,25 @@ object StreamImpl {
           spliter.characteristics()
         ) {
           def tryAdvance(action: Consumer[_ >: Stream[T]]): Boolean = {
-            spliter.tryAdvance(e =>
-              action.accept(mapper(e).asInstanceOf[Stream[T]])
-            )
+            val result =
+              spliter.tryAdvance(e =>
+                action.accept(mapper(e).asInstanceOf[Stream[T]])
+              )
+
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() & Spliterator.ORDERED
+
       new ju.Spliterator[R] {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = 0
+        def characteristics(): Int = downstreamCharacteristics
+
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator[R] = null.asInstanceOf[Spliterator[R]]
 
@@ -1082,14 +1165,23 @@ object StreamImpl {
           Long.MaxValue,
           spliter.characteristics()
         ) {
+
           def tryAdvance(action: Consumer[_ >: DoubleStream]): Boolean = {
-            spliter.tryAdvance(e => action.accept(mapper(e)))
+            val result =
+              spliter.tryAdvance(e => action.accept(mapper(e)))
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() & Spliterator.ORDERED
+
       new ju.Spliterator.OfDouble {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = 0
+        def characteristics(): Int = downstreamCharacteristics
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator.OfDouble =
           null.asInstanceOf[Spliterator.OfDouble]
@@ -1157,13 +1249,21 @@ object StreamImpl {
           spliter.characteristics()
         ) {
           def tryAdvance(action: Consumer[_ >: IntStream]): Boolean = {
-            spliter.tryAdvance(e => action.accept(mapper(e)))
+            val result =
+              spliter.tryAdvance(e => action.accept(mapper(e)))
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() & Spliterator.ORDERED
+
       new ju.Spliterator.OfInt {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = 0
+        def characteristics(): Int = downstreamCharacteristics
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator.OfInt =
           null.asInstanceOf[Spliterator.OfInt]
@@ -1231,13 +1331,21 @@ object StreamImpl {
           spliter.characteristics()
         ) {
           def tryAdvance(action: Consumer[_ >: LongStream]): Boolean = {
-            spliter.tryAdvance(e => action.accept(mapper(e)))
+            val result =
+              spliter.tryAdvance(e => action.accept(mapper(e)))
+            if (result)
+              remaining -= 1
+
+            result
           }
         }
 
+      val downstreamCharacteristics =
+        spliter.characteristics() & Spliterator.ORDERED
+
       new ju.Spliterator.OfLong {
         override def getExactSizeIfKnown(): Long = -1
-        def characteristics(): Int = 0
+        def characteristics(): Int = downstreamCharacteristics
         def estimateSize(): Long = Long.MaxValue
         def trySplit(): Spliterator.OfLong =
           null.asInstanceOf[Spliterator.OfLong]

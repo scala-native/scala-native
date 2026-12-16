@@ -3,6 +3,8 @@ package java.nio.file
 import java.nio.file.glob.GlobPattern
 import java.util.regex.Pattern
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
+
 object PathMatcherImpl {
   def apply(syntaxAndPattern: String): PathMatcher = {
     val colonIndex = syntaxAndPattern.indexOf(':')
@@ -13,8 +15,10 @@ object PathMatcherImpl {
     val pattern =
       syntaxAndPattern.substring(colonIndex + 1, syntaxAndPattern.length())
 
-    if (syntax == "regex") new RegexPathMatcher(Pattern.compile(pattern))
-    else if (syntax == "glob") new GlobPathMatcher(pattern)
+    if (syntax == "regex") {
+      val flags = if (isWindows) Pattern.CASE_INSENSITIVE else 0
+      new RegexPathMatcher(Pattern.compile(pattern, flags))
+    } else if (syntax == "glob") new GlobPathMatcher(pattern)
     else throw new UnsupportedOperationException()
   }
 }

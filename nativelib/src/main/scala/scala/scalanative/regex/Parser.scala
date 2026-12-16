@@ -592,9 +592,10 @@ class Parser(wholeRegexp: String, _flags: Int) {
             while (j < i) {
               val subMax = array(s + max)
               val subJ = array(s + j)
+              // Only literals and character classes have runes.
               if ((subMax.op < subJ.op) ||
                   ((subMax.op == subJ.op) &&
-                  (subMax.runes.length < subJ.runes.length))) {
+                  (runesLength(subMax) < runesLength(subJ)))) {
                 max = j
               }
               j += 1
@@ -847,9 +848,10 @@ class Parser(wholeRegexp: String, _flags: Int) {
                   // Ported directly to Scala Native from Go Repository
                   // commit 0680e9c0c16a7d900e3564e1836b8cb93d962a2b
                   // to fix Go issue #11187.
-                  lit.foreach(ch => literal(ch))
+                  // One literal per code point, not per UTF-16 code unit.
+                  val end = t.pos() + lit.length()
+                  while (t.pos() < end) literal(t.pop())
 
-                  t.skipString(lit)
                   t.skipString("\\E")
                   breakBigswitch = true
                 case 'z' =>
@@ -1726,6 +1728,9 @@ object Parser {
       re.op == ROP.CHAR_CLASS ||
       re.op == ROP.ANY_CHAR_NOT_NL ||
       re.op == ROP.ANY_CHAR)
+
+  private def runesLength(re: Regexp): Int =
+    if (re.runes == null) 0 else re.runes.length
 
   // does re match r?
   private def matchRune(re: Regexp, r: Int): Boolean = {

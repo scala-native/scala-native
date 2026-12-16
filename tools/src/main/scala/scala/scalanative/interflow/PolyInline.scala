@@ -109,11 +109,13 @@ private[interflow] trait PolyInline { self: Interflow =>
       (0 until targets.size).map(i => impls.indexOf(targets(i)._2)).toIndexedSeq
     val mergeLabel = fresh()
 
-    val objcls = state.getClassCache.getOrElseUpdate(
+    val objcls = state.getClassCache.getOrElse(
       obj, {
         val meth = state.emit(nir.Op.Method(obj, nir.Rt.GetClassSig))
         val methty = nir.Type.Function(Seq(nir.Rt.Object), nir.Rt.Class)
-        state.emit(nir.Op.Call(methty, meth, Seq(obj)))
+        val cls = state.emit(nir.Op.Call(methty, meth, Seq(obj)))
+        state.getClassCache = state.getClassCache.updated(obj, cls)
+        cls
       }
     )
 
@@ -186,7 +188,7 @@ private[interflow] trait PolyInline { self: Interflow =>
           )
       val res = callState.materialize(value)
       emit ++= callState.emit
-      state.sites ++= callState.sites
+      callState.sites.foreach(state.addSite)
       if (preserveDebugInfo) {
         state.localNames.addMissing(callState.localNames)
         state.virtualNames.addMissing(callState.virtualNames)

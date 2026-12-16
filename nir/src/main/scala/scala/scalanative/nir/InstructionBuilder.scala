@@ -6,7 +6,8 @@ import scala.collection.mutable
 /** A class to build sequences of NIR instructions. */
 class InstructionBuilder(implicit fresh: Fresh) {
 
-  private val buffer = mutable.UnrolledBuffer.empty[Inst]
+  // Many builders stay empty
+  private val buffer = new mutable.ArrayBuffer[Inst](0)
   def +=(inst: Inst): Unit = buffer += inst
   def ++=(insts: Seq[Inst]): Unit = buffer ++= insts
   def ++=(other: InstructionBuilder): Unit = buffer ++= other.buffer

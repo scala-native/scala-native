@@ -492,6 +492,8 @@ private[interflow] trait Eval { self: Interflow =>
         }
       case nir.Op.Unbox(boxty @ nir.Type.Ref(boxname, _, _), value) =>
         eval(value) match {
+          case nir.Val.Null =>
+            nir.Val.Zero(op.resty).canonicalize
           case VirtualRef(_, cls, Array(value)) if boxname == cls.name =>
             value
           case ConvRef(

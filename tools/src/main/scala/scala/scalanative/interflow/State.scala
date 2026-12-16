@@ -1,6 +1,7 @@
 package scala.scalanative
 package interflow
 
+import scala.collection.immutable.HashMap
 import scala.collection.mutable
 
 import scalanative.codegen.Lower
@@ -16,21 +17,44 @@ import scalanative.util.unreachable
 private[interflow] final class State(
     val blockId: nir.Local,
     val inOuterRegion: Boolean,
-    blockFresh: nir.Fresh
+    blockFresh: nir.Fresh,
+    var heap: mutable.LongMap[Instance],
+    var locals: LocalsMap,
+    var localNames: mutable.OpenHashMap[nir.Local, String],
+    var virtualNames: mutable.LongMap[String]
 )(preserveDebugInfo: Boolean) {
+
+  /** A state with no values yet. */
+  def this(blockId: nir.Local, inOuterRegion: Boolean, blockFresh: nir.Fresh)(
+      preserveDebugInfo: Boolean
+  ) = this(
+    blockId,
+    inOuterRegion,
+    blockFresh,
+    mutable.LongMap.empty[Instance],
+    LocalsMap.empty,
+    if (preserveDebugInfo) mutable.OpenHashMap.empty[nir.Local, String]
+    else null,
+    if (preserveDebugInfo) mutable.LongMap.empty[String] else null
+  )(preserveDebugInfo)
+
   var fresh = nir.Fresh(blockId.id)
-  /* Performance Note: nir.OpenHashMap/LongMap/AnyRefMap have a faster clone()
-   * operation. This really makes a difference on fullClone() */
-  var heap = mutable.LongMap.empty[Instance]
-  var locals = mutable.OpenHashMap.empty[nir.Local, nir.Val]
-  var delayed = mutable.AnyRefMap.empty[nir.Op, nir.Val]
-  var emitted = mutable.AnyRefMap.empty[nir.Op, nir.Val.Local]
+  /* A state is copied for every block and every unwind site, so the cost of
+   * a copy matters most. The heap and the locals are copied. The delayed and
+   * the emitted operations only grow, in persistent maps that copies share.
+   *
+   * The names, kept when debug information is preserved, are only added to:
+   * the copy for an unwind site shares the maps of its block, as copying them
+   * per site made the optimizer quadratic in the size of a try region.
+   */
+  var delayed: HashMap[nir.Op, nir.Val] = HashMap.empty
+  var emitted: HashMap[nir.Op, nir.Val.Local] = HashMap.empty
   var emit = new nir.InstructionBuilder()(fresh)
   // Cache of `obj.getClass` materialized values, keyed by the SSA value of
   // `obj`. Reused across polymorphic-inline type switches emitted into this
   // state so that back-to-back virtual calls on the same receiver don't each
   // re-emit a getClass call (and subsequent icmp eq's can be CSE'd by LLVM).
-  var getClassCache = mutable.AnyRefMap.empty[nir.Val, nir.Val]
+  var getClassCache: HashMap[nir.Val, nir.Val] = HashMap.empty
 
   /* Exception handling context, see [[UnwindSite]].
    *
@@ -42,24 +66,14 @@ private[interflow] final class State(
    * `sites` collects those edges.
    */
   var handler: nir.Next = nir.Next.None
-  val sites = mutable.UnrolledBuffer.empty[UnwindSite]
-  def inTryRegion: Boolean = (handler ne nir.Next.None) || inOuterRegion
-
-  /* Names of the locals and of the virtual instances, kept when debug
-   * information is preserved. A name is added for a value that has just been
-   * defined and is never changed, so the copy of a state made for an unwind
-   * site uses the maps of its block rather than copies of them: the names
-   * added later belong to values the handler cannot refer to. A handler has
-   * a predecessor per site, and copying the names for each of them made the
-   * optimizer quadratic in the size of a try region.
-   */
-  var localNames: mutable.OpenHashMap[nir.Local, String] = _
-  var virtualNames: mutable.LongMap[String] = _
-
-  if (preserveDebugInfo) {
-    localNames = mutable.OpenHashMap.empty[nir.Local, String]
-    virtualNames = mutable.LongMap.empty[String]
+  // Most states have none
+  private var ownSites: mutable.ListBuffer[UnwindSite] = _
+  def sites: Iterable[UnwindSite] = if (ownSites == null) Nil else ownSites
+  def addSite(site: UnwindSite): Unit = {
+    if (ownSites == null) ownSites = mutable.ListBuffer.empty
+    ownSites += site
   }
+  def inTryRegion: Boolean = (handler ne nir.Next.None) || inOuterRegion
 
   private def alloc(
       kind: Kind,
@@ -119,13 +133,16 @@ private[interflow] final class State(
   def delay(
       op: nir.Op
   )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): nir.Val = {
-    delayed.getOrElseUpdate(
-      op, {
-        val addr = fresh().id
-        heap(addr) = DelayedInstance(op)
-        nir.Val.Virtual(addr)
-      }
-    )
+    // Not `getOrElse(op, ...)`: its closure is allocated for every operation
+    val known = delayed.getOrElse[nir.Val](op, null)
+    if (known != null) known
+    else {
+      val addr = fresh().id
+      heap(addr) = DelayedInstance(op)
+      val value = nir.Val.Virtual(addr)
+      delayed = delayed.updated(op, value)
+      value
+    }
   }
   def emit(
       op: nir.Op,
@@ -141,11 +158,11 @@ private[interflow] final class State(
       } else emit.let(op, nir.Next.None)
 
     if (op.isIdempotent || idempotent) {
-      if (emitted.contains(op)) {
-        emitted(op)
-      } else {
+      val known = emitted.getOrElse[nir.Val.Local](op, null)
+      if (known != null) known
+      else {
         val value = let()
-        emitted(op) = value
+        emitted = emitted.updated(op, value)
         value
       }
     } else let()
@@ -164,7 +181,7 @@ private[interflow] final class State(
         else inheritableClone(trampoline),
       ownHandler = handler
     )
-    sites += site
+    addSite(site)
     site
   }
 
@@ -178,7 +195,7 @@ private[interflow] final class State(
       value = value,
       origin = this
     )
-    sites += site
+    addSite(site)
     site
   }
 
@@ -271,7 +288,7 @@ private[interflow] final class State(
   }
   def inherit(other: State, roots: Seq[nir.Val]): Unit = {
     inheritHeap(other, roots)
-    emitted ++= other.emitted
+    if (other.emitted ne emitted) emitted = emitted ++ other.emitted
     inheritNames(other)
   }
 
@@ -292,7 +309,7 @@ private[interflow] final class State(
       val clone = obj.clone()
       clone match {
         case DelayedInstance(op) =>
-          delayed(op) = nir.Val.Virtual(addr)
+          delayed = delayed.updated(op, nir.Val.Virtual(addr))
         case _ =>
           ()
       }
@@ -384,26 +401,44 @@ private[interflow] final class State(
   def fullClone(
       block: nir.Local,
       shareNames: Boolean = false,
-      emittedOps: mutable.AnyRefMap[nir.Op, nir.Val.Local] = emitted
+      emittedOps: HashMap[nir.Op, nir.Val.Local] = emitted
   ): State = {
-    val newstate =
-      new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
-    newstate.heap = heap.mapValuesNow(_.clone())
-    newstate.locals = locals.clone()
-    newstate.delayed = delayed.clone()
-    newstate.emitted = emittedOps.clone()
-    newstate.getClassCache = getClassCache.clone()
-
-    if (preserveDebugInfo) {
-      if (shareNames) {
-        newstate.virtualNames = virtualNames
-        newstate.localNames = localNames
-      } else {
-        newstate.virtualNames = virtualNames.mapValuesNow(identity)
-        newstate.localNames = localNames.clone()
-      }
-    }
+    val ownNames = preserveDebugInfo && !shareNames
+    val newstate = new State(
+      block,
+      inOuterRegion,
+      blockFresh,
+      heap.mapValuesNow(_.clone()),
+      locals.clone(),
+      if (ownNames) localNames.clone() else localNames,
+      if (ownNames) virtualNames.mapValuesNow(identity) else virtualNames
+    )(preserveDebugInfo)
+    newstate.delayed = delayed
+    newstate.emitted = emittedOps
+    newstate.getClassCache = getClassCache
     newstate
+  }
+
+  /** The heap and the locals as they are now, to compare with a later state:
+   *  much smaller than a copy.
+   */
+  def snapshot(): State.Snapshot = {
+    val heapKeys = new Array[Long](heap.size)
+    val heapValues = new Array[Instance](heap.size)
+    // Keys and values are visited in the same order
+    var idx = 0
+    heap.foreachKey { addr =>
+      heapKeys(idx) = addr
+      idx += 1
+    }
+    idx = 0
+    heap.foreachValue { instance =>
+      // Virtual instances are updated in place
+      heapValues(idx) = instance.clone()
+      idx += 1
+    }
+    val (localKeys, localValues) = locals.entries()
+    new State.Snapshot(heapKeys, heapValues, localKeys, localValues)
   }
 
   /** A copy of this state, the one of a caller at a call, for the handler of an
@@ -435,26 +470,28 @@ private[interflow] final class State(
    *  unwind sites.
    */
   private def inheritableClone(block: nir.Local): State = {
-    val newstate =
-      new State(block, inOuterRegion, blockFresh)(preserveDebugInfo)
-    newstate.heap = heap.mapValuesNow(_.clone())
-    newstate.emitted = emitted.clone()
-    if (preserveDebugInfo) {
-      newstate.virtualNames = virtualNames
-      newstate.localNames = localNames
-    }
+    val newstate = new State(
+      block,
+      inOuterRegion,
+      blockFresh,
+      heap.mapValuesNow(_.clone()),
+      LocalsMap.empty,
+      localNames,
+      virtualNames
+    )(preserveDebugInfo)
+    newstate.emitted = emitted
     newstate
   }
-  override def equals(other: Any): Boolean = other match {
-    case other: State =>
-      other.heap == this.heap && other.locals == this.locals
-    case _ =>
-      false
-  }
+
   def materialize(
       rootValue: nir.Val
   )(implicit analysis: ReachabilityAnalysis.Result): nir.Val = {
-    val locals = mutable.Map.empty[Addr, nir.Val]
+    // Most values are not virtual and need no map
+    var materialized: mutable.Map[Addr, nir.Val] = null
+    def locals: mutable.Map[Addr, nir.Val] = {
+      if (materialized == null) materialized = mutable.Map.empty
+      materialized
+    }
     def reachAddr(addr: Addr): Unit = {
       if (!locals.contains(addr)) {
         val local = reachAlloc(addr)
@@ -687,4 +724,32 @@ private[interflow] final class State(
     escapedVal(rootValue)
   }
 
+}
+
+private[interflow] object State {
+
+  /** The heap and the locals that a state had, see [[State.snapshot]]. */
+  final class Snapshot(
+      heapKeys: Array[Long],
+      heapValues: Array[Instance],
+      localKeys: Array[Long],
+      localValues: Array[nir.Val]
+  ) {
+
+    /** Whether the state is equal to the one this is a snapshot of. */
+    def matches(state: State): Boolean =
+      state.heap.size == heapKeys.length &&
+        state.locals.size == localKeys.length &&
+        sameHeap(state.heap) && sameLocals(state.locals)
+
+    private def sameHeap(heap: mutable.LongMap[Instance]): Boolean =
+      heapKeys.indices.forall { idx =>
+        heapValues(idx) == heap.getOrNull(heapKeys(idx))
+      }
+
+    private def sameLocals(locals: LocalsMap): Boolean =
+      localKeys.indices.forall { idx =>
+        localValues(idx) == locals.getOrNull(nir.Local(localKeys(idx)))
+      }
+  }
 }

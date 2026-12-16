@@ -435,7 +435,6 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             val runtime = q"_root_.scala.scalanative.runtime"
             val elements = TermName(unit.fresh.newName("nativeElements"))
             val byteCount = TermName(unit.fresh.newName("nativeByteCount"))
-            // Bind the byte count to keep getUnboxedSize from stripping conversions inside the product.
             val byteAlloc = localTyper.typed(
               q"""{
               val $elements = $count
@@ -447,18 +446,18 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             )
             return transform(byteAlloc).setPos(tree.pos)
           }
-          val tpe = fun match {
-            case TypeApply(_, Seq(argTpe)) => widenDealiasType(argTpe.tpe)
-          }
-          tree.updateAttachment(NonErasedType(tpe))
+          super
+            .transform(tree)
+            .updateAttachment(NonErasedType(widenDealiasType(originalType)))
 
-        case Apply(fun, args)
+        case Apply(fun, _)
             if isExternType(fun.symbol.owner) &&
               fun.tpe.paramss.exists(isScalaVarArgs(_)) =>
+          val transformed @ Apply(_, args) = super.transform(tree)
           args.foreach { arg =>
-            arg.updateAttachment(NonErasedType(widenDealiasType(arg.tpe)))
+            arg.updateAttachment(VarArgType(widenDealiasType(arg.tpe)))
           }
-          tree
+          transformed
 
         // Catch the definition of scala.Enumeration itself
         case cldef: ClassDef if cldef.symbol == EnumerationClass =>
@@ -528,7 +527,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         // Catch ValDefs in enumerations with simple calls to Value
         case ValDef(mods, name, tpt, ScalaEnumValue.NoName(optPar))
             if anyEnclosingOwner is OwnerKind.Enum =>
-          val nrhs = scalaEnumValName(tree.symbol.owner, tree.symbol, optPar)
+          val nrhs = scalaEnumValName(
+            tree.symbol.owner,
+            tree.symbol,
+            optPar.map(transform)
+          )
           treeCopy.ValDef(tree, mods, name, transform(tpt), nrhs)
 
         // Catch Select on Enumeration.Value we couldn't transform but need to
@@ -578,7 +581,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           val paramTypes =
             args.map(t => widenDealiasType(t.tpe)) :+
               widenDealiasType(tree.tpe.finalResultType)
-          tree.updateAttachment(NonErasedTypes(paramTypes))
+          super.transform(tree).updateAttachment(NonErasedTypes(paramTypes))
 
         case Apply(fun, List(lambda))
             if CFuncPtrFromFunctionMethods.contains(fun.symbol) =>
@@ -594,7 +597,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
                 s"CFuncPtr lambda can only refer to statically reachable symbols, but it's using ${show(selfRef.symbol)}"
               )
             }
-          tree
+          super.transform(tree)
 
         case _ =>
           super.transform(tree)

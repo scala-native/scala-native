@@ -841,4 +841,141 @@ class PatternTest {
       isInstanceOf
     )
   }
+
+  // All matches of regex in input, each as text@start-end of its groups.
+  private def findAll(regex: String, input: CharSequence): String = {
+    val m = Pattern.compile(regex).matcher(input)
+    val sb = new java.lang.StringBuilder
+    while (m.find()) {
+      if (sb.length() > 0) sb.append(" | ")
+      for (g <- 0 to m.groupCount()) {
+        if (g > 0) sb.append(',')
+        sb.append(m.group(g)).append('@').append(m.start(g))
+        sb.append('-').append(m.end(g))
+      }
+    }
+    sb.toString
+  }
+
+  private def split(regex: String, input: String, limit: Int = 0): String =
+    Pattern.compile(regex).split(input, limit).mkString("[", "|", "]")
+
+  @Test def repeatOfPreferredEmptyMatch(): Unit = {
+    assertEquals("@0-0,@0-0 | @1-1,@1-1 | @2-2,@2-2", findAll("(|a)*", "aa"))
+    assertEquals("@0-0,@0-0 | @1-1,@1-1 | @2-2,@2-2", findAll("(|a)+", "aa"))
+    assertEquals("@0-0 | @1-1 | @2-2", findAll("(?:|a)*", "aa"))
+    assertEquals("aab@0-3", findAll("(?:|a)*b", "aab"))
+    assertEquals("aa@0-2 | @2-2", findAll("(?:a|)*", "aa"))
+    assertTrue(Pattern.matches("(|a)*", "aa"))
+  }
+
+  @Test def caseFoldingIsNotFactoredOutOfAlternation(): Unit = {
+    assertEquals("", findAll("(?i:Z)x|Z", "z"))
+    assertEquals("", findAll("(?i:[Z])x|[Z]", "z"))
+    assertEquals("", findAll("((?i:Z)x|Z)", "z"))
+    assertEquals("zx@0-2 | Zx@3-5 | Z@6-7", findAll("(?i:Z)x|Z", "zx Zx Z"))
+    assertEquals("abd@4-7 | ABc@8-11", findAll("(?i:ab)c|abd", "ABd abd ABc"))
+  }
+
+  @Test def quotedSupplementaryCharacters(): Unit = {
+    val smiley = "\uD83D\uDE00" // U+1F600
+    assertTrue(Pattern.matches("\\Q" + smiley + "\\E+", smiley + smiley))
+    assertTrue(Pattern.matches("\\Qa" + smiley, "a" + smiley))
+    assertTrue(Pattern.matches("\\Q\uD83D\\E", "\uD83D"))
+    assertEquals(
+      s"$smiley${smiley}x@0-5,$smiley@2-4",
+      findAll("(\\Q" + smiley + "\\E)+x", smiley + smiley + "x")
+    )
+
+    val quoted = Pattern.quote(smiley)
+    assertTrue(Pattern.matches(quoted + "+", smiley + smiley))
+    assertEquals("x!y", s"x${smiley}y".replace(smiley, "!"))
+    assertEquals("[a|b]", s"a${smiley}b".split(quoted).mkString("[", "|", "]"))
+
+    val literal = Pattern.compile(smiley + ".", Pattern.LITERAL)
+    assertTrue(literal.matcher("x" + smiley + ".").find())
+    assertFalse(literal.matcher(smiley + "x").find())
+    val literalIgnoreCase = Pattern.compile(
+      "a" + smiley,
+      Pattern.LITERAL | Pattern.CASE_INSENSITIVE
+    )
+    assertTrue(literalIgnoreCase.matcher("A" + smiley).matches())
+  }
+
+  @Test def alternationOfAnyCharAndLiteral(): Unit = {
+    assertEquals("a#@0-2 | bc@2-4", findAll("(?s)..|.#|..", "a#bc"))
+    assertEquals("a#@0-2 | bc@3-5", findAll("..|.#|..", "a#\nbc"))
+    assertTrue(
+      Pattern.compile("..|.#|..", Pattern.DOTALL).matcher("\n\n").matches()
+    )
+  }
+
+  @Test def loneSurrogateIsNotFoundInsideSurrogatePair(): Unit = {
+    val pair = "a\uD801\uDC21b" // U+10421, its low half is \uDC21
+    for (regex <- Seq(
+          "\uDC21",
+          "(\uDC21)",
+          "[\uDC21]",
+          "\uDC21|\uDC22",
+          "[\uD800-\uDFFF]",
+          "\uD801"
+        )) {
+      assertEquals("", findAll(regex, pair))
+      assertEquals("", findAll(regex, new java.lang.StringBuilder(pair)))
+    }
+    assertEquals("\uD801\uDC21@1-3", findAll("\uD801\uDC21", pair))
+
+    // The search goes on past the pair.
+    assertEquals("\uDC21@2-3", findAll("\uDC21", "\uD801\uDC21\uDC21"))
+    assertEquals("\uDC21b@4-6", findAll("\uDC21b", pair + "\uDC21b"))
+    assertEquals("\uDC21@1-2", findAll("\uDC21", "a\uDC21b"))
+    assertEquals("\uD801@0-1", findAll("\uD801", "\uD801\uD801\uDC21"))
+
+    // A search explicitly started inside of the pair matches there.
+    val m = Pattern.compile("\uDC21").matcher(pair)
+    assertTrue(m.find(2))
+    assertEquals(2, m.start())
+    assertTrue(m.region(2, 4).lookingAt())
+    m.reset("\uD801\uDC21\uD801\uDC21\uDC21").region(1, 5)
+    assertTrue(m.find())
+    assertEquals(1, m.start())
+    assertTrue(m.find())
+    assertEquals(4, m.start())
+    assertFalse(m.find())
+  }
+
+  @Test def splitOmitsLeadingEmptyMatch(): Unit = {
+    assertEquals("[a|b|c]", split("", "abc"))
+    assertEquals("[a|b|c|]", split("", "abc", -1))
+    assertEquals("[a|bc]", split("", "abc", 2))
+    assertEquals("[abc]", split("", "abc", 1))
+    assertEquals("[a|]", split("", "a", -1))
+    assertEquals("[a|b|c]", split("x*", "abc"))
+    assertEquals("[||a||b||c]", split("x*", "xaxbxc"))
+    assertEquals("[||b|c|]", split("a*", "aabc", -1))
+    assertEquals("[ab|]", split("$", "ab", -1))
+    assertEquals("[a|a]", split("^|b", "abab"))
+    assertEquals("[|||b]", split("a|", "aab"))
+    assertEquals("[a|a|b]", split("|a", "aab"))
+    assertEquals("[ab| |cd]", split("\\b", "ab cd"))
+    assertEquals("[a|b|c]", "abc".split("").mkString("[", "|", "]"))
+    // A leading empty string of a non-empty match is kept.
+    assertEquals("[|bc]", split("a", "abc"))
+    assertEquals("[|bc]", split("^a", "abc"))
+    assertEquals("[||a]", split(",", ",,a"))
+  }
+
+  @Test def splitOfEmptyInputAndOfDelimitersOnly(): Unit = {
+    for (regex <- Seq("", "a"); limit <- Seq(0, -1))
+      assertArrayEquals(
+        Array[AnyRef](""),
+        Pattern.compile(regex).split("", limit).asInstanceOf[Array[AnyRef]]
+      )
+    assertEquals(0, Pattern.compile("a").split("a").length)
+    assertEquals(0, Pattern.compile("a").split("aa").length)
+    assertEquals("[||]", split("a", "aa", -1))
+    assertEquals("[|a]", split("a", "aa", 2))
+    assertEquals("[a||b]", split(",", "a,,b,,"))
+    assertEquals("[a||b||]", split(",", "a,,b,,", -1))
+  }
 }

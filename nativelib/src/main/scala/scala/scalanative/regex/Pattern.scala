@@ -3,6 +3,7 @@
 package scala.scalanative
 package regex
 
+import java.util.ArrayList
 import java.util.regex.PatternSyntaxException
 
 // A compiled representation of an RE2 regular expression, mimicking the
@@ -68,39 +69,28 @@ final class Pattern(val pattern: String, val flags: Int, val re2: RE2) {
 
   // Helper: run split on m's input.
   private def split(m: Matcher, limit: Int): Array[String] = {
-    var matchCount = 0
-    var arraySize = 0
+    val result = new ArrayList[String]()
     var last = 0
-    while (m.find()) {
-      matchCount += 1
-      if (limit != 0 || last < m.start()) {
-        arraySize = matchCount
+    while ((limit <= 0 || result.size() < limit - 1) && m.find()) {
+      // A zero-width match at the beginning gives no empty string.
+      if (m.end() != 0) {
+        result.add(m.substring(last, m.start()))
+        last = m.end()
       }
-      last = m.end()
     }
-    if (last < m.inputLength() || limit != 0) {
-      matchCount += 1
-      arraySize = matchCount
-    }
+    // Without a delimiter the result is the input.
+    if (result.isEmpty()) return Array(m.substring(0, m.inputLength()))
 
-    var trunc = 0
-    if (limit > 0 && arraySize > limit) {
-      arraySize = limit
-      trunc = 1
+    result.add(m.substring(last, m.inputLength()))
+    if (limit == 0) {
+      // Trailing empty strings are dropped.
+      var n = result.size()
+      while (n > 0 && result.get(n - 1).isEmpty()) {
+        n -= 1
+        result.remove(n)
+      }
     }
-    val array = new Array[String](arraySize)
-    var i = 0
-    last = 0
-    m.reset()
-    while (m.find() && i < arraySize - trunc) {
-      array(i) = m.substring(last, m.start())
-      i += 1
-      last = m.end()
-    }
-    if (i < arraySize) {
-      array(i) = m.substring(last, m.inputLength())
-    }
-    array
+    result.toArray(new Array[String](result.size()))
   }
 
   override def toString = pattern

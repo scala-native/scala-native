@@ -92,7 +92,7 @@ private[scalanative] object LLVM {
 
     val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
     val langOptions = {
-      if (isLl) llvmIrFeatures
+      if (isLl) Nil
       else if (isCpp) cppOptions(analysis)
       else cOptions
     }
@@ -582,14 +582,6 @@ private[scalanative] object LLVM {
     val exceptionHandling = List("-fexceptions", "-funwind-tables")
 
     languageStandard ++ options ++ exceptionHandling
-  }
-
-  private def llvmIrFeatures(implicit config: Config): Seq[String] = {
-    implicit def nativeConfig: NativeConfig = config.compilerConfig
-    val opaquePointers = Discover.features.opaquePointers.requiredFlag.toList
-      .flatMap(Seq("-mllvm", _))
-
-    opaquePointers
   }
 
   private def buildTargetCompileOpts(implicit config: Config): Seq[String] =

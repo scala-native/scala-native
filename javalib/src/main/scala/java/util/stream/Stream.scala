@@ -119,13 +119,13 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[R]()
 
-    // Can not predict replacements, so Spliterator can not be SIZED.
-    // May need to adjust other characteristics.
-    val unSized = spliter.characteristics() &
-      ~(Spliterator.SIZED | Spliterator.SUBSIZED)
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
-    val spl = new Spliterators.AbstractSpliterator[R](Long.MaxValue, unSized) {
-
+    val spl = new Spliterators.AbstractSpliterator[R](
+      Long.MaxValue,
+      downstreamCharacteristics
+    ) {
       def tryAdvance(action: Consumer[_ >: R]): Boolean = {
         var advanced = false
 
@@ -163,13 +163,14 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[Double]()
 
-    // Can not predict replacements, so Spliterator can not be SIZED.
-    // May need to adjust other characteristics.
-    val unSized = spliter.characteristics() &
-      ~(Spliterator.SIZED | Spliterator.SUBSIZED)
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
     val spl =
-      new Spliterators.AbstractDoubleSpliterator(Long.MaxValue, unSized) {
+      new Spliterators.AbstractDoubleSpliterator(
+        Long.MaxValue,
+        downstreamCharacteristics
+      ) {
         val dc: DoubleConsumer = doubleValue => buffer.add(doubleValue)
 
         def tryAdvance(action: DoubleConsumer): Boolean = {
@@ -213,13 +214,14 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[Int]()
 
-    // Can not predict replacements, so Spliterator can not be SIZED.
-    // May need to adjust other characteristics.
-    val unSized = spliter.characteristics() &
-      ~(Spliterator.SIZED | Spliterator.SUBSIZED)
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
     val spl =
-      new Spliterators.AbstractIntSpliterator(Long.MaxValue, unSized) {
+      new Spliterators.AbstractIntSpliterator(
+        Long.MaxValue,
+        downstreamCharacteristics
+      ) {
         val dc: IntConsumer = intValue => buffer.add(intValue)
 
         def tryAdvance(action: IntConsumer): Boolean = {
@@ -263,13 +265,14 @@ trait Stream[T] extends BaseStream[T, Stream[T]] {
 
     val buffer = new ArrayDeque[Long]()
 
-    // Can not predict replacements, so Spliterator can not be SIZED.
-    // May need to adjust other characteristics.
-    val unSized = spliter.characteristics() &
-      ~(Spliterator.SIZED | Spliterator.SUBSIZED)
+    val downstreamCharacteristics =
+      spliter.characteristics() & Spliterator.ORDERED
 
     val spl =
-      new Spliterators.AbstractLongSpliterator(Long.MaxValue, unSized) {
+      new Spliterators.AbstractLongSpliterator(
+        Long.MaxValue,
+        downstreamCharacteristics
+      ) {
         val dc: LongConsumer = longValue => buffer.add(longValue)
 
         def tryAdvance(action: LongConsumer): Boolean = {

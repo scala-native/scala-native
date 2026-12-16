@@ -45,7 +45,12 @@ object ProcessWaitForInterruptTest {
   def checkInterruptedBeforeWaitOnExited(wait: Wait, observed: Boolean) = {
     val proc = processForCommand("echo").start()
     if (observed) assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
-    else Thread.sleep(500)
+    else {
+      // EOF on stdout signals exit without observing it through the Process.
+      val out = proc.getInputStream()
+      while (out.read() != -1) ()
+      Thread.sleep(200) // exit lags the close of stdout slightly
+    }
     Thread.currentThread().interrupt()
     val res =
       try { wait(proc); "returned" }

@@ -42,6 +42,10 @@ object FileApi {
     DWord,
     Word
   ]
+
+  /** NextEntryOffset, Action, FileNameLength (bytes), FileName[1] */
+  type FileNotifyInformation = CStruct4[DWord, DWord, DWord, WChar]
+
   type Win32FindDataW = Win32FindData[WChar]
   type Win32FindDataA = Win32FindData[CChar]
   type ByHandleFileInformation = CStruct10[
@@ -184,6 +188,17 @@ object FileApi {
       overlapped: CVoidPtr
   ): Boolean = extern
 
+  def ReadDirectoryChangesW(
+      directory: Handle,
+      buffer: CVoidPtr,
+      bufferLength: DWord,
+      watchSubtree: BOOL,
+      notifyFilter: DWord,
+      bytesReturned: Ptr[DWord],
+      overlapped: Ptr[OVERLAPPED],
+      completionRoutine: CVoidPtr
+  ): Boolean = extern
+
   def RemoveDirectoryW(filename: CWString): Boolean = extern
   def SetEndOfFile(file: Handle): Boolean = extern
   def SetFileAttributesA(filename: CString, fileAttributes: DWord): Boolean =
@@ -320,6 +335,23 @@ object FileApiExt {
   final val VOLUME_NAME_GUID = 0x01.toUInt
   final val VOLUME_NAME_NT = 0x02.toUInt
   final val VOLUME_NAME_NONE = 0x04.toUInt
+
+  final val FILE_LIST_DIRECTORY = 0x0001.toUInt
+
+  final val FILE_NOTIFY_CHANGE_FILE_NAME = 0x001.toUInt
+  final val FILE_NOTIFY_CHANGE_DIR_NAME = 0x002.toUInt
+  final val FILE_NOTIFY_CHANGE_ATTRIBUTES = 0x004.toUInt
+  final val FILE_NOTIFY_CHANGE_SIZE = 0x008.toUInt
+  final val FILE_NOTIFY_CHANGE_LAST_WRITE = 0x010.toUInt
+  final val FILE_NOTIFY_CHANGE_LAST_ACCESS = 0x020.toUInt
+  final val FILE_NOTIFY_CHANGE_CREATION = 0x040.toUInt
+  final val FILE_NOTIFY_CHANGE_SECURITY = 0x100.toUInt
+
+  final val FILE_ACTION_ADDED = 1.toUInt
+  final val FILE_ACTION_REMOVED = 2.toUInt
+  final val FILE_ACTION_MODIFIED = 3.toUInt
+  final val FILE_ACTION_RENAMED_OLD_NAME = 4.toUInt
+  final val FILE_ACTION_RENAMED_NEW_NAME = 5.toUInt
 
   // File lock flags
   final val LOCKFILE_EXCLUSIVE_LOCK = 0x00000002.toUInt
