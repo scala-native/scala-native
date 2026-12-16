@@ -141,8 +141,9 @@ class LocaleTest {
       }
 
       try {
-        // musl's C locale may still report UTF-8
-        if (!LinktimeInfo.isMusl) {
+        // musl's C locale may still report UTF-8. Bionic's nl_langinfo_l()
+        // ignores its locale argument and reads the thread locale.
+        if (!LinktimeInfo.isMusl && !LinktimeInfo.isAndroid) {
           val cCodeset = codesetOf(cLocale)
           assertNotEquals(
             "LC_CTYPE_MASK did not replace the LC_CTYPE category",
