@@ -144,9 +144,12 @@ class PatternTest {
     // \z = end of input
     find("foo\\z", "foo")
     find("foo\\z", "foo\n", pass = false)
+  }
 
-    // \R Unicode linebreak
+  @Test def linebreakMatcher(): Unit = {
     pass("\\R", "\u000D\u000A")
+    pass("\\R", "\u2028")
+    fail("\\R", "a")
   }
 
   @Test def greedyQuantifiers(): Unit = {
@@ -241,9 +244,8 @@ class PatternTest {
     assertTrue(Pattern.compile(in).toString == in)
   }
 
-  @Ignore("not supported")
   @Test def characterClassesUnionAndIntersection(): Unit = {
-    pass("[a-d[m-p]]", "acn")
+    pass("[a-d[m-p]]+", "acn")
     pass("[[a-z] && [b-y] && [c-x]]", "g")
     pass("[a-z&&[def]]", "e")
     pass("[a-z&&[^aeiou]]", "c")

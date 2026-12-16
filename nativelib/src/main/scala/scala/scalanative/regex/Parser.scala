@@ -195,6 +195,7 @@ class Parser(wholeRegexp: String, _flags: Int) {
   ): Unit = {
     var flags = this.flags
     if ((flags & RE2.PERL_X) != 0) {
+      skipIgnored(t)
       if (t.more() && t.lookingAt('?')) {
         t.skip(1) // '?'
         flags ^= RE2.NON_GREEDY
@@ -740,7 +741,9 @@ class Parser(wholeRegexp: String, _flags: Int) {
       var max = -1
       var t = new StringIterator(wholeRegexp)
 
-      while (t.more()) {
+      // Ignored text does not separate a repetition from the one before it,
+      // so skipping it leaves lastRepeatPos alone.
+      while ({ skipIgnored(t); t.more() }) {
         var repeatPos = -1
         (t.peek(): @scala.annotation.switch) match {
           case '(' =>
@@ -807,7 +810,7 @@ class Parser(wholeRegexp: String, _flags: Int) {
 
           case '{' =>
             repeatPos = t.pos()
-            val minMax = parseRepeat(t)
+            val minMax = parseRepeat(t, flags)
             if (minMax < 0) {
               // If the repeat cannot be parsed, { is a literal.
               t.rewindTo(repeatPos)
@@ -837,6 +840,9 @@ class Parser(wholeRegexp: String, _flags: Int) {
                 case 'C' =>
                   // any byte not supported
                   throw new PatternSyntaxException(ERR_INVALID_ESCAPE, "\\C", 0)
+                case 'R' =>
+                  push(linebreak())
+                  breakBigswitch = true
                 case 'Q' =>
                   // \Q ... \E: the ... is always literals
                   var lit = t.rest()
@@ -1013,10 +1019,13 @@ class Parser(wholeRegexp: String, _flags: Int) {
 
       var parseCompleted = false
       var breakLoop = false
-      while (t.more() && !breakLoop) {
+      while (!breakLoop && { skipIgnored(t); t.more() }) {
         val c = t.pop()
         (c: @scala.annotation.switch) match {
           // Flags.
+          case 'x' =>
+            flags |= RE2.COMMENTS
+            sawFlag = true
           case 'i' =>
             flags |= RE2.FOLD_CASE
             sawFlag = true
@@ -1316,101 +1325,189 @@ class Parser(wholeRegexp: String, _flags: Int) {
     }
   }
 
+  // linebreak returns the regexp of \R, which is (?:\r\n|\v).
+  private def linebreak(): Regexp = {
+    val crlf = newRegexp(ROP.LITERAL)
+    crlf.flags = flags & ~RE2.FOLD_CASE
+    crlf.runes = Array[Int]('\r', '\n')
+    val single = newRegexp(ROP.CHAR_CLASS)
+    single.flags = flags
+    single.runes = CharGroup.PERL_GROUPS("\\v").cls.clone()
+    val re = newRegexp(ROP.ALTERNATE)
+    re.flags = flags
+    re.subs = Array[Regexp](crlf, single)
+    re
+  }
+
+  private def skipIgnored(t: StringIterator): Unit =
+    Parser.skipIgnored(t, flags)
+
   // parseClass parses a character class and pushes it onto the parse stack.
   //
   // NOTES:
   // Pre: at '[' Post: after ']'.
   // Mutates stack.  Advances iterator.	 May throw.
   private def parseClass(t: StringIterator): Unit = {
-    var startPos = t.pos()
-    t.skip(1) // '['
     val re = newRegexp(ROP.CHAR_CLASS)
     re.flags = flags
-    val cc = new CharClass()
+    re.runes = parseClassSet(t).toArray()
+    push(re)
+  }
 
-    var sign = +1
-    if (t.more() && t.lookingAt('^')) {
-      sign = -1
+  // parseClassSet parses a bracketed character class and returns it clean.
+  //
+  // In Perl mode it follows the Java syntax: a class may contain other
+  // bracketed classes, which are added to it, and && intersects what is on
+  // its two sides, so [a-c[x]&&[^b]y] is ([a-c] | [x]) & ([^b] | y). An empty
+  // side of && is ignored. A leading ^ negates the whole class. The text
+  // between \Q and \E is taken literally.
+  //
+  // Pre: at '[' Post: after the matching ']'.
+  private def parseClassSet(t: StringIterator): CharClass = {
+    val startPos = t.pos()
+    val perl = (flags & RE2.PERL_X) != 0
+    t.skip(1) // '['
+
+    val negated = t.more() && t.lookingAt('^')
+    if (negated) {
       t.skip(1) // '^'
-
-      // If character class does not match \n, add it here,
-      // so that negation later will do the right thing.
-      if ((flags & RE2.CLASS_NL) == 0) {
-        cc.appendRange('\n', '\n')
-      }
     }
 
+    var result: CharClass = null // intersection of the operands before cc
+    var cc = new CharClass() // operand being parsed, a union
+    var ccEmpty = true
     var first = true // ']' and '-' are okay as first char in class
-    while (!t.more() || t.peek() != ']' || first) {
-      var continue = false
-
-      // POSIX: - is only okay unescaped as first or last in class.
-      // Perl: - is okay anywhere.
-      if (t.more() && t.lookingAt('-') &&
-          (flags & RE2.PERL_X) == 0 &&
-          !first) {
-        val s = t.rest()
-        if (s.equals("-") || !s.startsWith("-]")) {
-          t.rewindTo(startPos)
-          throw new PatternSyntaxException(
-            ERR_INVALID_CHAR_RANGE,
-            t.str,
-            t.pos() - 1
-          )
+    var done = false
+    while (!done) {
+      skipIgnored(t)
+      if (!t.more()) {
+        throw new PatternSyntaxException(
+          ERR_INVALID_CHAR_CLASS,
+          t.str,
+          t.pos() - 1
+        )
+      } else if (!first && t.lookingAt(']')) {
+        t.skip(1) // ']'
+        done = true
+      } else if (perl && skipIntersection(t)) {
+        if (!ccEmpty) {
+          result = intersect(result, cc)
+          cc = new CharClass()
+          ccEmpty = true
         }
-      }
-      first = false
+        first = false
+      } else if (perl && t.lookingAt('[')) {
+        cc.appendClass(parseClassSet(t).toArray())
+        ccEmpty = false
+        first = false
+      } else if (perl && t.lookingAt("\\Q")) {
+        // \Q ... \E: the ... is always literals
+        t.skip(2) // "\\Q"
+        while (t.more() && !t.lookingAt("\\E")) {
+          cc.appendLiteral(t.pop(), flags)
+          ccEmpty = false
+          first = false
+        }
+        if (t.more()) {
+          t.skip(2) // "\\E"
+        }
+      } else {
+        // POSIX: - is only okay unescaped as first or last in class.
+        // Perl: - is okay anywhere.
+        if (!perl && !first && t.lookingAt('-')) {
+          val s = t.rest()
+          if (s.equals("-") || !s.startsWith("-]")) {
+            t.rewindTo(startPos)
+            throw new PatternSyntaxException(
+              ERR_INVALID_CHAR_RANGE,
+              t.str,
+              t.pos() - 1
+            )
+          }
+        }
+        first = false
+        ccEmpty = false
 
-      val beforePos = t.pos()
+        val beforePos = t.pos()
 
-      if (!continue) {
         // Look for Unicode character group like \p{Han}.
-        if (parseUnicodeClass(t, cc)) {
-          continue = true
-        } else {
-          // Look for Perl character class symbols (extension).
-          // Java reads \v as U+000B when it is followed by '-'.
-          if (!t.lookingAt("\\v-") && parsePerlClassEscape(t, cc)) {
-            continue = true
-          } else {
-            t.rewindTo(beforePos)
+        // Then for Perl character class symbols (extension).
+        // Java reads \v as U+000B when it is followed by '-'.
+        if (!parseUnicodeClass(t, cc) &&
+            (t.lookingAt("\\v-") || !parsePerlClassEscape(t, cc))) {
+          t.rewindTo(beforePos)
 
-            // Single character or simple range.
-            var lo = parseClassChar(t)
-            var hi = lo
-            if (t.more() && t.lookingAt('-')) {
-              t.skip(1) // '-'
-              if (t.more() && t.lookingAt(']')) {
-                // [a-] means (a|-) so check for final ].
-                t.skip(-1)
-              } else {
-                hi = parseClassChar(t)
-                if (hi < lo) {
-                  throw new PatternSyntaxException(
-                    ERR_INVALID_CHAR_RANGE,
-                    t.str,
-                    t.pos() - 1
-                  )
-                }
+          // Single character or simple range.
+          val lo = parseClassChar(t)
+          var hi = lo
+          skipIgnored(t)
+          if (t.more() && t.lookingAt('-')) {
+            val dashPos = t.pos()
+            t.skip(1) // '-'
+            skipIgnored(t)
+            if (t.more() &&
+                (t.lookingAt(']') || (perl && t.lookingAt('[')))) {
+              // [a-] means (a|-) so check for final ],
+              // so does a - in front of a nested class.
+              t.rewindTo(dashPos)
+            } else {
+              hi = parseClassChar(t)
+              if (hi < lo) {
+                throw new PatternSyntaxException(
+                  ERR_INVALID_CHAR_RANGE,
+                  t.str,
+                  t.pos() - 1
+                )
               }
             }
-            if ((flags & RE2.FOLD_CASE) == 0) {
-              cc.appendRange(lo, hi)
-            } else {
-              cc.appendFoldedRange(lo, hi)
-            }
+          }
+          if ((flags & RE2.FOLD_CASE) == 0) {
+            cc.appendRange(lo, hi)
+          } else {
+            cc.appendFoldedRange(lo, hi)
           }
         }
       }
     }
-    t.skip(1) // ']'
 
-    cc.cleanClass()
-    if (sign < 0) {
-      cc.negateClass()
+    if (!ccEmpty || result == null) {
+      result = intersect(result, cc)
     }
-    re.runes = cc.toArray()
-    push(re)
+    if (negated) {
+      // If character class does not match \n, add it here,
+      // so that negation will do the right thing.
+      if ((flags & RE2.CLASS_NL) == 0) {
+        result.appendRange('\n', '\n').cleanClass()
+      }
+      result.negateClass()
+    }
+    result
+  }
+
+  // If t is at the intersection operator &&, skips it and returns true.
+  private def skipIntersection(t: StringIterator): Boolean = {
+    val startPos = t.pos()
+    if (!t.lookingAt('&')) {
+      false
+    } else {
+      t.skip(1) // '&'
+      skipIgnored(t)
+      if (t.more() && t.lookingAt('&')) {
+        t.skip(1) // '&'
+        true
+      } else {
+        t.rewindTo(startPos)
+        false
+      }
+    }
+  }
+
+  // Cleans the operand cc and intersects it with result, the operands before
+  // it, if there are any.
+  private def intersect(result: CharClass, cc: CharClass): CharClass = {
+    cc.cleanClass()
+    if (result == null) cc
+    else result.intersectClass(cc.toArray())
   }
 }
 
@@ -1578,7 +1675,7 @@ object Parser {
     def lookingAt(c: Char): Boolean = str.charAt(_pos) == c
 
     // Equivalent to rest().startsWith(s).
-    def lookingAt(s: String): Boolean = rest().startsWith(s)
+    def lookingAt(s: String): Boolean = str.startsWith(s, _pos)
 
     // Returns the rest of the pattern as a Java UTF-16 string.
     def rest(): String = str.substring(_pos)
@@ -1595,6 +1692,31 @@ object Parser {
   def parse(pattern: String, flags: Int): Regexp =
     (new Parser(pattern, flags)).parseInternal()
 
+  // In comments mode skips the text the parser ignores: whitespace and
+  // comments, which start with # and end before the next line terminator.
+  private def skipIgnored(t: StringIterator, flags: Int): Unit = {
+    if ((flags & RE2.COMMENTS) != 0) {
+      val javaLines =
+        (flags & (RE2.JAVA_LINES | RE2.UNIX_LINES)) == RE2.JAVA_LINES
+      var done = false
+      while (!done && t.more()) {
+        val c = t.peek()
+        if (c == ' ' || (c >= '\t' && c <= '\r')) {
+          t.skip(1) // whitespace
+        } else if (c == '#') {
+          while (t.more() && !endsComment(t.peek(), javaLines)) {
+            t.pop()
+          }
+        } else {
+          done = true
+        }
+      }
+    }
+  }
+
+  private def endsComment(r: Int, javaLines: Boolean): Boolean =
+    if (javaLines) Utils.isLineTerminator(r) else r == '\n'
+
   // parseRepeat parses {min} (max=min) or {min,} (max=-1) or {min,max}.
   // If |t| is not of that form, it returns -1.
   // If |t| has the right form but the values are negative or too big,
@@ -1605,7 +1727,7 @@ object Parser {
   //
   // On success, advances |t| beyond the repeat otherwise |t.pos()| is
   // undefined.
-  private def parseRepeat(t: StringIterator): Int = {
+  private def parseRepeat(t: StringIterator, flags: Int): Int = {
 
     var result = -1
     var max = 0
@@ -1635,6 +1757,7 @@ object Parser {
           state = StateThree
           t.skip(1) // '{'
           min = parseInt(t) // (can be -2)
+          skipIgnored(t, flags)
           if ((min == -1) || (!t.more())) {
             state = StateDone
           }
@@ -1645,6 +1768,7 @@ object Parser {
             max = min
           } else {
             t.skip(1) // ','
+            skipIgnored(t, flags)
             if (!t.more()) {
               state = StateDone
             } else {
@@ -1652,6 +1776,8 @@ object Parser {
                 max = -1
               } else if ({ max = parseInt(t); max } == -1) { // (can be -2)
                 state = StateDone
+              } else {
+                skipIgnored(t, flags)
               }
             }
           }
@@ -1963,7 +2089,7 @@ object Parser {
       case 't' =>
         '\t'
       case 'v' =>
-        11 // No \v in Java
+        11 // As a class \v is a Perl group, this is the start of a range.
 
       // Default case.
       case _ =>
