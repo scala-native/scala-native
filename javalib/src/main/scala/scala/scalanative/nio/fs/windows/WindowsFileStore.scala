@@ -1,6 +1,7 @@
 package scala.scalanative.nio.fs.windows
 
 import java.nio.charset.StandardCharsets.UTF_16LE
+import java.nio.file.attribute._
 import java.nio.file.{Path, WindowsException}
 import java.util.WindowsHelperMethods._
 
@@ -22,6 +23,21 @@ private[windows] final class WindowsFileStore(
   override def `type`(): String = volume._2
   override def isReadOnly(): Boolean =
     (volume._3 & FILE_READ_ONLY_VOLUME) != 0.toUInt
+
+  private def hasPersistentAcls: Boolean =
+    (volume._3 & FILE_PERSISTENT_ACLS) != 0.toUInt
+
+  override def supportsFileAttributeView(
+      tpe: Class[_ <: FileAttributeView]
+  ): Boolean =
+    super.supportsFileAttributeView(tpe) &&
+      (hasPersistentAcls ||
+      (tpe != classOf[AclFileAttributeView] &&
+      tpe != classOf[FileOwnerAttributeView]))
+
+  override def supportsFileAttributeView(name: String): Boolean =
+    super.supportsFileAttributeView(name) &&
+      (hasPersistentAcls || (name != "acl" && name != "owner"))
 
   override def getTotalSpace(): Long =
     diskFreeSpace((r, out) => GetDiskFreeSpaceExW(r, null, out, null))

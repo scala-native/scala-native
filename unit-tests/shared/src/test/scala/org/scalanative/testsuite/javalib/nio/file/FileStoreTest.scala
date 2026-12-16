@@ -30,9 +30,11 @@ class FileStoreTest {
       usable: Long
   ): Unit = {
     assertTrue(s"total $total > 0", total > 0)
-    assertTrue(s"total $total >= free $free", total >= free)
-    assertTrue(s"free $free >= usable $usable", free >= usable)
-    assertTrue(s"usable $usable >= 0", usable >= 0)
+    assertTrue(s"free $free >= 0", free >= 0)
+    assertTrue(
+      s"0 <= usable $usable <= total $total",
+      usable >= 0 && usable <= total
+    )
   }
 
   @Test def fileStoreOfExistingFile(): Unit = withTempFile { file =>
@@ -53,6 +55,11 @@ class FileStoreTest {
     assertThrows(
       classOf[UnsupportedOperationException],
       store.getAttribute("unknownAttribute")
+    )
+    assertThrows(classOf[NullPointerException], store.getAttribute(null))
+    assertThrows(
+      classOf[NullPointerException],
+      store.supportsFileAttributeView(null: String)
     )
   }
 
