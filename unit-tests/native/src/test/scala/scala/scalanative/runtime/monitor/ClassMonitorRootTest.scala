@@ -219,13 +219,7 @@ object ClassMonitorRootTest {
   private class AlsoNeverInstantiated
   private object StaticSingleton
 
-  private def lockWord(obj: AnyRef): LockWord =
-    loadRawPtr(
-      elemRawPtr(
-        castObjectToRawPtr(obj),
-        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-      )
-    )
+  private def lockWord(obj: AnyRef): LockWord = LockWord.of(obj)
 
   private def currentMonitor(obj: AnyRef): ObjectMonitor = {
     val word = lockWord(obj)

@@ -28,7 +28,7 @@ import LockWord._
  *  everything is allocated before the state of the lock is changed.
  *
  *  @param lockWordRef
- *    Pointer to LockWord, internal field of every object header
+ *    Pointer to the [[LockWord]] in the header of the object
  */
 @inline
 private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
@@ -113,31 +113,22 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     )
   )
 
-  @alwaysinline private def lockWord: LockWord =
-    atomic_load_intptr(lockWordRef, memory_order_acquire)
+  @alwaysinline private def lockWord: LockWord = LockWord.load(lockWordRef)
 
   /** The lock state as a plain read, to choose a path without the cost of an
    *  atomic operation. Whatever it says has to be confirmed: by a CAS, by the
    *  lock stack, or by the monitor accepting the operation.
    */
   @alwaysinline private def stateHint: Int =
-    castRawSizeToInt(loadRawSize(lockWordRef)) & StateMask
+    loadInt(lockWordRef) & StateMask
 
   @alwaysinline private def storeState(state: Int): Unit =
-    atomic_store_intptr(
-      lockWordRef,
-      castIntToRawPtr(state),
-      memory_order_release
-    )
+    atomic_store_int(lockWordRef, state, memory_order_release)
 
   @alwaysinline private def casState(expected: Int, state: Int): Boolean = {
-    val expectedPtr = stackalloc[RawPtr]()
-    storeRawSize(expectedPtr, castIntToRawSize(expected))
-    atomic_compare_exchange_intptr(
-      lockWordRef,
-      expectedPtr,
-      castIntToRawPtr(state)
-    )
+    val expectedPtr = stackalloc[Int]()
+    storeInt(expectedPtr, expected)
+    atomic_compare_exchange_int(lockWordRef, expectedPtr, state)
   }
 
   @nospecialize @noinline private def enterSlowPath(

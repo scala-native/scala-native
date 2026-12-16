@@ -2,6 +2,8 @@ package scala.scalanative.runtime
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.runtime.Intrinsics._
+import scala.scalanative.runtime.ffi.stdatomic._
+import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 
 package object monitor {
 
@@ -20,8 +22,11 @@ package object monitor {
    * owner then inflates the lock to a monitor when exiting, so the waiter
    * can queue on the ObjectMonitor instead of polling.
    *
-   * All other bits stay zero: they are reserved for the identity hash and
-   * the class reference of a compact object header.
+   * The other bits stay zero, they are reserved for the identity hash.
+   *
+   * It is accessed as an Int on every platform. In a compact object header it
+   * is the lower half of the only word, next to the class reference: a wider
+   * write would overwrite the class.
    */
   private[runtime] object LockWord {
 
@@ -36,23 +41,31 @@ package object monitor {
 
     /** The tag and the contended bit. */
     final val StateMask = 0x7
+
+    /** Atomic read of the lock word at `ref`. */
+    @alwaysinline def load(ref: RawPtr): LockWord =
+      atomic_load_int(ref, memory_order_acquire)
+
+    /** Atomic read of the lock word of `obj`. */
+    @alwaysinline def of(obj: Object): LockWord = load(
+      elemRawPtr(
+        castObjectToRawPtr(obj),
+        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
+      )
+    )
   }
 
-  @inline private[runtime] implicit class LockWord(val value: RawPtr)
+  @inline private[runtime] implicit class LockWord(val value: Int)
       extends AnyVal {
     import LockWord._
 
-    // The state bits fit an Int on every platform
-    @alwaysinline def intValue = castRawPtrToInt(value)
-
-    @alwaysinline def isUnlocked = (intValue & Tag.Mask) == Tag.Unlocked
-    @alwaysinline def isLightweight = (intValue & Tag.Mask) == Tag.Lightweight
-    @alwaysinline def isInflated = (intValue & Tag.Mask) == Tag.Inflated
-    @alwaysinline def isContended = (intValue & ContendedMask) != 0
+    @alwaysinline def isUnlocked = (value & Tag.Mask) == Tag.Unlocked
+    @alwaysinline def isLightweight = (value & Tag.Mask) == Tag.Lightweight
+    @alwaysinline def isInflated = (value & Tag.Mask) == Tag.Inflated
+    @alwaysinline def isContended = (value & ContendedMask) != 0
 
     /** No bit outside of the lock state is set. */
-    @alwaysinline def hasOnlyStateBits =
-      (castRawPtrToLong(value) & ~StateMask.toLong) == 0L
+    @alwaysinline def hasOnlyStateBits = (value & ~StateMask) == 0
   }
 
   /** Runs a contended monitor enter as `Thread.State.BLOCKED`. */

@@ -149,11 +149,5 @@ object MonitorStarvationTest {
     if (error != null) throw new AssertionError("monitor worker failed", error)
   }
 
-  private def lockWord(obj: AnyRef): LockWord =
-    loadRawPtr(
-      elemRawPtr(
-        castObjectToRawPtr(obj),
-        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-      )
-    )
+  private def lockWord(obj: AnyRef): LockWord = LockWord.of(obj)
 }

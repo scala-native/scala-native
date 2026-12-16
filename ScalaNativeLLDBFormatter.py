@@ -713,6 +713,9 @@ class Runtime(object):
             return False
         header = self.find_type(OBJECT_HEADER)
         self.header_size = header.GetByteSize() if header else self.ptr_size
+        # The last word of the header. The only word of a compact header holds
+        # the lock word below the class reference
+        self.lock_word_offset = self.header_size - self.ptr_size
 
         self.class_layout = layout = Layout()
         layout.name = layout.lineage = layout.superclass_count = layout.size = None
@@ -2657,9 +2660,10 @@ def lock_state(rt, obj):
     thread whose lock stack has the object, an inflated monitor is found in
     the monitor table.
     '''
-    if rt.header_size < 2 * rt.ptr_size or legacy_lock_layout(rt):
-        return None, None  # no lock word without multithreading
-    tag = (rt.read_ptr(obj.addr + rt.ptr_size) or 0) & LOCK_TAG_MASK
+    if legacy_lock_layout(rt):
+        return None, None
+    # Without multithreading these bits are zero
+    tag = (rt.read_ptr(obj.addr + rt.lock_word_offset) or 0) & LOCK_TAG_MASK
     if tag == LOCK_TAG_INFLATED:
         return None, inflated_monitor(rt, obj)
     if tag == LOCK_TAG_LIGHTWEIGHT:
@@ -2739,7 +2743,7 @@ def monitor_frames(rt, thread):
             for i in range(arguments.GetSize()):
                 value = arguments.GetValueAtIndex(i).GetValueAsUnsigned(0)
                 if value and value % rt.ptr_size == 0:
-                    candidate = rt.object(value - rt.ptr_size)
+                    candidate = rt.object(value - rt.lock_word_offset)
                     if candidate is not None:
                         obj = candidate
                         break

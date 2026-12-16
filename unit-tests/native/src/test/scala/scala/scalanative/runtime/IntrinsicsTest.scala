@@ -181,7 +181,8 @@ class IntrinsicsTest {
 
     val SizeOfPtr = if (is32BitPlatform) 4 else 8
     val ClassHeaderSize =
-      if (isMultithreadingEnabled) 2 * SizeOfPtr
+      if (isMultithreadingEnabled && !isCompactObjectHeadersEnabled)
+        2 * SizeOfPtr
       else SizeOfPtr
     val AlignOfLong = TestPlatform.alignmentOf64BitPrimitives
 

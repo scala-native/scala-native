@@ -472,13 +472,7 @@ object LightweightLockTest {
     locks.foreach(exitUntilDeflated(_))
   }
 
-  private def lockWord(obj: AnyRef): LockWord =
-    loadRawPtr(
-      elemRawPtr(
-        castObjectToRawPtr(obj),
-        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-      )
-    )
+  private def lockWord(obj: AnyRef): LockWord = LockWord.of(obj)
 
   private[monitor] def assertOnlyState(obj: AnyRef): Unit = {
     val word = lockWord(obj)
@@ -491,7 +485,7 @@ object LightweightLockTest {
   // Tag of the lock word, also checks that no other bit is used
   private def state(obj: AnyRef): Int = {
     assertOnlyState(obj)
-    lockWord(obj).intValue & LockWord.Tag.Mask
+    lockWord(obj).value & LockWord.Tag.Mask
   }
 
   private def assertLockableByAnotherThread(locks: Seq[AnyRef]): Unit =

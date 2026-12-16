@@ -24,6 +24,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
       s"$linktimeInfo.debugMode" -> (conf.mode == Mode.debug),
       s"$linktimeInfo.releaseMode" -> (conf.mode == Mode.releaseFast || conf.mode == Mode.releaseFull || conf.mode == Mode.releaseSize),
       s"$linktimeInfo.isMultithreadingEnabled" -> conf.multithreadingSupport,
+      s"$linktimeInfo.isCompactObjectHeadersEnabled" -> codegen.ClassReference
+        .usesCompactHeaders(conf),
       s"$linktimeInfo.isWeakReferenceSupported" -> {
         conf.gc == GC.Immix ||
         conf.gc == GC.Commix ||
