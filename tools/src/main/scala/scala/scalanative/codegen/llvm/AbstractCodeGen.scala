@@ -892,9 +892,7 @@ private[codegen] abstract class AbstractCodeGen(
         functionType(sig),
         ir.CallingConv.C,
         functionAttrs(attrs, retty, isDecl),
-        // Only functions with landing pads need a personality. LLVM keeps an
-        // unknown personality, such as ours, on every function that has one,
-        // so the unwinder would call it, and parse its LSDA, in every frame.
+        // Only with landing pads, or the unwinder calls it in every frame
         defn match {
           case defn: nir.Defn.Define if defn.hasUnwind => os.personality
           case _                                       => ir.Value.None
