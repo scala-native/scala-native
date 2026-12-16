@@ -50,7 +50,7 @@ private[windows] final class WindowsFileStore(
       query: (CWString, Ptr[ULargeInteger]) => Boolean
   ): Long = Zone.acquire { implicit z =>
     val out = alloc[ULargeInteger]()
-    if (!query(toCWideStringUTF16LE(root), out))
+    if (!query(toWindowsPath(root), out))
       throw WindowsException.onPath(root)
     (!out).toLong
   }
@@ -62,7 +62,7 @@ private[windows] final class WindowsFileStore(
       val fileSystemName = alloc[WChar](size)
       val flags = alloc[DWord]()
       if (!GetVolumeInformationW(
-            toCWideStringUTF16LE(root),
+            toWindowsPath(root),
             label,
             size,
             null,

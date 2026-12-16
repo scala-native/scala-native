@@ -14,6 +14,9 @@ import scala.annotation.tailrec
 
 import scalanative.unsafe._
 import scalanative.unsigned._
+import scalanative.windows.DWord
+import scalanative.windows.ErrorHandlingApi._
+import scalanative.windows.ErrorHandlingApiOps.SEM_FAILCRITICALERRORS
 import scalanative.windows.FileApi._
 
 class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
@@ -24,13 +27,18 @@ class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
 
   override def getFileStores(): Iterable[FileStore] = {
     val stores = new LinkedList[FileStore]()
-    getRootDirectories().forEach { root =>
-      val store = new WindowsFileStore(root.toString(), fsProvider)
-      try {
-        store.name() // skips drives that are not ready
-        stores.add(store)
-      } catch { case _: IOException => () }
-    }
+    val oldMode = stackalloc[DWord]()
+    // Fail on drives without media instead of prompting to insert a disk.
+    val modeSet = SetThreadErrorMode(SEM_FAILCRITICALERRORS, oldMode)
+    try
+      getRootDirectories().forEach { root =>
+        val store = new WindowsFileStore(root.toString(), fsProvider)
+        try {
+          store.name() // skips drives that are not ready
+          stores.add(store)
+        } catch { case _: IOException => () }
+      }
+    finally if (modeSet) SetThreadErrorMode(!oldMode, null)
     stores
   }
 

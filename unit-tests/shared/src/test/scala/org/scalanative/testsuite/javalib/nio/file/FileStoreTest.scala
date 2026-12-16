@@ -74,16 +74,19 @@ class FileStoreTest {
     val store = Files.getFileStore(file)
     assertTrue(store.supportsFileAttributeView(classOf[BasicFileAttributeView]))
     assertTrue(store.supportsFileAttributeView("basic"))
-    assertTrue(store.supportsFileAttributeView("owner"))
+    // On Windows, owner and acl need a volume with persistent ACLs.
+    if (Platform.isWindows)
+      assertEquals(
+        store.supportsFileAttributeView("acl"),
+        store.supportsFileAttributeView("owner")
+      )
+    else assertTrue(store.supportsFileAttributeView("owner"))
     assertFalse(store.supportsFileAttributeView("unknown"))
     // The JDK also reports views backed by extended attributes, e.g. dos on Linux.
     if (Platform.executingInScalaNative) {
-      for (view <- Seq("dos", "acl"))
-        assertEquals(
-          view,
-          Platform.isWindows,
-          store.supportsFileAttributeView(view)
-        )
+      assertEquals(Platform.isWindows, store.supportsFileAttributeView("dos"))
+      if (!Platform.isWindows)
+        assertFalse(store.supportsFileAttributeView("acl"))
       assertEquals(
         !Platform.isWindows,
         store.supportsFileAttributeView("posix")
