@@ -167,8 +167,8 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
             flags = flags
           )
           val r = functionBuilder.metadata.uniqueAt(v, node)
-          // An equal variable is described: the subprogram has its own
-          if (r != v) retained(retained.size - 1) = r
+          // An equal variable is described, and retained already
+          if (r != v) retained.remove(retained.size - 1)
           r
         }
 
@@ -746,11 +746,11 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   class DefnScopes(val defn: nir.Defn.Define) {
     private val scopes = mutable.Map.empty[nir.ScopeId, ir.MetadataRef]
 
-    /** The local variables described so far, see [[getDISubprogramScope]] */
+    /** The local variables described, see [[retainLocalVariables]] */
     val retained = mutable.ArrayBuffer.empty[ir.MetadataRef]
 
     private var subprogram = ir.MetadataRef.None
-    private var subprogramDefined = false
+    private var subprogramNode: ir.MetadataNode.DISubprogram = _
 
     /** Numbers the subprogram, to refer to it before it is built. */
     def reserveSubprogram(): ir.MetadataRef = {
@@ -758,15 +758,27 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
       subprogram
     }
 
-    /** The subprogram, built when first referred to, with the variables described then. */
+    /** The subprogram, built when first referred to. */
     def getDISubprogramScope: ir.MetadataRef = {
       reserveSubprogram()
-      if (!subprogramDefined) {
-        subprogramDefined = true
-        defineSubprogram()
-      }
+      if (subprogramNode eq null) defineSubprogram()
       subprogram
     }
+
+    /** Makes the subprogram retain its local variables, once all are described. Nodes referring to
+     *  the subprogram are merged only once it is defined, so it is defined first and retains them
+     *  last.
+     */
+    def retainLocalVariables(): Unit =
+      if ((subprogramNode ne null) && retained.nonEmpty) {
+        val retainedNodes = functionBuilder.metadata.unique(
+          ir.MetadataNode.Tuple(ir.MetadataRefs(retained.toSeq: _*), isInline = false)
+        )
+        functionBuilder.metadata.redefine(
+          subprogram,
+          subprogramNode.copy(retainedNodes = retainedNodes)
+        )
+      }
 
     private def defineSubprogram(): Unit = {
       val pos = defn.pos
@@ -817,35 +829,23 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         )
         moduleBuilder.metadata.uniqueAt(subroutine, ir.MetadataNode.DISubroutineType(typesRef))
       }
-      // Built even if empty, then module metadata
-      val retainedNodes = {
-        val builder = if (retained.isEmpty) moduleBuilder.metadata else functionBuilder.metadata
-        val r = builder.reserve()
-        builder.uniqueAt(
-          r,
-          ir.MetadataNode.Tuple(ir.MetadataRefs(retained.toSeq: _*), isInline = false)
-        )
-      }
       val line = toDILine(pos.line)
-      functionBuilder.metadata.define(
-        subprogram,
-        ir.MetadataNode.DISubprogram(
-          name = name,
-          linkageName = linkageName,
-          scope = unit,
-          file = file,
-          line = line,
-          tpe = tpe,
-          // For a debugger: the line of the prologue, where a breakpoint on
-          // the function stops
-          scopeLine = if (generateLocalVariables) line else ir.MetadataNode.Absent,
-          unit = unit,
-          flags = flags,
-          spFlags = ir.DISPFlags.Definition,
-          retainedNodes = if (retained.isEmpty) ir.MetadataRef.None else retainedNodes
-        ),
-        distinct = true
+      subprogramNode = ir.MetadataNode.DISubprogram(
+        name = name,
+        linkageName = linkageName,
+        scope = unit,
+        file = file,
+        line = line,
+        tpe = tpe,
+        // For a debugger: the line of the prologue, where a breakpoint on
+        // the function stops
+        scopeLine = if (generateLocalVariables) line else ir.MetadataNode.Absent,
+        unit = unit,
+        flags = flags,
+        spFlags = ir.DISPFlags.Definition,
+        retainedNodes = ir.MetadataRef.None
       )
+      functionBuilder.metadata.define(subprogram, subprogramNode, distinct = true)
     }
 
     def toDIScope(scopeId: nir.ScopeId): ir.MetadataRef =

@@ -487,6 +487,15 @@ private[scalanative] final class MetadataBuilder private[ir] (
     r
   }
 
+  /** Replaces the distinct node `r` refers to, which no node is merged with. */
+  def redefine(r: MetadataRef, node: MetadataNode): Unit = {
+    val i = indexOf(r)
+    if (!distinctFlags.contains(i)) fail(s"$r is not a distinct node")
+    if (MetadataNode.isInline(node)) fail("inline nodes are not distinct")
+    check(node)
+    nodes(i) = node
+  }
+
   /** Stores the checked `node` at the reserved index `i`. */
   private def store(i: Int, node: MetadataNode, distinct: Boolean): Unit = {
     nodes(i) = node

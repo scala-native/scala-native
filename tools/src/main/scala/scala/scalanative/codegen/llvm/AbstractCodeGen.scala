@@ -934,6 +934,7 @@ private[codegen] abstract class AbstractCodeGen(
             )
         }
         if (subprogram.isDefined) defnScopes.getDISubprogramScope
+        defnScopes.retainLocalVariables()
         functionBuilder.finish(subprogram)
 
         functionBuilder = null
