@@ -44,7 +44,9 @@ class Machine(re2: RE2) {
   private var ncap = 0
 
   // DFAs finding the bounds of matches, by anchor, created on first use. Null
-  // if the program cannot run on a DFA.
+  // if they cannot run the program with the semantics of matching of the RE2,
+  // which drops its machines when those change. Backtracking is used only
+  // with them too.
   private val dfas: Array[DFA] =
     if (DFA.canRun(re2)) new Array[DFA](3) else null
 
@@ -148,22 +150,15 @@ class Machine(re2: RE2) {
     matched
   }
 
-  // Whether the DFAs and backtracking can be used: they find leftmost-first
-  // matches only, and the semantics can be changed after the Machine is
-  // created.
-  private def fastPaths: Boolean = dfas != null && !re2.longest
-
   // Whether to use the DFAs for a search from |pos|: once the NFA scanned
   // enough input with the program, as their states are built while matching,
   // or for a search through enough input.
   private def useDfa(in: MachineInput, pos: Int): Boolean =
-    fastPaths && {
+    dfas != null && {
       val left = re2.dfaWarmUp
-      left <= 0 || (left != RE2.NfaOnly && in.endPos() - pos >= left && {
-        re2.dfaWarmUp = 0
-        true
-      })
-    } && re2.runeClasses.count > 0
+      left <= 0 ||
+        (left < RE2.NoDfa && in.endPos() - pos >= left && re2.endWarmUp())
+    }
 
   // Finds the bounds of the match, into matchcap(0) and matchcap(1).
   private def matchBounds(
@@ -177,9 +172,12 @@ class Machine(re2: RE2) {
       q0.size = 0
       q1.size = 0
       val left = re2.dfaWarmUp
-      if (dfas != null && left > 0 && left != RE2.NfaOnly)
-        re2.dfaWarmUp =
+      if (dfas != null && left > 0 && left < RE2.NoDfa) {
+        val rest =
           left - ((if (matched) matchcap(1) else in.endPos()) - pos + 1)
+        if (rest > 0) re2.dfaWarmUp = rest
+        else re2.endWarmUp()
+      }
     }
 
   // Like matchBounds(), on the DFAs. Returns false if they cannot run.
@@ -242,7 +240,7 @@ class Machine(re2: RE2) {
       end = matchcap(1)
       matched = false
     }
-    if (end != Int.MaxValue && fastPaths && re2.dfaWarmUp != RE2.NfaOnly) {
+    if (end != Int.MaxValue && dfas != null && re2.dfaWarmUp != RE2.NfaOnly) {
       if (bitState == null) bitState = new BitState(re2)
       if (bitState.canSearch(end - start)) {
         matched = bitState.search(in, start, end, matchcap, ncap)

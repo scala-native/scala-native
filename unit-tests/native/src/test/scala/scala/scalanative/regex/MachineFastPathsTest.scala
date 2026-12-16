@@ -30,6 +30,20 @@ class MachineFastPathsTest {
   private def findAll(regex: String, input: CharSequence): String =
     findAll(Pattern.compile(regex), input)
 
+  // |regex| compiled to run on the DFAs at once, if they can.
+  private def onDfa(regex: String, flags: Int = 0): RE2 = {
+    val re = Pattern.compile(regex, flags).re2
+    re.endWarmUp()
+    re
+  }
+
+  // |regex| compiled to run on the NFA only.
+  private def onNfa(regex: String, flags: Int = 0): RE2 = {
+    val re = Pattern.compile(regex, flags).re2
+    re.dfaWarmUp = RE2.NfaOnly
+    re
+  }
+
   @Test def boundsOnlyAndGroupExecutionsAlternate(): Unit = {
     val m = Pattern.compile("(\\w+)@(\\w+)").matcher("a@b cc@dd")
     assertTrue(m.find())
@@ -215,10 +229,8 @@ class MachineFastPathsTest {
     for (_ <- 0 until 3000) {
       val regex = gen(0)
       val flags = flagSets(rng.nextInt(flagSets.length))
-      val re = Pattern.compile(regex, flags).re2
-      re.dfaWarmUp = 0
-      val nfa = Pattern.compile(regex, flags).re2
-      nfa.dfaWarmUp = RE2.NfaOnly
+      val re = onDfa(regex, flags)
+      val nfa = onNfa(regex, flags)
       val ngroup = (1 + re.numberOfCapturingGroups()) max 2
       for (_ <- 0 until 8) {
         val input = Seq
@@ -258,8 +270,7 @@ class MachineFastPathsTest {
   }
 
   @Test def longestMatchSetAfterMatching(): Unit = {
-    val re = RE2.compile("(a+|a+b)")
-    re.dfaWarmUp = 0
+    val re = onDfa("(a+|a+b)")
     assertEquals("aa", re.find("xaab"))
     re.longest = true
     assertEquals("aab", re.find("xaab"))
@@ -271,10 +282,8 @@ class MachineFastPathsTest {
   @Test def truncatedUtf8EndsTheInput(): Unit = {
     val inputs = Seq(Array(0x61, 0xc2), Array(0x61, 0xc2, 0x7a), Array(0x61))
     for (regex <- Seq("a.*z", "a.*", "a.*$", "\\w+\\b")) {
-      val re = RE2.compile(regex)
-      re.dfaWarmUp = 0
-      val nfa = RE2.compile(regex)
-      nfa.dfaWarmUp = RE2.NfaOnly
+      val re = onDfa(regex)
+      val nfa = onNfa(regex)
       for (input <- inputs.map(_.map(_.toByte))) {
         assertEquals(
           s"$regex on ${input.mkString(" ")}",
@@ -289,20 +298,17 @@ class MachineFastPathsTest {
     // A class of its own for each rune of the literal and for x, and one for
     // the rest.
     val literal = (0 until 8192).map(i => (0x4e00 + i).toChar).mkString
-    val re = RE2.compile(literal + "|x")
+    val regex = literal + "|x"
+    val re = onDfa(regex)
     assertEquals(8194, re.runeClasses.count)
-    re.dfaWarmUp = 0
-    assertEquals(
-      "2-8194",
-      findAll(new Pattern(literal + "|x", 0, re), "yy" + literal)
-    )
+    assertEquals("2-8194", findAll(new Pattern(regex, 0, re), "yy" + literal))
 
     // Nested ranges take too long to tell apart: the NFA matches instead.
     val nested =
       (1 to 3000).map(i => f"[\\x{4e00}-\\x{${0x4e00 + i}%x}]").mkString
-    val big = RE2.compile(nested)
-    assertEquals(0, big.runeClasses.count)
-    big.dfaWarmUp = 0
+    val big = onDfa(nested)
+    assertNull(big.runeClasses)
+    assertEquals(RE2.NoDfa, big.dfaWarmUp)
     val input = "x" + "一" * 3000
     assertEquals("1-3001", findAll(new Pattern(nested, 0, big), input))
     assertFalse(big.match_(input.replace('一', 'y')))

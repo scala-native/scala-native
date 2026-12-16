@@ -44,7 +44,7 @@ class RE2 private {
   var cond: Int = _ // EMPTY_* bitmask: empty-width conditions
   // required at start of match
   var numSubexp: Int = _
-  var longest: Boolean = _
+  private var _longest: Boolean = _
 
   var prefix: String = _ // required UTF-16 prefix in unanchored matches
   var prefixUTF8: Array[Byte] = _ // required UTF-8 prefix in unanchored matches
@@ -55,13 +55,35 @@ class RE2 private {
   // matching this RE2, hence a lazy val.
   private[regex] lazy val firstSet: Prog.FirstSet = prog.firstSet()
 
+  def longest: Boolean = _longest
+
+  // Sets leftmost-longest matching. The cached machines are dropped: they
+  // are set up for the semantics they were created with.
+  def longest_=(longest: Boolean): Unit =
+    if (longest != _longest) {
+      _longest = longest
+      reset()
+    }
+
   // Runes left for the NFA to scan before machines use DFAs, see
-  // Machine.useDfa(). NfaOnly to keep to the NFA, for tests.
+  // Machine.useDfa(). NoDfa if the DFAs cannot run, NfaOnly to keep to the
+  // NFA, for tests.
   private[regex] var dfaWarmUp = RE2.DfaWarmUp
 
-  // The alphabet of the DFAs running this RE2.
-  private[regex] lazy val runeClasses: RuneClasses =
-    new RuneClasses(prog)
+  // Ends the warm-up, returns whether the DFAs can run: not without an
+  // alphabet.
+  private[regex] def endWarmUp(): Boolean = {
+    val ok = runeClasses != null
+    dfaWarmUp = if (ok) 0 else RE2.NoDfa
+    ok
+  }
+
+  // The alphabet of the DFAs running this RE2, null if it takes too much
+  // work to find.
+  private[regex] lazy val runeClasses: RuneClasses = {
+    val c = new RuneClasses(prog)
+    if (c.count > 0) c else null
+  }
 
   // Cache of machines for running regexp: the most recently used one sits in
   // |cachedMachine|, taken and returned with a single atomic operation each,
@@ -83,7 +105,7 @@ class RE2 private {
     this.prog = re2.prog
     this.cond = re2.cond
     this.numSubexp = re2.numSubexp
-    this.longest = re2.longest
+    this._longest = re2.longest
     this.prefix = re2.prefix
     this.prefixUTF8 = re2.prefixUTF8
     this.prefixComplete = re2.prefixComplete
@@ -96,7 +118,7 @@ class RE2 private {
     this.prog = prog
     this.numSubexp = numSubexp
     this.cond = prog.startCond()
-    this.longest = longest
+    this._longest = longest
   }
 
   // Returns the number of parenthesized subexpressions in this regular
@@ -769,6 +791,7 @@ object RE2 {
   // Initial RE2.dfaWarmUp.
   private[regex] final val DfaWarmUp = 2048
   private[regex] final val NfaOnly = Int.MaxValue
+  private[regex] final val NoDfa = Int.MaxValue - 1
 
   final val UNANCHORED = 0
   final val ANCHOR_START = 1
