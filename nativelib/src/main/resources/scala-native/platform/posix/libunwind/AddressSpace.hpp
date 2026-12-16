@@ -584,7 +584,7 @@ template <typename T> class FrameCache {
                 "frame cache size must be a power of two");
   enum {
     kWords = sizeof(T) / sizeof(uintptr_t),
-    kWays = 4, // hash(key) >> 62 picks one of them
+    kWays = 4, // Picked by the top hash bits, above the set index
     kSets = _LIBUNWIND_FRAME_CACHE_SIZE / kWays
   };
   static_assert(_LIBUNWIND_FRAME_CACHE_SIZE >= kWays,
@@ -613,7 +613,7 @@ public:
   // frames in a set than ways evict every one of them on every pass.
   void store(uintptr_t key, uintptr_t tag, const T &value) {
     Set &set = sets[setIndex(key)];
-    size_t way = (size_t)(hash(key) >> 62);
+    size_t way = (size_t)(hash(key) >> 56) % kWays;
     for (size_t w = 0; w < kWays; ++w)
       if (__atomic_load_n(&set.keys[w], __ATOMIC_RELAXED) == 0) {
         way = w;
