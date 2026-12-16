@@ -20,10 +20,11 @@ __attribute__((used)) static void *const scalanative_unwind_api =
 
 /* Land in the first handler without _Unwind_RaiseException's cleanup phase
  * (throwToFirstHandler). Not on ARM EHABI, whose personality steps frames
- * itself, nor with shadow stacks, which the cleanup phase pops frame by frame.
+ * itself, nor with shadow stacks, which the cleanup phase pops frame by frame
+ * (_LIBUNWIND_USE_CET/GCS), nor on NetBSD, whose frames lack CFI (unwind.c).
  */
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__arm__) &&          \
-    !(defined(__CET__) && defined(__SHSTK__)) &&                               \
+    !defined(__NetBSD__) && !(defined(__CET__) && defined(__SHSTK__)) &&       \
     !defined(__ARM_FEATURE_GCS_DEFAULT)
 #define SCALANATIVE_THROW_TO_FIRST_HANDLER
 #include "platform/posix/libunwind/libunwind.h"
@@ -61,9 +62,6 @@ typedef struct ExceptionWrapper {
     atomic_bool inFlight;
     // Frame of the cleanup landing pad that may resume this raise
     _Atomic(void *) cleanupFrame;
-    // Landing pad and selector of the handler the search phase found
-    uintptr_t handlerLandingPad;
-    uintptr_t handlerType;
     _Unwind_Exception unwindException;
 } ExceptionWrapper;
 
@@ -205,25 +203,20 @@ static inline uint64_t read_call_site_value(LSDA_ptr *data, uint8_t encoding) {
     }
 }
 
-/* What the LSDA says about a call site: where to land, and with which
- * selector, 0 for a cleanup. */
-typedef enum { CallSiteNone, CallSiteCleanup, CallSiteHandler } CallSiteKind;
-
 typedef struct CallSite {
-    CallSiteKind kind;
-    uint8_t handlerType; // Selector of the handler
-    bool hasCleanup;     // A cleanup action in the chain
-    uintptr_t landingPad;
+    uintptr_t landingPad; // 0 if the call site has none
+    uint8_t handlerType;  // Selector of the first handler, 0 if none
+    bool hasCleanup;      // A cleanup action in the chain
 } CallSite;
 
 /* Finds the call site of the frame's IP in its LSDA. */
-static void findCallSite(_Unwind_Context *context, CallSite *result) {
-    result->kind = CallSiteNone;
+static void findCallSite(_Unwind_Context *context, LSDA_ptr lsda,
+                         uintptr_t funcStart, CallSite *result) {
+    result->landingPad = 0;
+    result->handlerType = 0;
     result->hasCleanup = false;
-    LSDA_ptr lsda = (LSDA_ptr)_Unwind_GetLanguageSpecificData(context);
     if (lsda == NULL)
         return;
-    uintptr_t funcStart = _Unwind_GetRegionStart(context);
     // The call returns to IP, the call itself is one byte earlier
     uintptr_t ip = _Unwind_GetIP(context) - 1 - funcStart;
 
@@ -253,11 +246,10 @@ static void findCallSite(_Unwind_Context *context, CallSite *result) {
             return;
         result->landingPad = funcStart + landingPad;
         if (action == 0) {
-            result->kind = CallSiteCleanup;
+            result->hasCleanup = true;
             return;
         }
         // The first handler of the action chain, and whether it has a cleanup
-        result->kind = CallSiteCleanup;
         LSDA_ptr entry = actionTable + action - 1;
         while (true) {
             uint8_t typeIndex = *entry++;
@@ -265,10 +257,8 @@ static void findCallSite(_Unwind_Context *context, CallSite *result) {
             int64_t nextOffset = read_sleb_128(&next);
             if (typeIndex == 0)
                 result->hasCleanup = true;
-            else if (result->kind != CallSiteHandler) {
-                result->kind = CallSiteHandler;
+            else if (result->handlerType == 0)
                 result->handlerType = typeIndex;
-            }
             if (nextOffset == 0)
                 return;
             entry += nextOffset;
@@ -291,59 +281,27 @@ static _Unwind_Reason_Code set_landing_pad(_Unwind_Context *context,
     return _URC_INSTALL_CONTEXT;
 }
 
-// A Scala Native exception, which has an ExceptionWrapper
-static inline bool isOwnException(_Unwind_Exception *unwindException) {
-    return unwindException->exception_cleanup == generic_exception_cleanup;
-}
-
 // Catches all exceptions
 static _Unwind_Reason_Code personality_impl(_Unwind_Action actions,
                                             _Unwind_Exception *unwindException,
                                             _Unwind_Context *context) {
-    // The handler frame of our own exception: the search phase has found its
-    // landing pad already
-    if ((actions & _UA_HANDLER_FRAME) && !(actions & _UA_FORCE_UNWIND) &&
-        isOwnException(unwindException)) {
-        ExceptionWrapper *wrapper = GetExceptionWrapper(unwindException);
-        if (wrapper->handlerLandingPad != 0) {
-            uintptr_t landingPad = wrapper->handlerLandingPad;
-            wrapper->handlerLandingPad = 0;
-            return set_landing_pad(context, unwindException, landingPad,
-                                   (uint8_t)wrapper->handlerType);
-        }
-    }
     CallSite callSite;
-    findCallSite(context, &callSite);
-    switch (callSite.kind) {
-    case CallSiteHandler:
-        // A forced unwind runs only cleanups
-        if (!(actions & _UA_FORCE_UNWIND)) {
-            if (actions & _UA_SEARCH_PHASE) {
-                if (isOwnException(unwindException)) {
-                    ExceptionWrapper *wrapper =
-                        GetExceptionWrapper(unwindException);
-                    wrapper->handlerLandingPad = callSite.landingPad;
-                    wrapper->handlerType = callSite.handlerType;
-                }
-                return _URC_HANDLER_FOUND;
-            }
-            if (actions & _UA_CLEANUP_PHASE)
-                return set_landing_pad(context, unwindException,
-                                       callSite.landingPad,
-                                       callSite.handlerType);
-        }
-        if (callSite.hasCleanup && (actions & _UA_CLEANUP_PHASE))
-            return set_landing_pad(context, unwindException,
-                                   callSite.landingPad, 0);
+    findCallSite(context, (LSDA_ptr)_Unwind_GetLanguageSpecificData(context),
+                 _Unwind_GetRegionStart(context), &callSite);
+    if (callSite.landingPad == 0)
         return _URC_CONTINUE_UNWIND;
-    case CallSiteCleanup:
+    // A forced unwind runs only cleanups
+    if (callSite.handlerType != 0 && !(actions & _UA_FORCE_UNWIND)) {
+        if (actions & _UA_SEARCH_PHASE)
+            return _URC_HANDLER_FOUND;
         if (actions & _UA_CLEANUP_PHASE)
             return set_landing_pad(context, unwindException,
-                                   callSite.landingPad, 0);
-        return _URC_CONTINUE_UNWIND;
-    default:
-        return _URC_CONTINUE_UNWIND;
+                                   callSite.landingPad, callSite.handlerType);
     }
+    if (callSite.hasCleanup && (actions & _UA_CLEANUP_PHASE))
+        return set_landing_pad(context, unwindException, callSite.landingPad,
+                               0);
+    return _URC_CONTINUE_UNWIND;
 }
 
 #if defined(__arm__) && !defined(__USING_SJLJ_EXCEPTIONS__) &&                 \
@@ -553,16 +511,17 @@ unhandledAtEndOfStack(int version, _Unwind_Action actions,
 }
 
 #ifdef SCALANATIVE_THROW_TO_FIRST_HANDLER
-/* The search phase of _Unwind_RaiseException up to the first frame with a
- * personality. If that frame is ours and catches, no cleanup runs before it,
- * so the cleanup phase would only step through the same frames again: land
- * in the handler now. Otherwise returns, at a cleanup, a foreign personality
- * or the end of the stack, for _Unwind_RaiseException to unwind. */
+/* Search up to the first frame with a personality: if it is ours and
+ * catches, land there now, as the cleanup phase would only step the same
+ * frames again. Otherwise return for _Unwind_RaiseException to unwind. */
 __attribute__((noinline)) static void
 throwToFirstHandler(_Unwind_Exception *unwindException) {
 #if defined(__aarch64__) && defined(__linux__)
     // With MTE the cleanup phase untags the stack of the frames it leaves
-    if (getauxval(AT_HWCAP2) & HWCAP2_MTE)
+    static int hasMTE = -1;
+    if (hasMTE < 0)
+        hasMTE = (getauxval(AT_HWCAP2) & HWCAP2_MTE) != 0;
+    if (hasMTE)
         return;
 #endif
     unw_context_t context;
@@ -584,10 +543,11 @@ throwToFirstHandler(_Unwind_Exception *unwindException) {
         if (info.handler != (unw_word_t)&scalanative_personality)
             return;
         CallSite callSite;
-        findCallSite(unwindContext, &callSite);
-        if (callSite.kind == CallSiteNone)
+        findCallSite(unwindContext, (LSDA_ptr)info.lsda, info.start_ip,
+                     &callSite);
+        if (callSite.landingPad == 0)
             continue;
-        if (callSite.kind != CallSiteHandler)
+        if (callSite.handlerType == 0)
             return;
         unw_word_t sp;
         unw_get_reg(&cursor, UNW_REG_SP, &sp);
