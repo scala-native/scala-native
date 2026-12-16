@@ -226,6 +226,14 @@ class ModelTest {
     assertEquals(1, module.globals.length)
   }
 
+  @Test def comdatsHaveOneNameAndArePlacedOnce(): Unit = {
+    val m = new ModuleBuilder
+    val c = m.comdat("shared")
+    assertFails(m.comdat("shared", ComdatKind.Largest))
+    m.placeComdat(c)
+    assertFails(m.placeComdat(c))
+  }
+
   @Test def namesAreHints(): Unit = {
     val names = new NameTable
     val a = names.name("_", 42, ".0")
