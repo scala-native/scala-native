@@ -2786,6 +2786,30 @@ class FilesTest {
     }
   }
 
+  @Test def filesReadAllBytesWhileFileIsOpenForWriting(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val f0 = dirFile.toPath().resolve("f0")
+      Files.write(f0, Array[Byte](1, 2, 3))
+      val out = new FileOutputStream(f0.toFile(), true)
+      try {
+        out.write(4)
+        assertArrayEquals(Array[Byte](1, 2, 3, 4), Files.readAllBytes(f0))
+      } finally out.close()
+      val raf = new RandomAccessFile(f0.toFile(), "rw")
+      try assertEquals(4, Files.readAllBytes(f0).length)
+      finally raf.close()
+    }
+  }
+
+  @Test def filesCreateFileKeepsExistingContent(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val file = dirFile.toPath().resolve("file")
+      Files.write(file, Array[Byte](1, 2, 3))
+      assertThrows(classOf[FileAlreadyExistsException], Files.createFile(file))
+      assertArrayEquals(Array[Byte](1, 2, 3), Files.readAllBytes(file))
+    }
+  }
+
   @Test def filesReadAttributesPathClassArrayLinkOptionWorks(): Unit = {
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath

@@ -84,6 +84,18 @@ class FileTest {
     userDir
   }
 
+  @Test def createNewFileReturnsFalseIfPathExists(): Unit = {
+    val file = File.createTempFile("test", ".tmp")
+    try {
+      val out = new FileOutputStream(file)
+      try out.write(Array[Byte](1, 2, 3))
+      finally out.close()
+      assertFalse("existing file", file.createNewFile())
+      assertEquals("length", 3L, file.length())
+      assertFalse("directory", file.getParentFile().createNewFile())
+    } finally file.delete()
+  }
+
   @Test def rootRelativePathResolvesAgainstCurrentDrive(): Unit = {
     val userDir = windowsDriveUserDir()
     val drive = userDir.substring(0, 2)

@@ -485,11 +485,7 @@ object Files {
 
   def createFile(path: Path, attrs: Array[FileAttribute[_]]): Path = {
     val mode = creationMode(attrs, default = 0x1b6) // 0666
-    if (isWindows) {
-      if (exists(path, Array.empty) ||
-          !FileHelpers.createNewFile(path.toString, throwOnError = true))
-        throw new FileAlreadyExistsException(path.toString)
-    } else if (!createNewUnixFile(path.toString, mode))
+    if (!FileHelpers.createNewFileExclusive(path.toString, mode))
       throw new FileAlreadyExistsException(path.toString)
     path
   }
@@ -531,21 +527,6 @@ object Files {
     }
     mode
   }
-
-  // false if path already exists
-  private def createNewUnixFile(path: String, mode: Int): Boolean =
-    Zone.acquire { implicit z =>
-      val fd = fcntl.open(
-        toCString(path),
-        fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_EXCL,
-        mode.toUInt
-      )
-      if (fd >= 0) {
-        unistd.close(fd)
-        true
-      } else if (errno == EEXIST) false
-      else throw UnixException(path, errno)
-    }
 
   def createLink(link: Path, existing: Path): Path = Zone.acquire {
     implicit z =>
@@ -658,31 +639,11 @@ object Files {
   ): Path = {
     checkTempNamePart(prefix)
     val mode = creationMode(attrs, default = 0x1c0) // 0700
-    if (!isWindows) {
-      createTempUnix(dir.toString, prefix, "") { path =>
-        Zone.acquire { implicit z =>
-          if (stat.mkdir(toCString(path), mode.toUInt) == 0) true
-          else if (errno == EEXIST) false
-          else throw UnixException(path, errno)
-        }
-      }
-    } else {
-      val p = if (prefix == null) "" else prefix
-      val temp = FileHelpers.createTempFile(
-        p,
-        "",
-        dir.toFile(),
-        minLength = false,
-        throwOnError = true
-      )
-      if (temp.delete() && temp.mkdir()) {
-        temp.toPath()
-      } else {
-        throw new FileSystemException(
-          temp.toString,
-          null,
-          "Unable to create temporary directory"
-        )
+    createTempPath(dir.toString, prefix, "") { path =>
+      tryMkdir(Path.of(path, Array.empty), mode) match {
+        case None                                => true
+        case Some(_: FileAlreadyExistsException) => false
+        case Some(e)                             => throw e
       }
     }
   }
@@ -711,21 +672,11 @@ object Files {
     checkTempNamePart(prefix)
     checkTempNamePart(suffix)
     val mode = creationMode(attrs, default = 0x180) // 0600
-    if (!isWindows) {
-      val dirName = if (dir == null) FileHelpers.tempDir else dir.toString
-      val sfx = if (suffix == null) ".tmp" else suffix
-      createTempUnix(dirName, prefix, sfx)(createNewUnixFile(_, mode))
-    } else {
-      val p = if (prefix == null) "" else prefix
-      val temp = FileHelpers.createTempFile(
-        p,
-        suffix,
-        dir,
-        minLength = false,
-        throwOnError = true
-      )
-      temp.toPath()
-    }
+    val dirName = if (dir == null) FileHelpers.tempDir else dir.toString
+    val sfx = if (suffix == null) ".tmp" else suffix
+    createTempPath(dirName, prefix, sfx)(
+      FileHelpers.createNewFileExclusive(_, mode)
+    )
   }
 
   private def checkTempNamePart(part: String): Unit =
@@ -740,7 +691,7 @@ object Files {
   /* Picks fresh names in dir until create makes one; create returns false
    * when the name is already taken.
    */
-  private def createTempUnix(dir: String, prefix: String, suffix: String)(
+  private def createTempPath(dir: String, prefix: String, suffix: String)(
       create: String => Boolean
   ): Path = {
     val p = if (prefix == null) "" else prefix
@@ -1422,44 +1373,36 @@ object Files {
         throw new IOException(s"error opening path '${path}': ${msg}")
       }
 
-      try readAllBytesUnix(path, fd, pathSize.toInt)
+      try
+        readFully(pathSize.toInt) { (ptr, count) =>
+          var read = -1
+          while ({
+            errno = 0
+            read = unistd.read(fd, ptr, count.toUInt).toInt
+            read == -1 && errno == EINTR
+          }) ()
+          if (read == -1) throw UnixException(path.toString, errno)
+          read
+        }
       finally unistd.close(fd)
-    } else if (pathSize == 0L) { // SN Issue #I4384, part 1.
-      Array.empty[Byte]
     } else {
-      val len = pathSize.toInt
-      val bytes = scala.scalanative.runtime.ByteArray.alloc(len)
-
-      val bytesRead = stackalloc[DWord]()
-
-      withFileOpen(
-        path.toString,
-        access = FILE_GENERIC_READ,
-        shareMode = FILE_SHARE_READ
-      ) { handle =>
-        if (!FileApi.ReadFile(
-              handle,
-              bytes.at(0),
-              pathSize.toUInt,
-              bytesRead,
-              null
-            )) {
-          throw WindowsException.onPath(path.toString())
+      withFileOpen(path.toString, access = FILE_GENERIC_READ) { handle =>
+        val bytesRead = stackalloc[DWord]()
+        readFully(pathSize.toInt) { (ptr, count) =>
+          if (!FileApi.ReadFile(handle, ptr, count.toUInt, bytesRead, null))
+            throw WindowsException.onPath(path.toString())
+          (!bytesRead).toInt
         }
       }
-
-      bytes.asInstanceOf[Array[Byte]]
     }
   }
 
-  /* The size reported by stat is only a hint: files in /proc report 0,
-   * files in /sys report 4096 while holding less, FIFOs report 0.
-   * Read until read() reports end of file. SN Issue #5238.
+  /* The reported size is only a hint: files in /proc report 0, files in
+   * /sys report 4096 while holding less, FIFOs report 0, and files may grow
+   * while open. Read until readOrThrow returns 0. SN Issue #5238.
    */
-  private def readAllBytesUnix(
-      path: Path,
-      fd: CInt,
-      sizeHint: Int
+  private def readFully(sizeHint: Int)(
+      readOrThrow: (Ptr[Byte], Int) => Int
   ): Array[Byte] = {
     val MaxArraySize = Int.MaxValue - 8
     val DefaultBufferSize = 8192
@@ -1467,17 +1410,6 @@ object Files {
     var buf = new Array[Byte](if (sizeHint > 0) sizeHint else DefaultBufferSize)
     var offset = 0
     var eof = false
-
-    def readOrThrow(ptr: Ptr[Byte], count: Int): Int = {
-      var read = -1
-      while ({
-        errno = 0
-        read = unistd.read(fd, ptr, count.toUInt).toInt
-        read == -1 && errno == EINTR
-      }) ()
-      if (read == -1) throw UnixException(path.toString, errno)
-      read
-    }
 
     while (!eof) {
       if (offset == buf.length) {
