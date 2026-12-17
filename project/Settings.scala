@@ -401,6 +401,36 @@ object Settings {
   )
 
   // Tests
+  /* sbt 2.1.3 on Windows can lose the last results a forked test JVM sends
+   * right before it exits, and then fails the run as exiting with code 0
+   * before completion. Delaying the exit lets sbt read them first.
+   */
+  lazy val forkedJUnitSettings = Def.settings(
+    Test / fork := true,
+    Test / sourceGenerators += Def.task {
+      val file = (Test / sourceManaged).value / "ForkExitDelay.java"
+      IO.write(
+        file,
+        """package scala.scalanative.build;
+          |
+          |public final class ForkExitDelay
+          |    extends org.junit.runner.notification.RunListener {
+          |  static {
+          |    Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+          |      try { Thread.sleep(500); } catch (InterruptedException e) {}
+          |    }));
+          |  }
+          |}
+          |""".stripMargin
+      )
+      Seq(file)
+    }.taskValue,
+    Test / testOptions += Tests.Argument(
+      TestFrameworks.JUnit,
+      "--run-listener=scala.scalanative.build.ForkExitDelay"
+    )
+  )
+
   lazy val testsCommonSettings = Def.settings(
     // Tests use deprecated JDK APIs on purpose, the set depends on the build JDK
     scalacOptions ++= {

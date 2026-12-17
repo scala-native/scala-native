@@ -184,7 +184,7 @@ object Build {
       },
       scalacOptions --= ignoredScalaDeprecations(scalaVersion.value),
       libraryDependencies ++= Deps.JUnitJvm,
-      Test / fork := true
+      forkedJUnitSettings
     )
     .mapBinaryVersions {
       // Scaladoc for Scala 2.12 does not handle literal constants correctly
@@ -226,7 +226,7 @@ object Build {
       libraryDependencies ++= Deps.JUnitJvm,
       Test / unmanagedSourceDirectories ++=
         compilerVersionSpecificSourceDirs((Test / sourceDirectory).value, scalaVersion.value, sLog.value),
-      Test / fork := true,
+      forkedJUnitSettings,
       Test / javaOptions += Def.uncached {
         "-Dscalanative.scalalibrary.cp=" + scalaInstance.value.libraryJars.mkString(pathSeparator)
       }
@@ -307,7 +307,7 @@ object Build {
     MultiScalaProject("tools", platform = MultiScalaProject.JVM)
       .settings(
         libraryDependencies ++= Deps.JUnitJvm,
-        Test / fork := true
+        forkedJUnitSettings
       )
       .withCommonTools
       .withBuildInfo(Test)
@@ -888,7 +888,7 @@ object Build {
         sharedTestSource(withDenylist = false),
         javaVersionSharedTestSources,
         VarHandleTestSources.settings,
-        Test / fork := true,
+        forkedJUnitSettings,
         Test / parallelExecution := false,
         libraryDependencies ++= Deps.JUnitJvm
       )
