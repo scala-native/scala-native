@@ -68,6 +68,27 @@ class PatternTestOnJDK20 {
     )
     assertThrows(classOf[UnsupportedOperationException], groups.remove("a"))
     assertThrows(classOf[UnsupportedOperationException], groups.clear())
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      groups.keySet().remove("a")
+    )
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      groups.values().clear()
+    )
+    val entries = groups.entrySet().iterator()
+    val entry = entries.next()
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      entry.setValue(Integer.valueOf(3))
+    )
+    assertThrows(classOf[UnsupportedOperationException], entries.remove())
+
+    // The groups still resolve as compiled.
+    val m = named.matcher("xy")
+    assertTrue(m.find())
+    assertEquals("x", m.group("a"))
+    assertEquals("y", m.group("b"))
     assertEquals(2, named.namedGroups().size())
 
     val unnamed = Pattern.compile("(x)").namedGroups()

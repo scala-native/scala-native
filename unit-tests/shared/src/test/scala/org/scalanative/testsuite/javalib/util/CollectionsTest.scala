@@ -413,4 +413,52 @@ class CollectionsTest extends CollectionsTestBase {
     assertTrue(ju.Collections.disjoint(coll(0 to 3), coll(0 to -1)))
     assertTrue(ju.Collections.disjoint(coll(0 to -1), coll(0 to -1)))
   }
+
+  @Test def unmodifiableMapEntriesAreReadOnly(): Unit = {
+    val three = Integer.valueOf(3)
+    val underlying = new ju.HashMap[String, Integer]()
+    underlying.put("a", 1)
+    underlying.put("b", 2)
+    val map = ju.Collections.unmodifiableMap[String, Integer](underlying)
+
+    val it = map.entrySet().iterator()
+    val entry = it.next()
+    assertThrows(classOf[UnsupportedOperationException], entry.setValue(three))
+    assertThrows(classOf[UnsupportedOperationException], it.remove())
+
+    val array = map.entrySet().toArray()
+    assertEquals(2, array.length)
+    array.foreach { e =>
+      val entry = e.asInstanceOf[ju.Map.Entry[String, Integer]]
+      assertEquals(underlying.get(entry.getKey()), entry.getValue())
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        entry.setValue(three)
+      )
+    }
+    val typed =
+      map.entrySet().toArray(new Array[ju.Map.Entry[String, Integer]](0))
+    assertEquals(2, typed.length)
+    typed.foreach { entry =>
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        entry.setValue(three)
+      )
+    }
+    map.entrySet().forEach { entry =>
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        entry.setValue(three)
+      )
+    }
+
+    assertTrue(map.entrySet().contains(entry))
+    assertEquals(underlying.entrySet(), map.entrySet())
+    assertEquals(Integer.valueOf(1), underlying.get("a"))
+    assertEquals(Integer.valueOf(2), underlying.get("b"))
+
+    // The view still follows the underlying map.
+    underlying.put("c", 3)
+    assertEquals(3, map.entrySet().size())
+  }
 }

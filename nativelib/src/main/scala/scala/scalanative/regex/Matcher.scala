@@ -467,13 +467,24 @@ final class Matcher private (private var _pattern: Pattern) {
       replacement: String
   ): Matcher = {
     checkHasMatch()
+    // The replacement is expanded first: a malformed one leaves sb and the
+    // append position as they were.
+    val expansion = expandReplacement(replacement)
     val s = abspos(_lastMatchStart)
-    val e = abspos(_lastMatchEnd)
-
     if (_appendPos < s) {
       sb.append(_inputSequence, _appendPos, s)
     }
-    _appendPos = e
+    sb.append(expansion)
+    _appendPos = abspos(_lastMatchEnd)
+    this
+  }
+
+  // The replacement with its group references and escapes resolved.
+  private def expandReplacement(replacement: String): CharSequence = {
+    if (replacement.indexOf('$') < 0 && replacement.indexOf('\\') < 0) {
+      return replacement
+    }
+    val sb = new jl.StringBuilder()
     var last = 0
     var i = 0
     val m = replacement.length()
@@ -563,7 +574,7 @@ final class Matcher private (private var _pattern: Pattern) {
     if (last < m) {
       sb.append(replacement, last, m)
     }
-    this
+    sb
   }
 
   // SN: for binary compatibility

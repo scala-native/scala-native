@@ -1583,7 +1583,38 @@ object Collections {
       unmodifiableCollection(super.values())
 
     override def entrySet(): Set[Map.Entry[K, V]] =
-      unmodifiableSet(super.entrySet())
+      new UnmodifiableEntrySet(super.entrySet())
+  }
+
+  // Hands out copies of the entries, so that setValue cannot write through.
+  private class UnmodifiableEntrySet[K, V](entries: Set[Map.Entry[K, V]])
+      extends UnmodifiableSet[Map.Entry[K, V], Set[Map.Entry[K, V]]](entries) {
+
+    override def iterator(): Iterator[Map.Entry[K, V]] = {
+      val it = entries.iterator()
+      new Iterator[Map.Entry[K, V]] {
+        def hasNext(): Boolean = it.hasNext()
+        def next(): Map.Entry[K, V] =
+          new AbstractMap.SimpleImmutableEntry[K, V](it.next())
+      }
+    }
+
+    override def toArray(): Array[AnyRef] = copyEntries(entries.toArray())
+
+    override def toArray[T <: AnyRef](a: Array[T]): Array[T] =
+      copyEntries(entries.toArray[T](a))
+
+    private def copyEntries[T <: AnyRef](array: Array[T]): Array[T] = {
+      val n = entries.size()
+      var i = 0
+      while (i < n) {
+        val entry = array(i).asInstanceOf[Map.Entry[K, V]]
+        array(i) =
+          new AbstractMap.SimpleImmutableEntry[K, V](entry).asInstanceOf[T]
+        i += 1
+      }
+      array
+    }
   }
 
   private class ImmutableMap[K, V](inner: Map[K, V])

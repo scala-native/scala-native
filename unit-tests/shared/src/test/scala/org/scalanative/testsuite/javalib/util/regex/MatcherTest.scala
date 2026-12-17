@@ -1189,6 +1189,22 @@ class MatcherTest {
       assertEquals("zzz", matcher(regex, "zzz").replaceAll(replacement))
     }
 
+    // A rejected replacement leaves the buffer and the append position alone.
+    for (replacement <- illegal ++ Array("${nosuch}", "${x")) {
+      val m = matcher("(?<x>\\d)", "a1b2")
+      assertTrue(m.find())
+      val sb = new StringBuffer("P:")
+      assertThrows(
+        s"appendReplacement '$replacement'",
+        classOf[IllegalArgumentException],
+        m.appendReplacement(sb, replacement)
+      )
+      assertEquals(s"'$replacement'", "P:", sb.toString)
+      m.appendReplacement(sb, "<$1>")
+      m.appendTail(sb)
+      assertEquals(s"'$replacement'", "P:a<1>b2", sb.toString)
+    }
+
     // Escapes give the escaped character.
     assertEquals("$", matcher(regex, "b").replaceAll("\\$"))
     assertEquals("\\", matcher(regex, "b").replaceAll("\\\\"))
