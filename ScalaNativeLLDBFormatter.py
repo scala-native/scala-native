@@ -2738,10 +2738,14 @@ def monitor_frames(rt, thread):
         if owner == 'scala.scalanative.runtime.monitor.ObjectMonitor' and monitor is None:
             monitor = frame_this(rt, frame)
         elif owner.startswith('scala.scalanative.runtime.monitor.BasicMonitor') and obj is None:
-            # The monitor of an object is the address of its lock word
+            # The monitor of an object is the address of its lock word. Other
+            # arguments can be objects too
             arguments = frame.GetVariables(True, False, False, True)
             for i in range(arguments.GetSize()):
-                value = arguments.GetValueAtIndex(i).GetValueAsUnsigned(0)
+                argument = arguments.GetValueAtIndex(i)
+                if not (argument.GetName() or '').startswith('$this'):
+                    continue
+                value = argument.GetValueAsUnsigned(0)
                 if value and value % rt.ptr_size == 0:
                     candidate = rt.object(value - rt.lock_word_offset)
                     if candidate is not None:
