@@ -25,12 +25,9 @@ object ThreadAllocatedBytesTest {
   def alignment: Int = if (LinktimeInfo.gc.isNone) 8 else 2 * ptrSize
   def aligned(size: Long): Long = (size + alignment - 1) & ~(alignment - 1L)
 
-  // Header: class, lock word if multithreaded and the header is not compact;
-  // arrays add length and stride
-  private def objectHeader =
-    if (isMultithreadingEnabled && !LinktimeInfo.isCompactObjectHeadersEnabled)
-      2 * ptrSize
-    else ptrSize
+  // An object without fields is only a header; arrays add length and stride
+  private final class NoFields
+  private def objectHeader = castRawSizeToInt(sizeOf[NoFields])
   def arraySize(length: Int, stride: Int): Long =
     aligned(objectHeader + 8 + length.toLong * stride)
   def longPairSize: Long = arraySize(2, 8)

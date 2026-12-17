@@ -534,31 +534,22 @@ private[scalanative] object Lower {
     ): nir.Val =
       if (!meta.usesCompactClassRefs) buf.let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
       else {
-        val offset = genLoadClassRef(buf, obj)
+        val reference = genLoadClassRef(buf, obj)
+        val offset = buf.let(nir.Op.Conv(nir.Conv.Sext, nir.Type.Long, reference), unwind)
         buf.let(nir.Op.Elem(nir.Type.Byte, ClassReference.Base, Seq(offset)), unwind)
       }
 
-    /** Loads the class reference of a non-null object, see ClassReference. From a compact header only its own half: other threads can write the lock word in
-     *  the other half.
+    /** Loads the class reference of a non-null object, an Int, see ClassReference. Does not read the other half of the header word: other threads can write the
+     *  lock word there.
      */
     private def genLoadClassRef(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
-    ): nir.Val =
-      if (meta.usesCompactHeaders) {
-        val half = buf.let(
-          nir.Op.Elem(nir.Type.Byte, obj, Seq(nir.Val.Long(ClassReference.CompactHeaderOffset.toLong))),
-          unwind
-        )
-        val reference = buf.let(nir.Op.Load(nir.Type.Int, half), unwind)
-        buf.let(nir.Op.Conv(nir.Conv.Sext, nir.Type.Long, reference), unwind)
-      } else {
-        val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
-        buf.let(
-          nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
-          unwind
-        )
-      }
+    ): nir.Val = {
+      val offset = nir.Val.Long(ClassReference.ReferenceOffset)
+      val reference = buf.let(nir.Op.Elem(nir.Type.Byte, obj, Seq(offset)), unwind)
+      buf.let(nir.Op.Load(nir.Type.Int, reference), unwind)
+    }
 
     /** Tests if the class of a non-null object is the class with the RTTI `clsRtti`. */
     def genIsExactClass(buf: nir.InstructionBuilder, obj: nir.Val, clsRtti: nir.Val.Global)(implicit
@@ -570,7 +561,7 @@ private[scalanative] object Lower {
         case Some(known) =>
           val reference = genLoadClassRef(buf, obj)
           buf.let(
-            nir.Op.Comp(nir.Comp.Ieq, nir.Type.Long, reference, nir.Val.Long(known)),
+            nir.Op.Comp(nir.Comp.Ieq, nir.Type.Int, reference, nir.Val.Int(known.toInt)),
             unwind
           )
         // The reference of other classes is not a constant. It is cheaper to

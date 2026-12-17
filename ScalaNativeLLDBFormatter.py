@@ -713,9 +713,10 @@ class Runtime(object):
             return False
         header = self.find_type(OBJECT_HEADER)
         self.header_size = header.GetByteSize() if header else self.ptr_size
-        # The last word of the header. The only word of a compact header holds
-        # the lock word below the class reference
-        self.lock_word_offset = self.header_size - self.ptr_size
+        self.header_layout = layout = Layout()
+        layout.lock_word = None
+        if header is not None:
+            self._offsets(header, layout, {'lockWord': 'lock_word'})
 
         self.class_layout = layout = Layout()
         layout.name = layout.lineage = layout.superclass_count = layout.size = None
@@ -2660,10 +2661,10 @@ def lock_state(rt, obj):
     thread whose lock stack has the object, an inflated monitor is found in
     the monitor table.
     '''
-    if legacy_lock_layout(rt):
+    offset = rt.header_layout.lock_word
+    if offset is None or legacy_lock_layout(rt):
         return None, None
-    # Without multithreading these bits are zero
-    tag = (rt.read_ptr(obj.addr + rt.lock_word_offset) or 0) & LOCK_TAG_MASK
+    tag = (rt.read_int(obj.addr + offset, 4) or 0) & LOCK_TAG_MASK
     if tag == LOCK_TAG_INFLATED:
         return None, inflated_monitor(rt, obj)
     if tag == LOCK_TAG_LIGHTWEIGHT:
@@ -2738,19 +2739,11 @@ def monitor_frames(rt, thread):
         if owner == 'scala.scalanative.runtime.monitor.ObjectMonitor' and monitor is None:
             monitor = frame_this(rt, frame)
         elif owner.startswith('scala.scalanative.runtime.monitor.BasicMonitor') and obj is None:
-            # The monitor of an object is the address of its lock word. Other
-            # arguments can be objects too
-            arguments = frame.GetVariables(True, False, False, True)
-            for i in range(arguments.GetSize()):
-                argument = arguments.GetValueAtIndex(i)
-                if not (argument.GetName() or '').startswith('$this'):
-                    continue
-                value = argument.GetValueAsUnsigned(0)
-                if value and value % rt.ptr_size == 0:
-                    candidate = rt.object(value - rt.lock_word_offset)
-                    if candidate is not None:
-                        obj = candidate
-                        break
+            # The object is the argument `obj`, `obj$1` in a closure
+            for argument in frame.GetVariables(True, False, False, True):
+                if (argument.GetName() or '').split('$')[0] == 'obj':
+                    obj = rt.object(object_address(argument))
+                    break
         elif not _is_runtime_owner(owner) and (obj is not None or monitor is not None):
             break
     return False, obj, monitor

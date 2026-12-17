@@ -8,7 +8,6 @@ import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.runtime.MemoryLayout
 
 // The lock word holds a 2-bit tag and the contended bit, nothing else: the
 // owner of a lightweight lock is recorded in its LockStack, a monitor is
@@ -240,7 +239,7 @@ class LightweightLockTest {
     assertEquals(threads * rounds, counters.sum)
     locks.foreach { lock =>
       assertOnlyState(lock)
-      assertFalse("still locked", lockWord(lock).isLightweight)
+      assertFalse("still locked", LockWord.of(lock).isLightweight)
     }
     assertLockableByAnotherThread(locks.toSeq)
   }
@@ -471,10 +470,8 @@ object LightweightLockTest {
     locks.foreach(exitUntilDeflated(_))
   }
 
-  private def lockWord(obj: AnyRef): LockWord = LockWord.of(obj)
-
   private[monitor] def assertOnlyState(obj: AnyRef): Unit = {
-    val word = lockWord(obj)
+    val word = LockWord.of(obj)
     assertTrue(
       s"lock word 0x${word.value.toHexString} has bits outside of the lock state",
       word.hasOnlyStateBits
@@ -484,7 +481,7 @@ object LightweightLockTest {
   // Tag of the lock word, also checks that no other bit is used
   private def state(obj: AnyRef): Int = {
     assertOnlyState(obj)
-    lockWord(obj).value & LockWord.Tag.Mask
+    LockWord.of(obj).value & LockWord.Tag.Mask
   }
 
   private def assertLockableByAnotherThread(locks: Seq[AnyRef]): Unit =

@@ -267,8 +267,7 @@ object Build {
       config,
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
       Discover.compactUnwindOptOut,
-      scalanative.codegen.ClassReference.isEnabled,
-      scalanative.codegen.ClassReference.isCompactHeaderEnabled,
+      scalanative.codegen.ClassReference.switches,
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()
@@ -337,7 +336,7 @@ object Build {
     config.compilerConfig,
     GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
     Discover.compactUnwindOptOut,
-    scalanative.codegen.ClassReference.isEnabled
+    scalanative.codegen.ClassReference.switches
   ).##.toString()
 
   private[scalanative] def userConfigHasChanged(config: Config): Boolean =

@@ -19,6 +19,11 @@ private[scalanative] object ClassReference {
   /** First bit of the class reference in the header word */
   final val Shift = 32
 
+  /** Offset in bytes of the class reference, an Int, in the header word. The
+   *  word is little-endian, see objectHeader.h
+   */
+  final val ReferenceOffset = Shift / 8L
+
   final val CDefine = "SCALANATIVE_COMPACT_CLASS_REF_SHIFT"
 
   /** The symbol that class references are relative to, see `ClassBase` */
@@ -36,11 +41,6 @@ private[scalanative] object ClassReference {
 
   final val CompactHeaderCDefine = "SCALANATIVE_COMPACT_OBJECT_HEADER"
 
-  /** Offset in bytes of the class reference in a compact header, which is
-   *  little-endian, see objectHeader.h
-   */
-  final val CompactHeaderOffset = Shift / 8
-
   /** The header is a single word, its lower half is the lock word. It stays
    *  zero in programs without multithreading.
    */
@@ -52,6 +52,9 @@ private[scalanative] object ClassReference {
    */
   def isCompactHeaderEnabled: Boolean =
     internalSwitch("scalanative.internal.compactObjectHeaders")
+
+  /** The switches that change the layout, for the checksums of a build */
+  def switches: Seq[Boolean] = Seq(isEnabled, isCompactHeaderEnabled)
 
   private def internalSwitch(property: String): Boolean = sys.props
     .get(property)

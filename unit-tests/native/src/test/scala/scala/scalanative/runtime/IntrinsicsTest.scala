@@ -180,10 +180,7 @@ class IntrinsicsTest {
     implicit def rawSizeToInt(size: RawSize): Int = castRawSizeToInt(size)
 
     val SizeOfPtr = if (is32BitPlatform) 4 else 8
-    val ClassHeaderSize =
-      if (isMultithreadingEnabled && !isCompactObjectHeadersEnabled)
-        2 * SizeOfPtr
-      else SizeOfPtr
+    val ClassHeaderSize = MemoryLayout.Object.FieldsOffset
     val AlignOfLong = TestPlatform.alignmentOf64BitPrimitives
 
     assertEquals(4, sizeOf[Int]: Int)

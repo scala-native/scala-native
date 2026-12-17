@@ -46,13 +46,14 @@ package object monitor {
     @alwaysinline def load(ref: RawPtr): LockWord =
       atomic_load_int(ref, memory_order_acquire)
 
-    /** Atomic read of the lock word of `obj`. */
-    @alwaysinline def of(obj: Object): LockWord = load(
-      elemRawPtr(
-        castObjectToRawPtr(obj),
-        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-      )
+    /** Address of the lock word of `obj`. */
+    @alwaysinline def ref(obj: Object): RawPtr = elemRawPtr(
+      castObjectToRawPtr(obj),
+      castIntToRawSize(MemoryLayout.Object.LockWordOffset)
     )
+
+    /** Atomic read of the lock word of `obj`. */
+    @alwaysinline def of(obj: Object): LockWord = load(ref(obj))
   }
 
   @inline private[runtime] implicit class LockWord(val value: Int)

@@ -475,29 +475,45 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         size = sizeInBits(size),
         flags = ir.DIFlags.Artificial
       ) { headerRef =>
-        MemoryLayout(layout.tys).tys.zipWithIndex.map {
-          case (MemoryLayout.PositionedType(ty, offset), idx) =>
-            val name = idx match {
-              case RttiIdx     => "class"
-              case LockWordIdx => "lockWord"
-            }
-            derivedType {
-              val baseType = idx match {
-                case RttiIdx if meta.usesCompactClassRefs =>
-                  toMetadataType(nir.Type.Long)
-                case RttiIdx     => toMetadataType(nir.Rt.Class)
-                case LockWordIdx => basicType(nir.Type.Size)
-              }
-              derived(
-                ir.DW.TAG_member,
-                name = name,
-                baseType = baseType,
-                size = sizeInBits(MemoryLayout.sizeOf(ty)),
-                offset = sizeInBits(offset),
-                scope = headerRef
-              )
-            }
+        def intMember(name: String, offset: Long) = derivedType {
+          derived(
+            ir.DW.TAG_member,
+            name = name,
+            baseType = toMetadataType(nir.Type.Int),
+            size = sizeInBits(MemoryLayout.sizeOf(nir.Type.Int)),
+            offset = sizeInBits(offset),
+            scope = headerRef
+          )
         }
+        if (meta.usesCompactHeaders)
+          Seq(
+            intMember("lockWord", 0L),
+            intMember("class", ClassReference.ReferenceOffset)
+          )
+        else
+          MemoryLayout(layout.tys).tys.zipWithIndex.map {
+            case (MemoryLayout.PositionedType(ty, offset), idx) =>
+              val name = idx match {
+                case RttiIdx     => "class"
+                case LockWordIdx => "lockWord"
+              }
+              derivedType {
+                val baseType = idx match {
+                  case RttiIdx if meta.usesCompactClassRefs =>
+                    toMetadataType(nir.Type.Long)
+                  case RttiIdx     => toMetadataType(nir.Rt.Class)
+                  case LockWordIdx => basicType(nir.Type.Size)
+                }
+                derived(
+                  ir.DW.TAG_member,
+                  name = name,
+                  baseType = baseType,
+                  size = sizeInBits(MemoryLayout.sizeOf(ty)),
+                  offset = sizeInBits(offset),
+                  scope = headerRef
+                )
+              }
+          }
       }
     }
 

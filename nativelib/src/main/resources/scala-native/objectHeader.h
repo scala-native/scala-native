@@ -51,12 +51,14 @@
  * runtime.monitor.LockWord. It never refers to the heap. */
 #define LOCK_WORD_STATE_MASK ((uint32_t)0x7)
 
-/* Only multithreaded programs use lock words. A compact header is a single
- * word, its lower half is the lock word. The build defines
- * SCALANATIVE_COMPACT_OBJECT_HEADER, see codegen.ClassReference. */
-#if defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                             \
-    !defined(SCALANATIVE_COMPACT_OBJECT_HEADER)
+/* A compact header is a single word, its lower half is the lock word. The build
+ * defines SCALANATIVE_COMPACT_OBJECT_HEADER, see codegen.ClassReference. Other
+ * headers have a lock word of their own, in multithreaded programs only. */
+#if defined(SCALANATIVE_COMPACT_OBJECT_HEADER)
 #define USES_LOCKWORD 1
+#elif defined(SCALANATIVE_MULTITHREADING_ENABLED)
+#define USES_LOCKWORD 1
+#define USES_SEPARATE_LOCKWORD 1
 #endif
 
 typedef struct StringObject StringObject;
@@ -79,18 +81,9 @@ struct Rtti;
 #define USES_COMPACT_CLASS_REF 1
 _Static_assert(sizeof(void *) == 8,
                "compact class references need a 64-bit target");
-#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
-_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
-               "the lock word is at the address of a compact header");
-_Static_assert(SCALANATIVE_COMPACT_CLASS_REF_SHIFT == 32,
-               "the class reference is the upper half of a compact header");
-#define OBJECT_HEADER_LOCK_MASK ((uint64_t)LOCK_WORD_STATE_MASK)
-#else
-#define OBJECT_HEADER_LOCK_MASK ((uint64_t)0)
-#endif
-#define OBJECT_HEADER_RESERVED_MASK                                            \
-    (((((uint64_t)1) << SCALANATIVE_COMPACT_CLASS_REF_SHIFT) - 1) &            \
-     ~OBJECT_HEADER_LOCK_MASK)
+_Static_assert(SCALANATIVE_COMPACT_CLASS_REF_SHIFT == 32 &&
+                   __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+               "the class reference is the second half of the header word");
 
 /* Defined by generated code, see codegen.ClassBase. Hidden: do not load its
  * address from the global offset table. */
@@ -102,18 +95,19 @@ extern char __scalanative_class_base[] __attribute__((visibility("hidden")));
 #endif
 
 typedef struct ObjectHeader {
-#if defined(SCALANATIVE_COMPACT_OBJECT_HEADER)
+#ifdef USES_COMPACT_CLASS_REF
     // Separate fields: the class is read while other threads lock the object
-    _Alignas(uint64_t) uint32_t lockWord; // lock state and reserved bits
+#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
+    _Alignas(uint64_t) uint32_t lockWord;
+#else
+    _Alignas(uint64_t) uint32_t reserved; // zero
+#endif
     int32_t classRef;
-#elif defined(USES_COMPACT_CLASS_REF)
-    uint64_t classRef; // class reference, the bits below it are zero
 #else
     struct Rtti *rtti; // class of the object
 #endif
-#ifdef USES_LOCKWORD
-    // Lock state only, see LOCK_WORD_STATE_MASK. An Int at the start of a word
-    _Alignas(word_t) uint32_t lockWord;
+#ifdef USES_SEPARATE_LOCKWORD
+    _Alignas(word_t) uint32_t lockWord; // an Int at the start of a word
 #endif
 } ObjectHeader;
 
@@ -195,15 +189,16 @@ typedef struct {
 static inline void ObjectHeader_CheckReserved(const ObjectHeader *header) {
 #if defined(GC_ASSERTIONS) || !defined(NDEBUG)
 #ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
-    uint64_t bits = __atomic_load_n(&header->lockWord, __ATOMIC_RELAXED);
+    uint32_t bits = __atomic_load_n(&header->lockWord, __ATOMIC_RELAXED) &
+                    ~LOCK_WORD_STATE_MASK;
 #else
-    uint64_t bits = header->classRef;
+    uint32_t bits = header->reserved;
 #endif
-    if ((bits & OBJECT_HEADER_RESERVED_MASK) != 0) {
+    if (bits != 0) {
         fprintf(stderr,
                 "Fatal error: reserved bits of an object header are set: "
-                "0x%016llx\n",
-                (unsigned long long)bits);
+                "0x%08x\n",
+                bits);
         abort();
     }
 #else
@@ -216,13 +211,7 @@ static inline void ObjectHeader_CheckReserved(const ObjectHeader *header) {
 static inline Rtti *Object_Rtti(const Object *object) {
 #ifdef USES_COMPACT_CLASS_REF
     ObjectHeader_CheckReserved(&object->header);
-#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
-    int64_t offset = object->header.classRef;
-#else
-    int64_t offset =
-        (int64_t)object->header.classRef >> SCALANATIVE_COMPACT_CLASS_REF_SHIFT;
-#endif
-    return (Rtti *)(__scalanative_class_base + offset);
+    return (Rtti *)(__scalanative_class_base + object->header.classRef);
 #else
     return object->header.rtti;
 #endif
@@ -235,11 +224,10 @@ static inline void Object_SetRtti(Object *object, Rtti *rtti) {
     assert(offset == (ptrdiff_t)(int32_t)offset);
 #ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
     object->header.lockWord = 0;
-    object->header.classRef = (int32_t)offset;
 #else
-    object->header.classRef = ((uint64_t)offset)
-                              << SCALANATIVE_COMPACT_CLASS_REF_SHIFT;
+    object->header.reserved = 0;
 #endif
+    object->header.classRef = (int32_t)offset;
 #else
     object->header.rtti = rtti;
 #endif
@@ -295,8 +283,7 @@ static inline Field_t *Reference_ReferentField(const Object *object) {
 }
 
 /* Debug check, with -DGC_ASSERTIONS: the lock words of `object` and of its
- * class hold only lock state; of compact headers, the reserved bits are zero.
- * Run for every object a collection marks. */
+ * class hold only lock state. Run for every object a collection marks. */
 static inline void Object_AssertLockWords(const Object *object) {
 #if defined(USES_LOCKWORD) && defined(GC_ASSERTIONS)
     uint32_t objectLock = Object_LockWord(object);
@@ -308,9 +295,6 @@ static inline void Object_AssertLockWords(const Object *object) {
                 (void *)object, objectLock, classLock);
         abort();
     }
-#elif defined(SCALANATIVE_COMPACT_OBJECT_HEADER) && defined(GC_ASSERTIONS)
-    // The header of the object was checked when its class was decoded
-    ObjectHeader_CheckReserved(&Object_Rtti(object)->rt.header);
 #else
     (void)object;
 #endif

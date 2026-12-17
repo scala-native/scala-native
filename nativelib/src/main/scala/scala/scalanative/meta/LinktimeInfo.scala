@@ -126,7 +126,7 @@ object LinktimeInfo {
   @resolvedAtLinktime(
     "scala.scalanative.meta.linktimeinfo.isCompactObjectHeadersEnabled"
   )
-  def isCompactObjectHeadersEnabled: Boolean = resolved
+  private[scalanative] def isCompactObjectHeadersEnabled: Boolean = resolved
 
   // Referenced in nscplugin and codegen
   @resolvedAtLinktime(
