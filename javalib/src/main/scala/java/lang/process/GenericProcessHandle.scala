@@ -110,7 +110,7 @@ private[process] abstract class GenericProcessHandle(
   override final def destroy(): Boolean = destroy(force = false)
   override final def destroyForcibly(): Boolean = destroy(force = true)
   @inline private def destroy(force: Boolean) =
-    hasExited || destroyImpl(force = force)
+    !hasExited && destroyImpl(force = force)
 
   private def waitForWith(check: => Boolean) =
     hasExited || exitedWhileInterrupted() || check && hasExited

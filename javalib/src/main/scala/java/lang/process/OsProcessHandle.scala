@@ -169,10 +169,12 @@ private[lang] object OsProcessHandle {
     private var running = false
 
     def watch(handle: OsProcessHandle): Unit =
-      if (handle.isAlive() && LinktimeInfo.isMultithreadingEnabled) {
-        watched.put(handle.exitFuture, handle)
-        startPolling()
-      }
+      if (LinktimeInfo.isMultithreadingEnabled) {
+        if (handle.isAlive()) {
+          watched.put(handle.exitFuture, handle)
+          startPolling()
+        }
+      } else handle.isAlive()
 
     private def startPolling(): Unit = synchronized {
       if (!running) {

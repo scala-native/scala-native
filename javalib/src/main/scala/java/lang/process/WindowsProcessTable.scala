@@ -102,7 +102,9 @@ private[process] object WindowsProcessTable extends ProcessTable {
   }
 
   override def info(pid: Long): ProcessInfoImpl =
-    withProcess(pid, PROCESS_QUERY_LIMITED_INFORMATION)(_ => null) { handle =>
+    withProcess[ProcessInfoImpl](pid, PROCESS_QUERY_LIMITED_INFORMATION)(_ =>
+      null
+    ) { handle =>
       if (!isRunning(handle)) null
       else {
         val (start, cpu) = times(handle)
@@ -134,7 +136,7 @@ private[process] object WindowsProcessTable extends ProcessTable {
     query(512)
   }
 
-  // DOMAIN\user of the process token
+  // Account of the process token, as domain and user name
   private def userName(handle: Handle): String = {
     val token = stackalloc[Handle]()
     if (!OpenProcessToken(handle, winnt.AccessToken.TOKEN_QUERY, token)) null
