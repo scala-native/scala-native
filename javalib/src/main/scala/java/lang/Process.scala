@@ -90,7 +90,8 @@ abstract class Process {
       val result = new CompletableFuture[Process]()
       NativeExecutionContext.queue.execute(new Runnable {
         def run(): Unit =
-          if (hasExited()) result.complete(Process.this)
+          if (result.isDone()) ()
+          else if (hasExited()) result.complete(Process.this)
           else NativeExecutionContext.queue.execute(this)
       })
       result

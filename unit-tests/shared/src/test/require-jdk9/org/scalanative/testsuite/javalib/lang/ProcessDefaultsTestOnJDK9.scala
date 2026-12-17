@@ -40,4 +40,12 @@ class ProcessDefaultsTestOnJDK9 {
     p.destroy()
     assertSame(p, f.get(5, TimeUnit.SECONDS))
   }
+
+  @Test def onExitCancelWhileRunning(): Unit = {
+    val p = new MinimalProcess()
+    val f = p.onExit()
+    assertTrue(f.cancel(false))
+    assertTrue(f.isCancelled())
+    assertTrue(p.isAlive())
+  }
 }
