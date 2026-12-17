@@ -2,7 +2,9 @@ package java.io
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
-import java.nio.file.{FileSystems, Path, WindowsException}
+import java.nio.file.{
+  FileStore, FileSystems, Files, InvalidPathException, Path, WindowsException
+}
 import java.util.ScalaOps._
 import java.util.WindowsHelperMethods._
 import java.{lang => jl}
@@ -557,6 +559,18 @@ class File(_path: String) extends Serializable with Comparable[File] {
       }
     }
   }
+
+  def getTotalSpace(): Long = storeSpace(_.getTotalSpace())
+
+  def getFreeSpace(): Long = storeSpace(_.getUnallocatedSpace())
+
+  def getUsableSpace(): Long = storeSpace(_.getUsableSpace())
+
+  private def storeSpace(space: FileStore => Long): Long =
+    if (path.isEmpty) 0L
+    else
+      try space(Files.getFileStore(toPath()))
+      catch { case _: IOException | _: InvalidPathException => 0L }
 
   def list(): Array[String] =
     list(FilenameFilter.allPassFilter)

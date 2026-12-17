@@ -37,7 +37,9 @@ import scalanative.windows.winnt.AccessRights._
 object Files {
   private final val emptyPath = Paths.get("", Array.empty)
 
-  // def getFileStore(path: Path): FileStore
+  def getFileStore(path: Path): FileStore =
+    path.getFileSystem().provider().getFileStore(path)
+
   // def probeContentType(path: Path): String
 
   def copy(in: InputStream, target: Path, options: Array[CopyOption]): Long = {
