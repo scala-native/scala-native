@@ -15,7 +15,6 @@ import scala.annotation.{switch, tailrec}
 
 import scalanative.annotation.alwaysinline
 import scalanative.libc.string.memcmp
-import scalanative.meta.LinktimeInfo
 import scalanative.runtime.{
   Array => RuntimeArray, Intrinsics, RawPtr, fromRawPtr
 }
@@ -305,12 +304,20 @@ final class _String()
         }
       }
     } else {
-      while (i < len) {
-        val c1 = at(offset + i)
-        val c2 = string.at(string.offset + i)
-        if (c1 != c2) return c1 - c2
-        i += 1
-      }
+      i =
+        if (coder == LATIN1)
+          _String.latin1MismatchUtf16(
+            latin1Raw(offset),
+            string.utf16Raw(string.offset),
+            len
+          )
+        else
+          _String.latin1MismatchUtf16(
+            string.latin1Raw(string.offset),
+            utf16Raw(offset),
+            len
+          )
+      if (i < len) return at(offset + i) - string.at(string.offset + i)
     }
     count - string.count
   }
@@ -319,14 +326,13 @@ final class _String()
    * from absolute index `o2` of `that`. Indices are not checked.
    */
   private def regionEquals(o1: Int, that: _String, o2: Int, len: Int) =
-    if (coder == that.coder && len >= 16) {
-      val bytes = (len << coder).toUInt
-      memcmp(fromRawPtr(raw(o1)), fromRawPtr(that.raw(o2)), bytes) == 0
-    } else {
-      var i = 0
-      while (i < len && at(o1 + i) == that.at(o2 + i)) i += 1
-      i == len
-    }
+    if (coder == that.coder) {
+      val bytes = len.toLong << coder
+      memcmp(fromRawPtr(raw(o1)), fromRawPtr(that.raw(o2)), bytes.toCSize) == 0
+    } else if (coder == LATIN1)
+      _String.latin1MismatchUtf16(latin1Raw(o1), that.utf16Raw(o2), len) == len
+    else
+      _String.latin1MismatchUtf16(that.latin1Raw(o2), utf16Raw(o1), len) == len
 
   def compareToIgnoreCase(str: _String): Int = {
     val cmp = compareRegionIgnoreCase(
@@ -2072,6 +2078,16 @@ object _String {
     s
   }
 
+  // Index of the first of `len` Latin1 bytes at `l` that differs from the
+  // char at `u`, or `len`
+  private[lang] def latin1MismatchUtf16(l: RawPtr, u: RawPtr, len: Int): Int = {
+    var i = 0
+    while (i < len &&
+        (Intrinsics.loadByte(Intrinsics.elemRawPtr(l, i)) & 0xff) ==
+          Intrinsics.loadChar(charPtr(u, i))) i += 1
+    i
+  }
+
   // Address of the `i`-th char from `raw`, without Int overflow
   @alwaysinline private[lang] def charPtr(raw: RawPtr, i: Int): RawPtr =
     Intrinsics.elemRawPtr(raw, Intrinsics.castLongToRawSize(i.toLong << 1))
@@ -2084,10 +2100,10 @@ object _String {
   @inline private[lang] def bytesBeforeAlign8(raw: RawPtr, len: Int): Int =
     ((8 - Intrinsics.castRawPtrToLong(raw)) & 7L).toInt.min(len)
 
-  /* Widens `len` Latin1 bytes at `src` into `dst` from `dstIndex`.
-   * Long stores must be 8-byte aligned on 32-bit ARM, so the head is
-   * widened one char at a time.
-   */
+  // Below this length the C bulk loops cost more than they save
+  private final val BulkThreshold = 32
+
+  // Widens `len` Latin1 bytes at `src` into `dst` from `dstIndex`
   private[lang] def inflate(
       src: RawPtr,
       dst: Array[Char],
@@ -2096,80 +2112,31 @@ object _String {
   ): Unit = {
     import Intrinsics._
     val dstRaw = RuntimeArray.unsafeElemRawPtr(dst, dstIndex, 1)
-    var i = 0
-    val unaligned = charsBeforeAlign8(dstRaw, len)
-    while (i < unaligned) {
-      storeChar(
-        _String.charPtr(dstRaw, i),
-        (loadByte(elemRawPtr(src, i)) & 0xff).toChar
-      )
-      i += 1
-    }
-    // Lane order of the Long store assumes little-endian. Big-endian targets
-    // are unlikely; they skip this loop and widen every char in the tail loop.
-    if (LinktimeInfo.isLittleEndian) {
-      while (i <= len - 4) {
-        val b0 = loadByte(elemRawPtr(src, i)) & 0xffL
-        val b1 = loadByte(elemRawPtr(src, i + 1)) & 0xffL
-        val b2 = loadByte(elemRawPtr(src, i + 2)) & 0xffL
-        val b3 = loadByte(elemRawPtr(src, i + 3)) & 0xffL
-        storeLong(
-          _String.charPtr(dstRaw, i),
-          b0 | (b1 << 16) | (b2 << 32) | (b3 << 48)
+    if (len >= BulkThreshold)
+      StringCoding.inflate(fromRawPtr(src), fromRawPtr(dstRaw), len.toCSize)
+    else {
+      var i = 0
+      while (i < len) {
+        storeChar(
+          charPtr(dstRaw, i),
+          (loadByte(elemRawPtr(src, i)) & 0xff).toChar
         )
-        i += 4
+        i += 1
       }
-    }
-    while (i < len) {
-      storeChar(
-        _String.charPtr(dstRaw, i),
-        (loadByte(elemRawPtr(src, i)) & 0xff).toChar
-      )
-      i += 1
     }
   }
 
   // Stores the low byte of `len` chars at `src` to `dst`
-  @alwaysinline private[lang] def narrow(
-      src: RawPtr,
-      dst: RawPtr,
-      len: Int
-  ): Unit = {
+  private[lang] def narrow(src: RawPtr, dst: RawPtr, len: Int): Unit = {
     import Intrinsics._
-    var i = 0
-    // Long loads must be 8-byte aligned on 32-bit ARM
-    val unaligned = charsBeforeAlign8(src, len)
-    while (i < unaligned) {
-      val ch = loadChar(_String.charPtr(src, i))
-      storeByte(elemRawPtr(dst, i), ch.toByte)
-      i += 1
-    }
-    // Lane order of the packed Int assumes little-endian. Big-endian targets
-    // are unlikely; they skip this loop and narrow every char in the tail loop.
-    if (LinktimeInfo.isLittleEndian) {
-      // 4 chars (8 bytes) at a time: pack their low bytes into one Int,
-      // stored whole only if `dst + i` is 4-byte aligned
-      val dstAligned = ((castRawPtrToLong(dst) + i) & 3L) == 0
-      while (i <= len - 4) {
-        val long = loadLong(_String.charPtr(src, i))
-        val packed = ((long & 0xffL) |
-          ((long >> 8) & 0xff00L) |
-          ((long >> 16) & 0xff0000L) |
-          ((long >> 24) & 0xff000000L)).toInt
-        if (dstAligned) storeInt(elemRawPtr(dst, i), packed)
-        else {
-          storeByte(elemRawPtr(dst, i), packed.toByte)
-          storeByte(elemRawPtr(dst, i + 1), (packed >> 8).toByte)
-          storeByte(elemRawPtr(dst, i + 2), (packed >> 16).toByte)
-          storeByte(elemRawPtr(dst, i + 3), (packed >> 24).toByte)
-        }
-        i += 4
+    if (len >= BulkThreshold)
+      StringCoding.narrow(fromRawPtr(src), fromRawPtr(dst), len.toCSize)
+    else {
+      var i = 0
+      while (i < len) {
+        storeByte(elemRawPtr(dst, i), loadChar(charPtr(src, i)).toByte)
+        i += 1
       }
-    }
-    while (i < len) {
-      val ch = loadChar(_String.charPtr(src, i))
-      storeByte(elemRawPtr(dst, i), ch.toByte)
-      i += 1
     }
   }
 
@@ -2192,25 +2159,14 @@ object _String {
   }
 
   // Whether all `len` chars at `src` are <= 0xFF
-  private def isLatin1(src: RawPtr, len: Int): scala.Boolean = {
-    import Intrinsics._
-    var i = 0
-    // Long loads must be 8-byte aligned on 32-bit ARM
-    val unaligned = charsBeforeAlign8(src, len)
-    while (i < unaligned) {
-      if (loadChar(charPtr(src, i)) > 0xff) return false
-      i += 1
+  private def isLatin1(src: RawPtr, len: Int): scala.Boolean =
+    if (len >= BulkThreshold)
+      StringCoding.isLatin1(fromRawPtr(src), len.toCSize)
+    else {
+      var i = 0
+      while (i < len && Intrinsics.loadChar(charPtr(src, i)) <= 0xff) i += 1
+      i == len
     }
-    while (i <= len - 4) {
-      if ((loadLong(charPtr(src, i)) & 0xff00ff00ff00ff00L) != 0) return false
-      i += 4
-    }
-    while (i < len) {
-      if (loadChar(charPtr(src, i)) > 0xff) return false
-      i += 1
-    }
-    true
-  }
 
   // Whether all `len` bytes at `raw` are below 0x80
   private def isAscii(raw: RawPtr, len: Int): scala.Boolean = {
@@ -2311,4 +2267,19 @@ object _String {
     s.asInstanceOf[String]
   @inline private[lang] implicit def string2_string(s: String): _String =
     s.asInstanceOf[_String]
+}
+
+@extern
+@define("__SCALANATIVE_JAVALIB_STRING_CODING")
+private[lang] object StringCoding {
+  @name("scalanative_string_inflate")
+  def inflate(src: Ptr[scala.Byte], dst: Ptr[scala.Byte], len: CSize): Unit =
+    extern
+
+  @name("scalanative_string_narrow")
+  def narrow(src: Ptr[scala.Byte], dst: Ptr[scala.Byte], len: CSize): Unit =
+    extern
+
+  @name("scalanative_string_is_latin1")
+  def isLatin1(src: Ptr[scala.Byte], len: CSize): scala.Boolean = extern
 }
