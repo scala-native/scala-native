@@ -97,14 +97,20 @@ private[monitor] object MonitorTable {
       unlock()
       if (grow || shrink) {
         val resized =
-          new scala.Array[ObjectMonitor](if (grow) size << 1 else size >> 1)
-        lock()
-        if (buckets eq table) {
-          rehashLocked(table, resized)
-          atomic_thread_fence(memory_order_seq_cst)
-          buckets = resized
+          if (grow) new scala.Array[ObjectMonitor](size << 1)
+          else
+            // Optional: the table has room, so a failure is not the caller's
+            try new scala.Array[ObjectMonitor](size >> 1)
+            catch { case _: OutOfMemoryError => null }
+        if (resized != null) {
+          lock()
+          if (buckets eq table) {
+            rehashLocked(table, resized)
+            atomic_thread_fence(memory_order_seq_cst)
+            buckets = resized
+          }
+          unlock()
         }
-        unlock()
       }
     }
   }
