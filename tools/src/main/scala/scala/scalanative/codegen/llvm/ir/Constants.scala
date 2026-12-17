@@ -59,7 +59,7 @@ private[scalanative] object ExprOp {
 }
 
 /** The constants of a module, each stored once. Small integers of the common widths are found without a lookup. */
-private[scalanative] final class ConstTable(types: TypeTable) {
+private[scalanative] final class ConstTable(val types: TypeTable) {
   import ConstTable._
 
   private val consts = mutable.ArrayBuffer.empty[Constant]

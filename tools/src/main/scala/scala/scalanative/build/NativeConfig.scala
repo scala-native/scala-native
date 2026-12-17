@@ -74,6 +74,13 @@ sealed trait NativeConfig {
   /** Shall we use the incremental compilation? */
   def useIncrementalCompilation: Boolean
 
+  /** Shall code generation write textual LLVM IR (`.ll`) instead of bitcode?
+   *
+   *  False by default: every newer LLVM release reads bitcode, not always text.
+   *  Textual IR is for reading the generated code.
+   */
+  def emitTextualIR: Boolean
+
    // format: off
   /** Shall be compiled with multithreading support.
    *
@@ -295,6 +302,9 @@ sealed trait NativeConfig {
   /** Create a new config with given incrementalCompilation value */
   def withIncrementalCompilation(value: Boolean): NativeConfig
 
+  /** Create a new config writing textual LLVM IR instead of bitcode, or not */
+  def withEmitTextualIR(value: Boolean): NativeConfig
+
   /** Create a new config with support for multithreading */
   def withMultithreading(enabled: Boolean): NativeConfig
 
@@ -388,6 +398,7 @@ object NativeConfig {
       linkStubs = false,
       optimize = true,
       useIncrementalCompilation = true,
+      emitTextualIR = false,
       multithreading = None, // detect
       linktimeProperties = Map.empty,
       embedResources = false,
@@ -421,6 +432,7 @@ object NativeConfig {
       linkStubs: Boolean,
       optimize: Boolean,
       useIncrementalCompilation: Boolean,
+      emitTextualIR: Boolean,
       multithreading: Option[Boolean],
       linktimeProperties: LinktimeProperites,
       embedResources: Boolean,
@@ -504,6 +516,9 @@ object NativeConfig {
 
     override def withIncrementalCompilation(value: Boolean): NativeConfig =
       copy(useIncrementalCompilation = value)
+
+    def withEmitTextualIR(value: Boolean): NativeConfig =
+      copy(emitTextualIR = value)
 
     def withMultithreading(enabled: Boolean): NativeConfig =
       copy(multithreading = Some(enabled))
@@ -599,6 +614,7 @@ object NativeConfig {
           | - linkStubs:               $linkStubs
           | - optimize                 $optimize
           | - incrementalCompilation:  $useIncrementalCompilation
+          | - emitTextualIR:           $emitTextualIR
           | - multithreading           ${multithreading.getOrElse("detect")}
           | - linktimeProperties:      ${showMap(linktimeProperties)}
           | - embedResources:          $embedResources

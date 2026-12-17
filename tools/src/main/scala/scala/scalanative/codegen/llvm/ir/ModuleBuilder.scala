@@ -24,6 +24,8 @@ private[scalanative] final class ModuleBuilder(val triple: String = null) extend
   private val globals = mutable.ArrayBuffer.empty[Global]
   private val globalIds = new java.util.HashMap[String, Integer]()
   private val comdats = mutable.ArrayBuffer.empty[Comdat]
+  private val comdatNames = mutable.HashSet.empty[String]
+  private val placedComdats = mutable.BitSet.empty
   private val entities = new IntBuf(1024)
   private val placedGlobals = mutable.BitSet.empty
   private val bodies = mutable.ArrayBuffer.empty[FunctionBody]
@@ -148,6 +150,7 @@ private[scalanative] final class ModuleBuilder(val triple: String = null) extend
 
   def comdat(name: String, kind: ComdatKind = ComdatKind.Any): ComdatId = {
     checkOpen()
+    if (!comdatNames.add(name)) fail(s"comdat $name already exists")
     comdats += Comdat(name, kind)
     ComdatId(comdats.size - 1)
   }
@@ -192,6 +195,7 @@ private[scalanative] final class ModuleBuilder(val triple: String = null) extend
   /** Appends the definition of a comdat to the entities. */
   def placeComdat(id: ComdatId): Unit = {
     require(id.raw >= 0 && id.raw < comdats.size)
+    if (!placedComdats.add(id.raw)) fail(s"comdat ${comdats(id.raw).name} already placed")
     entities += Entity.comdat(id).bits
   }
 

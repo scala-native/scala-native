@@ -24,7 +24,7 @@ private[codegen] object AbstractCodeGen {
 }
 
 /** Generates the LLVM IR of a file: builds it as an [[ir.Module]], then writes
- *  it as text.
+ *  it as text or as bitcode.
  */
 private[codegen] abstract class AbstractCodeGen(
     env: Map[nir.Global, nir.Defn],
@@ -116,11 +116,28 @@ private[codegen] abstract class AbstractCodeGen(
     else new UnixCompat(this)
   }
 
+  protected final val moduleWriter = ir.ModuleWriter(meta.config.emitTextualIR)
+
+  /** Generates the definitions of the file and writes them. */
+  def gen(id: String, dir: VirtualDirectory): Path =
+    if (meta.config.emitTextualIR) genStreamed(id, dir) else genWhole(id, dir)
+
+  /** Builds the whole module, then writes it: bitcode puts the tables of the
+   *  module before the function bodies.
+   */
+  private def genWhole(id: String, dir: VirtualDirectory): Path = {
+    genPlatformMetadata()
+    genPrelude()
+    genDefns(defns)(_ => ())
+    genModuleTail()
+    write(dir, id)
+  }
+
   /** Writes the definitions of the file as they are generated, the code of a
    *  function dropped once written, then the declarations they need before them
    *  and the metadata after them.
    */
-  def gen(id: String, dir: VirtualDirectory): Path = {
+  private def genStreamed(id: String, dir: VirtualDirectory): Path = {
     val body = Paths.get(s"$id-body.ll")
     val headers = Paths.get(s"$id.ll")
     val metadata = Paths.get(s"$id-metadata.ll")
@@ -139,12 +156,7 @@ private[codegen] abstract class AbstractCodeGen(
       }
       stream.flush()
     }
-    genConsts()
-    genUsedGlobals()
-    genDeps()
-    definedGlobals.foreach(id => moduleBuilder.place(ir.GlobalId(id)))
-    // Need to be generated after traversing all compilation units
-    dbg("llvm.dbg.cu")(compilationUnits: _*)
+    genModuleTail()
 
     val module = moduleBuilder.finish()
     // The headers replace the file of an earlier run: written last, so a failure leaves it whole
@@ -156,10 +168,23 @@ private[codegen] abstract class AbstractCodeGen(
     dir.merge(Seq(body, metadata), headers)
   }
 
-  /** Writes the module. */
-  protected def write(dir: VirtualDirectory, path: Path): Path = {
-    val module = moduleBuilder.finish()
-    dir.write(path)(writer => ir.TextWriter.write(module, writer))
+  /** What follows the definitions, then the definitions placed after the
+   *  declarations they need, as text writes them.
+   */
+  private def genModuleTail(): Unit = {
+    genConsts()
+    genUsedGlobals()
+    genDeps()
+    definedGlobals.foreach(id => moduleBuilder.place(ir.GlobalId(id)))
+    // Need to be generated after traversing all compilation units
+    dbg("llvm.dbg.cu")(compilationUnits: _*)
+  }
+
+  /** Writes the module as `name.ll` or `name.bc`. */
+  protected def write(dir: VirtualDirectory, name: String): Path = {
+    val path = Paths.get(s"$name.${moduleWriter.fileExtension}")
+    dir.write(path, moduleWriter.encode(moduleBuilder.finish()))
+    dir.path.resolve(path)
   }
 
   private def genPlatformMetadata(): Unit = {

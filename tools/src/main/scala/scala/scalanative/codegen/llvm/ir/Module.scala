@@ -1,58 +1,60 @@
 // scalafmt: { maxColumn = 120 }
 package scala.scalanative.codegen.llvm.ir
 
+import scala.scalanative.codegen.llvm.ir.{BitcodeCodes => Code}
+
 private[scalanative] sealed abstract class Linkage(val name: String, val code: Int)
 private[scalanative] object Linkage {
-  case object External extends Linkage("external", 0)
-  case object Private extends Linkage("private", 9)
-  case object Internal extends Linkage("internal", 3)
-  case object AvailableExternally extends Linkage("available_externally", 12)
-  case object LinkOnce extends Linkage("linkonce", 18)
-  case object LinkOnceODR extends Linkage("linkonce_odr", 19)
-  case object Weak extends Linkage("weak", 16)
-  case object WeakODR extends Linkage("weak_odr", 17)
-  case object Common extends Linkage("common", 8)
-  case object Appending extends Linkage("appending", 2)
-  case object ExternWeak extends Linkage("extern_weak", 7)
+  case object External extends Linkage("external", Code.Linkage.External)
+  case object Private extends Linkage("private", Code.Linkage.Private)
+  case object Internal extends Linkage("internal", Code.Linkage.Internal)
+  case object AvailableExternally extends Linkage("available_externally", Code.Linkage.AvailableExternally)
+  case object LinkOnce extends Linkage("linkonce", Code.Linkage.LinkOnce)
+  case object LinkOnceODR extends Linkage("linkonce_odr", Code.Linkage.LinkOnceODR)
+  case object Weak extends Linkage("weak", Code.Linkage.Weak)
+  case object WeakODR extends Linkage("weak_odr", Code.Linkage.WeakODR)
+  case object Common extends Linkage("common", Code.Linkage.Common)
+  case object Appending extends Linkage("appending", Code.Linkage.Appending)
+  case object ExternWeak extends Linkage("extern_weak", Code.Linkage.ExternWeak)
 }
 
 private[scalanative] sealed abstract class Visibility(val name: String, val code: Int)
 private[scalanative] object Visibility {
-  case object Default extends Visibility("", 0)
-  case object Hidden extends Visibility("hidden", 1)
-  case object Protected extends Visibility("protected", 2)
+  case object Default extends Visibility("", Code.Visibility.Default)
+  case object Hidden extends Visibility("hidden", Code.Visibility.Hidden)
+  case object Protected extends Visibility("protected", Code.Visibility.Protected)
 }
 
 private[scalanative] sealed abstract class DLLStorageClass(val name: String, val code: Int)
 private[scalanative] object DLLStorageClass {
-  case object Default extends DLLStorageClass("", 0)
-  case object Import extends DLLStorageClass("dllimport", 1)
-  case object Export extends DLLStorageClass("dllexport", 2)
+  case object Default extends DLLStorageClass("", Code.DLLStorageClass.Default)
+  case object Import extends DLLStorageClass("dllimport", Code.DLLStorageClass.Import)
+  case object Export extends DLLStorageClass("dllexport", Code.DLLStorageClass.Export)
 }
 
 private[scalanative] sealed abstract class UnnamedAddr(val name: String, val code: Int)
 private[scalanative] object UnnamedAddr {
-  case object None extends UnnamedAddr("", 0)
-  case object Global extends UnnamedAddr("unnamed_addr", 1)
-  case object Local extends UnnamedAddr("local_unnamed_addr", 2)
+  case object None extends UnnamedAddr("", Code.UnnamedAddr.None)
+  case object Global extends UnnamedAddr("unnamed_addr", Code.UnnamedAddr.Global)
+  case object Local extends UnnamedAddr("local_unnamed_addr", Code.UnnamedAddr.Local)
 }
 
 private[scalanative] sealed abstract class ThreadLocalMode(val name: String, val code: Int)
 private[scalanative] object ThreadLocalMode {
-  case object NotThreadLocal extends ThreadLocalMode("", 0)
-  case object GeneralDynamic extends ThreadLocalMode("thread_local", 1)
-  case object LocalDynamic extends ThreadLocalMode("thread_local(localdynamic)", 2)
-  case object InitialExec extends ThreadLocalMode("thread_local(initialexec)", 3)
-  case object LocalExec extends ThreadLocalMode("thread_local(localexec)", 4)
+  case object NotThreadLocal extends ThreadLocalMode("", Code.ThreadLocal.NotThreadLocal)
+  case object GeneralDynamic extends ThreadLocalMode("thread_local", Code.ThreadLocal.GeneralDynamic)
+  case object LocalDynamic extends ThreadLocalMode("thread_local(localdynamic)", Code.ThreadLocal.LocalDynamic)
+  case object InitialExec extends ThreadLocalMode("thread_local(initialexec)", Code.ThreadLocal.InitialExec)
+  case object LocalExec extends ThreadLocalMode("thread_local(localexec)", Code.ThreadLocal.LocalExec)
 }
 
 private[scalanative] sealed abstract class ComdatKind(val name: String, val code: Int)
 private[scalanative] object ComdatKind {
-  case object Any extends ComdatKind("any", 1)
-  case object ExactMatch extends ComdatKind("exactmatch", 2)
-  case object Largest extends ComdatKind("largest", 3)
-  case object NoDeduplicate extends ComdatKind("nodeduplicate", 4)
-  case object SameSize extends ComdatKind("samesize", 5)
+  case object Any extends ComdatKind("any", Code.Comdat.Any)
+  case object ExactMatch extends ComdatKind("exactmatch", Code.Comdat.ExactMatch)
+  case object Largest extends ComdatKind("largest", Code.Comdat.Largest)
+  case object NoDeduplicate extends ComdatKind("nodeduplicate", Code.Comdat.NoDeduplicate)
+  case object SameSize extends ComdatKind("samesize", Code.Comdat.SameSize)
 }
 
 private[scalanative] final case class Comdat(name: String, kind: ComdatKind)

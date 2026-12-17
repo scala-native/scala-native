@@ -232,6 +232,10 @@ private[scalanative] final class FunctionBuilder private[ir] (
       case _ => ()
     }
   }
+
+  /** Bitcode writes a `none` parent pad as the token constant, so it is a constant of the function. */
+  private def useNone(): Unit = use(Value.const(FunctionBuilder.noneToken(constants)))
+
   private def use(vs: Values): Unit = {
     var i = 0
     while (i < vs.length) { use(vs(i)); i += 1 }
@@ -369,7 +373,10 @@ private[scalanative] final class FunctionBuilder private[ir] (
       case _                      =>
         throw new IllegalArgumentException("shufflevector of non-vectors")
     }
-    add(Inst.ShuffleVector(a, b, mask), result, types.vector(mask.length, elem, scalable))
+    // Kept as given now: bitcode writes it as a constant of the function, built from it here
+    val lanes = mask.clone()
+    use(Value.const(FunctionBuilder.shuffleMask(constants, lanes)))
+    add(Inst.ShuffleVector(a, b, lanes), result, types.vector(mask.length, elem, scalable))
   }
 
   def alloca(
@@ -383,6 +390,9 @@ private[scalanative] final class FunctionBuilder private[ir] (
     if (!count.isNone) {
       use(count)
       if (!types.isInteger(typeOf(count))) fail("alloca count")
+    } else {
+      // Bitcode writes the implicit count `i32 1` as a constant of the function
+      use(Value.const(FunctionBuilder.oneElement(constants)))
     }
     add(Inst.Alloca(ty, count, align, addrSpace), result, types.ptr(addrSpace))
   }
@@ -577,7 +587,7 @@ private[scalanative] final class FunctionBuilder private[ir] (
   def catchSwitch(parent: Value, handlers: BlockIds, unwind: BlockId, result: LocalId): Value = {
     if (!parent.isNone) {
       use(parent); expect(parent, types.token, "catchswitch parent")
-    }
+    } else useNone()
     var i = 0
     while (i < handlers.length) { checkBlock(handlers(i)); i += 1 }
     if (!unwind.isNone) checkBlock(unwind)
@@ -591,7 +601,7 @@ private[scalanative] final class FunctionBuilder private[ir] (
   }
 
   def cleanupPad(parent: Value, args: Values, result: LocalId): Value = {
-    if (!parent.isNone) use(parent)
+    if (!parent.isNone) use(parent) else useNone()
     use(args)
     add(Inst.CleanupPad(parent, args), result, types.token)
   }
@@ -724,4 +734,30 @@ private[scalanative] final class FunctionBuilder private[ir] (
   }
 
   private def checkOpen(): Unit = if (finished) fail("the function is finished")
+}
+
+private[scalanative] object FunctionBuilder {
+
+  /** The count of an `alloca` of one element, `i32 1`. */
+  def oneElement(constants: ConstTable): ConstId = constants.int(constants.types.i32, 1)
+
+  /** The parent pad `none`, the token none. */
+  def noneToken(constants: ConstTable): ConstId = constants.zero(constants.types.token)
+
+  /** The mask of a `shufflevector` as the constant bitcode writes, a vector of `i32`, poison where
+   *  [[Inst.ShuffleVector.PoisonElement]].
+   */
+  def shuffleMask(constants: ConstTable, mask: Array[Int]): ConstId = {
+    val types = constants.types
+    val elems = new Array[Int](mask.length)
+    var i = 0
+    while (i < mask.length) {
+      val c =
+        if (mask(i) == Inst.ShuffleVector.PoisonElement) constants.poison(types.i32)
+        else constants.int(types.i32, mask(i))
+      elems(i) = Value.const(c).bits
+      i += 1
+    }
+    constants.aggregate(types.vector(mask.length, types.i32), new Values(elems))
+  }
 }

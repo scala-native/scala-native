@@ -3,7 +3,7 @@ package codegen
 package llvm
 
 import java.io.File
-import java.nio.file.{Files, Path, Paths, StandardCopyOption}
+import java.nio.file.{Files, Path}
 
 import scala.collection.mutable
 import scala.concurrent._
@@ -148,11 +148,16 @@ object CodeGen {
                 case defn                  => defn
               }
               val hash = dir.hashCode().toHexString
-              val outFile = outputDirPath.resolve(s"$hash.ll")
+              val extension =
+                ir.ModuleWriter(config.compilerConfig.emitTextualIR)
+                  .fileExtension
+              val outFile = outputDirPath.resolve(s"$hash.$extension")
               val ownerDirectory = outFile.getParent()
 
               ctx.addEntry(hash, defns)
-              if (ctx.shouldCompile(hash)) {
+              // Also if the output is missing: a build in the other format,
+              // or one that failed after saving the hashes, removed it
+              if (ctx.shouldCompile(hash) || !Files.exists(outFile)) {
                 val sorted = defns.sortBy(_.name)
                 if (!Files.exists(ownerDirectory))
                   Files.createDirectories(ownerDirectory)
@@ -161,7 +166,7 @@ object CodeGen {
               } else {
                 assert(ownerDirectory.toFile.exists())
                 config.logger.debug(
-                  s"Content of directory in $dir has not changed, skiping generation of $hash.ll"
+                  s"Content of directory in $dir has not changed, skiping generation of $hash.$extension"
                 )
                 outFile
               }
@@ -266,7 +271,7 @@ object CodeGen {
             )
           )
         }
-        write(dir, Paths.get(s"__buildInfo.ll"))
+        write(dir, "__buildInfo")
       }
       override def sourceCodeCache: SourceCodeCache =
         throw new UnsupportedOperationException()

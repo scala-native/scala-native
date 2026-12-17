@@ -136,8 +136,9 @@ class IncCompilationTest extends codegen.CodeGenSpec {
   private def nativeLibObjects(config: Config): Map[Path, FileTime] =
     objects(config.workDir.resolve("dependencies"))
 
-  /** Contents of the generated LLVM IR files. */
-  // Without the symbol table, which names every method
+  /** Contents of the generated LLVM IR files, except the symbol table, which
+   *  names every method.
+   */
   private def generatedIR(config: Config): Seq[String] =
     IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
       .filterNot(_.getFileName.toString == "__symbolTable.ll")
@@ -412,5 +413,7 @@ class IncCompilationTest extends codegen.CodeGenSpec {
     .withMode(Discover.mode())
     .withOptimize(Discover.optimize())
     .withBaseName("out")
+    // Tests read the generated IR as text
+    .withEmitTextualIR(true)
 
 }

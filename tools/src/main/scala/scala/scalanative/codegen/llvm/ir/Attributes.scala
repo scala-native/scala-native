@@ -3,10 +3,12 @@ package scala.scalanative.codegen.llvm.ir
 
 import scala.collection.mutable
 
+import scala.scalanative.codegen.llvm.ir.{BitcodeCodes => Code}
+
 import Checks.fail
 
 /** A kind of attribute: its name in text, its code in bitcode (`Attribute::AttributeKind` in `LLVMBitCodes.h`) and the
- *  first LLVM version that knows it.
+ *  first LLVM version that knows it, 15 for those older readers know too.
  *
  *  The kinds are hand-written for now, only those code generation uses or is about to use. The table is laid out so
  *  that it can be generated from `LLVMBitCodes.h` and `Attributes.td` instead.
@@ -30,50 +32,50 @@ private[scalanative] object AttributeKind {
   }
 
   private val byCode = mutable.LongMap.empty[AttributeKind]
-  private def kind(name: String, code: Int, form: Form, since: Int = 17) = {
+  private def kind(name: String, code: Int, form: Form, since: Int = 15) = {
     val k = new AttributeKind(name, code, form, since)
     assert(!byCode.contains(code), s"duplicate attribute code $code")
     byCode(code) = k
     k
   }
 
-  val Align = kind("align", 1, Form.Int)
-  val AlwaysInline = kind("alwaysinline", 2, Form.Enum)
-  val ByVal = kind("byval", 3, Form.Type)
-  val InlineHint = kind("inlinehint", 4, Form.Enum)
-  val InReg = kind("inreg", 5, Form.Enum)
-  val MinSize = kind("minsize", 6, Form.Enum)
-  val Naked = kind("naked", 7, Form.Enum)
-  val NoAlias = kind("noalias", 9, Form.Enum)
-  val NoCapture = kind("nocapture", 11, Form.Enum)
-  val NoInline = kind("noinline", 14, Form.Enum)
-  val NoReturn = kind("noreturn", 17, Form.Enum)
-  val NoUnwind = kind("nounwind", 18, Form.Enum)
-  val OptimizeForSize = kind("optsize", 19, Form.Enum)
-  val ReadNone = kind("readnone", 20, Form.Enum)
-  val ReadOnly = kind("readonly", 21, Form.Enum)
-  val Returned = kind("returned", 22, Form.Enum)
-  val SExt = kind("signext", 24, Form.Enum)
-  val StructRet = kind("sret", 29, Form.Type)
-  val UWTable = kind("uwtable", 33, Form.Int)
-  val ZExt = kind("zeroext", 34, Form.Enum)
-  val Cold = kind("cold", 36, Form.Enum)
-  val OptimizeNone = kind("optnone", 37, Form.Enum)
-  val NonNull = kind("nonnull", 39, Form.Enum)
-  val Dereferenceable = kind("dereferenceable", 41, Form.Int)
-  val DereferenceableOrNull = kind("dereferenceable_or_null", 42, Form.Int)
-  val WriteOnly = kind("writeonly", 52, Form.Enum)
-  val WillReturn = kind("willreturn", 61, Form.Enum)
-  val NoFree = kind("nofree", 62, Form.Enum)
-  val NoSync = kind("nosync", 63, Form.Enum)
-  val NoUndef = kind("noundef", 68, Form.Enum)
-  val MustProgress = kind("mustprogress", 70, Form.Enum)
-  val Hot = kind("hot", 72, Form.Enum)
-  val ElementType = kind("elementtype", 77, Form.Type)
-  val AllocAlign = kind("allocalign", 80, Form.Enum)
-  val AllocatedPointer = kind("allocptr", 81, Form.Enum)
-  val AllocKind = kind("allockind", 82, Form.Int)
-  val Memory = kind("memory", 86, Form.Int)
+  val Align = kind("align", Code.AttributeKind.Align, Form.Int)
+  val AlwaysInline = kind("alwaysinline", Code.AttributeKind.AlwaysInline, Form.Enum)
+  val ByVal = kind("byval", Code.AttributeKind.ByVal, Form.Type)
+  val InlineHint = kind("inlinehint", Code.AttributeKind.InlineHint, Form.Enum)
+  val InReg = kind("inreg", Code.AttributeKind.InReg, Form.Enum)
+  val MinSize = kind("minsize", Code.AttributeKind.MinSize, Form.Enum)
+  val Naked = kind("naked", Code.AttributeKind.Naked, Form.Enum)
+  val NoAlias = kind("noalias", Code.AttributeKind.NoAlias, Form.Enum)
+  val NoCapture = kind("nocapture", Code.AttributeKind.NoCapture, Form.Enum)
+  val NoInline = kind("noinline", Code.AttributeKind.NoInline, Form.Enum)
+  val NoReturn = kind("noreturn", Code.AttributeKind.NoReturn, Form.Enum)
+  val NoUnwind = kind("nounwind", Code.AttributeKind.NoUnwind, Form.Enum)
+  val OptimizeForSize = kind("optsize", Code.AttributeKind.OptimizeForSize, Form.Enum)
+  val ReadNone = kind("readnone", Code.AttributeKind.ReadNone, Form.Enum)
+  val ReadOnly = kind("readonly", Code.AttributeKind.ReadOnly, Form.Enum)
+  val Returned = kind("returned", Code.AttributeKind.Returned, Form.Enum)
+  val SExt = kind("signext", Code.AttributeKind.SExt, Form.Enum)
+  val StructRet = kind("sret", Code.AttributeKind.StructRet, Form.Type)
+  val UWTable = kind("uwtable", Code.AttributeKind.UWTable, Form.Int)
+  val ZExt = kind("zeroext", Code.AttributeKind.ZExt, Form.Enum)
+  val Cold = kind("cold", Code.AttributeKind.Cold, Form.Enum)
+  val OptimizeNone = kind("optnone", Code.AttributeKind.OptimizeNone, Form.Enum)
+  val NonNull = kind("nonnull", Code.AttributeKind.NonNull, Form.Enum)
+  val Dereferenceable = kind("dereferenceable", Code.AttributeKind.Dereferenceable, Form.Int)
+  val DereferenceableOrNull = kind("dereferenceable_or_null", Code.AttributeKind.DereferenceableOrNull, Form.Int)
+  val WriteOnly = kind("writeonly", Code.AttributeKind.WriteOnly, Form.Enum)
+  val WillReturn = kind("willreturn", Code.AttributeKind.WillReturn, Form.Enum)
+  val NoFree = kind("nofree", Code.AttributeKind.NoFree, Form.Enum)
+  val NoSync = kind("nosync", Code.AttributeKind.NoSync, Form.Enum)
+  val NoUndef = kind("noundef", Code.AttributeKind.NoUndef, Form.Enum)
+  val MustProgress = kind("mustprogress", Code.AttributeKind.MustProgress, Form.Enum)
+  val Hot = kind("hot", Code.AttributeKind.Hot, Form.Enum)
+  val ElementType = kind("elementtype", Code.AttributeKind.ElementType, Form.Type)
+  val AllocAlign = kind("allocalign", Code.AttributeKind.AllocAlign, Form.Enum)
+  val AllocatedPointer = kind("allocptr", Code.AttributeKind.AllocatedPointer, Form.Enum)
+  val AllocKind = kind("allockind", Code.AttributeKind.AllocKind, Form.Int)
+  val Memory = kind("memory", Code.AttributeKind.Memory, Form.Int, since = 16)
 }
 
 /** An attribute of a function, of its result or of a parameter. */

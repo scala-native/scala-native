@@ -45,6 +45,26 @@ private[net] class WindowsPlainDatagramSocketImpl
       throw new IOException(s"Could not set SO_BROADCAST on socket: $errno")
     }
 
+    // Do not fail later receives with WSAECONNRESET after ICMP port unreachable
+    val connReset = stackalloc[CInt]()
+    !connReset = 0
+    val bytesReturned = stackalloc[DWord]()
+    if (WSAIoctl(
+          socket,
+          SIO_UDP_CONNRESET,
+          connReset,
+          sizeof[CInt].toUInt,
+          null,
+          0.toUInt,
+          bytesReturned,
+          null,
+          null
+        ) != 0) {
+      val err = WSAGetLastError()
+      closeSocket(socket)
+      throw new IOException(s"Could not disable SIO_UDP_CONNRESET: $err")
+    }
+
     fd = new FileDescriptor(fileHandle, readOnly = false)
   }
 

@@ -52,6 +52,11 @@ The Interflow optimizer is controlled via the `SCALANATIVE_OPTIMIZE`
 environment variable. Valid values are `true` and `false`. The default
 value is `true`.
 
+Code generation writes LLVM bitcode (`.bc`), which every newer LLVM release
+reads. To get textual IR (`.ll`) instead, e.g. to read the generated code, set
+the `SCALANATIVE_EMIT_TEXTUAL_IR` environment variable to `true`, or use
+`nativeConfig ~= { _.withEmitTextualIR(true) }`.
+
 The path to used include and library dirs is controlled via environment
 variables the `SCALANATIVE_INCLUDE_DIRS` and
 `SCALANATIVE_LIB_DIRS`.
