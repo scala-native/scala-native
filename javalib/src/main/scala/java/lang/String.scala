@@ -684,8 +684,7 @@ final class _String()
     indexOfImpl(str, beginIndex, endIndex)
   }
 
-  // See https://github.com/scala-native/scala-native/issues/486
-  def intern(): _String = this
+  def intern(): _String = InternedStrings.intern(this)
 
   override def isEmpty(): scala.Boolean = count == 0
 

@@ -31,6 +31,8 @@ object Proxy {
     Intrinsics.castRawPtrToObject(GC.Boehm.weakRefGet(field))
   def GC_Boehm_weakRefClear(field: RawPtr): Unit = GC.Boehm.weakRefClear(field)
 
+  def stringListSection(): RawPtr = StaticRoots.stringListSection()
+
   def disableGracefullShutdown(): Unit =
     MainThreadShutdownContext.gracefully = false
 

@@ -44,6 +44,14 @@ private[codegen] object GlobalSections {
     used = true, // Class.forName iterates this section
     anonymous = true
   )
+  // A pointer to every string literal, read by String.intern
+  val StringList = Section(
+    name = "sn_stringlist",
+    machOName = "__sn_strlist",
+    coffName = ".snstl",
+    used = true,
+    anonymous = true
+  )
   val GlobalObjects = Section(
     name = "sn_global_objects",
     machOName = "__sn_globals",
@@ -56,6 +64,7 @@ private[codegen] final class GlobalSections {
 
   private val globals = TrieMap.empty[nir.Global, Section]
   private val constants = TrieMap.empty[nir.Val, Section]
+  private val literalSymbols = TrieMap.empty[nir.Val, String]
 
   def define(section: Section, definition: nir.Defn.Var): nir.Defn.Var = {
     globals.put(definition.name, section)
@@ -67,6 +76,28 @@ private[codegen] final class GlobalSections {
     nir.Val.Const(value)
   }
 
+  /** A string literal: one instance per content in the whole program, merged
+   *  across modules by its symbol.
+   */
+  def stringLiteral(content: String, value: nir.Val): nir.Val.Const = {
+    literalSymbols.put(value, StringLiterals.symbol(content))
+    constant(GlobalSections.Strings, value)
+  }
+
   def forGlobal(name: nir.Global): Option[Section] = globals.get(name)
+  def literalSymbol(value: nir.Val): Option[String] = literalSymbols.get(value)
   def forConstant(value: nir.Val): Option[Section] = constants.get(value)
+}
+
+private[codegen] object StringLiterals {
+
+  /** Derived from the content: a collision would merge distinct literals. */
+  def symbol(content: String): String = {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    content.foreach { c =>
+      digest.update((c >> 8).toByte); digest.update(c.toByte)
+    }
+    val hash = digest.digest().iterator.take(16).map(b => f"${b & 0xff}%02x")
+    s"__sn_str.${content.length}.${hash.mkString}"
+  }
 }

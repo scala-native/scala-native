@@ -7,7 +7,7 @@ import java.nio.charset.{
 import java.nio.{ByteBuffer, CharBuffer, ReadOnlyBufferException}
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.executingInJVM
@@ -561,7 +561,6 @@ class StringTest {
     )
   }
 
-  @Ignore("#486")
   @Test def intern(): Unit = {
     val chars = Array('f', 'o', 'o', 'b', 'a', 'r')
     val s1 = new String(chars)

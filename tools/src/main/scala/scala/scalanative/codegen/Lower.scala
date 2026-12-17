@@ -2308,8 +2308,8 @@ private[scalanative] object Lower {
           util.unreachable
       }
 
-      meta.globalSections.constant(
-        GlobalSections.Strings,
+      meta.globalSections.stringLiteral(
+        value,
         nir.Val.StructValue(
           meta.staticHeaderWord(StringCls) ::
             meta.lockWordVals ++

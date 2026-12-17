@@ -526,6 +526,13 @@ private[codegen] abstract class AbstractCodeGen(
     constMap.get(key) match {
       case Some(known) => known
       case None        =>
+        meta.globalSections.literalSymbol(value) match {
+          case Some(symbol) =>
+            val id = stringLiteral(symbol, value, section.get)
+            constMap(key) = id
+            return id
+          case None => ()
+        }
         val init = constValue(value)
         val idx = constMap.size
         val name = nir.Global
@@ -555,6 +562,54 @@ private[codegen] abstract class AbstractCodeGen(
     }
   }
 
+  /** Every module defines the literals it uses, merged by the linker into one
+   *  instance per content. The list entry shares the literal's comdat.
+   */
+  private def stringLiteral(
+      symbol: String,
+      value: nir.Val,
+      section: GlobalSections.Section
+  ): ir.GlobalId = {
+    val init = constValue(value)
+    val comdat =
+      if (meta.buildConfig.targetsApple) ir.ComdatId.None
+      else {
+        val comdat = moduleBuilder.comdat(symbol)
+        moduleBuilder.placeComdat(comdat)
+        comdat
+      }
+    val id = moduleBuilder.variable(
+      symbol,
+      isConstant = false,
+      init,
+      ir.GlobalAttrs(
+        linkage = ir.Linkage.LinkOnceODR,
+        visibility = ir.Visibility.Hidden,
+        section = section.llvmName(meta.buildConfig),
+        align = ir.Alignment(platform.sizeOfPtr),
+        comdat = comdat
+      )
+    )
+    constValues(id) = value
+    if (meta.listsStringLiterals) {
+      val list = GlobalSections.StringList
+      val entry = moduleBuilder.variable(
+        symbol + ".list",
+        isConstant = false,
+        ir.Value.global(id),
+        ir.GlobalAttrs(
+          linkage = ir.Linkage.Private,
+          section = list.llvmName(meta.buildConfig),
+          align = ir.Alignment(platform.sizeOfPtr),
+          comdat = comdat
+        )
+      )
+      literalListEntries += entry
+    }
+    id
+  }
+  private val literalListEntries = mutable.UnrolledBuffer.empty[ir.GlobalId]
+
   /** A constant value: the constants it holds are globals of their own. */
   private def constValue(v: nir.Val): ir.Value = {
     val wasTouching = touching
@@ -566,7 +621,7 @@ private[codegen] abstract class AbstractCodeGen(
   // which do when they are written
   private var touching = true
 
-  private def genConsts(): Unit =
+  private def genConsts(): Unit = {
     constMap.toSeq
       .sortBy { case (_, id) => moduleBuilder.global(id).name }
       .foreach {
@@ -574,6 +629,8 @@ private[codegen] abstract class AbstractCodeGen(
           touchGlobals(constValues(id))
           moduleBuilder.place(id)
       }
+    literalListEntries.foreach(moduleBuilder.place)
+  }
 
   private def touchGlobals(v: nir.Val): Unit = v match {
     case nir.Val.Global(n: nir.Global.Member, _) if !isConstName(n) =>
@@ -867,12 +924,12 @@ private[codegen] abstract class AbstractCodeGen(
   private val usedGlobals = mutable.UnrolledBuffer.empty[nir.Global]
 
   private def genUsedGlobals(): Unit =
-    if (usedGlobals.nonEmpty) {
-      val elems = usedGlobals.iterator.map {
+    if (usedGlobals.nonEmpty || literalListEntries.nonEmpty) {
+      val elems = (usedGlobals.iterator.map {
         case name: nir.Global.Member =>
           value(nir.Val.Global(name, nir.Type.Ptr)).bits
         case other => unsupported(other)
-      }.toArray
+      } ++ literalListEntries.iterator.map(ir.Value.global(_).bits)).toArray
       val ty = types.array(elems.length, types.ptr)
       val id = moduleBuilder.variable(
         "llvm.used",
