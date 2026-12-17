@@ -3,6 +3,7 @@ package org.scalanative.testsuite.javalib.util
 import java.util._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -242,6 +243,68 @@ class ArrayListApiTest {
   @Test def toArrayNullThrowsNull(): Unit = {
     val al1 = new ArrayList[String](Seq("apple", "banana", "cherry").toJavaList)
     assertThrows(classOf[NullPointerException], al1.toArray(null))
+  }
+
+  @Test def toArrayIntoSupertypeArray(): Unit = {
+    val al = new ArrayList[String](Seq("a", "b").toJavaList)
+
+    val grown = al.toArray(new Array[CharSequence](1))
+    assertEquals(2, grown.length)
+    assertEquals("a", grown(0))
+    assertEquals("b", grown(1))
+
+    val fits = Array[CharSequence]("x", "x", "x", "x")
+    assertSame(fits, al.toArray(fits))
+    assertEquals("a", fits(0))
+    assertEquals("b", fits(1))
+    assertNull(fits(2))
+    assertEquals("x", fits(3))
+  }
+
+  // Needs reference arrays to keep their component type (#4845)
+  private def assumeArrayComponentTypes(): Unit =
+    assumeTrue(
+      "reference arrays do not keep their component type",
+      classOf[Array[String]].getComponentType() == classOf[String]
+    )
+
+  @Test def toArrayKeepsRuntimeTypeOfGivenArray(): Unit = {
+    assumeArrayComponentTypes()
+    val al = new ArrayList[String](Seq("a", "b").toJavaList)
+    assertEquals(
+      classOf[Array[String]],
+      al.toArray(new Array[String](0)).getClass()
+    )
+    assertEquals(
+      classOf[Array[CharSequence]],
+      al.toArray(new Array[CharSequence](1)).getClass()
+    )
+  }
+
+  @Test def toArrayThrowsArrayStoreExceptionForIncompatibleArray(): Unit = {
+    assumeArrayComponentTypes()
+    class NotSuperClass
+    class SubClass
+    val al = new ArrayList[SubClass]()
+    al.add(new SubClass)
+    assertThrows(
+      classOf[ArrayStoreException],
+      al.toArray(Array.empty[NotSuperClass])
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      al.toArray(new Array[NotSuperClass](2))
+    )
+
+    val strings = new ArrayList[AnyRef](Seq[AnyRef]("a", "b").toJavaList)
+    assertThrows(
+      classOf[ArrayStoreException],
+      strings.toArray(new Array[Integer](0))
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      strings.toArray(new Array[Integer](5))
+    )
   }
 
   @Test def getInt(): Unit = {
