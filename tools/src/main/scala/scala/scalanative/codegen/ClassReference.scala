@@ -7,8 +7,9 @@ import scalanative.linker.Class
  *
  *  On 64-bit targets the word is a 64-bit integer. The bits from `Shift` up
  *  hold the class reference: the signed offset in bytes from the symbol
- *  `BaseName` to the class RTTI. The bits below `Shift` are reserved and zero.
- *  On 32-bit targets the word is a pointer to the RTTI.
+ *  `BaseName` to the class RTTI. The bits below `Shift` hold the lock word if
+ *  the header is compact, see `usesCompactHeaders`, and are zero otherwise. On
+ *  32-bit targets the word is a pointer to the RTTI.
  *
  *  The C runtime gets `Shift` as `CDefine`, see objectHeader.h.
  *  ScalaNativeLLDBFormatter.py has a copy of the encoding.
@@ -17,6 +18,11 @@ private[scalanative] object ClassReference {
 
   /** First bit of the class reference in the header word */
   final val Shift = 32
+
+  /** Offset in bytes of the class reference, an Int, in the header word. The
+   *  word is little-endian, see objectHeader.h
+   */
+  final val ReferenceOffset = Shift / 8L
 
   final val CDefine = "SCALANATIVE_COMPACT_CLASS_REF_SHIFT"
 
@@ -30,14 +36,34 @@ private[scalanative] object ClassReference {
   /** For internal use and benchmarks only. Set this system property to `false`
    *  in the JVM that runs the build to use RTTI pointers on 64-bit targets.
    */
-  def isEnabled: Boolean = sys.props
-    .get("scalanative.internal.compactClassReferences")
+  def isEnabled: Boolean =
+    internalSwitch("scalanative.internal.compactClassReferences")
+
+  final val CompactHeaderCDefine = "SCALANATIVE_COMPACT_OBJECT_HEADER"
+
+  /** The header is a single word, its lower half is the lock word. It stays
+   *  zero in programs without multithreading.
+   */
+  def usesCompactHeaders(config: build.NativeConfig): Boolean =
+    isUsed(config) && isCompactHeaderEnabled
+
+  /** For internal use and benchmarks only, see `isEnabled`: `false` keeps the
+   *  lock word in a word of its own, if the program has multithreading.
+   */
+  def isCompactHeaderEnabled: Boolean =
+    internalSwitch("scalanative.internal.compactObjectHeaders")
+
+  /** The switches that change the layout, for the checksums of a build */
+  def switches: Seq[Boolean] = Seq(isEnabled, isCompactHeaderEnabled)
+
+  private def internalSwitch(property: String): Boolean = sys.props
+    .get(property)
     .flatMap(build.BooleanOption.tryParse(_).toOption)
     .getOrElse(true)
 
   def compileOptions(config: build.NativeConfig): Seq[String] =
-    if (isUsed(config)) Seq(s"-D$CDefine=$Shift")
-    else Nil
+    (if (isUsed(config)) Seq(s"-D$CDefine=$Shift") else Nil) ++
+      (if (usesCompactHeaders(config)) Seq(s"-D$CompactHeaderCDefine") else Nil)
 
   /** A class reference can address RTTI up to 2 GB from the base. All RTTI is
    *  in one section, thus the total size of the RTTI is a safe limit.

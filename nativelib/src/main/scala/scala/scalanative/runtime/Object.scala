@@ -54,10 +54,7 @@ private[runtime] class _Object {
       ffi.memcpy(clone, src, Intrinsics.castIntToRawSize(size))
       if (isMultithreadingEnabled) {
         // Reset object monitor
-        storeRawSize(
-          elemRawPtr(clone, MemoryLayout.Array.LockWordOffset),
-          castIntToRawSize(0)
-        )
+        storeInt(elemRawPtr(clone, MemoryLayout.Object.LockWordOffset), 0)
       }
       castRawPtrToObject(clone).asInstanceOf[_Object]
     case _ =>

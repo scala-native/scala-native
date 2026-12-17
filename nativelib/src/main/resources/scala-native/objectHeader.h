@@ -47,13 +47,18 @@
  * codegen.CommonMemoryLayouts.LineageSize */
 #define SCALANATIVE_RTTI_LINEAGE_SIZE 8
 
-#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+/* The lock state of an object: a 2-bit tag and the contended bit, see
+ * runtime.monitor.LockWord. It never refers to the heap. */
+#define LOCK_WORD_STATE_MASK ((uint32_t)0x7)
+
+/* A compact header is a single word, its lower half is the lock word. The build
+ * defines SCALANATIVE_COMPACT_OBJECT_HEADER, see codegen.ClassReference. Other
+ * headers have a lock word of their own, in multithreaded programs only. */
+#if defined(SCALANATIVE_COMPACT_OBJECT_HEADER)
 #define USES_LOCKWORD 1
-
-/* A lock word holds only the lock state: a 2-bit tag and the contended bit,
- * see runtime.monitor.LockWord. It never refers to the heap. */
-#define LOCK_WORD_STATE_MASK ((word_t)0x7)
-
+#elif defined(SCALANATIVE_MULTITHREADING_ENABLED)
+#define USES_LOCKWORD 1
+#define USES_SEPARATE_LOCKWORD 1
 #endif
 
 typedef struct StringObject StringObject;
@@ -68,15 +73,17 @@ struct Rtti;
  * On 64-bit targets the first word holds a class reference: the signed
  * offset in bytes from __scalanative_class_base to the class RTTI. It is in
  * the bits SCALANATIVE_COMPACT_CLASS_REF_SHIFT and above. The bits below are
- * reserved and zero. The build sets the shift, see codegen.ClassReference.
+ * reserved and zero, except for the lock state of a compact header. The build
+ * sets the shift, see codegen.ClassReference.
  * If the shift is not defined, the first word is a pointer to the class
  * RTTI. */
 #ifdef SCALANATIVE_COMPACT_CLASS_REF_SHIFT
 #define USES_COMPACT_CLASS_REF 1
 _Static_assert(sizeof(void *) == 8,
                "compact class references need a 64-bit target");
-#define OBJECT_HEADER_RESERVED_MASK                                            \
-    ((((uint64_t)1) << SCALANATIVE_COMPACT_CLASS_REF_SHIFT) - 1)
+_Static_assert(SCALANATIVE_COMPACT_CLASS_REF_SHIFT == 32 &&
+                   __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
+               "the class reference is the second half of the header word");
 
 /* Defined by generated code, see codegen.ClassBase. Hidden: do not load its
  * address from the global offset table. */
@@ -89,12 +96,18 @@ extern char __scalanative_class_base[] __attribute__((visibility("hidden")));
 
 typedef struct ObjectHeader {
 #ifdef USES_COMPACT_CLASS_REF
-    uint64_t classRef; // reserved bits, then the class reference
+    // Separate fields: the class is read while other threads lock the object
+#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
+    _Alignas(uint64_t) uint32_t lockWord;
+#else
+    _Alignas(uint64_t) uint32_t reserved; // zero
+#endif
+    int32_t classRef;
 #else
     struct Rtti *rtti; // class of the object
 #endif
-#ifdef USES_LOCKWORD
-    word_t *lockWord; // lock state only, see LOCK_WORD_STATE_MASK
+#ifdef USES_SEPARATE_LOCKWORD
+    _Alignas(word_t) uint32_t lockWord; // an Int at the start of a word
 #endif
 } ObjectHeader;
 
@@ -173,17 +186,23 @@ typedef struct {
 #ifdef USES_COMPACT_CLASS_REF
 /* Checks that the reserved bits of a header are zero. Only in builds with
  * GC_ASSERTIONS or without NDEBUG. */
-static inline void ObjectHeader_CheckReserved(uint64_t classRef) {
+static inline void ObjectHeader_CheckReserved(const ObjectHeader *header) {
 #if defined(GC_ASSERTIONS) || !defined(NDEBUG)
-    if ((classRef & OBJECT_HEADER_RESERVED_MASK) != 0) {
+#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
+    uint32_t bits = __atomic_load_n(&header->lockWord, __ATOMIC_RELAXED) &
+                    ~LOCK_WORD_STATE_MASK;
+#else
+    uint32_t bits = header->reserved;
+#endif
+    if (bits != 0) {
         fprintf(stderr,
                 "Fatal error: reserved bits of an object header are set: "
-                "0x%016llx\n",
-                (unsigned long long)classRef);
+                "0x%08x\n",
+                bits);
         abort();
     }
 #else
-    (void)classRef;
+    (void)header;
 #endif
 }
 #endif
@@ -191,10 +210,8 @@ static inline void ObjectHeader_CheckReserved(uint64_t classRef) {
 /* The class of an object */
 static inline Rtti *Object_Rtti(const Object *object) {
 #ifdef USES_COMPACT_CLASS_REF
-    uint64_t classRef = object->header.classRef;
-    ObjectHeader_CheckReserved(classRef);
-    return (Rtti *)(__scalanative_class_base +
-                    ((int64_t)classRef >> SCALANATIVE_COMPACT_CLASS_REF_SHIFT));
+    ObjectHeader_CheckReserved(&object->header);
+    return (Rtti *)(__scalanative_class_base + object->header.classRef);
 #else
     return object->header.rtti;
 #endif
@@ -205,8 +222,12 @@ static inline void Object_SetRtti(Object *object, Rtti *rtti) {
 #ifdef USES_COMPACT_CLASS_REF
     ptrdiff_t offset = (const char *)rtti - __scalanative_class_base;
     assert(offset == (ptrdiff_t)(int32_t)offset);
-    object->header.classRef = ((uint64_t)offset)
-                              << SCALANATIVE_COMPACT_CLASS_REF_SHIFT;
+#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
+    object->header.lockWord = 0;
+#else
+    object->header.reserved = 0;
+#endif
+    object->header.classRef = (int32_t)offset;
 #else
     object->header.rtti = rtti;
 #endif
@@ -214,8 +235,8 @@ static inline void Object_SetRtti(Object *object, Rtti *rtti) {
 
 #ifdef USES_LOCKWORD
 /* The lock word of an object, see runtime.monitor in Scala */
-static inline Field_t Object_LockWord(const Object *object) {
-    return (Field_t)object->header.lockWord;
+static inline uint32_t Object_LockWord(const Object *object) {
+    return __atomic_load_n(&object->header.lockWord, __ATOMIC_RELAXED);
 }
 #endif
 
@@ -265,14 +286,13 @@ static inline Field_t *Reference_ReferentField(const Object *object) {
  * class hold only lock state. Run for every object a collection marks. */
 static inline void Object_AssertLockWords(const Object *object) {
 #if defined(USES_LOCKWORD) && defined(GC_ASSERTIONS)
-    word_t objectLock = (word_t)Object_LockWord(object);
-    word_t classLock =
-        (word_t)Object_LockWord((const Object *)Object_Rtti(object));
+    uint32_t objectLock = Object_LockWord(object);
+    uint32_t classLock = Object_LockWord((const Object *)Object_Rtti(object));
     if (((objectLock | classLock) & ~LOCK_WORD_STATE_MASK) != 0) {
         fprintf(stderr,
                 "Fatal error: lock word of object %p or of its class holds "
-                "more than lock state: %p, %p\n",
-                (void *)object, (void *)objectLock, (void *)classLock);
+                "more than lock state: 0x%08x, 0x%08x\n",
+                (void *)object, objectLock, classLock);
         abort();
     }
 #else

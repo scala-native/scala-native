@@ -9,8 +9,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.MemoryLayout
 
 // Once the monitor of a class without instances is inflated, nothing in the
 // heap refers to the class: the monitor table alone keeps the monitor
@@ -219,16 +217,8 @@ object ClassMonitorRootTest {
   private class AlsoNeverInstantiated
   private object StaticSingleton
 
-  private def lockWord(obj: AnyRef): LockWord =
-    loadRawPtr(
-      elemRawPtr(
-        castObjectToRawPtr(obj),
-        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-      )
-    )
-
   private def currentMonitor(obj: AnyRef): ObjectMonitor = {
-    val word = lockWord(obj)
+    val word = LockWord.of(obj)
     assertTrue("the monitor is inflated", word.isInflated)
     assertTrue(
       "the lock word holds more than lock state",
