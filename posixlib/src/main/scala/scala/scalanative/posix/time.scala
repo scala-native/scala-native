@@ -165,6 +165,7 @@ trait time extends libc.time {
   private[posix] def _difftime(time_end: CLong, time_beg: CLong): CDouble =
     externRedirect(difftime(time_end, time_beg))
 
+  @noinline // the result is thread-local on Windows
   @name("scalanative_gmtime")
   def gmtime(time: Ptr[time_t]): Ptr[tm] = extern
 
@@ -187,6 +188,7 @@ trait time extends libc.time {
   private[posix] def _gmtime_r(time: Ptr[time_t], tm: Ptr[tm]): Ptr[tm] =
     externRedirect(gmtime_r(time, tm))
 
+  @noinline // the result is thread-local on Windows
   @name("scalanative_localtime")
   def localtime(time: Ptr[time_t]): Ptr[tm] = extern
 

@@ -24,7 +24,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "gc/shared/ThreadUtil.h"
+#include "threadLocals.h"
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
 

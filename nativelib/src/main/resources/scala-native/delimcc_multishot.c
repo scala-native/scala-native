@@ -256,8 +256,11 @@ handler_head_longjmp(int arg, ContinuationBoundaryLabel expected) {
 // =============================
 // Continuation exception escape state (shared by eh.c / eh.cpp)
 
-static SN_ThreadLocal struct ContinuationExceptionHandler
-    continuation_exception_handler = {NULL, NULL};
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, static,
+                       struct ContinuationExceptionHandler,
+                       continuation_exception_handler, {NULL, NULL});
+#define continuation_exception_handler                                         \
+    SN_THREAD_LOCAL(continuation_exception_handler)
 
 void scalanative_continuation_exception_handler_set(
     struct ContinuationExceptionHandler handler) {

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include "gc/shared/ThreadUtil.h"
+#include "threadLocals.h"
 
 typedef void *JavaThread;
 typedef void *NativeThread;
@@ -46,7 +46,8 @@ typedef struct ThreadInfo {
 #endif
 } ThreadInfo;
 
-extern SN_ThreadLocal ThreadInfo currentThreadInfo;
+SN_THREAD_LOCAL_DECLARE(ThreadInfo, currentThreadInfo);
+#define currentThreadInfo SN_THREAD_LOCAL(currentThreadInfo)
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread);

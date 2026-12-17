@@ -18,7 +18,7 @@
 
 #include "string_constants.h"
 #include "nativeThreadTLS.h"
-#include "gc/shared/ThreadUtil.h"
+#include "threadLocals.h"
 #include "stackOverflowGuards.h"
 #include <assert.h>
 #include <stdint.h>
@@ -26,12 +26,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-SN_ThreadLocal JavaThread currentThread = NULL;
-SN_ThreadLocal NativeThread currentNativeThread = NULL;
-SN_ThreadLocal ThreadInfo currentThreadInfo = {0};
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, static, JavaThread, currentThread, NULL);
+#define currentThread SN_THREAD_LOCAL(currentThread)
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, static, NativeThread,
+                       currentNativeThread, NULL);
+#define currentNativeThread SN_THREAD_LOCAL(currentNativeThread)
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, , ThreadInfo, currentThreadInfo, {0});
 /* The monitor.LockStack of `currentThread`: a cache, resolved again by the
  * next monitor operation after each change of the current thread. */
-SN_ThreadLocal void *currentLockStack = NULL;
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, static, void *, currentLockStack, NULL);
+#define currentLockStack SN_THREAD_LOCAL(currentLockStack)
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread) {
