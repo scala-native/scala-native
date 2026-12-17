@@ -1391,7 +1391,7 @@ private[java] object FileChannelImpl {
     val mode = if (creating) Files.creationMode(attrs, default = 0x1b6) else 0
     val pathString = path.toString()
     val fd =
-      if (isWindows) openWindows(pathString, options)
+      if (isWindows) openWindows(pathString, options, deleteFileOnClose)
       else openUnix(pathString, options, mode)
     // Opened here with O_CLOEXEC, so O_NONBLOCK is safe unless shared.
     val kind =
@@ -1403,7 +1403,8 @@ private[java] object FileChannelImpl {
     new FileChannelImpl(
       fd,
       Some(path.toFile()),
-      deleteFileOnClose = deleteFileOnClose,
+      // Windows deletes through the handle, so a moved file is still found.
+      deleteFileOnClose = deleteFileOnClose && !isWindows,
       openForReading = options.read,
       openForWriting = options.write,
       openForAppending = options.append,
@@ -1466,7 +1467,8 @@ private[java] object FileChannelImpl {
 
   private def openWindows(
       path: String,
-      options: OpenOptions
+      options: OpenOptions,
+      deleteOnClose: Boolean
   ): FileDescriptor = Zone.acquire { implicit z =>
     import scala.scalanative.windows.winnt.AccessRights._
 
@@ -1476,6 +1478,7 @@ private[java] object FileChannelImpl {
     if (options.write) access |= FILE_GENERIC_WRITE
     // The symbolic link check reads file attributes.
     if (options.noFollowLinks) access |= FILE_READ_ATTRIBUTES
+    if (deleteOnClose) access |= 0x00010000.toUInt // DELETE
 
     /* Truncation happens after opening: CREATE_ALWAYS fails on hidden and
      * system files, and a NOFOLLOW_LINKS check must come first.
@@ -1490,6 +1493,7 @@ private[java] object FileChannelImpl {
       flagsAndAttributes |= FILE_FLAG_WRITE_THROUGH
     if (options.noFollowLinks)
       flagsAndAttributes |= FILE_FLAG_OPEN_REPARSE_POINT
+    if (deleteOnClose) flagsAndAttributes |= FILE_FLAG_DELETE_ON_CLOSE
 
     val handle = CreateFileW(
       toWindowsPath(path),

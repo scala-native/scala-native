@@ -135,6 +135,25 @@ class FileChannelTest {
     }
   }
 
+  @Test def deleteOnCloseDeletesMovedFile(): Unit = {
+    assumeTrue("deletes by handle on Windows", Platform.isWindows)
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      val g = dir.resolve("g")
+      Files.write(f, Array[Byte](1))
+      val channel = FileChannel.open(
+        f,
+        StandardOpenOption.READ,
+        StandardOpenOption.DELETE_ON_CLOSE
+      )
+      Files.move(f, g)
+      Files.write(f, Array[Byte](2))
+      channel.close()
+      assertTrue("replacement kept", Files.exists(f))
+      assertFalse("moved file deleted", Files.exists(g))
+    }
+  }
+
   @Test def fileChannelCanReadBufferFromFile(): Unit = {
     withTemporaryDirectory { dir =>
       val f = dir.resolve("f")
