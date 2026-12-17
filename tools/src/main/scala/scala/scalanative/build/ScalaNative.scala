@@ -98,7 +98,9 @@ private[scalanative] object ScalaNative {
         case result: ReachabilityAnalysis.Failure =>
           Future.failed(
             new LinkingException(
-              s"Unreachable symbols found after $stage run. It can happen when using dependencies not cross-compiled for Scala Native or not yet ported JDK definitions."
+              mainClassError(config, result).getOrElse(
+                s"Unreachable symbols found after $stage run. It can happen when using dependencies not cross-compiled for Scala Native or not yet ported JDK definitions."
+              )
             )
           )
       }
@@ -151,9 +153,16 @@ private[scalanative] object ScalaNative {
         buf.append("\n")
       }
 
-      if (analysis.unreachable.nonEmpty) {
-        log.error(s"Found ${analysis.unreachable.size} unreachable symbols!")
-        analysis.unreachable.foreach {
+      val mainError = mainClassError(config, analysis)
+      val mainSymbols = encodedMainClass(config).toSeq
+        .flatMap(owner => Seq(owner, owner.member(nir.Rt.ScalaMainSig)))
+      val unreachable =
+        if (mainError.isEmpty) analysis.unreachable
+        else analysis.unreachable.filterNot(s => mainSymbols.contains(s.name))
+
+      if (unreachable.nonEmpty) {
+        log.error(s"Found ${unreachable.size} unreachable symbols!")
+        unreachable.foreach {
           case Reach.UnreachableSymbol(_, symbol, backtrace) =>
             val buf = new StringBuilder()
             buf.append(s"Unknown $symbol, referenced from:\n")
@@ -308,6 +317,31 @@ private[scalanative] object ScalaNative {
       }
     }
   }
+
+  /** Explains a failure to link caused by a main class without a static
+   *  `main(Array[String]): Unit` entry point.
+   */
+  private[scalanative] def mainClassError(
+      config: Config,
+      analysis: ReachabilityAnalysis.Failure
+  ): Option[String] =
+    for {
+      mainClass <- config.mainClass
+      owner <- encodedMainClass(config)
+      missing = analysis.unreachable.map(_.name).toSet
+      ownerMissing = missing.contains(owner)
+      if ownerMissing || missing.contains(owner.member(nir.Rt.ScalaMainSig))
+    } yield {
+      if (ownerMissing)
+        s"Main class '$mainClass' was not found on the classpath."
+      else {
+        val name = mainClass.split('.').last
+        s"Main class '$mainClass' does not define a static main method. " +
+          "Scala Native requires the main class to be an object with a main method, e.g. " +
+          s"`object $name { def main(args: Array[String]): Unit = ??? }`, " +
+          "or a Scala 3 `@main` method."
+      }
+    }
 
   private[scalanative] def encodedMainClass(
       config: Config
