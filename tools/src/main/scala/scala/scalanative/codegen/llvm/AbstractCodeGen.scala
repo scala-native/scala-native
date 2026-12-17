@@ -517,59 +517,60 @@ private[codegen] abstract class AbstractCodeGen(
   // The values of the constants, by global: globals they refer to are
   // dependencies once they are written
   private val constValues = mutable.Map.empty[ir.GlobalId, nir.Val]
+  // Entries of the string literal list, see stringLiteral
+  private val literalListEntries = mutable.UnrolledBuffer.empty[ir.GlobalId]
 
   private def constFor(
       value: nir.Val,
-      section: Option[GlobalSections.Section]
+      constant: Option[GlobalSections.Constant]
   ): ir.GlobalId = {
+    val section = constant.map(_.section)
     val key = ConstantKey(value, section)
     constMap.get(key) match {
       case Some(known) => known
       case None        =>
-        meta.globalSections.literalSymbol(value) match {
-          case Some(symbol) =>
-            val id = stringLiteral(symbol, value, section.get)
-            constMap(key) = id
-            return id
-          case None => ()
+        val id = constant.flatMap(_.literalSymbol) match {
+          case Some(symbol) => stringLiteral(symbol, value)
+          case None         => privateConst(value, section)
         }
-        val init = constValue(value)
-        val idx = constMap.size
-        val name = nir.Global
-          .Member(nir.Global.Top("__const"), nir.Sig.Generated(idx.toString))
-        constTypes(name) = value.ty
-        val attrs = section match {
-          // A literal's characters are immutable, but its object header
-          // contains a mutable lock word. Do not allow LLVM to merge or
-          // duplicate it.
-          case Some(section) =>
-            ir.GlobalAttrs(
-              linkage = ir.Linkage.Private,
-              section = section.llvmName(meta.buildConfig),
-              align = ir.Alignment(platform.sizeOfPtr)
-            )
-          case None =>
-            ir.GlobalAttrs(
-              linkage = ir.Linkage.Private,
-              unnamedAddr = ir.UnnamedAddr.Global
-            )
-        }
-        val id =
-          moduleBuilder.variable(mangled(name), section.isEmpty, init, attrs)
         constMap(key) = id
         constValues(id) = value
         id
     }
   }
 
+  private def privateConst(
+      value: nir.Val,
+      section: Option[GlobalSections.Section]
+  ): ir.GlobalId = {
+    val init = constValue(value)
+    val idx = constMap.size
+    val name = nir.Global
+      .Member(nir.Global.Top("__const"), nir.Sig.Generated(idx.toString))
+    constTypes(name) = value.ty
+    val attrs = section match {
+      // A literal's characters are immutable, but its object header
+      // contains a mutable lock word. Do not allow LLVM to merge or
+      // duplicate it.
+      case Some(section) =>
+        ir.GlobalAttrs(
+          linkage = ir.Linkage.Private,
+          section = section.llvmName(meta.buildConfig),
+          align = ir.Alignment(platform.sizeOfPtr)
+        )
+      case None =>
+        ir.GlobalAttrs(
+          linkage = ir.Linkage.Private,
+          unnamedAddr = ir.UnnamedAddr.Global
+        )
+    }
+    moduleBuilder.variable(mangled(name), section.isEmpty, init, attrs)
+  }
+
   /** Every module defines the literals it uses, merged by the linker into one
    *  instance per content. The list entry shares the literal's comdat.
    */
-  private def stringLiteral(
-      symbol: String,
-      value: nir.Val,
-      section: GlobalSections.Section
-  ): ir.GlobalId = {
+  private def stringLiteral(symbol: String, value: nir.Val): ir.GlobalId = {
     val init = constValue(value)
     val comdat =
       if (meta.buildConfig.targetsApple) ir.ComdatId.None
@@ -585,12 +586,11 @@ private[codegen] abstract class AbstractCodeGen(
       ir.GlobalAttrs(
         linkage = ir.Linkage.LinkOnceODR,
         visibility = ir.Visibility.Hidden,
-        section = section.llvmName(meta.buildConfig),
+        section = GlobalSections.Strings.llvmName(meta.buildConfig),
         align = ir.Alignment(platform.sizeOfPtr),
         comdat = comdat
       )
     )
-    constValues(id) = value
     if (meta.listsStringLiterals) {
       val list = GlobalSections.StringList
       val entry = moduleBuilder.variable(
@@ -608,7 +608,6 @@ private[codegen] abstract class AbstractCodeGen(
     }
     id
   }
-  private val literalListEntries = mutable.UnrolledBuffer.empty[ir.GlobalId]
 
   /** A constant value: the constants it holds are globals of their own. */
   private def constValue(v: nir.Val): ir.Value = {
@@ -694,8 +693,7 @@ private[codegen] abstract class AbstractCodeGen(
       val data = java.util.Arrays.copyOf(bytes, bytes.length + 1)
       ir.Value.const(constants.data(types.array(data.length, types.i8), data))
     case nir.Val.Const(value) =>
-      val section = meta.globalSections.forConstant(value)
-      ir.Value.global(constFor(value, section))
+      ir.Value.global(constFor(value, meta.globalSections.forConstant(value)))
     case nir.Val.Global(n: nir.Global.Member, _) =>
       if (touching) lookup(n)
       ir.Value.global(

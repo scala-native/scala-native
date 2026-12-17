@@ -6,6 +6,10 @@ import scala.scalanative.{build, nir}
 
 /** Storage assigned explicitly when codegen creates a static object. */
 private[codegen] object GlobalSections {
+
+  /** A constant's section; a string literal also has its merged symbol. */
+  final case class Constant(section: Section, literalSymbol: Option[String])
+
   final case class Section(
       name: String,
       machOName: String,
@@ -63,8 +67,7 @@ private[codegen] final class GlobalSections {
   import GlobalSections.Section
 
   private val globals = TrieMap.empty[nir.Global, Section]
-  private val constants = TrieMap.empty[nir.Val, Section]
-  private val literalSymbols = TrieMap.empty[nir.Val, String]
+  private val constants = TrieMap.empty[nir.Val, GlobalSections.Constant]
 
   def define(section: Section, definition: nir.Defn.Var): nir.Defn.Var = {
     globals.put(definition.name, section)
@@ -72,7 +75,7 @@ private[codegen] final class GlobalSections {
   }
 
   def constant(section: Section, value: nir.Val): nir.Val.Const = {
-    constants.put(value, section)
+    constants.put(value, GlobalSections.Constant(section, None))
     nir.Val.Const(value)
   }
 
@@ -80,24 +83,17 @@ private[codegen] final class GlobalSections {
    *  across modules by its symbol.
    */
   def stringLiteral(content: String, value: nir.Val): nir.Val.Const = {
-    literalSymbols.put(value, StringLiterals.symbol(content))
-    constant(GlobalSections.Strings, value)
+    constants.getOrElseUpdate(
+      value,
+      GlobalSections.Constant(
+        GlobalSections.Strings,
+        Some(StableHash.stringLiteralSymbol(content))
+      )
+    )
+    nir.Val.Const(value)
   }
 
   def forGlobal(name: nir.Global): Option[Section] = globals.get(name)
-  def literalSymbol(value: nir.Val): Option[String] = literalSymbols.get(value)
-  def forConstant(value: nir.Val): Option[Section] = constants.get(value)
-}
-
-private[codegen] object StringLiterals {
-
-  /** Derived from the content: a collision would merge distinct literals. */
-  def symbol(content: String): String = {
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
-    content.foreach { c =>
-      digest.update((c >> 8).toByte); digest.update(c.toByte)
-    }
-    val hash = digest.digest().iterator.take(16).map(b => f"${b & 0xff}%02x")
-    s"__sn_str.${content.length}.${hash.mkString}"
-  }
+  def forConstant(value: nir.Val): Option[GlobalSections.Constant] =
+    constants.get(value)
 }
