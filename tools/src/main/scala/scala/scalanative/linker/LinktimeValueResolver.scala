@@ -38,7 +38,13 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         .orElse(GarbageCollectorConfig.Settings.metricsEnabled.default)
         .get,
       s"$linktimeInfo.is32BitPlatform" -> conf.is32BitPlatform,
-      s"$linktimeInfo.isBigEndian" -> TargetTriple.isArchBigEndian(triple.arch),
+      s"$linktimeInfo.isBigEndian" -> {
+        // The last of -mbig-endian / -mlittle-endian wins over the triple
+        val big = conf.compileOptions.lastIndexOf("-mbig-endian")
+        val little = conf.compileOptions.lastIndexOf("-mlittle-endian")
+        if (big != little) big > little
+        else TargetTriple.isArchBigEndian(triple.arch)
+      },
       s"$linktimeInfo.enabledSanitizer" -> conf.sanitizer
         .map(_.name)
         .getOrElse(""),

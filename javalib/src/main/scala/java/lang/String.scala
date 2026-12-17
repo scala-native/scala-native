@@ -79,6 +79,17 @@ final class _String()
     else init(data, UTF16, len)
   }
 
+  // Copies `len` chars of `data` from `start`, compressed if they are Latin1
+  private def initCharsCopy(data: Array[Char], start: Int, len: Int): Unit = {
+    val compressed = _String.compress(data, start, len)
+    if (compressed != null) init(compressed, LATIN1, len)
+    else {
+      val copy = new Array[Char](len)
+      System.arraycopy(data, start, copy, 0, len)
+      init(copy, UTF16, len)
+    }
+  }
+
   private def initLatin1Copy(data: AnyRef, start: Int, len: Int): Unit = {
     val bytes = new Array[scala.Byte](len)
     System.arraycopy(data, start, bytes, 0, len)
@@ -163,13 +174,7 @@ final class _String()
   def this(data: Array[Char], start: Int, length: Int) = {
     this()
     if (start >= 0 && 0 <= length && length <= data.length - start) {
-      val compressed = _String.compress(data, start, length)
-      if (compressed != null) init(compressed, LATIN1, length)
-      else {
-        val copy = new Array[Char](length)
-        System.arraycopy(data, start, copy, 0, length)
-        init(copy, UTF16, length)
-      }
+      initCharsCopy(data, start, length)
     } else {
       throw new StringIndexOutOfBoundsException()
     }
@@ -197,8 +202,11 @@ final class _String()
     coder = string.coder
   }
 
-  def this(sb: StringBuffer) =
-    this(string2_string(sb.toString()))
+  // Owns its chars: a String must not share a buffer other threads can grow
+  def this(sb: StringBuffer) = {
+    this()
+    sb.synchronized { initCharsCopy(sb.getValue(), 0, sb.length()) }
+  }
 
   def this(codePoints: Array[Int], offset: Int, count: Int) = {
     this()
@@ -216,8 +224,10 @@ final class _String()
     }
   }
 
-  def this(sb: java.lang.StringBuilder) =
-    this(string2_string(sb.toString()))
+  def this(sb: java.lang.StringBuilder) = {
+    this()
+    initCharsCopy(sb.getValue(), 0, sb.length())
+  }
 
   // Extended API
   def this(data: ByteBuffer, encoding: Charset) = {

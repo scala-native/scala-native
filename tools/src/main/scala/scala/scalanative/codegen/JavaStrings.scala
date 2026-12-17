@@ -7,8 +7,8 @@ package codegen
 private[scalanative] object JavaStrings {
 
   // Values of java.lang.String.coder
-  final val Latin1: Byte = 0
-  final val UTF16: Byte = 1
+  final val Latin1 = 0
+  final val UTF16 = 1
 
   /** Whether `s` is stored with one byte per char (all chars <= 0xFF). */
   def isLatin1(s: String): Boolean = {

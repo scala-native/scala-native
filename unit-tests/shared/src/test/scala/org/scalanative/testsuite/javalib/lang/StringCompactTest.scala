@@ -208,4 +208,32 @@ class StringCompactTest {
         )
     }
   }
+
+  @Test def bulkPathsAroundThreshold(): Unit = {
+    for (len <- 0 to 80; lastWide <- List(false, true)) {
+      val chars = Array.tabulate[Char](len)(i => ('a' + i % 26).toChar)
+      if (lastWide && len > 0) chars(len - 1) = '\u0105'
+      val s = new String(chars)
+      assertArrayEquals(s"len=$len", chars, s.toCharArray)
+      val sb = new java.lang.StringBuilder().append(s)
+      assertEquals(s"len=$len", s, sb.toString)
+      // Same content as UTF-16 via substring of a wider string
+      val wide = (s + "\u0105").substring(0, len)
+      assertEquals(s"len=$len", s, wide)
+      assertEquals(s"len=$len", 0, s.compareTo(wide))
+    }
+  }
+
+  @Test def stringFromBuilderOwnsItsChars(): Unit = {
+    for (text <- List("abc", "ąbc")) {
+      val buf = new java.lang.StringBuffer(text)
+      val fromBuf = new String(buf)
+      buf.setCharAt(1, 'X')
+      assertEquals(text, fromBuf)
+      val sb = new java.lang.StringBuilder(text)
+      val fromSb = new String(sb)
+      sb.setCharAt(1, 'X')
+      assertEquals(text, fromSb)
+    }
+  }
 }
