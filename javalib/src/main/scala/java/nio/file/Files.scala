@@ -589,16 +589,15 @@ object Files {
           if (isDirectory(resolvedTarget, Array.empty))
             SYMBOLIC_LINK_FLAG_DIRECTORY
           else SYMBOLIC_LINK_FLAG_FILE
-        def create(flags: DWord) = CreateSymbolicLinkW(
+        def create(f: DWord) = CreateSymbolicLinkW(
           symlinkFileName = linkFilename,
           targetFileName = targetFilename,
-          flags = flags
+          flags = f
         )
         if (!create(flags)) {
           val err = GetLastError()
-          val ERROR_PRIVILEGE_NOT_HELD = 1314.toUInt
           // Without admin privileges only Developer Mode allows symlinks
-          if (err != ERROR_PRIVILEGE_NOT_HELD ||
+          if (err != ErrorCodes.ERROR_PRIVILEGE_NOT_HELD ||
               !create(flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
             throw WindowsException.onPathWithLastEror(link.toString, err)
         }
@@ -713,8 +712,6 @@ object Files {
   ): Path =
     createTempFile(null: File, prefix, suffix, attrs)
 
-  // Unlike File.delete, keeps the read-only attribute: JDK fails with
-  // AccessDeniedException.
   private def windowsDeletePath(path: Path): Unit = Zone.acquire { implicit z =>
     val winPath = toWindowsPath(path.toAbsolutePath().toString)
     val attrs = FileApi.GetFileAttributesW(winPath)

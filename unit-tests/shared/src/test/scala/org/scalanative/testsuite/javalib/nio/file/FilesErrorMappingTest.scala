@@ -163,6 +163,6 @@ class FilesErrorMappingTest {
       try children.forEach(remove(_))
       finally children.close()
     }
-    path.toFile().delete() // also removes read-only files
+    path.toFile().delete()
   }
 }

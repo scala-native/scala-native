@@ -824,4 +824,10 @@ object ErrorCodes {
 
   /** A notify change request completed without returning the changes. */
   final val ERROR_NOTIFY_ENUM_DIR = 0x3fe.toUInt
+
+  /** A required privilege is not held by the client. */
+  final val ERROR_PRIVILEGE_NOT_HELD = 0x522.toUInt
+
+  /** The file or directory is not a reparse point. */
+  final val ERROR_NOT_A_REPARSE_POINT = 0x1126.toUInt
 }

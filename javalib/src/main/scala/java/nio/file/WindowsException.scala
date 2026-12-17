@@ -25,8 +25,6 @@ object WindowsException {
   def onPathWithLastEror(file: String, winError: UInt): IOException =
     onPaths(file, null, winError)
 
-  private final val ERROR_NOT_A_REPARSE_POINT = 4390.toUInt
-
   def onPaths(file: String, other: String, winError: UInt): IOException = {
     import ErrorCodes._
     winError match {
