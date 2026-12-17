@@ -1,0 +1,234 @@
+package org.scalanative.testsuite.javalib.nio.file.attribute
+
+import java.nio.file._
+import java.nio.file.attribute._
+import java.{util => ju}
+
+import org.junit.Assert._
+import org.junit.Assume._
+import org.junit.{Before, Test}
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
+import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
+
+class AclFileAttributeViewTest {
+
+  @Before def onlyWindows(): Unit =
+    assumeTrue("ACL views are tested only on Windows", Platform.isWindows)
+
+  private def lookupService =
+    FileSystems.getDefault().getUserPrincipalLookupService()
+
+  private def withTempFile[T](fn: Path => T): T = {
+    val file = Files.createTempFile("acl-view", ".txt")
+    try {
+      Files.write(file, "content".getBytes())
+      fn(file)
+    } finally Files.deleteIfExists(file)
+  }
+
+  private def aclView(path: Path, options: LinkOption*) =
+    Files.getFileAttributeView(path, classOf[AclFileAttributeView], options: _*)
+
+  private def setOf(names: String*): ju.Set[String] = {
+    val set = new ju.HashSet[String]()
+    names.foreach(set.add)
+    set
+  }
+
+  private def entries(path: Path): Seq[AclEntry] = {
+    val it = aclView(path).getAcl().iterator()
+    val buf = Seq.newBuilder[AclEntry]
+    while (it.hasNext()) buf += it.next()
+    buf.result()
+  }
+
+  @Test def getAclContainsOwnerWithReadData(): Unit = withTempFile { file =>
+    val owner = Files.getOwner(file)
+    assertTrue(
+      entries(file).exists { e =>
+        e.principal() == owner &&
+        e.`type`() == AclEntryType.ALLOW &&
+        e.permissions().contains(AclEntryPermission.READ_DATA)
+      }
+    )
+  }
+
+  @Test def ownerNameIncludesDomain(): Unit = withTempFile { file =>
+    val owner = Files.getOwner(file)
+    assertTrue(owner.getName(), owner.getName().contains("\\"))
+    assertFalse(owner.isInstanceOf[GroupPrincipal])
+  }
+
+  @Test def groupsAreGroupPrincipals(): Unit = withTempFile { file =>
+    val owner = Files.getOwner(file)
+    val groups = entries(file).map(_.principal()).collect {
+      case g: GroupPrincipal => g
+    }
+    assertTrue("expected a group in the ACL", groups.nonEmpty)
+    val group = groups.head
+    assertEquals(group, lookupService.lookupPrincipalByGroupName(group.getName()))
+    assertEquals(group, lookupService.lookupPrincipalByName(group.getName()))
+    assertThrows(
+      classOf[UserPrincipalNotFoundException],
+      lookupService.lookupPrincipalByGroupName(owner.getName())
+    )
+  }
+
+  @Test def lookupPrincipalByName(): Unit = withTempFile { file =>
+    val owner = Files.getOwner(file)
+    val found = lookupService.lookupPrincipalByName(owner.getName())
+    assertEquals(owner, found)
+    assertEquals(owner.hashCode(), found.hashCode())
+    assertEquals(owner.getName(), found.getName())
+
+    val shortName = owner.getName().substring(owner.getName().indexOf('\\') + 1)
+    assertEquals(owner, lookupService.lookupPrincipalByName(shortName))
+
+    val missing = "no-such-user-" + System.nanoTime()
+    val ex = assertThrows(
+      classOf[UserPrincipalNotFoundException],
+      lookupService.lookupPrincipalByName(missing)
+    )
+    assertEquals(missing, ex.getName())
+  }
+
+  @Test def setAclDenyReadRoundTrip(): Unit = withTempFile { file =>
+    val view = aclView(file)
+    val original = view.getAcl()
+    val deny = AclEntry
+      .newBuilder()
+      .setType(AclEntryType.DENY)
+      .setPrincipal(Files.getOwner(file))
+      .setPermissions(AclEntryPermission.READ_DATA)
+      .build()
+    val denied = new ju.ArrayList[AclEntry]()
+    denied.add(deny)
+    denied.addAll(original)
+
+    view.setAcl(denied)
+    try {
+      assertEquals(deny, view.getAcl().get(0))
+      assertThrows(classOf[AccessDeniedException], Files.readAllBytes(file))
+    } finally view.setAcl(original)
+
+    assertEquals("content", new String(Files.readAllBytes(file)))
+    assertEquals(original.size(), view.getAcl().size())
+  }
+
+  @Test def setAclRejectsForeignPrincipal(): Unit = withTempFile { file =>
+    val foreign = new UserPrincipal { def getName(): String = "foreign" }
+    val entry = AclEntry
+      .newBuilder()
+      .setType(AclEntryType.ALLOW)
+      .setPrincipal(foreign)
+      .build()
+    assertThrows(
+      classOf[ProviderMismatchException],
+      aclView(file).setAcl(ju.Collections.singletonList(entry))
+    )
+  }
+
+  @Test def setOwnerWithoutPrivilegeFails(): Unit = withTempFile { file =>
+    val owner = Files.getOwner(file)
+    val group = entries(file).map(_.principal()).collectFirst {
+      case g: GroupPrincipal => g
+    }
+    assumeTrue(group.isDefined)
+    try Files.setOwner(file, group.get)
+    catch { case _: FileSystemException => () }
+    Files.setOwner(file, owner)
+    assertEquals(owner, Files.getOwner(file))
+  }
+
+  @Test def attributeNames(): Unit = withTempFile { file =>
+    val owner = Files.getOwner(file)
+    val acl = aclView(file).getAcl()
+
+    val all = Files.readAttributes(file, "acl:*")
+    assertEquals(setOf("acl", "owner"), all.keySet())
+    assertEquals(acl, all.get("acl"))
+    assertEquals(owner, all.get("owner"))
+    assertEquals(
+      setOf("acl", "owner"),
+      Files.readAttributes(file, "acl:acl,owner").keySet()
+    )
+    assertEquals(
+      setOf("owner"),
+      Files.readAttributes(file, "owner:*").keySet()
+    )
+
+    assertEquals(owner, Files.getAttribute(file, "acl:owner"))
+    assertEquals(owner, Files.getAttribute(file, "owner:owner"))
+    assertEquals(acl, Files.getAttribute(file, "acl:acl"))
+    assertThrows(
+      classOf[IllegalArgumentException],
+      Files.getAttribute(file, "acl:foo")
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      Files.getAttribute(file, "owner:acl")
+    )
+
+    Files.setAttribute(file, "acl:acl", acl)
+    Files.setAttribute(file, "owner:owner", owner)
+    assertEquals(acl, aclView(file).getAcl())
+  }
+
+  @Test def ownerViewName(): Unit = withTempFile { file =>
+    assertEquals("acl", aclView(file).name())
+    assertEquals(
+      "owner",
+      Files.getFileAttributeView(file, classOf[FileOwnerAttributeView]).name()
+    )
+  }
+
+  @Test def getOwnerNoFollowLinksReadsLink(): Unit = {
+    assumeTrue(
+      "Symbolic link creation requires admin privileges or Developer Mode",
+      Platform.canCreateSymbolicLinks
+    )
+    val dir = Files.createTempDirectory("acl-link")
+    val link = dir.resolve("dangling")
+    try {
+      Files.createSymbolicLink(link, dir.resolve("missing"))
+      assertThrows(classOf[NoSuchFileException], Files.getOwner(link))
+      val owner = Files.getOwner(link, LinkOption.NOFOLLOW_LINKS)
+      assertEquals(Files.getOwner(dir), owner)
+      assertFalse(
+        aclView(link, LinkOption.NOFOLLOW_LINKS).getAcl().isEmpty()
+      )
+    } finally {
+      Files.deleteIfExists(link)
+      Files.delete(dir)
+    }
+  }
+
+  @Test def getOwnerNoFollowLinksReadsJunction(): Unit = {
+    assumeSupportsSubprocesses()
+    val dir = Files.createTempDirectory("acl-junction")
+    val junction = dir.resolve("junction")
+    try {
+      val mklink = new ProcessBuilder(
+        "cmd",
+        "/c",
+        "mklink",
+        "/J",
+        junction.toString(),
+        dir.resolve("missing").toString()
+      ).start()
+      assumeTrue(mklink.waitFor() == 0)
+      assertEquals(
+        Files.getOwner(dir),
+        Files.getOwner(junction, LinkOption.NOFOLLOW_LINKS)
+      )
+      assertFalse(
+        aclView(junction, LinkOption.NOFOLLOW_LINKS).getAcl().isEmpty()
+      )
+    } finally {
+      Files.deleteIfExists(junction)
+      Files.delete(dir)
+    }
+  }
+}

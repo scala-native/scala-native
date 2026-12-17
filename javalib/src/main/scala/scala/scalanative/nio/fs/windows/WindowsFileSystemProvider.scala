@@ -16,12 +16,13 @@ class WindowsFileSystemProvider extends GenericFileSystemProvider {
   protected val knownFileAttributeViews: AttributeViewMapping = {
     def Dos = (p, l) => new WindowsDosFileAttributeView(p, l)
     def Acl = (p, l) => new WindowsAclFileAttributeView(p, l)
+    def Owner = (p, l) => new WindowsFileOwnerAttributeView(p, l)
 
     SMap(
       classOf[BasicFileAttributeView] -> Dos,
       classOf[DosFileAttributeView] -> Dos,
       classOf[AclFileAttributeView] -> Acl,
-      classOf[FileOwnerAttributeView] -> Acl
+      classOf[FileOwnerAttributeView] -> Owner
     )
   }
 
