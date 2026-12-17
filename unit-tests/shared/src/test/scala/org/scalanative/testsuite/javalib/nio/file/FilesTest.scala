@@ -337,7 +337,8 @@ class FilesTest {
       val copyAttrs = Files.readAttributes(fooCopy, attrsCls)
 
       // A JDK may copy times at a coarser resolution than the file system
-      // keeps: the Termux build of OpenJDK sets them in microseconds.
+      // keeps: the Termux and NetBSD builds of OpenJDK set them in
+      // microseconds.
       def comparable(time: FileTime): FileTime = {
         import java.util.concurrent.TimeUnit.MICROSECONDS
         if (Platform.executingInJVM)
@@ -361,7 +362,11 @@ class FilesTest {
       // ctime is not "birth time", which may differ. The JDK on Linux reports
       // birth time where the file system records it, and a copy gets a new one.
       if (!(Platform.executingInJVM && Platform.isLinux))
-        assertEquals("creationTime", attrs.creationTime, copyAttrs.creationTime)
+        assertEquals(
+          "creationTime",
+          comparable(attrs.creationTime),
+          comparable(copyAttrs.creationTime)
+        )
 
       (attrs, copyAttrs) match {
         case (attrs: PosixFileAttributes, copyAttrs: PosixFileAttributes) =>
