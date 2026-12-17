@@ -123,7 +123,8 @@ final class Matcher private[regex] (
   def matches(): Boolean = mutating().matches()
 
   // Since: Java 20
-  override def namedGroups(): Map[String, Integer] = _pattern.namedGroups()
+  override def namedGroups(): Map[String, Integer] =
+    underlying.pattern().re2.namedGroups.asInstanceOf[Map[String, Integer]]
 
   def pattern(): Pattern = this._pattern
 
@@ -243,7 +244,7 @@ final class Matcher private[regex] (
         val e = end(g)
         starts(g) = s
         ends(g) = e
-        if (s >= 0) groups(g) = _inputSequence.subSequence(s, e).toString()
+        if (s >= 0) groups(g) = underlying.substring(s, e)
         g += 1
       }
     }

@@ -450,7 +450,8 @@ final class Matcher private (private var _pattern: Pattern) {
   // @return the {@code Matcher} itself, for chained method calls
   // @throws IllegalStateException if there was no most recent match
   // @throws IndexOutOfBoundsException if replacement refers to an invalid group
-  // @throws IllegalArgumentException if replacement has unclosed named group
+  // @throws IllegalArgumentException if replacement has an unclosed or unknown
+  //   named group, a {@code $} not followed by a group, or a trailing {@code \}
 
   /* Scala Native
    * Change type of sb argument from StringBuffer to Appendable
@@ -534,11 +535,30 @@ final class Matcher private (private var _pattern: Pattern) {
               s"No group with name {$groupName}"
             )
           }
-          sb.append(this.group(gid))
+          val group = this.group(gid)
+          if (group != null) {
+            sb.append(group)
+          }
           last = i + 1 // after '}'
+        } else {
+          throw new IllegalArgumentException("Illegal group reference")
         }
       }
       i += 1
+    }
+    // A last character the loop did not consume cannot start a group
+    // reference or an escape.
+    if (i == m - 1) {
+      val c = replacement.charAt(i)
+      if (c == '$') {
+        throw new IllegalArgumentException(
+          "Illegal group reference: group index is missing"
+        )
+      } else if (c == '\\') {
+        throw new IllegalArgumentException(
+          "character to be escaped is missing"
+        )
+      }
     }
     if (last < m) {
       sb.append(replacement, last, m)

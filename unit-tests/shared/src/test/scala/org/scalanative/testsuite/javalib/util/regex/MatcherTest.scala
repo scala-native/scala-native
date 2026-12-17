@@ -1139,6 +1139,62 @@ class MatcherTest {
     assertEquals("a", matcher("(?<digit>\\d)", "a").replaceAll("${nosuch}"))
   }
 
+  @Test def replacementUnmatchedGroupIsEmpty(): Unit = {
+    val regex = "(?<x>a)?b"
+    assertEquals("", matcher(regex, "b").replaceAll("${x}"))
+    assertEquals("<>", matcher(regex, "b").replaceAll("<${x}>"))
+    assertEquals("<>", matcher(regex, "b").replaceFirst("<$1>"))
+    assertEquals("<a>", matcher(regex, "ab").replaceAll("<${x}>"))
+
+    val m = matcher(regex, "b")
+    assertTrue(m.find())
+    val sb = new StringBuffer
+    m.appendReplacement(sb, "[${x}|$1]")
+    assertEquals("[|]", sb.toString)
+  }
+
+  @Test def replacementIncompleteReferences(): Unit = {
+    val regex = "(?<x>a)?b"
+    val illegal = Array(
+      "$", // no group after the last character
+      "x$",
+      "${x}$",
+      "$1$",
+      "\\", // nothing to escape
+      "x\\",
+      "$0\\",
+      "$x", // neither a number nor a name
+      "$$",
+      "a$ b"
+    )
+    for (replacement <- illegal) {
+      assertThrows(
+        s"replaceAll '$replacement'",
+        classOf[IllegalArgumentException],
+        matcher(regex, "b").replaceAll(replacement)
+      )
+      assertThrows(
+        s"replaceFirst '$replacement'",
+        classOf[IllegalArgumentException],
+        matcher(regex, "b").replaceFirst(replacement)
+      )
+      val m = matcher(regex, "b")
+      assertTrue(m.find())
+      assertThrows(
+        s"appendReplacement '$replacement'",
+        classOf[IllegalArgumentException],
+        m.appendReplacement(new StringBuffer, replacement)
+      )
+      // Without a match the replacement is not looked at.
+      assertEquals("zzz", matcher(regex, "zzz").replaceAll(replacement))
+    }
+
+    // Escapes give the escaped character.
+    assertEquals("$", matcher(regex, "b").replaceAll("\\$"))
+    assertEquals("\\", matcher(regex, "b").replaceAll("\\\\"))
+    assertEquals("x", matcher(regex, "b").replaceAll("\\x"))
+  }
+
   @Test def issue852StringIndexOutOfBoundsException(): Unit = {
     val JsonNumberRegex =
       """(-)?((?:[1-9][0-9]*|0))(?:\.([0-9]+))?(?:[eE]([-+]?[0-9]+))?""".r

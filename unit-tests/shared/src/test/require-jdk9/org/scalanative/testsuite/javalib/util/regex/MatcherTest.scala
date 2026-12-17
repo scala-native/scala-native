@@ -284,6 +284,15 @@ class MatcherTestOnJDK9 {
       matcher(regex, "a1b2xc").replaceAll(replacer(_ => "[$1|${d}|\\$]"))
     )
     assertEquals("abc", matcher(regex, "abc").replaceAll(replacer(_ => "X")))
+    // A group that did not take part in the match is replaced by nothing.
+    assertEquals(
+      "<|>",
+      matcher("(?<x>a)?b", "b").replaceAll(replacer(_ => "<${x}|$1>"))
+    )
+    assertEquals(
+      "<|>",
+      matcher("(?<x>a)?b", "b").replaceFirst(replacer(_ => "<${x}|$1>"))
+    )
     assertEquals("-a--b-", matcher("x*", "axb").replaceAll(replacer(_ => "-")))
     assertThrows(
       classOf[IndexOutOfBoundsException],
@@ -354,6 +363,19 @@ class MatcherTestOnJDK9 {
       classOf[NullPointerException],
       matcher("\\d", "a1").replaceFirst(replacer(_ => null))
     )
+    // The result is a replacement string and is checked as one.
+    for (replacement <- Array("$", "\\", "$x")) {
+      assertThrows(
+        s"replaceAll '$replacement'",
+        classOf[IllegalArgumentException],
+        matcher("\\d", "a1").replaceAll(replacer(_ => replacement))
+      )
+      assertThrows(
+        s"replaceFirst '$replacement'",
+        classOf[IllegalArgumentException],
+        matcher("\\d", "a1").replaceFirst(replacer(_ => replacement))
+      )
+    }
     // Exceptions of the function are relayed.
     assertThrows(
       classOf[ArithmeticException],
