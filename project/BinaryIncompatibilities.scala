@@ -77,6 +77,8 @@ object BinaryIncompatibilities {
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doLockStack"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.lockStack"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.scala$scalanative$runtime$NativeThread$_setter_$lockStack_="),
+    // Internal: the lock word is read as an Int
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.runtime.monitor.package.LockWord"),
     exclude[Problem]("scala.scalanative.runtime._Class.*"),
     exclude[Problem]("scala.scalanative.runtime.unwind.*"),
     exclude[DirectMissingMethodProblem]("scala.scalanative.unsafe.package.toCWideStringImpl"),
