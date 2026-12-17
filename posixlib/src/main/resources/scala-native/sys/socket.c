@@ -417,13 +417,9 @@ long scalanative_sendmsg(int socket, struct msghdr *msg, int flags) {
 
 int scalanative_sockatmark(int socket) {
 #if defined(_WIN32)
-    // SIOCATMARK reports TRUE when no out-of-band data is pending
-    u_long noOob;
-    if (ioctlsocket((SOCKET)socket, SIOCATMARK, &noOob) == SOCKET_ERROR) {
-        errno = WSAGetLastError() == WSAENOTSOCK ? EBADF : EINVAL;
-        return -1;
-    }
-    return noOob ? 0 : 1;
+    // SIOCATMARK only reports pending urgent data, not the read position
+    errno = ENOTSUP;
+    return -1;
 #elif defined(__ANDROID__)
     int atmark;
     if (ioctl(socket, SIOCATMARK, &atmark) == -1)

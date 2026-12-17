@@ -353,9 +353,9 @@ class DatagramSocketTest {
   @Test def receiveAfterSendToClosedPort(): Unit = {
     val closed = new DatagramSocket(new InetSocketAddress(loopback, 0))
     val closedAddress = closed.getLocalSocketAddress()
-    closed.close()
     val ds1 = new DatagramSocket(new InetSocketAddress(loopback, 0))
     val ds2 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    closed.close()
     try {
       val bytes = "Test Data".getBytes()
       val lost = new DatagramPacket(bytes, bytes.length)
