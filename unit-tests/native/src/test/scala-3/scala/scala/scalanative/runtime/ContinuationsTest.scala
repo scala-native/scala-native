@@ -106,6 +106,38 @@ class ContinuationsTest extends ContinuationsApiTest:
       assertThrows(classOf[StackOverflowError], () => overflowStack())
       overflowsInBoundary()
 
+  // Self-recursive, so that it checks the stack guard when entered.
+  @noinline @nooptimize
+  private def checkGuard(n: Int): Int = if n == 0 then 0 else checkGuard(n - 1)
+
+  // Reaches the guard before its callers do, they run on until the next check.
+  @noinline @nooptimize
+  private def touchStackBelow(): Int =
+    val buffer = stackalloc[Byte](512)
+    !buffer = 1.toByte
+    !buffer
+
+  @noinline @nooptimize
+  private def overflowThenCheckGuard(): Int =
+    try touchStackBelow() + overflowThenCheckGuard()
+    catch case _: StackOverflowError => checkGuard(0)
+
+  @noinline @nooptimize
+  private def overflowDeeperBy(bytes: Int): Int =
+    val padding = stackalloc[Byte](bytes)
+    !padding = 1.toByte
+    overflowThenCheckGuard() + !padding
+
+  // The guard is closed again by code that runs right above it. Each shift
+  // puts that code at another distance, some so close that it needs the guard.
+  @Test def stackOverflowAfterGuardWasClosedNextToIt(): Unit =
+    if isContinuationsSupported then
+      for shift <- 16 to 1024 by 16 do
+        // The check can overflow as well
+        Try(boundary[Int](overflowDeeperBy(shift)))
+        // Runs on the same stack
+        overflowsInBoundary()
+
   @Test def abandonedContinuationsReleaseTheirStacks(): Unit =
     if isContinuationsSupported then
       var i = 0

@@ -56,7 +56,7 @@ class ReachabilityFenceTestOnJDK9 {
       sys.env.contains("CI") && Platform.isWindows
     )
     val queue = new ReferenceQueue[AnyRef]()
-    val refs = fencedReferents(queue)
+    val refs = Platform.belowStackPadding(fencedReferents(queue))
     clobberStack()
     val enqueued = collectUntilEnqueued(queue, 1)
     assertTrue(

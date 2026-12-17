@@ -181,13 +181,15 @@ static bool inStackGuard(ThreadInfo *info, void *addr) {
 }
 
 static void protectStackGuardPage() {
+    // Cleared first: next to the guard the frames of this call are inside it.
+    // They fault as soon as it is closed, and the handler opens it again.
+    scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
     if (mprotect(stackGuardStart(), stackGuardLength(), PROT_NONE) == -1) {
         perror(SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
                                   "protection failed"));
         // _exit rather than exit: reachable from the signal handler.
         _exit(EXIT_FAILURE);
     }
-    scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
 }
 static void unprotectStackGuardPage() {
     if (currentThreadInfo.stackGuardPage == NULL)
