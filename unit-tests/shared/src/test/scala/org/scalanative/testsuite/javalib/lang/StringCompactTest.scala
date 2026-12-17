@@ -189,4 +189,19 @@ class StringCompactTest {
     val buf = ByteBuffer.wrap("ascii".getBytes(StandardCharsets.UTF_8))
     assertEquals("ascii", StandardCharsets.UTF_8.decode(buf).toString)
   }
+
+  @Test def concatOnEmptyString(): Unit = {
+    assertEquals("x", new String().concat("x"))
+    assertEquals("ą", new String().concat("ą"))
+  }
+
+  @Test def charSliceAtEveryOffset(): Unit = {
+    val chars = "xabcdefghijklmnopqrstuvwxyz".toCharArray
+    for (start <- 0 until 8; len <- 0 to chars.length - start)
+      assertEquals(
+        s"start=$start len=$len",
+        String.valueOf(chars, start, len),
+        new String(chars, start, len)
+      )
+  }
 }

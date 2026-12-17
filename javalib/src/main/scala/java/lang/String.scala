@@ -336,7 +336,7 @@ final class _String()
       val len = count + string.count
       if (coder == LATIN1 && string.coder == LATIN1) {
         val buffer = new Array[scala.Byte](len)
-        System.arraycopy(value, offset, buffer, 0, count)
+        if (count > 0) System.arraycopy(value, offset, buffer, 0, count)
         System
           .arraycopy(string.value, string.offset, buffer, count, string.count)
         _String.wrap(buffer, 0, len, LATIN1)
@@ -659,7 +659,7 @@ final class _String()
           return start + i
         i += 1
       }
-      while (i + 8 <= len) {
+      while (i <= len - 8) {
         val xored = Intrinsics.loadLong(Intrinsics.elemRawPtr(srcRaw, i)) ^ mask
         if (((xored - 0x0101010101010101L) & ~xored &
               0x8080808080808080L) != 0) {
@@ -704,7 +704,7 @@ final class _String()
             return start + i
           i += 1
         }
-        while (i + 4 <= len) {
+        while (i <= len - 4) {
           val long =
             Intrinsics.loadLong(Intrinsics.elemRawPtr(srcRaw, i * 2))
           val xored = long ^ charMask
@@ -2090,7 +2090,7 @@ object _String {
       )
       i += 1
     }
-    while (i + 4 <= len) {
+    while (i <= len - 4) {
       val b0 = loadByte(elemRawPtr(src, i)) & 0xffL
       val b1 = loadByte(elemRawPtr(src, i + 1)) & 0xffL
       val b2 = loadByte(elemRawPtr(src, i + 2)) & 0xffL
@@ -2129,15 +2129,23 @@ object _String {
       storeByte(elemRawPtr(dst, i), ch.toByte)
       i += 1
     }
-    // 4 chars (8 bytes) at a time: pack their low bytes into one Int
-    while (i + 4 <= len) {
+    // 4 chars (8 bytes) at a time: pack their low bytes into one Int,
+    // stored whole only if `dst + i` is 4-byte aligned
+    val dstAligned = ((castRawPtrToLong(dst) + i) & 3L) == 0
+    while (i <= len - 4) {
       val long = loadLong(elemRawPtr(src, i * 2))
       if (checked && (long & 0xff00ff00ff00ff00L) != 0) return false
       val packed = ((long & 0xffL) |
         ((long >> 8) & 0xff00L) |
         ((long >> 16) & 0xff0000L) |
         ((long >> 24) & 0xff000000L)).toInt
-      storeInt(elemRawPtr(dst, i), packed)
+      if (dstAligned) storeInt(elemRawPtr(dst, i), packed)
+      else {
+        storeByte(elemRawPtr(dst, i), packed.toByte)
+        storeByte(elemRawPtr(dst, i + 1), (packed >> 8).toByte)
+        storeByte(elemRawPtr(dst, i + 2), (packed >> 16).toByte)
+        storeByte(elemRawPtr(dst, i + 3), (packed >> 24).toByte)
+      }
       i += 4
     }
     while (i < len) {
@@ -2178,7 +2186,7 @@ object _String {
       if (loadByte(elemRawPtr(raw, i)) < 0) return false
       i += 1
     }
-    while (i + 8 <= len) {
+    while (i <= len - 8) {
       if ((loadLong(elemRawPtr(raw, i)) & 0x8080808080808080L) != 0)
         return false
       i += 8
