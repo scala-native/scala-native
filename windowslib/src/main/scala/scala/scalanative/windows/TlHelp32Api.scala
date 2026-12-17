@@ -47,8 +47,6 @@ object TlHelp32ApiOps {
     def size: DWord = ref._1
     def size_=(v: DWord): Unit = ref._1 = v
     def processId: DWord = ref._3
-    def threads: DWord = ref._6
     def parentProcessId: DWord = ref._7
-    def exeFile: CWString = ref.at10.at(0)
   }
 }

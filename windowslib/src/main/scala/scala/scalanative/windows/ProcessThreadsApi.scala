@@ -137,7 +137,6 @@ object ProcessThreadsApiExt {
 
   // Process access rights
   final val PROCESS_TERMINATE = 0x0001.toUInt
-  final val PROCESS_QUERY_INFORMATION = 0x0400.toUInt
   final val PROCESS_QUERY_LIMITED_INFORMATION = 0x1000.toUInt
 
   // StartupInfo flags

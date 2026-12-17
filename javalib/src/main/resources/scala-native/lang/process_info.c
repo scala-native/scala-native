@@ -51,7 +51,8 @@ static int64_t copy_out(const char *src, int64_t size, char *buf, int64_t len) {
 
 #if defined(__APPLE__)
 
-static int fill_kinfo(const struct kinfo_proc *kp, sn_process_stat *out) {
+static int fill_kinfo(const struct kinfo_proc *kp, sn_process_stat *out,
+                      int details) {
     if (kp->kp_proc.p_stat == SZOMB)
         return -1;
     out->ppid = kp->kp_eproc.e_ppid;
@@ -61,8 +62,8 @@ static int fill_kinfo(const struct kinfo_proc *kp, sn_process_stat *out) {
     out->cpuNanos = -1;
 #if TARGET_OS_OSX
     struct proc_taskinfo ti;
-    if (proc_pidinfo(kp->kp_proc.p_pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) ==
-        (int)sizeof(ti)) {
+    if (details && proc_pidinfo(kp->kp_proc.p_pid, PROC_PIDTASKINFO, 0, &ti,
+                                sizeof(ti)) == (int)sizeof(ti)) {
         // Reported in Mach absolute time units.
         static mach_timebase_info_data_t tb;
         if (tb.denom == 0)
@@ -76,7 +77,9 @@ static int fill_kinfo(const struct kinfo_proc *kp, sn_process_stat *out) {
 
 #elif defined(__FreeBSD__)
 
-static int fill_kinfo(const struct kinfo_proc *kp, sn_process_stat *out) {
+static int fill_kinfo(const struct kinfo_proc *kp, sn_process_stat *out,
+                      int details) {
+    (void)details;
     if (kp->ki_stat == SZOMB)
         return -1;
     out->ppid = kp->ki_ppid;
@@ -97,7 +100,8 @@ typedef struct kinfo_proc sn_kinfo;
 #define SN_KERN_PROC KERN_PROC
 #endif
 
-static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out) {
+static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
+    (void)details;
     if (kp->p_stat == SZOMB)
         return -1;
     out->ppid = kp->p_ppid;
@@ -172,14 +176,14 @@ static pid_t kinfo_pid(const sn_kinfo *kp) {
 #endif
 }
 
-int scalanative_process_stat(int pid, sn_process_stat *out) {
+int scalanative_process_stat(int pid, sn_process_stat *out, int details) {
     if (pid < 0)
         return -1;
     size_t count = 0;
     sn_kinfo *kp = read_kinfo(pid, &count);
     int res = -1;
     if (kp != NULL && count > 0 && kinfo_pid(kp) == pid)
-        res = fill_kinfo(kp, out);
+        res = fill_kinfo(kp, out, details);
     free(kp);
     return res;
 }
@@ -194,7 +198,7 @@ int scalanative_process_list(int *pids, int *ppids, int64_t *starts, int cap) {
     if (kp == NULL)
         return count == 0 ? 0 : -1;
     for (size_t i = 0; i < count; i++) {
-        if (fill_kinfo(&kp[i], &st) != 0)
+        if (fill_kinfo(&kp[i], &st, 0) != 0)
             continue;
         if (found < cap) {
             pids[found] = (int)kinfo_pid(&kp[i]);

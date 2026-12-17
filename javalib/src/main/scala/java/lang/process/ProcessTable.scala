@@ -15,13 +15,14 @@ private[process] abstract class ProcessTable {
    */
   def startTime(pid: Long): Long
 
-  /** Parent pid, or -1 if unknown or the process is gone. */
-  def parentPid(pid: Long): Long
+  /** The live process, or null. */
+  def entry(pid: Long): ProcessTable.Entry
 
   /** Snapshot of all live processes. */
   def list(): ju.List[ProcessTable.Entry]
 
-  def info(pid: Long): ProcessHandle.Info
+  /** Info of a live process, or null. */
+  def info(pid: Long): ProcessInfoImpl
 
   def terminate(pid: Long, force: Boolean): Boolean
 
@@ -36,7 +37,8 @@ private[process] object ProcessTable {
 
   val instance: ProcessTable =
     if (LinktimeInfo.isWindows) WindowsProcessTable
-    else UnixProcessTable
+    else if (LinktimeInfo.isLinux) LinuxProcessTable
+    else SysctlProcessTable
 
   /** Whether a start time read now may belong to a process started at
    *  `expected`.
@@ -46,12 +48,15 @@ private[process] object ProcessTable {
       (expected == Unknown || actual == Unknown || expected == actual)
 }
 
+/* java.time is not part of javalib: Instant and Duration are only created
+ * when asked for, so that programs not using them still link.
+ */
 private[process] final class ProcessInfoImpl(
     cmd: String,
     args: Array[String],
     cmdLine: String,
-    startMillis: Long,
-    cpuNanos: Long,
+    val startMillis: Long,
+    val cpuNanos: Long,
     userName: String
 ) extends ProcessHandle.Info {
   override def command(): Optional[String] = Optional.ofNullable(cmd)
@@ -76,14 +81,12 @@ private[process] final class ProcessInfoImpl(
     if (cmd != null) add("cmd", cmd)
     if (args != null)
       add("args", ju.Arrays.toString(args.asInstanceOf[Array[AnyRef]]))
-    if (startMillis >= 0) add("startTime", startInstant())
-    if (cpuNanos >= 0) add("totalTime", totalCpuDuration())
     sb.append("]").toString()
   }
 }
 
 private[process] object ProcessInfoImpl {
-  val empty: ProcessHandle.Info =
+  val empty: ProcessInfoImpl =
     new ProcessInfoImpl(null, null, null, -1L, -1L, null)
 
   def commandLine(cmd: String, args: Array[String]): String =

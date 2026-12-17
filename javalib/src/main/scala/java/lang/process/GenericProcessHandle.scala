@@ -12,7 +12,7 @@ import scala.scalanative.meta.LinktimeInfo
 // Cannot be used with processes started by other programs
 private[process] abstract class GenericProcessHandle(
     protected val processId: ObjectHandle
-) extends ProcessHandle {
+) extends PidProcessHandle {
   protected def getExitCodeImpl: Option[Int]
   protected def destroyImpl(force: Boolean): Boolean
 
@@ -95,17 +95,17 @@ private[process] abstract class GenericProcessHandle(
     else
       completion.handle(fn)
 
+  // Not needed: the pid of a child cannot be reused before it is reaped
+  override protected def startMillis: Long = ProcessTable.Unknown
+
   override def parent(): Optional[ProcessHandle] =
-    if (hasExited) Optional.empty()
-    else ProcessHandleImpl.parentOf(pid(), ProcessTable.Unknown)
+    if (hasExited) Optional.empty() else super.parent()
 
   override def children(): Stream[ProcessHandle] =
-    if (hasExited) Stream.empty()
-    else ProcessHandleImpl.children(pid(), ProcessTable.Unknown, false)
+    if (hasExited) Stream.empty() else super.children()
 
   override def descendants(): Stream[ProcessHandle] =
-    if (hasExited) Stream.empty()
-    else ProcessHandleImpl.children(pid(), ProcessTable.Unknown, true)
+    if (hasExited) Stream.empty() else super.descendants()
 
   override final def destroy(): Boolean = destroy(force = false)
   override final def destroyForcibly(): Boolean = destroy(force = true)
@@ -155,10 +155,6 @@ private[process] abstract class GenericProcessHandle(
 
   override def info(): ProcessHandle.Info = processInfo
 
-  override def compareTo(other: ProcessHandle): Int =
-    ProcessHandleImpl.compare(this, other)
-  override def equals(that: Any): Boolean = ProcessHandleImpl.equal(this, that)
-  override def hashCode(): Int = java.lang.Long.hashCode(pid())
   override def toString: String =
     s"Process[pid=${pid()}, exitValue=${getCachedExitCode.getOrElse("\"not exited\"")}"
 

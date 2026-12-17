@@ -1,9 +1,8 @@
 package java.lang.process
 
 import java.time.{Duration, Instant}
+import java.util.Optional
 import java.{util => ju}
-
-import ju.Optional
 
 private[process] object GenericProcessInfo {
   def apply(
@@ -12,46 +11,34 @@ private[process] object GenericProcessInfo {
       createdAtMillis: Long
   ): GenericProcessInfo = {
     val cmd = builder.command()
-    if (cmd.isEmpty())
-      new GenericProcessInfo(
-        cmdOpt = Optional.empty[String](),
-        argsOpt = Optional.empty[Array[String]](),
-        handle,
-        createdAtMillis
-      )
-    else {
-      val size = cmd.size()
-      new GenericProcessInfo(
-        cmdOpt = Optional.of(cmd.get(0)),
-        argsOpt = Optional.of(
-          cmd.subList(1, size).toArray(new Array[String](size - 1))
-        ),
-        handle,
-        createdAtMillis
-      )
-    }
+    val size = cmd.size()
+    val (cmdOpt, argsOpt) =
+      if (size == 0) (Optional.empty[String](), Optional.empty[Array[String]]())
+      else
+        (
+          Optional.of(cmd.get(0)),
+          Optional.of(cmd.subList(1, size).toArray(new Array[String](size - 1)))
+        )
+    new GenericProcessInfo(cmdOpt, argsOpt, handle, createdAtMillis)
   }
 }
 
-/** Command and arguments as given to the builder, the rest from the OS. */
+/** Command and arguments as given to the builder, the rest from the OS while
+ *  the process is alive.
+ */
 private[process] class GenericProcessInfo(
     cmdOpt: Optional[String],
     argsOpt: Optional[Array[String]],
     handle: GenericProcessHandle,
     createdAtMillis: Long
 ) extends ProcessHandle.Info {
+  import ProcessTable._
 
-  // Read while the process is alive, the pid may be reused later
-  @volatile private var startMillis: Long = ProcessTable.Unknown
+  // Read once while alive: the pid may be reused after the child is reaped
+  @volatile private var startMillis: Long = Unknown
 
-  private def osInfo(): ProcessHandle.Info = {
-    val info =
-      if (handle.isAlive()) ProcessTable.instance.info(handle.pid())
-      else ProcessInfoImpl.empty
-    if (startMillis == ProcessTable.Unknown)
-      info.startInstant().ifPresent(i => startMillis = i.toEpochMilli())
-    info
-  }
+  private def osInfo(): ProcessInfoImpl =
+    if (!handle.isAlive()) null else instance.info(handle.pid())
 
   override def command(): Optional[String] = cmdOpt
   override def arguments(): Optional[Array[String]] =
@@ -64,21 +51,24 @@ private[process] class GenericProcessInfo(
       }
     }
 
-  override def user(): Optional[String] = {
-    val user = osInfo().user()
-    if (user.isPresent()) user
-    else Optional.ofNullable(System.getProperty("user.name"))
+  override def user(): Optional[String] = osInfo() match {
+    case null => Optional.ofNullable(System.getProperty("user.name"))
+    case info => info.user()
   }
 
   override def startInstant(): Optional[Instant] = {
-    if (startMillis == ProcessTable.Unknown) osInfo()
-    val millis =
-      if (startMillis == ProcessTable.Unknown) createdAtMillis else startMillis
+    if (startMillis == Unknown && handle.isAlive()) {
+      val start = instance.startTime(handle.pid())
+      if (start >= 0) startMillis = start
+    }
+    val millis = if (startMillis == Unknown) createdAtMillis else startMillis
     Optional.of(Instant.ofEpochMilli(millis))
   }
 
-  override def totalCpuDuration(): Optional[Duration] =
-    osInfo().totalCpuDuration()
+  override def totalCpuDuration(): Optional[Duration] = osInfo() match {
+    case null => Optional.empty()
+    case info => info.totalCpuDuration()
+  }
 
   override def toString: String = {
     val args =

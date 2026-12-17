@@ -1,8 +1,10 @@
 package java.lang.process
 
-import java.nio.charset.StandardCharsets
+import java.nio.file.WindowsException
+import java.util.WindowsHelperMethods
 import java.{util => ju}
 
+import scala.scalanative.nio.fs.windows.WindowsUserPrincipal
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows._
@@ -10,6 +12,7 @@ import scala.scalanative.windows._
 private[process] object WindowsProcessTable extends ProcessTable {
   import ErrorHandlingApi.GetLastError
   import HandleApi._
+  import HandleApiExt._
   import MinWinBaseApi.FileTimeStruct
   import MinWinBaseApiOps._
   import ProcessTable._
@@ -53,32 +56,24 @@ private[process] object WindowsProcessTable extends ProcessTable {
 
   override def startTime(pid: Long): Long =
     withProcess(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
-      // Protected processes cannot be opened, but are still listed.
-      case ErrorCodes.ERROR_ACCESS_DENIED =>
-        if (snapshotContains(pid)) Unknown else NotFound
-      case _ => NotFound
+      // Protected processes exist, but cannot be opened
+      case ErrorCodes.ERROR_ACCESS_DENIED => Unknown
+      case _                              => NotFound
     } { handle =>
       if (!isRunning(handle)) NotFound else times(handle)._1
     }
 
-  override def parentPid(pid: Long): Long = {
-    var res = -1L
-    forEachProcess { entry =>
-      if (entry.processId.toLong == pid) {
-        res = entry.parentProcessId.toLong
+  override def entry(pid: Long): Entry = {
+    var res: Entry = null
+    forEachProcess { e =>
+      if (e.processId.toLong == pid) {
+        val start = startTime(pid)
+        if (start != NotFound)
+          res = new Entry(pid, e.parentProcessId.toLong, start)
         false
       } else true
     }
     res
-  }
-
-  private def snapshotContains(pid: Long): Boolean = {
-    var found = false
-    forEachProcess { entry =>
-      found = entry.processId.toLong == pid
-      !found
-    }
-    found
   }
 
   // Calls `fn` for each process until it returns false
@@ -95,26 +90,20 @@ private[process] object WindowsProcessTable extends ProcessTable {
   }
 
   override def list(): ju.List[Entry] = {
-    val pids = new ju.ArrayList[Array[Long]]()
-    forEachProcess { entry =>
-      pids.add(Array(entry.processId.toLong, entry.parentProcessId.toLong))
+    val res = new ju.ArrayList[Entry]()
+    forEachProcess { e =>
+      val pid = e.processId.toLong
+      val start = startTime(pid)
+      if (start != NotFound)
+        res.add(new Entry(pid, e.parentProcessId.toLong, start))
       true
-    }
-    val res = new ju.ArrayList[Entry](pids.size())
-    val it = pids.iterator()
-    while (it.hasNext()) {
-      val ids = it.next()
-      val start = startTime(ids(0))
-      if (start != NotFound) res.add(new Entry(ids(0), ids(1), start))
     }
     res
   }
 
-  override def info(pid: Long): ProcessHandle.Info =
-    withProcess(pid, PROCESS_QUERY_LIMITED_INFORMATION)(_ =>
-      ProcessInfoImpl.empty
-    ) { handle =>
-      if (!isRunning(handle)) ProcessInfoImpl.empty
+  override def info(pid: Long): ProcessInfoImpl =
+    withProcess(pid, PROCESS_QUERY_LIMITED_INFORMATION)(_ => null) { handle =>
+      if (!isRunning(handle)) null
       else {
         val (start, cpu) = times(handle)
         new ProcessInfoImpl(
@@ -129,70 +118,38 @@ private[process] object WindowsProcessTable extends ProcessTable {
     }
 
   private def imageName(handle: Handle): String = {
-    val maxChars = 32768
-    val chars = new Array[Char](maxChars)
-    val buf = chars.at(0).asInstanceOf[Ptr[WChar]]
-    val size = stackalloc[DWord]()
-    !size = maxChars.toUInt
-    if (!WinBaseApi.QueryFullProcessImageNameW(handle, 0.toUInt, buf, size))
-      null
-    else new String(chars, 0, (!size).toInt)
+    // Retries with a larger buffer for long paths
+    def query(maxChars: Int): String = {
+      val chars = new Array[Char](maxChars)
+      val size = stackalloc[DWord]()
+      !size = maxChars.toUInt
+      val buf = chars.at(0).asInstanceOf[Ptr[WChar]]
+      if (WinBaseApi.QueryFullProcessImageNameW(handle, 0.toUInt, buf, size))
+        new String(chars, 0, (!size).toInt)
+      else if (maxChars < 32768 &&
+          GetLastError() == ErrorCodes.ERROR_INSUFFICIENT_BUFFER)
+        query(32768)
+      else null
+    }
+    query(512)
   }
 
-  // DOMAIN\\user of the process token
+  // DOMAIN\user of the process token
   private def userName(handle: Handle): String = {
-    import SecurityBaseApi._
-    import WinBaseApi._
     val token = stackalloc[Handle]()
     if (!OpenProcessToken(handle, winnt.AccessToken.TOKEN_QUERY, token)) null
     else
-      try {
-        val size = stackalloc[DWord]()
-        !size = 0.toUInt
-        GetTokenInformation(
-          !token,
-          winnt.TokenInformationClass.TokenUser,
-          null,
-          0.toUInt,
-          size
-        )
-        if (!size == 0.toUInt) null
-        else {
-          val data = stackalloc[Byte](!size)
-          // TOKEN_USER starts with the SID pointer
-          if (!GetTokenInformation(
-                !token,
-                winnt.TokenInformationClass.TokenUser,
-                data,
-                !size,
-                size
-              )) null
-          else {
-            val sid = !data.asInstanceOf[Ptr[SIDPtr]]
-            val nameSize, domainSize = stackalloc[DWord]()
-            !nameSize = 256.toUInt
-            !domainSize = 256.toUInt
-            val name = stackalloc[WChar](256)
-            val domain = stackalloc[WChar](256)
-            val use = stackalloc[winnt.SidNameUse]()
-            if (!LookupAccountSidW(
-                  null,
-                  sid,
-                  name,
-                  nameSize,
-                  domain,
-                  domainSize,
-                  use
-                )) null
-            else {
-              val charset = StandardCharsets.UTF_16LE
-              val user = fromCWideString(name, charset)
-              val dom = fromCWideString(domain, charset)
-              if (dom.isEmpty()) user else dom + "\\" + user
-            }
+      try
+        Zone.acquire { implicit z =>
+          WindowsHelperMethods.withTokenInformation(
+            !token,
+            winnt.TokenInformationClass.TokenUser
+          ) { (data: Ptr[winnt.SidAndAttributes]) =>
+            WindowsUserPrincipal(data._1).getName()
           }
         }
-      } finally CloseHandle(!token)
+      catch { case _: WindowsException => null }
+      finally CloseHandle(!token)
   }
 
   override def terminate(pid: Long, force: Boolean): Boolean =
