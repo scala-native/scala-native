@@ -475,45 +475,30 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         size = sizeInBits(size),
         flags = ir.DIFlags.Artificial
       ) { headerRef =>
-        def intMember(name: String, offset: Long) = derivedType {
-          derived(
-            ir.DW.TAG_member,
-            name = name,
-            baseType = toMetadataType(nir.Type.Int),
-            size = sizeInBits(MemoryLayout.sizeOf(nir.Type.Int)),
-            offset = sizeInBits(offset),
-            scope = headerRef
-          )
+        val offsets = MemoryLayout(layout.tys).tys.map(_.offset)
+        val classMember =
+          if (meta.usesCompactClassRefs)
+            ("class", nir.Type.Int, ClassReference.ReferenceOffset)
+          else ("class", nir.Rt.Class, offsets(RttiIdx))
+        // An Int in every layout, see runtime.monitor.LockWord
+        val lockWordMember =
+          if (meta.usesCompactHeaders) Some(("lockWord", nir.Type.Int, 0L))
+          else if (meta.usesLockWords)
+            Some(("lockWord", nir.Type.Int, offsets(LockWordIdx)))
+          else None
+        (classMember +: lockWordMember.toSeq).sortBy(_._3).map {
+          case (name, ty, offset) =>
+            derivedType {
+              derived(
+                ir.DW.TAG_member,
+                name = name,
+                baseType = toMetadataType(ty),
+                size = sizeInBits(MemoryLayout.sizeOf(ty)),
+                offset = sizeInBits(offset),
+                scope = headerRef
+              )
+            }
         }
-        if (meta.usesCompactHeaders)
-          Seq(
-            intMember("lockWord", 0L),
-            intMember("class", ClassReference.ReferenceOffset)
-          )
-        else
-          MemoryLayout(layout.tys).tys.zipWithIndex.map {
-            case (MemoryLayout.PositionedType(ty, offset), idx) =>
-              val name = idx match {
-                case RttiIdx     => "class"
-                case LockWordIdx => "lockWord"
-              }
-              derivedType {
-                val baseType = idx match {
-                  case RttiIdx if meta.usesCompactClassRefs =>
-                    toMetadataType(nir.Type.Long)
-                  case RttiIdx     => toMetadataType(nir.Rt.Class)
-                  case LockWordIdx => basicType(nir.Type.Size)
-                }
-                derived(
-                  ir.DW.TAG_member,
-                  name = name,
-                  baseType = baseType,
-                  size = sizeInBits(MemoryLayout.sizeOf(ty)),
-                  offset = sizeInBits(offset),
-                  scope = headerRef
-                )
-              }
-          }
       }
     }
 
