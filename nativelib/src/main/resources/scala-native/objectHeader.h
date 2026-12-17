@@ -50,9 +50,9 @@
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
 #define USES_LOCKWORD 1
 
-// Inflation mark and object monitor are complementary
-#define MONITOR_INFLATION_MARK_MASK ((word_t)1)
-#define MONITOR_OBJECT_MASK (~MONITOR_INFLATION_MARK_MASK)
+/* A lock word holds only the lock state: a 2-bit tag and the contended bit,
+ * see runtime.monitor.LockWord. It never refers to the heap. */
+#define LOCK_WORD_STATE_MASK ((word_t)0x7)
 
 #endif
 
@@ -94,7 +94,7 @@ typedef struct ObjectHeader {
     struct Rtti *rtti; // class of the object
 #endif
 #ifdef USES_LOCKWORD
-    word_t *lockWord; // thin lock or inflated monitor, see MONITOR_*
+    word_t *lockWord; // lock state only, see LOCK_WORD_STATE_MASK
 #endif
 } ObjectHeader;
 
@@ -214,10 +214,6 @@ static inline void Object_SetRtti(Object *object, Rtti *rtti) {
 
 #ifdef USES_LOCKWORD
 /* The lock word of an object, see runtime.monitor in Scala */
-static inline Field_t *Object_LockWordRef(Object *object) {
-    return (Field_t *)&object->header.lockWord;
-}
-
 static inline Field_t Object_LockWord(const Object *object) {
     return (Field_t)object->header.lockWord;
 }
@@ -265,15 +261,24 @@ static inline Field_t *Reference_ReferentField(const Object *object) {
     return (Field_t *)&((ReferenceObject *)object)->referent;
 }
 
-#ifdef USES_LOCKWORD
-static inline bool Field_isInflatedLock(const Field_t field) {
-    return (word_t)field & MONITOR_INFLATION_MARK_MASK;
-}
-
-static inline Field_t Field_allignedLockRef(const Field_t field) {
-    return (Field_t)((word_t)field & MONITOR_OBJECT_MASK);
-}
+/* Debug check, with -DGC_ASSERTIONS: the lock words of `object` and of its
+ * class hold only lock state. Run for every object a collection marks. */
+static inline void Object_AssertLockWords(const Object *object) {
+#if defined(USES_LOCKWORD) && defined(GC_ASSERTIONS)
+    word_t objectLock = (word_t)Object_LockWord(object);
+    word_t classLock =
+        (word_t)Object_LockWord((const Object *)Object_Rtti(object));
+    if (((objectLock | classLock) & ~LOCK_WORD_STATE_MASK) != 0) {
+        fprintf(stderr,
+                "Fatal error: lock word of object %p or of its class holds "
+                "more than lock state: %p, %p\n",
+                (void *)object, (void *)objectLock, (void *)classLock);
+        abort();
+    }
+#else
+    (void)object;
 #endif
+}
 
 /* Returns a wide string containg Class.name of given object based on UTF-8
  * java.lang.String value.

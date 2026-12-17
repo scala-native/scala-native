@@ -3,13 +3,13 @@ package scala.scalanative
 import java.io.File
 import java.nio.file.{Files, Path, Paths}
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration._
 import scala.language.implicitConversions
 
 import org.junit.Assert.fail
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 import scala.scalanative.linker.ReachabilityAnalysis
 import scala.scalanative.util.unreachable

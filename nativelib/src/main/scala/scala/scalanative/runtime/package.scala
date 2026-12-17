@@ -278,9 +278,12 @@ package object runtime {
         saveResult(ex)
         throw error
     } finally {
-      if (isMultithreadingEnabled)
-        ModuleInitialization.completeForCurrentThread()
-      cls.synchronized(cls.notifyAll())
+      // The monitor is taken only to wake waiters: entering it can load
+      // modules itself, which at startup would never end.
+      if (isMultithreadingEnabled) {
+        val mayHaveWaiters = ModuleInitialization.completeForCurrentThread()
+        if (mayHaveWaiters) cls.synchronized(cls.notifyAll())
+      }
     }
   }
 
@@ -309,6 +312,7 @@ package object runtime {
       try cls.wait()
       catch { case _: InterruptedException => interrupted = true }
 
+    ModuleInitialization.addWaiters(1)
     try
       cls.synchronized {
         while (true) {
@@ -348,6 +352,7 @@ package object runtime {
         ??? // Unreachable
       }
     finally {
+      ModuleInitialization.addWaiters(-1)
       if (interrupted) Thread.currentThread().interrupt()
       if (isPlatformThread && !isNested) {
         ModuleInitialization.setAwaiting(false)
@@ -410,8 +415,12 @@ package object runtime {
     @name("scalanative_moduleInitializationInstanceForCurrentThread")
     def instanceForCurrentThread(context: RawPtr): AnyRef = extern
 
+    /** Returns whether a thread may be waiting for the module. */
     @name("scalanative_completeModuleInitializationForCurrentThread")
-    def completeForCurrentThread(): Unit = extern
+    def completeForCurrentThread(): Boolean = extern
+
+    @name("scalanative_addModuleInitializationWaiters")
+    def addWaiters(count: Int): Unit = extern
 
     /** Returns the previous value. */
     @name("scalanative_setAwaitingModuleInitialization")

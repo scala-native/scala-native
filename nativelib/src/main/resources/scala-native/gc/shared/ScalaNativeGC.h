@@ -40,6 +40,7 @@ void scalanative_GC_set_weak_references_collected_callback(
 #if defined(SCALANATIVE_GC_BOEHM)
 void scalanative_GC_weak_ref_init(void **field);
 void *scalanative_GC_weak_ref_get(void **field);
+bool scalanative_GC_weak_ref_refers_to(void **field, void *object);
 void scalanative_GC_weak_ref_clear(void **field);
 #endif
 

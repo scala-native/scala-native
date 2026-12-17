@@ -13,6 +13,7 @@ import scala.scalanative.libc.stdatomic.{AtomicBool, AtomicInt, AtomicRef}
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isVirtualThreadsSupported}
 import scala.scalanative.runtime
 import scala.scalanative.runtime.javalib.Proxy
+import scala.scalanative.runtime.monitor.LockStack
 import scala.scalanative.runtime.{
   Continuations, Intrinsics, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler, fromRawPtr
 }
@@ -248,6 +249,17 @@ private[java] final class VirtualThread(
       if (timeoutGeneration == timeoutToken && !task.isDone()) timeoutTask = task
       else if (!task.isDone()) task.cancel()
     }
+  }
+
+  // Lightweight locks held by this virtual thread; they stay with it while it is unmounted or changes carriers.
+  // Created when the thread first locks: an allocation may itself lock.
+  private var _lockStack: LockStack = _
+  override protected def doLockStack: LockStack = {
+    if (_lockStack == null) {
+      val created = new LockStack
+      if (_lockStack == null) _lockStack = created
+    }
+    _lockStack
   }
 
   // ---------------------------------------------------------------------------

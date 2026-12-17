@@ -466,41 +466,6 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         r
     }
 
-  private lazy val BasicMonitorObjectType =
-    nir.Global.Top("scala.scalanative.runtime.monitor.BasicMonitor$")
-
-  private def ObjectMonitorUnionType: ir.MetadataRef =
-    cachedByName("scala.scalanative.runtime.ObjectMonitorUnion") { name =>
-      implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
-      val ClassRef(basicMonitorClass) = BasicMonitorObjectType: @unchecked
-      compositeType(
-        ir.DW.TAG_union_type,
-        name = name,
-        size = sizeInBits(platform.sizeOfPtr),
-        file = toDIFile(basicMonitorClass.position),
-        flags = ir.DIFlags.Artificial
-      ) { _ =>
-        Seq(
-          derivedType(
-            derived(
-              ir.DW.TAG_member,
-              name = "thinLock",
-              baseType = basicType(nir.Type.Size),
-              size = sizeInBits(platform.sizeOfPtr)
-            )
-          ),
-          derivedType(
-            derived(
-              ir.DW.TAG_member,
-              name = "fatLock",
-              baseType = toMetadataType(nir.Rt.RuntimeObjectMonitor),
-              size = sizeInBits(platform.sizeOfPtr)
-            )
-          )
-        )
-      }
-    }
-
   private def ObjectHeaderType: ir.MetadataRef =
     cachedByName("scala.scalanative.runtime.ObjectHeader") { name =>
       import meta.layouts.ObjectHeader.{layout, size, _}
@@ -514,14 +479,14 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           case (MemoryLayout.PositionedType(ty, offset), idx) =>
             val name = idx match {
               case RttiIdx     => "class"
-              case LockWordIdx => "objectMonitor"
+              case LockWordIdx => "lockWord"
             }
             derivedType {
               val baseType = idx match {
                 case RttiIdx if meta.usesCompactClassRefs =>
                   toMetadataType(nir.Type.Long)
                 case RttiIdx     => toMetadataType(nir.Rt.Class)
-                case LockWordIdx => ObjectMonitorUnionType
+                case LockWordIdx => basicType(nir.Type.Size)
               }
               derived(
                 ir.DW.TAG_member,

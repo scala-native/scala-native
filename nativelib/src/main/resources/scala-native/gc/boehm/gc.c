@@ -330,6 +330,13 @@ void *scalanative_GC_weak_ref_get(void **field) {
     return GC_call_with_alloc_lock(revealReferent, field);
 }
 
+/* Compares hidden pointers: nothing is revealed, so no lock is needed. The
+ * caller holds `object`, its link is not cleared meanwhile. */
+bool scalanative_GC_weak_ref_refers_to(void **field, void *object) {
+    GC_hidden_pointer expected = object == NULL ? 0 : GC_HIDE_POINTER(object);
+    return *(volatile GC_hidden_pointer *)field == expected;
+}
+
 void scalanative_GC_weak_ref_clear(void **field) {
     GC_unregister_disappearing_link(field);
     *field = NULL;
