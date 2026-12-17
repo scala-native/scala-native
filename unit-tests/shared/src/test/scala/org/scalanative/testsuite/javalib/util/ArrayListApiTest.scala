@@ -3,6 +3,7 @@ package org.scalanative.testsuite.javalib.util
 import java.util._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -212,10 +213,12 @@ class ArrayListApiTest {
 
   @Test def toArrayArrayWhenArrayIsWithTheSameLengthOrLonger(): Unit = {
     val al1 = new ArrayList[String](Seq("apple", "banana", "cherry").toJavaList)
-    val ain = Array.fill(4)("foo")
+    val ain = Array.fill(5)("foo")
     val aout = al1.toArray(ain)
     assertTrue(ain eq aout)
-    assertTrue(Array("apple", "banana", "cherry", null) sameElements aout)
+    assertTrue(
+      Array("apple", "banana", "cherry", null, "foo") sameElements aout
+    )
   }
 
   @Test def arrayEToArrayTWhenTSubE(): Unit = {
@@ -227,8 +230,7 @@ class ArrayListApiTest {
     assertTrue(in.toArray sameElements aout)
   }
 
-  // This test works on Scastie/JVM
-  @Test def arrayEToArrayTShouldThrowArrayStoreExceptionWhenNotTSubE(): Unit = {
+  @Test def emptyListToArrayOfUnrelatedTypeDoesNotThrow(): Unit = {
     class NotSuperClass
     class SubClass
     val al1 = new ArrayList[SubClass]()
@@ -242,6 +244,42 @@ class ArrayListApiTest {
   @Test def toArrayNullThrowsNull(): Unit = {
     val al1 = new ArrayList[String](Seq("apple", "banana", "cherry").toJavaList)
     assertThrows(classOf[NullPointerException], al1.toArray(null))
+  }
+
+  // Needs reference arrays to keep their component type (#4845)
+  private def assumeArrayComponentTypes(): Unit =
+    assumeTrue(
+      "reference arrays do not keep their component type",
+      classOf[Array[String]].getComponentType() == classOf[String]
+    )
+
+  @Test def toArrayKeepsRuntimeTypeOfGivenArray(): Unit = {
+    assumeArrayComponentTypes()
+    val al = new ArrayList[String](Seq("a", "b").toJavaList)
+    assertEquals(
+      classOf[Array[String]],
+      al.toArray(new Array[String](0)).getClass()
+    )
+    assertEquals(
+      classOf[Array[CharSequence]],
+      al.toArray(new Array[CharSequence](1)).getClass()
+    )
+  }
+
+  @Test def toArrayThrowsArrayStoreExceptionForIncompatibleArray(): Unit = {
+    assumeArrayComponentTypes()
+    class NotSuperClass
+    class SubClass
+    val al = new ArrayList[SubClass]()
+    al.add(new SubClass)
+    assertThrows(
+      classOf[ArrayStoreException],
+      al.toArray(Array.empty[NotSuperClass])
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      al.toArray(new Array[NotSuperClass](2))
+    )
   }
 
   @Test def getInt(): Unit = {
