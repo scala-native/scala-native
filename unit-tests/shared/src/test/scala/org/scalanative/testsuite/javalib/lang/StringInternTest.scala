@@ -101,6 +101,24 @@ class StringInternTest {
     assertEquals(keys, canonical.size())
   }
 
+  // Collections between rounds of garbage make the table drop entries
+  @Test def heldStringsSurviveCollections(): Unit = {
+    val prefix = s"intern-held-${System.nanoTime()}-"
+    val held = Array.tabulate(2000)(i => copyOf(prefix + i).intern())
+    for (round <- 0 until 5) {
+      var i = 0
+      while (i < 20000) {
+        copyOf(s"$prefix-garbage-$round-$i").intern()
+        i += 1
+      }
+      System.gc()
+    }
+    for (i <- held.indices) {
+      assertSame(held(i), held(i).intern())
+      assertSame(held(i), copyOf(prefix + i).intern())
+    }
+  }
+
   @Test def unreferencedInternedStringsAreCollected(): Unit = {
     ClassValueReachabilityTest.assumeCollectable()
     val refs = Seq.fill(8)(

@@ -1,6 +1,6 @@
 package java.lang
 
-import java.lang.ref.WeakReference
+import java.lang.ref.{WeakReference, WeakReferents}
 
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.Intrinsics._
@@ -64,7 +64,7 @@ private[lang] object InternedStrings {
     null
   }
 
-  private final class Entry(s: String, val hash: Int, var next: Entry)
+  private final class Entry(s: String, var hash: Int, var next: Entry)
       extends WeakReference[String](s)
 
   /** Chained hash table guarded by its monitor. After a GC, seen as a cleared
@@ -98,10 +98,57 @@ private[lang] object InternedStrings {
       sweep()
       if (size >= table.length - (table.length >> 2)) resize()
       val home = spread(h) & (table.length - 1)
-      table(home) = new Entry(s, h, table(home))
+      table(home) = newEntry(s, h, table(home))
       size += 1
       s
     }
+
+    /* On Immix and Commix an entry allocated beside its string would keep the
+     * memory of the string's block once the string is collected: entries are
+     * reused and allocated in batches instead.
+     */
+    private final val Pooled =
+      LinktimeInfo.gc.isImmix || LinktimeInfo.gc.isCommix
+    private var pool: Entry = null
+    private var pooled = 0
+    // Entries allocated for the pool
+    private var allocated = 0
+
+    private def newEntry(s: String, h: Int, next: Entry): Entry =
+      if (!Pooled) new Entry(s, h, next)
+      else {
+        if (pool == null) {
+          val batch = Math.max(16, allocated >> 2)
+          var i = 0
+          while (i < batch) { pool = new Entry(null, 0, pool); i += 1 }
+          pooled += batch
+          allocated += batch
+        }
+        val entry = pool
+        pool = entry.next
+        pooled -= 1
+        WeakReferents.set(entry, s)
+        entry.hash = h
+        entry.next = next
+        entry
+      }
+
+    private def release(entry: Entry): Unit =
+      if (Pooled) {
+        entry.next = pool
+        pool = entry
+        pooled += 1
+      }
+
+    // Keeps at most as many pooled entries as entries in the table
+    private def trimPool(): Unit =
+      if (Pooled) {
+        while (pooled > Math.max(size, 64)) {
+          pool = pool.next
+          pooled -= 1
+          allocated -= 1
+        }
+      }
 
     private def sweep(): Unit = {
       if (gcSentinel.get() == null) {
@@ -121,6 +168,7 @@ private[lang] object InternedStrings {
         if (sweepCursor == table.length) {
           sweepCursor = -1
           if (size < (table.length >> 3)) resize()
+          trimPool()
         }
       }
     }
@@ -133,6 +181,7 @@ private[lang] object InternedStrings {
         if (entry.get() == null) {
           if (prev == null) table(slot) = next else prev.next = next
           size -= 1
+          release(entry)
         } else prev = entry
         entry = next
       }
