@@ -8,6 +8,9 @@ import java.util.concurrent.{CompletableFuture, TimeUnit}
 import java.util.function.Supplier
 import java.util.stream.Stream
 
+import scala.scalanative.concurrent.NativeExecutionContext
+import scala.scalanative.meta.LinktimeInfo
+
 abstract class Process {
   import Process.CharsetBound
 
@@ -70,17 +73,28 @@ abstract class Process {
 
   /** @since JDK 9 */
   def onExit(): CompletableFuture[Process] =
-    CompletableFuture.supplyAsync(new Supplier[Process] {
-      def get(): Process = {
-        def tryWait(): scala.Boolean =
-          try { waitFor(); true }
-          catch { case _: InterruptedException => false }
-        var interrupted = false
-        while (!tryWait()) interrupted = true
-        if (interrupted) Thread.currentThread().interrupt()
-        Process.this
-      }
-    })
+    if (LinktimeInfo.isMultithreadingEnabled)
+      CompletableFuture.supplyAsync(new Supplier[Process] {
+        def get(): Process = {
+          def tryWait(): scala.Boolean =
+            try { waitFor(); true }
+            catch { case _: InterruptedException => false }
+          var interrupted = false
+          while (!tryWait()) interrupted = true
+          if (interrupted) Thread.currentThread().interrupt()
+          Process.this
+        }
+      })
+    else {
+      // Without threads, poll from the task queue so callers can time out
+      val result = new CompletableFuture[Process]()
+      NativeExecutionContext.queue.execute(new Runnable {
+        def run(): Unit =
+          if (hasExited()) result.complete(Process.this)
+          else NativeExecutionContext.queue.execute(this)
+      })
+      result
+    }
 
   /** @since JDK 17 */
   final def outputWriter(): BufferedWriter =
@@ -112,7 +126,7 @@ abstract class Process {
   def waitFor(): Int
 
   def waitFor(timeout: scala.Long, unit: TimeUnit): scala.Boolean = {
-    val deadline = System.nanoTime() + unit.toNanos(timeout)
+    val deadline = System.nanoTime() + Math.max(unit.toNanos(timeout), 0L)
     while (!hasExited()) {
       val remaining = deadline - System.nanoTime()
       if (remaining <= 0) return false

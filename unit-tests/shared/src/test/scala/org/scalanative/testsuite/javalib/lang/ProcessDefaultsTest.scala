@@ -49,6 +49,7 @@ class ProcessDefaultsTest {
     val p = new MinimalProcess()
     assertFalse(p.waitFor(0, TimeUnit.SECONDS))
     assertFalse(p.waitFor(-1, TimeUnit.SECONDS))
+    assertFalse(p.waitFor(Long.MinValue, TimeUnit.NANOSECONDS))
     val start = System.nanoTime()
     assertFalse(p.waitFor(20, TimeUnit.MILLISECONDS))
     val elapsedMillis = (System.nanoTime() - start) / 1000000

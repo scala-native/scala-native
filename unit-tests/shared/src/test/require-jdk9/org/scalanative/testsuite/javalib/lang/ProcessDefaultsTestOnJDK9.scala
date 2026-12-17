@@ -1,13 +1,11 @@
 package org.scalanative.testsuite.javalib.lang
 
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.{TimeUnit, TimeoutException}
 
 import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-
-import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 
 class ProcessDefaultsTestOnJDK9 {
 
@@ -23,7 +21,6 @@ class ProcessDefaultsTestOnJDK9 {
   }
 
   @Test def onExitCompletesAfterExit(): Unit = {
-    assumeMultithreadingIsEnabled()
     val p = new MinimalProcess()
     val f1, f2 = p.onExit()
     assertNotSame(f1, f2)
@@ -31,5 +28,16 @@ class ProcessDefaultsTestOnJDK9 {
     p.destroy()
     assertSame(p, f1.get(5, TimeUnit.SECONDS))
     assertSame(p, f2.get(5, TimeUnit.SECONDS))
+  }
+
+  @Test def onExitTimedGetWhileRunning(): Unit = {
+    val p = new MinimalProcess()
+    val f = p.onExit()
+    assertThrows(
+      classOf[TimeoutException],
+      f.get(10, TimeUnit.MILLISECONDS)
+    )
+    p.destroy()
+    assertSame(p, f.get(5, TimeUnit.SECONDS))
   }
 }
