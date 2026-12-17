@@ -92,6 +92,8 @@ object Pattern {
 
   // snRegex turns comments mode on only in the pattern, with (?x).
   private def compileRe2(regex: String, flags: Int): snRegex.Pattern = {
+    // Before a flag prefix turns null into the text "null".
+    Objects.requireNonNull(regex)
     val re2Flags = toRe2Flags(flags)
     if ((flags & COMMENTS) == 0) {
       snRegex.Pattern.compile(regex, re2Flags)

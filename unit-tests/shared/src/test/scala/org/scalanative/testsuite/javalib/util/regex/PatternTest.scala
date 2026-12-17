@@ -25,6 +25,24 @@ class PatternTest {
     val p1 = Pattern.compile("xyz")
   }
 
+  @Test def compileNullRegex(): Unit = {
+    val nullRegex: String = null
+    val flags = Array(
+      0,
+      Pattern.CASE_INSENSITIVE,
+      Pattern.COMMENTS,
+      Pattern.LITERAL,
+      Pattern.COMMENTS | Pattern.MULTILINE
+    )
+    assertThrows(classOf[NullPointerException], Pattern.compile(nullRegex))
+    flags.foreach { f =>
+      assertThrows(
+        classOf[NullPointerException],
+        Pattern.compile(nullRegex, f)
+      )
+    }
+  }
+
   @Test def compileRegexFlagsInvalidFlag(): Unit = {
     assertThrows(
       classOf[IllegalArgumentException],
@@ -581,6 +599,7 @@ class PatternTest {
     assertEquals("&a", matchingAsciiChars("[a&]"))
     assertEquals("&ab", matchingAsciiChars("[a&b]"))
     assertEquals("&ab", matchingAsciiChars("[a\\&&b]"))
+    assertEquals("&[a", matchingAsciiChars("[a\\[\\&\\&]"))
     assertEquals("!\"#$%&a", matchingAsciiChars("[!-&&a]"))
     assertEquals("def", matchingAsciiChars("[a-z&&^def]"))
 

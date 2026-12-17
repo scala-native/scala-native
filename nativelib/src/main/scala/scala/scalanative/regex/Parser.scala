@@ -1598,9 +1598,13 @@ object Parser {
     var cc = new CharClass() // operand being parsed
     var ccEmpty = true
 
-    // Adds a nested class to the operand.
+    // Adds a nested class to the operand, which may take it over.
     def add(nested: CharClass): Unit = {
-      cc.appendClass(nested.toArray())
+      if (ccEmpty) {
+        cc = nested
+      } else {
+        cc.appendClass(nested.toArray())
+      }
       ccEmpty = false
     }
 

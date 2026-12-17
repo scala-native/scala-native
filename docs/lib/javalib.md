@@ -91,11 +91,16 @@ Some notes on the implementation:
         `[a-z&&[^aeiou]]` follow Java 9 and later: a leading `^` negates
         the whole class, including nested classes. `&&` is always the
         intersection operator, the JVM reads three of them in a row,
-        as in `[a&&&b]`, differently.
+        as in `[a&&&b]`, differently. Scala Native 0.5.13 and earlier
+        read an unescaped `[` and `&&` inside a class as literals, such
+        patterns now need `\[` and `\&\&`.
     -   With `COMMENTS` or `(?x)` whitespace and comments are ignored
         between the tokens of a pattern, but not inside `(?`, a group
         name or an escape: `\x 41` and `( ?<name>a)` are errors, the JVM
         accepts them.
+    -   A `{` that does not start a valid repetition, as in `a{x` or,
+        with `COMMENTS`, `a{ 2}`, is a literal. The JVM rejects such
+        patterns.
 
 3.  The reference Java 8 regex package does not support certain commonly
     used Perl expressions supported by this implementation of RE2. For
