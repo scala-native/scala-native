@@ -61,6 +61,15 @@ object FileApi {
     DWord
   ]
 
+  type Win32FileAttributeData = CStruct6[
+    DWord,
+    FileTimeStruct,
+    FileTimeStruct,
+    FileTimeStruct,
+    DWord,
+    DWord
+  ]
+
   def CreateFileA(
       filename: CString,
       desiredAccess: DWord,
@@ -123,6 +132,11 @@ object FileApi {
   ): Boolean = extern
   def GetFileAttributesA(filename: CString): DWord = extern
   def GetFileAttributesW(filename: CWString): DWord = extern
+  def GetFileAttributesExW(
+      filename: CWString,
+      infoLevelId: CInt,
+      fileInformation: Ptr[Win32FileAttributeData]
+  ): Boolean = extern
 
   def GetFileInformationByHandle(
       file: Handle,
@@ -284,6 +298,8 @@ object FileApi {
 object FileApiExt {
   final val MAX_PATH = 260.toUInt
 
+  final val GetFileExInfoStandard = 0
+
   final val FILE_TYPE_UNKNOWN = 0.toUInt
   final val FILE_TYPE_DISK = 1.toUInt
   final val FILE_TYPE_CHAR = 2.toUInt
@@ -442,6 +458,15 @@ object FileApiOps {
         ref._10.at(0).asInstanceOf[CWideString],
         v.asInstanceOf[CWideString]
       )
+  }
+
+  implicit class Win32FileAttributeDataOps(
+      val ref: Ptr[Win32FileAttributeData]
+  ) extends AnyVal {
+    def fileAttributes: DWord = ref._1
+    def creationTime: FileTime = ref.at2.fileTime
+    def lastAccessTime: FileTime = ref.at3.fileTime
+    def lastWriteTime: FileTime = ref.at4.fileTime
   }
 
   implicit class ByHandleFileInformationOps(
