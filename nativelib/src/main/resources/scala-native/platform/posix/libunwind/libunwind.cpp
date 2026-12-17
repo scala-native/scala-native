@@ -175,7 +175,10 @@ _LIBUNWIND_HIDDEN int __unw_set_reg(unw_cursor_t *cursor, unw_regnum_t regNum,
       if (info.gp)
         co->setReg(UNW_REG_SP, sp + info.gp);
       co->setReg(UNW_REG_IP, value);
-      co->setInfoBasedOnIPRegister(false);
+      // Scala Native: a landing pad in the same function has the same info,
+      // looking it up again would only copy it.
+      if (value < info.start_ip || value >= info.end_ip)
+        co->setInfoBasedOnIPRegister(false);
     } else {
       co->setReg(regNum, (pint_t)value);
     }
