@@ -300,9 +300,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.Byte](a.length)
+        val buffer = new Array[scala.Byte](n)
         new ByteSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex)
@@ -322,9 +322,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.Char](a.length)
+        val buffer = new Array[scala.Char](n)
         new CharSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex)
@@ -344,9 +344,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.Double](a.length)
+        val buffer = new Array[scala.Double](n)
         new DoubleSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex)
@@ -366,9 +366,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.Float](a.length)
+        val buffer = new Array[scala.Float](n)
         new FloatSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex)
@@ -388,9 +388,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.Int](a.length)
+        val buffer = new Array[scala.Int](n)
         new IntSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex)
@@ -410,9 +410,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.Long](a.length)
+        val buffer = new Array[scala.Long](n)
         new LongSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex)
@@ -432,9 +432,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.Short](a.length)
+        val buffer = new Array[scala.Short](n)
         new ShortSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex)
@@ -455,9 +455,9 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSortSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
         val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new Array[scala.AnyRef](a.length)
+        val buffer = new Array[scala.AnyRef](n)
         new AnyRefSortTask(
-          a, buffer, fromIndex, toIndex, false, granularity, cmp
+          a, buffer, fromIndex, fromIndex, toIndex, false, granularity, cmp
         ).invoke()
       } else {
         sortImpl(a, fromIndex, toIndex, cmp)
@@ -1322,14 +1322,17 @@ private[util] object ArraysParallelMethods {
 
   /* Parallel sort ------------------------------------------------------------
    *
-   * A stable merge sort over the array and a buffer of the same length. A
+   * A stable merge sort over the array and a buffer as long as the sorted
+   * range, which holds `a(offset until offset + buffer.length)`. Indices are
+   * those of the array; the buffer is accessed at `index - offset`. A
    * `SortTask` sorts its range, leaving the result in the buffer when
    * `toBuffer` is set and in the array otherwise. Ranges up to the granularity are sorted
    * with the sequential sort. Longer ones are split in two halves that are
    * sorted in parallel into the other storage, then merged from there into
    * the requested one, so no level copies its result back.
    *
-   * A `MergeTask` merges two sorted runs of `src` into `dst`. When the runs
+   * A `MergeTask` merges two sorted runs of `src` into `dst`, which hold the
+   * elements at `index - srcOffset` and `index - dstOffset`. When the runs
    * are long, it splits the longer run at its middle element and the other
    * run at the matching position found by binary search, then merges the two
    * pairs of halves in parallel. Equal elements of the left run are kept
@@ -1342,6 +1345,7 @@ private[util] object ArraysParallelMethods {
   final class ByteSortTask(
       array: Array[scala.Byte],
       buffer: Array[scala.Byte],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -1351,27 +1355,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new ByteSortTask(a, w, lo, mid, !toBuffer, g),
-          new ByteSortTask(a, w, mid, hi, !toBuffer, g)
+          new ByteSortTask(a, w, offset, lo, mid, !toBuffer, g),
+          new ByteSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
-        if (toBuffer)
-          new ByteMergeTask(a, w, lo, mid, mid, hi, lo, g).invoke()
-        else
-          new ByteMergeTask(w, a, lo, mid, mid, hi, lo, g).invoke()
+        val merge =
+          if (toBuffer)
+            new ByteMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g)
+          else
+            new ByteMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g)
+        merge.invoke()
       }
     }
   }
 
   final class ByteMergeTask(
       src: Array[scala.Byte],
+      srcOffset: Int,
       dst: Array[scala.Byte],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1383,34 +1391,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid))
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid))
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new ByteMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g
           ),
           new ByteMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.Byte],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Byte
@@ -1419,15 +1435,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (a(m) < key) l = m + 1
+      if (a(m - offset) < key) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.Byte],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Byte
@@ -1436,7 +1453,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (key < a(m)) h = m
+      if (key < a(m - offset)) h = m
       else l = m + 1
     }
     l
@@ -1444,7 +1461,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.Byte],
+      srcOffset: Int,
       dst: Array[scala.Byte],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1455,26 +1474,27 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (x <= y) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 
   final class CharSortTask(
       array: Array[scala.Char],
       buffer: Array[scala.Char],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -1484,27 +1504,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new CharSortTask(a, w, lo, mid, !toBuffer, g),
-          new CharSortTask(a, w, mid, hi, !toBuffer, g)
+          new CharSortTask(a, w, offset, lo, mid, !toBuffer, g),
+          new CharSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
-        if (toBuffer)
-          new CharMergeTask(a, w, lo, mid, mid, hi, lo, g).invoke()
-        else
-          new CharMergeTask(w, a, lo, mid, mid, hi, lo, g).invoke()
+        val merge =
+          if (toBuffer)
+            new CharMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g)
+          else
+            new CharMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g)
+        merge.invoke()
       }
     }
   }
 
   final class CharMergeTask(
       src: Array[scala.Char],
+      srcOffset: Int,
       dst: Array[scala.Char],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1516,34 +1540,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid))
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid))
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new CharMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g
           ),
           new CharMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.Char],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Char
@@ -1552,15 +1584,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (a(m) < key) l = m + 1
+      if (a(m - offset) < key) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.Char],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Char
@@ -1569,7 +1602,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (key < a(m)) h = m
+      if (key < a(m - offset)) h = m
       else l = m + 1
     }
     l
@@ -1577,7 +1610,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.Char],
+      srcOffset: Int,
       dst: Array[scala.Char],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1588,26 +1623,27 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (x <= y) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 
   final class DoubleSortTask(
       array: Array[scala.Double],
       buffer: Array[scala.Double],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -1617,27 +1653,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new DoubleSortTask(a, w, lo, mid, !toBuffer, g),
-          new DoubleSortTask(a, w, mid, hi, !toBuffer, g)
+          new DoubleSortTask(a, w, offset, lo, mid, !toBuffer, g),
+          new DoubleSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
-        if (toBuffer)
-          new DoubleMergeTask(a, w, lo, mid, mid, hi, lo, g).invoke()
-        else
-          new DoubleMergeTask(w, a, lo, mid, mid, hi, lo, g).invoke()
+        val merge =
+          if (toBuffer)
+            new DoubleMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g)
+          else
+            new DoubleMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g)
+        merge.invoke()
       }
     }
   }
 
   final class DoubleMergeTask(
       src: Array[scala.Double],
+      srcOffset: Int,
       dst: Array[scala.Double],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1649,34 +1689,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid))
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid))
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new DoubleMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g
           ),
           new DoubleMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.Double],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Double
@@ -1685,15 +1733,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (jl.Double.compare(a(m), key) < 0) l = m + 1
+      if (jl.Double.compare(a(m - offset), key) < 0) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.Double],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Double
@@ -1702,7 +1751,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (jl.Double.compare(key, a(m)) < 0) h = m
+      if (jl.Double.compare(key, a(m - offset)) < 0) h = m
       else l = m + 1
     }
     l
@@ -1710,7 +1759,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.Double],
+      srcOffset: Int,
       dst: Array[scala.Double],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1721,26 +1772,27 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (jl.Double.compare(x, y) <= 0) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 
   final class FloatSortTask(
       array: Array[scala.Float],
       buffer: Array[scala.Float],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -1750,27 +1802,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new FloatSortTask(a, w, lo, mid, !toBuffer, g),
-          new FloatSortTask(a, w, mid, hi, !toBuffer, g)
+          new FloatSortTask(a, w, offset, lo, mid, !toBuffer, g),
+          new FloatSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
-        if (toBuffer)
-          new FloatMergeTask(a, w, lo, mid, mid, hi, lo, g).invoke()
-        else
-          new FloatMergeTask(w, a, lo, mid, mid, hi, lo, g).invoke()
+        val merge =
+          if (toBuffer)
+            new FloatMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g)
+          else
+            new FloatMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g)
+        merge.invoke()
       }
     }
   }
 
   final class FloatMergeTask(
       src: Array[scala.Float],
+      srcOffset: Int,
       dst: Array[scala.Float],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1782,34 +1838,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid))
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid))
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new FloatMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g
           ),
           new FloatMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.Float],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Float
@@ -1818,15 +1882,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (jl.Float.compare(a(m), key) < 0) l = m + 1
+      if (jl.Float.compare(a(m - offset), key) < 0) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.Float],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Float
@@ -1835,7 +1900,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (jl.Float.compare(key, a(m)) < 0) h = m
+      if (jl.Float.compare(key, a(m - offset)) < 0) h = m
       else l = m + 1
     }
     l
@@ -1843,7 +1908,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.Float],
+      srcOffset: Int,
       dst: Array[scala.Float],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1854,26 +1921,27 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (jl.Float.compare(x, y) <= 0) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 
   final class IntSortTask(
       array: Array[scala.Int],
       buffer: Array[scala.Int],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -1883,27 +1951,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new IntSortTask(a, w, lo, mid, !toBuffer, g),
-          new IntSortTask(a, w, mid, hi, !toBuffer, g)
+          new IntSortTask(a, w, offset, lo, mid, !toBuffer, g),
+          new IntSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
-        if (toBuffer)
-          new IntMergeTask(a, w, lo, mid, mid, hi, lo, g).invoke()
-        else
-          new IntMergeTask(w, a, lo, mid, mid, hi, lo, g).invoke()
+        val merge =
+          if (toBuffer)
+            new IntMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g)
+          else
+            new IntMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g)
+        merge.invoke()
       }
     }
   }
 
   final class IntMergeTask(
       src: Array[scala.Int],
+      srcOffset: Int,
       dst: Array[scala.Int],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1915,34 +1987,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid))
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid))
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new IntMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g
           ),
           new IntMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.Int],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Int
@@ -1951,15 +2031,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (a(m) < key) l = m + 1
+      if (a(m - offset) < key) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.Int],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Int
@@ -1968,7 +2049,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (key < a(m)) h = m
+      if (key < a(m - offset)) h = m
       else l = m + 1
     }
     l
@@ -1976,7 +2057,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.Int],
+      srcOffset: Int,
       dst: Array[scala.Int],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -1987,26 +2070,27 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (x <= y) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 
   final class LongSortTask(
       array: Array[scala.Long],
       buffer: Array[scala.Long],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -2016,27 +2100,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new LongSortTask(a, w, lo, mid, !toBuffer, g),
-          new LongSortTask(a, w, mid, hi, !toBuffer, g)
+          new LongSortTask(a, w, offset, lo, mid, !toBuffer, g),
+          new LongSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
-        if (toBuffer)
-          new LongMergeTask(a, w, lo, mid, mid, hi, lo, g).invoke()
-        else
-          new LongMergeTask(w, a, lo, mid, mid, hi, lo, g).invoke()
+        val merge =
+          if (toBuffer)
+            new LongMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g)
+          else
+            new LongMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g)
+        merge.invoke()
       }
     }
   }
 
   final class LongMergeTask(
       src: Array[scala.Long],
+      srcOffset: Int,
       dst: Array[scala.Long],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -2048,34 +2136,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid))
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid))
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new LongMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g
           ),
           new LongMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.Long],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Long
@@ -2084,15 +2180,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (a(m) < key) l = m + 1
+      if (a(m - offset) < key) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.Long],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Long
@@ -2101,7 +2198,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (key < a(m)) h = m
+      if (key < a(m - offset)) h = m
       else l = m + 1
     }
     l
@@ -2109,7 +2206,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.Long],
+      srcOffset: Int,
       dst: Array[scala.Long],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -2120,26 +2219,27 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (x <= y) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 
   final class ShortSortTask(
       array: Array[scala.Short],
       buffer: Array[scala.Short],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -2149,27 +2249,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new ShortSortTask(a, w, lo, mid, !toBuffer, g),
-          new ShortSortTask(a, w, mid, hi, !toBuffer, g)
+          new ShortSortTask(a, w, offset, lo, mid, !toBuffer, g),
+          new ShortSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
-        if (toBuffer)
-          new ShortMergeTask(a, w, lo, mid, mid, hi, lo, g).invoke()
-        else
-          new ShortMergeTask(w, a, lo, mid, mid, hi, lo, g).invoke()
+        val merge =
+          if (toBuffer)
+            new ShortMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g)
+          else
+            new ShortMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g)
+        merge.invoke()
       }
     }
   }
 
   final class ShortMergeTask(
       src: Array[scala.Short],
+      srcOffset: Int,
       dst: Array[scala.Short],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -2181,34 +2285,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid))
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid))
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new ShortMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g
           ),
           new ShortMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.Short],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Short
@@ -2217,15 +2329,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (a(m) < key) l = m + 1
+      if (a(m - offset) < key) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.Short],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.Short
@@ -2234,7 +2347,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (key < a(m)) h = m
+      if (key < a(m - offset)) h = m
       else l = m + 1
     }
     l
@@ -2242,7 +2355,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.Short],
+      srcOffset: Int,
       dst: Array[scala.Short],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -2253,26 +2368,27 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (x <= y) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 
   final class AnyRefSortTask(
       array: Array[scala.AnyRef],
       buffer: Array[scala.AnyRef],
+      offset: Int,
       lo: Int,
       hi: Int,
       toBuffer: Boolean,
@@ -2283,27 +2399,31 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, lo, hi, cmp)
+        Arrays.stableSplitMerge(a, w, offset, lo, hi, cmp)
         if (toBuffer)
-          System.arraycopy(a, lo, w, lo, hi - lo)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
         ForkJoinTask.invokeAll(
-          new AnyRefSortTask(a, w, lo, mid, !toBuffer, g, cmp),
-          new AnyRefSortTask(a, w, mid, hi, !toBuffer, g, cmp)
+          new AnyRefSortTask(a, w, offset, lo, mid, !toBuffer, g, cmp),
+          new AnyRefSortTask(a, w, offset, mid, hi, !toBuffer, g, cmp)
         )
-        if (toBuffer)
-          new AnyRefMergeTask(a, w, lo, mid, mid, hi, lo, g, cmp).invoke()
-        else
-          new AnyRefMergeTask(w, a, lo, mid, mid, hi, lo, g, cmp).invoke()
+        val merge =
+          if (toBuffer)
+            new AnyRefMergeTask(a, 0, w, offset, lo, mid, mid, hi, lo, g, cmp)
+          else
+            new AnyRefMergeTask(w, offset, a, 0, lo, mid, mid, hi, lo, g, cmp)
+        merge.invoke()
       }
     }
   }
 
   final class AnyRefMergeTask(
       src: Array[scala.AnyRef],
+      srcOffset: Int,
       dst: Array[scala.AnyRef],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -2316,34 +2436,42 @@ private[util] object ArraysParallelMethods {
       val leftLength = leftHi - leftLo
       val rightLength = rightHi - rightLo
       if (leftLength + rightLength <= granularity) {
-        mergeRuns(src, dst, leftLo, leftHi, rightLo, rightHi, dstLo, cmp)
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo, cmp
+        )
       } else {
         var leftMid = 0
         var rightMid = 0
         if (leftLength >= rightLength) {
           leftMid = (leftLo + leftHi) >>> 1
-          rightMid = firstNotLess(src, rightLo, rightHi, src(leftMid), cmp)
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot, cmp)
         } else {
           rightMid = (rightLo + rightHi) >>> 1
-          leftMid = firstGreater(src, leftLo, leftHi, src(rightMid), cmp)
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot, cmp)
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
         ForkJoinTask.invokeAll(
           new AnyRefMergeTask(
-            src, dst, leftLo, leftMid, rightLo, rightMid, dstLo, g, cmp
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g, cmp
           ),
           new AnyRefMergeTask(
-            src, dst, leftMid, leftHi, rightMid, rightHi, dstMid, g, cmp
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g, cmp
           )
         )
       }
     }
   }
 
-  /** Index of the first element of `a(lo until hi)` not less than `key`. */
+  /** First index in `lo until hi` whose element is not less than `key`. */
   private def firstNotLess(
       a: Array[scala.AnyRef],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.AnyRef,
@@ -2353,15 +2481,16 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (cmp.compare(a(m), key) < 0) l = m + 1
+      if (cmp.compare(a(m - offset), key) < 0) l = m + 1
       else h = m
     }
     l
   }
 
-  /** Index of the first element of `a(lo until hi)` greater than `key`. */
+  /** First index in `lo until hi` whose element is greater than `key`. */
   private def firstGreater(
       a: Array[scala.AnyRef],
+      offset: Int,
       lo: Int,
       hi: Int,
       key: scala.AnyRef,
@@ -2371,7 +2500,7 @@ private[util] object ArraysParallelMethods {
     var h = hi
     while (l < h) {
       val m = (l + h) >>> 1
-      if (cmp.compare(key, a(m)) < 0) h = m
+      if (cmp.compare(key, a(m - offset)) < 0) h = m
       else l = m + 1
     }
     l
@@ -2379,7 +2508,9 @@ private[util] object ArraysParallelMethods {
 
   private def mergeRuns(
       src: Array[scala.AnyRef],
+      srcOffset: Int,
       dst: Array[scala.AnyRef],
+      dstOffset: Int,
       leftLo: Int,
       leftHi: Int,
       rightLo: Int,
@@ -2391,20 +2522,20 @@ private[util] object ArraysParallelMethods {
     var r = rightLo
     var d = dstLo
     while (l < leftHi && r < rightHi) {
-      val x = src(l)
-      val y = src(r)
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
       if (cmp.compare(x, y) <= 0) {
-        dst(d) = x
+        dst(d - dstOffset) = x
         l += 1
       } else {
-        dst(d) = y
+        dst(d - dstOffset) = y
         r += 1
       }
       d += 1
     }
     if (l < leftHi)
-      System.arraycopy(src, l, dst, d, leftHi - l)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
     else if (r < rightHi)
-      System.arraycopy(src, r, dst, d, rightHi - r)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
   }
 }
