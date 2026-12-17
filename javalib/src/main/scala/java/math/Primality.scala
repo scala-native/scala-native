@@ -122,8 +122,10 @@ private[math] object Primality {
       var done = false
       while (!done) {
         // To fill the array with random integers
-        for (i <- 0 until n.numberLength) {
+        var i = 0
+        while (i < n.numberLength) {
           n.digits(i) = rnd.nextInt()
+          i += 1
         }
         // To fix to the correct bitLength
         n.digits(last) = (n.digits(last) | 0x80000000) >>> shiftCount
@@ -231,15 +233,18 @@ private[math] object Primality {
     }
 
     // To calculate modules: N mod p1, N mod p2, ... for first primes.
-    for (i <- 0 until Primes.length) {
+    var i = 0
+    while (i < Primes.length) {
       modules(i) = Division.remainder(startPoint, Primes(i)) - gapSize
+      i += 1
     }
 
     while (true) {
       // At this point, all numbers in the gap are initialized as probably primes
       Arrays.fill(isDivisible, false)
       // To discard multiples of first primes
-      for (i <- 0 until Primes.length) {
+      var i = 0
+      while (i < Primes.length) {
         modules(i) = (modules(i) + gapSize) % Primes(i)
         var j =
           if (modules(i) == 0) 0
@@ -248,6 +253,7 @@ private[math] object Primality {
           isDivisible(j) = true
           j += Primes(i)
         }
+        i += 1
       }
       // To execute Miller-Rabin for non-divisible numbers by all first primes
       var j = 0
