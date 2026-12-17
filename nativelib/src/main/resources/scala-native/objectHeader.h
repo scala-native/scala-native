@@ -51,7 +51,7 @@
  * runtime.monitor.LockWord. It never refers to the heap. */
 #define LOCK_WORD_STATE_MASK ((uint32_t)0x7)
 
-/* Only multithreaded programs have lock words. A compact header is a single
+/* Only multithreaded programs use lock words. A compact header is a single
  * word, its lower half is the lock word. The build defines
  * SCALANATIVE_COMPACT_OBJECT_HEADER, see codegen.ClassReference. */
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                             \

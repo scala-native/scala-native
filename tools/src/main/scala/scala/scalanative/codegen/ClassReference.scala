@@ -41,14 +41,14 @@ private[scalanative] object ClassReference {
    */
   final val CompactHeaderOffset = Shift / 8
 
-  /** The header is a single word, its lower half is the lock word. Programs
-   *  without multithreading have no lock word.
+  /** The header is a single word, its lower half is the lock word. It stays
+   *  zero in programs without multithreading.
    */
   def usesCompactHeaders(config: build.NativeConfig): Boolean =
-    isUsed(config) && config.multithreadingSupport && isCompactHeaderEnabled
+    isUsed(config) && isCompactHeaderEnabled
 
   /** For internal use and benchmarks only, see `isEnabled`: `false` keeps the
-   *  lock word in a word of its own.
+   *  lock word in a word of its own, if the program has multithreading.
    */
   def isCompactHeaderEnabled: Boolean =
     internalSwitch("scalanative.internal.compactObjectHeaders")
