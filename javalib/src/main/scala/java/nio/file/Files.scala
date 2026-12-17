@@ -531,20 +531,18 @@ object Files {
   def createLink(link: Path, existing: Path): Path = Zone.acquire {
     implicit z =>
       if (isWindows) {
-        if (exists(link, Array.empty)) {
-          throw new FileAlreadyExistsException(link.toString)
-        } else {
-          val created = CreateHardLinkW(
-            toWindowsPath(link.toString),
-            toWindowsPath(existing.toString),
-            securityAttributes = null
+        val created = CreateHardLinkW(
+          toWindowsPath(link.toString),
+          toWindowsPath(existing.toString),
+          securityAttributes = null
+        )
+        if (created) link
+        else
+          throw WindowsException.onPaths(
+            link.toString,
+            existing.toString,
+            GetLastError()
           )
-          if (created) {
-            link
-          } else {
-            throw new IOException("Cannot create link")
-          }
-        }
 
       } else {
         val rtn = unistd.link(
@@ -591,31 +589,24 @@ object Files {
           if (isDirectory(resolvedTarget, Array.empty))
             SYMBOLIC_LINK_FLAG_DIRECTORY
           else SYMBOLIC_LINK_FLAG_FILE
-        val created =
-          CreateSymbolicLinkW(
-            symlinkFileName = linkFilename,
-            targetFileName = targetFilename,
-            flags = flags
-          )
-        val ERROR_PRIVILEGE_NOT_HELD = 1314.toUInt
-        // On Windows creating soft link is possible only with admin privileges
-        if (!created &&
-            GetLastError() == ERROR_PRIVILEGE_NOT_HELD) {
-          // If develop mode is enabled we can create unprivileged symlinks
-          CreateSymbolicLinkW(
-            symlinkFileName = linkFilename,
-            targetFileName = targetFilename,
-            flags = flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-          ) || {
-            throw new SecurityException(
-              "Creating symbolic link requires admin privileges"
-            )
-          }
-        } else created
+        def create(flags: DWord) = CreateSymbolicLinkW(
+          symlinkFileName = linkFilename,
+          targetFileName = targetFilename,
+          flags = flags
+        )
+        if (!create(flags)) {
+          val err = GetLastError()
+          val ERROR_PRIVILEGE_NOT_HELD = 1314.toUInt
+          // Without admin privileges only Developer Mode allows symlinks
+          if (err != ERROR_PRIVILEGE_NOT_HELD ||
+              !create(flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+            throw WindowsException.onPathWithLastEror(link.toString, err)
+        }
       } else {
         val targetFilename = toCString(target.toString())
         val linkFilename = toCString(link.toString())
-        unistd.symlink(targetFilename, linkFilename) == 0
+        if (unistd.symlink(targetFilename, linkFilename) != 0)
+          throw UnixException(link.toString, errno)
       }
     }
 
@@ -624,11 +615,10 @@ object Files {
         "Initial file attributes not supported when creating symbolic link"
       )
     } else if (exists(link, Array(LinkOption.NOFOLLOW_LINKS))) {
-      throw new FileAlreadyExistsException(target.toString)
-    } else if (tryCreateLink()) {
-      link
+      throw new FileAlreadyExistsException(link.toString)
     } else {
-      throw new IOException("Cannot create symbolic link")
+      tryCreateLink()
+      link
     }
   }
 
@@ -723,16 +713,17 @@ object Files {
   ): Path =
     createTempFile(null: File, prefix, suffix, attrs)
 
-  private def windowsDeletePath(path: Path): Unit = {
-    // Optimize for delete() success. Spend cycles fixing up only on failure.
-    if (!path.toFile().delete()) {
-      val targetFile = path.toFile()
-      if (targetFile.isDirectory() && !targetFile.list().isEmpty) {
-        throw new DirectoryNotEmptyException(targetFile.getAbsolutePath())
-      } else {
-        throw new IOException(s"Failed to remove $path")
-      }
-    }
+  // Unlike File.delete, keeps the read-only attribute: JDK fails with
+  // AccessDeniedException.
+  private def windowsDeletePath(path: Path): Unit = Zone.acquire { implicit z =>
+    val winPath = toWindowsPath(path.toAbsolutePath().toString)
+    val attrs = FileApi.GetFileAttributesW(winPath)
+    val isDir = attrs != FileApiExt.INVALID_FILE_ATTRIBUTES &&
+      (attrs & FileApiExt.FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt
+    val deleted =
+      if (isDir) FileApi.RemoveDirectoryW(winPath)
+      else FileApi.DeleteFileW(winPath)
+    if (!deleted) throw WindowsException.onPath(path.toString)
   }
 
   private def unixDeletePath(path: Path): Unit = Zone.acquire { implicit z =>
@@ -1520,6 +1511,8 @@ object Files {
 
   def readSymbolicLink(link: Path): Path =
     if (!isSymbolicLink(link)) {
+      if (!exists(link, Array(LinkOption.NOFOLLOW_LINKS)))
+        throw new NoSuchFileException(link.toString)
       throw new NotLinkException(link.toString)
     } else
       Zone.acquire { implicit z =>

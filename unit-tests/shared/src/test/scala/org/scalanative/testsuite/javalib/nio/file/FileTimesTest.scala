@@ -19,10 +19,7 @@ class FileTimesTest {
     val dir = Files.createTempDirectory("FileTimesTest")
     try fn(dir)
     finally {
-      dir.toFile().listFiles().foreach { f =>
-        f.setWritable(true)
-        Files.delete(f.toPath())
-      }
+      dir.toFile().listFiles().foreach(_.delete())
       Files.delete(dir)
     }
   }
