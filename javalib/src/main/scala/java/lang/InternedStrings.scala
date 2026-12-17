@@ -75,7 +75,7 @@ private[lang] object InternedStrings {
   private object Dynamic {
     private final val ChunkBits = 9
     private final val ChunkSize = 1 << ChunkBits
-    private final val BucketsPerSweep = 8
+    private final val BucketsPerSweep = 16
 
     // A power of two, at least ChunkSize
     private var capacity = ChunkSize
