@@ -495,8 +495,7 @@ final class _String()
             _String.narrow(
               utf16Raw(offset + start),
               RuntimeArray.unsafeElemRawPtr(data, _index, 0),
-              len,
-              checked = false
+              len
             )
           }
         }
@@ -2115,22 +2114,18 @@ object _String {
     }
   }
 
-  /* Stores the low byte of `len` chars at `src` to `dst`. If `checked`, stops
-   * and returns false at the first chunk holding a char > 0xFF.
-   */
+  // Stores the low byte of `len` chars at `src` to `dst`
   @alwaysinline private[lang] def narrow(
       src: RawPtr,
       dst: RawPtr,
-      len: Int,
-      checked: scala.Boolean
-  ): scala.Boolean = {
+      len: Int
+  ): Unit = {
     import Intrinsics._
     var i = 0
     // Long loads must be 8-byte aligned on 32-bit ARM
     val unaligned = charsBeforeAlign8(src, len)
     while (i < unaligned) {
       val ch = loadChar(_String.charPtr(src, i))
-      if (checked && ch > 0xff) return false
       storeByte(elemRawPtr(dst, i), ch.toByte)
       i += 1
     }
@@ -2139,7 +2134,6 @@ object _String {
     val dstAligned = ((castRawPtrToLong(dst) + i) & 3L) == 0
     while (i <= len - 4) {
       val long = loadLong(_String.charPtr(src, i))
-      if (checked && (long & 0xff00ff00ff00ff00L) != 0) return false
       val packed = ((long & 0xffL) |
         ((long >> 8) & 0xff00L) |
         ((long >> 16) & 0xff0000L) |
@@ -2155,11 +2149,9 @@ object _String {
     }
     while (i < len) {
       val ch = loadChar(_String.charPtr(src, i))
-      if (checked && ch > 0xff) return false
       storeByte(elemRawPtr(dst, i), ch.toByte)
       i += 1
     }
-    true
   }
 
   /* `len` chars of `data` from `start` as Latin1 bytes, or null if one of them
@@ -2170,15 +2162,35 @@ object _String {
       start: Int,
       len: Int
   ): Array[scala.Byte] = {
-    val bytes = new Array[scala.Byte](len)
-    if (len == 0 ||
-        narrow(
-          RuntimeArray.unsafeElemRawPtr(data, start, 1),
-          RuntimeArray.unsafeElemRawPtr(bytes, 0, 0),
-          len,
-          checked = true
-        )) bytes
-    else null
+    val src = RuntimeArray.unsafeElemRawPtr(data, start, 1)
+    // Scan before allocating: UTF-16 content allocates nothing
+    if (!isLatin1(src, len)) null
+    else {
+      val bytes = new Array[scala.Byte](len)
+      narrow(src, RuntimeArray.unsafeElemRawPtr(bytes, 0, 0), len)
+      bytes
+    }
+  }
+
+  // Whether all `len` chars at `src` are <= 0xFF
+  private def isLatin1(src: RawPtr, len: Int): scala.Boolean = {
+    import Intrinsics._
+    var i = 0
+    // Long loads must be 8-byte aligned on 32-bit ARM
+    val unaligned = charsBeforeAlign8(src, len)
+    while (i < unaligned) {
+      if (loadChar(charPtr(src, i)) > 0xff) return false
+      i += 1
+    }
+    while (i <= len - 4) {
+      if ((loadLong(charPtr(src, i)) & 0xff00ff00ff00ff00L) != 0) return false
+      i += 4
+    }
+    while (i < len) {
+      if (loadChar(charPtr(src, i)) > 0xff) return false
+      i += 1
+    }
+    true
   }
 
   // Whether all `len` bytes at `raw` are below 0x80
