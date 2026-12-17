@@ -269,25 +269,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int${cmpParam}
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new ${A}(a.length), start, end${cmpArg})
+      stableSplitMerge(a, new ${A}(end - start), start, start, end${cmpArg})
     else
       insertionSort(a, start, end${cmpArg})
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: ${A},
       temp: ${A},
+      tempOffset: Int,
       start: Int,
       end: Int${cmpParam}
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle${cmpArg})
-      stableSplitMerge(a, temp, middle, end${cmpArg})
-      stableMerge(a, temp, start, middle, end${cmpArg})
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle${cmpArg})
+      stableSplitMerge(a, temp, tempOffset, middle, end${cmpArg})
+      stableMerge(a, temp, tempOffset, start, middle, end${cmpArg})
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end${cmpArg})
     }
@@ -297,6 +301,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: ${A},
       temp: ${A},
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int${cmpParam}
@@ -308,10 +313,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             ${lteq('a(leftInIndex)', 'a(rightInIndex)')})) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1

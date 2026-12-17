@@ -299,25 +299,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.Byte](a.length), start, end)
+      stableSplitMerge(a, new Array[scala.Byte](end - start), start, start, end)
     else
       insertionSort(a, start, end)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.Byte],
       temp: Array[scala.Byte],
+      tempOffset: Int,
       start: Int,
       end: Int
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle)
-      stableSplitMerge(a, temp, middle, end)
-      stableMerge(a, temp, start, middle, end)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle)
+      stableSplitMerge(a, temp, tempOffset, middle, end)
+      stableMerge(a, temp, tempOffset, start, middle, end)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end)
     }
@@ -327,6 +331,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.Byte],
       temp: Array[scala.Byte],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int
@@ -338,10 +343,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             a(leftInIndex) <= a(rightInIndex))) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
@@ -525,25 +530,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.Char](a.length), start, end)
+      stableSplitMerge(a, new Array[scala.Char](end - start), start, start, end)
     else
       insertionSort(a, start, end)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.Char],
       temp: Array[scala.Char],
+      tempOffset: Int,
       start: Int,
       end: Int
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle)
-      stableSplitMerge(a, temp, middle, end)
-      stableMerge(a, temp, start, middle, end)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle)
+      stableSplitMerge(a, temp, tempOffset, middle, end)
+      stableMerge(a, temp, tempOffset, start, middle, end)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end)
     }
@@ -553,6 +562,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.Char],
       temp: Array[scala.Char],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int
@@ -564,10 +574,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             a(leftInIndex) <= a(rightInIndex))) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
@@ -731,25 +741,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.Double](a.length), start, end)
+      stableSplitMerge(a, new Array[scala.Double](end - start), start, start, end)
     else
       insertionSort(a, start, end)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.Double],
       temp: Array[scala.Double],
+      tempOffset: Int,
       start: Int,
       end: Int
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle)
-      stableSplitMerge(a, temp, middle, end)
-      stableMerge(a, temp, start, middle, end)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle)
+      stableSplitMerge(a, temp, tempOffset, middle, end)
+      stableMerge(a, temp, tempOffset, start, middle, end)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end)
     }
@@ -759,6 +773,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.Double],
       temp: Array[scala.Double],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int
@@ -770,10 +785,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             jl.Double.compare(a(leftInIndex), a(rightInIndex)) <= 0)) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
@@ -937,25 +952,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.Float](a.length), start, end)
+      stableSplitMerge(a, new Array[scala.Float](end - start), start, start, end)
     else
       insertionSort(a, start, end)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.Float],
       temp: Array[scala.Float],
+      tempOffset: Int,
       start: Int,
       end: Int
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle)
-      stableSplitMerge(a, temp, middle, end)
-      stableMerge(a, temp, start, middle, end)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle)
+      stableSplitMerge(a, temp, tempOffset, middle, end)
+      stableMerge(a, temp, tempOffset, start, middle, end)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end)
     }
@@ -965,6 +984,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.Float],
       temp: Array[scala.Float],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int
@@ -976,10 +996,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             jl.Float.compare(a(leftInIndex), a(rightInIndex)) <= 0)) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
@@ -1163,25 +1183,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.Int](a.length), start, end)
+      stableSplitMerge(a, new Array[scala.Int](end - start), start, start, end)
     else
       insertionSort(a, start, end)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.Int],
       temp: Array[scala.Int],
+      tempOffset: Int,
       start: Int,
       end: Int
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle)
-      stableSplitMerge(a, temp, middle, end)
-      stableMerge(a, temp, start, middle, end)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle)
+      stableSplitMerge(a, temp, tempOffset, middle, end)
+      stableMerge(a, temp, tempOffset, start, middle, end)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end)
     }
@@ -1191,6 +1215,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.Int],
       temp: Array[scala.Int],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int
@@ -1202,10 +1227,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             a(leftInIndex) <= a(rightInIndex))) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
@@ -1389,25 +1414,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.Long](a.length), start, end)
+      stableSplitMerge(a, new Array[scala.Long](end - start), start, start, end)
     else
       insertionSort(a, start, end)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.Long],
       temp: Array[scala.Long],
+      tempOffset: Int,
       start: Int,
       end: Int
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle)
-      stableSplitMerge(a, temp, middle, end)
-      stableMerge(a, temp, start, middle, end)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle)
+      stableSplitMerge(a, temp, tempOffset, middle, end)
+      stableMerge(a, temp, tempOffset, start, middle, end)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end)
     }
@@ -1417,6 +1446,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.Long],
       temp: Array[scala.Long],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int
@@ -1428,10 +1458,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             a(leftInIndex) <= a(rightInIndex))) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
@@ -1615,25 +1645,29 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       end: Int
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.Short](a.length), start, end)
+      stableSplitMerge(a, new Array[scala.Short](end - start), start, start, end)
     else
       insertionSort(a, start, end)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.Short],
       temp: Array[scala.Short],
+      tempOffset: Int,
       start: Int,
       end: Int
   ): Unit = {
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle)
-      stableSplitMerge(a, temp, middle, end)
-      stableMerge(a, temp, start, middle, end)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle)
+      stableSplitMerge(a, temp, tempOffset, middle, end)
+      stableMerge(a, temp, tempOffset, start, middle, end)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end)
     }
@@ -1643,6 +1677,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.Short],
       temp: Array[scala.Short],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int
@@ -1654,10 +1689,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             a(leftInIndex) <= a(rightInIndex))) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
@@ -1844,15 +1879,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       cmp: Comparator[AnyRef]
   ): Unit = {
     if (end - start > inPlaceSortThreshold)
-      stableSplitMerge(a, new Array[scala.AnyRef](a.length), start, end, cmp)
+      stableSplitMerge(a, new Array[scala.AnyRef](end - start), start, start, end, cmp)
     else
       insertionSort(a, start, end, cmp)
   }
 
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
   @noinline
   final private[util] def stableSplitMerge(
       a: Array[scala.AnyRef],
       temp: Array[scala.AnyRef],
+      tempOffset: Int,
       start: Int,
       end: Int,
       cmp: Comparator[AnyRef]
@@ -1860,10 +1899,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val length = end - start
     if (length > inPlaceSortThreshold) {
       val middle = start + (length / 2)
-      stableSplitMerge(a, temp, start, middle, cmp)
-      stableSplitMerge(a, temp, middle, end, cmp)
-      stableMerge(a, temp, start, middle, end, cmp)
-      System.arraycopy(temp, start, a, start, length)
+      stableSplitMerge(a, temp, tempOffset, start, middle, cmp)
+      stableSplitMerge(a, temp, tempOffset, middle, end, cmp)
+      stableMerge(a, temp, tempOffset, start, middle, end, cmp)
+      System.arraycopy(temp, start - tempOffset, a, start, length)
     } else {
       insertionSort(a, start, end, cmp)
     }
@@ -1873,6 +1912,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def stableMerge(
       a: Array[scala.AnyRef],
       temp: Array[scala.AnyRef],
+      tempOffset: Int,
       start: Int,
       middle: Int,
       end: Int,
@@ -1885,10 +1925,10 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       if (leftInIndex < middle &&
           (rightInIndex >= end ||
             cmp.compare(a(leftInIndex), a(rightInIndex)) <= 0)) {
-        temp(outIndex) = a(leftInIndex)
+        temp(outIndex - tempOffset) = a(leftInIndex)
         leftInIndex += 1
       } else {
-        temp(outIndex) = a(rightInIndex)
+        temp(outIndex - tempOffset) = a(rightInIndex)
         rightInIndex += 1
       }
       outIndex += 1
