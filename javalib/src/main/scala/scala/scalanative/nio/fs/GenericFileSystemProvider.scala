@@ -1,10 +1,13 @@
 package scala.scalanative.nio.fs
 
 import java.net.URI
-import java.nio.channels.FileChannel
+import java.nio.channels.{
+  AsynchronousFileChannel, AsynchronousFileChannelImpl, FileChannel
+}
 import java.nio.file._
 import java.nio.file.attribute._
 import java.nio.file.spi.FileSystemProvider
+import java.util.concurrent.ExecutorService
 import java.util.{Map, Set}
 
 import scala.collection.immutable.{Map => SMap}
@@ -59,6 +62,14 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
       attrs: Array[FileAttribute[_]]
   ): FileChannel =
     FileChannel.open(path, options, attrs)
+
+  override def newAsynchronousFileChannel(
+      path: Path,
+      options: Set[_ <: OpenOption],
+      executor: ExecutorService,
+      attrs: Array[FileAttribute[_]]
+  ): AsynchronousFileChannel =
+    AsynchronousFileChannelImpl.open(path, options, executor, attrs)
 
   override def newDirectoryStream(
       dir: Path,

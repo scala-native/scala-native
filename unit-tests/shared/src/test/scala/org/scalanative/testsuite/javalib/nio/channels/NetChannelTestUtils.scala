@@ -3,6 +3,7 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels._
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
@@ -80,6 +81,10 @@ object NetChannelTestUtils {
     }
     buf
   }
+
+  /** A factory of daemon threads named `prefix-N`. */
+  def daemons(prefix: String): ThreadFactory =
+    Thread.ofPlatform().daemon().name(prefix + "-", 1).factory()
 
   def daemon(name: String)(body: => Unit): Thread = {
     val t = new Thread(() => body, name)
