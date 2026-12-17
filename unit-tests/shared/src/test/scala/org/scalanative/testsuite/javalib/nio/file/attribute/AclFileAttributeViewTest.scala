@@ -47,14 +47,19 @@ class AclFileAttributeViewTest {
     )
   }
 
-  @Test def ownerNameIncludesDomain(): Unit = withTempFile { file =>
+  // Elevated processes create files owned by BUILTIN\Administrators, a group.
+  private def currentUser =
+    lookupService.lookupPrincipalByName(System.getProperty("user.name"))
+
+  @Test def accountNamesIncludeDomain(): Unit = withTempFile { file =>
     val owner = Files.getOwner(file)
     assertTrue(owner.getName(), owner.getName().contains("\\"))
-    assertFalse(owner.isInstanceOf[GroupPrincipal])
+    val user = currentUser
+    assertTrue(user.getName(), user.getName().contains("\\"))
+    assertFalse(user.isInstanceOf[GroupPrincipal])
   }
 
   @Test def groupsAreGroupPrincipals(): Unit = withTempFile { file =>
-    val owner = Files.getOwner(file)
     val groups = entries(file).map(_.principal()).collect {
       case g: GroupPrincipal => g
     }
@@ -67,7 +72,7 @@ class AclFileAttributeViewTest {
     assertEquals(group, lookupService.lookupPrincipalByName(group.getName()))
     assertThrows(
       classOf[UserPrincipalNotFoundException],
-      lookupService.lookupPrincipalByGroupName(owner.getName())
+      lookupService.lookupPrincipalByGroupName(currentUser.getName())
     )
   }
 
