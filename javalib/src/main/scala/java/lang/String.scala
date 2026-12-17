@@ -49,11 +49,11 @@ final class _String()
 
   // Unchecked address of the char at absolute index `i` (offset added)
   @alwaysinline private def raw(i: Int): RawPtr =
-    RuntimeArray.unsafeElemRawPtr(value, i << coder)
+    RuntimeArray.unsafeElemRawPtr(value, i, coder)
   @alwaysinline private def latin1Raw(i: Int): RawPtr =
-    RuntimeArray.unsafeElemRawPtr(value, i)
+    RuntimeArray.unsafeElemRawPtr(value, i, 0)
   @alwaysinline private def utf16Raw(i: Int): RawPtr =
-    RuntimeArray.unsafeElemRawPtr(value, i << 1)
+    RuntimeArray.unsafeElemRawPtr(value, i, 1)
 
   // Unchecked char at absolute index `i` (offset added)
   @alwaysinline private def at(i: Int): Char =
@@ -114,7 +114,7 @@ final class _String()
     if (start < 0 || length < 0 || length > data.length - start)
       throw new StringIndexOutOfBoundsException()
     if (_String.decodesAsIs(
-          RuntimeArray.unsafeElemRawPtr(data, start),
+          RuntimeArray.unsafeElemRawPtr(data, start, 0),
           length,
           encoding
         )) {
@@ -225,7 +225,8 @@ final class _String()
     if (data.hasArray() && _String.decodesAsIs(
           RuntimeArray.unsafeElemRawPtr(
             data.array(),
-            data.arrayOffset() + data.position()
+            data.arrayOffset() + data.position(),
+            0
           ),
           len,
           encoding
@@ -237,7 +238,7 @@ final class _String()
       val bytes = new Array[scala.Byte](len)
       data.duplicate().get(bytes)
       if (_String.decodesAsIs(
-            RuntimeArray.unsafeElemRawPtr(bytes, 0),
+            RuntimeArray.unsafeElemRawPtr(bytes, 0, 0),
             len,
             encoding
           )) {
@@ -286,8 +287,8 @@ final class _String()
         val p1 = utf16Raw(offset)
         val p2 = string.utf16Raw(string.offset)
         while (i < len) {
-          val c1 = Intrinsics.loadChar(Intrinsics.elemRawPtr(p1, i * 2))
-          val c2 = Intrinsics.loadChar(Intrinsics.elemRawPtr(p2, i * 2))
+          val c1 = Intrinsics.loadChar(_String.charPtr(p1, i))
+          val c2 = Intrinsics.loadChar(_String.charPtr(p2, i))
           if (c1 != c2) return c1 - c2
           i += 1
         }
@@ -493,7 +494,7 @@ final class _String()
               throw new ArrayIndexOutOfBoundsException()
             _String.narrow(
               utf16Raw(offset + start),
-              RuntimeArray.unsafeElemRawPtr(data, _index),
+              RuntimeArray.unsafeElemRawPtr(data, _index, 0),
               len,
               checked = false
             )
@@ -603,7 +604,7 @@ final class _String()
         } else {
           val data = utf16Raw(offset)
           while (i < count) {
-            val c = Intrinsics.loadChar(Intrinsics.elemRawPtr(data, i * 2))
+            val c = Intrinsics.loadChar(_String.charPtr(data, i))
             hash = c + ((hash << 5) - hash)
             i += 1
           }
@@ -700,13 +701,13 @@ final class _String()
         // Long loads must be 8-byte aligned on 32-bit ARM
         val unaligned = _String.charsBeforeAlign8(srcRaw, len)
         while (i < unaligned) {
-          if (Intrinsics.loadChar(Intrinsics.elemRawPtr(srcRaw, i * 2)) == ch)
+          if (Intrinsics.loadChar(_String.charPtr(srcRaw, i)) == ch)
             return start + i
           i += 1
         }
         while (i <= len - 4) {
           val long =
-            Intrinsics.loadLong(Intrinsics.elemRawPtr(srcRaw, i * 2))
+            Intrinsics.loadLong(_String.charPtr(srcRaw, i))
           val xored = long ^ charMask
           // SWAR zero-detection: true if any 16-bit lane is zero after XOR
           val hasZero =
@@ -2061,6 +2062,10 @@ object _String {
     s
   }
 
+  // Address of the `i`-th char from `raw`, without Int overflow
+  @alwaysinline private[lang] def charPtr(raw: RawPtr, i: Int): RawPtr =
+    Intrinsics.elemRawPtr(raw, Intrinsics.castLongToRawSize(i.toLong << 1))
+
   // Chars to process before `raw` is 8-byte aligned
   @inline private[lang] def charsBeforeAlign8(raw: RawPtr, len: Int): Int =
     (bytesBeforeAlign8(raw, Int.MaxValue) >> 1).min(len)
@@ -2080,12 +2085,12 @@ object _String {
       len: Int
   ): Unit = {
     import Intrinsics._
-    val dstRaw = RuntimeArray.unsafeElemRawPtr(dst, dstIndex << 1)
+    val dstRaw = RuntimeArray.unsafeElemRawPtr(dst, dstIndex, 1)
     var i = 0
     val unaligned = charsBeforeAlign8(dstRaw, len)
     while (i < unaligned) {
       storeChar(
-        elemRawPtr(dstRaw, i * 2),
+        _String.charPtr(dstRaw, i),
         (loadByte(elemRawPtr(src, i)) & 0xff).toChar
       )
       i += 1
@@ -2096,14 +2101,14 @@ object _String {
       val b2 = loadByte(elemRawPtr(src, i + 2)) & 0xffL
       val b3 = loadByte(elemRawPtr(src, i + 3)) & 0xffL
       storeLong(
-        elemRawPtr(dstRaw, i * 2),
+        _String.charPtr(dstRaw, i),
         b0 | (b1 << 16) | (b2 << 32) | (b3 << 48)
       )
       i += 4
     }
     while (i < len) {
       storeChar(
-        elemRawPtr(dstRaw, i * 2),
+        _String.charPtr(dstRaw, i),
         (loadByte(elemRawPtr(src, i)) & 0xff).toChar
       )
       i += 1
@@ -2124,7 +2129,7 @@ object _String {
     // Long loads must be 8-byte aligned on 32-bit ARM
     val unaligned = charsBeforeAlign8(src, len)
     while (i < unaligned) {
-      val ch = loadChar(elemRawPtr(src, i * 2))
+      val ch = loadChar(_String.charPtr(src, i))
       if (checked && ch > 0xff) return false
       storeByte(elemRawPtr(dst, i), ch.toByte)
       i += 1
@@ -2133,7 +2138,7 @@ object _String {
     // stored whole only if `dst + i` is 4-byte aligned
     val dstAligned = ((castRawPtrToLong(dst) + i) & 3L) == 0
     while (i <= len - 4) {
-      val long = loadLong(elemRawPtr(src, i * 2))
+      val long = loadLong(_String.charPtr(src, i))
       if (checked && (long & 0xff00ff00ff00ff00L) != 0) return false
       val packed = ((long & 0xffL) |
         ((long >> 8) & 0xff00L) |
@@ -2149,7 +2154,7 @@ object _String {
       i += 4
     }
     while (i < len) {
-      val ch = loadChar(elemRawPtr(src, i * 2))
+      val ch = loadChar(_String.charPtr(src, i))
       if (checked && ch > 0xff) return false
       storeByte(elemRawPtr(dst, i), ch.toByte)
       i += 1
@@ -2168,8 +2173,8 @@ object _String {
     val bytes = new Array[scala.Byte](len)
     if (len == 0 ||
         narrow(
-          RuntimeArray.unsafeElemRawPtr(data, start << 1),
-          RuntimeArray.unsafeElemRawPtr(bytes, 0),
+          RuntimeArray.unsafeElemRawPtr(data, start, 1),
+          RuntimeArray.unsafeElemRawPtr(bytes, 0, 0),
           len,
           checked = true
         )) bytes

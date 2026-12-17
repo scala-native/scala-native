@@ -76,10 +76,16 @@ object Array {
    *  type, null or bounds check. For javalib internals, e.g. java.lang.String,
    *  whose storage is an array of one of several types.
    */
-  @alwaysinline def unsafeElemRawPtr(array: AnyRef, byteOffset: Int): RawPtr =
+  @alwaysinline def unsafeElemRawPtr(
+      array: AnyRef,
+      index: Int,
+      log2ElemSize: Int
+  ): RawPtr =
     elemRawPtr(
       castObjectToRawPtr(array),
-      MemoryLayout.Array.ValuesOffset + byteOffset
+      castLongToRawSize(
+        MemoryLayout.Array.ValuesOffset.toLong + (index.toLong << log2ElemSize)
+      )
     )
 
   def copy(from: AnyRef,

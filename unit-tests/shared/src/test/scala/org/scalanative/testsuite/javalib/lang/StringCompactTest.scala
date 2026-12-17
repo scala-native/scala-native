@@ -197,11 +197,15 @@ class StringCompactTest {
 
   @Test def charSliceAtEveryOffset(): Unit = {
     val chars = "xabcdefghijklmnopqrstuvwxyz".toCharArray
-    for (start <- 0 until 8; len <- 0 to chars.length - start)
-      assertEquals(
-        s"start=$start len=$len",
-        String.valueOf(chars, start, len),
-        new String(chars, start, len)
-      )
+    for (start <- 0 until 8; len <- 0 to chars.length - start) {
+      val s = new String(chars, start, len)
+      assertEquals(s"start=$start len=$len", len, s.length)
+      for (i <- 0 until len)
+        assertEquals(
+          s"start=$start len=$len i=$i",
+          chars(start + i),
+          s.charAt(i)
+        )
+    }
   }
 }
