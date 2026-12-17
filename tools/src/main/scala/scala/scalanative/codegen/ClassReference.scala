@@ -36,6 +36,11 @@ private[scalanative] object ClassReference {
 
   final val CompactHeaderCDefine = "SCALANATIVE_COMPACT_OBJECT_HEADER"
 
+  /** Offset in bytes of the class reference in a compact header, which is
+   *  little-endian, see objectHeader.h
+   */
+  final val CompactHeaderOffset = Shift / 8
+
   /** The header is a single word, its lower half is the lock word. Programs
    *  without multithreading have no lock word.
    */

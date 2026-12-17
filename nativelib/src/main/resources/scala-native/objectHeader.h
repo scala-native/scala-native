@@ -82,6 +82,8 @@ _Static_assert(sizeof(void *) == 8,
 #ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
                "the lock word is at the address of a compact header");
+_Static_assert(SCALANATIVE_COMPACT_CLASS_REF_SHIFT == 32,
+               "the class reference is the upper half of a compact header");
 #define OBJECT_HEADER_LOCK_MASK ((uint64_t)LOCK_WORD_STATE_MASK)
 #else
 #define OBJECT_HEADER_LOCK_MASK ((uint64_t)0)
@@ -100,8 +102,12 @@ extern char __scalanative_class_base[] __attribute__((visibility("hidden")));
 #endif
 
 typedef struct ObjectHeader {
-#ifdef USES_COMPACT_CLASS_REF
-    uint64_t classRef; // class reference, above the lock state if compact
+#if defined(SCALANATIVE_COMPACT_OBJECT_HEADER)
+    // Separate fields: the class is read while other threads lock the object
+    _Alignas(uint64_t) uint32_t lockWord; // lock state and reserved bits
+    int32_t classRef;
+#elif defined(USES_COMPACT_CLASS_REF)
+    uint64_t classRef; // class reference, the bits below it are zero
 #else
     struct Rtti *rtti; // class of the object
 #endif
@@ -185,17 +191,22 @@ typedef struct {
 #ifdef USES_COMPACT_CLASS_REF
 /* Checks that the reserved bits of a header are zero. Only in builds with
  * GC_ASSERTIONS or without NDEBUG. */
-static inline void ObjectHeader_CheckReserved(uint64_t classRef) {
+static inline void ObjectHeader_CheckReserved(const ObjectHeader *header) {
 #if defined(GC_ASSERTIONS) || !defined(NDEBUG)
-    if ((classRef & OBJECT_HEADER_RESERVED_MASK) != 0) {
+#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
+    uint64_t bits = __atomic_load_n(&header->lockWord, __ATOMIC_RELAXED);
+#else
+    uint64_t bits = header->classRef;
+#endif
+    if ((bits & OBJECT_HEADER_RESERVED_MASK) != 0) {
         fprintf(stderr,
                 "Fatal error: reserved bits of an object header are set: "
                 "0x%016llx\n",
-                (unsigned long long)classRef);
+                (unsigned long long)bits);
         abort();
     }
 #else
-    (void)classRef;
+    (void)header;
 #endif
 }
 #endif
@@ -203,10 +214,14 @@ static inline void ObjectHeader_CheckReserved(uint64_t classRef) {
 /* The class of an object */
 static inline Rtti *Object_Rtti(const Object *object) {
 #ifdef USES_COMPACT_CLASS_REF
-    uint64_t classRef = object->header.classRef;
-    ObjectHeader_CheckReserved(classRef);
-    return (Rtti *)(__scalanative_class_base +
-                    ((int64_t)classRef >> SCALANATIVE_COMPACT_CLASS_REF_SHIFT));
+    ObjectHeader_CheckReserved(&object->header);
+#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
+    int64_t offset = object->header.classRef;
+#else
+    int64_t offset =
+        (int64_t)object->header.classRef >> SCALANATIVE_COMPACT_CLASS_REF_SHIFT;
+#endif
+    return (Rtti *)(__scalanative_class_base + offset);
 #else
     return object->header.rtti;
 #endif
@@ -217,8 +232,13 @@ static inline void Object_SetRtti(Object *object, Rtti *rtti) {
 #ifdef USES_COMPACT_CLASS_REF
     ptrdiff_t offset = (const char *)rtti - __scalanative_class_base;
     assert(offset == (ptrdiff_t)(int32_t)offset);
+#ifdef SCALANATIVE_COMPACT_OBJECT_HEADER
+    object->header.lockWord = 0;
+    object->header.classRef = (int32_t)offset;
+#else
     object->header.classRef = ((uint64_t)offset)
                               << SCALANATIVE_COMPACT_CLASS_REF_SHIFT;
+#endif
 #else
     object->header.rtti = rtti;
 #endif
@@ -290,7 +310,7 @@ static inline void Object_AssertLockWords(const Object *object) {
     }
 #elif defined(SCALANATIVE_COMPACT_OBJECT_HEADER) && defined(GC_ASSERTIONS)
     // The header of the object was checked when its class was decoded
-    ObjectHeader_CheckReserved(Object_Rtti(object)->rt.header.classRef);
+    ObjectHeader_CheckReserved(&Object_Rtti(object)->rt.header);
 #else
     (void)object;
 #endif

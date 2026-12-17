@@ -538,17 +538,27 @@ private[scalanative] object Lower {
         buf.let(nir.Op.Elem(nir.Type.Byte, ClassReference.Base, Seq(offset)), unwind)
       }
 
-    /** Loads the class reference of a non-null object, see ClassReference. */
+    /** Loads the class reference of a non-null object, see ClassReference. From a compact header only its own half: other threads can write the lock word in
+     *  the other half.
+     */
     private def genLoadClassRef(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
-    ): nir.Val = {
-      val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
-      buf.let(
-        nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
-        unwind
-      )
-    }
+    ): nir.Val =
+      if (meta.usesCompactHeaders) {
+        val half = buf.let(
+          nir.Op.Elem(nir.Type.Byte, obj, Seq(nir.Val.Long(ClassReference.CompactHeaderOffset.toLong))),
+          unwind
+        )
+        val reference = buf.let(nir.Op.Load(nir.Type.Int, half), unwind)
+        buf.let(nir.Op.Conv(nir.Conv.Sext, nir.Type.Long, reference), unwind)
+      } else {
+        val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
+        buf.let(
+          nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
+          unwind
+        )
+      }
 
     /** Tests if the class of a non-null object is the class with the RTTI `clsRtti`. */
     def genIsExactClass(buf: nir.InstructionBuilder, obj: nir.Val, clsRtti: nir.Val.Global)(implicit
