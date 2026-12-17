@@ -1,6 +1,6 @@
 # Test stack traces with different configurations
 
-# Test 1: Debug mode without source-level debugging (dladdr-based symbol lookup)
+# Test 1: Debug mode without source-level debugging (symbol table or dladdr)
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.debug)
 > clean
 > runStackTraceTest
@@ -30,7 +30,7 @@
 > clean
 > runStackTraceTest
 
-# Test 5b: Release-size mode: no symbol table on Windows, frames are module+0xrva
+# Test 5b: Release-size mode: frames are module+0xoffset (except macOS)
 > set nativeConfig := (Global / nativeConfig).value.withSourceLevelDebuggingConfig(_.disableAll).withMode(scala.scalanative.build.Mode.releaseSize)
 > clean
 > runStackTraceTest

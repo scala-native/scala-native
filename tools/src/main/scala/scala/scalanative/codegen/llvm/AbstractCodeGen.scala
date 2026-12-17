@@ -923,7 +923,12 @@ private[codegen] abstract class AbstractCodeGen(
           case _                                       => ir.Value.None
         },
         ir.MetadataRef.None,
-        ir.GlobalAttrs(dllStorage = dllStorage),
+        ir.GlobalAttrs(
+          visibility =
+            if (!isDecl && isHidden(name)) ir.Visibility.Hidden
+            else ir.Visibility.Default,
+          dllStorage = dllStorage
+        ),
         null
       )
     )
@@ -1124,12 +1129,22 @@ private[codegen] abstract class AbstractCodeGen(
   private[codegen] def mangled(g: nir.Global): String = g match {
     case nir.Global.None =>
       unsupported(g)
-    case nir.Global.Member(_, sig) if sig.isExtern && !isExternRedirect(g) =>
+    case nir.Global.Member(_, sig) if hasCName(g) =>
       val nir.Sig.Extern(id) = sig.unmangled: @unchecked
       id
     case _ =>
       "_S" + g.mangle
   }
+
+  /** Named by its C name instead of a mangled `_S` one */
+  private[codegen] def hasCName(g: nir.Global): Boolean = g match {
+    case nir.Global.Member(_, sig) => sig.isExtern && !isExternRedirect(g)
+    case _                         => false
+  }
+
+  /** Defined with hidden visibility, see Config.hidesMangledSymbols */
+  private[codegen] def isHidden(g: nir.Global): Boolean =
+    meta.buildConfig.hidesMangledSymbols && !hasCName(g)
 
   private def isExternRedirect(g: nir.Global): Boolean =
     env.get(g).exists(_.isExternRedirect)

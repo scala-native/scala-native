@@ -223,6 +223,17 @@ sealed trait Config {
       !compilerConfig.is32BitPlatform &&
       (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
 
+  /** Stack traces name Scala methods from a table emitted by codegen. Not
+   *  needed on Apple platforms, where dladdr reads the full symbol table.
+   */
+  private[scalanative] lazy val usesSymbolTable: Boolean = !targetsApple
+
+  /** Keeps mangled names out of the ELF dynamic symbol table, which `strip`
+   *  cannot remove.
+   */
+  private[scalanative] lazy val hidesMangledSymbols: Boolean =
+    usesSymbolTable && !targetsWindows
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
 
