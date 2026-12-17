@@ -2,7 +2,7 @@ package org.scalanative.testsuite.javalib.nio.file
 
 import java.io.File
 import java.nio.file.attribute.{
-  DosFileAttributes, FileTime, PosixFilePermission
+  DosFileAttributeView, DosFileAttributes, FileTime, PosixFilePermission
 }
 import java.nio.file.{Files, Path, StandardCopyOption}
 
@@ -19,7 +19,13 @@ class FileTimesTest {
     val dir = Files.createTempDirectory("FileTimesTest")
     try fn(dir)
     finally {
-      dir.toFile().listFiles().foreach(_.delete())
+      dir.toFile().listFiles().foreach { f =>
+        if (isWindows)
+          Files
+            .getFileAttributeView(f.toPath(), classOf[DosFileAttributeView])
+            .setReadOnly(false)
+        Files.delete(f.toPath())
+      }
       Files.delete(dir)
     }
   }

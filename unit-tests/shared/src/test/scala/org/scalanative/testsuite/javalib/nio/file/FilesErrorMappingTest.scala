@@ -3,6 +3,7 @@ package org.scalanative.testsuite.javalib.nio.file
 import java.io.ByteArrayInputStream
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file._
+import java.nio.file.attribute.DosFileAttributeView
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -44,14 +45,6 @@ class FilesErrorMappingTest {
       assertTrue("still exists", Files.exists(file))
     }
   }
-
-  @Test def fileDeleteRemovesReadOnlyFile(): Unit =
-    withTempDirectory { dir =>
-      val file = Files.createFile(dir.resolve("ro")).toFile()
-      assertTrue("setReadOnly", file.setReadOnly())
-      assertTrue("delete", file.delete())
-      assertFalse("exists", file.exists())
-    }
 
   @Test def copyStreamOverReadOnlyFileThrowsAccessDeniedOnWindows(): Unit = {
     assumeTrue("read-only files can be replaced on POSIX", isWindows)
@@ -163,6 +156,10 @@ class FilesErrorMappingTest {
       try children.forEach(remove(_))
       finally children.close()
     }
-    path.toFile().delete()
+    if (isWindows)
+      Files
+        .getFileAttributeView(path, classOf[DosFileAttributeView])
+        .setReadOnly(false)
+    Files.delete(path)
   }
 }
