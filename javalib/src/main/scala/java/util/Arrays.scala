@@ -13,7 +13,10 @@ import java.{util => ju}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
-object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
+object Arrays
+    extends ArraysJDK9Methods
+    with ArraysSpecializedMethods
+    with ArraysParallelMethods {
   @noinline def sort(a: Array[Int]): Unit =
     sortImpl(a, 0, a.length)
 
@@ -677,17 +680,8 @@ object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
 
 // Scala Native additions --------------------------------------------------
 
-  /* Note:
-   *   For now all of parallelPrefix(), parallelSetAll() and parallelSort()
-   *   methods are restricted to a parallelism of 1, i.e. sequential.
-   *
-   *   Later evolutions could/should increase the parallelism when
-   *   multithreading has been enabled.
-   */
-
-  def parallelPrefix(array: Array[Double], op: DoubleBinaryOperator): Unit = {
+  def parallelPrefix(array: Array[Double], op: DoubleBinaryOperator): Unit =
     parallelPrefix(array, 0, array.length, op)
-  }
 
   def parallelPrefix(
       array: Array[Double],
@@ -695,19 +689,13 @@ object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
       toIndex: Int,
       op: DoubleBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
     checkRangeIndices(array.length, fromIndex, toIndex)
-    val rangeSize = toIndex - fromIndex
-
-    if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
-      for (j <- (fromIndex + 1) until toIndex) {
-        array(j) = op.applyAsDouble(array(j - 1), array(j))
-      }
-    }
+    parallelPrefixImpl(array, fromIndex, toIndex, op)
   }
 
-  def parallelPrefix(array: Array[Int], op: IntBinaryOperator): Unit = {
+  def parallelPrefix(array: Array[Int], op: IntBinaryOperator): Unit =
     parallelPrefix(array, 0, array.length, op)
-  }
 
   def parallelPrefix(
       array: Array[Int],
@@ -715,19 +703,13 @@ object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
       toIndex: Int,
       op: IntBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
     checkRangeIndices(array.length, fromIndex, toIndex)
-    val rangeSize = toIndex - fromIndex
-
-    if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
-      for (j <- (fromIndex + 1) until toIndex) {
-        array(j) = op.applyAsInt(array(j - 1), array(j))
-      }
-    }
+    parallelPrefixImpl(array, fromIndex, toIndex, op)
   }
 
-  def parallelPrefix(array: Array[Long], op: LongBinaryOperator): Unit = {
+  def parallelPrefix(array: Array[Long], op: LongBinaryOperator): Unit =
     parallelPrefix(array, 0, array.length, op)
-  }
 
   def parallelPrefix(
       array: Array[Long],
@@ -735,22 +717,16 @@ object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
       toIndex: Int,
       op: LongBinaryOperator
   ): Unit = {
+    Objects.requireNonNull(op)
     checkRangeIndices(array.length, fromIndex, toIndex)
-    val rangeSize = toIndex - fromIndex
-
-    if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
-      for (j <- (fromIndex + 1) until toIndex) {
-        array(j) = op.applyAsLong(array(j - 1), array(j))
-      }
-    }
+    parallelPrefixImpl(array, fromIndex, toIndex, op)
   }
 
   def parallelPrefix[T <: AnyRef](
       array: Array[T],
       op: BinaryOperator[T]
-  ): Unit = {
+  ): Unit =
     parallelPrefix[T](array, 0, array.length, op)
-  }
 
   def parallelPrefix[T <: AnyRef](
       array: Array[T],
@@ -758,125 +734,138 @@ object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
       toIndex: Int,
       op: BinaryOperator[T]
   ): Unit = {
+    Objects.requireNonNull(op)
     checkRangeIndices(array.length, fromIndex, toIndex)
-    val rangeSize = toIndex - fromIndex
-
-    if (rangeSize >= 2) { // rangeSize == 0 or 1 leaves array unmodified.
-      for (j <- (fromIndex + 1) until toIndex) {
-        array(j) = op.apply(array(j - 1), array(j))
-      }
-    }
+    parallelPrefixImpl(
+      array.asInstanceOf[Array[AnyRef]],
+      fromIndex,
+      toIndex,
+      op.asInstanceOf[BinaryOperator[AnyRef]]
+    )
   }
 
   def parallelSetAll(
       array: Array[Double],
       generator: IntToDoubleFunction
   ): Unit = {
-    setAll(array, generator)
+    Objects.requireNonNull(generator)
+    parallelSetAllImpl(array, generator)
   }
 
   def parallelSetAll(array: Array[Int], generator: IntUnaryOperator): Unit = {
-    setAll(array, generator)
+    Objects.requireNonNull(generator)
+    parallelSetAllImpl(array, generator)
   }
 
   def parallelSetAll(array: Array[Long], generator: IntToLongFunction): Unit = {
-    setAll(array, generator)
+    Objects.requireNonNull(generator)
+    parallelSetAllImpl(array, generator)
   }
 
   def parallelSetAll[T <: AnyRef](
       array: Array[T],
       generator: IntFunction[_ <: T]
   ): Unit = {
-    setAll(array, generator)
+    Objects.requireNonNull(generator)
+    parallelSetAllImpl(
+      array.asInstanceOf[Array[AnyRef]],
+      generator.asInstanceOf[IntFunction[AnyRef]]
+    )
   }
 
   def parallelSort(a: Array[Byte]): Unit =
-    sort(a)
+    parallelSortImpl(a, 0, a.length)
 
-  def parallelSort(
-      a: Array[Byte],
-      fromIndex: Int,
-      toIndex: Int
-  ): Unit =
-    sort(a, fromIndex, toIndex)
+  def parallelSort(a: Array[Byte], fromIndex: Int, toIndex: Int): Unit = {
+    checkRangeIndices(a.length, fromIndex, toIndex)
+    parallelSortImpl(a, fromIndex, toIndex)
+  }
 
   def parallelSort(a: Array[Char]): Unit =
-    sort(a)
+    parallelSortImpl(a, 0, a.length)
 
-  def parallelSort(
-      a: Array[Char],
-      fromIndex: Int,
-      toIndex: Int
-  ): Unit =
-    sort(a, fromIndex, toIndex)
+  def parallelSort(a: Array[Char], fromIndex: Int, toIndex: Int): Unit = {
+    checkRangeIndices(a.length, fromIndex, toIndex)
+    parallelSortImpl(a, fromIndex, toIndex)
+  }
 
   def parallelSort(array: Array[Double]): Unit =
-    sort(array)
+    parallelSortImpl(array, 0, array.length)
 
-  def parallelSort(
-      array: Array[Double],
-      fromIndex: Int,
-      toIndex: Int
-  ): Unit =
-    sort(array, fromIndex, toIndex)
+  def parallelSort(array: Array[Double], fromIndex: Int, toIndex: Int): Unit = {
+    checkRangeIndices(array.length, fromIndex, toIndex)
+    parallelSortImpl(array, fromIndex, toIndex)
+  }
 
   def parallelSort(a: Array[Float]): Unit =
-    sort(a)
+    parallelSortImpl(a, 0, a.length)
 
-  def parallelSort(
-      a: Array[Float],
-      fromIndex: Int,
-      toIndex: Int
-  ): Unit =
-    sort(a, fromIndex, toIndex)
+  def parallelSort(a: Array[Float], fromIndex: Int, toIndex: Int): Unit = {
+    checkRangeIndices(a.length, fromIndex, toIndex)
+    parallelSortImpl(a, fromIndex, toIndex)
+  }
 
   def parallelSort(a: Array[Int]): Unit =
-    sort(a)
+    parallelSortImpl(a, 0, a.length)
 
-  def parallelSort(a: Array[Int], fromIndex: Int, toIndex: Int): Unit =
-    sort(a, fromIndex, toIndex)
+  def parallelSort(a: Array[Int], fromIndex: Int, toIndex: Int): Unit = {
+    checkRangeIndices(a.length, fromIndex, toIndex)
+    parallelSortImpl(a, fromIndex, toIndex)
+  }
 
   def parallelSort(a: Array[Long]): Unit =
-    sort(a)
+    parallelSortImpl(a, 0, a.length)
 
-  def parallelSort(
-      a: Array[Long],
-      fromIndex: Int,
-      toIndex: Int
-  ): Unit =
-    sort(a, fromIndex, toIndex)
+  def parallelSort(a: Array[Long], fromIndex: Int, toIndex: Int): Unit = {
+    checkRangeIndices(a.length, fromIndex, toIndex)
+    parallelSortImpl(a, fromIndex, toIndex)
+  }
 
   def parallelSort(a: Array[Short]): Unit =
-    sort(a)
+    parallelSortImpl(a, 0, a.length)
 
-  def parallelSort(
-      a: Array[Short],
-      fromIndex: Int,
-      toIndex: Int
-  ): Unit =
-    sort(a, fromIndex, toIndex)
+  def parallelSort(a: Array[Short], fromIndex: Int, toIndex: Int): Unit = {
+    checkRangeIndices(a.length, fromIndex, toIndex)
+    parallelSortImpl(a, fromIndex, toIndex)
+  }
 
-  def parallelSort(a: Array[AnyRef]): Unit = sort(a)
+  def parallelSort(a: Array[AnyRef]): Unit =
+    parallelSortImpl(a, 0, a.length, naturalOrder)
 
   def parallelSort[T <: _Comparable[_ <: AnyRef]](
       array: Array[T]
-  ): Unit = {
-    sort(array.asInstanceOf[Array[AnyRef]])
-  }
+  ): Unit =
+    parallelSortImpl(
+      array.asInstanceOf[Array[AnyRef]],
+      0,
+      array.length,
+      naturalOrder
+    )
 
   def parallelSort[T <: AnyRef](
       array: Array[T],
       comparator: Comparator[_ >: T]
-  ): Unit = {
-    sort[T](array, comparator)
-  }
+  ): Unit =
+    parallelSortImpl(
+      array.asInstanceOf[Array[AnyRef]],
+      0,
+      array.length,
+      toComparator(comparator)
+    )
 
   def parallelSort[T <: _Comparable[_ <: AnyRef]](
       array: Array[T],
       fromIndex: Int,
       toIndex: Int
-  ): Unit =
-    sort(array.asInstanceOf[Array[AnyRef]], fromIndex, toIndex)
+  ): Unit = {
+    checkRangeIndices(array.length, fromIndex, toIndex)
+    parallelSortImpl(
+      array.asInstanceOf[Array[AnyRef]],
+      fromIndex,
+      toIndex,
+      naturalOrder
+    )
+  }
 
   def parallelSort[T <: AnyRef](
       array: Array[T],
@@ -884,7 +873,13 @@ object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
       toIndex: Int,
       comparator: Comparator[_ >: T]
   ): Unit = {
-    sort[T](array, fromIndex, toIndex, comparator)
+    checkRangeIndices(array.length, fromIndex, toIndex)
+    parallelSortImpl(
+      array.asInstanceOf[Array[AnyRef]],
+      fromIndex,
+      toIndex,
+      toComparator(comparator)
+    )
   }
 
   def setAll(array: Array[Double], generator: IntToDoubleFunction): Unit = {

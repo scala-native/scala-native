@@ -1734,7 +1734,7 @@ class ArraysTest {
     val srcSize = parallelSetAllSrcSize
 
     val arr = new Array[Double](srcSize)
-    Arrays.setAll(arr, (idx: Int) => (idx + 1).toDouble)
+    Arrays.parallelSetAll(arr, (idx: Int) => (idx + 1).toDouble)
 
     val expectedAtFirstInRangeRange = 1.0
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0), epsilon)
@@ -1752,7 +1752,7 @@ class ArraysTest {
     val srcSize = parallelSetAllSrcSize
 
     val arr = new Array[Int](srcSize)
-    Arrays.setAll(arr, (idx: Int) => (idx + 1))
+    Arrays.parallelSetAll(arr, (idx: Int) => (idx + 1))
 
     val expectedAtFirstInRangeRange = 1
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0))
@@ -1769,7 +1769,7 @@ class ArraysTest {
     val srcSize = parallelSetAllSrcSize
 
     val arr = new Array[Long](srcSize)
-    Arrays.setAll(arr, (idx: Int) => (idx + 1).toLong)
+    Arrays.parallelSetAll(arr, (idx: Int) => (idx + 1).toLong)
 
     val expectedAtFirstInRangeRange = 1L
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0))
@@ -1788,7 +1788,7 @@ class ArraysTest {
     val arr = new Array[String](srcSize)
 
     // Scala 2 needs [String] here, Scala 3 can usually figure out its absence.
-    Arrays.setAll[String](arr, (idx: Int) => (idx + 1).toString())
+    Arrays.parallelSetAll[String](arr, (idx: Int) => (idx + 1).toString())
 
     val expectedAtFirstInRangeRange = "1"
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0))
