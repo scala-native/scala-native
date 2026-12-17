@@ -49,7 +49,7 @@
 
 /* The lock state of an object: a 2-bit tag and the contended bit, see
  * runtime.monitor.LockWord. It never refers to the heap. */
-#define LOCK_WORD_STATE_MASK ((word_t)0x7)
+#define LOCK_WORD_STATE_MASK ((uint32_t)0x7)
 
 /* Only multithreaded programs have lock words. A compact header is a single
  * word, its lower half is the lock word. The build defines
@@ -112,7 +112,8 @@ typedef struct ObjectHeader {
     struct Rtti *rtti; // class of the object
 #endif
 #ifdef USES_LOCKWORD
-    word_t *lockWord; // lock state only, see LOCK_WORD_STATE_MASK
+    // Lock state only, see LOCK_WORD_STATE_MASK. An Int at the start of a word
+    _Alignas(word_t) uint32_t lockWord;
 #endif
 } ObjectHeader;
 
@@ -246,8 +247,8 @@ static inline void Object_SetRtti(Object *object, Rtti *rtti) {
 
 #ifdef USES_LOCKWORD
 /* The lock word of an object, see runtime.monitor in Scala */
-static inline Field_t Object_LockWord(const Object *object) {
-    return (Field_t)object->header.lockWord;
+static inline uint32_t Object_LockWord(const Object *object) {
+    return __atomic_load_n(&object->header.lockWord, __ATOMIC_RELAXED);
 }
 #endif
 
@@ -298,14 +299,13 @@ static inline Field_t *Reference_ReferentField(const Object *object) {
  * Run for every object a collection marks. */
 static inline void Object_AssertLockWords(const Object *object) {
 #if defined(USES_LOCKWORD) && defined(GC_ASSERTIONS)
-    word_t objectLock = (word_t)Object_LockWord(object);
-    word_t classLock =
-        (word_t)Object_LockWord((const Object *)Object_Rtti(object));
+    uint32_t objectLock = Object_LockWord(object);
+    uint32_t classLock = Object_LockWord((const Object *)Object_Rtti(object));
     if (((objectLock | classLock) & ~LOCK_WORD_STATE_MASK) != 0) {
         fprintf(stderr,
                 "Fatal error: lock word of object %p or of its class holds "
-                "more than lock state: %p, %p\n",
-                (void *)object, (void *)objectLock, (void *)classLock);
+                "more than lock state: 0x%08x, 0x%08x\n",
+                (void *)object, objectLock, classLock);
         abort();
     }
 #elif defined(SCALANATIVE_COMPACT_OBJECT_HEADER) && defined(GC_ASSERTIONS)
