@@ -204,10 +204,15 @@ final class _String()
    */
   private[lang] def this(asb: AbstractStringBuilder, sig: Void) = {
     this()
-    val len = asb.length()
-    val compressed = _String.compress(asb.getValue(), 0, len)
+    // Clamped to the array read, in case a racing append grew the builder
+    val chars = asb.getValue()
+    val len = Math.min(asb.length(), chars.length)
+    val compressed = _String.compress(chars, 0, len)
     if (compressed != null) init(compressed, LATIN1, len)
-    else init(asb.shareValue(), UTF16, len)
+    else {
+      val shared = asb.shareValue()
+      init(shared, UTF16, Math.min(len, shared.length))
+    }
   }
 
   def this(string: _String) = {
