@@ -128,6 +128,40 @@ class ArraysTest {
     }
   }
 
+  // A range away from index 0, long enough to need nested merges
+  @Test def sortRangeIsStableAwayFromStart(): Unit = {
+    case class N(key: Int, id: Int)
+    val byKey = new Comparator[N] {
+      def compare(o1: N, o2: N): Int = Integer.compare(o1.key, o2.key)
+    }
+    val (from, to) = (3, 70)
+    val arr = Array.tabulate(80)(i => N((i * 7) % 5, i))
+    val original = arr.clone()
+
+    Arrays.sort(arr, from, to, byKey)
+
+    for (i <- 0 until arr.length if i < from || i >= to)
+      assertSame(s"outside the range at $i", original(i), arr(i))
+    for (i <- from + 1 until to) {
+      val (prev, cur) = (arr(i - 1), arr(i))
+      assertTrue(s"sorted at $i", prev.key <= cur.key)
+      if (prev.key == cur.key)
+        assertTrue(s"stable at $i", prev.id < cur.id)
+    }
+    assertEquals(
+      original.slice(from, to).toSet,
+      arr.slice(from, to).toSet
+    )
+
+    val ints = Array.tabulate(80)(i => (i * 37) % 23)
+    val sortedInts = ints.clone()
+    Arrays.sort(sortedInts, from, to)
+    val expected = ints.clone()
+    val middle = ints.slice(from, to).sorted
+    for (i <- from until to) expected(i) = middle(i - from)
+    assertArrayEquals(expected, sortedInts)
+  }
+
   @Test def sortWithComparator(): Unit = {
     val scalajs: Array[String] = Array("S", "c", "a", "l", "a", ".", "j", "s")
     val sorted = Array[String](".", "S", "a", "a", "c", "j", "l", "s")
