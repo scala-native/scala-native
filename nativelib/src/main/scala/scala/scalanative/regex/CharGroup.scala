@@ -1,6 +1,8 @@
 package scala.scalanative
 package regex
 
+import java.util.function.IntPredicate
+
 class CharGroup(val sign: Int, val cls: Array[Int])
 
 object CharGroup {
@@ -57,4 +59,83 @@ object CharGroup {
     "Upper" -> new CharGroup(+1, code15),
     "XDigit" -> new CharGroup(+1, code16)
   )
+
+  // A class defined by a java.lang.Character predicate, like
+  // \p{javaLowerCase}. It follows the Unicode version of Character instead of
+  // the one of UnicodeTables, so its ranges are computed, on first use, by
+  // testing every code point.
+  private final class JavaGroup(
+      predicate: IntPredicate,
+      val isCase: Boolean = false
+  ) {
+    lazy val cls: Array[Int] = {
+      val cc = new CharClass()
+      var c = 0
+      while (c <= Unicode.MAX_RUNE) {
+        // appendRange() merges the abutting code points into one range.
+        if (predicate.test(c)) cc.appendRange(c, c)
+        c += 1
+      }
+      cc.toArray()
+    }
+  }
+
+  private val JAVA_GROUPS = Map(
+    "javaAlphabetic" -> new JavaGroup(c => Character.isAlphabetic(c)),
+    "javaDefined" -> new JavaGroup(c => Character.isDefined(c)),
+    "javaDigit" -> new JavaGroup(c => Character.isDigit(c)),
+    "javaIdentifierIgnorable" ->
+      new JavaGroup(c => Character.isIdentifierIgnorable(c)),
+    "javaIdeographic" -> new JavaGroup(c => Character.isIdeographic(c)),
+    "javaISOControl" -> new JavaGroup(c => Character.isISOControl(c)),
+    "javaJavaIdentifierPart" ->
+      new JavaGroup(c => Character.isJavaIdentifierPart(c)),
+    "javaJavaIdentifierStart" ->
+      new JavaGroup(c => Character.isJavaIdentifierStart(c)),
+    "javaLetter" -> new JavaGroup(c => Character.isLetter(c)),
+    "javaLetterOrDigit" -> new JavaGroup(c => Character.isLetterOrDigit(c)),
+    "javaLowerCase" ->
+      new JavaGroup(c => Character.isLowerCase(c), isCase = true),
+    "javaMirrored" -> new JavaGroup(c => Character.isMirrored(c)),
+    "javaSpaceChar" -> new JavaGroup(c => Character.isSpaceChar(c)),
+    "javaTitleCase" ->
+      new JavaGroup(c => Character.isTitleCase(c), isCase = true),
+    "javaUnicodeIdentifierPart" ->
+      new JavaGroup(c => Character.isUnicodeIdentifierPart(c)),
+    "javaUnicodeIdentifierStart" ->
+      new JavaGroup(c => Character.isUnicodeIdentifierStart(c)),
+    "javaUpperCase" ->
+      new JavaGroup(c => Character.isUpperCase(c), isCase = true),
+    "javaWhitespace" -> new JavaGroup(c => Character.isWhitespace(c))
+  )
+
+  // What the JDK matches for the case groups when ignoring case: any of them.
+  private lazy val javaAnyCase: Array[Int] = {
+    val cc = new CharClass()
+    JAVA_GROUPS.valuesIterator.filter(_.isCase).foreach { group =>
+      cc.appendClass(group.cls)
+    }
+    cc.cleanClass().toArray()
+  }
+
+  // Returns the ranges, as [lo, hi] pairs, of the code points matched by
+  // \p{name} where |name| is a POSIX or a java.lang.Character class, None if
+  // it is neither. Whether it is \p or \P is left to the caller, the
+  // POSIX_GROUPS are all positive. The array may be shared, do not mutate it.
+  private[regex] def namedClass(
+      name: String,
+      foldCase: Boolean
+  ): Option[Array[Int]] =
+    POSIX_GROUPS.get(name) match {
+      case Some(group) =>
+        Some(
+          if (foldCase)
+            new CharClass().appendFoldedClass(group.cls).cleanClass().toArray()
+          else group.cls
+        )
+      case None =>
+        JAVA_GROUPS.get(name).map { group =>
+          if (foldCase && group.isCase) javaAnyCase else group.cls
+        }
+    }
 }
