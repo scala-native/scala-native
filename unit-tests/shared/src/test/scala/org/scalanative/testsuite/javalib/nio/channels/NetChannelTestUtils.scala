@@ -6,9 +6,6 @@ import java.nio.channels._
 import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
-import org.junit.Assume._
-
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -19,12 +16,6 @@ object NetChannelTestUtils {
 
   /** How long a thread is given to block before it is disturbed. */
   final val SettleMillis = 100L
-
-  def assumeChannelsSupported(): Unit =
-    assumeFalse(
-      "network channels are not yet implemented on Windows",
-      Platform.executingInScalaNative && Platform.isWindows
-    )
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
 

@@ -1648,7 +1648,9 @@ class FileChannelTest {
       val linked =
         try { Files.createSymbolicLink(link, target); true }
         catch {
-          case _: java.io.IOException | _: UnsupportedOperationException =>
+          // Scala Native on Windows without the privilege
+          case _: java.io.IOException | _: UnsupportedOperationException |
+              _: SecurityException =>
             false
         }
       assumeTrue("symbolic links supported", linked)

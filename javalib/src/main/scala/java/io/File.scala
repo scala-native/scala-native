@@ -222,6 +222,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
         val notSymLink = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0
         if (notSymLink) // fast path
           pathExists
+        else if (!isLinkReparsePoint(filename)) // e.g. an AF_UNIX socket
+          true
         else {
           withFileOpen(
             path,
@@ -234,6 +236,24 @@ class File(_path: String) extends Serializable with Comparable[File] {
         access(toCString(path), unistd.F_OK) == 0
       }
     }
+
+  /** Whether the reparse point at `filename` is a link (symbolic link or
+   *  junction) to follow; other reparse points are the file itself.
+   */
+  private def isLinkReparsePoint(filename: CWString): Boolean = {
+    import windows.FileApiOps.Win32FileDataWOps
+    val data = stackalloc[Win32FindDataW]()
+    val h = FindFirstFileW(filename, data)
+    if (h == INVALID_HANDLE_VALUE) true
+    else {
+      FindClose(h)
+      val tag = data.reserved0.toInt
+      tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT
+    }
+  }
+
+  private final val IO_REPARSE_TAG_SYMLINK = 0xa000000c
+  private final val IO_REPARSE_TAG_MOUNT_POINT = 0xa0000003
 
   def toPath(): Path =
     FileSystems.getDefault().getPath(this.getPath(), Array.empty)
