@@ -1,0 +1,14 @@
+# Checks ScalaNativeLLDBFormatter.py against a running program, see lldb_checks.py.
+# Without trap-based yieldpoints, whatever the environment says: no stop of
+# the debugger is to be taken for a safepoint
+> set nativeConfig ~= { _.withGarbageCollectorConfig(_.withTrapBasedYieldPoints(false)) }
+> lldbCheck
+
+# With trap-based yieldpoints the GC stops the threads by making them fault,
+# which the debugger has to tell from crashes
+> set nativeConfig ~= { _.withGarbageCollectorConfig(_.withTrapBasedYieldPoints(true)) }
+> lldbCheck
+
+# A crash stays a crash, even one that has the address the threads read to
+# reach a safepoint in the register it reads through
+> lldbCheck unrelated-fault

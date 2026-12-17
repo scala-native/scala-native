@@ -5,7 +5,6 @@ import java.net.Socket
 
 import scala.concurrent.ExecutionContext
 
-import scala.scalanative.runtime.testinterface.signalhandling.SignalConfig
 import scalanative.meta.LinktimeInfo
 import scalanative.posix.netinet.in
 import scalanative.posix.sys.socket._
@@ -33,14 +32,6 @@ object TestMain {
     if (args.length != 1) {
       System.err.println(usage)
       throw new IllegalArgumentException("One argument expected")
-    }
-
-    locally {
-      val shouldSetupSignalHandlers = sys.env
-        .get("SCALANATIVE_TEST_DEBUG_SIGNALS")
-        .exists(v => v.isEmpty() || v == "1")
-      if (shouldSetupSignalHandlers)
-        SignalConfig.setDefaultHandlers()
     }
 
     val serverPort = args(0).toInt

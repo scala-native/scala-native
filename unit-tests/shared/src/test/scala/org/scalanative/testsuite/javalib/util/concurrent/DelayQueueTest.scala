@@ -54,6 +54,12 @@ object DelayQueueTest {
     override def toString(): String = String.valueOf(trigger)
   }
 
+  private final class EqualQueue extends DelayQueue[PDelay] {
+    override def equals(other: Any): Boolean = other.isInstanceOf[EqualQueue]
+
+    override def hashCode(): Int = 1
+  }
+
   def populatedQueue(n: Int): DelayQueue[PDelay] = {
     val q = new DelayQueue[PDelay]()
     assertTrue(q.isEmpty())
@@ -73,6 +79,15 @@ object DelayQueueTest {
     mustEqual(new PDelay(0), q.peek())
     q
   }
+}
+
+class DelayQueueBlockingQueueTest extends BlockingQueueTest {
+  import DelayQueueTest.PDelay
+
+  override protected def emptyCollection(): BlockingQueue[Any] =
+    new DelayQueue[PDelay]().asInstanceOf[BlockingQueue[Any]]
+
+  override protected def makeElement(i: Int): PDelay = new PDelay(i)
 }
 
 class DelayQueueTest extends JSR166Test {
@@ -660,6 +675,20 @@ class DelayQueueTest extends JSR166Test {
     mustEqual(0, q.size())
     mustEqual(2, l.size())
     for (i <- 0 until 2) mustEqual(elems(i), l.get(i))
+  }
+
+  @Test def testDrainToUsesTargetIdentity(): Unit = {
+    val q = new DelayQueueTest.EqualQueue
+    val sink = new DelayQueueTest.EqualQueue
+    val item = new PDelay(1)
+    assertNotSame(q, sink)
+    assertTrue(sink.equals(q))
+    q.add(item)
+
+    assertEquals(1, q.drainTo(sink, 1))
+    assertTrue(q.isEmpty())
+    assertSame(item, sink.poll())
+    assertTrue(sink.isEmpty())
   }
 
   /* drainTo empties queue */

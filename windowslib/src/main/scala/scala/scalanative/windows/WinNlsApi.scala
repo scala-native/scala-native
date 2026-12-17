@@ -8,6 +8,19 @@ import scala.scalanative.unsigned._
 object WinNlsApi {
   type LCType = Int
 
+  def GetACP(): UInt = extern
+
+  def WideCharToMultiByte(
+      codePage: UInt,
+      flags: DWord,
+      wideChars: Ptr[CChar16],
+      wideCharCount: CInt,
+      multiByte: Ptr[Byte],
+      multiByteSize: CInt,
+      defaultChar: Ptr[Byte],
+      usedDefaultChar: Ptr[CInt]
+  ): CInt = extern
+
   def GetLocaleInfoEx(
       localeName: CWString,
       lcType: LCType,

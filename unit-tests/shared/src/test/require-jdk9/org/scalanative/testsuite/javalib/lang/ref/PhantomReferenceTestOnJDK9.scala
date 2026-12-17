@@ -64,13 +64,14 @@ class PhantomReferenceTestOnJDK9 {
       sys.env.contains("CI") && Platform.isWindows
     )
     val queue = new ReferenceQueue[AnyRef]()
-    val refs = allocPhantomRefs(queue, 3)
+    // Conservative stack scanning can retain some of the referents
+    val refs = allocPhantomRefs(queue, 16)
     clobberStack()
 
-    val enqueued = collectUntilEnqueued(queue, refs.size)
-    assertEquals("enqueued references", refs.toSet, enqueued.toSet)
-    refs.foreach { ref => assertNull("get() after enqueue", ref.get()) }
-    assertNull("nothing else enqueued", queue.poll())
+    val enqueued = collectUntilEnqueued(queue, refs.size / 2)
+    assertEquals("enqueued once", enqueued.size, enqueued.toSet.size)
+    assertTrue("enqueued references", enqueued.forall(e => refs.contains(e)))
+    enqueued.foreach { ref => assertNull("get() after enqueue", ref.get()) }
   }
 
   @Test def notEnqueuedWhileReferentIsReachable(): Unit = {
@@ -95,11 +96,8 @@ object PhantomReferenceTestOnJDK9 {
   ): List[PhantomReference[AnyRef]] =
     List.fill(count)(new PhantomReference[AnyRef](new Object, queue))
 
-  /* Overwrites stale stack slots that could keep referents alive, shallow
-   * enough for the larger frames of debug builds
-   */
-  @noinline def clobberStack(n: Int = 1000): Int =
-    if (n > 0) clobberStack(n - 1) + 1 else 0
+  // Overwrites stale stack slots that could keep referents alive
+  def clobberStack(): Unit = Platform.clobberStack()
 
   // Allocates some garbage and collects
   def collect(): Unit = {
@@ -109,8 +107,8 @@ object PhantomReferenceTestOnJDK9 {
     System.gc()
   }
 
-  /** Collects until `count` references were enqueued on `queue`, fails after a
-   *  minute.
+  /** Collects until at least `count` references were enqueued on `queue`, fails
+   *  after a minute.
    */
   def collectUntilEnqueued(
       queue: ReferenceQueue[AnyRef],
@@ -122,8 +120,11 @@ object PhantomReferenceTestOnJDK9 {
       if (System.currentTimeMillis() >= deadline)
         fail(s"only ${enqueued.size} of $count references enqueued")
       collect()
-      val ref = queue.remove(200)
-      if (ref != null) enqueued ::= ref
+      var ref = queue.remove(200)
+      while (ref != null) {
+        enqueued ::= ref
+        ref = queue.poll()
+      }
     }
     enqueued
   }

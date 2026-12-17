@@ -52,6 +52,29 @@ private[interflow] trait Intrinsics { self: Interflow =>
       }
   }
 
+  /** `ClassTag.apply(Class)` */
+  private object ClassTagApply {
+    private val module = nir.Global.Top("scala.reflect.ClassTag$")
+    def unapply(name: nir.Global.Member): Option[nir.Global.Top] =
+      name match {
+        case nir.Global.Member(`module`, sig) =>
+          sig.unmangled match {
+            case nir.Sig.Method("apply", Seq(nir.Rt.Class, _), _) =>
+              Some(module)
+            case _ => None
+          }
+        case _ => None
+      }
+  }
+
+  /** Getter of the predefined `ClassTag`, by primitive class */
+  private val primitiveClassTags: Map[nir.Global.Top, String] = {
+    val prefix = "scala.scalanative.runtime.Primitive"
+    nir.Rt.PrimitiveTypes.collect {
+      case cls if cls.id.startsWith(prefix) => cls -> cls.id.stripPrefix(prefix)
+    }.toMap
+  }
+
   def intrinsic(
       ty: nir.Type.Function,
       name: nir.Global.Member,
@@ -225,6 +248,33 @@ private[interflow] trait Intrinsics { self: Interflow =>
       case nir.Global.Member(nir.Rt.Runtime.name, nir.Rt.ToRawPtrSig) =>
         val Seq(_, value) = rawArgs
         Some(eval(nir.Op.Unbox(nir.Rt.BoxedPtr, value)))
+      // ClassTag(classOf[<primitive>]) => ClassTag.<Primitive>
+      case ClassTagApply(module) =>
+        val Seq(self, cls) = rawArgs
+        for {
+          id <- eval(cls) match {
+            case nir.Val.ClassOf(name: nir.Global.Top) =>
+              primitiveClassTags.get(name)
+            case _ => None
+          }
+          getter <- analysis
+            .infos(module)
+            .asInstanceOf[Class]
+            .members
+            .collectFirst {
+              case meth: Method if (meth.name.sig.unmangled match {
+                    case nir.Sig.Method(`id`, Seq(_), _) => true
+                    case _                               => false
+                  }) && hasOriginal(meth.name) =>
+                meth
+            }
+        } yield eval(
+          nir.Op.Call(
+            getter.ty,
+            nir.Val.Global(getter.name, nir.Type.Ptr),
+            Seq(self)
+          )
+        )
       case nir.Global.Member(nir.Global.Top(className), method) =>
         method.unmangled match {
           case nir.Sig.Method(methodName, _, _) =>

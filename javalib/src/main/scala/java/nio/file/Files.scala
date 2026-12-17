@@ -37,7 +37,9 @@ import scalanative.windows.winnt.AccessRights._
 object Files {
   private final val emptyPath = Paths.get("", Array.empty)
 
-  // def getFileStore(path: Path): FileStore
+  def getFileStore(path: Path): FileStore =
+    path.getFileSystem().provider().getFileStore(path)
+
   // def probeContentType(path: Path): String
 
   def copy(in: InputStream, target: Path, options: Array[CopyOption]): Long = {
@@ -552,8 +554,8 @@ object Files {
           throw new FileAlreadyExistsException(link.toString)
         } else {
           val created = CreateHardLinkW(
-            toCWideStringUTF16LE(link.toString),
-            toCWideStringUTF16LE(existing.toString),
+            toWindowsPath(link.toString),
+            toWindowsPath(existing.toString),
             securityAttributes = null
           )
           if (created) {
@@ -1269,8 +1271,8 @@ object Files {
       }
 
       if (isWindows) {
-        val sourceCString = toCWideStringUTF16LE(sourceAbs)
-        val targetCString = toCWideStringUTF16LE(targetAbs)
+        val sourceCString = toWindowsPath(sourceAbs)
+        val targetCString = toWindowsPath(targetAbs)
 
         // stdio.rename on Windows does not replace existing file
         if (!atomicMove && replaceExisting && target.toFile().isDirectory())

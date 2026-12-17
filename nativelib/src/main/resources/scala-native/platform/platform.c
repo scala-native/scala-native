@@ -130,9 +130,61 @@ bool scalanative_little_endian() {
     return (bool)(*(char *)&n);
 }
 
+#ifdef _WIN32
+typedef LONG(WINAPI *RtlGetVersionFn)(OSVERSIONINFOEXW *);
+
+static const char *windows_os_name(const OSVERSIONINFOEXW *v) {
+    bool server = v->wProductType != VER_NT_WORKSTATION;
+    DWORD major = v->dwMajorVersion, minor = v->dwMinorVersion;
+    DWORD build = v->dwBuildNumber;
+    if (major == 10 && minor == 0) {
+        if (!server)
+            return build >= 22000 ? "Windows 11" : "Windows 10";
+        if (build >= 26100)
+            return "Windows Server 2025";
+        if (build >= 20348)
+            return "Windows Server 2022";
+        if (build >= 17763)
+            return "Windows Server 2019";
+        return "Windows Server 2016";
+    }
+    if (major == 6) {
+        switch (minor) {
+        case 3:
+            return server ? "Windows Server 2012 R2" : "Windows 8.1";
+        case 2:
+            return server ? "Windows Server 2012" : "Windows 8";
+        case 1:
+            return server ? "Windows Server 2008 R2" : "Windows 7";
+        case 0:
+            return server ? "Windows Server 2008" : "Windows Vista";
+        }
+    }
+    return "Windows (unknown)";
+}
+
+static void windows_os_props(void (*add_prop)(const char *, const char *)) {
+    OSVERSIONINFOEXW info = {0};
+    info.dwOSVersionInfoSize = sizeof(info);
+    // GetVersionEx reports at most the version in the application manifest
+    RtlGetVersionFn rtlGetVersion = (RtlGetVersionFn)(void *)GetProcAddress(
+        GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    if (rtlGetVersion == NULL || rtlGetVersion(&info) != 0) {
+        add_prop("os.name", "Windows (unknown)");
+        return;
+    }
+    char version[32];
+    snprintf(version, sizeof(version), "%lu.%lu",
+             (unsigned long)info.dwMajorVersion,
+             (unsigned long)info.dwMinorVersion);
+    add_prop("os.name", windows_os_name(&info));
+    add_prop("os.version", version);
+}
+#endif
+
 void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
 #ifdef _WIN32
-    add_prop("os.name", "Windows (Unknown version)");
+    windows_os_props(add_prop);
 #elif defined(__APPLE__)
 #if TARGET_OS_OSX
     add_prop("os.name", "Mac OS X");
@@ -165,11 +217,11 @@ void scalanative_set_os_props(void (*add_prop)(const char *, const char *)) {
 
     char *arch = "unknown";
 #ifdef _WIN32
-#if defined(_M_AMD64)
+#if defined(_M_AMD64) || defined(__x86_64__)
     arch = "amd64";
-#elif defined(_X86_)
+#elif defined(_M_IX86) || defined(__i386__)
     arch = "x86";
-#elif defined(_M_ARM64)
+#elif defined(_M_ARM64) || defined(__aarch64__)
     arch = "aarch64";
 #endif // Windows
 

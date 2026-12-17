@@ -235,30 +235,33 @@ class ArrayList[E] private (
   override private[util] def subListsDecideBeforeRemoving: Boolean = true
 
   override def removeRange(fromIndex: Int, toIndex: Int): Unit = {
+    // The javadoc requires IndexOutOfBoundsException for any index out of
+    // range, even when fromIndex == toIndex. Like the JDK, report a reversed
+    // range with the base class and other bad indices with the array one.
+    if (fromIndex > toIndex)
+      throw new IndexOutOfBoundsException(
+        s"From Index: $fromIndex > To Index: $toIndex"
+      )
+    if (fromIndex < 0 || toIndex > _size)
+      throw new ArrayIndexOutOfBoundsException(
+        s"Range [$fromIndex, $toIndex) out of bounds for length ${_size}"
+      )
+
     modCount += 1
 
     // JVM documents fromIndex == toIndex as having 'no effect'
     if (fromIndex != toIndex) {
-      if ((fromIndex < 0) || (fromIndex >= _size) || (toIndex > size())
-          || (toIndex < fromIndex)) {
-        // N.B.: JVM docs specify IndexOutOfBounds but use de facto.
-        throw new ArrayIndexOutOfBoundsException()
-      } else {
-        val srcIndex = toIndex
-        val dstIndex = fromIndex
-        val tailSize = _size - toIndex
+      val tailSize = _size - toIndex
+      System.arraycopy(inner, toIndex, inner, fromIndex, tailSize)
 
-        System.arraycopy(inner, srcIndex, inner, dstIndex, tailSize)
-
-        val newSize = _size - (toIndex - fromIndex)
-        java.util.Arrays.fill(
-          inner.asInstanceOf[Array[AnyRef]],
-          newSize,
-          _size,
-          null
-        )
-        _size = newSize
-      }
+      val newSize = _size - (toIndex - fromIndex)
+      java.util.Arrays.fill(
+        inner.asInstanceOf[Array[AnyRef]],
+        newSize,
+        _size,
+        null
+      )
+      _size = newSize
     }
   }
 

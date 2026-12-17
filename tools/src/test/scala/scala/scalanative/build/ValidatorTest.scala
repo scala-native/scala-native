@@ -12,13 +12,17 @@ class ValidatorTest {
   private def validate(
       clang: Path,
       clangPP: Path,
-      triple: Option[String]
+      triple: Option[String],
+      compileOptions: Seq[String] = Nil
   ): String = {
     val config = Config.empty
       .withMainClass(Some("Main"))
       .withLogger(Logger.nullLogger)
       .withCompilerConfig(
-        _.withClang(clang).withClangPP(clangPP).withTargetTriple(triple)
+        _.withClang(clang)
+          .withClangPP(clangPP)
+          .withTargetTriple(triple)
+          .withCompileOptions(compileOptions)
       )
     try {
       Validator.validate(config)
@@ -77,6 +81,18 @@ class ValidatorTest {
         )
       }
   }
+
+  @Test def targetOf32BitWindowsInCompileOptionsFails(): Unit =
+    ConfigTest.withClangTargeting("x86_64-pc-windows-msvc") { config =>
+      val clang = config.compilerConfig.clang
+      val msg = validate(
+        clang,
+        clang,
+        triple = None,
+        compileOptions = Seq("--target=i686-pc-windows-msvc")
+      )
+      assertTrue(msg, msg.contains("32-bit Windows target"))
+    }
 
   @Test def nonWindowsOr64BitTargetsAreKept(): Unit = {
     for {

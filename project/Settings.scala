@@ -545,7 +545,8 @@ object Settings {
     }
   )
 
-  lazy val javaVersionSharedTestSources = Def.settings(
+  // require-{scalaX,jdkN,scalaX-jdkN} test source directories
+  lazy val javaVersionTestSourceDirectories = Def.settings(
     Test / unmanagedSourceDirectories ++= {
       val testsRootDir = baseDirectory.value.getParentFile.getParentFile
       val testDirs = List(
@@ -572,7 +573,11 @@ object Settings {
           testDir / s"require-$requireScala-$requireJDK"
         )
       } yield requireDir
-    }.distinct,
+    }.distinct
+  )
+
+  lazy val javaVersionSharedTestSources = Def.settings(
+    javaVersionTestSourceDirectories,
     Test / sourceGenerators += Def.task {
       val nio = file(
         "shared/src/test/scala/org/scalanative/testsuite/javalib/nio"
@@ -797,7 +802,9 @@ object Settings {
       /*The syntax `x: _* is */ "no longer supported for vararg splice",
       "The syntax `<function> _` is no longer supported",
       "with as a type operator has been deprecated",
-      "Implicit parameters should be provided with a `using` clause"
+      "Implicit parameters should be provided with a `using` clause",
+      // Cross-compiled with Scala 2, which requires .asInstanceOf[...] on VarHandle calls
+      "signature polymorphic method"
     ).map(msg => s"-Wconf:msg=$msg:s")
 
     CrossVersion

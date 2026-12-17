@@ -821,4 +821,7 @@ object ErrorCodes {
    *  application request.
    */
   final val ERROR_OPERATION_ABORTED = 0x3e3.toUInt
+
+  /** A notify change request completed without returning the changes. */
+  final val ERROR_NOTIFY_ENUM_DIR = 0x3fe.toUInt
 }

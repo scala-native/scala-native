@@ -127,13 +127,14 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
     }
     var collide = false
     while (true) {
-      var cs: Array[Cell] = null
+      val cs = cells
       var c: Cell = null
       var n: Int = 0
       var v: Long = 0
 
-      if (cells != null && { n = cells.length; n > 0 }) {
-        c = cells((n - 1) & index)
+      if (cs != null && { n = cs.length; n > 0 }) {
+        var rehash = true
+        c = cs((n - 1) & index)
         if (c == null) {
           var continue = false
           if (cellsBusy == 0) {
@@ -155,7 +156,8 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
               continue = true
             }
           }
-          if (!continue) collide = false
+          if (continue) rehash = false // Slot is now non-empty
+          else collide = false
         } else if (!wasUncontended) { // CAS already known to fail
           wasUncontended = true // Continue after rehash
         } else if (c.cas(
@@ -163,24 +165,24 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
               if (fn == null) v + x else fn.applyAsLong(v, x)
             )) {
           return
-        } else if (n >= NCPU || cells != cs)
+        } else if (n >= NCPU || (cells ne cs))
           collide = false // At max size or stale
         else if (!collide) collide = true
         else if (cellsBusy == 0 && casCellsBusy()) {
           try {
-            if (cells == cs) { // Expand table unless stale
+            if (cells eq cs) { // Expand table unless stale
               cells = Arrays.copyOf(cs, n << 1)
             }
           } finally {
             cellsBusy = 0
           }
           collide = false
-          return
+          rehash = false // Retry the same update with the same probe
         }
-        index = advanceProbe(index)
-      } else if (cellsBusy == 0 && cells == cs && casCellsBusy()) {
+        if (rehash) index = advanceProbe(index)
+      } else if (cellsBusy == 0 && (cells eq cs) && casCellsBusy()) {
         try { // Initialize table
-          if (cells == cs) {
+          if (cells eq cs) {
             val rs = new Array[Cell](2)
             rs(index & 1) = new Cell(x)
             cells = rs
@@ -211,13 +213,14 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
     var collide = false
 
     while (true) {
-      var cs: Array[Cell] = null
+      val cs = cells
       var c: Cell = null
       var n: Int = 0
       var v: Long = 0
 
-      if (cells != null && { n = cells.length; n > 0 }) {
-        c = cells((n - 1) & index)
+      if (cs != null && { n = cs.length; n > 0 }) {
+        var rehash = true
+        c = cs((n - 1) & index)
         if (c == null) {
           var continue = false
           if (cellsBusy == 0) {
@@ -239,31 +242,32 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
               continue = true
             }
           }
-          if (!continue) collide = false
+          if (continue) rehash = false // Slot is now non-empty
+          else collide = false
         } else if (!wasUncontended) { // CAS already known to fail
           wasUncontended = true // Continue after rehash
         } else if (c.cas({ v = c.value; v }, Striped64._apply(fn, v, x)))
           return
-        else if (n >= NCPU || cells != cs)
+        else if (n >= NCPU || (cells ne cs))
           collide = false // At max size or stale
         else if (!collide) collide = true
         else if (cellsBusy == 0 && casCellsBusy()) {
           try {
-            if (cells == cs) { // Expand table unless stale
+            if (cells eq cs) { // Expand table unless stale
               cells = Arrays.copyOf(cs, n << 1)
             }
           } finally {
             cellsBusy = 0
           }
           collide = false
-          return
+          rehash = false // Retry the same update with the same probe
         }
-        index = advanceProbe(index)
-      } else if (cellsBusy == 0 && cells == cs && casCellsBusy()) {
+        if (rehash) index = advanceProbe(index)
+      } else if (cellsBusy == 0 && (cells eq cs) && casCellsBusy()) {
         try { // Initialize table
-          if (cells == cs) {
+          if (cells eq cs) {
             val rs = new Array[Cell](2)
-            rs(index & 1) = new Cell(doubleToLongBits(x))
+            rs(index & 1) = new Cell(doubleToRawLongBits(x))
             cells = rs
             return
           }

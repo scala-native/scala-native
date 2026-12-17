@@ -184,9 +184,10 @@ class Thread private[lang] (
       throw new IllegalArgumentException("Wrong Thread priority value")
     }
     if (!isVirtual()) {
-      platformCtx.priority = priority
+      val effectivePriority = priority min platformCtx.group.getMaxPriority()
+      platformCtx.priority = effectivePriority
       if (platformCtx.nativeThread != null)
-        platformCtx.nativeThread.setPriority(priority)
+        platformCtx.nativeThread.setPriority(effectivePriority)
     }
   }
 

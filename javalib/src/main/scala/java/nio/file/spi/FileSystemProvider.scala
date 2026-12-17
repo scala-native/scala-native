@@ -19,7 +19,7 @@ import scala.scalanative.nio.fs.windows.WindowsFileSystemProvider
 
 abstract class FileSystemProvider protected () {
 
-  // def getFileStore(path: Path): FileStore
+  def getFileStore(path: Path): FileStore
 
   def getScheme(): String
 

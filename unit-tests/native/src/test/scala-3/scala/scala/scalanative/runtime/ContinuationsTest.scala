@@ -73,13 +73,14 @@ class ContinuationsTest extends ContinuationsApiTest:
   @noinline @nooptimize
   private def overflowStack(): Int = 1 + overflowStack()
 
+  private def overflowsInBoundary(): Unit = assertThrows(
+    classOf[StackOverflowError],
+    () => boundary[Int](overflowStack())
+  )
+
   @Test def stackOverflowInsideBoundary(): Unit =
     if isContinuationsSupported then
-      def overflows(): Unit = assertThrows(
-        classOf[StackOverflowError],
-        () => boundary[Int](overflowStack())
-      )
-      overflows()
+      overflowsInBoundary()
       var resume: Unit => Int = null
       val first = boundary[Int] {
         suspend[Unit, Int] { k => resume = k; -1 }
@@ -88,7 +89,54 @@ class ContinuationsTest extends ContinuationsApiTest:
       assertEquals(-1, first)
       assertThrows(classOf[StackOverflowError], () => resume(()))
       // The guard page is armed again after an overflow.
-      overflows()
+      overflowsInBoundary()
+
+  // Caught next to the overflow, before the stack is back above its guard.
+  @noinline @nooptimize
+  private def overflowThenSuspend()(using BoundaryLabel[Int]): Int =
+    try 1 + overflowThenSuspend()
+    catch
+      case _: StackOverflowError =>
+        suspend[Unit, Int](_ => -1)
+        0
+
+  @Test def stackOverflowAfterOneCaughtInSuspendedContinuation(): Unit =
+    if isContinuationsSupported then
+      assertEquals(-1, boundary[Int](overflowThenSuspend()))
+      assertThrows(classOf[StackOverflowError], () => overflowStack())
+      overflowsInBoundary()
+
+  // Self-recursive, so that it checks the stack guard when entered.
+  @noinline @nooptimize
+  private def checkGuard(n: Int): Int = if n == 0 then 0 else checkGuard(n - 1)
+
+  // Reaches the guard before its callers do, they run on until the next check.
+  @noinline @nooptimize
+  private def touchStackBelow(): Int =
+    val buffer = stackalloc[Byte](512)
+    !buffer = 1.toByte
+    !buffer
+
+  @noinline @nooptimize
+  private def overflowThenCheckGuard(): Int =
+    try touchStackBelow() + overflowThenCheckGuard()
+    catch case _: StackOverflowError => checkGuard(0)
+
+  @noinline @nooptimize
+  private def overflowDeeperBy(bytes: Int): Int =
+    val padding = stackalloc[Byte](bytes)
+    !padding = 1.toByte
+    overflowThenCheckGuard() + !padding
+
+  // The guard is closed again by code that runs right above it. Each shift
+  // puts that code at another distance, some so close that it needs the guard.
+  @Test def stackOverflowAfterGuardWasClosedNextToIt(): Unit =
+    if isContinuationsSupported then
+      for shift <- 16 to 1024 by 16 do
+        // The check can overflow as well
+        Try(boundary[Int](overflowDeeperBy(shift)))
+        // Runs on the same stack
+        overflowsInBoundary()
 
   @Test def abandonedContinuationsReleaseTheirStacks(): Unit =
     if isContinuationsSupported then
@@ -155,6 +203,50 @@ class ContinuationsTest extends ContinuationsApiTest:
       finally threads.foreach(_.interrupt())
       assertEquals(producers * perProducer, resumed.get())
       assertEquals(0, errors.get())
+
+  // GC safepoints reached on a continuation stack (trap-based in release).
+  @Test def collectionsStopThreadsOnContinuationStacks(): Unit =
+    if isContinuationsSupported && isMultithreadingEnabled then
+      @volatile var done = false
+      val collections = new AtomicInteger
+      val collector = new Thread(() =>
+        while !done do
+          System.gc()
+          collections.incrementAndGet()
+      )
+      collector.start()
+      try
+        // A whole collection runs while this thread is on the stack.
+        val collected = boundary[Boolean] {
+          val target = collections.get() + 2
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+          while collections.get() < target && System.nanoTime() < deadline do
+            Integer.valueOf(collections.get()).hashCode
+          collections.get() >= target
+        }
+        assertTrue("no collection while on a continuation stack", collected)
+        // Boundaries entered and left while collections run. The collector
+        // starves this thread, so the work is bounded by collections and time.
+        val start = System.nanoTime()
+        val target = collections.get() + 20
+        def elapsed = System.nanoTime() - start
+        def enough = collections.get() >= target &&
+          elapsed >= TimeUnit.SECONDS.toNanos(1)
+        while
+          val sum = boundary[Int] {
+            var s = 0
+            var j = 0
+            while j < 10 do
+              s += Integer.valueOf(1000 + j).hashCode // not cached
+              j += 1
+            s
+          }
+          assertEquals(10045, sum)
+          !enough && elapsed < TimeUnit.SECONDS.toNanos(30)
+        do ()
+      finally
+        done = true
+        collector.join()
 
   // What the inline `boundary` and `suspend` of 0.5.12 expanded to; libraries
   // compiled against it contain these calls.

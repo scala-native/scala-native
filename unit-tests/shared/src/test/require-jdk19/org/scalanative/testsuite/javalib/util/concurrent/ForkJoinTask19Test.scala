@@ -27,4 +27,12 @@ class ForkJoinTask19Test extends JSR166Test {
       )
     }
   }
+
+  /** adapt and adaptInterruptible accept a Callable of a subtype */
+  @Test def testAdaptCallableOfSubtype(): Unit = {
+    val value = Integer.valueOf(1009)
+    val c: Callable[Integer] = () => value
+    assertSame(value, ForkJoinTask.adapt[Number](c).invoke())
+    assertSame(value, ForkJoinTask.adaptInterruptible[Number](c).invoke())
+  }
 }

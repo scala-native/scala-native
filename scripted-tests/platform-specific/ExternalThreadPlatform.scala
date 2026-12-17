@@ -12,7 +12,7 @@ object ExternalThreadPlatform {
       if (windows) Seq("-D_WIN32_WINNT=0x0602")
       else Seq("-D_XOPEN_SOURCE=700", "-pthread")
     def linkOptions: Seq[String] =
-      if (windows) Seq("-ladvapi32", "-luserenv", "-ldbghelp")
+      if (windows) Seq("-ladvapi32", "-luserenv")
       else Seq("-pthread", "-lm") ++ (if (linux) Seq("-ldl") else Nil)
     def libraryLinkOptions(library: File, cfg: NativeConfig): Seq[String] =
       cfg.linkingOptions ++ linkOptions ++

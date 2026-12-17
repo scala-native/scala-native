@@ -35,7 +35,6 @@ object Pattern {
 
     val unsupportedOptions = Array[(Int, String)](
       (CANON_EQ, "CANON_EQ(canonical equivalences)"),
-      (COMMENTS, "COMMENTS"),
       (UNICODE_CASE, "UNICODE_CASE"),
       (UNICODE_CHARACTER_CLASS, "UNICODE_CHARACTER_CLASS")
     )
@@ -45,7 +44,7 @@ object Pattern {
     }
 
     // Any bit set other than given set throws.
-    if ((flags & ~(CASE_INSENSITIVE | DOTALL | LITERAL | MULTILINE |
+    if ((flags & ~(CASE_INSENSITIVE | COMMENTS | DOTALL | LITERAL | MULTILINE |
           UNIX_LINES)) != 0) {
       throw new IllegalArgumentException(s"Unknown flag ${flags}")
     }
@@ -64,7 +63,7 @@ object Pattern {
     //
     // DISABLE_UNICODE_GROUPS is never passed, so only CASE_INSENSITIVE,
     // DOTALL, MULTILINE and UNIX_LINES are left when execution reaches
-    // this point.
+    // this point. COMMENTS has no snRegex flag, see compileRe2.
     //
     // The constants for these definitely differ between j.u.regex
     // and snRegex and must be translated.
@@ -91,6 +90,25 @@ object Pattern {
     re2Flags
   }
 
+  // snRegex turns comments mode on only in the pattern, with (?x).
+  private def compileRe2(regex: String, flags: Int): snRegex.Pattern = {
+    // Before a flag prefix turns null into the text "null".
+    Objects.requireNonNull(regex)
+    val re2Flags = toRe2Flags(flags)
+    if ((flags & COMMENTS) == 0) {
+      snRegex.Pattern.compile(regex, re2Flags)
+    } else {
+      val prefix = "(?x)"
+      val prefixed = prefix + regex
+      try snRegex.Pattern.compile(prefixed, re2Flags)
+      catch {
+        case e: PatternSyntaxException if e.getPattern == prefixed =>
+          val index = Math.max(e.getIndex - prefix.length(), -1)
+          throw new PatternSyntaxException(e.getDescription, regex, index)
+      }
+    }
+  }
+
   def compile(regex: String): Pattern = compile(regex, 0)
 
   def compile(regex: String, flags: Int): Pattern = {
@@ -105,17 +123,17 @@ object Pattern {
   def matches(regex: String, input: CharSequence): Boolean =
     compile(regex).matcher(input).matches()
 
-  def quote(s: String): String = s"\\Q${s}\\E"
+  // A \E in s ends the quotation, it is written out escaped before the
+  // quotation is resumed.
+  def quote(s: String): String =
+    "\\Q" + s.replace("\\E", "\\E\\\\E\\Q") + "\\E"
 }
 
 final class Pattern private[regex] (_regex: String, _flags: Int)
     extends AnyRef
     with Serializable {
 
-  private[regex] val compiled = {
-    val re2Flags = Pattern.toRe2Flags(_flags)
-    snRegex.Pattern.compile(_regex, re2Flags)
-  }
+  private[regex] val compiled = Pattern.compileRe2(_regex, _flags)
 
   def asPredicate(): Predicate[String] = {
     new Predicate[String] {

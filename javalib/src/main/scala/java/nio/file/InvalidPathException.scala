@@ -10,8 +10,8 @@ class InvalidPathException(input: String, reason: String, index: Int)
 
   override def getMessage() = {
     val location =
-      if (index >= 0) s"at index $index"
+      if (index >= 0) s" at index $index"
       else ""
-    s"${this.getClass().getName()}: $reason $location: $input"
+    s"$reason$location: $input"
   }
 }

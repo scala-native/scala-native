@@ -9,6 +9,8 @@
 
 int scalanative_f_dupfd() { return F_DUPFD; }
 
+int scalanative_f_dupfd_cloexec() { return F_DUPFD_CLOEXEC; }
+
 int scalanative_f_getfd() { return F_GETFD; }
 
 int scalanative_f_setfd() { return F_SETFD; }

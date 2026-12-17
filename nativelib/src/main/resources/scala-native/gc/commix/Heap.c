@@ -23,6 +23,7 @@
 #include <inttypes.h>
 #include "WeakReferences.h"
 #include "immix_commix/References.h"
+#include "shared/MemoryPools.h"
 #include "immix_commix/Synchronizer.h"
 
 #ifdef ENABLE_GC_STATS
@@ -227,7 +228,7 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     Allocator *allocator = &currentMutatorThread->allocator;
     allocator->block = blockMeta;
     allocator->blockStart = blockStart;
-    allocator->cursor = blockStart;
+    Allocator_setCursor(allocator, blockStart);
     allocator->limit = Block_GetBlockEnd(blockStart);
     atomic_thread_fence(memory_order_release);
     return true;
@@ -278,6 +279,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     Sweeper_ClearIsSwept(heap);
     Sweeper_AssertIsConsistent(heap);
 #endif
+    MemoryPools_beforeCollection();
     References_StartCollection(clearSoftReferences);
     GCHooks_markStarted();
     Phase_StartMark(heap);

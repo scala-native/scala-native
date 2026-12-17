@@ -7,6 +7,7 @@
 #include "immix_commix/metadata/BlockMeta.h"
 #include "BlockAllocator.h"
 #include "Heap.h"
+#include <stdatomic.h>
 
 typedef struct {
     // The fields here are sorted by how often it is accessed.
@@ -23,6 +24,9 @@ typedef struct {
     // additional things used for Allocator_overflowAllocation
     word_t *largeCursor;
     word_t *largeLimit;
+    // Allocation accounting, see AllocatedBytes.h
+    atomic_uint_least64_t allocatedBytes;
+    word_t *spanStart;
     // additional things used for Allocator_newBlock
     // Recycled blocks taken off a shared list that still have free lines.
     // Owned by this mutator until the next collection.
@@ -34,6 +38,8 @@ typedef struct {
     BlockMeta *largeBlock;
     word_t *largeBlockStart;
 } Allocator;
+
+#include "immix_commix/AllocatedBytes.h"
 
 void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
                     Bytemap *bytemap, word_t *blockMetaStart,

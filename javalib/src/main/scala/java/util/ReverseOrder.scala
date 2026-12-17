@@ -94,6 +94,9 @@ private[util] class ReverseOrderDequeView[E](forward: Deque[E])
 
   val underlying = forward
 
+  override def spliterator(): Spliterator[E] =
+    Spliterators.spliterator(this, Spliterator.ORDERED)
+
   override def reversed(): Deque[E] =
     underlying
 }
@@ -394,8 +397,13 @@ private[util] class ReverseOrderLinkedListView[E](forward: LinkedList[E])
 
 // ReverseOrderNavigableSetView --------------------------------------------
 
-private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
-    extends ReverseOrderSortedSetView[E](underlying)
+private[util] class ReverseOrderNavigableSetView[E](
+    underlying: NavigableSet[E],
+    viewCharacteristics: Int = // SortedSet default
+      Spliterator.SIZED |
+        Spliterator.SUBSIZED |
+        Spliterator.DISTINCT
+) extends ReverseOrderSortedSetView[E](underlying)
     with NavigableSet[E] {
 
   def ceiling(e: E): E =
@@ -460,6 +468,9 @@ private[util] class ReverseOrderNavigableSetView[E](underlying: NavigableSet[E])
 
   def tailSet(fromElement: E, inclusive: Boolean): java.util.NavigableSet[E] =
     new ReverseOrderNavigableSetView(underlying.headSet(fromElement, inclusive))
+
+  override def spliterator(): Spliterator[E] =
+    Spliterators.spliteratorVerbatimCharacteristics(this, viewCharacteristics)
 }
 
 // ReverseOrderSequencedSetView --------------------------------------------

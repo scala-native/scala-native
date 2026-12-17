@@ -1,6 +1,7 @@
 package java.lang.management
 
-import scala.scalanative.runtime.GC
+import scala.scalanative.runtime.{GC, NativeMemory}
+import scala.scalanative.unsafe._
 
 trait MemoryMXBean {
 
@@ -10,6 +11,12 @@ trait MemoryMXBean {
    *    the memory usage values may differ between invocations
    */
   def getHeapMemoryUsage(): MemoryUsage
+
+  /** Returns the memory usage of the C allocator (`malloc`), C libraries
+   *  included; -1 where the allocator does not report it. Safe zones map their
+   *  memory outside it, see the "zone" [[BufferPoolMXBean]].
+   */
+  def getNonHeapMemoryUsage(): MemoryUsage
 
   /** Runs the garbage collector.
    *
@@ -41,6 +48,13 @@ object MemoryMXBean {
       val used = GC.getUsedHeapSize().toLong
       val max = GC.getMaxHeapSize().toLong
       new MemoryUsage(init, used, used, max)
+    }
+
+    def getNonHeapMemoryUsage(): MemoryUsage = {
+      val usage = stackalloc[Long](2)
+      if (NativeMemory.nativeHeapUsage(usage, usage + 1))
+        new MemoryUsage(-1L, usage(0), usage(1) max usage(0), -1L)
+      else new MemoryUsage(-1L, -1L, -1L, -1L)
     }
 
     def gc(): Unit =

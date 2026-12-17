@@ -120,6 +120,27 @@ class PriorityBlockingQueueTest extends JSR166Test {
     for (i <- 0 until SIZE) { assertEquals(ints(i), q.poll) }
   }
 
+  @Test def testEmptyCollectionConstructor(): Unit = {
+    val cmp = new PriorityBlockingQueueTest.MyReverseComparator
+    val sources = Array[Collection[Integer]](
+      new ArrayList[Integer](),
+      Collections.emptyList[Integer](),
+      new TreeSet[Integer](cmp),
+      new PriorityBlockingQueue[Integer](1, cmp)
+    )
+    for ((source, i) <- sources.zipWithIndex) {
+      val q = new PriorityBlockingQueue[Integer](source)
+      val reverse = i >= 2
+      assertSame(if (reverse) cmp else null, q.comparator())
+      checkEmpty(q)
+      assertTrue(q.offer(one))
+      assertTrue(q.offer(two))
+      assertSame(if (reverse) two else one, q.poll())
+      assertSame(if (reverse) one else two, q.poll())
+      checkEmpty(q)
+    }
+  }
+
   @Test def testConstructor7(): Unit = {
     val cmp: PriorityBlockingQueueTest.MyReverseComparator =
       new PriorityBlockingQueueTest.MyReverseComparator
@@ -401,6 +422,21 @@ class PriorityBlockingQueueTest extends JSR166Test {
       q.poll
       assertFalse(q.contains(Integer.valueOf(i)))
     }
+  }
+
+  @Test def testLookupRejectsDifferentBoxedNumberType(): Unit = {
+    val q = new PriorityBlockingQueue[Integer]()
+    val stored = Integer.valueOf(7)
+    val query = java.lang.Long.valueOf(7L)
+    assertTrue(q.offer(stored))
+
+    val found = q.contains(query)
+    val removed = q.remove(query)
+    assertFalse(found)
+    assertFalse(removed)
+    assertEquals(1, q.size())
+    assertSame(stored, q.poll())
+    assertTrue(q.isEmpty())
   }
 
   @Test def testClear(): Unit = {

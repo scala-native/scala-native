@@ -29,6 +29,12 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         conf.gc == GC.Commix ||
         conf.gc == GC.Boehm
       },
+      s"$linktimeInfo.isGCMetricsEnabled" -> GarbageCollectorConfig.Settings
+        .resolve(conf)
+        .values
+        .metricsEnabled
+        .orElse(GarbageCollectorConfig.Settings.metricsEnabled.default)
+        .get,
       s"$linktimeInfo.is32BitPlatform" -> conf.is32BitPlatform,
       s"$linktimeInfo.enabledSanitizer" -> conf.sanitizer
         .map(_.name)
@@ -259,7 +265,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
           }
 
         case nir.Inst.Jump(next) =>
-          val nextBlock = cf.find(next.id)
+          val nextBlock = cf.block(next.id)
           next match {
             case nir.Next.Label(_, values) =>
               locals ++= nextBlock.params.zip(values).toMap
@@ -271,7 +277,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
           interpretBlock(nextBlock)
 
         case nir.Inst.Label(next, params) =>
-          val insts = cf.find(next).insts
+          val insts = cf.block(next).insts
           assert(insts.size == 1)
           interpret(insts.head)
 

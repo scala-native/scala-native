@@ -303,7 +303,7 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
     val offset = p.getOffset()
     val length = p.getLength()
 
-    val bytesNum = posix.sys.socket
+    val received = posix.sys.socket
       .recvfrom(
         fd.fd,
         buffer.at(offset),
@@ -313,6 +313,12 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
         addressLen
       )
       .toInt
+    // Windows fills the buffer with the truncated datagram and fails
+    def truncated = mapLastError(
+      onUnix = { _ => false },
+      onWindows = { _ == WSAEMSGSIZE }
+    )
+    val bytesNum = if (received < 0 && truncated) length else received
 
     def timeoutDetected = mapLastError(
       onUnix = { err => err == EAGAIN || err == EWOULDBLOCK },

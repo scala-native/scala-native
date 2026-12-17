@@ -18,6 +18,7 @@
 #include <time.h>
 #include "WeakReferences.h"
 #include "immix_commix/References.h"
+#include "shared/MemoryPools.h"
 #include "immix_commix/Synchronizer.h"
 
 /**
@@ -157,7 +158,7 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     Allocator *allocator = &currentMutatorThread->allocator;
     allocator->block = blockMeta;
     allocator->blockStart = blockStart;
-    allocator->cursor = blockStart;
+    Allocator_setCursor(allocator, blockStart);
     allocator->limit = Block_GetBlockEnd(blockStart);
     atomic_thread_fence(memory_order_release);
     return true;
@@ -249,6 +250,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     Stats *stats = heap->stats;
     GC_LOG_INFO("GC collection started");
     start_ns = Time_current_nanos();
+    MemoryPools_beforeCollection();
     References_StartCollection(clearSoftReferences);
     GCHooks_markStarted();
     Marker_MarkRoots(heap, stack);
@@ -263,6 +265,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     heap->collectionRequestNs = request_ns;
     heap->explicitCollection = allocationSize == 0;
     Heap_Recycle(heap);
+    MemoryPools_afterCollection();
     bool available = true;
     // An explicit collection is not an allocation that could not proceed: it
     // ends any run of qualifying recovery collections, so that space it frees

@@ -534,29 +534,194 @@ static inline uintptr_t textEnd(const UnwindInfoSections &sects) {
   return sects.dso_base + sects.text_segment_length;
 #endif
 }
+
+struct OwnImage {
+  enum { Unknown, LookingUp, Found, NotFound };
+  int state = Unknown;
+  UnwindInfoSections sects;
+  uintptr_t end = 0;
+};
+static OwnImage ownImage;
+
+// True when pc is in our own image and its unwind sections were found.
+static inline bool inOwnImage(uintptr_t pc) {
+  return __atomic_load_n(&ownImage.state, __ATOMIC_ACQUIRE) ==
+             OwnImage::Found &&
+         pc >= ownImage.sects.dso_base && pc < ownImage.end;
+}
+
+// True when dsoBase is our own image's, the base the unwind info of a frame
+// found in its unwind sections records. Frames found through the dynamic FDE
+// registry record 0.
+static inline bool isOwnImageBase(uintptr_t dsoBase) {
+  return __atomic_load_n(&ownImage.state, __ATOMIC_ACQUIRE) ==
+             OwnImage::Found &&
+         dsoBase == ownImage.sects.dso_base;
+}
+
+#if (defined(__aarch64__) || defined(__x86_64__)) &&                          \
+    !defined(_LIBUNWIND_TARGET_AARCH64_AUTHENTICATED_UNWINDING)
+#define _LIBUNWIND_FRAME_CACHE 1
+
+// Scala Native: deep stacks of distinct frames missed a smaller table on
+// every frame. The tables stay in .bss, touched only as they fill.
+#ifndef _LIBUNWIND_FRAME_CACHE_SIZE
+#define _LIBUNWIND_FRAME_CACHE_SIZE 1024
+#endif
+
+// Scala Native: what an unwind step decodes for a pc in our own image (the
+// unwind info, the register rules) depends only on that pc and on unwind
+// sections that never change, so it is kept in a fixed-size table keyed by
+// pc. Lookups and stores take no lock and never wait, so the table can be used
+// from any thread and from signal handlers. Each entry has a sequence number
+// that is odd while it is written; a reader that sees it odd or changed
+// treats the entry as missing, and a writer that finds it odd gives up.
+template <typename T> class FrameCache {
+  static_assert(sizeof(T) % sizeof(uintptr_t) == 0,
+                "cached value must be a whole number of words");
+  static_assert((_LIBUNWIND_FRAME_CACHE_SIZE &
+                 (_LIBUNWIND_FRAME_CACHE_SIZE - 1)) == 0,
+                "frame cache size must be a power of two");
+  enum {
+    kWords = sizeof(T) / sizeof(uintptr_t),
+    kWays = 4, // Picked by the top hash bits, above the set index
+    kSets = _LIBUNWIND_FRAME_CACHE_SIZE / kWays
+  };
+  static_assert(_LIBUNWIND_FRAME_CACHE_SIZE >= kWays,
+                "frame cache must hold at least one set");
+  struct Entry {
+    uintptr_t seq;
+    uintptr_t key;
+    uintptr_t tag;
+    uintptr_t value[kWords];
+  };
+
+public:
+  // Scala Native: a frame seen again is almost always in the first way of
+  // its set, which is checked inline as a direct-mapped table would be. The
+  // keys of the other ways are kept together, so finding one of them reads
+  // one cache line; a key there is only a hint, checked against the entry.
+  __attribute__((always_inline)) bool lookup(uintptr_t key, uintptr_t tag,
+                                             T &out) {
+    Set &set = sets[setIndex(key)];
+    return lookupEntry(set.ways[0], key, tag, out) ||
+           lookupOtherWays(set, key, tag, out);
+  }
+
+  // Scala Native: a key goes to an empty way of its set, else to the way its
+  // hash picks. Taking the ways in turn instead would make a stack with more
+  // frames in a set than ways evict every one of them on every pass.
+  void store(uintptr_t key, uintptr_t tag, const T &value) {
+    Set &set = sets[setIndex(key)];
+    size_t way = (size_t)(hash(key) >> 56) % kWays;
+    for (size_t w = 0; w < kWays; ++w)
+      if (__atomic_load_n(&set.keys[w], __ATOMIC_RELAXED) == 0) {
+        way = w;
+        break;
+      }
+    if (storeEntry(set.ways[way], key, tag, value))
+      __atomic_store_n(&set.keys[way], key, __ATOMIC_RELAXED);
+  }
+
+private:
+  struct Set {
+    uintptr_t keys[kWays];
+    Entry ways[kWays];
+  };
+
+  __attribute__((noinline)) bool lookupOtherWays(Set &set, uintptr_t key,
+                                                 uintptr_t tag, T &out) {
+    for (size_t w = 1; w < kWays; ++w)
+      if (__atomic_load_n(&set.keys[w], __ATOMIC_RELAXED) == key &&
+          lookupEntry(set.ways[w], key, tag, out))
+        return true;
+    return false;
+  }
+
+  __attribute__((always_inline)) bool lookupEntry(Entry &e, uintptr_t key,
+                                                  uintptr_t tag, T &out) {
+    uintptr_t seq = __atomic_load_n(&e.seq, __ATOMIC_ACQUIRE);
+    if (seq == 0 || (seq & 1) != 0)
+      return false;
+    if (__atomic_load_n(&e.key, __ATOMIC_RELAXED) != key ||
+        __atomic_load_n(&e.tag, __ATOMIC_RELAXED) != tag)
+      return false;
+    uintptr_t words[kWords];
+    for (size_t i = 0; i < kWords; ++i)
+      words[i] = __atomic_load_n(&e.value[i], __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&e.seq, __ATOMIC_RELAXED) != seq)
+      return false;
+    memcpy(&out, words, sizeof(T));
+    return true;
+  }
+
+  bool storeEntry(Entry &e, uintptr_t key, uintptr_t tag, const T &value) {
+    uintptr_t seq = __atomic_load_n(&e.seq, __ATOMIC_RELAXED);
+    if ((seq & 1) != 0 ||
+        !__atomic_compare_exchange_n(&e.seq, &seq, seq + 1, false,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+      return false;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_store_n(&e.key, key, __ATOMIC_RELAXED);
+    __atomic_store_n(&e.tag, tag, __ATOMIC_RELAXED);
+    uintptr_t words[kWords];
+    memcpy(words, &value, sizeof(T));
+    for (size_t i = 0; i < kWords; ++i)
+      __atomic_store_n(&e.value[i], words[i], __ATOMIC_RELAXED);
+    __atomic_store_n(&e.seq, seq + 2, __ATOMIC_RELEASE);
+    return true;
+  }
+
+  static uint64_t hash(uintptr_t key) {
+    return (uint64_t)key * 0x9E3779B97F4A7C15ull;
+  }
+  static size_t setIndex(uintptr_t key) {
+    return (size_t)(hash(key) >> 32) & (kSets - 1);
+  }
+  Set sets[kSets];
+};
+
+// The register rules of a frame whose rules are only "CFA is register +
+// offset" and "register is saved at CFA + offset", which covers the frames
+// compilers emit outside prologues and epilogues.
+struct CachedFrameRules {
+  enum { kMaxRegisters = 20 };
+  uint8_t cfaRegister;
+  uint8_t returnAddressRegister;
+  uint8_t isSignalFrame;
+  uint8_t count;
+  int32_t cfaRegisterOffset;
+  struct {
+    uint32_t reg;
+    int32_t offset;
+  } saved[kMaxRegisters];
+};
+
+// Internal linkage keeps the tables in .bss.
+static FrameCache<unw_proc_info_t> frameInfoCache;
+static FrameCache<CachedFrameRules> frameRulesCache;
+#endif
 #endif
 
 template <typename R>
 inline bool LocalAddressSpace::findUnwindSections(
     typename R::link_hardened_reg_arg_t targetAddr, UnwindInfoSections &info) {
 #if defined(_LIBUNWIND_CACHE_OWN_IMAGE)
-  enum { Unknown, LookingUp, Found, NotFound };
-  static int state;
-  static UnwindInfoSections own;
-  static uintptr_t ownEnd;
-  int seen = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
-  if (seen == Unknown &&
-      __atomic_compare_exchange_n(&state, &seen, LookingUp, false,
-                                  __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
-    bool found =
-        findUnwindSectionsInLoader<R>((uintptr_t)&ownImageAnchor, own);
+  int seen = __atomic_load_n(&ownImage.state, __ATOMIC_ACQUIRE);
+  if (seen == OwnImage::Unknown &&
+      __atomic_compare_exchange_n(&ownImage.state, &seen, OwnImage::LookingUp,
+                                  false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+    bool found = findUnwindSectionsInLoader<R>((uintptr_t)&ownImageAnchor,
+                                               ownImage.sects);
     if (found)
-      ownEnd = textEnd(own);
-    seen = found ? Found : NotFound;
-    __atomic_store_n(&state, seen, __ATOMIC_RELEASE);
+      ownImage.end = textEnd(ownImage.sects);
+    seen = found ? OwnImage::Found : OwnImage::NotFound;
+    __atomic_store_n(&ownImage.state, seen, __ATOMIC_RELEASE);
   }
-  if (seen == Found && targetAddr >= own.dso_base && targetAddr < ownEnd) {
-    info = own;
+  if (seen == OwnImage::Found && targetAddr >= ownImage.sects.dso_base &&
+      targetAddr < ownImage.end) {
+    info = ownImage.sects;
     return true;
   }
 #endif

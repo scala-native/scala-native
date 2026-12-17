@@ -132,7 +132,7 @@ jobs:
       - name: Test scripted
         timeout-minutes: 90
         env: *linux-scripted-env
-        run: sbt "test-scripted ${{ matrix.scala }} runtime/* build/*"
+        run: sbt "test-scripted ${{ matrix.scala }} runtime/* build/* test-adapter/*"
 
   scripted-linux-extended:
     name: Scripted runtime and build Linux (${{ matrix.scala }})

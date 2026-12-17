@@ -15,7 +15,8 @@ private[build] final case class Descriptor(
     defines: Seq[String],
     includes: Seq[String],
     cOptions: Seq[String],
-    cppOptions: Seq[String]
+    cppOptions: Seq[String],
+    perFileOptions: Seq[PerFileOptions]
 )
 
 private[build] object Descriptor {
@@ -34,7 +35,10 @@ private[build] object Descriptor {
         parseStrings("preprocessor.defines", props),
         parseStrings("compile.include.paths", props),
         parseStrings("compile.c.options", props),
-        parseStrings("compile.cpp.options", props)
+        parseStrings("compile.cpp.options", props),
+        PerFileOptions.parseAll(
+          props.getProperty("compile.per_file_options", "")
+        )
       )
     } finally {
       if (reader != null) {
@@ -48,9 +52,10 @@ private[build] object Descriptor {
   }
 
   private def parseStrings(prop: String, props: Properties): Seq[String] =
-    Option(props.getProperty(prop)) match {
-      case Some(value) => value.split(',').map(_.trim()).toSeq
-      case None        => Seq.empty
-    }
+    Option(props.getProperty(prop)).fold(Seq.empty[String])(splitList)
+
+  /** Splits a comma-separated list, dropping empty items. */
+  def splitList(value: String): Seq[String] =
+    value.split(',').map(_.trim()).filter(_.nonEmpty).toSeq
 
 }

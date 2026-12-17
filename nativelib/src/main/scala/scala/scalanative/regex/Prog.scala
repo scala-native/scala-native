@@ -25,6 +25,74 @@ class Prog {
   // Precondition: pc > 0 && pc < numInst().
   def getInst(pc: Int): Inst = inst.get(pc)
 
+  // The instructions as an array and facts derived from them, set by freeze().
+  private var instArray: Array[Inst] = _
+  private var emptyWidth: Boolean = _
+  private var emptyOps: Int = _
+
+  // Completes the program. Called by the Compiler once all instructions are
+  // in place, before the program is run or shared between threads.
+  private[regex] def freeze(): Unit = {
+    val arr = inst.toArray(new Array[Inst](inst.size()))
+    var i = 0
+    while (i < arr.length) {
+      if (arr(i).op == IOP.EMPTY_WIDTH) {
+        emptyWidth = true
+        emptyOps |= arr(i).arg
+      }
+      arr(i).prepare()
+      i += 1
+    }
+    instArray = arr
+  }
+
+  private[regex] def insts(): Array[Inst] = instArray
+
+  // Whether the program has empty-width instructions, i.e. whether matching
+  // has to track the EMPTY_* flags of each position.
+  private[regex] def hasEmptyWidth(): Boolean = emptyWidth
+
+  // The EMPTY_* flags the empty-width instructions test.
+  private[regex] def emptyWidthOps(): Int = emptyOps
+
+  // Returns the set of runes a non-empty match can start with, or null when
+  // an empty match is possible or any rune can start a match.
+  private[regex] def firstSet(): Prog.FirstSet = {
+    val insts = instArray
+    var lo = 0L
+    var hi = 0L
+    var nonAscii = false
+    val seen = new Array[Boolean](insts.length)
+    val stack = new Array[Int](insts.length + 1)
+    var sp = 0
+    def push(pc: Int): Unit =
+      if (pc != 0 && !seen(pc)) {
+        seen(pc) = true
+        stack(sp) = pc
+        sp += 1
+      }
+    push(start)
+    while (sp > 0) {
+      sp -= 1
+      val i = insts(stack(sp))
+      i.op match {
+        case IOP.ALT | IOP.ALT_MATCH =>
+          push(i.out)
+          push(i.arg)
+        case IOP.NOP | IOP.CAPTURE | IOP.EMPTY_WIDTH =>
+          push(i.out)
+        case IOP.FAIL             => ()
+        case IOP.RUNE | IOP.RUNE1 =>
+          lo |= i.asciiLo
+          hi |= i.asciiHi
+          nonAscii |= i.matchesNonAscii
+        case _ => // MATCH (empty match possible) or an any-rune instruction
+          return null
+      }
+    }
+    new Prog.FirstSet(lo, hi, nonAscii)
+  }
+
   // Returns the number of instructions in this program.
   def numInst(): Int = inst.size()
 
@@ -171,5 +239,16 @@ class Prog {
       pc += 1
     }
     out.toString()
+  }
+}
+
+private[regex] object Prog {
+
+  // A set of runes: the ASCII ones as a bit set, |nonAscii| for all others.
+  final class FirstSet(lo: Long, hi: Long, nonAscii: Boolean) {
+    // |r| must not be negative.
+    def contains(r: Int): Boolean =
+      if (r <= Unicode.MAX_ASCII) (((if (r < 64) lo else hi) >>> r) & 1L) != 0
+      else nonAscii
   }
 }

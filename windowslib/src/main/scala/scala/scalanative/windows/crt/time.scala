@@ -44,6 +44,8 @@ object time {
   def localtime64_s(tm: Ptr[tm], time: Ptr[CLongLong]): errno_t = extern
   @name("_mktime64")
   def mktime64(tm: Ptr[tm]): CLongLong = extern
+  @name("_mkgmtime64")
+  def mkgmtime64(tm: Ptr[tm]): CLongLong = extern
 
   def strftime(
       str: Ptr[CChar],

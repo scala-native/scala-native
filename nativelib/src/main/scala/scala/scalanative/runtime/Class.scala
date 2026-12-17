@@ -107,7 +107,7 @@ private[runtime] final class _Class[A] {
   // The class of an object is never an interface: no check on its side
   @inline def isInstance(obj: Object): scala.Boolean =
     obj != null && _Class.classIs(
-      Intrinsics.loadRawPtr(Intrinsics.castObjectToRawPtr(obj)),
+      ObjectHeader.rtti(Intrinsics.castObjectToRawPtr(obj)),
       this
     )
 

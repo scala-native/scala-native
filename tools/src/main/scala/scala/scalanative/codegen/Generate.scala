@@ -53,14 +53,27 @@ private[codegen] object Generate {
     // RTTI of every class and trait, and its class list entry
     def genTypeMetadata(): Unit = {
       buf += ITable.emptyDefn
+      var totalRttiSize = 0L
       (meta.classes ++ meta.traits).foreach { info =>
         val rtti = meta.rtti(info)
+        totalRttiSize += MemoryLayout.sizeOf(rtti.struct)(meta.platform)
         val pos = info.position
-        buf += meta.globalSections.define(
-          GlobalSections.ClassInfo,
-          nir.Defn.Var(nir.Attrs.None, rtti.name, rtti.struct, rtti.value)(pos)
-        )
+        if (meta.classBase.offsetOf(rtti.name).isDefined)
+          // The class base holds the value. This name becomes an alias, see
+          // AbstractCodeGen.genGlobalDefn
+          buf += nir.Defn.Var(nir.Attrs.None, rtti.name, rtti.struct, nir.Val.Zero(rtti.struct))(
+            nir.SourcePosition.NoPosition
+          )
+        else
+          buf += meta.globalSections.define(
+            GlobalSections.ClassInfo,
+            nir.Defn.Var(nir.Attrs.None, rtti.name, rtti.struct, rtti.value)(pos)
+          )
         buf += classListEntry(rtti)(pos)
+      }
+      if (meta.usesCompactClassRefs) {
+        buf += meta.classBase.defn
+        ClassReference.checkRange(totalRttiSize)
       }
     }
 
@@ -273,16 +286,18 @@ private[codegen] object Generate {
           val alloc = nir.Val.Local(fresh(), clsTy)
 
           if (cls.isConstantModule) {
-            val moduleTyName = name.member(nir.Sig.Generated("type"))
-            val moduleTyVal = nir.Val.Global(moduleTyName, nir.Type.Ptr)
             val instanceName = name.member(nir.Sig.Generated("instance"))
-            val instanceVal = nir.Val.StructValue(moduleTyVal :: meta.lockWordVals)
+            val instanceVal = nir.Val.StructValue(meta.staticHeaderWord(cls) :: meta.lockWordVals)
             // Needs to be defined as var, const does not allow to modify lock-word field
             val instanceDefn = nir.Defn.Var(
               nir.Attrs.None,
               instanceName,
               meta.layouts.ObjectHeader.layout,
               instanceVal
+            )(
+              // Keep the instance in the compilation unit of the class base
+              if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition
+              else pos
             )
 
             buf += meta.globalSections.define(GlobalSections.GlobalObjects, instanceDefn)
@@ -363,7 +378,6 @@ private[codegen] object Generate {
               val tagBit = nir.Val.Local(fresh(), nir.Type.Long)
               val untagged = nir.Val.Local(fresh(), nir.Type.Bool)
               val selfPtr = nir.Val.Local(fresh(), nir.Type.Ptr)
-              val selfRtti = nir.Val.Local(fresh(), nir.Type.Ptr)
               val rttiOk = nir.Val.Local(fresh(), nir.Type.Bool)
               val loaded = nir.Val.Local(fresh(), clsTy)
 
@@ -404,10 +418,9 @@ private[codegen] object Generate {
                   nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, self),
                   nir.Next.None
                 ),
-                nir.Inst.Let(selfRtti.id, nir.Op.Load(nir.Type.Ptr, selfPtr), nir.Next.None),
                 nir.Inst.Let(
                   rttiOk.id,
-                  nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, selfRtti, rtti),
+                  nir.Op.Call(Lower.ObjectHasRttiSig, Lower.ObjectHasRtti, Seq(selfPtr, rtti)),
                   nir.Next.None
                 ),
                 nir.Inst.If(rttiOk, nir.Next(existing), nir.Next(slow)),

@@ -15,12 +15,26 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      - &install-qemu
+        name: Install QEMU
+        # Retried, the VM action's own install is not
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update -q &&
+              sudo apt-get install -y -q --no-install-recommends qemu-utils qemu-system-x86 ovmf &&
+              exit 0
+            echo "Attempt $attempt to install QEMU failed"
+            sleep 60
+          done
+          exit 1
       - name: Run tests on FreeBSD
         uses: vmactions/freebsd-vm@v1
         with:
           release: "14.4"
           usesh: true
           mem: 12288
+          # Each PR would save its own 1 GB copy of the VM image
+          disable-cache: true
           prepare: |
             set -eu
             pkg update -f
@@ -42,20 +56,21 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      - *install-qemu
       - name: Run tests on NetBSD
         uses: vmactions/netbsd-vm@v1
         env:
-          # Avoid stale or unresponsive fallback mirrors in the VM image,
-          # keep a second live mirror for when the CDN answers 503.
-          PKG_PATH: "https://cdn.NetBSD.org/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q3/All;http://ftp.fr.NetBSD.org/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q3/All"
+          # One per attempt: pkg_add queries every PKG_PATH entry per package
+          PKG_MIRRORS: "https://cdn.NetBSD.org http://ftp.fr.NetBSD.org"
         with:
-          envs: PKG_PATH
+          envs: PKG_MIRRORS
           # scp avoids reinstalling the image's rsync through stale mirrors
           # before prepare has a chance to configure the package repository.
           sync: scp
           release: "10.1"
           usesh: true
           mem: 12288
+          disable-cache: true
           prepare: |
             set -eu
             export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
@@ -63,10 +78,13 @@ jobs:
             # Git needs a newer pcre2 than the cached VM image contains.
             # Package mirrors have transient outages
             retry() {
-              for attempt in 1 2 3; do
-                "$@" && return 0
-                echo "Attempt $attempt failed: $*"
-                sleep 30
+              for round in 1 2; do
+                for mirror in $PKG_MIRRORS; do
+                  export PKG_PATH="$mirror/pub/pkgsrc/packages/NetBSD/x86_64/10.0_2026Q3/All"
+                  "$@" && return 0
+                  echo "Attempt with $mirror failed: $*"
+                  sleep 30
+                done
               done
               return 1
             }

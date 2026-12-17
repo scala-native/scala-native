@@ -27,7 +27,7 @@ private[build] object Validator {
     else
       windowsTargetTriple(
         triple = c.targetTriple.getOrElse(Discover.targetTriple(c)),
-        configured = c.targetTriple.isDefined,
+        configured = c.targetTriple.isDefined || c.targetOptions.nonEmpty,
         hostArch = if (Platform.isWindows) Some(Platform.hostArch) else None
       ) match {
         case Right(None)         => config

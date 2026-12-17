@@ -119,7 +119,15 @@ object VirtualDirectory {
       val fullPath = resolve(path)
       Files.createDirectories(fullPath.getParent())
       val channel = open(fullPath)
-      try channel.write(buffer)
+      // In slices: the channel copies a heap buffer to a direct buffer of the
+      // same size, which the JDK then keeps for the thread
+      val slice = buffer.duplicate()
+      try
+        while (buffer.hasRemaining) {
+          val n = math.min(buffer.remaining, 1 << 18)
+          slice.limit(buffer.position() + n).position(buffer.position())
+          buffer.position(buffer.position() + channel.write(slice))
+        }
       finally channel.close
     }
 

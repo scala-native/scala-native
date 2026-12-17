@@ -3,8 +3,7 @@
 package scala.scalanative
 package regex
 
-import java.nio.CharBuffer
-import java.util.Map
+import java.util.{Arrays, Map}
 import java.{lang => jl}
 
 // A stateful iterator that interprets a regex {@code Pattern} on a
@@ -52,7 +51,9 @@ final class Matcher private (private var _pattern: Pattern) {
   }
 
   private def createGroups(nGroups: Int): Array[Int] = {
-    Array.fill(2 * (nGroups + 1))(-1) // All groups now return null.
+    val groups = new Array[Int](2 * (nGroups + 1))
+    Arrays.fill(groups, -1) // All groups now return null.
+    groups
   }
 
   // The group indexes, in [start, end) pairs.	Zeroth pair is overall match.
@@ -76,12 +77,19 @@ final class Matcher private (private var _pattern: Pattern) {
   // The anchor flag to use when repeating the match to find subgroups.
   private var _anchorFlag: Int = _
 
+  // Whether there is a current match. A failed match keeps the bounds below,
+  // find() resumes from them.
+  private var _hasMatch = false
+
   // if there's a current match, these must be non-negative
   private var _lastMatchStart = -1
   private var _lastMatchEnd = -1
 
   private var _regionStart = 0
   private var _regionEnd = 0
+
+  // The input region as seen by the regexp machine, created on first use.
+  private var _regionInput: MachineInput = _
 
   // Creates a new {@code Matcher} with the given pattern and input.
   def this(pattern: Pattern, input: CharSequence) = {
@@ -105,10 +113,12 @@ final class Matcher private (private var _pattern: Pattern) {
   private def reset(regionStart: Int, regionEnd: Int): Matcher = {
     _appendPos = 0
     _hasGroups = false
+    _hasMatch = false
     _lastMatchStart = -1
     _lastMatchEnd = -1
     _regionStart = regionStart
     _regionEnd = regionEnd
+    _regionInput = null
     this
   }
 
@@ -243,8 +253,12 @@ final class Matcher private (private var _pattern: Pattern) {
 
   private def regionLength: Int = _regionEnd - _regionStart
 
-  private def inputRegion: CharSequence =
-    CharBuffer.wrap(_inputSequence, _regionStart, _regionEnd)
+  private def regionInput: MachineInput = {
+    if (_regionInput == null)
+      _regionInput =
+        MachineInput.fromUTF16(_inputSequence, _regionStart, _regionEnd)
+    _regionInput
+  }
 
   // Returns the most recent match.
   //
@@ -277,7 +291,7 @@ final class Matcher private (private var _pattern: Pattern) {
   def groupCount(): Int = _groupCount
 
   private def checkHasMatch(): Unit =
-    if (_lastMatchEnd < 0) {
+    if (!_hasMatch) {
       throw new IllegalStateException("No match found")
     }
 
@@ -294,19 +308,15 @@ final class Matcher private (private var _pattern: Pattern) {
       return
     }
 
-    // Include the character after the matched text (if there is one).
+    // Match on the input of the match, not on the matched text only.
     // This is necessary in the case of inputSequence abc and pattern
     // (a)(b$)?(b)? . If we do pass in the trailing c,
     // the groups evaluate to new String[] {"ab", "a", null, "b" }
     // If we don't, they evaluate to new String[] {"ab", "a", "b", null}
-    // We know it won't affect the total matched because the previous call
-    // to match included the extra character, and it was not matched then.
-    val end = (_lastMatchEnd + 1).min(regionLength)
-
-    val ok = _pattern.re2.match_(
-      inputRegion,
+    val ok = _pattern.re2.matchGroups(
+      regionInput,
       _lastMatchStart,
-      end,
+      _lastMatchEnd,
       _anchorFlag,
       _groups,
       1 + _groupCount
@@ -319,6 +329,8 @@ final class Matcher private (private var _pattern: Pattern) {
       _hasGroups = true
     }
   }
+
+  // Unused, kept for binary compatibility.
 
   def regionSpansInput(): Boolean =
     (_regionStart == 0) && (_regionEnd == _inputLength)
@@ -337,9 +349,6 @@ final class Matcher private (private var _pattern: Pattern) {
     anchoredAtStartRegion() && anchoredAtEndRegion()
 
   // Design Note:
-  //   Implement region support in a way that it can not break
-  //   prior art. Ugly and paranoid, but contains introduced defects.
-  //
   //   To aid understanding of the description of "entire input"
   //   in matches(), lookingAt(), and find() below, mentally substitute
   //   "entire input region".
@@ -348,25 +357,13 @@ final class Matcher private (private var _pattern: Pattern) {
   // If there is a match, {@code matches} sets the match state to describe it.
   //
   // @return true if the entire input matches the pattern
-  def matches(): Boolean = {
-    if (regionSpansInput()) {
-      genMatch(0, RE2.ANCHOR_BOTH)
-    } else {
-      genMatch(0, RE2.UNANCHORED) && anchoredAtBothRegion()
-    }
-  }
+  def matches(): Boolean = genMatch(0, RE2.ANCHOR_BOTH)
 
   // Matches the beginning of input against the pattern (anchored start).
   // If there is a match, {@code lookingAt} sets the match state to describe it.
   //
   // @return true if the beginning of the input matches the pattern
-  def lookingAt(): Boolean = {
-    if (regionSpansInput()) {
-      genMatch(0, RE2.ANCHOR_START)
-    } else {
-      genMatch(0, RE2.UNANCHORED) && anchoredAtStartRegion()
-    }
-  }
+  def lookingAt(): Boolean = genMatch(0, RE2.ANCHOR_START)
 
   // Matches the input against the pattern (unanchored).
   // The search begins at the end of the last match, or else the beginning
@@ -401,23 +398,15 @@ final class Matcher private (private var _pattern: Pattern) {
 
   // Helper: does match starting at start, with RE2 anchor flag.
   private def genMatch(startByte: Int, anchor: Int): Boolean = {
-    val ok = _pattern.re2.match_(
-      inputRegion,
-      startByte,
-      regionLength,
-      anchor,
-      _groups,
-      1
-    )
-    if (!ok) {
-      false
-    } else {
+    _hasMatch = startByte <= regionLength &&
+      _pattern.re2.match_(regionInput, startByte, anchor, _groups, 1)
+    if (_hasMatch) {
       _hasGroups = false
       _anchorFlag = anchor
       _lastMatchStart = _groups(0)
       _lastMatchEnd = _groups(1)
-      true
     }
+    _hasMatch
   }
 
   // Helper: return substring for [start, end).
@@ -494,7 +483,8 @@ final class Matcher private (private var _pattern: Pattern) {
           var break = false
           while (!break && i < m) {
             c = replacement.charAt(i)
-            if (c < '0' || c > '9') {
+            // Stop before the number exceeds the group count.
+            if (c < '0' || c > '9' || n * 10 + c - '0' > _groupCount) {
               break = true
             } else {
               n = n * 10 + c - '0'

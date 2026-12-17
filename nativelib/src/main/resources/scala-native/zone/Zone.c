@@ -1,5 +1,6 @@
 #if defined(SCALANATIVE_COMPILE_ALWAYS) ||                                     \
     defined(__SCALANATIVE_MEMORY_SAFEZONE)
+#include "objectHeader.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -7,6 +8,7 @@
 #include "Zone.h"
 #include "Util.h"
 #include "MemoryPool.h"
+#include "nativeMemory.h"
 
 MemoryPool *scalanative_zone_default_pool = NULL;
 LargeMemoryPool *scalanative_zone_default_largepool = NULL;
@@ -23,6 +25,7 @@ void *scalanative_zone_open() {
     zone->page = NULL;
     zone->largePool = scalanative_zone_default_largepool;
     zone->largePage = NULL;
+    scalanative_zone_stats_add(1, 0, 0);
     return (void *)zone;
 }
 
@@ -31,6 +34,7 @@ void scalanative_zone_close(void *_zone) {
     // Reclaim borrowed pages to the memory pool.
     MemoryPool_reclaim(zone->pool, zone->page);
     LargeMemoryPool_reclaim(zone->largePool, zone->largePage);
+    scalanative_zone_stats_add(-1, 0, 0);
     free(zone);
 }
 
@@ -59,7 +63,7 @@ void *scalanative_zone_alloc(void *_zone, void *info, size_t size) {
     void *current = (void *)(page->start + resOffset);
     memset(current, 0, size);
     void **alloc = (void **)current;
-    *alloc = info;
+    Object_SetRtti((Object *)alloc, (Rtti *)info);
     if (size <= MEMORYPOOL_PAGE_SIZE) {
         zone->page = page;
     } else {

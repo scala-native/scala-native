@@ -29,7 +29,7 @@ void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
 void Allocator_Clear(Allocator *allocator) {
     LocalBlockList_Clear(&allocator->parkedBlocks);
     allocator->block = NULL;
-    allocator->cursor = NULL;
+    Allocator_setCursor(allocator, NULL);
     allocator->limit = NULL;
     allocator->largeBlock = NULL;
     allocator->largeCursor = NULL;
@@ -106,7 +106,7 @@ static bool Allocator_useRecycledBlock(Allocator *allocator, BlockMeta *block,
 #endif
         allocator->block = block;
         allocator->blockStart = blockStart;
-        allocator->cursor = cursor;
+        Allocator_setCursor(allocator, cursor);
         allocator->limit = limit;
         return true;
     }
@@ -168,6 +168,9 @@ static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
     *cursor = (word_t *)((uint8_t *)start + size);
     assert(*cursor <=
            (size > LINE_SIZE ? allocator->largeLimit : allocator->limit));
+    // The small-object span is counted when it is replaced
+    if (size > LINE_SIZE)
+        Allocator_addAllocatedBytes(allocator, size);
     return start;
 }
 
@@ -205,6 +208,7 @@ word_t *Allocator_overflowAllocation(Allocator *allocator, size_t size) {
     }
 
     allocator->largeCursor = (word_t *)((uint8_t *)start + size);
+    Allocator_addAllocatedBytes(allocator, size);
 
     return start;
 }
@@ -258,7 +262,7 @@ bool Allocator_getNextLine(Allocator *allocator) {
     word_t *blockStart = allocator->blockStart;
     word_t *line = Block_GetLineAddress(blockStart, lineIndex);
 
-    allocator->cursor = line;
+    Allocator_setCursor(allocator, line);
     FreeLineMeta *lineMeta = (FreeLineMeta *)line;
     uint16_t size = lineMeta->size;
     if (size == 0)
@@ -311,7 +315,7 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(lineMeta->next == LAST_HOLE ||
                (lineMeta->next >= 0 && lineMeta->next <= LINE_COUNT));
         BlockMeta_SetFirstFreeLine(block, lineMeta->next);
-        allocator->cursor = line;
+        Allocator_setCursor(allocator, line);
         allocator->limit = line + (size * WORDS_IN_LINE);
         assert(allocator->limit <= Block_GetBlockEnd(blockStart));
     } else {
@@ -324,7 +328,7 @@ bool Allocator_newBlock(Allocator *allocator) {
         blockStart = BlockMeta_GetBlockStart(blockMetaStart,
                                              allocator->heapStart, block);
 
-        allocator->cursor = blockStart;
+        Allocator_setCursor(allocator, blockStart);
         allocator->limit = Block_GetBlockEnd(blockStart);
         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
     }

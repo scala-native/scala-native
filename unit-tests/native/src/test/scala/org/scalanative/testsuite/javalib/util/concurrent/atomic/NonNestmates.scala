@@ -88,7 +88,10 @@ object NonNestmates {
 class NonNestmates {
   def checkPackageAccess(obj: AtomicIntegerFieldUpdaterTest): Unit = {
     obj.x = 72
-    val a = obj.updaterForX
+    val a = AtomicIntegerFieldUpdater.newUpdater(
+      classOf[AtomicIntegerFieldUpdaterTest],
+      "x"
+    )
     assertEquals(72, a.get(obj))
     assertTrue(a.compareAndSet(obj, 72, 73))
     assertEquals(73, a.get(obj))
@@ -101,10 +104,14 @@ class NonNestmates {
     assertEquals(73L, a.get(obj))
   }
   def checkPackageAccess(obj: AtomicReferenceFieldUpdaterTest): Unit = {
-    val one = Integer.valueOf(1)
-    val two = Integer.valueOf(2)
-    obj.x = one
-    val a = obj.updaterForX
+    val one = new Item(1)
+    val two = new Item(2)
+    obj.packageAccessItem = one
+    val a = AtomicReferenceFieldUpdater.newUpdater(
+      classOf[AtomicReferenceFieldUpdaterTest],
+      classOf[Item],
+      "packageAccessItem"
+    )
     assertSame(one, a.get(obj))
     assertTrue(a.compareAndSet(obj, one, two))
     assertSame(two, a.get(obj))

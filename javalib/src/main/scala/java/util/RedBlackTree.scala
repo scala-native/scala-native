@@ -55,6 +55,75 @@ private[util] object RedBlackTree {
     boundKind == NoBound || compare(key, bound) <= -boundKind
   }
 
+  // Validate only nested views, before intersection can discard a caller endpoint.
+  // The old and the requested bounds are in the backing comparator's order.
+  def checkNestedBounds[A](
+      lowerBound: A,
+      lowerKind: BoundKind,
+      upperBound: A,
+      upperKind: BoundKind,
+      requestedLower: A,
+      requestedLowerKind: BoundKind,
+      requestedUpper: A,
+      requestedUpperKind: BoundKind
+  )(implicit comp: Comparator[_ >: A]): Unit = {
+    if (lowerKind != NoBound || upperKind != NoBound) {
+      if (!isValidNestedEndpoint(
+            requestedLower,
+            requestedLowerKind,
+            lowerBound,
+            lowerKind,
+            upperBound,
+            upperKind
+          ) ||
+          !isValidNestedEndpoint(
+            requestedUpper,
+            requestedUpperKind,
+            lowerBound,
+            lowerKind,
+            upperBound,
+            upperKind
+          ))
+        throw new IllegalArgumentException(
+          "Requested endpoint is outside the parent range"
+        )
+
+      if (requestedLowerKind != NoBound && requestedUpperKind != NoBound &&
+          compare(requestedLower, requestedUpper) > 0)
+        throw new IllegalArgumentException(
+          "Requested lower bound exceeds the upper bound"
+        )
+    }
+  }
+
+  private def isValidNestedEndpoint[A](
+      key: A,
+      kind: BoundKind,
+      lowerBound: A,
+      lowerKind: BoundKind,
+      upperBound: A,
+      upperKind: BoundKind
+  )(implicit comp: Comparator[_ >: A]): Boolean = {
+    if (kind == NoBound) {
+      true
+    } else {
+      // An exclusive request may touch an excluded parent endpoint, but must
+      // still lie between both parent bounds.
+      val lowerCheckKind =
+        if (kind == ExclusiveBound && lowerKind == ExclusiveBound)
+          InclusiveBound
+        else
+          lowerKind
+      val upperCheckKind =
+        if (kind == ExclusiveBound && upperKind == ExclusiveBound)
+          InclusiveBound
+        else
+          upperKind
+      isWithinLowerBound(key, lowerBound, lowerCheckKind) &&
+        isWithinUpperBound(key, upperBound, upperCheckKind)
+    }
+  }
+
   def intersectLowerBounds[A](bound1: Bound[A], bound2: Bound[A])(implicit
       comp: Comparator[_ >: A]
   ): Bound[A] = {

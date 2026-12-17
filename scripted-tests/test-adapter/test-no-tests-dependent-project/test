@@ -1,0 +1,4 @@
+> app/test
+> checkNoTestProcesses
+> test
+> checkNoTestProcesses

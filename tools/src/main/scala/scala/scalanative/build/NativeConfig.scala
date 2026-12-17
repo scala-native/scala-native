@@ -1,7 +1,7 @@
 package scala.scalanative
 package build
 
-import java.nio.file.{Path, Paths}
+import java.nio.file.{Files, Path, Paths}
 
 /** An object describing how to configure the Scala Native toolchain. */
 sealed trait NativeConfig {
@@ -73,6 +73,13 @@ sealed trait NativeConfig {
 
   /** Shall we use the incremental compilation? */
   def useIncrementalCompilation: Boolean
+
+  /** Shall code generation write textual LLVM IR (`.ll`) instead of bitcode?
+   *
+   *  False by default: every newer LLVM release reads bitcode, not always text.
+   *  Textual IR is for reading the generated code.
+   */
+  def emitTextualIR: Boolean
 
    // format: off
   /** Shall be compiled with multithreading support.
@@ -158,8 +165,24 @@ sealed trait NativeConfig {
   /** List of service providers which shall be allowed in the final binary */
   def serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]]
 
+  /** The compile options selecting the target of clang. */
+  private[scalanative] lazy val targetOptions: Seq[String] =
+    NativeConfig.targetOptions(compileOptions)
+
+  /** The configured target triple, else the one reported by clang for its
+   *  [[targetOptions]], which might target other platform than the build host.
+   *  None without a clang to ask.
+   */
+  private[scalanative] lazy val configuredOrDetectedTripleName: Option[String] =
+    targetTriple.orElse {
+      if (Files.isRegularFile(clang)) Some(Discover.targetTriple(this))
+      else None
+    }
+
   private[scalanative] lazy val configuredOrDetectedTriple =
-    TargetTriple.parse(targetTriple.getOrElse(Discover.targetTriple(this)))
+    TargetTriple.parse(
+      configuredOrDetectedTripleName.getOrElse(Discover.targetTriple(this))
+    )
 
   /** Are we targeting a 32-bit platform?
    *
@@ -279,6 +302,9 @@ sealed trait NativeConfig {
   /** Create a new config with given incrementalCompilation value */
   def withIncrementalCompilation(value: Boolean): NativeConfig
 
+  /** Create a new config writing textual LLVM IR instead of bitcode, or not */
+  def withEmitTextualIR(value: Boolean): NativeConfig
+
   /** Create a new config with support for multithreading */
   def withMultithreading(enabled: Boolean): NativeConfig
 
@@ -340,6 +366,15 @@ object NativeConfig {
   type ServiceName = String
   type ServiceProviderName = String
 
+  /** The `-target <triple>` and `--target=<triple>` options of given ones. */
+  private[build] def targetOptions(options: Seq[String]): Seq[String] =
+    options.zipWithIndex.flatMap {
+      case (option, _) if option.startsWith("--target=")    => Seq(option)
+      case ("-target", idx) if options.isDefinedAt(idx + 1) =>
+        Seq("-target", options(idx + 1))
+      case _ => Nil
+    }
+
   /** Default empty config object where all of the fields are left blank. */
   def empty: NativeConfig =
     Impl(
@@ -363,6 +398,7 @@ object NativeConfig {
       linkStubs = false,
       optimize = true,
       useIncrementalCompilation = true,
+      emitTextualIR = false,
       multithreading = None, // detect
       linktimeProperties = Map.empty,
       embedResources = false,
@@ -396,6 +432,7 @@ object NativeConfig {
       linkStubs: Boolean,
       optimize: Boolean,
       useIncrementalCompilation: Boolean,
+      emitTextualIR: Boolean,
       multithreading: Option[Boolean],
       linktimeProperties: LinktimeProperites,
       embedResources: Boolean,
@@ -479,6 +516,9 @@ object NativeConfig {
 
     override def withIncrementalCompilation(value: Boolean): NativeConfig =
       copy(useIncrementalCompilation = value)
+
+    def withEmitTextualIR(value: Boolean): NativeConfig =
+      copy(emitTextualIR = value)
 
     def withMultithreading(enabled: Boolean): NativeConfig =
       copy(multithreading = Some(enabled))
@@ -574,6 +614,7 @@ object NativeConfig {
           | - linkStubs:               $linkStubs
           | - optimize                 $optimize
           | - incrementalCompilation:  $useIncrementalCompilation
+          | - emitTextualIR:           $emitTextualIR
           | - multithreading           ${multithreading.getOrElse("detect")}
           | - linktimeProperties:      ${showMap(linktimeProperties)}
           | - embedResources:          $embedResources

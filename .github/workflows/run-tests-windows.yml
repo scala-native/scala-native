@@ -57,7 +57,7 @@ jobs:
         shell: cmd
 
   runtime-extended:
-    name: Runtime ${{ matrix.arch }} (${{ matrix.scala }}, ${{ matrix.mode }})
+    name: Runtime extended
     if: inputs.extended
     runs-on: ${{ matrix.os }}
     env:
@@ -127,7 +127,7 @@ jobs:
           set SCALANATIVE_MODE=${{ matrix.build-mode }}&
           set SCALANATIVE_LTO=${{ matrix.lto }}&
           set SCALANATIVE_TEST_PREFETCH_DEBUG_INFO=1&
-          set SCALANATIVE_CI_NO_DEBUG_SYMBOLS=true&
+          set SCALANATIVE_CI_NO_DEBUG_SYMBOLS=${{ matrix.build-mode == 'release-size' }}&
           set SCALANATIVE &
           sbt --server "test-runtime-native ${{ matrix.scala }}"
         shell: cmd

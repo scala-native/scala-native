@@ -192,6 +192,7 @@ class HashMap[K, V](initialCapacity: Int, loadFactor: Float)
       key: K,
       mappingFunction: Function[_ >: K, _ <: V]
   ): V = {
+    Objects.requireNonNull(mappingFunction)
     val (node, hash, idx, oldValue) = getNode0(key)
     if (oldValue != null) {
       nodeWasAccessed(node)
@@ -212,6 +213,7 @@ class HashMap[K, V](initialCapacity: Int, loadFactor: Float)
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   ): V = {
+    Objects.requireNonNull(remappingFunction)
     val (node, hash, idx, oldValue) = getNode0(key)
     if (oldValue == null) {
       oldValue
@@ -229,6 +231,7 @@ class HashMap[K, V](initialCapacity: Int, loadFactor: Float)
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   ): V = {
+    Objects.requireNonNull(remappingFunction)
     val (node, hash, idx, oldValue) = getNode0(key)
     val expectedModCount = modCount
     val newValue = remappingFunction.apply(key, oldValue)
@@ -244,6 +247,7 @@ class HashMap[K, V](initialCapacity: Int, loadFactor: Float)
       remappingFunction: BiFunction[_ >: V, _ >: V, _ <: V]
   ): V = {
     Objects.requireNonNull(value)
+    Objects.requireNonNull(remappingFunction)
 
     val (node, hash, idx, oldValue) = getNode0(key)
     val newValue =

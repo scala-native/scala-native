@@ -78,6 +78,7 @@ trait Map[K, V] {
     else null.asInstanceOf[V]
 
   def computeIfAbsent(key: K, mappingFunction: Function[_ >: K, _ <: V]): V = {
+    Objects.requireNonNull(mappingFunction)
     val oldValue = get(key)
     if (oldValue != null) {
       oldValue
@@ -93,6 +94,7 @@ trait Map[K, V] {
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   ): V = {
+    Objects.requireNonNull(remappingFunction)
     val oldValue = get(key)
     if (oldValue == null) {
       oldValue
@@ -107,6 +109,7 @@ trait Map[K, V] {
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   ): V = {
+    Objects.requireNonNull(remappingFunction)
     val oldValue = get(key)
     val newValue = remappingFunction.apply(key, oldValue)
 
@@ -132,6 +135,7 @@ trait Map[K, V] {
       remappingFunction: BiFunction[_ >: V, _ >: V, _ <: V]
   ): V = {
     Objects.requireNonNull(value)
+    Objects.requireNonNull(remappingFunction)
 
     val oldValue = get(key)
     val newValue =

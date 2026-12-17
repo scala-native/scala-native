@@ -9,6 +9,7 @@ import scala.scalanative.build.Logger
 private[testinterface] class ProcessRunner(
     executableFile: File,
     envVars: Map[String, String],
+    workingDirectory: Option[File],
     args: Seq[String],
     logger: Logger,
     port: Int
@@ -28,6 +29,7 @@ private[testinterface] class ProcessRunner(
           args: _*
       )
         .redirectInput(ProcessBuilder.Redirect.INHERIT)
+    workingDirectory.foreach(builder.directory(_))
 
     envVars.foreach {
       case (k, v) =>
@@ -55,12 +57,9 @@ private[testinterface] class ProcessRunner(
             s"Process $executableFile finished with non-zero value $exitCode (0x${exitCode.toHexString})"
           )
         )
-        // Similarly to Bash programs, exitcode values higher
-        // than 128 signify program end by fatal signal
-        if (exitCode > 128)
-          logger.error(
-            s"Test runner interrupted by fatal signal ${exitCode - 128}"
-          )
+        ExitCodes
+          .describeCrash(exitCode)
+          .foreach(crash => logger.error(s"Test runner interrupted by $crash"))
       }
     }
   }

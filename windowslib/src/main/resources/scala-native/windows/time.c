@@ -19,11 +19,11 @@ void tzset() { _tzset(); }
 // so we just alias the “secure” names to the POSIX names
 // and provide asctime_s() if needed.
 #ifndef gmtime_s
-#define gmtime_s(dst, clk) gmtime_r((clk), (dst))
+#define gmtime_s(dst, clk) (gmtime_r((clk), (dst)) == NULL ? EINVAL : 0)
 #endif
 
 #ifndef localtime_s
-#define localtime_s(dst, clk) localtime_r((clk), (dst))
+#define localtime_s(dst, clk) (localtime_r((clk), (dst)) == NULL ? EINVAL : 0)
 #endif
 
 static errno_t asctime_s(char *buf, size_t size, const struct tm *tm) {
@@ -48,7 +48,12 @@ struct scalanative_tm {
     int tm_isdst;
 };
 
-static struct scalanative_tm scalanative_shared_tm_buf;
+// Per thread, like the buffer of the CRT's gmtime and localtime
+#if defined(_MSC_VER)
+static __declspec(thread) struct scalanative_tm scalanative_shared_tm_buf;
+#else
+static _Thread_local struct scalanative_tm scalanative_shared_tm_buf;
+#endif
 
 static void scalanative_tm_init(struct scalanative_tm *scala_tm,
                                 struct tm *tm) {
@@ -96,7 +101,8 @@ char *scalanative_asctime(struct scalanative_tm *scala_tm) {
 struct scalanative_tm *scalanative_gmtime_s(const time_t *clock,
                                             struct scalanative_tm *result) {
     struct tm tm;
-    gmtime_s(&tm, clock);
+    if (gmtime_s(&tm, clock) != 0)
+        return NULL;
     scalanative_tm_init(result, &tm);
     return result;
 }
@@ -108,21 +114,24 @@ struct scalanative_tm *scalanative_gmtime(const time_t *clock) {
 struct scalanative_tm *scalanative_localtime_s(const time_t *clock,
                                                struct scalanative_tm *result) {
     struct tm tm;
-    localtime_s(&tm, clock);
+    if (localtime_s(&tm, clock) != 0)
+        return NULL;
     scalanative_tm_init(result, &tm);
     return result;
 }
 
 struct scalanative_tm *scalanative_localtime(const time_t *clock) {
-    // Calling localtime() ensures that tzset() has been called.
-    scalanative_tm_init(&scalanative_shared_tm_buf, localtime(clock));
-    return &scalanative_shared_tm_buf;
+    // NULL for a time the CRT cannot convert, like localtime()
+    return scalanative_localtime_s(clock, &scalanative_shared_tm_buf);
 }
 
 time_t scalanative_mktime(struct scalanative_tm *result) {
     struct tm tm;
     tm_init(&tm, result);
-    return mktime(&tm);
+    time_t time = mktime(&tm);
+    if (time != (time_t)-1) // mktime normalizes the caller's fields
+        scalanative_tm_init(result, &tm);
+    return time;
 }
 
 size_t scalanative_strftime(char *buf, size_t maxsize, const char *format,

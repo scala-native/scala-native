@@ -6,6 +6,7 @@
 #include "MemoryPool.h"
 #include "shared/ScalaNativeGC.h"
 #include "shared/MemoryMap.h"
+#include "nativeMemory.h"
 
 MemoryPool *MemoryPool_open() {
     MemoryPool *pool = malloc(sizeof(MemoryPool));
@@ -20,6 +21,7 @@ void MemoryPool_alloc_chunk(MemoryPool *pool) {
     chunk->size = pool->chunkPageCount * MEMORYPOOL_PAGE_SIZE;
     chunk->offset = 0;
     chunk->start = memoryMapOrExitOnError(chunk->size);
+    scalanative_zone_stats_add(0, 0, (int64_t)chunk->size);
     chunk->next = pool->chunk;
     pool->chunk = chunk;
     if (pool->chunkPageCount < MEMORYPOOL_MAX_CHUNK_COUNT) {
@@ -50,6 +52,7 @@ MemoryPage *MemoryPool_claim(MemoryPool *pool) {
     result->offset = 0;
     // Notify the GC that the page is in use.
     scalanative_GC_add_roots(result->start, result->start + result->size);
+    scalanative_zone_stats_add(0, (int64_t)result->size, 0);
     return result;
 }
 
@@ -58,6 +61,7 @@ void MemoryPool_reclaim(MemoryPool *pool, MemoryPage *head) {
     MemoryPage *page = head, *tail = NULL;
     while (page != NULL) {
         scalanative_GC_remove_roots(page->start, page->start + page->size);
+        scalanative_zone_stats_add(0, -(int64_t)page->size, 0);
         tail = page;
         page = page->next;
     }
@@ -75,6 +79,7 @@ void MemoryPool_close(MemoryPool *pool) {
         preChunk = chunk;
         chunk = chunk->next;
         memoryUnmapOrExitOnError(preChunk->start, preChunk->size);
+        scalanative_zone_stats_add(0, 0, -(int64_t)preChunk->size);
         free(preChunk);
     }
     // Free pages.

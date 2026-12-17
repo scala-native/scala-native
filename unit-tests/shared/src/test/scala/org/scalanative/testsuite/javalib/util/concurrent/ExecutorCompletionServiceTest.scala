@@ -73,11 +73,12 @@ class ExecutorCompletionServiceTest extends JSR166Test {
    */
   @throws[Exception]
   @Test def testTake(): Unit = {
+    val expected = new String(TEST_STRING)
     val cs = new ExecutorCompletionService[String](cachedThreadPool)
-    cs.submit(new StringTask)
+    cs.submit(new StringTask(expected))
     val f = cs.take
     assertTrue(f.isDone)
-    assertEquals(TEST_STRING, f.get)
+    assertSame(expected, f.get)
   }
 
   /** Take returns the same future object returned by submit
@@ -87,17 +88,18 @@ class ExecutorCompletionServiceTest extends JSR166Test {
     val cs = new ExecutorCompletionService[String](cachedThreadPool)
     val f1 = cs.submit(new StringTask)
     val f2 = cs.take
-    assertEquals(f1, f2)
+    assertSame(f1, f2)
   }
 
   /** poll returns non-null when the returned task is completed
    */
   @throws[Exception]
   @Test def testPoll1(): Unit = {
+    val expected = new String(TEST_STRING)
     val cs =
       new ExecutorCompletionService[String](cachedThreadPool)
     assertNull(cs.poll)
-    cs.submit(new StringTask)
+    cs.submit(new StringTask(expected))
     val startTime = System.nanoTime
     var f: Future[String] = null
     while ({ f = cs.poll(); f == null }) {
@@ -105,17 +107,18 @@ class ExecutorCompletionServiceTest extends JSR166Test {
       Thread.`yield`()
     }
     assertTrue(f.isDone)
-    assertEquals(TEST_STRING, f.get)
+    assertSame(expected, f.get)
   }
 
   /** timed poll returns non-null when the returned task is completed
    */
   @throws[Exception]
   @Test def testPoll2(): Unit = {
+    val expected = new String(TEST_STRING)
     val cs =
       new ExecutorCompletionService[String](cachedThreadPool)
     assertNull(cs.poll)
-    cs.submit(new StringTask)
+    cs.submit(new StringTask(expected))
     val startTime = System.nanoTime
     var f: Future[String] = null
     while ({ f = cs.poll(timeoutMillis(), MILLISECONDS); f == null }) {
@@ -124,13 +127,14 @@ class ExecutorCompletionServiceTest extends JSR166Test {
       Thread.`yield`()
     }
     assertTrue(f.isDone)
-    assertEquals(TEST_STRING, f.get)
+    assertSame(expected, f.get)
   }
 
   /** poll returns null before the returned task is completed
    */
   @throws[Exception]
   @Test def testPollReturnsNullBeforeCompletion(): Unit = {
+    val expected = new String(TEST_STRING)
     val cs =
       new ExecutorCompletionService[String](cachedThreadPool)
     val proceed = new CountDownLatch(1)
@@ -138,7 +142,7 @@ class ExecutorCompletionServiceTest extends JSR166Test {
       @throws[Exception]
       override def call: String = {
         await(proceed)
-        TEST_STRING
+        expected
       }
     })
     assertNull(cs.poll)
@@ -148,13 +152,14 @@ class ExecutorCompletionServiceTest extends JSR166Test {
     assertNull(cs.poll(timeoutMillis(), MILLISECONDS))
     assertTrue(millisElapsedSince(startTime) >= timeoutMillis())
     proceed.countDown()
-    assertEquals(TEST_STRING, cs.take.get)
+    assertSame(expected, cs.take.get)
   }
 
   /** successful and failed tasks are both returned
    */
   @throws[Exception]
   @Test def testTaskAssortment(): Unit = {
+    val expected = new String(TEST_STRING)
     val cs =
       new ExecutorCompletionService[String](cachedThreadPool)
     val ex = new ArithmeticException
@@ -163,7 +168,7 @@ class ExecutorCompletionServiceTest extends JSR166Test {
       var i = rounds
       while (i > 0) {
         i -= 1
-        cs.submit(new StringTask)
+        cs.submit(new StringTask(expected))
         cs.submit(callableThrowing(ex))
         cs.submit(runnableThrowing(ex), null)
       }
@@ -174,11 +179,11 @@ class ExecutorCompletionServiceTest extends JSR166Test {
       var i = 3 * rounds
       while (i > 0) try {
         i -= 1
-        assertEquals(TEST_STRING, cs.take.get)
+        assertSame(expected, cs.take.get)
         normalCompletions += 1
       } catch {
         case expected: ExecutionException =>
-          assertEquals(ex, expected.getCause)
+          assertSame(ex, expected.getCause)
           exceptionalCompletions += 1
       }
       assertEquals(1 * rounds, normalCompletions)
@@ -217,7 +222,7 @@ class ExecutorCompletionServiceTest extends JSR166Test {
         f1.isInstanceOf[MyCallableFuture[_]]
       )
       val f2 = cs.take
-      assertEquals("submit and take must return same objects", f1, f2)
+      assertSame("submit and take must return same objects", f1, f2)
       assertTrue("completed task must have set done", _done.get)
     }
   }
@@ -255,7 +260,7 @@ class ExecutorCompletionServiceTest extends JSR166Test {
         f1.isInstanceOf[MyRunnableFuture[_]]
       )
       val f2 = cs.take
-      assertEquals("submit and take must return same objects", f1, f2)
+      assertSame("submit and take must return same objects", f1, f2)
       assertTrue("completed task must have set done", _done.get)
     }
   }
