@@ -46,11 +46,19 @@ private[windows] final class WindowsFileStore(
   override def getUnallocatedSpace(): Long =
     diskFreeSpace((r, out) => GetDiskFreeSpaceExW(r, null, null, out))
 
+  // Volume APIs need the trailing separator, which toWindowsPath drops.
+  private def rootPath()(implicit z: Zone): CWString =
+    toCWideStringUTF16LE(
+      if (root.length < MAX_PATH.toInt - 12) root
+      else if (root.startsWith("\\\\")) "\\\\?\\UNC\\" + root.substring(2)
+      else "\\\\?\\" + root
+    )
+
   private def diskFreeSpace(
       query: (CWString, Ptr[ULargeInteger]) => Boolean
   ): Long = Zone.acquire { implicit z =>
     val out = alloc[ULargeInteger]()
-    if (!query(toWindowsPath(root), out))
+    if (!query(rootPath(), out))
       throw WindowsException.onPath(root)
     (!out).toLong
   }
@@ -62,7 +70,7 @@ private[windows] final class WindowsFileStore(
       val fileSystemName = alloc[WChar](size)
       val flags = alloc[DWord]()
       if (!GetVolumeInformationW(
-            toWindowsPath(root),
+            rootPath(),
             label,
             size,
             null,
