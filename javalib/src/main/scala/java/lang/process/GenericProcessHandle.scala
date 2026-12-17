@@ -28,7 +28,9 @@ private[process] abstract class GenericProcessHandle(
 
   val builder: ProcessBuilder
 
-  private val processInfo: GenericProcessInfo = GenericProcessInfo(builder)
+  private val createdAtMillis = System.currentTimeMillis()
+  private lazy val processInfo: GenericProcessInfo =
+    GenericProcessInfo(builder, this, createdAtMillis)
   protected val completion = new CompletableFuture[java.lang.Integer]()
 
   /* Make sure we have exactly one entity calling waitpid on a process.
@@ -93,11 +95,17 @@ private[process] abstract class GenericProcessHandle(
     else
       completion.handle(fn)
 
-  override def parent(): Optional[ProcessHandle] = Optional.empty()
+  override def parent(): Optional[ProcessHandle] =
+    if (hasExited) Optional.empty()
+    else ProcessHandleImpl.parentOf(pid(), ProcessTable.Unknown)
 
-  // We don't track transitive children
-  override def children(): Stream[ProcessHandle] = Stream.empty()
-  override def descendants(): Stream[ProcessHandle] = Stream.empty()
+  override def children(): Stream[ProcessHandle] =
+    if (hasExited) Stream.empty()
+    else ProcessHandleImpl.children(pid(), ProcessTable.Unknown, false)
+
+  override def descendants(): Stream[ProcessHandle] =
+    if (hasExited) Stream.empty()
+    else ProcessHandleImpl.children(pid(), ProcessTable.Unknown, true)
 
   override final def destroy(): Boolean = destroy(force = false)
   override final def destroyForcibly(): Boolean = destroy(force = true)
@@ -147,19 +155,10 @@ private[process] abstract class GenericProcessHandle(
 
   override def info(): ProcessHandle.Info = processInfo
 
-  override def compareTo(other: ProcessHandle): Int = other match {
-    case other: GenericProcessHandle =>
-      val res = pid().compareTo(other.pid())
-      if (res != 0) res
-      else processInfo.createdAt.compareTo(other.processInfo.createdAt)
-    case _ => -1
-  }
-  override def equals(that: Any): Boolean = that match {
-    case other: ProcessHandle => this.compareTo(other) == 0
-    case _                    => false
-  }
-  override def hashCode(): Int =
-    ((31 * this.pid().##) * 31) + processInfo.createdAt.##
+  override def compareTo(other: ProcessHandle): Int =
+    ProcessHandleImpl.compare(this, other)
+  override def equals(that: Any): Boolean = ProcessHandleImpl.equal(this, that)
+  override def hashCode(): Int = java.lang.Long.hashCode(pid())
   override def toString: String =
     s"Process[pid=${pid()}, exitValue=${getCachedExitCode.getOrElse("\"not exited\"")}"
 

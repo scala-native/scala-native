@@ -1,5 +1,6 @@
 package java.lang
 
+import java.lang.process.ProcessHandleImpl
 import java.time.{Duration, Instant}
 import java.util.Optional
 import java.util.concurrent.CompletableFuture
@@ -48,12 +49,9 @@ object ProcessHandle {
 
   }
 
-  def allProcesses(): Stream[ProcessHandle] =
-    throw new UnsupportedOperationException("ProcessHandle.allProcesses()")
+  def allProcesses(): Stream[ProcessHandle] = ProcessHandleImpl.allProcesses()
 
-  def current(): ProcessHandle =
-    throw new UnsupportedOperationException("ProcessHandle.current()")
+  def current(): ProcessHandle = ProcessHandleImpl.current
 
-  def of(pid: scala.Long): Optional[ProcessHandle] =
-    throw new UnsupportedOperationException("ProcessHandle.of()")
+  def of(pid: scala.Long): Optional[ProcessHandle] = ProcessHandleImpl.of(pid)
 }
