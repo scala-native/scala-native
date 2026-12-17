@@ -298,7 +298,13 @@ private[codegen] abstract class AbstractCodeGen(
         case v: ir.Global.Variable =>
           moduleBuilder.variable(v.name, v.valueType, v.isConstant, v.attrs)
         case f: ir.Global.Function =>
-          moduleBuilder.function(f.name, f.valueType, f.attributeList, f.attrs)
+          moduleBuilder.function(
+            f.name,
+            f.valueType,
+            f.attributeList,
+            f.attrs,
+            f.callingConv
+          )
         case _ => unreachable
       }
   }
