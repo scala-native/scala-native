@@ -38,6 +38,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         .orElse(GarbageCollectorConfig.Settings.metricsEnabled.default)
         .get,
       s"$linktimeInfo.is32BitPlatform" -> conf.is32BitPlatform,
+      s"$linktimeInfo.isBigEndian" -> TargetTriple.isArchBigEndian(triple.arch),
       s"$linktimeInfo.enabledSanitizer" -> conf.sanitizer
         .map(_.name)
         .getOrElse(""),

@@ -15,6 +15,7 @@ import scala.annotation.{switch, tailrec}
 
 import scalanative.annotation.alwaysinline
 import scalanative.libc.string.memcmp
+import scalanative.meta.LinktimeInfo
 import scalanative.runtime.{
   Array => RuntimeArray, Intrinsics, RawPtr, fromRawPtr
 }
@@ -2094,16 +2095,20 @@ object _String {
       )
       i += 1
     }
-    while (i <= len - 4) {
-      val b0 = loadByte(elemRawPtr(src, i)) & 0xffL
-      val b1 = loadByte(elemRawPtr(src, i + 1)) & 0xffL
-      val b2 = loadByte(elemRawPtr(src, i + 2)) & 0xffL
-      val b3 = loadByte(elemRawPtr(src, i + 3)) & 0xffL
-      storeLong(
-        _String.charPtr(dstRaw, i),
-        b0 | (b1 << 16) | (b2 << 32) | (b3 << 48)
-      )
-      i += 4
+    // Lane order of the Long store assumes little-endian. Big-endian targets
+    // are unlikely; they skip this loop and widen every char in the tail loop.
+    if (LinktimeInfo.isLittleEndian) {
+      while (i <= len - 4) {
+        val b0 = loadByte(elemRawPtr(src, i)) & 0xffL
+        val b1 = loadByte(elemRawPtr(src, i + 1)) & 0xffL
+        val b2 = loadByte(elemRawPtr(src, i + 2)) & 0xffL
+        val b3 = loadByte(elemRawPtr(src, i + 3)) & 0xffL
+        storeLong(
+          _String.charPtr(dstRaw, i),
+          b0 | (b1 << 16) | (b2 << 32) | (b3 << 48)
+        )
+        i += 4
+      }
     }
     while (i < len) {
       storeChar(
@@ -2129,23 +2134,27 @@ object _String {
       storeByte(elemRawPtr(dst, i), ch.toByte)
       i += 1
     }
-    // 4 chars (8 bytes) at a time: pack their low bytes into one Int,
-    // stored whole only if `dst + i` is 4-byte aligned
-    val dstAligned = ((castRawPtrToLong(dst) + i) & 3L) == 0
-    while (i <= len - 4) {
-      val long = loadLong(_String.charPtr(src, i))
-      val packed = ((long & 0xffL) |
-        ((long >> 8) & 0xff00L) |
-        ((long >> 16) & 0xff0000L) |
-        ((long >> 24) & 0xff000000L)).toInt
-      if (dstAligned) storeInt(elemRawPtr(dst, i), packed)
-      else {
-        storeByte(elemRawPtr(dst, i), packed.toByte)
-        storeByte(elemRawPtr(dst, i + 1), (packed >> 8).toByte)
-        storeByte(elemRawPtr(dst, i + 2), (packed >> 16).toByte)
-        storeByte(elemRawPtr(dst, i + 3), (packed >> 24).toByte)
+    // Lane order of the packed Int assumes little-endian. Big-endian targets
+    // are unlikely; they skip this loop and narrow every char in the tail loop.
+    if (LinktimeInfo.isLittleEndian) {
+      // 4 chars (8 bytes) at a time: pack their low bytes into one Int,
+      // stored whole only if `dst + i` is 4-byte aligned
+      val dstAligned = ((castRawPtrToLong(dst) + i) & 3L) == 0
+      while (i <= len - 4) {
+        val long = loadLong(_String.charPtr(src, i))
+        val packed = ((long & 0xffL) |
+          ((long >> 8) & 0xff00L) |
+          ((long >> 16) & 0xff0000L) |
+          ((long >> 24) & 0xff000000L)).toInt
+        if (dstAligned) storeInt(elemRawPtr(dst, i), packed)
+        else {
+          storeByte(elemRawPtr(dst, i), packed.toByte)
+          storeByte(elemRawPtr(dst, i + 1), (packed >> 8).toByte)
+          storeByte(elemRawPtr(dst, i + 2), (packed >> 16).toByte)
+          storeByte(elemRawPtr(dst, i + 3), (packed >> 24).toByte)
+        }
+        i += 4
       }
-      i += 4
     }
     while (i < len) {
       val ch = loadChar(_String.charPtr(src, i))
