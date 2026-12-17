@@ -17,8 +17,8 @@
 #endif
 
 /* Names the Scala method containing ip using the table emitted by the
- * compiler. start is the exact start address of the enclosing function when
- * known (e.g. from unwind info), 0 otherwise. The name has the form
+ * compiler. start is a lower bound of the enclosing function's start from
+ * unwind info, or 0 when unknown. The name has the form
  * _SM<len><class>D<len><method>E, as understood by SymbolFormatter, or the
  * plain name of functions with C names.
  * Returns 0 on success, -1 if ip is not in a known Scala method. */

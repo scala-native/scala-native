@@ -143,8 +143,9 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
     }
     const SymbolTableEntry *entries = (const SymbolTableEntry *)(header + 1);
 
+    // Return addresses may point past the end of a call's function
     int64_t key =
-        (int64_t)(intptr_t)((start != 0 ? start : ip) - (uintptr_t)header);
+        (int64_t)(intptr_t)((start != 0 ? ip - 1 : ip) - (uintptr_t)header);
     if (key < INT32_MIN || key > INT32_MAX) {
         return -1;
     }
@@ -182,8 +183,10 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
     if (best == INT64_MIN) {
         return -1;
     }
+    // The unwinder's start is a lower bound: linkers merge identical adjacent
+    // ARM EHABI entries, so it may be a preceding function's start
     if (start != 0
-            ? best != key
+            ? best < (int64_t)(intptr_t)(start - (uintptr_t)header)
             : key - best >= SN_SYMTAB_MAX_LEAF_SIZE || next == INT64_MAX) {
         return -1;
     }
