@@ -187,6 +187,48 @@ class ArraysParallelTest {
     )
   }
 
+  /* Scala Native waits for all tasks of a failed call before throwing, so
+   * that the array is not modified afterwards. The JDK does not promise it.
+   */
+
+  @Test def parallelPrefixNoWritesAfterThrow(): Unit = {
+    assumeTrue("Scala Native guarantee", executingInScalaNative)
+    val arr = Array.tabulate(LargeSize)(i => i)
+    val op: IntBinaryOperator = (a: Int, b: Int) => {
+      if (b == LargeSize / 2) throw new IllegalStateException("boom")
+      if (b % 1024 == 0) Thread.sleep(1)
+      a + b
+    }
+    assertNoWritesAfterThrow(arr)(Arrays.parallelPrefix(arr, op))
+  }
+
+  @Test def parallelSetAllNoWritesAfterThrow(): Unit = {
+    assumeTrue("Scala Native guarantee", executingInScalaNative)
+    val arr = new Array[Int](LargeSize)
+    val gen: IntUnaryOperator = (i: Int) => {
+      if (i == 3) throw new IllegalStateException("boom")
+      if (i % 1024 == 0) Thread.sleep(1)
+      i + 1
+    }
+    assertNoWritesAfterThrow(arr)(Arrays.parallelSetAll(arr, gen))
+  }
+
+  @Test def parallelSortNoWritesAfterThrow(): Unit = {
+    assumeTrue("Scala Native guarantee", executingInScalaNative)
+    val rnd = new Random(17)
+    val arr = Array.fill[Integer](LargeSize)(Integer.valueOf(rnd.nextInt()))
+    val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+    val cmp: Comparator[Integer] = new Comparator[Integer] {
+      def compare(a: Integer, b: Integer): Int = {
+        val n = calls.incrementAndGet()
+        if (n == 100000) throw new IllegalStateException("boom")
+        if (n % 4096 == 0) Thread.sleep(1)
+        Integer.compare(a.intValue, b.intValue)
+      }
+    }
+    assertNoWritesAfterThrow(arr)(Arrays.parallelSort(arr, cmp))
+  }
+
   // parallelSetAll -----------------------------------------------------------
 
   @Test def parallelSetAllLarge(): Unit = {
@@ -529,6 +571,18 @@ object ArraysParallelTest {
         prev.key < cur.key || (prev.key == cur.key && prev.index < cur.index)
       )
     }
+  }
+
+  /** Checks that `arr` does not change any more once `call` has thrown. */
+  def assertNoWritesAfterThrow[A](arr: Array[A])(call: => Unit): Unit = {
+    assertThrows(classOf[IllegalStateException], call)
+    val snapshot = arr.clone()
+    Thread.sleep(50)
+    for (i <- arr.indices)
+      assertTrue(
+        s"index $i changed after the call threw",
+        snapshot(i) == arr(i)
+      )
   }
 
   def assertDoubleArrayEquals(

@@ -7,12 +7,8 @@ package java.util
 
 // format: off
 
-import java.util.concurrent.{
-  CountedCompleter,
-  ForkJoinPool,
-  ForkJoinTask,
-  RecursiveAction
-}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.{CountedCompleter, ForkJoinPool, RecursiveAction}
 import java.util.function._
 import java.{lang => jl}
 
@@ -41,9 +37,17 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelPrefixSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinPrefixPartition) MinPrefixPartition else p
-        new DoubleCumulateTask(
-          null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex
-        ).invoke()
+        val writers = new Writers
+        try {
+          new DoubleCumulateTask(
+            null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex,
+            writers
+          ).invoke()
+        } catch {
+          case t: Throwable =>
+            writers.stopAndAwait()
+            throw t
+        }
       } else {
         sequentialPrefix(a, fromIndex, toIndex, op)
       }
@@ -78,7 +82,7 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSetAllSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinSetAllPartition) MinSetAllPartition else p
-        new DoubleSetAllTask(null, a, generator, 0, n, threshold).invoke()
+        new DoubleSetAllTask(a, generator, 0, n, threshold).invoke()
       } else {
         sequentialSetAll(a, generator)
       }
@@ -106,9 +110,17 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelPrefixSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinPrefixPartition) MinPrefixPartition else p
-        new IntCumulateTask(
-          null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex
-        ).invoke()
+        val writers = new Writers
+        try {
+          new IntCumulateTask(
+            null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex,
+            writers
+          ).invoke()
+        } catch {
+          case t: Throwable =>
+            writers.stopAndAwait()
+            throw t
+        }
       } else {
         sequentialPrefix(a, fromIndex, toIndex, op)
       }
@@ -143,7 +155,7 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSetAllSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinSetAllPartition) MinSetAllPartition else p
-        new IntSetAllTask(null, a, generator, 0, n, threshold).invoke()
+        new IntSetAllTask(a, generator, 0, n, threshold).invoke()
       } else {
         sequentialSetAll(a, generator)
       }
@@ -171,9 +183,17 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelPrefixSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinPrefixPartition) MinPrefixPartition else p
-        new LongCumulateTask(
-          null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex
-        ).invoke()
+        val writers = new Writers
+        try {
+          new LongCumulateTask(
+            null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex,
+            writers
+          ).invoke()
+        } catch {
+          case t: Throwable =>
+            writers.stopAndAwait()
+            throw t
+        }
       } else {
         sequentialPrefix(a, fromIndex, toIndex, op)
       }
@@ -208,7 +228,7 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSetAllSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinSetAllPartition) MinSetAllPartition else p
-        new LongSetAllTask(null, a, generator, 0, n, threshold).invoke()
+        new LongSetAllTask(a, generator, 0, n, threshold).invoke()
       } else {
         sequentialSetAll(a, generator)
       }
@@ -236,9 +256,17 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelPrefixSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinPrefixPartition) MinPrefixPartition else p
-        new AnyRefCumulateTask(
-          null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex
-        ).invoke()
+        val writers = new Writers
+        try {
+          new AnyRefCumulateTask(
+            null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex,
+            writers
+          ).invoke()
+        } catch {
+          case t: Throwable =>
+            writers.stopAndAwait()
+            throw t
+        }
       } else {
         sequentialPrefix(a, fromIndex, toIndex, op)
       }
@@ -273,7 +301,7 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       if (useCommonPool(n, MinParallelSetAllSize)) {
         val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
         val threshold = if (p <= MinSetAllPartition) MinSetAllPartition else p
-        new AnyRefSetAllTask(null, a, generator, 0, n, threshold).invoke()
+        new AnyRefSetAllTask(a, generator, 0, n, threshold).invoke()
       } else {
         sequentialSetAll(a, generator)
       }
@@ -496,6 +524,49 @@ private[util] object ArraysParallelMethods {
   def useCommonPool(n: Int, minSize: Int): Boolean =
     n > minSize && ForkJoinPool.getCommonPoolParallelism() > 1
 
+  /** Runs `left` in this thread and `right` in parallel. If either fails, it
+   *  throws only once the other has completed too, so no task of the call can
+   *  still write to the array after the call has thrown.
+   */
+  def invokeBoth(left: RecursiveAction, right: RecursiveAction): Unit = {
+    right.fork()
+    try left.invoke()
+    catch {
+      case t: Throwable =>
+        if (!right.tryUnfork())
+          right.quietlyJoin()
+        throw t
+    }
+    right.join()
+  }
+
+  /** Tracks the scan segments that are writing to the array, so that a failed
+   *  scan throws only once none of its tasks can still write to it. A Scala
+   *  Native addition to the JSR-166 algorithm.
+   */
+  final class Writers {
+    private val stopped = new AtomicBoolean(false)
+    private val active = new AtomicInteger(0)
+
+    /** Whether the calling segment may write; if so, it must call `exit`. */
+    def enter(): Boolean = {
+      active.incrementAndGet()
+      if (stopped.get()) {
+        active.decrementAndGet()
+        false
+      } else true
+    }
+
+    def exit(): Unit = active.decrementAndGet()
+
+    /** Lets no new segment start, then waits for the running ones. */
+    def stopAndAwait(): Unit = {
+      stopped.set(true)
+      while (active.get() != 0)
+        Thread.`yield`()
+    }
+  }
+
   /* Parallel prefix ----------------------------------------------------------
    *
    * The `CumulateTask`s are ported from JSR-166 `ArrayPrefixHelpers.java`,
@@ -549,7 +620,8 @@ private[util] object ArraysParallelMethods {
       fence: Int,
       threshold: Int,
       val lo: Int,
-      val hi: Int
+      val hi: Int,
+      writers: Writers
   ) extends CountedCompleter[Void](parent) {
     var left: DoubleCumulateTask = _
     var right: DoubleCumulateTask = _
@@ -575,10 +647,10 @@ private[util] object ArraysParallelMethods {
           var f: DoubleCumulateTask = null
           if (lt == null) { // first pass
             val mid = (l + h) >>> 1
-            rt = new DoubleCumulateTask(t, fn, a, org, fnc, th, mid, h)
+            rt = new DoubleCumulateTask(t, fn, a, org, fnc, th, mid, h, writers)
             t.right = rt
             f = rt
-            lt = new DoubleCumulateTask(t, fn, a, org, fnc, th, l, mid)
+            lt = new DoubleCumulateTask(t, fn, a, org, fnc, th, l, mid, writers)
             t.left = lt
             t = lt
           } else { // possibly refork
@@ -637,7 +709,9 @@ private[util] object ArraysParallelMethods {
             }
           }
 
-          if (!alreadyDone) {
+          // Once the scan has failed, segments that have not started yet
+          // leave the array alone and the tree is never completed.
+          if (!alreadyDone && writers.enter()) try {
             var sum: scala.Double = 0.0
             if (state != SUMMED) {
               var i = 0
@@ -701,7 +775,7 @@ private[util] object ArraysParallelMethods {
                 }
               }
             }
-          }
+          } finally writers.exit()
         }
       }
     }
@@ -715,7 +789,8 @@ private[util] object ArraysParallelMethods {
       fence: Int,
       threshold: Int,
       val lo: Int,
-      val hi: Int
+      val hi: Int,
+      writers: Writers
   ) extends CountedCompleter[Void](parent) {
     var left: IntCumulateTask = _
     var right: IntCumulateTask = _
@@ -741,10 +816,10 @@ private[util] object ArraysParallelMethods {
           var f: IntCumulateTask = null
           if (lt == null) { // first pass
             val mid = (l + h) >>> 1
-            rt = new IntCumulateTask(t, fn, a, org, fnc, th, mid, h)
+            rt = new IntCumulateTask(t, fn, a, org, fnc, th, mid, h, writers)
             t.right = rt
             f = rt
-            lt = new IntCumulateTask(t, fn, a, org, fnc, th, l, mid)
+            lt = new IntCumulateTask(t, fn, a, org, fnc, th, l, mid, writers)
             t.left = lt
             t = lt
           } else { // possibly refork
@@ -803,7 +878,9 @@ private[util] object ArraysParallelMethods {
             }
           }
 
-          if (!alreadyDone) {
+          // Once the scan has failed, segments that have not started yet
+          // leave the array alone and the tree is never completed.
+          if (!alreadyDone && writers.enter()) try {
             var sum: scala.Int = 0
             if (state != SUMMED) {
               var i = 0
@@ -867,7 +944,7 @@ private[util] object ArraysParallelMethods {
                 }
               }
             }
-          }
+          } finally writers.exit()
         }
       }
     }
@@ -881,7 +958,8 @@ private[util] object ArraysParallelMethods {
       fence: Int,
       threshold: Int,
       val lo: Int,
-      val hi: Int
+      val hi: Int,
+      writers: Writers
   ) extends CountedCompleter[Void](parent) {
     var left: LongCumulateTask = _
     var right: LongCumulateTask = _
@@ -907,10 +985,10 @@ private[util] object ArraysParallelMethods {
           var f: LongCumulateTask = null
           if (lt == null) { // first pass
             val mid = (l + h) >>> 1
-            rt = new LongCumulateTask(t, fn, a, org, fnc, th, mid, h)
+            rt = new LongCumulateTask(t, fn, a, org, fnc, th, mid, h, writers)
             t.right = rt
             f = rt
-            lt = new LongCumulateTask(t, fn, a, org, fnc, th, l, mid)
+            lt = new LongCumulateTask(t, fn, a, org, fnc, th, l, mid, writers)
             t.left = lt
             t = lt
           } else { // possibly refork
@@ -969,7 +1047,9 @@ private[util] object ArraysParallelMethods {
             }
           }
 
-          if (!alreadyDone) {
+          // Once the scan has failed, segments that have not started yet
+          // leave the array alone and the tree is never completed.
+          if (!alreadyDone && writers.enter()) try {
             var sum: scala.Long = 0L
             if (state != SUMMED) {
               var i = 0
@@ -1033,7 +1113,7 @@ private[util] object ArraysParallelMethods {
                 }
               }
             }
-          }
+          } finally writers.exit()
         }
       }
     }
@@ -1047,7 +1127,8 @@ private[util] object ArraysParallelMethods {
       fence: Int,
       threshold: Int,
       val lo: Int,
-      val hi: Int
+      val hi: Int,
+      writers: Writers
   ) extends CountedCompleter[Void](parent) {
     var left: AnyRefCumulateTask = _
     var right: AnyRefCumulateTask = _
@@ -1073,10 +1154,10 @@ private[util] object ArraysParallelMethods {
           var f: AnyRefCumulateTask = null
           if (lt == null) { // first pass
             val mid = (l + h) >>> 1
-            rt = new AnyRefCumulateTask(t, fn, a, org, fnc, th, mid, h)
+            rt = new AnyRefCumulateTask(t, fn, a, org, fnc, th, mid, h, writers)
             t.right = rt
             f = rt
-            lt = new AnyRefCumulateTask(t, fn, a, org, fnc, th, l, mid)
+            lt = new AnyRefCumulateTask(t, fn, a, org, fnc, th, l, mid, writers)
             t.left = lt
             t = lt
           } else { // possibly refork
@@ -1135,7 +1216,9 @@ private[util] object ArraysParallelMethods {
             }
           }
 
-          if (!alreadyDone) {
+          // Once the scan has failed, segments that have not started yet
+          // leave the array alone and the tree is never completed.
+          if (!alreadyDone && writers.enter()) try {
             var sum: scala.AnyRef = null
             if (state != SUMMED) {
               var i = 0
@@ -1199,7 +1282,7 @@ private[util] object ArraysParallelMethods {
                 }
               }
             }
-          }
+          } finally writers.exit()
         }
       }
     }
@@ -1207,116 +1290,111 @@ private[util] object ArraysParallelMethods {
 
   /* Parallel setAll ----------------------------------------------------------
    *
-   * Splits the range in halves, forking the right half, until it is at most
-   * `threshold` long, then fills the remaining left part in place. Each task
-   * completes once all the tasks it forked have completed.
+   * Splits the range in halves, filling them in parallel, until it is at most
+   * `threshold` long.
    */
 
   final class DoubleSetAllTask(
-      parent: DoubleSetAllTask,
       array: Array[scala.Double],
       generator: IntToDoubleFunction,
       lo: Int,
       hi: Int,
       threshold: Int
-  ) extends CountedCompleter[Void](parent) {
-    def compute(): Unit = {
+  ) extends RecursiveAction {
+    protected def compute(): Unit = {
       val a = array
       val gen = generator
-      var h = hi
-      while (h - lo > threshold) {
-        val mid = (lo + h) >>> 1
-        addToPendingCount(1)
-        new DoubleSetAllTask(this, a, gen, mid, h, threshold).fork()
-        h = mid
+      if (hi - lo <= threshold) {
+        var i = lo
+        while (i < hi) {
+          a(i) = gen.applyAsDouble(i)
+          i += 1
+        }
+      } else {
+        val mid = (lo + hi) >>> 1
+        invokeBoth(
+          new DoubleSetAllTask(a, gen, lo, mid, threshold),
+          new DoubleSetAllTask(a, gen, mid, hi, threshold)
+        )
       }
-      var i = lo
-      while (i < h) {
-        a(i) = gen.applyAsDouble(i)
-        i += 1
-      }
-      propagateCompletion()
     }
   }
 
   final class IntSetAllTask(
-      parent: IntSetAllTask,
       array: Array[scala.Int],
       generator: IntUnaryOperator,
       lo: Int,
       hi: Int,
       threshold: Int
-  ) extends CountedCompleter[Void](parent) {
-    def compute(): Unit = {
+  ) extends RecursiveAction {
+    protected def compute(): Unit = {
       val a = array
       val gen = generator
-      var h = hi
-      while (h - lo > threshold) {
-        val mid = (lo + h) >>> 1
-        addToPendingCount(1)
-        new IntSetAllTask(this, a, gen, mid, h, threshold).fork()
-        h = mid
+      if (hi - lo <= threshold) {
+        var i = lo
+        while (i < hi) {
+          a(i) = gen.applyAsInt(i)
+          i += 1
+        }
+      } else {
+        val mid = (lo + hi) >>> 1
+        invokeBoth(
+          new IntSetAllTask(a, gen, lo, mid, threshold),
+          new IntSetAllTask(a, gen, mid, hi, threshold)
+        )
       }
-      var i = lo
-      while (i < h) {
-        a(i) = gen.applyAsInt(i)
-        i += 1
-      }
-      propagateCompletion()
     }
   }
 
   final class LongSetAllTask(
-      parent: LongSetAllTask,
       array: Array[scala.Long],
       generator: IntToLongFunction,
       lo: Int,
       hi: Int,
       threshold: Int
-  ) extends CountedCompleter[Void](parent) {
-    def compute(): Unit = {
+  ) extends RecursiveAction {
+    protected def compute(): Unit = {
       val a = array
       val gen = generator
-      var h = hi
-      while (h - lo > threshold) {
-        val mid = (lo + h) >>> 1
-        addToPendingCount(1)
-        new LongSetAllTask(this, a, gen, mid, h, threshold).fork()
-        h = mid
+      if (hi - lo <= threshold) {
+        var i = lo
+        while (i < hi) {
+          a(i) = gen.applyAsLong(i)
+          i += 1
+        }
+      } else {
+        val mid = (lo + hi) >>> 1
+        invokeBoth(
+          new LongSetAllTask(a, gen, lo, mid, threshold),
+          new LongSetAllTask(a, gen, mid, hi, threshold)
+        )
       }
-      var i = lo
-      while (i < h) {
-        a(i) = gen.applyAsLong(i)
-        i += 1
-      }
-      propagateCompletion()
     }
   }
 
   final class AnyRefSetAllTask(
-      parent: AnyRefSetAllTask,
       array: Array[scala.AnyRef],
       generator: IntFunction[AnyRef],
       lo: Int,
       hi: Int,
       threshold: Int
-  ) extends CountedCompleter[Void](parent) {
-    def compute(): Unit = {
+  ) extends RecursiveAction {
+    protected def compute(): Unit = {
       val a = array
       val gen = generator
-      var h = hi
-      while (h - lo > threshold) {
-        val mid = (lo + h) >>> 1
-        addToPendingCount(1)
-        new AnyRefSetAllTask(this, a, gen, mid, h, threshold).fork()
-        h = mid
+      if (hi - lo <= threshold) {
+        var i = lo
+        while (i < hi) {
+          a(i) = gen.apply(i)
+          i += 1
+        }
+      } else {
+        val mid = (lo + hi) >>> 1
+        invokeBoth(
+          new AnyRefSetAllTask(a, gen, lo, mid, threshold),
+          new AnyRefSetAllTask(a, gen, mid, hi, threshold)
+        )
       }
-      var i = lo
-      while (i < h) {
-        a(i) = gen.apply(i)
-        i += 1
-      }
-      propagateCompletion()
     }
   }
 
@@ -1326,8 +1404,8 @@ private[util] object ArraysParallelMethods {
    * range, which holds `a(offset until offset + buffer.length)`. Indices are
    * those of the array; the buffer is accessed at `index - offset`. A
    * `SortTask` sorts its range, leaving the result in the buffer when
-   * `toBuffer` is set and in the array otherwise. Ranges up to the granularity are sorted
-   * with the sequential sort. Longer ones are split in two halves that are
+   * `toBuffer` is set and in the array otherwise. Ranges up to the
+   * granularity are sorted with the sequential sort. Longer ones are split in two halves that are
    * sorted in parallel into the other storage, then merged from there into
    * the requested one, so no level copies its result back.
    *
@@ -1361,7 +1439,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new ByteSortTask(a, w, offset, lo, mid, !toBuffer, g),
           new ByteSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
@@ -1409,7 +1487,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new ByteMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g
@@ -1510,7 +1588,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new CharSortTask(a, w, offset, lo, mid, !toBuffer, g),
           new CharSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
@@ -1558,7 +1636,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new CharMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g
@@ -1659,7 +1737,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new DoubleSortTask(a, w, offset, lo, mid, !toBuffer, g),
           new DoubleSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
@@ -1707,7 +1785,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new DoubleMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g
@@ -1808,7 +1886,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new FloatSortTask(a, w, offset, lo, mid, !toBuffer, g),
           new FloatSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
@@ -1856,7 +1934,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new FloatMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g
@@ -1957,7 +2035,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new IntSortTask(a, w, offset, lo, mid, !toBuffer, g),
           new IntSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
@@ -2005,7 +2083,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new IntMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g
@@ -2106,7 +2184,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new LongSortTask(a, w, offset, lo, mid, !toBuffer, g),
           new LongSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
@@ -2154,7 +2232,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new LongMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g
@@ -2255,7 +2333,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new ShortSortTask(a, w, offset, lo, mid, !toBuffer, g),
           new ShortSortTask(a, w, offset, mid, hi, !toBuffer, g)
         )
@@ -2303,7 +2381,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new ShortMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g
@@ -2405,7 +2483,7 @@ private[util] object ArraysParallelMethods {
       } else {
         val mid = (lo + hi) >>> 1
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new AnyRefSortTask(a, w, offset, lo, mid, !toBuffer, g, cmp),
           new AnyRefSortTask(a, w, offset, mid, hi, !toBuffer, g, cmp)
         )
@@ -2454,7 +2532,7 @@ private[util] object ArraysParallelMethods {
         }
         val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
         val g = granularity
-        ForkJoinTask.invokeAll(
+        invokeBoth(
           new AnyRefMergeTask(
             src, srcOffset, dst, dstOffset,
             leftLo, leftMid, rightLo, rightMid, dstLo, g, cmp
