@@ -229,8 +229,7 @@ word_t **MutatorThread_getStackTop(MutatorThread *thread, bool allowEstimated) {
 bool MutatorThread_isAtSafepoint(MutatorThread *thread) {
     // A thread is at safepoint when stackTop is non-NULL
     // This means it has switched to Unmanaged state and saved its
-    // stack/registers. One being admitted is about to run managed code (see
-    // MutatorThread_admit): read after the caller's fence, like stackTop.
+    // stack/registers. An admitting thread is about to run managed code.
     if (atomic_load_explicit(&thread->admitting, memory_order_acquire))
         return false;
     return atomic_load_explicit(&thread->stackTop, memory_order_acquire) != 0;

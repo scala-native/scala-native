@@ -39,16 +39,8 @@ void MutatorThread_admit(MutatorThread *self) {
         GC_MutatorThreadState_Managed)
         return;
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
-    /* Fast path, without the lock while no collection is stopping threads:
-     * every return from a @blocking extern call comes here, and with many
-     * threads doing I/O they queue on the lock. Announce the admission, then
-     * check for a stop request. The collector stores Synchronizer_stopThreads,
-     * then reads `admitting` in MutatorThread_isAtSafepoint, and both sides
-     * have a seq_cst fence between their store and their load: either the
-     * collector sees `admitting` and waits for this thread's next safepoint,
-     * or this thread sees the request and takes the lock as before. stackTop,
-     * the published snapshot, is only cleared once the admission commits, so
-     * it is intact for a collector that counted this thread as stopped. */
+    // Skip the lock unless a collection is stopping threads. The fence pairs
+    // with the collector's: it sees `admitting` or we see the stop request.
     atomic_store_explicit(&self->admitting, true, memory_order_relaxed);
     atomic_thread_fence(memory_order_seq_cst);
     if (!atomic_load_explicit(&Synchronizer_stopThreads,

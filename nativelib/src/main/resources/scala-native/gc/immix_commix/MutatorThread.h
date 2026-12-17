@@ -28,8 +28,7 @@ typedef struct {
     _Atomic(GC_MutatorThreadState) state;
     atomic_intptr_t stackTop;
     atomic_bool isWaiting;
-    // Set while MutatorThread_admit (Immix) makes the thread Managed without
-    // taking the thread list lock: the collector must not count it as stopped
+    // Becoming Managed without the thread list lock (Immix)
     atomic_bool admitting;
     // Unmanaged external thread in host code, its stack is not scanned
     atomic_bool inHost;
