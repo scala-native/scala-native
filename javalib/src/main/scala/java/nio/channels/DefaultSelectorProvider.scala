@@ -31,6 +31,10 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
       )
   }
 
+  def openPipe(): Pipe =
+    if (isWindows) throw unsupportedOnWindows()
+    else PipeImpl.open(this)
+
   def openSelector(): AbstractSelector = new SelectorImpl(this)
 
   def openSocketChannel(): SocketChannel =
