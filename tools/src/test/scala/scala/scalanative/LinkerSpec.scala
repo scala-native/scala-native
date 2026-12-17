@@ -102,7 +102,6 @@ abstract class LinkerSpec {
       .withTargetTriple("x86_64-unknown-unknown")
       .withClang(Discover.clang())
       .withClangPP(Discover.clangpp())
-
   }
 
   protected implicit def String2MapStringString(

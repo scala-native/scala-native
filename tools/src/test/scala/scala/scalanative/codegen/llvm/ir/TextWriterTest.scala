@@ -5,39 +5,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 class TextWriterTest {
-
-  /** `str`, `ext`, `puts` and `main`, a call of `puts`. */
-  private def hello(): Module = {
-    val m = new ModuleBuilder("x86_64-unknown-linux-gnu")
-    import m.{attributes, constants, names, types}
-    val i32 = types.i32
-    val str = m.variable(
-      "str",
-      isConstant = true,
-      Value.const(constants.data(types.array(3, types.i8), "hi\u0000".getBytes("UTF-8"))),
-      GlobalAttrs(linkage = Linkage.Private, unnamedAddr = UnnamedAddr.Global)
-    )
-    val ext = m.variable("ext", types.ptr, isConstant = false)
-    val putsTy = types.function(i32, TypeIds(types.ptr), varargs = false)
-    val puts = m.function(
-      "puts",
-      putsTy,
-      attributeList = attributes.list(fn = attributes.set(Attribute.Enum(AttributeKind.NoUnwind)))
-    )
-    val main = m.function(
-      "main",
-      types.function(i32, TypeIds.empty, varargs = false),
-      attributeList = attributes.list(fn = attributes.set(Attribute.Str("frame-pointer", "non-leaf")))
-    )
-    val fb = m.define(main)
-    fb.startBlock(fb.newBlock(names.name("entry")))
-    val r = fb.newLocal(i32, names.name("_", 1, ""))
-    fb.call(putsTy, Value.global(puts), Values(Value.global(str)), r)
-    fb.ret(Value.local(r))
-    fb.finish()
-    Seq(str, ext, puts, main).foreach(m.place)
-    m.finish()
-  }
+  import TextWriterTest._
 
   @Test def writesNameHints(): Unit =
     assertEquals(
@@ -66,7 +34,6 @@ class TextWriterTest {
         .split("\n\n")(1)
     )
 
-  /** A loop over the arguments `n` and `p`, a phi and a switch. */
   @Test def writesWholeNamesLikeNamesInParts(): Unit = {
     val m = new ModuleBuilder
     import m.{names, types}
@@ -82,41 +49,6 @@ class TextWriterTest {
     m.place(f)
     val text = TextWriter.show(m.finish())
     assertTrue(text, text.contains("_1.0:\n  br label %_1.3000\n_1.3000:"))
-  }
-
-  private def loop(): Module = {
-    val m = new ModuleBuilder
-    import m.{constants, names, types}
-    val i32 = types.i32
-    val f = m.function("loop", types.function(i32, TypeIds(i32, types.ptr), varargs = false))
-    val fb = m.define(f, Names(names.name("n"), Name.None))
-    val entry = fb.newBlock()
-    val body = fb.newBlock(names.name("body"))
-    val exit = fb.newBlock()
-    val i = fb.newLocal(i32)
-    val next = fb.newLocal(i32, names.name("next"))
-    fb.startBlock(entry)
-    fb.br(body)
-    fb.startBlock(body)
-    fb.phi(
-      i32,
-      Values(Value.const(constants.int(i32, 0)), Value.local(next)),
-      new BlockIds(Array(entry.raw, body.raw)),
-      i
-    )
-    fb.bin(BinaryOp.Add, Value.local(i), Value.const(constants.int(i32, 1)), next)
-    fb.store(Value.local(next), fb.arg(1), align = Alignment(4))
-    fb.switch(
-      Value.local(next),
-      body,
-      Values(Value.const(constants.int(i32, 10)), Value.const(constants.int(i32, 20))),
-      new BlockIds(Array(exit.raw, exit.raw))
-    )
-    fb.startBlock(exit)
-    fb.ret(fb.arg(0))
-    fb.finish()
-    m.place(f)
-    m.finish()
   }
 
   @Test def numbersUnnamedValues(): Unit =
@@ -191,7 +123,159 @@ class TextWriterTest {
     )
   }
 
-  @Test def writesConstants(): Unit = {
+  @Test def writesConstants(): Unit =
+    assertEquals(
+      """|
+         |@"all" = constant { i1, i16, i128, double, float, [2 x i32], i8, [0 x ptr], <{ i32, i32 }> } { i1 true, i16 -1, i128 18446744073709551616, double 0x3ff0000000000000, float 0x3fe0000000000000, [2 x i32] zeroinitializer, i8 undef, [0 x ptr] [  ], <{ i32, i32 }> <{ i32 1, i32 2 }> }
+         |@"self" = external constant ptr
+         |@"rel" = constant i32 trunc (i64 sub (i64 ptrtoint (ptr @"all" to i64), i64 ptrtoint (ptr @"self" to i64)) to i32), align 4""".stripMargin,
+      TextWriter.show(constantsModule())
+    )
+
+  @Test def writesExceptionHandling(): Unit = {
+    val text = TextWriter.show(exceptionHandling())
+    assertTrue(text, text.contains("""define void @"f"() personality ptr @"pers" {"""))
+    assertTrue(text, text.contains("""invoke void @"throws"() to label %ok unwind label %pad"""))
+    assertTrue(text, text.contains("%rec = landingpad { ptr, i32 } cleanup catch ptr null"))
+    assertTrue(text, text.contains("resume { ptr, i32 } %rec"))
+  }
+
+  @Test def writesMetadataInTheOrderDefined(): Unit =
+    assertEquals(
+      """|
+         |!0 = !DIFile(filename: "a.scala", directory: "/src")
+         |!2 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !1, size: 64)
+         |!3 = !{!2}
+         |!1 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Node", file: !0, elements: !3)
+         |!4 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !1, size: 64)
+         |!named = !{!1}""".stripMargin,
+      TextWriter.show(metadataCycle())
+    )
+
+  @Test def reservedNodesAreGivenBackWhenKnown(): Unit = {
+    val m = new ModuleBuilder
+    import m.{metadata => md}
+    val file = md.unique(MetadataNode.DIFile("a.scala", "/src"))
+    val r = md.reserve()
+    assertEquals(file, md.uniqueAt(r, MetadataNode.DIFile("a.scala", "/src")))
+    // Its number is given back too
+    val other = md.unique(MetadataNode.DIFile("b.scala", "/src"))
+    assertEquals(1, md.slot(other))
+    // Only the last reserved node can be given back
+    val a = md.reserve()
+    md.reserve()
+    try {
+      md.release(a)
+      fail("released a node reserved before the last one")
+    } catch { case _: IllegalArgumentException => () }
+  }
+
+  @Test def functionMetadataRefersToModuleMetadata(): Unit =
+    assertEquals(
+      """|
+         |declare void @"llvm.dbg.declare"(metadata, metadata, metadata)
+         |
+         |define void @"f"(ptr %p) !dbg !1 {
+         |entry:
+         |  call void @"llvm.dbg.declare"(metadata ptr %p, metadata !2, metadata !3), !dbg !4
+         |  %x = load ptr, ptr %p, !nonnull !{}, !dereferenceable !{i64 16}, !dbg !4
+         |  ret void
+         |}
+         |!0 = !DIFile(filename: "a.scala", directory: "/src")
+         |!1 = distinct !DISubprogram(name: "f", linkageName: "f", scope: !0, file: !0, line: 3, spFlags: DISPFlagDefinition)
+         |!2 = !DILocalVariable(name: "p", arg: 1, scope: !1, file: !0, line: 3, flags: DIFlagArtificial)
+         |!3 = !DIExpression()
+         |!4 = !DILocation(line: 4, column: 7, scope: !1)""".stripMargin,
+      TextWriter.show(functionMetadata())
+    )
+
+  @Test def writesFlagsInBitOrder(): Unit = {
+    def show(flags: DIFlags) = {
+      val sb = new java.lang.StringBuilder
+      DIFlags.show(flags, sb)
+      sb.toString
+    }
+    assertEquals("DIFlagPublic | DIFlagStaticMember", show(DIFlags.StaticMember | DIFlags.Public))
+    assertEquals(
+      "DIFlagArtificial | DIFlagTypePassByReference | DIFlagNonTrivial",
+      show(DIFlags.NonTrivial | DIFlags.Artificial | DIFlags.TypePassByReference)
+    )
+    assertEquals("DIFlagPrivate", show(DIFlags.Private))
+  }
+}
+
+object TextWriterTest {
+
+  /** `str`, `ext`, `puts` and `main`, a call of `puts`. */
+  def hello(): Module = {
+    val m = new ModuleBuilder("x86_64-unknown-linux-gnu")
+    import m.{attributes, constants, names, types}
+    val i32 = types.i32
+    val str = m.variable(
+      "str",
+      isConstant = true,
+      Value.const(constants.data(types.array(3, types.i8), "hi\u0000".getBytes("UTF-8"))),
+      GlobalAttrs(linkage = Linkage.Private, unnamedAddr = UnnamedAddr.Global)
+    )
+    val ext = m.variable("ext", types.ptr, isConstant = false)
+    val putsTy = types.function(i32, TypeIds(types.ptr), varargs = false)
+    val puts = m.function(
+      "puts",
+      putsTy,
+      attributeList = attributes.list(fn = attributes.set(Attribute.Enum(AttributeKind.NoUnwind)))
+    )
+    val main = m.function(
+      "main",
+      types.function(i32, TypeIds.empty, varargs = false),
+      attributeList = attributes.list(fn = attributes.set(Attribute.Str("frame-pointer", "non-leaf")))
+    )
+    val fb = m.define(main)
+    fb.startBlock(fb.newBlock(names.name("entry")))
+    val r = fb.newLocal(i32, names.name("_", 1, ""))
+    fb.call(putsTy, Value.global(puts), Values(Value.global(str)), r)
+    fb.ret(Value.local(r))
+    fb.finish()
+    Seq(str, ext, puts, main).foreach(m.place)
+    m.finish()
+  }
+
+  /** A loop over the arguments `n` and `p`, a phi and a switch. */
+  def loop(): Module = {
+    val m = new ModuleBuilder
+    import m.{constants, names, types}
+    val i32 = types.i32
+    val f = m.function("loop", types.function(i32, TypeIds(i32, types.ptr), varargs = false))
+    val fb = m.define(f, Names(names.name("n"), Name.None))
+    val entry = fb.newBlock()
+    val body = fb.newBlock(names.name("body"))
+    val exit = fb.newBlock()
+    val i = fb.newLocal(i32)
+    val next = fb.newLocal(i32, names.name("next"))
+    fb.startBlock(entry)
+    fb.br(body)
+    fb.startBlock(body)
+    fb.phi(
+      i32,
+      Values(Value.const(constants.int(i32, 0)), Value.local(next)),
+      new BlockIds(Array(entry.raw, body.raw)),
+      i
+    )
+    fb.bin(BinaryOp.Add, Value.local(i), Value.const(constants.int(i32, 1)), next)
+    fb.store(Value.local(next), fb.arg(1), align = Alignment(4))
+    fb.switch(
+      Value.local(next),
+      body,
+      Values(Value.const(constants.int(i32, 10)), Value.const(constants.int(i32, 20))),
+      new BlockIds(Array(exit.raw, exit.raw))
+    )
+    fb.startBlock(exit)
+    fb.ret(fb.arg(0))
+    fb.finish()
+    m.place(f)
+    m.finish()
+  }
+
+  def constantsModule(): Module = {
     val m = new ModuleBuilder
     import m.{constants, types}
     def c(id: ConstId) = Value.const(id)
@@ -225,16 +309,10 @@ class TextWriterTest {
     val rel =
       m.variable("rel", isConstant = true, c(diff), GlobalAttrs(align = Alignment(4)))
     Seq(all, self, rel).foreach(m.place)
-    assertEquals(
-      """|
-         |@"all" = constant { i1, i16, i128, double, float, [2 x i32], i8, [0 x ptr], <{ i32, i32 }> } { i1 true, i16 -1, i128 18446744073709551616, double 0x3ff0000000000000, float 0x3fe0000000000000, [2 x i32] zeroinitializer, i8 undef, [0 x ptr] [  ], <{ i32, i32 }> <{ i32 1, i32 2 }> }
-         |@"self" = external constant ptr
-         |@"rel" = constant i32 trunc (i64 sub (i64 ptrtoint (ptr @"all" to i64), i64 ptrtoint (ptr @"self" to i64)) to i32), align 4""".stripMargin,
-      TextWriter.show(m.finish())
-    )
+    m.finish()
   }
 
-  @Test def writesExceptionHandling(): Unit = {
+  def exceptionHandling(): Module = {
     val m = new ModuleBuilder
     import m.{constants, names, types}
     val ptr = types.ptr
@@ -260,14 +338,10 @@ class TextWriterTest {
     fb.resume(Value.local(rec))
     fb.finish()
     Seq(personality, throws, f).foreach(m.place)
-    val text = TextWriter.show(m.finish())
-    assertTrue(text, text.contains("""define void @"f"() personality ptr @"pers" {"""))
-    assertTrue(text, text.contains("""invoke void @"throws"() to label %ok unwind label %pad"""))
-    assertTrue(text, text.contains("%rec = landingpad { ptr, i32 } cleanup catch ptr null"))
-    assertTrue(text, text.contains("resume { ptr, i32 } %rec"))
+    m.finish()
   }
 
-  @Test def writesMetadataInTheOrderDefined(): Unit = {
+  def metadataCycle(): Module = {
     val m = new ModuleBuilder
     import m.{metadata => md}
     val file = md.unique(MetadataNode.DIFile("a.scala", "/src"))
@@ -309,37 +383,10 @@ class TextWriterTest {
     assertNotEquals(p1, p2)
     assertEquals(p2, md.unique(pointer))
     m.namedMetadata("named", node)
-    assertEquals(
-      """|
-         |!0 = !DIFile(filename: "a.scala", directory: "/src")
-         |!2 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !1, size: 64)
-         |!3 = !{!2}
-         |!1 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Node", file: !0, elements: !3)
-         |!4 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !1, size: 64)
-         |!named = !{!1}""".stripMargin,
-      TextWriter.show(m.finish())
-    )
+    m.finish()
   }
 
-  @Test def reservedNodesAreGivenBackWhenKnown(): Unit = {
-    val m = new ModuleBuilder
-    import m.{metadata => md}
-    val file = md.unique(MetadataNode.DIFile("a.scala", "/src"))
-    val r = md.reserve()
-    assertEquals(file, md.uniqueAt(r, MetadataNode.DIFile("a.scala", "/src")))
-    // Its number is given back too
-    val other = md.unique(MetadataNode.DIFile("b.scala", "/src"))
-    assertEquals(1, md.slot(other))
-    // Only the last reserved node can be given back
-    val a = md.reserve()
-    md.reserve()
-    try {
-      md.release(a)
-      fail("released a node reserved before the last one")
-    } catch { case _: IllegalArgumentException => () }
-  }
-
-  @Test def functionMetadataRefersToModuleMetadata(): Unit = {
+  def functionMetadata(): Module = {
     val m = new ModuleBuilder
     import m.{names, types}
     val f = m.function("f", types.function(types.void, TypeIds(types.ptr), varargs = false))
@@ -395,36 +442,6 @@ class TextWriterTest {
     fb.finish(sp)
     m.place(declare)
     m.place(f)
-    assertEquals(
-      """|
-         |declare void @"llvm.dbg.declare"(metadata, metadata, metadata)
-         |
-         |define void @"f"(ptr %p) !dbg !1 {
-         |entry:
-         |  call void @"llvm.dbg.declare"(metadata ptr %p, metadata !2, metadata !3), !dbg !4
-         |  %x = load ptr, ptr %p, !nonnull !{}, !dereferenceable !{i64 16}, !dbg !4
-         |  ret void
-         |}
-         |!0 = !DIFile(filename: "a.scala", directory: "/src")
-         |!1 = distinct !DISubprogram(name: "f", linkageName: "f", scope: !0, file: !0, line: 3, spFlags: DISPFlagDefinition)
-         |!2 = !DILocalVariable(name: "p", arg: 1, scope: !1, file: !0, line: 3, flags: DIFlagArtificial)
-         |!3 = !DIExpression()
-         |!4 = !DILocation(line: 4, column: 7, scope: !1)""".stripMargin,
-      TextWriter.show(m.finish())
-    )
-  }
-
-  @Test def writesFlagsInBitOrder(): Unit = {
-    def show(flags: DIFlags) = {
-      val sb = new java.lang.StringBuilder
-      DIFlags.show(flags, sb)
-      sb.toString
-    }
-    assertEquals("DIFlagPublic | DIFlagStaticMember", show(DIFlags.StaticMember | DIFlags.Public))
-    assertEquals(
-      "DIFlagArtificial | DIFlagTypePassByReference | DIFlagNonTrivial",
-      show(DIFlags.NonTrivial | DIFlags.Artificial | DIFlags.TypePassByReference)
-    )
-    assertEquals("DIFlagPrivate", show(DIFlags.Private))
+    m.finish()
   }
 }

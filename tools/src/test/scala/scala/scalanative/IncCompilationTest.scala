@@ -410,5 +410,7 @@ class IncCompilationTest extends codegen.CodeGenSpec {
     .withMode(Discover.mode())
     .withOptimize(Discover.optimize())
     .withBaseName("out")
+    // Tests read the generated IR as text
+    .withEmitTextualIR(true)
 
 }
