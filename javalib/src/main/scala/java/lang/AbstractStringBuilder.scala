@@ -252,7 +252,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       throw new StringIndexOutOfBoundsException(location)
     }
     val length = count - location - 1
-    if (length > 0) {
+    if (length > 0 || shared) {
       if (!shared) {
         System.arraycopy(value, location + 1, value, location, length)
       } else {
