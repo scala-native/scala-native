@@ -1433,16 +1433,6 @@ object StreamImpl {
           case _: ArithmeticException => (jl.Long.MAX_VALUE, true)
         }
 
-    /*
-    Val downstreamSize =
-      if (isSIZED) (aExactSize + bExactSize)
-      else jl.Long.MAX_VALUE
-
-    val downstreamSize =
-      if (isSIZED) (aExactSize + bExactSize)
-      else jl.Long.MAX_VALUE
-     */
-
     val aCharacteristics = aSpliter.characteristics()
     val bCharacteristics = bSpliter.characteristics()
 
@@ -1464,6 +1454,8 @@ object StreamImpl {
       var bSpliterIsExhausted = false
 
       def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        Objects.requireNonNull(action)
+
         var advanced = false
 
         if (!aSpliterIsExhausted) {
