@@ -36,20 +36,28 @@ size_t scalanative_string_latin1_mismatch_utf16(const uint8_t *l,
     return len;
 }
 
-// Whether every byte is < 0x80; stops at the first block that is not
-bool scalanative_string_is_ascii(const uint8_t *src, size_t len) {
+// Length of the run of bytes < 0x80 at the start of `src`; checks 64-byte
+// blocks and scans only the first block that is not all ASCII
+size_t scalanative_string_ascii_prefix(const uint8_t *src, size_t len) {
     size_t i = 0;
     for (; i + 64 <= len; i += 64) {
         uint8_t acc = 0;
         for (size_t j = 0; j < 64; j++)
             acc |= src[i + j];
         if (acc & 0x80)
-            return false;
+            break;
     }
-    uint8_t acc = 0;
-    for (; i < len; i++)
-        acc |= src[i];
-    return (acc & 0x80) == 0;
+    while (i < len && src[i] < 0x80)
+        i++;
+    return i;
+}
+
+// Number of bytes >= 0x80
+size_t scalanative_string_count_high(const uint8_t *src, size_t len) {
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++)
+        n += src[i] >> 7;
+    return n;
 }
 
 // Whether every char is <= 0xFF; stops at the first block that is not

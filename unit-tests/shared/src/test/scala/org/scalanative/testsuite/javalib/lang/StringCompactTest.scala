@@ -250,4 +250,57 @@ class StringCompactTest {
       assertEquals(s.indexOf('\u00ff'), s.indexOf("\u00ff"))
     }
   }
+
+  @Test def utf8Latin1RoundTrip(): Unit = {
+    for (len <- List(0, 1, 7, 15, 16, 31, 32, 33, 70);
+        at <- List(0, len / 2, len - 1) if len > 0) {
+      val chars = Array.tabulate[Char](len)(i => ('a' + i % 26).toChar)
+      chars(at) = '\u00e9'
+      val s = new String(chars)
+      val utf8 = s.getBytes(StandardCharsets.UTF_8)
+      assertEquals(s"len=$len at=$at", len + 1, utf8.length)
+      assertEquals(
+        s"len=$len at=$at",
+        s,
+        new String(utf8, StandardCharsets.UTF_8)
+      )
+    }
+  }
+
+  @Test def malformedUtf8FallsBackToDecoder(): Unit = {
+    // A lone lead byte, a lead byte outside 0xC2-0xC3 and a 3-byte char
+    val cases = List(
+      Array[Byte]('a', 0xc3.toByte),
+      Array[Byte]('a', 0xc3.toByte, 'b'),
+      Array[Byte]('a', 0xc4.toByte, 0x85.toByte),
+      Array[Byte]('a', 0xe2.toByte, 0x82.toByte, 0xac.toByte)
+    )
+    val expected = List("a\ufffd", "a\ufffdb", "a\u0105", "a\u20ac")
+    for ((bytes, exp) <- cases.zip(expected))
+      assertEquals(exp, new String(bytes, StandardCharsets.UTF_8))
+  }
+
+  @Test def shortEqualsAtAnyAlignment(): Unit = {
+    val base = "0123456789abcdefghijklmnopqrstuvwxyz0123456789"
+    for (from <- 0 until 9; len <- List(1, 7, 8, 9, 16, 17, 32, 33)) {
+      val a = base.substring(from, from + len)
+      val b = new String(a.toCharArray)
+      assertEquals(s"from=$from len=$len", a, b)
+      val c = b.substring(0, len - 1) + "#"
+      assertNotEquals(s"from=$from len=$len", a, c)
+    }
+  }
+
+  @Test def indexOfNearAndFar(): Unit = {
+    val s = "x" * 100 + "y" + "x" * 5 + "y"
+    for (from <- List(0, 50, 95, 100, 101, 106, 107))
+      assertEquals(
+        s"from=$from",
+        s.toList.indexWhere(_ == 'y', from),
+        s.indexOf('y', from)
+      )
+    assertEquals(100, s.indexOf("yx"))
+    assertEquals(106, s.indexOf("xy", 101) + 1)
+    assertEquals(-1, s.indexOf("yy"))
+  }
 }
