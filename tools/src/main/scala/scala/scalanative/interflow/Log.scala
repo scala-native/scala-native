@@ -5,7 +5,6 @@ private[interflow] trait Log { self: Interflow =>
   private def show: Boolean =
     false
 
-  // The message is built only when it is shown
   def in[T](msg: => String)(f: => T): T =
     if (!show) f
     else {

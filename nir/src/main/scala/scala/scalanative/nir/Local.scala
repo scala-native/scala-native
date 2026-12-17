@@ -31,6 +31,8 @@ private[scalanative] final class LocalMap[V](
   def update(local: Local, value: V): Unit = underlying.update(local.id, value)
   def getOrElseUpdate(local: Local, value: => V): V =
     underlying.getOrElseUpdate(local.id, value)
+  def size: Int = underlying.size
+  def foreachValue[U](f: V => U): Unit = underlying.foreachValue(f)
 }
 
 private[scalanative] object LocalMap {

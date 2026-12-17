@@ -132,6 +132,7 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
   override def clone(): LocalsMap = {
     val size = sizeOfClone
     val copy = new LocalsMap(size)
+    // A clone that never grows needs no layout
     if (size == InitialSize) {
       var idx = 0
       while (idx < values.length) {
@@ -143,8 +144,8 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     copy
   }
 
-  /** What `clone` gives, in the tables of this map when the entries of the copy
-   *  are where they are here, as they mostly are. This map must not be used
+  /** What `clone` gives, reusing the tables of this map when the clone would
+   *  have the same layout, as it mostly does. This map must not be used
    *  afterwards.
    */
   def cloneInPlace(): LocalsMap = {
@@ -176,8 +177,8 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
   /** The table of a clone of the given size: for every slot, one more than the
    *  slot of this table its entry comes from, zero if it has none. The smaller
    *  tables the clone would grow through (full at half, then four times the
-   *  size) are simulated in the same way. The result is a buffer of the thread,
-   *  to be zeroed after use.
+   *  size) are simulated in the same way. The result is a thread-local buffer
+   *  that the caller must zero.
    */
   private def layoutOfClone(size: Int): Array[Int] = {
     val n = count
@@ -236,7 +237,9 @@ private[interflow] final class LocalsMap private (initialSize: Int) {
     table
   }
 
-  /** Gives an empty map the entries of this one, placed by the layout. */
+  /** Gives an empty map the entries of this one, placed by the layout, and
+   *  zeroes the layout.
+   */
   private def fill(copy: LocalsMap, layout: Array[Int]): Unit = {
     var idx = 0
     while (idx < copy.values.length) {
@@ -299,6 +302,7 @@ private[interflow] object LocalsMap {
   /** Buffers of a thread for `clone`. The tables are zeroed after use. */
   private final class Scratch {
     private var orderBuffer = new Array[Int](64)
+    // Tables of even levels (8, 128, ...) and of odd ones (32, 512, ...)
     private val tables = Array(new Array[Int](128), new Array[Int](32))
 
     def order(size: Int): Array[Int] = {

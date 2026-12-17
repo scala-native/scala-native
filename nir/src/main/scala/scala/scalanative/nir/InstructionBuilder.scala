@@ -6,7 +6,7 @@ import scala.collection.mutable
 /** A class to build sequences of NIR instructions. */
 class InstructionBuilder(implicit fresh: Fresh) {
 
-  // Many builders stay empty: nothing is allocated before the first one
+  // Many builders stay empty
   private var insts = InstructionBuilder.NoInsts
   private var count = 0
 
@@ -22,10 +22,8 @@ class InstructionBuilder(implicit fresh: Fresh) {
     count += 1
   }
   def ++=(added: Seq[Inst]): Unit = {
-    added match {
-      case added: scala.collection.IndexedSeq[_] => ensureRoom(added.length)
-      case _                                     => ()
-    }
+    if (added.isInstanceOf[scala.collection.IndexedSeq[_]])
+      ensureRoom(added.length)
     added.foreach(this += _)
   }
   def ++=(other: InstructionBuilder): Unit = {

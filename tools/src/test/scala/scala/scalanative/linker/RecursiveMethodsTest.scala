@@ -1,6 +1,8 @@
 package scala.scalanative
 package linker
 
+import scala.collection.mutable
+
 import org.junit.Assert._
 import org.junit.Test
 
@@ -20,7 +22,22 @@ class RecursiveMethodsTest extends LinkerSpec {
       |}
       |""".stripMargin
 
-  // The methods found in one pass are the ones a search from each finds
+  // A search from each method, to check the methods found in one pass
+  private def reachesItself(
+      refs: Map[nir.Global.Member, Set[nir.Global.Member]],
+      method: nir.Global.Member
+  ): Boolean = {
+    val todo = mutable.Queue.empty[nir.Global.Member]
+    refs.get(method).foreach(todo ++= _)
+    val visited = mutable.HashSet.empty[nir.Global.Member]
+    while (todo.nonEmpty) {
+      val next = todo.dequeue()
+      if (next == method) return true
+      if (visited.add(next)) refs.get(next).foreach(todo ++= _)
+    }
+    false
+  }
+
   @Test def recursiveMethodsReachThemselves(): Unit =
     link("Test", Map("Test.scala" -> source)) { (_, result) =>
       val refs = result.references
@@ -36,7 +53,7 @@ class RecursiveMethodsTest extends LinkerSpec {
       methods.foreach { method =>
         assertEquals(
           method.show,
-          refs.isReachable(method, method),
+          reachesItself(refs.methodDirectSymbolRefs, method),
           refs.isSelfRecursive(method)
         )
       }

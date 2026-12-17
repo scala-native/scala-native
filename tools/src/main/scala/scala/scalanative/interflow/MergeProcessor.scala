@@ -26,7 +26,7 @@ private[interflow] final class MergeProcessor(
 
   // Label -> instruction offset
   val offsets: nir.LocalMap[Int] = {
-    // Most methods have few blocks, some have thousands
+    // Sized up front: some methods have thousands of blocks
     val labels = insts.count(_.isInstanceOf[nir.Inst.Label])
     val m = nir.LocalMap.withInitialSize[Int](2 * labels)
     var i = 0
@@ -40,16 +40,12 @@ private[interflow] final class MergeProcessor(
     m
   }
   val blocks =
-    nir.LocalMap.withInitialSize[MergeBlock](2 * offsets.underlying.size)
+    nir.LocalMap.withInitialSize[MergeBlock](2 * offsets.size)
 
-  /* How many instructions refer to each label, by the offset of the label and
-   * counted up to two. A label with one reference has one predecessor, which
-   * is known before the block is reached.
-   */
+  // References to each label by its offset, up to two; filled below
   private val labelRefs = new Array[Byte](insts.length)
-  /* The first label an instruction that does not precede it refers to. The
-   * blocks are evaluated in the order of their labels, so a block before it
-   * is evaluated only once.
+  /* Offset of the first label reached by a backward jump. Blocks are evaluated
+   * in label order, so the blocks before it are evaluated exactly once.
    */
   private val firstLoopOffset: Int = {
     var firstLoop = insts.length
@@ -83,29 +79,27 @@ private[interflow] final class MergeProcessor(
   private def hasOneRef(label: nir.Local): Boolean =
     labelRefs(offsets(label)) == 1
 
-  // Offsets of the labels of the blocks to merge, the first one comes next
+  // Label offsets of the blocks to merge, lowest first
   private val todo = new java.util.BitSet(insts.length)
-  private def labelAt(offset: Int): nir.Local =
-    insts(offset).asInstanceOf[nir.Inst.Label].id
+  private def labelAt(offset: Int): nir.Inst.Label =
+    insts(offset).asInstanceOf[nir.Inst.Label]
   private def enqueue(label: nir.Local): Unit = todo.set(offsets(label))
   private def retainTodo(keep: nir.Local => Boolean): Unit = {
     var offset = todo.nextSetBit(0)
     while (offset >= 0) {
-      if (!keep(labelAt(offset))) todo.clear(offset)
+      if (!keep(labelAt(offset).id)) todo.clear(offset)
       offset = todo.nextSetBit(offset + 1)
     }
   }
 
-  /* Number of instructions emitted so far, as it was when the last block was
-   * added: it is not updated while the known blocks are evaluated again.
-   */
+  // Instructions emitted so far, recounted only when a block is added
   private var sizedBlocks = 0
   private var lastSize = 0
   def currentSize(): Int = {
-    if (blocks.underlying.size != sizedBlocks) {
-      sizedBlocks = blocks.underlying.size
+    if (blocks.size != sizedBlocks) {
+      sizedBlocks = blocks.size
       lastSize = 0
-      blocks.underlying.foreachValue { block =>
+      blocks.foreachValue { block =>
         if (block.end != null) lastSize += block.end.emit.size
       }
     }
@@ -116,8 +110,7 @@ private[interflow] final class MergeProcessor(
     val known = blocks.getOrNull(id)
     if (known != null) known
     else {
-      val block =
-        newMergeBlock(insts(offsets(id)).asInstanceOf[nir.Inst.Label])
+      val block = newMergeBlock(labelAt(offsets(id)))
       blocks(id) = block
       block
     }
@@ -556,7 +549,7 @@ private[interflow] final class MergeProcessor(
               entries: State => HashMap[K, V]
           ): HashMap[K, V] = {
             val head = entries(headState)
-            // Many states share a map: each is asked once, the head never
+            // Distinct maps other than the head's; many states share one
             val others = new Array[HashMap[K, V]](lastFirst.length)
             var count = 0
             lastFirst.foreach { state =>
@@ -722,19 +715,7 @@ private[interflow] final class MergeProcessor(
       nextMergeBlock.incoming(block.label.id) = (next.args, block.end)
       enqueue(next.id)
     }
-    /* A successor that only this block jumps to merges the end state of
-     * the block once, and is not merged again before the block is evaluated
-     * again: when all the successors are such, the last one to merge the
-     * state may take it instead of copying it.
-     */
-    block.cf match {
-      case nir.Inst.Jump(next: nir.Next.Label) if hasOneRef(next.id) =>
-        block.end.takers = 1
-      case nir.Inst.If(_, thenNext: nir.Next.Label, elseNext: nir.Next.Label)
-          if hasOneRef(thenNext.id) && hasOneRef(elseNext.id) =>
-        block.end.takers = 2
-      case _ => ()
-    }
+    block.end.takers = takersOf(block.cf)
     block.cf match {
       case _: nir.Inst.Ret =>
         ()
@@ -757,6 +738,17 @@ private[interflow] final class MergeProcessor(
       case _ =>
         unreachable
     }
+  }
+
+  /* When this block is the only predecessor of every successor, each merges
+   * the end state exactly once, so the last one may take it over.
+   */
+  private def takersOf(cf: nir.Inst.Cf): Int = cf match {
+    case nir.Inst.Jump(next: nir.Next.Label) if hasOneRef(next.id) => 1
+    case nir.Inst.If(_, thenNext: nir.Next.Label, elseNext: nir.Next.Label)
+        if hasOneRef(thenNext.id) && hasOneRef(elseNext.id) =>
+      2
+    case _ => 0
   }
 
   private def dropTrampolines(block: MergeBlock): Unit = {
@@ -846,7 +838,7 @@ private[interflow] final class MergeProcessor(
 
   def advance(): Unit = {
     val head = todo.nextSetBit(0)
-    val block = findMergeBlock(labelAt(head))
+    val block = findMergeBlock(labelAt(head).id)
     todo.clear(head)
     val (newPhis, newState) = merge(block)
     block.phis = newPhis
@@ -858,15 +850,18 @@ private[interflow] final class MergeProcessor(
 
   def toSeq(retTy: nir.Type): Seq[MergeBlock] = {
     // In the order of their labels
-    val sortedBlocks: Seq[MergeBlock] = insts.iterator
-      .collect {
+    val sortedBlocks: Seq[MergeBlock] = {
+      val result = Vector.newBuilder[MergeBlock]
+      insts.foreach {
         case label: nir.Inst.Label =>
           val block = blocks.getOrNull(label.id)
           // A label defined twice has the block of its last definition
-          if (block != null && (block.label eq label)) block else null
+          if (block != null && (block.label eq label) && block.cf != null)
+            result += block
+        case _ => ()
       }
-      .filter(block => block != null && block.cf != null)
-      .toVector
+      result.result()
+    }
 
     val retMergeBlocks = sortedBlocks.collect {
       case block if block.cf.isInstanceOf[nir.Inst.Ret] =>

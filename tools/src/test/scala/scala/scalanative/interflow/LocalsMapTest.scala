@@ -76,7 +76,6 @@ class LocalsMapTest {
         assertSame(value, copy.getOrNull(local))
       }
 
-      // Taking the tables of the map over gives what a copy has
       val size = map.size
       val taken = map.cloneInPlace()
       assertEquals(s"$count locals, in place", entries(added), entries(taken))

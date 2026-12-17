@@ -257,18 +257,35 @@ object ReachabilityAnalysis {
       val resolvedVals: mutable.Map[String, nir.Val],
       val foundServiceProviders: FoundServiceProviders
   ) extends ReachabilityAnalysis {
+    /* Each search walks every implementor of a scope; caching is safe as no
+     * class is added or allocated after the analysis.
+     */
     private val targetsOf = scala.collection.concurrent.TrieMap
       .empty[(ScopeInfo, nir.Sig), collection.Set[nir.Global.Member]]
+    private val implsOf = scala.collection.concurrent.TrieMap
+      .empty[(ScopeInfo, nir.Sig), IndexedSeq[(Class, nir.Global.Member)]]
 
-    /** The methods a call of `sig` on a `scope` may dispatch to. Found once: no
-     *  class is added or allocated after the analysis, and the search goes
-     *  through every subclass or implementor of the scope.
-     */
+    /** The methods a call of `sig` on a `scope` may dispatch to. */
     def targets(
         scope: ScopeInfo,
         sig: nir.Sig
     ): collection.Set[nir.Global.Member] =
       targetsOf.getOrElseUpdate((scope, sig), scope.targets(sig))
+
+    /** The allocated implementors of a `scope` with the method each of them has
+     *  for `sig`, in the order of the implementors.
+     */
+    def implementations(
+        scope: ScopeInfo,
+        sig: nir.Sig
+    ): IndexedSeq[(Class, nir.Global.Member)] =
+      implsOf.getOrElseUpdate(
+        (scope, sig),
+        scope.implementors.iterator
+          .filter(_.allocated)
+          .flatMap(cls => cls.resolve(sig).map(impl => (cls, impl)))
+          .toIndexedSeq
+      )
 
     lazy val ObjectClass = infos(nir.Rt.Object.name).asInstanceOf[Class]
     lazy val StringClass = infos(nir.Rt.StringName).asInstanceOf[Class]
@@ -308,30 +325,12 @@ object ReachabilityAnalysis {
         None
       }
 
-      def isReachable(
-          symbol: nir.Global.Member,
-          from: nir.Global.Member
-      ): Boolean = {
-        val todo = mutable.Queue.empty[nir.Global.Member]
-        methodDirectSymbolRefs.get(from).foreach(todo ++= _)
-        val visited = mutable.HashSet.empty[nir.Global.Member]
-        while (todo.nonEmpty) {
-          val next = todo.dequeue()
-          if (visited.add(next)) {
-            if (next == symbol) return true
-            methodDirectSymbolRefs.get(next).foreach(todo ++= _)
-          }
-        }
-        false
-      }
-
       def isSelfRecursive(symbol: nir.Global.Member): Boolean =
         recursive.contains(symbol)
 
       /* The symbols that reach themselves: the ones that refer to themselves
        * and the members of the strongly connected components of the graph
-       * that have more of them. Found in one pass (Tarjan's algorithm, with
-       * an explicit stack), rather than by a search of the graph per symbol.
+       * that have more of them (Tarjan's algorithm, with an explicit stack).
        */
       private lazy val recursive: collection.Set[nir.Global.Member] = {
         type Symbol = nir.Global.Member
