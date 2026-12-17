@@ -1599,21 +1599,18 @@ object Collections {
       }
     }
 
-    override def toArray(): Array[AnyRef] = copyEntries(entries.toArray())
+    // Arrays are filled from the copies only: a live entry never reaches
+    // storage that the caller can see, and the count is what was iterated.
+    override def toArray(): Array[AnyRef] = copies().toArray()
 
     override def toArray[T <: AnyRef](a: Array[T]): Array[T] =
-      copyEntries(entries.toArray[T](a))
+      copies().toArray[T](a)
 
-    private def copyEntries[T <: AnyRef](array: Array[T]): Array[T] = {
-      val n = entries.size()
-      var i = 0
-      while (i < n) {
-        val entry = array(i).asInstanceOf[Map.Entry[K, V]]
-        array(i) =
-          new AbstractMap.SimpleImmutableEntry[K, V](entry).asInstanceOf[T]
-        i += 1
-      }
-      array
+    private def copies(): ArrayList[Map.Entry[K, V]] = {
+      val result = new ArrayList[Map.Entry[K, V]]()
+      val it = iterator()
+      while (it.hasNext()) result.add(it.next())
+      result
     }
   }
 

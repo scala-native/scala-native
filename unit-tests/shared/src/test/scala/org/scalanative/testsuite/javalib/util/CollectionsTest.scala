@@ -445,6 +445,19 @@ class CollectionsTest extends CollectionsTestBase {
         entry.setValue(three)
       )
     }
+    // A larger array is reused and terminated by null.
+    val large = new Array[ju.Map.Entry[String, Integer]](4)
+    ju.Arrays.fill(large.asInstanceOf[Array[AnyRef]], entry)
+    assertSame(large, map.entrySet().toArray(large))
+    assertNull(large(2))
+    assertSame(entry, large(3))
+    for (i <- 0 until 2) {
+      assertEquals(underlying.get(large(i).getKey()), large(i).getValue())
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        large(i).setValue(three)
+      )
+    }
     map.entrySet().forEach { entry =>
       assertThrows(
         classOf[UnsupportedOperationException],
