@@ -59,7 +59,7 @@ class ArrayList[E] private (
   private def expand(newCapacity: Int): Unit = {
     modCount += 1
     val newArr = Array.ofDim[Any](newCapacity)
-    inner.copyToArray(newArr, 0, size())
+    System.arraycopy(inner, 0, newArr, 0, _size)
     inner = newArr
   }
 
@@ -98,8 +98,11 @@ class ArrayList[E] private (
   // shallow-copy
   override def clone(): AnyRef = new ArrayList(inner.clone(), _size)
 
-  override def toArray(): Array[AnyRef] =
-    inner.slice(0, _size).map(_.asInstanceOf[AnyRef])
+  override def toArray(): Array[AnyRef] = {
+    val result = new Array[AnyRef](_size)
+    System.arraycopy(inner, 0, result, 0, _size)
+    result
+  }
 
   override def toArray[T <: AnyRef](a: Array[T]): Array[T] = {
     Objects.requireNonNull(a, "a")
@@ -109,7 +112,7 @@ class ArrayList[E] private (
     else {
       // TODO: this copy should result in ArrayStoreException when not T >: E
       // need to detect type mismatch at runtime. related: #858
-      inner.asInstanceOf[Array[T]].copyToArray(a, 0, size())
+      System.arraycopy(inner, 0, a, 0, _size)
 
       // fill only the first slot, if any, with a null - see JDK javadoc
       if (size() < a.length)
@@ -140,10 +143,7 @@ class ArrayList[E] private (
 
     if (size() >= capacity())
       expand()
-    // shift each element
-    for (i <- _size to (index + 1) by -1) {
-      inner(i) = inner(i - 1)
-    }
+    System.arraycopy(inner, index, inner, index + 1, _size - index)
     inner(index) = element
     _size += 1
     modCount += 1
@@ -152,10 +152,8 @@ class ArrayList[E] private (
   override def remove(index: Int): E = {
     val removed = get(index)
 
-    // shift each element, overwriting inner(index)
-    for (i <- index until (_size - 1)) {
-      inner(i) = inner(i + 1)
-    }
+    // shift the tail left, overwriting inner(index)
+    System.arraycopy(inner, index + 1, inner, index, _size - index - 1)
     inner(_size - 1) = null
     _size -= 1
     modCount += 1
