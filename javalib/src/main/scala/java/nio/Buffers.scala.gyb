@@ -22,7 +22,7 @@ import java.{util => ju}
     ('Double', '2140173175' , 8, 'Double')
    ]
 }%
-% for (T, Seed, unusedSize, JType) in variants:
+% for (T, Seed, ElemSize, JType) in variants:
 object ${T}Buffer {
   private final val HashSeed = ${Seed} // "java.nio.${T}Buffer".##
 
@@ -223,6 +223,11 @@ abstract class ${T}Buffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: ${T}Buffer,
@@ -236,10 +241,20 @@ abstract class ${T}Buffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * ${ElemSize}
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * ${ElemSize}
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }

@@ -165,6 +165,11 @@ abstract class ByteBuffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: ByteBuffer,
@@ -178,10 +183,20 @@ abstract class ByteBuffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 1
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 1
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }
@@ -673,6 +688,11 @@ abstract class CharBuffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: CharBuffer,
@@ -686,10 +706,20 @@ abstract class CharBuffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 2
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 2
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }
@@ -1052,6 +1082,11 @@ abstract class ShortBuffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: ShortBuffer,
@@ -1065,10 +1100,20 @@ abstract class ShortBuffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 2
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 2
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }
@@ -1381,6 +1426,11 @@ abstract class IntBuffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: IntBuffer,
@@ -1394,10 +1444,20 @@ abstract class IntBuffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 4
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 4
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }
@@ -1710,6 +1770,11 @@ abstract class LongBuffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: LongBuffer,
@@ -1723,10 +1788,20 @@ abstract class LongBuffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 8
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 8
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }
@@ -2046,6 +2121,11 @@ abstract class FloatBuffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: FloatBuffer,
@@ -2059,10 +2139,20 @@ abstract class FloatBuffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 4
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 4
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }
@@ -2382,6 +2472,11 @@ abstract class DoubleBuffer private[nio] (
 
   /** Copies `length` elements of `src` starting at absolute index `srcIndex`
    *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
    */
   private def copyFrom(
       src: DoubleBuffer,
@@ -2395,10 +2490,20 @@ abstract class DoubleBuffer private[nio] (
     } else if (_array != null) {
       src.load(srcIndex, _array, _offset + selfIndex, length)
     } else {
-      var i = 0
-      while (i < length) {
-        store(selfIndex + i, src.load(srcIndex + i))
-        i += 1
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 8
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 8
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
       }
     }
   }
