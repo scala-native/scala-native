@@ -30,22 +30,16 @@ class MainClassTest extends LinkerSpec {
          |}
          |""".stripMargin
     ) {
-      case (config, result) =>
+      case (config, _) =>
         val expected = "Main class 'App' does not define a static main method"
-        assertTrue(
-          ScalaNative
-            .mainClassError(config, result)
-            .exists(_.startsWith(expected))
-        )
         assertTrue(linkError(config).startsWith(expected))
     }
 
   @Test def mainClassNotFound(): Unit =
     doesNotLink("foo.Missing", "object Other") {
-      case (config, result) =>
+      case (config, _) =>
         val expected =
           "Main class 'foo.Missing' was not found on the classpath."
-        assertEquals(Some(expected), ScalaNative.mainClassError(config, result))
         assertEquals(expected, linkError(config))
     }
 

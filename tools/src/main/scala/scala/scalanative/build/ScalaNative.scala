@@ -24,7 +24,7 @@ private[scalanative] object ScalaNative {
    */
   def entries(config: Config): Seq[nir.Global] = {
     implicit val platform: PlatformInfo = PlatformInfo(config)
-    val entry = encodedMainClass(config).map(_.member(nir.Rt.ScalaMainSig))
+    val entry = mainEntry(config).map(_._2)
     val dependencies = CodeGen.depends ++ Interflow.depends
     entry ++: dependencies
   }
@@ -153,12 +153,10 @@ private[scalanative] object ScalaNative {
         buf.append("\n")
       }
 
-      val mainError = mainClassError(config, analysis)
-      val mainSymbols = encodedMainClass(config).toSeq
-        .flatMap(owner => Seq(owner, owner.member(nir.Rt.ScalaMainSig)))
+      // Reported by mainClassError instead
+      val mainSymbols = mainEntry(config).toSeq.flatMap(e => Seq(e._1, e._2))
       val unreachable =
-        if (mainError.isEmpty) analysis.unreachable
-        else analysis.unreachable.filterNot(s => mainSymbols.contains(s.name))
+        analysis.unreachable.filterNot(s => mainSymbols.contains(s.name))
 
       if (unreachable.nonEmpty) {
         log.error(s"Found ${unreachable.size} unreachable symbols!")
@@ -327,10 +325,9 @@ private[scalanative] object ScalaNative {
   ): Option[String] =
     for {
       mainClass <- config.mainClass
-      owner <- encodedMainClass(config)
-      missing = analysis.unreachable.map(_.name).toSet
-      ownerMissing = missing.contains(owner)
-      if ownerMissing || missing.contains(owner.member(nir.Rt.ScalaMainSig))
+      (owner, main) <- mainEntry(config)
+      ownerMissing = analysis.unreachable.exists(_.name == owner)
+      if ownerMissing || analysis.unreachable.exists(_.name == main)
     } yield {
       if (ownerMissing)
         s"Main class '$mainClass' was not found on the classpath."
@@ -342,6 +339,11 @@ private[scalanative] object ScalaNative {
           "or a Scala 3 `@main` method."
       }
     }
+
+  private def mainEntry(
+      config: Config
+  ): Option[(nir.Global.Top, nir.Global.Member)] =
+    encodedMainClass(config).map(o => (o, o.member(nir.Rt.ScalaMainSig)))
 
   private[scalanative] def encodedMainClass(
       config: Config
