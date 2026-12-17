@@ -121,7 +121,10 @@ object Pattern {
   def matches(regex: String, input: CharSequence): Boolean =
     compile(regex).matcher(input).matches()
 
-  def quote(s: String): String = s"\\Q${s}\\E"
+  // A \E in s ends the quotation, it is written out escaped before the
+  // quotation is resumed.
+  def quote(s: String): String =
+    "\\Q" + s.replace("\\E", "\\E\\\\E\\Q") + "\\E"
 }
 
 final class Pattern private[regex] (_regex: String, _flags: Int)

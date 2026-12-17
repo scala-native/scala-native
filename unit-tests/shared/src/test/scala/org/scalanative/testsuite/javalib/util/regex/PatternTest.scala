@@ -189,6 +189,19 @@ class PatternTest {
 
   @Test def testQuote(): Unit = {
     assertEquals(Pattern.quote("1.5-2.0?"), "\\Q1.5-2.0?\\E")
+
+    // a \E in the input does not end the quotation
+    assertEquals("\\Qa\\E\\\\E\\Qb\\E", Pattern.quote("a\\Eb"))
+    assertEquals("\\Q\\E\\\\E\\Q\\E", Pattern.quote("\\E"))
+    for (s <- Array("a\\Eb", "\\E", "a\\E", "\\E\\E.*", "\\Q.\\E."))
+      assertTrue(s, Pattern.matches(Pattern.quote(s), s))
+    assertFalse(Pattern.matches(Pattern.quote("a\\E.*"), "a\\Ebc"))
+    assertTrue(
+      Pattern.compile("a\\E.*", Pattern.LITERAL).matcher("a\\E.*").matches()
+    )
+    assertFalse(
+      Pattern.compile("a\\E.*", Pattern.LITERAL).matcher("a\\Ebc").matches()
+    )
   }
 
   @Test def characters(): Unit = {
@@ -520,6 +533,9 @@ class PatternTest {
 
     assertThrows(classOf[PatternSyntaxException], Pattern.compile("[a[b]"))
     assertThrows(classOf[PatternSyntaxException], Pattern.compile("[a[]]"))
+
+    val depth = 3000
+    pass("x" + "[" * depth + "a" + "]" * depth + "y", "xay")
   }
 
   @Test def characterClassesIntersection(): Unit = {
@@ -587,6 +603,15 @@ class PatternTest {
       lowerCase.filterNot("ab".contains(_)),
       matchingAsciiChars("[a-z&&[^\\Qab\\E]]")
     )
+
+    // quoted characters may start or end a range, a quoted '-' is no range
+    assertEquals("abc", matchingAsciiChars("[\\Qa\\E-c]"))
+    assertEquals("abc", matchingAsciiChars("[a-\\Qc\\E]"))
+    assertEquals("abcxy", matchingAsciiChars("[\\Qxa\\E-\\Qcy\\E]"))
+    assertEquals("abc", matchingAsciiChars("[a\\Q\\E-c]"))
+    assertEquals("-ac", matchingAsciiChars("[\\Qa-c\\E]"))
+    assertEquals("-a", matchingAsciiChars("[\\Qa\\E-]"))
+    assertEquals("E\\", matchingAsciiChars("[" + Pattern.quote("\\E") + "]"))
 
     val delimiters = "[" + Pattern.quote("[]^-&&\\") + "]"
     assertArrayEquals(
@@ -667,6 +692,9 @@ class PatternTest {
     assertTrue(matches("a{2 }", "aa"))
     assertTrue(matches("a{2, 3}", "aaa"))
     assertTrue(matches("a{2,\n}", "aaa"))
+    assertTrue(matches("a{1 0}", "a" * 10))
+    assertFalse(matches("a{1 0}", "a"))
+    assertTrue(matches("a{2,1 0}", "a" * 10))
     assertTrue(matches("a * b +", "aabb"))
     val lazyPlus = Pattern.compile("a + ?", Pattern.COMMENTS).matcher("aa")
     assertTrue(lazyPlus.find())
@@ -691,6 +719,13 @@ class PatternTest {
     )
     assertEquals("a b)", e.getPattern)
     assertEquals(2, e.getIndex)
+
+    val e2 = assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("a (?q)", Pattern.COMMENTS)
+    )
+    assertEquals("a (?q)", e2.getPattern)
+    assertEquals(4, e2.getIndex)
   }
 
   @Test def commentsFlagInCharacterClasses(): Unit = {
@@ -736,6 +771,16 @@ class PatternTest {
     pass("a(?x) b(?-x) c", "ab c")
     pass("(?x) a (?-x) b", "a b")
     fail("(?x) a (?-x) b", "ab")
+
+    // inside the group the flags apply as soon as they are read
+    pass("(?x )a b", "ab")
+    pass("(?x : a b )", "ab")
+    pass("(?x)(?- x)a b", "a b")
+    assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("(?x)(?-x )a")
+    )
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("(?i x)a"))
 
     val m =
       Pattern.compile("(?x) (\\d+) \\s* , \\s* (\\w+) ").matcher("12 , ab")
