@@ -27,6 +27,7 @@ import scala.scalanative.windows
 import windows.AclApi._
 import windows.FileApi._
 import windows.FileApiExt._
+import windows.FileApiOps._
 import windows.HandleApi._
 import windows.HandleApiExt._
 import windows.MinWinBaseApi.{FileTime => WinFileTime}
@@ -422,23 +423,14 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def lastModified(): Long =
     Zone.acquire { implicit z =>
       if (isWindows) {
-        withFileOpen(
-          path,
-          access = FILE_READ_ATTRIBUTES,
-          attributes = FILE_FLAG_BACKUP_SEMANTICS,
-          allowInvalidHandle = true
-        ) {
-          case INVALID_HANDLE_VALUE => 0L
-          case handle               =>
-            val lastModified = stackalloc[WinFileTime]()
-            GetFileTime(
-              handle,
-              creationTime = null,
-              lastAccessTime = null,
-              lastWriteTime = lastModified
-            )
-            MinWinBaseApiOps.FileTimeOps.toUnixEpochMillis(!lastModified)
-        }
+        val data = stackalloc[Win32FileAttributeData]()
+        if (GetFileAttributesExW(
+              toWindowsPath(path),
+              GetFileExInfoStandard,
+              data
+            ))
+          MinWinBaseApiOps.FileTimeOps.toUnixEpochMillis(data.lastWriteTime)
+        else 0L
       } else {
         import scala.scalanative.posix.sys.statOps.statOps
         val buf = alloc[stat.stat]()
@@ -483,7 +475,9 @@ class File(_path: String) extends Serializable with Comparable[File] {
           withFileOpen(
             path,
             access = FILE_WRITE_ATTRIBUTES,
-            attributes = FILE_FLAG_BACKUP_SEMANTICS,
+            attributes =
+              if (isDirectory()) FILE_FLAG_BACKUP_SEMANTICS
+              else FILE_ATTRIBUTE_NORMAL,
             allowInvalidHandle = true
           ) {
             case INVALID_HANDLE_VALUE => false
