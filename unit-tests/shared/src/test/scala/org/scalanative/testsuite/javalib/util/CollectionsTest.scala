@@ -470,6 +470,21 @@ class CollectionsTest extends CollectionsTestBase {
     assertEquals(Integer.valueOf(1), underlying.get("a"))
     assertEquals(Integer.valueOf(2), underlying.get("b"))
 
+    // Likewise over a synchronized map.
+    val synced = ju.Collections.unmodifiableMap[String, Integer](
+      ju.Collections.synchronizedMap(underlying)
+    )
+    val syncedArray =
+      synced.entrySet().toArray(new Array[ju.Map.Entry[String, Integer]](0))
+    assertEquals(2, syncedArray.length)
+    syncedArray.foreach { entry =>
+      assertEquals(underlying.get(entry.getKey()), entry.getValue())
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        entry.setValue(three)
+      )
+    }
+
     // The view still follows the underlying map.
     underlying.put("c", 3)
     assertEquals(3, map.entrySet().size())

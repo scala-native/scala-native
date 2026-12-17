@@ -1599,18 +1599,23 @@ object Collections {
       }
     }
 
-    // Arrays are filled from the copies only: a live entry never reaches
-    // storage that the caller can see, and the count is what was iterated.
-    override def toArray(): Array[AnyRef] = copies().toArray()
+    // Arrays are built from a private snapshot that the wrapped set takes
+    // itself, under its lock if it is a synchronized view. The live entries
+    // are replaced there, so only copies reach storage the caller can see.
+    override def toArray(): Array[AnyRef] = copies()
 
     override def toArray[T <: AnyRef](a: Array[T]): Array[T] =
-      copies().toArray[T](a)
+      Arrays.asList[AnyRef](copies()).toArray[T](a)
 
-    private def copies(): ArrayList[Map.Entry[K, V]] = {
-      val result = new ArrayList[Map.Entry[K, V]]()
-      val it = iterator()
-      while (it.hasNext()) result.add(it.next())
-      result
+    private def copies(): Array[AnyRef] = {
+      val snapshot = entries.toArray()
+      var i = 0
+      while (i < snapshot.length) {
+        val entry = snapshot(i).asInstanceOf[Map.Entry[K, V]]
+        snapshot(i) = new AbstractMap.SimpleImmutableEntry[K, V](entry)
+        i += 1
+      }
+      snapshot
     }
   }
 
