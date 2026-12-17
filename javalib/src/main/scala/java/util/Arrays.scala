@@ -888,26 +888,38 @@ object Arrays extends ArraysJDK9Methods with ArraysSpecializedMethods {
   }
 
   def setAll(array: Array[Double], generator: IntToDoubleFunction): Unit = {
-    for (j <- 0 until array.size)
+    var j = 0
+    while (j < array.length) {
       array(j) = generator.applyAsDouble(j)
+      j += 1
+    }
   }
 
   def setAll(array: Array[Int], generator: IntUnaryOperator): Unit = {
-    for (j <- 0 until array.size)
+    var j = 0
+    while (j < array.length) {
       array(j) = generator.applyAsInt(j)
+      j += 1
+    }
   }
 
   def setAll(array: Array[Long], generator: IntToLongFunction): Unit = {
-    for (j <- 0 until array.size)
+    var j = 0
+    while (j < array.length) {
       array(j) = generator.applyAsLong(j)
+      j += 1
+    }
   }
 
   def setAll[T <: AnyRef](
       array: Array[T],
       generator: IntFunction[_ <: T]
   ): Unit = {
-    for (j <- 0 until array.size)
+    var j = 0
+    while (j < array.length) {
       array(j) = generator.apply(j)
+      j += 1
+    }
   }
 
   private final val standardArraySpliteratorCharacteristics =
