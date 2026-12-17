@@ -71,6 +71,17 @@ sealed abstract class Array[T]
 }
 
 object Array {
+
+  /** Address `byteOffset` bytes past the first element of `array`, without a
+   *  type, null or bounds check. For javalib internals, e.g. java.lang.String,
+   *  whose storage is an array of one of several types.
+   */
+  @alwaysinline def unsafeElemRawPtr(array: AnyRef, byteOffset: Int): RawPtr =
+    elemRawPtr(
+      castObjectToRawPtr(array),
+      MemoryLayout.Array.ValuesOffset + byteOffset
+    )
+
   def copy(from: AnyRef,
            fromPos: Int,
            to: AnyRef,

@@ -45,6 +45,10 @@ log = logging.getLogger(__name__)
 
 MODULE = __name__
 
+# Values of java.lang.String.coder
+STRING_CODER_LATIN1 = 0
+STRING_CODER_UTF16 = 1
+
 # Limits that keep summaries short and the debugger responsive.
 MAX_STRING_LENGTH = 1024
 MAX_SUMMARY_LENGTH = 160
@@ -725,8 +729,9 @@ class Runtime(object):
             'superclassCount': 'superclass_count', 'size': 'size'})
 
         self.string_layout = layout = Layout()
-        layout.value = layout.offset = layout.count = None
-        self._offsets(string_type, layout, {'value': 'value', 'offset': 'offset', 'count': 'count'})
+        layout.value = layout.offset = layout.count = layout.coder = None
+        self._offsets(string_type, layout, {'value': 'value', 'offset': 'offset',
+                                            'count': 'count', 'coder': 'coder'})
 
         self.array_layout = layout = Layout()
         layout.length = self.header_size
@@ -891,7 +896,19 @@ class Runtime(object):
         if not value or count == 0:
             return u''
         offset = self.read_int(addr + layout.offset, 4) if layout.offset is not None else 0
+        # Compact strings: Latin1 stores one byte per char
+        coder = self.read_int(addr + layout.coder, 1) if layout.coder is not None else STRING_CODER_UTF16
+        if coder == STRING_CODER_LATIN1:
+            return self.read_latin1(value + self.array_layout.size + (offset or 0), count, limit)
         return self.read_chars(value + self.array_layout.size + (offset or 0) * 2, count, limit)
+
+    def read_latin1(self, addr, count, limit=MAX_STRING_LENGTH):
+        '''`count` Latin1 characters, cut after `limit` of them; None when unreadable.'''
+        data = self.read_bytes(addr, min(count, limit))
+        if data is None:
+            return None
+        text = data.decode('latin-1')
+        return text + u'...' if count > limit else text
 
     def read_chars(self, addr, count, limit=MAX_STRING_LENGTH):
         '''`count` UTF-16 characters, cut after `limit` of them; None when unreadable.'''

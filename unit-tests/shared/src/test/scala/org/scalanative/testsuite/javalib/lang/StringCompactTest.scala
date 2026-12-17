@@ -1,0 +1,192 @@
+package org.scalanative.testsuite.javalib.lang
+
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+
+import org.junit.Assert._
+import org.junit.Test
+
+/* Strings with Latin1 content can be stored with one byte per char, and the
+ * same content can also be stored with two bytes per char, e.g. a substring
+ * of a string holding a char > 0xFF. These tests mix such strings.
+ */
+class StringCompactTest {
+
+  // Latin1 content of a UTF16 string
+  private def asUtf16(s: String): String =
+    (s + "€").substring(0, s.length)
+
+  @Test def equalLiteralsAreSame(): Unit = {
+    val latin1 = "café literal"
+    val wide = "€ literal"
+    assertSame(latin1, "café literal")
+    assertSame(wide, "€ literal")
+  }
+
+  @Test def mixedEqualsAndHashCode(): Unit = {
+    for (s <- Seq("", "a", "hello world", "café crème ÿ")) {
+      val wide = asUtf16(s)
+      assertEquals(s, wide)
+      assertEquals(wide, s)
+      assertEquals(s.hashCode, wide.hashCode)
+      assertEquals(0, s.compareTo(wide))
+      assertEquals(0, wide.compareTo(s))
+      assertTrue(s.contentEquals(wide))
+      assertTrue(s.equalsIgnoreCase(wide.toUpperCase))
+    }
+  }
+
+  @Test def mixedCompareTo(): Unit = {
+    assertTrue("abc".compareTo(asUtf16("abd")) < 0)
+    assertTrue(asUtf16("abd").compareTo("abc") > 0)
+    assertTrue("ÿ".compareTo("Ā") < 0)
+    assertTrue("Ā".compareTo("ÿ") > 0)
+    assertTrue("ab".compareTo(asUtf16("abc")) < 0)
+  }
+
+  @Test def mixedSearch(): Unit = {
+    val hay = "the quick brown é fox"
+    val wideHay = asUtf16(hay)
+    for (h <- Seq(hay, wideHay); n <- Seq("brown", asUtf16("brown"))) {
+      assertEquals(10, h.indexOf(n))
+      assertEquals(10, h.lastIndexOf(n))
+      assertTrue(h.contains(n))
+      assertTrue(h.regionMatches(10, n, 0, 5))
+      assertTrue(h.regionMatches(true, 10, n.toUpperCase, 0, 5))
+    }
+    assertEquals(16, hay.indexOf('é'))
+    assertEquals(-1, hay.indexOf('€'))
+    assertEquals(-1, hay.indexOf(0x1f600))
+    assertEquals(-1, hay.lastIndexOf('€'))
+    assertEquals(-1, hay.indexOf("€"))
+    assertTrue(asUtf16(hay).startsWith("the"))
+    assertTrue(hay.endsWith(asUtf16("fox")))
+  }
+
+  @Test def indexOfLongLatin1(): Unit = {
+    val s = ("abcdefgh" * 40) + "#" + ("ijklmnop" * 3)
+    assertEquals(320, s.indexOf('#'))
+    for (from <- 0 to 321)
+      assertEquals(if (from <= 320) 320 else -1, s.indexOf('#', from))
+    assertEquals(-1, s.indexOf('ģ'))
+    assertEquals(-1, s.indexOf(-1))
+    assertEquals(-1, ("ÿ" * 20).indexOf(-1))
+    assertEquals(0, ("ÿ" * 20).indexOf(0xff))
+  }
+
+  @Test def concatAcrossRepresentations(): Unit = {
+    assertEquals("ab€", "ab".concat("€"))
+    assertEquals("€ab", "€".concat("ab"))
+    assertEquals("café!", "café".concat("!"))
+    assertEquals("abcd", asUtf16("ab").concat("cd"))
+  }
+
+  @Test def latin1CaseConversion(): Unit = {
+    assertEquals("SS", "ß".toUpperCase)
+    assertEquals("STRASSE", "straße".toUpperCase)
+    assertEquals("Μ", "µ".toUpperCase)
+    assertEquals("Ÿ", "ÿ".toUpperCase)
+    assertEquals("CAFÉ", "café".toUpperCase)
+    assertEquals("café", "CAFÉ".toLowerCase)
+    assertEquals("ß", "ß".toLowerCase)
+    val lower = "already lower"
+    assertSame(lower, lower.toLowerCase)
+    val upper = "ALREADY UPPER"
+    assertSame(upper, upper.toUpperCase)
+  }
+
+  @Test def bytesRoundTrip(): Unit = {
+    val ascii = "plain ascii text"
+    val latin1 = "café ÿ"
+    val wide = "€ and 東京"
+    for (s <- Seq(ascii, latin1, wide, asUtf16(ascii))) {
+      val utf8 = s.getBytes(StandardCharsets.UTF_8)
+      assertEquals(s, new String(utf8, StandardCharsets.UTF_8))
+      assertEquals(
+        s,
+        new String(s.getBytes(StandardCharsets.UTF_16), StandardCharsets.UTF_16)
+      )
+      assertEquals(s, new String(s.getBytes("UTF-16"), "UTF-16"))
+    }
+    assertArrayEquals(
+      Array[Byte](0x63, 0x61, 0x66, 0xe9.toByte),
+      "café".getBytes(StandardCharsets.ISO_8859_1)
+    )
+    assertArrayEquals(
+      Array[Byte](0x63, 0x61, 0x66, 0xc3.toByte, 0xa9.toByte),
+      "café".getBytes(StandardCharsets.UTF_8)
+    )
+    assertArrayEquals(
+      Array[Byte](0x63, 0x61, 0x66, '?'.toByte),
+      "café".getBytes(StandardCharsets.US_ASCII)
+    )
+    val bytes = Array[Byte](0x41, 0xe9.toByte, 0x42)
+    assertEquals("AéB", new String(bytes, StandardCharsets.ISO_8859_1))
+    assertEquals("A�B", new String(bytes, StandardCharsets.US_ASCII))
+    assertEquals("A�B", new String(bytes, StandardCharsets.UTF_8))
+    assertEquals("éB", new String(bytes, 1, 2, StandardCharsets.ISO_8859_1))
+    assertEquals("Ł", new String(Array[Byte](0x41), 1))
+    assertEquals("A", new String(Array[Byte](0x41), 0))
+  }
+
+  @Test def charsRoundTrip(): Unit = {
+    for (s <- Seq("", "abc", "café", "x€y", asUtf16("abc"))) {
+      val chars = s.toCharArray
+      assertEquals(s, new String(chars))
+      assertEquals(s, String.valueOf(chars))
+      val buf = new Array[Char](s.length + 2)
+      s.getChars(0, s.length, buf, 1)
+      assertEquals(s, new String(buf, 1, s.length))
+      assertEquals(s, new java.lang.StringBuilder(s).toString)
+      assertEquals(s.length, s.codePointCount(0, s.length))
+    }
+    assertEquals(0xe9, "café".codePointAt(3))
+    assertEquals(0xe9, "café".codePointBefore(4))
+    assertEquals(3, "café".offsetByCodePoints(1, 2))
+    assertEquals("ÿ", String.valueOf('ÿ'))
+    assertEquals("Ā", String.valueOf('Ā'))
+  }
+
+  @Test def builderOutputs(): Unit = {
+    val sb = new java.lang.StringBuilder()
+    sb.append("latin1 only ")
+    val a = sb.toString
+    sb.append('€')
+    val b = sb.toString
+    sb.setLength(3)
+    val c = sb.toString
+    assertEquals("latin1 only ", a)
+    assertEquals("latin1 only €", b)
+    assertEquals("lat", c)
+    sb.setCharAt(0, 'L')
+    assertEquals("Lat", sb.toString)
+    assertEquals("lat", c)
+  }
+
+  @Test def replaceAndTrim(): Unit = {
+    assertEquals("a-b-c", "a b c".replace(' ', '-'))
+    assertEquals("a€b", "a b".replace(' ', '€'))
+    assertEquals("a b", "a€b".replace('€', ' '))
+    assertEquals("a b", "a€b".replace("€", " "))
+    assertEquals("x", "  x \t".trim)
+    assertEquals("€", "  € ".trim)
+    assertEquals("a|b|c", String.join("|", "a", "b", "c"))
+    assertArrayEquals(
+      Array[Object]("a", "é", "c"),
+      "a,é,c".split(",").asInstanceOf[Array[Object]]
+    )
+  }
+
+  @Test def lines(): Unit = {
+    val it = "one\ntwó\r\nthree€".lines().iterator()
+    assertEquals("one", it.next())
+    assertEquals("twó", it.next())
+    assertEquals("three€", it.next())
+    assertFalse(it.hasNext())
+  }
+
+  @Test def byteBufferDecoding(): Unit = {
+    val buf = ByteBuffer.wrap("ascii".getBytes(StandardCharsets.UTF_8))
+    assertEquals("ascii", StandardCharsets.UTF_8.decode(buf).toString)
+  }
+}

@@ -4,7 +4,7 @@ package interflow
 import scala.collection.immutable.HashMap
 import scala.collection.mutable
 
-import scalanative.codegen.Lower
+import scalanative.codegen.{JavaStrings, Lower}
 import scalanative.linker._
 import scalanative.util.unreachable
 
@@ -115,19 +115,25 @@ private[interflow] final class State(
       srcPosition: nir.SourcePosition,
       scopeId: nir.ScopeId
   ): Addr = {
-    val charsArray = value.toArray
-    val charsAddr = allocArray(nir.Type.Char, charsArray.length, zone = None)
-    val chars = derefVirtual(charsAddr)
-    charsArray.zipWithIndex.foreach {
-      case (value, idx) =>
-        chars.values(idx) = nir.Val.Char(value)
+    // Compact strings: Latin1 content is stored one byte per char
+    val coder = JavaStrings.coder(value)
+    val latin1 = coder == JavaStrings.Latin1
+    val elemty = if (latin1) nir.Type.Byte else nir.Type.Char
+    val charsAddr = allocArray(elemty, value.length, zone = None)
+    val chars = derefVirtual(charsAddr).values
+    var i = 0
+    while (i < value.length) {
+      val c = value.charAt(i)
+      chars(i) = if (latin1) nir.Val.Byte(c.toByte) else nir.Val.Char(c)
+      i += 1
     }
-    val values = new Array[nir.Val](4)
+    val values = new Array[nir.Val](nir.Rt.jlStringFields.length)
     values(analysis.StringValueField.index) = nir.Val.Virtual(charsAddr)
     values(analysis.StringOffsetField.index) = nir.Val.Int(0)
-    values(analysis.StringCountField.index) = nir.Val.Int(charsArray.length)
+    values(analysis.StringCountField.index) = nir.Val.Int(value.length)
     values(analysis.StringCachedHashCodeField.index) =
-      nir.Val.Int(Lower.stringHashCode(value))
+      nir.Val.Int(JavaStrings.hashCode(value))
+    values(analysis.StringCoderField.index) = nir.Val.Byte(coder)
     alloc(StringKind, analysis.StringClass, values, zone = None)
   }
   def delay(
@@ -532,6 +538,7 @@ private[interflow] final class State(
         val chars = derefVirtual(charsAddr).values
           .map {
             case nir.Val.Char(v) => v
+            case nir.Val.Byte(v) => (v & 0xff).toChar
             case _               => unreachable
           }
           .toArray[Char]

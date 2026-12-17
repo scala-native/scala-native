@@ -318,7 +318,7 @@ object Float {
     val result = new scala.Array[Char](RyuFloat.RESULT_STRING_MAX_LENGTH)
     val strLen =
       RyuFloat.floatToChars(f, RyuRoundingMode.Conservative, result, 0)
-    new _String(0, strLen, result).asInstanceOf[String]
+    new _String(result, 0, strLen).asInstanceOf[String]
   }
 
   @inline def valueOf(s: String): Float =
