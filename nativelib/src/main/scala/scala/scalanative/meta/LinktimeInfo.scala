@@ -75,13 +75,6 @@ object LinktimeInfo {
   @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.is32BitPlatform")
   def is32BitPlatform: Boolean = resolved
 
-  /** Big-endian targets (e.g. s390x) are untested and unlikely in practice. */
-  @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.isBigEndian")
-  def isBigEndian: Boolean = resolved
-
-  @resolvedAtLinktime
-  def isLittleEndian: Boolean = !isBigEndian
-
   @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.enabledSanitizer")
   def enabledSanitizer: String = resolved
 

@@ -18,6 +18,22 @@ void scalanative_string_narrow(const uint16_t *src, uint8_t *dst, size_t len) {
         dst[i] = (uint8_t)src[i];
 }
 
+// Whether every byte is < 0x80; stops at the first block that is not
+bool scalanative_string_is_ascii(const uint8_t *src, size_t len) {
+    size_t i = 0;
+    for (; i + 64 <= len; i += 64) {
+        uint8_t acc = 0;
+        for (size_t j = 0; j < 64; j++)
+            acc |= src[i + j];
+        if (acc & 0x80)
+            return false;
+    }
+    uint8_t acc = 0;
+    for (; i < len; i++)
+        acc |= src[i];
+    return (acc & 0x80) == 0;
+}
+
 // Whether every char is <= 0xFF; stops at the first block that is not
 bool scalanative_string_is_latin1(const uint16_t *src, size_t len) {
     size_t i = 0;

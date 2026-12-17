@@ -119,31 +119,4 @@ class TargetTripleTest {
     case arch =>
       assertEquals(arch, true, TargetTriple.isArch64Bit(arch))
   }
-
-  @Test
-  def isArchBigEndian(): Unit = {
-    val big = List(
-      "s390x-ibm-linux",
-      "powerpc64-unknown-linux-gnu",
-      "mips-unknown-linux-gnu",
-      "sparcv9-sun-solaris",
-      "aarch64_be-none-elf",
-      "armeb-unknown-linux-gnueabi"
-    )
-    val little = List(
-      "x86_64-pc-linux-gnu",
-      "aarch64-unknown-linux-gnu",
-      "armv7-unknown-linux-gnueabihf",
-      "riscv64-unknown-linux-gnu",
-      "powerpc64le-unknown-linux-gnu",
-      "wasm32-unknown-wasi",
-      "i686-pc-windows-msvc"
-    )
-    big.foreach { t =>
-      assertTrue(t, TargetTriple.isArchBigEndian(TargetTriple.parse(t).arch))
-    }
-    little.foreach { t =>
-      assertFalse(t, TargetTriple.isArchBigEndian(TargetTriple.parse(t).arch))
-    }
-  }
 }

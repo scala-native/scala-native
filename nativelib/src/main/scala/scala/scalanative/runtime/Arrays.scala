@@ -73,8 +73,8 @@ sealed abstract class Array[T]
 
 object Array {
 
-  /** Address `byteOffset` bytes past the first element of `array`, without a
-   *  type, null or bounds check. For javalib internals, e.g. java.lang.String,
+  /** Address of element `index` of `array`, whose elements are
+   *  `1 << log2ElemSize` bytes, without a type, null or bounds check. For javalib internals, e.g. java.lang.String,
    *  whose storage is an array of one of several types.
    */
   @alwaysinline def unsafeElemRawPtr(

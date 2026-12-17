@@ -51,17 +51,6 @@ private[scalanative] object TargetTriple {
   def isArch64Bit(arch: String): Boolean =
     Arch.getArchPointerBitWidth(arch) == 64
 
-  def isArchBigEndian(arch: String): Boolean = {
-    import Arch._
-    arch match {
-      case `aarch64_be` | `armeb` | `bpfeb` | `lanai` | `m68k` | `mips` |
-          `mips64` | `ppc` | `ppc64` | `sparc` | `sparcv9` | `systemz` | `tce` |
-          `thumbeb` =>
-        true
-      case _ => false
-    }
-  }
-
   object Arch {
     def parse(str: String): String = str match {
       case "i386" | "i486" | "i586" | "i686"          => x86
