@@ -76,12 +76,7 @@ abstract class Process {
     if (LinktimeInfo.isMultithreadingEnabled)
       CompletableFuture.supplyAsync(new Supplier[Process] {
         def get(): Process = {
-          def tryWait(): scala.Boolean =
-            try { waitFor(); true }
-            catch { case _: InterruptedException => false }
-          var interrupted = false
-          while (!tryWait()) interrupted = true
-          if (interrupted) Thread.currentThread().interrupt()
+          waitForUninterruptibly()
           Process.this
         }
       })
@@ -92,9 +87,10 @@ abstract class Process {
         def run(): Unit =
           if (result.isDone()) ()
           else if (hasExited()) {
-            try waitFor()
-            catch { case _: InterruptedException => () }
-            result.complete(Process.this)
+            try {
+              waitForUninterruptibly()
+              result.complete(Process.this)
+            } catch { case t: Throwable => result.completeExceptionally(t) }
           } else NativeExecutionContext.queue.execute(this)
       })
       result
@@ -143,6 +139,15 @@ abstract class Process {
   def waitFor(duration: Duration): scala.Boolean = {
     Objects.requireNonNull(duration, "duration")
     waitFor(TimeUnit.NANOSECONDS.convert(duration), TimeUnit.NANOSECONDS)
+  }
+
+  private def waitForUninterruptibly(): Unit = {
+    def tryWait(): scala.Boolean =
+      try { waitFor(); true }
+      catch { case _: InterruptedException => false }
+    var interrupted = false
+    while (!tryWait()) interrupted = true
+    if (interrupted) Thread.currentThread().interrupt()
   }
 
   private def hasExited(): scala.Boolean =
