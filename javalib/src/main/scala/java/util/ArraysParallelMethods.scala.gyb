@@ -77,27 +77,25 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       toIndex: Int,
       op: ${Op}
   ): Unit = {
-    if (isMultithreadingEnabled) {
-      val n = toIndex - fromIndex
-      if (useCommonPool(n, MinParallelPrefixSize)) {
-        val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
-        val threshold = if (p <= MinPrefixPartition) MinPrefixPartition else p
-        val writers = new Writers
-        try {
-          new ${T}CumulateTask(
-            null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex,
-            writers
-          ).invoke()
-        } catch {
-          case t: Throwable =>
-            writers.stopAndAwait()
-            throw t
-        }
-      } else {
-        sequentialPrefix(a, fromIndex, toIndex, op)
-      }
-    } else {
+    val n = toIndex - fromIndex
+    if (!isMultithreadingEnabled)
       sequentialPrefix(a, fromIndex, toIndex, op)
+    else if (!useCommonPool(n, MinParallelPrefixSize))
+      sequentialPrefix(a, fromIndex, toIndex, op)
+    else {
+      val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
+      val threshold = if (p <= MinPrefixPartition) MinPrefixPartition else p
+      val writers = new Writers
+      try {
+        new ${T}CumulateTask(
+          null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex,
+          writers
+        ).invoke()
+      } catch {
+        case t: Throwable =>
+          writers.stopAndAwait()
+          throw t
+      }
     }
   }
 
@@ -122,17 +120,15 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       a: ${A},
       generator: ${Gen}
   ): Unit = {
-    if (isMultithreadingEnabled) {
-      val n = a.length
-      if (useCommonPool(n, MinParallelSetAllSize)) {
-        val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
-        val threshold = if (p <= MinSetAllPartition) MinSetAllPartition else p
-        new ${T}SetAllTask(a, generator, 0, n, threshold).invoke()
-      } else {
-        sequentialSetAll(a, generator)
-      }
-    } else {
+    val n = a.length
+    if (!isMultithreadingEnabled)
       sequentialSetAll(a, generator)
+    else if (!useCommonPool(n, MinParallelSetAllSize))
+      sequentialSetAll(a, generator)
+    else {
+      val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
+      val threshold = if (p <= MinSetAllPartition) MinSetAllPartition else p
+      new ${T}SetAllTask(a, generator, 0, n, threshold).invoke()
     }
   }
 
@@ -154,20 +150,18 @@ private[util] trait ArraysParallelMethods { self: Arrays.type =>
       fromIndex: Int,
       toIndex: Int${cmpParam}
   ): Unit = {
-    if (isMultithreadingEnabled) {
-      val n = toIndex - fromIndex
-      if (useCommonPool(n, MinParallelSortSize)) {
-        val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
-        val granularity = if (p <= MinSortPartition) MinSortPartition else p
-        val buffer = new ${A}(n)
-        new ${T}SortTask(
-          a, buffer, fromIndex, fromIndex, toIndex, false, granularity${cmpArg}
-        ).invoke()
-      } else {
-        sortImpl(a, fromIndex, toIndex${cmpArg})
-      }
-    } else {
+    val n = toIndex - fromIndex
+    if (!isMultithreadingEnabled)
       sortImpl(a, fromIndex, toIndex${cmpArg})
+    else if (!useCommonPool(n, MinParallelSortSize))
+      sortImpl(a, fromIndex, toIndex${cmpArg})
+    else {
+      val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
+      val granularity = if (p <= MinSortPartition) MinSortPartition else p
+      val buffer = new ${A}(n)
+      new ${T}SortTask(
+        a, buffer, fromIndex, fromIndex, toIndex, false, granularity${cmpArg}
+      ).invoke()
     }
   }
 % end
