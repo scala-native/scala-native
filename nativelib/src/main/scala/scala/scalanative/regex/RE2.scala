@@ -763,6 +763,9 @@ object RE2 {
   // With JAVA_LINES, only LF is a line terminator (Java's UNIX_LINES).
   final val UNIX_LINES = 0x400
 
+  // Whitespace and #-comments in the pattern are ignored, set by (?x).
+  private[regex] final val COMMENTS = 0x800
+
   // Flags that change the meaning of BEGIN_LINE, END_LINE and END_TEXT.
   final val LINE_MODE_FLAGS = JAVA_LINES | UNIX_LINES | WAS_DOLLAR
 

@@ -164,6 +164,22 @@ class ParserTest {
     Array("\\_", "lit{_}"),
     Array("abc", "str{abc}"),
     Array("abc|def", "alt{str{abc}str{def}}"),
+    // Java class union and intersection
+    Array("[a-c[x-z]]", "cc{0x61-0x63 0x78-0x7a}"),
+    Array("[a-z&&[^b-y]]", "cc{0x61 0x7a}"),
+    Array("[^a-c&&[^b]]", "cc{0x0-0x60 0x62 0x64-0x10ffff}"),
+    Array("[a-c&&x]", "cc{}"),
+    // linebreak
+    Array("\\R", "alt{str{\r\n}cc{0xa-0xd 0x85 0x2028-0x2029}}"),
+    Array(
+      "\\R+x",
+      "cat{plus{alt{str{\r\n}cc{0xa-0xd 0x85 0x2028-0x2029}}}lit{x}}"
+    ),
+    // comments mode
+    Array("(?x) a b # c", "str{ab}"),
+    Array("(?x) a {2, 3} ?", "nrep{2,3 lit{a}}"),
+    Array("(?x)[a b]", "cc{0x61-0x62}"),
+    Array("(?x: a ) b", "str{a b}"),
     Array("abc|def|ghi", "alt{str{abc}str{def}str{ghi}}"),
     // Posix and Perl extensions
     Array("\\p{Lower}", "cc{0x61-0x7a}"),
