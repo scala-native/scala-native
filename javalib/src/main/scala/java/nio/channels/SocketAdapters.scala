@@ -29,7 +29,7 @@ private[channels] object SocketAdapters {
       case e: RuntimeException => throw translate(e)
     }
 
-  private def translate(e: RuntimeException): Exception = e match {
+  def translate(e: RuntimeException): Exception = e match {
     case _: NotYetConnectedException =>
       new SocketException("Socket is not connected")
     case _: AlreadyConnectedException =>

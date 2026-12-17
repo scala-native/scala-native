@@ -1,0 +1,243 @@
+package org.scalanative.testsuite.javalib.net
+
+import java.io.IOException
+import java.net._
+import java.nio.channels.DatagramChannel
+
+import org.junit.Assert._
+import org.junit.Assume._
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
+
+/* MulticastSocket memberships deliver datagrams: both joinGroup forms, the
+ * interface and loopback options, and the deprecated forms. Skips when the
+ * host has no multicast-capable IPv4 interface or cannot send to a group.
+ */
+class MulticastSocketDeliveryTest {
+
+  private lazy val iface: NetworkInterface = {
+    val all =
+      java.util.Collections.list(NetworkInterface.getNetworkInterfaces())
+    def ok(ni: NetworkInterface) =
+      try
+        ni.isUp() && ni.supportsMulticast() && !ni.isPointToPoint() &&
+          ipv4Of(ni) != null
+      catch { case _: IOException => false }
+    val usable = all.toArray(new Array[NetworkInterface](0)).filter(ok)
+    usable.find(_.isLoopback()).orElse(usable.headOption).orNull
+  }
+
+  private def ipv4Of(ni: NetworkInterface): InetAddress = {
+    val it = ni.getInetAddresses()
+    var found: InetAddress = null
+    while (found == null && it.hasMoreElements()) {
+      val a = it.nextElement()
+      if (a.isInstanceOf[Inet4Address]) found = a
+    }
+    found
+  }
+
+  private def assumeIface(): NetworkInterface = {
+    assumeFalse(
+      "NetworkInterface not implemented in Windows",
+      Platform.isWindows
+    )
+    // #5419: FreeBSD and NetBSD JDKs cannot join IPv4 groups.
+    assumeFalse(
+      "JDK on FreeBSD/NetBSD",
+      Platform.executingInJVM && (Platform.isFreeBSD || Platform.isNetBSD)
+    )
+    assumeTrue("no multicast-capable IPv4 interface", iface != null)
+    iface
+  }
+
+  private val rnd = new java.util.Random()
+
+  private def group(): InetAddress =
+    InetAddress.getByAddress(
+      Array[Byte](
+        239.toByte,
+        255.toByte,
+        rnd.nextInt(250).toByte,
+        (1 + rnd.nextInt(250)).toByte
+      )
+    )
+
+  /** A sender on `ni`: an IPv4 channel's socket, bound to the interface's IPv4
+   *  address (a dual-stack socket bound so cannot send IPv4 multicast on
+   *  macOS).
+   */
+  private def sender(ni: NetworkInterface): DatagramSocket = {
+    val ch = DatagramChannel.open(StandardProtocolFamily.INET)
+    ch.setOption(StandardSocketOptions.IP_MULTICAST_IF, ni)
+    ch.setOption(
+      StandardSocketOptions.IP_MULTICAST_LOOP,
+      java.lang.Boolean.TRUE
+    )
+    ch.setOption(StandardSocketOptions.IP_MULTICAST_TTL, Integer.valueOf(1))
+    ch.bind(new InetSocketAddress(ipv4Of(ni), 0))
+    ch.socket()
+  }
+
+  private def sendOrSkip(s: DatagramSocket, msg: String, to: SocketAddress) = {
+    val b = msg.getBytes("UTF-8")
+    try s.send(new DatagramPacket(b, b.length, to))
+    catch {
+      case e: IOException => assumeTrue(s"cannot send multicast: $e", false)
+    }
+  }
+
+  /** The next datagram within `millis`, or null. */
+  private def poll(ms: DatagramSocket, millis: Int): String = {
+    ms.setSoTimeout(millis)
+    val p = new DatagramPacket(new Array[Byte](64), 64)
+    try {
+      ms.receive(p)
+      new String(p.getData(), 0, p.getLength(), "UTF-8")
+    } catch { case _: SocketTimeoutException => null }
+  }
+
+  @Test def joinGroupOnInterfaceDelivers(): Unit = {
+    val ni = assumeIface()
+    val g = group()
+    val rx = new MulticastSocket(0)
+    val tx = sender(ni)
+    try {
+      val target = new InetSocketAddress(g, rx.getLocalPort())
+      rx.joinGroup(new InetSocketAddress(g, 0), ni)
+      sendOrSkip(tx, "member", target)
+      val got = poll(rx, 5000)
+      assumeTrue("host does not loop multicast back", got != null)
+      assertEquals("member", got)
+
+      rx.leaveGroup(new InetSocketAddress(g, 0), ni)
+      assertThrows(
+        classOf[SocketException],
+        rx.leaveGroup(new InetSocketAddress(g, 0), ni)
+      )
+      sendOrSkip(tx, "after-leave", target)
+      assertNull("delivered after leaveGroup", poll(rx, 300))
+    } finally { rx.close(); tx.close() }
+  }
+
+  @Test def deprecatedJoinUsesConfiguredInterface(): Unit = {
+    val ni = assumeIface()
+    val g = group()
+    val rx = new MulticastSocket(0)
+    val tx = sender(ni)
+    try {
+      rx.setNetworkInterface(ni)
+      rx.joinGroup(g): @annotation.nowarn
+      sendOrSkip(tx, "legacy", new InetSocketAddress(g, rx.getLocalPort()))
+      val got = poll(rx, 5000)
+      assumeTrue("host does not loop multicast back", got != null)
+      assertEquals("legacy", got)
+      rx.leaveGroup(g): @annotation.nowarn
+    } finally { rx.close(); tx.close() }
+  }
+
+  @Test def datagramSocketJoinGroup(): Unit = {
+    val ni = assumeIface()
+    val g = group()
+    val rx = new DatagramSocket(null: SocketAddress)
+    val tx = sender(ni)
+    try {
+      rx.setReuseAddress(true)
+      rx.bind(new InetSocketAddress(0))
+      rx.joinGroup(new InetSocketAddress(g, 0), ni)
+      sendOrSkip(tx, "plain", new InetSocketAddress(g, rx.getLocalPort()))
+      val got = poll(rx, 5000)
+      assumeTrue("host does not loop multicast back", got != null)
+      assertEquals("plain", got)
+      rx.leaveGroup(new InetSocketAddress(g, 0), ni)
+    } finally { rx.close(); tx.close() }
+  }
+
+  @Test def loopbackModeDisablesLoopback(): Unit = {
+    val ni = assumeIface()
+    assumeFalse("loopback interface always loops", ni.isLoopback())
+    val g = group()
+    val rx = new MulticastSocket(0)
+    val tx = new MulticastSocket(0)
+    try {
+      tx.setNetworkInterface(ni)
+      rx.joinGroup(new InetSocketAddress(g, 0), ni)
+      tx.setLoopbackMode(true): @annotation.nowarn // disables
+      assertTrue(tx.getLoopbackMode(): @annotation.nowarn)
+      assertFalse(
+        tx.getOption(StandardSocketOptions.IP_MULTICAST_LOOP).booleanValue()
+      )
+      sendOrSkip(tx, "muted", new InetSocketAddress(g, rx.getLocalPort()))
+      assertNull(poll(rx, 300))
+    } finally { rx.close(); tx.close() }
+  }
+
+  /* One socket that joined an IPv6 group on the loopback interface receives
+   * what it sends to the group once IP_MULTICAST_IF names that interface:
+   * link- and node-local groups need the interface as their scope.
+   */
+  @Test def sameSocketIPv6LoopbackGroup(): Unit = {
+    assumeFalse(
+      "Windows keeps the legacy datagram implementation",
+      Platform.isWindows
+    )
+    val lo =
+      NetworkInterface.getByInetAddress(InetAddress.getLoopbackAddress())
+    assumeTrue(
+      "no multicast-capable loopback interface",
+      lo != null && lo.isUp() && lo.supportsMulticast()
+    )
+    for (g <- Seq("ff02::4321", "ff01::4321")) {
+      val group = InetAddress.getByName(g)
+      val ms = new MulticastSocket(0)
+      try {
+        ms.setNetworkInterface(lo)
+        try ms.joinGroup(new InetSocketAddress(group, 0), lo)
+        catch {
+          case e: IOException => assumeTrue(s"cannot join $g: $e", false)
+        }
+        sendOrSkip(ms, g, new InetSocketAddress(group, ms.getLocalPort()))
+        assertEquals(g, poll(ms, 5000))
+      } finally ms.close()
+    }
+  }
+
+  @Test def joinArguments(): Unit = {
+    val ni = assumeIface()
+    val ms = new MulticastSocket(0)
+    try {
+      assertThrows(
+        classOf[IllegalArgumentException],
+        ms.joinGroup(null, ni)
+      )
+      assertThrows(
+        classOf[IllegalArgumentException],
+        ms.joinGroup(InetSocketAddress.createUnresolved("x", 0), ni)
+      )
+      assertThrows(
+        classOf[SocketException],
+        ms.joinGroup(
+          new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+          ni
+        )
+      )
+    } finally ms.close()
+  }
+
+  @Test def interfaceOptions(): Unit = {
+    val ni = assumeIface()
+    val ms = new MulticastSocket()
+    try {
+      ms.setNetworkInterface(ni)
+      assertEquals(ni, ms.getNetworkInterface())
+      assertEquals(ni, ms.getOption(StandardSocketOptions.IP_MULTICAST_IF))
+      val addr = ipv4Of(ni)
+      ms.setInterface(addr): @annotation.nowarn
+      assertEquals(addr, ms.getInterface(): @annotation.nowarn)
+      ms.setTimeToLive(3)
+      assertEquals(3, ms.getOption(StandardSocketOptions.IP_MULTICAST_TTL))
+    } finally ms.close()
+  }
+}
