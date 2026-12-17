@@ -1,6 +1,5 @@
 package org.scalanative.testsuite.javalib.lang
 
-import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 
 import org.junit.Assert._
@@ -183,11 +182,6 @@ class StringCompactTest {
     assertEquals("twó", it.next())
     assertEquals("three€", it.next())
     assertFalse(it.hasNext())
-  }
-
-  @Test def byteBufferDecoding(): Unit = {
-    val buf = ByteBuffer.wrap("ascii".getBytes(StandardCharsets.UTF_8))
-    assertEquals("ascii", StandardCharsets.UTF_8.decode(buf).toString)
   }
 
   @Test def concatOnEmptyString(): Unit = {

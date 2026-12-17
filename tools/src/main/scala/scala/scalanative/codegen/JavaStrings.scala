@@ -17,7 +17,7 @@ private[scalanative] object JavaStrings {
     i == s.length
   }
 
-  def coder(s: String): Byte = if (isLatin1(s)) Latin1 else UTF16
+  def coder(latin1: Boolean): Byte = if (latin1) Latin1 else UTF16
 
   /** java.lang.String.hashCode: update both together. */
   def hashCode(s: String): Int = {

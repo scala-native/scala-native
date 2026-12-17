@@ -116,8 +116,7 @@ private[interflow] final class State(
       scopeId: nir.ScopeId
   ): Addr = {
     // Compact strings: Latin1 content is stored one byte per char
-    val coder = JavaStrings.coder(value)
-    val latin1 = coder == JavaStrings.Latin1
+    val latin1 = JavaStrings.isLatin1(value)
     val elemty = if (latin1) nir.Type.Byte else nir.Type.Char
     val charsAddr = allocArray(elemty, value.length, zone = None)
     val chars = derefVirtual(charsAddr).values
@@ -133,7 +132,8 @@ private[interflow] final class State(
     values(analysis.StringCountField.index) = nir.Val.Int(value.length)
     values(analysis.StringCachedHashCodeField.index) =
       nir.Val.Int(JavaStrings.hashCode(value))
-    values(analysis.StringCoderField.index) = nir.Val.Byte(coder)
+    values(analysis.StringCoderField.index) =
+      nir.Val.Byte(JavaStrings.coder(latin1))
     alloc(StringKind, analysis.StringClass, values, zone = None)
   }
   def delay(

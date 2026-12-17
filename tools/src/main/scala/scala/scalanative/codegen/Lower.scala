@@ -2283,18 +2283,33 @@ private[scalanative] object Lower {
 
       val charsLength = nir.Val.Int(value.length)
       // Compact strings: one byte per char when every char is Latin1
-      val coder = JavaStrings.coder(value)
-      val latin1 = coder == JavaStrings.Latin1
+      val latin1 = JavaStrings.isLatin1(value)
+      /* A Latin1 payload is one data constant; its implicit NUL is past the
+       * end of the array. The stride is used only by the GC.
+       */
+      val (arrayName, stride, payload) =
+        if (latin1)
+          (
+            ByteArrayName,
+            1,
+            nir.Val.ByteString(
+              value.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)
+            )
+          )
+        else
+          (
+            CharArrayName,
+            2,
+            nir.Val.ArrayValue(nir.Type.Char, value.toSeq.map(nir.Val.Char(_)))
+          )
       val charsConst = meta.globalSections.constant(
         GlobalSections.Strings,
         nir.Val.StructValue(
-          meta.staticHeaderWord(
-            ClassRef.unapply(if (latin1) ByteArrayName else CharArrayName).get
-          ) ::
+          meta.staticHeaderWord(ClassRef.unapply(arrayName).get) ::
             meta.lockWordVals :::
             charsLength ::
-            nir.Val.Int(if (latin1) 1 else 2) :: // stride is used only by GC
-            stringPayload(value, latin1) :: Nil
+            nir.Val.Int(stride) ::
+            payload :: Nil
         )
       )
 
@@ -2308,7 +2323,7 @@ private[scalanative] object Lower {
         case nir.Rt.StringCachedHashCodeName =>
           nir.Val.Int(JavaStrings.hashCode(value))
         case nir.Rt.StringCoderName =>
-          nir.Val.Byte(coder)
+          nir.Val.Byte(JavaStrings.coder(latin1))
         case _ =>
           util.unreachable
       }
@@ -2421,14 +2436,6 @@ private[scalanative] object Lower {
         case _                       => None
       }
   }
-
-  /* The elements of the array of a string literal. A Latin1 payload is one
-   * data constant; its implicit NUL is past the end of the array.
-   */
-  private def stringPayload(s: String, latin1: Boolean): nir.Val =
-    if (latin1)
-      nir.Val.ByteString(s.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1))
-    else nir.Val.ArrayValue(nir.Type.Char, s.toSeq.map(nir.Val.Char(_)))
 
   val LARGE_OBJECT_MIN_SIZE = 8192
 

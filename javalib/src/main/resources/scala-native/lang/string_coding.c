@@ -18,6 +18,24 @@ void scalanative_string_narrow(const uint16_t *src, uint8_t *dst, size_t len) {
         dst[i] = (uint8_t)src[i];
 }
 
+// Index of the first Latin1 byte of `l` that differs from the char of `u`,
+// or `len`; compares 32-char blocks and scans only a block that differs
+size_t scalanative_string_latin1_mismatch_utf16(const uint8_t *l,
+                                                const uint16_t *u, size_t len) {
+    size_t i = 0;
+    for (; i + 32 <= len; i += 32) {
+        uint16_t acc = 0;
+        for (size_t j = 0; j < 32; j++)
+            acc |= (uint16_t)(l[i + j] ^ u[i + j]);
+        if (acc)
+            break;
+    }
+    for (; i < len; i++)
+        if (l[i] != u[i])
+            return i;
+    return len;
+}
+
 // Whether every byte is < 0x80; stops at the first block that is not
 bool scalanative_string_is_ascii(const uint8_t *src, size_t len) {
     size_t i = 0;
