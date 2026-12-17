@@ -85,13 +85,13 @@ abstract class Process {
       val result = new CompletableFuture[Process]()
       NativeExecutionContext.queue.execute(new Runnable {
         def run(): Unit =
-          if (result.isDone()) ()
-          else if (hasExited()) {
+          if (!result.isDone())
             try {
-              waitForUninterruptibly()
-              result.complete(Process.this)
+              if (hasExited()) {
+                waitForUninterruptibly()
+                result.complete(Process.this)
+              } else NativeExecutionContext.queue.execute(this)
             } catch { case t: Throwable => result.completeExceptionally(t) }
-          } else NativeExecutionContext.queue.execute(this)
       })
       result
     }
@@ -146,8 +146,8 @@ abstract class Process {
       try { waitFor(); true }
       catch { case _: InterruptedException => false }
     var interrupted = false
-    while (!tryWait()) interrupted = true
-    if (interrupted) Thread.currentThread().interrupt()
+    try while (!tryWait()) interrupted = true
+    finally if (interrupted) Thread.currentThread().interrupt()
   }
 
   private def hasExited(): scala.Boolean =
