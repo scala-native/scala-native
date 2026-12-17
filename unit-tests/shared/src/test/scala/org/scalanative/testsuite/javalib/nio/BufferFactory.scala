@@ -34,6 +34,9 @@ sealed abstract class BufferFactory {
 
   def allocBuffer(capacity: Int): BufferType
 
+  /** A plain heap buffer of the same element type, for comparisons. */
+  def heapWrap(array: Array[ElementType]): BufferType
+
   def allocBuffer(pos: Int, limit: Int, capacity: Int): BufferType = {
     val buf = allocBuffer(capacity)
     buf.limit(limit).position(pos)
@@ -74,6 +77,9 @@ object BufferFactory {
         buffer: BufferType
     ): BufferAdapter[BufferType, ElementType] =
       new BufferAdapter.ByteBufferAdapater(buffer)
+
+    def heapWrap(array: Array[ElementType]): BufferType =
+      ByteBuffer.wrap(array)
   }
 
   abstract class CharBufferFactory extends BufferFactory {
@@ -91,6 +97,9 @@ object BufferFactory {
         buffer: BufferType
     ): BufferAdapter[BufferType, ElementType] =
       new BufferAdapter.CharBufferAdapater(buffer)
+
+    def heapWrap(array: Array[ElementType]): BufferType =
+      CharBuffer.wrap(array)
   }
 
   abstract class ShortBufferFactory extends BufferFactory {
@@ -107,6 +116,9 @@ object BufferFactory {
         buffer: BufferType
     ): BufferAdapter[BufferType, ElementType] =
       new BufferAdapter.ShortBufferAdapater(buffer)
+
+    def heapWrap(array: Array[ElementType]): BufferType =
+      ShortBuffer.wrap(array)
   }
 
   abstract class IntBufferFactory extends BufferFactory {
@@ -124,6 +136,9 @@ object BufferFactory {
         buffer: BufferType
     ): BufferAdapter[BufferType, ElementType] =
       new BufferAdapter.IntBufferAdapater(buffer)
+
+    def heapWrap(array: Array[ElementType]): BufferType =
+      IntBuffer.wrap(array)
   }
 
   abstract class LongBufferFactory extends BufferFactory {
@@ -140,6 +155,9 @@ object BufferFactory {
         buffer: BufferType
     ): BufferAdapter[BufferType, ElementType] =
       new BufferAdapter.LongBufferAdapater(buffer)
+
+    def heapWrap(array: Array[ElementType]): BufferType =
+      LongBuffer.wrap(array)
   }
 
   abstract class FloatBufferFactory extends BufferFactory {
@@ -156,6 +174,9 @@ object BufferFactory {
         buffer: BufferType
     ): BufferAdapter[BufferType, ElementType] =
       new BufferAdapter.FloatBufferAdapater(buffer)
+
+    def heapWrap(array: Array[ElementType]): BufferType =
+      FloatBuffer.wrap(array)
   }
 
   abstract class DoubleBufferFactory extends BufferFactory {
@@ -173,6 +194,9 @@ object BufferFactory {
         buffer: BufferType
     ): BufferAdapter[BufferType, ElementType] =
       new BufferAdapter.DoubleBufferAdapater(buffer)
+
+    def heapWrap(array: Array[ElementType]): BufferType =
+      DoubleBuffer.wrap(array)
   }
 
   trait WrappedBufferFactory extends BufferFactory {

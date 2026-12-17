@@ -185,7 +185,8 @@ private[math] object Conversion {
 
         loop()
       } else {
-        for (i <- 0 until numberLength) {
+        var i = 0
+        while (i < numberLength) {
           var j = 0
           while (j < 8 && currentChar > 0) {
             resDigit = digits(i) >> (j << 2) & 0xf
@@ -193,6 +194,7 @@ private[math] object Conversion {
             result.insert(0, jl.Character.forDigit(resDigit, 16))
             j += 1
           }
+          i += 1
         }
       }
 
@@ -374,8 +376,10 @@ private[math] object Conversion {
           result.insert(index, '.')
         } else {
           // special case 2
-          for (j <- 0 until -index) {
+          var j = 0
+          while (j < -index) {
             result.insert(0, '0')
+            j += 1
           }
           result.insert(0, "0.")
         }

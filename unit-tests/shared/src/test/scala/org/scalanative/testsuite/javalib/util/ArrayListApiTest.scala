@@ -308,6 +308,69 @@ class ArrayListApiTest {
     assertTrue(Seq(2, 2) == al1.toScalaSeq)
   }
 
+  @Test def addIntAndRemoveIntShiftElements(): Unit = {
+    val al = new ArrayList[String](2)
+    val ref = new LinkedList[String]()
+    def check(): Unit = {
+      assertEquals(ref.size(), al.size())
+      assertArrayEquals(ref.toArray(), al.toArray())
+      var i = 0
+      while (i < ref.size()) {
+        assertEquals(ref.get(i), al.get(i))
+        i += 1
+      }
+    }
+    def add(index: Int, s: String): Unit = {
+      al.add(index, s); ref.add(index, s); check()
+    }
+    def remove(index: Int): Unit = {
+      assertEquals(ref.remove(index), al.remove(index)); check()
+    }
+
+    add(0, "a") // empty list
+    add(1, "b") // end
+    add(0, "c") // head, grows
+    for (i <- 0 until 20) add(i % (al.size() + 1), s"x$i") // head..end, grows
+    add(al.size() / 2, "mid")
+    add(al.size(), "last")
+    assertThrows(classOf[IndexOutOfBoundsException], al.add(-1, "z"))
+    assertThrows(classOf[IndexOutOfBoundsException], al.add(al.size() + 1, "z"))
+
+    remove(0)
+    remove(al.size() - 1)
+    remove(al.size() / 2)
+    remove(1)
+    remove(al.size() - 2)
+    while (!al.isEmpty()) remove(al.size() / 3)
+    assertThrows(classOf[IndexOutOfBoundsException], al.remove(0))
+
+    // The list stays usable after it was emptied
+    add(0, "again")
+    add(0, "first")
+    assertArrayEquals(Array[AnyRef]("first", "again"), al.toArray())
+  }
+
+  @Test def toArrayHasExactSizeAfterRemove(): Unit = {
+    val al = new ArrayList[Integer]()
+    for (i <- 0 until 10) al.add(Integer.valueOf(i))
+    al.remove(9)
+    al.remove(0)
+    val arr = al.toArray()
+    assertEquals(classOf[Array[AnyRef]], arr.getClass())
+    assertEquals(8, arr.length)
+    for (i <- 0 until 8) assertEquals(Integer.valueOf(i + 1), arr(i))
+
+    val small = al.toArray(new Array[Integer](3))
+    assertEquals(8, small.length)
+    for (i <- 0 until 8) assertEquals(Integer.valueOf(i + 1), small(i))
+
+    val big = Array.fill[Integer](10)(Integer.valueOf(-1))
+    assertSame(big, al.toArray(big))
+    for (i <- 0 until 8) assertEquals(Integer.valueOf(i + 1), big(i))
+    assertNull(big(8))
+    assertEquals(Integer.valueOf(-1), big(9))
+  }
+
   @Test def removeAny(): Unit = {
     val al1 = new ArrayList[Int](Seq(1, 2, 3, 2).toJavaList)
     assertTrue(al1.remove(2: Any) == true)
