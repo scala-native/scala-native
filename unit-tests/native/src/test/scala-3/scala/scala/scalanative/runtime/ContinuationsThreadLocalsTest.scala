@@ -110,8 +110,8 @@ object ContinuationsThreadLocalsTest:
     @volatile var nativeThread: NativeThread = null
     @volatile var threadInfo: Ptr[NativeThread.ThreadInfo] = null
 
-  // Inlined and unguarded, so the reads on both sides of a suspend share a
-  // frame and the optimizer is free to merge them.
+  // Inlined, so the reads on both sides of a suspend share one frame and could
+  // be merged.
   private inline def mismatch(carrier: Carrier): String =
     val javaThread = Thread.currentThread()
     val thread = NativeThread.currentThread

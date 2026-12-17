@@ -219,14 +219,15 @@ void *scalanative_GC_alloc(Rtti *info, size_t size) {
     size = (size + 7) & ~(size_t)7;
 #ifndef GC_ASAN
     void **cursor = &current;
-    if (*cursor + size < end) {
+    void *limit = end;
+    if (*cursor + size < limit) {
         Object *alloc = (Object *)*cursor;
         Object_SetRtti(alloc, info);
         *cursor += size;
         COUNT_ALLOCATED(size);
         return alloc;
     } else {
-        if (end == emergencyEnd)
+        if (limit == emergencyEnd)
             scalanative_throwOutOfMemoryErrorFallback();
         if (!allocateChunk())
             throwOutOfMemory();

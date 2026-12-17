@@ -17,8 +17,8 @@
 #endif
 #endif // SCALANATIVE_MULTITHREADING_ENABLED
 
-// LTO could inline a thread-local access into a Scala function, which keeps the
-// address after a continuation resumes it on another thread (#5149)
+// Under LTO, a thread-local address inlined into a Scala function could be
+// reused after a continuation resumes on another thread (#5149)
 #if defined(SCALANATIVE_LTO_ENABLED) &&                                        \
     defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                             \
     (defined(__SCALANATIVE_DELIMCC_ONESHOT) ||                                 \

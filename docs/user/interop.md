@@ -143,7 +143,8 @@ replace a native function of the same name.
 
 With link-time optimization (`nativeConfig ~= { _.withLTO(LTO.thin) }`) the
 toolchain may inline a native function into the Scala code that calls it.
-Annotate the extern method to decide it for its calls:
+Annotate an extern method with `@noinline` or `@alwaysinline` to control this
+at its calls:
 
 ```scala
 import scala.scalanative.unsafe._
@@ -156,10 +157,9 @@ object mylib {
 }
 ```
 
-A function that reads C thread-local variables should be `@noinline` when it
-is called from code that runs in a continuation or a virtual thread: such
-code can resume on another thread, while inlined code may keep using the
-thread-local variables of the thread it started on.
+A function that reads C thread-local variables should be `@noinline` if it is
+called from a continuation or a virtual thread: these can resume on another
+thread, while inlined code may keep using the thread-locals of the first one.
 
 ### Variadic functions
 
