@@ -20,7 +20,7 @@ import scala.scalanative.posix.sys.socket.{sockaddr, socklen_t}
 import scala.scalanative.posix.sys.socketOps._
 import scala.scalanative.posix.sys.uio.iovec
 import scala.scalanative.posix.sys.uioOps._
-import scala.scalanative.posix.sys.{socket, uio}
+import scala.scalanative.posix.sys.{ioctl, socket, uio}
 import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.Intrinsics.castLongToRawPtr
 import scala.scalanative.runtime.io.IOWait
@@ -323,12 +323,23 @@ object Net {
   /** Completes a pending connect: waits in blocking mode, otherwise only
    *  checks. True once connected; throws when the attempt failed.
    */
-  def finishConnect(nfd: NetFd, blocking: Boolean): Boolean = {
+  def finishConnect(nfd: NetFd, blocking: Boolean): Boolean =
+    finishConnect(nfd, blocking, NoDeadline)
+
+  /** [[finishConnect]] that, in blocking mode, gives up with
+   *  `SocketTimeoutException` once `deadlineNanos` passes.
+   */
+  def finishConnect(
+      nfd: NetFd,
+      blocking: Boolean,
+      deadlineNanos: Long
+  ): Boolean = {
     nfd.acquire()
     try {
       var done = connectOutcome(nfd.fd)
       while (!done && blocking) {
-        nfd.await(Write, NoDeadline) // throws once closed
+        checkDeadline(deadlineNanos, "Connect timed out")
+        nfd.await(Write, deadlineNanos) // throws once closed
         nfd.checkNotClosed()
         done = connectOutcome(nfd.fd)
       }
@@ -378,7 +389,13 @@ object Net {
   /** Accepts a connection; `null` in non-blocking mode when none is queued. The
    *  new socket is configured like [[openStreamSocket]] ones.
    */
-  def accept(nfd: NetFd, blocking: Boolean): Accepted = {
+  def accept(nfd: NetFd, blocking: Boolean): Accepted =
+    accept(nfd, blocking, NoDeadline)
+
+  /** [[accept]] that, in blocking mode, gives up with `SocketTimeoutException`
+   *  once `deadlineNanos` passes.
+   */
+  def accept(nfd: NetFd, blocking: Boolean, deadlineNanos: Long): Accepted = {
     nfd.acquire()
     try {
       var result: Accepted = null
@@ -388,7 +405,10 @@ object Net {
         result = acceptOnce(nfd.fd)
         if (result eq RetryAccept) result = null // try again at once
         else if (result != null || !blocking) again = false
-        else nfd.await(Read, NoDeadline)
+        else {
+          checkDeadline(deadlineNanos, "Accept timed out")
+          nfd.await(Read, deadlineNanos)
+        }
       }
       result
     } finally nfd.release()
@@ -444,13 +464,20 @@ object Net {
   /** Runs `op` on the fd until it returns a count (>= 0), retrying after
    *  `EINTR`. After `EAGAIN` it waits for `events` in blocking mode and returns
    *  [[WouldBlock]] otherwise. The caller holds a lease; `op` keeps its native
-   *  arguments in its own frame, which ends before any wait.
+   *  arguments in its own frame, which ends before any wait. A blocking wait
+   *  past `deadlineNanos` throws `SocketTimeoutException(timeoutMsg)`.
    *
    *  `op(fd, mayBlock)` must use a `@blocking` extern when `mayBlock`: that is
    *  a platform (or pinned virtual) thread on an fd in blocking mode, which
    *  makes one blocking call instead of `EAGAIN`, a wait and a retry. Any other
    *  call (an unpinned virtual thread, or a non-blocking operation) first
    *  switches such an fd to non-blocking for good.
+   *
+   *  A timed operation (with a deadline) never makes a call that may block: it
+   *  waits with [[NetFd.await]], which honours the deadline. On an fd in
+   *  blocking mode its `op(fd, false)` passes [[dontWait]], so the fd stays in
+   *  blocking mode for later untimed calls. Without `MSG_DONTWAIT` the fd
+   *  leaves blocking mode instead.
    *
    *  `waitFirst` waits before a non-blocking call: right after a short write
    *  the buffer is almost always still full, so retrying first would only fail
@@ -460,13 +487,17 @@ object Net {
       nfd: NetFd,
       events: Int,
       blocking: Boolean,
-      waitFirst: Boolean = false
+      waitFirst: Boolean = false,
+      deadlineNanos: Long = NoDeadline,
+      timeoutMsg: String = null
   )(op: (Int, Boolean) => Long): Long =
     ioLoop(
       nfd,
       events,
       blocking,
       waitFirst,
+      deadlineNanos,
+      timeoutMsg,
       OpCall,
       null,
       0,
@@ -496,6 +527,8 @@ object Net {
       events: Int,
       blocking: Boolean,
       waitFirst: Boolean,
+      deadlineNanos: Long,
+      timeoutMsg: String,
       op: Int,
       buf: Ptr[Byte],
       len: Int,
@@ -507,15 +540,16 @@ object Net {
       fn: (Int, Boolean) => Long
   ): Long = {
     var pendingWait = waitFirst && blocking
+    val timed = deadlineNanos != NoDeadline
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
       // Blocking mode stays only for a blocking operation on a thread that
-      // may block (not an unpinned virtual thread).
+      // may block (not an unpinned virtual thread); a timed one polls.
       val direct = nfd.inBlockingMode && {
         val keep = blocking && IOWait.currentPoller() == null
-        if (!keep) nfd.leaveBlockingMode()
-        keep
+        if (!keep || (timed && dontWait == 0)) nfd.leaveBlockingMode()
+        keep && !timed
       }
       var rc = 0L
       var err = 0
@@ -531,6 +565,7 @@ object Net {
             op,
             nfd.fd,
             true,
+            timed,
             buf,
             len,
             addrs,
@@ -545,14 +580,29 @@ object Net {
         // close() ends a blocked call early: EOF or an error.
         if (rc <= 0) nfd.checkNotClosed()
       } else {
-        rc =
-          once(op, nfd.fd, false, buf, len, addrs, lens, first, skip, count, fn)
+        rc = once(
+          op,
+          nfd.fd,
+          false,
+          timed,
+          buf,
+          len,
+          addrs,
+          lens,
+          first,
+          skip,
+          count,
+          fn
+        )
         if (rc < 0) err = lastError()
       }
       if (rc >= 0) result = rc
       else if (err == EAGAIN || err == EWOULDBLOCK) {
         // Also after a direct call: another thread may have set O_NONBLOCK.
-        if (blocking) nfd.await(events, NoDeadline) else result = WouldBlock
+        if (blocking) {
+          checkDeadline(deadlineNanos, timeoutMsg)
+          nfd.await(events, deadlineNanos)
+        } else result = WouldBlock
       } else if (err != EINTR) {
         nfd.checkNotClosed() // a close may have replaced the fd
         throw ioException(err)
@@ -565,6 +615,7 @@ object Net {
       op: Int,
       fd: Int,
       mayBlock: Boolean,
+      timed: Boolean,
       buf: Ptr[Byte],
       len: Int,
       addrs: Array[Long],
@@ -576,7 +627,11 @@ object Net {
   ): Long =
     if (op == OpRecv) {
       if (mayBlock) ssize(socket.recv(fd, buf, len.toUSize, 0))
-      else ssize(NonBlocking.recv(fd, buf, len.toUSize, 0))
+      else {
+        // A timed read on an fd in blocking mode must not block in recv.
+        val flags = if (timed) dontWait else 0
+        ssize(NonBlocking.recv(fd, buf, len.toUSize, flags))
+      }
     } else if (op == OpSend) {
       if (mayBlock) ssize(socket.send(fd, buf, len.toUSize, sendFlags))
       else ssize(NonBlocking.send(fd, buf, len.toUSize, sendFlags))
@@ -596,7 +651,19 @@ object Net {
   /** Reads into `buf`; `len > 0`. Returns the count, -1 at end of stream, or 0
    *  when non-blocking and nothing is available.
    */
-  def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
+  def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int =
+    read(nfd, buf, len, blocking, NoDeadline)
+
+  /** [[read]] that, in blocking mode, gives up with `SocketTimeoutException`
+   *  once `deadlineNanos` passes. The descriptor stays usable.
+   */
+  def read(
+      nfd: NetFd,
+      buf: Ptr[Byte],
+      len: Int,
+      blocking: Boolean,
+      deadlineNanos: Long
+  ): Int = {
     nfd.acquire()
     try
       readResult(
@@ -605,6 +672,8 @@ object Net {
           Read,
           blocking,
           false,
+          deadlineNanos,
+          "Read timed out",
           OpRecv,
           buf,
           len,
@@ -630,6 +699,8 @@ object Net {
           Read,
           blocking,
           false,
+          NoDeadline,
+          null,
           OpRead,
           buf,
           len,
@@ -643,6 +714,58 @@ object Net {
       ).toInt
     finally nfd.release()
   }
+
+  /** Sends one byte of urgent (out-of-band) data, waiting for buffer space. */
+  def sendUrgent(nfd: NetFd, data: Byte): Unit = {
+    nfd.acquire()
+    try
+      attempt(nfd, Write, blocking = true) { (fd, mayBlock) =>
+        sendUrgentOnce(fd, data, mayBlock)
+      }
+    finally nfd.release()
+  }
+
+  private def sendUrgentOnce(fd: Int, data: Byte, mayBlock: Boolean): Long = {
+    val b = stackalloc[Byte]()
+    !b = data
+    val flags = socket.MSG_OOB | sendFlags
+    if (mayBlock) ssize(socket.send(fd, b, 1.toUSize, flags))
+    else ssize(NonBlocking.send(fd, b, 1.toUSize, flags))
+  }
+
+  /** Bytes that can be read without blocking (`FIONREAD`). */
+  def available(nfd: NetFd): Int = nfd.use { fd =>
+    if (isWindows) {
+      val n = WinSock.available(fd)
+      if (n < 0) throw socketException("ioctlsocket(FIONREAD)", lastError())
+      n
+    } else availablePosix(fd)
+  }
+
+  private def availablePosix(fd: Int): Int = {
+    val n = stackalloc[CInt]()
+    !n = 0
+    if (NonBlocking.ioctl(fd, ioctl.FIONREAD, n.asInstanceOf[Ptr[Byte]]) != 0)
+      throw socketException("ioctl(FIONREAD)", errno)
+    Math.max(!n, 0)
+  }
+
+  // ---------------------------------------------------------------------------
+  // Deadlines
+
+  /** The absolute deadline for a timeout in milliseconds; 0 means none. */
+  def deadline(timeoutMillis: Int): Long =
+    if (timeoutMillis <= 0) NoDeadline
+    else {
+      val now = System.nanoTime()
+      val d = now + timeoutMillis.toLong * 1000000L
+      if (d < now || d == NoDeadline) NoDeadline else d
+    }
+
+  /** Throws `SocketTimeoutException(msg)` once `deadlineNanos` has passed. */
+  private def checkDeadline(deadlineNanos: Long, msg: String): Unit =
+    if (deadlineNanos != NoDeadline && System.nanoTime() - deadlineNanos >= 0)
+      throw new SocketTimeoutException(msg)
 
   /** Scatter read into `count` (address, length) pairs with total length > 0.
    *  Same results as [[read]].
@@ -662,6 +785,8 @@ object Net {
           Read,
           blocking,
           false,
+          NoDeadline,
+          null,
           OpReadv,
           null,
           0,
@@ -763,6 +888,8 @@ object Net {
           Write,
           blocking,
           written > 0,
+          NoDeadline,
+          null,
           op,
           buf + written,
           len - written,
@@ -827,6 +954,8 @@ object Net {
           Write,
           blocking,
           total > 0,
+          NoDeadline,
+          null,
           op,
           null,
           0,
@@ -961,6 +1090,19 @@ object Net {
    *  (An extern's NIR name is its owner plus its C name, so the aliases need
    *  their own object.)
    */
+  /** `MSG_DONTWAIT`: one non-blocking call on an fd in blocking mode; 0 when
+   *  unavailable.
+   */
+  private lazy val dontWait: CInt =
+    if (isWindows) 0 else NetFlags.msgDontWait()
+
+  @extern
+  @define("__SCALANATIVE_JAVALIB_NET_FLAGS")
+  private object NetFlags {
+    @name("scalanative_net_msg_dontwait")
+    def msgDontWait(): CInt = extern
+  }
+
   @extern
   private object NonBlocking {
     def recv(fd: CInt, buf: CVoidPtr, len: CSize, flags: CInt): CSSize =
@@ -975,6 +1117,9 @@ object Net {
       extern
     def connect(fd: CInt, addr: Ptr[sockaddr], len: socklen_t): CInt =
       extern
+    @define("__SCALANATIVE_POSIX_SYS_IOCTL")
+    @name("scalanative_ioctl")
+    def ioctl(fd: CInt, request: CLongInt, argp: Ptr[Byte]): CInt = extern
     def poll(
         fds: Ptr[struct_pollfd],
         nfds: scala.scalanative.posix.poll.nfds_t,
