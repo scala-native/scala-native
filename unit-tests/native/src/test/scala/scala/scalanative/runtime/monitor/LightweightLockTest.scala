@@ -338,6 +338,20 @@ class LightweightLockTest {
     )
   }
 
+  @Test def tableShrinksAfterABurst(): Unit = {
+    assumeTrue(LinktimeInfo.isWeakReferenceSupported)
+    inflateGarbage(4000)
+    val peak = MonitorTable.capacity
+    // A collection during the burst may have purged it already
+    assumeTrue(s"capacity $peak after the burst", peak >= 2048)
+    for (_ <- 0 until 8) {
+      System.gc()
+      inflateGarbage(1) // purges and resizes
+    }
+    val after = MonitorTable.capacity
+    assertTrue(s"capacity $after, $peak after the burst", after <= peak / 4)
+  }
+
   @Test def clonedObjectIsUnlocked(): Unit = {
     val original = new CloneableLock
     original.synchronized {

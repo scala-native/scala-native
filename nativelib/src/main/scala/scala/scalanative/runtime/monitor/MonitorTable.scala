@@ -15,7 +15,7 @@ import scala.scalanative.runtime.ffi.stdatomic.memory_order._
  *  table grows, and by the first inflation after a collection. So the entries
  *  of collected objects are at most those of the monitors created between two
  *  collections. An idle monitor is deflated when its owner exits, which removes
- *  its entry.
+ *  its entry. A mostly empty table shrinks after a collection.
  *
  *  Lookups take no lock. Modifications hold a spin lock, which is never held
  *  across an allocation: the collector may run weak reference processing inside
@@ -91,14 +91,18 @@ private[monitor] object MonitorTable {
       purgeLocked(buckets)
       // Growing only when purging did not help much keeps purges amortized
       val grow = full && (buckets eq table) && count >= (size >> 1)
+      // A table left mostly empty by a past burst gives its memory back
+      val shrink = !grow && (buckets eq table) && size > InitialSize &&
+        count < (size >> 3)
       unlock()
-      if (grow) {
-        val bigger = new scala.Array[ObjectMonitor](size << 1)
+      if (grow || shrink) {
+        val resized =
+          new scala.Array[ObjectMonitor](if (grow) size << 1 else size >> 1)
         lock()
         if (buckets eq table) {
-          rehashLocked(table, bigger)
+          rehashLocked(table, resized)
           atomic_thread_fence(memory_order_seq_cst)
-          buckets = bigger
+          buckets = resized
         }
         unlock()
       }
@@ -220,4 +224,7 @@ private[monitor] object MonitorTable {
    *  was last modified. For tests.
    */
   def size: Int = count
+
+  /** Number of buckets. For tests. */
+  def capacity: Int = buckets.length
 }
