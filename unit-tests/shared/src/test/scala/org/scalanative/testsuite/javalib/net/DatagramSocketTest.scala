@@ -327,6 +327,64 @@ class DatagramSocketTest {
     }
   }
 
+  @Test def receiveTruncatesLargerDatagram(): Unit = {
+    val ds1 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    val ds2 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    try {
+      val bytes = "Test Data".getBytes()
+      val packet = new DatagramPacket(bytes, bytes.length)
+      packet.setSocketAddress(ds2.getLocalSocketAddress())
+      ds1.send(packet)
+
+      val buffer = new Array[Byte](6)
+      val result = new DatagramPacket(buffer, 1, 4)
+      ds2.setSoTimeout(500)
+      ds2.receive(result)
+
+      assertEquals(4, result.getLength())
+      assertArrayEquals(0.toByte +: "Test".getBytes() :+ 0.toByte, buffer)
+      assertEquals(ds1.getLocalPort(), result.getPort())
+    } finally {
+      ds1.close()
+      ds2.close()
+    }
+  }
+
+  @Test def receiveAfterSendToClosedPort(): Unit = {
+    val closed = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    val closedAddress = closed.getLocalSocketAddress()
+    val ds1 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    val ds2 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    closed.close()
+    try {
+      val bytes = "Test Data".getBytes()
+      val lost = new DatagramPacket(bytes, bytes.length)
+      lost.setSocketAddress(closedAddress)
+      ds1.send(lost)
+
+      ds1.setSoTimeout(200)
+      val result =
+        new DatagramPacket(new Array[Byte](bytes.length), bytes.length)
+      assertThrows(
+        classOf[SocketTimeoutException],
+        ds1.receive(result)
+      )
+
+      val packet = new DatagramPacket(bytes, bytes.length)
+      packet.setSocketAddress(ds1.getLocalSocketAddress())
+      ds2.send(packet)
+      ds1.setSoTimeout(500)
+      ds1.receive(result)
+      assertEquals(
+        "Test Data",
+        new String(result.getData(), 0, result.getLength())
+      )
+    } finally {
+      ds1.close()
+      ds2.close()
+    }
+  }
+
   // #3630: wildcard sockets receive from IPv4 peers on dual-stack systems too
   @Test def wildcardReceivesFromIPv4(): Unit = {
     val ipv4Loopback = InetAddress.getByName("127.0.0.1")

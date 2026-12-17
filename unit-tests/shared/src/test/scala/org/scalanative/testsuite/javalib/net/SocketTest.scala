@@ -315,6 +315,48 @@ class SocketTest {
     } finally server.close()
   }
 
+  private def withConnectedPair(body: (Socket, Socket) => Unit): Unit = {
+    val loopback = InetAddress.getLoopbackAddress
+    val server = new ServerSocket(0, 1, loopback)
+    try {
+      val client = new Socket(loopback, server.getLocalPort)
+      try {
+        val peer = server.accept()
+        try {
+          client.setSoTimeout(2000)
+          peer.setSoTimeout(2000)
+          body(client, peer)
+        } finally peer.close()
+      } finally client.close()
+    } finally server.close()
+  }
+
+  @Test def shutdownOutputSendsEof(): Unit = withConnectedPair {
+    (client, peer) =>
+      val clientIn = client.getInputStream()
+      client.getOutputStream().write(1)
+      client.shutdownOutput()
+      assertTrue(client.isOutputShutdown())
+      val peerIn = peer.getInputStream()
+      assertEquals(1, peerIn.read())
+      assertEquals(-1, peerIn.read())
+
+      peer.getOutputStream().write(2)
+      assertEquals(2, clientIn.read())
+      assertThrows(classOf[SocketException], client.getOutputStream())
+  }
+
+  @Test def shutdownInput(): Unit = withConnectedPair { (client, peer) =>
+    val clientIn = client.getInputStream()
+    client.shutdownInput()
+    assertTrue(client.isInputShutdown())
+    assertEquals(-1, clientIn.read())
+    assertThrows(classOf[SocketException], client.getInputStream())
+
+    client.getOutputStream().write(3)
+    assertEquals(3, peer.getInputStream().read())
+  }
+
   // Issue #4480
   @Test def closeUnblocksConnect(): Unit =
     checkCloseUnblocksConnect(timeout = 0)
