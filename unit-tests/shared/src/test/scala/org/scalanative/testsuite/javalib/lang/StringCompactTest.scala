@@ -211,7 +211,11 @@ class StringCompactTest {
 
   @Test def bulkPathsAroundThreshold(): Unit = {
     for (len <- 0 to 80; lastWide <- List(false, true)) {
-      val chars = Array.tabulate[Char](len)(i => ('a' + i % 26).toChar)
+      // Includes 0xFF to catch sign extension in the bulk paths
+      val chars =
+        Array.tabulate[Char](len)(i =>
+          if (i % 7 == 3) '\u00ff' else ('a' + i % 26).toChar
+        )
       if (lastWide && len > 0) chars(len - 1) = '\u0105'
       val s = new String(chars)
       assertArrayEquals(s"len=$len", chars, s.toCharArray)
@@ -234,6 +238,22 @@ class StringCompactTest {
       val fromSb = new String(sb)
       sb.setCharAt(1, 'X')
       assertEquals(text, fromSb)
+    }
+  }
+
+  @Test def bulkPathsWithOffsets(): Unit = {
+    val src = Array.tabulate[Char](100)(i =>
+      if (i % 5 == 0) '\u00ff' else ('a' + i % 26).toChar
+    )
+    for (start <- List(1, 3, 7); len <- List(31, 32, 33, 64, 90)) {
+      val s = new String(src, start, len)
+      val dst = new Array[Char](len + 5)
+      s.getChars(0, len, dst, 5)
+      for (i <- 0 until len) {
+        assertEquals(s"start=$start len=$len i=$i", src(start + i), s.charAt(i))
+        assertEquals(s"start=$start len=$len i=$i", src(start + i), dst(5 + i))
+      }
+      assertEquals(s.indexOf('\u00ff'), s.indexOf("\u00ff"))
     }
   }
 }

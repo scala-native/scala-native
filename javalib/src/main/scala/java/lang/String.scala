@@ -78,6 +78,14 @@ final class _String()
     else init(data, UTF16, len)
   }
 
+  /* Copies the builder's chars. Its array and length are read separately, so
+   * the length is clamped to the array in case a racing append grew it.
+   */
+  private def initBuilderCopy(sb: AbstractStringBuilder): Unit = {
+    val chars = sb.getValue()
+    initCharsCopy(chars, 0, Math.min(sb.length(), chars.length))
+  }
+
   // Copies `len` chars of `data` from `start`, compressed if they are Latin1
   private def initCharsCopy(data: Array[Char], start: Int, len: Int): Unit = {
     val compressed = _String.compress(data, start, len)
@@ -213,7 +221,7 @@ final class _String()
   // Owns its chars: a String must not share a buffer other threads can grow
   def this(sb: StringBuffer) = {
     this()
-    sb.synchronized { initCharsCopy(sb.getValue(), 0, sb.length()) }
+    sb.synchronized { initBuilderCopy(sb) }
   }
 
   def this(codePoints: Array[Int], offset: Int, count: Int) = {
@@ -234,7 +242,7 @@ final class _String()
 
   def this(sb: java.lang.StringBuilder) = {
     this()
-    initCharsCopy(sb.getValue(), 0, sb.length())
+    initBuilderCopy(sb)
   }
 
   // Extended API
@@ -764,7 +772,7 @@ final class _String()
 
     if (thatCount == 0) {
       beginIndex
-    } else if (thatCount + beginIndex > endIndex) {
+    } else if (thatCount > endIndex - beginIndex) {
       -1 // also catches if 'this' is a zero length null _String, a.k.a ""
     } else {
       val needleOffset = str.offset
@@ -778,7 +786,7 @@ final class _String()
       while ((!done) && (cursor < endIndex)) {
         val i = indexOfImpl(needleFirstChar, cursor, endIndex)
 
-        if ((i == -1) || (thatCount + i > endIndex)) {
+        if ((i == -1) || (thatCount > endIndex - i)) {
           done = true
         } else {
           if (!regionEquals(
