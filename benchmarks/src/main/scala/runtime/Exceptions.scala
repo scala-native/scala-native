@@ -44,6 +44,15 @@ class Exceptions:
       try tryFinally(d - 1, v, acc) + 1
       finally acc(0) += 1
 
+  private def tryCatchOther(d: Int, v: Int): Int =
+    if d <= 0 then throw new Fast(v)
+    else
+      try
+        val r = tryCatchOther(d - 1, v)
+        frames += 1
+        r
+      catch case e: Other => -1
+
   @Benchmark def noStackTrace(): Int =
     seed += 1
     try throwFast(depth, seed)
@@ -60,6 +69,12 @@ class Exceptions:
     val acc = Array(0)
     try tryFinally(depth, seed, acc)
     catch case e: Fast => e.value + acc(0)
+
+  /** Unwinding passes a `catch` of another exception type in every frame. */
+  @Benchmark def throughCatch(): Int =
+    seed += 1
+    try tryCatchOther(depth, seed)
+    catch case e: Fast => e.value
 
   private def createAt(d: Int): Unit =
     if d > 0 then createAt(d - 1)
@@ -118,3 +133,4 @@ private final class Fast(val value: Int)
     extends RuntimeException
     with NoStackTrace
 private final class Slow(val value: Int) extends RuntimeException
+private final class Other extends RuntimeException with NoStackTrace

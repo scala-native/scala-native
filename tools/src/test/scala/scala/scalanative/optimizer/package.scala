@@ -104,7 +104,7 @@ package object optimizer {
       fn: Seq[nir.Defn] => Unit
   ): Unit = {
     import scala.scalanative.codegen._
-    import scala.concurrent.ExecutionContext.Implicits.global
+    import scala.scalanative.build.BuildThreads.Implicits.global
     import scala.concurrent._
     val defns = optimized.defns
     implicit def logger: build.Logger = config.logger

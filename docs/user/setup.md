@@ -11,7 +11,7 @@ Scala Native has the following build dependencies:
 
 -   Java 8 or newer
 -   sbt 1.5.8 or newer
--   LLVM/Clang 6.0 or newer (LLVM/Clang 16 or newer is recommended; older versions are deprecated)
+-   LLVM/Clang 15 or newer (the latest release is recommended; versions older than 17 are deprecated)
 
 And following completely optional runtime library dependencies:
 
@@ -49,10 +49,10 @@ pkg_add scala-sbt
 ## Installing clang and runtime dependencies
 
 Scala Native requires Clang, which is part of the
-[LLVM](https://llvm.org) toolchain. LLVM/Clang 16 is the default version
-used in CI and the recommended baseline for local development. Older
-versions remain supported down to the minimum version shown above, but
-they are deprecated and may cause issues with continuations.
+[LLVM](https://llvm.org) toolchain. LLVM/Clang 15 is the minimum supported
+version, and LLVM/Clang 17 is the default version used in CI. We recommend
+using the latest LLVM/Clang release. Versions older than 17 are deprecated
+and may cause issues with continuations.
 
 Scala Native uses the
 [Immix](https://www.cs.utexas.edu/users/speedway/DaCapo/papers/immix-pldi-2008.pdf)
@@ -209,7 +209,7 @@ Visual Studio install dialog showing options.
 
 <https://github.com/llvm/llvm-project/releases>
 
-Select an `LLVM-<version>-win64.exe` installer (LLVM 16 or newer).
+Select an `LLVM-<version>-win64.exe` installer (LLVM 17 or newer).
 Digital signatures are provided.
 
 You may also install LLVM via the command line, and if needed, install

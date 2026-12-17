@@ -817,10 +817,6 @@ class MatcherTest {
   }
 
   @Test def namedGroupJavaSyntax(): Unit = {
-    assumeFalse(
-      "Fails in JVM, expected:<java.lang.IllegalStateException> but was:<java.lang.IllegalArgumentException>",
-      executingInJVM
-    )
     val m = matcher(
       "from (?<S>.*) to (?<D>.*)",
       "from Montreal, Canada to Lausanne, Switzerland"
@@ -830,8 +826,8 @@ class MatcherTest {
     assertEquals(m.group("S"), "Montreal, Canada")
     assertEquals(m.group("D"), "Lausanne, Switzerland")
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.group("foo")
     )
   }
@@ -848,8 +844,8 @@ class MatcherTest {
     assertTrue("A2", m.group("S") == "Montreal, Canada")
     assertTrue("A3", m.group("D") == "Lausanne, Switzerland")
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.group("foo")
     )
   }
@@ -1084,16 +1080,135 @@ class MatcherTest {
     assertEquals(m.end("D"), 46)
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.start("foo")
     )
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <foo>",
+      classOf[IllegalArgumentException],
       m.end("foo")
     )
+  }
+
+  @Test def namedGroupLookupErrors(): Unit = {
+    val m = matcher("(?<digit>\\d)(?<x>x)?", "a1")
+    val nullName = null.asInstanceOf[String]
+
+    // Without a match the name is not looked up, but must not be null.
+    assertThrows(classOf[IllegalStateException], m.group("digit"))
+    assertThrows(classOf[IllegalStateException], m.group("nosuch"))
+    assertThrows(classOf[IllegalStateException], m.start("nosuch"))
+    assertThrows(classOf[IllegalStateException], m.end("nosuch"))
+    assertThrows(classOf[NullPointerException], m.group(nullName))
+    assertThrows(classOf[NullPointerException], m.start(nullName))
+    assertThrows(classOf[NullPointerException], m.end(nullName))
+
+    assertTrue(m.find())
+    assertEquals("1", m.group("digit"))
+    assertNull(m.group("x"))
+    assertEquals(-1, m.start("x"))
+    assertEquals(-1, m.end("x"))
+    assertThrows(classOf[IllegalArgumentException], m.group("nosuch"))
+    assertThrows(classOf[IllegalArgumentException], m.start("nosuch"))
+    assertThrows(classOf[IllegalArgumentException], m.end("nosuch"))
+    assertThrows(classOf[IllegalArgumentException], m.group(""))
+    assertThrows(classOf[NullPointerException], m.group(nullName))
+
+    assertFalse(m.find())
+    assertThrows(classOf[IllegalStateException], m.group("nosuch"))
+  }
+
+  @Test def appendReplacementNamedGroupErrors(): Unit = {
+    val m = matcher("(?<digit>\\d)", "a1")
+    assertTrue(m.find())
+    assertThrows(
+      classOf[IllegalArgumentException],
+      m.appendReplacement(new StringBuffer, "${nosuch}")
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      m.appendReplacement(new StringBuffer, "${digit")
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      m.appendReplacement(new StringBuffer, "${digit x}")
+    )
+    // No match, so the replacement is not looked at.
+    assertEquals("a", matcher("(?<digit>\\d)", "a").replaceAll("${nosuch}"))
+  }
+
+  @Test def replacementUnmatchedGroupIsEmpty(): Unit = {
+    val regex = "(?<x>a)?b"
+    assertEquals("", matcher(regex, "b").replaceAll("${x}"))
+    assertEquals("<>", matcher(regex, "b").replaceAll("<${x}>"))
+    assertEquals("<>", matcher(regex, "b").replaceFirst("<$1>"))
+    assertEquals("<a>", matcher(regex, "ab").replaceAll("<${x}>"))
+
+    val m = matcher(regex, "b")
+    assertTrue(m.find())
+    val sb = new StringBuffer
+    m.appendReplacement(sb, "[${x}|$1]")
+    assertEquals("[|]", sb.toString)
+  }
+
+  @Test def replacementIncompleteReferences(): Unit = {
+    val regex = "(?<x>a)?b"
+    val illegal = Array(
+      "$", // no group after the last character
+      "x$",
+      "${x}$",
+      "$1$",
+      "\\", // nothing to escape
+      "x\\",
+      "$0\\",
+      "$x", // neither a number nor a name
+      "$$",
+      "a$ b"
+    )
+    for (replacement <- illegal) {
+      assertThrows(
+        s"replaceAll '$replacement'",
+        classOf[IllegalArgumentException],
+        matcher(regex, "b").replaceAll(replacement)
+      )
+      assertThrows(
+        s"replaceFirst '$replacement'",
+        classOf[IllegalArgumentException],
+        matcher(regex, "b").replaceFirst(replacement)
+      )
+      val m = matcher(regex, "b")
+      assertTrue(m.find())
+      assertThrows(
+        s"appendReplacement '$replacement'",
+        classOf[IllegalArgumentException],
+        m.appendReplacement(new StringBuffer, replacement)
+      )
+      // Without a match the replacement is not looked at.
+      assertEquals("zzz", matcher(regex, "zzz").replaceAll(replacement))
+    }
+
+    // A rejected replacement leaves the buffer and the append position alone.
+    for (replacement <- illegal ++ Array("${nosuch}", "${x")) {
+      val m = matcher("(?<x>\\d)", "a1b2")
+      assertTrue(m.find())
+      val sb = new StringBuffer("P:")
+      assertThrows(
+        s"appendReplacement '$replacement'",
+        classOf[IllegalArgumentException],
+        m.appendReplacement(sb, replacement)
+      )
+      assertEquals(s"'$replacement'", "P:", sb.toString)
+      m.appendReplacement(sb, "<$1>")
+      m.appendTail(sb)
+      assertEquals(s"'$replacement'", "P:a<1>b2", sb.toString)
+    }
+
+    // Escapes give the escaped character.
+    assertEquals("$", matcher(regex, "b").replaceAll("\\$"))
+    assertEquals("\\", matcher(regex, "b").replaceAll("\\\\"))
+    assertEquals("x", matcher(regex, "b").replaceAll("\\x"))
   }
 
   @Test def issue852StringIndexOutOfBoundsException(): Unit = {
@@ -1405,4 +1520,180 @@ class MatcherTest {
     )
   }
 
+  // The groups of the current match, each as text@start-end.
+  private def groups(m: Matcher): String =
+    (0 to m.groupCount())
+      .map(g => s"${m.group(g)}@${m.start(g)}-${m.end(g)}")
+      .mkString(",")
+
+  @Test def groupsDependOnTextAfterMatch(): Unit = {
+    def firstMatch(regex: String, text: String): String = {
+      val m = matcher(regex, text)
+      assertTrue(m.find())
+      val result = groups(m)
+      assertEquals(result, groups(m))
+      result
+    }
+    assertEquals(
+      "22 @0-3,22@0-2,null@-1--1, @2-3",
+      firstMatch("(\\d{2} ?(\\d|[a-z])?)($|[^a-zA-Z])", "22 bored")
+    )
+    assertEquals("a\r@0-2,a@0-1,\r@1-2", firstMatch("(a)($|\\r)", "a\r\nb"))
+    assertEquals(
+      "ab@0-2,a@0-1,null@-1--1,b@1-2",
+      firstMatch("(a)(b$)?(b)?", "abc")
+    )
+    assertEquals("ab@0-2,a@0-1,b@1-2", firstMatch("(a)(\\b|b)", "ab"))
+    assertEquals("ab@0-2,a@0-1,b@1-2", firstMatch("(a)(\\z|b)", "abab"))
+    assertEquals("ab@0-2,a@0-1,b@1-2", firstMatch("(?m)(a)($|b)", "ab\nab"))
+
+    val m = matcher("(a)($|b)", "xabcx").region(1, 4)
+    assertTrue(m.find())
+    assertEquals("ab@1-3,a@1-2,b@2-3", groups(m))
+    m.region(1, 2)
+    assertTrue(m.find())
+    assertEquals("a@1-2,a@1-2,@2-2", groups(m))
+  }
+
+  @Test def failedFindDiscardsPreviousMatch(): Unit = {
+    val m = matcher("(a)bc", "abc")
+    assertTrue(m.find())
+    assertEquals("abc", m.group())
+    assertFalse(m.find())
+    assertThrows(classOf[IllegalStateException], m.group())
+    assertThrows(classOf[IllegalStateException], m.start())
+    assertThrows(classOf[IllegalStateException], m.end())
+    assertThrows(classOf[IllegalStateException], m.group(1))
+    assertThrows(classOf[IllegalStateException], m.start(1))
+    assertThrows(
+      classOf[IllegalStateException],
+      m.appendReplacement(new StringBuffer, "x")
+    )
+    assertTrue(m.toString.endsWith("lastmatch=]"))
+    assertFalse(m.find())
+    assertTrue(m.find(0))
+    assertEquals("abc", m.group())
+  }
+
+  @Test def toMatchResultIsNotChangedByLaterMatches(): Unit = {
+    val m = matcher("(a)(x)?", "ba-a")
+    assertTrue(m.find())
+    val first = m.toMatchResult()
+    assertTrue(m.find())
+    val second = m.toMatchResult()
+    assertFalse(m.find())
+    val none = m.toMatchResult()
+    assertFalse(m.matches())
+
+    assertEquals(2, first.groupCount())
+    assertEquals("a", first.group())
+    assertEquals(1, first.start())
+    assertEquals(2, first.end())
+    assertEquals("a", first.group(1))
+    assertNull(first.group(2))
+    assertEquals(-1, first.start(2))
+    assertEquals(3, second.start(1))
+    assertThrows(classOf[IndexOutOfBoundsException], first.group(3))
+
+    assertEquals(2, none.groupCount())
+    assertThrows(classOf[IllegalStateException], none.group())
+    assertThrows(classOf[IllegalStateException], none.start(1))
+  }
+
+  @Test def toMatchResultAfterUsePattern(): Unit = {
+    // JDK 20+ toMatchResult() throws StringIndexOutOfBoundsException here.
+    assumeFalse(executingInJVMWithJDKIn(20 to 99))
+    // usePattern() keeps start() and end() but drops the groups.
+    val m = matcher("(a)", "a")
+    assertTrue(m.find())
+    m.usePattern(Pattern.compile("(b)"))
+    val kept = m.toMatchResult()
+    m.reset()
+    assertEquals(0, kept.start())
+    assertEquals(1, kept.end())
+    assertEquals(-1, kept.start(0))
+    assertEquals(-1, kept.end(0))
+    assertNull(kept.group())
+  }
+
+  @Test def failedMatchesAndLookingAtDiscardPreviousMatch(): Unit = {
+    val m1 = matcher("a", "aba")
+    assertTrue(m1.find())
+    assertFalse(m1.matches())
+    assertThrows(classOf[IllegalStateException], m1.group())
+    // The search goes on from the end of the last match.
+    assertTrue(m1.find())
+    assertEquals(2, m1.start())
+
+    val m2 = matcher("b", "abab")
+    assertTrue(m2.find())
+    assertFalse(m2.lookingAt())
+    assertThrows(classOf[IllegalStateException], m2.group())
+    assertTrue(m2.find())
+    assertEquals(3, m2.start())
+    assertFalse(m2.find())
+    assertFalse(m2.find())
+  }
+
+  @Test def matchesIsAnchoredToRegion(): Unit = {
+    assertTrue(matcher("a|ab", "xab").region(1, 3).matches())
+    assertFalse(matcher("x*", "zab").region(1, 3).matches())
+    assertFalse(matcher("a", "xab").region(1, 3).matches())
+    assertTrue(matcher("^ab$", "xaby").region(1, 3).matches())
+    assertTrue(matcher("\\bab\\b", "xaby").region(1, 3).matches())
+
+    val lazyStar = matcher("a*?", "xaab").region(1, 3)
+    assertTrue(lazyStar.matches())
+    assertEquals(1, lazyStar.start())
+    assertEquals(3, lazyStar.end())
+
+    val empty = matcher("", "xab").region(1, 1)
+    assertTrue(empty.matches())
+    assertEquals(1, empty.start())
+
+    val m = matcher("(a|ab)(c|bcd)?", "xabcdy").region(1, 5)
+    assertTrue(m.matches())
+    assertEquals("abcd@1-5,a@1-2,bcd@2-5", groups(m))
+  }
+
+  @Test def lookingAtIsAnchoredToRegion(): Unit = {
+    val empty = matcher("x*", "zab").region(1, 3)
+    assertTrue(empty.lookingAt())
+    assertEquals(1, empty.start())
+    assertEquals(1, empty.end())
+
+    assertFalse(matcher("b|ab", "xaab").region(1, 4).lookingAt())
+    assertTrue(matcher("^ab$", "xaby").region(1, 3).lookingAt())
+
+    val m = matcher("(a)|(ab)", "xab").region(1, 3)
+    assertTrue(m.lookingAt())
+    assertEquals("a@1-2,a@1-2,null@-1--1", groups(m))
+  }
+
+  @Test def replacementGroupNumberStopsAtGroupCount(): Unit = {
+    def replace(regex: String, text: String, replacement: String): String = {
+      val m = matcher(regex, text)
+      assertTrue(m.find())
+      val sb = new StringBuffer
+      m.appendReplacement(sb, replacement)
+      sb.toString
+    }
+    assertEquals("a0", replace("(a)", "a", "$10"))
+    assertEquals("a00", replace("(a)", "a", "$100"))
+    assertEquals("a", replace("(a)", "a", "$01"))
+    assertEquals("a1", replace("(a)", "a", "$011"))
+    assertEquals("a1", replace("a", "a", "$01"))
+    assertEquals("a0", replace("(a)", "a", "$1\\0"))
+
+    val eleven = "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)"
+    assertEquals("j,k,a2,a", replace(eleven, "abcdefghijk", "$10,$11,$12,$1"))
+    assertEquals("k0", replace(eleven, "abcdefghijk", "$110"))
+    assertEquals("a0b", "ab".replaceAll("(a)", "$10"))
+
+    for (replacement <- Seq("$2", "$9", "$20"))
+      assertThrows(
+        classOf[IndexOutOfBoundsException],
+        replace("(a)", "a", replacement)
+      )
+  }
 }

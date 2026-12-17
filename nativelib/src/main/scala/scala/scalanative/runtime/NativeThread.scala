@@ -57,13 +57,34 @@ trait NativeThread {
 
   /** Start compensation before entering a blocking region whose runtime locks
    *  must not be held when compensation runs. Suppress nested compensation and
-   *  finish only after the body has released its locks.
+   *  finish with `endCarrierCompensation` only after the region has released
+   *  its locks. Called by this thread; not a by-name wrapper, whose closure a
+   *  park would allocate.
    */
   @alwaysinline
-  protected final def withCarrierCompensation[T](body: => T): T =
-    Blocker {
-      withoutCarrierCompensation(body)
+  protected final def beginCarrierCompensation(): CarrierCompensation =
+    if (carrierCompensationSuppressed) CarrierCompensation.Nested
+    else {
+      val started = Blocker.begin()
+      carrierCompensationSuppressed = true
+      if (started) CarrierCompensation.Started
+      else CarrierCompensation.NotStarted
     }
+
+  @alwaysinline protected final def endCarrierCompensation(
+      compensation: CarrierCompensation
+  ): Unit =
+    if (compensation != CarrierCompensation.Nested) {
+      carrierCompensationSuppressed = false
+      Blocker.end(compensation == CarrierCompensation.Started)
+    }
+
+  /** Lightweight locks held by this platform thread; a mounted virtual thread
+   *  uses its own.
+   */
+  private[runtime] val lockStack: monitor.LockStack =
+    if (isMultithreadingEnabled) new monitor.LockStack
+    else null
 
   @volatile private var _state: State = State.New
   def state: State = _state
@@ -79,11 +100,20 @@ trait NativeThread {
    */
   @alwaysinline
   protected[runtime] final def withState[T](newState: State)(body: => T): T = {
+    val previous = beginState(newState)
+    try body
+    finally endState(previous)
+  }
+
+  /** `withState` without a closure, ended by `endState`. */
+  @alwaysinline protected final def beginState(newState: State): State = {
     val previous = _state
     if (previous ne State.WaitingOnMonitorEnter) state = newState
-    try body
-    finally state = previous
+    previous
   }
+
+  @alwaysinline protected final def endState(previous: State): Unit =
+    state = previous
 
   if (isMainThread) {
     TLS.assignCurrentThread(thread, this)
@@ -187,6 +217,22 @@ private object ThreadStackSize {
 }
 
 object NativeThread {
+
+  /** What `beginCarrierCompensation` did, undone by `endCarrierCompensation`.
+   */
+  type CarrierCompensation = Int
+  object CarrierCompensation {
+
+    /** Inside a region that suppressed compensation, which also ends it. */
+    final val Nested = -1
+
+    /** Suppressed from here on; no carrier was compensated. */
+    final val NotStarted = 0
+
+    /** Suppressed from here on, after compensating the carrier. */
+    final val Started = 1
+  }
+
   private def MainThreadId = 0L
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
@@ -383,6 +429,15 @@ object NativeThread {
 
     @name("scalanative_currentOSThreadId")
     def currentOSThreadId(): scala.Long = extern
+
+    /** The lock stack of the current thread, null until a monitor operation
+     *  resolves it after a change of the current thread.
+     */
+    @name("scalanative_currentLockStack")
+    def currentLockStack: monitor.LockStack = extern
+
+    @name("scalanative_setCurrentLockStack")
+    def setCurrentLockStack(lockStack: monitor.LockStack): Unit = extern
 
     @name("scalanative_setupCurrentThreadInfo")
     def setupCurrentThreadInfo(

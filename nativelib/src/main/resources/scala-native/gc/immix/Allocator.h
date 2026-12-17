@@ -75,8 +75,10 @@ static INLINE word_t *Allocator_AllocInline(Allocator *allocator, Heap *heap,
     }
 
     allocator->cursor = end;
-
-    memset(start, 0, size);
+    // No memset: the run was zeroed when taken, see Allocator_setRun
+#ifdef GC_ASSERTIONS
+    Allocator_assertZeroed(start, end);
+#endif
 
     word_t *object = start;
     ObjectMeta *objectMeta = Bytemap_Get(heap->bytemap, object);

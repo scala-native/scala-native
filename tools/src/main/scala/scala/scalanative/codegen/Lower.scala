@@ -18,6 +18,21 @@ private[scalanative] object Lower {
   )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
     (new Impl).onDefns(defns)
 
+  /** Lowers everything but the method bodies, see [[definitions]]. */
+  def declarations(
+      defns: Seq[nir.Defn]
+  )(implicit meta: Metadata, logger: build.Logger): Seq[nir.Defn] =
+    (new Impl).onDefns(defns, lowerDefinitions = false)
+
+  /** Lowers method bodies one by one. Not thread-safe. */
+  def definitions()(implicit
+      meta: Metadata,
+      logger: build.Logger
+  ): nir.Defn.Define => nir.Defn.Define = {
+    val impl = new Impl
+    defn => impl.onDefn(defn).asInstanceOf[nir.Defn.Define]
+  }
+
   private final class Impl(implicit meta: Metadata, logger: build.Logger) extends nir.Transform {
     import meta._
     import meta.layouts.{ArrayHeader, ClassRtti, ITable, Rtti}
@@ -97,6 +112,8 @@ private[scalanative] object Lower {
     }
 
     private val blockInfo = mutable.Map.empty[Block, BlockInfo]
+    // The values checked in any block of the method so far
+    private val nullGuardedInMethod = mutable.HashSet.empty[nir.Val]
     private var currentBlock: Block = _
     // Objects allocated since the last point where a collection could have
     // run. They are young, so stores into them need no write barrier.
@@ -149,7 +166,8 @@ private[scalanative] object Lower {
         }
         true
       }
-      checkedIn(currentBlock) || (!uncheckedOnEntry(currentBlock) && guarded())
+      // A value that no block has checked yet is unchecked on some path
+      checkedIn(currentBlock) || (nullGuardedInMethod.contains(v) && guarded())
     }
 
     private def currentDefnRetType = {
@@ -176,7 +194,13 @@ private[scalanative] object Lower {
         nir.Next.Unwind(exc, nir.Next.Label(handler, Seq(exc)))
       }
 
-    override def onDefns(defns: Seq[nir.Defn]): Seq[nir.Defn] = {
+    override def onDefns(defns: Seq[nir.Defn]): Seq[nir.Defn] =
+      onDefns(defns, lowerDefinitions = true)
+
+    def onDefns(
+        defns: Seq[nir.Defn],
+        lowerDefinitions: Boolean
+    ): Seq[nir.Defn] = {
       val buf = mutable.UnrolledBuffer.empty[nir.Defn]
 
       defns.foreach {
@@ -186,6 +210,8 @@ private[scalanative] object Lower {
           ()
         case nir.Defn.Var(attrs, FieldRef(_: Class, _), _, _) if !attrs.isExtern =>
           ()
+        case defn: nir.Defn.Define if !lowerDefinitions =>
+          buf += defn
         case defn =>
           buf += onDefn(defn)
       }
@@ -210,7 +236,10 @@ private[scalanative] object Lower {
           intrinsicMethods := mutable.Map.empty
         ) {
           try super.onDefn(defn)
-          finally blockInfo.clear()
+          finally {
+            blockInfo.clear()
+            nullGuardedInMethod.clear()
+          }
         }
       case _ =>
         super.onDefn(defn)
@@ -520,20 +549,21 @@ private[scalanative] object Lower {
     ): nir.Val =
       if (!meta.usesCompactClassRefs) buf.let(nir.Op.Load(nir.Type.Ptr, obj), unwind)
       else {
-        val offset = genLoadClassRef(buf, obj)
+        val reference = genLoadClassRef(buf, obj)
+        val offset = buf.let(nir.Op.Conv(nir.Conv.Sext, nir.Type.Long, reference), unwind)
         buf.let(nir.Op.Elem(nir.Type.Byte, ClassReference.Base, Seq(offset)), unwind)
       }
 
-    /** Loads the class reference of a non-null object, see ClassReference. */
+    /** Loads the class reference of a non-null object, an Int, see ClassReference. Does not read the other half of the header word: other threads can write the
+     *  lock word there.
+     */
     private def genLoadClassRef(buf: nir.InstructionBuilder, obj: nir.Val)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
     ): nir.Val = {
-      val header = buf.let(nir.Op.Load(nir.Type.Long, obj), unwind)
-      buf.let(
-        nir.Op.Bin(nir.Bin.Ashr, nir.Type.Long, header, nir.Val.Long(ClassReference.Shift)),
-        unwind
-      )
+      val offset = nir.Val.Long(ClassReference.ReferenceOffset)
+      val reference = buf.let(nir.Op.Elem(nir.Type.Byte, obj, Seq(offset)), unwind)
+      buf.let(nir.Op.Load(nir.Type.Int, reference), unwind)
     }
 
     /** Tests if the class of a non-null object is the class with the RTTI `clsRtti`. */
@@ -546,7 +576,7 @@ private[scalanative] object Lower {
         case Some(known) =>
           val reference = genLoadClassRef(buf, obj)
           buf.let(
-            nir.Op.Comp(nir.Comp.Ieq, nir.Type.Long, reference, nir.Val.Long(known)),
+            nir.Op.Comp(nir.Comp.Ieq, nir.Type.Int, reference, nir.Val.Int(known.toInt)),
             unwind
           )
         // The reference of other classes is not a constant. It is cheaper to
@@ -816,6 +846,7 @@ private[scalanative] object Lower {
 
         case _ if !isNullGuarded(currentBlock, obj) =>
           getCurrentBlockInfo.nullGuardedVals += obj
+          nullGuardedInMethod += obj
           import buf._
           val v = genVal(buf, obj)
 
@@ -1106,21 +1137,10 @@ private[scalanative] object Lower {
         // LLVM is not providing synchronization on booleans
         case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder @ Some(_)) =>
           val valueAsByte = fresh()
-          val asPtr =
-            if (platform.useOpaquePointers) ptr
-            else {
-              val asPtr = fresh()
-              genConvOp(
-                buf,
-                asPtr,
-                nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, ptr)
-              )
-              nir.Val.Local(asPtr, nir.Type.Ptr)
-            }
           genLoadOp(
             buf,
             valueAsByte,
-            nir.Op.Load(nir.Type.Byte, asPtr, memoryOrder)
+            nir.Op.Load(nir.Type.Byte, ptr, memoryOrder)
           )
           genConvOp(
             buf,
@@ -1151,17 +1171,6 @@ private[scalanative] object Lower {
         // LLVM is not providing synchronization on booleans
         case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder @ Some(_)) =>
           val valueAsByte = fresh()
-          val asPtr =
-            if (platform.useOpaquePointers) ptr
-            else {
-              val asPtr = fresh()
-              genConvOp(
-                buf,
-                asPtr,
-                nir.Op.Conv(nir.Conv.Bitcast, nir.Type.Ptr, ptr)
-              )
-              nir.Val.Local(asPtr, nir.Type.Ptr)
-            }
           genConvOp(
             buf,
             valueAsByte,
@@ -1172,7 +1181,7 @@ private[scalanative] object Lower {
             n,
             nir.Op.Store(
               nir.Type.Byte,
-              asPtr,
+              ptr,
               nir.Val.Local(valueAsByte, nir.Type.Byte),
               memoryOrder
             )
@@ -1867,10 +1876,7 @@ private[scalanative] object Lower {
           )
 
           label(castL)
-          if (platform.useOpaquePointers)
-            let(n, copyOrNamedValue(n, ty, v), unwind)
-          else
-            let(n, nir.Op.Conv(nir.Conv.Bitcast, ty, v), unwind)
+          let(n, copyOrNamedValue(n, ty, v), unwind)
 
         case nir.Op.As(to, v) =>
           util.unsupported(s"can't cast from ${v.ty} to $to")
@@ -2044,7 +2050,7 @@ private[scalanative] object Lower {
           label(resultL, Seq(nir.Val.Local(n, op.resty)))
 
         // Remove redundant `bitcast ptr %x to ptr`
-        case nir.Op.Conv(nir.Conv.Bitcast, toty, value) if platform.useOpaquePointers && isPtrInLLVM(toty) && isPtrInLLVM(value.ty) =>
+        case nir.Op.Conv(nir.Conv.Bitcast, toty, value) if isPtrInLLVM(toty) && isPtrInLLVM(value.ty) =>
           let(n, nir.Op.Copy(genVal(buf, value)), unwind)
 
         case nir.Op.Conv(conv, ty, value) =>
@@ -2223,6 +2229,15 @@ private[scalanative] object Lower {
       )
     }
 
+    private lazy val unboxFields: Map[nir.Type, nir.Global.Member] =
+      nir.Type.boxClasses.iterator.flatMap { name =>
+        val boxed: nir.Type = nir.Type.Ref(name)
+        ClassRef.unapply(name).map(_.fields).collect {
+          case Seq(field) if field.attrs.isFinal && field.ty == nir.Type.unbox(boxed) =>
+            boxed -> field.name
+        }
+      }.toMap
+
     def genUnboxOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
@@ -2230,22 +2245,32 @@ private[scalanative] object Lower {
     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
       val nir.Op.Unbox(ty, v) = op
       val from = genVal(buf, v)
+      val rt = op.resty
 
-      val methodName = UnboxTo(ty)
-      val moduleName = methodName.top
+      (ty, from.ty, unboxFields.get(ty)) match {
+        case (boxed: nir.Type.Ref, ref: nir.Type.Ref, Some(field)) if ref.name == boxed.name =>
+          def load(id: nir.Local, obj: nir.Val): Unit =
+            genFieldloadOp(buf, id, nir.Op.Fieldload(rt, obj, field))
 
-      val unboxTy =
-        nir.Type.Function(Seq(nir.Type.Ref(moduleName), ty), nir.Type.unbox(ty))
-
-      buf.let(
-        n,
-        nir.Op.Call(
-          unboxTy,
-          nir.Val.Global(methodName, nir.Type.Ptr),
-          Seq(nir.Val.Null, from)
-        ),
-        unwind
-      )
+          if (!ref.nullable) load(n, from)
+          else {
+            // Only the field-load edge proves the box non-null. A later use of `from` can still throw.
+            val loadL, doneL = fresh()
+            val nonNull = nir.Val.Local(fresh(), ref.copy(nullable = false))
+            val raw = nir.Val.Local(fresh(), rt)
+            val isNull = buf.comp(nir.Comp.Ieq, ref, from, nir.Val.Null, unwind)
+            val zero = nir.Val.Zero(rt).canonicalize
+            buf.branch(isNull, nir.Next.Label(doneL, Seq(zero)), nir.Next.Label(loadL, Seq(from)))
+            buf.label(loadL, Seq(nonNull))
+            load(raw.id, nonNull)
+            buf.jump(doneL, Seq(raw))
+            buf.label(doneL, Seq(nir.Val.Local(n, rt)))
+          }
+        case _ =>
+          val methodName = UnboxTo(ty)
+          val unboxTy = nir.Type.Function(Seq(nir.Type.Ref(methodName.top), ty), rt)
+          buf.let(n, nir.Op.Call(unboxTy, nir.Val.Global(methodName, nir.Type.Ptr), Seq(nir.Val.Null, from)), unwind)
+      }
     }
 
     def genModuleOp(

@@ -20,7 +20,8 @@ package scala.scalanative
 package regex
 
 import java.nio.charset.StandardCharsets
-import java.util.{ArrayDeque, ArrayList, Arrays, List, Map, Queue}
+import java.util.concurrent.atomic.AtomicReference
+import java.util.{ArrayDeque, ArrayList, Arrays, Collections, List, Map, Queue}
 import java.{lang => jl}
 
 // An RE2 class instance is a compiled representation of an RE2 regular
@@ -50,10 +51,37 @@ class RE2 private {
   var prefixComplete: Boolean = _ // true iff prefix is the entire regexp
   var prefixRune: Int = _ // first rune in prefix
 
-  // Cache of machines for running regexp.
+  // Start-position prefilter, see Prog.firstSet(). Shared by all threads
+  // matching this RE2, hence a lazy val.
+  private[regex] lazy val firstSet: Prog.FirstSet = prog.firstSet()
+
+  // Runes left for the NFA to scan before machines use DFAs, see
+  // Machine.useDfa(). NoDfa if the DFAs cannot run, NfaOnly to keep to the
+  // NFA, for tests.
+  private[regex] var dfaWarmUp = RE2.DfaWarmUp
+
+  // Ends the warm-up, returns whether the DFAs can run: not without an
+  // alphabet.
+  private[regex] def endWarmUp(): Boolean = {
+    val ok = runeClasses != null
+    dfaWarmUp = if (ok) 0 else RE2.NoDfa
+    ok
+  }
+
+  // The alphabet of the DFAs running this RE2, null if it takes too much
+  // work to find or is too large.
+  private[regex] lazy val runeClasses: RuneClasses = {
+    val c = new RuneClasses(prog)
+    if (c.count > 0) c else null
+  }
+
+  // Cache of machines for running regexp: the most recently used one sits in
+  // |cachedMachine|, taken and returned with a single atomic operation each,
+  // any further ones (concurrent matches) in |machine|.
+  private val cachedMachine = new AtomicReference[Machine]()
+
   // Accesses must be serialized using |this| monitor.
   // @GuardedBy("this")
-
   private val machine: Queue[Machine] = new ArrayDeque[Machine]()
 
   var namedGroups: Map[String, Int] = _
@@ -72,6 +100,7 @@ class RE2 private {
     this.prefixUTF8 = re2.prefixUTF8
     this.prefixComplete = re2.prefixComplete
     this.prefixRune = re2.prefixRune
+    this.namedGroups = re2.namedGroups
   }
 
   def this(expr: String, prog: Prog, numSubexp: Int, longest: Boolean) = {
@@ -91,22 +120,16 @@ class RE2 private {
   // machine cache if possible, to avoid unnecessary allocation.
 
   def get(): Machine = {
-    /// Scala Native: Having a return statement in the middle of the code is an
-    /// eyesore that comes directly from the re2j base code.
-    /// Its saving grace is that it _vastly_ simplifies the mutual
-    /// exclusion logic.
-
-    synchronized {
-      if (!machine.isEmpty()) {
-        return machine.remove()
-      }
+    val cached = cachedMachine.getAndSet(null)
+    if (cached != null) cached
+    else {
+      val pooled = synchronized(machine.poll())
+      if (pooled != null) pooled else new Machine(this)
     }
-
-    new Machine(this)
   }
 
-  // Clears the memory associated with this machine.
   def reset(): Unit = synchronized {
+    cachedMachine.set(null) // not guarded by the monitor
     machine.clear()
   }
 
@@ -114,9 +137,10 @@ class RE2 private {
   // limit the size of the cache, so it will grow to the maximum number of
   // simultaneous matches run using |this|.  (The cache empties when |this|
   // gets garbage collected.)
-  def put(m: Machine): Unit = synchronized {
-    machine.add(m)
-  }
+  def put(m: Machine): Unit =
+    if (!cachedMachine.compareAndSet(null, m)) synchronized {
+      machine.add(m)
+    }
 
   override def toString: String = expr
 
@@ -129,16 +153,31 @@ class RE2 private {
       anchor: Int,
       ncap: Int
   ): Array[Int] = {
+    val cap = if (ncap == 0) Array.emptyIntArray else new Array[Int](ncap)
+    if (doExecuteInto(in, pos, anchor, ncap, cap)) cap else null
+  }
+
+  // Like doExecute(), but stores the positions in |group| (if not null)
+  // instead of allocating an array for them.
+  private def doExecuteInto(
+      in: MachineInput,
+      pos: Int,
+      anchor: Int,
+      ncap: Int,
+      group: Array[Int],
+      matchEnd: Int = Int.MaxValue
+  ): Boolean = {
     val m = get()
     m.init(ncap)
-    val cap = if (m.match_(in, pos, anchor)) m.submatches() else null
+    val ok = m.match_(in, pos, anchor, matchEnd)
+    if (ok && group != null) m.submatches(group)
     put(m)
-    cap
+    ok
   }
 
   // Returns true iff this regexp matches the string {@code s}.
   def match_(s: CharSequence): Boolean =
-    doExecute(MachineInput.fromUTF16(s), 0, UNANCHORED, 0) != null
+    doExecuteInto(MachineInput.fromUTF16(s), 0, UNANCHORED, 0, null)
 
   // Matches the regular expression against input starting at position start
   // and ending at position end, with the given anchoring.
@@ -166,29 +205,34 @@ class RE2 private {
       return false
     }
 
-    val groupMatch = doExecute(
-      MachineInput.fromUTF16(input, 0, end),
-      start,
-      anchor,
-      2 * ngroup
-    )
-
-    if (groupMatch == null) {
-      return false
-    }
-
-    if (group != null) {
-      System.arraycopy(groupMatch, 0, group, 0, groupMatch.length)
-    }
-
-    true
+    match_(MachineInput.fromUTF16(input, 0, end), start, anchor, group, ngroup)
   }
+
+  // Matches the regular expression against |in| starting at position |start|,
+  // see the overload above.
+  private[regex] def match_(
+      in: MachineInput,
+      start: Int,
+      anchor: Int,
+      group: Array[Int],
+      ngroup: Int
+  ): Boolean = doExecuteInto(in, start, anchor, 2 * ngroup, group)
+
+  // Like match_(), for a match found on |in| and known to end at |matchEnd|.
+  private[regex] def matchGroups(
+      in: MachineInput,
+      start: Int,
+      matchEnd: Int,
+      anchor: Int,
+      group: Array[Int],
+      ngroup: Int
+  ): Boolean = doExecuteInto(in, start, anchor, 2 * ngroup, group, matchEnd)
 
   // Returns true iff this regexp matches the UTF-8 byte array {@code b}.
   //
   // This is visible for testing.
   def matchUTF8(b: Array[Byte]): Boolean =
-    doExecute(MachineInput.fromUTF8(b), 0, UNANCHORED, 0) != null
+    doExecuteInto(MachineInput.fromUTF8(b), 0, UNANCHORED, 0, null)
 
   // Returns a copy of {@code src} in which all matches for this regexp
   // have been replaced by {@code repl}.  No support is provided for
@@ -720,6 +764,9 @@ object RE2 {
   // With JAVA_LINES, only LF is a line terminator (Java's UNIX_LINES).
   final val UNIX_LINES = 0x400
 
+  // Whitespace and #-comments in the pattern are ignored, set by (?x).
+  private[regex] final val COMMENTS = 0x800
+
   // Flags that change the meaning of BEGIN_LINE, END_LINE and END_TEXT.
   final val LINE_MODE_FLAGS = JAVA_LINES | UNIX_LINES | WAS_DOLLAR
 
@@ -734,6 +781,11 @@ object RE2 {
   //// Anchors
 
   type anchor_t = Int
+
+  // Initial RE2.dfaWarmUp.
+  private[regex] final val DfaWarmUp = 2048
+  private[regex] final val NfaOnly = Int.MaxValue
+  private[regex] final val NoDfa = Int.MaxValue - 1
 
   final val UNANCHORED = 0
   final val ANCHOR_START = 1
@@ -778,6 +830,7 @@ object RE2 {
   def compileImpl(expr: String, mode: Int, longest: Boolean): RE2 = {
     var re = Parser.parse(expr, mode)
     val maxCap = re.maxCap() // (may shrink during simplify)
+    val namedGroups = re.namedGroups // (the simplified root may lack them)
     re = Simplify.simplify(re)
     val prog = Compiler.compileRegexp(re)
     val re2 = new RE2(expr, prog, maxCap, longest)
@@ -789,7 +842,9 @@ object RE2 {
     if (!re2.prefix.isEmpty) {
       re2.prefixRune = re2.prefix.codePointAt(0)
     }
-    re2.namedGroups = re.namedGroups
+    re2.namedGroups =
+      if (namedGroups == null) Collections.emptyMap[String, Int]()
+      else Collections.unmodifiableMap(namedGroups)
     re2
   }
 

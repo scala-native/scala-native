@@ -95,7 +95,7 @@ final class WindowsDosFileAttributeView(path: Path, options: Array[LinkOption])
 
     withFileOpen(
       pathAbs,
-      access = FILE_GENERIC_WRITE,
+      access = FILE_WRITE_ATTRIBUTES,
       attributes = fileOpeningFlags
     ) { handle =>
       val create, access, write = stackalloc[WinFileTime]()

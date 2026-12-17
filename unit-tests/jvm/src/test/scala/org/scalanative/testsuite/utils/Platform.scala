@@ -110,4 +110,6 @@ object Platform {
   }
 
   def clobberStack(): Unit = ()
+
+  def belowStackPadding[T](body: => T): T = body
 }

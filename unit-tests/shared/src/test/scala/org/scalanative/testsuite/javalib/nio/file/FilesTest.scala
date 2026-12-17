@@ -337,7 +337,8 @@ class FilesTest {
       val copyAttrs = Files.readAttributes(fooCopy, attrsCls)
 
       // A JDK may copy times at a coarser resolution than the file system
-      // keeps: the Termux build of OpenJDK sets them in microseconds.
+      // keeps: the Termux and NetBSD builds of OpenJDK set them in
+      // microseconds.
       def comparable(time: FileTime): FileTime = {
         import java.util.concurrent.TimeUnit.MICROSECONDS
         if (Platform.executingInJVM)
@@ -361,7 +362,11 @@ class FilesTest {
       // ctime is not "birth time", which may differ. The JDK on Linux reports
       // birth time where the file system records it, and a copy gets a new one.
       if (!(Platform.executingInJVM && Platform.isLinux))
-        assertEquals("creationTime", attrs.creationTime, copyAttrs.creationTime)
+        assertEquals(
+          "creationTime",
+          comparable(attrs.creationTime),
+          comparable(copyAttrs.creationTime)
+        )
 
       (attrs, copyAttrs) match {
         case (attrs: PosixFileAttributes, copyAttrs: PosixFileAttributes) =>
@@ -2778,6 +2783,30 @@ class FilesTest {
       val expected = Array.tabulate[Byte](100003)(i => (i * 31).toByte)
       Files.write(f0, expected)
       assertArrayEquals("content", expected, Files.readAllBytes(f0))
+    }
+  }
+
+  @Test def filesReadAllBytesWhileFileIsOpenForWriting(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val f0 = dirFile.toPath().resolve("f0")
+      Files.write(f0, Array[Byte](1, 2, 3))
+      val out = new FileOutputStream(f0.toFile(), true)
+      try {
+        out.write(4)
+        assertArrayEquals(Array[Byte](1, 2, 3, 4), Files.readAllBytes(f0))
+      } finally out.close()
+      val raf = new RandomAccessFile(f0.toFile(), "rw")
+      try assertEquals(4, Files.readAllBytes(f0).length)
+      finally raf.close()
+    }
+  }
+
+  @Test def filesCreateFileKeepsExistingContent(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val file = dirFile.toPath().resolve("file")
+      Files.write(file, Array[Byte](1, 2, 3))
+      assertThrows(classOf[FileAlreadyExistsException], Files.createFile(file))
+      assertArrayEquals(Array[Byte](1, 2, 3), Files.readAllBytes(file))
     }
   }
 

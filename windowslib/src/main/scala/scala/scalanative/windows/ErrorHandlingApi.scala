@@ -8,9 +8,11 @@ import scala.scalanative.unsigned._
 @extern()
 object ErrorHandlingApi {
   def GetLastError(): UInt = extern
+  def SetThreadErrorMode(newMode: DWord, oldMode: Ptr[DWord]): Boolean = extern
 }
 
 object ErrorHandlingApiOps {
+  final val SEM_FAILCRITICALERRORS = 0x0001.toUInt
 
   /** Obtain an error message for a given error code.
    *  @param errCode

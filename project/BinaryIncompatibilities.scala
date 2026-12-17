@@ -73,6 +73,12 @@ object BinaryIncompatibilities {
     // GC handle for the allocated bytes of the thread
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.scala$scalanative$runtime$NativeThread$$_gcThreadHandle*"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doParkCarrierForMonitorWait"),
+    // Internal: lightweight locks held by a virtual thread
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doLockStack"),
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.lockStack"),
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.scala$scalanative$runtime$NativeThread$_setter_$lockStack_="),
+    // Internal: the lock word is read as an Int
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.runtime.monitor.package.LockWord"),
     exclude[Problem]("scala.scalanative.runtime._Class.*"),
     exclude[Problem]("scala.scalanative.runtime.unwind.*"),
     exclude[DirectMissingMethodProblem]("scala.scalanative.unsafe.package.toCWideStringImpl"),
@@ -94,7 +100,13 @@ object BinaryIncompatibilities {
     exclude[Problem]("scala.scalanative.posix.pollEvents$") // not Open Group
   )
 
-  final val WindowsLib: Filters = Nil
+  final val WindowsLib: Filters = Seq(
+    // BOOL arguments were passed as i1 (Boolean), now as Bool (CInt)
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.HandleApi.DuplicateHandle"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.ProcessThreadsApi.CreateProcessW"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.ProcessThreadsApi.OpenThreadToken"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.SynchApi.CreateEvent*"),
+  )
 
   final val TestRunner: Filters = Nil
   final val TestInterface: Filters = Nil

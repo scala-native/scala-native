@@ -199,13 +199,6 @@ static size_t WriteBarrier_countReferences(Object *object, size_t *firstOffset,
                                            bool skipDirtyCards) {
     size_t found = 0;
     *firstOffset = 0;
-#ifdef USES_LOCKWORD
-    Field_t lock = object->lockWord;
-    if (Field_isInflatedLock(lock) && matches(Field_allignedLockRef(lock))) {
-        *firstOffset = (int8_t *)&object->lockWord - (int8_t *)object;
-        found++;
-    }
-#endif
     if (Object_IsArray(object)) {
         if (Rtti_ArrayScan(Object_Rtti(object)) == RTTI_ARRAY_SCAN_REFERENCES) {
             ArrayHeader *array = (ArrayHeader *)object;

@@ -117,8 +117,11 @@ object BigDecimal {
   private final val LongFivePowsBitLength = {
     val len = LongFivePows.length
     val result = new Array[Int](len)
-    for (i <- 0 until len)
+    var i = 0
+    while (i < len) {
       result(i) = bitLength(LongFivePows(i))
+      i += 1
+    }
     result
   }
 
@@ -132,8 +135,11 @@ object BigDecimal {
   private final val LongTenPowsBitLength = {
     val len = LongTenPows.length
     val result = new Array[Int](len)
-    for (i <- 0 until len)
+    var i = 0
+    while (i < len) {
       result(i) = bitLength(LongTenPows(i))
+      i += 1
+    }
     result
   }
 
@@ -145,8 +151,11 @@ object BigDecimal {
    */
   private final val BigIntScaledByZero = {
     val result = new Array[BigDecimal](BigIntScaledByZeroLength)
-    for (i <- 0 until BigIntScaledByZeroLength)
+    var i = 0
+    while (i < BigIntScaledByZeroLength) {
       result(i) = new BigDecimal(i, 0)
+      i += 1
+    }
     result
   }
 
@@ -156,8 +165,11 @@ object BigDecimal {
    */
   private final val ZeroScaledBy = {
     val result = new Array[BigDecimal](BigIntScaledByZeroLength)
-    for (i <- 0 until BigIntScaledByZeroLength)
+    var i = 0
+    while (i < BigIntScaledByZeroLength) {
       result(i) = new BigDecimal(0, i)
+      i += 1
+    }
     result
   }
 
@@ -296,8 +308,11 @@ object BigDecimal {
   private[math] def newArrayOfPows(len: Int, pow: Int): Array[Long] = {
     val result = new Array[Long](len)
     result(0) = 1L
-    for (i <- 1 until len)
+    var i = 1
+    while (i < len) {
       result(i) = result(i - 1) * pow
+      i += 1
+    }
     result
   }
 
@@ -1513,9 +1528,11 @@ class BigDecimal() extends Number with Comparable[BigDecimal] {
                 }
               }
               if (delta < 3) {
-                for (i <- 0 until rem1 - delta) {
+                var i = 0
+                while (i < rem1 - delta) {
                   sb.append('0')
                   end += 1
+                  i += 1
                 }
               }
               (exp, beg)

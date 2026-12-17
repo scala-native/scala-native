@@ -12,12 +12,14 @@ private[interflow] final class MergeBlock(
   var incoming = mutable.Map.empty[nir.Local, (Seq[nir.Val], State)]
   var outgoing = mutable.Map.empty[nir.Local, MergeBlock]
   var phis: Seq[MergePhi] = _
-  var start: State = _
+  // What the state was when the block was last evaluated
+  var start: State.Snapshot = _
   var end: State = _
   var cf: nir.Inst.Cf = _
   var invalidations: Int = 0
   // Blocks that the instructions of this block unwind to, see UnwindSite
-  val trampolines = mutable.UnrolledBuffer.empty[MergeBlock]
+  // Most blocks have none
+  val trampolines = mutable.ListBuffer.empty[MergeBlock]
   implicit def cfPos: nir.SourcePosition = {
     if (cf != null) cf.pos
     else label.pos

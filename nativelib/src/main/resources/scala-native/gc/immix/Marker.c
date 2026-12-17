@@ -16,8 +16,6 @@
 #include "stackOverflowGuards.h"
 #include "Generations.h"
 
-static inline void Marker_markLockWords(Heap *heap, Stack *stack,
-                                        Object *object);
 static void Marker_markRange(Heap *heap, Stack *stack, word_t **from,
                              word_t **to, const size_t stride);
 
@@ -26,7 +24,7 @@ void Marker_markObject(Heap *heap, Stack *stack, Bytemap *bytemap,
     assert(ObjectMeta_IsAllocated(objectMeta));
     assert(Object_Rtti(object) != NULL);
 
-    Marker_markLockWords(heap, stack, object);
+    Object_AssertLockWords(object);
     // Cleared after marking unless something else marks the referent
     if (UNLIKELY(References_deferReferent(Object_ReferenceKind(object))))
         Stack_Push(&weakRefStack, object);
@@ -44,27 +42,6 @@ static inline void Marker_markField(Heap *heap, Stack *stack, Field_t field) {
             Marker_markObject(heap, stack, heap->bytemap, object, fieldMeta);
         }
     }
-}
-
-/* If compiling with enabled lock words check if object monitor is inflated and
- * can be marked. Otherwise, in singlethreaded mode this funciton is no-op
- */
-static inline void Marker_markLockWords(Heap *heap, Stack *stack,
-                                        Object *object) {
-#ifdef USES_LOCKWORD
-    if (object != NULL) {
-        Field_t rttiLock = Object_LockWord((const Object *)Object_Rtti(object));
-        if (Field_isInflatedLock(rttiLock)) {
-            Marker_markField(heap, stack, Field_allignedLockRef(rttiLock));
-        }
-
-        Field_t objectLock = Object_LockWord(object);
-        if (Field_isInflatedLock(objectLock)) {
-            Field_t field = Field_allignedLockRef(objectLock);
-            Marker_markField(heap, stack, field);
-        }
-    }
-#endif
 }
 
 void Marker_markConservative(Heap *heap, Stack *stack, word_t *address) {
@@ -247,7 +224,6 @@ void Marker_markCustomRoots(Heap *heap, Stack *stack, GC_Roots *roots) {
 }
 
 void Marker_MarkRemembered(Heap *heap, Stack *stack, Object *object) {
-    Marker_markLockWords(heap, stack, object);
     Stack_Push(stack, object);
 }
 

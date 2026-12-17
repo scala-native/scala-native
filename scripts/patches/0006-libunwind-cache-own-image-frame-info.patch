@@ -1,8 +1,8 @@
 diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp
-index cb52b1da5..236d012f9 100644
+index cb52b1d..33c3edd 100644
 --- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp
 +++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/AddressSpace.hpp
-@@ -534,29 +534,143 @@ static inline uintptr_t textEnd(const UnwindInfoSections &sects) {
+@@ -534,29 +534,194 @@ static inline uintptr_t textEnd(const UnwindInfoSections &sects) {
    return sects.dso_base + sects.text_segment_length;
  #endif
  }
@@ -35,8 +35,10 @@ index cb52b1da5..236d012f9 100644
 +    !defined(_LIBUNWIND_TARGET_AARCH64_AUTHENTICATED_UNWINDING)
 +#define _LIBUNWIND_FRAME_CACHE 1
 +
++// Scala Native: deep stacks of distinct frames missed a smaller table on
++// every frame. The tables stay in .bss, touched only as they fill.
 +#ifndef _LIBUNWIND_FRAME_CACHE_SIZE
-+#define _LIBUNWIND_FRAME_CACHE_SIZE 256
++#define _LIBUNWIND_FRAME_CACHE_SIZE 1024
 +#endif
 +
 +// Scala Native: what an unwind step decodes for a pc in our own image (the
@@ -47,9 +49,69 @@ index cb52b1da5..236d012f9 100644
 +// that is odd while it is written; a reader that sees it odd or changed
 +// treats the entry as missing, and a writer that finds it odd gives up.
 +template <typename T> class FrameCache {
++  static_assert(sizeof(T) % sizeof(uintptr_t) == 0,
++                "cached value must be a whole number of words");
++  static_assert((_LIBUNWIND_FRAME_CACHE_SIZE &
++                 (_LIBUNWIND_FRAME_CACHE_SIZE - 1)) == 0,
++                "frame cache size must be a power of two");
++  enum {
++    kWords = sizeof(T) / sizeof(uintptr_t),
++    kWays = 4, // Picked by the top hash bits, above the set index
++    kSets = _LIBUNWIND_FRAME_CACHE_SIZE / kWays
++  };
++  static_assert(_LIBUNWIND_FRAME_CACHE_SIZE >= kWays,
++                "frame cache must hold at least one set");
++  struct Entry {
++    uintptr_t seq;
++    uintptr_t key;
++    uintptr_t tag;
++    uintptr_t value[kWords];
++  };
++
 +public:
-+  bool lookup(uintptr_t key, uintptr_t tag, T &out) {
-+    Entry &e = entries[slot(key)];
++  // Scala Native: a frame seen again is almost always in the first way of
++  // its set, which is checked inline as a direct-mapped table would be. The
++  // keys of the other ways are kept together, so finding one of them reads
++  // one cache line; a key there is only a hint, checked against the entry.
++  __attribute__((always_inline)) bool lookup(uintptr_t key, uintptr_t tag,
++                                             T &out) {
++    Set &set = sets[setIndex(key)];
++    return lookupEntry(set.ways[0], key, tag, out) ||
++           lookupOtherWays(set, key, tag, out);
++  }
++
++  // Scala Native: a key goes to an empty way of its set, else to the way its
++  // hash picks. Taking the ways in turn instead would make a stack with more
++  // frames in a set than ways evict every one of them on every pass.
++  void store(uintptr_t key, uintptr_t tag, const T &value) {
++    Set &set = sets[setIndex(key)];
++    size_t way = (size_t)(hash(key) >> 56) % kWays;
++    for (size_t w = 0; w < kWays; ++w)
++      if (__atomic_load_n(&set.keys[w], __ATOMIC_RELAXED) == 0) {
++        way = w;
++        break;
++      }
++    if (storeEntry(set.ways[way], key, tag, value))
++      __atomic_store_n(&set.keys[way], key, __ATOMIC_RELAXED);
++  }
++
++private:
++  struct Set {
++    uintptr_t keys[kWays];
++    Entry ways[kWays];
++  };
++
++  __attribute__((noinline)) bool lookupOtherWays(Set &set, uintptr_t key,
++                                                 uintptr_t tag, T &out) {
++    for (size_t w = 1; w < kWays; ++w)
++      if (__atomic_load_n(&set.keys[w], __ATOMIC_RELAXED) == key &&
++          lookupEntry(set.ways[w], key, tag, out))
++        return true;
++    return false;
++  }
++
++  __attribute__((always_inline)) bool lookupEntry(Entry &e, uintptr_t key,
++                                                  uintptr_t tag, T &out) {
 +    uintptr_t seq = __atomic_load_n(&e.seq, __ATOMIC_ACQUIRE);
 +    if (seq == 0 || (seq & 1) != 0)
 +      return false;
@@ -66,13 +128,12 @@ index cb52b1da5..236d012f9 100644
 +    return true;
 +  }
 +
-+  void store(uintptr_t key, uintptr_t tag, const T &value) {
-+    Entry &e = entries[slot(key)];
++  bool storeEntry(Entry &e, uintptr_t key, uintptr_t tag, const T &value) {
 +    uintptr_t seq = __atomic_load_n(&e.seq, __ATOMIC_RELAXED);
 +    if ((seq & 1) != 0 ||
 +        !__atomic_compare_exchange_n(&e.seq, &seq, seq + 1, false,
 +                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-+      return;
++      return false;
 +    __atomic_thread_fence(__ATOMIC_RELEASE);
 +    __atomic_store_n(&e.key, key, __ATOMIC_RELAXED);
 +    __atomic_store_n(&e.tag, tag, __ATOMIC_RELAXED);
@@ -81,26 +142,16 @@ index cb52b1da5..236d012f9 100644
 +    for (size_t i = 0; i < kWords; ++i)
 +      __atomic_store_n(&e.value[i], words[i], __ATOMIC_RELAXED);
 +    __atomic_store_n(&e.seq, seq + 2, __ATOMIC_RELEASE);
++    return true;
 +  }
 +
-+private:
-+  static_assert(sizeof(T) % sizeof(uintptr_t) == 0,
-+                "cached value must be a whole number of words");
-+  static_assert((_LIBUNWIND_FRAME_CACHE_SIZE &
-+                 (_LIBUNWIND_FRAME_CACHE_SIZE - 1)) == 0,
-+                "frame cache size must be a power of two");
-+  enum { kWords = sizeof(T) / sizeof(uintptr_t) };
-+  struct Entry {
-+    uintptr_t seq;
-+    uintptr_t key;
-+    uintptr_t tag;
-+    uintptr_t value[kWords];
-+  };
-+  static size_t slot(uintptr_t key) {
-+    return (size_t)((key * 0x9E3779B97F4A7C15ull) >> 32) &
-+           (_LIBUNWIND_FRAME_CACHE_SIZE - 1);
++  static uint64_t hash(uintptr_t key) {
++    return (uint64_t)key * 0x9E3779B97F4A7C15ull;
 +  }
-+  Entry entries[_LIBUNWIND_FRAME_CACHE_SIZE];
++  static size_t setIndex(uintptr_t key) {
++    return (size_t)(hash(key) >> 32) & (kSets - 1);
++  }
++  Set sets[kSets];
 +};
 +
 +// The register rules of a frame whose rules are only "CFA is register +
@@ -162,7 +213,7 @@ index cb52b1da5..236d012f9 100644
    }
  #endif
 diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp
-index f584ec2a0..de376fe1c 100644
+index f584ec2..de376fe 100644
 --- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp
 +++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/DwarfInstructions.hpp
 @@ -19,6 +19,7 @@
@@ -336,7 +387,7 @@ index f584ec2a0..de376fe1c 100644
        pint_t cfa = getCFA(addressSpace, prolog, registers);
  
 diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp
-index e7ebebd14..bd652f9a0 100644
+index e7ebebd..bd652f9 100644
 --- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp
 +++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/UnwindCursor.hpp
 @@ -985,6 +985,14 @@ public:

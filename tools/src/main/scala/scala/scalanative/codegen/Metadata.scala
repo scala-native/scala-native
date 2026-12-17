@@ -22,9 +22,14 @@ private[scalanative] class Metadata(
    *  IncrementalCodeGenContext.
    */
   def emissionFacts: Seq[Any] =
-    Seq(keepFramePointers, usesCompactClassRefs)
+    Seq(keepFramePointers, usesCompactClassRefs, usesCompactHeaders)
 
-  final val usesLockWords = platform.isMultithreadingEnabled
+  /** See ClassReference */
+  final val usesCompactHeaders = ClassReference.usesCompactHeaders(config)
+
+  /** Headers have a second word, the lock word */
+  final val usesLockWords =
+    platform.isMultithreadingEnabled && !usesCompactHeaders
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
 

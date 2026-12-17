@@ -135,7 +135,7 @@ private[nio] final class GenPointerBufferView[B <: Buffer](val self: B)
     val dstPtr = _rawDataPointer + _offset // _offset is in bytes
     val srcPtr = dstPtr + position() * bytesPerElem
 
-    string.memcpy(dstPtr, srcPtr, (length * bytesPerElem).toUInt)
+    string.memmove(dstPtr, srcPtr, (length * bytesPerElem).toUInt)
 
     _mark = -1
     limit(capacity())
@@ -147,17 +147,4 @@ private[nio] final class GenPointerBufferView[B <: Buffer](val self: B)
   def generic_order(): ByteOrder =
     if (isBigEndian) ByteOrder.BIG_ENDIAN
     else ByteOrder.LITTLE_ENDIAN
-
-  @inline
-  def byteArrayBits(implicit
-      newPointerBufferView: NewThisPointerBufferView
-  ): ByteArrayBits = {
-    ByteArrayBits(
-      _rawDataPointer,
-      _offset,
-      isBigEndian,
-      newPointerBufferView.bytesPerElem
-    )
-  }
-
 }

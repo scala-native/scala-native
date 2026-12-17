@@ -2,12 +2,12 @@ package scala.scalanative
 package codegen
 
 import scala.concurrent.Await
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.Duration
 
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build.{Config, ScalaNative}
 import scala.scalanative.linker.{Class, Link, ReachabilityAnalysis}
 import scala.scalanative.util.Scope

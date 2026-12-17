@@ -9,11 +9,9 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.MemoryLayout
 
-// Once the monitor of a class without instances is inflated, the class's lock
-// word, outside the heap, alone keeps the monitor
+// Once the monitor of a class without instances is inflated, nothing in the
+// heap refers to the class: the monitor table alone keeps the monitor
 class ClassMonitorRootTest {
   import ClassMonitorRootTest._
 
@@ -55,7 +53,6 @@ class ClassMonitorRootTest {
     // This class must have no allocated instances that could keep its monitor.
     assertStaticMonitorSurvives(classOf[NeverInstantiated])
 
-  // More lock words than one chunk of the runtime's list of static lock words
   @Test def inflatedMonitorsOfManyStaticObjectsSurviveCollections(): Unit =
     assertStaticMonitorsSurvive(
       ManyStringLiterals :+ classOf[NeverInstantiated] :+ classOf[
@@ -106,7 +103,7 @@ object ClassMonitorRootTest {
   private def assertStaticMonitorsSurvive(objs: Seq[AnyRef]): Unit = {
     assumeTrue(LinktimeInfo.isMultithreadingEnabled)
     // End the worker before collecting so its stack and registers cannot keep
-    // the monitors alive instead of the static objects' lock words.
+    // the monitors alive instead of the monitor table.
     val monitors = new Array[WeakReference[ObjectMonitor]](objs.size)
     val failure = new AtomicReference[Throwable]()
     val thread = worker(failure) {
@@ -220,23 +217,23 @@ object ClassMonitorRootTest {
   private class AlsoNeverInstantiated
   private object StaticSingleton
 
-  private def lockWord(obj: AnyRef): LockWord =
-    loadRawPtr(
-      elemRawPtr(
-        castObjectToRawPtr(obj),
-        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-      )
-    )
-
   private def currentMonitor(obj: AnyRef): ObjectMonitor = {
-    val word = lockWord(obj)
+    val word = LockWord.of(obj)
     assertTrue("the monitor is inflated", word.isInflated)
-    word.getObjectMonitor
+    assertTrue(
+      "the lock word holds more than lock state",
+      word.hasOnlyStateBits
+    )
+    BasicMonitor.monitorOf(obj, null)
   }
 
-  // Waiting inflates the monitor
+  // Waiting inflates the monitor; as if contended, it stays inflated for the
+  // next exits of its owner
   @noinline private def inflate(obj: AnyRef): Unit =
-    obj.synchronized(obj.wait(1))
+    obj.synchronized {
+      obj.wait(1)
+      BasicMonitor.monitorOf(obj, null).keepInflated()
+    }
 
   @noinline private def monitorOf(obj: AnyRef): WeakReference[ObjectMonitor] =
     new WeakReference(currentMonitor(obj))

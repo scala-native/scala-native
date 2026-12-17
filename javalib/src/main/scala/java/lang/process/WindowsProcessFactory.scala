@@ -4,6 +4,7 @@ import java.io.{File, FileDescriptor, FileNotFoundException, IOException}
 import java.lang.ProcessBuilder._
 import java.nio.file.WindowsException
 import java.util.ScalaOps._
+import java.util.WindowsHelperMethods.toWindowsPath
 
 // Required only for cross-compilation with Scala 2
 import scala.language.existentials
@@ -123,7 +124,7 @@ private[process] object WindowsProcessFactory {
           commandLine = argv,
           processAttributres = null,
           threadAttributes = null,
-          inheritHandle = inheritedCount > 0,
+          inheritHandle = if (inheritedCount > 0) TRUE else FALSE,
           creationFlags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
             EXTENDED_STARTUPINFO_PRESENT,
           environment = envp.asInstanceOf[Ptr[Byte]],
@@ -288,7 +289,7 @@ private[process] object WindowsProcessFactory {
         targetProcess = GetCurrentProcess(),
         target = target,
         desiredAccess = 0.toUInt,
-        inheritHandle = true,
+        inheritHandle = TRUE,
         options = DUPLICATE_SAME_ACCESS
       )
       if (!hasSucceded)
@@ -298,8 +299,12 @@ private[process] object WindowsProcessFactory {
 
     def openFile(access: DWord, disposition: DWord, kind: String): Handle = {
       val handle = Zone.acquire { implicit z =>
+        val file = redirect.file()
         FileApi.CreateFileW(
-          filename = toCWideStringUTF16LE(redirect.file().getAbsolutePath()),
+          filename =
+            if (file.getPath().equalsIgnoreCase("NUL"))
+              toCWideStringUTF16LE("\\\\.\\NUL")
+            else toWindowsPath(file.getAbsolutePath()),
           desiredAccess = access,
           shareMode = FILE_SHARE_ALL,
           securityAttributes = null,

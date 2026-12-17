@@ -3,7 +3,6 @@ package org.scalanative.testsuite.javalib.util
 import java.util._
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform._
@@ -64,12 +63,6 @@ class DateTest {
   }
 
   @Test def testToString(): Unit = {
-    // Due to problems with timezone abbreviation on Windows
-    assumeFalse(
-      "SN Windows implementation does not contain timezone",
-      executingInScalaNative && isWindows
-    )
-
     /*
      * The JDK Date.toString() description defines the format for most of
      * the fields returned by toString(). One can expect "Mon" instead of, say
@@ -91,7 +84,7 @@ class DateTest {
       java.lang.Boolean.parseBoolean(System.getenv("GITHUB_ACTIONS"))
 
     val tzRegex =
-      if (haveCI) "[A-Z]{2,5} "
+      if (haveCI) "([A-Z]{2,5}|GMT[+-]\\d{2}:\\d{2}) "
       else ".*"
 
     /* regex should match, but not be: "Fri Mar 31 14:47:44 EDT 2020"
@@ -105,6 +98,46 @@ class DateTest {
     assertTrue(
       s"""Result "${result}" does not match regex "${expected}"""",
       result.matches(expected)
+    )
+  }
+
+  // Checks toString of 12:00 UTC on the 15th when it prints a numeric zone
+  private def checkToStringAtNoonUtc(utcSeconds: Long, month: String): Unit = {
+    val GmtOffset = "GMT([+-])(\\d\\d):(\\d\\d)".r
+    val str = new Date(utcSeconds * 1000L).toString
+    val parts = str.split(" ")
+    assertEquals(str, 6, parts.length)
+    assertEquals(str, month, parts(1))
+    assertEquals(str, "2023", parts(5))
+
+    // libc takes zone names verbatim from TZ, e.g. "GMT" for TZ=GMT-3
+    val trustZoneName = !(executingInScalaNative && !isWindows)
+    val offset = parts(4) match {
+      case "UTC" | "GMT" if trustZoneName => 0
+      case GmtOffset(sign, hh, mm)        =>
+        val abs = hh.toInt * 60 + mm.toInt
+        if (sign == "-") -abs else abs
+      case _ =>
+        if (executingInScalaNative && isWindows) fail(s"Unexpected zone: $str")
+        return
+    }
+    val localMinutes = 12 * 60 + offset
+    val Array(h, m, sec) = parts(3).split(":").map(_.toInt)
+    assertEquals(str, Math.floorMod(localMinutes, 24 * 60), h * 60 + m)
+    assertEquals(str, 0, sec)
+    assertEquals(str, 15 + Math.floorDiv(localMinutes, 24 * 60), parts(2).toInt)
+  }
+
+  @Test def toStringZoneMatchesLocalTime(): Unit = {
+    checkToStringAtNoonUtc(1673784000L, "Jan")
+    checkToStringAtNoonUtc(1689422400L, "Jul")
+  }
+
+  @Test def toStringWeekdayAtEpoch(): Unit = {
+    val str = new Date(0L).toString
+    assertTrue(
+      str,
+      str.startsWith("Thu Jan 01") || str.startsWith("Wed Dec 31")
     )
   }
 

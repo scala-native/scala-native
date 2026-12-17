@@ -175,8 +175,7 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     Allocator *allocator = &currentMutatorThread->allocator;
     allocator->block = blockMeta;
     allocator->blockStart = blockStart;
-    Allocator_setCursor(allocator, blockStart);
-    allocator->limit = Block_GetBlockEnd(blockStart);
+    Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
     atomic_thread_fence(memory_order_release);
     return true;
 }

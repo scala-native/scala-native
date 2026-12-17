@@ -486,7 +486,9 @@ def check_threads(c):
                      'is waiting on java.util.concurrent.CountDownLatch@0x')
     # The lock taken by this frame
     c.expect_command('sn obj lock', 'class java.lang.Object', 'size: ', 'monitor: held by "main"')
-    c.expect_command('sn obj latch', 'java.util.concurrent.CountDownLatch', 'sync = ')
+    # Inflated by the thread that waits on it
+    c.expect_command('sn obj latch', 'java.util.concurrent.CountDownLatch',
+                     'monitor: not held, inflated at 0x', 'sync = ')
     # Each thread as the collector sees it
     c.expect_command('sn gc', 'Heap: ', 'Collection in progress: no',
                      'Threads known to the collector: ')
@@ -511,6 +513,10 @@ def check_virtual(c):
     c.expect_command('sn vthreads', 'virtual "virtual-a" #', 'PARKED, suspended, thread #',
                      'at Test$.parkedDeep(latch=CountDownLatch(', 'depth=2) at Test.scala')
     c.expect_command('sn vthreads', 'virtual "virtual-b" #')
+    c.expect_command('sn vthreads', 'virtual "virtual-mounted" #', 'mounted on thread #')
+    # Virtual threads hold locks whether they are suspended or not
+    c.expect_command('sn obj suspendedLock', 'monitor: held by "virtual-b"')
+    c.expect_command('sn obj mountedLock', 'monitor: held by "virtual-mounted"')
     # Like any thread of the debugger: listed, with frames and their variables
     c.expect_command('thread list', 'virtual "virtual-a" #')
     c.expect_command('thread list', 'virtual "virtual-b" #')

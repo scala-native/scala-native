@@ -30,6 +30,7 @@ class RE2CompileTest {
     Array("\\!\\\\", null),
     Array("abc]", null), // Matches the closing bracket literally.
     Array("a??", null),
+    Array("..|.#|..", null),
     // 2020-03-16 The next block is commented out because
     // Parser.scala for ScalaNative was modified to use JVM descriptions.
 

@@ -129,6 +129,19 @@ object Platform {
     keep(buf)
   }
 
+  /** Runs `body` below a padded frame. `clobberStack` does not clear the top of
+   *  its own frame, so stale slots `body` leaves right below the caller can
+   *  outlive it there, inside slots that later calls leave uninitialized. Under
+   *  the padding they lie in the range `clobberStack` clears.
+   */
+  @noinline def belowStackPadding[T](body: => T): T = {
+    import scala.scalanative.unsafe._
+    val pad = stackalloc[Byte](4096)
+    val result = body
+    keep(pad)
+    result
+  }
+
   // Keeps the stores above
   @noinline private def keep(buf: scala.scalanative.unsafe.Ptr[Byte]): Unit =
     if (buf(0) != 0) throw new IllegalStateException

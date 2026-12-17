@@ -3,6 +3,7 @@ package org.scalanative.testsuite.javalib.util
 import java.util._
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -212,10 +213,12 @@ class ArrayListApiTest {
 
   @Test def toArrayArrayWhenArrayIsWithTheSameLengthOrLonger(): Unit = {
     val al1 = new ArrayList[String](Seq("apple", "banana", "cherry").toJavaList)
-    val ain = Array.fill(4)("foo")
+    val ain = Array.fill(5)("foo")
     val aout = al1.toArray(ain)
     assertTrue(ain eq aout)
-    assertTrue(Array("apple", "banana", "cherry", null) sameElements aout)
+    assertTrue(
+      Array("apple", "banana", "cherry", null, "foo") sameElements aout
+    )
   }
 
   @Test def arrayEToArrayTWhenTSubE(): Unit = {
@@ -227,8 +230,7 @@ class ArrayListApiTest {
     assertTrue(in.toArray sameElements aout)
   }
 
-  // This test works on Scastie/JVM
-  @Test def arrayEToArrayTShouldThrowArrayStoreExceptionWhenNotTSubE(): Unit = {
+  @Test def emptyListToArrayOfUnrelatedTypeDoesNotThrow(): Unit = {
     class NotSuperClass
     class SubClass
     val al1 = new ArrayList[SubClass]()
@@ -242,6 +244,42 @@ class ArrayListApiTest {
   @Test def toArrayNullThrowsNull(): Unit = {
     val al1 = new ArrayList[String](Seq("apple", "banana", "cherry").toJavaList)
     assertThrows(classOf[NullPointerException], al1.toArray(null))
+  }
+
+  // Needs reference arrays to keep their component type (#4845)
+  private def assumeArrayComponentTypes(): Unit =
+    assumeTrue(
+      "reference arrays do not keep their component type",
+      classOf[Array[String]].getComponentType() == classOf[String]
+    )
+
+  @Test def toArrayKeepsRuntimeTypeOfGivenArray(): Unit = {
+    assumeArrayComponentTypes()
+    val al = new ArrayList[String](Seq("a", "b").toJavaList)
+    assertEquals(
+      classOf[Array[String]],
+      al.toArray(new Array[String](0)).getClass()
+    )
+    assertEquals(
+      classOf[Array[CharSequence]],
+      al.toArray(new Array[CharSequence](1)).getClass()
+    )
+  }
+
+  @Test def toArrayThrowsArrayStoreExceptionForIncompatibleArray(): Unit = {
+    assumeArrayComponentTypes()
+    class NotSuperClass
+    class SubClass
+    val al = new ArrayList[SubClass]()
+    al.add(new SubClass)
+    assertThrows(
+      classOf[ArrayStoreException],
+      al.toArray(Array.empty[NotSuperClass])
+    )
+    assertThrows(
+      classOf[ArrayStoreException],
+      al.toArray(new Array[NotSuperClass](2))
+    )
   }
 
   @Test def getInt(): Unit = {
@@ -306,6 +344,69 @@ class ArrayListApiTest {
     assertTrue(al1.remove(1) == 3)
     assertThrows(classOf[IndexOutOfBoundsException], al1.remove(4))
     assertTrue(Seq(2, 2) == al1.toScalaSeq)
+  }
+
+  @Test def addIntAndRemoveIntShiftElements(): Unit = {
+    val al = new ArrayList[String](2)
+    val ref = new LinkedList[String]()
+    def check(): Unit = {
+      assertEquals(ref.size(), al.size())
+      assertArrayEquals(ref.toArray(), al.toArray())
+      var i = 0
+      while (i < ref.size()) {
+        assertEquals(ref.get(i), al.get(i))
+        i += 1
+      }
+    }
+    def add(index: Int, s: String): Unit = {
+      al.add(index, s); ref.add(index, s); check()
+    }
+    def remove(index: Int): Unit = {
+      assertEquals(ref.remove(index), al.remove(index)); check()
+    }
+
+    add(0, "a") // empty list
+    add(1, "b") // end
+    add(0, "c") // head, grows
+    for (i <- 0 until 20) add(i % (al.size() + 1), s"x$i") // head..end, grows
+    add(al.size() / 2, "mid")
+    add(al.size(), "last")
+    assertThrows(classOf[IndexOutOfBoundsException], al.add(-1, "z"))
+    assertThrows(classOf[IndexOutOfBoundsException], al.add(al.size() + 1, "z"))
+
+    remove(0)
+    remove(al.size() - 1)
+    remove(al.size() / 2)
+    remove(1)
+    remove(al.size() - 2)
+    while (!al.isEmpty()) remove(al.size() / 3)
+    assertThrows(classOf[IndexOutOfBoundsException], al.remove(0))
+
+    // The list stays usable after it was emptied
+    add(0, "again")
+    add(0, "first")
+    assertArrayEquals(Array[AnyRef]("first", "again"), al.toArray())
+  }
+
+  @Test def toArrayHasExactSizeAfterRemove(): Unit = {
+    val al = new ArrayList[Integer]()
+    for (i <- 0 until 10) al.add(Integer.valueOf(i))
+    al.remove(9)
+    al.remove(0)
+    val arr = al.toArray()
+    assertEquals(classOf[Array[AnyRef]], arr.getClass())
+    assertEquals(8, arr.length)
+    for (i <- 0 until 8) assertEquals(Integer.valueOf(i + 1), arr(i))
+
+    val small = al.toArray(new Array[Integer](3))
+    assertEquals(8, small.length)
+    for (i <- 0 until 8) assertEquals(Integer.valueOf(i + 1), small(i))
+
+    val big = Array.fill[Integer](10)(Integer.valueOf(-1))
+    assertSame(big, al.toArray(big))
+    for (i <- 0 until 8) assertEquals(Integer.valueOf(i + 1), big(i))
+    assertNull(big(8))
+    assertEquals(Integer.valueOf(-1), big(9))
   }
 
   @Test def removeAny(): Unit = {

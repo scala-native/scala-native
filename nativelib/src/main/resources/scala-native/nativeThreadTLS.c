@@ -29,11 +29,20 @@
 SN_ThreadLocal JavaThread currentThread = NULL;
 SN_ThreadLocal NativeThread currentNativeThread = NULL;
 SN_ThreadLocal ThreadInfo currentThreadInfo = {0};
+/* The monitor.LockStack of `currentThread`: a cache, resolved again by the
+ * next monitor operation after each change of the current thread. */
+SN_ThreadLocal void *currentLockStack = NULL;
 
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread) {
     currentThread = thread;
     currentNativeThread = nativeThread;
+    currentLockStack = NULL;
+}
+
+void *scalanative_currentLockStack() { return currentLockStack; }
+void scalanative_setCurrentLockStack(void *lockStack) {
+    currentLockStack = lockStack;
 }
 
 JavaThread scalanative_currentThread() { return currentThread; }

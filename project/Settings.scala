@@ -401,6 +401,36 @@ object Settings {
   )
 
   // Tests
+  /* sbt 2.1.3 on Windows can lose the last results a forked test JVM sends
+   * right before it exits, and then fails the run as exiting with code 0
+   * before completion. Delaying the exit lets sbt read them first.
+   */
+  lazy val forkedJUnitSettings = Def.settings(
+    Test / fork := true,
+    Test / sourceGenerators += Def.task {
+      val file = (Test / sourceManaged).value / "ForkExitDelay.java"
+      IO.write(
+        file,
+        """package scala.scalanative.build;
+          |
+          |public final class ForkExitDelay
+          |    extends org.junit.runner.notification.RunListener {
+          |  static {
+          |    Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+          |      try { Thread.sleep(500); } catch (InterruptedException e) {}
+          |    }));
+          |  }
+          |}
+          |""".stripMargin
+      )
+      Seq(file)
+    }.taskValue,
+    Test / testOptions += Tests.Argument(
+      TestFrameworks.JUnit,
+      "--run-listener=scala.scalanative.build.ForkExitDelay"
+    )
+  )
+
   lazy val testsCommonSettings = Def.settings(
     // Tests use deprecated JDK APIs on purpose, the set depends on the build JDK
     scalacOptions ++= {
@@ -802,7 +832,9 @@ object Settings {
       /*The syntax `x: _* is */ "no longer supported for vararg splice",
       "The syntax `<function> _` is no longer supported",
       "with as a type operator has been deprecated",
-      "Implicit parameters should be provided with a `using` clause"
+      "Implicit parameters should be provided with a `using` clause",
+      // Cross-compiled with Scala 2, which requires .asInstanceOf[...] on VarHandle calls
+      "signature polymorphic method"
     ).map(msg => s"-Wconf:msg=$msg:s")
 
     CrossVersion

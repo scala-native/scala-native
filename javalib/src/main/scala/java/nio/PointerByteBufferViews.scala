@@ -2,6 +2,9 @@
 
 package java.nio
 
+import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.runtime.Intrinsics
+
 import scala.scalanative.unsafe._
 
 private[nio] final class PointerByteBufferCharView private (
@@ -73,13 +76,45 @@ private[nio] final class PointerByteBufferCharView private (
 
   // Private API
 
-  @inline
-  private[nio] override def load(index: Int): Char =
-    GenPointerBufferView[CharBuffer](this).byteArrayBits.loadChar(index)
+  /* Loads and stores go straight through `_rawAddress`, which points at
+   * element 0 of this view.
+   */
+  @alwaysinline
+  private[nio] override def load(index: Int): Char = {
+    val raw = Intrinsics.loadChar(Intrinsics.elemRawPtr(_rawAddress, index * 2))
+    if (isBigEndian) java.lang.Character.reverseBytes(raw) else raw
+  }
 
-  @inline
-  private[nio] override def store(index: Int, elem: Char): Unit =
-    GenPointerBufferView[CharBuffer](this).byteArrayBits.storeChar(index, elem)
+  @alwaysinline
+  private[nio] override def store(index: Int, elem: Char): Unit = {
+    Intrinsics.storeChar(Intrinsics.elemRawPtr(_rawAddress, index * 2), if (isBigEndian) java.lang.Character.reverseBytes(elem) else elem)
+  }
+
+  private[nio] override def load(
+      startIndex: Int,
+      dst: Array[Char],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
+
+  private[nio] override def store(
+      startIndex: Int,
+      src: Array[Char],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 private[nio] object PointerByteBufferCharView {
@@ -170,13 +205,45 @@ private[nio] final class PointerByteBufferShortView private (
 
   // Private API
 
-  @inline
-  private[nio] override def load(index: Int): Short =
-    GenPointerBufferView[ShortBuffer](this).byteArrayBits.loadShort(index)
+  /* Loads and stores go straight through `_rawAddress`, which points at
+   * element 0 of this view.
+   */
+  @alwaysinline
+  private[nio] override def load(index: Int): Short = {
+    val raw = Intrinsics.loadShort(Intrinsics.elemRawPtr(_rawAddress, index * 2))
+    if (isBigEndian) java.lang.Short.reverseBytes(raw) else raw
+  }
 
-  @inline
-  private[nio] override def store(index: Int, elem: Short): Unit =
-    GenPointerBufferView[ShortBuffer](this).byteArrayBits.storeShort(index, elem)
+  @alwaysinline
+  private[nio] override def store(index: Int, elem: Short): Unit = {
+    Intrinsics.storeShort(Intrinsics.elemRawPtr(_rawAddress, index * 2), if (isBigEndian) java.lang.Short.reverseBytes(elem) else elem)
+  }
+
+  private[nio] override def load(
+      startIndex: Int,
+      dst: Array[Short],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
+
+  private[nio] override def store(
+      startIndex: Int,
+      src: Array[Short],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 private[nio] object PointerByteBufferShortView {
@@ -267,13 +334,45 @@ private[nio] final class PointerByteBufferIntView private (
 
   // Private API
 
-  @inline
-  private[nio] override def load(index: Int): Int =
-    GenPointerBufferView[IntBuffer](this).byteArrayBits.loadInt(index)
+  /* Loads and stores go straight through `_rawAddress`, which points at
+   * element 0 of this view.
+   */
+  @alwaysinline
+  private[nio] override def load(index: Int): Int = {
+    val raw = Intrinsics.loadInt(Intrinsics.elemRawPtr(_rawAddress, index * 4))
+    if (isBigEndian) java.lang.Integer.reverseBytes(raw) else raw
+  }
 
-  @inline
-  private[nio] override def store(index: Int, elem: Int): Unit =
-    GenPointerBufferView[IntBuffer](this).byteArrayBits.storeInt(index, elem)
+  @alwaysinline
+  private[nio] override def store(index: Int, elem: Int): Unit = {
+    Intrinsics.storeInt(Intrinsics.elemRawPtr(_rawAddress, index * 4), if (isBigEndian) java.lang.Integer.reverseBytes(elem) else elem)
+  }
+
+  private[nio] override def load(
+      startIndex: Int,
+      dst: Array[Int],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
+
+  private[nio] override def store(
+      startIndex: Int,
+      src: Array[Int],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 private[nio] object PointerByteBufferIntView {
@@ -364,13 +463,45 @@ private[nio] final class PointerByteBufferLongView private (
 
   // Private API
 
-  @inline
-  private[nio] override def load(index: Int): Long =
-    GenPointerBufferView[LongBuffer](this).byteArrayBits.loadLong(index)
+  /* Loads and stores go straight through `_rawAddress`, which points at
+   * element 0 of this view.
+   */
+  @alwaysinline
+  private[nio] override def load(index: Int): Long = {
+    val raw = Intrinsics.loadLong(Intrinsics.elemRawPtr(_rawAddress, index * 8))
+    if (isBigEndian) java.lang.Long.reverseBytes(raw) else raw
+  }
 
-  @inline
-  private[nio] override def store(index: Int, elem: Long): Unit =
-    GenPointerBufferView[LongBuffer](this).byteArrayBits.storeLong(index, elem)
+  @alwaysinline
+  private[nio] override def store(index: Int, elem: Long): Unit = {
+    Intrinsics.storeLong(Intrinsics.elemRawPtr(_rawAddress, index * 8), if (isBigEndian) java.lang.Long.reverseBytes(elem) else elem)
+  }
+
+  private[nio] override def load(
+      startIndex: Int,
+      dst: Array[Long],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
+
+  private[nio] override def store(
+      startIndex: Int,
+      src: Array[Long],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 private[nio] object PointerByteBufferLongView {
@@ -461,13 +592,46 @@ private[nio] final class PointerByteBufferFloatView private (
 
   // Private API
 
-  @inline
-  private[nio] override def load(index: Int): Float =
-    GenPointerBufferView[FloatBuffer](this).byteArrayBits.loadFloat(index)
+  /* Loads and stores go straight through `_rawAddress`, which points at
+   * element 0 of this view.
+   */
+  @alwaysinline
+  private[nio] override def load(index: Int): Float = {
+    val raw = Intrinsics.loadInt(Intrinsics.elemRawPtr(_rawAddress, index * 4))
+    java.lang.Float.intBitsToFloat(if (isBigEndian) java.lang.Integer.reverseBytes(raw) else raw)
+  }
 
-  @inline
-  private[nio] override def store(index: Int, elem: Float): Unit =
-    GenPointerBufferView[FloatBuffer](this).byteArrayBits.storeFloat(index, elem)
+  @alwaysinline
+  private[nio] override def store(index: Int, elem: Float): Unit = {
+    val raw = java.lang.Float.floatToRawIntBits(elem)
+    Intrinsics.storeInt(Intrinsics.elemRawPtr(_rawAddress, index * 4), if (isBigEndian) java.lang.Integer.reverseBytes(raw) else raw)
+  }
+
+  private[nio] override def load(
+      startIndex: Int,
+      dst: Array[Float],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
+
+  private[nio] override def store(
+      startIndex: Int,
+      src: Array[Float],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 private[nio] object PointerByteBufferFloatView {
@@ -558,13 +722,46 @@ private[nio] final class PointerByteBufferDoubleView private (
 
   // Private API
 
-  @inline
-  private[nio] override def load(index: Int): Double =
-    GenPointerBufferView[DoubleBuffer](this).byteArrayBits.loadDouble(index)
+  /* Loads and stores go straight through `_rawAddress`, which points at
+   * element 0 of this view.
+   */
+  @alwaysinline
+  private[nio] override def load(index: Int): Double = {
+    val raw = Intrinsics.loadLong(Intrinsics.elemRawPtr(_rawAddress, index * 8))
+    java.lang.Double.longBitsToDouble(if (isBigEndian) java.lang.Long.reverseBytes(raw) else raw)
+  }
 
-  @inline
-  private[nio] override def store(index: Int, elem: Double): Unit =
-    GenPointerBufferView[DoubleBuffer](this).byteArrayBits.storeDouble(index, elem)
+  @alwaysinline
+  private[nio] override def store(index: Int, elem: Double): Unit = {
+    val raw = java.lang.Double.doubleToRawLongBits(elem)
+    Intrinsics.storeLong(Intrinsics.elemRawPtr(_rawAddress, index * 8), if (isBigEndian) java.lang.Long.reverseBytes(raw) else raw)
+  }
+
+  private[nio] override def load(
+      startIndex: Int,
+      dst: Array[Double],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
+
+  private[nio] override def store(
+      startIndex: Int,
+      src: Array[Double],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 private[nio] object PointerByteBufferDoubleView {

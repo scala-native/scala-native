@@ -128,6 +128,40 @@ class ArraysTest {
     }
   }
 
+  // A range away from index 0, long enough to need nested merges
+  @Test def sortRangeIsStableAwayFromStart(): Unit = {
+    case class N(key: Int, id: Int)
+    val byKey = new Comparator[N] {
+      def compare(o1: N, o2: N): Int = Integer.compare(o1.key, o2.key)
+    }
+    val (from, to) = (3, 70)
+    val arr = Array.tabulate(80)(i => N((i * 7) % 5, i))
+    val original = arr.clone()
+
+    Arrays.sort(arr, from, to, byKey)
+
+    for (i <- 0 until arr.length if i < from || i >= to)
+      assertSame(s"outside the range at $i", original(i), arr(i))
+    for (i <- from + 1 until to) {
+      val (prev, cur) = (arr(i - 1), arr(i))
+      assertTrue(s"sorted at $i", prev.key <= cur.key)
+      if (prev.key == cur.key)
+        assertTrue(s"stable at $i", prev.id < cur.id)
+    }
+    assertEquals(
+      original.slice(from, to).toSet,
+      arr.slice(from, to).toSet
+    )
+
+    val ints = Array.tabulate(80)(i => (i * 37) % 23)
+    val sortedInts = ints.clone()
+    Arrays.sort(sortedInts, from, to)
+    val expected = ints.clone()
+    val middle = ints.slice(from, to).sorted
+    for (i <- from until to) expected(i) = middle(i - from)
+    assertArrayEquals(expected, sortedInts)
+  }
+
   @Test def sortWithComparator(): Unit = {
     val scalajs: Array[String] = Array("S", "c", "a", "l", "a", ".", "j", "s")
     val sorted = Array[String](".", "S", "a", "a", "c", "j", "l", "s")
@@ -506,6 +540,65 @@ class ArraysTest {
 
     ret = Arrays.binarySearch(floats, 0.8f)
     assertEquals(-7, ret)
+  }
+
+  /* Floating point keys are ordered like jl.Double.compare: -0.0 is below
+   * 0.0, NaN equals itself and is above everything else.
+   */
+  @Test def binarySearch_on_DoubleAndFloat_SignedZerosAndNaN(): Unit = {
+    def check(
+        doubles: Array[Double],
+        from: Int,
+        to: Int,
+        key: Double,
+        expected: Int
+    ): Unit = {
+      val floats = doubles.map(_.toFloat)
+      val msg = s"$key in ${doubles.mkString("[", ", ", "]")} from $from to $to"
+      assertEquals(
+        s"double $msg",
+        expected,
+        Arrays.binarySearch(doubles, from, to, key)
+      )
+      assertEquals(
+        s"float $msg",
+        expected,
+        Arrays.binarySearch(floats, from, to, key.toFloat)
+      )
+      if (from == 0 && to == doubles.length) {
+        assertEquals(
+          s"double $msg, whole array",
+          expected,
+          Arrays.binarySearch(doubles, key)
+        )
+        assertEquals(
+          s"float $msg, whole array",
+          expected,
+          Arrays.binarySearch(floats, key.toFloat)
+        )
+      }
+    }
+
+    val negInf = Double.NegativeInfinity
+    val nan = Double.NaN
+
+    val all = Array(negInf, -1.0, -0.0, 0.0, 1.0, Double.PositiveInfinity, nan)
+    check(all, 0, 7, -0.0, 2)
+    check(all, 0, 7, 0.0, 3)
+    check(all, 0, 7, nan, 6)
+    check(all, 2, 4, -0.0, 2)
+    check(all, 2, 4, 0.0, 3)
+    check(all, 2, 4, nan, -5)
+    check(all, 2, 4, negInf, -3)
+
+    val noNegativeZero = Array(-1.0, 0.0, 1.0)
+    check(noNegativeZero, 0, 3, -0.0, -2)
+    check(noNegativeZero, 0, 3, nan, -4)
+    check(noNegativeZero, 1, 3, -0.0, -2)
+
+    val noPositiveZero = Array(-1.0, -0.0, 1.0)
+    check(noPositiveZero, 0, 3, 0.0, -3)
+    check(noPositiveZero, 0, 2, 0.0, -3)
   }
 
   @Test def binarySearch_with_start_and_end_index_on_AnyRef(): Unit = {
@@ -1015,6 +1108,19 @@ class ArraysTest {
     assertFalse(Arrays.equals(a1, Array[AnyRef]()))
     assertFalse(Arrays.equals(a1, Array[AnyRef](A(1), null, A(11))))
     assertFalse(Arrays.equals(a1, Array[AnyRef](A(1), A(-7), A(11), A(20))))
+  }
+
+  // Elements are compared with Objects.equals, not Scala's cooperative ==
+  @Test def equals_AnyRefs_BoxedNumbersOfDifferentTypes(): Unit = {
+    val ints = Array[AnyRef](jl.Integer.valueOf(1), jl.Integer.valueOf(2))
+    val longs = Array[AnyRef](jl.Long.valueOf(1L), jl.Long.valueOf(2L))
+    assertFalse(Arrays.equals(ints, longs))
+    assertTrue(
+      Arrays.equals(
+        ints,
+        Array[AnyRef](jl.Integer.valueOf(1), jl.Integer.valueOf(2))
+      )
+    )
   }
 
   @Test def deepEquals(): Unit = {
@@ -1628,7 +1734,7 @@ class ArraysTest {
     val srcSize = parallelSetAllSrcSize
 
     val arr = new Array[Double](srcSize)
-    Arrays.setAll(arr, (idx: Int) => (idx + 1).toDouble)
+    Arrays.parallelSetAll(arr, (idx: Int) => (idx + 1).toDouble)
 
     val expectedAtFirstInRangeRange = 1.0
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0), epsilon)
@@ -1646,7 +1752,7 @@ class ArraysTest {
     val srcSize = parallelSetAllSrcSize
 
     val arr = new Array[Int](srcSize)
-    Arrays.setAll(arr, (idx: Int) => (idx + 1))
+    Arrays.parallelSetAll(arr, (idx: Int) => (idx + 1))
 
     val expectedAtFirstInRangeRange = 1
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0))
@@ -1663,7 +1769,7 @@ class ArraysTest {
     val srcSize = parallelSetAllSrcSize
 
     val arr = new Array[Long](srcSize)
-    Arrays.setAll(arr, (idx: Int) => (idx + 1).toLong)
+    Arrays.parallelSetAll(arr, (idx: Int) => (idx + 1).toLong)
 
     val expectedAtFirstInRangeRange = 1L
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0))
@@ -1682,7 +1788,7 @@ class ArraysTest {
     val arr = new Array[String](srcSize)
 
     // Scala 2 needs [String] here, Scala 3 can usually figure out its absence.
-    Arrays.setAll[String](arr, (idx: Int) => (idx + 1).toString())
+    Arrays.parallelSetAll[String](arr, (idx: Int) => (idx + 1).toString())
 
     val expectedAtFirstInRangeRange = "1"
     assertEquals("firstInRange", expectedAtFirstInRangeRange, arr(0))

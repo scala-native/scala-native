@@ -3,8 +3,7 @@
 package scala.scalanative
 package regex
 
-import java.nio.CharBuffer
-import java.util.Map
+import java.util.{Arrays, Map, Objects}
 import java.{lang => jl}
 
 // A stateful iterator that interprets a regex {@code Pattern} on a
@@ -52,14 +51,16 @@ final class Matcher private (private var _pattern: Pattern) {
   }
 
   private def createGroups(nGroups: Int): Array[Int] = {
-    Array.fill(2 * (nGroups + 1))(-1) // All groups now return null.
+    val groups = new Array[Int](2 * (nGroups + 1))
+    Arrays.fill(groups, -1) // All groups now return null.
+    groups
   }
 
   // The group indexes, in [start, end) pairs.	Zeroth pair is overall match.
   // By convention a pair (-1, -1) indicates no or null match.
   private var _groups: Array[Int] = createGroups(_groupCount)
 
-  private val namedGroups: Map[String, Int] = _pattern.re2.namedGroups
+  private def namedGroups: Map[String, Int] = _pattern.re2.namedGroups
 
   private var _inputSequence: CharSequence = ""
 
@@ -76,12 +77,19 @@ final class Matcher private (private var _pattern: Pattern) {
   // The anchor flag to use when repeating the match to find subgroups.
   private var _anchorFlag: Int = _
 
+  // Whether there is a current match. A failed match keeps the bounds below,
+  // find() resumes from them.
+  private var _hasMatch = false
+
   // if there's a current match, these must be non-negative
   private var _lastMatchStart = -1
   private var _lastMatchEnd = -1
 
   private var _regionStart = 0
   private var _regionEnd = 0
+
+  // The input region as seen by the regexp machine, created on first use.
+  private var _regionInput: MachineInput = _
 
   // Creates a new {@code Matcher} with the given pattern and input.
   def this(pattern: Pattern, input: CharSequence) = {
@@ -105,10 +113,12 @@ final class Matcher private (private var _pattern: Pattern) {
   private def reset(regionStart: Int, regionEnd: Int): Matcher = {
     _appendPos = 0
     _hasGroups = false
+    _hasMatch = false
     _lastMatchStart = -1
     _lastMatchEnd = -1
     _regionStart = regionStart
     _regionEnd = regionEnd
+    _regionInput = null
     this
   }
 
@@ -168,13 +178,15 @@ final class Matcher private (private var _pattern: Pattern) {
     abspos(_groups(2 * group + 1))
   }
 
-  private def getNamedGroupOrThrow(key: String, msg: String): Int = {
-    val v = namedGroups.get(key)
-    // Use knowledge about how the map is used to save execution cycles
-    // on error path. There will never be a _named_ group with index 0,
-    // so any 0 here truely means the name was not found.
+  // The number of a named group of the current match. As in the JDK, the
+  // name is checked for null, then the match, then the name itself.
+  private def namedGroup(name: String): Int = {
+    Objects.requireNonNull(name, "Group name")
+    checkHasMatch()
+    // There is never a _named_ group with index 0, so 0 means not found.
+    val v = namedGroups.get(name)
     if (v == 0) {
-      throw new IllegalStateException(msg)
+      throw new IllegalArgumentException(s"No group with name <$name>")
     }
     v
   }
@@ -185,10 +197,12 @@ final class Matcher private (private var _pattern: Pattern) {
    *  @param group
    *    the group name
    *  @throws java.lang.IllegalStateException
+   *    if there is no match
+   *  @throws java.lang.IllegalArgumentException
    *    if no group with that name exists
    */
   def start(_group: String): Int = {
-    val g = getNamedGroupOrThrow(_group, "No match found")
+    val g = namedGroup(_group)
     start(g)
   }
 
@@ -198,10 +212,12 @@ final class Matcher private (private var _pattern: Pattern) {
    *  @param group
    *    the group name
    *  @throws java.lang.IllegalStateException
+   *    if there is no match
+   *  @throws java.lang.IllegalArgumentException
    *    if no group with that name exists
    */
   def end(_group: String): Int = {
-    val g = getNamedGroupOrThrow(_group, "No match found")
+    val g = namedGroup(_group)
     end(g)
   }
 
@@ -211,10 +227,12 @@ final class Matcher private (private var _pattern: Pattern) {
    *  @param group
    *    the group name
    *  @throws java.lang.IllegalStateException
+   *    if there is no match
+   *  @throws java.lang.IllegalArgumentException
    *    if no group with that name exists
    */
   def group(_group: String): String = {
-    val g = getNamedGroupOrThrow(_group, "No match found")
+    val g = namedGroup(_group)
     group(g)
   }
 
@@ -243,8 +261,12 @@ final class Matcher private (private var _pattern: Pattern) {
 
   private def regionLength: Int = _regionEnd - _regionStart
 
-  private def inputRegion: CharSequence =
-    CharBuffer.wrap(_inputSequence, _regionStart, _regionEnd)
+  private def regionInput: MachineInput = {
+    if (_regionInput == null)
+      _regionInput =
+        MachineInput.fromUTF16(_inputSequence, _regionStart, _regionEnd)
+    _regionInput
+  }
 
   // Returns the most recent match.
   //
@@ -276,8 +298,11 @@ final class Matcher private (private var _pattern: Pattern) {
   // @return the number of subgroups the overall match (group 0) does not count
   def groupCount(): Int = _groupCount
 
+  // Whether the last match operation succeeded.
+  def hasMatch(): Boolean = _hasMatch
+
   private def checkHasMatch(): Unit =
-    if (_lastMatchEnd < 0) {
+    if (!_hasMatch) {
       throw new IllegalStateException("No match found")
     }
 
@@ -294,19 +319,15 @@ final class Matcher private (private var _pattern: Pattern) {
       return
     }
 
-    // Include the character after the matched text (if there is one).
+    // Match on the input of the match, not on the matched text only.
     // This is necessary in the case of inputSequence abc and pattern
     // (a)(b$)?(b)? . If we do pass in the trailing c,
     // the groups evaluate to new String[] {"ab", "a", null, "b" }
     // If we don't, they evaluate to new String[] {"ab", "a", "b", null}
-    // We know it won't affect the total matched because the previous call
-    // to match included the extra character, and it was not matched then.
-    val end = (_lastMatchEnd + 1).min(regionLength)
-
-    val ok = _pattern.re2.match_(
-      inputRegion,
+    val ok = _pattern.re2.matchGroups(
+      regionInput,
       _lastMatchStart,
-      end,
+      _lastMatchEnd,
       _anchorFlag,
       _groups,
       1 + _groupCount
@@ -319,6 +340,8 @@ final class Matcher private (private var _pattern: Pattern) {
       _hasGroups = true
     }
   }
+
+  // Unused, kept for binary compatibility.
 
   def regionSpansInput(): Boolean =
     (_regionStart == 0) && (_regionEnd == _inputLength)
@@ -337,9 +360,6 @@ final class Matcher private (private var _pattern: Pattern) {
     anchoredAtStartRegion() && anchoredAtEndRegion()
 
   // Design Note:
-  //   Implement region support in a way that it can not break
-  //   prior art. Ugly and paranoid, but contains introduced defects.
-  //
   //   To aid understanding of the description of "entire input"
   //   in matches(), lookingAt(), and find() below, mentally substitute
   //   "entire input region".
@@ -348,25 +368,13 @@ final class Matcher private (private var _pattern: Pattern) {
   // If there is a match, {@code matches} sets the match state to describe it.
   //
   // @return true if the entire input matches the pattern
-  def matches(): Boolean = {
-    if (regionSpansInput()) {
-      genMatch(0, RE2.ANCHOR_BOTH)
-    } else {
-      genMatch(0, RE2.UNANCHORED) && anchoredAtBothRegion()
-    }
-  }
+  def matches(): Boolean = genMatch(0, RE2.ANCHOR_BOTH)
 
   // Matches the beginning of input against the pattern (anchored start).
   // If there is a match, {@code lookingAt} sets the match state to describe it.
   //
   // @return true if the beginning of the input matches the pattern
-  def lookingAt(): Boolean = {
-    if (regionSpansInput()) {
-      genMatch(0, RE2.ANCHOR_START)
-    } else {
-      genMatch(0, RE2.UNANCHORED) && anchoredAtStartRegion()
-    }
-  }
+  def lookingAt(): Boolean = genMatch(0, RE2.ANCHOR_START)
 
   // Matches the input against the pattern (unanchored).
   // The search begins at the end of the last match, or else the beginning
@@ -401,23 +409,15 @@ final class Matcher private (private var _pattern: Pattern) {
 
   // Helper: does match starting at start, with RE2 anchor flag.
   private def genMatch(startByte: Int, anchor: Int): Boolean = {
-    val ok = _pattern.re2.match_(
-      inputRegion,
-      startByte,
-      regionLength,
-      anchor,
-      _groups,
-      1
-    )
-    if (!ok) {
-      false
-    } else {
+    _hasMatch = startByte <= regionLength &&
+      _pattern.re2.match_(regionInput, startByte, anchor, _groups, 1)
+    if (_hasMatch) {
       _hasGroups = false
       _anchorFlag = anchor
       _lastMatchStart = _groups(0)
       _lastMatchEnd = _groups(1)
-      true
     }
+    _hasMatch
   }
 
   // Helper: return substring for [start, end).
@@ -450,7 +450,8 @@ final class Matcher private (private var _pattern: Pattern) {
   // @return the {@code Matcher} itself, for chained method calls
   // @throws IllegalStateException if there was no most recent match
   // @throws IndexOutOfBoundsException if replacement refers to an invalid group
-  // @throws IllegalArgumentException if replacement has unclosed named group
+  // @throws IllegalArgumentException if replacement has an unclosed or unknown
+  //   named group, a {@code $} not followed by a group, or a trailing {@code \}
 
   /* Scala Native
    * Change type of sb argument from StringBuffer to Appendable
@@ -466,13 +467,24 @@ final class Matcher private (private var _pattern: Pattern) {
       replacement: String
   ): Matcher = {
     checkHasMatch()
+    // The replacement is expanded first: a malformed one leaves sb and the
+    // append position as they were.
+    val expansion = expandReplacement(replacement)
     val s = abspos(_lastMatchStart)
-    val e = abspos(_lastMatchEnd)
-
     if (_appendPos < s) {
       sb.append(_inputSequence, _appendPos, s)
     }
-    _appendPos = e
+    sb.append(expansion)
+    _appendPos = abspos(_lastMatchEnd)
+    this
+  }
+
+  // The replacement with its group references and escapes resolved.
+  private def expandReplacement(replacement: String): CharSequence = {
+    if (replacement.indexOf('$') < 0 && replacement.indexOf('\\') < 0) {
+      return replacement
+    }
+    val sb = new jl.StringBuilder()
     var last = 0
     var i = 0
     val m = replacement.length()
@@ -494,7 +506,8 @@ final class Matcher private (private var _pattern: Pattern) {
           var break = false
           while (!break && i < m) {
             c = replacement.charAt(i)
-            if (c < '0' || c > '9') {
+            // Stop before the number exceeds the group count.
+            if (c < '0' || c > '9' || n * 10 + c - '0' > _groupCount) {
               break = true
             } else {
               n = n * 10 + c - '0'
@@ -522,22 +535,46 @@ final class Matcher private (private var _pattern: Pattern) {
             i += 1
           }
           if (i == replacement.length || replacement.charAt(i) == ' ') {
-            throw new IllegalStateException("No match available")
+            throw new IllegalArgumentException(
+              "named capturing group is missing trailing '}'"
+            )
           }
           val groupName = replacement.substring(off, i)
-          // JVM uses slightly different Exception message for non-extant
-          // named group in replacement string.
-          val gid = getNamedGroupOrThrow(groupName, "No match available")
-          sb.append(this.group(gid))
+          val gid = namedGroups.get(groupName)
+          if (gid == 0) {
+            throw new IllegalArgumentException(
+              s"No group with name {$groupName}"
+            )
+          }
+          val group = this.group(gid)
+          if (group != null) {
+            sb.append(group)
+          }
           last = i + 1 // after '}'
+        } else {
+          throw new IllegalArgumentException("Illegal group reference")
         }
       }
       i += 1
     }
+    // A last character the loop did not consume cannot start a group
+    // reference or an escape.
+    if (i == m - 1) {
+      val c = replacement.charAt(i)
+      if (c == '$') {
+        throw new IllegalArgumentException(
+          "Illegal group reference: group index is missing"
+        )
+      } else if (c == '\\') {
+        throw new IllegalArgumentException(
+          "character to be escaped is missing"
+        )
+      }
+    }
     if (last < m) {
       sb.append(replacement, last, m)
     }
-    this
+    sb
   }
 
   // SN: for binary compatibility

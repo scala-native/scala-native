@@ -398,4 +398,119 @@ abstract class BaseBufferTest extends BaseBufferPlatformTest {
     }
   }
 
+  private def testElems(n: Int): Array[ElementType] =
+    Array.tabulate(n)(i => elemFromInt(i * 37 - 100))
+
+  @Test def equalsCompareToAndHashCode(): Unit = {
+    val elems = testElems(8)
+    val buf = withContent(2, 10, 12, elems.toIndexedSeq: _*)
+
+    def assertSameContent(other: BufferType): Unit = {
+      assertTrue(buf.equals(other))
+      assertTrue(other.equals(buf))
+      assertEquals(0, buf.compareTo(other))
+      assertEquals(0, other.compareTo(buf))
+      assertEquals(other.hashCode(), buf.hashCode())
+    }
+    def assertLess(smaller: BufferType, bigger: BufferType): Unit = {
+      assertFalse(smaller.equals(bigger))
+      assertFalse(bigger.equals(smaller))
+      assertTrue(smaller.compareTo(bigger) < 0)
+      assertTrue(bigger.compareTo(smaller) > 0)
+    }
+
+    assertSameContent(buf)
+    assertSameContent(buf.duplicateChain())
+    assertSameContent(buf.sliceChain())
+    assertSameContent(heapWrap(elems.clone()))
+    assertSameContent(withContent(0, 8, 8, elems.toIndexedSeq: _*))
+    // Comparisons do not move positions
+    assertEquals(2, buf.position())
+    assertEquals(10, buf.limit())
+
+    // A strict prefix is smaller
+    assertLess(heapWrap(elems.take(7)), buf)
+    assertLess(heapWrap(new Array[ElementType](0)), buf)
+    assertLess(withContent(0, 7, 8, elems.take(7).toIndexedSeq: _*), buf)
+
+    // The first differing element decides
+    val bigger = elems.clone()
+    bigger(5) = elemFromInt(5 * 37 - 100 + 1)
+    bigger(6) = elemFromInt(0)
+    assertLess(buf, heapWrap(bigger))
+    assertLess(buf, withContent(0, 8, 8, bigger.toIndexedSeq: _*))
+    val smaller = elems.clone()
+    smaller(0) = elemFromInt(-100 - 1)
+    assertLess(heapWrap(smaller), buf)
+    assertLess(withContent(0, 8, 8, smaller.toIndexedSeq: _*), buf)
+
+    assertFalse(buf.equals(null))
+    assertFalse(buf.equals(elems))
+  }
+
+  @Test def putBufferAcrossKinds(): Unit = {
+    val elems = testElems(8)
+    def assertContent(dst: BufferType, from: Int): Unit = {
+      var i = 0
+      while (i < elems.length) {
+        assertEquals(elems(i), dst.get(from + i))
+        i += 1
+      }
+    }
+
+    // this kind of buffer into a heap buffer
+    val src = withContent(2, 10, 12, elems.toIndexedSeq: _*)
+    val heapDst = heapWrap(new Array[ElementType](12))
+    heapDst.position(1)
+    heapDst.put(src)
+    assertEquals(10, src.position())
+    assertEquals(9, heapDst.position())
+    assertContent(heapDst, 1)
+
+    if (!createsReadOnly) {
+      // heap buffer into this kind of buffer
+      val dst = allocBuffer(12)
+      dst.position(3)
+      dst.put(heapWrap(elems.clone()))
+      assertEquals(11, dst.position())
+      assertContent(dst, 3)
+
+      // this kind of buffer into this kind of buffer
+      val dst2 = allocBuffer(12)
+      dst2.position(4)
+      src.position(2)
+      dst2.put(src)
+      assertEquals(12, dst2.position())
+      assertContent(dst2, 4)
+
+      // a read-only source into this kind of buffer
+      val dst3 = allocBuffer(10)
+      dst3.put(heapWrap(elems.clone()).asReadOnlyBuffer())
+      assertContent(dst3, 0)
+
+      assertThrows(classOf[IllegalArgumentException], dst3.put(dst3))
+      dst3.position(5)
+      assertThrows(classOf[BufferOverflowException], dst3.put(heapWrap(elems)))
+    }
+  }
+
+  @Test def bulkGetAndPutArray(): Unit = {
+    val elems = testElems(8)
+    val buf = withContent(2, 10, 12, elems.toIndexedSeq: _*)
+    val out = new Array[ElementType](10)
+    buf.get(out, 1, 8)
+    assertEquals(10, buf.position())
+    assertArrayEquals(boxed(elems), boxed(out.slice(1, 9)))
+
+    if (!createsReadOnly) {
+      val dst = allocBuffer(12)
+      dst.position(3)
+      dst.put(elems, 0, 8)
+      assertEquals(11, dst.position())
+      dst.position(3)
+      val back = new Array[ElementType](8)
+      dst.get(back)
+      assertArrayEquals(boxed(elems), boxed(back))
+    }
+  }
 }

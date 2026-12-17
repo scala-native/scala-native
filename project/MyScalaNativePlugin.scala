@@ -138,7 +138,6 @@ object MyScalaNativePlugin extends AutoPlugin {
     nativeConfig ~= { nc =>
       nc.withCheck(true)
         .withCheckFatalWarnings(true)
-        .withDump(true)
         .withSourceLevelDebuggingConfig(_.enableAll)
         .withMultithreading(
           multithreadingEnabledBySbtSysProps()
