@@ -67,67 +67,110 @@ private[lang] object InternedStrings {
   private final class Entry(s: String, val hash: Int, var next: Entry)
       extends WeakReference[String](s)
 
-  /** Chained hash table guarded by its monitor. Cleared entries are unlinked
-   *  when met, and all of them before the table grows.
+  /** Chained hash table guarded by its monitor. After a GC, seen as a cleared
+   *  sentinel, misses sweep a few buckets each until all cleared entries are
+   *  unlinked; the table shrinks once mostly empty.
    */
   private object Dynamic {
-    private var table = new Array[Entry](64)
+    private final val MinCapacity = 64
+    private final val BucketsPerSweep = 8
+
+    private var table = new Array[Entry](MinCapacity)
     // Entries, cleared ones included
     private var size = 0
+    private var gcSentinel = newSentinel()
+    private var sweepRequested = false
+    // Next bucket to sweep, -1 between sweeps
+    private var sweepCursor = -1
+
+    @noinline private def newSentinel(): WeakReference[AnyRef] =
+      new WeakReference(new Object)
 
     def intern(s: String, h: Int): String = synchronized {
-      var slot = spread(h) & (table.length - 1)
-      var prev: Entry = null
+      val slot = spread(h) & (table.length - 1)
       var entry = table(slot)
       while (entry != null) {
-        val next = entry.next
         val interned = entry.get()
-        if (interned == null) {
-          if (prev == null) table(slot) = next else prev.next = next
-          size -= 1
-        } else if (entry.hash == h && interned == s) return interned
-        else prev = entry
-        entry = next
+        if (interned != null && entry.hash == h && interned == s)
+          return interned
+        entry = entry.next
       }
-      if (size >= table.length - (table.length >> 2)) {
-        resize()
-        slot = spread(h) & (table.length - 1)
-      }
-      table(slot) = new Entry(s, h, table(slot))
+      sweep()
+      if (size >= table.length - (table.length >> 2)) resize()
+      val home = spread(h) & (table.length - 1)
+      table(home) = new Entry(s, h, table(home))
       size += 1
       s
     }
 
-    // Drops the cleared entries, grows if at least half the entries remain
+    private def sweep(): Unit = {
+      if (gcSentinel.get() == null) {
+        gcSentinel = newSentinel()
+        sweepRequested = true
+      }
+      if (sweepCursor < 0 && sweepRequested) {
+        sweepRequested = false
+        sweepCursor = 0
+      }
+      if (sweepCursor >= 0) {
+        val end = Math.min(sweepCursor + BucketsPerSweep, table.length)
+        while (sweepCursor < end) {
+          unlinkCleared(sweepCursor)
+          sweepCursor += 1
+        }
+        if (sweepCursor == table.length) {
+          sweepCursor = -1
+          if (size < (table.length >> 3)) resize()
+        }
+      }
+    }
+
+    private def unlinkCleared(slot: Int): Unit = {
+      var prev: Entry = null
+      var entry = table(slot)
+      while (entry != null) {
+        val next = entry.next
+        if (entry.get() == null) {
+          if (prev == null) table(slot) = next else prev.next = next
+          size -= 1
+        } else prev = entry
+        entry = next
+      }
+    }
+
+    // Drops the cleared entries, then keeps the live ones between 1/8 and 3/8
+    // of the capacity
     private def resize(): Unit = {
       val old = table
       var live = 0
       var i = 0
       while (i < old.length) {
+        unlinkCleared(i)
         var e = old(i)
-        while (e != null) { if (e.get() != null) live += 1; e = e.next }
+        while (e != null) { live += 1; e = e.next }
         i += 1
       }
-      val capacity =
-        if (live >= (old.length >> 1) - (old.length >> 3)) old.length << 1
-        else old.length
-      val fresh = new Array[Entry](capacity)
-      i = 0
-      while (i < old.length) {
-        var e = old(i)
-        while (e != null) {
-          val next = e.next
-          if (e.get() != null) {
+      var capacity = old.length
+      while (live >= (capacity >> 1) - (capacity >> 3)) capacity <<= 1
+      while (capacity > MinCapacity && live < (capacity >> 3)) capacity >>= 1
+      if (capacity != old.length) {
+        val fresh = new Array[Entry](capacity)
+        i = 0
+        while (i < old.length) {
+          var e = old(i)
+          while (e != null) {
+            val next = e.next
             val slot = spread(e.hash) & (capacity - 1)
             e.next = fresh(slot)
             fresh(slot) = e
+            e = next
           }
-          e = next
+          i += 1
         }
-        i += 1
+        table = fresh
       }
-      table = fresh
       size = live
+      sweepCursor = -1
     }
   }
 }
