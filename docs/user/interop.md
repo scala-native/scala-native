@@ -139,6 +139,28 @@ The body of `externRedirect` can be any expression of the method's result
 type. The old name is only visible to Scala Native code, it does not
 replace a native function of the same name.
 
+### Inlining of extern methods
+
+With link-time optimization (`nativeConfig ~= { _.withLTO(LTO.thin) }`) the
+toolchain may inline a native function into the Scala code that calls it.
+Annotate the extern method to decide it for its calls:
+
+```scala
+import scala.scalanative.unsafe._
+import scala.scalanative.annotation.alwaysinline
+
+@extern
+object mylib {
+  @noinline def lookup_in_thread_cache(key: CInt): CInt = extern
+  @alwaysinline def fast_hash(key: CInt): CInt = extern
+}
+```
+
+A function that reads C thread-local variables should be `@noinline` when it
+is called from code that runs in a continuation or a virtual thread: such
+code can resume on another thread, while inlined code may keep using the
+thread-local variables of the thread it started on.
+
 ### Variadic functions
 
 Scala Native supports native interoperability with C's variadic

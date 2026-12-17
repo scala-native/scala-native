@@ -1457,7 +1457,10 @@ private[codegen] abstract class AbstractCodeGen(
 
     val nir.Op.Call(ty, pointee, args) = call
 
-    def genCallTo(callee: ir.Value): Unit = {
+    def genCallTo(
+        callee: ir.Value,
+        fnAttrs: ir.AttributeSetId = ir.AttributeSetId.Empty
+    ): Unit = {
       val nir.Type.Function(argtys, retty) = ty
       val fnTy = llvmType(ty)
       val varargs = types.functionType(fnTy).varargs
@@ -1477,7 +1480,7 @@ private[codegen] abstract class AbstractCodeGen(
         i += 1
       }
       val attrs = moduleBuilder.attributes.list(
-        ir.AttributeSetId.Empty,
+        fnAttrs,
         if (varargs) ir.AttributeSetId.Empty else returnAttrs(retty),
         paramAttrs,
         argCount
@@ -1536,7 +1539,10 @@ private[codegen] abstract class AbstractCodeGen(
       case nir.Val.Global(pointee: nir.Global.Member, _)
           if lookup(pointee) == ty =>
         touch(pointee)
-        genCallTo(ir.Value.global(globalRef(pointee)))
+        genCallTo(
+          ir.Value.global(globalRef(pointee)),
+          externCallInlining(pointee)
+        )
 
       case ptr =>
         genCallTo(value(ptr))
@@ -1664,4 +1670,21 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Conv.Inttoptr => ir.CastOp.IntToPtr
     case nir.Conv.Bitcast  => ir.CastOp.BitCast
   }
+
+  /** Inline hint of an extern; on a call it overrides the definition's. */
+  private def externCallInlining(callee: nir.Global.Member): ir.AttributeSetId =
+    env.get(callee) match {
+      case Some(nir.Defn.Declare(attrs, _, _)) if attrs.isExtern =>
+        attrs.inlineHint match {
+          case nir.Attr.NoInline     => noInlineCallAttrs
+          case nir.Attr.AlwaysInline => alwaysInlineCallAttrs
+          case _                     => ir.AttributeSetId.Empty
+        }
+      case _ => ir.AttributeSetId.Empty
+    }
+  private lazy val noInlineCallAttrs =
+    moduleBuilder.attributes.set(ir.Attribute.Enum(ir.AttributeKind.NoInline))
+  private lazy val alwaysInlineCallAttrs = moduleBuilder.attributes.set(
+    ir.Attribute.Enum(ir.AttributeKind.AlwaysInline)
+  )
 }
