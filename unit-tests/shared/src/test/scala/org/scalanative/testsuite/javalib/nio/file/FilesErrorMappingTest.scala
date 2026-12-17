@@ -163,10 +163,14 @@ class FilesErrorMappingTest {
         PosixFilePermissions.fromString("---------")
       )
       try {
-        val readable =
-          try { Files.readSymbolicLink(link); true }
-          catch { case _: AccessDeniedException => false }
-        assumeFalse("running with permission-bypassing privileges", readable)
+        assumeTrue(
+          "running with permission-bypassing privileges",
+          sub.toFile().list() == null
+        )
+        assertThrows(
+          classOf[AccessDeniedException],
+          Files.readSymbolicLink(link)
+        )
       } finally
         Files.setPosixFilePermissions(
           sub,
