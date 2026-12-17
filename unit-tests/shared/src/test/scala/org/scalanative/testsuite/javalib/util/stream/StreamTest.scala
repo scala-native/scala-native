@@ -377,27 +377,64 @@ class StreamTest {
 // Static methods -------------------------------------------------------
 
   @Test def streamConcat(): Unit = {
-    val a = Stream.of("Q", "R", "X", "Y", "Z")
-    val b = Stream.of("A", "B", "C")
+    locally {
+      val a = Stream.of("Q", "R", "X", "Y", "Z")
+      val b = Stream.of("A", "B", "C")
 
-    val s = Stream.concat(a, b)
+      val s = Stream.concat(a, b)
 
-    val it = s.iterator()
-    assertNotNull("s.iterator() should not be NULL", it)
+      val it = s.iterator()
+      assertNotNull("s.iterator() should not be NULL", it)
 
-    assertTrue("stream should not be empty", it.hasNext())
+      assertTrue("stream should not be empty", it.hasNext())
 
-    assertEquals(s"element", "Q", it.next())
-    assertEquals(s"element", "R", it.next())
-    assertEquals(s"element", "X", it.next())
-    assertEquals(s"element", "Y", it.next())
-    assertEquals(s"element", "Z", it.next())
+      assertEquals(s"element", "Q", it.next())
+      assertEquals(s"element", "R", it.next())
+      assertEquals(s"element", "X", it.next())
+      assertEquals(s"element", "Y", it.next())
+      assertEquals(s"element", "Z", it.next())
 
-    assertEquals(s"element", "A", it.next())
-    assertEquals(s"element", "B", it.next())
-    assertEquals(s"element", "C", it.next())
+      assertEquals(s"element", "A", it.next())
+      assertEquals(s"element", "B", it.next())
+      assertEquals(s"element", "C", it.next())
 
-    assertFalse("stream should be empty", it.hasNext())
+      assertFalse("stream should be empty", it.hasNext())
+    }
+
+    locally {
+      val a = Stream.of("Q", "R", "X", "Y", "Z")
+      val b = Stream.of("A", "B", "C")
+
+      val s = Stream.concat(a, b)
+
+      val spliter = s.spliterator()
+
+      val expectedSize = 8
+
+      assertEquals(
+        "concatenated Stream size",
+        expectedSize,
+        spliter.getExactSizeIfKnown
+      )
+    }
+
+    locally {
+      // CodeRabbitAI likes toArray() test more than it likes carrots.
+
+      val a = Stream.of("Q", "R", "X", "Y", "Z")
+      val b = Stream.of("A", "B", "C")
+
+      val s = jus.Stream.concat(a, b)
+
+      val expectedSize = 8
+      val asArray = s.toArray((n: Int) => new Array[String](n))
+
+      assertEquals(
+        "asArray size",
+        expectedSize,
+        asArray.size
+      )
+    }
   }
 
   @Test def streamConcat_SIZEDetAl(): Unit = {
