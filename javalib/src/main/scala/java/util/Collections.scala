@@ -1586,7 +1586,20 @@ object Collections {
       new UnmodifiableEntrySet(super.entrySet())
   }
 
-  // Hands out copies of the entries, so that setValue cannot write through.
+  // A view of an entry that cannot be written through. Everything else,
+  // equality included, is the entry's own.
+  private class UnmodifiableEntry[K, V](entry: Map.Entry[K, V])
+      extends Map.Entry[K, V] {
+    def getKey(): K = entry.getKey()
+    def getValue(): V = entry.getValue()
+    def setValue(value: V): V = throw new UnsupportedOperationException()
+    override def equals(o: Any): Boolean = entry.equals(o)
+    override def hashCode(): Int = entry.hashCode()
+    override def toString(): String = entry.toString()
+  }
+
+  // Hands out read-only views of the entries, so that setValue cannot write
+  // through.
   private class UnmodifiableEntrySet[K, V](entries: Set[Map.Entry[K, V]])
       extends UnmodifiableSet[Map.Entry[K, V], Set[Map.Entry[K, V]]](entries) {
 
@@ -1595,24 +1608,24 @@ object Collections {
       new Iterator[Map.Entry[K, V]] {
         def hasNext(): Boolean = it.hasNext()
         def next(): Map.Entry[K, V] =
-          new AbstractMap.SimpleImmutableEntry[K, V](it.next())
+          new UnmodifiableEntry[K, V](it.next())
       }
     }
 
     // Arrays are built from a private snapshot that the wrapped set takes
     // itself, under its lock if it is a synchronized view. The live entries
-    // are replaced there, so only copies reach storage the caller can see.
-    override def toArray(): Array[AnyRef] = copies()
+    // are replaced there, so only views reach storage the caller can see.
+    override def toArray(): Array[AnyRef] = views()
 
     override def toArray[T <: AnyRef](a: Array[T]): Array[T] =
-      Arrays.asList[AnyRef](copies()).toArray[T](a)
+      Arrays.asList[AnyRef](views()).toArray[T](a)
 
-    private def copies(): Array[AnyRef] = {
+    private def views(): Array[AnyRef] = {
       val snapshot = entries.toArray()
       var i = 0
       while (i < snapshot.length) {
         val entry = snapshot(i).asInstanceOf[Map.Entry[K, V]]
-        snapshot(i) = new AbstractMap.SimpleImmutableEntry[K, V](entry)
+        snapshot(i) = new UnmodifiableEntry[K, V](entry)
         i += 1
       }
       snapshot

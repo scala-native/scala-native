@@ -488,5 +488,24 @@ class CollectionsTest extends CollectionsTestBase {
     // The view still follows the underlying map.
     underlying.put("c", 3)
     assertEquals(3, map.entrySet().size())
+
+    // So do the entries, which compare as those of the underlying map do.
+    val live = map.entrySet().iterator().next()
+    val key = live.getKey()
+    assertEquals(new ju.AbstractMap.SimpleEntry(key, underlying.get(key)), live)
+    underlying.put(key, 42)
+    assertEquals(Integer.valueOf(42), live.getValue())
+
+    val k1 = new String("k")
+    val k2 = new String("k")
+    val identity = new ju.IdentityHashMap[String, Integer]()
+    identity.put(k1, 1)
+    identity.put(k2, 1)
+    val distinct = new ju.HashSet[ju.Map.Entry[String, Integer]]()
+    ju.Collections
+      .unmodifiableMap[String, Integer](identity)
+      .entrySet()
+      .forEach(e => distinct.add(e))
+    assertEquals(2, distinct.size())
   }
 }
