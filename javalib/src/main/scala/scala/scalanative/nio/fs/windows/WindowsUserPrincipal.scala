@@ -23,14 +23,17 @@ sealed abstract class WindowsUserPrincipal(
   override def toString(): String =
     s"$accountName (${WindowsUserPrincipal.typeName(sidType)})"
 
-  private[windows] def withSid[T](fn: SecurityBaseApi.SIDPtr => T): T =
-    Zone.acquire { implicit z =>
-      val sid = stackalloc[SecurityBaseApi.SIDPtr]()
-      if (!SddlApi.ConvertStringSidToSidW(toCWideStringUTF16LE(sidString), sid))
-        throw WindowsException(s"Invalid SID $sidString")
-      try fn(!sid)
-      finally WinBaseApi.LocalFree(!sid)
-    }
+  private[windows] def sid(implicit z: Zone): SecurityBaseApi.SIDPtr = {
+    val tmp = stackalloc[SecurityBaseApi.SIDPtr]()
+    if (!SddlApi.ConvertStringSidToSidW(toCWideStringUTF16LE(sidString), tmp))
+      throw WindowsException(s"Invalid SID $sidString")
+    try {
+      val size = SecurityBaseApi.GetLengthSid(!tmp)
+      val copy = alloc[Byte](size)
+      scalanative.libc.string.memcpy(copy, !tmp, size.toUSize)
+      copy
+    } finally WinBaseApi.LocalFree(!tmp)
+  }
 }
 
 object WindowsUserPrincipal {
@@ -53,6 +56,9 @@ object WindowsUserPrincipal {
   ) extends WindowsUserPrincipal(sidString, accountName, sidType)
       with GroupPrincipal
 
+  // Account and domain names are limited to 256 characters.
+  private final val MaxNameLength = 257.toUInt
+
   private def typeName(sidType: SidNameUse): String = sidType match {
     case t if t == SidTypeUser           => "User"
     case t if t == SidTypeGroup          => "Group"
@@ -66,7 +72,7 @@ object WindowsUserPrincipal {
     case _                               => "Unknown"
   }
 
-  def apply(sid: SIDPtr): WindowsUserPrincipal = Zone.acquire { implicit z =>
+  def apply(sid: SIDPtr): WindowsUserPrincipal = {
     val sidString = {
       val str = stackalloc[CWString]()
       if (!SddlApi.ConvertSidToStringSidW(sid, str))
@@ -76,20 +82,17 @@ object WindowsUserPrincipal {
     }
 
     val nameSize, domainSize = stackalloc[DWord]()
+    !nameSize = MaxNameLength
+    !domainSize = MaxNameLength
+    val name, domain = stackalloc[CChar16](MaxNameLength)
     val use = stackalloc[SidNameUse]()
-    LookupAccountSidW(null, sid, null, nameSize, null, domainSize, use)
-    val name = alloc[CChar16](!nameSize)
-    val domain = alloc[CChar16](!domainSize)
-    val resolved = (!nameSize).toInt > 0 &&
+    val resolved =
       LookupAccountSidW(null, sid, name, nameSize, domain, domainSize, use)
 
     if (!resolved) new User(sidString, sidString, SidTypeUnknown)
     else {
-      val accountName =
-        fromCWideString(domain, UTF_16LE) + "\\" + fromCWideString(
-          name,
-          UTF_16LE
-        )
+      val accountName = fromCWideString(domain, UTF_16LE) + "\\" +
+        fromCWideString(name, UTF_16LE)
       val sidType = !use
       val isGroup = sidType == SidTypeGroup || sidType == SidTypeAlias ||
         sidType == SidTypeWellKnownGroup

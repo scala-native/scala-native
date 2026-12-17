@@ -124,17 +124,9 @@ object SecurityBaseApiExt {
   final val ACCESS_ALLOWED_ACE_TYPE = 0.toByte
   final val ACCESS_DENIED_ACE_TYPE = 1.toByte
 
-  final val OBJECT_INHERIT_ACE = 0x01.toUInt
-  final val CONTAINER_INHERIT_ACE = 0x02.toUInt
-  final val NO_PROPAGATE_INHERIT_ACE = 0x04.toUInt
-  final val INHERIT_ONLY_ACE = 0x08.toUInt
-  final val INHERITED_ACE = 0x10.toUInt
-
-  final val DELETE = 0x00010000.toUInt
   final val READ_CONTROL = 0x00020000.toUInt
   final val WRITE_DAC = 0x00040000.toUInt
   final val WRITE_OWNER = 0x00080000.toUInt
-  final val SYNCHRONIZE = 0x00100000.toUInt
 }
 
 object SecurityBaseApiOps {

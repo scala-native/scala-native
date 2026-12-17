@@ -10,7 +10,9 @@ import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
+
 import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
+import scala.scalanative.junit.utils.CollectionConverters._
 
 class AclFileAttributeViewTest {
 
@@ -31,18 +33,8 @@ class AclFileAttributeViewTest {
   private def aclView(path: Path, options: LinkOption*) =
     Files.getFileAttributeView(path, classOf[AclFileAttributeView], options: _*)
 
-  private def setOf(names: String*): ju.Set[String] = {
-    val set = new ju.HashSet[String]()
-    names.foreach(set.add)
-    set
-  }
-
-  private def entries(path: Path): Seq[AclEntry] = {
-    val it = aclView(path).getAcl().iterator()
-    val buf = Seq.newBuilder[AclEntry]
-    while (it.hasNext()) buf += it.next()
-    buf.result()
-  }
+  private def entries(path: Path): Seq[AclEntry] =
+    aclView(path).getAcl().toScalaSeq
 
   @Test def getAclContainsOwnerWithReadData(): Unit = withTempFile { file =>
     val owner = Files.getOwner(file)
@@ -68,7 +60,10 @@ class AclFileAttributeViewTest {
     }
     assertTrue("expected a group in the ACL", groups.nonEmpty)
     val group = groups.head
-    assertEquals(group, lookupService.lookupPrincipalByGroupName(group.getName()))
+    assertEquals(
+      group,
+      lookupService.lookupPrincipalByGroupName(group.getName())
+    )
     assertEquals(group, lookupService.lookupPrincipalByName(group.getName()))
     assertThrows(
       classOf[UserPrincipalNotFoundException],
@@ -147,15 +142,15 @@ class AclFileAttributeViewTest {
     val acl = aclView(file).getAcl()
 
     val all = Files.readAttributes(file, "acl:*")
-    assertEquals(setOf("acl", "owner"), all.keySet())
+    assertEquals(Set("acl", "owner").toJavaSet, all.keySet())
     assertEquals(acl, all.get("acl"))
     assertEquals(owner, all.get("owner"))
     assertEquals(
-      setOf("acl", "owner"),
+      Set("acl", "owner").toJavaSet,
       Files.readAttributes(file, "acl:acl,owner").keySet()
     )
     assertEquals(
-      setOf("owner"),
+      Set("owner").toJavaSet,
       Files.readAttributes(file, "owner:*").keySet()
     )
 
