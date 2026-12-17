@@ -4,18 +4,10 @@ import java.net.{ProtocolFamily, StandardProtocolFamily}
 import java.nio.channels.spi.{AbstractSelector, SelectorProvider}
 import java.util.Objects
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.Net
 
-/* The system-wide default provider. On Windows each method throws before
- * reaching POSIX-only code, as a link-time branch, so none of it is linked.
- */
+/* The system-wide default provider. */
 private[channels] object DefaultSelectorProvider extends SelectorProvider {
-
-  private def unsupportedOnWindows() =
-    new UnsupportedOperationException(
-      "Network channels are not yet supported on Windows"
-    )
 
   /** The net-core family (Net.INET, ...) of a channel of `family`. */
   private def familyOf(family: ProtocolFamily): Int = {
@@ -30,6 +22,19 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
       throw new UnsupportedOperationException(
         s"Protocol family not supported: $family"
       )
+  }
+
+  def openDatagramChannel(): DatagramChannel =
+    DatagramChannelImpl.open(this, Net.family(Net.ipv6Available))
+
+  /* Unix-domain datagram sockets are not supported (as in the javadoc). */
+  def openDatagramChannel(family: ProtocolFamily): DatagramChannel = {
+    Objects.requireNonNull(family, "'family' is null")
+    if (family == StandardProtocolFamily.UNIX)
+      throw new UnsupportedOperationException(
+        "Unix domain datagram sockets are not supported"
+      )
+    else DatagramChannelImpl.open(this, familyOf(family))
   }
 
   def openPipe(): Pipe = PipeImpl.open(this)

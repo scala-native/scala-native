@@ -124,6 +124,7 @@ object NetOptions {
     else if (name == SSO.SO_KEEPALIVE) (socket.SOL_SOCKET, socket.SO_KEEPALIVE)
     else if (name == SSO.SO_REUSEADDR) (socket.SOL_SOCKET, socket.SO_REUSEADDR)
     else if (name == SSO.SO_REUSEPORT) (socket.SOL_SOCKET, socket.SO_REUSEPORT)
+    else if (name == SSO.SO_BROADCAST) (socket.SOL_SOCKET, socket.SO_BROADCAST)
     else if (name == SSO.TCP_NODELAY) (in.IPPROTO_TCP, tcp.TCP_NODELAY)
     else throw new UnsupportedOperationException(s"'$name' not supported")
 
