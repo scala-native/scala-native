@@ -136,9 +136,19 @@ class PatternTest {
       pred.test(haystack)
     )
 
-    // Let's get complicated to show that asPredicate() uses
-    // full 'matches' not partial 'find'.
-    // That seems to be the JVM behavior, if you can tease it out.
+    // asPredicate() finds the pattern anywhere in the input, it does not
+    // have to match all of it.
+    assertTrue(pred.test("a needle in a haystack"))
+    assertFalse(pred.test("a pin in a haystack"))
+    assertFalse(pred.test(""))
+    assertThrows(classOf[NullPointerException], pred.test(null))
+
+    val digits = Pattern.compile("\\d+").asPredicate()
+    assertTrue(digits.test("abc123"))
+    assertTrue(digits.test("1"))
+    assertFalse(digits.test("abc"))
+
+    // Anchors still restrict where the pattern is found.
 
     // Tokens start with 'L', have at least one additional word
     // character and contain only word characters until the end.

@@ -65,17 +65,31 @@ final class Pattern(val pattern: String, val flags: Int, val re2: RE2) {
   // @param limit the limit
   // @return the split strings
   def split(input: CharSequence, limit: Int): Array[String] =
-    split(matcher(input), limit)
+    split(matcher(input), limit, withDelimiters = false)
+
+  // Splits input as {@code split} does and keeps the delimiters: each string
+  // but the last is followed by the match that ends it. A positive
+  // {@code limit} bounds the number of matches used to {@code limit - 1}.
+  def splitWithDelimiters(input: CharSequence, limit: Int): Array[String] =
+    split(matcher(input), limit, withDelimiters = true)
 
   // Helper: run split on m's input.
-  private def split(m: Matcher, limit: Int): Array[String] = {
+  private def split(
+      m: Matcher,
+      limit: Int,
+      withDelimiters: Boolean
+  ): Array[String] = {
     val result = new ArrayList[String]()
     var last = 0
-    while ((limit <= 0 || result.size() < limit - 1) && m.find()) {
-      // A zero-width match at the beginning gives no empty string.
+    var applied = 0
+    while ((limit <= 0 || applied < limit - 1) && m.find()) {
+      // A zero-width match at the beginning gives no empty string, no
+      // delimiter and is not counted.
       if (m.end() != 0) {
         result.add(m.substring(last, m.start()))
+        if (withDelimiters) result.add(m.substring(m.start(), m.end()))
         last = m.end()
+        applied += 1
       }
     }
     // Without a delimiter the result is the input.

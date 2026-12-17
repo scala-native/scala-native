@@ -21,7 +21,7 @@ package regex
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicReference
-import java.util.{ArrayDeque, ArrayList, Arrays, List, Map, Queue}
+import java.util.{ArrayDeque, ArrayList, Arrays, Collections, List, Map, Queue}
 import java.{lang => jl}
 
 // An RE2 class instance is a compiled representation of an RE2 regular
@@ -100,6 +100,7 @@ class RE2 private {
     this.prefixUTF8 = re2.prefixUTF8
     this.prefixComplete = re2.prefixComplete
     this.prefixRune = re2.prefixRune
+    this.namedGroups = re2.namedGroups
   }
 
   def this(expr: String, prog: Prog, numSubexp: Int, longest: Boolean) = {
@@ -829,6 +830,7 @@ object RE2 {
   def compileImpl(expr: String, mode: Int, longest: Boolean): RE2 = {
     var re = Parser.parse(expr, mode)
     val maxCap = re.maxCap() // (may shrink during simplify)
+    val namedGroups = re.namedGroups // (the simplified root may lack them)
     re = Simplify.simplify(re)
     val prog = Compiler.compileRegexp(re)
     val re2 = new RE2(expr, prog, maxCap, longest)
@@ -840,7 +842,9 @@ object RE2 {
     if (!re2.prefix.isEmpty) {
       re2.prefixRune = re2.prefix.codePointAt(0)
     }
-    re2.namedGroups = re.namedGroups
+    re2.namedGroups =
+      if (namedGroups == null) Collections.emptyMap[String, Int]()
+      else Collections.unmodifiableMap(namedGroups)
     re2
   }
 

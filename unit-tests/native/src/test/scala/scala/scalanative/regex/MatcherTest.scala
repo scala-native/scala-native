@@ -236,8 +236,8 @@ class MatcherTest {
     assertEquals(-1, m.end("nomatch"));
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <nonexistent>",
+      classOf[IllegalArgumentException],
       m.group("nonexistent")
     )
 
@@ -260,14 +260,14 @@ class MatcherTest {
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "missing trailing '}'",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${no-final-brace ")
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "No group with name {NOTbag}",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${NOTbag}")
     )
   }
@@ -298,8 +298,8 @@ class MatcherTest {
     assertEquals(-1, m.end("nomatch"));
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <nonexistent>",
+      classOf[IllegalArgumentException],
       m.group("nonexistent")
     )
 
@@ -322,14 +322,14 @@ class MatcherTest {
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "missing trailing '}'",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${no-final-brace ")
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "No group with name {NOTbag}",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${NOTbag}")
     )
   }

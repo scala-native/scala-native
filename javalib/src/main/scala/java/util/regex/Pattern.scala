@@ -135,16 +135,20 @@ final class Pattern private[regex] (_regex: String, _flags: Int)
 
   private[regex] val compiled = Pattern.compileRe2(_regex, _flags)
 
-  def asPredicate(): Predicate[String] = {
-    new Predicate[String] {
-      override def test(t: String): Boolean =
-        matcher(t).matches()
-    }
-  }
+  // Since: Java 11
+  def asMatchPredicate(): Predicate[String] =
+    (t: String) => compiled.matcher(t).matches()
+
+  def asPredicate(): Predicate[String] =
+    (t: String) => compiled.matcher(t).find()
 
   def flags: Int = _flags
 
   def matcher(input: CharSequence): Matcher = new Matcher(this, input)
+
+  // Since: Java 20
+  def namedGroups(): Map[String, Integer] =
+    compiled.re2.namedGroups.asInstanceOf[Map[String, Integer]]
 
   def pattern: String = _regex
 
@@ -157,6 +161,10 @@ final class Pattern private[regex] (_regex: String, _flags: Int)
     Arrays
       .stream(split(input))
       .asInstanceOf[Stream[String]]
+
+  // Since: Java 21
+  def splitWithDelimiters(input: CharSequence, limit: Int): Array[String] =
+    compiled.splitWithDelimiters(input, limit)
 
   override def toString: String = _regex
 }
