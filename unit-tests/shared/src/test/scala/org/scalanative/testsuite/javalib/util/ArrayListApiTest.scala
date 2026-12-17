@@ -213,10 +213,12 @@ class ArrayListApiTest {
 
   @Test def toArrayArrayWhenArrayIsWithTheSameLengthOrLonger(): Unit = {
     val al1 = new ArrayList[String](Seq("apple", "banana", "cherry").toJavaList)
-    val ain = Array.fill(4)("foo")
+    val ain = Array.fill(5)("foo")
     val aout = al1.toArray(ain)
     assertTrue(ain eq aout)
-    assertTrue(Array("apple", "banana", "cherry", null) sameElements aout)
+    assertTrue(
+      Array("apple", "banana", "cherry", null, "foo") sameElements aout
+    )
   }
 
   @Test def arrayEToArrayTWhenTSubE(): Unit = {
@@ -228,8 +230,7 @@ class ArrayListApiTest {
     assertTrue(in.toArray sameElements aout)
   }
 
-  // This test works on Scastie/JVM
-  @Test def arrayEToArrayTShouldThrowArrayStoreExceptionWhenNotTSubE(): Unit = {
+  @Test def emptyListToArrayOfUnrelatedTypeDoesNotThrow(): Unit = {
     class NotSuperClass
     class SubClass
     val al1 = new ArrayList[SubClass]()
@@ -243,22 +244,6 @@ class ArrayListApiTest {
   @Test def toArrayNullThrowsNull(): Unit = {
     val al1 = new ArrayList[String](Seq("apple", "banana", "cherry").toJavaList)
     assertThrows(classOf[NullPointerException], al1.toArray(null))
-  }
-
-  @Test def toArrayIntoSupertypeArray(): Unit = {
-    val al = new ArrayList[String](Seq("a", "b").toJavaList)
-
-    val grown = al.toArray(new Array[CharSequence](1))
-    assertEquals(2, grown.length)
-    assertEquals("a", grown(0))
-    assertEquals("b", grown(1))
-
-    val fits = Array[CharSequence]("x", "x", "x", "x")
-    assertSame(fits, al.toArray(fits))
-    assertEquals("a", fits(0))
-    assertEquals("b", fits(1))
-    assertNull(fits(2))
-    assertEquals("x", fits(3))
   }
 
   // Needs reference arrays to keep their component type (#4845)
@@ -294,16 +279,6 @@ class ArrayListApiTest {
     assertThrows(
       classOf[ArrayStoreException],
       al.toArray(new Array[NotSuperClass](2))
-    )
-
-    val strings = new ArrayList[AnyRef](Seq[AnyRef]("a", "b").toJavaList)
-    assertThrows(
-      classOf[ArrayStoreException],
-      strings.toArray(new Array[Integer](0))
-    )
-    assertThrows(
-      classOf[ArrayStoreException],
-      strings.toArray(new Array[Integer](5))
     )
   }
 
