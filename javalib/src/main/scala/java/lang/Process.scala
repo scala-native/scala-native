@@ -91,8 +91,11 @@ abstract class Process {
       NativeExecutionContext.queue.execute(new Runnable {
         def run(): Unit =
           if (result.isDone()) ()
-          else if (hasExited()) result.complete(Process.this)
-          else NativeExecutionContext.queue.execute(this)
+          else if (hasExited()) {
+            try waitFor()
+            catch { case _: InterruptedException => () }
+            result.complete(Process.this)
+          } else NativeExecutionContext.queue.execute(this)
       })
       result
     }
