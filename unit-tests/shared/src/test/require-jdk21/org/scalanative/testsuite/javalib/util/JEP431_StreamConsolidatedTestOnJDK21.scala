@@ -8,7 +8,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-class JEP431_StreamObjectTestOnJDK21 {
+class JEP431_StreamConcatObjectTestOnJDK21 {
 
   @Test def streamConcat_sequencedKeySet_CONCURRENT(): Unit = {
     locally {

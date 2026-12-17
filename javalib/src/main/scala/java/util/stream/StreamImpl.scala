@@ -1420,18 +1420,40 @@ object StreamImpl {
     val bExactSize = bSpliter.getExactSizeIfKnown()
 
     val isSIZED =
-      (aExactSize != -1) && (bExactSize == -1)
+      (aExactSize != -1) && (bExactSize != -1)
+
+    val (downstreamSize, isOverSized) =
+      if (!isSIZED) {
+        (jl.Long.MAX_VALUE, false)
+      } else
+        try {
+          val sum = Math.addExact(aExactSize, bExactSize)
+          (sum, false)
+        } catch {
+          case _: ArithmeticException => (jl.Long.MAX_VALUE, true)
+        }
+
+    /*
+    Val downstreamSize =
+      if (isSIZED) (aExactSize + bExactSize)
+      else jl.Long.MAX_VALUE
 
     val downstreamSize =
       if (isSIZED) (aExactSize + bExactSize)
       else jl.Long.MAX_VALUE
+     */
 
     val aCharacteristics = aSpliter.characteristics()
     val bCharacteristics = bSpliter.characteristics()
+
+    val removeMask =
+      Spliterator.SORTED | Spliterator.DISTINCT |
+        (if (!isOverSized) 0 else Spliterator.SIZED | Spliterator.SUBSIZED)
+
     val downstreamCharacteristics =
       Spliterators.maskOff(
         aCharacteristics & bCharacteristics,
-        Spliterator.SORTED | Spliterator.DISTINCT
+        removeMask
       )
 
     val downstreamSpliter = new Spliterators.AbstractSpliterator[T](
@@ -1464,8 +1486,11 @@ object StreamImpl {
 
     class Closer(s1: Stream[_ <: T], s2: Stream[_ <: T]) extends Runnable {
       override def run(): Unit = {
-        s1.close()
-        s2.close()
+        try {
+          s1.close()
+        } finally {
+          s2.close()
+        }
       }
     }
 
