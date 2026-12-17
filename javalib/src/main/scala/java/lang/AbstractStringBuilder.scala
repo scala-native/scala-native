@@ -252,7 +252,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       throw new StringIndexOutOfBoundsException(location)
     }
     val length = count - location - 1
-    if (length > 0) {
+    if (length > 0 || shared) {
       if (!shared) {
         System.arraycopy(value, location + 1, value, location, length)
       } else {
@@ -620,7 +620,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       return ""
     }
     val wasted = value.length - count
-    if (wasted >= 256 ||
+    if ((wasted >= 256 && wasted >= (count >> 2)) ||
         (wasted >= INITIAL_CAPACITY && wasted >= (count >> 1))) {
       return new String(value, 0, count)
     }
