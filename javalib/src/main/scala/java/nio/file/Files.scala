@@ -597,9 +597,10 @@ object Files {
         if (!create(flags)) {
           val err = GetLastError()
           // Without admin privileges only Developer Mode allows symlinks
-          if (err != ErrorCodes.ERROR_PRIVILEGE_NOT_HELD ||
-              !create(flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+          if (err != ErrorCodes.ERROR_PRIVILEGE_NOT_HELD)
             throw WindowsException.onPathWithLastEror(link.toString, err)
+          if (!create(flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+            throw WindowsException.onPath(link.toString)
         }
       } else {
         val targetFilename = toCString(target.toString())
@@ -1506,12 +1507,21 @@ object Files {
     } finally reader.close()
   }
 
+  private def notALink(link: Path): IOException = Zone.acquire { implicit z =>
+    val path = link.toString
+    if (isWindows) {
+      val winPath = toWindowsPath(link.toAbsolutePath().toString)
+      if (FileApi.GetFileAttributesW(winPath) == INVALID_FILE_ATTRIBUTES)
+        WindowsException.onPath(path)
+      else new NotLinkException(path)
+    } else if (stat.lstat(toCString(path), alloc[stat.stat]()) != 0)
+      UnixException(path, errno)
+    else new NotLinkException(path)
+  }
+
   def readSymbolicLink(link: Path): Path =
-    if (!isSymbolicLink(link)) {
-      if (!exists(link, Array(LinkOption.NOFOLLOW_LINKS)))
-        throw new NoSuchFileException(link.toString)
-      throw new NotLinkException(link.toString)
-    } else
+    if (!isSymbolicLink(link)) throw notALink(link)
+    else
       Zone.acquire { implicit z =>
         val name = if (isWindows) {
           withFileOpen(

@@ -3,7 +3,7 @@ package org.scalanative.testsuite.javalib.nio.file
 import java.io.ByteArrayInputStream
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file._
-import java.nio.file.attribute.DosFileAttributeView
+import java.nio.file.attribute.{DosFileAttributeView, PosixFilePermissions}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -143,6 +143,37 @@ class FilesErrorMappingTest {
         Files.readSymbolicLink(dir.resolve("missing"))
       )
     }
+
+  @Test def readSymbolicLinkInMissingDirectoryThrowsNoSuchFile(): Unit =
+    withTempDirectory { dir =>
+      assertThrows(
+        classOf[NoSuchFileException],
+        Files.readSymbolicLink(dir.resolve("missing").resolve("link"))
+      )
+    }
+
+  @Test def readSymbolicLinkInUntraversableDirectoryThrowsAccessDenied()
+      : Unit = {
+    assumeFalse(isWindows)
+    withTempDirectory { dir =>
+      val sub = Files.createDirectory(dir.resolve("sub"))
+      val link = Files.createSymbolicLink(sub.resolve("link"), dir)
+      Files.setPosixFilePermissions(
+        sub,
+        PosixFilePermissions.fromString("---------")
+      )
+      try {
+        val readable =
+          try { Files.readSymbolicLink(link); true }
+          catch { case _: AccessDeniedException => false }
+        assumeFalse("running with permission-bypassing privileges", readable)
+      } finally
+        Files.setPosixFilePermissions(
+          sub,
+          PosixFilePermissions.fromString("rwx------")
+        )
+    }
+  }
 
   private def withTempDirectory(use: Path => Unit): Unit = {
     val root = Files.createTempDirectory("files-error-mapping")
