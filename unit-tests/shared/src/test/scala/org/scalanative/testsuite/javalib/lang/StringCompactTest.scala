@@ -43,6 +43,38 @@ class StringCompactTest {
     assertTrue("ab".compareTo(asUtf16("abc")) < 0)
   }
 
+  @Test def latin1IndexOfStringMatchesNaive(): Unit = {
+    def naive(h: String, n: String, from: Int): Int =
+      (Math.max(from, 0) to h.length - n.length)
+        .find(i => h.regionMatches(i, n, 0, n.length))
+        .getOrElse(-1)
+    val rnd = new scala.util.Random(846)
+    val alphabet = "abé\u00ff"
+    def gen(len: Int) = Seq.fill(len)(alphabet(rnd.nextInt(4))).mkString
+    for (_ <- 0 until 400) {
+      val big = gen(rnd.nextInt(80) + 1)
+      val start = rnd.nextInt(big.length)
+      val hay = big.substring(start) // also at an offset
+      val nLen = rnd.nextInt(40) + 1
+      val needle =
+        if (rnd.nextBoolean() && nLen <= hay.length) {
+          val at = rnd.nextInt(hay.length - nLen + 1)
+          hay.substring(at, at + nLen)
+        } else gen(nLen)
+      val from = rnd.nextInt(hay.length + 2) - 1
+      assertEquals(
+        s"$hay / $needle",
+        naive(hay, needle, 0),
+        hay.indexOf(needle)
+      )
+      assertEquals(
+        s"$hay / $needle from $from",
+        naive(hay, needle, from),
+        hay.indexOf(needle, from)
+      )
+    }
+  }
+
   @Test def mixedSearch(): Unit = {
     val hay = "the quick brown é fox"
     val wideHay = asUtf16(hay)
