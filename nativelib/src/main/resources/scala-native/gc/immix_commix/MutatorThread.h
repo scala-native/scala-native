@@ -24,12 +24,13 @@
 #define GC_WAKEUP_CONDVAR
 #endif
 
+// Set in stackTop while becoming Managed without the thread list lock (Immix)
+#define MutatorThread_admittingTag ((intptr_t)1)
+
 typedef struct {
     _Atomic(GC_MutatorThreadState) state;
     atomic_intptr_t stackTop;
     atomic_bool isWaiting;
-    // Becoming Managed without the thread list lock (Immix)
-    atomic_bool admitting;
     // Unmanaged external thread in host code, its stack is not scanned
     atomic_bool inHost;
     RegistersBuffer registersBuffer;
