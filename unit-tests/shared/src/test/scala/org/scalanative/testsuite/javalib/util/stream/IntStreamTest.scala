@@ -1913,4 +1913,23 @@ class IntStreamTest {
       assertEquals("elements do not match", wild(j), resultantArray(j))
   }
 
+  @Test def intStreamToArrayOfUnknownSizeGrowsPastInitialCapacity(): Unit = {
+    val n = 1000
+    // filter() drops SIZED, so toArray() cannot preallocate.
+    val result = IntStream
+      .iterate(0, e => e + 1)
+      .limit(n)
+      .filter(e => e % 3 != 1)
+      .toArray()
+    val expected = (0 until n).filter(_ % 3 != 1).toArray
+    assertArrayEquals(expected, result)
+  }
+
+  @Test def intStreamBuilderGrowsPastInitialCapacity(): Unit = {
+    val n = 1000
+    val builder = IntStream.builder()
+    for (j <- 0 until n) builder.accept(j)
+    val result = builder.build().toArray()
+    assertArrayEquals((0 until n).toArray, result)
+  }
 }

@@ -620,6 +620,17 @@ object Spliterators {
       }
     }
 
+    override def forEachRemaining(action: DoubleConsumer): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i))
+        i += 1
+      }
+    }
+
     def estimateSize(): Long = { toIndex - cursor }
 
     def characteristics(): Int =
@@ -701,6 +712,17 @@ object Spliterators {
         action.accept(array(cursor))
         cursor += 1
         true
+      }
+    }
+
+    override def forEachRemaining(action: IntConsumer): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i))
+        i += 1
       }
     }
 
@@ -786,6 +808,17 @@ object Spliterators {
       }
     }
 
+    override def forEachRemaining(action: LongConsumer): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i))
+        i += 1
+      }
+    }
+
     def estimateSize(): Long = { toIndex - cursor }
 
     def characteristics(): Int =
@@ -851,6 +884,17 @@ object Spliterators {
         action.accept(array(cursor).asInstanceOf[T])
         cursor += 1
         true
+      }
+    }
+
+    override def forEachRemaining(action: Consumer[_ >: T]): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i).asInstanceOf[T])
+        i += 1
       }
     }
 

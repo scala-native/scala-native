@@ -210,9 +210,11 @@ object Base64 {
       var validBytes = 0
 
       if (ignoreInvalid) {
-        for (i <- src.indices) {
+        var i = 0
+        while (i < src.length) {
           if (table(src(i) & 0xff) >= 0)
             validBytes += 1
+          i += 1
         }
       } else {
         /* We check the end for padding and compute the length from there.
@@ -557,10 +559,12 @@ object Base64 {
           (inputBuf.get() & 0xff)
       }
       var shift = 18
-      for (_ <- 0 until count) {
+      var k = 0
+      while (k < count) {
         out.write(table((bits >>> shift) & 0x3f))
         shift -= 6
         currentLineLength += 1
+        k += 1
       }
       inputBuf.clear()
     }
@@ -573,13 +577,16 @@ object Base64 {
 
       if (len != 0) {
         addLineSeparators()
-        for (i <- off until (off + len)) {
+        val iEnd = (off + len)
+        var i = off
+        while (i < iEnd) {
           inputBuf.put(bytes(i))
           if (!inputBuf.hasRemaining) {
             writeBuffer(4)
             if (i < (off + len - 1))
               addLineSeparators()
           }
+          i += 1
         }
       }
     }
@@ -591,8 +598,11 @@ object Base64 {
         while (inputBuf.hasRemaining) inputBuf.put(0.toByte)
         writeBuffer(count)
         if (withPadding) {
-          for (_ <- count until 4)
+          var k = count
+          while (k < 4) {
             out.write('=')
+            k += 1
+          }
         }
       }
 

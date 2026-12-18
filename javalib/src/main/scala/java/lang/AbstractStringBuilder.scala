@@ -413,8 +413,11 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val cpCharsLength = cpChars.length
     ensureCapacity(count + (cpCharsLength * n))
 
-    for (j <- 0 until n)
+    var j = 0
+    while (j < n) {
       append0(cpChars)
+      j += 1
+    }
   }
 
   protected def repeat0(cs: CharSequence, n: Int): Unit = {
@@ -424,8 +427,11 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val csLength = cs.length()
     ensureCapacity(count + (csLength * n))
 
-    for (j <- 0 until n)
+    var j = 0
+    while (j < n) {
       append0(cs, 0, csLength)
+      j += 1
+    }
   }
 
   protected final def replace0(

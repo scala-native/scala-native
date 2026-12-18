@@ -18,6 +18,7 @@
 #include "shared/jmx.h"
 #include <time.h>
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
 #include "immix_commix/References.h"
 #include "shared/MemoryPools.h"
 #include "immix_commix/Synchronizer.h"
@@ -271,6 +272,7 @@ static void Heap_traceAndSweep(Heap *heap, Stack *stack, bool full,
         GCHooks_markCompleted();
     uint64_t nullifyStartNs = markNs != NULL ? Time_current_nanos() : 0;
     WeakReferences_Nullify();
+    WeakSlots_Clear();
     if (markNs != NULL) {
         *markNs += nullifyStartNs - startNs;
         *nullifyNs += Time_current_nanos() - nullifyStartNs;

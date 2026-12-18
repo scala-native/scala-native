@@ -748,9 +748,11 @@ class LinkedBlockingDeque[E <: AnyRef](
     lock.lock()
     try {
       val n = Math.min(maxElements, count)
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         c.add(first.item) // In this order, in case add() throws.
         unlinkFirst()
+        i += 1
       }
       return n
     } finally {
@@ -1193,8 +1195,11 @@ class LinkedBlockingDeque[E <: AnyRef](
           lock.unlock()
         }
 
-        for (i <- 0 until n)
+        var i = 0
+        while (i < n) {
           action.accept(es(i).asInstanceOf[E])
+          i += 1
+        }
 
         n > 0 && p != null
       }) ()
@@ -1424,8 +1429,11 @@ class LinkedBlockingDeque[E <: AnyRef](
         lock.unlock()
       }
 
-      for (i <- 0 until n)
+      var i = 0
+      while (i < n) {
         action.accept(es(i).asInstanceOf[E])
+        i += 1
+      }
 
       (n > 0) && (p != null)
     }) ()
@@ -1499,17 +1507,20 @@ class LinkedBlockingDeque[E <: AnyRef](
       // 2. Run the filter on the elements while lock is free.
       var deathRow = 0L // "bitset" of size 64
 
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         val e = nodes(i).item
         if ((e != null) && filter.test(e))
           deathRow |= 1L << i
+        i += 1
       }
 
       // 3. Remove any filtered elements while holding the lock.
       if (deathRow != 0) {
         lock.lock()
         try {
-          for (i <- 0 until n) {
+          var i = 0
+          while (i < n) {
             val q = nodes(i)
             if ((deathRow & (1L << i)) != 0L
                 && (q.item != null)) {
@@ -1517,6 +1528,7 @@ class LinkedBlockingDeque[E <: AnyRef](
               removed = true
             }
             nodes(i) = null.asInstanceOf[Node[E]] // help GC
+            i += 1
           }
         } finally {
           // checkInvariants()

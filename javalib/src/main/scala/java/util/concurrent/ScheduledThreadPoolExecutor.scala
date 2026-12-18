@@ -293,12 +293,14 @@ object ScheduledThreadPoolExecutor {
       val lock = this.lock
       lock.lock()
       try {
-        for (i <- 0 until _size) {
+        var i = 0
+        while (i < _size) {
           val t = queue(i)
           if (t != null) {
             queue(i) = null
             DelayedWorkQueue.setIndex(t, -1)
           }
+          i += 1
         }
         _size = 0
       } finally lock.unlock()

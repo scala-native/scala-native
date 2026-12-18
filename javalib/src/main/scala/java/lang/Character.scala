@@ -473,11 +473,26 @@ object Character {
   private def getTypeLT256(codePoint: Int): scala.Byte =
     charTypesFirst256(codePoint)
 
-  // Ported from Scala.js, commit: ac38a148, dated: 2020-09-25
+  // Ported from Scala.js, commit: ac38a148, dated: 2020-09-25,
+  // then changed to look ranges up through a per-block index
   private def getTypeGE256(codePoint: Int): scala.Byte = {
-    charTypes(
-      findIndexOfRange(charTypeIndices, codePoint, hasEmptyRanges = false)
-    )
+    val index = CharTypeIndex
+    val blocks = index.blocks
+    val b = codePoint >> BlockShift
+    if (b >= blocks.length - 1) index.types(index.types.length - 1)
+    else {
+      val entry = blocks(b).toInt
+      if (entry >= CharTypeIndex.DenseBlock) {
+        val slot = entry - CharTypeIndex.DenseBlock
+        index.denseTypes((slot << BlockShift) | (codePoint & 0xff))
+      } else {
+        val starts = index.starts
+        // At most MaxSparseRanges starts of this block to skip
+        var r = entry
+        while (r < starts.length && starts(r) <= codePoint) r += 1
+        index.types(r)
+      }
+    }
   }
 
   // Two digit() constructors, digitWithValidRadix(), and
@@ -822,8 +837,9 @@ object Character {
     isMirrored(c.toInt)
 
   def isMirrored(codePoint: Int): scala.Boolean = {
+    val index = IsMirroredIndex
     val indexOfRange =
-      findIndexOfRange(isMirroredIndices, codePoint, hasEmptyRanges = false)
+      findIndexOfRangeByBlock(index.starts, index.blocks, codePoint)
     (indexOfRange & 1) != 0
   }
 
@@ -1408,9 +1424,126 @@ object Character {
   @noinline private def uncompressDeltas(
       deltas: Array[Int]
   ): Array[Int] = {
-    for (i <- 1 until deltas.length)
+    var i = 1
+    while (i < deltas.length) {
       deltas(i) += deltas(i - 1)
+      i += 1
+    }
     deltas
+  }
+
+  /* Per-block indexes over the range tables, built on first use.
+   *
+   * A table of strictly increasing range starts is split into blocks of
+   * 256 code points. For block `b`, `blocks(b)` is the index of the range
+   * that contains code point `b << 8`, i.e. the number of range starts
+   * `<= (b << 8)`. Only the starts in `blocks(b) until blocks(b + 1)` can fall
+   * inside block `b`. For most blocks there are none, so a lookup reads a
+   * couple of array elements instead of searching the whole table.
+   *
+   * For `getType`, blocks with more than `MaxSparseRanges` ranges (most of
+   * them alphabets alternating upper and lower case letters) get a 256-byte
+   * table of types instead; their `blocks` entry is `DenseBlock | slot`.
+   *
+   * Each index is a module of its own holding the arrays it reads, so that a
+   * lookup loads a single module.
+   */
+  private final val BlockShift = 8
+
+  private object CharTypeIndex {
+    final val DenseBlock = 0x8000
+    final val MaxSparseRanges = 8
+
+    val starts: Array[Int] = charTypeIndices
+    val types: Array[scala.Byte] = charTypes
+    // (0x10FFFE >> 8) + 2 = 4353 chars, 8.5 KiB
+    val blocks: Array[scala.Char] = buildBlockIndex(starts)
+    // 67 blocks of 256 bytes with the current tables, 16.75 KiB
+    val denseTypes: Array[scala.Byte] = {
+      val n = starts.length
+      val blockCount = blocks.length - 1
+      var denseCount = 0
+      var b = 0
+      while (b < blockCount) {
+        if (blocks(b + 1) - blocks(b) > MaxSparseRanges) denseCount += 1
+        b += 1
+      }
+      val dense = new Array[scala.Byte](denseCount << BlockShift)
+      var slot = 0
+      b = 0
+      // blocks(b + 1) is read before it is replaced in the next iteration
+      while (b < blockCount) {
+        val firstRange = blocks(b).toInt
+        if (blocks(b + 1) - firstRange > MaxSparseRanges) {
+          val offset = slot << BlockShift
+          var r = firstRange
+          var i = 0
+          while (i < (1 << BlockShift)) {
+            val codePoint = (b << BlockShift) | i
+            while (r < n && starts(r) <= codePoint) r += 1
+            dense(offset | i) = types(r)
+            i += 1
+          }
+          blocks(b) = (DenseBlock | slot).toChar
+          slot += 1
+        }
+        b += 1
+      }
+      dense
+    }
+  }
+
+  private object IsMirroredIndex {
+    val starts: Array[Int] = isMirroredIndices
+    // (0x1D7C4 >> 8) + 2 = 473 chars, under 1 KiB
+    val blocks: Array[scala.Char] = buildBlockIndex(starts)
+  }
+
+  /* Builds the block index of a table of strictly increasing, non-negative
+   * range starts with fewer than 65536 entries. Blocks past the one holding
+   * the last start are not stored: every start is `<=` their code points.
+   */
+  private def buildBlockIndex(starts: Array[Int]): Array[scala.Char] = {
+    val n = starts.length
+    val blockCount = (starts(n - 1) >> BlockShift) + 1
+    val blocks = new Array[scala.Char](blockCount + 1)
+    var r = 0
+    var b = 0
+    while (b < blockCount) {
+      val firstCodePoint = b << BlockShift
+      while (r < n && starts(r) <= firstCodePoint) r += 1
+      blocks(b) = r.toChar
+      b += 1
+    }
+    blocks(blockCount) = n.toChar
+    blocks
+  }
+
+  /* Same result as `findIndexOfRange(starts, value, hasEmptyRanges = false)`
+   * for a table indexed by `buildBlockIndex`: the number of range starts
+   * `<= value`.
+   */
+  @inline private def findIndexOfRangeByBlock(
+      starts: Array[Int],
+      blocks: Array[scala.Char],
+      value: Int
+  ): Int = {
+    if (value < 0) 0
+    else {
+      val b = value >> BlockShift
+      if (b >= blocks.length - 1) starts.length
+      else {
+        // Upper-bound binary search in [lo, hi), usually empty
+        var lo = blocks(b).toInt
+        var hi = blocks(b + 1).toInt
+        while (lo < hi) {
+          val mid = (lo + hi) >>> 1
+          if (starts(mid) <= value) lo = mid + 1
+          else hi = mid
+        }
+        lo
+      }
+    }
   }
 
   private def findIndexOfRange(

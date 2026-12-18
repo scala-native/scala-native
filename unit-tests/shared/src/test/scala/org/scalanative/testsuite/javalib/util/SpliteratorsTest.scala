@@ -1568,4 +1568,46 @@ class SpliteratorsTest {
       spliter.estimateSize()
     )
   }
+
+  @Test def forEachRemainingOnArraySpliterators(): Unit = {
+    val ints = Array.tabulate(10)(i => i * 3)
+    val is = Spliterators.spliterator(ints, 2, 9, 0)
+    var seen = List.empty[Int]
+    assertTrue(is.tryAdvance((e: Int) => seen ::= e))
+    is.forEachRemaining((e: Int) => seen ::= e)
+    assertEquals(ints.slice(2, 9).toList, seen.reverse)
+    assertFalse(is.tryAdvance((_: Int) => fail("exhausted")))
+    assertEquals(0L, is.estimateSize())
+
+    val longs = Array.tabulate(6)(i => i.toLong << 40)
+    val ls = Spliterators.spliterator(longs, 0)
+    var lsum = 0L
+    ls.forEachRemaining((e: Long) => lsum += e)
+    assertEquals(longs.sum, lsum)
+    assertFalse(ls.tryAdvance((_: Long) => fail("exhausted")))
+
+    val doubles = Array(1.5, -2.0, 4.25)
+    val ds = Spliterators.spliterator(doubles, 1, 3, 0)
+    var dsum = 0.0
+    ds.forEachRemaining((e: Double) => dsum += e)
+    assertEquals(2.25, dsum, 0.0)
+
+    val strings: Array[AnyRef] = Array("a", "b", "c", "d")
+    val ss = Spliterators.spliterator[String](strings, 1, 4, 0)
+    val sb = new java.lang.StringBuilder
+    ss.forEachRemaining((e: String) => sb.append(e))
+    assertEquals("bcd", sb.toString)
+    assertFalse(ss.tryAdvance((_: String) => fail("exhausted")))
+  }
+
+  @Test def forEachRemainingExhaustsArraySpliteratorWhenActionThrows(): Unit = {
+    val spliter = Spliterators.spliterator(Array(1, 2, 3, 4), 0)
+    assertThrows(
+      classOf[IllegalStateException],
+      spliter.forEachRemaining((e: Int) =>
+        if (e == 2) throw new IllegalStateException()
+      )
+    )
+    assertFalse(spliter.tryAdvance((_: Int) => fail("exhausted")))
+  }
 }

@@ -633,8 +633,11 @@ object NetworkInterface {
       val hwAddress = new Array[Byte](6)
       val hwAddrBytes = request.at2.sa_data
 
-      for (j <- 0 until 6)
+      var j = 0
+      while (j < 6) {
         hwAddress(j) = hwAddrBytes(j)
+        j += 1
+      }
 
       hwAddress
     }

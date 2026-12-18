@@ -684,8 +684,7 @@ final class _String()
     indexOfImpl(str, beginIndex, endIndex)
   }
 
-  // See https://github.com/scala-native/scala-native/issues/486
-  def intern(): _String = this
+  def intern(): _String = InternedStrings.intern(this)
 
   override def isEmpty(): scala.Boolean = count == 0
 
@@ -1319,7 +1318,7 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
     replaceCharsAtIndex { i =>
       val c = this.charAt(i)
       if (c < 0x80) null // fast-forward ASCII characters
-      else StringSpecialCasing.toUpperCase.get(c)
+      else StringSpecialCasing.toUpperCase(c)
     }.asInstanceOf[_String]
       .toCase(Character.toUpperCase)
   }
@@ -1848,8 +1847,11 @@ object _String {
   def join(delimiter: CharSequence, elements: Array[CharSequence]): String = {
     val sj = new StringJoiner(delimiter)
 
-    for (j <- 0 until elements.length)
+    var j = 0
+    while (j < elements.length) {
       sj.add(elements(j))
+      j += 1
+    }
 
     sj.toString()
   }

@@ -286,59 +286,56 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
     def genMatch(m: Match): nir.Val = {
       val Match(scrutp, allcaseps) = m
-      type Case = (nir.Local, nir.Val, Tree, global.Position)
+      type Case = (nir.Local, Seq[nir.Val], Tree, global.Position)
 
-      // Extract switch cases and assign unique names to them.
-      val caseps: Seq[Case] = allcaseps.flatMap {
-        case CaseDef(Ident(nme.WILDCARD), _, _) =>
-          Seq.empty
-        case cd @ CaseDef(pat, guard, body) =>
+      // Extract switch cases, one label per case shared by its alternatives.
+      val cases: Seq[Case] = allcaseps.collect {
+        case cd @ CaseDef(pat, guard, body) if !isDefaultCase(cd) =>
           assert(guard.isEmpty, "CaseDef guard was not empty")
-          val vals: Seq[nir.Val] = pat match {
-            case lit: Literal =>
-              List(genLiteralValue(lit))
-            case Alternative(alts) =>
-              alts.map {
-                case lit: Literal => genLiteralValue(lit)
-              }
-            case _ =>
-              Nil
-          }
-          vals.map((fresh(), _, body, cd.pos))
+          (fresh(), caseLiterals(pat), body, cd.pos)
       }
 
       // Extract default case.
       val defaultp: Tree = allcaseps.collectFirst {
-        case c @ CaseDef(Ident(nme.WILDCARD), _, body) => body
+        case cd if isDefaultCase(cd) => cd.body
       }.get
 
       val retty = genType(m.tpe)
       val scrut = genExpr(scrutp)
 
-      // Generate code for the switch and its cases.
-      def genSwitch(): nir.Val = {
-        // Generate some more fresh names and types.
-        val casenexts = caseps.map { case (n, v, _, _) => nir.Next.Case(v, n) }
-        val defaultnext = nir.Next(fresh())
+      /* Generates the default and then each case body under its label.
+       * Default first: in a String match a guarded case's body may jump to
+       * the default's LabelDef.
+       */
+      def genCaseBodies(
+          default: nir.Local
+      )(implicit pos: nir.SourcePosition): nir.Val = {
         val merge = fresh()
         val mergev = nir.Val.Local(fresh(), retty)
-
-        implicit val pos: nir.SourcePosition = m.pos
-
-        // Generate code for the switch and its cases.
-        val scrut = genExpr(scrutp)
-        buf.switch(scrut, defaultnext, casenexts)
-        buf.label(defaultnext.id)(defaultp.pos)
+        buf.label(default)(defaultp.pos)
         buf.jumpExcludeUnitValue(retty)(merge, genExpr(defaultp))(
           defaultp.pos
         )
-        caseps.foreach {
-          case (n, _, expr, pos) =>
-            buf.label(n)(pos)
-            val caseres = genExpr(expr)
-            buf.jumpExcludeUnitValue(retty)(merge, caseres)(pos)
+        cases.foreach {
+          case (n, _, body, casePos) =>
+            buf.label(n)(casePos)
+            buf.jumpExcludeUnitValue(retty)(merge, genExpr(body))(casePos)
         }
         buf.labelExcludeUnitValue(merge, mergev)
+      }
+
+      // Generate code for the switch and its cases.
+      def genSwitch(): nir.Val = {
+        implicit val pos: nir.SourcePosition = m.pos
+        val default = fresh()
+        val casenexts = for {
+          (n, literals, _, _) <- cases
+          v <- literals
+        } yield nir.Next.Case(v, n)
+
+        val scrut = genExpr(scrutp)
+        buf.switch(scrut, nir.Next(default), casenexts)
+        genCaseBodies(default)
       }
 
       // Unreachable in Scala 2.12
@@ -373,9 +370,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           case _               => None
         }
 
-        def loop(cases: List[Case]): nir.Val = {
+        def loop(cases: List[(nir.Val, Tree, global.Position)]): nir.Val = {
           cases match {
-            case (_, caze, body, p) :: elsep =>
+            case (caze, body, p) :: elsep =>
               implicit val pos: nir.SourcePosition = p
 
               val cond =
@@ -403,16 +400,96 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
               }
           }
         }
-        loop(caseps.toList)
+        loop(cases.toList.flatMap {
+          case (_, literals, body, p) => literals.map((_, body, p))
+        })
+      }
+
+      /* A match on String literals, emitted by the pattern matcher since
+       * 2.13. Lowered the way scalac's `cleanup` phase does it for the JVM:
+       * switch on the scrutinee's hashCode, then compare with equals only
+       * the literals sharing that hash, in case order. A null
+       * scrutinee goes to `case null` if there is one, else to the default.
+       */
+      def genStringSwitch(): nir.Val = {
+        implicit val pos: nir.SourcePosition = m.pos
+        val buckets = cases
+          .flatMap {
+            case (n, literals, _, _) =>
+              literals.collect { case nir.Val.String(str) => (str, n) }
+          }
+          .groupBy(_._1.hashCode)
+          .toSeq
+          .sortBy(_._1)
+          .map { case (h, entries) => (h, fresh(), entries) }
+        val nonNull, default = fresh()
+
+        val isNull =
+          buf.comp(nir.Comp.Ieq, nir.Rt.Object, scrut, nir.Val.Null, unwind)
+        // Only `case null`, if any, can match a null scrutinee.
+        val nullCase = cases.collectFirst {
+          case (n, literals, _, _) if literals.contains(nir.Val.Null) => n
+        }
+        buf.branch(
+          isNull,
+          nir.Next(nullCase.getOrElse(default)),
+          nir.Next(nonNull)
+        )
+        buf.label(nonNull)
+        val hash =
+          genApplyMethod(String_hashCode, statically = true, scrut, Nil)
+        buf.switch(
+          hash,
+          nir.Next(default),
+          buckets.map { case (h, id, _) => nir.Next.Case(nir.Val.Int(h), id) }
+        )
+        buckets.foreach {
+          case (_, id, entries) =>
+            buf.label(id)
+            entries.foreach {
+              case (str, n) =>
+                val isEqual = genApplyMethod(
+                  String_equals,
+                  statically = true,
+                  nir.Val.String(str),
+                  Seq(ValTree(scrut)(m.pos))
+                )
+                val next = fresh()
+                buf.branch(isEqual, nir.Next(n), nir.Next(next))
+                buf.label(next)
+            }
+            buf.jump(nir.Next(default))
+        }
+        genCaseBodies(default)
       }
 
       /* Since 2.13 we need to enforce that only Int switch cases reach backend
        * For all other cases we're generating If-else chain */
       val isIntMatch = scrut.ty == nir.Type.Int &&
-        caseps.forall(_._2.ty == nir.Type.Int)
+        cases.forall(_._2.forall(_.ty == nir.Type.Int))
+      def isStringMatch = scrut.ty match {
+        case nir.Type.Ref(nir.Rt.StringName, _, _) =>
+          cases.forall(_._2.forall {
+            case _: nir.Val.String | nir.Val.Null => true
+            case _                                => false
+          })
+        case _ => false
+      }
 
       if (isIntMatch) genSwitch()
+      else if (isStringMatch) genStringSwitch()
       else genIfsChain()
+    }
+
+    private def isDefaultCase(cd: CaseDef): Boolean = cd.pat match {
+      case Ident(nme.WILDCARD) => true
+      case _                   => false
+    }
+
+    private def caseLiterals(pat: Tree): Seq[nir.Val] = pat match {
+      case lit: Literal      => List(genLiteralValue(lit))
+      case Alternative(alts) => alts.flatMap(caseLiterals)
+      case _                 => Nil
     }
 
     def genMatch(prologue: List[Tree], lds: List[LabelDef]): nir.Val = {

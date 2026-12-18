@@ -97,8 +97,11 @@ object Set {
 
     val underlying = HashSet.newHashSet[E](setSize)
 
-    for (j <- 0 until setSize)
+    var j = 0
+    while (j < setSize) {
       appendSetOfElement[E](elements(j).asInstanceOf[E], underlying)
+      j += 1
+    }
 
     Collections.unmodifiableSet[E](underlying)
   }

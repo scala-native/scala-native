@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
 #include "Stats.h"
 #ifndef _WIN32
 #include <unistd.h>
@@ -109,6 +110,7 @@ void Phase_MarkDone(Heap *heap) {
 }
 
 void Phase_Nullify(Heap *heap, Stats *stats) {
+    WeakSlots_Clear();
     if (GreyList_Size(&heap->mark.foundWeakRefs) != 0 ||
         WeakReferences_HasOverflow()) {
         uint64_t nullifyStart = Time_current_nanos();

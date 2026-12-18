@@ -564,8 +564,11 @@ object ForkJoinTask {
       i += 1
     }
     if (ex != null) {
-      for (i <- 1 to last)
+      var i = 1
+      while (i <= last) {
         cancelIgnoringExceptions(tasks(i))
+        i += 1
+      }
       rethrow(ex)
     }
   }
@@ -608,8 +611,11 @@ object ForkJoinTask {
         i += 1
       }
       if (ex != null) {
-        for (i <- 1 to last)
+        var i = 1
+        while (i <= last) {
           cancelIgnoringExceptions(ts.get(i))
+          i += 1
+        }
         rethrow(ex)
       }
     }

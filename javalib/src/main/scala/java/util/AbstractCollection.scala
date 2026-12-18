@@ -29,8 +29,12 @@ abstract class AbstractCollection[E] protected () extends Collection[E] {
           .asInstanceOf[Array[T]]
 
     val iter = iterator()
-    for (i <- 0 until size())
+    val iEnd = size()
+    var i = 0
+    while (i < iEnd) {
       toFill(i) = iter.next().asInstanceOf[T]
+      i += 1
+    }
     if (toFill.length > size())
       toFill(size()) = null.asInstanceOf[T]
     toFill

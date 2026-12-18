@@ -16,7 +16,7 @@ class UnixFileSystemProvider extends GenericFileSystemProvider {
   protected lazy val fs: FileSystem =
     new UnixFileSystem(this, "/", getUserDir())
 
-  protected val knownFileAttributeViews: AttributeViewMapping = {
+  protected lazy val knownFileAttributeViews: AttributeViewMapping = {
     def PosixFileAttrView = (p, l) => new PosixFileAttributeViewImpl(p, l)
     SMap(
       classOf[BasicFileAttributeView] -> PosixFileAttrView,
