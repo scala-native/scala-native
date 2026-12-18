@@ -161,6 +161,40 @@ class StringBuilderCompactTest {
     assertEquals(sb.length, sb.capacity())
   }
 
+  @Test def freshBuilders(): Unit = {
+    assertEquals(16, new java.lang.StringBuilder().capacity())
+    assertEquals(5, new java.lang.StringBuilder(5).capacity())
+    assertEquals(7, new java.lang.StringBuffer(7).capacity())
+    assertThrows(
+      classOf[NegativeArraySizeException],
+      new java.lang.StringBuilder(-1)
+    )
+
+    val ensured = new java.lang.StringBuilder()
+    ensured.ensureCapacity(10)
+    assertEquals(16, ensured.capacity())
+    ensured.ensureCapacity(20)
+    assertEquals(34, ensured.capacity())
+
+    val trimmed = new java.lang.StringBuilder()
+    trimmed.trimToSize()
+    assertEquals(0, trimmed.capacity())
+    assertEquals("ab", trimmed.append("ab").toString)
+
+    assertEquals("x", new java.lang.StringBuilder(0).append('x').toString)
+    assertEquals("ą", new java.lang.StringBuilder().append(wide).toString)
+    assertEquals("ab", new java.lang.StringBuilder().insert(0, "ab").toString)
+    assertEquals("ą", new java.lang.StringBuffer().insert(0, wide).toString)
+    val padded = new java.lang.StringBuilder()
+    padded.setLength(3)
+    assertEquals("\u0000\u0000\u0000", padded.toString)
+    assertEquals("", new java.lang.StringBuilder().reverse().toString)
+    assertEquals(
+      0,
+      new java.lang.StringBuilder().compareTo(new java.lang.StringBuilder())
+    )
+  }
+
   @Test def stringBufferMutatorsAcrossWidening(): Unit = {
     val sb = new java.lang.StringBuffer(latin1)
     val before = sb.toString
