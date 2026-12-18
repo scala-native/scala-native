@@ -173,18 +173,14 @@ object CodeGen {
               }
             }
         }
-        // The last file to finish saves the keys before completing, a failed
-        // file completes once no other one is still writing
+        // The last file to finish saves the keys before completing
         val remaining = new AtomicInteger(llvmIRGenerators.size)
         val failed = new AtomicBoolean(false)
-        val settled = Promise[Unit]()
-        llvmIRGenerators.map(_.transformWith { result =>
+        llvmIRGenerators.map(_.transform { result =>
           if (result.isFailure) failed.set(true)
           if (remaining.decrementAndGet() == 0)
-            try ctx.finish(succeeded = !failed.get())
-            finally settled.success(())
-          if (result.isFailure) settled.future.transform(_ => result)
-          else Future.fromTry(result)
+            ctx.finish(succeeded = !failed.get())
+          result
         })
       }
 

@@ -177,6 +177,13 @@ object Build {
             )
           )
         }
+        // Fails once code generation has settled and saved its state
+        .recoverWith {
+          case failure =>
+            Future
+              .sequence(irGenerators.map(_.transform(Success(_))))
+              .flatMap(_ => Future.failed(failure))
+        }
 
       /* Finds all the libraries on the classpath that contain native
        * code and then compiles them.

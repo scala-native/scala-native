@@ -8,6 +8,7 @@ import java.nio.file.{Files, Path, Paths}
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.language.implicitConversions
+import scala.util.control.NonFatal
 
 import scala.scalanative.build.{Build, IO}
 
@@ -53,7 +54,10 @@ private[codegen] class IncrementalCodeGenContext(
 
   /** Saves the keys for the next build if every file was generated. */
   def finish(succeeded: Boolean): Unit = {
-    if (succeeded) dump()
+    // Not saved, the next build generates every file again
+    if (succeeded)
+      try dump()
+      catch { case NonFatal(_) => Files.deleteIfExists(dumpPackage2hash) }
     clear()
   }
 
