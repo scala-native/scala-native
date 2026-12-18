@@ -48,6 +48,9 @@ final class _String()
   @alwaysinline private def utf16Chars: Array[Char] =
     value.asInstanceOf[Array[Char]]
 
+  @alwaysinline private def latin1Bytes: Array[scala.Byte] =
+    value.asInstanceOf[Array[scala.Byte]]
+
   // Unchecked address of the char at absolute index `i` (offset added)
   @alwaysinline private def raw(i: Int): RawPtr =
     RuntimeArray.unsafeElemRawPtr(value, i, coder)
@@ -95,35 +98,29 @@ final class _String()
    * read and the length is clamped to it, so a racing update can not pair
    * them wrongly. With `share`, the array is shared via copy-on-write.
    */
-  private def initBuilder(asb: AbstractStringBuilder, share: Boolean): Unit =
-    asb.getValue() match {
-      case bytes: Array[scala.Byte] =>
-        val len = Math.min(asb.length(), bytes.length)
-        if (!share) initLatin1Copy(bytes, 0, len)
-        else {
-          asb.shareValue()
-          init(bytes, LATIN1, len)
-        }
-      case chars: Array[Char] =>
-        val len = Math.min(asb.length(), chars.length)
-        if (!share) initCharsCopy(chars, 0, len)
-        else {
-          asb.shareValue()
-          init(chars, UTF16, len)
-        }
-    }
+  private def initBuilder(asb: AbstractStringBuilder, share: Boolean): Unit = {
+    val v = asb.getValue()
+    val latin1 = v.isInstanceOf[Array[scala.Byte]]
+    val len = Math.min(asb.length(), v.asInstanceOf[RuntimeArray[_]].length)
+    if (share) {
+      asb.shareValue()
+      init(v, if (latin1) LATIN1 else UTF16, len)
+    } else if (latin1) initLatin1Copy(v, 0, len)
+    else initCharsCopy(v.asInstanceOf[Array[Char]], 0, len)
+  }
 
   /* Inits from the `len` bytes at `raw` without a charset decoder if they
    * decode in `cs` to Latin1 chars that are cheap to find.
    */
   private def tryInitAsIs(raw: RawPtr, len: Int, cs: Charset): Boolean =
-    if (cs eq StandardCharsets.UTF_8) {
-      val ascii = _String.asciiPrefix(raw, len)
-      if (ascii == len) initLatin1Raw(raw, len)
-      else tryInitUtf8Latin1(raw, len, ascii)
-    } else _String.decodesAsIs(raw, len, cs) && initLatin1Raw(raw, len)
+    if (cs eq StandardCharsets.UTF_8)
+      tryInitUtf8Latin1(raw, len, _String.asciiPrefix(raw, len))
+    else if (_String.decodesAsIs(raw, len, cs)) {
+      initLatin1Raw(raw, len)
+      true
+    } else false
 
-  private def initLatin1Raw(raw: RawPtr, len: Int): Boolean = {
+  private def initLatin1Raw(raw: RawPtr, len: Int): Unit = {
     val bytes = new Array[scala.Byte](len)
     ffi.memcpy(
       RuntimeArray.unsafeElemRawPtr(bytes, 0, LATIN1),
@@ -131,7 +128,6 @@ final class _String()
       Intrinsics.castIntToRawSizeUnsigned(len)
     )
     init(bytes, LATIN1, len)
-    true
   }
 
   /* UTF-8 whose non-ASCII chars are all U+0080..U+00FF (lead byte 0xC2 or
@@ -154,7 +150,12 @@ final class _String()
 
   private def initDecoded(buf: ByteBuffer, cs: Charset): Unit = {
     val charBuffer = cs.decode(buf)
-    initOwnedChars(charBuffer.array(), charBuffer.length())
+    val chars = charBuffer.array()
+    val len = charBuffer.length()
+    // tryInitAsIs took all UTF-8 and ASCII input that decodes to Latin1
+    if ((cs eq StandardCharsets.UTF_8) || (cs eq StandardCharsets.US_ASCII))
+      init(chars, UTF16, len)
+    else initOwnedChars(chars, len)
   }
 
   private def initLatin1Copy(data: AnyRef, start: Int, len: Int): Unit = {
@@ -562,14 +563,14 @@ final class _String()
   }
 
   def getBytes(encoding: Charset): Array[scala.Byte] = {
+    if (coder == LATIN1) {
+      if (encoding eq StandardCharsets.UTF_8) return latin1ToUtf8()
+      if (_String.decodesAsIs(latin1Raw(offset), count, encoding))
+        return Arrays.copyOfRange(latin1Bytes, offset, offset + count)
+    }
     val chars =
       if (coder == UTF16) CharBuffer.wrap(utf16Chars, offset, count)
-      else if (encoding eq StandardCharsets.UTF_8) return latin1ToUtf8()
-      else if (_String.decodesAsIs(latin1Raw(offset), count, encoding)) {
-        val bytes = new Array[scala.Byte](count)
-        System.arraycopy(value, offset, bytes, 0, count)
-        return bytes
-      } else CharBuffer.wrap(toCharArray())
+      else CharBuffer.wrap(toCharArray())
     val buffer = encoding.encode(chars.asReadOnlyBuffer())
     val bytes = new Array[scala.Byte](buffer.limit())
     buffer.get(bytes)
@@ -1178,8 +1179,8 @@ final class _String()
   private[lang] def hasLatin1Coder(): scala.Boolean = coder == LATIN1
 
   // Whether every char is Latin1, also for a UTF16 string (e.g. a substring)
-  private[lang] def fitsLatin1(): scala.Boolean =
-    coder == LATIN1 || _String.isLatin1(utf16Raw(offset), count)
+  private[lang] def fitsLatin1(start: Int, end: Int): scala.Boolean =
+    coder == LATIN1 || _String.isLatin1(utf16Raw(offset + start), end - start)
 
   /* Copies chars [start, end) to `dst` from `index`: an Array[Byte] if they
    * fit in Latin1, else an Array[Char]. Indices are checked by the copy.
@@ -1212,11 +1213,8 @@ final class _String()
 
   // A new string holding a copy of `len` chars from absolute index `from`
   private def copyRange(from: Int, len: Int): _String =
-    if (coder == LATIN1) {
-      val s = new _String()
-      s.initLatin1Copy(value, from, len)
-      s
-    } else new _String(utf16Chars, from, len)
+    if (coder == LATIN1) _String.latin1Copy(latin1Bytes, from, len)
+    else new _String(utf16Chars, from, len)
 
   /* Ported from Scala.js, commit: ac38a148, dated: 2020-09-25
    *
@@ -2118,7 +2116,7 @@ object _String {
       import Intrinsics._
       var i = 0
       // 4 chars per step when both are aligned for the wide loads
-      if (((castRawPtrToLong(l) & 3L) | (castRawPtrToLong(u) & 7L)) == 0L)
+      if (widen4Aligned(l, u))
         while (i <= len - 4 &&
             widen4(loadInt(elemRawPtr(l, i))) == loadLong(charPtr(u, i)))
           i += 4
@@ -2163,8 +2161,7 @@ object _String {
   private def indexOfByte(src: RawPtr, b: Int, n: Int): Int = {
     import Intrinsics._
     var i = 0
-    // Long loads must be 8-byte aligned on 32-bit ARM
-    val unaligned = ((8 - castRawPtrToLong(src)) & 7L).toInt.min(n)
+    val unaligned = bytesBeforeAlign8(src).min(n)
     while (i < unaligned) {
       if (latin1At(src, i) == b) return i
       i += 1
@@ -2191,9 +2188,18 @@ object _String {
   @alwaysinline private def charPtr(raw: RawPtr, i: Int): RawPtr =
     Intrinsics.elemRawPtr(raw, Intrinsics.castLongToRawSize(i.toLong << 1))
 
+  // Bytes before `raw` is 8-byte aligned, as Long loads must be on 32-bit ARM
+  @alwaysinline private def bytesBeforeAlign8(raw: RawPtr): Int =
+    ((8 - Intrinsics.castRawPtrToLong(raw)) & 7L).toInt
+
   // Chars to process before `raw` is 8-byte aligned
   @inline private def charsBeforeAlign8(raw: RawPtr, len: Int): Int =
-    (((8 - Intrinsics.castRawPtrToLong(raw)) & 7L) >> 1).toInt.min(len)
+    (bytesBeforeAlign8(raw) >> 1).min(len)
+
+  // Whether Latin1 `l` and chars `u` are aligned for widen4 and Long loads
+  @alwaysinline private def widen4Aligned(l: RawPtr, u: RawPtr): scala.Boolean =
+    ((Intrinsics.castRawPtrToLong(l) & 3L) |
+      (Intrinsics.castRawPtrToLong(u) & 7L)) == 0L
 
   // A string of the builder's chars, sharing its buffer if `share`
   private[lang] def fromBuilder(
@@ -2270,16 +2276,13 @@ object _String {
       len: Int
   ): Unit = {
     import Intrinsics._
-    if (dstIndex < 0 || len > dst.length - dstIndex)
-      throw new ArrayIndexOutOfBoundsException()
+    checkRange(dst.length, dstIndex, len)
     val dstRaw = RuntimeArray.unsafeElemRawPtr(dst, dstIndex, UTF16)
     if (len >= BulkThreshold)
       StringCoding.inflate(fromRawPtr(src), fromRawPtr(dstRaw), len.toCSize)
     else {
       var i = 0
-      if (((castRawPtrToLong(src) & 3L) | (castRawPtrToLong(
-            dstRaw
-          ) & 7L)) == 0L)
+      if (widen4Aligned(src, dstRaw))
         while (i <= len - 4) {
           storeLong(charPtr(dstRaw, i), widen4(loadInt(elemRawPtr(src, i))))
           i += 4
@@ -2337,12 +2340,12 @@ object _String {
       start: Int,
       len: Int
   ): Array[scala.Byte] = {
-    val src = RuntimeArray.unsafeElemRawPtr(data, start, 1)
+    val src = RuntimeArray.unsafeElemRawPtr(data, start, UTF16)
     // Scan before allocating: UTF-16 content allocates nothing
     if (!isLatin1(src, len)) null
     else {
       val bytes = new Array[scala.Byte](len)
-      narrow(src, RuntimeArray.unsafeElemRawPtr(bytes, 0, 0), len)
+      narrow(src, RuntimeArray.unsafeElemRawPtr(bytes, 0, LATIN1), len)
       bytes
     }
   }
@@ -2450,8 +2453,7 @@ object _String {
       cs: Charset
   ): scala.Boolean =
     (cs eq StandardCharsets.ISO_8859_1) ||
-      (((cs eq StandardCharsets.UTF_8) || (cs eq StandardCharsets.US_ASCII)) &&
-      asciiPrefix(raw, len) == len)
+      ((cs eq StandardCharsets.US_ASCII) && asciiPrefix(raw, len) == len)
 
   def copyValueOf(data: Array[Char], start: Int, length: Int): _String =
     new _String(data, start, length)

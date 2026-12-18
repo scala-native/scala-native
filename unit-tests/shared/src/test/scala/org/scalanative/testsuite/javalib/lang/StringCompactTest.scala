@@ -343,7 +343,7 @@ class StringCompactTest {
   }
 
   @Test def latin1ToCharsAtEveryLength(): Unit = {
-    val base = ("abc\u00e9\u00ff" * 10).substring(0)
+    val base = "abc\u00e9\u00ff" * 10
     for (from <- 0 until 9; len <- 0 to 40) {
       val s = base.substring(from, from + len)
       val expected = Array.tabulate[Char](len)(i => base.charAt(from + i))

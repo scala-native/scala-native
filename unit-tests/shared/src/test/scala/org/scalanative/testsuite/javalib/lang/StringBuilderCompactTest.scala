@@ -221,4 +221,33 @@ class StringBuilderCompactTest {
       )
     }
   }
+
+  @Test def rangedAndGenericAppends(): Unit = {
+    // Only the appended range decides whether the builder widens
+    val s = "ab\u0105cd".substring(0, 5)
+    val sb = new java.lang.StringBuilder("x").append(s, 3, 5)
+    assertEquals("xcd", sb.toString)
+    val cs: CharSequence = java.nio.CharBuffer.wrap("e\u00e9\u0105f")
+    assertEquals("xcde\u00e9\u0105f", sb.append(cs).toString)
+    assertEquals("e\u00e9\u0105f", new java.lang.StringBuilder(cs).toString)
+    assertEquals(
+      "x\u0105y",
+      new StringBuffer("x")
+        .append(s: CharSequence, 2, 3)
+        .append("y": CharSequence)
+        .toString
+    )
+  }
+
+  @Test def compareLatin1Builders(): Unit = {
+    def cmp(a: String, b: String) =
+      Integer.signum(
+        new java.lang.StringBuilder(a).compareTo(new java.lang.StringBuilder(b))
+      )
+    assertEquals(0, cmp("abc", "abc"))
+    assertEquals(-1, cmp("ab", "abc"))
+    assertEquals(1, cmp("abd", "abc"))
+    assertEquals(1, cmp("\u00ff", "a"))
+    assertEquals(-1, cmp("a", "\u0105"))
+  }
 }

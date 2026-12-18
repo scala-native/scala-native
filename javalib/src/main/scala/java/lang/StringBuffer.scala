@@ -97,10 +97,10 @@ final class StringBuffer
 
   def append(s: CharSequence): StringBuffer =
     synchronized {
-      if (s == null) {
-        appendNull()
-      } else {
-        append0(s, 0, s.length())
+      s match {
+        case null        => appendNull()
+        case str: String => append0(str)
+        case _           => append0(s, 0, s.length())
       }
       this
     }

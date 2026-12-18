@@ -86,8 +86,11 @@ final class StringBuilder
   }
 
   def append(seq: CharSequence): StringBuilder = {
-    if (seq == null) appendNull()
-    else append0(seq, 0, seq.length())
+    seq match {
+      case null      => appendNull()
+      case s: String => append0(s)
+      case _         => append0(seq, 0, seq.length())
+    }
     this
   }
 
