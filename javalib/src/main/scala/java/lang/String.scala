@@ -1319,7 +1319,7 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
     replaceCharsAtIndex { i =>
       val c = this.charAt(i)
       if (c < 0x80) null // fast-forward ASCII characters
-      else StringSpecialCasing.toUpperCase.get(c)
+      else StringSpecialCasing.toUpperCase(c)
     }.asInstanceOf[_String]
       .toCase(Character.toUpperCase)
   }
