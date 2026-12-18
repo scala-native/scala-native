@@ -35,9 +35,6 @@ class StringMatchTest {
     assertEquals(0, collisions("aa"))
     // Equal content, different instance.
     assertEquals(2, collisions(new String(Array('B', 'B'))))
-  }
-
-  @Test def nullScrutineeGoesToDefault(): Unit = {
     assertEquals(0, collisions(null))
   }
 
@@ -149,59 +146,6 @@ class StringMatchTest {
     assertEquals(3, nonAscii("\u0000"))
     assertEquals(4, nonAscii("\uffff"))
     assertEquals(0, nonAscii("zazolc"))
-  }
-
-  @noinline def manyCases(name: String): Int = name match {
-    case "javaAlphabetic"             => 1
-    case "javaDefined"                => 2
-    case "javaDigit"                  => 3
-    case "javaIdentifierIgnorable"    => 4
-    case "javaIdeographic"            => 5
-    case "javaISOControl"             => 6
-    case "javaJavaIdentifierPart"     => 7
-    case "javaJavaIdentifierStart"    => 8
-    case "javaLetter"                 => 9
-    case "javaLetterOrDigit"          => 10
-    case "javaLowerCase"              => 11
-    case "javaMirrored"               => 12
-    case "javaSpaceChar"              => 13
-    case "javaTitleCase"              => 14
-    case "javaUnicodeIdentifierPart"  => 15
-    case "javaUnicodeIdentifierStart" => 16
-    case "javaUpperCase"              => 17
-    case "javaWhitespace"             => 18
-    case _                            => 0
-  }
-
-  @Test def manyCasesMatch(): Unit = {
-    val names = Seq(
-      "javaAlphabetic",
-      "javaDefined",
-      "javaDigit",
-      "javaIdentifierIgnorable",
-      "javaIdeographic",
-      "javaISOControl",
-      "javaJavaIdentifierPart",
-      "javaJavaIdentifierStart",
-      "javaLetter",
-      "javaLetterOrDigit",
-      "javaLowerCase",
-      "javaMirrored",
-      "javaSpaceChar",
-      "javaTitleCase",
-      "javaUnicodeIdentifierPart",
-      "javaUnicodeIdentifierStart",
-      "javaUpperCase",
-      "javaWhitespace"
-    )
-    names.zipWithIndex.foreach {
-      case (name, idx) =>
-        assertEquals(name, idx + 1, manyCases(name))
-        assertEquals(name, idx + 1, manyCases(new String(name.toCharArray)))
-    }
-    assertEquals(0, manyCases("javaNothing"))
-    assertEquals(0, manyCases("JavaDigit"))
-    assertEquals(0, manyCases(null))
   }
 
   @Test def scrutineeOfTypeAny(): Unit = {

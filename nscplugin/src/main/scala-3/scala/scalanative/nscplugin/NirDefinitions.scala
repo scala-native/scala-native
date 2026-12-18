@@ -306,6 +306,8 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val NStringModuleType = requiredModule("java.lang._String")
 
   @tu lazy val String_concat = defn.StringClass.requiredMethod("concat")
+  @tu lazy val String_hashCode = defn.StringClass.requiredMethod(core.StdNames.nme.hashCode_)
+  @tu lazy val String_equals = defn.StringClass.requiredMethod(core.StdNames.nme.equals_)
 
   @tu lazy val JavaUtilServiceLoader = requiredModule("java.util.ServiceLoader")
   @tu lazy val JavaUtilServiceLoaderLoad = JavaUtilServiceLoader.alternatives("load")

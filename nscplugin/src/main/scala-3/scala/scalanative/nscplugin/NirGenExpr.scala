@@ -8,7 +8,6 @@ import dotty.tools.dotc.util.Spans.*
 import dotty.tools.dotc.util.{Property, SrcPos}
 import dotty.tools.dotc.{ast, core, report, transform}
 import scala.annotation.{switch, tailrec}
-import scala.collection.mutable
 import scala.language.implicitConversions
 
 import scala.scalanative.nir.Defn.Define.DebugInfo
@@ -606,57 +605,55 @@ trait NirGenExpr(using Context) {
       val Match(scrutp, allcaseps) = m
       case class Case(
           id: nir.Local,
-          value: nir.Val,
+          literals: Seq[nir.Val],
           tree: Tree,
           position: nir.SourcePosition
       )
 
-      // Extract switch cases and assign unique names to them.
-      val caseps: Seq[Case] = allcaseps.flatMap {
-        case CaseDef(Ident(nme.WILDCARD), _, _) =>
-          Seq.empty
-        case cd @ CaseDef(pat, guard, body) =>
+      // Extract switch cases, one label per case shared by its alternatives.
+      val cases: Seq[Case] = allcaseps.collect {
+        case cd @ CaseDef(pat, guard, body) if !isDefaultCase(cd) =>
           assert(guard.isEmpty, "CaseDef guard was not empty")
-          caseLiterals(pat).map(
-            Case(fresh(), _, body, cd.span: nir.SourcePosition)
-          )
+          Case(fresh(), caseLiterals(pat), body, cd.span: nir.SourcePosition)
       }
 
       // Extract default case.
       val defaultp: Tree = allcaseps.collectFirst {
-        case c @ CaseDef(Ident(nme.WILDCARD), _, body) => body
+        case cd if isDefaultCase(cd) => cd.body
       }.get
 
       val retty = genType(m.tpe)
       val scrut = genExpr(scrutp)
 
-      // Generate code for the switch and its cases.
-      def genSwitch(): nir.Val = {
-        // Generate some more fresh names and types.
-        val casenexts = caseps.map {
-          case Case(n, v, _, _) => nir.Next.Case(v, n)
-        }
-        val defaultnext = nir.Next(fresh())
+      // Generates the default and then each case body under its label.
+      def genCaseBodies(default: nir.Local): nir.Val = {
         val merge = fresh()
         val mergev = nir.Val.Local(fresh(), retty)
-
         val defaultCasePos: nir.SourcePosition = defaultp.span
-
-        // Generate code for the switch and its cases.
-        val scrut = genExpr(scrutp)
-        buf.switch(scrut, defaultnext, casenexts)
-        buf.label(defaultnext.id)(using defaultCasePos)
+        buf.label(default)(using defaultCasePos)
         buf.jumpExcludeUnitValue(retty)(merge, genExpr(defaultp))(using
           defaultCasePos
         )
-        caseps.foreach {
-          case Case(n, _, expr, pos) =>
+        cases.foreach {
+          case Case(n, _, body, pos) =>
             given nir.SourcePosition = pos
             buf.label(n)
-            val caseres = genExpr(expr)
-            buf.jumpExcludeUnitValue(retty)(merge, caseres)
+            buf.jumpExcludeUnitValue(retty)(merge, genExpr(body))
         }
         buf.labelExcludeUnitValue(merge, mergev)
+      }
+
+      // Generate code for the switch and its cases.
+      def genSwitch(): nir.Val = {
+        val default = fresh()
+        val casenexts = for {
+          Case(n, literals, _, _) <- cases
+          v <- literals
+        } yield nir.Next.Case(v, n)
+
+        val scrut = genExpr(scrutp)
+        buf.switch(scrut, nir.Next(default), casenexts)
+        genCaseBodies(default)
       }
 
       def genIfsChain(): nir.Val = {
@@ -689,9 +686,9 @@ trait NirGenExpr(using Context) {
           case _              => None
         }
 
-        def loop(cases: List[Case]): nir.Val = {
+        def loop(cases: List[(nir.Val, Tree, nir.SourcePosition)]): nir.Val = {
           cases match {
-            case Case(_, caze, body, p) :: elsep =>
+            case (caze, body, p) :: elsep =>
               given nir.SourcePosition = p
 
               val cond =
@@ -711,7 +708,9 @@ trait NirGenExpr(using Context) {
             case Nil => optDefaultLabel.getOrElse(genExpr(defaultp))
           }
         }
-        loop(caseps.toList)
+        loop(cases.toList.flatMap {
+          case Case(_, literals, body, p) => literals.map((_, body, p))
+        })
       }
 
       /* A match on String literals is lowered the way the JVM backend
@@ -721,33 +720,22 @@ trait NirGenExpr(using Context) {
        * default.
        */
       def genStringSwitch(): nir.Val = {
-        // One label per case, shared by its alternatives.
-        val cases = allcaseps.collect {
-          case cd @ CaseDef(pat, _, body) if !isDefaultCase(cd) =>
-            (fresh(), caseLiterals(pat), body, cd.span: nir.SourcePosition)
-        }
-        val buckets = mutable.LinkedHashMap
-          .empty[Int, (nir.Local, mutable.ListBuffer[(String, nir.Local)])]
-        for {
-          (caseId, literals, _, _) <- cases
-          str <- literals.collect { case nir.Val.String(str) => str }
-        } {
-          val (_, bucket) = buckets.getOrElseUpdate(
-            str.hashCode,
-            (fresh(), mutable.ListBuffer.empty)
-          )
-          // A literal repeated in a later case can never match there.
-          if (!bucket.exists(_._1 == str)) bucket += str -> caseId
-        }
-        val nonNull, default, merge = fresh()
-        val mergev = nir.Val.Local(fresh(), retty)
+        val buckets = cases
+          .flatMap {
+            case Case(n, literals, _, _) =>
+              literals.collect { case nir.Val.String(str) => (str, n) }
+          }
+          .groupBy(_._1.hashCode)
+          .toSeq
+          .sortBy(_._1)
+          .map { case (h, entries) => (h, fresh(), entries) }
+        val nonNull, default = fresh()
 
         val isNull =
           buf.comp(nir.Comp.Ieq, nir.Rt.Object, scrut, nir.Val.Null, unwind)
         // Only `case null`, if any, can match a null scrutinee.
         val nullCase = cases.collectFirst {
-          case (caseId, literals, _, _) if literals.contains(nir.Val.Null) =>
-            caseId
+          case Case(n, literals, _, _) if literals.contains(nir.Val.Null) => n
         }
         buf.branch(
           isNull,
@@ -756,7 +744,7 @@ trait NirGenExpr(using Context) {
         )
         buf.label(nonNull)
         val hash = genApplyMethod(
-          defn.StringClass.requiredMethod(nme.hashCode_),
+          defnNir.String_hashCode,
           statically = true,
           scrut,
           Nil
@@ -764,58 +752,38 @@ trait NirGenExpr(using Context) {
         buf.switch(
           hash,
           nir.Next(default),
-          buckets.toSeq.map {
-            case (h, (bucketId, _)) => nir.Next.Case(nir.Val.Int(h), bucketId)
-          }
+          buckets.map { case (h, id, _) => nir.Next.Case(nir.Val.Int(h), id) }
         )
-        val String_equals = defn.StringClass.requiredMethod(nme.equals_)
-        buckets.valuesIterator.foreach {
-          case (bucketId, entries) =>
-            buf.label(bucketId)
-            entries.zipWithIndex.foreach {
-              case ((str, caseId), idx) =>
-                val isLast = idx == entries.size - 1
-                val next = if (isLast) default else fresh()
+        buckets.foreach {
+          case (_, id, entries) =>
+            buf.label(id)
+            entries.foreach {
+              case (str, n) =>
                 val isEqual = genApplyMethod(
-                  String_equals,
+                  defnNir.String_equals,
                   statically = true,
                   nir.Val.String(str),
                   Seq(ValTree(scrutp)(scrut))
                 )
-                buf.branch(isEqual, nir.Next(caseId), nir.Next(next))
-                if (!isLast) buf.label(next)
+                val next = fresh()
+                buf.branch(isEqual, nir.Next(n), nir.Next(next))
+                buf.label(next)
             }
+            buf.jump(nir.Next(default))
         }
-        val defaultCasePos: nir.SourcePosition = defaultp.span
-        buf.label(default)(using defaultCasePos)
-        buf.jumpExcludeUnitValue(retty)(merge, genExpr(defaultp))(using
-          defaultCasePos
-        )
-        cases.foreach {
-          case (caseId, _, body, casePos) =>
-            given nir.SourcePosition = casePos
-            buf.label(caseId)
-            buf.jumpExcludeUnitValue(retty)(merge, genExpr(body))
-        }
-        buf.labelExcludeUnitValue(merge, mergev)
+        genCaseBodies(default)
       }
 
       /* Since 2.13 we need to enforce that only Int switch cases reach backend
        * For all other cases we're generating If-else chain */
       val isIntMatch = scrut.ty == nir.Type.Int &&
-        caseps.forall(_._2.ty == nir.Type.Int)
+        cases.forall(_.literals.forall(_.ty == nir.Type.Int))
       def isStringMatch = scrut.ty match {
-        case nir.Type.Ref(nir.Rt.String.name, _, _) =>
-          allcaseps.forall { cd =>
-            isDefaultCase(cd) || {
-              val literals = caseLiterals(cd.pat)
-              literals.nonEmpty &&
-                literals.forall {
-                  case _: nir.Val.String | nir.Val.Null => true
-                  case _                                => false
-                }
-            }
-          }
+        case nir.Type.Ref(nir.Rt.StringName, _, _) =>
+          cases.forall(_.literals.forall {
+            case _: nir.Val.String | nir.Val.Null => true
+            case _                                => false
+          })
         case _ => false
       }
 

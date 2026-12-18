@@ -5,23 +5,10 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo.scalaVersion
-import scala.scalanative.linker.compileAndLoad
+import scala.scalanative.linker.{compileAndLoad, findMethod, methodName}
 import scala.scalanative.nir._
 
 class StringMatchTest {
-
-  private def stringMethodCalls(insts: Seq[Inst]): Seq[String] =
-    insts.collect {
-      case Inst.Let(
-            _,
-            Op.Call(_, Val.Global(Global.Member(Rt.String.name, sig), _), _),
-            _
-          ) =>
-        sig.unmangled match {
-          case Sig.Method(id, _, _) => id
-          case other                => other.toString
-        }
-    }
 
   @Test def emitsHashCodeSwitch(): Unit = {
     // Scala 2.12 does not emit a Match for String literals: the pattern
@@ -38,27 +25,26 @@ class StringMatchTest {
            |  }
            |}""".stripMargin
     ) { defns =>
-      val TestMethod = Global
-        .Top("Test$")
-        .member(Sig.Method("test", Seq(Rt.String, Type.Int)))
-      val insts = defns
-        .collectFirst {
-          case defn: Defn.Define if defn.name == TestMethod => defn.insts
-        }
-        .getOrElse(throw new AssertionError(s"$TestMethod not found"))
+      val insts = findMethod(defns, "test").insts
 
       val switches = insts.collect { case sw: Inst.Switch => sw }
       assertEquals(insts.map(_.show).mkString("\n"), 1, switches.size)
-      val hashes = switches.head.cases.collect {
-        case Next.Case(Val.Int(h), _) => h
-      }
+      // One switch case per hash: "Aa" and "BB" collide.
       assertEquals(
-        Set("Aa".hashCode, "c".hashCode, "d".hashCode),
-        hashes.toSet
+        Seq("Aa", "c", "d").map(_.hashCode).sorted,
+        switches.head.cases.collect {
+          case Next.Case(Val.Int(h), _) => h
+        }.sorted
       )
-      assertEquals(hashes.size, hashes.toSet.size)
 
-      val calls = stringMethodCalls(insts)
+      val calls = insts.collect {
+        case Inst.Let(
+              _,
+              Op.Call(_, Val.Global(Global.Member(owner, sig), _), _),
+              _
+            ) if owner == Rt.StringName =>
+          methodName(sig)
+      }.flatten
       assertEquals(1, calls.count(_ == "hashCode"))
       // One equals per literal, not one per literal preceding it.
       assertEquals(4, calls.count(_ == "equals"))
