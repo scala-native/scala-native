@@ -61,14 +61,22 @@ void Phase_InitSemaphores(Heap *heap) {
     // We open the semaphores and try to check the call succeeded,
     // if not, we exit the process
     if (!semaphore_open(&heap->gcThreads.startWorkers, startWorkersName, 0U)) {
+#ifdef _WIN32
+        int err = (int)GetLastError();
+#else
         int err = errno;
+#endif
         GC_LOG_ERROR("Opening worker semaphore failed in commix Phase_Init: %d",
                      err);
         _Exit(err);
     }
 
     if (!semaphore_open(&heap->gcThreads.startMaster, startMasterName, 0U)) {
+#ifdef _WIN32
+        int err = (int)GetLastError();
+#else
         int err = errno;
+#endif
         GC_LOG_ERROR("Opening master semaphore failed in commix Phase_Init: %d",
                      err);
         _Exit(err);
