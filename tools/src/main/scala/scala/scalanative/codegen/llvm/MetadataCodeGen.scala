@@ -466,41 +466,6 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         r
     }
 
-  private lazy val BasicMonitorObjectType =
-    nir.Global.Top("scala.scalanative.runtime.monitor.BasicMonitor$")
-
-  private def ObjectMonitorUnionType: ir.MetadataRef =
-    cachedByName("scala.scalanative.runtime.ObjectMonitorUnion") { name =>
-      implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
-      val ClassRef(basicMonitorClass) = BasicMonitorObjectType: @unchecked
-      compositeType(
-        ir.DW.TAG_union_type,
-        name = name,
-        size = sizeInBits(platform.sizeOfPtr),
-        file = toDIFile(basicMonitorClass.position),
-        flags = ir.DIFlags.Artificial
-      ) { _ =>
-        Seq(
-          derivedType(
-            derived(
-              ir.DW.TAG_member,
-              name = "thinLock",
-              baseType = basicType(nir.Type.Size),
-              size = sizeInBits(platform.sizeOfPtr)
-            )
-          ),
-          derivedType(
-            derived(
-              ir.DW.TAG_member,
-              name = "fatLock",
-              baseType = toMetadataType(nir.Rt.RuntimeObjectMonitor),
-              size = sizeInBits(platform.sizeOfPtr)
-            )
-          )
-        )
-      }
-    }
-
   private def ObjectHeaderType: ir.MetadataRef =
     cachedByName("scala.scalanative.runtime.ObjectHeader") { name =>
       import meta.layouts.ObjectHeader.{layout, size, _}
@@ -510,23 +475,24 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         size = sizeInBits(size),
         flags = ir.DIFlags.Artificial
       ) { headerRef =>
-        MemoryLayout(layout.tys).tys.zipWithIndex.map {
-          case (MemoryLayout.PositionedType(ty, offset), idx) =>
-            val name = idx match {
-              case RttiIdx     => "class"
-              case LockWordIdx => "objectMonitor"
-            }
+        val offsets = MemoryLayout(layout.tys).tys.map(_.offset)
+        val classMember =
+          if (meta.usesCompactClassRefs)
+            ("class", nir.Type.Int, ClassReference.ReferenceOffset)
+          else ("class", nir.Rt.Class, offsets(RttiIdx))
+        // An Int in every layout, see runtime.monitor.LockWord
+        val lockWordMember =
+          if (meta.usesCompactHeaders) Some(("lockWord", nir.Type.Int, 0L))
+          else if (meta.usesLockWords)
+            Some(("lockWord", nir.Type.Int, offsets(LockWordIdx)))
+          else None
+        (classMember +: lockWordMember.toSeq).sortBy(_._3).map {
+          case (name, ty, offset) =>
             derivedType {
-              val baseType = idx match {
-                case RttiIdx if meta.usesCompactClassRefs =>
-                  toMetadataType(nir.Type.Long)
-                case RttiIdx     => toMetadataType(nir.Rt.Class)
-                case LockWordIdx => ObjectMonitorUnionType
-              }
               derived(
                 ir.DW.TAG_member,
                 name = name,
-                baseType = baseType,
+                baseType = toMetadataType(ty),
                 size = sizeInBits(MemoryLayout.sizeOf(ty)),
                 offset = sizeInBits(offset),
                 scope = headerRef

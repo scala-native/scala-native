@@ -4,13 +4,13 @@ import java.io.{File, PrintWriter}
 import java.nio.file.attribute.FileTime
 import java.nio.file.{Files, Path, Paths}
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.{Await, duration}
 import scala.util.Try
 
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build._
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 import scala.scalanative.util.Scope
@@ -136,9 +136,12 @@ class IncCompilationTest extends codegen.CodeGenSpec {
   private def nativeLibObjects(config: Config): Map[Path, FileTime] =
     objects(config.workDir.resolve("dependencies"))
 
-  /** Contents of the generated LLVM IR files. */
+  /** Contents of the generated LLVM IR files, except the symbol table, which
+   *  names every method.
+   */
   private def generatedIR(config: Config): Seq[String] =
     IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
+      .filterNot(_.getFileName.toString == "__symbolTable.ll")
       .map(p => new String(Files.readAllBytes(p)))
 
   private def generatedIRObjects(config: Config): Map[Path, FileTime] = {

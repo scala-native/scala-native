@@ -120,6 +120,14 @@ object LinktimeInfo {
   )
   def isMultithreadingEnabled: Boolean = resolved
 
+  /** Whether the header of an object is a single 64-bit word, with the class
+   *  and the lock state. Always false on 32-bit targets.
+   */
+  @resolvedAtLinktime(
+    "scala.scalanative.meta.linktimeinfo.isCompactObjectHeadersEnabled"
+  )
+  private[scalanative] def isCompactObjectHeadersEnabled: Boolean = resolved
+
   // Referenced in nscplugin and codegen
   @resolvedAtLinktime(
     "scala.scalanative.meta.linktimeinfo.contendedPaddingWidth"

@@ -76,11 +76,13 @@ object Test {
   // the system runs. There are none with Scala 2.
   @noinline def virtualThreads(n: Int): Unit = {
     val latch = new CountDownLatch(1)
-    val threads = VirtualThreads.start(latch, n)
+    val suspendedLock, mountedLock = new Object
+    val threads = VirtualThreads.start(latch, suspendedLock, n)
     while (threads.exists(_.getState() != Thread.State.WAITING)) Thread.sleep(1)
+    val mounted = VirtualThreads.startMounted(latch, mountedLock)
     pause() // break: virtual
     latch.countDown()
-    threads.foreach(_.join())
+    (threads ++ mounted).foreach(_.join())
   }
 
   @noinline def threads(n: Int): Unit = {

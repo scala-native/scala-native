@@ -1,12 +1,10 @@
 package scala.scalanative.nio.fs.windows
 
-import java.io.IOException
 import java.nio.file._
 import java.nio.file.attribute._
 import java.util.WindowsHelperMethods._
 import java.{util => ju}
 
-import scala.scalanative.windows.ErrorHandlingApiOps.errorMessage
 import scala.scalanative.windows.FileApiExt._
 import scala.scalanative.windows._
 import scalanative.unsafe._
@@ -77,7 +75,8 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
             descriptor
           )
       }
-    if (err != 0.toUInt) throw securityException(err)
+    if (err != 0.toUInt)
+      throw WindowsException.onPathWithLastEror(path.toString, err)
     try fn
     finally LocalFree(!descriptor)
   }
@@ -104,14 +103,9 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
         withFileOpen(path.toString, access, attributes = openFlags) {
           SetSecurityInfo(_, SE_FILE_OBJECT, info, owner, null, dacl, null)
         }
-    if (err != 0.toUInt) throw securityException(err)
+    if (err != 0.toUInt)
+      throw WindowsException.onPathWithLastEror(path.toString, err)
   }
-
-  private def securityException(err: DWord): IOException =
-    WindowsException.onPathWithLastEror(path.toString, err) match {
-      case e: FileSystemException => e
-      case _ => new FileSystemException(path.toString, null, errorMessage(err))
-    }
 }
 
 class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])

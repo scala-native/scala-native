@@ -36,7 +36,9 @@ From the LLDB console:
 (lldb) command script import /path/to/ScalaNativeLLDBFormatter.py
 ```
 
-To load it in every session, add that line to `~/.lldbinit`.
+To load it in every session, add that line to `~/.lldbinit`. Use the script from
+the Scala Native version that built the program: it reads the memory layout of
+objects, which changes between versions.
 
 On macOS the build copies the script into the debug symbols of the program,
 `<program>.dSYM`, where LLDB looks for it. It loads scripts found there only

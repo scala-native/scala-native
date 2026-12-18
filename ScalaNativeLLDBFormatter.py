@@ -713,6 +713,10 @@ class Runtime(object):
             return False
         header = self.find_type(OBJECT_HEADER)
         self.header_size = header.GetByteSize() if header else self.ptr_size
+        self.header_layout = layout = Layout()
+        layout.lock_word = None
+        if header is not None:
+            self._offsets(header, layout, {'lockWord': 'lock_word'})
 
         self.class_layout = layout = Layout()
         layout.name = layout.lineage = layout.superclass_count = layout.size = None
@@ -2557,6 +2561,7 @@ class JavaThread(object):
         self.id = thread.int('tid')
         context = thread.obj('platformCtx')
         self.daemon = bool(context.int('daemon')) if context is not None else False
+        self.native = native
         self.os_id = 0
         self.runtime_state = None
         if native is not None:
@@ -2645,19 +2650,80 @@ class JavaThread(object):
         return 'parking to wait for %s' % identity(obj)
 
 
+MONITOR_TABLE_MODULE = 'scala.scalanative.runtime.monitor.MonitorTable$'
+LOCK_TAG_MASK, LOCK_TAG_LIGHTWEIGHT, LOCK_TAG_INFLATED = 3, 1, 2
+
+
 def lock_state(rt, obj):
-    '''Who holds the monitor of an object, as (thin lock owner, inflated monitor).'''
-    if rt.header_size < 2 * rt.ptr_size:
-        return None, None  # no lock word without multithreading
-    word = rt.read_ptr(obj.addr + rt.ptr_size)
-    if not word:
+    '''Who holds the monitor of an object, as (lightweight lock owner, inflated monitor).
+
+    The lock word holds only a state: the owner of a lightweight lock is the
+    thread whose lock stack has the object, an inflated monitor is found in
+    the monitor table.
+    '''
+    offset = rt.header_layout.lock_word
+    if offset is None or legacy_lock_layout(rt):
         return None, None
-    if word & 1:
-        return None, rt.object(word & ~1)
-    # A thin lock keeps the address of the owning java.lang.Thread
-    if rt.ptr_size == 8:
-        return rt.object(word >> 8), None
+    tag = (rt.read_int(obj.addr + offset, 4) or 0) & LOCK_TAG_MASK
+    if tag == LOCK_TAG_INFLATED:
+        return None, inflated_monitor(rt, obj)
+    if tag == LOCK_TAG_LIGHTWEIGHT:
+        return lightweight_owner(rt, obj), None
     return None, None
+
+
+def legacy_lock_layout(rt):
+    '''Whether the program predates lightweight locking: its lock word is
+    decoded by the formatter of its own release.'''
+    legacy = getattr(rt, '_legacy_lock_layout', None)
+    if legacy is None:
+        prefix = '_SM' + mangle_ident(MONITOR_TABLE_MODULE)
+        legacy = (find_symbol_address(rt.target, prefix + 'G4slot') is None
+                  and find_symbol_address(rt.target, prefix + 'G8instance') is None)
+        rt._legacy_lock_layout = legacy
+    return legacy
+
+
+def lock_stack_holds(rt, lock_stack, obj):
+    slots = rt.array(lock_stack.obj('slots')) if lock_stack is not None else None
+    if slots is None:
+        return False
+    top = min(lock_stack.int('top') or 0, slots.length)
+    return any(slots.elem_ptr(index) == obj.addr for index in range(top))
+
+
+def lightweight_owner(rt, obj):
+    '''The thread whose lock stack has the object. A virtual thread has a lock
+    stack of its own, which it keeps while it is suspended.'''
+    for thread in java_threads(rt):
+        native = thread.native
+        if native is not None and lock_stack_holds(rt, native.obj('lockStack'), obj):
+            return thread.thread
+    for thread in virtual_threads(rt):
+        if lock_stack_holds(rt, thread.obj('_lockStack'), obj):
+            return thread
+    return None
+
+
+def inflated_monitor(rt, obj):
+    table = module_instance(rt, MONITOR_TABLE_MODULE)
+    buckets = rt.array(table.obj('buckets')) if table is not None else None
+    if buckets is None:
+        return None
+    # Boehm keeps the complement of a weak referent, never the address of an object
+    hidden = ~obj.addr & ((1 << (8 * rt.ptr_size)) - 1)
+    for index in range(buckets.length):
+        monitor = rt.object(buckets.elem_ptr(index))
+        steps = 0
+        while monitor is not None and steps < 4096:
+            # The monitor is the weak reference to its object, unless it is static
+            referent = (monitor.ptr('staticObject')
+                        or monitor.ptr('_gc_modified_referent'))
+            if referent in (obj.addr, hidden):
+                return monitor
+            monitor = monitor.obj('tableNext')
+            steps += 1
+    return None
 
 
 def monitor_frames(rt, thread):
@@ -2673,15 +2739,11 @@ def monitor_frames(rt, thread):
         if owner == 'scala.scalanative.runtime.monitor.ObjectMonitor' and monitor is None:
             monitor = frame_this(rt, frame)
         elif owner.startswith('scala.scalanative.runtime.monitor.BasicMonitor') and obj is None:
-            # The monitor of an object is the address of its lock word
-            arguments = frame.GetVariables(True, False, False, True)
-            for i in range(arguments.GetSize()):
-                value = arguments.GetValueAtIndex(i).GetValueAsUnsigned(0)
-                if value and value % rt.ptr_size == 0:
-                    candidate = rt.object(value - rt.ptr_size)
-                    if candidate is not None:
-                        obj = candidate
-                        break
+            # The object is the argument `obj`, `obj$1` in a closure
+            for argument in frame.GetVariables(True, False, False, True):
+                if (argument.GetName() or '').split('$')[0] == 'obj':
+                    obj = rt.object(object_address(argument))
+                    break
         elif not _is_runtime_owner(owner) and (obj is not None or monitor is not None):
             break
     return False, obj, monitor
@@ -2961,14 +3023,19 @@ def cmd_obj(debugger, args, exe_ctx, result):
         size = rt.read_int(info.rtti + offset, 4) if offset is not None else None
         if size:
             result.AppendMessage('size: %d bytes' % size)
-    thin_owner, monitor = lock_state(rt, obj)
-    owner = thin_owner or (monitor.obj('ownerThread') if monitor is not None else None)
+    light_owner, monitor = lock_state(rt, obj)
+    owner = light_owner or (monitor.obj('ownerThread') if monitor is not None else None)
     if owner is not None:
         result.AppendMessage('monitor: held by "%s"%s' % (
             owner.string('name') or '?',
             '' if monitor is None else ', inflated at 0x%x' % monitor.addr))
     elif monitor is not None:
         result.AppendMessage('monitor: not held, inflated at 0x%x' % monitor.addr)
+    elif rt.header_size >= 2 * rt.ptr_size and legacy_lock_layout(rt):
+        lock_word = rt.read_ptr(obj.addr + rt.ptr_size) or 0
+        if lock_word:
+            result.AppendMessage('monitor: lock word 0x%x of an older runtime, '
+                                 'decoded by the formatter of its release' % lock_word)
     # The fields themselves, not the elements the summary shows
     handler = info.handler if array is not None else _DEFAULT_HANDLER
     slots = iter(handler.children(obj))
@@ -2994,6 +3061,7 @@ register_command(cmd_obj, 'obj')
 CONTINUATIONS_DEBUG_INFO = 'scalanative_continuations_debug_info'
 CONTINUATIONS_DEBUG_VERSION = 1
 VIRTUAL_THREAD_CLASS = 'java.lang.VirtualThread'
+VIRTUAL_THREAD_LOOP = 'java.lang.VirtualThread$RunLoop'
 # Shown as threads of the debugger; `sn vthreads` lists all of them
 MAX_CONTINUATION_THREADS = 256
 # First identifier of the threads standing for continuations
@@ -3187,11 +3255,28 @@ def mounted_virtual_threads(rt):
         if thread.GetThreadID() >= CONTINUATION_THREAD_ID:
             continue
         for frame, demangled in scala_frames(thread, 96):
-            obj = frame_this(rt, frame) if demangled.owner == VIRTUAL_THREAD_CLASS else None
+            obj = None
+            if demangled.owner == VIRTUAL_THREAD_CLASS:
+                obj = frame_this(rt, frame)
+            elif demangled.owner == VIRTUAL_THREAD_LOOP:
+                # The outermost frames: the only ones while it runs its own code
+                loop = frame_this(rt, frame)
+                obj = loop.obj('vt') if loop is not None else None
             if obj is not None:
                 mounted.append((thread, obj))
                 break
     return mounted
+
+
+def virtual_threads(rt):
+    '''The mounted virtual threads, then the suspended ones.'''
+    for _, obj in mounted_virtual_threads(rt):
+        yield obj
+    layout = ContinuationsLayout.load(rt)
+    if layout is not None:
+        for continuation in itertools.islice(suspended_continuations(rt, layout), 4096):
+            if continuation.thread is not None:
+                yield continuation.thread
 
 
 # --- as threads of the debugger

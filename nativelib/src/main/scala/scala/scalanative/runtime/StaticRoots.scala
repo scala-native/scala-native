@@ -4,10 +4,9 @@ import scala.scalanative.unsafe._
 
 @extern
 private[runtime] object StaticRoots {
-  // Register the containing static section before publishing a managed reference.
-  @blocking
-  @name("scalanative_register_object_roots")
-  def registerObject(obj: RawPtr): Unit = extern
+  // A class, a string literal or a constant module: never collected
+  @name("scalanative_is_static_object")
+  def isStaticObject(obj: RawPtr): CBool = extern
 
   // Pointers to the RTTI of every class and trait
   @name("scalanative_static_classlist_section")

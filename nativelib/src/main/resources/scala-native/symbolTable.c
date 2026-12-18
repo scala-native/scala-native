@@ -1,14 +1,18 @@
-// Only Windows emits the table: elsewhere the binary's symbol table is used
-#if defined(_WIN32)
-
 #include "symbolTable.h"
+
+#if defined(SCALANATIVE_SYMBOL_TABLE)
+
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
+#if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 // Layout emitted by codegen.llvm.SymbolTableCodeGen
 #define SN_SYMTAB_MAGIC 0x54534e53u
@@ -35,11 +39,21 @@ typedef struct {
     uint32_t index;
 } SortedEntry;
 
+// Offset of the function's first instruction
+static inline int32_t entryFunction(const SymbolTableEntry *entry) {
+    return (int32_t)((uintptr_t)entry->function & ~SCALANATIVE_THUMB_BIT);
+}
+
 static atomic_bool indexStarted = false;
 static _Atomic(SortedEntry *) sortedIndex = NULL;
 
-// Emitted by codegen in every Windows build, empty in release-size mode
-extern const SymbolTableHeader __scalanative_symbol_table;
+// Emitted by SymbolTableCodeGen
+#if defined(_WIN32)
+#define SN_HIDDEN
+#else
+#define SN_HIDDEN __attribute__((visibility("hidden")))
+#endif
+extern const SymbolTableHeader __scalanative_symbol_table SN_HIDDEN;
 
 static const SymbolTableHeader *findTable(void) {
     const SymbolTableHeader *header = &__scalanative_symbol_table;
@@ -92,14 +106,23 @@ static SortedEntry *buildIndex(const SymbolTableHeader *header) {
         !atomic_compare_exchange_strong(&indexStarted, &expected, true)) {
         return NULL;
     }
-    SortedEntry *index = VirtualAlloc(NULL, header->count * sizeof(SortedEntry),
-                                      MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    size_t size = header->count * sizeof(SortedEntry);
+#if defined(_WIN32)
+    SortedEntry *index =
+        VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (index == NULL) {
         return NULL;
     }
+#else
+    SortedEntry *index = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (index == MAP_FAILED) {
+        return NULL;
+    }
+#endif
     const SymbolTableEntry *entries = (const SymbolTableEntry *)(header + 1);
     for (uint32_t i = 0; i < header->count; i++) {
-        index[i].function = entries[i].function;
+        index[i].function = entryFunction(&entries[i]);
         index[i].index = i;
     }
     sortEntries(index, header->count);
@@ -120,7 +143,9 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
     }
     const SymbolTableEntry *entries = (const SymbolTableEntry *)(header + 1);
 
-    int64_t key = (int64_t)((start != 0 ? start : ip) - (uintptr_t)header);
+    // Return addresses may point past the end of a call's function
+    int64_t key =
+        (int64_t)(intptr_t)((start != 0 ? ip - 1 : ip) - (uintptr_t)header);
     if (key < INT32_MIN || key > INT32_MAX) {
         return -1;
     }
@@ -146,7 +171,7 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
         }
     } else {
         for (uint32_t i = 0; i < header->count; i++) {
-            int64_t f = entries[i].function;
+            int64_t f = entryFunction(&entries[i]);
             if (f <= key && f > best) {
                 best = f;
                 bestIndex = i;
@@ -158,8 +183,10 @@ int scalanative_symbol_table_lookup(uintptr_t ip, uintptr_t start, char *buffer,
     if (best == INT64_MIN) {
         return -1;
     }
+    // The unwinder's start is a lower bound: linkers merge identical adjacent
+    // ARM EHABI entries, so it may be a preceding function's start
     if (start != 0
-            ? best != key
+            ? best < (int64_t)(intptr_t)(start - (uintptr_t)header)
             : key - best >= SN_SYMTAB_MAX_LEAF_SIZE || next == INT64_MAX) {
         return -1;
     }

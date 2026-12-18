@@ -8,8 +8,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.MemoryLayout
 
 // Issue #3594: a thread re-entering a monitor right after exiting it must not
 // starve another thread waiting to enter it.
@@ -29,24 +27,24 @@ class MonitorStarvationTest {
         holding.countDown()
         assertTrue("owner not released", release.await(20, TimeUnit.SECONDS))
       }
-      inflatedAfterFirstExit = lockWord(lock).isInflated
+      inflatedAfterFirstExit = LockWord.of(lock).isInflated
       reenterUntil(lock, done)
     }
     owner.start()
     val entries = new Entries
     try {
       assertTrue("owner did not lock", holding.await(20, TimeUnit.SECONDS))
-      assertFalse("monitor already inflated", lockWord(lock).isInflated)
+      assertFalse("monitor already inflated", LockWord.of(lock).isInflated)
 
       val waiter = worker(failure)(enterRepeatedly(lock, entries))
       waiter.start()
-      // The waiter asks the thin lock owner to inflate the monitor on exit
+      // The waiter asks the lightweight lock owner to inflate the monitor on exit
       val deadline = System.nanoTime() + DeadlineNanos
-      while (!lockWord(lock).isContended && System.nanoTime() < deadline)
+      while (!LockWord.of(lock).isContended && System.nanoTime() < deadline)
         Thread.sleep(1)
       assertTrue(
-        "thin lock was not flagged contended",
-        lockWord(lock).isContended
+        "lightweight lock was not flagged contended",
+        LockWord.of(lock).isContended
       )
       release.countDown()
       awaitWorkers(Seq(waiter), failure)
@@ -56,7 +54,7 @@ class MonitorStarvationTest {
     }
     awaitWorkers(Seq(owner), failure)
     assertTrue(
-      "contended thin lock was not inflated by its owner on exit",
+      "contended lightweight lock was not inflated by its owner on exit",
       inflatedAfterFirstExit
     )
     entries.assertEnough()
@@ -65,8 +63,11 @@ class MonitorStarvationTest {
   @Test def waiterOnInflatedMonitorIsNotStarved(): Unit = {
     assumeTrue(LinktimeInfo.isMultithreadingEnabled)
     val lock = new Object
-    lock.synchronized(lock.wait(1))
-    assertTrue("monitor not inflated", lockWord(lock).isInflated)
+    lock.synchronized {
+      lock.wait(1)
+      BasicMonitor.monitorOf(lock, null).keepInflated()
+    }
+    assertTrue("monitor not inflated", LockWord.of(lock).isInflated)
     val failure = new AtomicReference[Throwable]()
     val ownerRunning = new CountDownLatch(1)
     @volatile var done = false
@@ -145,12 +146,4 @@ object MonitorStarvationTest {
     val error = failure.get()
     if (error != null) throw new AssertionError("monitor worker failed", error)
   }
-
-  private def lockWord(obj: AnyRef): LockWord =
-    loadRawPtr(
-      elemRawPtr(
-        castObjectToRawPtr(obj),
-        castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-      )
-    )
 }

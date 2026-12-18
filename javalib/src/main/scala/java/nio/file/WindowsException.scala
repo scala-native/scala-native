@@ -2,7 +2,6 @@ package java.nio.file
 
 import java.io.IOException
 
-import scala.scalanative.posix.errno._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.ErrorHandlingApi._
 import scala.scalanative.windows.ErrorHandlingApiOps.errorMessage
@@ -23,17 +22,22 @@ object WindowsException {
     onPathWithLastEror(file, GetLastError())
   }
 
-  def onPathWithLastEror(file: String, winError: UInt): IOException = {
+  def onPathWithLastEror(file: String, winError: UInt): IOException =
+    onPaths(file, null, winError)
+
+  def onPaths(file: String, other: String, winError: UInt): IOException = {
     import ErrorCodes._
-    lazy val e = errno
     winError match {
-      case ERROR_ACCESS_DENIED => new AccessDeniedException(file)
+      case ERROR_ACCESS_DENIED => new AccessDeniedException(file, other, null)
       case ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND =>
-        new NoSuchFileException(file)
-      case ERROR_ALREADY_EXISTS => new FileAlreadyExistsException(file)
-      case _ if e == ENOTDIR    => new NotDirectoryException(file)
-      case _                    =>
-        new IOException(s"$file - ${errorMessage(winError)} ($winError)")
+        new NoSuchFileException(file, other, null)
+      case ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS =>
+        new FileAlreadyExistsException(file, other, null)
+      case ERROR_DIRECTORY           => new NotDirectoryException(file)
+      case ERROR_DIR_NOT_EMPTY       => new DirectoryNotEmptyException(file)
+      case ERROR_NOT_A_REPARSE_POINT =>
+        new NotLinkException(file, other, errorMessage(winError))
+      case _ => new FileSystemException(file, other, errorMessage(winError))
     }
   }
 

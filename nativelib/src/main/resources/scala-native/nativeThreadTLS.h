@@ -55,6 +55,8 @@ JavaThread scalanative_currentThread();
  * tools show it; 0 where there is none. */
 uint64_t scalanative_currentOSThreadId(void);
 NativeThread scalanative_currentNativeThread();
+void *scalanative_currentLockStack();
+void scalanative_setCurrentLockStack(void *lockStack);
 ThreadInfo *scalanative_currentThreadInfo();
 void scalanative_setupCurrentThreadInfo(void *stackBottom, int32_t stackSize,
                                         bool isMainThread);
