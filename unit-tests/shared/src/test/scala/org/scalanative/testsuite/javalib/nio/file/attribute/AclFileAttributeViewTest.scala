@@ -256,6 +256,9 @@ class AclFileAttributeViewTest {
         Files.getOwner(dir),
         Files.getOwner(junction, LinkOption.NOFOLLOW_LINKS)
       )
+      // Like the JDK, junctions are not followed.
+      assertEquals(Files.getOwner(dir), Files.getOwner(junction))
+      assertFalse(aclView(junction).getAcl().isEmpty())
       assertFalse(
         aclView(junction, LinkOption.NOFOLLOW_LINKS).getAcl().isEmpty()
       )
