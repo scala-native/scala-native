@@ -123,4 +123,20 @@ class BufferedWriterTest {
     writer.flush()
     assertTrue(out.chars.toString(), out.chars.toString().startsWith("ab"))
   }
+
+  @Test def arrayPrefixIsKeptWhenHandOffFails(): Unit = {
+    var failNext = false
+    val out = new RecordingWriter {
+      override def write(cbuf: Array[Char], off: Int, len: Int): Unit = {
+        if (failNext) { failNext = false; throw new IOException("boom") }
+        super.write(cbuf, off, len)
+      }
+    }
+    val writer = new BufferedWriter(out, 4)
+    writer.write("ab")
+    failNext = true
+    assertThrows(classOf[IOException], writer.write("cde".toCharArray()))
+    writer.flush()
+    assertEquals("abcd", out.chars.toString())
+  }
 }

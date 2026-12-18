@@ -66,10 +66,15 @@ class BufferedWriter(out: Writer, sz: Int) extends Writer {
       flushBuffer()
       out.write(cbuf, off, len)
     } else {
-      if (len > sz - pos) flushBuffer()
-      System.arraycopy(cbuf, off, buffer, pos, len)
-      pos += len
-      if (pos == sz) flushBuffer()
+      var i = off
+      val end = off + len
+      while (i < end) {
+        val n = Math.min(sz - pos, end - i)
+        System.arraycopy(cbuf, i, buffer, pos, n)
+        pos += n
+        i += n
+        if (pos == sz) flushBuffer()
+      }
     }
   }
 
