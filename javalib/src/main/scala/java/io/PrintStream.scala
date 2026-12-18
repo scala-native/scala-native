@@ -157,11 +157,14 @@ class PrintStream(
    * Skipping `toString()` leaves its buffer unshared, so a following
    * `setLength` or `delete` does not copy it.
    */
-  private def printBuilder(sb: java.lang.StringBuilder): Unit = {
-    encoder // initialize first: creating it calls Charset.newEncoder()
-    val len = sb.length()
-    if (len <= OutputStreamWriter.ScratchSize) printChars(sb, 0, len)
-    else printString(sb.toString())
+  private def printBuilder(sb: java.lang.StringBuilder): Unit = synchronized {
+    ensureOpenAndTrapIOExceptions {
+      val enc = encoder // created first: creating it calls Charset.newEncoder()
+      val len = sb.length()
+      if (len <= OutputStreamWriter.ScratchSize) enc.writeChars(sb, 0, len)
+      else enc.write(sb.toString())
+      enc.flushBuffer()
+    }
   }
 
   private def printString(s: String): Unit = printChars(s, 0, s.length())
