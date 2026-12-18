@@ -44,8 +44,9 @@ void BlockAllocator_Init(BlockAllocator *blockAllocator, word_t *blockMetaStart,
 BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator);
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
                                             uint32_t size);
-BlockMeta *BlockAllocator_GetFreeSuperblockChecked(
-    BlockAllocator *blockAllocator, uint32_t size, bool *isFresh);
+BlockMeta *
+BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
+                                        uint32_t size, bool *isFresh);
 void BlockAllocator_AddFreeBlocks(BlockAllocator *blockAllocator,
                                   BlockMeta *block, uint32_t count);
 void BlockAllocator_AddFreeSuperblock(BlockAllocator *blockAllocator,

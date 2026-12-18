@@ -196,8 +196,9 @@ BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
     return BlockAllocator_GetFreeSuperblockChecked(blockAllocator, size, NULL);
 }
 
-BlockMeta *BlockAllocator_GetFreeSuperblockChecked(
-    BlockAllocator *blockAllocator, uint32_t size, bool *isFresh) {
+BlockMeta *
+BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
+                                        uint32_t size, bool *isFresh) {
     BlockAllocator_Acquire(blockAllocator);
     BlockMeta *superblock;
     BlockMeta *sCursor = blockAllocator->smallestSuperblock.cursor;
