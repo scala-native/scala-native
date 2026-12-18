@@ -791,7 +791,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           unwind = unwind
         )
       } else {
-        buf.module(genModuleName(sym), unwind)
+        val name = genModuleName(sym)
+        // The module's own methods use `this`, like the JVM backend
+        val curThis =
+          if (curMethodThis.isInitialized) curMethodThis.get else None
+        curThis match {
+          case Some(v @ nir.Val.Local(_, nir.Type.Ref(`name`, _, _))) => v
+          case _ => buf.module(name, unwind)
+        }
       }
     }
 
@@ -1002,7 +1009,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           curMethodInfo := (new CollectMethodInfo).collect(EmptyTree),
           curFresh := bodyFresh,
           curScopeId := nir.ScopeId.TopLevel,
-          curUnwindHandler := None
+          curUnwindHandler := None,
+          curMethodThis := None
         ) {
           val fresh = nir.Fresh()
           val buf = new ExprBuffer()(fresh)
@@ -1683,6 +1691,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val forwarderName = funcName.member(ExternForwarderSig)
       val forwarderBody = scoped(
         curUnwindHandler := None,
+        curMethodThis := None,
         curScopeId := nir.ScopeId.TopLevel
       ) {
         val fresh = nir.Fresh()
@@ -1694,7 +1703,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           case (param, ty) => buf.fromExtern(ty, param)
         }
 
-        val res = buf.call(sig, method, methodRef +: boxedParams, nir.Next.None)
+        // The receiver is only used when the function is a module's method
+        val self =
+          if (treeSym.owner.isModuleClass) buf.genModule(treeSym.owner)
+          else methodRef
+        val res = buf.call(sig, method, self +: boxedParams, nir.Next.None)
         val unboxedRes = buf.toExtern(retty, res)
         buf.ret(unboxedRes)
 

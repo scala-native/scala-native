@@ -843,7 +843,13 @@ trait NirGenExpr(using Context) {
       }
       else sym
       val name = genModuleName(moduleSym)
-      buf.module(name, unwind)
+      // The module's own methods use `this`, like the JVM backend
+      val curThis =
+        if curMethodThis.isInitialized then curMethodThis.get else None
+      curThis match {
+        case Some(v @ nir.Val.Local(_, nir.Type.Ref(`name`, _, _))) => v
+        case _ => buf.module(name, unwind)
+      }
     }
 
     def genReturn(tree: Return): nir.Val = {
@@ -3176,6 +3182,7 @@ trait NirGenExpr(using Context) {
       val forwarderName = funcName.member(ExternForwarderSig)
       val forwarderBody = scoped(
         curUnwindHandler := None,
+        curMethodThis := None,
         curScopeId := nir.ScopeId.TopLevel
       ) {
         val fresh = nir.Fresh()
