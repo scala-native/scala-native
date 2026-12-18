@@ -1,0 +1,176 @@
+package org.scalanative.testsuite.javalib.lang
+
+import java.nio.CharBuffer
+
+import org.junit.Assert._
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
+/* Builders keep Latin1 content in bytes and widen to chars at the first
+ * char above 0xFF. These tests cross that boundary with every mutator, also
+ * after toString shared the buffer.
+ */
+class StringBuilderCompactTest {
+  private val latin1 = "café ÿ!"
+  private val wide = 'ą'
+
+  // Runs `op` on a Latin1 builder, fresh and after toString shared it
+  private def check(name: String, expected: String)(
+      op: java.lang.StringBuilder => Unit
+  ): Unit = {
+    val fresh = new java.lang.StringBuilder(latin1)
+    op(fresh)
+    assertEquals(s"$name fresh", expected, fresh.toString)
+
+    val sharedSb = new java.lang.StringBuilder().append(latin1)
+    val before = sharedSb.toString
+    op(sharedSb)
+    assertEquals(s"$name shared", expected, sharedSb.toString)
+    assertEquals(s"$name earlier string", latin1, before)
+  }
+
+  @Test def mutatorsAcrossWidening(): Unit = {
+    check("append(char)", latin1 + wide)(_.append(wide))
+    check("append(String)", latin1 + "xą")(_.append("xą"))
+    check("append(char[])", latin1 + "yą")(
+      _.append(Array('y', wide))
+    )
+    check("append(CharSequence)", latin1 + "ąz")(
+      _.append(CharBuffer.wrap("ąz"), 0, 2)
+    )
+    check("appendCodePoint", latin1 + "😀")(
+      _.appendCodePoint(0x1f600)
+    )
+    check("insert(char)", wide + latin1)(_.insert(0, wide))
+    check("insert(String)", "cąafé ÿ!")(_.insert(1, "ą"))
+    check("insert(char[])", "cafąé ÿ!")(
+      _.insert(3, Array(wide))
+    )
+    check("setCharAt", "cąfé ÿ!")(_.setCharAt(1, wide))
+    check("replace", "cąąé ÿ!")(
+      _.replace(1, 3, "ąą")
+    )
+    check("replace shorter", "cą ÿ!")(_.replace(1, 4, "ą"))
+    check("replace longer", "cąąąfé ÿ!")(
+      _.replace(1, 2, "ąąą")
+    )
+  }
+
+  @Test def latin1Mutators(): Unit = {
+    check("append latin1", latin1 + "é")(_.append('é'))
+    check("setCharAt latin1", "ÿafé ÿ!")(
+      _.setCharAt(0, 'ÿ')
+    )
+    check("delete", "cÿ!")(_.delete(1, 5))
+    check("deleteCharAt", "caf ÿ!")(_.deleteCharAt(3))
+    check("reverse", "!ÿ éfac")(_.reverse())
+    check("setLength", "caf")(_.setLength(3))
+    check("setLength longer", latin1 + "\u0000\u0000")(_.setLength(9))
+    check("replace latin1", "céé ÿ!")(_.replace(1, 3, "é"))
+    check("insert latin1", "caÿfé ÿ!")(_.insert(2, 'ÿ'))
+  }
+
+  @Test def readsOfLatin1Builder(): Unit = {
+    val sb = new java.lang.StringBuilder(latin1)
+    assertEquals('é', sb.charAt(3))
+    assertEquals(0xff, sb.codePointAt(5))
+    assertEquals(0xe9, sb.codePointBefore(4))
+    assertEquals(7, sb.codePointCount(0, 7))
+    assertEquals(5, sb.offsetByCodePoints(2, 3))
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sb.offsetByCodePoints(2, 6)
+    )
+    assertEquals(3, sb.indexOf("é"))
+    assertEquals(5, sb.lastIndexOf("ÿ"))
+    assertEquals(-1, sb.indexOf("ą"))
+    assertEquals("é ÿ", sb.substring(3, 6))
+    assertEquals("ÿ!", sb.substring(5))
+    assertEquals("fé", sb.subSequence(2, 4))
+    val dst = new Array[Char](4)
+    sb.getChars(2, 5, dst, 1)
+    assertArrayEquals(Array('\u0000', 'f', 'é', ' '), dst)
+    assertEquals(latin1.hashCode, sb.toString.hashCode)
+  }
+
+  @Test def surrogatesAfterWidening(): Unit = {
+    val sb = new java.lang.StringBuilder("abé")
+    sb.appendCodePoint(0x1f600).append('z')
+    assertEquals("z😀éba", sb.reverse().toString)
+    assertEquals(0x1f600, sb.codePointAt(1))
+    assertEquals(4, sb.codePointCount(0, 5))
+  }
+
+  @Test def compareAcrossKinds(): Unit = {
+    val a = new java.lang.StringBuilder("abé")
+    val b = new java.lang.StringBuilder("abé").append(wide)
+    b.setLength(3)
+    assertEquals(0, a.compareTo(b))
+    b.setCharAt(2, 'c')
+    assertEquals('é' - 'c', a.compareTo(b))
+    assertEquals('c' - 'é', b.compareTo(a))
+    b.setLength(2)
+    assertEquals(1, a.compareTo(b))
+  }
+
+  @Test def buildersAppendBuilders(): Unit = {
+    val latin1Buffer = new java.lang.StringBuffer(latin1)
+    val wideBuffer = new java.lang.StringBuffer("ąé")
+    for (start <- List("", "x", "ą")) {
+      val sb = new java.lang.StringBuilder(start)
+      sb.append(latin1Buffer).append(wideBuffer).append(latin1Buffer)
+      assertEquals(start + latin1 + "ąé" + latin1, sb.toString)
+      val other = new java.lang.StringBuilder(start)
+      other.append(sb: CharSequence, 0, 3).append(sb: CharSequence)
+      assertEquals(start + sb.toString.take(3) + sb, other.toString)
+    }
+    val self = new java.lang.StringBuilder(latin1)
+    self.append(self: CharSequence, 0, self.length)
+    assertEquals(latin1 + latin1, self.toString)
+  }
+
+  @Test def numbersInBothKinds(): Unit = {
+    for (prefix <- List("x", "ą")) {
+      val sb = new java.lang.StringBuilder(prefix)
+      sb.append(1.5).append(' ').append(-2.25f).append(' ').append(true)
+      sb.append(' ').append(42).append(' ').append(-7L).append(null: String)
+      assertEquals(prefix + "1.5 -2.25 true 42 -7null", sb.toString)
+    }
+  }
+
+  @Test def growthAndSharing(): Unit = {
+    val sb = new java.lang.StringBuilder()
+    assertEquals(16, sb.capacity())
+    val strings = (0 until 100).map { i =>
+      sb.append((i % 0xff).toChar)
+      if (i == 70) sb.append(wide)
+      sb.toString
+    }
+    for (i <- 0 until 100) {
+      val expected = (0 to i).map(j => (j % 0xff).toChar).mkString +
+        (if (i >= 70) "ą" else "")
+      val withWide =
+        if (i >= 70) expected.patch(71, "ą", 0).dropRight(1)
+        else expected
+      assertEquals(s"i=$i", withWide, strings(i))
+    }
+    sb.trimToSize()
+    assertEquals(sb.length, sb.capacity())
+  }
+
+  @Test def stringBufferMutatorsAcrossWidening(): Unit = {
+    val sb = new java.lang.StringBuffer(latin1)
+    val before = sb.toString
+    sb.append(1.5).append(Array(wide)).insert(0, 'ÿ').reverse()
+    assertEquals(
+      ("ÿ" + latin1 + "1.5ą").reverse,
+      sb.toString
+    )
+    assertEquals(latin1, before)
+    assertEquals(
+      "ÿ" + latin1,
+      new String(new java.lang.StringBuffer("ÿ").append(latin1))
+    )
+  }
+}

@@ -91,19 +91,27 @@ final class _String()
       init(copy, UTF16, len)
     }
 
-  /* Snapshot of a builder's chars. Its array and length are separate fields,
-   * so the length is clamped to the array read in case a racing append grew
-   * it. With `share`, UTF16 content shares the array via copy-on-write.
+  /* Snapshot of a builder's chars. The coder comes from the type of the array
+   * read and the length is clamped to it, so a racing update can not pair
+   * them wrongly. With `share`, the array is shared via copy-on-write.
    */
-  private def initBuilder(asb: AbstractStringBuilder, share: Boolean): Unit = {
-    val chars = asb.getValue()
-    val len = Math.min(asb.length(), chars.length)
-    if (!share) initCharsCopy(chars, 0, len)
-    else if (!tryInitLatin1(chars, 0, len)) {
-      asb.shareValue()
-      init(chars, UTF16, len)
+  private def initBuilder(asb: AbstractStringBuilder, share: Boolean): Unit =
+    asb.getValue() match {
+      case bytes: Array[scala.Byte] =>
+        val len = Math.min(asb.length(), bytes.length)
+        if (!share) initLatin1Copy(bytes, 0, len)
+        else {
+          asb.shareValue()
+          init(bytes, LATIN1, len)
+        }
+      case chars: Array[Char] =>
+        val len = Math.min(asb.length(), chars.length)
+        if (!share) initCharsCopy(chars, 0, len)
+        else {
+          asb.shareValue()
+          init(chars, UTF16, len)
+        }
     }
-  }
 
   /* Inits from the `len` bytes at `raw` without a charset decoder if they
    * decode in `cs` to Latin1 chars that are cheap to find.
@@ -234,14 +242,6 @@ final class _String()
 
   def this(data: Array[Char]) =
     this(data, 0, data.length)
-
-  /* Zero-copy for UTF16 content: share the buffer with AbstractStringBuilder
-   * via copy-on-write. Latin1 content is compressed into a new array.
-   */
-  private[lang] def this(asb: AbstractStringBuilder, sig: Void) = {
-    this()
-    initBuilder(asb, share = true)
-  }
 
   def this(string: _String) = {
     this()
@@ -1167,6 +1167,23 @@ final class _String()
       }
 
       _String.wrap(value, offset + start, end - start, coder)
+    }
+
+  private[lang] def hasLatin1Coder(): scala.Boolean = coder == LATIN1
+
+  /* Copies chars [start, end) to `dst` from `index`: an Array[Byte] if this
+   * string is Latin1, else an Array[Char]. Indices are checked by the copy.
+   */
+  private[lang] def copyChars(
+      start: Int,
+      end: Int,
+      dst: AnyRef,
+      index: Int
+  ): Unit =
+    if (start < end) dst match {
+      case b: Array[scala.Byte] =>
+        System.arraycopy(value, offset + start, b, index, end - start)
+      case c: Array[Char] => getChars(start, end, c, index)
     }
 
   def toCharArray(): Array[Char] = {
@@ -2162,6 +2179,70 @@ object _String {
   // Chars to process before `raw` is 8-byte aligned
   @inline private def charsBeforeAlign8(raw: RawPtr, len: Int): Int =
     (((8 - Intrinsics.castRawPtrToLong(raw)) & 7L) >> 1).toInt.min(len)
+
+  // A string of the builder's chars, sharing its buffer if `share`
+  private[lang] def fromBuilder(
+      asb: AbstractStringBuilder,
+      share: scala.Boolean
+  ): _String = {
+    val s = new _String()
+    s.initBuilder(asb, share)
+    s
+  }
+
+  // A string of a copy of `len` Latin1 bytes of `bytes` from `start`
+  private[lang] def latin1Copy(
+      bytes: Array[scala.Byte],
+      start: Int,
+      len: Int
+  ): _String = {
+    val s = new _String()
+    s.initLatin1Copy(bytes, start, len)
+    s
+  }
+
+  @alwaysinline private def checkRange(length: Int, from: Int, len: Int) =
+    if (from < 0 || len < 0 || len > length - from)
+      throw new ArrayIndexOutOfBoundsException()
+
+  // Widens `len` bytes of `src` from `from` into `dst` from `index`
+  private[lang] def inflateBytes(
+      src: Array[scala.Byte],
+      from: Int,
+      dst: Array[Char],
+      index: Int,
+      len: Int
+  ): Unit = {
+    checkRange(src.length, from, len)
+    inflate(RuntimeArray.unsafeElemRawPtr(src, from, LATIN1), dst, index, len)
+  }
+
+  // Stores the low byte of `len` chars of `src` from `from` to `dst`
+  private[lang] def narrowChars(
+      src: Array[Char],
+      from: Int,
+      dst: Array[scala.Byte],
+      index: Int,
+      len: Int
+  ): Unit = {
+    checkRange(src.length, from, len)
+    checkRange(dst.length, index, len)
+    narrow(
+      RuntimeArray.unsafeElemRawPtr(src, from, UTF16),
+      RuntimeArray.unsafeElemRawPtr(dst, index, LATIN1),
+      len
+    )
+  }
+
+  // Whether `len` chars of `src` from `from` are all <= 0xFF
+  private[lang] def isLatin1Chars(
+      src: Array[Char],
+      from: Int,
+      len: Int
+  ): scala.Boolean = {
+    checkRange(src.length, from, len)
+    isLatin1(RuntimeArray.unsafeElemRawPtr(src, from, UTF16), len)
+  }
 
   // Below this length the C bulk loops cost more than they save
   private final val BulkThreshold = 32
