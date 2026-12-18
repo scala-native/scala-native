@@ -904,11 +904,6 @@ private[stream] class StreamImpl[T](
       def get(): Spliterator[T] = {
         val knownSize = srcSpliter.getExactSizeIfKnown()
 
-        if (knownSize > Integer.MAX_VALUE)
-          throw new IllegalArgumentException(
-            "Stream size exceeds max array size"
-          )
-
         val downstreamSize =
           if (knownSize >= 0) knownSize
           else jl.Long.MAX_VALUE
