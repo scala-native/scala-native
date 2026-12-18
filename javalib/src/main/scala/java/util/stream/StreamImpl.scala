@@ -5,6 +5,8 @@ import java.util.function._
 import java.util.stream.Collector._
 import java.{lang => jl, util => ju}
 
+import scala.language.existentials // For Scala 2.12 & 2.13
+
 private[stream] class StreamImpl[T](
     val pipeline: ArrayDeque[StreamImpl[T]]
 ) extends Stream[T] {
@@ -61,6 +63,18 @@ private[stream] class StreamImpl[T](
       parallel: Boolean
   ) = {
     this(new ArrayDeque[StreamImpl[T]])
+    _supplier = supplier
+    _parallel = parallel
+    _characteristics = characteristics
+  }
+
+  def this(
+      supplier: Supplier[Spliterator[T]],
+      characteristics: Int,
+      parallel: Boolean,
+      pipeline: ArrayDeque[StreamImpl[T]]
+  ) = {
+    this(pipeline)
     _supplier = supplier
     _parallel = parallel
     _characteristics = characteristics
@@ -891,11 +905,6 @@ private[stream] class StreamImpl[T](
       def get(): Spliterator[T] = {
         val knownSize = srcSpliter.getExactSizeIfKnown()
 
-        if (knownSize > Integer.MAX_VALUE)
-          throw new IllegalArgumentException(
-            "Stream size exceeds max array size"
-          )
-
         val downstreamSize =
           if (knownSize >= 0) knownSize
           else jl.Long.MAX_VALUE
@@ -960,7 +969,8 @@ private[stream] class StreamImpl[T](
     new StreamImpl[T](
       supplier,
       characteristics = supplier.downstreamCharacteristics(),
-      _parallel
+      _parallel,
+      pipeline
     )
   }
 
