@@ -1,7 +1,6 @@
 package java.lang.process
 
 import java.io.File
-import java.nio.charset.Charset
 import java.nio.file.attribute.PosixUserPrincipalLookupService
 import java.nio.file.{Files, Path}
 import java.{util => ju}
@@ -26,7 +25,7 @@ private[process] abstract class UnixProcessTable extends ProcessTable {
   protected def argv(pid: Long): Array[String]
 
   private def validStat(pid: Long, details: Boolean): Stat =
-    if (pid < 0 || pid > Int.MaxValue) null else stat(pid, details)
+    if (validPid(pid)) stat(pid, details) else null
 
   override def currentPid(): Long = unistd.getpid().toLong
 
@@ -63,13 +62,15 @@ private[process] abstract class UnixProcessTable extends ProcessTable {
   }
 
   override def terminate(pid: Long, force: Boolean): Boolean =
-    pid >= 0 && pid <= Int.MaxValue &&
+    validPid(pid) &&
       psig.kill(pid.toInt, if (force) psig.SIGKILL else csig.SIGTERM) == 0
 
   override def supportsNormalTermination: Boolean = true
 }
 
 private[process] object UnixProcessTable {
+
+  def validPid(pid: Long): Boolean = pid >= 0 && pid <= Int.MaxValue
 
   /** ppid, start time (epoch millis), CPU time (nanos), uid; -1 if unknown */
   final class Stat(
@@ -84,7 +85,7 @@ private[process] object UnixProcessTable {
     val res = new ju.ArrayList[String]()
     var start = 0
     for (i <- 0 until bytes.length if bytes(i) == 0) {
-      res.add(new String(bytes, start, i - start, Charset.defaultCharset()))
+      res.add(new String(bytes, start, i - start))
       start = i + 1
     }
     if (start < bytes.length)
@@ -205,7 +206,7 @@ private[process] object SysctlProcessTable extends UnixProcessTable {
   override protected def executable(pid: Long): String =
     readBytes(SysctlProcessInfo.executable(pid.toInt, _, _)) match {
       case null  => null
-      case bytes => new String(bytes, Charset.defaultCharset())
+      case bytes => new String(bytes)
     }
 
   override protected def argv(pid: Long): Array[String] =
@@ -216,7 +217,7 @@ private[process] object SysctlProcessTable extends UnixProcessTable {
 
   // Calls `fill(buffer, length)`, which returns the full size of the data
   private def readBytes(fill: (Ptr[Byte], CLongLong) => CLongLong) = {
-    var buf = new Array[Byte](1024)
+    var buf = new Array[Byte](8192)
     var n = fill(buf.at(0), buf.length)
     if (n > buf.length) {
       buf = new Array[Byte](n.toInt)

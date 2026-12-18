@@ -17,13 +17,16 @@ private[process] trait PidProcessHandle extends ProcessHandle {
   /** OS start time in epoch millis, or [[ProcessTable.Unknown]]. */
   protected def startMillis: Long
 
-  override def parent(): Optional[ProcessHandle] = parentOf(pid(), startMillis)
+  override final def parent(): Optional[ProcessHandle] =
+    if (!isAlive()) Optional.empty() else parentOf(pid(), startMillis)
 
-  override def children(): Stream[ProcessHandle] =
-    childrenOf(pid(), startMillis, recursive = false)
+  override final def children(): Stream[ProcessHandle] =
+    if (!isAlive()) Stream.empty()
+    else childrenOf(pid(), startMillis, recursive = false)
 
-  override def descendants(): Stream[ProcessHandle] =
-    childrenOf(pid(), startMillis, recursive = true)
+  override final def descendants(): Stream[ProcessHandle] =
+    if (!isAlive()) Stream.empty()
+    else childrenOf(pid(), startMillis, recursive = true)
 
   override final def compareTo(other: ProcessHandle): Int =
     java.lang.Long.compare(pid(), other.pid())
@@ -46,17 +49,17 @@ private[lang] final class OsProcessHandle private (
 
   private[process] val exitFuture = new CompletableFuture[ProcessHandle]()
 
-  private def isCurrent: Boolean = _pid == table.currentPid()
+  private def isCurrent: Boolean = _pid == instance.currentPid()
 
   override def pid(): Long = _pid
 
   override def isAlive(): Boolean = {
-    val alive = sameStart(startMillis, table.startTime(_pid))
+    val alive = sameStart(startMillis, instance.startTime(_pid))
     if (!alive) exitFuture.complete(this)
     alive
   }
 
-  override def info(): ProcessHandle.Info = table.info(_pid) match {
+  override def info(): ProcessHandle.Info = instance.info(_pid) match {
     // The pid might have been reused in the meantime
     case info if info != null && sameStart(startMillis, info.startMillis) =>
       info
@@ -71,7 +74,7 @@ private[lang] final class OsProcessHandle private (
   }
 
   override def supportsNormalTermination(): Boolean =
-    table.supportsNormalTermination
+    instance.supportsNormalTermination
 
   override def destroy(): Boolean = destroy(force = false)
   override def destroyForcibly(): Boolean = destroy(force = true)
@@ -79,7 +82,7 @@ private[lang] final class OsProcessHandle private (
   private def destroy(force: Boolean): Boolean = {
     if (isCurrent)
       throw new IllegalStateException("destroy of current process not allowed")
-    isAlive() && table.terminate(_pid, force)
+    isAlive() && instance.terminate(_pid, force)
   }
 
   override def toString(): String = _pid.toString
@@ -88,19 +91,17 @@ private[lang] final class OsProcessHandle private (
 private[lang] object OsProcessHandle {
   import ProcessTable._
 
-  private[process] def table: ProcessTable = ProcessTable.instance
-
   lazy val current: ProcessHandle = {
-    val pid = table.currentPid()
-    new OsProcessHandle(pid, table.startTime(pid))
+    val pid = instance.currentPid()
+    new OsProcessHandle(pid, instance.startTime(pid))
   }
 
   def of(pid: Long): Optional[ProcessHandle] = {
     val child = GenericProcessWatcher.lookup(pid)
     if (child != null && child.isAlive()) Optional.of(child)
-    else if (pid == table.currentPid()) Optional.of(current)
+    else if (pid == instance.currentPid()) Optional.of(current)
     else {
-      val start = table.startTime(pid)
+      val start = instance.startTime(pid)
       if (start == NotFound) Optional.empty()
       else Optional.of(new OsProcessHandle(pid, start))
     }
@@ -108,7 +109,7 @@ private[lang] object OsProcessHandle {
 
   def allProcesses(): Stream[ProcessHandle] = {
     val res = new ju.ArrayList[ProcessHandle]()
-    table.list().forEach(e => res.add(new OsProcessHandle(e.pid, e.start)))
+    instance.list().forEach(e => res.add(new OsProcessHandle(e.pid, e.start)))
     res.stream()
   }
 
@@ -116,15 +117,12 @@ private[lang] object OsProcessHandle {
       pid: Long,
       startMillis: Long
   ): Optional[ProcessHandle] = {
-    val e = table.entry(pid)
+    val e = instance.entry(pid)
     if (e == null || e.ppid <= 0 || !sameStart(startMillis, e.start))
       Optional.empty()
     else {
-      val parentStart = table.startTime(e.ppid)
-      // A parent started later is a new process reusing the pid
-      if (parentStart == NotFound ||
-          (parentStart != Unknown && e.start != Unknown &&
-          parentStart > e.start))
+      val parentStart = instance.startTime(e.ppid)
+      if (parentStart == NotFound || !mayBeChild(e.start, parentStart))
         Optional.empty()
       else Optional.of(new OsProcessHandle(e.ppid, parentStart))
     }
@@ -136,7 +134,7 @@ private[lang] object OsProcessHandle {
       recursive: Boolean
   ): Stream[ProcessHandle] = {
     val byParent = new ju.HashMap[java.lang.Long, ju.List[Entry]]()
-    table.list().forEach { e =>
+    instance.list().forEach { e =>
       if (e.pid != e.ppid)
         byParent.computeIfAbsent(e.ppid, _ => new ju.ArrayList[Entry]()).add(e)
     }
@@ -147,9 +145,7 @@ private[lang] object OsProcessHandle {
       val parent = parents.poll()
       val kids = byParent.get(parent.pid)
       if (kids != null) kids.forEach { e =>
-        // A child started earlier belongs to a former owner of the pid
-        if (e.start == Unknown || parent.start == Unknown ||
-            e.start >= parent.start) {
+        if (mayBeChild(e.start, parent.start)) {
           res.add(new OsProcessHandle(e.pid, e.start))
           if (recursive) parents.add(e)
         }

@@ -2,8 +2,7 @@ package java.lang.process
 
 import java.time.Duration
 import java.util.concurrent.{CompletableFuture, TimeUnit, TimeoutException}
-import java.util.stream.Stream
-import java.util.{Optional, function}
+import java.util.function
 
 import scala.scalanative.javalib.io.ObjectHandle
 import scala.scalanative.meta.LinktimeInfo
@@ -97,15 +96,6 @@ private[process] abstract class GenericProcessHandle(
 
   // Not needed: the pid of a child cannot be reused before it is reaped
   override protected def startMillis: Long = ProcessTable.Unknown
-
-  override def parent(): Optional[ProcessHandle] =
-    if (hasExited) Optional.empty() else super.parent()
-
-  override def children(): Stream[ProcessHandle] =
-    if (hasExited) Stream.empty() else super.children()
-
-  override def descendants(): Stream[ProcessHandle] =
-    if (hasExited) Stream.empty() else super.descendants()
 
   override final def destroy(): Boolean = destroy(force = false)
   override final def destroyForcibly(): Boolean = destroy(force = true)

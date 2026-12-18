@@ -66,14 +66,19 @@ private[process] object WindowsProcessTable extends ProcessTable {
   override def entry(pid: Long): Entry = {
     var res: Entry = null
     forEachProcess { e =>
-      if (e.processId.toLong == pid) {
-        val start = startTime(pid)
-        if (start != NotFound)
-          res = new Entry(pid, e.parentProcessId.toLong, start)
-        false
-      } else true
+      val found = e.processId.toLong == pid
+      if (found) res = toEntry(e)
+      !found
     }
     res
+  }
+
+  // null if the process is gone
+  private def toEntry(e: Ptr[ProcessEntry32W]): Entry = {
+    val pid = e.processId.toLong
+    val start = startTime(pid)
+    if (start == NotFound) null
+    else new Entry(pid, e.parentProcessId.toLong, start)
   }
 
   // Calls `fn` for each process until it returns false
@@ -92,10 +97,8 @@ private[process] object WindowsProcessTable extends ProcessTable {
   override def list(): ju.List[Entry] = {
     val res = new ju.ArrayList[Entry]()
     forEachProcess { e =>
-      val pid = e.processId.toLong
-      val start = startTime(pid)
-      if (start != NotFound)
-        res.add(new Entry(pid, e.parentProcessId.toLong, start))
+      val entry = toEntry(e)
+      if (entry != null) res.add(entry)
       true
     }
     res

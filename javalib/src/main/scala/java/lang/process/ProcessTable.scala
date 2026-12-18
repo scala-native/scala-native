@@ -46,6 +46,12 @@ private[process] object ProcessTable {
   def sameStart(expected: Long, actual: Long): Boolean =
     actual != NotFound &&
       (expected == Unknown || actual == Unknown || expected == actual)
+
+  /** False if the child started before the parent: one of the pids was reused.
+   */
+  def mayBeChild(childStart: Long, parentStart: Long): Boolean =
+    childStart == Unknown || parentStart == Unknown ||
+      childStart >= parentStart
 }
 
 /* java.time is not part of javalib: Instant and Duration are only created
