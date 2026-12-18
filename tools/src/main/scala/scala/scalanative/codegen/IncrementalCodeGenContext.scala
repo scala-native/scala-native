@@ -7,10 +7,10 @@ import java.nio.file.{Files, Path, Paths}
 
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
-import scala.io.Source
 import scala.language.implicitConversions
+import scala.util.Try
 
-import scala.scalanative.build.Build
+import scala.scalanative.build.{Build, IO}
 
 /** Decides which generated files are reused: those whose definitions,
  *  `meta.emissionFacts`, and the class layouts that code generation reads for
@@ -27,21 +27,17 @@ private[codegen] class IncrementalCodeGenContext(
   private val dumpPackage2hash: Path = config.workDir.resolve("package2hash")
 
   def collectFromPreviousState(): Unit = {
-    if (Build.userConfigHasChanged(config))
-      Files.deleteIfExists(dumpPackage2hash)
-    else if (Files.exists(dumpPackage2hash)) {
-      Source
-        .fromFile(dumpPackage2hash.toUri())
-        .getLines()
-        .toList
-        .foreach { vec =>
-          vec.split(',') match {
+    if (!Build.userConfigHasChanged(config))
+      IO.readFully(dumpPackage2hash)
+        .foreach(_.linesIterator.foreach { line =>
+          line.split(',') match {
             case Array(packageName, hashCodeString) =>
               pack2hashPrev.put(packageName, hashCodeString.toLong)
             case _ => // ignore
           }
-        }
-    }
+        })
+    // Saved again by finish once every file is generated
+    Files.deleteIfExists(dumpPackage2hash)
   }
 
   def addEntry(packageName: String, defns: Seq[nir.Defn]): Unit = {
@@ -56,7 +52,13 @@ private[codegen] class IncrementalCodeGenContext(
   def shouldCompile(packageName: String): Boolean =
     changed.contains(packageName)
 
-  def dump(): Unit = {
+  /** Saves the keys for the next build if every file was generated. */
+  def finish(result: Try[_]): Unit = {
+    if (result.isSuccess) dump()
+    clear()
+  }
+
+  private def dump(): Unit = {
     // dump the result in the current execution
     val pwHash = new PrintWriter(dumpPackage2hash.toFile())
     try
@@ -69,7 +71,7 @@ private[codegen] class IncrementalCodeGenContext(
     finally pwHash.close()
   }
 
-  def clear(): Unit = {
+  private def clear(): Unit = {
     package2hash.clear()
     pack2hashPrev.clear()
     changed.clear()

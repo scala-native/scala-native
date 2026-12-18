@@ -155,8 +155,8 @@ object CodeGen {
               val ownerDirectory = outFile.getParent()
 
               ctx.addEntry(hash, defns)
-              // Also if the output is missing: a build in the other format,
-              // or one that failed after saving the hashes, removed it
+              // Also if the output is missing, e.g. removed by a build in the
+              // other format
               if (ctx.shouldCompile(hash) || !Files.exists(outFile)) {
                 val sorted = defns.sortBy(_.name)
                 if (!Files.exists(ownerDirectory))
@@ -172,12 +172,7 @@ object CodeGen {
               }
             }
         }
-        Future.sequence(llvmIRGenerators).andThen {
-          case _ =>
-            // Save current state for next compilation run
-            ctx.dump()
-            ctx.clear()
-        }
+        Future.sequence(llvmIRGenerators).andThen { case r => ctx.finish(r) }
         llvmIRGenerators
       }
 

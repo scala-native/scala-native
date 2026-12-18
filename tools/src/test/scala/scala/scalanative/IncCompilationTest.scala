@@ -128,21 +128,36 @@ class IncCompilationTest extends codegen.CodeGenSpec {
     }
   }
 
-  private def objects(dir: Path): Map[Path, FileTime] =
-    IO.getAll(dir, "glob:**.o")
+  private def objects(
+      dir: Path,
+      pattern: String = "glob:**.o"
+  ): Map[Path, FileTime] =
+    IO.getAll(dir, pattern)
       .map(p => p -> Files.getLastModifiedTime(p))
       .toMap
+
+  /** Lets the work still running after a failed build finish writing. */
+  private def settle(snapshot: () => Map[Path, FileTime]): Unit = {
+    def loop(previous: Map[Path, FileTime], attempts: Int): Unit = {
+      Thread.sleep(2000)
+      val current = snapshot()
+      if (current != previous && attempts > 0) loop(current, attempts - 1)
+    }
+    loop(snapshot(), attempts = 30)
+  }
 
   private def nativeLibObjects(config: Config): Map[Path, FileTime] =
     objects(config.workDir.resolve("dependencies"))
 
-  /** Contents of the generated LLVM IR files, except the symbol table, which
-   *  names every method.
+  /** Generated LLVM IR files, except the symbol table, which names every
+   *  method.
    */
-  private def generatedIR(config: Config): Seq[String] =
+  private def generatedIRFiles(config: Config): Seq[Path] =
     IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
       .filterNot(_.getFileName.toString == "__symbolTable.ll")
-      .map(p => new String(Files.readAllBytes(p)))
+
+  private def generatedIR(config: Config): Seq[String] =
+    generatedIRFiles(config).map(p => new String(Files.readAllBytes(p)))
 
   private def generatedIRObjects(config: Config): Map[Path, FileTime] = {
     val dependencies = config.workDir.resolve("dependencies")
@@ -222,13 +237,7 @@ class IncCompilationTest extends codegen.CodeGenSpec {
         "build reaching SCALANATIVE_TEST_FAIL succeeded",
         Try(buildAwait(config)).isFailure
       )
-      // Let compilations still running after the failure finish writing.
-      def settled(previous: Map[Path, FileTime], attempts: Int): Unit = {
-        Thread.sleep(2000)
-        val current = nativeLibObjects(config)
-        if (current != previous && attempts > 0) settled(current, attempts - 1)
-      }
-      settled(nativeLibObjects(config), attempts = 30)
+      settle(() => nativeLibObjects(config))
       val overwritten = okObject()
       assertNotEquals(
         "ok.c not compiled with the failing config",
@@ -367,6 +376,46 @@ class IncCompilationTest extends codegen.CodeGenSpec {
            |  @scala.scalanative.annotation.align(64, "a") var y: Long = 2L
            |""".stripMargin
     )
+
+  // A failed generation keeps no keys, so its stale outputs are not reused
+  @Test def failedGenerationKeepsNoKeys(): Unit = withOutDir { outDir =>
+    Scope { implicit in =>
+      val classesDir = Files.createDirectory(outDir.resolve("classes"))
+      val compiler = NIRCompiler.getCompiler(classesDir)
+      val config = makeConfig(
+        classesDir,
+        "out4",
+        "A",
+        defaultNativeConfig.withOptimize(false)
+      ).withBaseDir(outDir.resolve("build"))
+      def compileA(marker: String): Unit = compiler.compile(
+        s"""|object A {
+            |  @noinline def $marker(): Int = 1
+            |  def main(args: Array[String]): Unit = println($marker())
+            |}""".stripMargin
+      )
+      def read(p: Path): String = new String(Files.readAllBytes(p))
+
+      compileA("markerOne")
+      buildAwait(config)
+      val outFile =
+        generatedIRFiles(config).find(read(_).contains("markerOne")).get
+      val stale = Files.readAllBytes(outFile)
+
+      // A directory in place of the output fails its generation
+      compileA("markerTwo")
+      Files.delete(outFile)
+      Files.createDirectory(outFile)
+      assertTrue("build failed", Try(buildAwait(config)).isFailure)
+      settle(() => objects(config.workDir, "glob:**.{ll,o}"))
+
+      // Put back the stale output
+      Files.delete(outFile)
+      Files.write(outFile, stale)
+      buildAwait(config)
+      assertTrue("IR of A reused", read(outFile).contains("markerTwo"))
+    }
+  }
 
   private def makeChanged(outDir: Path, changedTop: Set[String])(implicit
       in: Scope
