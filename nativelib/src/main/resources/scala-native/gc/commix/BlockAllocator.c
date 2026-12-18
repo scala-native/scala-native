@@ -42,6 +42,7 @@ void BlockAllocator_Init(BlockAllocator *blockAllocator, word_t *blockMetaStart,
     blockAllocator->smallestSuperblock.limit = sLimit;
 
     blockAllocator->reservedSuperblock = (word_t)sLimit;
+    blockAllocator->everAllocatedLimit = (BlockMeta *)blockMetaStart;
 
     blockAllocator->concurrent = false;
     blockAllocator->freeBlockCount = blockCount;
@@ -163,6 +164,9 @@ INLINE BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
     if (blockAllocator->smallestSuperblock.cursor >=
         blockAllocator->smallestSuperblock.limit) {
         block = BlockAllocator_getFreeBlockSlow(blockAllocator);
+        if (block != NULL && block + 1 > blockAllocator->everAllocatedLimit) {
+            blockAllocator->everAllocatedLimit = block + 1;
+        }
         BlockAllocator_Release(blockAllocator);
         return block;
     }
@@ -174,6 +178,9 @@ INLINE BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
 #endif
     BlockMeta_SetFlag(block, block_simple);
     blockAllocator->smallestSuperblock.cursor++;
+    if (block + 1 > blockAllocator->everAllocatedLimit) {
+        blockAllocator->everAllocatedLimit = block + 1;
+    }
 
     BlockAllocator_Release(blockAllocator);
 
@@ -186,6 +193,12 @@ INLINE BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
 
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
                                             uint32_t size) {
+    return BlockAllocator_GetFreeSuperblockChecked(blockAllocator, size,
+                                                 NULL);
+}
+
+BlockMeta *BlockAllocator_GetFreeSuperblockChecked(
+    BlockAllocator *blockAllocator, uint32_t size, bool *isFresh) {
     BlockAllocator_Acquire(blockAllocator);
     BlockMeta *superblock;
     BlockMeta *sCursor = blockAllocator->smallestSuperblock.cursor;
@@ -236,6 +249,13 @@ BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
 #ifdef GC_ASSERTIONS
     superblock->debugFlag = dbg_in_use;
 #endif
+    bool fresh = (superblock >= blockAllocator->everAllocatedLimit);
+    if (superblock + size > blockAllocator->everAllocatedLimit) {
+        blockAllocator->everAllocatedLimit = superblock + size;
+    }
+    if (isFresh != NULL) {
+        *isFresh = fresh;
+    }
     BlockMeta_SetFlagAndSuperblockSize(superblock, block_superblock_start,
                                        size);
     BlockMeta *limit = superblock + size;
