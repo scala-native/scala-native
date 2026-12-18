@@ -2236,13 +2236,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
               case other => other
             }
             .toList
-          // Estimate capacity needed for the string builder
-          val approxBuilderSize = concatArguments.view.map {
+          // Constants' length, plus 16 if there are other values
+          val constantSizes = concatArguments.collect {
             case Literal(Constant(s: String))                  => s.length
             case Literal(c @ Constant(_)) if c.isNonUnitAnyVal =>
-              String.valueOf(c).length
-            case _ => 0
-          }.sum
+              String.valueOf(c.value).length
+          }
+          val approxBuilderSize = constantSizes.sum +
+            (if (constantSizes.size < concatArguments.size) 16 else 0)
 
           // new StringBuidler(approxBuilderSize)
           val stringBuilder =

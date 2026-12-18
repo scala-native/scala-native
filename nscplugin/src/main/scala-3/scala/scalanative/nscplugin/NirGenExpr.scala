@@ -2068,13 +2068,14 @@ trait NirGenExpr(using Context) {
               case other => other
             }
             .toList
-          // Estimate capacity needed for the string builder
-          val approxBuilderSize = concatArguments.view.map {
+          // Constants' length, plus 16 if there are other values
+          val constantSizes = concatArguments.collect {
             case Literal(Constant(s: String))       => s.length
             case Literal(c: Constant) if c.isAnyVal =>
               String.valueOf(c.value).length
-            case _ => 0
-          }.sum
+          }
+          val approxBuilderSize = constantSizes.sum +
+            (if (constantSizes.size < concatArguments.size) 16 else 0)
 
           // new StringBuidler(approxBuilderSize)
           val stringBuilder =
