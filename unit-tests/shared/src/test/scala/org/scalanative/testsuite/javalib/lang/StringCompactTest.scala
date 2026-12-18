@@ -319,8 +319,9 @@ class StringCompactTest {
 
   @Test def mixedMismatchAtEveryChar(): Unit = {
     // A substring keeps the UTF16 coder even when its chars are Latin1
-    val utf16 = ("\u0105" + "abcdefghij\u00e9").substring(1)
-    for (len <- 1 to utf16.length; at <- 0 until len) {
+    val unaligned = ("\u0105" + "abcdefghij\u00e9").substring(1)
+    val aligned = "abcdefghij\u00e9\u0105"
+    for (utf16 <- List(unaligned, aligned); len <- 1 to 11; at <- 0 until len) {
       val a = utf16.substring(0, len)
       val chars = a.toCharArray
       chars(at) = '#'

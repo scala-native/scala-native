@@ -2103,11 +2103,13 @@ object _String {
         .toInt
     else {
       import Intrinsics._
-      @alwaysinline def diff(i: Int) = latin1At(l, i) ^ loadChar(charPtr(u, i))
       var i = 0
-      while (i <= len - 4 &&
-          (diff(i) | diff(i + 1) | diff(i + 2) | diff(i + 3)) == 0) i += 4
-      while (i < len && diff(i) == 0) i += 1
+      // 4 chars per step when both are aligned for the wide loads
+      if (((castRawPtrToLong(l) & 3L) | (castRawPtrToLong(u) & 7L)) == 0L)
+        while (i <= len - 4 &&
+            widen4(loadInt(elemRawPtr(l, i))) == loadLong(charPtr(u, i)))
+          i += 4
+      while (i < len && latin1At(l, i) == loadChar(charPtr(u, i))) i += 1
       i
     }
 
@@ -2148,9 +2150,10 @@ object _String {
   private def indexOfByte(src: RawPtr, b: Int, n: Int): Int = {
     import Intrinsics._
     var i = 0
-    // Long loads must be 8-byte aligned on 32-bit ARM
-    val unaligned = ((8 - castRawPtrToLong(src)) & 7L).toInt.min(n)
-    while (i < unaligned) {
+    // Near hits (e.g. in split) are cheapest to find one by one; then align,
+    // as Long loads must be 8-byte aligned on 32-bit ARM
+    val scalar = (8 + ((8 - castRawPtrToLong(src)) & 7L).toInt).min(n)
+    while (i < scalar) {
       if (latin1At(src, i) == b) return i
       i += 1
     }
