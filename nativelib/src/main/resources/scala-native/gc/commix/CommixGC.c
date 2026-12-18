@@ -29,8 +29,13 @@ void scalanative_afterexit() {
 #ifdef ENABLE_GC_STATS
     Stats_OnExit(heap.stats);
 
-    int gcThreadCount = heap.gcThreads.count;
-    GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
+    int gcThreadCount =
+        atomic_load_explicit(&heap.gcThreads.count, memory_order_acquire);
+    GCThread *gcThreads = (GCThread *)atomic_load_explicit(
+        &heap.gcThreads.all, memory_order_acquire);
+    if (gcThreads == NULL) {
+        return;
+    }
     for (int i = 0; i < gcThreadCount; i++) {
         Stats_OnExit(gcThreads[i].stats);
     }

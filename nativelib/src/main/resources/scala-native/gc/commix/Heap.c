@@ -46,8 +46,18 @@ INLINE Stats *Heap_createStatsForThread(int id) {
     if (statsFile != NULL) {
         int len = strlen(statsFile) + 5;
         char *threadSpecificFile = (char *)malloc(len);
+        if (threadSpecificFile == NULL) {
+            GC_LOG_ERROR("Allocating stats file name failed in "
+                         "Heap_createStatsForThread");
+            exit(1);
+        }
         snprintf(threadSpecificFile, len, "%s.t%d", statsFile, id);
         Stats *stats = malloc(sizeof(Stats));
+        if (stats == NULL) {
+            GC_LOG_ERROR("Allocating Stats failed in "
+                         "Heap_createStatsForThread");
+            exit(1);
+        }
         if (!Stats_Init(stats, threadSpecificFile, (uint8_t)id)) {
             free(stats);
             return NULL;
@@ -192,8 +202,8 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
 
     // Defer semaphore creation and GC thread spawning until the first
     // collection so short-lived processes avoid sem_open/pthread_create cost.
-    heap->gcThreads.count = 0;
-    heap->gcThreads.all = NULL;
+    atomic_init(&heap->gcThreads.count, 0);
+    atomic_init(&heap->gcThreads.all, NULL);
     Phase_Set(heap, gc_idle);
 
     heap->mark.lastEnd_ns = Time_current_nanos();
@@ -276,7 +286,8 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
 #endif
     MemoryPools_beforeCollection();
     References_StartCollection(clearSoftReferences);
-    if (UNLIKELY(heap->gcThreads.all == NULL)) {
+    if (UNLIKELY(atomic_load_explicit(&heap->gcThreads.all,
+                                      memory_order_acquire) == NULL)) {
         Phase_InitSemaphores(heap);
         int gcThreadCount = Settings_GCThreadCount();
         GCThread *gcThreads =
@@ -291,8 +302,10 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
                 exit(1);
             }
         }
-        heap->gcThreads.all = (void *)gcThreads;
-        heap->gcThreads.count = gcThreadCount;
+        atomic_store_explicit(&heap->gcThreads.all, (void *)gcThreads,
+                              memory_order_release);
+        atomic_store_explicit(&heap->gcThreads.count, gcThreadCount,
+                              memory_order_release);
     }
     GCHooks_markStarted();
     Phase_StartMark(heap);
