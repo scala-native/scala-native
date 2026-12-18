@@ -2,11 +2,13 @@
 
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdatomic.h>
 #include "immix_commix/WeakSlots.h"
 #include "immix_commix/CollectorState.h"
 #include "immix_commix/metadata/ObjectMeta.h"
 #include "shared/ScalaNativeGC.h"
+#include "shared/Log.h"
 #include "shared/ThreadUtil.h"
 
 typedef struct {
@@ -36,8 +38,12 @@ static void unlockRegions(void) {
 void WeakSlots_Init(void) {
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) && !defined(_WIN32)
     // Held across fork, so the child gets the lock free and the list whole
-    if (pthread_atfork(lockRegions, unlockRegions, unlockRegions) != 0)
-        abort();
+    int error = pthread_atfork(lockRegions, unlockRegions, unlockRegions);
+    if (error != 0) {
+        GC_LOG_ERROR("Failed to register weak slots fork handler: %s",
+                     strerror(error));
+        exit(1);
+    }
 #endif
 }
 
