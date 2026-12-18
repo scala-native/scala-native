@@ -60,15 +60,83 @@ object CharGroup {
     "XDigit" -> new CharGroup(+1, code16)
   )
 
-  // A class defined by a java.lang.Character predicate, like
-  // \p{javaLowerCase}. It follows the Unicode version of Character instead of
-  // the one of UnicodeTables, so its ranges are computed, on first use, by
-  // testing every code point.
-  private final class JavaGroup(
-      predicate: IntPredicate,
-      val isCase: Boolean = false
-  ) {
-    lazy val cls: Array[Int] = {
+  // Returns the ranges, as [lo, hi] pairs, of the code points matched by
+  // \p{name} where |name| is a POSIX or a java.lang.Character class, None if
+  // it is neither. Whether it is \p or \P is left to the caller, the
+  // POSIX_GROUPS are all positive. The array may be shared, do not mutate it.
+  private[regex] def namedClass(
+      name: String,
+      foldCase: Boolean
+  ): Option[Array[Int]] =
+    POSIX_GROUPS
+      .get(name)
+      .map { group =>
+        if (foldCase)
+          new CharClass().appendFoldedClass(group.cls).cleanClass().toArray()
+        else group.cls
+      }
+      .orElse(Option(JavaClasses.get(name, foldCase)))
+
+  // The classes defined by a java.lang.Character predicate, like
+  // \p{javaLowerCase}. They follow the Unicode version of Character instead of
+  // the one of UnicodeTables, so each one is computed, the first time a
+  // pattern uses it, by testing every code point.
+  private object JavaClasses {
+    def get(name: String, foldCase: Boolean): Array[Int] = name match {
+      case "javaAlphabetic"             => alphabetic
+      case "javaDefined"                => defined
+      case "javaDigit"                  => digit
+      case "javaIdentifierIgnorable"    => identifierIgnorable
+      case "javaIdeographic"            => ideographic
+      case "javaISOControl"             => isoControl
+      case "javaJavaIdentifierPart"     => javaIdentifierPart
+      case "javaJavaIdentifierStart"    => javaIdentifierStart
+      case "javaLetter"                 => letter
+      case "javaLetterOrDigit"          => letterOrDigit
+      case "javaLowerCase"              => if (foldCase) anyCase else lowerCase
+      case "javaMirrored"               => mirrored
+      case "javaSpaceChar"              => spaceChar
+      case "javaTitleCase"              => if (foldCase) anyCase else titleCase
+      case "javaUnicodeIdentifierPart"  => unicodeIdentifierPart
+      case "javaUnicodeIdentifierStart" => unicodeIdentifierStart
+      case "javaUpperCase"              => if (foldCase) anyCase else upperCase
+      case "javaWhitespace"             => whitespace
+      case _                            => null
+    }
+
+    private lazy val alphabetic = scan(c => Character.isAlphabetic(c))
+    private lazy val defined = scan(c => Character.isDefined(c))
+    private lazy val digit = scan(c => Character.isDigit(c))
+    private lazy val identifierIgnorable =
+      scan(c => Character.isIdentifierIgnorable(c))
+    private lazy val ideographic = scan(c => Character.isIdeographic(c))
+    private lazy val isoControl = scan(c => Character.isISOControl(c))
+    private lazy val javaIdentifierPart =
+      scan(c => Character.isJavaIdentifierPart(c))
+    private lazy val javaIdentifierStart =
+      scan(c => Character.isJavaIdentifierStart(c))
+    private lazy val letter = scan(c => Character.isLetter(c))
+    private lazy val letterOrDigit = scan(c => Character.isLetterOrDigit(c))
+    private lazy val lowerCase = scan(c => Character.isLowerCase(c))
+    private lazy val mirrored = scan(c => Character.isMirrored(c))
+    private lazy val spaceChar = scan(c => Character.isSpaceChar(c))
+    private lazy val titleCase = scan(c => Character.isTitleCase(c))
+    private lazy val unicodeIdentifierPart =
+      scan(c => Character.isUnicodeIdentifierPart(c))
+    private lazy val unicodeIdentifierStart =
+      scan(c => Character.isUnicodeIdentifierStart(c))
+    private lazy val upperCase = scan(c => Character.isUpperCase(c))
+    private lazy val whitespace = scan(c => Character.isWhitespace(c))
+
+    // What the JDK matches for the case classes when ignoring case: any of them.
+    private lazy val anyCase = new CharClass()
+      .appendClass(lowerCase)
+      .appendClass(upperCase)
+      .appendClass(titleCase)
+      .cleanClass()
+      .toArray()
+
+    private def scan(predicate: IntPredicate): Array[Int] = {
       val cc = new CharClass()
       var c = 0
       while (c <= Unicode.MAX_RUNE) {
@@ -79,63 +147,4 @@ object CharGroup {
       cc.toArray()
     }
   }
-
-  private val JAVA_GROUPS = Map(
-    "javaAlphabetic" -> new JavaGroup(c => Character.isAlphabetic(c)),
-    "javaDefined" -> new JavaGroup(c => Character.isDefined(c)),
-    "javaDigit" -> new JavaGroup(c => Character.isDigit(c)),
-    "javaIdentifierIgnorable" ->
-      new JavaGroup(c => Character.isIdentifierIgnorable(c)),
-    "javaIdeographic" -> new JavaGroup(c => Character.isIdeographic(c)),
-    "javaISOControl" -> new JavaGroup(c => Character.isISOControl(c)),
-    "javaJavaIdentifierPart" ->
-      new JavaGroup(c => Character.isJavaIdentifierPart(c)),
-    "javaJavaIdentifierStart" ->
-      new JavaGroup(c => Character.isJavaIdentifierStart(c)),
-    "javaLetter" -> new JavaGroup(c => Character.isLetter(c)),
-    "javaLetterOrDigit" -> new JavaGroup(c => Character.isLetterOrDigit(c)),
-    "javaLowerCase" ->
-      new JavaGroup(c => Character.isLowerCase(c), isCase = true),
-    "javaMirrored" -> new JavaGroup(c => Character.isMirrored(c)),
-    "javaSpaceChar" -> new JavaGroup(c => Character.isSpaceChar(c)),
-    "javaTitleCase" ->
-      new JavaGroup(c => Character.isTitleCase(c), isCase = true),
-    "javaUnicodeIdentifierPart" ->
-      new JavaGroup(c => Character.isUnicodeIdentifierPart(c)),
-    "javaUnicodeIdentifierStart" ->
-      new JavaGroup(c => Character.isUnicodeIdentifierStart(c)),
-    "javaUpperCase" ->
-      new JavaGroup(c => Character.isUpperCase(c), isCase = true),
-    "javaWhitespace" -> new JavaGroup(c => Character.isWhitespace(c))
-  )
-
-  // What the JDK matches for the case groups when ignoring case: any of them.
-  private lazy val javaAnyCase: Array[Int] = {
-    val cc = new CharClass()
-    JAVA_GROUPS.valuesIterator.filter(_.isCase).foreach { group =>
-      cc.appendClass(group.cls)
-    }
-    cc.cleanClass().toArray()
-  }
-
-  // Returns the ranges, as [lo, hi] pairs, of the code points matched by
-  // \p{name} where |name| is a POSIX or a java.lang.Character class, None if
-  // it is neither. Whether it is \p or \P is left to the caller, the
-  // POSIX_GROUPS are all positive. The array may be shared, do not mutate it.
-  private[regex] def namedClass(
-      name: String,
-      foldCase: Boolean
-  ): Option[Array[Int]] =
-    POSIX_GROUPS.get(name) match {
-      case Some(group) =>
-        Some(
-          if (foldCase)
-            new CharClass().appendFoldedClass(group.cls).cleanClass().toArray()
-          else group.cls
-        )
-      case None =>
-        JAVA_GROUPS.get(name).map { group =>
-          if (foldCase && group.isCase) javaAnyCase else group.cls
-        }
-    }
 }
