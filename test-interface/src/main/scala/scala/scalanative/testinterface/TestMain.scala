@@ -5,6 +5,7 @@ import java.io.IOException
 import java.net.{InetAddress, Socket}
 
 import scala.concurrent.ExecutionContext
+import scala.util.control.NonFatal
 
 import scalanative.meta.LinktimeInfo
 import scalanative.posix.netinet.in
@@ -43,7 +44,8 @@ object TestMain {
             port
           )
         catch {
-          case e6: IOException =>
+          // IllegalArgumentException on IPv4-only stacks
+          case NonFatal(e6) =>
             e.addSuppressed(e6)
             throw e
         }
