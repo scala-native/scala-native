@@ -1,0 +1,372 @@
+package java.nio.channels
+
+import java.io.IOException
+import java.net.{InetSocketAddress, Socket, SocketAddress, SocketOption}
+import java.nio.ByteBuffer
+import java.nio.channels.spi.SelectorProvider
+import java.util.Objects
+import java.util.concurrent.locks.ReentrantLock
+
+import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
+import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
+import scala.scalanative.runtime.io.IOWait
+
+/* A TCP socket channel over the net core (scala.scalanative.nio.net).
+ *
+ * Blocking operations run in blockingOp, so an interrupt or close() ends
+ * them; NetFd releases a waiting thread. At most one read and one write run
+ * at a time (readLock, writeLock); connect and finishConnect take both.
+ */
+private[channels] final class SocketChannelImpl private (
+    provider: SelectorProvider,
+    protected val nfd: NetFd,
+    protected val ipv6: Boolean,
+    acceptedFrom: InetSocketAddress
+) extends SocketChannel(provider)
+    with NetChannelSupport {
+  import SocketChannelImpl._
+
+  private val readLock = new ReentrantLock()
+  private val writeLock = new ReentrantLock()
+  private val stateLock = new ReentrantLock()
+
+  @volatile private var state =
+    if (acceptedFrom != null) Connected else Unconnected
+  @volatile private var localAddr: InetSocketAddress =
+    if (acceptedFrom != null) Net.localAddress(nfd) else null
+  @volatile private var remoteAddr: InetSocketAddress = acceptedFrom
+  @volatile private var inputShut = false
+  @volatile private var outputShut = false
+
+  protected def options: java.util.Set[SocketOption[_]] =
+    NetOptions.streamOptions
+
+  // NetworkChannel
+
+  def bind(local: SocketAddress): SocketChannel = {
+    locked(readLock) {
+      locked(writeLock) {
+        locked(stateLock) {
+          ensureOpen()
+          if (state == Pending) throw new ConnectionPendingException()
+          if (localAddr != null) throw new AlreadyBoundException()
+          if (state == Connected) throw new AlreadyConnectedException()
+          val isa =
+            if (local == null) Net.anyAddress(ipv6, 0)
+            else Net.checkAddress(local, ipv6)
+          Net.bind(nfd, ipv6, isa)
+          localAddr = Net.localAddress(nfd)
+        }
+      }
+    }
+    this
+  }
+
+  def getLocalAddress(): SocketAddress = {
+    ensureOpen()
+    localAddr
+  }
+
+  def setOption[T](name: SocketOption[T], value: T): SocketChannel = {
+    setOptionImpl(name, value)
+    this
+  }
+
+  // Connection
+
+  def isConnected(): Boolean = state == Connected
+
+  def isConnectionPending(): Boolean = state == Pending
+
+  def getRemoteAddress(): SocketAddress = {
+    ensureOpen()
+    remoteAddr
+  }
+
+  def connect(remote: SocketAddress): Boolean = {
+    val target = Net.connectTarget(Net.checkAddress(remote, ipv6))
+    ensureOpen()
+    closeOnFailure {
+      blockingOp(readLock) {
+        locked(writeLock) {
+          locked(stateLock) {
+            ensureOpen()
+            if (state == Connected) throw new AlreadyConnectedException()
+            if (state == Pending) throw new ConnectionPendingException()
+          }
+          val blocking = isBlocking()
+          var connected = Net.startConnect(nfd, ipv6, target)
+          locked(stateLock) {
+            remoteAddr = target
+            state = Pending
+          }
+          if (!connected && blocking)
+            connected = Net.finishConnect(nfd, blocking = true)
+          if (connected) onConnected()
+          connected
+        }
+      }
+    }
+  }
+
+  def finishConnect(): Boolean = {
+    ensureOpen()
+    if (state == Connected) true
+    else
+      closeOnFailure {
+        blockingOp(readLock) {
+          locked(writeLock) {
+            ensureOpen()
+            if (state == Connected) true
+            else {
+              if (state != Pending) throw new NoConnectionPendingException()
+              val connected = Net.finishConnect(nfd, isBlocking())
+              if (connected) onConnected()
+              connected
+            }
+          }
+        }
+      }
+  }
+
+  private def onConnected(): Unit = locked(stateLock) {
+    localAddr = Net.localAddress(nfd)
+    state = Connected
+    useBlockingModeIfPlatform()
+  }
+
+  /* A blocking channel connected or accepted by a platform thread is likely
+   * used by one: its fd goes to blocking mode (see NetFd). The first virtual
+   * thread to wait on it switches it back for good.
+   */
+  private[channels] def useBlockingModeIfPlatform(): Unit =
+    if (isBlocking() && IOWait.currentPoller() == null)
+      nfd.enterBlockingMode()
+
+  /* A connect that fails with an IOException closes the channel. An async
+   * close or interrupt has closed it already.
+   */
+  private def closeOnFailure[T](body: => T): T =
+    try body
+    catch {
+      case e: IOException if !e.isInstanceOf[ClosedChannelException] =>
+        try close()
+        catch { case c: IOException => e.addSuppressed(c) }
+        throw e
+    }
+
+  private def ensureConnected(): Unit =
+    if (state != Connected) throw new NotYetConnectedException()
+
+  // Shutdown
+
+  def shutdownInput(): SocketChannel = {
+    locked(stateLock) {
+      ensureOpen()
+      ensureConnected()
+      if (!inputShut) {
+        Net.shutdown(nfd, Net.SHUT_RD)
+        inputShut = true
+      }
+    }
+    this
+  }
+
+  def shutdownOutput(): SocketChannel = {
+    locked(stateLock) {
+      ensureOpen()
+      ensureConnected()
+      if (!outputShut) {
+        Net.shutdown(nfd, Net.SHUT_WR)
+        outputShut = true
+      }
+    }
+    this
+  }
+
+  def socket(): Socket =
+    throw new UnsupportedOperationException(
+      "SocketChannel.socket() is not yet supported by Scala Native"
+    )
+
+  // Reading
+
+  def read(dst: ByteBuffer): Int = {
+    if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
+    ensureOpen()
+    ensureConnected()
+    blockingOp(readLock) {
+      if (inputShut) -1
+      else {
+        val pos = dst.position()
+        val rem = dst.remaining()
+        if (rem == 0) 0
+        else {
+          val n = Net.read(nfd, dst.address + pos, rem, isBlocking())
+          if (n > 0) dst.position(pos + n)
+          n
+        }
+      }
+    }
+  }
+
+  def read(dsts: Array[ByteBuffer], offset: Int, length: Int): Long = {
+    checkBounds(dsts, offset, length)
+    var i = offset
+    while (i < offset + length) {
+      if (dsts(i).isReadOnly())
+        throw new IllegalArgumentException("Read-only buffer")
+      i += 1
+    }
+    ensureOpen()
+    ensureConnected()
+    blockingOp(readLock) {
+      if (inputShut) -1L
+      else {
+        val v = vectorOf(dsts, offset, length)
+        if (v.count == 0) 0L
+        else {
+          val n = Net.readv(nfd, v.addrs, v.lens, v.count, isBlocking())
+          if (n > 0) v.advance(n)
+          n
+        }
+      }
+    }
+  }
+
+  // Writing
+
+  def write(src: ByteBuffer): Int = {
+    ensureOpen()
+    ensureConnected()
+    blockingOp(writeLock) {
+      if (outputShut) throw new ClosedChannelException()
+      val pos = src.position()
+      val rem = src.remaining()
+      if (rem == 0) 0
+      else {
+        val n = Net.write(nfd, src.address + pos, rem, isBlocking())
+        if (n > 0) src.position(pos + n)
+        n
+      }
+    }
+  }
+
+  def write(srcs: Array[ByteBuffer], offset: Int, length: Int): Long = {
+    checkBounds(srcs, offset, length)
+    ensureOpen()
+    ensureConnected()
+    blockingOp(writeLock) {
+      if (outputShut) throw new ClosedChannelException()
+      val v = vectorOf(srcs, offset, length)
+      if (v.count == 0) 0L
+      else {
+        val n = Net.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
+        if (n > 0) v.advance(n)
+        n
+      }
+    }
+  }
+
+  // Lifecycle
+
+  protected def implCloseSelectableChannel(): Unit = nfd.close()
+
+  // Both modes work on a non-blocking fd; only blocking mode must end.
+  protected def implConfigureBlocking(block: Boolean): Unit =
+    if (!block) nfd.leaveBlockingModeIfOpen()
+
+  override def toString(): String = {
+    val sb = new java.lang.StringBuilder(classOf[SocketChannel].getName())
+    sb.append('[')
+    if (!isOpen()) sb.append("closed")
+    else {
+      state match {
+        case Connected =>
+          sb.append("connected")
+          if (inputShut) sb.append(" ishut")
+          if (outputShut) sb.append(" oshut")
+        case Pending => sb.append("connection-pending")
+        case _       => sb.append("unconnected")
+      }
+      if (localAddr != null) sb.append(" local=").append(localAddr)
+      if (remoteAddr != null) sb.append(" remote=").append(remoteAddr)
+    }
+    sb.append(']').toString()
+  }
+}
+
+private[channels] object SocketChannelImpl {
+  final val Unconnected = 0
+  final val Pending = 1
+  final val Connected = 2
+
+  // Buffers per scatter/gather call, like the usual IOV_MAX.
+  final val MaxBuffers = 1024
+
+  def open(provider: SelectorProvider, ipv6: Boolean): SocketChannelImpl =
+    new SocketChannelImpl(
+      provider,
+      new NetFd(Net.openStreamSocket(ipv6)),
+      ipv6,
+      null
+    )
+
+  def accepted(
+      provider: SelectorProvider,
+      fd: Int,
+      ipv6: Boolean,
+      remote: InetSocketAddress
+  ): SocketChannelImpl = {
+    val ch = new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
+    ch.useBlockingModeIfPlatform()
+    ch
+  }
+
+  def checkBounds(bufs: Array[ByteBuffer], offset: Int, length: Int): Unit =
+    Objects.checkFromIndexSize(offset, length, bufs.length)
+
+  /* The non-empty buffers of a scatter/gather call, as native addresses. A
+   * buffer's memory does not move: heap arrays are not moved by the GC.
+   */
+  final class Vector(
+      val bufs: Array[ByteBuffer],
+      val addrs: Array[Long],
+      val lens: Array[Int],
+      val count: Int
+  ) {
+    def advance(n: Long): Unit = {
+      var left = n
+      var i = 0
+      while (left > 0 && i < count) {
+        val b = bufs(i)
+        val step = Math.min(left, lens(i).toLong).toInt
+        b.position(b.position() + step)
+        left -= step
+        i += 1
+      }
+    }
+  }
+
+  def vectorOf(all: Array[ByteBuffer], offset: Int, length: Int): Vector = {
+    val bufs = new Array[ByteBuffer](Math.min(length, MaxBuffers))
+    val addrs = new Array[Long](bufs.length)
+    val lens = new Array[Int](bufs.length)
+    var count = 0
+    var i = offset
+    while (i < offset + length && count < MaxBuffers) {
+      val b = all(i)
+      val rem = b.remaining()
+      if (rem > 0) {
+        bufs(count) = b
+        addrs(count) = scala.scalanative.runtime.Intrinsics.castRawPtrToLong(
+          scala.scalanative.runtime.toRawPtr(b.address + b.position())
+        )
+        lens(count) = rem
+        count += 1
+      }
+      i += 1
+    }
+    new Vector(bufs, addrs, lens, count)
+  }
+}
