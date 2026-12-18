@@ -49,7 +49,6 @@ INLINE Stats *Heap_createStatsForThread(int id) {
         if (threadSpecificFile == NULL) {
             GC_LOG_ERROR("Allocating stats file name failed in "
                          "Heap_createStatsForThread");
-            fflush(stdout);
             _Exit(1);
         }
         snprintf(threadSpecificFile, len, "%s.t%d", statsFile, id);
@@ -57,7 +56,6 @@ INLINE Stats *Heap_createStatsForThread(int id) {
         if (stats == NULL) {
             GC_LOG_ERROR("Allocating Stats failed in "
                          "Heap_createStatsForThread");
-            fflush(stdout);
             _Exit(1);
         }
         if (!Stats_Init(stats, threadSpecificFile, (uint8_t)id)) {
@@ -296,13 +294,11 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
             (GCThread *)malloc(sizeof(GCThread) * gcThreadCount);
         if (gcThreads == NULL) {
             GC_LOG_ERROR("Allocating GCThread array failed in Heap_Collect");
-            fflush(stdout);
             _Exit(1);
         }
         for (int i = 0; i < gcThreadCount; i++) {
             Stats *threadStats = Stats_OrNull(Heap_createStatsForThread(i));
             if (!GCThread_Init(&gcThreads[i], i, heap, threadStats)) {
-                fflush(stdout);
                 _Exit(1);
             }
         }
