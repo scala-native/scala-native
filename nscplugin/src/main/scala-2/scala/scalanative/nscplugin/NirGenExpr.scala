@@ -1452,6 +1452,19 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           genArrayValue(TypeTree(elem.tpe.widen), elem :: Nil)
 
         // format: on
+        case Apply(
+              appMeth,
+              WrapArray(StripCast(ArrayValue(elemtpt, elems))) :: Nil
+            )
+            if SeqLiteral.isSeqApply(appMeth) &&
+              elems.lengthCompare(8) < 0 &&
+              elemtpt.tpe.typeSymbol != UnitClass =>
+          genSeqLiteral(elems, elemtpt.tpe)
+
+        case Apply(appMeth, (nil: RefTree) :: Nil)
+            if nil.symbol == NilModule && SeqLiteral.isSeqApply(appMeth) =>
+          genModule(NilModule)
+
         case _ =>
           val sym = fun.symbol
           if (sym.isLabel) {
@@ -1481,6 +1494,29 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val args = genSimpleArgs(argsp)
       buf.jump(label, args)(tree.pos)
       nir.Val.Unit
+    }
+
+    /** `new ::(a, new ::(b, Nil))`, see [[SeqLiteral]]. */
+    def genSeqLiteral(elems: List[Tree], elemTpe: Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val = {
+      val boxed = isPrimitiveValueType(elemTpe)
+      // Head before tail: keeps the elements' evaluation order
+      def loop(elems: List[Tree]): nir.Val = elems match {
+        case Nil          => genModule(NilModule)
+        case elem :: rest =>
+          val alloc = buf.classalloc(genTypeName(ConsClass), unwind)
+          val head = if (boxed) genApplyBox(elemTpe, elem) else genExpr(elem)
+          val tail = loop(rest)
+          genApplyMethod(
+            ConsClass.primaryConstructor,
+            statically = true,
+            alloc,
+            ValTree(elem)(head) :: ValTree(elem)(tail) :: Nil
+          )
+          alloc
+      }
+      loop(elems)
     }
 
     def genApplyBox(tpe: Type, argp: Tree)(implicit
@@ -3377,6 +3413,25 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         case _ =>
           buf.jump(label, Seq(value))
       }
+  }
+
+  /** Short `List(..)`/`Seq(..)` literals are built from `::` cells, as in 2.13
+   *  CleanUp; `Seq()` is `Nil`. Both factories build a `List`.
+   */
+  object SeqLiteral {
+    private val factories: Set[Symbol] = Set(
+      ListModule,
+      rootMirror.getModuleIfDefined("scala.collection.Seq"),
+      rootMirror.getModuleIfDefined("scala.collection.immutable.Seq"),
+      getMemberIfDefined(ScalaPackageClass, nme.List),
+      getMemberIfDefined(ScalaPackageClass, nme.Seq)
+    ).filter(_ != NoSymbol)
+
+    def isSeqApply(fun: Tree): Boolean = fun match {
+      case Select(qual, nme.apply) =>
+        factories(qual.symbol) && treeInfo.isQualifierSafeToElide(qual)
+      case _ => false
+    }
   }
 
   object WrapArray {
