@@ -202,8 +202,10 @@ private[lang] object InternedStrings {
         val old = chunks
         chunks = newChunks(fit)
         capacity = fit
-        for (chunk <- old; first <- chunk) {
-          var e = first
+        // Allocates nothing: an OutOfMemoryError here would lose entries
+        slot = 0
+        while (slot < old.length * ChunkSize) {
+          var e = old(slot >>> ChunkBits)(slot & (ChunkSize - 1))
           while (e != null) {
             val next = e.next
             val home = spread(e.hash) & (capacity - 1)
@@ -211,6 +213,7 @@ private[lang] object InternedStrings {
             setBucket(home, e)
             e = next
           }
+          slot += 1
         }
       }
       sweepCursor = -1
