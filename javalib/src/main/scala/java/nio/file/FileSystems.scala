@@ -14,17 +14,7 @@ object FileSystems {
       if (isWindows) new WindowsFileSystemProvider()
       else new UnixFileSystemProvider()
 
-    provider.getFileSystem(
-      new URI(
-        scheme = "file",
-        userInfo = null,
-        host = null,
-        port = -1,
-        path = "/",
-        query = null,
-        fragment = null
-      )
-    )
+    provider.defaultFileSystem
   }
   def getDefault(): FileSystem = fs
 
