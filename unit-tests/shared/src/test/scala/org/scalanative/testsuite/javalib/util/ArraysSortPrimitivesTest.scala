@@ -27,32 +27,45 @@ class ArraysSortPrimitivesTest {
     "smallestLast"
   )
 
+  /** Keys for `pattern`; the ordered patterns start random and are put in order
+   *  by `arrange` after conversion to the element type.
+   */
   private def keys(pattern: String, n: Int, rnd: Random): Array[Long] = {
-    def sortedRandom(): Array[Long] = {
-      val a = Array.fill(n)(rnd.nextLong())
-      Arrays.sort(a)
-      a
-    }
     pattern match {
-      case "random"       => Array.fill(n)(rnd.nextLong())
-      case "sorted"       => sortedRandom()
-      case "reversed"     => sortedRandom().reverse
-      case "nearlySorted" =>
-        val a = sortedRandom()
-        if (n > 1) for (_ <- 0 until math.max(1, n / 50)) {
-          val i = rnd.nextInt(n)
-          val j = rnd.nextInt(n)
-          val t = a(i)
-          a(i) = a(j)
-          a(j) = t
-        }
-        a
+      case "random" | "sorted" | "reversed" | "nearlySorted" =>
+        Array.fill(n)(rnd.nextLong())
       case "organPipe" => Array.tabulate(n)(i => math.min(i, n - 1 - i).toLong)
       case "sawtooth"  => Array.tabulate(n)(i => (i % 37).toLong)
       case "fewUnique" => Array.fill(n)(rnd.nextInt(5).toLong - 2)
       case "allEqual"  => Array.fill(n)(7L)
       case "smallestLast" =>
         Array.tabulate(n)(i => if (i == n - 1) -1L else i.toLong)
+    }
+  }
+
+  /** Orders the converted values for the ordered patterns, with the boxed sort
+   *  so the fixtures do not depend on the sort under test.
+   */
+  private def arrange[T](pattern: String, a: Array[T], rnd: Random): Unit = {
+    if (pattern == "sorted" || pattern == "reversed" ||
+        pattern == "nearlySorted") {
+      val n = a.length
+      val boxed: Array[AnyRef] = a.map(_.asInstanceOf[AnyRef])
+      Arrays.sort(boxed)
+      var i = 0
+      while (i < n) {
+        val j = if (pattern == "reversed") n - 1 - i else i
+        a(i) = boxed(j).asInstanceOf[T]
+        i += 1
+      }
+      if (pattern == "nearlySorted" && n > 1)
+        for (_ <- 0 until math.max(1, n / 50)) {
+          val i = rnd.nextInt(n)
+          val j = rnd.nextInt(n)
+          val t = a(i)
+          a(i) = a(j)
+          a(j) = t
+        }
     }
   }
 
@@ -97,6 +110,7 @@ class ArraysSortPrimitivesTest {
         a(i) = convert(k(i))
         i += 1
       }
+      arrange(pattern, a, rnd)
       check(s"$name $pattern n=$n", a, sort, bits, 0, n)
       if (n > 4) {
         val from = 1 + rnd.nextInt(2)

@@ -307,10 +307,31 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def sortImpl(a: Array[scala.Byte], start: Int, end: Int): Unit =
     pdqSort(a, start, end)
 
-  /* Pattern-defeating quicksort, ported from pdqsort by Orson Peters
-   * (https://github.com/orlp/pdqsort, zlib licence, see LICENSE.md).
-   * Altered: translated to Scala, one copy per element type, always the
-   * branchless block partition, offset buffers on the stack.
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
    */
   @inline
   final private[util] def pdqSort(a: Array[scala.Byte], start: Int, end: Int): Unit =
@@ -350,6 +371,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -372,6 +394,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -396,6 +419,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Boolean = {
+    if (end - begin < 2) return true
     var limit = 0
     var cur = begin + 1
     while (cur < end) {
@@ -438,17 +462,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       len: Int
   ): Unit = {
     val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
     var root = start
-    var child = 2 * root + 1
-    while (child < len) {
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
       if (child + 1 < len && a(begin + child) < a(begin + child + 1))
         child += 1
       if (v < a(begin + child)) {
         a(begin + root) = a(begin + child)
         root = child
-        child = 2 * root + 1
       } else {
-        child = len
+        sifting = false
       }
     }
     a(begin + root) = v
@@ -846,10 +872,31 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def sortImpl(a: Array[scala.Char], start: Int, end: Int): Unit =
     pdqSort(a, start, end)
 
-  /* Pattern-defeating quicksort, ported from pdqsort by Orson Peters
-   * (https://github.com/orlp/pdqsort, zlib licence, see LICENSE.md).
-   * Altered: translated to Scala, one copy per element type, always the
-   * branchless block partition, offset buffers on the stack.
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
    */
   @inline
   final private[util] def pdqSort(a: Array[scala.Char], start: Int, end: Int): Unit =
@@ -889,6 +936,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -911,6 +959,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -935,6 +984,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Boolean = {
+    if (end - begin < 2) return true
     var limit = 0
     var cur = begin + 1
     while (cur < end) {
@@ -977,17 +1027,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       len: Int
   ): Unit = {
     val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
     var root = start
-    var child = 2 * root + 1
-    while (child < len) {
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
       if (child + 1 < len && a(begin + child) < a(begin + child + 1))
         child += 1
       if (v < a(begin + child)) {
         a(begin + root) = a(begin + child)
         root = child
-        child = 2 * root + 1
       } else {
-        child = len
+        sifting = false
       }
     }
     a(begin + root) = v
@@ -1401,10 +1453,31 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
-  /* Pattern-defeating quicksort, ported from pdqsort by Orson Peters
-   * (https://github.com/orlp/pdqsort, zlib licence, see LICENSE.md).
-   * Altered: translated to Scala, one copy per element type, always the
-   * branchless block partition, offset buffers on the stack.
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
    */
   @inline
   final private[util] def pdqSort(a: Array[scala.Double], start: Int, end: Int): Unit =
@@ -1444,6 +1517,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -1466,6 +1540,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -1490,6 +1565,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Boolean = {
+    if (end - begin < 2) return true
     var limit = 0
     var cur = begin + 1
     while (cur < end) {
@@ -1532,17 +1608,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       len: Int
   ): Unit = {
     val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
     var root = start
-    var child = 2 * root + 1
-    while (child < len) {
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
       if (child + 1 < len && a(begin + child) < a(begin + child + 1))
         child += 1
       if (v < a(begin + child)) {
         a(begin + root) = a(begin + child)
         root = child
-        child = 2 * root + 1
       } else {
-        child = len
+        sifting = false
       }
     }
     a(begin + root) = v
@@ -1956,10 +2034,31 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
-  /* Pattern-defeating quicksort, ported from pdqsort by Orson Peters
-   * (https://github.com/orlp/pdqsort, zlib licence, see LICENSE.md).
-   * Altered: translated to Scala, one copy per element type, always the
-   * branchless block partition, offset buffers on the stack.
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
    */
   @inline
   final private[util] def pdqSort(a: Array[scala.Float], start: Int, end: Int): Unit =
@@ -1999,6 +2098,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -2021,6 +2121,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -2045,6 +2146,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Boolean = {
+    if (end - begin < 2) return true
     var limit = 0
     var cur = begin + 1
     while (cur < end) {
@@ -2087,17 +2189,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       len: Int
   ): Unit = {
     val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
     var root = start
-    var child = 2 * root + 1
-    while (child < len) {
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
       if (child + 1 < len && a(begin + child) < a(begin + child + 1))
         child += 1
       if (v < a(begin + child)) {
         a(begin + root) = a(begin + child)
         root = child
-        child = 2 * root + 1
       } else {
-        child = len
+        sifting = false
       }
     }
     a(begin + root) = v
@@ -2495,10 +2599,31 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def sortImpl(a: Array[scala.Int], start: Int, end: Int): Unit =
     pdqSort(a, start, end)
 
-  /* Pattern-defeating quicksort, ported from pdqsort by Orson Peters
-   * (https://github.com/orlp/pdqsort, zlib licence, see LICENSE.md).
-   * Altered: translated to Scala, one copy per element type, always the
-   * branchless block partition, offset buffers on the stack.
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
    */
   @inline
   final private[util] def pdqSort(a: Array[scala.Int], start: Int, end: Int): Unit =
@@ -2538,6 +2663,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -2560,6 +2686,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -2584,6 +2711,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Boolean = {
+    if (end - begin < 2) return true
     var limit = 0
     var cur = begin + 1
     while (cur < end) {
@@ -2626,17 +2754,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       len: Int
   ): Unit = {
     val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
     var root = start
-    var child = 2 * root + 1
-    while (child < len) {
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
       if (child + 1 < len && a(begin + child) < a(begin + child + 1))
         child += 1
       if (v < a(begin + child)) {
         a(begin + root) = a(begin + child)
         root = child
-        child = 2 * root + 1
       } else {
-        child = len
+        sifting = false
       }
     }
     a(begin + root) = v
@@ -3034,10 +3164,31 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def sortImpl(a: Array[scala.Long], start: Int, end: Int): Unit =
     pdqSort(a, start, end)
 
-  /* Pattern-defeating quicksort, ported from pdqsort by Orson Peters
-   * (https://github.com/orlp/pdqsort, zlib licence, see LICENSE.md).
-   * Altered: translated to Scala, one copy per element type, always the
-   * branchless block partition, offset buffers on the stack.
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
    */
   @inline
   final private[util] def pdqSort(a: Array[scala.Long], start: Int, end: Int): Unit =
@@ -3077,6 +3228,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -3099,6 +3251,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -3123,6 +3276,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Boolean = {
+    if (end - begin < 2) return true
     var limit = 0
     var cur = begin + 1
     while (cur < end) {
@@ -3165,17 +3319,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       len: Int
   ): Unit = {
     val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
     var root = start
-    var child = 2 * root + 1
-    while (child < len) {
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
       if (child + 1 < len && a(begin + child) < a(begin + child + 1))
         child += 1
       if (v < a(begin + child)) {
         a(begin + root) = a(begin + child)
         root = child
-        child = 2 * root + 1
       } else {
-        child = len
+        sifting = false
       }
     }
     a(begin + root) = v
@@ -3573,10 +3729,31 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   final private[util] def sortImpl(a: Array[scala.Short], start: Int, end: Int): Unit =
     pdqSort(a, start, end)
 
-  /* Pattern-defeating quicksort, ported from pdqsort by Orson Peters
-   * (https://github.com/orlp/pdqsort, zlib licence, see LICENSE.md).
-   * Altered: translated to Scala, one copy per element type, always the
-   * branchless block partition, offset buffers on the stack.
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
    */
   @inline
   final private[util] def pdqSort(a: Array[scala.Short], start: Int, end: Int): Unit =
@@ -3616,6 +3793,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -3638,6 +3816,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Unit = {
+    if (end - begin < 2) return
     var cur = begin + 1
     while (cur < end) {
       val tmp = a(cur)
@@ -3662,6 +3841,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       begin: Int,
       end: Int
   ): Boolean = {
+    if (end - begin < 2) return true
     var limit = 0
     var cur = begin + 1
     while (cur < end) {
@@ -3704,17 +3884,19 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       len: Int
   ): Unit = {
     val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
     var root = start
-    var child = 2 * root + 1
-    while (child < len) {
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
       if (child + 1 < len && a(begin + child) < a(begin + child + 1))
         child += 1
       if (v < a(begin + child)) {
         a(begin + root) = a(begin + child)
         root = child
-        child = 2 * root + 1
       } else {
-        child = len
+        sifting = false
       }
     }
     a(begin + root) = v
