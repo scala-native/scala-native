@@ -294,13 +294,8 @@ final class _String()
   }
 
   def charAt(index: Int): Char = {
-    if (0 <= index && index < count) {
-      at(offset + index)
-    } else {
-      throw new StringIndexOutOfBoundsException(
-        s"String index out of range: $index"
-      )
-    }
+    if (0 <= index && index < count) at(offset + index)
+    else _String.indexOutOfRange(index)
   }
 
   private def toLowerCase(ch: Char): Char =
@@ -2200,6 +2195,11 @@ object _String {
   @alwaysinline private def widen4Aligned(l: RawPtr, u: RawPtr): scala.Boolean =
     ((Intrinsics.castRawPtrToLong(l) & 3L) |
       (Intrinsics.castRawPtrToLong(u) & 7L)) == 0L
+
+  @noinline private def indexOutOfRange(index: Int): Nothing =
+    throw new StringIndexOutOfBoundsException(
+      s"String index out of range: $index"
+    )
 
   // A string of the builder's chars, sharing its buffer if `share`
   private[lang] def fromBuilder(

@@ -147,18 +147,25 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     count += length
   }
 
-  protected final def append0(ch: Char): Unit = {
+  @inline protected final def append0(ch: Char): Unit = {
     val c = count
     value match {
       // Fast paths: room left and the char fits
       case b: Array[scala.Byte] if ch <= 0xff && c < b.length =>
         b(c) = ch.toByte
-      case a: Array[scala.Char] if c < a.length => a(c) = ch
-      case _                                    =>
-        reserve(1, ch > 0xff)
-        putChar(c, ch)
+        count = c + 1
+      case a: Array[scala.Char] if c < a.length =>
+        a(c) = ch
+        count = c + 1
+      case _ => appendGrowing(ch)
     }
-    count = c + 1
+  }
+
+  // Out of line, so that the fast path above inlines
+  @noinline private def appendGrowing(ch: Char): Unit = {
+    reserve(1, ch > 0xff)
+    putChar(count, ch)
+    count += 1
   }
 
   // Appends `n` ASCII chars of `chars` without checking that they fit Latin1
@@ -215,11 +222,14 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
         string.copyChars(0, adding, b, c)
       case a: Array[scala.Char] if adding <= a.length - c =>
         string.getChars(0, adding, a, c)
-      case _ =>
-        reserve(adding, widens(string, 0, adding))
-        string.copyChars(0, adding, value, c)
+      case _ => appendGrowing(string, adding)
     }
     count = c + adding
+  }
+
+  @noinline private def appendGrowing(string: String, adding: Int): Unit = {
+    reserve(adding, widens(string, 0, adding))
+    string.copyChars(0, adding, value, count)
   }
 
   // Appends the chars of another builder, read once as above

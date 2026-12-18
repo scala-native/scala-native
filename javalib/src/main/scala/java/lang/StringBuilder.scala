@@ -26,7 +26,7 @@ final class StringBuilder
     this
   }
 
-  def append(c: scala.Char): StringBuilder = {
+  @inline def append(c: scala.Char): StringBuilder = {
     append0(c)
     this
   }
