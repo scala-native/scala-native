@@ -307,8 +307,8 @@ final class _String()
     else initDecoded(data, encoding, raw != null)
   }
 
-  def charAt(index: Int): Char = {
-    if (0 <= index && index < count) at(offset + index)
+  @inline def charAt(index: Int): Char = {
+    if (Integer.compareUnsigned(index, count) < 0) at(offset + index)
     else _String.indexOutOfRange(index)
   }
 
