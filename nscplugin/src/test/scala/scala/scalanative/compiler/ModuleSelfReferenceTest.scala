@@ -4,6 +4,7 @@ package compiler
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.buildinfo.ScalaNativeBuildInfo.scalaVersion
 import scala.scalanative.linker.{compileAndLoad, findMethod, methodName}
 import scala.scalanative.nir._
 
@@ -37,8 +38,10 @@ class ModuleSelfReferenceTest {
     }
   }
 
-  /** The extern forwarder of a `CFuncPtr` lambda passes the module itself. */
-  @Test def externForwarderLoadsTheModule(): Unit = {
+  /** `CFuncPtr` forwarders are functions of their own; on Scala 2 they call the
+   *  lambda body without the module, so it does not use `this`.
+   */
+  @Test def externForwarderDoesNotUseOuterThis(): Unit = {
     compileAndLoad(
       "Test.scala" ->
         """|import scala.scalanative.unsafe._
@@ -52,8 +55,24 @@ class ModuleSelfReferenceTest {
         case d: Defn.Define if d.name.sig.show.contains("extern$forwarder") => d
       }
       assertTrue(forwarders.nonEmpty)
-      for (d <- forwarders)
-        assertEquals(d.show, Seq("Test$"), moduleLoads(d))
+      for (d <- forwarders) {
+        val defined = d.insts.flatMap {
+          case Inst.Label(_, params) => params.map(_.id)
+          case Inst.Let(id, _, _)    => Seq(id)
+          case _                     => Nil
+        }.toSet
+        val used = d.insts
+          .flatMap {
+            case Inst.Let(_, Op.Call(_, _, args), _) => args
+            case _                                   => Nil
+          }
+          .collect { case v: Val.Local => v.id }
+        assertTrue(d.show, used.forall(defined))
+      }
+      if (scalaVersion.startsWith("2.")) {
+        val body = findMethod(defns, "$anonfun$fn$1")
+        assertEquals(body.show, Seq("Test$"), moduleLoads(body))
+      }
     }
   }
 

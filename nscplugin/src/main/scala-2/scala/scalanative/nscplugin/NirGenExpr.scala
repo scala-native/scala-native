@@ -792,11 +792,16 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         )
       } else {
         val name = genModuleName(sym)
-        // The module's own methods use `this`, like the JVM backend
+        // The module's own methods use `this`, like the JVM backend. Not
+        // lambda bodies: CFuncPtr forwarders call them without the module.
         val curThis =
           if (curMethodThis.isInitialized) curMethodThis.get else None
+        def inLambdaBody =
+          curMethodSym.isInitialized && curMethodSym.get.isDelambdafyTarget
         curThis match {
-          case Some(v @ nir.Val.Local(_, nir.Type.Ref(`name`, _, _))) => v
+          case Some(v @ nir.Val.Local(_, nir.Type.Ref(`name`, _, _)))
+              if !inLambdaBody =>
+            v
           case _ => buf.module(name, unwind)
         }
       }
@@ -1739,11 +1744,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           case (param, ty) => buf.fromExtern(ty, param)
         }
 
-        // The receiver is only used when the function is a module's method
-        val self =
-          if (treeSym.owner.isModuleClass) buf.genModule(treeSym.owner)
-          else methodRef
-        val res = buf.call(sig, method, self +: boxedParams, nir.Next.None)
+        val res = buf.call(sig, method, methodRef +: boxedParams, nir.Next.None)
         val unboxedRes = buf.toExtern(retty, res)
         buf.ret(unboxedRes)
 
