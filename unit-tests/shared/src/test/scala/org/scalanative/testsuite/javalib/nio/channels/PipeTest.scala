@@ -19,7 +19,6 @@ class PipeTest {
   import NetChannelTestUtils._
 
   private def withPipe[T](body: Pipe => T): T = {
-    assumeChannelsSupported()
     val p = Pipe.open()
     try body(p)
     finally { p.sink().close(); p.source().close() }
@@ -70,7 +69,6 @@ class PipeTest {
   }
 
   @Test def providerOpensPipe(): Unit = {
-    assumeChannelsSupported()
     val p = SelectorProvider.provider().openPipe()
     try {
       p.sink().write(bytes("x"))
@@ -452,7 +450,6 @@ class PipeTest {
    * close must end it however the two race.
    */
   @Test def closeRacingWithBlockedReadNeverHangs(): Unit = {
-    assumeChannelsSupported()
     assumeMultithreadingIsEnabled()
     var i = 0
     while (i < 200) {
@@ -475,7 +472,6 @@ class PipeTest {
   }
 
   @Test def closeRacingWithBlockedWriteNeverHangs(): Unit = {
-    assumeChannelsSupported()
     assumeMultithreadingIsEnabled()
     var i = 0
     while (i < 50) {
