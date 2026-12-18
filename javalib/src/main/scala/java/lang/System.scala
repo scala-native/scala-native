@@ -7,6 +7,7 @@ import java.{util => ju}
 
 import scala.scalanative.ffi.time
 import scala.scalanative.javalib.io.Terminal
+import scala.scalanative.libc.stdlib
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.pwdOps._
 import scala.scalanative.posix.{pwd, unistd}
@@ -81,7 +82,13 @@ object System {
   def getenv(key: String): String = {
     ju.Objects.requireNonNull(key)
     if (isWindows) envVarsByFoldedName.get(key)
-    else envVars.get(key)
+    else if (key.isEmpty()) null
+    else if (key.indexOf('=') >= 0 || key.indexOf('\u0000') >= 0) null
+    else
+      Zone.acquire { implicit z =>
+        val value = stdlib.getenv(toCString(key))
+        if (value == null) null else fromCString(value)
+      }
   }
 
   /** The console attached to the process, or null if standard input or standard
@@ -561,7 +568,7 @@ private[java] object SystemProperties {
 }
 
 private object EnvVars {
-  val envVars: ju.Map[String, String] = {
+  lazy val envVars: ju.Map[String, String] = {
     def getEnvsUnix() = {
       val map = new ju.HashMap[String, String]()
       val ptr: Ptr[CString] = unistd.environ
