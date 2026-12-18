@@ -298,6 +298,10 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val ReflectSelectable_applyDynamic = ReflectSelectableClass.requiredMethod("applyDynamic")
   @tu lazy val ReflectSelectable_selectedValue = ReflectSelectableClass.requiredMethod("selectedValue")
 
+  @tu lazy val Statics_anyHash = defn.staticsMethod(core.StdNames.nme.anyHash)
+  @tu lazy val IntLikeClasses: Set[Symbol] =
+    Set(defn.IntClass, defn.ShortClass, defn.ByteClass, defn.CharClass)
+
   // Java library
   @tu lazy val NObjectClass = requiredClass("scala.scalanative.runtime._Object")
   @tu lazy val NObject_init = NObjectClass.requiredMethod("<init>")

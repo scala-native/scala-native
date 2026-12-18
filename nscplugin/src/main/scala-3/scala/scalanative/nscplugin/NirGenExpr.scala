@@ -138,6 +138,8 @@ trait NirGenExpr(using Context) {
               zone = app.getAttachment(SafeZoneInstance)
             )
           else genApplyMethod(sym, statically = isStatic, qualifier, args)
+        case _ if sym == defnNir.Statics_anyHash =>
+          genHashCode(arg)
         case _ =>
           if (nirPrimitives.isPrimitiveTree(fun)) genApplyPrimitive(app)
           else if (Erasure.Boxing.isBox(sym)) genApplyBox(arg.tpe, arg)
@@ -1932,12 +1934,21 @@ trait NirGenExpr(using Context) {
       else buf.arraylength(array, unwind)
     }
 
+    // The hash of a boxed Int, Short, Byte or Char is the value widened to Int
     private def genHashCode(argp: Tree)(using nir.SourcePosition): nir.Val =
-      genApplyStaticMethod(
-        defn.staticsMethod(nme.anyHash),
-        defn.ScalaStaticsModule,
-        Seq(argp)
-      )
+      argp match {
+        case Apply(boxFun, List(value))
+            if Erasure.Boxing.isBox(boxFun.symbol) &&
+              defnNir.IntLikeClasses(value.tpe.widenDealias.typeSymbol) =>
+          val v = genExpr(value)
+          genCoercion(v, v.ty, nir.Type.Int)
+        case _ =>
+          genApplyStaticMethod(
+            defnNir.Statics_anyHash,
+            defn.ScalaStaticsModule,
+            Seq(argp)
+          )
+      }
 
     /*
      * Returns a list of trees that each should be concatenated, from left to right.
