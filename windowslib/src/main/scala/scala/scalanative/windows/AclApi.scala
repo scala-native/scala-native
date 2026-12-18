@@ -3,6 +3,7 @@ package scala.scalanative.windows
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
+@link("advapi32")
 @extern()
 object AclApi {
   import accctrl._
@@ -38,6 +39,27 @@ object AclApi {
       dacl: Ptr[ACLPtr],
       sacl: Ptr[ACLPtr],
       securityDescriptor: Ptr[Ptr[SecurityDescriptor]]
+  ): DWord = extern
+
+  def GetSecurityInfo(
+      handle: HandleApi.Handle,
+      objectType: SecurityObjectType,
+      securityInfo: SecurityInformation,
+      sidOwner: Ptr[SIDPtr],
+      sidGroup: Ptr[SIDPtr],
+      dacl: Ptr[ACLPtr],
+      sacl: Ptr[ACLPtr],
+      securityDescriptor: Ptr[Ptr[SecurityDescriptor]]
+  ): DWord = extern
+
+  def SetSecurityInfo(
+      handle: HandleApi.Handle,
+      objectType: SecurityObjectType,
+      securityInfo: SecurityInformation,
+      sidOwner: SIDPtr,
+      sidGroup: SIDPtr,
+      dacl: ACLPtr,
+      sacl: ACLPtr
   ): DWord = extern
 
   def SetNamedSecurityInfoA(
