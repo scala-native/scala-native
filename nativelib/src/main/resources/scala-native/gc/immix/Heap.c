@@ -17,6 +17,7 @@
 #include "shared/jmx.h"
 #include <time.h>
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
 #include "immix_commix/References.h"
 #include "shared/MemoryPools.h"
 #include "immix_commix/Synchronizer.h"
@@ -258,6 +259,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
         nullify_start_ns = Time_current_nanos();
     }
     WeakReferences_Nullify();
+    WeakSlots_Clear();
     if (stats != NULL) {
         sweep_start_ns = Time_current_nanos();
     }

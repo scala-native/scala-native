@@ -11,4 +11,8 @@ private[runtime] object StaticRoots {
   // Pointers to the RTTI of every class and trait
   @name("scalanative_static_classlist_section")
   def classListSection(): RawPtr = extern
+
+  // Pointers to the string literals, listed only if String.intern is reachable
+  @name("scalanative_static_stringlist_section")
+  def stringListSection(): RawPtr = extern
 }

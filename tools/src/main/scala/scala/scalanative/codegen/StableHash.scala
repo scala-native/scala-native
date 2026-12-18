@@ -22,6 +22,30 @@ private[codegen] object StableHash {
     hash
   }
 
+  /** Symbol of a string literal: a collision would merge distinct literals, so
+   *  it uses 128 bits of SHA-256 over the UTF-16 code units.
+   */
+  def stringLiteralSymbol(content: String): String = {
+    val bytes = new Array[Byte](content.length * 2)
+    var i = 0
+    while (i < content.length) {
+      val c = content.charAt(i)
+      bytes(2 * i) = (c >> 8).toByte
+      bytes(2 * i + 1) = c.toByte
+      i += 1
+    }
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+    val sb = new java.lang.StringBuilder("__sn_str.")
+    sb.append(content.length).append('.')
+    i = 0
+    while (i < 16) {
+      sb.append(Character.forDigit((hash(i) >> 4) & 0xf, 16))
+      sb.append(Character.forDigit(hash(i) & 0xf, 16))
+      i += 1
+    }
+    sb.toString
+  }
+
   /** Key of a trait in itables: decides where lookups for the trait start. */
   def traitKey(trt: linker.Trait): Int = fnv1a32(trt.name.mangle)
 

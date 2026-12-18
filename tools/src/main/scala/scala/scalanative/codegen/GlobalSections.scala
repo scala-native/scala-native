@@ -6,6 +6,10 @@ import scala.scalanative.{build, nir}
 
 /** Storage assigned explicitly when codegen creates a static object. */
 private[codegen] object GlobalSections {
+
+  /** A constant's section; a string literal also has its merged symbol. */
+  final case class Constant(section: Section, literalSymbol: Option[String])
+
   final case class Section(
       name: String,
       machOName: String,
@@ -44,6 +48,14 @@ private[codegen] object GlobalSections {
     used = true, // Class.forName iterates this section
     anonymous = true
   )
+  // A pointer to every string literal, read by String.intern
+  val StringList = Section(
+    name = "sn_stringlist",
+    machOName = "__sn_strlist",
+    coffName = ".snstl",
+    used = true,
+    anonymous = true
+  )
   val GlobalObjects = Section(
     name = "sn_global_objects",
     machOName = "__sn_globals",
@@ -55,7 +67,7 @@ private[codegen] final class GlobalSections {
   import GlobalSections.Section
 
   private val globals = TrieMap.empty[nir.Global, Section]
-  private val constants = TrieMap.empty[nir.Val, Section]
+  private val constants = TrieMap.empty[nir.Val, GlobalSections.Constant]
 
   def define(section: Section, definition: nir.Defn.Var): nir.Defn.Var = {
     globals.put(definition.name, section)
@@ -63,10 +75,25 @@ private[codegen] final class GlobalSections {
   }
 
   def constant(section: Section, value: nir.Val): nir.Val.Const = {
-    constants.put(value, section)
+    constants.put(value, GlobalSections.Constant(section, None))
+    nir.Val.Const(value)
+  }
+
+  /** A string literal: one instance per content in the whole program, merged
+   *  across modules by its symbol.
+   */
+  def stringLiteral(content: String, value: nir.Val): nir.Val.Const = {
+    constants.getOrElseUpdate(
+      value,
+      GlobalSections.Constant(
+        GlobalSections.Strings,
+        Some(StableHash.stringLiteralSymbol(content))
+      )
+    )
     nir.Val.Const(value)
   }
 
   def forGlobal(name: nir.Global): Option[Section] = globals.get(name)
-  def forConstant(value: nir.Val): Option[Section] = constants.get(value)
+  def forConstant(value: nir.Val): Option[GlobalSections.Constant] =
+    constants.get(value)
 }

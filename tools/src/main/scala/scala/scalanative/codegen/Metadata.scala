@@ -5,6 +5,10 @@ import scala.collection.mutable
 
 import scalanative.linker.{Class, ReachabilityAnalysis, ScopeInfo, Trait}
 
+private[scalanative] object Metadata {
+  val InternedStrings = nir.Global.Top("java.lang.InternedStrings$")
+}
+
 private[scalanative] class Metadata(
     val analysis: ReachabilityAnalysis.Result,
     val buildConfig: build.Config,
@@ -22,7 +26,17 @@ private[scalanative] class Metadata(
    *  IncrementalCodeGenContext.
    */
   def emissionFacts: Seq[Any] =
-    Seq(keepFramePointers, usesCompactClassRefs, usesCompactHeaders)
+    Seq(
+      keepFramePointers,
+      usesCompactClassRefs,
+      usesCompactHeaders,
+      listsStringLiterals
+    )
+
+  /** String.intern is reachable: literals are listed in the StringList section
+   */
+  final val listsStringLiterals: Boolean =
+    analysis.infos.contains(Metadata.InternedStrings)
 
   /** See ClassReference */
   final val usesCompactHeaders = ClassReference.usesCompactHeaders(config)
