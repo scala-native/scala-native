@@ -278,4 +278,29 @@ class StringBuilderCompactTest {
     assertEquals("x", sb.toString)
     assertEquals("xy", sb.append('y').toString)
   }
+
+  @Test def reentrantCharSequenceKeepsPublishedStrings(): Unit = {
+    for (wide <- Seq(false, true)) {
+      // Tight capacity, so toString shares the buffer
+      val sb = new java.lang.StringBuilder(8).append("ab")
+      var published: String = null
+      val cs = new CharSequence {
+        def length(): Int = 3
+        def charAt(i: Int): Char = {
+          if (i == 0) published = sb.append("XYZ").toString
+          if (wide) 'ą' else 'q'
+        }
+        def subSequence(s: Int, e: Int): CharSequence = ???
+        override def toString(): String = ???
+      }
+      for (seq <- Seq(() => sb.append(cs), () => sb.append(cs, 0, 3))) {
+        sb.setLength(2)
+        seq()
+        assertEquals("abXYZ", published)
+        val c = if (wide) "ą" else "q"
+        // What the builder holds after re-entry differs between JDKs
+        assertTrue(sb.toString.endsWith(c * 3))
+      }
+    }
+  }
 }

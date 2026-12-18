@@ -276,30 +276,14 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       case asb: AbstractStringBuilder =>
         appendBuffer(asb.value, start, length)
       case _ =>
-        reserve(length, wide = false)
-        var c = count
-        var i = start
-        value match {
-          case b: Array[scala.Byte] =>
-            var ch = 0
-            while (i < end && { ch = chars0.charAt(i); ch <= 0xff }) {
-              b(c) = ch.toByte
-              c += 1
-              i += 1
-            }
-            // `count` is set only once all chars are read
-            if (i < end) inflate(c + end - i, c)
-          case _ =>
+        // Read every char first: charAt may run code that uses this builder
+        val tmp = new Array[scala.Char](length)
+        var i = 0
+        while (i < length) {
+          tmp(i) = chars0.charAt(start + i)
+          i += 1
         }
-        if (i < end) {
-          val a = value.asInstanceOf[Array[scala.Char]]
-          while (i < end) {
-            a(c) = chars0.charAt(i)
-            c += 1
-            i += 1
-          }
-        }
-        count = c
+        append0(tmp, 0, length)
     }
   }
 
