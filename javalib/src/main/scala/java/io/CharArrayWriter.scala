@@ -77,7 +77,7 @@ class CharArrayWriter(initialSize: Int) extends Writer {
       end: Int
   ): CharArrayWriter = {
     if (csq == null)
-      write("null", start, end)
+      write("null".substring(start, end))
     else
       write(csq.subSequence(start, end).toString())
 

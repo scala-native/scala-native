@@ -147,14 +147,21 @@ class PrintStream(
   def print(f: Float): Unit = printString(String.valueOf(f))
   def print(d: Double): Unit = printString(String.valueOf(d))
   def print(s: String): Unit = printString(if (s == null) "null" else s)
-  def print(obj: AnyRef): Unit = printString(String.valueOf(obj))
-
-  private def printString(s: String): Unit = synchronized {
-    ensureOpenAndTrapIOExceptions {
-      encoder.write(s)
-      encoder.flushBuffer()
-    }
+  def print(obj: AnyRef): Unit = obj match {
+    case sb: java.lang.StringBuilder => printChars(sb, 0, sb.length())
+    case _                           => printString(String.valueOf(obj))
   }
+
+  private def printString(s: String): Unit = printChars(s, 0, s.length())
+
+  // Encodes the chars directly, without a String snapshot of a builder
+  private def printChars(csq: CharSequence, start: Int, end: Int): Unit =
+    synchronized {
+      ensureOpenAndTrapIOExceptions {
+        encoder.writeChars(csq, start, end)
+        encoder.flushBuffer()
+      }
+    }
 
   def print(s: Array[Char]): Unit = synchronized {
     ensureOpenAndTrapIOExceptions {
@@ -196,14 +203,26 @@ class PrintStream(
   // Not implemented:
   // def format(l: java.util.Locale, fmt: String, args: Array[Object]): PrintStream = ???
 
+  /* `append` is specified as `print(csq.toString())`, which a subclass can
+   * observe by overriding `print(String)`; only a plain PrintStream given a
+   * String or StringBuilder skips the String copy.
+   */
+  @inline private def appendsDirectly(csq: CharSequence): Boolean =
+    (getClass() eq classOf[PrintStream]) &&
+      (csq.isInstanceOf[String] || csq.isInstanceOf[java.lang.StringBuilder])
+
   def append(csq: CharSequence): PrintStream = {
-    print(if (csq == null) "null" else csq.toString)
+    if (csq != null && appendsDirectly(csq)) printChars(csq, 0, csq.length())
+    else print(if (csq == null) "null" else csq.toString)
     this
   }
 
   def append(csq: CharSequence, start: Int, end: Int): PrintStream = {
     val csq1 = if (csq == null) "null" else csq
-    print(csq1.subSequence(start, end).toString)
+    if (appendsDirectly(csq1) && 0 <= start && start <= end &&
+        end <= csq1.length())
+      printChars(csq1, start, end)
+    else print(csq1.subSequence(start, end).toString)
     this
   }
 
