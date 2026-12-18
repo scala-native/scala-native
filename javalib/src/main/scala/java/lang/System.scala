@@ -82,13 +82,32 @@ object System {
   def getenv(key: String): String = {
     ju.Objects.requireNonNull(key)
     if (isWindows) envVarsByFoldedName.get(key)
-    else if (key.isEmpty()) null
-    else if (key.indexOf('=') >= 0 || key.indexOf('\u0000') >= 0) null
+    else if (!isValidPosixEnvKey(key)) null
     else
       Zone.acquire { implicit z =>
         val value = stdlib.getenv(toCString(key))
         if (value == null) null else fromCString(value)
       }
+  }
+
+  private def isValidPosixEnvKey(key: String): Boolean = {
+    val len = key.length()
+    if (len == 0) return false
+    var i = 0
+    while (i < len) {
+      val c = key.charAt(i)
+      if (c == '=' || c == '\u0000') return false
+      if (Character.isHighSurrogate(c)) {
+        if (i + 1 >= len || !Character.isLowSurrogate(key.charAt(i + 1)))
+          return false
+        i += 2
+      } else if (Character.isLowSurrogate(c)) {
+        return false
+      } else {
+        i += 1
+      }
+    }
+    true
   }
 
   /** The console attached to the process, or null if standard input or standard
@@ -581,7 +600,7 @@ private object EnvVars {
             variable.substring(name.length + 1, variable.length)
           else
             ""
-        map.put(name, value)
+        map.putIfAbsent(name, value)
         i += 1
       }
       map
