@@ -595,12 +595,10 @@ private object EnvVars {
       while (ptr(i) != null) {
         val variable = fromCString(ptr(i))
         val name = variable.takeWhile(_ != '=')
-        val value =
-          if (name.length < variable.length)
-            variable.substring(name.length + 1, variable.length)
-          else
-            ""
-        map.putIfAbsent(name, value)
+        if (name.length < variable.length) {
+          val value = variable.substring(name.length + 1, variable.length)
+          map.putIfAbsent(name, value)
+        }
         i += 1
       }
       map
