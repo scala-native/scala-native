@@ -173,4 +173,34 @@ class StringBuilderCompactTest {
       new String(new java.lang.StringBuffer("ÿ").append(latin1))
     )
   }
+
+  @Test def fromAndAppendCharSequences(): Unit = {
+    val source = new java.lang.StringBuilder(latin1)
+    val wideSource = new java.lang.StringBuffer("x\u0105")
+    for (seq <- List[CharSequence](
+          latin1,
+          source,
+          wideSource,
+          CharBuffer.wrap("y\u0105\u00e9")
+        )) {
+      val expected = seq.toString
+      assertEquals(expected, new java.lang.StringBuilder(seq).toString)
+      assertEquals(expected, new java.lang.StringBuffer(seq).toString)
+      assertEquals(
+        "\u00e9" + expected,
+        new java.lang.StringBuilder("\u00e9").append(seq).toString
+      )
+      assertEquals(
+        "\u00e9" + expected,
+        new java.lang.StringBuffer("\u00e9").append(seq).toString
+      )
+    }
+    val copy = new java.lang.StringBuilder(source: CharSequence)
+    source.setCharAt(0, 'X')
+    assertEquals(latin1, copy.toString)
+    assertEquals(
+      "null",
+      new java.lang.StringBuilder().append(null: CharSequence).toString
+    )
+  }
 }

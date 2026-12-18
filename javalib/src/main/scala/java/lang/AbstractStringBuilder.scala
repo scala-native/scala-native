@@ -58,13 +58,18 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     initFrom(string)
   }
 
-  // Holds the chars of `string`, with room to grow
-  protected final def initFrom(string: String): Unit = {
-    val n = string.length()
-    value = newBuffer(string.hasLatin1Coder(), n + INITIAL_CAPACITY)
-    string.copyChars(0, n, value, 0)
-    count = n
+  // Holds the chars of `seq`, read in place, with room to grow
+  protected final def initFrom(seq: CharSequence): Unit = {
+    val n = seq.length()
+    val latin1 = seq match {
+      case s: String                  => s.hasLatin1Coder()
+      case asb: AbstractStringBuilder => isLatin1(asb.value)
+      case _                          => true // widens if needed
+    }
+    value = newBuffer(latin1, n + INITIAL_CAPACITY)
+    count = 0
     shared = false
+    append0(seq, 0, n)
   }
 
   private def enlargeBuffer(min: scala.Int): Unit = {

@@ -13,7 +13,7 @@ final class StringBuilder
 
   def this(seq: CharSequence) = {
     this()
-    initFrom(seq.toString)
+    initFrom(seq)
   }
 
   def this(string: String) = {
@@ -87,7 +87,7 @@ final class StringBuilder
 
   def append(seq: CharSequence): StringBuilder = {
     if (seq == null) appendNull()
-    else append0(seq.toString)
+    else append0(seq, 0, seq.length())
     this
   }
 

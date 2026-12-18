@@ -16,7 +16,7 @@ final class StringBuffer
 
   def this(seq: CharSequence) = {
     this()
-    initFrom(seq.toString)
+    initFrom(seq)
   }
 
   def this(string: String) = {
@@ -100,7 +100,7 @@ final class StringBuffer
       if (s == null) {
         appendNull()
       } else {
-        append0(s.toString())
+        append0(s, 0, s.length())
       }
       this
     }
