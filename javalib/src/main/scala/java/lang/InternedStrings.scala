@@ -152,7 +152,10 @@ private[lang] object InternedStrings {
       )
       if (castRawPtrToLong(next) == 0L)
         throw new OutOfMemoryError("String.intern table")
-      Proxy.GC_WeakSlots_register(next, castIntToRawSize(fit))
+      if (!Proxy.GC_WeakSlots_register(next, castIntToRawSize(fit))) {
+        stdlib.free(fromRawPtr[Byte](next))
+        throw new OutOfMemoryError("String.intern table")
+      }
       used = 0
       slot = 0
       while (slot < capacity) {

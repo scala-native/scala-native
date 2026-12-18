@@ -39,8 +39,9 @@ void scalanative_GC_set_weak_references_collected_callback(
     WeakReferencesCollectedCallback);
 #if defined(SCALANATIVE_GC_IMMIX) || defined(SCALANATIVE_GC_COMMIX)
 // `count` pointers at `slots`, outside the heap: the collector does not keep
-// their objects alive and sets a slot to NULL once its object is collected
-void scalanative_GC_weak_slots_register(void **slots, size_t count);
+// their objects alive and sets a slot to NULL once its object is collected.
+// Returns false when out of memory.
+bool scalanative_GC_weak_slots_register(void **slots, size_t count);
 void scalanative_GC_weak_slots_unregister(void **slots);
 #endif
 #if defined(SCALANATIVE_GC_BOEHM)

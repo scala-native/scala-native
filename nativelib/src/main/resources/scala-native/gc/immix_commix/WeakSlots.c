@@ -1,5 +1,6 @@
 #if defined(SCALANATIVE_GC_IMMIX) || defined(SCALANATIVE_GC_COMMIX)
 
+#include <stdbool.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include "immix_commix/WeakSlots.h"
@@ -32,20 +33,29 @@ static void unlockRegions(void) {
     atomic_flag_clear_explicit(&regionsLock, memory_order_release);
 }
 
-void scalanative_GC_weak_slots_register(void **slots, size_t count) {
+void WeakSlots_Init(void) {
+#if defined(SCALANATIVE_MULTITHREADING_ENABLED) && !defined(_WIN32)
+    // Held across fork, so the child gets the lock free and the list whole
+    if (pthread_atfork(lockRegions, unlockRegions, unlockRegions) != 0)
+        abort();
+#endif
+}
+
+bool scalanative_GC_weak_slots_register(void **slots, size_t count) {
     lockRegions();
     if (regions.size == regions.capacity) {
         size_t capacity = regions.capacity == 0 ? 4 : regions.capacity * 2;
         Region *items = realloc(regions.items, capacity * sizeof(Region));
         if (items == NULL) {
             unlockRegions();
-            Heap_exitWithOutOfMemory("for the weak slot regions");
+            return false;
         }
         regions.items = items;
         regions.capacity = capacity;
     }
     regions.items[regions.size++] = (Region){slots, count};
     unlockRegions();
+    return true;
 }
 
 void scalanative_GC_weak_slots_unregister(void **slots) {
