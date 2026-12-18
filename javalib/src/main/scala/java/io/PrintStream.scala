@@ -147,16 +147,21 @@ class PrintStream(
   def print(f: Float): Unit = printString(String.valueOf(f))
   def print(d: Double): Unit = printString(String.valueOf(d))
   def print(s: String): Unit = printString(if (s == null) "null" else s)
-  /* A builder that fits one encoder chunk is read once, before any output,
-   * so it prints the same text `toString()` would. Skipping `toString()`
-   * leaves its buffer unshared, so a following `setLength` or `delete` does
-   * not copy it.
-   */
   def print(obj: AnyRef): Unit = obj match {
-    case sb: java.lang.StringBuilder
-        if sb.length() <= OutputStreamWriter.ScratchSize =>
-      printChars(sb, 0, sb.length())
-    case _ => printString(String.valueOf(obj))
+    case sb: java.lang.StringBuilder => printBuilder(sb)
+    case _                           => printString(String.valueOf(obj))
+  }
+
+  /* A builder that fits one encoder chunk is read once, before any output
+   * or charset code runs, so it prints the same text `toString()` would.
+   * Skipping `toString()` leaves its buffer unshared, so a following
+   * `setLength` or `delete` does not copy it.
+   */
+  private def printBuilder(sb: java.lang.StringBuilder): Unit = {
+    encoder // initialize first: creating it calls Charset.newEncoder()
+    val len = sb.length()
+    if (len <= OutputStreamWriter.ScratchSize) printChars(sb, 0, len)
+    else printString(sb.toString())
   }
 
   private def printString(s: String): Unit = printChars(s, 0, s.length())
