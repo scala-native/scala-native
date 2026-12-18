@@ -2,6 +2,7 @@ package java.lang
 
 import java.lang.ref.WeakReference
 
+import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.libc.stdlib
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.Intrinsics._
@@ -26,7 +27,7 @@ private[lang] object InternedStrings {
 
   private def spread(h: Int): Int = h ^ (h >>> 16)
 
-  private val ptrSize = castRawSizeToInt(sizeOf[RawPtr])
+  @alwaysinline private def ptrSize = castRawSizeToInt(sizeOf[RawPtr])
 
   // Open addressing, at most half full, read-only once built
   private lazy val literals: Array[String] = {
