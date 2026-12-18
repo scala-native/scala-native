@@ -170,7 +170,10 @@ static LinuxStackMapsInfo scanLinuxStackMaps(uintptr_t onStackAddr) {
     return info;
 }
 
-static void placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
+// Places the Linux main-thread stack limit using a single probe read at the
+// safe lower bound. Returns false without probing if /proc/self/maps cannot
+// establish the mapped stack bounds.
+static bool placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
                                       void *onStackPointer) {
     size_t pageSize = resolvePageSize();
     size_t targetSize = currentThreadInfo.maxStackSize;
@@ -191,6 +194,9 @@ static void placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
         uintptr_t candidate =
             (uintptr_t)alignToNextPage((void *)(bottom - targetSize));
         LinuxStackMapsInfo info = scanLinuxStackMaps((uintptr_t)onStackPointer);
+        if (info.mappedStart == 0) {
+            return false;
+        }
         // Keep clear of the nearest lower mapping plus Linux's default 256-page
         // stack_guard_gap so the single probe read cannot fault on another VMA.
         // Do not clamp safeFloor down to a synthetic pthread lower bound that
@@ -221,9 +227,13 @@ static void placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
                 asLimit > info.totalVm ? asLimit - info.totalVm : 0;
             size_t growthNeeded = info.mappedStart - candidate;
             if (growthNeeded > headroom) {
-                uintptr_t asFloor =
-                    headroom < info.mappedStart ? info.mappedStart - headroom
-                                                : 0;
+                // Reserve half of remaining address-space headroom for
+                // subsequent allocations (e.g. sigaltstack, heap) when
+                // RLIMIT_AS is tight.
+                size_t allowedGrowth = headroom / 2;
+                uintptr_t asFloor = allowedGrowth < info.mappedStart
+                                        ? info.mappedStart - allowedGrowth
+                                        : 0;
                 asFloor = (uintptr_t)alignToNextPage((void *)asFloor);
                 if (candidate < asFloor) {
                     candidate = asFloor;
@@ -245,6 +255,7 @@ static void placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
     currentThreadInfo.stackSize =
         (size_t)((char *)stackBottom - (char *)targetTop);
     currentThreadInfo.maxStackSize = currentThreadInfo.stackSize;
+    return true;
 }
 #endif
 
@@ -282,17 +293,16 @@ static bool detectStackBounds(void *onStackPointer) {
         // RLIMIT_STACK-derived value already set via
         // scalanative_mainThreadMaxStackSize.
         if (currentThreadInfo.isMainThread) {
-            placeLinuxMainThreadStack(stackTop, stackBottom, onStackPointer);
+            if (!placeLinuxMainThreadStack(stackTop, stackBottom,
+                                           onStackPointer)) {
+                goto fallback;
+            }
         } else {
-#if defined(__GLIBC__)
-            // glibc's pthread_attr_getstack already excludes the guard region
-            // from the returned size (it lies below stackTop).
+            // Both glibc and musl exclude the guard region from the size
+            // reported by pthread_getattr_np / pthread_attr_getstack (it lies
+            // below stackTop).
             (void)guardSize;
             size_t usableSize = size;
-#else
-            // Non-glibc libcs (e.g. musl) may include guardSize in size.
-            size_t usableSize = size > guardSize ? size - guardSize : size;
-#endif
             currentThreadInfo.stackBottom = stackBottom;
             currentThreadInfo.stackTop = (char *)stackBottom - usableSize;
             currentThreadInfo.stackSize = usableSize;
@@ -319,16 +329,15 @@ fallback:;
             if (isInRange(onStackPointer, (void *)start, (void *)end)) {
                 size_t size = end - start;
                 void *stackBottom = (void *)end;
-                if (currentThreadInfo.isMainThread) {
-                    placeLinuxMainThreadStack((void *)start, stackBottom, onStackPointer);
-                } else {
+                fclose(maps);
+                if (!currentThreadInfo.isMainThread ||
+                    !placeLinuxMainThreadStack((void *)start, stackBottom,
+                                               onStackPointer)) {
                     currentThreadInfo.stackBottom = stackBottom;
                     currentThreadInfo.stackTop = (void *)start;
                     currentThreadInfo.stackSize = size;
                     currentThreadInfo.maxStackSize = size;
                 }
-
-                fclose(maps);
                 return true;
             }
         }
