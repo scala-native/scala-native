@@ -1848,8 +1848,11 @@ object _String {
   def join(delimiter: CharSequence, elements: Array[CharSequence]): String = {
     val sj = new StringJoiner(delimiter)
 
-    for (j <- 0 until elements.length)
+    var j = 0
+    while (j < elements.length) {
       sj.add(elements(j))
+      j += 1
+    }
 
     sj.toString()
   }

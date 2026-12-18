@@ -19,10 +19,13 @@ private object BitSet {
   def valueOf(longs: Array[Long]): util.BitSet = {
     val bs = new util.BitSet
 
-    for (i <- 0 until longs.length * 64) {
+    val iEnd = longs.length * 64
+    var i = 0
+    while (i < iEnd) {
       val idx = i / 64
       if ((longs(idx) & (1L << (i % 64))) != 0)
         bs.set(i)
+      i += 1
     }
 
     bs
@@ -38,10 +41,13 @@ private object BitSet {
   def valueOf(bytes: Array[Byte]): BitSet = {
     val bs = new BitSet
 
-    for (i <- 0 until bytes.length * 8) {
+    val iEnd = bytes.length * 8
+    var i = 0
+    while (i < iEnd) {
       val idx = i / 8
       if ((bytes(idx) & (1 << (i % 8))) != 0)
         bs.set(i)
+      i += 1
     }
 
     bs
@@ -84,9 +90,10 @@ class BitSet private (private var bits: Array[Long])
       val l = (length() + 7) / 8
       val array = new Array[Byte](l)
 
-      for (i <- 0 until length()) {
-        if (get(i))
-          array(i / 8) = (array(i / 8) | (1 << (i % 8))).toByte
+      var i = 0
+      while (i < l) {
+        array(i) = (bits(i >>> 3) >>> ((i & 7) << 3)).toByte
+        i += 1
       }
 
       array
@@ -97,15 +104,7 @@ class BitSet private (private var bits: Array[Long])
     if (isEmpty()) {
       new Array[Long](0)
     } else {
-      val l = (length() + 63) / 64
-      val array = new Array[Long](l)
-
-      for (i <- 0 until length()) {
-        if (get(i))
-          array(i / 64) |= 1L << (i % 64)
-      }
-
-      array
+      Arrays.copyOf(bits, getActualArrayLength())
     }
   }
 
@@ -134,8 +133,11 @@ class BitSet private (private var bits: Array[Long])
       } else {
         bits(idx1) ^= mask1
         bits(idx2) ^= mask2
-        for (i <- idx1 + 1 until idx2)
+        var i = idx1 + 1
+        while (i < idx2) {
           bits(i) ^= (~0L)
+          i += 1
+        }
       }
     }
   }
@@ -172,8 +174,11 @@ class BitSet private (private var bits: Array[Long])
         bits(idx1) |= mask1
         bits(idx2) |= mask2
 
-        for (i <- idx1 + 1 until idx2)
+        var i = idx1 + 1
+        while (i < idx2) {
           bits(i) |= (~0)
+          i += 1
+        }
       }
     }
   }
@@ -214,14 +219,20 @@ class BitSet private (private var bits: Array[Long])
       bits(idx1) &= ~mask1
       bits(idx2) &= ~mask2
 
-      for (i <- idx1 + 1 until idx2)
+      var i = idx1 + 1
+      while (i < idx2) {
         bits(i) = 0
+        i += 1
+      }
     }
   }
 
   def clear(): Unit = {
-    for (i <- 0 until bits.length)
+    var i = 0
+    while (i < bits.length) {
       bits(i) = 0
+      i += 1
+    }
   }
 
   def get(bitIndex: Int): Boolean = {
@@ -264,19 +275,20 @@ class BitSet private (private var bits: Array[Long])
       newbits(0) = bits(idx1) & mask1
       newbits(newbits.length - 1) = bits(idx2) & mask2
       // fill in the in between elements of the new bitset
-      for (i <- 1 until idx2 - idx1)
-        newbits(i) = bits(idx1 + i)
+      System.arraycopy(bits, idx1 + 1, newbits, 1, idx2 - idx1 - 1)
 
       val numBitsToShift = fromIndex & RightBits
 
       if (numBitsToShift != 0) {
-        for (i <- 0 until newbits.length) {
+        var i = 0
+        while (i < newbits.length) {
           // shift the current element to the right
           newbits(i) = newbits(i) >>> numBitsToShift
           // apply the last x bits of newbits[i+1] to the current
           // element
           if (i != newbits.length - 1)
             newbits(i) |= newbits(i + 1) << (ElementSize - numBitsToShift)
+          i += 1
         }
       }
 
@@ -498,8 +510,10 @@ class BitSet private (private var bits: Array[Long])
 
     val length = getActualArrayLength()
 
-    for (idx <- 0 until length) {
+    var idx = 0
+    while (idx < length) {
       count += bitCount(bits(idx))
+      idx += 1
     }
 
     count
@@ -511,14 +525,21 @@ class BitSet private (private var bits: Array[Long])
     val length2 = set.bits.length
 
     if (length1 <= length2) {
-      for (i <- 0 until length1)
+      var i = 0
+      while (i < length1) {
         bits(i) &= bsBits(i)
+        i += 1
+      }
     } else {
-      for (i <- 0 until length2)
+      var i = 0
+      while (i < length2) {
         bits(i) &= bsBits(i)
-
-      for (i <- length2 until length1)
+        i += 1
+      }
+      while (i < length1) {
         bits(i) = 0
+        i += 1
+      }
     }
   }
 
@@ -528,15 +549,21 @@ class BitSet private (private var bits: Array[Long])
     if (bsActualLen > bits.length) {
       val tempBits = Arrays.copyOf(set.bits, bsActualLen)
 
-      for (i <- 0 until bits.length)
+      var i = 0
+      while (i < bits.length) {
         tempBits(i) |= bits(i)
+        i += 1
+      }
 
       bits = tempBits
     } else {
       val bsBits = set.bits
 
-      for (i <- 0 until bsActualLen)
+      var i = 0
+      while (i < bsActualLen) {
         bits(i) |= bsBits(i)
+        i += 1
+      }
     }
   }
 
@@ -546,15 +573,21 @@ class BitSet private (private var bits: Array[Long])
     if (bsActualLen > bits.length) {
       val tempBits = Arrays.copyOf(set.bits, bsActualLen)
 
-      for (i <- 0 until bits.length)
+      var i = 0
+      while (i < bits.length) {
         tempBits(i) ^= bits(i)
+        i += 1
+      }
 
       bits = tempBits
     } else {
       val bsBits = set.bits
 
-      for (i <- 0 until bsActualLen)
+      var i = 0
+      while (i < bsActualLen) {
         bits(i) ^= bsBits(i)
+        i += 1
+      }
     }
   }
 
@@ -564,8 +597,11 @@ class BitSet private (private var bits: Array[Long])
 
       val minLength = Math.min(bits.length, set.bits.length)
 
-      for (i <- 0 until minLength)
+      var i = 0
+      while (i < minLength) {
         bits(i) &= ~bsBits(i)
+        i += 1
+      }
     }
   }
 

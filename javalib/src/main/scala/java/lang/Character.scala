@@ -1424,8 +1424,11 @@ object Character {
   @noinline private def uncompressDeltas(
       deltas: Array[Int]
   ): Array[Int] = {
-    for (i <- 1 until deltas.length)
+    var i = 1
+    while (i < deltas.length) {
       deltas(i) += deltas(i - 1)
+      i += 1
+    }
     deltas
   }
 

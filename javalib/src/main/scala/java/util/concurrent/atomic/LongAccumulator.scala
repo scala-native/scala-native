@@ -128,10 +128,12 @@ class LongAccumulator(
     val cs: Array[Cell] = cells
     var result = base
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null)
           result = function.applyAsLong(result, c.value)
+        j += 1
       }
     }
 
@@ -148,10 +150,12 @@ class LongAccumulator(
     val cs: Array[Cell] = cells
     base = identity
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null)
           c.reset(identity)
+        j += 1
       }
     }
   }
@@ -170,12 +174,14 @@ class LongAccumulator(
     var result = getAndSetBase(identity)
 
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null) {
           val v = c.getAndSet(identity)
           result = function.applyAsLong(result, v)
         }
+        j += 1
       }
     }
 

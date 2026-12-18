@@ -153,10 +153,19 @@ class LinkedList[E]()
       var current: Node[E] = null
       if (index <= size() / 2) {
         current = head
-        for (_ <- 0 until index) current = current.next
+        var k = 0
+        while (k < index) {
+          current = current.next
+          k += 1
+        }
       } else {
         current = last
-        for (_ <- index until (size() - 1)) current = current.prev
+        val kEnd = (size() - 1)
+        var k = index
+        while (k < kEnd) {
+          current = current.prev
+          k += 1
+        }
       }
       current
     }

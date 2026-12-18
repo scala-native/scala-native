@@ -242,9 +242,16 @@ abstract class AbstractExecutorService() extends ExecutorService {
     futures
   }
 
-  private def cancelAll[T](futures: util.List[Future[T]], from: Int = 0) =
-    for (i <- from until futures.size()) {
+  private def cancelAll[T](
+      futures: util.List[Future[T]],
+      from: Int = 0
+  ): Unit = {
+    val end = futures.size()
+    var i = from
+    while (i < end) {
       futures.get(i).cancel(true)
+      i += 1
     }
+  }
 
 }
