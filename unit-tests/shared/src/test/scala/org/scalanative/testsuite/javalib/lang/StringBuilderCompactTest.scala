@@ -250,4 +250,12 @@ class StringBuilderCompactTest {
     assertEquals(1, cmp("\u00ff", "a"))
     assertEquals(-1, cmp("a", "\u0105"))
   }
+
+  @Test def latin1GenericCharSequences(): Unit = {
+    val cs: CharSequence = java.nio.CharBuffer.wrap("ab\u00e9")
+    val sb = new java.lang.StringBuilder("x").append(cs).append(cs, 1, 1)
+    assertEquals("xab\u00e9", sb.toString)
+    assertEquals("ab\u00e9", new java.lang.StringBuilder(cs).toString)
+    assertEquals("yab\u00e9", new StringBuffer("y").append(cs).toString)
+  }
 }

@@ -84,12 +84,15 @@ ptrdiff_t scalanative_string_utf8_latin1_length(const uint8_t *src,
     return (ptrdiff_t)chars;
 }
 
-// Decodes UTF-8 that scalanative_string_utf8_latin1_length accepted
-void scalanative_string_utf8_to_latin1(const uint8_t *src, uint8_t *dst,
-                                       size_t len) {
+// Decodes UTF-8 that scalanative_string_utf8_latin1_length accepted into at
+// most dst_len bytes. Returns the bytes written, or -1 if the input changed
+// since and no longer fits.
+ptrdiff_t scalanative_string_utf8_to_latin1(const uint8_t *src, size_t len,
+                                            uint8_t *dst, size_t dst_len) {
     size_t i = 0, j = 0;
-    while (i < len) {
-        if (i + 8 <= len && !(load8(src + i) & ASCII_MASK)) {
+    while (i < len && j < dst_len) {
+        if (i + 8 <= len && j + 8 <= dst_len &&
+            !(load8(src + i) & ASCII_MASK)) {
             memcpy(dst + j, src + i, 8);
             i += 8;
             j += 8;
@@ -99,11 +102,14 @@ void scalanative_string_utf8_to_latin1(const uint8_t *src, uint8_t *dst,
         if (b < 0x80) {
             dst[j++] = b;
             i++;
-        } else {
+        } else if (i + 1 < len) {
             dst[j++] = (uint8_t)(((b & 3) << 6) | (src[i + 1] & 0x3F));
             i += 2;
+        } else {
+            break;
         }
     }
+    return i == len ? (ptrdiff_t)j : -1;
 }
 
 // Number of bytes >= 0x80

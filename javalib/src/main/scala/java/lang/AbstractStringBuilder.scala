@@ -292,11 +292,13 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
             }
           case _ =>
         }
-        val a = value.asInstanceOf[Array[scala.Char]]
-        while (i < end) {
-          a(c) = chars0.charAt(i)
-          c += 1
-          i += 1
+        if (i < end) {
+          val a = value.asInstanceOf[Array[scala.Char]]
+          while (i < end) {
+            a(c) = chars0.charAt(i)
+            c += 1
+            i += 1
+          }
         }
         count = c
     }

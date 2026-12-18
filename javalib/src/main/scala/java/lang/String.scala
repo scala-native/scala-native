@@ -142,18 +142,24 @@ final class _String()
       val bytes = new Array[scala.Byte](chars)
       val dst = RuntimeArray.unsafeElemRawPtr(bytes, 0, LATIN1)
       ffi.memcpy(dst, raw, castIntToRawSizeUnsigned(from))
-      _String.utf8ToLatin1(rest, elemRawPtr(dst, from), len - from)
-      init(bytes, LATIN1, chars)
-      true
+      val written =
+        _String.utf8ToLatin1(rest, len - from, elemRawPtr(dst, from), restChars)
+      written == restChars && { init(bytes, LATIN1, chars); true }
     }
   }
 
-  private def initDecoded(buf: ByteBuffer, cs: Charset): Unit = {
+  // `scanned`: tryInitAsIs already rejected the input
+  private def initDecoded(
+      buf: ByteBuffer,
+      cs: Charset,
+      scanned: Boolean
+  ): Unit = {
     val charBuffer = cs.decode(buf)
     val chars = charBuffer.array()
     val len = charBuffer.length()
-    // tryInitAsIs took all UTF-8 and ASCII input that decodes to Latin1
-    if ((cs eq StandardCharsets.UTF_8) || (cs eq StandardCharsets.US_ASCII))
+    // tryInitAsIs takes all UTF-8 and ASCII input that decodes to Latin1
+    if (scanned &&
+        ((cs eq StandardCharsets.UTF_8) || (cs eq StandardCharsets.US_ASCII)))
       init(chars, UTF16, len)
     else initOwnedChars(chars, len)
   }
@@ -195,7 +201,7 @@ final class _String()
       throw new StringIndexOutOfBoundsException()
     val raw = RuntimeArray.unsafeElemRawPtr(data, start, LATIN1)
     if (!tryInitAsIs(raw, length, encoding))
-      initDecoded(ByteBuffer.wrap(data, start, length), encoding)
+      initDecoded(ByteBuffer.wrap(data, start, length), encoding, true)
   }
 
   def this(
@@ -290,7 +296,7 @@ final class _String()
       else null
     if (raw != null && tryInitAsIs(raw, data.remaining(), encoding))
       data.position(data.limit())
-    else initDecoded(data, encoding)
+    else initDecoded(data, encoding, raw != null)
   }
 
   def charAt(index: Int): Char = {
@@ -560,8 +566,11 @@ final class _String()
   def getBytes(encoding: Charset): Array[scala.Byte] = {
     if (coder == LATIN1) {
       if (encoding eq StandardCharsets.UTF_8) return latin1ToUtf8()
-      if (_String.decodesAsIs(latin1Raw(offset), count, encoding))
-        return Arrays.copyOfRange(latin1Bytes, offset, offset + count)
+      if (_String.decodesAsIs(latin1Raw(offset), count, encoding)) {
+        val bytes = new Array[scala.Byte](count)
+        if (count > 0) System.arraycopy(value, offset, bytes, 0, count)
+        return bytes
+      }
     }
     val chars =
       if (coder == UTF16) CharBuffer.wrap(utf16Chars, offset, count)
@@ -2407,27 +2416,44 @@ object _String {
       chars
     }
 
-  // Decodes `len` bytes of UTF-8 at `src` that `utf8Latin1Length` accepted
-  private def utf8ToLatin1(src: RawPtr, dst: RawPtr, len: Int): Unit =
+  /* Decodes `len` bytes of UTF-8 at `src` that `utf8Latin1Length` accepted
+   * into at most `dstLen` bytes at `dst`. Returns the bytes written, or -1 if
+   * the input no longer fits: the caller's array may change between passes.
+   */
+  private def utf8ToLatin1(
+      src: RawPtr,
+      len: Int,
+      dst: RawPtr,
+      dstLen: Int
+  ): Int =
     if (len >= BulkThreshold)
-      StringCoding.utf8ToLatin1(fromRawPtr(src), fromRawPtr(dst), len.toCSize)
+      StringCoding
+        .utf8ToLatin1(
+          fromRawPtr(src),
+          len.toCSize,
+          fromRawPtr(dst),
+          dstLen.toCSize
+        )
+        .toInt
     else {
       import Intrinsics._
       @alwaysinline def byteAt(i: Int): Int = loadByte(elemRawPtr(src, i))
       var i = 0
       var j = 0
-      while (i < len) {
+      while (i < len && j < dstLen) {
         val b = byteAt(i)
         if (b >= 0) {
           storeByte(elemRawPtr(dst, j), b.toByte)
           i += 1
-        } else {
+          j += 1
+        } else if (i + 1 < len) {
           val c = ((b & 3) << 6) | (byteAt(i + 1) & 0x3f)
           storeByte(elemRawPtr(dst, j), c.toByte)
           i += 2
-        }
-        j += 1
+          j += 1
+        } else i = len + 1
       }
+      if (i == len) j else -1
     }
 
   // Number of the `len` bytes at `raw` that are 0x80 or above
@@ -2538,9 +2564,10 @@ private[lang] object StringCoding {
   @name("scalanative_string_utf8_to_latin1")
   def utf8ToLatin1(
       src: Ptr[scala.Byte],
+      len: CSize,
       dst: Ptr[scala.Byte],
-      len: CSize
-  ): Unit =
+      dstLen: CSize
+  ): CSSize =
     extern
 
   @name("scalanative_string_count_high")

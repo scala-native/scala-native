@@ -373,4 +373,10 @@ class StringCompactTest {
       new String(bytes, StandardCharsets.UTF_8)
     )
   }
+
+  @Test def emptyStringGetBytes(): Unit = {
+    import java.nio.charset.StandardCharsets._
+    for (cs <- List(ISO_8859_1, US_ASCII, UTF_8))
+      assertEquals(0, new String().getBytes(cs).length)
+  }
 }
