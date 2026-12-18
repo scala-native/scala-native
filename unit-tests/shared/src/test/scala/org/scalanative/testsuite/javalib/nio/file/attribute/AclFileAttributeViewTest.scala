@@ -117,6 +117,30 @@ class AclFileAttributeViewTest {
     assertEquals(original.size(), view.getAcl().size())
   }
 
+  @Test def setAclIgnoresAuditAndAlarmEntries(): Unit = withTempFile { file =>
+    val view = aclView(file)
+    val original = view.getAcl()
+    def entry(tpe: AclEntryType) = AclEntry
+      .newBuilder()
+      .setType(tpe)
+      .setPrincipal(currentUser)
+      .setPermissions(
+        AclEntryPermission.READ_DATA,
+        AclEntryPermission.READ_ACL,
+        AclEntryPermission.WRITE_ACL
+      )
+      .build()
+    val allow = entry(AclEntryType.ALLOW)
+    val acl = new ju.ArrayList[AclEntry]()
+    acl.add(entry(AclEntryType.AUDIT))
+    acl.add(allow)
+    acl.add(entry(AclEntryType.ALARM))
+
+    view.setAcl(acl)
+    try assertEquals(ju.Collections.singletonList(allow), view.getAcl())
+    finally view.setAcl(original)
+  }
+
   @Test def setAclRejectsForeignPrincipal(): Unit = withTempFile { file =>
     val foreign = new UserPrincipal { def getName(): String = "foreign" }
     val entry = AclEntry
@@ -169,6 +193,15 @@ class AclFileAttributeViewTest {
     assertThrows(
       classOf[IllegalArgumentException],
       Files.getAttribute(file, "owner:acl")
+    )
+    for (attr <- Seq("acl:acl", "acl:owner", "owner:owner"))
+      assertThrows(
+        classOf[ClassCastException],
+        Files.setAttribute(file, attr, "a string")
+      )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      Files.setAttribute(file, "acl:foo", "a string")
     )
 
     Files.setAttribute(file, "acl:acl", acl)

@@ -47,10 +47,8 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
     if (name == "owner") getOwner() else notRecognized(name)
 
   override def setAttribute(name: String, value: Object): Unit =
-    (name, value) match {
-      case ("owner", owner: UserPrincipal) => setOwner(owner)
-      case _                               => notRecognized(name)
-    }
+    if (name == "owner") setOwner(value.asInstanceOf[UserPrincipal])
+    else notRecognized(name)
 
   protected def notRecognized(attr: String): Nothing =
     throw new IllegalArgumentException(s"'${name()}:$attr' not recognized")
@@ -62,10 +60,21 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
   )(fn: => T): T = Zone.acquire { implicit z =>
     val descriptor = stackalloc[Ptr[SecurityDescriptor]]()
     val err =
-      withFileOpen(path.toString, READ_CONTROL, attributes = openFlags) {
-        handle =>
+      if (followLinks)
+        GetNamedSecurityInfoW(
+          toWindowsPath(path.toString),
+          SE_FILE_OBJECT,
+          info,
+          owner,
+          null,
+          dacl,
+          null,
+          descriptor
+        )
+      else
+        withFileOpen(path.toString, READ_CONTROL, attributes = openFlags) {
           GetSecurityInfo(
-            handle,
+            _,
             SE_FILE_OBJECT,
             info,
             owner,
@@ -74,14 +83,15 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
             null,
             descriptor
           )
-      }
+        }
     if (err != 0.toUInt)
       throw WindowsException.onPathWithLastEror(path.toString, err)
     try fn
     finally LocalFree(!descriptor)
   }
 
-  // The named API propagates inheritable ACEs to existing children.
+  // The named APIs need only READ_CONTROL / WRITE_DAC, and setting propagates
+  // inheritable ACEs to existing children.
   protected def setSecurityInfo(
       info: SecurityInformation,
       access: DWord,
@@ -137,7 +147,12 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
   }
 
   def setAcl(acl: ju.List[AclEntry]): Unit = Zone.acquire { implicit z =>
-    val entries = acl.toArray(new Array[AclEntry](0))
+    val entries = acl
+      .toArray(new Array[AclEntry](0))
+      .filter { e =>
+        val tpe = e.`type`()
+        tpe == AclEntryType.ALLOW || tpe == AclEntryType.DENY
+      }
     val sids = entries.map(e => toWindowsPrincipal(e.principal()).sid)
     val aceSize = sizeof[AccessAce].toInt - sizeof[DWord].toInt
     val aclSize =
@@ -152,16 +167,10 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
       case (entry, sid) =>
         val mask = toMask(entry.permissions(), permissionBits)
         val flags = toMask(entry.flags(), flagBits)
-        val added = entry.`type`() match {
-          case AclEntryType.ALLOW =>
+        val added =
+          if (entry.`type`() == AclEntryType.ALLOW)
             AddAccessAllowedAceEx(newAcl, ACL_REVISION, flags, mask, sid)
-          case AclEntryType.DENY =>
-            AddAccessDeniedAceEx(newAcl, ACL_REVISION, flags, mask, sid)
-          case other =>
-            throw new UnsupportedOperationException(
-              s"Unsupported ACL entry type $other"
-            )
-        }
+          else AddAccessDeniedAceEx(newAcl, ACL_REVISION, flags, mask, sid)
         if (!added) throw WindowsException("Failed to add ACL entry")
     }
     setSecurityInfo(
@@ -182,10 +191,8 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
     if (name == "acl") getAcl() else super.getAttribute(name)
 
   override def setAttribute(name: String, value: Object): Unit =
-    (name, value) match {
-      case ("acl", acl: ju.List[AclEntry @unchecked]) => setAcl(acl)
-      case _ => super.setAttribute(name, value)
-    }
+    if (name == "acl") setAcl(value.asInstanceOf[ju.List[AclEntry]])
+    else super.setAttribute(name, value)
 }
 
 private[windows] object WindowsAclFileAttributeView {
