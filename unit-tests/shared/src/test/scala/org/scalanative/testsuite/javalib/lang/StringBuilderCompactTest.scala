@@ -297,9 +297,11 @@ class StringBuilderCompactTest {
         sb.setLength(2)
         seq()
         assertEquals("abXYZ", published)
-        val c = if (wide) "ą" else "q"
         // What the builder holds after re-entry differs between JDKs
-        assertTrue(sb.toString.endsWith(c * 3))
+        if (!executingInJVM) {
+          val c = if (wide) "ą" else "q"
+          assertEquals("abXYZ" + c * 3, sb.toString)
+        }
       }
     }
   }
