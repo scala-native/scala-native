@@ -68,7 +68,12 @@ private[lang] final class OsProcessHandle private (
     if (LinktimeInfo.isMultithreadingEnabled)
       CompletableFuture.supplyAsync(new Supplier[ProcessHandle] {
         def get(): ProcessHandle = {
-          while (isAlive()) Thread.sleep(PollMillis)
+          var interrupted = false
+          try {
+            while (isAlive())
+              try Thread.sleep(PollMillis)
+              catch { case _: InterruptedException => interrupted = true }
+          } finally if (interrupted) Thread.currentThread().interrupt()
           OsProcessHandle.this
         }
       })
@@ -76,9 +81,11 @@ private[lang] final class OsProcessHandle private (
       val result = new CompletableFuture[ProcessHandle]()
       NativeExecutionContext.queue.execute(new Runnable {
         def run(): Unit =
-          if (result.isDone()) ()
-          else if (!isAlive()) result.complete(OsProcessHandle.this)
-          else NativeExecutionContext.queue.execute(this)
+          if (!result.isDone())
+            try {
+              if (!isAlive()) result.complete(OsProcessHandle.this)
+              else NativeExecutionContext.queue.execute(this)
+            } catch { case t: Throwable => result.completeExceptionally(t) }
       })
       result
     }
