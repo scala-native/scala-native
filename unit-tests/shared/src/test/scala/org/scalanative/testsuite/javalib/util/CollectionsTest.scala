@@ -527,14 +527,14 @@ class CollectionsTest extends CollectionsTestBase {
       for (i <- 0 until 9) list.add(i)
       ju.Collections.reverse(list)
       assertEquals(ju.Arrays.asList[Integer](8, 7, 6, 5, 4, 3, 2, 1, 0), list)
-      assertTrue(ju.Collections.replaceAll(list, 4, 40))
+      assertTrue(ju.Collections.replaceAll[Integer](list, 4, 40))
       assertEquals(Integer.valueOf(40), list.get(4))
       val dest =
         new ju.ArrayList[Integer](ju.Collections.nCopies[Integer](10, -1))
       ju.Collections.copy(dest, list)
       assertEquals(list, dest.subList(0, 9))
       assertEquals(Integer.valueOf(-1), dest.get(9))
-      ju.Collections.fill(list, 7)
+      ju.Collections.fill[Integer](list, 7)
       assertEquals(ju.Collections.nCopies[Integer](9, 7), list)
     }
   }

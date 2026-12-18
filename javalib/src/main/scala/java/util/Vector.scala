@@ -237,8 +237,9 @@ class Vector[E <: AnyRef](
 
   override def hashCode: Int = synchronized {
     var result = 1
+    val end = elementCount
     var i = 0
-    while (i < elementCount) {
+    while (i < end) {
       result = (31 * result) + (if (elementData(i) == null) 0
                                 else elementData(i).hashCode)
       i += 1
