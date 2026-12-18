@@ -308,8 +308,11 @@ private[util] trait ReverseOrderListViewTrait[E] extends AbstractList[E] {
 
     val iter = underlying.iterator()
 
-    for (i <- (underlyingSize - 1) to 0 by -1)
+    var i = underlyingSize - 1
+    while (i >= 0) {
       toFill(i) = iter.next().asInstanceOf[T]
+      i -= 1
+    }
 
     if (toFill.length > underlyingSize)
       toFill(size()) = null.asInstanceOf[T]
@@ -516,8 +519,11 @@ private[util] class ReverseOrderSequencedSetView[E](underlying: SequencedSet[E])
           throw new NoSuchElementException()
 
         uli = underlying.iterator()
-        for (j <- 1 until remaining)
+        var j = 1
+        while (j < remaining) {
           uli.next()
+          j += 1
+        }
 
         remaining -= 1
         uli.next()
@@ -598,8 +604,11 @@ private[util] class ReverseOrderSortedSetView[E](underlying: SortedSet[E])
 
         uli = underlying.iterator()
 
-        for (j <- 1 until remaining)
+        var j = 1
+        while (j < remaining) {
           uli.next()
+          j += 1
+        }
 
         remaining -= 1
         uli.next()
@@ -648,8 +657,11 @@ private[util] class ReverseOrderUnmodifiableSequencedCollectionView[E](
         if (remaining <= 0)
           throw new NoSuchElementException()
 
-        for (j <- 1 until remaining)
+        var j = 1
+        while (j < remaining) {
           uli.next()
+          j += 1
+        }
 
         remaining -= 1
         uli.next()
@@ -702,8 +714,11 @@ private[util] class ReverseOrderUnmodifiableSequencedSetView[E](
         if (remaining <= 0)
           throw new NoSuchElementException()
 
-        for (j <- 1 until remaining)
+        var j = 1
+        while (j < remaining) {
           uli.next()
+          j += 1
+        }
 
         remaining -= 1
         uli.next()

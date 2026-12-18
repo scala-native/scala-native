@@ -535,7 +535,11 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
+%   if kind == 'reference':
         Arrays.stableSplitMerge(a, w, offset, lo, hi${cmpArg})
+%   else:
+        Arrays.sortImpl(a, lo, hi)
+%   end
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {

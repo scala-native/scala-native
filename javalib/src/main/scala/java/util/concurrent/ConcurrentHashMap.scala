@@ -4176,8 +4176,10 @@ class ConcurrentHashMap[K <: AnyRef, V <: AnyRef]()
       new Array[Segment[_, _]](
         DEFAULT_CONCURRENCY_LEVEL
       ).asInstanceOf[Array[Segment[K, V]]]
-    for (i <- 0 until segments.length) {
+    var i = 0
+    while (i < segments.length) {
       segments(i) = new Segment[K, V](LOAD_FACTOR)
+      i += 1
     }
     val streamFields = s.putFields
     streamFields.put("segments", segments)

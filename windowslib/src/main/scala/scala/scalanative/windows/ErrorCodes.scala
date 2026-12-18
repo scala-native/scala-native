@@ -825,6 +825,9 @@ object ErrorCodes {
   /** A notify change request completed without returning the changes. */
   final val ERROR_NOTIFY_ENUM_DIR = 0x3fe.toUInt
 
+  /** No mapping between account names and security IDs was done. */
+  final val ERROR_NONE_MAPPED = 0x534.toUInt
+
   /** A required privilege is not held by the client. */
   final val ERROR_PRIVILEGE_NOT_HELD = 0x522.toUInt
 

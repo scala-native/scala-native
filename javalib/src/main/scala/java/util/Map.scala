@@ -531,9 +531,11 @@ object Map {
 
     val underlying = HashMap.newHashMap[K, V](mapSize)
 
-    for (j <- 0 until mapSize) {
+    var j = 0
+    while (j < mapSize) {
       val e = entries(j)
       appendMapOfElement[K, V](e.getKey(), e.getValue(), underlying)
+      j += 1
     }
 
     Collections.unmodifiableMap(underlying)

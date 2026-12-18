@@ -51,7 +51,7 @@ object ProcessHandle {
   def allProcesses(): Stream[ProcessHandle] =
     throw new UnsupportedOperationException("ProcessHandle.allProcesses()")
 
-  def current(): Stream[ProcessHandle] =
+  def current(): ProcessHandle =
     throw new UnsupportedOperationException("ProcessHandle.current()")
 
   def of(pid: scala.Long): Optional[ProcessHandle] =

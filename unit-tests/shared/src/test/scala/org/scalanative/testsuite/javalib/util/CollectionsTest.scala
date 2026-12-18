@@ -508,4 +508,34 @@ class CollectionsTest extends CollectionsTestBase {
       .forEach(e => distinct.add(e))
     assertEquals(2, distinct.size())
   }
+
+  @Test def binarySearchOnSequentialList(): Unit = {
+    val list = new ju.LinkedList[Integer]()
+    for (i <- 0 until 100) list.add(i * 2)
+    for (i <- 0 until 100)
+      assertEquals(i, ju.Collections.binarySearch(list, Integer.valueOf(i * 2)))
+    assertEquals(-1, ju.Collections.binarySearch(list, Integer.valueOf(-1)))
+    assertEquals(-51, ju.Collections.binarySearch(list, Integer.valueOf(99)))
+    assertEquals(-101, ju.Collections.binarySearch(list, Integer.valueOf(1000)))
+  }
+
+  @Test def fillCopyReverseAndReplaceAll(): Unit = {
+    for (list <- Seq[ju.List[Integer]](
+          new ju.ArrayList[Integer](),
+          new ju.LinkedList[Integer]()
+        )) {
+      for (i <- 0 until 9) list.add(i)
+      ju.Collections.reverse(list)
+      assertEquals(ju.Arrays.asList[Integer](8, 7, 6, 5, 4, 3, 2, 1, 0), list)
+      assertTrue(ju.Collections.replaceAll[Integer](list, 4, 40))
+      assertEquals(Integer.valueOf(40), list.get(4))
+      val dest =
+        new ju.ArrayList[Integer](ju.Collections.nCopies[Integer](10, -1))
+      ju.Collections.copy(dest, list)
+      assertEquals(list, dest.subList(0, 9))
+      assertEquals(Integer.valueOf(-1), dest.get(9))
+      ju.Collections.fill[Integer](list, 7)
+      assertEquals(ju.Collections.nCopies[Integer](9, 7), list)
+    }
+  }
 }

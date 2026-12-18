@@ -1401,7 +1401,7 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, offset, lo, hi)
+        Arrays.sortImpl(a, lo, hi)
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
@@ -1550,7 +1550,7 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, offset, lo, hi)
+        Arrays.sortImpl(a, lo, hi)
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
@@ -1699,7 +1699,7 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, offset, lo, hi)
+        Arrays.sortImpl(a, lo, hi)
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
@@ -1848,7 +1848,7 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, offset, lo, hi)
+        Arrays.sortImpl(a, lo, hi)
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
@@ -1997,7 +1997,7 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, offset, lo, hi)
+        Arrays.sortImpl(a, lo, hi)
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
@@ -2146,7 +2146,7 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, offset, lo, hi)
+        Arrays.sortImpl(a, lo, hi)
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
@@ -2295,7 +2295,7 @@ private[util] object ArraysParallelMethods {
       val a = array
       val w = buffer
       if (hi - lo <= granularity) {
-        Arrays.stableSplitMerge(a, w, offset, lo, hi)
+        Arrays.sortImpl(a, lo, hi)
         if (toBuffer)
           System.arraycopy(a, lo, w, lo - offset, hi - lo)
       } else {
