@@ -75,7 +75,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     }
   }
 
-  private def enlargeBuffer(min: scala.Int): Unit =
+  @inline private def enlargeBuffer(min: scala.Int): Unit =
     resize(grown(lengthOf(value), min))
 
   // Widens the Latin1 buffer to chars, with room for `min` chars, keeping
@@ -90,7 +90,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   }
 
   // Makes room for `n` more chars, widening the buffer if `wide`
-  private def reserve(n: scala.Int, wide: scala.Boolean): Unit = {
+  @inline private def reserve(n: scala.Int, wide: scala.Boolean): Unit = {
     val min = count + n
     if (wide && isLatin1(value)) inflate(min)
     else if (min > lengthOf(value)) enlargeBuffer(min)
@@ -112,7 +112,9 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   ): Unit =
     value match {
       case b: Array[scala.Byte] => _String.narrowChars(src, from, b, index, len)
-      case c: Array[scala.Char] => System.arraycopy(src, from, c, index, len)
+      case c: Array[scala.Char] =>
+        _String.checkRange(c.length, index, len)
+        _String.copyRaw(src, from, c, index, len, 1)
     }
 
   // Whether `s` would widen this Latin1 buffer
@@ -176,40 +178,29 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     count += n
   }
 
-  // Optimization: use `RyuFloat.floatToChars()` instead of `floatToString()`
-  protected final def append0(f: scala.Float): Unit =
-    if (isLatin1(value)) {
+  // Ryu writes chars: straight into a char buffer with room, else via a
+  // scratch array, so that the buffer grows only by what is appended
+  protected final def append0(f: scala.Float): Unit = value match {
+    case a: Array[scala.Char]
+        if a.length - count >= RyuFloat.RESULT_STRING_MAX_LENGTH =>
+      count = RyuFloat.floatToChars(f, RyuRoundingMode.Conservative, a, count)
+    case _ =>
       val chars = new Array[scala.Char](RyuFloat.RESULT_STRING_MAX_LENGTH)
       val n = RyuFloat.floatToChars(f, RyuRoundingMode.Conservative, chars, 0)
       appendAscii(chars, n)
-    } else {
-      // Ensure there is space in `value`, then append chars to it
-      this.ensureCapacity(this.count + RyuFloat.RESULT_STRING_MAX_LENGTH)
-      this.count = RyuFloat.floatToChars(
-        f,
-        RyuRoundingMode.Conservative,
-        value.asInstanceOf[Array[scala.Char]],
-        this.count
-      )
-    }
+  }
 
-  // Optimization: use `RyuDouble.doubleToChars()` instead of `doubleToString()`
-  protected final def append0(d: scala.Double): Unit =
-    if (isLatin1(value)) {
+  protected final def append0(d: scala.Double): Unit = value match {
+    case a: Array[scala.Char]
+        if a.length - count >= RyuDouble.RESULT_STRING_MAX_LENGTH =>
+      count = RyuDouble.doubleToChars(d, RyuRoundingMode.Conservative, a, count)
+    case _ =>
       val chars = new Array[scala.Char](RyuDouble.RESULT_STRING_MAX_LENGTH)
       val n = RyuDouble.doubleToChars(d, RyuRoundingMode.Conservative, chars, 0)
       appendAscii(chars, n)
-    } else {
-      this.ensureCapacity(this.count + RyuDouble.RESULT_STRING_MAX_LENGTH)
-      this.count = RyuDouble.doubleToChars(
-        d,
-        RyuRoundingMode.Conservative,
-        value.asInstanceOf[Array[scala.Char]],
-        this.count
-      )
-    }
+  }
 
-  protected final def append0(string: String): Unit = {
+  @inline protected final def append0(string: String): Unit = {
     if (string == null) {
       appendNull()
       return
@@ -220,7 +211,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       // Fast paths: the chars fit as they are
       case b: Array[scala.Byte]
           if string.hasLatin1Coder() && adding <= b.length - c =>
-        string.copyChars(0, adding, b, c)
+        string.copyLatin1(0, adding, b, c)
       case a: Array[scala.Char] if adding <= a.length - c =>
         string.getChars(0, adding, a, c)
       case _ => appendGrowing(string, adding)
@@ -243,13 +234,19 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       case b: Array[scala.Byte] =>
         reserve(len, wide = false)
         value match {
-          case d: Array[scala.Byte] => System.arraycopy(b, start, d, count, len)
+          case d: Array[scala.Byte] =>
+            _String.checkRange(b.length, start, len)
+            _String.checkRange(d.length, count, len)
+            _String.copyRaw(b, start, d, count, len, 0)
           case c: Array[scala.Char] =>
             _String.inflateBytes(b, start, c, count, len)
         }
       case c: Array[scala.Char] =>
         reserve(len, wide = true)
-        System.arraycopy(c, start, value, count, len)
+        val d = value.asInstanceOf[Array[scala.Char]]
+        _String.checkRange(c.length, start, len)
+        _String.checkRange(d.length, count, len)
+        _String.copyRaw(c, start, d, count, len, 1)
     }
     count += len
   }
@@ -970,8 +967,11 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
 
   // Replaces the buffer with an unshared copy with room for `n` chars
   private def resize(n: scala.Int): Unit = {
-    val r = newBuffer(isLatin1(value), n)
-    System.arraycopy(value, 0, r, 0, Math.min(count, n))
+    val v = value
+    val latin1 = isLatin1(v)
+    val r = newBuffer(latin1, n)
+    val used = Math.min(Math.min(count, n), lengthOf(v))
+    _String.copyRaw(v, 0, r, 0, used, if (latin1) 0 else 1)
     value = r
     shared = false
   }

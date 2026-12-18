@@ -57,7 +57,7 @@ final class StringBuilder
     this
   }
 
-  def append(str: String): StringBuilder = {
+  @inline def append(str: String): StringBuilder = {
     append0(str)
     this
   }

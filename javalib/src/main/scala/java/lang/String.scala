@@ -89,8 +89,9 @@ final class _String()
   // Copies `len` chars of `data` from `start`, compressed if they are Latin1
   private def initCharsCopy(data: Array[Char], start: Int, len: Int): Unit =
     if (!tryInitLatin1(data, start, len)) {
+      _String.checkRange(data.length, start, len)
       val copy = new Array[Char](len)
-      System.arraycopy(data, start, copy, 0, len)
+      _String.copyRaw(data, start, copy, 0, len, UTF16)
       init(copy, UTF16, len)
     }
 
@@ -106,7 +107,12 @@ final class _String()
       asb.shareValue()
       init(v, if (latin1) LATIN1 else UTF16, len)
     } else if (latin1) initLatin1Copy(v, 0, len)
-    else initCharsCopy(v.asInstanceOf[Array[Char]], 0, len)
+    else {
+      // Like a shared buffer, a wide one is not compressed
+      val copy = new Array[Char](len)
+      _String.copyRaw(v, 0, copy, 0, len, UTF16)
+      init(copy, UTF16, len)
+    }
   }
 
   /* Inits from the `len` bytes at `raw` without a charset decoder if they
@@ -165,8 +171,9 @@ final class _String()
   }
 
   private def initLatin1Copy(data: AnyRef, start: Int, len: Int): Unit = {
+    _String.checkRange(data.asInstanceOf[Array[scala.Byte]].length, start, len)
     val bytes = new Array[scala.Byte](len)
-    System.arraycopy(data, start, bytes, 0, len)
+    _String.copyRaw(data, start, bytes, 0, len, LATIN1)
     init(bytes, LATIN1, len)
   }
 
@@ -381,9 +388,15 @@ final class _String()
       if (coder == LATIN1 && string.coder == LATIN1) {
         val buffer = new Array[scala.Byte](len)
         // `new String()` has no array
-        if (count > 0) System.arraycopy(value, offset, buffer, 0, count)
-        System
-          .arraycopy(string.value, string.offset, buffer, count, string.count)
+        if (count > 0) _String.copyRaw(value, offset, buffer, 0, count, LATIN1)
+        _String.copyRaw(
+          string.value,
+          string.offset,
+          buffer,
+          count,
+          string.count,
+          LATIN1
+        )
         _String.wrap(buffer, 0, len, LATIN1)
       } else {
         val buffer = new Array[Char](len)
@@ -568,7 +581,7 @@ final class _String()
       if (encoding eq StandardCharsets.UTF_8) return latin1ToUtf8()
       if (_String.decodesAsIs(latin1Raw(offset), count, encoding)) {
         val bytes = new Array[scala.Byte](count)
-        if (count > 0) System.arraycopy(value, offset, bytes, 0, count)
+        if (count > 0) _String.copyRaw(value, offset, bytes, 0, count, LATIN1)
         return bytes
       }
     }
@@ -617,9 +630,17 @@ final class _String()
       index: Int
   ): Unit = {
     if (0 <= start && start <= end && end <= count) {
-      if (coder == UTF16)
-        System.arraycopy(value, start + offset, buffer, index, end - start)
-      else {
+      if (coder == UTF16) {
+        _String.checkRange(buffer.length, index, end - start)
+        _String.copyRaw(
+          value,
+          start + offset,
+          buffer,
+          index,
+          end - start,
+          UTF16
+        )
+      } else {
         _String.inflate(latin1Raw(offset + start), buffer, index, end - start)
       }
     } else {
@@ -1084,7 +1105,7 @@ final class _String()
     } else {
       if (coder == LATIN1 && newChar <= 0xff) {
         val buffer = new Array[scala.Byte](count)
-        System.arraycopy(value, offset, buffer, 0, count)
+        _String.copyRaw(value, offset, buffer, 0, count, LATIN1)
         while (index != -1) {
           buffer(index) = newChar.toByte
           index = indexOf(oldChar, index + 1)
@@ -1195,13 +1216,24 @@ final class _String()
       dst: AnyRef,
       index: Int
   ): Unit =
-    if (start < end) dst match {
-      case b: Array[scala.Byte] =>
-        if (coder == LATIN1)
-          System.arraycopy(value, offset + start, b, index, end - start)
-        else
-          _String.narrowChars(utf16Chars, offset + start, b, index, end - start)
-      case c: Array[Char] => getChars(start, end, c, index)
+    dst match {
+      case b: Array[scala.Byte] => copyLatin1(start, end, b, index)
+      case c: Array[Char] => if (start < end) getChars(start, end, c, index)
+    }
+
+  // Copies the chars from `start` to `end`, all Latin1, to `dst` at `index`
+  @inline private[lang] def copyLatin1(
+      start: Int,
+      end: Int,
+      dst: Array[scala.Byte],
+      index: Int
+  ): Unit =
+    if (start < end) {
+      val len = end - start
+      if (coder == LATIN1) {
+        _String.checkRange(dst.length, index, len)
+        _String.copyRaw(value, offset + start, dst, index, len, LATIN1)
+      } else _String.narrowChars(utf16Chars, offset + start, dst, index, len)
     }
 
   def toCharArray(): Array[Char] = {
@@ -1212,8 +1244,10 @@ final class _String()
 
   // Copies all chars to `dst` from `index`, which the caller checked
   private def copyCharsTo(dst: Array[Char], index: Int): Unit =
-    if (coder == UTF16) System.arraycopy(value, offset, dst, index, count)
-    else if (count > 0) _String.inflate(latin1Raw(offset), dst, index, count)
+    if (count == 0) ()
+    else if (coder == UTF16)
+      _String.copyRaw(value, offset, dst, index, count, UTF16)
+    else _String.inflate(latin1Raw(offset), dst, index, count)
 
   // A new string holding a copy of `len` chars from absolute index `from`
   private def copyRange(from: Int, len: Int): _String =
@@ -2211,7 +2245,7 @@ object _String {
     )
 
   // A string of the builder's chars, sharing its buffer if `share`
-  private[lang] def fromBuilder(
+  @inline private[lang] def fromBuilder(
       asb: AbstractStringBuilder,
       share: scala.Boolean
   ): _String = {
@@ -2231,9 +2265,26 @@ object _String {
     s
   }
 
-  @alwaysinline private def checkRange(length: Int, from: Int, len: Int) =
+  @alwaysinline private[lang] def checkRange(length: Int, from: Int, len: Int) =
     if (from < 0 || len < 0 || len > length - from)
       throw new ArrayIndexOutOfBoundsException()
+
+  /* Copies `len` elements of `1 << log2` bytes between arrays of that element
+   * size, without the checks of System.arraycopy: the caller did them.
+   */
+  @alwaysinline private[lang] def copyRaw(
+      src: AnyRef,
+      from: Int,
+      dst: AnyRef,
+      index: Int,
+      len: Int,
+      log2: Int
+  ): Unit =
+    ffi.memcpy(
+      RuntimeArray.unsafeElemRawPtr(dst, index, log2),
+      RuntimeArray.unsafeElemRawPtr(src, from, log2),
+      Intrinsics.castIntToRawSizeUnsigned(len << log2)
+    )
 
   // Widens `len` bytes of `src` from `from` into `dst` from `index`
   private[lang] def inflateBytes(
@@ -2367,7 +2418,7 @@ object _String {
       import Intrinsics._
       var acc = 0
       var i = 0
-      while (i <= len - 4) {
+      while (i <= len - 4 && acc <= 0xff) {
         acc |= loadChar(charPtr(src, i)) | loadChar(charPtr(src, i + 1)) |
           loadChar(charPtr(src, i + 2)) | loadChar(charPtr(src, i + 3))
         i += 4
