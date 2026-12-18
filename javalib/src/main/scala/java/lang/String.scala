@@ -684,12 +684,18 @@ final class _String()
   private def indexOfLatin1(ch: Int, start: Int, endIndex: Int): Int = {
     val len = endIndex - start
     val src = latin1Raw(offset + start)
-    // Near hits (e.g. in split) are found inline; memchr pays off further on
-    val head = if (len < _String.BulkThreshold) len else 16
-    val i = _String.indexOfByte(src, ch, head)
-    if (i < head) start + i
+    // Near hits (e.g. in split) are found inline
+    val near = Math.min(len, 8)
+    var i = 0
+    while (i < near && _String.latin1At(src, i) != ch) i += 1
+    if (i < near) start + i
     else if (i == len) -1
-    else {
+    else if (len < _String.BulkThreshold) {
+      val rest = Intrinsics.elemRawPtr(src, i)
+      val j = i + _String.indexOfByte(rest, ch, len - i)
+      if (j < len) start + j else -1
+    } else {
+      // memchr pays off further on
       val p = fromRawPtr[scala.Byte](src)
       val found = memchr(p + i, ch, (len - i).toCSize)
       if (found == null) -1 else start + (found - p).toInt
@@ -1171,8 +1177,12 @@ final class _String()
 
   private[lang] def hasLatin1Coder(): scala.Boolean = coder == LATIN1
 
-  /* Copies chars [start, end) to `dst` from `index`: an Array[Byte] if this
-   * string is Latin1, else an Array[Char]. Indices are checked by the copy.
+  // Whether every char is Latin1, also for a UTF16 string (e.g. a substring)
+  private[lang] def fitsLatin1(): scala.Boolean =
+    coder == LATIN1 || _String.isLatin1(utf16Raw(offset), count)
+
+  /* Copies chars [start, end) to `dst` from `index`: an Array[Byte] if they
+   * fit in Latin1, else an Array[Char]. Indices are checked by the copy.
    */
   private[lang] def copyChars(
       start: Int,
@@ -1182,7 +1192,10 @@ final class _String()
   ): Unit =
     if (start < end) dst match {
       case b: Array[scala.Byte] =>
-        System.arraycopy(value, offset + start, b, index, end - start)
+        if (coder == LATIN1)
+          System.arraycopy(value, offset + start, b, index, end - start)
+        else
+          _String.narrowChars(utf16Chars, offset + start, b, index, end - start)
       case c: Array[Char] => getChars(start, end, c, index)
     }
 
@@ -2150,10 +2163,9 @@ object _String {
   private def indexOfByte(src: RawPtr, b: Int, n: Int): Int = {
     import Intrinsics._
     var i = 0
-    // Near hits (e.g. in split) are cheapest to find one by one; then align,
-    // as Long loads must be 8-byte aligned on 32-bit ARM
-    val scalar = (8 + ((8 - castRawPtrToLong(src)) & 7L).toInt).min(n)
-    while (i < scalar) {
+    // Long loads must be 8-byte aligned on 32-bit ARM
+    val unaligned = ((8 - castRawPtrToLong(src)) & 7L).toInt.min(n)
+    while (i < unaligned) {
       if (latin1At(src, i) == b) return i
       i += 1
     }

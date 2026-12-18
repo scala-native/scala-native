@@ -203,4 +203,22 @@ class StringBuilderCompactTest {
       new java.lang.StringBuilder().append(null: CharSequence).toString
     )
   }
+
+  @Test def latin1SubstringOfUtf16StaysNarrow(): Unit = {
+    // A substring keeps the UTF16 coder even when its chars are Latin1
+    val part = "\u0105caf\u00e9".substring(1)
+    for (start <- List("", "x\u00ff")) {
+      val sb = new java.lang.StringBuilder(start).append(part)
+      sb.insert(0, part).replace(1, 2, part)
+      val expected = new java.lang.StringBuilder(start + part)
+        .insert(0, "caf\u00e9")
+        .replace(1, 2, "caf\u00e9")
+        .toString
+      assertEquals(expected, sb.toString)
+      assertEquals(
+        part + start,
+        new java.lang.StringBuilder(part).append(start).toString
+      )
+    }
+  }
 }

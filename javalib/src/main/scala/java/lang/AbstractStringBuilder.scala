@@ -62,7 +62,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   protected final def initFrom(seq: CharSequence): Unit = {
     val n = seq.length()
     val latin1 = seq match {
-      case s: String                  => s.hasLatin1Coder()
+      case s: String                  => s.fitsLatin1()
       case asb: AbstractStringBuilder => isLatin1(asb.value)
       case _                          => true // widens if needed
     }
@@ -117,6 +117,10 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       case c: Array[scala.Char] => System.arraycopy(src, from, c, index, len)
     }
 
+  // Whether `s` would widen this Latin1 buffer
+  private def widens(s: String): scala.Boolean =
+    isLatin1(value) && !s.fitsLatin1()
+
   // Whether `chars` would widen this Latin1 buffer
   private def widens(
       chars: Array[scala.Char],
@@ -147,9 +151,24 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   }
 
   protected final def append0(ch: Char): Unit = {
-    reserve(1, ch > 0xff)
-    putChar(count, ch)
-    count += 1
+    val c = count
+    value match {
+      // Fast paths: room left and the char fits
+      case b: Array[scala.Byte] if ch <= 0xff && c < b.length =>
+        b(c) = ch.toByte
+      case a: Array[scala.Char] if c < a.length => a(c) = ch
+      case _                                    =>
+        reserve(1, ch > 0xff)
+        putChar(c, ch)
+    }
+    count = c + 1
+  }
+
+  // Appends `n` ASCII chars of `chars` without checking that they fit Latin1
+  private def appendAscii(chars: Array[scala.Char], n: scala.Int): Unit = {
+    reserve(n, wide = false)
+    putChars(chars, 0, count, n)
+    count += n
   }
 
   // Optimization: use `RyuFloat.floatToChars()` instead of `floatToString()`
@@ -157,7 +176,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     if (isLatin1(value)) {
       val chars = new Array[scala.Char](RyuFloat.RESULT_STRING_MAX_LENGTH)
       val n = RyuFloat.floatToChars(f, RyuRoundingMode.Conservative, chars, 0)
-      append0(chars, 0, n)
+      appendAscii(chars, n)
     } else {
       // Ensure there is space in `value`, then append chars to it
       this.ensureCapacity(this.count + RyuFloat.RESULT_STRING_MAX_LENGTH)
@@ -174,7 +193,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     if (isLatin1(value)) {
       val chars = new Array[scala.Char](RyuDouble.RESULT_STRING_MAX_LENGTH)
       val n = RyuDouble.doubleToChars(d, RyuRoundingMode.Conservative, chars, 0)
-      append0(chars, 0, n)
+      appendAscii(chars, n)
     } else {
       this.ensureCapacity(this.count + RyuDouble.RESULT_STRING_MAX_LENGTH)
       this.count = RyuDouble.doubleToChars(
@@ -191,9 +210,19 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       return
     }
     val adding = string.length()
-    reserve(adding, !string.hasLatin1Coder())
-    string.copyChars(0, adding, value, count)
-    count += adding
+    val c = count
+    value match {
+      // Fast paths: the chars fit as they are
+      case b: Array[scala.Byte]
+          if string.hasLatin1Coder() && adding <= b.length - c =>
+        string.copyChars(0, adding, b, c)
+      case a: Array[scala.Char] if adding <= a.length - c =>
+        string.getChars(0, adding, a, c)
+      case _ =>
+        reserve(adding, widens(string))
+        string.copyChars(0, adding, value, c)
+    }
+    count = c + adding
   }
 
   // Appends the chars of another builder, read once as above
@@ -233,7 +262,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val length = end - start
     chars0 match {
       case str: String =>
-        reserve(length, !str.hasLatin1Coder())
+        reserve(length, widens(str))
         str.copyChars(start, end, value, count)
         count += length
       case asb: AbstractStringBuilder =>
@@ -420,7 +449,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       val string0 = if (string != null) string else "null"
       val min = string0.length
       if (min != 0) {
-        makeGap(min, index, !string0.hasLatin1Coder())
+        makeGap(min, index, widens(string0))
         string0.copyChars(0, min, value, index)
         count += min
       }
@@ -518,7 +547,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       }
       if (end > start) {
         val stringLength = string.length()
-        if (!string.hasLatin1Coder() && isLatin1(value)) inflate(count)
+        if (widens(string)) inflate(count)
         val diff = end - start - stringLength
         if (diff > 0) {
           if (!shared) {
