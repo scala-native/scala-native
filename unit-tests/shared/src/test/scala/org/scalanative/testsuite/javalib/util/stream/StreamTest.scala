@@ -2089,6 +2089,16 @@ class StreamTest {
     assertEquals(msg, nElements, count)
   }
 
+  @Test def streamSorted_empty(): Unit = {
+    // From CodeRabbit review in PR #5748
+
+    assertEquals(
+      "Empty stream does not throw",
+      Optional.empty[String](),
+      Stream.empty[String]().filter(_ => true).sorted().findFirst()
+    )
+  }
+
   @Test def streamSortedUnknownSizeButSmall(): Unit = {
 
     /* To fit array, nElements should be <= Integer.MAX_VALUE.

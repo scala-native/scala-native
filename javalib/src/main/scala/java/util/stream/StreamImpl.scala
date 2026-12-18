@@ -66,18 +66,6 @@ private[stream] class StreamImpl[T](
     _characteristics = characteristics
   }
 
-  def this(
-      supplier: Supplier[Spliterator[T]],
-      characteristics: Int,
-      parallel: Boolean,
-      pipeline: ArrayDeque[StreamImpl[T]]
-  ) = {
-    this(pipeline)
-    _supplier = supplier
-    _parallel = parallel
-    _characteristics = characteristics
-  }
-
 // Methods specified in interface BaseStream ----------------------------
 
   /* Throw IllegalStateException() if an attempt is made to operate
@@ -846,8 +834,7 @@ private[stream] class StreamImpl[T](
       def downstreamCharacteristics(): Int = {
         val startingBits = srcSpliter.characteristics()
         val alwaysSetBits =
-          Spliterator.SORTED | Spliterator.ORDERED |
-            Spliterator.SIZED | Spliterator.SUBSIZED
+          Spliterator.SORTED | Spliterator.ORDERED
 
         // Time & experience may show that additional bits need to be cleared
         val alwaysClearedBits = Spliterator.IMMUTABLE
@@ -904,6 +891,11 @@ private[stream] class StreamImpl[T](
       def get(): Spliterator[T] = {
         val knownSize = srcSpliter.getExactSizeIfKnown()
 
+        if (knownSize > Integer.MAX_VALUE)
+          throw new IllegalArgumentException(
+            "Stream size exceeds max array size"
+          )
+
         val downstreamSize =
           if (knownSize >= 0) knownSize
           else jl.Long.MAX_VALUE
@@ -932,6 +924,12 @@ private[stream] class StreamImpl[T](
 
             def tryAdvance(action: Consumer[_ >: T]): Boolean = {
               Objects.requireNonNull(action)
+
+              /* Touch the buffer early, before checking remaining <= 0.
+               * The first touch will fill it and set remaining to an
+               * exact value.
+               */
+              val bufSize = buffer.size
 
               if (remaining <= 0) false
               else {
@@ -962,8 +960,7 @@ private[stream] class StreamImpl[T](
     new StreamImpl[T](
       supplier,
       characteristics = supplier.downstreamCharacteristics(),
-      _parallel,
-      pipeline
+      _parallel
     )
   }
 
@@ -1498,8 +1495,25 @@ object StreamImpl {
 
     val downstreamIsParallel = a.isParallel() | b.isParallel()
 
-    val aSpliter = a.spliterator()
-    val bSpliter = b.spliterator()
+    val (aSpliter, bSpliter) =
+      try {
+        val splitA = a.spliterator()
+        val splitB = b.spliterator()
+
+        (splitA, splitB)
+      } catch {
+        case exc: Throwable =>
+          try {
+            a.close()
+          } finally {
+            try {
+              b.close()
+            } catch {
+              case _: Throwable => // Do nothing
+            }
+          }
+          throw exc // original exception
+      }
 
     val aExactSize = aSpliter.getExactSizeIfKnown()
     val bExactSize = bSpliter.getExactSizeIfKnown()
