@@ -34,15 +34,18 @@ class DataOutputStream(out: OutputStream)
 
   override final def writeBytes(s: String): Unit = {
     var index = 0
+    val len = s.length()
+    var i = 0
 
-    for (ch <- s) {
+    while (i < len) {
       if (index == bufferCapacity) {
         write(buffer, 0, bufferCapacity)
         index = 0
       }
 
-      buffer(index) = ch.toByte
+      buffer(index) = s.charAt(i).toByte
       index += 1
+      i += 1
     }
 
     if (index > 0)
@@ -57,8 +60,12 @@ class DataOutputStream(out: OutputStream)
 
   override final def writeChars(s: String): Unit = {
     var index = 0
+    val len = s.length()
+    var i = 0
 
-    for (ch <- s) {
+    while (i < len) {
+      val ch = s.charAt(i)
+      i += 1
       if (index == bufferCapacity) {
         write(buffer, 0, bufferCapacity)
         index = 0
@@ -111,7 +118,9 @@ class DataOutputStream(out: OutputStream)
     val buffer = new Array[Byte](2 + 3 * s.length)
 
     var idx = 2
-    for (i <- 0 until s.length()) {
+    val iEnd = s.length()
+    var i = 0
+    while (i < iEnd) {
       val c = s.charAt(i)
       if (c <= 0x7f && c >= 0x01) {
         buffer(idx) = c.toByte
@@ -126,6 +135,7 @@ class DataOutputStream(out: OutputStream)
         buffer(idx + 2) = ((c & 0x3f) | 0x80).toByte
         idx += 3
       }
+      i += 1
     }
 
     val len = idx - 2

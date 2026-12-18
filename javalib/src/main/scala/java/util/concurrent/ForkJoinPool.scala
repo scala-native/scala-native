@@ -158,12 +158,18 @@ class ForkJoinPool private (
             val am: Int = an - 1
             val as: Array[WorkQueue] = new Array[WorkQueue](an)
             as(id & am) = w
-            for (j <- 1 until n by 2) as(j) = qs(j)
-            for (j <- 0 until n by 2) {
+            var j = 1
+            while (j < n) {
+              as(j) = qs(j)
+              j += 2
+            }
+            j = 0
+            while (j < n) {
               val q: WorkQueue = qs(j)
               if (q != null) { // shared queues may move
                 as(q.config & am) = q
               }
+              j += 2
             }
             VarHandle.releaseFence() // fill before publish
             queues = as
@@ -1091,7 +1097,8 @@ class ForkJoinPool private (
       val r = if (w == null) 0 else w.config + 1 // stagger traversals
       val qs = queues
       val n = if (qs != null) qs.length else 0
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         qs((r + i) & (n - 1)) match {
           case null => ()
           case q    =>
@@ -1110,6 +1117,7 @@ class ForkJoinPool private (
               }
             }
         }
+        i += 1
       }
     }
     val lock = registrationLock
@@ -1294,10 +1302,12 @@ class ForkJoinPool private (
   ): List[Future[T]] = {
     val futures = submitAll(tasks)
     try {
-      for (i <- futures.size() - 1 to 0 by -1) {
+      var i = futures.size() - 1
+      while (i >= 0) {
         val f = futures.get(i).asInstanceOf[ForkJoinTask[_]]
         if (interruptible) f.quietlyJoinInterruptibly()
         else f.quietlyJoin()
+        i -= 1
       }
       futures
     } catch {
@@ -1416,9 +1426,11 @@ class ForkJoinPool private (
     val qs = queues
     var rc = 0
     if ((runState & TERMINATED) == 0 && qs != null) {
-      for (i <- 1 until qs.length by 2) {
+      var i = 1
+      while (i < qs.length) {
         val q = qs(i)
         if (q != null && q.isApparentlyUnblocked()) rc += 1
+        i += 2
       }
     }
     rc

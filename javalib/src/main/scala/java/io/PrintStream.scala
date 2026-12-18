@@ -147,14 +147,35 @@ class PrintStream(
   def print(f: Float): Unit = printString(String.valueOf(f))
   def print(d: Double): Unit = printString(String.valueOf(d))
   def print(s: String): Unit = printString(if (s == null) "null" else s)
-  def print(obj: AnyRef): Unit = printString(String.valueOf(obj))
+  def print(obj: AnyRef): Unit = obj match {
+    case sb: java.lang.StringBuilder => printBuilder(sb)
+    case _                           => printString(String.valueOf(obj))
+  }
 
-  private def printString(s: String): Unit = synchronized {
+  /* A builder that fits one encoder chunk is read once, before any output
+   * or charset code runs, so it prints the same text `toString()` would.
+   * Skipping `toString()` leaves its buffer unshared, so a following
+   * `setLength` or `delete` does not copy it.
+   */
+  private def printBuilder(sb: java.lang.StringBuilder): Unit = synchronized {
     ensureOpenAndTrapIOExceptions {
-      encoder.write(s)
-      encoder.flushBuffer()
+      val enc = encoder // created first: creating it calls Charset.newEncoder()
+      val len = sb.length()
+      if (len <= OutputStreamWriter.ScratchSize) enc.writeChars(sb, 0, len)
+      else enc.write(sb.toString())
+      enc.flushBuffer()
     }
   }
+
+  private def printString(s: String): Unit = printChars(s, 0, s.length())
+
+  private def printChars(csq: CharSequence, start: Int, end: Int): Unit =
+    synchronized {
+      ensureOpenAndTrapIOExceptions {
+        encoder.writeChars(csq, start, end)
+        encoder.flushBuffer()
+      }
+    }
 
   def print(s: Array[Char]): Unit = synchronized {
     ensureOpenAndTrapIOExceptions {

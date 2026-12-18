@@ -39,8 +39,10 @@ object Pattern {
       (UNICODE_CHARACTER_CLASS, "UNICODE_CHARACTER_CLASS")
     )
 
-    for (i <- 0 until unsupportedOptions.length) {
+    var i = 0
+    while (i < unsupportedOptions.length) {
       notSupported(unsupportedOptions(i)._1, unsupportedOptions(i)._2)
+      i += 1
     }
 
     // Any bit set other than given set throws.
@@ -79,11 +81,12 @@ object Pattern {
 
     // Optimize for most common case of no flags. Skip loop if no work to do.
     if (flags != 0) {
-      // use for(range) used to get loop optimized.
-      for (i <- 0 until optionTranslations.length) {
+      var i = 0
+      while (i < optionTranslations.length) {
         if ((flags & optionTranslations(i)._1) != 0) {
           re2Flags = re2Flags | optionTranslations(i)._2
         }
+        i += 1
       }
     }
 

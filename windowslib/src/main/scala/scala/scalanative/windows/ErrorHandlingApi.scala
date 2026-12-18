@@ -25,6 +25,7 @@ object ErrorHandlingApiOps {
     import WinBaseApiExt._
 
     val msgBuffer = stackalloc[CWString]()
+    !msgBuffer = null
     FormatMessageW(
       flags = FORMAT_MESSAGE_ALLOCATE_BUFFER |
         FORMAT_MESSAGE_FROM_SYSTEM |
@@ -36,8 +37,12 @@ object ErrorHandlingApiOps {
       size = 0.toUInt,
       arguments = null
     )
-    fromCWideString(!msgBuffer, StandardCharsets.UTF_16LE)
-      .stripSuffix(System.lineSeparator())
+    if (!msgBuffer == null) s"Unknown error $errCode"
+    else
+      try
+        fromCWideString(!msgBuffer, StandardCharsets.UTF_16LE)
+          .stripSuffix(System.lineSeparator())
+      finally LocalFree(!msgBuffer)
   }
 
   /** Obtain an error message for the current

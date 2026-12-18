@@ -6,6 +6,8 @@ import java.util.Objects
 
 import scala.annotation.tailrec
 
+import OutputStreamWriter.ScratchSize
+
 class OutputStreamWriter(
     private var out: OutputStream,
     private var enc: CharsetEncoder
@@ -57,14 +59,50 @@ class OutputStreamWriter(
   def getEncoding(): String =
     if (closed) null else enc.charset().name()
 
-  override def write(c: Int): Unit =
-    write(c.toChar.toString, 0, 1)
+  /** Reused chunk buffer for String and CharSequence input, so writing one
+   *  needs no per-call allocation and the encoder sees an array-backed buffer.
+   */
+  private var scratch: CharBuffer = null
+
+  private def scratchBuffer(): CharBuffer = {
+    if (scratch == null)
+      scratch = CharBuffer.wrap(new Array[Char](ScratchSize))
+    scratch
+  }
+
+  override def write(c: Int): Unit = {
+    ensureOpen()
+    val buf = scratchBuffer()
+    buf.array()(0) = c.toChar
+    buf.position(0).limit(1)
+    writeImpl(buf)
+  }
 
   override def write(cbuf: Array[Char], off: Int, len: Int): Unit =
     writeImpl(CharBuffer.wrap(cbuf, off, len))
 
-  override def write(str: String, off: Int, len: Int): Unit =
-    writeImpl(CharBuffer.wrap(str, off, off + len))
+  override def write(str: String, off: Int, len: Int): Unit = {
+    Objects.checkFromIndexSize(off, len, str.length())
+    writeChars(str, off, off + len)
+  }
+
+  /** Encodes `csq[start, end)` chunk by chunk through the scratch buffer. */
+  private[io] def writeChars(csq: CharSequence, start: Int, end: Int): Unit = {
+    ensureOpen()
+    val buf = scratchBuffer()
+    val chars = buf.array()
+    var i = start
+    while (i < end) {
+      var n = Math.min(end - i, ScratchSize)
+      csq.getChars(i, i + n, chars, 0)
+      // Not needed for correctness (writeImpl carries a lone high surrogate
+      // over), but it avoids that path's String concatenation
+      if (i + n < end && Character.isHighSurrogate(chars(n - 1))) n -= 1
+      buf.position(0).limit(n)
+      writeImpl(buf)
+      i += n
+    }
+  }
 
   private def writeImpl(cbuf: CharBuffer): Unit = {
     ensureOpen()
@@ -144,6 +182,7 @@ class OutputStreamWriter(
         enc = null
         inBuf = null
         outBuf = null
+        scratch = null
       }
     }
   }
@@ -176,4 +215,8 @@ class OutputStreamWriter(
     out.write(outBuf.array(), outBuf.arrayOffset(), outBuf.position())
     outBuf.clear()
   }
+}
+
+private[io] object OutputStreamWriter {
+  private[io] final val ScratchSize = 1024
 }

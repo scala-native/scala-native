@@ -40,9 +40,9 @@ object ArrayBlockingQueue {
     // assert 0 <= i && i < items.length;
     // assert 0 <= end && end < items.length;
     val to = if (i < end) end else items.length
-    for (i <- i until to) items(i) = null
+    Arrays.fill(items, i, to, null)
     if (to != end)
-      for (i <- 0 until end) items(i) = null
+      Arrays.fill(items, 0, end, null)
   }
 
   private def nBits(n: Int) =
@@ -1095,10 +1095,12 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
 
     setBits(from, to, beg)
     def setBits(from: Int, to: Int, k: Int): Unit = {
-      for (i <- from until to) {
+      var i = from
+      while (i < to) {
         if (filter.test(ArrayBlockingQueue.itemAt(es, i))) {
           setBit(deathRow, i - k)
         }
+        i += 1
       }
       if (to != end) {
         setBits(from = 0, to = end, k = k - capacity)
@@ -1110,11 +1112,14 @@ class ArrayBlockingQueue[E <: AnyRef](val capacity: Int, val fair: Boolean)
     traverse(from, to, beg)
     def traverse(from: Int, to: Int, k: Int): Unit = {
       // In this loop, i and w are on the same leg, with i > w
-      for (i <- from until to)
+      var i = from
+      while (i < to) {
         if (isClear(deathRow, i - k)) {
           es(w) = es(i)
           w += 1
         }
+        i += 1
+      }
 
       if (to != end) {
         var i = 0

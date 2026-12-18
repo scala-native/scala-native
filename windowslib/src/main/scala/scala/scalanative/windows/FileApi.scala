@@ -348,6 +348,8 @@ object FileApiExt {
   final val FILE_ATTRIBUTE_PINNED = 0x00080000.toUInt
   final val FILE_ATTRIBUTE_UNPINNED = 0x00100000.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000.toUInt
+
+  final val IO_REPARSE_TAG_SYMLINK = 0xa000000c.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_DATA_ACCCESS = 0x00400000.toUInt
 
   // File flags
