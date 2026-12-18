@@ -167,26 +167,42 @@ object Build {
       irGenerators: Seq[Future[Path]]
   )(implicit ec: ExecutionContext): Future[Seq[Path]] =
     config.logger.timeAsync("Compiling to native code") {
-      // compile generated LLVM IR
-      val configChanged = userConfigHasChanged(config)
-      val compileGeneratedIR = Future
-        .sequence {
-          irGenerators.map(irGenerator =>
-            irGenerator.flatMap(generatedIR =>
-              LLVM.compile(config, analysis, generatedIR, configChanged, Nil)
-            )
-          )
+      Future.unit
+        .flatMap(_ => compileAll(config, analysis, irGenerators))
+        // Fails once code generation has settled and saved its state
+        .recoverWith {
+          case failure =>
+            Future
+              .sequence(irGenerators.map(_.transform(Success(_))))
+              .flatMap(_ => Future.failed(failure))
         }
-
-      /* Finds all the libraries on the classpath that contain native
-       * code and then compiles them.
-       */
-      val compileNativeLibs = findAndCompileNativeLibraries(config, analysis)
-
-      Future.reduceLeft(
-        immutable.Seq(compileGeneratedIR, compileNativeLibs)
-      )(_ ++ _)
     }
+
+  private def compileAll(
+      config: Config,
+      analysis: ReachabilityAnalysis.Result,
+      irGenerators: Seq[Future[Path]]
+  )(implicit ec: ExecutionContext): Future[Seq[Path]] = {
+    // compile generated LLVM IR
+    val configChanged = userConfigHasChanged(config)
+    val compileGeneratedIR = Future
+      .sequence {
+        irGenerators.map(irGenerator =>
+          irGenerator.flatMap(generatedIR =>
+            LLVM.compile(config, analysis, generatedIR, configChanged, Nil)
+          )
+        )
+      }
+
+    /* Finds all the libraries on the classpath that contain native
+     * code and then compiles them.
+     */
+    val compileNativeLibs = findAndCompileNativeLibraries(config, analysis)
+
+    Future.reduceLeft(
+      immutable.Seq(compileGeneratedIR, compileNativeLibs)
+    )(_ ++ _)
+  }
 
   /** Links the given object files using the system's linker. */
   private def link(

@@ -4,6 +4,7 @@ package llvm
 
 import java.io.File
 import java.nio.file.{Files, Path}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 
 import scala.collection.mutable
 import scala.concurrent._
@@ -155,8 +156,8 @@ object CodeGen {
               val ownerDirectory = outFile.getParent()
 
               ctx.addEntry(hash, defns)
-              // Also if the output is missing: a build in the other format,
-              // or one that failed after saving the hashes, removed it
+              // Also if the output is missing, e.g. removed by a build in the
+              // other format
               if (ctx.shouldCompile(hash) || !Files.exists(outFile)) {
                 val sorted = defns.sortBy(_.name)
                 if (!Files.exists(ownerDirectory))
@@ -172,13 +173,15 @@ object CodeGen {
               }
             }
         }
-        Future.sequence(llvmIRGenerators).andThen {
-          case _ =>
-            // Save current state for next compilation run
-            ctx.dump()
-            ctx.clear()
-        }
-        llvmIRGenerators
+        // The last file to finish saves the keys before completing
+        val remaining = new AtomicInteger(llvmIRGenerators.size)
+        val failed = new AtomicBoolean(false)
+        llvmIRGenerators.map(_.transform { result =>
+          if (result.isFailure) failed.set(true)
+          if (remaining.decrementAndGet() == 0)
+            ctx.finish(succeeded = !failed.get())
+          result
+        })
       }
 
       val maybeBuildInfoGenerator = new Impl.BuildInfoCodegen(env)
