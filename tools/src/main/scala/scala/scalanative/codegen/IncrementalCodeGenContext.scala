@@ -8,7 +8,6 @@ import java.nio.file.{Files, Path, Paths}
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.language.implicitConversions
-import scala.util.Try
 
 import scala.scalanative.build.{Build, IO}
 
@@ -53,8 +52,8 @@ private[codegen] class IncrementalCodeGenContext(
     changed.contains(packageName)
 
   /** Saves the keys for the next build if every file was generated. */
-  def finish(result: Try[_]): Unit = {
-    if (result.isSuccess) dump()
+  def finish(succeeded: Boolean): Unit = {
+    if (succeeded) dump()
     clear()
   }
 

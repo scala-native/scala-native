@@ -4,6 +4,7 @@ package llvm
 
 import java.io.File
 import java.nio.file.{Files, Path}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 
 import scala.collection.mutable
 import scala.concurrent._
@@ -172,8 +173,19 @@ object CodeGen {
               }
             }
         }
-        Future.sequence(llvmIRGenerators).andThen { case r => ctx.finish(r) }
-        llvmIRGenerators
+        // The last file to finish saves the keys before completing, a failed
+        // file completes once no other one is still writing
+        val remaining = new AtomicInteger(llvmIRGenerators.size)
+        val failed = new AtomicBoolean(false)
+        val settled = Promise[Unit]()
+        llvmIRGenerators.map(_.transformWith { result =>
+          if (result.isFailure) failed.set(true)
+          if (remaining.decrementAndGet() == 0)
+            try ctx.finish(succeeded = !failed.get())
+            finally settled.success(())
+          if (result.isFailure) settled.future.transform(_ => result)
+          else Future.fromTry(result)
+        })
       }
 
       val maybeBuildInfoGenerator = new Impl.BuildInfoCodegen(env)
