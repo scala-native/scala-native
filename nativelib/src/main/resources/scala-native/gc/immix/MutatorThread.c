@@ -41,10 +41,11 @@ void MutatorThread_admit(MutatorThread *self) {
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     // Skip the lock unless a collection is stopping threads. The fence pairs
     // with the collector's: it sees `admitting` or we see the stop request.
+    // Acquire, like the lock: a collection that ended rewrote our allocator.
     atomic_store_explicit(&self->admitting, true, memory_order_relaxed);
     atomic_thread_fence(memory_order_seq_cst);
     if (!atomic_load_explicit(&Synchronizer_stopThreads,
-                              memory_order_relaxed)) {
+                              memory_order_acquire)) {
         MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
         atomic_store_explicit(&self->admitting, false, memory_order_release);
         return;
