@@ -15,7 +15,6 @@ import scala.annotation.{switch, tailrec}
 
 import scalanative.annotation.alwaysinline
 import scalanative.libc.string.memchr
-import scalanative.meta.LinktimeInfo
 import scalanative.runtime.{
   Array => RuntimeArray, Intrinsics, RawPtr, ffi, fromRawPtr, toRawPtr
 }
@@ -2198,31 +2197,10 @@ object _String {
     if (n <= 32) shortEquals(a, b, n)
     else ffi.memcmp(a, b, Intrinsics.castIntToRawSizeUnsigned(n)) == 0
 
-  // Unaligned word loads are cheap here, so overlapping ones cover any length
-  @resolvedAtLinktime
-  private def cheapUnaligned: scala.Boolean =
-    LinktimeInfo.target.arch == "x86_64" ||
-      LinktimeInfo.target.arch == "aarch64"
-
   @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
     import Intrinsics._
-    if (cheapUnaligned) {
-      // Two loads from each end, overlapping: no branch on the exact length
-      @alwaysinline def x(i: Int) =
-        loadLong(elemRawPtr(a, i)) ^ loadLong(elemRawPtr(b, i))
-      if (n >= 8) {
-        if (n <= 16) (x(0) | x(n - 8)) == 0L
-        else (x(0) | x(8) | x(n - 16) | x(n - 8)) == 0L
-      } else if (n >= 4)
-        (loadInt(elemRawPtr(a, 0)) ^ loadInt(elemRawPtr(b, 0)) |
-          loadInt(elemRawPtr(a, n - 4)) ^ loadInt(elemRawPtr(b, n - 4))) == 0
-      else if (n >= 2)
-        (loadShort(elemRawPtr(a, 0)) ^ loadShort(elemRawPtr(b, 0)) |
-          loadShort(elemRawPtr(a, n - 2)) ^ loadShort(
-            elemRawPtr(b, n - 2)
-          )) == 0
-      else n == 0 || loadByte(a) == loadByte(b)
-    } else if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
+    // Word loads only at aligned addresses: LLVM assumes natural alignment
+    if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
       // Straight-line word compares: no loop, so no GC poll
       @alwaysinline def x(i: Int) =
         loadLong(elemRawPtr(a, i)) ^ loadLong(elemRawPtr(b, i))
