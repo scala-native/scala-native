@@ -213,11 +213,23 @@ static bool tryGrowStack() {
             newSize = maxStackSize;
         void *newStackTop = (char *)(currentThreadInfo.stackBottom) - newSize;
 
-        volatile char *cursor = currentThreadInfo.stackTop;
-        while ((void *)cursor > newStackTop) {
-            char value = *cursor;
-            *cursor = value; // Write to the memory to force allocation
-            cursor -= resolvePageSize();
+#if defined(__linux__)
+        if (currentThreadInfo.isMainThread) {
+            /* On Linux the main thread's [stack] VMA expands downward on
+             * demand. Touch only the target page instead of every intermediate
+             * page so startup does not incur ~500 unnecessary minor faults. */
+            volatile char *target = (volatile char *)newStackTop;
+            char value = *target;
+            (void)value;
+        } else
+#endif
+        {
+            volatile char *cursor = currentThreadInfo.stackTop;
+            while ((void *)cursor > newStackTop) {
+                char value = *cursor;
+                *cursor = value; // Write to the memory to force allocation
+                cursor -= resolvePageSize();
+            }
         }
         currentThreadInfo.stackSize = newSize;
         currentThreadInfo.stackTop = newStackTop;
