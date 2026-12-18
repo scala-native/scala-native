@@ -108,4 +108,16 @@ class OutputStreamWriterTest {
     assertThrows(classOf[IOException], writer.write("abc"))
     assertThrows(classOf[IOException], writer.write('a'))
   }
+
+  // Like the JDK: no input reaches the encoder, so no byte-order mark yet
+  @Test def emptyWriteEmitsNothingBeforeClose(): Unit = {
+    val out = new ByteArrayOutputStream
+    val writer = new OutputStreamWriter(out, StandardCharsets.UTF_16)
+    writer.write("")
+    writer.flush()
+    assertEquals(0, out.size())
+    writer.write("a")
+    writer.close()
+    assertArrayEquals("a".getBytes(StandardCharsets.UTF_16), out.toByteArray())
+  }
 }
