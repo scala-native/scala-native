@@ -1,13 +1,14 @@
 package scala.scalanative
 package codegen
 
-import java.io.{ByteArrayOutputStream, File, ObjectOutputStream, PrintWriter}
+import java.io.{ByteArrayOutputStream, File, ObjectOutputStream}
 import java.nio.ByteBuffer
 import java.nio.file.{Files, Path, Paths}
 
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
 import scala.language.implicitConversions
+import scala.util.Try
 import scala.util.control.NonFatal
 
 import scala.scalanative.build.{Build, IO}
@@ -32,7 +33,8 @@ private[codegen] class IncrementalCodeGenContext(
         .foreach(_.linesIterator.foreach { line =>
           line.split(',') match {
             case Array(packageName, hashCodeString) =>
-              pack2hashPrev.put(packageName, hashCodeString.toLong)
+              Try(hashCodeString.toLong)
+                .foreach(pack2hashPrev.put(packageName, _))
             case _ => // ignore
           }
         })
@@ -61,18 +63,11 @@ private[codegen] class IncrementalCodeGenContext(
     clear()
   }
 
-  private def dump(): Unit = {
-    // dump the result in the current execution
-    val pwHash = new PrintWriter(dumpPackage2hash.toFile())
-    try
-      package2hash.foreach {
-        case (packageName, hash) =>
-          pwHash.write(packageName)
-          pwHash.write(",")
-          pwHash.println(hash)
-      }
-    finally pwHash.close()
-  }
+  private def dump(): Unit =
+    IO.write(
+      dumpPackage2hash,
+      package2hash.map { case (name, hash) => s"$name,$hash\n" }.mkString
+    )
 
   private def clear(): Unit = {
     package2hash.clear()
