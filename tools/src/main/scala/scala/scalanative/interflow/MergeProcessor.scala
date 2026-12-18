@@ -79,13 +79,19 @@ private[interflow] final class MergeProcessor(
   private def hasOneRef(label: nir.Local): Boolean =
     labelRefs(offsets(label)) == 1
 
-  // Label offsets of the blocks to merge, lowest first
+  // Label offsets of the blocks to merge, lowest first; none is below
+  // `todoFrom`
   private val todo = new java.util.BitSet(insts.length)
+  private var todoFrom = 0
   private def labelAt(offset: Int): nir.Inst.Label =
     insts(offset).asInstanceOf[nir.Inst.Label]
-  private def enqueue(label: nir.Local): Unit = todo.set(offsets(label))
+  private def enqueue(label: nir.Local): Unit = {
+    val offset = offsets(label)
+    todo.set(offset)
+    if (offset < todoFrom) todoFrom = offset
+  }
   private def retainTodo(keep: nir.Local => Boolean): Unit = {
-    var offset = todo.nextSetBit(0)
+    var offset = todo.nextSetBit(todoFrom)
     while (offset >= 0) {
       if (!keep(labelAt(offset).id)) todo.clear(offset)
       offset = todo.nextSetBit(offset + 1)
@@ -552,11 +558,22 @@ private[interflow] final class MergeProcessor(
             // Distinct maps other than the head's; many states share one
             val others = new Array[HashMap[K, V]](lastFirst.length)
             var count = 0
-            lastFirst.foreach { state =>
+            val seen =
+              if (head.isEmpty || lastFirst.length <= 8) null
+              else
+                new java.util.IdentityHashMap[HashMap[K, V], java.lang.Boolean]
+            if (head.nonEmpty) lastFirst.foreach { state =>
               val map = entries(state)
-              var idx = 0
-              while (idx < count && (others(idx) ne map)) idx += 1
-              if (idx == count && (map ne head)) {
+              val isNew =
+                if (map eq head) false
+                else if (seen != null)
+                  seen.put(map, java.lang.Boolean.TRUE) == null
+                else {
+                  var idx = 0
+                  while (idx < count && (others(idx) ne map)) idx += 1
+                  idx == count
+                }
+              if (isNew) {
                 others(count) = map
                 count += 1
               }
@@ -837,9 +854,10 @@ private[interflow] final class MergeProcessor(
   }
 
   def advance(): Unit = {
-    val head = todo.nextSetBit(0)
+    val head = todo.nextSetBit(todoFrom)
     val block = findMergeBlock(labelAt(head).id)
     todo.clear(head)
+    todoFrom = head + 1
     val (newPhis, newState) = merge(block)
     block.phis = newPhis
 
