@@ -3,364 +3,516 @@ package codegen
 package llvm
 
 import scala.collection.mutable
-import scala.language.implicitConversions
 
-import scala.scalanative.codegen.llvm.Metadata.conversions.optionWrapper
-import scala.scalanative.codegen.llvm.MetadataCodeGen.Writer.Specialized
 import scala.scalanative.linker.{
-  ArrayRef, ClassRef, FieldRef, Method, ReachabilityAnalysis, ScopeRef, TraitRef
+  ArrayRef, ClassRef, ReachabilityAnalysis, ScopeRef, TraitRef
 }
 import scala.scalanative.nir.Defn.Define.DebugInfo
 import scala.scalanative.nir.SourceFile.Relative
-import scala.scalanative.util.{ScopedVar, ShowBuilder, unreachable, unsupported}
+import scala.scalanative.util.unsupported
 
+/** Debug information, built into the module's metadata.
+ *
+ *  Nodes are numbered in the order this code meets them, each before the nodes
+ *  it refers to: a node is reserved, then the nodes it refers to are built,
+ *  then it is defined, unless an equal node exists, which is used instead. A
+ *  composite type is recognized as known from its fields but its elements,
+ *  before its elements are built. A type met again while it is being built is a
+ *  cycle: a pointer to it refers to the node not defined yet, and is a node of
+ *  its own.
+ */
 // scalafmt: { maxColumn = 100}
 private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   import self.meta.platform
 
-  import Metadata._
   import MetadataCodeGen._
-  import Writer._
 
   final val generateDebugMetadata = self.meta.config.sourceLevelDebuggingConfig.enabled
   final val generateLocalVariables =
     self.meta.config.sourceLevelDebuggingConfig.generateLocalVariables
 
+  /* Without optimizations LLVM tracks a `llvm.dbg.value` only until the
+   * register holding it is reused, so most locals are unavailable to the
+   * debugger a few instructions later. Like clang at -O0, keep every named
+   * value in a stack slot described with `llvm.dbg.declare` instead.
+   */
+  final val spillLocalVariables = self.meta.buildConfig.isDebuggerBuild
+
+  /** Named values of the function being generated that live in a stack slot, with the type of their
+   *  slot.
+   */
+  protected val spilledLocals = mutable.LinkedHashMap.empty[nir.Local, nir.Type]
+
+  /** Names of the `var`s of the function being generated, see
+   *  [[DebugVariables.mutableVariableNames]].
+   */
+  protected var mutableVariableNames = Set.empty[nir.LocalName]
+
+  private def namesMutableVariable(id: nir.Local, debugInfo: DebugInfo): Boolean =
+    mutableVariableNames.nonEmpty &&
+      debugInfo.localNames.get(id).exists(mutableVariableNames.contains)
+
+  protected def collectLocalVariables(insts: Seq[nir.Inst], debugInfo: DebugInfo): Unit =
+    if (generateLocalVariables) {
+      mutableVariableNames = DebugVariables.mutableVariableNames(insts, debugInfo.localNames)
+      def spill(id: nir.Local, ty: nir.Type): Unit =
+        if (debugInfo.localNames.contains(id) && canHaveDebugValue(ty))
+          spilledLocals(id) = ty
+      val it = insts.iterator
+      if (spillLocalVariables) while (it.hasNext) it.next() match {
+        case nir.Inst.Label(_, params) =>
+          val paramsIt = params.iterator
+          while (paramsIt.hasNext) {
+            val nir.Val.Local(id, ty) = paramsIt.next(): @unchecked
+            spill(id, ty)
+          }
+        // Described by its own alloca
+        case nir.Inst.Let(_, _: nir.Op.Stackalloc, _)                                   => ()
+        case nir.Inst.Let(id, _: nir.Op.Copy, _) if namesMutableVariable(id, debugInfo) => ()
+        case nir.Inst.Let(id, op, _) => spill(id, op.resty)
+        case _                       => ()
+      }
+    }
+
+  protected def clearLocalVariables(): Unit = {
+    spilledLocals.clear()
+    spillSlots.clear()
+    mutableVariableNames = Set.empty
+  }
+
+  /** Allocates the slots of the spilled locals, to be called at the start of the entry block. Slots
+   *  are zeroed: a debugger can read them before the value is defined.
+   */
+  protected def genSpillSlots(): Unit =
+    spilledLocals.foreach {
+      case (id, ty) =>
+        val t = llvmType(ty)
+        val slot = spillSlot(id)
+        functionBuilder.alloca(t, slot)
+        functionBuilder.store(ir.Value.const(moduleBuilder.constants.zero(t)), ir.Value.local(slot))
+    }
+
+  private val spillSlots = new ir.LongIntMap()
+
+  /** The stack slot of a spilled local, `%_<id>.dbg`. */
+  private def spillSlot(id: nir.Local): ir.LocalId = {
+    val known = spillSlots.get(id.id)
+    if (known >= 0) ir.LocalId(known)
+    else {
+      val slot = functionBuilder.newLocal(
+        moduleBuilder.types.ptr,
+        nirName(id.id, ".dbg")
+      )
+      spillSlots(id.id) = slot.raw
+      slot
+    }
+  }
+
   def sourceCodeCache: SourceCodeCache
-
-  /* Create a name debug metadata entry and write it on the metadata section */
-  def dbg(name: => String)(values: Metadata.Node*)(implicit ctx: Context): Unit =
-    if (generateDebugMetadata) emitNamedMetadata(name)(values: _*)
-
-  def emitNamedMetadata(name: String)(values: Metadata.Node*)(implicit
-      ctx: Context
-  ): Unit = {
-    import ctx.sb._
-    values.foreach(Writer.ofNode.intern)
-    newline()
-    str(s"!$name = ")
-    Metadata.Tuple(values).write()
-  }
-
-  def dbgUsing[T <: Metadata.Node: InternedWriter](
-      v: => T
-  )(usingBlock: T => Unit)(implicit ctx: Context, sb: ShowBuilder) = if (generateDebugMetadata) {
-
-    val writer = implicitly[InternedWriter[T]]
-    val id = writer.getOrAssignId(v)
-
-    // In reference section
-    sb.str(" !dbg ")
-    id.write(sb)
-
-    usingBlock(v)
-
-    // In metadata section
-    writer.intern(v)
-  } else usingBlock(v)
-
-  /* Create a metadata entry by writing metadata reference in the current ShowBuilder,
-   * and the metadata node definition in the metadata section
-     **/
-  def dbg[T <: Metadata.Node: InternedWriter](prefix: => CharSequence, v: => T)(implicit
-      ctx: Context,
-      sb: ShowBuilder
-  ): Unit = if (generateDebugMetadata) {
-    // In metadata section
-    val id = implicitly[InternedWriter[T]].intern(v)
-    // In reference section
-    sb.str(prefix)
-    sb.str(" !dbg ")
-    id.write(sb)
-  }
-
-  def dbg[T <: Metadata.Node: InternedWriter](
-      v: => T
-  )(implicit ctx: Context, sb: ShowBuilder): Unit =
-    dbg("", v)
 
   private def canHaveDebugValue(ty: nir.Type) = ty match {
     case nir.Type.Unit | nir.Type.Nothing => false
     case _                                => true
   }
 
+  /** Named metadata, if debug metadata is generated. */
+  def dbg(name: String)(values: ir.MetadataRef*): Unit =
+    if (generateDebugMetadata) moduleBuilder.namedMetadata(name, values: _*)
+
+  /** Gives the last instruction the location, if debug metadata is generated. */
+  def dbgLocation(pos: nir.SourcePosition, scopeId: nir.ScopeId): Unit =
+    if (generateDebugMetadata) functionBuilder.setDebugLoc(toDILocation(pos, scopeId))
+
   def dbgLocalValue(id: nir.Local, ty: nir.Type, argIdx: Option[Int] = None)(
       srcPosition: nir.SourcePosition,
       scopeId: nir.ScopeId
-  )(implicit
-      debugInfo: DebugInfo,
-      defnScopes: DefnScopes,
-      metadataCtx: Context,
-      sb: ShowBuilder
   ): Unit = createVarDebugInfo(isVar = false, argIdx = argIdx)(id, ty, srcPosition, scopeId)
+
+  /** A named copy: a `val` bound to a constant or to a cast. The value is inlined into its uses,
+   *  but is a local variable all the same.
+   */
+  def dbgLocalCopy(id: nir.Local, ty: nir.Type)(
+      srcPosition: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Unit =
+    if (!namesMutableVariable(id, debugInfo)) dbgLocalValue(id, ty)(srcPosition, scopeId)
 
   def dbgLocalVariable(id: nir.Local, ty: nir.Type)(
       srcPosition: nir.SourcePosition,
       scopeId: nir.ScopeId
-  )(implicit
-      debugInfo: DebugInfo,
-      defnScopes: DefnScopes,
-      metadataCtx: Context,
-      sb: ShowBuilder
   ): Unit = createVarDebugInfo(isVar = true, argIdx = None)(id, ty, srcPosition, scopeId)
 
   private def createVarDebugInfo(
       isVar: Boolean,
       argIdx: Option[Int]
-  )(id: nir.Local, ty: nir.Type, srcPosition: nir.SourcePosition, scopeId: nir.ScopeId)(implicit
-      debugInfo: DebugInfo,
-      defnScopes: DefnScopes,
-      metadataCtx: Context,
-      sb: ShowBuilder
-  ): Unit = if (generateLocalVariables && canHaveDebugValue(ty)) {
-    implicit def _srcPosition: nir.SourcePosition = srcPosition
-    implicit def _scopeId: nir.ScopeId = scopeId
-    implicit def analysis: linker.ReachabilityAnalysis.Result = meta.analysis
-    import Metadata.DIExpression._
+  )(id: nir.Local, ty: nir.Type, srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit =
+    if (generateLocalVariables && canHaveDebugValue(ty)) {
+      debugInfo.localNames.get(id).foreach { localName =>
+        val flags = if (localName == "this") ir.DIFlags.Artificial else ir.DIFlags.Zero
 
-    debugInfo.localNames.get(id).foreach { localName =>
-      val variableTy = if (isVar) nir.Type.Ptr else ty
-      val variableAddress = Metadata.Value(nir.Val.Local(id, variableTy))
-      val scope = defnScopes.toDIScope(scopeId)
-      val file = toDIFile(srcPosition)
-      val line = srcPosition.line.toDILine
-      val baseType = toMetadataType(ty)
+        def description(): ir.MetadataRef = {
+          val v = functionBuilder.metadata.reserve()
+          val retained = defnScopes.retained
+          retained += v
+          val scope = defnScopes.toDIScope(scopeId)
+          val file = toDIFile(srcPosition)
+          val tpe = toMetadataType(ty)
+          val node = ir.MetadataNode.DILocalVariable(
+            name = localName,
+            arg = argIdx.fold(ir.MetadataNode.Absent)(_.toLong),
+            scope = scope,
+            file = file,
+            line = toDILine(srcPosition.line),
+            tpe = tpe,
+            flags = flags
+          )
+          val r = functionBuilder.metadata.uniqueAt(v, node)
+          // An equal variable is described, and retained already
+          if (r != v) retained.remove(retained.size - 1)
+          r
+        }
 
-      def genDbgInfo(
-          address: Metadata.Value,
-          description: DILocalVariable
-      ) = {
-        metadataCtx.currentSubprogram.get.retainedNodes += description
-        if (isVar) `llvm.dbg.declare`(address, description, DIExpressions())
-        else `llvm.dbg.value`(address, description, DIExpressions())
-      }
-
-      genDbgInfo(
-        address = variableAddress,
-        description = Metadata.DILocalVariable(
-          name = localName,
-          arg = argIdx,
-          scope = scope,
-          file = file,
-          line = line,
-          tpe = toMetadataType(ty),
-          flags =
-            if (localName == "this") DIFlags(DIFlag.DIFlagArtificial)
-            else DIFlags()
+        def localAsMetadata(v: ir.Value): ir.Value = ir.Value.metadata(
+          if (v.isLocal) functionBuilder.metadata.unique(ir.MetadataNode.LocalAsMD(v.local))
+          else moduleBuilder.metadata.value(v)
         )
-      )
+
+        if (isVar) {
+          val address = localAsMetadata(value(nir.Val.Local(id, nir.Type.Ptr)))
+          `llvm.dbg.declare`(address, description(), srcPosition, scopeId)
+        } else
+          spilledLocals.get(id) match {
+            case Some(slotTy) =>
+              val slot = spillSlot(id)
+              functionBuilder.store(value(nir.Val.Local(id, slotTy)), ir.Value.local(slot))
+              val address = localAsMetadata(ir.Value.local(slot))
+              `llvm.dbg.declare`(address, description(), srcPosition, scopeId)
+            case None =>
+              val address = localAsMetadata(value(nir.Val.Local(id, ty)))
+              `llvm.dbg.value`(address, description(), srcPosition, scopeId)
+          }
+      }
     }
-  }
 
   private def `llvm.dbg.value`(
-      address: Metadata.Value,
-      description: DILocalVariable,
-      expr: Metadata.DIExpressions
-  )(implicit
-      ctx: Context,
-      sb: ShowBuilder,
-      defnScopes: DefnScopes,
+      address: ir.Value,
+      description: ir.MetadataRef,
       pos: nir.SourcePosition,
       scopeId: nir.ScopeId
-  ): Unit = {
-    sb.newline()
-    sb.str("call void @llvm.dbg.value(metadata ")
-    genVal(address.value)
-    sb.str(", metadata ")
-    description.intern().write(sb)
-    sb.str(", metadata ")
-    expr.intern().write(sb)
-    sb.str(")")
-    dbg(",", toDILocation(pos, scopeId))
-  }
+  ): Unit = dbgIntrinsic(dbgValue, address, description, pos, scopeId)
 
   private def `llvm.dbg.declare`(
-      address: Metadata.Value,
-      description: DILocalVariable,
-      expr: Metadata.DIExpressions
-  )(implicit
-      ctx: Context,
-      sb: ShowBuilder,
-      defnScopes: DefnScopes,
+      address: ir.Value,
+      description: ir.MetadataRef,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Unit = dbgIntrinsic(dbgDeclare, address, description, pos, scopeId)
+
+  private def dbgIntrinsic(
+      intrinsic: ir.GlobalId,
+      address: ir.Value,
+      description: ir.MetadataRef,
       pos: nir.SourcePosition,
       scopeId: nir.ScopeId
   ): Unit = {
-    sb.newline()
-    sb.str("call void @llvm.dbg.declare(metadata ")
-    genVal(address.value)
-    sb.str(", metadata ")
-    description.intern().write(sb)
-    sb.str(", metadata ")
-    expr.intern().write(sb)
-    sb.str(")")
-    dbg(",", toDILocation(pos, scopeId))
+    functionBuilder.call(
+      intrinsic,
+      ir.Values(address, ir.Value.metadata(description), ir.Value.metadata(emptyExpression))
+    )
+    dbgLocation(pos, scopeId)
   }
 
-  def compilationUnits(implicit ctx: Context): Seq[DICompileUnit] =
-    ctx.writersCache
-      .get(classOf[DICompileUnit])
-      .map(_.keySet.toSeq.asInstanceOf[Seq[DICompileUnit]])
-      .getOrElse(Nil)
+  private lazy val emptyExpression =
+    moduleBuilder.metadata.unique(ir.MetadataNode.DIExpression(Array.emptyLongArray))
 
-  def toDIFile(pos: nir.SourcePosition): DIFile = {
-    pos.source
+  private lazy val dbgIntrinsicType = {
+    val metadata = moduleBuilder.types.metadata
+    moduleBuilder.types.function(
+      moduleBuilder.types.void,
+      ir.TypeIds(metadata, metadata, metadata),
+      varargs = false
+    )
+  }
+
+  /** The intrinsics describing local variables, declared with the prelude. */
+  protected lazy val dbgDeclare: ir.GlobalId =
+    moduleBuilder.function("llvm.dbg.declare", dbgIntrinsicType)
+  protected lazy val dbgValue: ir.GlobalId =
+    moduleBuilder.function("llvm.dbg.value", dbgIntrinsicType)
+
+  // Compile units, in the order of the hash map the code generator kept them in
+  private val compileUnits = mutable.Map.empty[DICompileUnit, ir.MetadataRef]
+
+  def compilationUnits: Seq[ir.MetadataRef] = compileUnits.values.toSeq
+
+  def toDIFile(pos: nir.SourcePosition): ir.MetadataRef = {
+    val (filename, directory) = fileNames(pos)
+    moduleBuilder.metadata.unique(ir.MetadataNode.DIFile(filename, directory))
+  }
+
+  private def fileNames(pos: nir.SourcePosition): (String, String) =
+    Some(pos.source)
       .flatMap {
         case source: Relative => sourceCodeCache.findSources(source, pos)
         case _                => None
       }
-      .map { sourcePath =>
-        DIFile(
-          filename = sourcePath.getFileName().toString(),
-          directory = sourcePath.getParent().toString()
+      .map(sourcePath => (sourcePath.getFileName().toString(), sourcePath.getParent().toString()))
+      .getOrElse(("unknown", "unknown"))
+
+  private def compileUnit(pos: nir.SourcePosition, isOptimized: Boolean): ir.MetadataRef = {
+    val cu = moduleBuilder.metadata.reserve()
+    val file = toDIFile(pos)
+    val (filename, directory) = fileNames(pos)
+    val key = DICompileUnit(DIFile(filename, directory), Producer, isOptimized)
+    compileUnits.get(key) match {
+      case Some(known) =>
+        moduleBuilder.metadata.release(cu)
+        known
+      case None =>
+        moduleBuilder.metadata.define(
+          cu,
+          ir.MetadataNode
+            .DICompileUnit(ir.DW.LANG_C_plus_plus, file, Producer, isOptimized, ir.DW.FullDebug),
+          distinct = true
         )
-      }
-      .getOrElse(DIFile("unknown", "unknown"))
+        compileUnits(key) = cu
+        cu
+    }
   }
 
-  def toDILocation(
-      pos: nir.SourcePosition,
-      scopeId: nir.ScopeId
-  )(implicit defnScopes: DefnScopes): DILocation = DILocation(
-    line = pos.line.toDILine,
-    column = pos.column.toDIColumn,
-    scope = defnScopes.toDIScope(scopeId)
+  /** The debug location, in the function's table. */
+  def toDILocation(pos: nir.SourcePosition, scopeId: nir.ScopeId): ir.DebugLocId = {
+    val loc = functionBuilder.reserveDebugLoc()
+    val scope = defnScopes.toDIScope(scopeId)
+    functionBuilder.debugLocAt(loc, toDILine(pos.line), toDIColumn(pos.column), scope)
+  }
+
+  // Types
+
+  // The types built, by normalized type
+  private val diTypes = mutable.HashMap.empty[nir.Type, ir.MetadataRef]
+  // The types being built
+  private var backtrace = List.empty[(nir.Type, ir.MetadataRef)]
+  // Pointers to types made while they were being built
+  private val delayedPointers = mutable.HashMap.empty[nir.Type, ir.MetadataRef]
+  // Composite types, by all their fields but the elements
+  private val composites = mutable.HashMap.empty[CompositeKey, ir.MetadataRef]
+  private val namedTypes = mutable.HashMap.empty[String, ir.MetadataRef]
+
+  private def sizeInBits(bytes: Long): Long = (bytes.toInt * 8).toLong
+
+  private def derived(
+      tag: Int,
+      baseType: ir.MetadataRef,
+      size: Long = ir.MetadataNode.Absent,
+      offset: Long = ir.MetadataNode.Absent,
+      name: String = null,
+      scope: ir.MetadataRef = ir.MetadataRef.None,
+      file: ir.MetadataRef = ir.MetadataRef.None,
+      line: Long = ir.MetadataNode.Absent,
+      flags: ir.DIFlags = ir.DIFlags.Zero,
+      extraData: ir.MetadataRef = ir.MetadataRef.None
+  ) = ir.MetadataNode.DIDerivedType(
+    tag,
+    name,
+    scope,
+    file,
+    line,
+    baseType,
+    size,
+    offset,
+    flags,
+    extraData
   )
 
-  private val DIBasicTypes: Map[nir.Type, Metadata.Type] = {
-    import nir.Type._
-    Seq(Byte, Char, Short, Int, Long, Size, Float, Double, Bool, Ptr).map { tpe =>
-      val name = tpe.show
-      val nameCapitalize = name.head.toUpper.toString + name.tail
-      tpe -> DIBasicType(
-        name = nameCapitalize,
-        size = MemoryLayout.sizeOf(tpe).toDISize,
-        align = MemoryLayout.alignmentOf(tpe).toDISize,
-        encoding = tpe match {
-          case Bool           => DW_ATE.Boolean
-          case Float | Double => DW_ATE.Float
-          case Ptr            => DW_ATE.Address
-          case Char           => DW_ATE.UTF
-          case _              => DW_ATE.Signed
-        }
-      )
-    }.toMap
+  /** A derived type: numbered, then its fields built, then defined. */
+  private def derivedType(build: => ir.MetadataNode.DIDerivedType): ir.MetadataRef = {
+    val r = moduleBuilder.metadata.reserve()
+    moduleBuilder.metadata.uniqueAt(r, build)
   }
 
-  protected def toFunctionMetadataType(
-      ty: nir.Type
-  )(implicit metaCtx: Context): Option[Metadata.Type] = ty match {
-    case nir.Type.Unit => None
+  /** A basic type, or the typedef of one. */
+  private def basicType(ty: nir.Type): ir.MetadataRef = {
+    import nir.Type._
+    val name = ty.show
+    val nameCapitalize = name.head.toUpper.toString + name.tail
+    def basic = ir.MetadataNode.DIBasicType(
+      name = nameCapitalize,
+      size = sizeInBits(MemoryLayout.sizeOf(ty)),
+      align = sizeInBits(MemoryLayout.alignmentOf(ty)),
+      encoding = ty match {
+        case Bool           => ir.DW.ATE_boolean
+        case Float | Double => ir.DW.ATE_float
+        case Ptr            => ir.DW.ATE_address
+        case Char           => ir.DW.ATE_UTF
+        case _              => ir.DW.ATE_signed
+      }
+    )
+    ty match {
+      // Debuggers show an 8-bit integer as a C character. The typedef gives
+      // them a name to format as a number instead, see ScalaNativeLLDBFormatter.py
+      case Byte =>
+        derivedType(
+          derived(
+            ir.DW.TAG_typedef,
+            baseType = moduleBuilder.metadata.unique(basic),
+            name = "scala.Byte"
+          )
+        )
+      case Char | Short | Int | Long | Size | Float | Double | Bool | Ptr =>
+        moduleBuilder.metadata.unique(basic)
+      case _ => unsupported(ty)
+    }
+  }
+
+  protected def toFunctionMetadataType(ty: nir.Type): ir.MetadataRef = ty match {
+    case nir.Type.Unit => ir.MetadataRef.None
     case _             => toMetadataType(ty)
   }
 
-  protected def toMetadataType(
-      ty: nir.Type,
-      underlyingType: Boolean = false
-  )(implicit metaCtx: Context): Metadata.Type = {
-    import metaCtx.{typeGeneratatorBacktrace => backtrace, diTypesCache => cache}
+  protected def toMetadataType(ty: nir.Type, underlyingType: Boolean = false): ir.MetadataRef = {
     val tpe = nir.Type.normalize(ty)
-    val metadataType = cache
-      .get(tpe)
-      .getOrElse {
-        if (backtrace.contains(tpe)) Metadata.TypeRef(tpe)
-        else {
-          backtrace = tpe :: backtrace
-          val generated =
-            try generateMetadataType(tpe)
-            finally backtrace = backtrace.tail
-          cache.update(tpe, generated)
-          generated
-        }
-      }
     tpe match {
-      case _: nir.Type.RefKind if !underlyingType => pointerTypeOf(metadataType)
-      case _                                      => metadataType
+      case _: nir.Type.RefKind if !underlyingType =>
+        val pointer = moduleBuilder.metadata.reserve()
+        val (base, delayed) = underlying(tpe)
+        val node =
+          derived(ir.DW.TAG_pointer_type, baseType = base, size = sizeInBits(platform.sizeOfPtr))
+        if (!delayed) moduleBuilder.metadata.uniqueAt(pointer, node)
+        else
+          delayedPointers.get(tpe) match {
+            case Some(known) =>
+              moduleBuilder.metadata.release(pointer)
+              known
+            case None =>
+              moduleBuilder.metadata.define(pointer, node)
+              delayedPointers(tpe) = pointer
+              pointer
+          }
+      case _ => underlying(tpe)._1
     }
   }
 
-  private def pointerTypeOf(ty: Metadata.Type): DIDerivedType =
-    DIDerivedType(
-      DWTag.Pointer,
-      baseType = ty,
-      size = platform.sizeOfPtr.toDISize
-    )
-
-  private lazy val BasicMonitorObjectType =
-    nir.Global.Top("scala.scalanative.runtime.monitor.BasicMonitor$")
-
-  private def ObjectMonitorUnionType(implicit metaCtx: MetadataCodeGen.Context) =
-    metaCtx.cachedByName[DICompositeType]("scala.scalanative.runtime.ObjectMonitorUnion") { name =>
-      implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
-      val ClassRef(basicMonitorClass) = BasicMonitorObjectType: @unchecked
-      DICompositeType(
-        DWTag.Union,
-        name = name,
-        size = platform.sizeOfPtr.toDISize,
-        file = toDIFile(basicMonitorClass.position),
-        flags = DIFlags(DIFlag.DIFlagArtificial)
-      ).withDependentElements { headerRef =>
-        Seq(
-          DIDerivedType(
-            DWTag.Member,
-            name = "thinLock",
-            baseType = DIBasicTypes(nir.Type.Size),
-            size = platform.sizeOfPtr.toDISize
-          ),
-          DIDerivedType(
-            DWTag.Member,
-            name = "fatLock",
-            baseType = toMetadataType(nir.Rt.RuntimeObjectMonitor),
-            size = platform.sizeOfPtr.toDISize
-          )
-        )
-      }
+  /** The type, and whether it is still being built. */
+  private def underlying(tpe: nir.Type): (ir.MetadataRef, Boolean) =
+    diTypes.get(tpe) match {
+      case Some(known) => (known, false)
+      case None        =>
+        backtrace.collectFirst { case (t, r) if t == tpe => r } match {
+          case Some(building) => (building, true)
+          case None           => (generateMetadataType(tpe), false)
+        }
     }
 
-  private def ObjectHeaderType(implicit metaCtx: MetadataCodeGen.Context) =
-    metaCtx.cachedByName[DICompositeType]("scala.scalanative.runtime.ObjectHeader") { name =>
-      import meta.layouts.ObjectHeader.{layout, size, _}
-      DICompositeType(
-        DWTag.Structure,
-        name = name,
-        size = size.toDISize,
-        flags = DIFlags(DIFlag.DIFlagArtificial)
-      ).withDependentElements { headerRef =>
-        MemoryLayout(layout.tys).tys.zipWithIndex.map {
-          case (MemoryLayout.PositionedType(ty, offset), idx) =>
-            val name = idx match {
-              case RttiIdx     => "class"
-              case LockWordIdx => "objectMonitor"
-            }
-            val baseType = idx match {
-              case RttiIdx     => toMetadataType(nir.Rt.Class)
-              case LockWordIdx => ObjectMonitorUnionType
-            }
-            DIDerivedType(
-              DWTag.Member,
-              name = name,
-              baseType = baseType,
-              size = MemoryLayout.sizeOf(ty).toDISize,
-              offset = offset.toDISize,
-              scope = headerRef
+  /** A composite type: numbered, then its fields but the elements built. If an equal type exists,
+   *  that one; else its elements are built and it is defined. `building` is the type it describes.
+   */
+  private def compositeType(
+      tag: Int,
+      building: nir.Type = null,
+      size: Long = ir.MetadataNode.Absent,
+      name: String = null,
+      identifier: String = null,
+      scope: => ir.MetadataRef = ir.MetadataRef.None,
+      file: => ir.MetadataRef = ir.MetadataRef.None,
+      line: Long = ir.MetadataNode.Absent,
+      flags: ir.DIFlags = ir.DIFlags.Zero,
+      baseType: => ir.MetadataRef = ir.MetadataRef.None
+  )(elements: ir.MetadataRef => Seq[ir.MetadataRef]): ir.MetadataRef = {
+    val r = moduleBuilder.metadata.reserve()
+    val scopeRef = scope
+    val fileRef = file
+    val baseRef = baseType
+    val key = CompositeKey(tag, size, name, identifier, scopeRef, fileRef, line, flags, baseRef)
+    composites.get(key) match {
+      case Some(known) =>
+        moduleBuilder.metadata.release(r)
+        known
+      case None =>
+        composites(key) = r
+        if (building != null) backtrace = (building, r) :: backtrace
+        val elems =
+          try {
+            val tuple = moduleBuilder.metadata.reserve()
+            val es = elements(r)
+            moduleBuilder.metadata.uniqueAt(
+              tuple,
+              ir.MetadataNode.Tuple(ir.MetadataRefs(es: _*), isInline = false)
             )
+          } finally if (building != null) backtrace = backtrace.tail
+        val node = ir.MetadataNode.DICompositeType(
+          tag,
+          name,
+          identifier,
+          scopeRef,
+          fileRef,
+          line,
+          size,
+          elems,
+          flags,
+          baseRef,
+          ir.MetadataRef.None
+        )
+        moduleBuilder.metadata.define(r, node, distinct = scopeRef.isDefined || identifier != null)
+    }
+  }
+
+  private def cachedByName(name: String)(create: String => ir.MetadataRef): ir.MetadataRef =
+    namedTypes.get(name) match {
+      case Some(known) => known
+      case None        =>
+        val r = create(name)
+        namedTypes(name) = r
+        r
+    }
+
+  private def ObjectHeaderType: ir.MetadataRef =
+    cachedByName("scala.scalanative.runtime.ObjectHeader") { name =>
+      import meta.layouts.ObjectHeader.{layout, size, _}
+      compositeType(
+        ir.DW.TAG_structure_type,
+        name = name,
+        size = sizeInBits(size),
+        flags = ir.DIFlags.Artificial
+      ) { headerRef =>
+        val offsets = MemoryLayout(layout.tys).tys.map(_.offset)
+        val classMember =
+          if (meta.usesCompactClassRefs)
+            ("class", nir.Type.Int, ClassReference.ReferenceOffset)
+          else ("class", nir.Rt.Class, offsets(RttiIdx))
+        // An Int in every layout, see runtime.monitor.LockWord
+        val lockWordMember =
+          if (meta.usesCompactHeaders) Some(("lockWord", nir.Type.Int, 0L))
+          else if (meta.usesLockWords)
+            Some(("lockWord", nir.Type.Int, offsets(LockWordIdx)))
+          else None
+        (classMember +: lockWordMember.toSeq).sortBy(_._3).map {
+          case (name, ty, offset) =>
+            derivedType {
+              derived(
+                ir.DW.TAG_member,
+                name = name,
+                baseType = toMetadataType(ty),
+                size = sizeInBits(MemoryLayout.sizeOf(ty)),
+                offset = sizeInBits(offset),
+                scope = headerRef
+              )
+            }
         }
       }
     }
 
-  private def ArrayHeaderType(implicit metaCtx: MetadataCodeGen.Context) =
-    metaCtx.cachedByName[DICompositeType]("scala.scalanative.runtime.ArrayHeader") { name =>
+  private def ArrayHeaderType: ir.MetadataRef =
+    cachedByName("scala.scalanative.runtime.ArrayHeader") { name =>
       import meta.layouts.ArrayHeader.{layout, size, _}
-      DICompositeType(
-        DWTag.Structure,
-        name = name,
-        size = size.toDISize
-      ).withDependentElements { headerRef =>
-        val objectHeader = DIDerivedType(
-          DWTag.Inheritance,
-          baseType = ObjectHeaderType,
-          size = ObjectHeaderType.size
+      compositeType(ir.DW.TAG_structure_type, name = name, size = sizeInBits(size)) { headerRef =>
+        val objectHeader = derivedType(
+          derived(
+            ir.DW.TAG_inheritance,
+            baseType = ObjectHeaderType,
+            size = sizeInBits(meta.layouts.ObjectHeader.size)
+          )
         )
-
         objectHeader +:
           MemoryLayout(layout.tys).tys.zipWithIndex
             .drop(meta.layouts.ObjectHeader.layout.tys.size)
@@ -370,90 +522,61 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
                   case LengthIdx => "length"
                   case StrideIdx => "stride"
                 }
-                DIDerivedType(
-                  DWTag.Member,
-                  name = name,
-                  baseType = toMetadataType(ty),
-                  size = MemoryLayout.sizeOf(ty).toDISize,
-                  offset = offset.toDISize,
-                  scope = headerRef
+                derivedType(
+                  derived(
+                    ir.DW.TAG_member,
+                    name = name,
+                    baseType = toMetadataType(ty),
+                    size = sizeInBits(MemoryLayout.sizeOf(ty)),
+                    offset = sizeInBits(offset),
+                    scope = headerRef
+                  )
                 )
             }
       }
     }
 
-  private def ClassType(implicit metaCtx: MetadataCodeGen.Context) =
-    metaCtx.cachedByName[DICompositeType]("java.lang.Class") { name =>
-      implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
-      val ClassRef(jlClass) = nir.Rt.Class: @unchecked
-      import meta.layouts.Rtti.{layout, size, _}
-
-      DICompositeType(
-        DWTag.Class,
-        name = name,
-        size = size.toDISize,
-        file = toDIFile(jlClass.position),
-        line = jlClass.position.line.toDILine,
-        flags = DIFlags(DIFlag.DIFlagArtificial)
-      ).withDependentElements { classRef =>
-        MemoryLayout(layout.tys).tys.zipWithIndex.map {
-          case (MemoryLayout.PositionedType(ty, offset), idx) =>
-            val name = idx match {
-              case RttiIdx            => "rtti"
-              case LockWordIdx        => "lock"
-              case FlagsIdx           => "flags"
-              case InterfacesCountIdx => "interfacesCount"
-              case InterfacesIdx      => "interfaces"
-              case ClassNameIdx       => "className"
-            }
-            val baseType = idx match {
-              case ClassNameIdx => toMetadataType(nir.Rt.String)
-              case _            => toMetadataType(ty)
-            }
-            DIDerivedType(
-              DWTag.Member,
-              name = name,
-              baseType = baseType,
-              file = toDIFile(jlClass.position),
-              size = MemoryLayout.sizeOf(ty).toDISize,
-              offset = offset.toDISize,
-              scope = classRef
-            )
-        }
-      }
-    }
-
-  private def generateMetadataType(ty: nir.Type)(implicit metaCtx: Context): Metadata.Type = {
+  private def generateMetadataType(ty: nir.Type): ir.MetadataRef = {
     import nir.Type._
-    implicit def analysis: ReachabilityAnalysis.Result = metaCtx.codeGen.meta.analysis
-    ty match {
+    implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
+    val generated = ty match {
       case nir.Type.Unit    => toMetadataType(nir.Rt.BoxedUnit)
       case StructValue(tys) =>
-        new DICompositeType(
-          tag = DWTag.Structure,
-          size = MemoryLayout.sizeOf(ty).toDISize
-        ).withDependentElements { structRef =>
+        compositeType(
+          ir.DW.TAG_structure_type,
+          building = ty,
+          size = sizeInBits(MemoryLayout.sizeOf(ty))
+        ) { structRef =>
           MemoryLayout(tys).tys.zipWithIndex.map {
             case (MemoryLayout.PositionedType(ty, offset), idx) =>
-              DIDerivedType(
-                tag = DWTag.Member,
-                name = s"_$idx",
-                baseType = toMetadataType(ty),
-                scope = structRef,
-                size = MemoryLayout.sizeOf(ty).toDISize,
-                offset = offset.toDISize
+              derivedType(
+                derived(
+                  ir.DW.TAG_member,
+                  name = s"_$idx",
+                  baseType = toMetadataType(ty),
+                  scope = structRef,
+                  size = sizeInBits(MemoryLayout.sizeOf(ty)),
+                  offset = sizeInBits(offset)
+                )
               )
           }
         }
 
       case ArrayValue(elemTy, n) =>
-        new DICompositeType(
-          tag = DWTag.Array,
+        compositeType(
+          ir.DW.TAG_array_type,
+          building = ty,
           baseType = toMetadataType(elemTy),
-          size = MemoryLayout.sizeOf(ty).toDISize
-        ).withElements(DISubrange(count = n.const) :: Nil)
+          size = sizeInBits(MemoryLayout.sizeOf(ty))
+        )(_ =>
+          Seq(
+            moduleBuilder.metadata.unique(
+              ir.MetadataNode.DISubrange(count = n.toLong, lowerBound = 0L)
+            )
+          )
+        )
 
-      case ty: nir.Type.ValueKind => DIBasicTypes(ty)
+      case ty: nir.Type.ValueKind => basicType(ty)
 
       case ArrayRef(componentCls, _) =>
         val ClassRef(arrayClass) = nir.Rt.GenericArray: @unchecked
@@ -461,36 +584,37 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           case ref: nir.Type.RefKind => ref.className.id
           case ty                    => ty.show
         }
-
-        DICompositeType(
-          DWTag.Class,
+        val headerSize = sizeInBits(meta.layouts.ArrayHeader.size)
+        compositeType(
+          ir.DW.TAG_class_type,
+          building = ty,
           name = s"scala.Array[$componentName]",
           file = toDIFile(arrayClass.position),
           identifier = ty.mangle,
-          size = ArrayHeaderType.size,
-          flags = DIFlags(
-            DIFlag.DIFlagNonTrivial,
-            DIFlag.DIFlagArtificial,
-            DIFlag.DIFlagTypePassByReference
-          )
-        ).withDependentElements { structRef =>
+          size = headerSize,
+          flags = ir.DIFlags.Artificial | ir.DIFlags.TypePassByReference | ir.DIFlags.NonTrivial
+        ) { structRef =>
           Seq(
-            DIDerivedType(
-              DWTag.Inheritance,
-              baseType = ArrayHeaderType,
-              scope = structRef,
-              name = "header",
-              size = ArrayHeaderType.size
+            derivedType(
+              derived(
+                ir.DW.TAG_inheritance,
+                baseType = ArrayHeaderType,
+                scope = structRef,
+                name = "header",
+                size = headerSize
+              )
             ),
-            DIDerivedType(
-              DWTag.Member,
-              name = "values",
-              offset = ArrayHeaderType.size,
-              scope = structRef,
-              baseType = DICompositeType(
-                DWTag.Array,
-                baseType = toMetadataType(componentCls),
-                scope = structRef
+            derivedType(
+              derived(
+                ir.DW.TAG_member,
+                name = "values",
+                offset = headerSize,
+                scope = structRef,
+                baseType = compositeType(
+                  ir.DW.TAG_array_type,
+                  scope = structRef,
+                  baseType = toMetadataType(componentCls)
+                )(_ => Nil)
               )
             )
           )
@@ -502,39 +626,39 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           case TraitRef(clazz) => (None, None, clazz.traits)
           case _               => util.unreachable
         }
-        DICompositeType(
-          tag = DWTag.Class,
+        compositeType(
+          ir.DW.TAG_class_type,
+          building = ty,
           name = cls.name.id,
           identifier = cls.name.mangle,
-          scope = None,
           file = toDIFile(cls.position),
-          line = cls.position.line.toDILine,
-          size = fieldsLayout.map(_.size.toDISize),
-          flags = DIFlags(
-            DIFlag.DIFlagObjectPointer,
-            DIFlag.DIFlagNonTrivial
-          )
-        ).withDependentElements { clsRef =>
-          val inheritence = {
-            val parentType = clsParent
-              .map(cls => toMetadataType(cls.ty, underlyingType = true))
-              .orElse {
-                if (cls.name == nir.Rt.Object.name) ObjectHeaderType
-                else None
-              }
-            val traitTypes = traits.map(cls => toMetadataType(cls.ty, underlyingType = true))
-            for (baseType <- (parentType ++ traitTypes).toList)
-              yield DIDerivedType(
-                DWTag.Inheritance,
-                baseType = baseType,
+          line = toDILine(cls.position.line),
+          size = fieldsLayout.fold(ir.MetadataNode.Absent)(l => sizeInBits(l.size)),
+          flags = ir.DIFlags.ObjectPointer | ir.DIFlags.NonTrivial
+        ) { clsRef =>
+          val parent: Option[() => ir.MetadataRef] =
+            clsParent.map(cls => () => toMetadataType(cls.ty, underlyingType = true)).orElse {
+              if (cls.name == nir.Rt.Object.name) Some(() => ObjectHeaderType)
+              else None
+            }
+          val bases =
+            parent.toList ++ traits.map(cls => () => toMetadataType(cls.ty, underlyingType = true))
+          val inheritance = bases.map { baseType =>
+            derivedType(
+              derived(
+                ir.DW.TAG_inheritance,
+                baseType = baseType(),
                 scope = clsRef,
-                flags = DIFlags(DIFlag.DIFlagPublic),
-                extraData = Value(nir.Val.Int(0))
+                flags = ir.DIFlags.Public,
+                extraData = moduleBuilder.metadata.value(
+                  ir.Value.const(moduleBuilder.constants.int(moduleBuilder.types.i32, 0))
+                )
               )
+            )
           }
 
-          val fields = fieldsLayout.fold(List.empty[DIDerivedType]) { layout =>
-            val offsets = layout.layout.fieldOffsets.map(_.toDISize)
+          val fields = fieldsLayout.fold(List.empty[ir.MetadataRef]) { layout =>
+            val offsets = layout.layout.fieldOffsets
             val parentFieldsCount = clsParent.map(meta.layout(_).entries.size)
             layout.entries
               .zip(offsets)
@@ -543,80 +667,88 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
                 case (field, offset) =>
                   val ty = field.ty
                   val (name, flags) = field.name.sig.unmangled match {
-                    case nir.Sig.Field(id, scope) => id -> DIFlags(sigAccessibilityFlags(scope): _*)
-                    case nir.Sig.Generated(id)    => id -> DIFlags(DIFlag.DIFlagArtificial)
-                    case nir.Sig.Extern(id)       => id -> DIFlags()
+                    case nir.Sig.Field(id, scope) => id -> sigAccessibilityFlags(scope)
+                    case nir.Sig.Generated(id)    => id -> ir.DIFlags.Artificial
+                    case nir.Sig.Extern(id)       => id -> ir.DIFlags.Zero
                     case other                    => scala.scalanative.util.unsupported(other)
                   }
-
-                  DIDerivedType(
-                    DWTag.Member,
-                    name = name,
-                    scope = clsRef,
-                    file = toDIFile(field.position),
-                    line = field.position.line.toDILine,
-                    offset = offset,
-                    baseType = toMetadataType(field.ty),
-                    size = MemoryLayout.sizeOf(ty).toDISize,
-                    flags = flags
-                  )
+                  derivedType {
+                    val baseType = toMetadataType(field.ty)
+                    derived(
+                      ir.DW.TAG_member,
+                      name = name,
+                      scope = clsRef,
+                      file = toDIFile(field.position),
+                      line = toDILine(field.position.line),
+                      offset = sizeInBits(offset),
+                      baseType = baseType,
+                      size = sizeInBits(MemoryLayout.sizeOf(ty)),
+                      flags = flags
+                    )
+                  }
               }
               .toList
           }
-          inheritence ::: fields
+          inheritance ::: fields
         }
 
-      case Null | Nothing => DIBasicTypes(Ptr)
+      case Null | Nothing => basicType(Ptr)
 
       case other =>
         throw new NotImplementedError(s"No idea how to dwarfise ${other.getClass().getName} $other")
     }
+    diTypes(ty) = generated
+    generated
   }
 
-  private[llvm] def sigAccessibilityFlags(scope: nir.Sig.Scope): List[DIFlag] = scope match {
-    case nir.Sig.Scope.Public           => DIFlag.DIFlagPublic :: Nil
-    case nir.Sig.Scope.PublicStatic     => DIFlag.DIFlagPublic :: DIFlag.DIFlagStaticMember :: Nil
-    case _: nir.Sig.Scope.Private       => DIFlag.DIFlagPrivate :: Nil
-    case _: nir.Sig.Scope.PrivateStatic => DIFlag.DIFlagPrivate :: DIFlag.DIFlagStaticMember :: Nil
-  }
-}
-
-private[codegen] object MetadataCodeGen {
-  case class Context(codeGen: AbstractCodeGen, sb: ShowBuilder) {
-    type WriterCache[T <: Metadata.Node] = mutable.Map[T, Metadata.Id]
-    private[MetadataCodeGen] val writersCache
-        : mutable.Map[Class[_ <: Metadata.Node], WriterCache[Metadata.Node]] =
-      mutable.Map.empty
-
-    private[MetadataCodeGen] val specializedBuilder: Specialized.Builder[_] =
-      new Specialized.Builder[Any]()(this)
-    private[MetadataCodeGen] val fresh: nir.Fresh = nir.Fresh()
-    private[MetadataCodeGen] val diTypesCache = mutable.Map.empty[nir.Type, Metadata.Type]
-    private[MetadataCodeGen] var typeGeneratatorBacktrace = List.empty[nir.Type]
-    private[MetadataCodeGen] val publishedIds = mutable.Set.empty[Metadata.Id]
-    val cachedByNameTypes = mutable.Map.empty[String, Metadata.Type]
-    def cachedByName[T <: Metadata.Type](name: String)(create: String => T): T =
-      cachedByNameTypes.getOrElseUpdate(name, create(name)).asInstanceOf[T]
-
-    val currentSubprogram = new ScopedVar[Metadata.DISubprogram]()
+  private[llvm] def sigAccessibilityFlags(scope: nir.Sig.Scope): ir.DIFlags = scope match {
+    case nir.Sig.Scope.Public           => ir.DIFlags.Public
+    case nir.Sig.Scope.PublicStatic     => ir.DIFlags.Public | ir.DIFlags.StaticMember
+    case _: nir.Sig.Scope.Private       => ir.DIFlags.Private
+    case _: nir.Sig.Scope.PrivateStatic => ir.DIFlags.Private | ir.DIFlags.StaticMember
   }
 
-  class DefnScopes(val defn: nir.Defn.Define, codeGen: AbstractCodeGen)(implicit
-      metadataCtx: MetadataCodeGen.Context
-  ) {
-    import Metadata._
-    import codeGen._
+  /** The scopes of the function being generated. */
+  class DefnScopes(val defn: nir.Defn.Define) {
+    private val scopes = mutable.Map.empty[nir.ScopeId, ir.MetadataRef]
 
-    private val scopes = mutable.Map.empty[nir.ScopeId, Metadata.Scope]
+    /** The local variables described, see [[retainLocalVariables]] */
+    val retained = mutable.ArrayBuffer.empty[ir.MetadataRef]
 
-    lazy val getDISubprogramScope = {
+    private var subprogram = ir.MetadataRef.None
+    private var subprogramNode: ir.MetadataNode.DISubprogram = _
+
+    /** Numbers the subprogram, to refer to it before it is built. */
+    def reserveSubprogram(): ir.MetadataRef = {
+      if (subprogram.isNone) subprogram = functionBuilder.metadata.reserve()
+      subprogram
+    }
+
+    /** The subprogram, built when first referred to. */
+    def getDISubprogramScope: ir.MetadataRef = {
+      reserveSubprogram()
+      if (subprogramNode eq null) defineSubprogram()
+      subprogram
+    }
+
+    /** Makes the subprogram retain its local variables, once all are described. Nodes referring to
+     *  the subprogram are merged only once it is defined, so it is defined first and retains them
+     *  last.
+     */
+    def retainLocalVariables(): Unit =
+      if ((subprogramNode ne null) && retained.nonEmpty) {
+        val retainedNodes = functionBuilder.metadata.unique(
+          ir.MetadataNode.Tuple(ir.MetadataRefs(retained.toSeq: _*), isInline = false)
+        )
+        functionBuilder.metadata.redefine(
+          subprogram,
+          subprogramNode.copy(retainedNodes = retainedNodes)
+        )
+      }
+
+    private def defineSubprogram(): Unit = {
       val pos = defn.pos
-      val file = toDIFile(pos)
-      val unit = DICompileUnit(
-        file = file,
-        producer = Constants.PRODUCER,
-        isOptimized = defn.attrs.opt == nir.Attr.DidOpt
-      )
+      val isOptimized = defn.attrs.opt == nir.Attr.DidOpt
       val linkageName = (defn.name: nir.Global) match {
         case nir.Global.None =>
           unsupported(defn.name)
@@ -637,455 +769,124 @@ private[codegen] object MetadataCodeGen {
       val useFQCName = meta.buildConfig.targetsWindows
       def fqcn(methodName: String) = s"$ownerName.$methodName"
       def maybeFQCName(methodName: String) = if (useFQCName) fqcn(methodName) else methodName
-      def methodNameInfo(sig: nir.Sig.Unmangled): (String, DIFlags) = sig match {
-        case nir.Sig.Extern(id)           => id -> DIFlags()
-        case nir.Sig.Method(id, _, scope) =>
-          maybeFQCName(id) -> DIFlags(sigAccessibilityFlags(scope): _*)
-        case nir.Sig.Duplicate(of, _) => methodNameInfo(of.unmangled)
-        case nir.Sig.Clinit           => "<clinit>" -> DIFlags(DIFlag.DIFlagPrivate)
-        case nir.Sig.Generated(id)    => maybeFQCName(id) -> DIFlags(DIFlag.DIFlagArtificial)
-        case nir.Sig.Ctor(_)          => maybeFQCName("<init>") -> DIFlags()
-        case nir.Sig.Proxy(id, _)     => maybeFQCName(id) -> DIFlags()
-        case _: nir.Sig.Field         => util.unreachable
+      def methodNameInfo(sig: nir.Sig.Unmangled): (String, ir.DIFlags) = sig match {
+        case nir.Sig.Extern(id)           => id -> ir.DIFlags.Zero
+        case nir.Sig.Method(id, _, scope) => maybeFQCName(id) -> sigAccessibilityFlags(scope)
+        case nir.Sig.Duplicate(of, _)     => methodNameInfo(of.unmangled)
+        case nir.Sig.Clinit               => "<clinit>" -> ir.DIFlags.Private
+        case nir.Sig.Generated(id)        => maybeFQCName(id) -> ir.DIFlags.Artificial
+        case nir.Sig.Ctor(_)              => maybeFQCName("<init>") -> ir.DIFlags.Zero
+        case nir.Sig.Proxy(id, _)         => maybeFQCName(id) -> ir.DIFlags.Zero
+        case _: nir.Sig.Field             => util.unreachable
       }
       val nir.Type.Function(argtys, retty) = defn.ty: @unchecked
       val (name, flags) = methodNameInfo(defn.name.sig.unmangled)
-      DISubprogram(
+
+      val unit = compileUnit(pos, isOptimized)
+      val file = toDIFile(pos)
+      val tpe = {
+        val subroutine = moduleBuilder.metadata.reserve()
+        val types = moduleBuilder.metadata.reserve()
+        val ret = toFunctionMetadataType(retty)
+        val args = argtys.map(toMetadataType(_))
+        val typesRef = moduleBuilder.metadata.uniqueAt(
+          types,
+          ir.MetadataNode.Tuple(ir.MetadataRefs(ret +: args: _*), isInline = false)
+        )
+        moduleBuilder.metadata.uniqueAt(subroutine, ir.MetadataNode.DISubroutineType(typesRef))
+      }
+      val line = toDILine(pos.line)
+      subprogramNode = ir.MetadataNode.DISubprogram(
         name = name,
         linkageName = linkageName,
         scope = unit,
         file = file,
+        line = line,
+        tpe = tpe,
+        // For a debugger: the line of the prologue, where a breakpoint on
+        // the function stops
+        scopeLine = if (generateLocalVariables) line else ir.MetadataNode.Absent,
         unit = unit,
-        line = pos.line.toDILine,
         flags = flags,
-        tpe = DISubroutineType(
-          DITypes(
-            toFunctionMetadataType(retty),
-            argtys.map(toMetadataType(_))
-          )
-        )
+        spFlags = ir.DISPFlags.Definition,
+        retainedNodes = ir.MetadataRef.None
       )
+      functionBuilder.metadata.define(subprogram, subprogramNode, distinct = true)
     }
 
-    def toDIScope(scopeId: nir.ScopeId): Scope =
-      scopes.getOrElseUpdate(
-        scopeId,
-        if (scopeId.isTopLevel) getDISubprogramScope
-        else toDILexicalBlock(scopeId)
-      )
+    def toDIScope(scopeId: nir.ScopeId): ir.MetadataRef =
+      if (scopeId.isTopLevel) getDISubprogramScope
+      else
+        scopes.get(scopeId) match {
+          case Some(known) => known
+          case None        =>
+            val r = toDILexicalBlock(scopeId)
+            scopes(scopeId) = r
+            r
+        }
 
-    def toDILexicalBlock(scopeId: nir.ScopeId): Metadata.DILexicalBlock = {
+    // A lexical block equal to another is that block
+    private val lexicalBlocks =
+      mutable.HashMap.empty[(ir.MetadataRef, ir.MetadataRef, Long, Long), ir.MetadataRef]
+
+    private def toDILexicalBlock(scopeId: nir.ScopeId): ir.MetadataRef = {
       val scope = defn.debugInfo.lexicalScopeOf(scopeId)
       val srcPosition = scope.srcPosition
-
-      Metadata.DILexicalBlock(
-        file = toDIFile(srcPosition),
-        scope = toDIScope(scope.parent),
-        line = srcPosition.line.toDILine,
-        column = srcPosition.column.toDIColumn
-      )
-    }
-  }
-
-  implicit class MetadataIdWriter(val id: Metadata.Id) {
-    def write(sb: ShowBuilder): Unit = {
-      sb.str('!')
-      sb.str(id.value)
-    }
-  }
-
-  abstract class Writer[T <: Metadata] {
-    final def sb(implicit ctx: Context): ShowBuilder = ctx.sb
-    final def write(v: T)(implicit ctx: Context): Unit = writeMetadata(v, ctx)
-    def writeMetadata(v: T, ctx: Context): Unit
-  }
-
-  abstract class InternedWriter[T <: Metadata.Node] extends Writer[T] {
-    import Writer._
-    private def asssignedId(v: T)(implicit ctx: Context): Option[Metadata.Id] =
-      v.assignedId.orElse(cache(v).get(v))
-
-    private def assignId(v: T)(implicit ctx: Context): Metadata.Id = cache(v).getOrElseUpdate(
-      v, {
-        val id = Metadata.Id(ctx.fresh().id.toInt)
-        v.assignId(id)
-        id
-      }
-    )
-
-    def getOrAssignId(v: T)(implicit ctx: Context): Metadata.Id =
-      asssignedId(v).getOrElse(assignId(v))
-
-    private[MetadataCodeGen] final def cache(v: T)(implicit ctx: Context): ctx.WriterCache[T] =
-      ctx.writersCache
-        .getOrElseUpdate(v.getClass(), mutable.Map.empty)
-        .asInstanceOf[ctx.WriterCache[T]]
-
-    protected def internDeps(v: T)(implicit ctx: Context): Unit = {
-      def tryIntern(v: Any): Unit = v match {
-        case v: Metadata.Node       => v.intern()
-        case Some(v: Metadata.Node) => v.intern()
-        case _                      => ()
-      }
-      v match {
-        case v: Metadata.Tuple           => v.values.foreach(tryIntern)
-        case v: Metadata.SpecializedNode =>
-          v.productIterator.foreach(tryIntern)
-        case _: Metadata.DIExpressions => ()
-      }
-      v match {
-        case v: Metadata.CanBeRecursive => v.recursiveNodes.foreach(tryIntern)
-        case _                          => ()
-      }
-    }
-
-    final def intern(v: T)(implicit ctx: Context): Metadata.Id = v match {
-      case v: Metadata.DelayedReference =>
-        v match {
-          case v: Metadata.TypeRef => ofTypeRef.resolveDelayedId(v)
-        }
-      case _ =>
-        val id = getOrAssignId(v)
-        if (ctx.publishedIds.add(id)) {
-          internDeps(v)
-          sb.newline()
-          id.write(sb)
-          sb.str(" = ")
-          write(v)
-        }
-        id
-
-    }
-  }
-
-  abstract class Dispatch[T <: Metadata.Node] extends InternedWriter[T] {
-    import Writer.MetadataInternedWriterOps
-    override final def writeMetadata(v: T, ctx: Context): Unit = delegate(v).writeMetadata(v, ctx)
-
-    private def delegate(v: T): InternedWriter[T] = dispatch(v).asInstanceOf[InternedWriter[T]]
-
-    def dispatch(v: T): InternedWriter[_ <: T]
-  }
-
-  object Writer {
-    import Metadata._
-
-    implicit class MetadataWriterOps[T <: Metadata](val value: T) extends AnyVal {
-      def write()(implicit
-          writer: Writer[T],
-          ctx: MetadataCodeGen.Context
-      ): Unit = writer.write(value)
-    }
-    implicit class MetadataInternedWriterOps[T <: Metadata.Node](val value: T) extends AnyVal {
-      def intern()(implicit
-          writer: InternedWriter[T],
-          ctx: MetadataCodeGen.Context
-      ): Metadata.Id = writer.intern(value)
-
-      def writeInterned()(implicit
-          writer: InternedWriter[T],
-          ctx: MetadataCodeGen.Context
-      ): Unit = value.intern().write(ctx.sb)
-
-      def writer(implicit writer: InternedWriter[T]): InternedWriter[T] = writer
-    }
-
-    def writeInterned[T <: Metadata.Node: InternedWriter](value: T)(implicit ctx: Context): Unit = {
-      val id = value.intern()
-      id.write(ctx.sb)
-    }
-
-    implicit lazy val ofMetadata: Writer[Metadata] = (v, ctx) => {
-      implicit def _ctx: Context = ctx
-      v match {
-        case v: Metadata.Str   => v.write()
-        case v: Metadata.Const => v.write()
-        case v: Metadata.Value => v.write()
-        case v: Metadata.Node  => writeInterned(v)
-      }
-    }
-
-    implicit lazy val ofConst: Writer[Metadata.Const] = (v, ctx) => ctx.sb.str(v.value)
-    implicit def ofSubConst[T <: Metadata.Const]: Writer[T] = ofConst.asInstanceOf[Writer[T]]
-
-    implicit lazy val ofString: Writer[Metadata.Str] = (v, ctx) => {
-      import ctx.sb
-      sb.str("!")
-      sb.quoted(v.value)
-    }
-    implicit def ofSubString[T <: Metadata.Str]: Writer[T] =
-      ofString.asInstanceOf[Writer[T]]
-
-    implicit lazy val ofValue: Writer[Metadata.Value] = (v, ctx) =>
-      ctx.codeGen.genVal(v.value)(ctx.sb)
-    implicit def ofSubValue[T <: Metadata.Value]: Writer[T] =
-      ofValue.asInstanceOf[Writer[T]]
-
-    implicit def ofNode: Dispatch[Metadata.Node] = _ match {
-      case v: Metadata.Tuple           => v.writer
-      case v: Metadata.SpecializedNode => v.writer
-      case v: Metadata.DIExpressions   => v.writer
-    }
-
-    // statefull metadata writers backed with cached
-
-    implicit lazy val ofTuple: InternedWriter[Metadata.Tuple] = (v, ctx) => {
-      implicit def _ctx: Context = ctx
-      v.values.foreach {
-        case v: Metadata.Node => v.intern()
-        case _                => ()
-      }
-      import ctx.sb
-      if (v.distinct) sb.str("distinct ")
-      sb.str("!{")
-      sb.rep(v.values, sep = ", ")({
-        case v: Metadata.Node => writeInterned(v)
-        case v: Metadata      => v.write()
-      })
-      sb.str("}")
-    }
-    implicit def ofSubTuple[T <: Metadata.Tuple]: InternedWriter[T] =
-      ofTuple.asInstanceOf[InternedWriter[T]]
-
-    implicit def ofDIExpressions: InternedWriter[DIExpressions] = (v, ctx) => {
-      import ctx.sb
-      implicit def _ctx: Context = ctx
-
-      sb.str("!DIExpression(")
-      sb.rep(v.expressions, sep = ", ")(_.write())
-      sb.str(")")
-    }
-
-    object Specialized {
-      object Builder {
-        def use[T](ctx: Context)(fn: Builder[T] => Unit) = {
-          // Use cached instance of Builder, it's always used by single ctx/thread
-          val builder = ctx.specializedBuilder
-            .asInstanceOf[Builder[T]]
-            .reset()
-          fn(builder)
-        }
-
-        trait FieldWriter[T] { def write(ctx: Context, value: T): Unit }
-        object FieldWriter {
-          implicit val IntField: FieldWriter[Int] = (ctx: Context, value: Int) =>
-            ctx.sb.str(value.toString())
-          implicit val BooleanField: FieldWriter[Boolean] = (ctx: Context, value: Boolean) =>
-            ctx.sb.str(value.toString())
-          implicit val StringField: FieldWriter[String] = (ctx: Context, value: String) =>
-            ctx.sb.quoted(value)
-          implicit val DISizeField: FieldWriter[DISize] = (ctx: Context, value: DISize) =>
-            ctx.sb.str(value.sizeOfBits)
-          implicit def MetadataNodeField[T <: Metadata.Node: InternedWriter]: FieldWriter[T] =
-            (ctx: Context, value: T) => {
-              implicit def _ctx: Context = ctx
-              writeInterned(value)
-            }
-          implicit def MetadataField[T <: Metadata: Writer]: FieldWriter[T] =
-            (ctx: Context, value: T) => implicitly[Writer[T]].write(value)(ctx)
-          implicit val ofDIFlags: FieldWriter[DIFlags] = (ctx: Context, value: DIFlags) =>
-            ctx.sb.str(value.union.mkString(" | "))
-          implicit val ofDILine: FieldWriter[DILine] = (ctx: Context, value: DILine) =>
-            ctx.sb.str(value.line)
-          implicit val ofDIColumn: FieldWriter[DIColumn] = (ctx: Context, value: DIColumn) =>
-            ctx.sb.str(value.column)
-        }
-
-      }
-      class Builder[T](implicit ctx: Context) {
-        import Builder._
-        private var isEmpty = true
-
-        private def reset(): this.type = {
-          isEmpty = true
-          this
-        }
-
-        // The fields of literal types differ from typical Metadata.Str // no '!' prefix
-        // Also Boolean and numeric literals don't contain type prefix
-        def field[T: FieldWriter](name: String, value: T): this.type =
-          fieldImpl[Int](name)(implicitly[FieldWriter[T]].write(ctx, value))
-
-        def field[T: FieldWriter](name: String, value: Option[T]): this.type =
-          value.fold[this.type](this)(field(name, _))
-
-        private def fieldImpl[T](name: String)(doWrite: => Unit): this.type = {
-          def sb = ctx.sb
-          if (!isEmpty) sb.str(", ")
-          sb.str(name)
-          sb.str(": ")
-          doWrite
-          isEmpty = false
-          this
-        }
-      }
-    }
-    abstract class Specialized[T <: Metadata.SpecializedNode] extends InternedWriter[T] {
-      def writeFields(v: T): Specialized.Builder[T] => Unit
-      override def writeMetadata(v: T, ctx: Context): Unit = {
-        implicit def _ctx: Context = ctx
-        if (v.distinct) sb.str("distinct ")
-        sb.str('!')
-        sb.str(v.nodeName)
-        sb.str("(")
-        Specialized.Builder.use[T](ctx) { builder =>
-          writeFields(v)(builder)
-        }
-        sb.str(")")
-      }
-    }
-
-    implicit lazy val ofSpecializedNode: Dispatch[Metadata.SpecializedNode] = _ match {
-      case v: Metadata.LLVMDebugInformation => v.writer
-      case v: Metadata.DISubrange           => v.writer
-    }
-    implicit lazy val ofDISubrange: Specialized[DISubrange] = {
-      case v @ DISubrange(count, lowerBound) =>
-        _.field("count", count)
-          .field("lowerBound", if (v == DISubrange.empty) None else lowerBound)
-    }
-    implicit lazy val ofLLVMDebugInformation: Dispatch[Metadata.LLVMDebugInformation] = _ match {
-      case v: Metadata.Type   => v.writer
-      case v: Metadata.Scope  => v.writer
-      case v: DILocation      => v.writer
-      case v: DILocalVariable => v.writer
-    }
-    implicit lazy val ofScope: Dispatch[Metadata.Scope] = _ match {
-      case v: DICompileUnit  => v.writer
-      case v: DIFile         => v.writer
-      case v: DISubprogram   => v.writer
-      case v: DILexicalBlock => v.writer
-      case v: Metadata.Type  => v.writer
-    }
-
-    import Metadata.conversions.StringOps
-    implicit lazy val ofDICompileUnit: Specialized[DICompileUnit] = {
-      case DICompileUnit(file, producer, isOptimized) =>
-        _.field("file", file)
-          .field("producer", producer)
-          .field("isOptimized", isOptimized)
-          .field("emissionKind", "FullDebug".const)
-          // TODO: update once SN has its own DWARF language code
-          .field("language", "DW_LANG_C_plus_plus".const)
-    }
-
-    implicit lazy val ofDIFile: Specialized[DIFile] = {
-      case DIFile(filename, directory) =>
-        _.field("filename", filename)
-          .field("directory", directory)
-    }
-
-    implicit lazy val ofDISubprogram: Specialized[DISubprogram] = {
-      case v: DISubprogram =>
-        _.field("name", v.name)
-          .field("linkageName", v.linkageName)
-          .field("scope", v.scope)
-          .field("file", v.file)
-          .field("line", v.line)
-          .field("type", v.tpe)
-          .field("unit", v.unit)
-          .field("flags", if (v.flags.nonEmpty) Some(v.flags) else None)
-          .field("spFlags", "DISPFlagDefinition".const)
-          .field(
-            "retainedNodes",
-            if (v.retainedNodes.isEmpty) None
-            else Some(Tuple(v.retainedNodes.toSeq))
+      val r = functionBuilder.metadata.reserve()
+      val parent = toDIScope(scope.parent)
+      val file = toDIFile(srcPosition)
+      val line = toDILine(srcPosition.line)
+      val column = toDIColumn(srcPosition.column)
+      val key = (parent, file, line, column)
+      lexicalBlocks.get(key) match {
+        case Some(known) =>
+          functionBuilder.metadata.release(r)
+          known
+        case None =>
+          functionBuilder.metadata.define(
+            r,
+            ir.MetadataNode.DILexicalBlock(parent, file, line, column),
+            distinct = true
           )
-    }
-
-    implicit lazy val ofDILexicalBlock: Specialized[DILexicalBlock] = {
-      case DILexicalBlock(scope, file, line, column) =>
-        _.field("scope", scope)
-          .field("file", file)
-          .field("line", line)
-          .field("column", column)
-    }
-
-    implicit lazy val ofType: Dispatch[Metadata.Type] = _ match {
-      case v: DIBasicType      => v.writer
-      case v: DIDerivedType    => v.writer
-      case v: DISubroutineType => v.writer
-      case v: DICompositeType  => v.writer
-      case v: TypeRef          => v.writer
-
-    }
-    implicit lazy val ofDIBasicType: Specialized[DIBasicType] = {
-      case DIBasicType(name, size, align, encoding) =>
-        _.field("name", name)
-          .field("size", size)
-          .field("align", align)
-          .field("encoding", encoding)
-    }
-    implicit lazy val ofDIDerivedType: Specialized[DIDerivedType] = { v =>
-      _.field("tag", v.tag)
-        .field("name", v.name)
-        .field("scope", v.scope)
-        .field("file", v.file)
-        .field("line", v.line)
-        .field("baseType", v.baseType)
-        .field("size", v.size)
-        .field("offset", v.offset)
-        .field("flags", Option(v.flags).filter(_.nonEmpty))
-        .field("extraData", v.extraData)
-    }
-    implicit lazy val ofDISubroutineType: Specialized[DISubroutineType] = {
-      case DISubroutineType(types) =>
-        _.field("types", types)
-    }
-    implicit lazy val ofDICompositeType: Specialized[DICompositeType] = { v =>
-      _.field("tag", v.tag)
-        .field("name", v.name)
-        .field("identifier", v.identifier)
-        .field("scope", v.scope)
-        .field("file", v.file)
-        .field("line", v.line)
-        .field("size", v.size)
-        .field("elements", v.getElements)
-        .field("flags", Option(v.flags).filter(_.nonEmpty))
-        .field("baseType", v.baseType)
-        .field("dataLocation", v.dataLocation)
-    }
-
-    implicit object ofTypeRef extends InternedWriter[TypeRef] {
-      override protected def internDeps(v: TypeRef)(implicit ctx: Context): Unit = ()
-
-      override def writeMetadata(v: TypeRef, ctx: Context): Unit =
-        resolveDelayedId(v)(ctx).write(ctx.sb)
-
-      def resolveDelayedId(v: TypeRef)(implicit ctx: Context): Metadata.Id = {
-        val resolved = ctx.diTypesCache(v.ty)
-        val cache = ctx.writersCache(resolved.getClass)
-
-        v.assignedId
-          .orElse(resolved.assignedId)
-          .orElse(cache.get(resolved))
-          .getOrElse {
-            // Not found actual type, treat it as ObjectHeader. It can happen only in very low level/hacked types, e.g. java.lang.{Object,Array, Cass}
-            val composites = ctx.writersCache(classOf[Metadata.DICompositeType])
-            val objectHeader = ctx
-              .cachedByNameTypes("scala.scalanative.runtime.ObjectHeader")
-              .asInstanceOf[DICompositeType]
-            composites(objectHeader)
-          }
+          lexicalBlocks(key) = r
+          r
       }
     }
-
-    implicit lazy val ofDILocation: Specialized[DILocation] = {
-      case DILocation(line, column, scope) =>
-        _.field("line", line)
-          .field("column", column)
-          .field("scope", scope)
-    }
-    implicit lazy val ofDILocalVariable: Specialized[DILocalVariable] = {
-      case DILocalVariable(name, arg, scope, file, line, tpe, flags) =>
-        _.field("name", name)
-          .field("arg", arg)
-          .field("scope", scope)
-          .field("file", file)
-          .field("line", line)
-          .field("type", tpe)
-          .field("flags", if (flags.nonEmpty) Some(flags) else None)
-    }
   }
+}
 
+private[codegen] object MetadataCodeGen {
+  final val Producer = "Scala Native"
+  final val DWARF_VERSION = 4
+  final val DEBUG_INFO_VERSION = 3
+  final val PIC_LEVEL = 2
+  final val PIE_LEVEL = 2
+
+  // Module flag behaviors
+  final val ModFlagWarning = 2
+  final val ModFlagMax = 7
+  final val ModFlagMin = 8
+
+  private final val PositionLimit = 65535
+  def toDILine(line: Int): Long = PositionLimit.min(line + 1).toLong
+  def toDIColumn(column: Int): Long = PositionLimit.min(column + 1).toLong
+
+  /* Keys of the map of compile units, named and shaped as the nodes the code
+   * generator described them with before: their hashes decide the order of
+   * `llvm.dbg.cu`.
+   */
+  final case class DIFile(filename: String, directory: String)
+  final case class DICompileUnit(file: DIFile, producer: String, isOptimized: Boolean)
+
+  final case class CompositeKey(
+      tag: Int,
+      size: Long,
+      name: String,
+      identifier: String,
+      scope: ir.MetadataRef,
+      file: ir.MetadataRef,
+      line: Long,
+      flags: ir.DIFlags,
+      baseType: ir.MetadataRef
+  )
 }

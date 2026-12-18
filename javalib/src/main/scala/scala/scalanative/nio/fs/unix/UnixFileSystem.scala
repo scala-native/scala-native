@@ -11,12 +11,11 @@ import java.nio.file.{
 }
 import java.{lang => jl, util => ju}
 
-import scala.scalanative.annotation.stub
 import scala.scalanative.posix.sys.statvfs
 import scala.scalanative.unsafe._
 
 class UnixFileSystem(
-    fsProvider: FileSystemProvider,
+    fsProvider: UnixFileSystemProvider,
     val root: String,
     val defaultDirectory: String
 ) extends FileSystem {
@@ -26,8 +25,11 @@ class UnixFileSystem(
   override def close(): Unit =
     closed = true
 
-  @stub
-  override def getFileStores(): Iterable[FileStore] = ???
+  override def getFileStores(): Iterable[FileStore] = {
+    val stores = new ju.LinkedList[FileStore]()
+    UnixFileStore.all(fsProvider).foreach(stores.add(_))
+    stores
+  }
 
   override def getUserPrincipalLookupService(): UserPrincipalLookupService =
     PosixUserPrincipalLookupService
@@ -76,11 +78,7 @@ class UnixFileSystem(
   override def newWatchService(): WatchService =
     throw new UnsupportedOperationException()
 
-  override def supportedFileAttributeViews(): ju.Set[String] = {
-    val set = new java.util.HashSet[String]()
-    set.add("basic")
-    set.add("posix")
-    set
-  }
+  override def supportedFileAttributeViews(): ju.Set[String] =
+    fsProvider.supportedFileAttributeViews()
 
 }

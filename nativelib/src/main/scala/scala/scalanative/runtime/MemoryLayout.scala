@@ -1,7 +1,9 @@
 package scala.scalanative.runtime
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
+import scala.scalanative.meta.LinktimeInfo.{
+  isCompactObjectHeadersEnabled, isMultithreadingEnabled
+}
 import scala.scalanative.runtime.Intrinsics.{castRawSizeToInt, sizeOf}
 
 private[runtime] object MemoryLayout {
@@ -19,14 +21,26 @@ private[runtime] object MemoryLayout {
     "Field available only in multithreading mode"
   )
 
+  /* The lock word is an Int, see monitor.LockWord. In a compact header it is
+   * the lower half of the word that holds the class.
+   */
+  @alwaysinline private def HeaderLockWordOffset =
+    if (!isMultithreadingEnabled) requiresEnabledMulithreading
+    else if (isCompactObjectHeadersEnabled) 0
+    else PtrSize
+
+  // Size of the header common to objects, arrays and RTTI
+  @alwaysinline private def HeaderSize =
+    if (isMultithreadingEnabled && !isCompactObjectHeadersEnabled) 2 * PtrSize
+    else PtrSize
+
+  /* The first word of an object holds its class. Read it with
+   * ObjectHeader.rtti: it is not a pointer on 64-bit targets.
+   */
   object Rtti {
     @alwaysinline def ClassOffset = 0
-    @alwaysinline def LockWordOffset =
-      if (isMultithreadingEnabled) PtrSize
-      else requiresEnabledMulithreading
-    @alwaysinline def FlagsOffset =
-      if (isMultithreadingEnabled) LockWordOffset + PtrSize
-      else PtrSize
+    @alwaysinline def LockWordOffset = HeaderLockWordOffset
+    @alwaysinline def FlagsOffset = HeaderSize
     @deprecated("Class ids were replaced by flags", since = "0.5.13")
     @alwaysinline def IdOffset = FlagsOffset
 
@@ -55,22 +69,14 @@ private[runtime] object MemoryLayout {
 
   object Object {
     @alwaysinline def RttiOffset = 0
-    @alwaysinline def LockWordOffset =
-      if (isMultithreadingEnabled) PtrSize
-      else requiresEnabledMulithreading
-    @alwaysinline def FieldsOffset =
-      if (isMultithreadingEnabled) LockWordOffset + PtrSize
-      else PtrSize
+    @alwaysinline def LockWordOffset = HeaderLockWordOffset
+    @alwaysinline def FieldsOffset = HeaderSize
   }
 
   object Array {
     @alwaysinline def RttiOffset = 0
-    @alwaysinline def LockWordOffset =
-      if (isMultithreadingEnabled) PtrSize
-      else requiresEnabledMulithreading
-    @alwaysinline def LengthOffset =
-      if (isMultithreadingEnabled) LockWordOffset + PtrSize
-      else PtrSize
+    @alwaysinline def LockWordOffset = HeaderLockWordOffset
+    @alwaysinline def LengthOffset = HeaderSize
     @alwaysinline def StrideOffset = LengthOffset + IntSize
     @alwaysinline def ValuesOffset = StrideOffset + IntSize
   }

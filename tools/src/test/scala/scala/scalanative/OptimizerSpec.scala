@@ -1,9 +1,9 @@
 package scala.scalanative
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration._
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build.{Config, Mode, NativeConfig, ScalaNative}
 import scala.scalanative.linker.ReachabilityAnalysis
 

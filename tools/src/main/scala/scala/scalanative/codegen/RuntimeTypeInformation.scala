@@ -19,6 +19,12 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
       id == "scala.scalanative.runtime.RawPtr"
   }
 
+  // RTTI is an instance of java.lang.Class
+  private def classHeaderWord: nir.Val =
+    meta.staticHeaderWord(
+      meta.analysis.infos(nir.Rt.Class.name).asInstanceOf[Class]
+    )
+
   private def typeName = {
     if (isScalaNativeRuntimeType) info.name.id match {
       case "scala.scalanative.runtime.PrimitiveByte"    => "byte"
@@ -79,7 +85,7 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
     )
 
     val base = nir.Val.StructValue(
-      classConst :: meta.lockWordVals :::
+      classHeaderWord :: meta.lockWordVals :::
         flags ::
         interfacesCount ::
         interfaces ::
@@ -212,11 +218,5 @@ private[codegen] object RuntimeTypeInformation {
           StableHash.classKey(cls) << ClassKeyShift
     }
   }
-
-  private val classConst =
-    nir.Val.Global(
-      nir.Rt.Class.name.member(nir.Sig.Generated("type")),
-      nir.Type.Ptr
-    )
 
 }

@@ -461,6 +461,10 @@ class StringTest {
     assertTrue(
       splitVec(leadingPlusTrailing, splitSep, 4) == Vector("", noSep, "")
     )
+    assertTrue(splitVec(sep * n, splitSep, -1) == Vector.fill(n + 1)(""))
+    assertTrue(
+      splitVec(leadingPlusTrailing, splitSep, -1) == Vector("", noSep, "")
+    )
   }
 
   @Test def split(): Unit = {
@@ -468,6 +472,18 @@ class StringTest {
     splitTest(".", splitExpr = Some("\\."))
     splitTest("ab", splitExpr = Some("ab"))
     splitTest("ab", splitExpr = Some("(ab)"))
+  }
+
+  @Test def splitEscapedLiteralSeparator(): Unit = {
+    Seq("\t", ",", "|", ".", "\\", "$", "]").foreach { sep =>
+      splitTest(sep, splitExpr = Some("\\" + sep))
+    }
+    assertEquals(Vector("a", "b", "c"), "a\tb\tc".split('\t').toVector)
+  }
+
+  @Test def splitEscapedNonLiteral(): Unit = {
+    assertEquals(Vector("x", "y"), splitVec("x1y", "\\d"))
+    assertEquals(Vector("at", "b"), splitVec("at\tb", "\\t"))
   }
 
   def testEncoding(charset: String, expectedInts: Seq[Int]): Unit = {

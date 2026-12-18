@@ -52,15 +52,12 @@ Some notes on the implementation:
 
 2.  This implementation of RE2 does not support:
 
-    -   Character classes:
-        -   Unions: `[a-d[m-p]]`
-        -   Intersections: `[a-z&&[^aeiou]]`
     -   Java character function classes:
         -   `\p{javaLowerCase}`
         -   `\p{javaUpperCase}`
         -   `\p{javaWhitespace}`
         -   `\p{javaMirrored}`
-    -   Boundary matchers: `\G`, `\R`
+    -   Boundary matchers: `\G`
     -   Possessive quantifiers: `X?+`, `X*+`, `X++`, `X{n}+`, `X{n,}+`,
         `X{n,m}+`
     -   Lookahead and lookbehind: `(?=X)`, `(?!X)`, `(?<=X)`, `(?<!X)`
@@ -68,7 +65,6 @@ Some notes on the implementation:
     -   Backreferences: `\n`, `\k<name>`
     -   Options
         -   CANON_EQ
-        -   COMMENTS
         -   UNICODE_CASE
         -   UNICODE_CHARACTER_CLASS
     -   Patterns to match a Unicode binary property, such as
@@ -83,6 +79,28 @@ Some notes on the implementation:
     by two or more octal digits, such as `\12`, is read as an octal
     escape, so a pattern like `(a)\12` compiles but does not match what
     it matches on the JVM, where `\12` is a backreference.
+
+    Some supported constructs differ from the JVM in corner cases:
+
+    -   The linebreak matcher `\R` is exactly
+        `(?:\r\n|[\n\x0B\f\r\x85\u2028\u2029])`. On the JVM a
+        quantified `\R` does not give back half of a `\r\n` it matched,
+        so `\R{2}` and `\R?\n` match `"\r\n"` on Scala Native but not
+        on the JVM.
+    -   Character class unions `[a-d[m-p]]` and intersections
+        `[a-z&&[^aeiou]]` follow Java 9 and later: a leading `^` negates
+        the whole class, including nested classes. `&&` is always the
+        intersection operator, the JVM reads three of them in a row,
+        as in `[a&&&b]`, differently. Scala Native 0.5.13 and earlier
+        read an unescaped `[` and `&&` inside a class as literals, such
+        patterns now need `\[` and `\&\&`.
+    -   With `COMMENTS` or `(?x)` whitespace and comments are ignored
+        between the tokens of a pattern, but not inside `(?`, a group
+        name or an escape: `\x 41` and `( ?<name>a)` are errors, the JVM
+        accepts them.
+    -   A `{` that does not start a valid repetition, as in `a{x` or,
+        with `COMMENTS`, `a{ 2}`, is a literal. The JVM rejects such
+        patterns.
 
 3.  The reference Java 8 regex package does not support certain commonly
     used Perl expressions supported by this implementation of RE2. For

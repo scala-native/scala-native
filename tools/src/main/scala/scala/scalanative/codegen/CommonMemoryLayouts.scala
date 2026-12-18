@@ -30,7 +30,7 @@ private[codegen] class CommonMemoryLayouts(implicit meta: Metadata) {
 
   object Rtti
       extends Layout(
-        nir.Type.Ptr :: // ClassRtti
+        meta.headerWordType ::
           meta.lockWordType.toList ::: // optional, multithreading only
           nir.Type.Int :: // Flags, see RuntimeTypeInformation.Flags
           nir.Type.Int :: // InterfacesCount
@@ -96,7 +96,7 @@ private[codegen] class CommonMemoryLayouts(implicit meta: Metadata) {
 
   object ObjectHeader
       extends Layout(
-        nir.Type.Ptr :: // RTTI
+        meta.headerWordType ::
           meta.lockWordType.toList // optional, multithreading only
       ) {
     final val RttiIdx = Common.RttiIdx
@@ -114,7 +114,7 @@ private[codegen] class CommonMemoryLayouts(implicit meta: Metadata) {
 
   object ArrayHeader
       extends Layout(
-        nir.Type.Ptr :: // RTTI
+        meta.headerWordType ::
           meta.lockWordType.toList ::: // optional, multithreading only
           nir.Type.Int :: // length
           nir.Type.Int :: // stride (used only by GC)

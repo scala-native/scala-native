@@ -11,6 +11,8 @@ runs:
       # Only main saves, so PR caches don't evict main's
       with:
         cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        job: scala-cli
+        ignoreMatrix: true
     - uses: VirtusLab/scala-cli-setup@v1.19
     - name: Avoid Maven Central rate limits
       shell: bash

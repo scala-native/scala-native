@@ -1,293 +1,449 @@
 package scala.scalanative.runtime
 package monitor
 
-import scala.annotation.tailrec
-
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.meta.LinktimeInfo.{is32BitPlatform => is32bit}
+import scala.scalanative.annotation.{alwaysinline, nospecialize}
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.VirtualThread
-import scala.scalanative.runtime.ffi._
 import scala.scalanative.runtime.ffi.stdatomic._
 import scala.scalanative.runtime.ffi.stdatomic.memory_order._
-import scala.scalanative.unsafe.{stackalloc => _, _}
 
 import LockWord._
 
-/** Lightweight monitor used for single-threaded execution, upon detection of
- *  access from multiple threads is inflated in ObjectMonitor
+/** Lightweight lock: the lock word of an object only tells whether it is
+ *  locked. The owner is the thread whose [[LockStack]] contains the object.
+ *  Contention and `wait` inflate the lock to an [[ObjectMonitor]], found
+ *  through the [[MonitorTable]], until the monitor is idle again.
+ *
+ *  Invariants:
+ *    - an object is in the lock stack of a thread exactly while that thread
+ *      holds it through a lightweight lock, once per entry;
+ *    - only the owner of a lightweight lock inflates it, and removes the object
+ *      from its lock stack when it does;
+ *    - a lock word tagged as inflated has its monitor in the table, until the
+ *      owner of the monitor deflates it: it marks the monitor as deflated, then
+ *      removes it and unlocks the lock word. A deflated monitor is never
+ *      acquired again; a thread that reached one starts over from the lock
+ *      word.
+ *
+ *  Inflating allocates. An allocation can run code that uses monitors, so
+ *  everything is allocated before the state of the lock is changed.
  *
  *  @param lockWordRef
- *    Pointer to LockWord, internal field of every object header
+ *    Pointer to the [[LockWord]] in the header of the object
  */
 @inline
 private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     extends AnyVal {
   import BasicMonitor._
-  type ThreadId = RawPtr
 
-  @alwaysinline def _notify(): Unit = {
-    val current = lockWord
-    if (current.isInflated) current.getObjectMonitor._notify()
-    else {
-      ensureCurrentThreadOwnsThinMonitor(current)
-      // Thin monitor has no wait queue, so notify is a no-op once ownership is verified.
-    }
-  }
-
-  @alwaysinline def _notifyAll(): Unit = {
-    val current = lockWord
-    if (current.isInflated) current.getObjectMonitor._notifyAll()
-    else {
-      ensureCurrentThreadOwnsThinMonitor(current)
-      // Thin monitor has no wait queue, so notifyAll is a no-op once ownership is verified.
-    }
-  }
-
-  @alwaysinline def _wait(): Unit =
-    getObjectMonitorForWait(Thread.currentThread())._wait()
-
-  @alwaysinline def _wait(timeout: Long): Unit =
-    getObjectMonitorForWait(Thread.currentThread())._wait(timeout)
-
-  @alwaysinline def _wait(timeout: Long, nanos: Int): Unit =
-    getObjectMonitorForWait(Thread.currentThread())._wait(timeout, nanos)
-
+  /* `enter` and `exit` are inlined into synchronized blocks. They hold only
+   * the paths that succeed without contention: everything else is behind a
+   * call to a slow path that is never inlined.
+   */
   @inline def enter(obj: Object): Unit = {
-    val thread = Thread.currentThread()
-    if (thread == null) return // Not yet initialized
-
-    val threadId = getThreadId(thread)
-
-    if (!tryLock(threadId))
-      enterMonitor(thread, threadId) // slow-path
-  }
-
-  private def enterMonitor(thread: Thread, threadId: ThreadId) = {
-    // External adoption briefly runs with null NativeThread TLS while Thread.currentThread falls back to MainThread.
-    // Never treat thin-lock ownership as recursive in that window.
-    val native = NativeThread.currentNativeThread
-    val current = lockWord
-    if (current.isInflated) current.getObjectMonitor.enter(thread)
+    val lockStack = NativeThread.TLS.currentLockStack
+    if (lockStack == null) enterSlowPath(obj, null)
     else {
-      if (native != null && threadId == current.threadId) {
-        if (current.recursionCount < ThinMonitorMaxRecursion) {
-          // No need for atomic operation since we already obtain the lock
-          storeRawPtr(lockWordRef, current.withIncreasedRecursion)
-        } else {
-          // inflate counts the earlier entries; add this one
-          inflate(thread).enter(thread)
-        }
-      } else waitingOnMonitorEnter(lockAndInflate(thread, threadId))
+      val top = lockStack.top
+      // Held by this thread and entered last: the header does not change
+      if (top > 0 && (lockStack.slot(top - 1) eq obj))
+        lockStack.setRecursion(top - 1, lockStack.recursion(top - 1) + 1)
+      // A failed CAS costs several times more than a successful one, and
+      // it always fails for a monitor: read the state first
+      else if (top < lockStack.capacity && stateHint == Tag.Unlocked &&
+          casState(Tag.Unlocked, Tag.Lightweight))
+        lockStack.pushAt(top, obj)
+      else enterSlowPath(obj, lockStack)
     }
   }
 
   @inline def exit(obj: Object): Unit = {
-    val thread = Thread.currentThread()
-    if (thread == null) return // Not yet initialized
-
-    val threadId = getThreadId(thread)
-    val current = lockWord
-    if (current == lockedWithThreadId(threadId))
-      atomic_store_intptr(
-        lockWordRef,
-        castIntToRawPtr(0),
-        memory_order_release
-      )
-    else exitSlowPath(thread, threadId, current)
-  }
-
-  // Kept out of line so every synchronized exit site only carries the fast path.
-  @noinline private def exitSlowPath(
-      thread: Thread,
-      threadId: ThreadId,
-      current: LockWord
-  ): Unit =
-    if (current.isUnlocked) () // can happen only on the main thread
-    else if (current.isInflated) current.getObjectMonitor.exit(thread)
-    else if (current.recursionCount == 0 && current.isContended &&
-        current.threadId == threadId) {
-      // A contender flagged the thin lock: inflate so it can queue on the
-      // monitor. If inflating fails (e.g. OOM) release the thin lock anyway,
-      // contenders then acquire it with tryLock.
-      var monitor: ObjectMonitor = null
-      try monitor = inflate(thread)
-      finally {
-        if (monitor == null && !lockWord.isInflated)
-          atomic_store_intptr(
-            lockWordRef,
-            castIntToRawPtr(0),
-            memory_order_release
-          )
+    val lockStack = NativeThread.TLS.currentLockStack
+    if (lockStack == null) exitSlowPath(obj, null)
+    else {
+      val last = lockStack.top - 1
+      if (last < 0 || (lockStack.slot(last) ne obj))
+        exitSlowPath(obj, lockStack)
+      else {
+        // Entered recursively: the header is released by the last exit only
+        val recursion = lockStack.recursion(last)
+        if (recursion > 0) lockStack.setRecursion(last, recursion - 1)
+        else if (casState(Tag.Lightweight, Tag.Unlocked))
+          lockStack.popAt(last)
+        else exitSlowPath(obj, lockStack)
       }
-      monitor.exit(thread)
-    } else storeRawPtr(lockWordRef, current.withDecresedRecursion)
-
-  @alwaysinline def isLockedBy(thread: Thread): Boolean = {
-    val current = lockWord
-    if (current.isInflated) current.getObjectMonitor.isLockedBy(thread)
-    else current.threadId == getThreadId(thread)
-  }
-
-  @alwaysinline private def lockWord: LockWord =
-    atomic_load_intptr(lockWordRef, memory_order_acquire)
-
-  @inline private def getObjectMonitor() = {
-    val current = lockWord
-    if (current.isInflated) current.getObjectMonitor
-    else inflate(Thread.currentThread())
-  }
-
-  @inline private def getObjectMonitorForWait(thread: Thread): ObjectMonitor = {
-    if (thread == null) return getObjectMonitor()
-
-    val current = lockWord
-    if (current.isInflated) current.getObjectMonitor
-    else {
-      if (!ensureCurrentThreadOwnsThinMonitor(current))
-        return getObjectMonitor()
-      inflate(thread)
     }
   }
 
-  @alwaysinline private def lockedWithThreadId(threadId: ThreadId): RawPtr =
-    // lockType=0, recursion=0
-    if (is32bit) castIntToRawPtr(castRawPtrToInt(threadId) << ThreadIdOffset)
-    else castLongToRawPtr(castRawPtrToLong(threadId) << ThreadIdOffset)
-
-  @alwaysinline private def getThreadId(thread: Thread): ThreadId = {
-    val addr = castObjectToRawPtr(thread)
-    if (is32bit) castIntToRawPtr(castRawPtrToInt(addr) & LockWord32.ThreadIdMax)
-    else castLongToRawPtr(castRawPtrToLong(addr) & LockWord.ThreadIdMax)
+  @alwaysinline def _notify(): Unit = {
+    val monitor = ownedMonitor(inflate = false)
+    if (monitor != null) monitor._notify()
   }
 
-  /** `false` when `Thread.currentThread()` is null (caller should bail out). */
-  @noinline private def ensureCurrentThreadOwnsThinMonitor(
-      current: LockWord
-  ): Boolean = {
-    val thread = Thread.currentThread()
-    if (thread == null) false
-    else {
-      val threadId = getThreadId(thread)
-      if (current.isUnlocked || current.threadId != threadId)
-        throw new IllegalMonitorStateException(
-          "Thread is not an owner of this object"
-        )
-      true
-    }
+  @alwaysinline def _notifyAll(): Unit = {
+    val monitor = ownedMonitor(inflate = false)
+    if (monitor != null) monitor._notifyAll()
   }
 
-  @inline
-  private def tryLock(threadId: ThreadId) = {
-    val expected = stackalloc[RawPtr]()
-    // ThreadId set to 0, recursion set to 0
-    storeRawSize(expected, castIntToRawSize(0))
-    atomic_compare_exchange_intptr(
+  @alwaysinline def _wait(): Unit = ownedMonitor(inflate = true)._wait()
+
+  @alwaysinline def _wait(timeout: Long): Unit =
+    ownedMonitor(inflate = true)._wait(timeout)
+
+  @alwaysinline def _wait(timeout: Long, nanos: Int): Unit =
+    ownedMonitor(inflate = true)._wait(timeout, nanos)
+
+  /** Tag.Lightweight locks of other threads are not visible: this is exact only
+   *  for the current thread and for inflated monitors.
+   */
+  def isLockedBy(thread: Thread): Boolean = {
+    val obj = self
+    val lockStack = currentLockStack()
+    val monitor = if (lockWord.isInflated) monitorOf(obj, lockStack) else null
+    // No monitor, or deflated since: by a thread other than the current one
+    if (monitor != null) monitor.isLockedBy(thread)
+    else
+      lockStack != null && (lockStack.thread eq thread) &&
+        lockStack.contains(obj)
+  }
+
+  @alwaysinline private def self: Object = castRawPtrToObject(
+    elemRawPtr(
       lockWordRef,
-      expected,
-      lockedWithThreadId(threadId)
+      castIntToRawSize(-MemoryLayout.Object.LockWordOffset)
     )
+  )
+
+  @alwaysinline private def lockWord: LockWord = LockWord.load(lockWordRef)
+
+  /** The lock state as a plain read, to choose a path without the cost of an
+   *  atomic operation. Whatever it says has to be confirmed: by a CAS, by the
+   *  lock stack, or by the monitor accepting the operation.
+   */
+  @alwaysinline private def stateHint: Int =
+    loadInt(lockWordRef) & StateMask
+
+  @alwaysinline private def storeState(state: Int): Unit =
+    atomic_store_int(lockWordRef, state, memory_order_release)
+
+  @alwaysinline private def casState(expected: Int, state: Int): Boolean = {
+    val expectedPtr = stackalloc[Int]()
+    storeInt(expectedPtr, expected)
+    atomic_compare_exchange_int(lockWordRef, expectedPtr, state)
   }
 
-  // Ask the thin lock owner to inflate on exit; a racing plain store by the
-  // owner may drop the flag, so callers retry it on every poll.
-  @inline private def requestInflation(): Unit = {
-    val current = lockWord
-    if (!current.isUnlocked && !current.isInflated && !current.isContended) {
-      val expected = stackalloc[RawPtr]()
-      storeRawPtr(expected, current.value)
-      atomic_compare_exchange_intptr(
-        lockWordRef,
-        expected,
-        current.withContended
-      )
-    }
+  @nospecialize @noinline private def enterSlowPath(
+      obj: Object,
+      known: LockStack
+  ): Unit =
+    if (known != null && stateHint == Tag.Inflated &&
+        enterInflated(obj, known, known.thread)) ()
+    else enterUninflated(obj, known)
+
+  // False when the monitor was deflated in the meantime
+  @alwaysinline private def enterInflated(
+      obj: Object,
+      lockStack: LockStack,
+      thread: Thread
+  ): Boolean = {
+    val monitor = monitorOf(obj, lockStack)
+    monitor != null && monitor.enter(thread)
   }
 
-  // Monitor is currently locked by other thread. Wait until getting over ownership
-  // of this object and transform LockWord to use HeavyWeight monitor
-  @inline private def lockAndInflate(
-      thread: Thread,
-      threadId: ThreadId
+  @nospecialize private def enterUninflated(
+      obj: Object,
+      known: LockStack
   ): Unit = {
-    @tailrec @alwaysinline def waitForOwnership(
-        yields: Int,
-        backoffNanos: Int
-    ): Unit = {
-      def MaxSleepNanos = 128000
-      if (!tryLock(threadId) && !lockWord.isInflated) {
-        if (yields > 8) {
-          requestInflation()
-          thread match {
-            case vt: VirtualThread =>
-              // Avoid pinning a carrier while contending on a thin monitor.
-              // VirtualThread.yield() lets the owner run and release the lock.
-              Thread.`yield`()
-              waitForOwnership(yields, backoffNanos)
-            case _ =>
-              val native = NativeThread.currentNativeThread
-              if (native != null) native.sleepNanos(backoffNanos)
-              else Thread.`yield`()
-              waitForOwnership(
-                yields,
-                backoffNanos = (backoffNanos * 3 / 2).min(MaxSleepNanos)
-              )
+    val lockStack =
+      if (known != null) known
+      else {
+        // Initializes the main thread when called before it was
+        Thread.currentThread()
+        currentLockStack()
+      }
+    val thread =
+      if (lockStack != null) lockStack.thread else Thread.currentThread()
+
+    var spare: ObjectMonitor = null
+    var done = false
+    while (!done) {
+      val word = lockWord
+      if (word.isInflated) done = enterInflated(obj, lockStack, thread)
+      else if (word.isUnlocked) {
+        if (lockStack != null) {
+          // Before the lock is taken: growing allocates
+          if (lockStack.isFull) lockStack.grow()
+          else if (casState(Tag.Unlocked, Tag.Lightweight)) {
+            lockStack.pushAt(lockStack.top, obj)
+            done = true
           }
         } else {
-          NativeThread.onSpinWait()
-          waitForOwnership(yields + 1, backoffNanos)
+          if (spare == null) spare = new ObjectMonitor(obj)
+          done = lockInflated(lockStack, thread, spare)
+        }
+      } else if (lockStack != null && reenter(obj, lockStack)) done = true
+      else {
+        waitingOnMonitorEnter(awaitLightweightLock(obj, lockStack, thread))
+        done = true
+      }
+    }
+  }
+
+  // Counts another entry of a lightweight lock this thread holds
+  @alwaysinline private def reenter(obj: Object, lockStack: LockStack) = {
+    val index = lockStack.indexOf(obj)
+    if (index >= 0)
+      lockStack.setRecursion(index, lockStack.recursion(index) + 1)
+    index >= 0
+  }
+
+  /** The lock is held by a thread this one cannot identify. Asks the owner to
+   *  inflate the lock when it exits, then enters through the monitor.
+   */
+  @nospecialize private def awaitLightweightLock(
+      obj: Object,
+      lockStack: LockStack,
+      thread: Thread
+  ): Unit = {
+    def MaxSleepNanos = 128000
+    var spins = 0
+    var backoffNanos = 1000
+    var spare: ObjectMonitor = null
+    var done = false
+    while (!done) {
+      val word = lockWord
+      if (word.isInflated) done = enterInflated(obj, lockStack, thread)
+      else if (word.isUnlocked) {
+        // Taken as a monitor: other contenders then queue instead of polling
+        if (spare == null) {
+          spare = new ObjectMonitor(obj)
+          spare.keepInflated()
+        }
+        done = lockInflated(lockStack, thread, spare)
+      } else if (spins <= 8) {
+        spins += 1
+        NativeThread.onSpinWait()
+      } else {
+        if (!word.isContended)
+          casState(Tag.Lightweight, Tag.Lightweight | ContendedMask)
+        thread match {
+          case _: VirtualThread =>
+            // Avoid pinning a carrier while contending on a lightweight lock.
+            // VirtualThread.yield() lets the owner run and release the lock.
+            Thread.`yield`()
+          case _ =>
+            val native = NativeThread.currentNativeThread
+            if (native != null) native.sleepNanos(backoffNanos)
+            else Thread.`yield`()
+            backoffNanos = (backoffNanos * 3 / 2).min(MaxSleepNanos)
         }
       }
     }
-    waitForOwnership(yields = 0, backoffNanos = 1000)
-
-    // // Check if other thread has not inflated lock already
-    val current = lockWord
-    if (current.isInflated) current.getObjectMonitor.enter(thread)
-    else inflate(thread)
   }
 
-  @inline private def inflate(thread: Thread): ObjectMonitor = {
-    // Preserve the RawPtr value-class ABI used by existing getMonitor callers.
-    val obj = castRawPtrToObject(
-      elemRawPtr(lockWordRef, -MemoryLayout.Object.LockWordOffset)
-    )
-    // A static object, such as a class, a string literal or its backing
-    // array, only reaches its monitor through its lock word: register it as
-    // a root. Heap objects are ignored.
-    StaticRoots.registerObject(castObjectToRawPtr(obj))
-
-    val objectMonitor = new ObjectMonitor()
-    objectMonitor.enter(thread)
-    // Increment recursion by basic lock recursion count if present
-    objectMonitor.recursion += lockWord.recursionCount
-
-    // Since pointers are always aligned we can safely override N=sizeof(Word) right-most bits
-    val monitorAddress = castObjectToRawPtr(objectMonitor)
-    val inflated =
-      if (is32bit) {
-        val lockMark = (LockType.Inflated: Int) << LockTypeOffset
-        val addr = castRawPtrToInt(monitorAddress)
-        castIntToRawPtr(lockMark | addr)
-      } else {
-        val lockMark = (LockType.Inflated: Long) << LockTypeOffset
-        val addr = castRawPtrToLong(monitorAddress)
-        castLongToRawPtr(lockMark | addr)
-      }
-    atomic_store_intptr(lockWordRef, inflated, memory_order_release)
-    atomic_thread_fence(memory_order_seq_cst)
-
-    objectMonitor
+  /** Takes this unlocked object directly through `monitor`, a new monitor of
+   *  it. Returns false when the object got locked in the meantime; the monitor
+   *  was not published then and can be used for the next attempt.
+   */
+  @nospecialize private def lockInflated(
+      lockStack: LockStack,
+      thread: Thread,
+      monitor: ObjectMonitor
+  ): Boolean = {
+    monitor.initOwner(thread, 0)
+    MonitorTable.reserve()
+    // No allocation from here on
+    MonitorTable.lock()
+    val locked = casState(Tag.Unlocked, Tag.Inflated)
+    if (locked) MonitorTable.insertLocked(monitor)
+    MonitorTable.unlock()
+    if (locked && lockStack != null) lockStack.cacheMonitor(monitor)
+    locked
   }
 
-  def show: String =
-    if (lockWord.isInflated)
-      lockWord.getObjectMonitor.toString
+  /** Inflates a lightweight lock held by the current thread, which stays the
+   *  owner: the monitor counts its entries from then on.
+   */
+  @nospecialize private def inflateOwned(
+      obj: Object,
+      lockStack: LockStack
+  ): ObjectMonitor = {
+    val monitor = new ObjectMonitor(obj)
+    // Inflated again by the same thread, as by waiting in a loop: kept for a
+    // while, not to allocate a monitor each time
+    if (lockStack.sawDeflatedMonitor(obj)) monitor.keepInflated()
+    MonitorTable.reserve()
+    // No allocation from here on. The allocations above may have run code
+    // that entered and inflated this very lock.
+    if (lockWord.isInflated) monitorOf(obj, lockStack)
     else {
-      val lock = lockWord
-      val isLocked = !lock.isUnlocked
-      val recursion = lock.recursionCount
-      val threadId = Intrinsics.castRawPtrToLong(lock.threadId)
-      s"BasicMonitor(locked=$isLocked, recursion=$recursion, threadId=$threadId)"
+      MonitorTable.lock()
+      val entries = lockStack.remove(obj)
+      monitor.initOwner(lockStack.thread, entries - 1)
+      MonitorTable.insertLocked(monitor)
+      storeState(Tag.Inflated)
+      MonitorTable.unlock()
+      lockStack.cacheMonitor(monitor)
+      monitor
     }
+  }
+
+  @nospecialize @noinline private def exitSlowPath(
+      obj: Object,
+      known: LockStack
+  ): Unit =
+    // A monitor is never in the lock stack: inflating removed its entries
+    if (known != null && stateHint == Tag.Inflated)
+      exitInflated(obj, known, known.thread)
+    else exitUninflated(obj, known)
+
+  @alwaysinline private def exitInflated(
+      obj: Object,
+      lockStack: LockStack,
+      thread: Thread
+  ): Unit = {
+    val monitor = monitorOf(obj, lockStack)
+    // The monitor of a lock this thread holds is not deflated by another
+    if (monitor == null) throwNotOwner()
+    else if (monitor.exit(thread, mayDeflate = true)) deflate(monitor)
+  }
+
+  /** Releases a lock by turning its idle monitor, owned by the current thread,
+   *  back into an unlocked lock word. The monitor is marked first: a thread
+   *  that already found it must not take it once the lock word is free.
+   */
+  private def deflate(monitor: ObjectMonitor): Unit = {
+    MonitorTable.lock()
+    monitor.markDeflated()
+    MonitorTable.removeLocked(monitor)
+    storeState(Tag.Unlocked)
+    MonitorTable.unlock()
+    monitor.wakeEntrants()
+  }
+
+  @nospecialize private def exitUninflated(
+      obj: Object,
+      known: LockStack
+  ): Unit = {
+    val lockStack = if (known != null) known else currentLockStack()
+    val index = if (lockStack != null) lockStack.indexOf(obj) else -1
+    if (index >= 0) {
+      // Recursive entry: the header stays locked
+      val recursion = lockStack.recursion(index)
+      if (recursion > 0) lockStack.setRecursion(index, recursion - 1)
+      else if (casState(Tag.Lightweight, Tag.Unlocked))
+        lockStack.removeAt(index)
+      else exitContended(obj, lockStack)
+    } else if (lockWord.isInflated) {
+      val thread =
+        if (lockStack != null) lockStack.thread else Thread.currentThread()
+      exitInflated(obj, lockStack, thread)
+    }
+    // Otherwise not held by this thread: nothing to release
+  }
+
+  /** A contender flagged the lightweight lock: inflate so it can queue on the
+   *  monitor. If inflating fails (e.g. OOM) release the lock anyway, contenders
+   *  then acquire it themselves.
+   */
+  @nospecialize private def exitContended(
+      obj: Object,
+      lockStack: LockStack
+  ): Unit = {
+    var monitor: ObjectMonitor = null
+    try monitor = inflateOwned(obj, lockStack)
+    finally {
+      if (monitor == null) {
+        // Code run by the failed allocation may have inflated the lock
+        if (lockWord.isInflated) monitor = monitorOf(obj, lockStack)
+        else {
+          lockStack.remove(obj)
+          storeState(Tag.Unlocked)
+        }
+      }
+      // Inflated for its contenders, which are about to queue
+      if (monitor != null) {
+        monitor.keepInflated()
+        monitor.exit(lockStack.thread, mayDeflate = false)
+      }
+    }
+  }
+
+  /** The monitor of a lock the caller has to own. For a lightweight lock:
+   *  inflated when `inflate` (waiting needs a monitor), otherwise null (no
+   *  thread can be waiting, there is nothing to notify).
+   */
+  private def ownedMonitor(inflate: Boolean): ObjectMonitor = {
+    val obj = self
+    val lockStack = currentLockStack()
+    val monitor = if (lockWord.isInflated) monitorOf(obj, lockStack) else null
+    if (monitor != null) monitor
+    else if (lockStack != null && lockStack.contains(obj))
+      if (inflate) inflateOwned(obj, lockStack) else null
+    else throwNotOwner()
+  }
+
+  def show: String = {
+    val word = lockWord
+    val monitor =
+      if (word.isInflated) monitorOf(self, currentLockStack()) else null
+    if (monitor != null) monitor.toString
+    else
+      s"BasicMonitor(locked=${!word.isUnlocked}, contended=${word.isContended})"
+  }
+}
+
+private[runtime] object BasicMonitor {
+
+  /** The lock stack of the current thread; null while the thread has no
+   *  NativeThread (an external thread being adopted), such a thread locks only
+   *  through monitors.
+   */
+  @alwaysinline private[monitor] def currentLockStack(): LockStack = {
+    val lockStack = NativeThread.TLS.currentLockStack
+    if (lockStack != null) lockStack
+    else resolveLockStack()
+  }
+
+  // The current thread changed since the lock stack was last used
+  @noinline private def resolveLockStack(): LockStack = {
+    val native = NativeThread.TLS.currentNativeThread
+    if (native == null) null
+    else {
+      val current = NativeThread.TLS.currentThread
+      val thread = if (current != null) current else native.thread
+      val lockStack = thread match {
+        case virtual: VirtualThread => virtual.lockStack
+        case _                      => native.lockStack
+      }
+      lockStack.thread = thread
+      NativeThread.TLS.setCurrentLockStack(lockStack)
+      lockStack
+    }
+  }
+
+  @alwaysinline private[monitor] def monitorOf(
+      obj: Object,
+      lockStack: LockStack
+  ): ObjectMonitor = {
+    val hash = LockStack.hashOf(obj)
+    val cached =
+      if (lockStack != null) lockStack.cachedMonitor(obj, hash) else null
+    if (cached != null) cached
+    else monitorOfSlow(obj, hash, lockStack)
+  }
+
+  @nospecialize @noinline private def monitorOfSlow(
+      obj: Object,
+      hash: Int,
+      lockStack: LockStack
+  ): ObjectMonitor = {
+    val monitor = MonitorTable.lookup(obj, hash)
+    if (monitor != null && lockStack != null) lockStack.cacheMonitor(monitor)
+    monitor
+  }
+
+  private def throwNotOwner(): Nothing =
+    throw new IllegalMonitorStateException(
+      "Thread is not an owner of this object"
+    )
 }

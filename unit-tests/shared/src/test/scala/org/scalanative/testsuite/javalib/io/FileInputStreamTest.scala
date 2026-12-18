@@ -92,6 +92,24 @@ class FileInputStreamTest {
     }
   }
 
+  @Test def availableThroughFileDescriptor(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.toPath().resolve("available-fd.txt")
+      Files.write(f, "0123456789".getBytes("UTF-8"))
+
+      val fis = new FileInputStream(f.toFile())
+      try {
+        assertEquals(4, fis.read(new Array[Byte](4)))
+        val byFd = new FileInputStream(fis.getFD())
+        assertEquals("after a read", 6, byFd.available())
+        assertEquals(6, byFd.read(new Array[Byte](8)))
+        assertEquals("at end of file", 0, byFd.available())
+      } finally {
+        fis.close()
+      }
+    }
+  }
+
   @Test def skipCanMovePastEndOfFile(): Unit = {
     withTemporaryDirectory { dir =>
       val file = new File(dir, "f")

@@ -7,6 +7,7 @@ import org.junit.Test
 import scalanative.unsigned._
 
 class StackallocTest {
+  import StackallocTest._
 
   @Test def stackallocInt(): Unit = {
     val ptr = stackalloc[Int]()
@@ -73,6 +74,55 @@ class StackallocTest {
     assertTrue(arr(3) == 40)
   }
 
+  // Issue #5699
+  @Test def stackallocSizeExpression(): Unit = {
+    val elements = StackallocTest.elements(32)
+    val n = elements.toUSize
+
+    assertTrue(
+      "n * 2.toUSize",
+      distance(
+        stackalloc[Byte](n * 2.toUSize),
+        stackalloc[Byte](n * 2.toUSize)
+      ) >= elements * 2
+    )
+    assertTrue(
+      "n * sizeof[Long]",
+      distance(
+        stackalloc[Byte](n * sizeof[Long]),
+        stackalloc[Byte](n * sizeof[Long])
+      ) >= elements * 8
+    )
+    assertTrue(
+      "n + 2.toUSize",
+      distance(
+        stackalloc[Long](n + 2.toUSize),
+        stackalloc[Long](n + 2.toUSize)
+      ) >= (elements + 2) * 8
+    )
+    assertTrue(
+      "elements * sizeOf[Long]",
+      distance(
+        stackalloc[Byte](elements * sizeOf[Long]),
+        stackalloc[Byte](elements * sizeOf[Long])
+      ) >= elements * 8
+    )
+  }
+
+  @Test def stackallocUnsignedSize(): Unit = {
+    val ubyte = StackallocTest.elements(200).toUByte
+    val ushort = StackallocTest.elements(40000).toUShort
+
+    assertTrue(
+      "UByte",
+      distance(stackalloc[Byte](ubyte), stackalloc[Byte](ubyte)) >= 200
+    )
+    assertTrue(
+      "UShort",
+      distance(stackalloc[Byte](ushort), stackalloc[Byte](ushort)) >= 40000
+    )
+  }
+
   @Test def stackallocLinkedList(): Unit = {
     import CList._
     var i = 0
@@ -83,6 +133,13 @@ class StackallocTest {
     }
     assertTrue(head.sum == 6)
   }
+}
+
+object StackallocTest {
+  @noinline def elements(n: Int): Int = n
+
+  // Start addresses of allocations which are both alive need to be at least as far apart as their size
+  def distance(a: Ptr[_], b: Ptr[_]): Long = math.abs(a.toLong - b.toLong)
 }
 
 object CList {

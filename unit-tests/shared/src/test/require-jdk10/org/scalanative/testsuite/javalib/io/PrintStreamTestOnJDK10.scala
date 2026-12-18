@@ -75,4 +75,24 @@ class PrintStreamTestOnJDK10 {
     // check only that created ps is healthy enough that no Exception is thown
     ps.write(bytesUTF_8)
   }
+
+  // The encoder exists before the builder is read, as on the JDK
+  @Test def printStringBuilderChangedByCharsetOnFirstUse(): Unit = {
+    val sb = new java.lang.StringBuilder("abc")
+    val utf8 = StandardCharsets.UTF_8
+    val charset = new java.nio.charset.Charset("x-clears-builder", null) {
+      def contains(cs: java.nio.charset.Charset): Boolean = utf8.contains(cs)
+      def newDecoder(): java.nio.charset.CharsetDecoder = utf8.newDecoder()
+      def newEncoder(): java.nio.charset.CharsetEncoder = {
+        sb.setLength(0)
+        utf8.newEncoder()
+      }
+    }
+    val bytes = new java.io.ByteArrayOutputStream
+    val ps = new PrintStream(bytes, false, charset)
+    ps.print(sb: AnyRef)
+    ps.flush()
+    assertFalse(ps.checkError())
+    assertEquals("", bytes.toString("UTF-8"))
+  }
 }

@@ -61,7 +61,7 @@ private[linker] class Reach(
   // check out comment in scala.scalanative.linker.ReachabilitySuite
   val reachStaticConstructors = sys.props
     .get("scala.scalanative.linker.reachStaticConstructors")
-    .flatMap(v => scala.util.Try(v.toBoolean).toOption)
+    .flatMap(v => build.BooleanOption.tryParse(v).toOption)
     .forall(_ == true)
 
   loader.classesWithEntryPoints.foreach { clsName =>
@@ -877,7 +877,13 @@ private[linker] class Reach(
 
     case nir.Op.Classalloc(n, zoneHandle) =>
       classInfo(n).foreach(reachAllocation)
-      zoneHandle.foreach(reachVal)
+      zoneHandle.foreach { zone =>
+        reachVal(zone)
+        // Lowered to a call of SafeZone.allocImpl on the zone. Nothing else
+        // may refer to the method of the class of the zone when the optimizer
+        // has found that class out.
+        reachMethodTargets(zone.ty, codegen.Lower.safeZoneAllocImpl.sig)
+      }
     case nir.Op.Fieldload(ty, v, n) =>
       reachType(ty)
       reachVal(v)

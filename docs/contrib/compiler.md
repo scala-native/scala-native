@@ -4,8 +4,8 @@ Compilation to native code happens in two steps. First, Scala code is
 compiled into [nir](./nir.md) by nscplugin, the
 Scala compiler plugin. It runs as one of the later phases of the Scala
 compiler and inspects the AST and generates `.nir` files. Finally, the
-`.nir` files are compiled into `.ll` files and passed to LLVM by the
-native compiler.
+`.nir` files are compiled into LLVM bitcode (`.bc`) files, or textual
+`.ll` files on request, and passed to LLVM by the native compiler.
 
 ```{figure} compilation.png
 :alt: compilation process
@@ -32,12 +32,18 @@ Scala versions first find the project name and then use that instead of
 
     sbt> sandbox<TAB>
 
+Code generation writes bitcode by default. To get the `.ll` LLVM
+assembly language files instead, start sbt with the
+`SCALANATIVE_EMIT_TEXTUAL_IR` environment variable set to `true`:
+
+    $ SCALANATIVE_EMIT_TEXTUAL_IR=true sbt
+
 To compile the sandbox project run the following in the sbt shell:
 
     sbt> sandbox3/clean; sandbox3/nativeLink
 
-Compiling will generate a number of files. The `.ll` LLVM assembly
-language files can be inspected to see what was passed to the LLVM step.
+Compiling will generate a number of files. The `.ll` files can be
+inspected to see what was passed to the LLVM step.
 
 You can inspect the `.ll` files in the directories below
 `sandbox/.3/target/`. Because Scala Native is under active development,

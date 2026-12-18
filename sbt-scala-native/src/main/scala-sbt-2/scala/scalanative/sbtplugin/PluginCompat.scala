@@ -91,6 +91,10 @@ private[scalanative] object PluginCompat:
   val incrementalTestSettings: Seq[Setting[?]] =
     NativeIncrementalTest.incrementalTestSettings
 
+  /** Tasks reading their own task-scoped `testGrouping`. */
+  val testTaskKeys: Seq[Scoped] =
+    Seq(Keys.test, Keys.testOnly, Keys.testQuick, Keys.testSelected)
+
   def crossScalaNative(module: ModuleID): ModuleID =
     module.platform(ScalaNativePlatform.current)
 

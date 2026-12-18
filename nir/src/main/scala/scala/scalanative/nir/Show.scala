@@ -740,11 +740,7 @@ object Show {
     private def escapeNewLine(s: String): String =
       """([^\\]|^)\n""".r.replaceAllIn(
         s,
-        _.matched.toSeq match {
-          case Seq(sngl)     => raw"\\n"
-          case Seq('$', snd) => raw"\$$\\n"
-          case Seq(fst, snd) => raw"\${fst}\\n"
-        }
+        m => scala.util.matching.Regex.quoteReplacement(m.group(1)) + raw"\\n"
       )
 
     private def escapeQuotes(s: String): String = {

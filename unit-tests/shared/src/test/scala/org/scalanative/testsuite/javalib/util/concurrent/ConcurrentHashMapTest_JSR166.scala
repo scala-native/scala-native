@@ -3,6 +3,9 @@
  *   http://gee.cs.oswego.edu/cgi-bin/viewcvs.cgi/jsr166/jsr166/src/tests/tck/
  *
  * Modified for Scala Native.
+ *
+ * The bulk operation tests (forEach, reduce, search) are ported from
+ * ConcurrentHashMap8Test.java (CVS r1.39).
  */
 
 /*
@@ -16,7 +19,12 @@
 
 package org.scalanative.testsuite.javalib.util.concurrent
 
+import java.lang.{Double => JDouble, Integer => JInt, Long => JLong}
+import java.util.AbstractMap.SimpleEntry
+import java.util.Map.Entry
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.LongAdder
+import java.util.function.{BiFunction, Function}
 import java.util.stream.Collectors
 import java.util.{
   ArrayList, Arrays, Collection, Collections, Enumeration, Iterator, Map,
@@ -34,6 +42,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 
 object ConcurrentHashMapTest_JSR166 {
   import JSR166Test._
@@ -166,6 +175,44 @@ object ConcurrentHashMapTest_JSR166 {
         k => new Item(findValue(map, k))
       )
   }
+
+  private final val Size = 10000
+  private final val Target = Size / 2L
+  private final val KeySum = Size.toLong * (Size - 1L) / 2L
+  private final val ValueSum = Size.toLong * (Size - 1L)
+  private final val PairSum = KeySum + ValueSum
+
+  private lazy val longMap: ConcurrentHashMap[JLong, JLong] = {
+    val map = new ConcurrentHashMap[JLong, JLong](Size)
+    var i = 0
+    while (i < Size) {
+      map.put(JLong.valueOf(i.toLong), JLong.valueOf(2L * i))
+      i += 1
+    }
+    map
+  }
+
+  private val sum: BiFunction[JLong, JLong, JLong] =
+    (left, right) => JLong.valueOf(left.longValue() + right.longValue())
+
+  private val quadruple: Function[JLong, JLong] =
+    value => JLong.valueOf(4L * value.longValue())
+
+  private val addKeys: BiFunction[
+    Entry[JLong, JLong],
+    Entry[JLong, JLong],
+    Entry[JLong, JLong]
+  ] = (left, right) =>
+    new SimpleEntry[JLong, JLong](
+      JLong.valueOf(left.getKey().longValue() + right.getKey().longValue()),
+      JLong.valueOf(1L)
+    )
+
+  private def targetOrNull(x: JLong): JLong =
+    if (x.longValue() == Target) x else null
+
+  private def negativeOrNull(x: JLong): JLong =
+    if (x.longValue() < 0L) x else null
 }
 
 class ConcurrentHashMapTest_JSR166 extends JSR166Test {
@@ -988,5 +1035,360 @@ class ConcurrentHashMapTest_JSR166 extends JSR166Test {
       for (j <- 0 until 100) // force a resize
         map.computeIfAbsent(new Item(j), key => new Item(findValue(map, key)))
     )
+  }
+
+  private def checkForEachKeys(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEachKey(threshold, key => adder.add(key.longValue()))
+    assertEquals(KeySum, adder.sum())
+  }
+
+  private def checkForEachValues(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEachValue(threshold, value => adder.add(value.longValue()))
+    assertEquals(ValueSum, adder.sum())
+  }
+
+  private def checkForEachMappings(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEach(
+      threshold,
+      (key, value) => adder.add(key.longValue() + value.longValue())
+    )
+    assertEquals(PairSum, adder.sum())
+  }
+
+  private def checkForEachEntries(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEachEntry(
+      threshold,
+      entry =>
+        adder.add(entry.getKey().longValue() + entry.getValue().longValue())
+    )
+    assertEquals(PairSum, adder.sum())
+  }
+
+  private def checkMappedForEachKeys(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEachKey[JLong](
+      threshold,
+      key => JLong.valueOf(4L * key.longValue()),
+      mapped => adder.add(mapped.longValue())
+    )
+    assertEquals(4L * KeySum, adder.sum())
+  }
+
+  private def checkMappedForEachValues(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEachValue[JLong](
+      threshold,
+      value => JLong.valueOf(4L * value.longValue()),
+      mapped => adder.add(mapped.longValue())
+    )
+    assertEquals(4L * ValueSum, adder.sum())
+  }
+
+  private def checkMappedForEachMappings(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEach[JLong](
+      threshold,
+      (key, value) => JLong.valueOf(key.longValue() + value.longValue()),
+      mapped => adder.add(mapped.longValue())
+    )
+    assertEquals(PairSum, adder.sum())
+  }
+
+  private def checkMappedForEachEntries(threshold: Long): Unit = {
+    val adder = new LongAdder()
+    longMap.forEachEntry[JLong](
+      threshold,
+      entry =>
+        JLong.valueOf(
+          entry.getKey().longValue() + entry.getValue().longValue()
+        ),
+      mapped => adder.add(mapped.longValue())
+    )
+    assertEquals(PairSum, adder.sum())
+  }
+
+  @Test def testForEachKeySequentially(): Unit =
+    checkForEachKeys(Long.MaxValue)
+  @Test def testForEachValueSequentially(): Unit =
+    checkForEachValues(Long.MaxValue)
+  @Test def testForEachSequentially(): Unit =
+    checkForEachMappings(Long.MaxValue)
+  @Test def testForEachEntrySequentially(): Unit =
+    checkForEachEntries(Long.MaxValue)
+
+  @Test def testForEachKeyInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkForEachKeys(1L)
+  }
+  @Test def testForEachValueInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkForEachValues(1L)
+  }
+  @Test def testForEachInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkForEachMappings(1L)
+  }
+  @Test def testForEachEntryInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkForEachEntries(1L)
+  }
+
+  @Test def testMappedForEachKeySequentially(): Unit =
+    checkMappedForEachKeys(Long.MaxValue)
+  @Test def testMappedForEachValueSequentially(): Unit =
+    checkMappedForEachValues(Long.MaxValue)
+  @Test def testMappedForEachSequentially(): Unit =
+    checkMappedForEachMappings(Long.MaxValue)
+  @Test def testMappedForEachEntrySequentially(): Unit =
+    checkMappedForEachEntries(Long.MaxValue)
+
+  @Test def testMappedForEachKeyInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkMappedForEachKeys(1L)
+  }
+  @Test def testMappedForEachValueInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkMappedForEachValues(1L)
+  }
+  @Test def testMappedForEachInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkMappedForEachMappings(1L)
+  }
+  @Test def testMappedForEachEntryInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkMappedForEachEntries(1L)
+  }
+
+  private def checkReduceKeys(threshold: Long): Unit =
+    assertEquals(KeySum, longMap.reduceKeys(threshold, sum).longValue())
+
+  private def checkReduceValues(threshold: Long): Unit =
+    assertEquals(ValueSum, longMap.reduceValues(threshold, sum).longValue())
+
+  private def checkReduceEntries(threshold: Long): Unit =
+    assertEquals(
+      KeySum,
+      longMap.reduceEntries(threshold, addKeys).getKey().longValue()
+    )
+
+  private def checkMapReduceKeys(threshold: Long): Unit =
+    assertEquals(
+      4L * KeySum,
+      longMap.reduceKeys[JLong](threshold, quadruple, sum).longValue()
+    )
+
+  private def checkMapReduceValues(threshold: Long): Unit =
+    assertEquals(
+      4L * ValueSum,
+      longMap.reduceValues[JLong](threshold, quadruple, sum).longValue()
+    )
+
+  private def checkMappedReduce(threshold: Long): Unit =
+    assertEquals(
+      PairSum,
+      longMap.reduce[JLong](threshold, sum, sum).longValue()
+    )
+
+  @Test def testReduceKeysSequentially(): Unit =
+    checkReduceKeys(Long.MaxValue)
+  @Test def testReduceValuesSequentially(): Unit =
+    checkReduceValues(Long.MaxValue)
+  @Test def testReduceEntriesSequentially(): Unit =
+    checkReduceEntries(Long.MaxValue)
+
+  @Test def testReduceKeysInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceKeys(1L)
+  }
+  @Test def testReduceValuesInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceValues(1L)
+  }
+  @Test def testReduceEntriesInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceEntries(1L)
+  }
+
+  @Test def testMapReduceKeysSequentially(): Unit =
+    checkMapReduceKeys(Long.MaxValue)
+  @Test def testMapReduceValuesSequentially(): Unit =
+    checkMapReduceValues(Long.MaxValue)
+  @Test def testMappedReduceSequentially(): Unit =
+    checkMappedReduce(Long.MaxValue)
+
+  @Test def testMapReduceKeysInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkMapReduceKeys(1L)
+  }
+  @Test def testMapReduceValuesInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkMapReduceValues(1L)
+  }
+  @Test def testMappedReduceInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkMappedReduce(1L)
+  }
+
+  private def checkReduceKeysToLong(threshold: Long): Unit = {
+    val actual: Long = longMap.reduceKeysToLong(
+      threshold,
+      (key: JLong) => key.longValue(),
+      0L,
+      JLong.sum(_, _)
+    )
+    assertEquals(KeySum, actual)
+  }
+
+  private def checkReduceKeysToInt(threshold: Long): Unit = {
+    val actual: Int = longMap.reduceKeysToInt(
+      threshold,
+      (key: JLong) => key.intValue(),
+      0,
+      JInt.sum(_, _)
+    )
+    assertEquals(KeySum, actual.toLong)
+  }
+
+  private def checkReduceKeysToDouble(threshold: Long): Unit = {
+    val actual: Double = longMap.reduceKeysToDouble(
+      threshold,
+      (key: JLong) => key.doubleValue(),
+      0.0,
+      JDouble.sum(_, _)
+    )
+    assertEquals(KeySum.toDouble, actual, 0.0)
+  }
+
+  private def checkReduceValuesToLong(threshold: Long): Unit = {
+    val actual: Long = longMap.reduceValuesToLong(
+      threshold,
+      (value: JLong) => value.longValue(),
+      0L,
+      JLong.sum(_, _)
+    )
+    assertEquals(ValueSum, actual)
+  }
+
+  private def checkReduceValuesToInt(threshold: Long): Unit = {
+    val actual: Int = longMap.reduceValuesToInt(
+      threshold,
+      (value: JLong) => value.intValue(),
+      0,
+      JInt.sum(_, _)
+    )
+    assertEquals(ValueSum, actual.toLong)
+  }
+
+  private def checkReduceValuesToDouble(threshold: Long): Unit = {
+    val actual: Double = longMap.reduceValuesToDouble(
+      threshold,
+      (value: JLong) => value.doubleValue(),
+      0.0,
+      JDouble.sum(_, _)
+    )
+    assertEquals(ValueSum.toDouble, actual, 0.0)
+  }
+
+  @Test def testReduceKeysToLongSequentially(): Unit =
+    checkReduceKeysToLong(Long.MaxValue)
+  @Test def testReduceKeysToIntSequentially(): Unit =
+    checkReduceKeysToInt(Long.MaxValue)
+  @Test def testReduceKeysToDoubleSequentially(): Unit =
+    checkReduceKeysToDouble(Long.MaxValue)
+  @Test def testReduceValuesToLongSequentially(): Unit =
+    checkReduceValuesToLong(Long.MaxValue)
+  @Test def testReduceValuesToIntSequentially(): Unit =
+    checkReduceValuesToInt(Long.MaxValue)
+  @Test def testReduceValuesToDoubleSequentially(): Unit =
+    checkReduceValuesToDouble(Long.MaxValue)
+
+  @Test def testReduceKeysToLongInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceKeysToLong(1L)
+  }
+  @Test def testReduceKeysToIntInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceKeysToInt(1L)
+  }
+  @Test def testReduceKeysToDoubleInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceKeysToDouble(1L)
+  }
+  @Test def testReduceValuesToLongInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceValuesToLong(1L)
+  }
+  @Test def testReduceValuesToIntInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceValuesToInt(1L)
+  }
+  @Test def testReduceValuesToDoubleInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkReduceValuesToDouble(1L)
+  }
+
+  private def checkSearchKeys(threshold: Long): Unit = {
+    assertEquals(
+      Target,
+      longMap.searchKeys[JLong](threshold, targetOrNull(_)).longValue()
+    )
+    assertNull(longMap.searchKeys[JLong](threshold, negativeOrNull(_)))
+  }
+
+  private def checkSearchValues(threshold: Long): Unit = {
+    assertEquals(
+      Target,
+      longMap.searchValues[JLong](threshold, targetOrNull(_)).longValue()
+    )
+    assertNull(longMap.searchValues[JLong](threshold, negativeOrNull(_)))
+  }
+
+  private def checkSearch(threshold: Long): Unit = {
+    assertEquals(
+      Target,
+      longMap.search[JLong](threshold, (k, _) => targetOrNull(k)).longValue()
+    )
+    assertNull(longMap.search[JLong](threshold, (k, _) => negativeOrNull(k)))
+  }
+
+  private def checkSearchEntries(threshold: Long): Unit = {
+    assertEquals(
+      Target,
+      longMap
+        .searchEntries[JLong](threshold, e => targetOrNull(e.getKey()))
+        .longValue()
+    )
+    assertNull(
+      longMap.searchEntries[JLong](threshold, e => negativeOrNull(e.getKey()))
+    )
+  }
+
+  @Test def testSearchKeysSequentially(): Unit =
+    checkSearchKeys(Long.MaxValue)
+  @Test def testSearchValuesSequentially(): Unit =
+    checkSearchValues(Long.MaxValue)
+  @Test def testSearchSequentially(): Unit = checkSearch(Long.MaxValue)
+  @Test def testSearchEntriesSequentially(): Unit =
+    checkSearchEntries(Long.MaxValue)
+
+  @Test def testSearchKeysInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkSearchKeys(1L)
+  }
+  @Test def testSearchValuesInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkSearchValues(1L)
+  }
+  @Test def testSearchInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkSearch(1L)
+  }
+  @Test def testSearchEntriesInParallel(): Unit = {
+    assumeMultithreadingIsEnabled()
+    checkSearchEntries(1L)
   }
 }

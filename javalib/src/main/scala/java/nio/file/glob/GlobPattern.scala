@@ -37,6 +37,17 @@ class GlobPattern(pattern: String) {
       (first, second, third)
     }
 
+    def appendLiteral(
+        buffer: mutable.Buffer[GlobSpecification],
+        start: Int
+    ): Unit = {
+      val codePoint = pattern.codePointAt(start)
+      Character
+        .toChars(GlobMatcher.fold(codePoint))
+        .foreach(c => buffer.append(GlobChar(c)))
+      i = start + Character.charCount(codePoint)
+    }
+
     def parseBracketSet() = {
       val set = mutable.TreeSet[Char]()
       while ({
@@ -73,7 +84,7 @@ class GlobPattern(pattern: String) {
         !closedBracket
       }) ()
 
-      set.toSet
+      set.iterator.map(c => GlobMatcher.fold(c.toInt).toChar).toSet
     }
 
     def parseGroups() = {
@@ -109,12 +120,8 @@ class GlobPattern(pattern: String) {
             case (',', _) =>
               toNextGroup = true
               i += 1
-            case ('\\', Some(char)) =>
-              groupBuffer.append(GlobChar(char))
-              i += 2
-            case (char, _) =>
-              groupBuffer.append(GlobChar(char))
-              i += 1
+            case ('\\', Some(_)) => appendLiteral(groupBuffer, i + 1)
+            case _               => appendLiteral(groupBuffer, i)
           }
 
           if (i >= length && !toLeaveGroups)
@@ -157,12 +164,8 @@ class GlobPattern(pattern: String) {
         case ('/', _) =>
           parsingList.append(Separator)
           i += 1
-        case ('\\', Some(char)) =>
-          parsingList.append(GlobChar(char))
-          i += 2
-        case (char, _) =>
-          parsingList.append(GlobChar(char))
-          i += 1
+        case ('\\', Some(_)) => appendLiteral(parsingList, i + 1)
+        case _               => appendLiteral(parsingList, i)
       }
     }
 

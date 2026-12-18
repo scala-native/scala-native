@@ -131,8 +131,12 @@ trait CharSequence {
       this.length()
     )
 
-    for (j <- 0 until (srcEnd - srcBegin))
+    val jEnd = (srcEnd - srcBegin)
+    var j = 0
+    while (j < jEnd) {
       dst(dstBegin + j) = this.charAt(srcBegin + j)
+      j += 1
+    }
   }
 
   /** @since JDK 15 */

@@ -2,7 +2,9 @@ package java.io
 
 import java.net.URI
 import java.nio.charset.StandardCharsets
-import java.nio.file.{FileSystems, Path, WindowsException}
+import java.nio.file.{
+  FileStore, FileSystems, Files, InvalidPathException, Path, WindowsException
+}
 import java.util.ScalaOps._
 import java.util.WindowsHelperMethods._
 import java.{lang => jl}
@@ -27,6 +29,7 @@ import scala.scalanative.windows
 import windows.AclApi._
 import windows.FileApi._
 import windows.FileApiExt._
+import windows.FileApiOps._
 import windows.HandleApi._
 import windows.HandleApiExt._
 import windows.MinWinBaseApi.{FileTime => WinFileTime}
@@ -279,12 +282,34 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def getCanonicalPath(): String =
     Zone.acquire { implicit z =>
-      if (exists()) {
-        simplifyExistingPath(properPath)
-      } else {
-        simplifyNonExistingPath(fromCString(resolve(toCString(properPath))))
-      }
+      if (isWindows) windowsCanonicalPath(properPath)
+      else if (exists()) simplifyExistingPath(properPath)
+      else simplifyNonExistingPath(fromCString(resolve(toCString(properPath))))
     }
+
+  /** Resolves the longest existing prefix and appends the normalized rest. */
+  private def windowsCanonicalPath(path: String)(implicit z: Zone): String = {
+    val normalized = fullPathName(path)
+    val rootLength = windowsRootLength(normalized)
+    val full = stripTrailingSeparator(normalized, rootLength)
+    var existing = full
+    var found = new File(existing).exists()
+    while (!found && existing.length > rootLength) {
+      existing = existing.substring(
+        0,
+        Math.max(existing.lastIndexOf(separatorChar), rootLength)
+      )
+      found = new File(existing).exists()
+    }
+    val resolved =
+      if (!found) existing
+      else {
+        val finalPath = simplifyExistingPath(existing)
+        stripTrailingSeparator(finalPath, windowsRootLength(finalPath))
+      }
+    val tail = full.substring(existing.length).stripPrefix(separator)
+    if (tail.isEmpty) resolved else joinPath(resolved, tail)
+  }
 
   /** Resolves the canonical path of an existing file, following symbolic links.
    */
@@ -320,18 +345,13 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   /** Finds the canonical path for `path`.
    */
-  private def simplifyNonExistingPath(path: String): String = {
-    val rootDirectory =
-      if (isWindows) path.take(path.indexOf(s":$separator") + 2)
-      else separator
-
+  private def simplifyNonExistingPath(path: String): String =
     path
-      .stripPrefix(rootDirectory)
+      .stripPrefix(separator)
       .split(separatorChar)
       .foldLeft(List.empty[String]) {
         case (acc, "..") =>
           if (acc.nonEmpty) acc.tail
-          else if (isWindows) Nil
           else List("..")
         case (acc, ".") => acc
         case (acc, "")  => acc
@@ -339,8 +359,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
       }
       .reverse
       .filterNot(_.isEmpty())
-      .mkString(rootDirectory, separator, "")
-  }
+      .mkString(separator, separator, "")
 
   @throws(classOf[IOException])
   def getCanonicalFile(): File = new File(getCanonicalPath())
@@ -406,22 +425,14 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def lastModified(): Long =
     Zone.acquire { implicit z =>
       if (isWindows) {
-        withFileOpen(
-          path,
-          access = FILE_GENERIC_READ,
-          allowInvalidHandle = true
-        ) {
-          case INVALID_HANDLE_VALUE => 0L
-          case handle               =>
-            val lastModified = stackalloc[WinFileTime]()
-            GetFileTime(
-              handle,
-              creationTime = null,
-              lastAccessTime = null,
-              lastWriteTime = lastModified
-            )
-            MinWinBaseApiOps.FileTimeOps.toUnixEpochMillis(!lastModified)
-        }
+        val data = stackalloc[Win32FileAttributeData]()
+        if (GetFileAttributesExW(
+              toWindowsPath(path),
+              GetFileExInfoStandard,
+              data
+            ))
+          MinWinBaseApiOps.FileTimeOps.toUnixEpochMillis(data.lastWriteTime)
+        else 0L
       } else {
         import scala.scalanative.posix.sys.statOps.statOps
         val buf = alloc[stat.stat]()
@@ -465,7 +476,10 @@ class File(_path: String) extends Serializable with Comparable[File] {
         if (isWindows) {
           withFileOpen(
             path,
-            access = FILE_GENERIC_WRITE,
+            access = FILE_WRITE_ATTRIBUTES,
+            attributes =
+              if (isDirectory()) FILE_FLAG_BACKUP_SEMANTICS
+              else FILE_ATTRIBUTE_NORMAL,
             allowInvalidHandle = true
           ) {
             case INVALID_HANDLE_VALUE => false
@@ -542,6 +556,18 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
   }
 
+  def getTotalSpace(): Long = storeSpace(_.getTotalSpace())
+
+  def getFreeSpace(): Long = storeSpace(_.getUnallocatedSpace())
+
+  def getUsableSpace(): Long = storeSpace(_.getUsableSpace())
+
+  private def storeSpace(space: FileStore => Long): Long =
+    if (path.isEmpty) 0L
+    else
+      try space(Files.getFileStore(toPath()))
+      catch { case _: IOException | _: InvalidPathException => 0L }
+
   def list(): Array[String] =
     list(FilenameFilter.allPassFilter)
 
@@ -609,7 +635,13 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def renameTo(dest: File): Boolean =
     Zone.acquire { implicit z =>
-      rename(toCString(properPath), toCString(dest.properPath)) == 0
+      if (isWindows)
+        MoveFileExW(
+          toWindowsPath(properPath),
+          toWindowsPath(dest.properPath),
+          MOVEFILE_COPY_ALLOWED
+        )
+      else rename(toCString(properPath), toCString(dest.properPath)) == 0
     }
 
   override def toString(): String = path
@@ -645,7 +677,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
       access: windows.DWord
   )(implicit zone: Zone): Boolean = {
     // based on this article https://blog.aaronballman.com/2011/08/how-to-check-access-rights/
-    val accessStatus = stackalloc[Boolean]()
+    val accessStatus = stackalloc[windows.BOOL]()
 
     def withFileSecurityDescriptor(
         fn: Ptr[SecurityDescriptor] => Unit
@@ -713,7 +745,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
           )
         }
       }
-      !accessStatus
+      !accessStatus != windows.FALSE
     }
 
   }
@@ -818,10 +850,57 @@ object File {
             "Failed to resolve proper path, no current directory defined"
           )
         case userdir =>
-          if (userdir.endsWith(separator)) userdir + path
-          else userdir + separator + path
+          if (isWindows) resolveWindowsRelative(path, userdir)
+          else joinPath(userdir, path)
       }
   }
+
+  private def joinPath(dir: String, path: String): String =
+    if (dir.endsWith(separator)) dir + path
+    else dir + separator + path
+
+  private def isDriveRelative(path: String): Boolean =
+    path.length > 1 && path(0).isLetter && path(1) == ':'
+
+  // `\dir` is relative to the root of the current drive, `X:dir` to the
+  // current directory of drive X
+  private def resolveWindowsRelative(path: String, userdir: String): String =
+    if (path.startsWith(separator)) windowsRoot(userdir) + path
+    else if (isDriveRelative(path)) {
+      val drive = path.substring(0, 2)
+      val base =
+        if (isDriveRelative(userdir) &&
+            userdir(0).toUpper == drive(0).toUpper)
+          drive + userdir.substring(2)
+        else driveCurrentDirectory(drive)
+      val rest = path.substring(2)
+      if (rest.isEmpty) base else joinPath(base, rest)
+    } else joinPath(userdir, path)
+
+  private def windowsRoot(userdir: String): String =
+    if (userdir.startsWith(separator + separator)) {
+      // \\server\share
+      val shareStart = userdir.indexOf(separatorChar, 2)
+      val shareEnd =
+        if (shareStart < 0) -1
+        else userdir.indexOf(separatorChar, shareStart + 1)
+      if (shareEnd < 0) userdir else userdir.substring(0, shareEnd)
+    } else userdir.substring(0, 2)
+
+  private def windowsRootLength(path: String): Int =
+    if (path.startsWith(separator + separator)) windowsRoot(path).length
+    else Math.min(3, path.length)
+
+  private def stripTrailingSeparator(path: String, rootLength: Int): String =
+    if (path.length > rootLength && path.endsWith(separator))
+      path.substring(0, path.length - 1)
+    else path
+
+  private def driveCurrentDirectory(drive: String): String =
+    Zone.acquire { implicit z =>
+      try fullPathName(drive)
+      catch { case _: IOException => drive + separator }
+    }
 
   def isAbsolute(path: String): Boolean =
     if (separatorChar == '\\') { // Windows. Must start with `\\` or `X:(\|/)`
@@ -851,12 +930,7 @@ object File {
 
         // found an absolute path. continue from there.
         case link if link(0) == separatorChar =>
-          if (isWindows)
-            if (strncmp(link, c"\\\\?\\", 4.toUInt) == 0)
-              path
-            else resolveLink(link, resolveAbsolute, restart = resolveAbsolute)
-          else
-            resolveLink(link, resolveAbsolute, restart = resolveAbsolute)
+          resolveLink(link, resolveAbsolute, restart = resolveAbsolute)
 
         // found a relative path. append to the current path, and continue.
         case link =>
@@ -883,10 +957,7 @@ object File {
   @tailrec private def resolve(path: CString, start: UInt = 0.toUInt)(implicit
       z: Zone
   ): CString = {
-    val partSize =
-      if (isWindows) windows.FileApiExt.MAX_PATH
-      else limits.PATH_MAX.toUInt
-    val part: CString = alloc[Byte](partSize)
+    val part: CString = alloc[Byte](limits.PATH_MAX.toUInt)
     val `1U` = 1.toUInt
     // Find the next separator
     var i = start
@@ -918,38 +989,15 @@ object File {
    *  Otherwise, returns `None`.
    */
   private def readLink(link: CString)(implicit z: Zone): CString = {
-    val bufferSize: CSize =
-      if (isWindows) FileApiExt.MAX_PATH
-      else limits.PATH_MAX - `1U`
+    val bufferSize: CSize = limits.PATH_MAX - `1U`
     val buffer: CString = alloc[Byte](bufferSize)
-    if (isWindows) {
-      withFileOpen(
-        fromCString(link),
-        access = FILE_GENERIC_READ,
-        attributes = FILE_FLAG_BACKUP_SEMANTICS | FILE_ATTRIBUTE_DIRECTORY,
-        allowInvalidHandle = true
-      ) { fileHandle =>
-        val finalPathFlags = FileApiExt.FILE_NAME_NORMALIZED
-        def pathLength = GetFinalPathNameByHandleA(
-          fileHandle,
-          buffer = buffer,
-          bufferSize = bufferSize.toUInt,
-          flags = finalPathFlags
-        )
-
-        if (fileHandle == HandleApiExt.INVALID_HANDLE_VALUE || pathLength == 0)
-          null
-        else buffer
-      }
-    } else {
-      readlink(link, buffer, bufferSize) match {
-        case -1 =>
-          null
-        case read =>
-          // readlink doesn't null-terminate the result.
-          buffer(read) = 0.toByte
-          buffer
-      }
+    readlink(link, buffer, bufferSize) match {
+      case -1 =>
+        null
+      case read =>
+        // readlink doesn't null-terminate the result.
+        buffer(read) = 0.toByte
+        buffer
     }
   }
 

@@ -42,6 +42,10 @@ object FileApi {
     DWord,
     Word
   ]
+
+  /** NextEntryOffset, Action, FileNameLength (bytes), FileName[1] */
+  type FileNotifyInformation = CStruct4[DWord, DWord, DWord, WChar]
+
   type Win32FindDataW = Win32FindData[WChar]
   type Win32FindDataA = Win32FindData[CChar]
   type ByHandleFileInformation = CStruct10[
@@ -53,6 +57,15 @@ object FileApi {
     DWord,
     DWord,
     DWord,
+    DWord,
+    DWord
+  ]
+
+  type Win32FileAttributeData = CStruct6[
+    DWord,
+    FileTimeStruct,
+    FileTimeStruct,
+    FileTimeStruct,
     DWord,
     DWord
   ]
@@ -110,8 +123,20 @@ object FileApi {
   def FindClose(searchHandle: Handle): Boolean = extern
   @blocking
   def FlushFileBuffers(handle: Handle): Boolean = extern
+  @blocking
+  def GetDiskFreeSpaceExW(
+      directoryName: CWString,
+      freeBytesAvailableToCaller: Ptr[ULargeInteger],
+      totalNumberOfBytes: Ptr[ULargeInteger],
+      totalNumberOfFreeBytes: Ptr[ULargeInteger]
+  ): Boolean = extern
   def GetFileAttributesA(filename: CString): DWord = extern
   def GetFileAttributesW(filename: CWString): DWord = extern
+  def GetFileAttributesExW(
+      filename: CWString,
+      infoLevelId: CInt,
+      fileInformation: Ptr[Win32FileAttributeData]
+  ): Boolean = extern
 
   def GetFileInformationByHandle(
       file: Handle,
@@ -169,6 +194,19 @@ object FileApi {
   def GetTempPathA(bufferLength: DWord, buffer: CString): DWord = extern
   def GetTempPathW(bufferLength: DWord, buffer: CWString): DWord = extern
 
+  @blocking
+  def GetVolumeInformationW(
+      rootPathName: CWString,
+      volumeNameBuffer: CWString,
+      volumeNameSize: DWord,
+      volumeSerialNumber: Ptr[DWord],
+      maximumComponentLength: Ptr[DWord],
+      fileSystemFlags: Ptr[DWord],
+      fileSystemNameBuffer: CWString,
+      fileSystemNameSize: DWord
+  ): Boolean = extern
+
+  @blocking
   def GetVolumePathNameW(
       filename: CWString,
       volumePathName: CWString,
@@ -182,6 +220,17 @@ object FileApi {
       bytesToRead: DWord,
       bytesReadPtr: Ptr[DWord],
       overlapped: CVoidPtr
+  ): Boolean = extern
+
+  def ReadDirectoryChangesW(
+      directory: Handle,
+      buffer: CVoidPtr,
+      bufferLength: DWord,
+      watchSubtree: BOOL,
+      notifyFilter: DWord,
+      bytesReturned: Ptr[DWord],
+      overlapped: Ptr[OVERLAPPED],
+      completionRoutine: CVoidPtr
   ): Boolean = extern
 
   def RemoveDirectoryW(filename: CWString): Boolean = extern
@@ -249,8 +298,12 @@ object FileApi {
 object FileApiExt {
   final val MAX_PATH = 260.toUInt
 
+  final val GetFileExInfoStandard = 0
+
+  final val FILE_TYPE_UNKNOWN = 0.toUInt
   final val FILE_TYPE_DISK = 1.toUInt
   final val FILE_TYPE_CHAR = 2.toUInt
+  final val FILE_TYPE_PIPE = 3.toUInt
 
   // File Pointer Move Methods
   final val FILE_BEGIN = 0.toUInt
@@ -295,6 +348,8 @@ object FileApiExt {
   final val FILE_ATTRIBUTE_PINNED = 0x00080000.toUInt
   final val FILE_ATTRIBUTE_UNPINNED = 0x00100000.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000.toUInt
+
+  final val IO_REPARSE_TAG_SYMLINK = 0xa000000c.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_DATA_ACCCESS = 0x00400000.toUInt
 
   // File flags
@@ -318,6 +373,27 @@ object FileApiExt {
   final val VOLUME_NAME_GUID = 0x01.toUInt
   final val VOLUME_NAME_NT = 0x02.toUInt
   final val VOLUME_NAME_NONE = 0x04.toUInt
+
+  // File system flags
+  final val FILE_PERSISTENT_ACLS = 0x00000008.toUInt
+  final val FILE_READ_ONLY_VOLUME = 0x00080000.toUInt
+
+  final val FILE_LIST_DIRECTORY = 0x0001.toUInt
+
+  final val FILE_NOTIFY_CHANGE_FILE_NAME = 0x001.toUInt
+  final val FILE_NOTIFY_CHANGE_DIR_NAME = 0x002.toUInt
+  final val FILE_NOTIFY_CHANGE_ATTRIBUTES = 0x004.toUInt
+  final val FILE_NOTIFY_CHANGE_SIZE = 0x008.toUInt
+  final val FILE_NOTIFY_CHANGE_LAST_WRITE = 0x010.toUInt
+  final val FILE_NOTIFY_CHANGE_LAST_ACCESS = 0x020.toUInt
+  final val FILE_NOTIFY_CHANGE_CREATION = 0x040.toUInt
+  final val FILE_NOTIFY_CHANGE_SECURITY = 0x100.toUInt
+
+  final val FILE_ACTION_ADDED = 1.toUInt
+  final val FILE_ACTION_REMOVED = 2.toUInt
+  final val FILE_ACTION_MODIFIED = 3.toUInt
+  final val FILE_ACTION_RENAMED_OLD_NAME = 4.toUInt
+  final val FILE_ACTION_RENAMED_NEW_NAME = 5.toUInt
 
   // File lock flags
   final val LOCKFILE_EXCLUSIVE_LOCK = 0x00000002.toUInt
@@ -384,6 +460,15 @@ object FileApiOps {
         ref._10.at(0).asInstanceOf[CWideString],
         v.asInstanceOf[CWideString]
       )
+  }
+
+  implicit class Win32FileAttributeDataOps(
+      val ref: Ptr[Win32FileAttributeData]
+  ) extends AnyVal {
+    def fileAttributes: DWord = ref._1
+    def creationTime: FileTime = ref.at2.fileTime
+    def lastAccessTime: FileTime = ref.at3.fileTime
+    def lastWriteTime: FileTime = ref.at4.fileTime
   }
 
   implicit class ByHandleFileInformationOps(

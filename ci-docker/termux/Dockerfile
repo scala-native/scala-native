@@ -31,6 +31,5 @@ ENV SCALANATIVE_GC=immix
 # GC regressions allocate arrays larger than 256 MB and need contiguous space.
 ENV GC_MAXIMUM_HEAP_SIZE=4G
 ENV SCALANATIVE_LTO=none
-ENV SCALANATIVE_TEST_DEBUG_SIGNALS=1
 ENV SCALANATIVE_TEST_PREFETCH_DEBUG_INFO=1
 CMD ["bash", "/data/data/com.termux/files/home/run-tests.sh"]

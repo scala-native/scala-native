@@ -435,7 +435,6 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             val runtime = q"_root_.scala.scalanative.runtime"
             val elements = TermName(unit.fresh.newName("nativeElements"))
             val byteCount = TermName(unit.fresh.newName("nativeByteCount"))
-            // Bind the byte count to keep getUnboxedSize from stripping conversions inside the product.
             val byteAlloc = localTyper.typed(
               q"""{
               val $elements = $count
@@ -447,18 +446,18 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             )
             return transform(byteAlloc).setPos(tree.pos)
           }
-          val tpe = fun match {
-            case TypeApply(_, Seq(argTpe)) => widenDealiasType(argTpe.tpe)
-          }
-          tree.updateAttachment(NonErasedType(tpe))
+          super
+            .transform(tree)
+            .updateAttachment(NonErasedType(widenDealiasType(originalType)))
 
-        case Apply(fun, args)
+        case Apply(fun, _)
             if isExternType(fun.symbol.owner) &&
               fun.tpe.paramss.exists(isScalaVarArgs(_)) =>
+          val transformed @ Apply(_, args) = super.transform(tree)
           args.foreach { arg =>
-            arg.updateAttachment(NonErasedType(widenDealiasType(arg.tpe)))
+            arg.updateAttachment(VarArgType(widenDealiasType(arg.tpe)))
           }
-          tree
+          transformed
 
         // Catch the definition of scala.Enumeration itself
         case cldef: ClassDef if cldef.symbol == EnumerationClass =>
@@ -486,7 +485,29 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             resultType.isClass && resultType.isImplicit &&
             resultType.name.toTermName == sym.name
 
-          if (isImplicitClassCtor) sym.addAnnotation(NonExternClass)
+          // A method implemented by a call of another extern method of the
+          // same extern name and a different erased signature. It is a Scala
+          // method, and has to be known as one before pickling for other
+          // compilation units to call it. With the erased signature of its
+          // target it is an alias of the extern, whatever its Scala types are.
+          def erased(sym: Symbol): Type = erasure.erasure(sym)(sym.info)
+          def externName(sym: Symbol): String = sym
+            .getAnnotation(NameClass)
+            .flatMap(_.stringArg(0))
+            .getOrElse(sym.decodedName.trim())
+          val isExternOverload = dd.rhs match {
+            case app: Apply =>
+              val target = app.symbol
+              target != null && target != NoSymbol && target != sym &&
+                isExternType(target.owner) &&
+                !target.hasAnnotation(NonExternClass) &&
+                externName(target) == externName(sym) &&
+                !(erased(sym) =:= erased(target))
+            case _ => false
+          }
+
+          if (isImplicitClassCtor || isExternOverload)
+            sym.addAnnotation(NonExternClass)
           super.transform(tree)
 
         // ValOrDefDef's that are local to a block must not be transformed
@@ -506,7 +527,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         // Catch ValDefs in enumerations with simple calls to Value
         case ValDef(mods, name, tpt, ScalaEnumValue.NoName(optPar))
             if anyEnclosingOwner is OwnerKind.Enum =>
-          val nrhs = scalaEnumValName(tree.symbol.owner, tree.symbol, optPar)
+          val nrhs = scalaEnumValName(
+            tree.symbol.owner,
+            tree.symbol,
+            optPar.map(transform)
+          )
           treeCopy.ValDef(tree, mods, name, transform(tpt), nrhs)
 
         // Catch Select on Enumeration.Value we couldn't transform but need to
@@ -556,7 +581,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           val paramTypes =
             args.map(t => widenDealiasType(t.tpe)) :+
               widenDealiasType(tree.tpe.finalResultType)
-          tree.updateAttachment(NonErasedTypes(paramTypes))
+          super.transform(tree).updateAttachment(NonErasedTypes(paramTypes))
 
         case Apply(fun, List(lambda))
             if CFuncPtrFromFunctionMethods.contains(fun.symbol) =>
@@ -572,7 +597,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
                 s"CFuncPtr lambda can only refer to statically reachable symbols, but it's using ${show(selfRef.symbol)}"
               )
             }
-          tree
+          super.transform(tree)
 
         case _ =>
           super.transform(tree)

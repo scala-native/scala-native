@@ -487,7 +487,7 @@ class Exchanger[V <: AnyRef] {
             if (i != m || m == 0) m
             else m - 1
         } else if ({ c = p.collides; c } < m || m == FULL ||
-            atomicBound.compareExchangeStrong(b, b + SEQ + 1)) {
+            !atomicBound.compareExchangeStrong(b, b + SEQ + 1)) {
 
           p.collides = c + 1
           i =
@@ -653,7 +653,7 @@ class Exchanger[V <: AnyRef] {
       throw new InterruptedException()
 
     val result =
-      if (v == NULL_ITEM) null
+      if (v eq NULL_ITEM) null
       else v
 
     result.asInstanceOf[V]
@@ -716,11 +716,11 @@ class Exchanger[V <: AnyRef] {
         ({ v = arenaExchange(item, true, ns); v } == null)))
       throw new InterruptedException()
 
-    if (v == TIMED_OUT)
+    if (v eq TIMED_OUT)
       throw new TimeoutException()
 
     val result =
-      if (v == NULL_ITEM) null
+      if (v eq NULL_ITEM) null
       else v
 
     result.asInstanceOf[V]

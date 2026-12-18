@@ -1,158 +1,72 @@
 package scala.scalanative.runtime
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.meta.LinktimeInfo.{is32BitPlatform => is32bit}
 import scala.scalanative.runtime.Intrinsics._
+import scala.scalanative.runtime.ffi.stdatomic._
+import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 
 package object monitor {
 
   /*
-   * Lock word can contain one of two memory layouts: Thin or Inflated Monitor
+   * The lock word holds only the state of the lock, on every platform:
    *
-   * Thin monitor is lightweight structure used in single-threaded workflows.
-   * It does not support wait/notify routines. In case of detected contention (
-   * when two threads are trying to lock the same object) ThinMonitor is being
-   * inflated.
+   * |---------|----1bit---|--2bit--|
+   * |    0    | contended |  tag   |
    *
-   * 64bit platforms
-   * 64bit lock word as ThinMonitor =
-   * |------56bit-------|----1bit---|---6bit----|--1bit--|
-   * | threadID (owner) | contended | recursion |   0    |
+   * tag 00: unlocked
+   * tag 01: lightweight lock. Its owner is the thread whose LockStack
+   *         contains the object, once for each time it entered.
+   * tag 10: locked through an ObjectMonitor, found in the MonitorTable.
    *
-   * InflatedMonitor contains reference to heavy-weight ObjectMonitor
-   * 64bit lock word as InflatedMonitor
-   * |------63bit-------------------|--1bit--|
-   * |     ObjectMonitor ref        |   1    |
+   * The contended bit is set by a thread waiting for a lightweight lock; the
+   * owner then inflates the lock to a monitor when exiting, so the waiter
+   * can queue on the ObjectMonitor instead of polling.
    *
-   * 32bit platforms
-   * Thin monitor
-   * |------24bit-------|----1bit---|---6bit----|--1bit--|
-   * | threadID (owner) | contended | recursion |   0    |
+   * The other bits stay zero, they are reserved for the identity hash.
    *
-   * The contended bit is set by a thread waiting for a thin monitor; the
-   * owner then inflates the monitor when exiting, so the waiter can queue on
-   * the ObjectMonitor instead of polling the thin lock.
-   *
-   * Fat monitor
-   * |------31bit-------------------|--1bit--|
-   * |     ObjectMonitor ref        |   1    |
-   *
+   * It is accessed as an Int on every platform. In a compact object header it
+   * is the lower half of the only word, next to the class reference: a wider
+   * write would overwrite the class.
    */
   private[runtime] object LockWord {
-    // For information why we use `def` instead of `val` see comments in the runtime/MemoryLayout
-    @alwaysinline def RecursionOffset = 1
-    @alwaysinline def RecursionBits = 6
-    @alwaysinline def ThinMonitorMaxRecursion = (1 << RecursionBits) - 1
-    @alwaysinline def RecursionMask = ThinMonitorMaxRecursion << RecursionOffset
 
-    @alwaysinline def ContendedOffset = RecursionOffset + RecursionBits
-    @alwaysinline def ContendedMask = 1 << ContendedOffset
-
-    @alwaysinline def ThreadIdOffset = 8
-    @alwaysinline def ThreadIdBits = 56
-    @alwaysinline def ThreadIdMax = (1L << ThreadIdBits) - 1
-    @alwaysinline def ThreadIdMask = ThreadIdMax << ThreadIdOffset
-
-    @alwaysinline def LockTypeOffset = 0
-    @alwaysinline def LockTypeBits = 1
-    @alwaysinline def LockTypeMask = 1L
-    // ((1L << LockTypeBits) - 1) << LockTypeOffset
-
-    object LockType {
-      @alwaysinline def Deflated = 0
-      @alwaysinline def Inflated = 1
+    /** The 2-bit tag of the lock word. */
+    object Tag {
+      final val Unlocked = 0
+      final val Lightweight = 1
+      final val Inflated = 2
+      final val Mask = 0x3
     }
+    final val ContendedMask = 0x4
 
-    // Potentially can decrease 60bits if we would need to encode additional flags
-    @alwaysinline def ObjectMonitorOffset = 1
-    @alwaysinline def ObjectMonitorBits = 63
-    @alwaysinline def ObjectMonitorMask = -2L
-    // ((1L << ObjectMonitorBits) - 1) << ObjectMonitorOffset
+    /** The tag and the contended bit. */
+    final val StateMask = 0x7
+
+    /** Atomic read of the lock word at `ref`. */
+    @alwaysinline def load(ref: RawPtr): LockWord =
+      atomic_load_int(ref, memory_order_acquire)
+
+    /** Address of the lock word of `obj`. */
+    @alwaysinline def ref(obj: Object): RawPtr = elemRawPtr(
+      castObjectToRawPtr(obj),
+      castIntToRawSize(MemoryLayout.Object.LockWordOffset)
+    )
+
+    /** Atomic read of the lock word of `obj`. */
+    @alwaysinline def of(obj: Object): LockWord = load(ref(obj))
   }
 
-  private[runtime] object LockWord32 {
-    import LockWord._
-    @alwaysinline def ThreadIdBits = 24
-    @alwaysinline def ThreadIdMax = (1 << ThreadIdBits) - 1
-    @alwaysinline def ThreadIdMask = ThreadIdMax << ThreadIdOffset
-
-    @alwaysinline def LockTypeMask = 1
-    // ((1 << LockTypeBits) - 1) << LockTypeOffset
-
-    @alwaysinline def ObjectMonitorBits = 31
-    @alwaysinline def ObjectMonitorMask = -2
-    // ((1 << ObjectMonitorBits) - 1) << ObjectMonitorOffset
-  }
-
-  @inline private[runtime] implicit class LockWord(val value: RawPtr)
+  @inline private[runtime] implicit class LockWord(val value: Int)
       extends AnyVal {
-    @alwaysinline def longValue = castRawPtrToLong(value)
-    @alwaysinline def intValue = castRawPtrToInt(value)
-    @alwaysinline def ==(other: RawPtr) =
-      if (is32bit) intValue == other.intValue
-      else longValue == other.longValue
-
     import LockWord._
 
-    @alwaysinline def isDefalted =
-      if (is32bit) (intValue & LockTypeMask) == LockType.Deflated
-      else (longValue & LockTypeMask) == LockType.Deflated
-    @alwaysinline def isInflated =
-      if (is32bit) (intValue & LockTypeMask) == LockType.Inflated
-      else (longValue & LockTypeMask) == LockType.Inflated
-    @alwaysinline def isUnlocked =
-      if (is32bit) intValue == 0
-      else longValue == 0L
+    @alwaysinline def isUnlocked = (value & Tag.Mask) == Tag.Unlocked
+    @alwaysinline def isLightweight = (value & Tag.Mask) == Tag.Lightweight
+    @alwaysinline def isInflated = (value & Tag.Mask) == Tag.Inflated
+    @alwaysinline def isContended = (value & ContendedMask) != 0
 
-    // Thin monitor ops
-    // ThreadId uses the most significent bits, so no mask is required.
-    @alwaysinline def threadId: RawPtr =
-      if (is32bit) castIntToRawPtr(intValue >>> ThreadIdOffset)
-      else castLongToRawPtr(longValue >>> ThreadIdOffset)
-
-    @alwaysinline def recursionCount =
-      if (is32bit) ((intValue & RecursionMask) >>> RecursionOffset).toInt
-      else ((longValue & RecursionMask) >>> RecursionOffset).toInt
-
-    @alwaysinline def isContended =
-      if (is32bit) (intValue & ContendedMask) != 0
-      else (longValue & ContendedMask) != 0L
-
-    @alwaysinline def withContended: RawPtr =
-      if (is32bit) castIntToRawPtr(intValue | ContendedMask)
-      else castLongToRawPtr(longValue | ContendedMask)
-
-    @alwaysinline def withIncreasedRecursion: RawPtr = {
-      if (is32bit)
-        castIntToRawPtr(
-          ((intValue >>> RecursionOffset) + 1) << RecursionOffset
-        )
-      else
-        castLongToRawPtr(
-          ((longValue >>> RecursionOffset) + 1) << RecursionOffset
-        )
-    }
-
-    @alwaysinline def withDecresedRecursion: RawPtr = {
-      if (is32bit)
-        castIntToRawPtr(
-          ((intValue >>> RecursionOffset) - 1) << RecursionOffset
-        )
-      else
-        castLongToRawPtr(
-          ((longValue >>> RecursionOffset) - 1) << RecursionOffset
-        )
-    }
-
-    // Inflated monitor ops
-    @alwaysinline def getObjectMonitor: ObjectMonitor = {
-      // assert(isInflated, "LockWord was not inflated")
-      val addr =
-        if (is32bit) castIntToRawPtr((intValue & LockWord32.ObjectMonitorMask))
-        else castLongToRawPtr(longValue & LockWord.ObjectMonitorMask)
-
-      castRawPtrToObject(addr).asInstanceOf[ObjectMonitor]
-    }
+    /** No bit outside of the lock state is set. */
+    @alwaysinline def hasOnlyStateBits = (value & ~StateMask) == 0
   }
 
   /** Runs a contended monitor enter as `Thread.State.BLOCKED`. */

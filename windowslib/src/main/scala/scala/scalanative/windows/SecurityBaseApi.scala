@@ -1,6 +1,7 @@
 package scala.scalanative.windows
 
 import scala.scalanative.unsafe.{Word => _, _}
+import scala.scalanative.unsigned._
 import scala.scalanative.windows.HandleApi.Handle
 
 @link("advapi32")
@@ -23,6 +24,15 @@ object SecurityBaseApi {
   ]
   type GenericMapping = CStruct4[AccessMask, AccessMask, AccessMask, AccessMask]
 
+  /** ACL header: AclRevision, Sbz1, AclSize, AceCount, Sbz2 */
+  type ACL = CStruct5[Byte, Byte, Word, Word, Word]
+
+  /** ACE_HEADER: AceType, AceFlags, AceSize */
+  type AceHeader = CStruct3[Byte, Byte, Word]
+
+  /** ACCESS_ALLOWED_ACE / ACCESS_DENIED_ACE: Header, Mask, SidStart */
+  type AccessAce = CStruct3[AceHeader, AccessMask, DWord]
+
   // Internal Windows structures, might have variable size and should not be modifed by the user
   type SIDPtr = CVoidPtr
   type ACLPtr = CVoidPtr
@@ -36,7 +46,7 @@ object SecurityBaseApi {
       privilegeSet: PrivilegeSetPtr,
       privilegeSetLength: Ptr[DWord],
       grantedAccess: Ptr[DWord],
-      accessStatus: Ptr[Boolean]
+      accessStatus: Ptr[BOOL]
   ): DWord =
     extern
 
@@ -46,7 +56,29 @@ object SecurityBaseApi {
       duplicateTokenHandle: Ptr[Handle]
   ): Boolean = extern
 
+  def AddAccessAllowedAceEx(
+      acl: ACLPtr,
+      aceRevision: DWord,
+      aceFlags: DWord,
+      accessMask: AccessMask,
+      sid: SIDPtr
+  ): Boolean = extern
+
+  def AddAccessDeniedAceEx(
+      acl: ACLPtr,
+      aceRevision: DWord,
+      aceFlags: DWord,
+      accessMask: AccessMask,
+      sid: SIDPtr
+  ): Boolean = extern
+
   def FreeSid(sid: SIDPtr): CVoidPtr = extern
+
+  def GetAce(acl: ACLPtr, aceIndex: DWord, ace: Ptr[CVoidPtr]): Boolean =
+    extern
+
+  def GetLengthSid(sid: SIDPtr): DWord = extern
+
   def GetTokenInformation(
       handle: Handle,
       informationClass: TokenInformationClass,
@@ -54,6 +86,13 @@ object SecurityBaseApi {
       informationLength: DWord,
       returnLength: Ptr[DWord]
   ): Boolean = extern
+
+  def InitializeAcl(
+      acl: ACLPtr,
+      aclLength: DWord,
+      aclRevision: DWord
+  ): Boolean =
+    extern
 
   def MapGenericMask(
       accessMask: Ptr[DWord],
@@ -77,6 +116,17 @@ object SecurityBaseApi {
   @name("scalanative_winnt_empty_priviliges_size")
   def emptyPriviligesSize: CSize = extern
 
+}
+
+object SecurityBaseApiExt {
+  final val ACL_REVISION = 2.toUInt
+
+  final val ACCESS_ALLOWED_ACE_TYPE = 0.toByte
+  final val ACCESS_DENIED_ACE_TYPE = 1.toByte
+
+  final val READ_CONTROL = 0x00020000.toUInt
+  final val WRITE_DAC = 0x00040000.toUInt
+  final val WRITE_OWNER = 0x00080000.toUInt
 }
 
 object SecurityBaseApiOps {

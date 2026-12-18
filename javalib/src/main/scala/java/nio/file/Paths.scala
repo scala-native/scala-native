@@ -11,7 +11,7 @@ object Paths {
     if (uri.getScheme() == null) {
       throw new IllegalArgumentException("Missing scheme")
     } else if (uri.getScheme().toLowerCase == "file") {
-      fs.getPath(uri.getPath(), Array.empty)
+      fs.provider().getPath(uri)
     } else {
       throw new FileSystemNotFoundException(
         s"Provider ${uri.getScheme()} is not installed."

@@ -116,7 +116,8 @@ class GarbageCollectorConfigTest {
         "SCALANATIVE_GC_CONFIG_SYNC_TIMEOUT_MS=60000ULL",
         "SCALANATIVE_GC_CONFIG_SYNC_WARNING_INTERVAL_MS=10000ULL",
         "SCALANATIVE_GC_CONFIG_LOG_LEVEL=GC_LOG_LEVEL_WARN",
-        "SCALANATIVE_GC_CONFIG_STATS_ENABLED=0"
+        "SCALANATIVE_GC_CONFIG_STATS_ENABLED=0",
+        "SCALANATIVE_GC_CONFIG_METRICS_ENABLED=1"
       ),
       defines(GC.immix)
     )
@@ -125,18 +126,25 @@ class GarbageCollectorConfigTest {
       defines(GC.commix)
     )
     assertEquals(
-      Set("SCALANATIVE_GC_CONFIG_LOG_LEVEL=GC_LOG_LEVEL_WARN"),
+      Set(
+        "SCALANATIVE_GC_CONFIG_LOG_LEVEL=GC_LOG_LEVEL_WARN",
+        "SCALANATIVE_GC_CONFIG_METRICS_ENABLED=1"
+      ),
       defines(GC.boehm)
     )
     assertEquals(
       Set(
         "SCALANATIVE_GC_CONFIG_LOG_LEVEL=GC_LOG_LEVEL_WARN",
+        "SCALANATIVE_GC_CONFIG_METRICS_ENABLED=1",
         "SCALANATIVE_GC_CONFIG_THREAD_HEAP_BLOCK_SIZE=67108864ULL"
       ),
       defines(GC.none)
     )
     assertEquals(
-      Set("SCALANATIVE_GC_CONFIG_LOG_LEVEL=GC_LOG_LEVEL_WARN"),
+      Set(
+        "SCALANATIVE_GC_CONFIG_LOG_LEVEL=GC_LOG_LEVEL_WARN",
+        "SCALANATIVE_GC_CONFIG_METRICS_ENABLED=1"
+      ),
       defines(GC.none, multithreading = false)
     )
   }
@@ -157,6 +165,7 @@ class GarbageCollectorConfigTest {
         .withLogFile(Paths.get("gc.log"))
         .withStatsEnabled(true)
         .withStatsFile(Paths.get("a b"))
+        .withMetricsEnabled(false)
     )
     assertValid(resolved)
     assertEquals(
@@ -172,7 +181,8 @@ class GarbageCollectorConfigTest {
         "SCALANATIVE_GC_CONFIG_LOG_LEVEL=GC_LOG_LEVEL_NONE",
         "SCALANATIVE_GC_CONFIG_LOG_FILE={103,99,46,108,111,103,0}",
         "SCALANATIVE_GC_CONFIG_STATS_FILE={97,32,98,0}",
-        "SCALANATIVE_GC_CONFIG_STATS_ENABLED=1"
+        "SCALANATIVE_GC_CONFIG_STATS_ENABLED=1",
+        "SCALANATIVE_GC_CONFIG_METRICS_ENABLED=0"
       ),
       resolved.defines
     )
@@ -221,6 +231,15 @@ class GarbageCollectorConfigTest {
       "maxFreeRatio is not supported by none GC"
     )
   }
+
+  @Test def metricsCanBeDisabledForEveryGC(): Unit =
+    for (gc <- allGCs) {
+      val resolved = resolve(gc)(_.withMetricsEnabled(false))
+      assertValid(resolved)
+      assertTrue(
+        resolved.defines.contains("SCALANATIVE_GC_CONFIG_METRICS_ENABLED=0")
+      )
+    }
 
   @Test def experimentalGCAcceptsEverySetting(): Unit =
     assertValid(
@@ -404,6 +423,13 @@ class GarbageCollectorConfigTest {
         _.withTrapBasedYieldPoints(false)
       ).values.trapBasedYieldPoints
     )
+    def fromEnv(value: String) = resolve(
+      GC.immix,
+      env = Map("SCALANATIVE_GC_TRAP_BASED_YIELDPOINTS" -> value)
+    )(identity)
+    assertEquals(Some(false), fromEnv("0").values.trapBasedYieldPoints)
+    assertEquals(Some(true), fromEnv("TRUE").values.trapBasedYieldPoints)
+    assertWarning(fromEnv("yes"), "'yes' is not 1, 0, true or false")
     // It is not a define of the C sources
     assertFalse(
       resolve(GC.immix)(_.withTrapBasedYieldPoints(true)).defines

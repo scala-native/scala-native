@@ -17,31 +17,64 @@ class BufferedWriter(out: Writer, sz: Int) extends Writer {
   }
 
   def flush(): Unit = {
-    ensureOpen()
-    out.write(buffer, 0, pos)
+    flushBuffer()
     out.flush()
-    pos = 0
+  }
+
+  // Hands the buffered chars to `out` without flushing it
+  private def flushBuffer(): Unit = {
+    ensureOpen()
+    if (pos > 0) {
+      out.write(buffer, 0, pos)
+      pos = 0
+    }
   }
 
   def newLine(): Unit =
     write(System.lineSeparator(), 0, System.lineSeparator().length)
 
-  override def write(c: Int): Unit =
-    write(Array(c.toChar), 0, 1)
+  override def write(c: Int): Unit = {
+    ensureOpen()
+    if (pos == sz) flushBuffer() // an earlier hand-off failed
+    buffer(pos) = c.toChar
+    pos += 1
+    if (pos == sz) flushBuffer()
+  }
 
-  override def write(s: String, off: Int, len: Int): Unit =
-    write(s.toCharArray, off, len)
+  // A negative `len` writes nothing, as the JDK documents for this class
+  override def write(s: String, off: Int, len: Int): Unit = {
+    ensureOpen()
+    if (len > 0) {
+      java.util.Objects.checkFromIndexSize(off, len, s.length())
+      var i = off
+      val end = off + len
+      while (i < end) {
+        val n = Math.min(sz - pos, end - i)
+        s.getChars(i, i + n, buffer, pos)
+        pos += n
+        i += n
+        if (pos == sz) flushBuffer()
+      }
+    }
+  }
 
   def write(cbuf: Array[Char], off: Int, len: Int): Unit = {
     ensureOpen()
-    val available = sz - pos
-    if (available >= len) {
-      System.arraycopy(cbuf, off, buffer, pos, len)
-      pos += len
-      if (pos == sz) flush()
+    java.util.Objects.checkFromIndexSize(off, len, cbuf.length)
+    if (len >= sz) {
+      // Too large to buffer: write it through
+      flushBuffer()
+      out.write(cbuf, off, len)
     } else {
-      write(cbuf, off, available)
-      write(cbuf, off + available, len - available)
+      var i = off
+      val end = off + len
+      while (i < end) {
+        val n = Math.min(sz - pos, end - i)
+        System.arraycopy(cbuf, i, buffer, pos, n)
+        pos += n
+        i += n
+        if (pos == sz) flushBuffer()
+      }
     }
   }
 

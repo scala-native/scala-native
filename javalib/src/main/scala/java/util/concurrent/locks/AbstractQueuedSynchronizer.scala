@@ -73,7 +73,7 @@ object AbstractQueuedSynchronizer { // Node status bits, also used as argument a
       status <= 1 || Thread.currentThread().isInterrupted()
 
     override final def block(): Boolean = {
-      while (!isReleasable()) LockSupport.park(this)
+      while (!isReleasable()) LockSupport.park()
       true
     }
   }
@@ -571,10 +571,9 @@ abstract class AbstractQueuedSynchronizer protected ()
         val next = first.nextWaiter
         firstWaiter = next
         if (firstWaiter == null) lastWaiter = null
-        if ((first.getAndUnsetStatus(COND) & COND) != 0) {
-          enqueue(first)
-          if (all) doSignal(next, all)
-        }
+        val claimed = (first.getAndUnsetStatus(COND) & COND) != 0
+        if (claimed) enqueue(first)
+        if (all || !claimed) doSignal(next, all)
       }
     }
 

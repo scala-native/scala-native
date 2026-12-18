@@ -3,7 +3,8 @@ package codegen
 package llvm
 
 import java.io.File
-import java.nio.file.{Files, Path, Paths, StandardCopyOption}
+import java.nio.file.{Files, Path}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 
 import scala.collection.mutable
 import scala.concurrent._
@@ -16,7 +17,7 @@ import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.linker.ReachabilityAnalysis
-import scala.scalanative.util.{Scope, ShowBuilder, partitionBy, procs}
+import scala.scalanative.util.{Scope, partitionBy, procs}
 
 object CodeGen {
   type IRGenerator = Future[Path]
@@ -36,10 +37,19 @@ object CodeGen {
 
     val generated = Generate(encodedMainClass(config), defns ++ proxies)
     val embedded = ResourceEmbedder(config)
-    val lowered = lower(generated ++ embedded)
-    lowered
-      .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
-      .map(emit(config, _))
+    val input = generated ++ embedded
+    if (config.dump)
+      // The lowered program is dumped as a whole. This is not the pipeline
+      // of a build without `dump`: there methods are lowered by the code
+      // generation tasks, grouped by output file
+      lower(input)
+        .andThen { case Success(defns) => dumpDefns(config, "lowered", defns) }
+        .map(emit(config, _, lowerDefinitions = false))
+    else
+      // Methods are lowered file by file where their code is generated:
+      // lowering all first keeps a second copy of the program in memory
+      Future(Lower.declarations(input))
+        .map(emit(config, _, lowerDefinitions = true))
   }
 
   private[scalanative] def lower(
@@ -63,13 +73,27 @@ object CodeGen {
 
   private final val EmptyPath = "__empty"
 
-  /** Generate code for given assembly. */
-  private def emit(config: build.Config, assembly: Seq[nir.Defn])(implicit
+  /** Generate code for given assembly.
+   *
+   *  @param lowerDefinitions
+   *    the methods are not lowered yet, see [[Lower.declarations]]
+   */
+  private def emit(
+      config: build.Config,
+      assembly: Seq[nir.Defn],
+      lowerDefinitions: Boolean
+  )(implicit
       meta: CodeGenMetadata,
+      logger: build.Logger,
       ec: ExecutionContext
   ): IRGenerators =
     Scope { implicit in =>
+      // Of a method only the name, the attributes and the type are read
       val env = assembly.map(defn => defn.name -> defn).toMap
+      // To be called by the thread that generates the code
+      def definitions(): nir.Defn.Define => nir.Defn.Define =
+        if (lowerDefinitions) Lower.definitions()
+        else identity
       val outputDirPath = config.workDir.resolve("generated")
       if (Build.userConfigHasChanged(config))
         IO.deleteRecursive(outputDirPath)
@@ -89,13 +113,14 @@ object CodeGen {
           case (id, defns) =>
             Future {
               val sorted = defns.sortBy(_.name)
-              Impl(env, sorted, sourceCodeCache).gen(id.toString, outputDir)
+              Impl(env, sorted, sourceCodeCache, definitions())
+                .gen(id.toString, outputDir)
             }
         }
 
       // Incremental compilation code generation
       def separateIncrementally(): IRGenerators = {
-        val ctx = new IncrementalCodeGenContext(config)
+        val ctx = new IncrementalCodeGenContext(config, meta)
         ctx.collectFromPreviousState()
 
         // Partition into multiple LLVM IR files per Scala source file originated from.
@@ -115,34 +140,48 @@ object CodeGen {
         // This will ensure that each LLVM IR file only references a single Scala source file,
         // which will prevent the Darwin linker failing to generate N_OSO symbols.
         val llvmIRGenerators = assembly.groupBy(outputFileId).toSeq.map {
-          case (dir, defns) =>
+          case (dir, unlowered) =>
             Future {
+              // The reuse of a file is decided by its lowered definitions
+              val lower = definitions()
+              val defns = unlowered.map {
+                case defn: nir.Defn.Define => lower(defn)
+                case defn                  => defn
+              }
               val hash = dir.hashCode().toHexString
-              val outFile = outputDirPath.resolve(s"$hash.ll")
+              val extension =
+                ir.ModuleWriter(config.compilerConfig.emitTextualIR)
+                  .fileExtension
+              val outFile = outputDirPath.resolve(s"$hash.$extension")
               val ownerDirectory = outFile.getParent()
 
               ctx.addEntry(hash, defns)
-              if (ctx.shouldCompile(hash)) {
+              // Also if the output is missing, e.g. removed by a build in the
+              // other format
+              if (ctx.shouldCompile(hash) || !Files.exists(outFile)) {
                 val sorted = defns.sortBy(_.name)
                 if (!Files.exists(ownerDirectory))
                   Files.createDirectories(ownerDirectory)
-                Impl(env, sorted, sourceCodeCache).gen(hash, outputDir)
+                Impl(env, sorted, sourceCodeCache, identity)
+                  .gen(hash, outputDir)
               } else {
                 assert(ownerDirectory.toFile.exists())
                 config.logger.debug(
-                  s"Content of directory in $dir has not changed, skiping generation of $hash.ll"
+                  s"Content of directory in $dir has not changed, skiping generation of $hash.$extension"
                 )
                 outFile
               }
             }
         }
-        Future.sequence(llvmIRGenerators).andThen {
-          case _ =>
-            // Save current state for next compilation run
-            ctx.dump()
-            ctx.clear()
-        }
-        llvmIRGenerators
+        // The last file to finish saves the keys before completing
+        val remaining = new AtomicInteger(llvmIRGenerators.size)
+        val failed = new AtomicBoolean(false)
+        llvmIRGenerators.map(_.transform { result =>
+          if (result.isFailure) failed.set(true)
+          if (remaining.decrementAndGet() == 0)
+            ctx.finish(succeeded = !failed.get())
+          result
+        })
       }
 
       val maybeBuildInfoGenerator = new Impl.BuildInfoCodegen(env)
@@ -153,7 +192,15 @@ object CodeGen {
         if (config.compilerConfig.useIncrementalCompilation)
           separateIncrementally()
         else separate()
-      llvmIRGenerators ++ maybeBuildInfoGenerator
+      // Release-size keeps binaries small, frames are named `module+0xoffset`
+      val maybeSymbolTableGenerator =
+        if (config.usesSymbolTable) Some(Future {
+          val withEntries = config.mode != build.Mode.releaseSize
+          SymbolTableCodeGen(env, assembly, outputDirPath, withEntries)
+        })
+        else None
+
+      llvmIRGenerators ++ maybeBuildInfoGenerator ++ maybeSymbolTableGenerator
     }
 
   private object Impl {
@@ -161,19 +208,23 @@ object CodeGen {
     def apply(
         env: Map[nir.Global, nir.Defn],
         defns: Seq[nir.Defn],
-        sourcesCache: SourceCodeCache
+        sourcesCache: SourceCodeCache,
+        lower: nir.Defn.Define => nir.Defn.Define
     )(implicit
         meta: CodeGenMetadata
-    ): AbstractCodeGen = new StdCodeGen(env, defns, sourcesCache)
+    ): AbstractCodeGen = new StdCodeGen(env, defns, sourcesCache, lower)
 
     private class StdCodeGen(
         env: Map[nir.Global, nir.Defn],
         defns: Seq[nir.Defn],
-        sourcesCache: SourceCodeCache
+        sourcesCache: SourceCodeCache,
+        lower: nir.Defn.Define => nir.Defn.Define
     )(implicit
         meta: CodeGenMetadata
     ) extends AbstractCodeGen(env, defns) {
       override def sourceCodeCache: SourceCodeCache = sourcesCache
+      override protected def lowered(defn: nir.Defn.Define): nir.Defn.Define =
+        lower(defn)
     }
 
     class BuildInfoCodegen(env: Map[nir.Global, nir.Defn])(implicit
@@ -204,24 +255,26 @@ object CodeGen {
         if (config.targetsLinux) Some(gen("", dir))
         else None
 
-      override def gen(unused: String, dir: VirtualDirectory): Path = {
-        dir.write(Paths.get(s"__buildInfo.ll")) { writer =>
-          implicit val metadata: MetadataCodeGen.Context =
-            new MetadataCodeGen.Context(
-              this,
-              new ShowBuilder.FileShowBuilder(writer)
-            )
+      // Only metadata
+      override protected def moduleTriple: String = null
 
+      override def gen(unused: String, dir: VirtualDirectory): Path = {
+        if (generateDebugMetadata) {
           val snVersion = scala.scalanative.nir.Versions.current
           val compilerInfo = s"Scala Native v$snVersion"
           val buildInfo = buildInfos
             .map { case (key, value) => s"$key: $value" }
             .mkString(", ")
 
-          import Metadata.conversions.{tuple, stringToStr}
           // From lld.llvm.org doc: readelf --string-dump .comment <output-file>
-          dbg("llvm.ident")(tuple(s"$compilerInfo ($buildInfo)"))
+          moduleBuilder.namedMetadata(
+            "llvm.ident",
+            moduleBuilder.metadata.tuple(
+              moduleBuilder.metadata.str(s"$compilerInfo ($buildInfo)")
+            )
+          )
         }
+        write(dir, "__buildInfo")
       }
       override def sourceCodeCache: SourceCodeCache =
         throw new UnsupportedOperationException()

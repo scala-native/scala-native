@@ -20,8 +20,9 @@ private[scalanative] object ControlFlow {
       insts: Seq[Inst],
       isEntry: Boolean
   )(implicit val pos: SourcePosition) {
-    val inEdges = mutable.UnrolledBuffer.empty[Edge]
-    val outEdges = mutable.UnrolledBuffer.empty[Edge]
+    // Most blocks have one or two edges each way
+    val inEdges = new mutable.ArrayBuffer[Edge](2)
+    val outEdges = new mutable.ArrayBuffer[Edge](2)
 
     lazy val splitCount: Int = {
       var count = 0
@@ -38,34 +39,73 @@ private[scalanative] object ControlFlow {
     def succ = outEdges.map(_.to)
     def label = Inst.Label(id, params)
     def show = id.show
+
+    // Unique within its graph: a structural hash would hash every instruction
+    override def equals(other: Any): Boolean =
+      this eq other.asInstanceOf[AnyRef]
+    override def hashCode(): Int = id.hashCode()
   }
 
   final class Graph(
       val entry: Block,
       val all: Seq[Block],
-      val find: mutable.Map[Local, Block]
-  )
+      blocks: LocalMap[Block]
+  ) {
+
+    /** The block labelled `id`. */
+    def block(id: Local): Block = blocks(id)
+
+    /** The block labelled `id` if it is reachable. */
+    def blockOption(id: Local): Option[Block] = Option(blocks.getOrNull(id))
+  }
+
+  /** The instructions of a block, a view of those of the method. */
+  private final class InstSlice(insts: Array[Inst], from: Int, val length: Int)
+      extends scala.collection.immutable.IndexedSeq[Inst] {
+    def apply(idx: Int): Inst = {
+      if (idx < 0 || idx >= length) throw new IndexOutOfBoundsException(s"$idx")
+      insts(from + idx)
+    }
+    override def isEmpty: Boolean = length == 0
+    override def head: Inst = apply(0)
+    override def last: Inst = apply(length - 1)
+    override def foreach[U](f: Inst => U): Unit = {
+      var idx = from
+      val end = from + length
+      while (idx < end) {
+        f(insts(idx))
+        idx += 1
+      }
+    }
+  }
 
   object Graph {
-    def apply(insts: Seq[Inst]): Graph = {
-      assert(insts.nonEmpty)
+    def apply(instructions: Seq[Inst]): Graph = {
+      assert(instructions.nonEmpty)
+      val insts = instructions.toArray
 
-      val locations = {
-        val entries = mutable.Map.empty[Local, (Int, Inst.Label)]
-        var i = 0
-        insts.foreach { inst =>
-          inst match {
-            case inst: Inst.Label => entries(inst.id) = (i, inst)
-            case _                => ()
+      // The index of each label and the end (exclusive) of its block, found
+      // in one backward pass: `indexWhere(_, from)` is linear in Scala 2.12
+      val starts = LocalMap.empty[Int]
+      val ends = new Array[Int](insts.length)
+      locally {
+        // 0 when no control-flow instruction follows, as `indexWhere + 1` gave
+        var end = 0
+        var i = insts.length - 1
+        while (i >= 0) {
+          insts(i) match {
+            case inst: Inst.Label =>
+              // The last definition of a label wins, as in a forward pass
+              if (!starts.contains(inst.id)) starts(inst.id) = i
+              ends(i) = end
+            case _: Inst.Cf => end = i + 1
+            case _          => ()
           }
-
-          i += 1
+          i -= 1
         }
-
-        entries
       }
 
-      val blocks = mutable.Map.empty[Local, Block]
+      val blocks = LocalMap.empty[Block]
       var todo = List.empty[Block]
 
       def edge(from: Block, to: Block, next: Next) = {
@@ -74,28 +114,30 @@ private[scalanative] object ControlFlow {
         to.inEdges += e
       }
 
-      def block(local: Local)(implicit pos: SourcePosition): Block =
-        blocks.getOrElseUpdate(
-          local, {
-            val (k, Inst.Label(n, params)) = locations(local)
+      def block(local: Local)(implicit pos: SourcePosition): Block = {
+        val known = blocks.getOrNull(local)
+        if (known != null) known
+        else {
+          val k = starts(local)
+          // Not matched with `Inst.Label(n, params)`, which boxes the Local
+          val label = insts(k).asInstanceOf[Inst.Label]
 
-            // copy all instruction up until and including
-            // first control-flow instruction after the label
-            val firstInst = k + 1
-            val body = insts.slice(
-              firstInst,
-              insts.indexWhere(_.isInstanceOf[Inst.Cf], from = firstInst) + 1
-            )
+          // up to and including the first control-flow instruction
+          val body = new InstSlice(insts, k + 1, math.max(ends(k) - k - 1, 0))
 
-            val block = Block(n, params, body, isEntry = k == 0)
-            todo ::= block
-            block
-          }
-        )
+          val block = Block(label.id, label.params, body, isEntry = k == 0)
+          blocks(local) = block
+          todo ::= block
+          block
+        }
+      }
 
       def visit(node: Block): Unit = {
-        val insts :+ cf = node.insts: @unchecked
-        insts.foreach {
+        val insts = node.insts
+        if (insts.isEmpty)
+          unsupported(s"block ${node.id.show} has no terminator")
+        val cf = insts.last
+        insts.iterator.take(insts.length - 1).foreach {
           case inst @ Inst.Let(_, op, unwind) if unwind ne Next.None =>
             edge(node, block(unwind.id)(inst.pos), unwind)
           case _ =>
@@ -132,22 +174,17 @@ private[scalanative] object ControlFlow {
 
       val entryInst = insts.head.asInstanceOf[Inst.Label]
       val entry = block(entryInst.id)(entryInst.pos)
-      val visited = mutable.Set.empty[Local]
 
+      // A block is queued once, when it is created
       while (todo.nonEmpty) {
         val block = todo.head
         todo = todo.tail
-        val id = block.id
-        if (!visited(id)) {
-          visited += id
-          visit(block)
-        }
+        visit(block)
       }
 
-      val all = insts.collect {
-        case Inst.Label(id, _) if visited.contains(id) =>
-          blocks(id)
-      }
+      val all = insts.iterator.collect {
+        case Inst.Label(id, _) if blocks.contains(id) => blocks(id)
+      }.toVector
 
       new Graph(entry, all, blocks)
     }

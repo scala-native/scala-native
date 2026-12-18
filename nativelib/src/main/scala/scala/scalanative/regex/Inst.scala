@@ -21,6 +21,51 @@ class Inst(var op: Inst.Op) {
   var runes: Array[Int] = _ // length==1 => exact match
   // otherwise a list of [lo,hi] pairs.  hi is *inclusive*.
 
+  // Data derived by prepare() for the RUNE and RUNE1 instructions: the first
+  // rune, the ASCII runes matched (as a bit set) and whether any other rune
+  // is matched.
+  private[regex] var rune0: Int = _
+  private[regex] var asciiLo: Long = _
+  private[regex] var asciiHi: Long = _
+  private[regex] var matchesNonAscii: Boolean = _
+
+  // Derives the data above. Called by Prog.freeze() once the instruction is
+  // complete.
+  private[regex] def prepare(): Unit =
+    if (op == RUNE || op == RUNE1) {
+      asciiLo = 0L
+      asciiHi = 0L
+      matchesNonAscii = false
+      if (runes.length > 0) rune0 = runes(0)
+      if (runes.length == 1) {
+        addRune(rune0)
+        if ((arg & RE2.FOLD_CASE) != 0) {
+          var r1 = Unicode.simpleFold(rune0)
+          while (r1 != rune0) {
+            addRune(r1)
+            r1 = Unicode.simpleFold(r1)
+          }
+        }
+      } else {
+        var j = 0
+        while (j + 1 < runes.length) {
+          var c = runes(j)
+          val hi = runes(j + 1)
+          while (c <= hi && c <= Unicode.MAX_ASCII) {
+            addRune(c)
+            c += 1
+          }
+          if (hi > Unicode.MAX_ASCII) matchesNonAscii = true
+          j += 2
+        }
+      }
+    }
+
+  private def addRune(r: Int): Unit =
+    if (r > Unicode.MAX_ASCII) matchesNonAscii = true
+    else if (r < 64) asciiLo |= 1L << r
+    else asciiHi |= 1L << r
+
   // op() returns i.Op but merges all the rune special cases into RUNE
   // Beware "op" is a public field.
   def runeOp(): Op = {
@@ -33,8 +78,25 @@ class Inst(var op: Inst.Op) {
   }
 
   // MatchRune returns true if the instruction matches (and consumes) r.
-  // It should only be called when op == InstRune.
-  def matchRune(r: Int): Boolean = {
+  // It should only be called when op == InstRune, on a prepared instruction.
+  @inline def matchRune(r: Int): Boolean =
+    if (r <= Unicode.MAX_ASCII) {
+      // A shift uses the low 6 bits of the rune, i.e. its index in the half.
+      r >= 0 && (((if (r < 64) asciiLo else asciiHi) >>> r) & 1L) != 0
+    } else matchNonAscii(r)
+
+  // Returns true if this rune instruction (of any rune op) matches r.
+  @inline private[regex] def matches(r: Int): Boolean =
+    (op: @scala.annotation.switch) match {
+      case RUNE            => matchRune(r)
+      case RUNE1           => r == rune0
+      case RUNE_ANY        => true
+      case RUNE_ANY_NOT_NL => r != '\n'
+      case RUNE_ANY_NOT_LT => !Utils.isLineTerminator(r)
+      case _               => throw new IllegalStateException("bad inst")
+    }
+
+  private def matchNonAscii(r: Int): Boolean = {
     // Special case: single-rune slice is from literal string, not char
     // class.
     if (runes.length == 1) {
@@ -55,7 +117,6 @@ class Inst(var op: Inst.Op) {
     }
 
     // Peek at the first few pairs.
-    // Should handle ASCII well.
     var j = 0
     while (j < runes.length && j <= 8) {
       if (r < runes(j)) {

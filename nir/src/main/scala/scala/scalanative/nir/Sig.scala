@@ -24,7 +24,7 @@ final class Sig(val mangle: String) {
     mangle.##
   override final def toString: String =
     mangle
-  final def unmangled: Sig.Unmangled = Unmangle.unmangleSig(mangle)
+  final lazy val unmangled: Sig.Unmangled = Unmangle.unmangleSig(mangle)
 
   final def isField: Boolean = mangle(0) == 'F'
   final def isCtor: Boolean = mangle(0) == 'R'

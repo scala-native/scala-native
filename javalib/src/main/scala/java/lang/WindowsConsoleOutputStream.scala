@@ -1,7 +1,7 @@
 package java.lang
 
 import java.io.{IOException, OutputStream}
-import java.nio.charset.{CodingErrorAction, StandardCharsets}
+import java.nio.charset.{Charset, CodingErrorAction, StandardCharsets}
 import java.nio.{ByteBuffer, CharBuffer}
 
 import scala.scalanative.unsafe._
@@ -10,17 +10,18 @@ import scala.scalanative.windows.ConsoleApi._
 import scala.scalanative.windows.HandleApi.Handle
 import scala.scalanative.windows.{DWord, ErrorCodes, ErrorHandlingApi}
 
-/** Writes UTF-8 encoded bytes to the Windows console `handle` as UTF-16, so
- *  that the output does not depend on the console code page. Closing the stream
- *  closes `underlying`, the stream that owns the handle.
+/** Writes bytes encoded in `charset` to the Windows console `handle` as UTF-16,
+ *  so that the output does not depend on the console code page. Closing the
+ *  stream closes `underlying`, the stream that owns the handle.
  */
-private[lang] final class WindowsConsoleOutputStream(
+private[java] final class WindowsConsoleOutputStream(
     handle: Handle,
-    underlying: OutputStream
+    underlying: OutputStream,
+    charset: Charset = StandardCharsets.UTF_8
 ) extends OutputStream {
   import WindowsConsoleOutputStream._
 
-  private val decoder = StandardCharsets.UTF_8
+  private val decoder = charset
     .newDecoder()
     .onMalformedInput(CodingErrorAction.REPLACE)
     .onUnmappableCharacter(CodingErrorAction.REPLACE)
@@ -111,7 +112,7 @@ private[lang] final class WindowsConsoleOutputStream(
   }
 }
 
-private[lang] object WindowsConsoleOutputStream {
+private[java] object WindowsConsoleOutputStream {
   private final val ChunkSize = 4096
   private val NoBytes = new Array[scala.Byte](0)
 

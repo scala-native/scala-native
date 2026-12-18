@@ -13,6 +13,7 @@ trait NirDefinitions {
   object nirDefinitions {
     case class NonErasedType(tpe: Type) extends PlainAttachment
     case class NonErasedTypes(tpes: List[Type]) extends PlainAttachment
+    case class VarArgType(tpe: Type) extends PlainAttachment
 
     // Native library
 
@@ -379,6 +380,8 @@ trait NirDefinitions {
     lazy val JavaProperties = getRequiredClass("java.util.Properties")
 
     lazy val StringConcatMethod = getMember(StringClass, TermName("concat"))
+    lazy val String_hashCode = getMemberMethod(StringClass, nme.hashCode_)
+    lazy val String_equals = getMemberMethod(StringClass, nme.equals_)
     lazy val String_valueOf_Object =
       getMember(StringModule, nme.valueOf).filter(sym =>
         sym.info.paramTypes match {

@@ -24,7 +24,20 @@ trait NativeThread {
   def companion: NativeThread.Companion
   protected def isExternalThread: Boolean = false
 
+  /** The identifier the operating system gives to the thread that runs this
+   *  one, 0 until it starts. Debuggers list threads by it, which is how
+   *  ScalaNativeLLDBFormatter.py tells which Java thread each of them is.
+   */
+  @volatile private[runtime] var osThreadId: scala.Long = 0L
+
   private[runtime] var isFillingStackTrace: scala.Boolean = false
+
+  /** GC handle of this thread while it runs, else 0. */
+  @volatile private var _gcThreadHandle: scala.Long = 0L
+  def gcThreadHandle: scala.Long = _gcThreadHandle
+  private[runtime] def bindGCThreadHandle(): Unit =
+    _gcThreadHandle = castRawPtrToLong(GC.getCurrentThreadHandle())
+  private[runtime] def unbindGCThreadHandle(): Unit = _gcThreadHandle = 0L
   private[runtime] var carrierCompensationSuppressed: scala.Boolean = false
 
   /** Disable compensation on the caller while runtime locks are held. This
@@ -44,13 +57,34 @@ trait NativeThread {
 
   /** Start compensation before entering a blocking region whose runtime locks
    *  must not be held when compensation runs. Suppress nested compensation and
-   *  finish only after the body has released its locks.
+   *  finish with `endCarrierCompensation` only after the region has released
+   *  its locks. Called by this thread; not a by-name wrapper, whose closure a
+   *  park would allocate.
    */
   @alwaysinline
-  protected final def withCarrierCompensation[T](body: => T): T =
-    Blocker {
-      withoutCarrierCompensation(body)
+  protected final def beginCarrierCompensation(): CarrierCompensation =
+    if (carrierCompensationSuppressed) CarrierCompensation.Nested
+    else {
+      val started = Blocker.begin()
+      carrierCompensationSuppressed = true
+      if (started) CarrierCompensation.Started
+      else CarrierCompensation.NotStarted
     }
+
+  @alwaysinline protected final def endCarrierCompensation(
+      compensation: CarrierCompensation
+  ): Unit =
+    if (compensation != CarrierCompensation.Nested) {
+      carrierCompensationSuppressed = false
+      Blocker.end(compensation == CarrierCompensation.Started)
+    }
+
+  /** Lightweight locks held by this platform thread; a mounted virtual thread
+   *  uses its own.
+   */
+  private[runtime] val lockStack: monitor.LockStack =
+    if (isMultithreadingEnabled) new monitor.LockStack
+    else null
 
   @volatile private var _state: State = State.New
   def state: State = _state
@@ -66,15 +100,26 @@ trait NativeThread {
    */
   @alwaysinline
   protected[runtime] final def withState[T](newState: State)(body: => T): T = {
+    val previous = beginState(newState)
+    try body
+    finally endState(previous)
+  }
+
+  /** `withState` without a closure, ended by `endState`. */
+  @alwaysinline protected final def beginState(newState: State): State = {
     val previous = _state
     if (previous ne State.WaitingOnMonitorEnter) state = newState
-    try body
-    finally state = previous
+    previous
   }
+
+  @alwaysinline protected final def endState(previous: State): Unit =
+    state = previous
 
   if (isMainThread) {
     TLS.assignCurrentThread(thread, this)
+    osThreadId = TLS.currentOSThreadId()
     state = State.Running
+    bindGCThreadHandle()
   } else if (isMultithreadingEnabled) {
     if (!isExternalThread) Registry.add(this)
   }
@@ -107,13 +152,11 @@ trait NativeThread {
   final def parkUntil(deadlineEpoch: scala.Long): Unit =
     if (isMultithreadingEnabled) park(deadlineEpoch, isAbsolute = true)
     else {
-      val timeout = deadlineEpoch - System.currentTimeMillis()
-      // The range that a FiniteDuration of milliseconds accepts
-      require(
-        timeout >= -MaxDurationMillis && timeout <= MaxDurationMillis,
-        "Duration is limited to +-(2^63-1)ns (ca. 292 years)"
-      )
-      NativeExecutionContext.queueInternal.stealWorkMillis(timeout)
+      val now = System.currentTimeMillis()
+      if (deadlineEpoch > now)
+        NativeExecutionContext.queueInternal.stealWorkMillis(
+          (deadlineEpoch - now).min(MaxDurationMillis)
+        )
     }
 
   @alwaysinline
@@ -174,6 +217,22 @@ private object ThreadStackSize {
 }
 
 object NativeThread {
+
+  /** What `beginCarrierCompensation` did, undone by `endCarrierCompensation`.
+   */
+  type CarrierCompensation = Int
+  object CarrierCompensation {
+
+    /** Inside a region that suppressed compensation, which also ends it. */
+    final val Nested = -1
+
+    /** Suppressed from here on; no carrier was compensated. */
+    final val NotStarted = 0
+
+    /** Suppressed from here on, after compensating the carrier. */
+    final val Started = 1
+  }
+
   private def MainThreadId = 0L
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
@@ -220,7 +279,9 @@ object NativeThread {
   // current OS thread. It creates no OS worker and installs no stack guards.
   def bindExternalThread(nativeThread: NativeThread): Unit = {
     TLS.assignCurrentThread(nativeThread.thread, nativeThread)
+    nativeThread.osThreadId = TLS.currentOSThreadId()
     nativeThread.state = State.Running
+    nativeThread.bindGCThreadHandle()
     if (isMultithreadingEnabled) Registry.add(nativeThread)
   }
 
@@ -241,6 +302,7 @@ object NativeThread {
   def releaseExternalThread(nativeThread: NativeThread): Int =
     try {
       val thread = nativeThread.thread
+      nativeThread.unbindGCThreadHandle()
       thread.synchronized {
         nativeThread.onTermination()
         nativeThread.state = State.Terminated
@@ -279,6 +341,9 @@ object NativeThread {
     def getById(id: Long): Option[NativeThread] =
       Option(_aliveThreads.get(id))
 
+    /** Like [[getById]], without allocating an Option */
+    def getByIdOrNull(id: Long): NativeThread = _aliveThreads.get(id)
+
     def aliveThreadsCount: Int = {
       _aliveThreads.size
     }
@@ -310,12 +375,14 @@ object NativeThread {
     import nativeThread.thread
     val stackBottom = Intrinsics.stackalloc[Int]()
     TLS.assignCurrentThread(thread, nativeThread)
+    nativeThread.osThreadId = TLS.currentOSThreadId()
     TLS.setupCurrentThreadInfo(
       stackBottom = stackBottom,
       stackSize = nativeThread.stackSize,
       isMainThread = false
     )
     StackOverflowGuards.setup(isMainThread = false)
+    nativeThread.bindGCThreadHandle()
 
     nativeThread.state = State.Running
     atomic_thread_fence(memory_order_seq_cst)
@@ -335,6 +402,7 @@ object NativeThread {
           executeUncaughtExceptionHandler(handler, thread, ex)
     } finally {
       TLS.currentThreadInfo().isInitialized = false
+      nativeThread.unbindGCThreadHandle()
       thread.synchronized {
         try nativeThread.onTermination()
         catch { case ex: jl.Throwable => () }
@@ -358,6 +426,18 @@ object NativeThread {
 
     @name("scalanative_currentThread")
     def currentThread: Thread = extern
+
+    @name("scalanative_currentOSThreadId")
+    def currentOSThreadId(): scala.Long = extern
+
+    /** The lock stack of the current thread, null until a monitor operation
+     *  resolves it after a change of the current thread.
+     */
+    @name("scalanative_currentLockStack")
+    def currentLockStack: monitor.LockStack = extern
+
+    @name("scalanative_setCurrentLockStack")
+    def setCurrentLockStack(lockStack: monitor.LockStack): Unit = extern
 
     @name("scalanative_setupCurrentThreadInfo")
     def setupCurrentThreadInfo(

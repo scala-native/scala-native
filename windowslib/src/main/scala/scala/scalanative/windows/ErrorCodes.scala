@@ -821,4 +821,16 @@ object ErrorCodes {
    *  application request.
    */
   final val ERROR_OPERATION_ABORTED = 0x3e3.toUInt
+
+  /** A notify change request completed without returning the changes. */
+  final val ERROR_NOTIFY_ENUM_DIR = 0x3fe.toUInt
+
+  /** No mapping between account names and security IDs was done. */
+  final val ERROR_NONE_MAPPED = 0x534.toUInt
+
+  /** A required privilege is not held by the client. */
+  final val ERROR_PRIVILEGE_NOT_HELD = 0x522.toUInt
+
+  /** The file or directory is not a reparse point. */
+  final val ERROR_NOT_A_REPARSE_POINT = 0x1126.toUInt
 }

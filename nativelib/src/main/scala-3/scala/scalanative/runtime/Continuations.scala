@@ -124,16 +124,11 @@ object Continuations {
         onSuspend: (R => T) => T
     ): R =
       checkNoMultiShotBoundary(label)
-      val call: OnSuspend = native =>
-        val continuation =
-          try new Continuation[R, T]
-          catch
-            case ex: Throwable =>
-              FFI.discard(native)
-              throw ex
-        continuation.inner = native
-        onSuspend(continuation)
-      FFI.suspend[R](label, runOnSuspend, call)
+      // Created before the stack is left: it carries `onSuspend` to the
+      // callback, which then needs no closure of its own.
+      val continuation = new Continuation[R, T]
+      continuation.onSuspend = onSuspend.asInstanceOf[Any => Any]
+      FFI.suspend[R](label, runCaptured, continuation)
 
     /** What `break` runs; use `break`. */
     def leave[T](label: this.BoundaryLabel[T], value: T): Nothing =
@@ -172,8 +167,8 @@ object Continuations {
       @name("scalanative_continuation_oneshot_suspend")
       def suspend[R](
           label: Label,
-          run: CFuncPtr2[NativeContinuation, OnSuspend, Try[Any]],
-          onSuspend: OnSuspend
+          run: CFuncPtr2[NativeContinuation, Continuation[?, ?], Try[Any]],
+          continuation: Continuation[?, ?]
       ): R = extern
 
       @name("scalanative_continuation_oneshot_leave")
@@ -213,6 +208,15 @@ object Continuations {
     private var stacks: SuspendedStacks = null
     // Kept reachable for a GC that traces the stacks through it; else null.
     private var anchor: RawPtr = null
+    // What `suspend` was given, until it is called.
+    private[Continuations] var onSuspend: Any => Any = null
+
+    /** Called once the suspended computation left its stack. */
+    private[Continuations] def captured(native: NativeContinuation): Any =
+      val onSuspend = this.onSuspend
+      this.onSuspend = null
+      inner = native
+      onSuspend(this)
 
     def inner: NativeContinuation = fromRawPtr(stacks.stacks)
 
@@ -243,7 +247,11 @@ object Continuations {
    *
    *  The suspended computation is copied to the stack of every resumer, so it
    *  must not hold addresses of its own stack: no `stackalloc` between
-   *  `boundary` and `suspend`.
+   *  `boundary` and `suspend`. Where frame pointers are kept, the frames
+   *  between them have to keep frame records too: C code called in between has
+   *  to be compiled with frame pointers. `suspend` may throw
+   *  `IllegalStateException` where a frame reuses the frame pointer register;
+   *  it cannot detect every such frame, nor one that only saves the register.
    */
   object multi extends Api {
     opaque type BoundaryLabel[T] = CUnsignedLong
@@ -266,10 +274,24 @@ object Continuations {
     protected def capture[R, T](
         label: this.BoundaryLabel[T],
         onSuspend: (R => T) => T
+    ): R = capture(label, onSuspend, resumable = true)
+
+    protected def leave[T](label: this.BoundaryLabel[T], value: T): Nothing =
+      capture[Nothing, T](label, _ => value, resumable = false)
+
+    private def capture[R, T](
+        label: this.BoundaryLabel[T],
+        onSuspend: (R => T) => T,
+        resumable: Boolean
     ): R =
       if !FFI.onCurrentStack(label) then
         throw new IllegalStateException(
           "A `multi` continuation cannot be captured: its boundary was entered on another stack, across a `single` boundary or a resume"
+        )
+      // Only a resume rebases the frame records, see delimcc_multishot.c
+      if resumable && !FFI.framesLinked(label) then
+        throw new IllegalStateException(
+          "A `multi` continuation cannot be captured: a frame between it and its boundary keeps no frame record, e.g. of a C library"
         )
       val continuation = new MultiShotContinuation[R, T]
       val call: OnSuspend = native =>
@@ -277,9 +299,6 @@ object Continuations {
         onSuspend(continuation)
       try FFI.suspend[R](label, runOnSuspend, call, continuation)
       finally GC.reachabilityFence(continuation)
-
-    protected def leave[T](label: this.BoundaryLabel[T], value: T): Nothing =
-      capture[Nothing, T](label, _ => value)
 
     /** Drops the boundaries known to the current thread. */
     def handlersReset(): Unit = FFI.handlersReset()
@@ -295,6 +314,7 @@ object Continuations {
         blob.atUnsafe(0)
 
       def apply(value: R): T =
+        if !FFI.fits(native) then throw new StackOverflowError()
         try FFI.resume[R, T](native, value).get
         finally GC.reachabilityFence(this)
     }
@@ -331,8 +351,14 @@ object Continuations {
       @name("scalanative_continuation_multishot_on_current_stack")
       def onCurrentStack(label: Label): Boolean = extern
 
+      @name("scalanative_continuation_multishot_frames_linked")
+      def framesLinked(label: Label): Boolean = extern
+
       @name("scalanative_continuation_multishot_boundary_probe")
       def boundaryProbe(): Ptr[?] = extern
+
+      @name("scalanative_continuation_multishot_fits")
+      def fits(continuation: NativeContinuation): Boolean = extern
     }
   }
 
@@ -356,9 +382,22 @@ object Continuations {
       catching(onSuspend(native))
     )
 
+  private val runCaptured
+      : CFuncPtr2[NativeContinuation, Continuation[?, ?], Try[Any]] =
+    CFuncPtr2.fromScalaFunction((native, continuation) =>
+      catching(continuation.captured(native))
+    )
+
   private inline def catching(inline body: Any): Try[Any] =
-    try Success(body)
+    try
+      val result = body
+      // What every `suspend` of a `Unit` boundary returns, e.g. a virtual
+      // thread that parks.
+      if result.isInstanceOf[scala.runtime.BoxedUnit] then unitSuccess
+      else Success(result)
     catch case ex: Throwable => Failure(ex)
+
+  private val unitSuccess: Try[Any] = Success(())
 
   // ==========================================================================
   // Default interface: `Continuations.boundary` is `single.boundary`

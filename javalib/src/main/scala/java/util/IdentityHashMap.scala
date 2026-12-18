@@ -107,31 +107,11 @@ class IdentityHashMap[K, V] private (
       findAndRemove(iterator())
     }
 
-    // Removes through our own iterator, so that `c` may be this view.
-    override def removeAll(c: Collection[_]): Boolean = {
-      val iter = iterator()
-      var changed = false
-      while (iter.hasNext()) {
-        if (findSame(iter.next(), c)) {
-          iter.remove()
-          changed = true
-        }
-      }
-      changed
-    }
+    override def removeAll(c: Collection[_]): Boolean =
+      removeWhere(iterator(), c, wanted = true)
 
-    override def retainAll(c: Collection[_]): Boolean = {
-      val iter = iterator()
-      var changed = false
-      while (iter.hasNext()) {
-        val elem = iter.next()
-        if (!findSame(elem, c)) {
-          iter.remove()
-          changed = true
-        }
-      }
-      changed
-    }
+    override def retainAll(c: Collection[_]): Boolean =
+      removeWhere(iterator(), c, wanted = false)
 
     override def clear(): Unit =
       self.clear()
@@ -169,39 +149,11 @@ class IdentityHashMap[K, V] private (
       hasKey
     }
 
-    override def removeAll(c: Collection[_]): Boolean = {
-      if (size() > c.size()) {
-        c.scalaOps.foldLeft(false)((prev, elem) => this.remove(elem) || prev)
-      } else {
-        @tailrec
-        def removeAll(iter: Iterator[K], modified: Boolean): Boolean = {
-          if (iter.hasNext()) {
-            if (findSame(iter.next(), c)) {
-              iter.remove()
-              removeAll(iter, true)
-            } else {
-              removeAll(iter, modified)
-            }
-          } else {
-            modified
-          }
-        }
-        removeAll(this.iterator(), false)
-      }
-    }
+    override def removeAll(c: Collection[_]): Boolean =
+      removeWhere(iterator(), c, wanted = true)
 
-    override def retainAll(c: Collection[_]): Boolean = {
-      val iter = iterator()
-      var changed = false
-      while (iter.hasNext()) {
-        val elem = iter.next()
-        if (!findSame(elem, c)) {
-          iter.remove()
-          changed = true
-        }
-      }
-      changed
-    }
+    override def retainAll(c: Collection[_]): Boolean =
+      removeWhere(iterator(), c, wanted = false)
 
     override def clear(): Unit =
       self.clear()
@@ -255,6 +207,12 @@ class IdentityHashMap[K, V] private (
       }
     }
 
+    override def removeAll(c: Collection[_]): Boolean =
+      removeWhere(iterator(), c, wanted = true)
+
+    override def retainAll(c: Collection[_]): Boolean =
+      removeWhere(iterator(), c, wanted = false)
+
     override def clear(): Unit =
       inner.clear()
   }
@@ -278,13 +236,24 @@ object IdentityHashMap {
   @inline private def same(v1: Any, v2: Any): Boolean =
     v1.asInstanceOf[AnyRef] eq v2.asInstanceOf[AnyRef]
 
-  private def findSame[K](elem: K, c: Collection[_]): Boolean = {
-    val iter = c.iterator()
+  /* Bulk removal asks `c` whether it holds each element, as the JDK does, so
+   * keys and values are matched with `c`'s own equality. Removes through our
+   * own iterator, so that `c` may be this view.
+   */
+  private def removeWhere(
+      iter: Iterator[_],
+      c: Collection[_],
+      wanted: Boolean
+  ): Boolean = {
+    Objects.requireNonNull(c)
+    var changed = false
     while (iter.hasNext()) {
-      if (same(elem, iter.next()))
-        return true
+      if (c.contains(iter.next()) == wanted) {
+        iter.remove()
+        changed = true
+      }
     }
-    false
+    changed
   }
 
   private final class MapEntry[K, V](entry: Map.Entry[IdentityBox[K], V])

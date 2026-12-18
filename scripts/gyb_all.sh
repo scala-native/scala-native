@@ -52,6 +52,8 @@ gyb $javaNIO/MappedByteBufferViews.scala.gyb
 gyb $javaNIO/PointerByteBufferViews.scala.gyb
 
 gyb $javaUtil/ArraysJDK9Methods.scala.gyb
+gyb $javaUtil/ArraysParallelMethods.scala.gyb
+gyb $javaUtil/ArraysSpecializedMethods.scala.gyb
 
 gyb unit-tests/native/src/test/scala/org/scalanative/testsuite/niobuffer/ByteBufferViewsNativeTests.scala.gyb
 gyb unit-tests/shared/src/test/scala/org/scalanative/testsuite/javalib/nio/BufferAdapter.scala.template.gyb

@@ -68,7 +68,28 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
   override def execute(task: Runnable): Unit = pool.execute(task)
 
   override def lazyExecute(task: Runnable): Unit =
-    pool.lazySubmit(ForkJoinTask.adapt(task))
+    task match {
+      case task: ForkJoinTask[?] => pool.lazySubmit(task) // avoid re-wrap, as execute does
+      case _                     => pool.lazySubmit(ForkJoinTask.adapt(task))
+    }
+
+  /** Submits `task` from the virtual thread mounted on `carrier`. If it is the only task in the carrier's queue, no
+   *  other carrier is woken: the carrier runs it once the virtual thread unmounts. The skipped wake-up is made up for
+   *  by the thread's next unpark, pinned park or yield, or else by the compensation monitor.
+   *
+   *  @return
+   *    whether the wake-up was skipped
+   */
+  def executeDeferringSignal(carrier: VirtualThreadCarrier, task: ForkJoinTask[?]): scala.Boolean =
+    if (carrier.getQueuedTaskCount() == 0) {
+      pool.lazySubmit(task)
+      carrier.deferSignal()
+      true
+    } else {
+      carrier.signalDeferredWork()
+      pool.execute(task)
+      false
+    }
 
   override def schedule(
       task: Runnable,
@@ -129,6 +150,37 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
   private var compensationValue: scala.Long = 0L
   private[lang] var compensateImmediately = false
 
+  /** `NoDeferredSignal`, or the monitor tick of a wake-up skipped by `executeDeferringSignal`. Set by this carrier
+   *  after the push.
+   */
+  private val deferredSignal = new AtomicInteger(NoDeferredSignal)
+
+  private[lang] def deferSignal(): Unit = {
+    deferredSignal.set(deferredAt(CompensationMonitor.tick))
+    // After the store, as in beginBlocking: either the monitor is awake or its last scan sees the debt.
+    CompensationMonitor.wakeup()
+  }
+
+  /** Makes up for a skipped wake-up, unless this carrier took the task itself. Called on this carrier. */
+  private[lang] def signalDeferredWork(): Unit =
+    if (deferredSignal.get() != NoDeferredSignal) {
+      deferredSignal.set(NoDeferredSignal)
+      if (getQueuedTaskCount() != 0) getPool().signalWork()
+    }
+
+  /** Monitor side of `signalDeferredWork`, for a wake-up skipped at or before `tick`; returns whether one is pending.
+   */
+  private[lang] def signalIfDeferredSince(tick: Int): scala.Boolean = {
+    val current = deferredSignal.get()
+    if (current == NoDeferredSignal) false
+    else if (getQueuedTaskCount() == 0) false // taken by this carrier or stolen; the stale debt is left to the carrier
+    else {
+      if (deferredTick(current) - tick <= 0 && deferredSignal.compareAndSet(current, NoDeferredSignal))
+        getPool().signalWork()
+      true
+    }
+  }
+
   override protected def onStart(): Unit = {
     super.onStart()
     CompensationMonitor.register(this)
@@ -188,11 +240,17 @@ object VirtualThreadCarrier {
   private final val Compensating = 2L
   private final val Compensated = 3L
 
+  private final val NoDeferredSignal = 0
+  private def deferredAt(tick: Int): Int = (tick << 1) | 1
+  private def deferredTick(deferred: Int): Int = deferred >> 1
+
   private def blocking(tick: Int): scala.Long = (tick.toLong << 2) | 1L
   private def isBlocking(state: scala.Long): scala.Boolean = (state & 3L) == 1L
   private def blockedAt(state: scala.Long): Int = (state >> 2).toInt
 
-  /** Compensates carriers blocked for at least one full tick. */
+  /** Compensates carriers blocked for at least one full tick, and signals the pool for tasks that waited as long for a
+   *  deferred signal.
+   */
   private object CompensationMonitor {
     private final val TickNanos = 1000000L
     private final val IdleTicks = 100
@@ -222,7 +280,7 @@ object VirtualThreadCarrier {
         LockSupport.unpark(thread)
       }
 
-    /** Compensates blocks that began at least `lag` ticks ago. */
+    /** Handles blocks and skipped wake-ups at least `lag` ticks old; returns whether any is pending. */
     private def scan(lag: Int): scala.Boolean = {
       val previous = tick
       tick = previous + 1
@@ -231,7 +289,9 @@ object VirtualThreadCarrier {
       var blocked = false
       var i = 0
       while (i < snapshot.length) {
-        if (snapshot(i).compensateIfBlockedSince(previous - lag)) blocked = true
+        val carrier = snapshot(i)
+        if (carrier.compensateIfBlockedSince(previous - lag)) blocked = true
+        if (carrier.signalIfDeferredSince(previous - lag)) blocked = true
         i += 1
       }
       blocked

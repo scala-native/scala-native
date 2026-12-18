@@ -77,6 +77,7 @@ object RecursiveActionTest {
   }
 }
 class RecursiveActionTest extends JSR166Test {
+  import ForkJoinTask8Test.withOrdinaryCaller
   import ForkJoinTask._
   import JSR166Test._
   import RecursiveActionTest._
@@ -738,8 +739,7 @@ class RecursiveActionTest extends JSR166Test {
 
   /** getPool of non-FJ task returns null
    */
-  @Ignore("All Scala Native tests are exuected in the pool")
-  @Test def testGetPool2(): Unit = {
+  @Test def testGetPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertNull(getPool) }
     }
@@ -757,8 +757,7 @@ class RecursiveActionTest extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Ignore("All Scala Native etests are exuected in the pool")
-  @Test def testInForkJoinPool2(): Unit = {
+  @Test def testInForkJoinPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertFalse(inForkJoinPool) }
     }

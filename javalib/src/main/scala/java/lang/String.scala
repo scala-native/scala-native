@@ -1319,7 +1319,7 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
     replaceCharsAtIndex { i =>
       val c = this.charAt(i)
       if (c < 0x80) null // fast-forward ASCII characters
-      else StringSpecialCasing.toUpperCase.get(c)
+      else StringSpecialCasing.toUpperCase(c)
     }.asInstanceOf[_String]
       .toCase(Character.toUpperCase)
   }
@@ -1535,6 +1535,12 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
   @inline private def isRegexMeta(c: Char) =
     REGEX_METACHARACTERS.indexOf(c) >= 0
 
+  // "\\" + c matches c literally, unless c is an ASCII letter or digit
+  // (a construct) or a surrogate (regex matches code points).
+  @inline private def isEscapedLiteral(c: Char) =
+    !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9') || Character.isSurrogate(c))
+
   def split(expr: _String): Array[String] =
     split(expr, 0)
 
@@ -1544,7 +1550,7 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
     } else {
       expr.length() match {
         case 1 if !isRegexMeta(expr.charAt(0)) => fastSplit(expr.charAt(0), max)
-        case 2 if expr.charAt(0) == '\\' && isRegexMeta(expr.charAt(1)) =>
+        case 2 if expr.charAt(0) == '\\' && isEscapedLiteral(expr.charAt(1)) =>
           fastSplit(expr.charAt(1), max)
         case _ => Pattern.compile(expr).split(this, max)
       }
@@ -1842,8 +1848,11 @@ object _String {
   def join(delimiter: CharSequence, elements: Array[CharSequence]): String = {
     val sj = new StringJoiner(delimiter)
 
-    for (j <- 0 until elements.length)
+    var j = 0
+    while (j < elements.length) {
       sj.add(elements(j))
+      j += 1
+    }
 
     sj.toString()
   }

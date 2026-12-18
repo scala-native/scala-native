@@ -19,8 +19,7 @@ private[runtime] class _Object {
     getClass.getName + "@" + Integer.toHexString(hashCode)
 
   @inline def __getClass(): _Class[_] = {
-    val ptr = castObjectToRawPtr(this)
-    val rtti = loadRawPtr(ptr)
+    val rtti = ObjectHeader.rtti(castObjectToRawPtr(this))
     castRawPtrToObject(rtti).asInstanceOf[_Class[_]]
   }
 
@@ -55,10 +54,7 @@ private[runtime] class _Object {
       ffi.memcpy(clone, src, Intrinsics.castIntToRawSize(size))
       if (isMultithreadingEnabled) {
         // Reset object monitor
-        storeRawSize(
-          elemRawPtr(clone, MemoryLayout.Array.LockWordOffset),
-          castIntToRawSize(0)
-        )
+        storeInt(elemRawPtr(clone, MemoryLayout.Object.LockWordOffset), 0)
       }
       castRawPtrToObject(clone).asInstanceOf[_Object]
     case _ =>

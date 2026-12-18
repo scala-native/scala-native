@@ -2,6 +2,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "win_freq.h"
+
+long long scalanative_ticks_to_nanos(long long count, long long freq);
 #else
 #include <time.h>
 #endif // defined(_WIN32)
@@ -27,11 +29,10 @@ long long scalanative_nano_time() {
 #if defined(_WIN32)
     // return value of 0 is failure
     LARGE_INTEGER count;
-    int quad;
+    long long quad;
     if (QueryPerformanceCounter(&count) != 0) {
         if (winFreqQuadPart(&quad) != 0) {
-            int nanosPerCount = NANOS_PER_SEC / quad;
-            nano_time = count.QuadPart * nanosPerCount;
+            nano_time = scalanative_ticks_to_nanos(count.QuadPart, quad);
         }
     }
 #else

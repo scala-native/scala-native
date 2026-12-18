@@ -29,7 +29,7 @@ void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
 void Allocator_Clear(Allocator *allocator) {
     LocalBlockList_Clear(&allocator->parkedBlocks);
     allocator->block = NULL;
-    allocator->cursor = NULL;
+    Allocator_setCursor(allocator, NULL);
     allocator->limit = NULL;
     allocator->largeBlock = NULL;
     allocator->largeCursor = NULL;
@@ -106,8 +106,7 @@ static bool Allocator_useRecycledBlock(Allocator *allocator, BlockMeta *block,
 #endif
         allocator->block = block;
         allocator->blockStart = blockStart;
-        allocator->cursor = cursor;
-        allocator->limit = limit;
+        Allocator_setRun(allocator, cursor, limit);
         return true;
     }
     bool found = Allocator_takeMediumHole(allocator, block, blockStart, size);
@@ -168,6 +167,9 @@ static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
     *cursor = (word_t *)((uint8_t *)start + size);
     assert(*cursor <=
            (size > LINE_SIZE ? allocator->largeLimit : allocator->limit));
+    // The small-object span is counted when it is replaced
+    if (size > LINE_SIZE)
+        Allocator_addAllocatedBytes(allocator, size);
     return start;
 }
 
@@ -205,6 +207,7 @@ word_t *Allocator_overflowAllocation(Allocator *allocator, size_t size) {
     }
 
     allocator->largeCursor = (word_t *)((uint8_t *)start + size);
+    Allocator_addAllocatedBytes(allocator, size);
 
     return start;
 }
@@ -258,7 +261,6 @@ bool Allocator_getNextLine(Allocator *allocator) {
     word_t *blockStart = allocator->blockStart;
     word_t *line = Block_GetLineAddress(blockStart, lineIndex);
 
-    allocator->cursor = line;
     FreeLineMeta *lineMeta = (FreeLineMeta *)line;
     uint16_t size = lineMeta->size;
     if (size == 0)
@@ -266,8 +268,9 @@ bool Allocator_getNextLine(Allocator *allocator) {
     assert(lineMeta->next == LAST_HOLE ||
            (lineMeta->next >= 0 && lineMeta->next <= LINE_COUNT));
     BlockMeta_SetFirstFreeLine(block, lineMeta->next);
-    allocator->limit = line + (size * WORDS_IN_LINE);
-    assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+    word_t *limit = line + (size * WORDS_IN_LINE);
+    assert(limit <= Block_GetBlockEnd(blockStart));
+    Allocator_setRun(allocator, line, limit);
 
     return true;
 }
@@ -311,9 +314,9 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(lineMeta->next == LAST_HOLE ||
                (lineMeta->next >= 0 && lineMeta->next <= LINE_COUNT));
         BlockMeta_SetFirstFreeLine(block, lineMeta->next);
-        allocator->cursor = line;
-        allocator->limit = line + (size * WORDS_IN_LINE);
-        assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+        word_t *limit = line + (size * WORDS_IN_LINE);
+        assert(limit <= Block_GetBlockEnd(blockStart));
+        Allocator_setRun(allocator, line, limit);
     } else {
         block = BlockAllocator_GetFreeBlock(allocator->blockAllocator);
         GC_LOG_DEBUG("Allocator_newBlock %p %" PRIu32 " for %p", block,
@@ -324,8 +327,7 @@ bool Allocator_newBlock(Allocator *allocator) {
         blockStart = BlockMeta_GetBlockStart(blockMetaStart,
                                              allocator->heapStart, block);
 
-        allocator->cursor = blockStart;
-        allocator->limit = Block_GetBlockEnd(blockStart);
+        Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
     }
 
@@ -396,6 +398,8 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
 #ifdef GC_ASSERTIONS
             ObjectMeta_AssertIsValidAllocation(objectMeta, size);
 #endif
+            // Needed only for objects from an overflow run; redundant for the
+            // main run
             memset(object, 0, size);
             ObjectMeta_SetAllocated(objectMeta);
             return object;
@@ -461,13 +465,16 @@ INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
     }
 
     allocator->cursor = end;
+    // No memset: the run was zeroed when taken, see Allocator_setRun
+#ifdef GC_ASSERTIONS
+    Allocator_assertZeroed(start, end);
+#endif
 
     word_t *object = start;
     ObjectMeta *objectMeta = Bytemap_Get(heap->bytemap, object);
 #ifdef GC_ASSERTIONS
     ObjectMeta_AssertIsValidAllocation(objectMeta, size);
 #endif
-    memset(start, 0, size);
     ObjectMeta_SetAllocated(objectMeta);
 
     // prefetch starting from 36 words away from the object start

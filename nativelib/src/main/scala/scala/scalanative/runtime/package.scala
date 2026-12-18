@@ -42,12 +42,7 @@ package object runtime {
   @alwaysinline
   def getMonitor(obj: _Object) = {
     if (isMultithreadingEnabled)
-      new BasicMonitor(
-        elemRawPtr(
-          castObjectToRawPtr(obj),
-          castIntToRawSize(MemoryLayout.Object.LockWordOffset)
-        )
-      )
+      new BasicMonitor(LockWord.ref(obj))
     else
       throw new IllegalStateException(
         "Monitors unavilable in single threaded mode"
@@ -278,9 +273,12 @@ package object runtime {
         saveResult(ex)
         throw error
     } finally {
-      if (isMultithreadingEnabled)
-        ModuleInitialization.completeForCurrentThread()
-      cls.synchronized(cls.notifyAll())
+      // The monitor is taken only to wake waiters: entering it can load
+      // modules itself, which at startup would never end.
+      if (isMultithreadingEnabled) {
+        val mayHaveWaiters = ModuleInitialization.completeForCurrentThread()
+        if (mayHaveWaiters) cls.synchronized(cls.notifyAll())
+      }
     }
   }
 
@@ -309,6 +307,7 @@ package object runtime {
       try cls.wait()
       catch { case _: InterruptedException => interrupted = true }
 
+    ModuleInitialization.addWaiters(1)
     try
       cls.synchronized {
         while (true) {
@@ -328,8 +327,8 @@ package object runtime {
             if (initializingInstance != null) return initializingInstance
             awaitNotification()
           } else {
-            // Assumes Class[?] is always 1st filed in the object header
-            val rtti = Intrinsics.loadObject(moduleRef)
+            val rtti =
+              Intrinsics.castRawPtrToObject(ObjectHeader.rtti(moduleRef))
             if (rtti eq cls)
               return Intrinsics.castRawPtrToObject(moduleRef) // happy-path
 
@@ -348,6 +347,7 @@ package object runtime {
         ??? // Unreachable
       }
     finally {
+      ModuleInitialization.addWaiters(-1)
       if (interrupted) Thread.currentThread().interrupt()
       if (isPlatformThread && !isNested) {
         ModuleInitialization.setAwaiting(false)
@@ -368,7 +368,7 @@ package object runtime {
         moduleSlot.rawptr,
         ffi.stdatomic.memory_order.memory_order_acquire
       )
-      val rtti = Intrinsics.loadObject(moduleRef)
+      val rtti = Intrinsics.castRawPtrToObject(ObjectHeader.rtti(moduleRef))
       if (rtti eq cls) return Intrinsics.castRawPtrToObject(moduleRef)
       if (rtti eq classOf[ExceptionInInitializerError]) {
         val ex = Intrinsics
@@ -410,8 +410,12 @@ package object runtime {
     @name("scalanative_moduleInitializationInstanceForCurrentThread")
     def instanceForCurrentThread(context: RawPtr): AnyRef = extern
 
+    /** Returns whether a thread may be waiting for the module. */
     @name("scalanative_completeModuleInitializationForCurrentThread")
-    def completeForCurrentThread(): Unit = extern
+    def completeForCurrentThread(): Boolean = extern
+
+    @name("scalanative_addModuleInitializationWaiters")
+    def addWaiters(count: Int): Unit = extern
 
     /** Returns the previous value. */
     @name("scalanative_setAwaitingModuleInitialization")

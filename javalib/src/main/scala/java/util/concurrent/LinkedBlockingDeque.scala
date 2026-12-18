@@ -740,7 +740,7 @@ class LinkedBlockingDeque[E <: AnyRef](
    */
   def drainTo(c: Collection[_ >: E], maxElements: Int): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     if (maxElements <= 0)
       return 0
@@ -748,9 +748,11 @@ class LinkedBlockingDeque[E <: AnyRef](
     lock.lock()
     try {
       val n = Math.min(maxElements, count)
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         c.add(first.item) // In this order, in case add() throws.
         unlinkFirst()
+        i += 1
       }
       return n
     } finally {
@@ -854,7 +856,7 @@ class LinkedBlockingDeque[E <: AnyRef](
   override def addAll(c: Collection[_ <: E]): Boolean = {
     Objects.requireNonNull(c, "c")
 
-    if (c == this)
+    if (c eq this)
       // As historically specified in AbstractQueue#addAll
       throw new IllegalArgumentException()
 
@@ -863,8 +865,9 @@ class LinkedBlockingDeque[E <: AnyRef](
     var end = beg
     var n = 0
 
-    c.forEach(e => {
-      Objects.requireNonNull(e)
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val e = Objects.requireNonNull(it.next())
       n += 1
       val newNode = new Node[E](e)
       if (beg == null) {
@@ -875,7 +878,7 @@ class LinkedBlockingDeque[E <: AnyRef](
         newNode.prev = end
         end = newNode
       }
-    })
+    }
 
     if (beg == null)
       return false
@@ -1192,8 +1195,11 @@ class LinkedBlockingDeque[E <: AnyRef](
           lock.unlock()
         }
 
-        for (i <- 0 until n)
+        var i = 0
+        while (i < n) {
           action.accept(es(i).asInstanceOf[E])
+          i += 1
+        }
 
         n > 0 && p != null
       }) ()
@@ -1423,8 +1429,11 @@ class LinkedBlockingDeque[E <: AnyRef](
         lock.unlock()
       }
 
-      for (i <- 0 until n)
+      var i = 0
+      while (i < n) {
         action.accept(es(i).asInstanceOf[E])
+        i += 1
+      }
 
       (n > 0) && (p != null)
     }) ()
@@ -1498,17 +1507,20 @@ class LinkedBlockingDeque[E <: AnyRef](
       // 2. Run the filter on the elements while lock is free.
       var deathRow = 0L // "bitset" of size 64
 
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         val e = nodes(i).item
         if ((e != null) && filter.test(e))
           deathRow |= 1L << i
+        i += 1
       }
 
       // 3. Remove any filtered elements while holding the lock.
       if (deathRow != 0) {
         lock.lock()
         try {
-          for (i <- 0 until n) {
+          var i = 0
+          while (i < n) {
             val q = nodes(i)
             if ((deathRow & (1L << i)) != 0L
                 && (q.item != null)) {
@@ -1516,6 +1528,7 @@ class LinkedBlockingDeque[E <: AnyRef](
               removed = true
             }
             nodes(i) = null.asInstanceOf[Node[E]] // help GC
+            i += 1
           }
         } finally {
           // checkInvariants()

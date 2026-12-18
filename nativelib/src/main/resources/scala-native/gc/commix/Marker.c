@@ -11,7 +11,7 @@
 #include "immix_commix/References.h"
 #include "immix_commix/Object.h"
 #include "State.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
 #include "datastructures/GreyPacket.h"
 #include "GCThread.h"
 #include "shared/ThreadUtil.h"
@@ -161,20 +161,15 @@ static inline void Marker_giveWeakRefPacket(Heap *heap, Stats *stats,
     }
 }
 
-static inline void Marker_markLockWords(Heap *heap, Stats *stats,
-                                        GreyPacket **outHolder,
-                                        GreyPacket **outWeakRefHolder,
-                                        Object *object);
-
 void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
                        GreyPacket **outWeakRefHolder, Bytemap *bytemap,
                        Object *object, ObjectMeta *objectMeta) {
     assert(ObjectMeta_IsAllocated(objectMeta) ||
            ObjectMeta_IsMarked(objectMeta));
-    assert(object->rtti != NULL);
+    assert(Object_Rtti(object) != NULL);
     assert(Object_Size(object) != 0);
 
-    Marker_markLockWords(heap, stats, outHolder, outWeakRefHolder, object);
+    Object_AssertLockWords(object);
 
     Object_Mark(heap, object, objectMeta);
     // Cleared after marking unless something else marks the referent
@@ -220,30 +215,6 @@ static inline bool Marker_markField(Heap *heap, Stats *stats,
         }
     }
     return false;
-}
-
-/* If compiling with enabled lock words check if object monitor is inflated and
- * can be marked. Otherwise, in singlethreaded mode this funciton is no-op
- */
-static inline void Marker_markLockWords(Heap *heap, Stats *stats,
-                                        GreyPacket **outHolder,
-                                        GreyPacket **outWeakRefHolder,
-                                        Object *object) {
-#ifdef USES_LOCKWORD
-    if (object != NULL) {
-        Field_t rttiLock = object->rtti->rt.lockWord;
-        if (Field_isInflatedLock(rttiLock)) {
-            Field_t field = Field_allignedLockRef(rttiLock);
-            Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-        }
-
-        Field_t objectLock = object->lockWord;
-        if (Field_isInflatedLock(objectLock)) {
-            Field_t field = Field_allignedLockRef(objectLock);
-            Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-        }
-    }
-#endif
 }
 
 void Marker_markConservative(Heap *heap, Stats *stats, GreyPacket **outHolder,
@@ -301,7 +272,7 @@ int Marker_markRegularObject(Heap *heap, Stats *stats, Object *object,
                              GreyPacket **outHolder,
                              GreyPacket **outWeakRefHolder, Bytemap *bytemap) {
     int objectsTraced = 0;
-    int32_t *refFieldOffsets = object->rtti->refFieldOffsets;
+    int32_t *refFieldOffsets = Object_Rtti(object)->refFieldOffsets;
     int i = 0;
     for (; refFieldOffsets[i] != LAST_FIELD_OFFSET; i++) {
         size_t fieldOffset = (size_t)refFieldOffsets[i];
@@ -319,11 +290,12 @@ int Marker_markRegularObject(Heap *heap, Stats *stats, Object *object,
             objectsTraced += 1;
         }
     }
-    if (UNLIKELY(References_markSoftReferent(Rtti_ReferenceKind(object->rtti))))
+    if (UNLIKELY(References_markSoftReferent(Object_ReferenceKind(object))))
         objectsTraced +=
             Marker_markField(heap, stats, outHolder, outWeakRefHolder,
                              References_softReferent(object));
-    if (UNLIKELY(Rtti_HasFlag(object->rtti, RTTI_FLAG_HAS_OBJECT_TRACER))) {
+    if (UNLIKELY(
+            Rtti_HasFlag(Object_Rtti(object), RTTI_FLAG_HAS_OBJECT_TRACER))) {
         // Not set before the first owner registers it
         GC_ObjectTracerFn *trace = atomic_load(&ObjectTracer_trace);
         if (trace != NULL) {
@@ -443,7 +415,7 @@ void Marker_markPacket(Heap *heap, Stats *stats, GreyPacket *in,
     while (!GreyPacket_IsEmpty(in)) {
         Object *object = GreyPacket_Pop(in);
         if (Object_IsArray(object)) {
-            const Rtti *rtti = object->rtti;
+            const Rtti *rtti = Object_Rtti(object);
             if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
                 objectsTraced += Marker_markObjectArray(
                     heap, stats, object, outHolder, outWeakRefHolder);

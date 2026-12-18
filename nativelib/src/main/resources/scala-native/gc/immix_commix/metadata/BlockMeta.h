@@ -178,11 +178,20 @@ static inline word_t *Block_GetBlockStartForWord(word_t *word) {
     return (word_t *)((word_t)word & BLOCK_SIZE_IN_BYTES_INVERSE_MASK);
 }
 
+// A block of a superblock after its first one; the size field holds the
+// distance to the first one.
+static inline void BlockMeta_SetSuperblockMiddle(BlockMeta *blockMeta,
+                                                 BlockMeta *superblockStart) {
+    assert(blockMeta > superblockStart);
+    BlockMeta_SetFlagAndSuperblockSize(blockMeta, block_superblock_middle,
+                                       (int32_t)(blockMeta - superblockStart));
+}
+
 static inline BlockMeta *BlockMeta_GetSuperblockStart(word_t *blockMetaStart,
                                                       BlockMeta *blockMeta) {
     BlockMeta *current = blockMeta;
-    while (BlockMeta_IsSuperblockMiddle(current)) {
-        current--;
+    if (BlockMeta_IsSuperblockMiddle(current)) {
+        current -= BlockMeta_SuperblockSize(current);
         assert((word_t *)current >= blockMetaStart);
     }
     assert(BlockMeta_IsSuperblockStart(current));

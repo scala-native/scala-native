@@ -167,26 +167,42 @@ object Build {
       irGenerators: Seq[Future[Path]]
   )(implicit ec: ExecutionContext): Future[Seq[Path]] =
     config.logger.timeAsync("Compiling to native code") {
-      // compile generated LLVM IR
-      val configChanged = userConfigHasChanged(config)
-      val compileGeneratedIR = Future
-        .sequence {
-          irGenerators.map(irGenerator =>
-            irGenerator.flatMap(generatedIR =>
-              LLVM.compile(config, analysis, generatedIR, configChanged)
-            )
-          )
+      Future.unit
+        .flatMap(_ => compileAll(config, analysis, irGenerators))
+        // Fails once code generation has settled and saved its state
+        .recoverWith {
+          case failure =>
+            Future
+              .sequence(irGenerators.map(_.transform(Success(_))))
+              .flatMap(_ => Future.failed(failure))
         }
-
-      /* Finds all the libraries on the classpath that contain native
-       * code and then compiles them.
-       */
-      val compileNativeLibs = findAndCompileNativeLibraries(config, analysis)
-
-      Future.reduceLeft(
-        immutable.Seq(compileGeneratedIR, compileNativeLibs)
-      )(_ ++ _)
     }
+
+  private def compileAll(
+      config: Config,
+      analysis: ReachabilityAnalysis.Result,
+      irGenerators: Seq[Future[Path]]
+  )(implicit ec: ExecutionContext): Future[Seq[Path]] = {
+    // compile generated LLVM IR
+    val configChanged = userConfigHasChanged(config)
+    val compileGeneratedIR = Future
+      .sequence {
+        irGenerators.map(irGenerator =>
+          irGenerator.flatMap(generatedIR =>
+            LLVM.compile(config, analysis, generatedIR, configChanged, Nil)
+          )
+        )
+      }
+
+    /* Finds all the libraries on the classpath that contain native
+     * code and then compiles them.
+     */
+    val compileNativeLibs = findAndCompileNativeLibraries(config, analysis)
+
+    Future.reduceLeft(
+      immutable.Seq(compileGeneratedIR, compileNativeLibs)
+    )(_ ++ _)
+  }
 
   /** Links the given object files using the system's linker. */
   private def link(
@@ -260,10 +276,14 @@ object Build {
     // Since the NIR code is shipped in jars, we should be able to detect the changes in NIRs.
     // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
     // - settings of the garbage collector and unwind info in the environment of the build
+    // - the toolchain version
+    // - the internal switches of the object header layout; the target is in the config
     (
+      nir.Versions.current,
       config,
       GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
       Discover.compactUnwindOptOut,
+      scalanative.codegen.ClassReference.switches,
       config.classPath.map(getLastModifiedChild(_)),
       getLastModified(config.artifactPath)
     ).hashCode()
@@ -324,12 +344,15 @@ object Build {
 
   /* Includes the settings of the garbage collector and unwind info taken from
    * the environment of the build, which are built into the program like the
-   * ones of the config.
+   * ones of the config, the toolchain version, whose code generation may
+   * differ for the same definitions, and the object header layout.
    */
   private def userConfigHash(config: Config): String = (
+    nir.Versions.current,
     config.compilerConfig,
     GarbageCollectorConfig.Settings.resolve(config.compilerConfig).values,
-    Discover.compactUnwindOptOut
+    Discover.compactUnwindOptOut,
+    scalanative.codegen.ClassReference.switches
   ).##.toString()
 
   private[scalanative] def userConfigHasChanged(config: Config): Boolean =
@@ -351,7 +374,7 @@ object Build {
     val executor = Executors.newFixedThreadPool(
       Runtime.getRuntime().availableProcessors(),
       (task: Runnable) => {
-        val thread = Executors.defaultThreadFactory().newThread(task)
+        val thread = BuildThreads.newThread(task)
         val defaultExceptionHandler = thread.getUncaughtExceptionHandler()
         thread.setUncaughtExceptionHandler { (thread: Thread, ex: Throwable) =>
           promise.tryFailure(ex)

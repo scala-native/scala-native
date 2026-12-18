@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "gc/shared/ScalaNativeGC.h"
 #include "gc/shared/ThreadUtil.h"
+#include "objectHeader.h"
 
 #ifdef WIN32
 #include <windows.h>
@@ -75,9 +76,22 @@ scalanative_moduleInitializationInstanceForCurrentThread(ModuleRef module) {
     return NULL;
 }
 
-void scalanative_completeModuleInitializationForCurrentThread(void) {
+// Threads in the managed wait for a module, whichever it is.
+static atomic_int initializationWaiters = 0;
+
+void scalanative_addModuleInitializationWaiters(int count) {
+    atomic_fetch_add(&initializationWaiters, count);
+    // Counted before the waiter reads the slot
+    atomic_thread_fence(memory_order_seq_cst);
+}
+
+// Called once the slot is written. Returns whether a thread may wait for it.
+bool scalanative_completeModuleInitializationForCurrentThread(void) {
     assert(currentInitializationContext != NULL);
     currentInitializationContext = currentInitializationContext->previous;
+    // Pairs with the fence of the waiter: it sees the slot, or is seen here
+    atomic_thread_fence(memory_order_seq_cst);
+    return atomic_load(&initializationWaiters) != 0;
 }
 
 // Initialization contexts live on the stack that runs the module constructor,
@@ -124,7 +138,7 @@ __scalanative_waitForModuleInitialization(ModuleSlot slot, void *classInfo) {
     if (awaitingInitialization) {
         spinUntilInitialized(slot);
         module = atomic_load_explicit(slot, memory_order_acquire);
-        if (*module == classInfo)
+        if ((void *)Object_Rtti((Object *)module) == classInfo)
             return module;
     }
     return scalanative_awaitForInitialization(slot, classInfo);
@@ -161,7 +175,8 @@ INLINE ModuleRef __scalanative_loadModule(ModuleSlot slot, void *classInfo,
         return __scalanative_startAndWaitForModuleInitialization(
             slot, classInfo, size, ctor);
 
-    if (!isInitializationContext(module) && *module == classInfo)
+    if (!isInitializationContext(module) &&
+        (void *)Object_Rtti((Object *)module) == classInfo)
         return module;
     else
         return __scalanative_waitForModuleInitialization(slot, classInfo);

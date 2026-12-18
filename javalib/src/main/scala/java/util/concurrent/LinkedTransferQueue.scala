@@ -440,7 +440,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
     var stat = -1
     var item: Object = s.item
     var continueLoop = true
-    while (item == e && continueLoop) {
+    while ((item eq e) && continueLoop) {
       if (needSweep) sweep()
       else if ((timed && _nanos <= 0) || w.isInterrupted()) {
         if (s.casItem(e, if (e == null) s else null)) {
@@ -458,7 +458,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
             s.waiter = w // enable unpark
           }
         } // else signal in progress
-      } else if ({ item = s.item; item != e }) {
+      } else if ({ item = s.item; item ne e }) {
         continueLoop = false
       } else if (!timed) {
         LockSupport.setCurrentBlocker(this)
@@ -494,7 +494,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
     while (restartFromHead) {
       restartFromHead = false
 
-      var h = head
+      val h = head
       var p = h
       var innerBreak = false
       while (p != null && !innerBreak) {
@@ -515,6 +515,8 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
           if (!innerBreak) p = q
         }
       }
+      if (!restartFromHead && (p ne h) && casHead(h, p))
+        h.selfLink()
     }
     first
   }
@@ -1076,7 +1078,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
 
   override def drainTo(c: Collection[_ >: E]): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     var n = 0
     var e = poll()
@@ -1090,7 +1092,7 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
 
   override def drainTo(c: Collection[_ >: E], maxElements: Int): Int = {
     Objects.requireNonNull(c)
-    if (c == this)
+    if (c eq this)
       throw new IllegalArgumentException()
     var n = 0
     var innerBreak = false

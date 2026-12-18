@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stdint.h>
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 
 // Written only while the world is stopped
 extern bool References_clearSoft;

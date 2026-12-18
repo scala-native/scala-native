@@ -25,12 +25,25 @@ class PatternTest {
     val p1 = Pattern.compile("xyz")
   }
 
-  @Test def compileRegexFlagsInvalidFlag(): Unit = {
-    // fails in CI on Java 8 - works locally with Java 11 without the assumeFalse
-    assumeFalse(
-      "Fails in JVM, expected java.lang.IllegalArgumentException to be thrown, but nothing was thrown",
-      executingInJVM
+  @Test def compileNullRegex(): Unit = {
+    val nullRegex: String = null
+    val flags = Array(
+      0,
+      Pattern.CASE_INSENSITIVE,
+      Pattern.COMMENTS,
+      Pattern.LITERAL,
+      Pattern.COMMENTS | Pattern.MULTILINE
     )
+    assertThrows(classOf[NullPointerException], Pattern.compile(nullRegex))
+    flags.foreach { f =>
+      assertThrows(
+        classOf[NullPointerException],
+        Pattern.compile(nullRegex, f)
+      )
+    }
+  }
+
+  @Test def compileRegexFlagsInvalidFlag(): Unit = {
     assertThrows(
       classOf[IllegalArgumentException],
       Pattern.compile(":", 0xa0000000)
@@ -46,11 +59,6 @@ class PatternTest {
     assertThrows(
       classOf[UnsupportedOperationException],
       Pattern.compile("m", Pattern.CANON_EQ)
-    )
-
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      Pattern.compile("n", Pattern.COMMENTS)
     )
 
     assertThrows(
@@ -128,9 +136,19 @@ class PatternTest {
       pred.test(haystack)
     )
 
-    // Let's get complicated to show that asPredicate() uses
-    // full 'matches' not partial 'find'.
-    // That seems to be the JVM behavior, if you can tease it out.
+    // asPredicate() finds the pattern anywhere in the input, it does not
+    // have to match all of it.
+    assertTrue(pred.test("a needle in a haystack"))
+    assertFalse(pred.test("a pin in a haystack"))
+    assertFalse(pred.test(""))
+    assertThrows(classOf[NullPointerException], pred.test(null))
+
+    val digits = Pattern.compile("\\d+").asPredicate()
+    assertTrue(digits.test("abc123"))
+    assertTrue(digits.test("1"))
+    assertFalse(digits.test("abc"))
+
+    // Anchors still restrict where the pattern is found.
 
     // Tokens start with 'L', have at least one additional word
     // character and contain only word characters until the end.
@@ -199,6 +217,19 @@ class PatternTest {
 
   @Test def testQuote(): Unit = {
     assertEquals(Pattern.quote("1.5-2.0?"), "\\Q1.5-2.0?\\E")
+
+    // a \E in the input does not end the quotation
+    assertEquals("\\Qa\\E\\\\E\\Qb\\E", Pattern.quote("a\\Eb"))
+    assertEquals("\\Q\\E\\\\E\\Q\\E", Pattern.quote("\\E"))
+    for (s <- Array("a\\Eb", "\\E", "a\\E", "\\E\\E.*", "\\Q.\\E."))
+      assertTrue(s, Pattern.matches(Pattern.quote(s), s))
+    assertFalse(Pattern.matches(Pattern.quote("a\\E.*"), "a\\Ebc"))
+    assertTrue(
+      Pattern.compile("a\\E.*", Pattern.LITERAL).matcher("a\\E.*").matches()
+    )
+    assertFalse(
+      Pattern.compile("a\\E.*", Pattern.LITERAL).matcher("a\\Ebc").matches()
+    )
   }
 
   @Test def characters(): Unit = {
@@ -315,9 +346,46 @@ class PatternTest {
     // \Z = end of input of the final terminator
     find("foo\\Z", "foo")
     find("foo\\Z", "foo\n")
+  }
 
-    // \R Unicode linebreak
-    pass("\\R", "\u000D\u000A")
+  @Test def linebreakMatcher(): Unit = {
+    val linebreaks =
+      Array("\n", "\u000b", "\f", "\r", "\u0085", "\u2028", "\u2029", "\r\n")
+    linebreaks.foreach(pass("\\R", _))
+    fail("\\R", "a")
+    fail("\\R", "\n\n")
+    fail("\\R", "\n\r")
+    fail("\\R", "\u001c")
+
+    pass("a\\Rb", "a\r\nb")
+    pass("\\R+", "\r\n\n\r")
+    pass("\\R\\R", "\n\r")
+    pass("(?i)\\R", "\n")
+    assertTrue(
+      Pattern.compile("\\R", Pattern.UNIX_LINES).matcher("\r\n").matches()
+    )
+    assertArrayEquals(
+      Array[AnyRef]("a", "b", "c", "", "d"),
+      "a\r\nb\nc\u2028\rd".split("\\R").asInstanceOf[Array[AnyRef]]
+    )
+
+    // \r\n is taken as one linebreak when the rest of the pattern allows it.
+    val m = Pattern.compile("\\R").matcher("\r\n\n\r")
+    assertTrue(m.find())
+    assertEquals(0, m.start())
+    assertEquals(2, m.end())
+    assertTrue(m.find())
+    assertEquals(3, m.end())
+    assertTrue(m.find())
+    assertEquals(4, m.end())
+    assertFalse(m.find())
+    if (!executingInJVMOnJDK8OrLower) {
+      pass("\\R\\n", "\r\n")
+      pass("\\R\\R", "\r\n")
+    }
+
+    // Not a character class.
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("[\\R]"))
   }
 
   @Ignore("no issue")
@@ -458,24 +526,296 @@ class PatternTest {
     assertEquals(Pattern.compile(in).toString, in)
   }
 
-  @Ignore("#620")
-  @Test def notSupportedCharacterClassesUnionAndIntersection(): Unit = {
-    pass("[a-d[m-p]]", "acn")
-    pass("[[a-z] && [b-y] && [c-x]]", "g")
-    pass("[a-z&&[def]]", "e")
-    pass("[a-z&&[^aeiou]]", "c")
-    fail("[a-z&&[^aeiou]]", "o")
-    pass("[a-z&&[^m-p]]", "c")
-    fail("[a-z&&[^m-p]]", "n")
-  }
+  private val lowerCase = "abcdefghijklmnopqrstuvwxyz"
 
-  private def matchingBmpChars(regex: String, flags: Int = 0): String = {
+  private def matchingChars(regex: String, flags: Int, last: Int): String = {
     val m = Pattern.compile(regex, flags).matcher("")
     val sb = new java.lang.StringBuilder
-    for (c <- 0 to 0xffff if !Character.isSurrogate(c.toChar)) {
+    for (c <- 0 to last if !Character.isSurrogate(c.toChar)) {
       if (m.reset(c.toChar.toString).matches()) sb.append(c.toChar)
     }
     sb.toString
+  }
+
+  private def matchingAsciiChars(regex: String, flags: Int = 0): String =
+    matchingChars(regex, flags, 0x7f)
+
+  private def matchingBmpChars(regex: String, flags: Int = 0): String =
+    matchingChars(regex, flags, 0xffff)
+
+  @Test def characterClassesUnion(): Unit = {
+    assertEquals("abcdmnop", matchingAsciiChars("[a-d[m-p]]"))
+    assertEquals("abcdmnop", matchingAsciiChars("[[a-d][m-p]]"))
+    assertEquals("abcdmnopx", matchingAsciiChars("[[a-d]x[m-p]]"))
+    assertEquals("abc", matchingAsciiChars("[[[a]b]c]"))
+    assertEquals("0123456789a", matchingAsciiChars("[a[\\d]]"))
+    assertEquals("ABCDMNOPabcdmnop", matchingAsciiChars("(?i)[a-d[M-P]]"))
+
+    // ']' and '-' next to a nested class
+    assertEquals("]ab", matchingAsciiChars("[a[]b]]"))
+    assertEquals("-ab", matchingAsciiChars("[a-[b]]"))
+    assertEquals("-ac", matchingAsciiChars("[[a]-c]"))
+    pass("[[a]]]", "a]")
+    pass("x[a-d[m-p]]+y", "xanpdy")
+    fail("x[a-d[m-p]]+y", "xaey")
+
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("[a[b]"))
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("[a[]]"))
+
+    val depth = 3000
+    pass("x" + "[" * depth + "a" + "]" * depth + "y", "xay")
+  }
+
+  @Test def characterClassesIntersection(): Unit = {
+    val consonants = "bcdfghjklmnpqrstvwxyz"
+    assertEquals("def", matchingAsciiChars("[a-z&&[def]]"))
+    assertEquals("def", matchingAsciiChars("[a-z&&def]"))
+    assertEquals("def", matchingAsciiChars("[a-z&&d-f]"))
+    assertEquals(consonants, matchingAsciiChars("[a-z&&[^aeiou]]"))
+    assertEquals("abcdefghijklqrstuvwxyz", matchingAsciiChars("[a-z&&[^m-p]]"))
+    assertEquals("", matchingAsciiChars("[a&&b]"))
+    assertEquals("0126789", matchingAsciiChars("[\\d&&[^3-5]]"))
+    assertEquals("abcdef", matchingAsciiChars("[\\p{Lower}&&[a-f]]"))
+    assertEquals(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz",
+      matchingAsciiChars("[\\w&&\\D]")
+    )
+    assertEquals("DEFdef", matchingAsciiChars("(?i)[A-Z&&[d-f]]"))
+
+    // && binds weaker than the union on both of its sides
+    assertEquals("cdef", matchingAsciiChars("[a-f&&[c-h]x]"))
+    assertEquals("cdef", matchingAsciiChars("[a-f&&x[c-h]]"))
+    assertEquals("cdefx", matchingAsciiChars("[a-fx&&[c-h]x]"))
+    assertEquals("cdefx", matchingAsciiChars("[a-f[x]&&[c-h]x]"))
+    assertEquals("abce", matchingAsciiChars("[a-e&&b[^d]]"))
+
+    // chained
+    assertEquals(
+      "cdefghijklmnopqrstuvwx",
+      matchingAsciiChars("[a-z&&b-y&&c-x]")
+    )
+    assertEquals("bcdfghjk", matchingAsciiChars("[a-z&&[^aeiou]&&[a-k]]"))
+    assertEquals("d", matchingAsciiChars("[a-d&&[c-f]&&[^c]]"))
+    // the spaces are members of the class
+    assertEquals(
+      " cdefghijklmnopqrstuvwx",
+      matchingAsciiChars("[[a-z] && [b-y] && [c-x]]")
+    )
+
+    // an empty side is ignored, a single & and a ^ not in front are literals
+    assertEquals("a", matchingAsciiChars("[a&&]"))
+    assertEquals("a", matchingAsciiChars("[&&a]"))
+    assertEquals("bc", matchingAsciiChars("[a-c&&&&b-d]"))
+    assertEquals("&a", matchingAsciiChars("[a&]"))
+    assertEquals("&ab", matchingAsciiChars("[a&b]"))
+    assertEquals("&ab", matchingAsciiChars("[a\\&&b]"))
+    assertEquals("&[a", matchingAsciiChars("[a\\[\\&\\&]"))
+    assertEquals("!\"#$%&a", matchingAsciiChars("[!-&&a]"))
+    assertEquals("def", matchingAsciiChars("[a-z&&^def]"))
+
+    pass("x[a-c&&[^b]]+y", "xacy")
+    fail("x[a-c&&[^b]]+y", "xaby")
+
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("[a&&[b]"))
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("[a-&&b]"))
+  }
+
+  @Test def characterClassesQuotation(): Unit = {
+    assertEquals("&ab", matchingAsciiChars("[\\Qa&&b\\E]"))
+    assertEquals("b", matchingAsciiChars("[\\Qab\\E&&b]"))
+    assertEquals("]", matchingAsciiChars("[\\Q]\\E]"))
+    assertEquals("[ab", matchingAsciiChars("[a\\Q[\\Eb]"))
+    assertEquals("-\\^", matchingAsciiChars("[\\Q^-\\\\E]"))
+    assertEquals("ABab", matchingAsciiChars("(?i)[\\Qab\\E]"))
+    assertEquals(" #a", matchingAsciiChars("(?x)[a\\Q #\\E ]"))
+    assertEquals(
+      lowerCase.filterNot("ab".contains(_)),
+      matchingAsciiChars("[a-z&&[^\\Qab\\E]]")
+    )
+
+    // quoted characters may start or end a range, a quoted '-' is no range
+    assertEquals("abc", matchingAsciiChars("[\\Qa\\E-c]"))
+    assertEquals("abc", matchingAsciiChars("[a-\\Qc\\E]"))
+    assertEquals("abcxy", matchingAsciiChars("[\\Qxa\\E-\\Qcy\\E]"))
+    assertEquals("abc", matchingAsciiChars("[a\\Q\\E-c]"))
+    assertEquals("-ac", matchingAsciiChars("[\\Qa-c\\E]"))
+    assertEquals("-a", matchingAsciiChars("[\\Qa\\E-]"))
+    assertEquals("E\\", matchingAsciiChars("[" + Pattern.quote("\\E") + "]"))
+
+    val delimiters = "[" + Pattern.quote("[]^-&&\\") + "]"
+    assertArrayEquals(
+      Array[AnyRef]("a", "b", "c", "d", "e", "", "f", "g"),
+      "a[b]c^d-e&&f\\g".split(delimiters).asInstanceOf[Array[AnyRef]]
+    )
+
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("[\\Qa]"))
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("[\\Q\\E]"))
+  }
+
+  @Test def characterClassesNegatedUnionAndIntersection(): Unit = {
+    assumeFalse(
+      "Before JDK 9 a nested class was not covered by the negation",
+      executingInJVMOnJDK8OrLower
+    )
+    def lowerMatching(regex: String): String =
+      matchingAsciiChars(regex).filter(c => c >= 'a' && c <= 'z')
+
+    // ^ negates the whole class
+    assertEquals("efghijklqrstuvwxyz", lowerMatching("[^a-d[m-p]]"))
+    assertEquals("mnop", matchingAsciiChars("[^a-d[^m-p]]"))
+    assertEquals("a", matchingAsciiChars("[^[^a]]"))
+    assertEquals(
+      lowerCase.filterNot("def".contains(_)),
+      lowerMatching("[^a-z&&[def]]")
+    )
+    assertEquals(
+      lowerCase.filterNot("ac".contains(_)),
+      lowerMatching("[^a-c&&[^b]]")
+    )
+    assertEquals(lowerCase, lowerMatching("[^a&&b]"))
+    // nested negations are not affected by it
+    assertEquals(lowerCase.filterNot(_ == 'b'), lowerMatching("[ac[^b]]"))
+    assertEquals("ac", matchingAsciiChars("[a-c&&[^b]]"))
+  }
+
+  @Test def commentsFlag(): Unit = {
+    def matches(regex: String, input: String, flags: Int = 0): Boolean =
+      Pattern.compile(regex, flags | Pattern.COMMENTS).matcher(input).matches()
+
+    val p = Pattern.compile(" a b ", Pattern.COMMENTS)
+    assertEquals(" a b ", p.pattern())
+    assertEquals(Pattern.COMMENTS, p.flags())
+
+    // whitespace
+    assertTrue(matches("a b c", "abc"))
+    assertFalse(matches("a b c", "a b c"))
+    assertTrue(matches(" a\tb\nc\u000bd\fe\rf ", "abcdef"))
+    assertFalse(matches("a\u00a0b", "ab"))
+    assertFalse(matches("a\u0085b", "ab"))
+    assertTrue(matches("a\\ b", "a b"))
+    assertTrue(matches("a\\\nb", "a\nb"))
+    assertTrue(matches("\\Q a b\\E c", " a bc"))
+    assertTrue(matches("a | b", "b"))
+    assertTrue(matches(" ^ a $ ", "a"))
+    assertTrue(matches("( a ) (?: b ) (?<n> c )", "abc"))
+    assertTrue(matches("  ", ""))
+
+    // comments
+    assertTrue(matches("a # comment\nb", "ab"))
+    assertTrue(matches("a # comment", "a"))
+    assertTrue(matches("a#b\nc", "ac"))
+    assertTrue(matches("a#b\r\nc", "ac"))
+    assertTrue(matches("a#b\rc", "ac"))
+    assertTrue(matches("#", ""))
+    assertTrue(matches("a\\#b", "a#b"))
+    assertTrue(matches("\\d+ # digits\n (?: \\. \\d+ )? # fraction", "12.5"))
+    // only \n ends a comment with UNIX_LINES
+    assertTrue(matches("a#b\rc\nd", "ad", Pattern.UNIX_LINES))
+    assertFalse(matches("a#b\rc", "ac", Pattern.UNIX_LINES))
+    // the other line terminators end a comment but are not whitespace
+    assertTrue(matches("a#b\u0085c", "a\u0085c"))
+    assertTrue(matches("a#b\u2028c", "a\u2028c"))
+
+    // quantifiers
+    assertTrue(matches("a {2}", "aa"))
+    assertTrue(matches("a{2 }", "aa"))
+    assertTrue(matches("a{2, 3}", "aaa"))
+    assertTrue(matches("a{2,\n}", "aaa"))
+    assertTrue(matches("a{1 0}", "a" * 10))
+    assertFalse(matches("a{1 0}", "a"))
+    assertTrue(matches("a{2,1 0}", "a" * 10))
+    assertTrue(matches("a * b +", "aabb"))
+    val lazyPlus = Pattern.compile("a + ?", Pattern.COMMENTS).matcher("aa")
+    assertTrue(lazyPlus.find())
+    assertEquals("a", lazyPlus.group())
+    assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("a* *", Pattern.COMMENTS)
+    )
+    assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile(" * a", Pattern.COMMENTS)
+    )
+
+    // other flags
+    assertTrue(matches("a B", "Ab", Pattern.CASE_INSENSITIVE))
+    assertTrue(matches(" a", " a", Pattern.LITERAL))
+    assertFalse(matches(" a", "a", Pattern.LITERAL))
+
+    val e = assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("a b)", Pattern.COMMENTS)
+    )
+    assertEquals("a b)", e.getPattern)
+    assertEquals(2, e.getIndex)
+
+    val e2 = assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("a (?q)", Pattern.COMMENTS)
+    )
+    assertEquals("a (?q)", e2.getPattern)
+    assertEquals(4, e2.getIndex)
+  }
+
+  @Test def commentsFlagInCharacterClasses(): Unit = {
+    def chars(regex: String): String =
+      matchingAsciiChars(regex, Pattern.COMMENTS)
+
+    assertEquals("ab", chars("[a b]"))
+    assertEquals(" ab", chars("[a\\ b]"))
+    assertEquals("#ab", chars("[a\\#b]"))
+    assertEquals("abc", chars("[a - c]"))
+    assertEquals("abc", chars("[a -c]"))
+    assertEquals("abc", chars("[a- c]"))
+    assertEquals("ab", chars("[a#]\nb]"))
+    assertEquals("ab", chars("[ a # c ]\n b ]"))
+    assertEquals("]a", chars("[ ]a]"))
+    assertEquals("bc", chars("[a-c && [b-d] ]"))
+    assertEquals("bc", chars("[a-c & & [b-d] ]"))
+    assertEquals("bc", chars("[a-c &&#x\n [ b-d ] ]"))
+    assertEquals("ab", chars("[a [ b ] ]"))
+    // ^ negates only right after the bracket
+    assertEquals("^a", chars("[ ^ a ]"))
+
+    assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("[a#b]", Pattern.COMMENTS)
+    )
+    assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("a[ ]b", Pattern.COMMENTS)
+    )
+  }
+
+  @Test def commentsInlineFlag(): Unit = {
+    pass("(?x) a b # c", "ab")
+    pass("(?x)a#c\nb", "ab")
+    pass("(?x)[a b]+", "ab")
+    pass("(?ix) a B", "Ab")
+
+    // scoped to the group it is in
+    pass("(?x: a b ) c", "ab c")
+    fail("(?x: a b ) c", "abc")
+    pass("((?x) a b ) c", "ab c")
+    pass("a(?x) b(?-x) c", "ab c")
+    pass("(?x) a (?-x) b", "a b")
+    fail("(?x) a (?-x) b", "ab")
+
+    // inside the group the flags apply as soon as they are read
+    pass("(?x )a b", "ab")
+    pass("(?x : a b )", "ab")
+    pass("(?x)(?- x)a b", "a b")
+    assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("(?x)(?-x )a")
+    )
+    assertThrows(classOf[PatternSyntaxException], Pattern.compile("(?i x)a"))
+
+    val m =
+      Pattern.compile("(?x) (\\d+) \\s* , \\s* (\\w+) ").matcher("12 , ab")
+    assertTrue(m.matches())
+    assertEquals("12", m.group(1))
+    assertEquals("ab", m.group(2))
   }
 
   private def bmpCharsExcept(excluded: String): String = {
@@ -845,5 +1185,142 @@ class PatternTest {
       s"Expect p.isInstanceOf[io.Serializable] == 'true': ${isInstanceOf}",
       isInstanceOf
     )
+  }
+
+  // All matches of regex in input, each as text@start-end of its groups.
+  private def findAll(regex: String, input: CharSequence): String = {
+    val m = Pattern.compile(regex).matcher(input)
+    val sb = new java.lang.StringBuilder
+    while (m.find()) {
+      if (sb.length() > 0) sb.append(" | ")
+      for (g <- 0 to m.groupCount()) {
+        if (g > 0) sb.append(',')
+        sb.append(m.group(g)).append('@').append(m.start(g))
+        sb.append('-').append(m.end(g))
+      }
+    }
+    sb.toString
+  }
+
+  private def split(regex: String, input: String, limit: Int = 0): String =
+    Pattern.compile(regex).split(input, limit).mkString("[", "|", "]")
+
+  @Test def repeatOfPreferredEmptyMatch(): Unit = {
+    assertEquals("@0-0,@0-0 | @1-1,@1-1 | @2-2,@2-2", findAll("(|a)*", "aa"))
+    assertEquals("@0-0,@0-0 | @1-1,@1-1 | @2-2,@2-2", findAll("(|a)+", "aa"))
+    assertEquals("@0-0 | @1-1 | @2-2", findAll("(?:|a)*", "aa"))
+    assertEquals("aab@0-3", findAll("(?:|a)*b", "aab"))
+    assertEquals("aa@0-2 | @2-2", findAll("(?:a|)*", "aa"))
+    assertTrue(Pattern.matches("(|a)*", "aa"))
+  }
+
+  @Test def caseFoldingIsNotFactoredOutOfAlternation(): Unit = {
+    assertEquals("", findAll("(?i:Z)x|Z", "z"))
+    assertEquals("", findAll("(?i:[Z])x|[Z]", "z"))
+    assertEquals("", findAll("((?i:Z)x|Z)", "z"))
+    assertEquals("zx@0-2 | Zx@3-5 | Z@6-7", findAll("(?i:Z)x|Z", "zx Zx Z"))
+    assertEquals("abd@4-7 | ABc@8-11", findAll("(?i:ab)c|abd", "ABd abd ABc"))
+  }
+
+  @Test def quotedSupplementaryCharacters(): Unit = {
+    val smiley = "\uD83D\uDE00" // U+1F600
+    assertTrue(Pattern.matches("\\Q" + smiley + "\\E+", smiley + smiley))
+    assertTrue(Pattern.matches("\\Qa" + smiley, "a" + smiley))
+    assertTrue(Pattern.matches("\\Q\uD83D\\E", "\uD83D"))
+    assertEquals(
+      s"$smiley${smiley}x@0-5,$smiley@2-4",
+      findAll("(\\Q" + smiley + "\\E)+x", smiley + smiley + "x")
+    )
+
+    val quoted = Pattern.quote(smiley)
+    assertTrue(Pattern.matches(quoted + "+", smiley + smiley))
+    assertEquals("x!y", s"x${smiley}y".replace(smiley, "!"))
+    assertEquals("[a|b]", s"a${smiley}b".split(quoted).mkString("[", "|", "]"))
+
+    val literal = Pattern.compile(smiley + ".", Pattern.LITERAL)
+    assertTrue(literal.matcher("x" + smiley + ".").find())
+    assertFalse(literal.matcher(smiley + "x").find())
+    val literalIgnoreCase = Pattern.compile(
+      "a" + smiley,
+      Pattern.LITERAL | Pattern.CASE_INSENSITIVE
+    )
+    assertTrue(literalIgnoreCase.matcher("A" + smiley).matches())
+  }
+
+  @Test def alternationOfAnyCharAndLiteral(): Unit = {
+    assertEquals("a#@0-2 | bc@2-4", findAll("(?s)..|.#|..", "a#bc"))
+    assertEquals("a#@0-2 | bc@3-5", findAll("..|.#|..", "a#\nbc"))
+    assertTrue(
+      Pattern.compile("..|.#|..", Pattern.DOTALL).matcher("\n\n").matches()
+    )
+  }
+
+  @Test def loneSurrogateIsNotFoundInsideSurrogatePair(): Unit = {
+    val pair = "a\uD801\uDC21b" // U+10421, its low half is \uDC21
+    for (regex <- Seq(
+          "\uDC21",
+          "(\uDC21)",
+          "[\uDC21]",
+          "\uDC21|\uDC22",
+          "[\uD800-\uDFFF]",
+          "\uD801"
+        )) {
+      assertEquals("", findAll(regex, pair))
+      assertEquals("", findAll(regex, new java.lang.StringBuilder(pair)))
+    }
+    assertEquals("\uD801\uDC21@1-3", findAll("\uD801\uDC21", pair))
+
+    // The search goes on past the pair.
+    assertEquals("\uDC21@2-3", findAll("\uDC21", "\uD801\uDC21\uDC21"))
+    assertEquals("\uDC21b@4-6", findAll("\uDC21b", pair + "\uDC21b"))
+    assertEquals("\uDC21@1-2", findAll("\uDC21", "a\uDC21b"))
+    assertEquals("\uD801@0-1", findAll("\uD801", "\uD801\uD801\uDC21"))
+
+    // A search explicitly started inside of the pair matches there.
+    val m = Pattern.compile("\uDC21").matcher(pair)
+    assertTrue(m.find(2))
+    assertEquals(2, m.start())
+    assertTrue(m.region(2, 4).lookingAt())
+    m.reset("\uD801\uDC21\uD801\uDC21\uDC21").region(1, 5)
+    assertTrue(m.find())
+    assertEquals(1, m.start())
+    assertTrue(m.find())
+    assertEquals(4, m.start())
+    assertFalse(m.find())
+  }
+
+  @Test def splitOmitsLeadingEmptyMatch(): Unit = {
+    assertEquals("[a|b|c]", split("", "abc"))
+    assertEquals("[a|b|c|]", split("", "abc", -1))
+    assertEquals("[a|bc]", split("", "abc", 2))
+    assertEquals("[abc]", split("", "abc", 1))
+    assertEquals("[a|]", split("", "a", -1))
+    assertEquals("[a|b|c]", split("x*", "abc"))
+    assertEquals("[||a||b||c]", split("x*", "xaxbxc"))
+    assertEquals("[||b|c|]", split("a*", "aabc", -1))
+    assertEquals("[ab|]", split("$", "ab", -1))
+    assertEquals("[a|a]", split("^|b", "abab"))
+    assertEquals("[|||b]", split("a|", "aab"))
+    assertEquals("[a|a|b]", split("|a", "aab"))
+    assertEquals("[ab| |cd]", split("\\b", "ab cd"))
+    assertEquals("[a|b|c]", "abc".split("").mkString("[", "|", "]"))
+    // A leading empty string of a non-empty match is kept.
+    assertEquals("[|bc]", split("a", "abc"))
+    assertEquals("[|bc]", split("^a", "abc"))
+    assertEquals("[||a]", split(",", ",,a"))
+  }
+
+  @Test def splitOfEmptyInputAndOfDelimitersOnly(): Unit = {
+    for (regex <- Seq("", "a"); limit <- Seq(0, -1))
+      assertArrayEquals(
+        Array[AnyRef](""),
+        Pattern.compile(regex).split("", limit).asInstanceOf[Array[AnyRef]]
+      )
+    assertEquals(0, Pattern.compile("a").split("a").length)
+    assertEquals(0, Pattern.compile("a").split("aa").length)
+    assertEquals("[||]", split("a", "aa", -1))
+    assertEquals("[|a]", split("a", "aa", 2))
+    assertEquals("[a||b]", split(",", "a,,b,,"))
+    assertEquals("[a||b||]", split(",", "a,,b,,", -1))
   }
 }

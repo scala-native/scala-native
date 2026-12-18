@@ -1,6 +1,8 @@
 package java.util
 package regex
 
+import java.util.function.{Consumer, Function}
+import java.util.stream.{Stream, StreamSupport}
 import java.{lang => jl}
 
 import scalanative.regex.{Matcher => rMatcher}
@@ -11,6 +13,37 @@ import scalanative.regex.{Matcher => rMatcher}
 object Matcher {
 
   def quoteReplacement(s: String): String = rMatcher.quoteReplacement(s)
+
+  private final class MatchResultCopy(
+      matchStart: Int,
+      matchEnd: Int,
+      starts: Array[Int],
+      ends: Array[Int],
+      groups: Array[String],
+      names: Map[String, Integer]
+  ) extends MatchResult {
+    private def checkMatch(): Unit =
+      if (matchStart < 0) throw new IllegalStateException("No match available")
+
+    private def checkGroup(group: Int): Unit = {
+      checkMatch()
+      if (group < 0 || group >= groups.length)
+        throw new IndexOutOfBoundsException(s"No group $group")
+    }
+
+    def groupCount(): Int = groups.length - 1
+
+    def start(): Int = { checkMatch(); matchStart }
+    def end(): Int = { checkMatch(); matchEnd }
+    def group(): String = group(0)
+
+    def start(group: Int): Int = { checkGroup(group); starts(group) }
+    def end(group: Int): Int = { checkGroup(group); ends(group) }
+    def group(group: Int): String = { checkGroup(group); groups(group) }
+
+    override def namedGroups(): Map[String, Integer] = names
+    override def hasMatch(): Boolean = matchStart >= 0
+  }
 }
 
 final class Matcher private[regex] (
@@ -23,6 +56,15 @@ final class Matcher private[regex] (
 
   private var anchoringBoundsInUse = true
 
+  // Counts the calls that can change the match state, so that results() and
+  // the replace methods taking a function notice a change made under them.
+  private var modCount = 0
+
+  private def mutating(): rMatcher = {
+    modCount += 1
+    underlying
+  }
+
   private def noLookAhead(methodName: String): Nothing =
     throw new UnsupportedOperationException(
       s"$methodName is not supported due to unsupported lookaheads."
@@ -31,13 +73,13 @@ final class Matcher private[regex] (
 // Public interface
 
   def appendReplacement(sb: StringBuffer, replacement: String): Matcher = {
-    underlying.appendReplacement(sb, replacement)
+    mutating().appendReplacement(sb, replacement)
     this
   }
 
   // Since: Java 9
   def appendReplacement(sb: jl.StringBuilder, replacement: String): Matcher = {
-    underlying.appendReplacement(sb, replacement)
+    mutating().appendReplacement(sb, replacement)
     this
   }
 
@@ -51,21 +93,24 @@ final class Matcher private[regex] (
 
   def end(group: Int): Int = underlying.end(group)
 
-  def end(name: String): Int = underlying.end(name)
+  override def end(name: String): Int = underlying.end(name)
 
-  def find(): Boolean = underlying.find()
+  def find(): Boolean = mutating().find()
 
-  def find(start: Int): Boolean = underlying.find(start)
+  def find(start: Int): Boolean = mutating().find(start)
 
   def group(): String = group(0)
 
   def group(group: Int): String = underlying.group(group)
 
-  def group(name: String): String = underlying.group(name)
+  override def group(name: String): String = underlying.group(name)
 
   def groupCount(): Int = underlying.groupCount()
 
   def hasAnchoringBounds(): Boolean = anchoringBoundsInUse
+
+  // Since: Java 20
+  override def hasMatch(): Boolean = underlying.hasMatch()
 
   def hasTransparentBounds(): Boolean = noLookAhead("hasTransparentBounds")
 
@@ -73,14 +118,18 @@ final class Matcher private[regex] (
     throw new UnsupportedOperationException("hitEnd is not supported.")
   }
 
-  def lookingAt(): Boolean = underlying.lookingAt()
+  def lookingAt(): Boolean = mutating().lookingAt()
 
-  def matches(): Boolean = underlying.matches()
+  def matches(): Boolean = mutating().matches()
+
+  // Since: Java 20
+  override def namedGroups(): Map[String, Integer] =
+    underlying.pattern().re2.namedGroups.asInstanceOf[Map[String, Integer]]
 
   def pattern(): Pattern = this._pattern
 
   def region(start: Int, end: Int): Matcher = {
-    underlying.region(start, end)
+    mutating().region(start, end)
     this
   }
 
@@ -89,11 +138,40 @@ final class Matcher private[regex] (
   def regionStart(): Int = underlying.regionStart()
 
   def replaceAll(replacement: String): String = {
-    underlying.replaceAll(replacement)
+    mutating().replaceAll(replacement)
   }
 
+  // Since: Java 9
+  def replaceAll(replacer: Function[MatchResult, String]): String =
+    replace(replacer, all = true)
+
   def replaceFirst(replacement: String): String = {
-    underlying.replaceFirst(replacement)
+    mutating().replaceFirst(replacement)
+  }
+
+  // Since: Java 9
+  def replaceFirst(replacer: Function[MatchResult, String]): String =
+    replace(replacer, all = false)
+
+  private def replace(
+      replacer: Function[MatchResult, String],
+      all: Boolean
+  ): String = {
+    Objects.requireNonNull(replacer)
+    reset()
+    val sb = new jl.StringBuilder()
+    var found = find()
+    while (found) {
+      // The replacer sees this matcher and must not change its state.
+      val expectedModCount = modCount
+      val replacement = replacer.apply(this)
+      if (modCount != expectedModCount)
+        throw new ConcurrentModificationException()
+      appendReplacement(sb, replacement)
+      found = all && find()
+    }
+    appendTail(sb)
+    sb.toString()
   }
 
   def requireEnd(): Boolean = {
@@ -101,23 +179,84 @@ final class Matcher private[regex] (
   }
 
   def reset(): Matcher = {
-    underlying.reset()
+    mutating().reset()
     this
   }
 
   def reset(input: CharSequence): Matcher = {
-    underlying.reset(input)
+    mutating().reset(input)
     _inputSequence = input
     this
+  }
+
+  // Since: Java 9
+  def results(): Stream[MatchResult] = {
+    // Matching starts with the terminal operation and continues from the
+    // current state of the matcher, which is not reset.
+    val matches = new Spliterators.AbstractSpliterator[MatchResult](
+      Long.MaxValue,
+      Spliterator.ORDERED | Spliterator.NONNULL
+    ) {
+      private var started = false
+      private var exhausted = false
+      private var expectedModCount = 0
+
+      def tryAdvance(action: Consumer[_ >: MatchResult]): Boolean = {
+        Objects.requireNonNull(action)
+        if (exhausted) false
+        else {
+          if (started && modCount != expectedModCount)
+            throw new ConcurrentModificationException()
+          val found = find()
+          started = true
+          expectedModCount = modCount
+          if (found) action.accept(toMatchResult())
+          else exhausted = true
+          found
+        }
+      }
+    }
+
+    StreamSupport.stream(matches, false)
   }
 
   def start(): Int = underlying.start()
 
   def start(group: Int): Int = underlying.start(group)
 
-  def start(name: String): Int = underlying.start(name)
+  override def start(name: String): Int = underlying.start(name)
 
-  def toMatchResult(): MatchResult = this.clone.asInstanceOf[MatchResult]
+  // A copy of the current match, unchanged by later operations on the matcher.
+  def toMatchResult(): MatchResult = {
+    val n = groupCount()
+    val starts = new Array[Int](n + 1)
+    val ends = new Array[Int](n + 1)
+    val groups = new Array[String](n + 1)
+    // start() and end() differ from start(0) and end(0) after usePattern().
+    var matchStart = -1
+    var matchEnd = -1
+    if (hasMatch()) {
+      matchStart = start()
+      matchEnd = end()
+      var g = 0
+      while (g <= n) {
+        val s = start(g)
+        val e = end(g)
+        starts(g) = s
+        ends(g) = e
+        if (s >= 0) groups(g) = underlying.substring(s, e)
+        g += 1
+      }
+    }
+    new Matcher.MatchResultCopy(
+      matchStart,
+      matchEnd,
+      starts,
+      ends,
+      groups,
+      namedGroups()
+    )
+  }
 
   override def toString = {
 
@@ -151,7 +290,7 @@ final class Matcher private[regex] (
       throw new IllegalArgumentException(s"Pattern cannot be null")
     }
 
-    underlying.usePattern(newPattern.compiled)
+    mutating().usePattern(newPattern.compiled)
     _pattern = newPattern
 
     this

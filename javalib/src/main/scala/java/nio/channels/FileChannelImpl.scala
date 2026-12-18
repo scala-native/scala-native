@@ -8,9 +8,11 @@ import java.nio.file.{
 }
 import java.nio.{ByteBuffer, MappedByteBuffer, MappedByteBufferImpl}
 import java.util.Objects
+import java.util.WindowsHelperMethods.toWindowsPath
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
+import scala.scalanative.javalib.io.Terminal
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.libc.{LibcExt, stdio}
 import scala.scalanative.meta.LinktimeInfo.isWindows
@@ -54,6 +56,7 @@ private[java] final class FileChannelImpl(
   private val shared = fd.shared
   // Idempotent caches: a race only repeats the work.
   private var kindCache = initialKind
+  private var fileTypeCache = FILE_TYPE_UNKNOWN
   private var pipeBufCache = 0
   private var nonBlocking = false
 
@@ -668,7 +671,7 @@ private[java] final class FileChannelImpl(
 
       // readAll blocks until everything is read
       // but we are OK with less so we need to see what's available
-      val avail = if (file.isEmpty) availableNow() else count
+      val avail = if (fileType == FILE_TYPE_PIPE) pipeAvailable() else count
       if (avail > 0) {
         val readCount = readAll(offset, avail.min(count))
         if (readCount == 0) -1 else readCount
@@ -781,10 +784,17 @@ private[java] final class FileChannelImpl(
 
   private def computeKind(): Int =
     if (isWindows) {
-      if (GetFileType(fd.handle) == FILE_TYPE_DISK) KindRegular
+      if (fileType == FILE_TYPE_DISK) KindRegular
       else KindCancellable
     } else if (isRegularFd(fd.fd)) KindRegular
     else KindPollFirst
+
+  // Call with a lease held.
+  private def fileType: DWord = {
+    if (fileTypeCache == FILE_TYPE_UNKNOWN)
+      fileTypeCache = GetFileType(fd.handle)
+    fileTypeCache
+  }
 
   // Unix: PIPE_BUF for this fd. Call with a lease held.
   private def pipeBuf: Int = {
@@ -1259,7 +1269,7 @@ private[java] final class FileChannelImpl(
   private[java] def available(): Int = {
     ensureOpen()
     // Windows files compute it from the position, which needs the lock.
-    val usesPosition = if (isWindows) file.isDefined else false
+    val usesPosition = if (isWindows) isRegularFile else false
     if (usesPosition) locked(intr = false)(availableNow())
     else leased(intr = false)(availableNow())
   }
@@ -1271,21 +1281,30 @@ private[java] final class FileChannelImpl(
       val resByte = res.asInstanceOf[Ptr[scala.Byte]]
       val failed = ioctl.ioctl(fd.fd, ioctl.FIONREAD, resByte) == -1
       if (failed) 0 else Math.max(!res, 0)
-    } else if (file.isEmpty) { // pipe
-      val availableTotal = stackalloc[DWord]()
-      val failed = !NamedPipeApi.PeekNamedPipe(
-        pipe = fd.handle,
-        buffer = null,
-        bufferSize = 0.toUInt,
-        bytesRead = null,
-        totalBytesAvailable = availableTotal,
-        bytesLeftThisMessage = null
-      )
-      if (failed) 0
-      else Math.min((!availableTotal).toLong, Int.MaxValue).toInt
-    } else {
-      Math.clamp((sizeNow() - currentPosition()), 0, Int.MaxValue)
-    }
+    } else
+      fileType match {
+        case FILE_TYPE_PIPE => pipeAvailable()
+        case FILE_TYPE_CHAR => Terminal.windowsConsoleAvailable(fd.handle)
+        case FILE_TYPE_DISK =>
+          // An inherited handle may lack the access to query its size
+          try Math.clamp((sizeNow() - currentPosition()), 0, Int.MaxValue)
+          catch { case _: IOException if file.isEmpty => 0 }
+        case _ => 0
+      }
+
+  private def pipeAvailable(): Int = {
+    val availableTotal = stackalloc[DWord]()
+    val failed = !NamedPipeApi.PeekNamedPipe(
+      pipe = fd.handle,
+      buffer = null,
+      bufferSize = 0.toUInt,
+      bytesRead = null,
+      totalBytesAvailable = availableTotal,
+      bytesLeftThisMessage = null
+    )
+    if (failed) 0
+    else Math.min((!availableTotal).toLong, Int.MaxValue).toInt
+  }
 
   // FileInputStream.skip seeks only regular files, like JDK 25.
   private[java] def isRegularFile: Boolean =
@@ -1372,7 +1391,7 @@ private[java] object FileChannelImpl {
     val mode = if (creating) Files.creationMode(attrs, default = 0x1b6) else 0
     val pathString = path.toString()
     val fd =
-      if (isWindows) openWindows(pathString, options)
+      if (isWindows) openWindows(pathString, options, deleteFileOnClose)
       else openUnix(pathString, options, mode)
     // Opened here with O_CLOEXEC, so O_NONBLOCK is safe unless shared.
     val kind =
@@ -1384,7 +1403,8 @@ private[java] object FileChannelImpl {
     new FileChannelImpl(
       fd,
       Some(path.toFile()),
-      deleteFileOnClose = deleteFileOnClose,
+      // Windows deletes through the handle, so a moved file is still found.
+      deleteFileOnClose = deleteFileOnClose && !isWindows,
       openForReading = options.read,
       openForWriting = options.write,
       openForAppending = options.append,
@@ -1447,7 +1467,8 @@ private[java] object FileChannelImpl {
 
   private def openWindows(
       path: String,
-      options: OpenOptions
+      options: OpenOptions,
+      deleteOnClose: Boolean
   ): FileDescriptor = Zone.acquire { implicit z =>
     import scala.scalanative.windows.winnt.AccessRights._
 
@@ -1457,6 +1478,7 @@ private[java] object FileChannelImpl {
     if (options.write) access |= FILE_GENERIC_WRITE
     // The symbolic link check reads file attributes.
     if (options.noFollowLinks) access |= FILE_READ_ATTRIBUTES
+    if (deleteOnClose) access |= 0x00010000.toUInt // DELETE
 
     /* Truncation happens after opening: CREATE_ALWAYS fails on hidden and
      * system files, and a NOFOLLOW_LINKS check must come first.
@@ -1471,11 +1493,12 @@ private[java] object FileChannelImpl {
       flagsAndAttributes |= FILE_FLAG_WRITE_THROUGH
     if (options.noFollowLinks)
       flagsAndAttributes |= FILE_FLAG_OPEN_REPARSE_POINT
+    if (deleteOnClose) flagsAndAttributes |= FILE_FLAG_DELETE_ON_CLOSE
 
     val handle = CreateFileW(
-      toCWideStringUTF16LE(path),
+      toWindowsPath(path),
       desiredAccess = access,
-      shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
+      shareMode = FILE_SHARE_ALL,
       securityAttributes = null,
       creationDisposition = disposition,
       flagsAndAttributes = flagsAndAttributes,

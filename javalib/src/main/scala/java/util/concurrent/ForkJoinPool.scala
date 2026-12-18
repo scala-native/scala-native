@@ -35,13 +35,15 @@ import ForkJoinPool._
 class ForkJoinPool private (
     factory: ForkJoinPool.ForkJoinWorkerThreadFactory,
     val ueh: UncaughtExceptionHandler,
-    saturate: Predicate[ForkJoinPool],
+    saturate: Predicate[_ >: ForkJoinPool],
     keepAlive: Long,
     workerNamePrefix: String,
     bounds: Long,
     config: Int
-) extends AbstractExecutorService {
+) extends AbstractExecutorService
+    with ScheduledExecutorService {
   import WorkQueue._
+  import ForkJoinDelayScheduler.{DelayedTask, TimedTask, TimeoutTimer}
 
   @volatile var runState: Int = 0 // SHUTDOWN, STOP, TERMINATED bits
   @volatile var stealCount: Long = 0
@@ -56,6 +58,9 @@ class ForkJoinPool private (
 
   private[concurrent] var queues: Array[WorkQueue] = _ // main registry
   private[concurrent] var termination: Condition = _
+
+  @volatile private[concurrent] var delayScheduler: ForkJoinDelayScheduler = _
+  @volatile private var cancelDelayedOnShutdown: Boolean = false
 
   // Support for atomic operations
 
@@ -153,12 +158,18 @@ class ForkJoinPool private (
             val am: Int = an - 1
             val as: Array[WorkQueue] = new Array[WorkQueue](an)
             as(id & am) = w
-            for (j <- 1 until n by 2) as(j) = qs(j)
-            for (j <- 0 until n by 2) {
+            var j = 1
+            while (j < n) {
+              as(j) = qs(j)
+              j += 2
+            }
+            j = 0
+            while (j < n) {
               val q: WorkQueue = qs(j)
               if (q != null) { // shared queues may move
                 as(q.config & am) = q
               }
+              j += 2
             }
             VarHandle.releaseFence() // fill before publish
             queues = as
@@ -217,7 +228,7 @@ class ForkJoinPool private (
   /*
    * Tries to create or release a worker if too few are running.
    */
-  private[concurrent] final def signalWork(): Unit = {
+  private[java] final def signalWork(): Unit = {
     var c: Long = ctl
     val pc = parallelism
     val qs = queues
@@ -488,7 +499,10 @@ class ForkJoinPool private (
       qs(i) match {
         case null => ()
         case q    =>
-          if (q.owner != null && (q.phase & INACTIVE) == 0)
+          // Idle trim sets TRIMMED before the run loop publishes STOP.
+          // STOP alone can also be written by worker creation failure cleanup.
+          if (q.owner != null && (q.phase & INACTIVE) == 0 &&
+              (q.access != STOP || (q.config & TRIMMED) == 0))
             return true
       }
       i += 2
@@ -966,13 +980,14 @@ class ForkJoinPool private (
 
   private def poolSubmit[T](
       signalIfEmpty: Boolean,
-      task: ForkJoinTask[T]
+      task: ForkJoinTask[T],
+      external: Boolean = false
   ): ForkJoinTask[T] = {
     VarHandle.storeStoreFence()
     if (task == null) throw new NullPointerException()
 
     val q = Thread.currentThread() match {
-      case wt: ForkJoinWorkerThread if wt.pool eq this =>
+      case wt: ForkJoinWorkerThread if !external && (wt.pool eq this) =>
         wt.workQueue
       case _ =>
         task.markPoolSubmission()
@@ -984,9 +999,73 @@ class ForkJoinPool private (
 
   final def externalQueue(): WorkQueue = ForkJoinPool.externalQueue(this)
 
+  // Delayed tasks
+
+  private def getDelayScheduler(): ForkJoinDelayScheduler = {
+    var ds = delayScheduler
+    if (ds == null) {
+      val lock = registrationLock
+      lock.lock()
+      try {
+        ds = delayScheduler
+        if (ds == null) {
+          ds = new ForkJoinDelayScheduler(
+            this,
+            TimeUnit.MILLISECONDS.toNanos(keepAlive)
+          )
+          delayScheduler = ds
+        }
+      } finally lock.unlock()
+    }
+    ds
+  }
+
+  private def scheduleDelayed[T](
+      command: Runnable,
+      callable: Callable[_ <: T],
+      delay: Long,
+      unit: TimeUnit,
+      period: Long
+  ): ScheduledFuture[T] = {
+    if (unit == null) throw new NullPointerException()
+    scheduleDelayed(
+      new DelayedTask[T](
+        this,
+        command,
+        callable,
+        ForkJoinDelayScheduler.triggerTime(delay, unit),
+        period
+      )
+    )
+  }
+
+  private def scheduleDelayed[T](task: DelayedTask[T]): DelayedTask[T] = {
+    if (!getDelayScheduler().insert(task)) {
+      task.trySetCancelled()
+      throw new RejectedExecutionException()
+    }
+    task
+  }
+
+  /** Pushes a delayed task whose delay elapsed; cancels it if the pool cannot
+   *  run it.
+   */
+  private[concurrent] final def enableDelayed(task: ForkJoinTask[_]): Unit = {
+    try {
+      task.markPoolSubmission()
+      submissionQueue(false).push(task, this, true)
+      if (runState < 0) task.trySetCancelled()
+    } catch {
+      case _: Throwable => task.trySetCancelled()
+    }
+  }
+
   // Termination
 
-  private def tryTerminate(now: Boolean, enable: Boolean): Boolean = {
+  private[concurrent] def tryTerminate(
+      now: Boolean,
+      enable: Boolean
+  ): Boolean = {
     val rs = runState
     if (rs >= 0) { // set SHUTDOWN and/or STOP
       if ((config & ISCOMMON) != 0)
@@ -997,11 +1076,16 @@ class ForkJoinPool private (
             return false
           getAndBitwiseOrRunState(SHUTDOWN)
         }
+        val ds = delayScheduler
+        if (ds != null && ds.onShutdown(cancelDelayedOnShutdown))
+          return false // pending delayed tasks; read before canStop
         if (!canStop())
           return false
       }
       getAndBitwiseOrRunState(SHUTDOWN | STOP)
     }
+    val ds = delayScheduler
+    if (ds != null) ds.onShutdown(true)
     val released = reactivate() // try signalling waiter
     val tc: Int = (ctl >>> TC_SHIFT).toShort
     if (released == null && tc > 0) {
@@ -1013,7 +1097,8 @@ class ForkJoinPool private (
       val r = if (w == null) 0 else w.config + 1 // stagger traversals
       val qs = queues
       val n = if (qs != null) qs.length else 0
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         qs((r + i) & (n - 1)) match {
           case null => ()
           case q    =>
@@ -1032,6 +1117,7 @@ class ForkJoinPool private (
               }
             }
         }
+        i += 1
       }
     }
     val lock = registrationLock
@@ -1059,7 +1145,7 @@ class ForkJoinPool private (
       corePoolSize: Int,
       maximumPoolSize: Int,
       minimumRunnable: Int,
-      saturate: Predicate[ForkJoinPool],
+      saturate: Predicate[_ >: ForkJoinPool],
       keepAliveTime: Long,
       unit: TimeUnit
   ) = {
@@ -1067,16 +1153,20 @@ class ForkJoinPool private (
       factory = factory,
       ueh = handler,
       saturate = saturate,
-      keepAlive = unit.toMillis(keepAliveTime).max(TIMEOUT_SLOP),
+      keepAlive = {
+        val p = parallelism
+        if (p <= 0 || p > MAX_CAP || p > maximumPoolSize || keepAliveTime <= 0L)
+          throw new IllegalArgumentException
+        if (factory == null || unit == null) throw new NullPointerException
+        unit.toMillis(keepAliveTime).max(TIMEOUT_SLOP)
+      },
       workerNamePrefix = {
         val pid: String = Integer.toString(getAndAddPoolIds(1) + 1)
         s"ForkJoinPool-$pid-worker-"
       },
       bounds = {
         val p = parallelism
-        if (p <= 0 || p > MAX_CAP || p > maximumPoolSize || keepAliveTime <= 0L)
-          throw new IllegalArgumentException
-        val maxSpares = maximumPoolSize.min(MAX_CAP) - p
+        val maxSpares = (maximumPoolSize - p).min(MAX_CAP)
         val minAvail = minimumRunnable.max(0).min(MAX_CAP)
         val corep = corePoolSize.max(p).min(MAX_CAP)
         (minAvail & SMASK).toLong |
@@ -1085,7 +1175,6 @@ class ForkJoinPool private (
       },
       config = if (asyncMode) FIFO else 0
     )
-    if (factory == null || unit == null) throw new NullPointerException
     val p = parallelism
     val size: Int = 1 << (33 - Integer.numberOfLeadingZeros(p - 1))
     this.parallelism = p
@@ -1172,6 +1261,10 @@ class ForkJoinPool private (
     poolSubmit(true, taskToUse)
   }
 
+  // Since JDK 20
+  def externalSubmit[T](task: ForkJoinTask[T]): ForkJoinTask[T] =
+    poolSubmit(true, task, external = true)
+
   // Since JDK 19
   def lazySubmit[T](task: ForkJoinTask[T]): ForkJoinTask[T] =
     poolSubmit(false, task)
@@ -1184,9 +1277,9 @@ class ForkJoinPool private (
     getAndSetParallelism(size)
   }
 
-  override def invokeAll[T](
+  private def submitAll[T](
       tasks: Collection[_ <: Callable[T]]
-  ): List[Future[T]] = {
+  ): ArrayList[Future[T]] = {
     val futures = new ArrayList[Future[T]](tasks.size())
     try {
       val it = tasks.iterator()
@@ -1195,17 +1288,44 @@ class ForkJoinPool private (
         futures.add(f)
         poolSubmit(true, f)
       }
-      for (i <- futures.size() - 1 to 0 by -1) {
-        futures.get(i).asInstanceOf[ForkJoinTask[_]].quietlyJoin()
+      futures
+    } catch {
+      case t: Throwable =>
+        futures.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
+        throw t
+    }
+  }
+
+  private def joinAll[T](
+      tasks: Collection[_ <: Callable[T]],
+      interruptible: Boolean
+  ): List[Future[T]] = {
+    val futures = submitAll(tasks)
+    try {
+      var i = futures.size() - 1
+      while (i >= 0) {
+        val f = futures.get(i).asInstanceOf[ForkJoinTask[_]]
+        if (interruptible) f.quietlyJoinInterruptibly()
+        else f.quietlyJoin()
+        i -= 1
       }
       futures
     } catch {
       case t: Throwable =>
-        val it = futures.iterator()
-        while (it.hasNext()) ForkJoinTask.cancelIgnoringExceptions(it.next())
+        futures.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
         throw t
     }
   }
+
+  @throws[InterruptedException]
+  override def invokeAll[T](
+      tasks: Collection[_ <: Callable[T]]
+  ): List[Future[T]] = joinAll(tasks, interruptible = true)
+
+  // Since JDK 22
+  def invokeAllUninterruptibly[T](
+      tasks: Collection[_ <: Callable[T]]
+  ): List[Future[T]] = joinAll(tasks, interruptible = false)
 
   @throws[InterruptedException]
   override def invokeAll[T](
@@ -1214,14 +1334,8 @@ class ForkJoinPool private (
       unit: TimeUnit
   ): List[Future[T]] = {
     val nanos = unit.toNanos(timeout)
-    val futures = new ArrayList[Future[T]](tasks.size())
+    val futures = submitAll(tasks)
     try {
-      val it = tasks.iterator()
-      while (it.hasNext()) {
-        val f = new ForkJoinTask.AdaptedInterruptibleCallable[T](it.next())
-        futures.add(f)
-        poolSubmit(true, f)
-      }
       val startTime = System.nanoTime()
       var ns = nanos
       var timedOut = ns < 0L
@@ -1247,24 +1361,23 @@ class ForkJoinPool private (
   @throws[InterruptedException]
   @throws[ExecutionException]
   override def invokeAny[T](tasks: Collection[_ <: Callable[T]]): T = {
-    if (tasks.isEmpty()) throw new IllegalArgumentException()
     val n = tasks.size()
+    if (n <= 0) throw new IllegalArgumentException()
     val root = new InvokeAnyRoot[T](n, this)
     val fs = new ArrayList[InvokeAnyTask[T]](n)
-    var break = false
-    val it = tasks.iterator()
-    while (!break && it.hasNext()) {
-      it.next() match {
-        case null => throw new NullPointerException()
-        case c    =>
-          val f = new InvokeAnyTask[T](root, c)
-          fs.add(f)
-          poolSubmit(true, f)
-          if (root.isDone()) break = true
+    try {
+      var done = false
+      val it = tasks.iterator()
+      while (!done && it.hasNext()) {
+        val c = it.next()
+        if (c == null) throw new NullPointerException()
+        val f = new InvokeAnyTask[T](root, c)
+        fs.add(f)
+        poolSubmit(true, f)
+        done = root.isDone()
       }
-    }
-    try root.get()
-    finally {
+      root.get()
+    } finally {
       fs.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
     }
   }
@@ -1282,20 +1395,19 @@ class ForkJoinPool private (
     if (n <= 0) throw new IllegalArgumentException()
     val root = new InvokeAnyRoot[T](n, this)
     val fs = new ArrayList[InvokeAnyTask[T]](n)
-    var break = false
-    val it = tasks.iterator()
-    while (it.hasNext()) {
-      it.next() match {
-        case null => throw new NullPointerException()
-        case c    =>
-          val f = new InvokeAnyTask(root, c)
-          fs.add(f)
-          poolSubmit(true, f)
-          if (root.isDone()) break = true
+    try {
+      var done = false
+      val it = tasks.iterator()
+      while (!done && it.hasNext()) {
+        val c = it.next()
+        if (c == null) throw new NullPointerException()
+        val f = new InvokeAnyTask[T](root, c)
+        fs.add(f)
+        poolSubmit(true, f)
+        done = root.isDone()
       }
-    }
-    try root.get(nanos, TimeUnit.NANOSECONDS)
-    finally {
+      root.get(nanos, TimeUnit.NANOSECONDS)
+    } finally {
       fs.forEach(ForkJoinTask.cancelIgnoringExceptions(_))
     }
   }
@@ -1314,9 +1426,11 @@ class ForkJoinPool private (
     val qs = queues
     var rc = 0
     if ((runState & TERMINATED) == 0 && qs != null) {
-      for (i <- 1 until qs.length by 2) {
+      var i = 1
+      while (i < qs.length) {
         val q = qs(i)
         if (q != null && q.isApparentlyUnblocked()) rc += 1
+        i += 2
       }
     }
     rc
@@ -1329,11 +1443,13 @@ class ForkJoinPool private (
   def getStealCount(): Long = {
     var count = stealCount
     val qs = queues
-    if (queues != null) {
-      for {
-        i <- 1 until qs.length by 2
-        q = qs(i) if q != null
-      } count += q.nsteals.toLong & 0xffffffffL
+    if (qs != null) {
+      var i = 1
+      while (i < qs.length) {
+        val q = qs(i)
+        if (q != null) count += q.nsteals.toLong & 0xffffffffL
+        i += 2
+      }
     }
     count
   }
@@ -1387,9 +1503,11 @@ class ForkJoinPool private (
     var st: Long = stealCount
     var ss, qt: Long = 0L
     var rc = 0
-    if (queues != null) {
-      queues.indices.foreach { i =>
-        val q = queues(i)
+    val qs = queues
+    if (qs != null) {
+      var i = 0
+      while (i < qs.length) {
+        val q = qs(i)
         if (q != null) {
           val size = q.queueSize()
           if ((i & 1) == 0)
@@ -1397,9 +1515,10 @@ class ForkJoinPool private (
           else {
             qt += size
             st += q.nsteals.toLong & 0xffffffffL
-            if (q.isApparentlyUnblocked()) { rc += 1 }
+            if (q.isApparentlyUnblocked()) rc += 1
           }
         }
+        i += 1
       }
     }
 
@@ -1429,6 +1548,7 @@ class ForkJoinPool private (
       ", steals = " + st +
       ", tasks = " + qt +
       ", submissions = " + ss +
+      ", delayed = " + getDelayedTaskCount() +
       "]"
   }
 
@@ -1472,6 +1592,99 @@ class ForkJoinPool private (
       }
     }
     terminated
+  }
+
+  // Since JDK 25
+  override def schedule(
+      command: Runnable,
+      delay: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[AnyRef] = {
+    if (command == null) throw new NullPointerException()
+    scheduleDelayed[AnyRef](command, null, delay, unit, 0L)
+  }
+
+  // Since JDK 25
+  override def schedule[V <: AnyRef](
+      callable: Callable[V],
+      delay: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[V] = {
+    if (callable == null) throw new NullPointerException()
+    scheduleDelayed[V](null, callable, delay, unit, 0L)
+  }
+
+  // Since JDK 25
+  override def scheduleAtFixedRate(
+      command: Runnable,
+      initialDelay: Long,
+      period: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[AnyRef] = {
+    if (command == null || unit == null) throw new NullPointerException()
+    if (period <= 0L) throw new IllegalArgumentException()
+    scheduleDelayed[AnyRef](
+      command,
+      null,
+      initialDelay,
+      unit,
+      unit.toNanos(period).max(1L)
+    )
+  }
+
+  // Since JDK 25
+  override def scheduleWithFixedDelay(
+      command: Runnable,
+      initialDelay: Long,
+      delay: Long,
+      unit: TimeUnit
+  ): ScheduledFuture[AnyRef] = {
+    if (command == null || unit == null) throw new NullPointerException()
+    if (delay <= 0L) throw new IllegalArgumentException()
+    scheduleDelayed[AnyRef](
+      command,
+      null,
+      initialDelay,
+      unit,
+      -unit.toNanos(delay).max(1L)
+    )
+  }
+
+  // Since JDK 25
+  def submitWithTimeout[V](
+      callable: Callable[V],
+      timeout: Long,
+      unit: TimeUnit,
+      timeoutAction: java.util.function.Consumer[_ >: ForkJoinTask[V]]
+  ): ForkJoinTask[V] = {
+    if (callable == null || unit == null) throw new NullPointerException()
+    val task = new TimedTask[V](callable)
+    val timer = new TimeoutTimer[V](
+      this,
+      task,
+      timeoutAction,
+      ForkJoinDelayScheduler.triggerTime(timeout, unit)
+    )
+    task.timer = timer
+    scheduleDelayed(timer)
+    try poolSubmit(true, task)
+    catch {
+      case ex: RejectedExecutionException =>
+        timer.cancel(false)
+        throw ex
+    }
+  }
+
+  // Since JDK 25
+  def cancelDelayedTasksOnShutdown(): Unit = {
+    cancelDelayedOnShutdown = true
+    if (runState != 0) tryTerminate(false, false)
+  }
+
+  // Since JDK 25
+  def getDelayedTaskCount(): Long = delayScheduler match {
+    case null => 0L
+    case ds   => ds.pending.get().max(0).toLong
   }
 
   def awaitQuiescence(timeout: Long, unit: TimeUnit): Boolean =
@@ -1632,7 +1845,7 @@ object ForkJoinPool {
         c: ForkJoinTask[_]
     ): Boolean =
       arraySlotAtomicAccess(a, i)
-        .compareExchangeWeak(c, null: ForkJoinTask[_])
+        .compareExchangeStrong(c, null: ForkJoinTask[_])
   }
 
   final class WorkQueue private (
@@ -1773,7 +1986,7 @@ object ForkJoinPool {
       val k = (cap - 1) & s
       if (task != null && base != p && cap > 0 && (a(k) eq task)) {
         if (owned || getAndSetAccess(1) == 0) {
-          if (top != p || a(k) != task || getAndClearSlot(a, k) == null)
+          if (top != p || (a(k) ne task) || getAndClearSlot(a, k) == null)
             access = 0
           else {
             top = s
@@ -2033,20 +2246,20 @@ object ForkJoinPool {
     new DefaultForkJoinWorkerThreadFactory()
 
   private object commonPoolConfig {
-    def prop(sysProp: String) = scala.sys.Prop.IntProp(sysProp)
+    // Malformed values are ignored, so the defaults are used.
+    private def prop(sysProp: String): Option[Int] =
+      try scala.sys.Prop.IntProp(sysProp).option
+      catch { case _: NumberFormatException => None }
 
-    private val parallelismOpt = prop(
-      "java.util.concurrent.ForkJoinPool.common.parallelism"
-    )
-    val parallelism = parallelismOpt.option
-      .getOrElse(
-        1.max(Runtime.getRuntime().availableProcessors() - 1)
-      )
+    private val parallelismOpt =
+      prop("java.util.concurrent.ForkJoinPool.common.parallelism").map(_.max(0))
+    val parallelism = parallelismOpt
+      .getOrElse(1.max(Runtime.getRuntime().availableProcessors() - 1))
       .min(MAX_CAP)
-    val presetParallelism = if (parallelismOpt.isSet) PRESET_SIZE else 0
+    val presetParallelism = if (parallelismOpt.isDefined) PRESET_SIZE else 0
 
     val maximumSpares =
-      prop("java.util.concurrent.ForkJoinPool.common.maximumSpares").option
+      prop("java.util.concurrent.ForkJoinPool.common.maximumSpares")
         .map(_.min(MAX_CAP).max(0))
         .getOrElse(DEFAULT_COMMON_MAX_SPARES)
   }

@@ -118,10 +118,15 @@ object Collections {
       case _ =>
         def getFrom(iter: ListIterator[E])(index: Int): E = {
           val shift = index - iter.nextIndex()
-          if (shift > 0)
-            (0 until shift).foreach(_ => iter.next())
-          else
-            (0 until -shift).foreach(_ => iter.previous())
+          var k = 0
+          while (k < shift) {
+            iter.next()
+            k += 1
+          }
+          while (k > shift) {
+            iter.previous()
+            k -= 1
+          }
           iter.next()
         }
         binarySearch(0, list.size(), getFrom(list.listIterator()))
@@ -136,19 +141,25 @@ object Collections {
     val size = list.size()
     list match {
       case list: RandomAccess =>
-        for (i <- 0 until size / 2) {
+        val iEnd = size / 2
+        var i = 0
+        while (i < iEnd) {
           val tmp = list.get(i)
           list.set(i, list.get(size - i - 1))
           list.set(size - i - 1, tmp)
+          i += 1
         }
 
       case _ =>
         val it1 = list.listIterator()
         val it2 = list.listIterator(size)
-        for (i <- 0 until size / 2) {
+        val iEnd = size / 2
+        var i = 0
+        while (i < iEnd) {
           val tmp = it1.next()
           it1.set(it2.previous())
           it2.set(tmp)
+          i += 1
         }
     }
   }
@@ -217,7 +228,12 @@ object Collections {
   def fill[T](list: List[_ >: T], obj: T): Unit = {
     list match {
       case list: RandomAccess =>
-        (0 until list.size()).foreach(list.set(_, obj))
+        val size = list.size()
+        var i = 0
+        while (i < size) {
+          list.set(i, obj)
+          i += 1
+        }
 
       case _ =>
         val iter = list.listIterator()
@@ -241,7 +257,12 @@ object Collections {
       source: List[_ <: T] & RandomAccess,
       dest: List[T] & RandomAccess
   ): Unit = {
-    (0 until source.size()).foreach(i => dest.set(i, source.get(i)))
+    val size = source.size()
+    var i = 0
+    while (i < size) {
+      dest.set(i, source.get(i))
+      i += 1
+    }
   }
 
   private def copyImpl[T](
@@ -263,13 +284,16 @@ object Collections {
       source: List[_ <: T] & RandomAccess,
       dest: ListIterator[T]
   ): Unit = {
-    for (i <- 0 until source.size()) {
+    val iEnd = source.size()
+    var i = 0
+    while (i < iEnd) {
       if (dest.hasNext()) {
         dest.next()
         dest.set(source.get(i))
       } else {
         throw new IndexOutOfBoundsException
       }
+      i += 1
     }
   }
 
@@ -364,11 +388,14 @@ object Collections {
     list match {
       case _: RandomAccess =>
         var modified = false
-        for (i <- 0 until list.size()) {
+        val iEnd = list.size()
+        var i = 0
+        while (i < iEnd) {
           if (Objects.equals(list.get(i), oldVal)) {
             list.set(i, newVal)
             modified = true
           }
+          i += 1
         }
         modified
 
@@ -469,6 +496,12 @@ object Collections {
 
   def synchronizedList[T](list: List[T]): List[T] =
     SynchronizedList(list, null)
+
+  private[util] def synchronizedListWithMutex[T](
+      list: List[T],
+      mutex: AnyRef
+  ): List[T] =
+    SynchronizedList(list, mutex)
 
   def synchronizedMap[K, V](m: Map[K, V]): Map[K, V] =
     new SynchronizedMap[K, V, Map[K, V]](m, null)
@@ -1577,7 +1610,53 @@ object Collections {
       unmodifiableCollection(super.values())
 
     override def entrySet(): Set[Map.Entry[K, V]] =
-      unmodifiableSet(super.entrySet())
+      new UnmodifiableEntrySet(super.entrySet())
+  }
+
+  // A view of an entry that cannot be written through. Everything else,
+  // equality included, is the entry's own.
+  private class UnmodifiableEntry[K, V](entry: Map.Entry[K, V])
+      extends Map.Entry[K, V] {
+    def getKey(): K = entry.getKey()
+    def getValue(): V = entry.getValue()
+    def setValue(value: V): V = throw new UnsupportedOperationException()
+    override def equals(o: Any): Boolean = entry.equals(o)
+    override def hashCode(): Int = entry.hashCode()
+    override def toString(): String = entry.toString()
+  }
+
+  // Hands out read-only views of the entries, so that setValue cannot write
+  // through.
+  private class UnmodifiableEntrySet[K, V](entries: Set[Map.Entry[K, V]])
+      extends UnmodifiableSet[Map.Entry[K, V], Set[Map.Entry[K, V]]](entries) {
+
+    override def iterator(): Iterator[Map.Entry[K, V]] = {
+      val it = entries.iterator()
+      new Iterator[Map.Entry[K, V]] {
+        def hasNext(): Boolean = it.hasNext()
+        def next(): Map.Entry[K, V] =
+          new UnmodifiableEntry[K, V](it.next())
+      }
+    }
+
+    // Arrays are built from a private snapshot that the wrapped set takes
+    // itself, under its lock if it is a synchronized view. The live entries
+    // are replaced there, so only views reach storage the caller can see.
+    override def toArray(): Array[AnyRef] = views()
+
+    override def toArray[T <: AnyRef](a: Array[T]): Array[T] =
+      Arrays.asList[AnyRef](views()).toArray[T](a)
+
+    private def views(): Array[AnyRef] = {
+      val snapshot = entries.toArray()
+      var i = 0
+      while (i < snapshot.length) {
+        val entry = snapshot(i).asInstanceOf[Map.Entry[K, V]]
+        snapshot(i) = new UnmodifiableEntry[K, V](entry)
+        i += 1
+      }
+      snapshot
+    }
   }
 
   private class ImmutableMap[K, V](inner: Map[K, V])

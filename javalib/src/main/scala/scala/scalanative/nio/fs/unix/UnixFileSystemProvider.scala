@@ -1,7 +1,7 @@
 package scala.scalanative.nio.fs.unix
 
-import java.nio.file.FileSystem
 import java.nio.file.attribute._
+import java.nio.file.{FileStore, FileSystem, Path}
 
 import scala.collection.immutable.{Map => SMap}
 
@@ -16,7 +16,7 @@ class UnixFileSystemProvider extends GenericFileSystemProvider {
   protected lazy val fs: FileSystem =
     new UnixFileSystem(this, "/", getUserDir())
 
-  protected val knownFileAttributeViews: AttributeViewMapping = {
+  protected lazy val knownFileAttributeViews: AttributeViewMapping = {
     def PosixFileAttrView = (p, l) => new PosixFileAttributeViewImpl(p, l)
     SMap(
       classOf[BasicFileAttributeView] -> PosixFileAttrView,
@@ -24,6 +24,9 @@ class UnixFileSystemProvider extends GenericFileSystemProvider {
       classOf[FileOwnerAttributeView] -> PosixFileAttrView
     )
   }
+
+  override def getFileStore(path: Path): FileStore =
+    UnixFileStore.ofPath(path, this)
 
   private def getUserDir(): String = {
     val buff: Ptr[CChar] = stackalloc[CChar](4096)

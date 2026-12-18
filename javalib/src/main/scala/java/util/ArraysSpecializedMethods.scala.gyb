@@ -1,0 +1,870 @@
+%{
+## ArraysSpecializedMethods.scala.gyb
+##
+## To generate this file's output, run `scripts/gyb_all.sh` from the project
+## root, or for this file alone:
+##
+##   scripts/gyb.py \
+##     javalib/src/main/scala/java/util/ArraysSpecializedMethods.scala.gyb \
+##     --line-directive '' \
+##     -o javalib/src/main/scala/java/util/ArraysSpecializedMethods.scala
+}%
+%{
+   variants = [
+     # scala.T,  javaType,       kind
+     ('Boolean', 'jl.Boolean',   'boolean'),
+     ('Byte',    'jl.Byte',      'integral'),
+     ('Char',    'jl.Character', 'integral'),
+     ('Double',  'jl.Double',    'floating'),
+     ('Float',   'jl.Float',     'floating'),
+     ('Int',     'jl.Integer',   'integral'),
+     ('Long',    'jl.Long',      'integral'),
+     ('Short',   'jl.Short',     'integral'),
+     ('AnyRef',  None,           'reference')
+   ]
+
+   # `x op y` in the ordering used by `sort` and `binarySearch`.
+   def cmp(javaType, kind, op, x, y):
+     if kind == 'floating':
+       return '%s.compare(%s, %s) %s 0' % (javaType, x, y, op)
+     if kind == 'reference':
+       return 'cmp.compare(%s, %s) %s 0' % (x, y, op)
+     return '%s %s %s' % (x, op, y)
+}%
+package java.util
+
+/* This code is generated from ArraysSpecializedMethods.scala.gyb.
+ * Any edits here and not in the .gyb will be lost when this file is next
+ * generated.
+ */
+
+// format: off
+
+import scala.annotation.tailrec
+
+import java.{lang => jl}
+
+import scala.scalanative.unsafe.{Ptr, stackalloc}
+
+/* Per element type copies of the helpers behind the public `Arrays`
+ * overloads. This simply replaces specialization: a generic helper would go
+ * through generic array access and box every primitive element it touches,
+ * and `@specialized` is ignored by Scala 3.
+ *
+ * Ordering used by `sort` and `binarySearch`: floating point elements follow
+ * `jl.Double.compare` / `jl.Float.compare` (`-0.0` is below `0.0` and `NaN`
+ * equals itself, above everything else), references follow the given
+ * `Comparator`. Primitives are sorted with pdqsort (not stable, in place),
+ * references with a stable merge sort.
+ */
+private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
+
+  /** Below this length the stable merge sort of references uses insertion
+   *  sort.
+   */
+  private[util] final val inPlaceSortThreshold = 16
+
+  // pdqsort parameters for primitive sorts, as in the original.
+  private[util] final val PdqInsertionSortThreshold = 24
+  private[util] final val PdqNintherThreshold = 128
+  private[util] final val PdqPartialInsertionSortLimit = 8
+  private[util] final val PdqBlockSize = 64
+
+  /** Orders references by their `Comparable` implementation. */
+  private[util] final val naturalOrder: Comparator[AnyRef] =
+    new Comparator[AnyRef] {
+      def compare(x: AnyRef, y: AnyRef): Int =
+        x.asInstanceOf[_Comparable[AnyRef]].compareTo(y)
+    }
+
+  @inline
+  private[util] final def toComparator[T <: AnyRef](
+      c: Comparator[_ >: T]
+  ): Comparator[AnyRef] =
+    if (c == null) naturalOrder else c.asInstanceOf[Comparator[AnyRef]]
+
+  @inline
+  private[util] final def checkRangeIndices(
+      length: Int,
+      start: Int,
+      end: Int
+  ): Unit = {
+    if (start > end)
+      throw new IllegalArgumentException(
+        "fromIndex(" + start + ") > toIndex(" + end + ")"
+      )
+    if (start < 0)
+      throw new ArrayIndexOutOfBoundsException(
+        "Index " + start + " out of bounds for length " + length
+      )
+    if (end > length)
+      throw new ArrayIndexOutOfBoundsException(
+        "Index " + (end - 1) + " out of bounds for length " + length
+      )
+  }
+
+  @inline
+  private[util] final def checkArrayLength(len: Int): Unit = {
+    if (len < 0)
+      throw new NegativeArraySizeException
+  }
+% for (T, javaType, kind) in variants:
+%   def lt(x, y): return cmp(javaType, kind, '<', x, y)
+%   def gt(x, y): return cmp(javaType, kind, '>', x, y)
+%   def lteq(x, y): return cmp(javaType, kind, '<=', x, y)
+%   cmpParam = ',\n      cmp: Comparator[AnyRef]' if kind == 'reference' else ''
+%   cmpArg = ', cmp' if kind == 'reference' else ''
+%   A = 'Array[scala.%s]' % T
+
+  // ${T}
+
+  @inline
+  final private[util] def fillImpl(
+      a: ${A},
+      fromIndex: Int,
+      toIndex: Int,
+      value: scala.${T}
+  ): Unit = {
+    var i = fromIndex
+    while (i != toIndex) {
+      a(i) = value
+      i += 1
+    }
+  }
+
+  @inline
+  final private[util] def copyOfImpl(
+      original: ${A},
+      newLength: Int
+  ): ${A} = {
+    checkArrayLength(newLength)
+    val copyLength = Math.min(newLength, original.length)
+    val ret = new ${A}(newLength)
+    System.arraycopy(original, 0, ret, 0, copyLength)
+    ret
+  }
+
+  @inline
+  final private[util] def copyOfRangeImpl(
+      original: ${A},
+      start: Int,
+      end: Int
+  ): ${A} = {
+    if (start > end)
+      throw new IllegalArgumentException("" + start + " > " + end)
+    val retLength = end - start
+    val copyLength = Math.min(retLength, original.length - start)
+    val ret = new ${A}(retLength)
+    System.arraycopy(original, start, ret, 0, copyLength)
+    ret
+  }
+
+  @inline
+  final private[util] def hashCodeImpl(a: ${A}): Int = {
+    if (a == null) {
+      0
+    } else {
+      var acc = 1
+      var i = 0
+      while (i != a.length) {
+%   if kind == 'reference':
+        acc = 31 * acc + Objects.hashCode(a(i))
+%   else:
+        acc = 31 * acc + ${javaType}.hashCode(a(i))
+%   end
+        i += 1
+      }
+      acc
+    }
+  }
+
+  @inline
+  final private[util] def toStringImpl(a: ${A}): String = {
+    if (a == null) {
+      "null"
+    } else {
+      val len = a.length
+      val sb = new jl.StringBuilder(
+        Math.min(len.toLong * 3 + 2, 1L << 16).toInt
+      )
+      sb.append('[')
+      var i = 0
+      while (i != len) {
+        if (i != 0)
+          sb.append(", ")
+%   if T in ('Byte', 'Short'):
+        sb.append(a(i).toInt)
+%   else:
+        sb.append(a(i))
+%   end
+        i += 1
+      }
+      sb.append(']').toString()
+    }
+  }
+%   if kind != 'floating':
+
+%     if kind == 'reference':
+  // Elements are equal as by `Objects.equals`.
+%     else:
+  // Floating point arrays compare elements with `equals` semantics instead.
+%     end
+  @inline
+  final private[util] def equalsImpl(a: ${A}, b: ${A}): Boolean = {
+    // scalastyle:off return
+    if (a eq b)
+      return true
+    if (a == null || b == null)
+      return false
+    val len = a.length
+    if (b.length != len)
+      return false
+    var i = 0
+    while (i != len) {
+%     if kind == 'reference':
+      if (!Objects.equals(a(i), b(i)))
+%     else:
+      if (a(i) != b(i))
+%     end
+        return false
+      i += 1
+    }
+    true
+    // scalastyle:on return
+  }
+%   end
+%   if kind != 'boolean':
+
+  /* `startIndex == endIndex` means not found. Indices are unsigned 31-bit
+   * integers, so the sum used for `mid` does not overflow once shifted.
+   */
+  @inline
+  @tailrec
+  final private[util] def binarySearchImpl(
+      a: ${A},
+      startIndex: Int,
+      endIndex: Int,
+      key: scala.${T}${cmpParam}
+  ): Int = {
+    if (startIndex == endIndex) {
+      -startIndex - 1
+    } else {
+      val mid = (startIndex + endIndex) >>> 1
+      val elem = a(mid)
+%     if kind == 'integral':
+      if (elem > key)
+        binarySearchImpl(a, startIndex, mid, key)
+      else if (elem < key)
+        binarySearchImpl(a, mid + 1, endIndex, key)
+      else
+        mid
+%     else:
+%       compare = 'cmp.compare' if kind == 'reference' else javaType + '.compare'
+      val comparison = ${compare}(elem, key)
+      if (comparison > 0)
+        binarySearchImpl(a, startIndex, mid, key${cmpArg})
+      else if (comparison < 0)
+        binarySearchImpl(a, mid + 1, endIndex, key${cmpArg})
+      else
+        mid
+%     end
+    }
+  }
+
+%     if kind == 'reference':
+  /** Stable sort of `a(start until end)`: merge sort, with insertion sort for
+   *  short runs.
+   */
+  @inline
+  final private[util] def sortImpl(
+      a: ${A},
+      start: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    if (end - start > inPlaceSortThreshold)
+      stableSplitMerge(a, new ${A}(end - start), start, start, end${cmpArg})
+    else
+      insertionSort(a, start, end${cmpArg})
+  }
+
+  /* `temp` holds `a(tempOffset until tempOffset + temp.length)` while it is
+   * merged, so it only needs to be as long as the sorted range.
+   */
+  @noinline
+  final private[util] def stableSplitMerge(
+      a: ${A},
+      temp: ${A},
+      tempOffset: Int,
+      start: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    val length = end - start
+    if (length > inPlaceSortThreshold) {
+      val middle = start + (length / 2)
+      stableSplitMerge(a, temp, tempOffset, start, middle${cmpArg})
+      stableSplitMerge(a, temp, tempOffset, middle, end${cmpArg})
+      stableMerge(a, temp, tempOffset, start, middle, end${cmpArg})
+      System.arraycopy(temp, start - tempOffset, a, start, length)
+    } else {
+      insertionSort(a, start, end${cmpArg})
+    }
+  }
+
+  @inline
+  final private[util] def stableMerge(
+      a: ${A},
+      temp: ${A},
+      tempOffset: Int,
+      start: Int,
+      middle: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    var outIndex = start
+    var leftInIndex = start
+    var rightInIndex = middle
+    while (outIndex < end) {
+      if (leftInIndex < middle &&
+          (rightInIndex >= end ||
+            ${lteq('a(leftInIndex)', 'a(rightInIndex)')})) {
+        temp(outIndex - tempOffset) = a(leftInIndex)
+        leftInIndex += 1
+      } else {
+        temp(outIndex - tempOffset) = a(rightInIndex)
+        rightInIndex += 1
+      }
+      outIndex += 1
+    }
+  }
+
+  // Binary search variant of insertion sort.
+  // Caller must pass end >= start or math will fail. Also, start >= 0.
+  @noinline
+  final private[util] def insertionSort(
+      a: ${A},
+      start: Int,
+      end: Int${cmpParam}
+  ): Unit = {
+    val n = end - start
+    if (n >= 2) {
+      if (${gt('a(start)', 'a(start + 1)')}) {
+        val temp = a(start)
+        a(start) = a(start + 1)
+        a(start + 1) = temp
+      }
+      var m = 2
+      while (m < n) {
+        // Speed up already-sorted case by checking last element first
+        val next = a(start + m)
+        if (${lt('next', 'a(start + m - 1)')}) {
+          var iA = start
+          var iB = start + m - 1
+          while (iB - iA > 1) {
+            val ix = (iA + iB) >>> 1 // Use bit shift to get unsigned div by 2
+            if (${lt('next', 'a(ix)')})
+              iB = ix
+            else
+              iA = ix
+          }
+          val ix = iA + (if (${lt('next', 'a(iA)')}) 0 else 1)
+          var i = start + m
+          while (i > ix) {
+            a(i) = a(i - 1)
+            i -= 1
+          }
+          a(ix) = next
+        }
+        m += 1
+      }
+    }
+  }
+%     else:
+%       if kind == 'floating':
+%         rawBits = 'jl.Double.doubleToRawLongBits' if T == 'Double' else 'jl.Float.floatToRawIntBits'
+%         negZeroBits = 'scala.Long.MinValue' if T == 'Double' else 'scala.Int.MinValue'
+%         zero = '0.0' if T == 'Double' else '0.0f'
+
+  /** Unstable sort of `a(start until end)` in `${javaType}.compare` order.
+   *
+   *  NaNs move to the end and each `-0.0` becomes `0.0`, so the rest can be
+   *  sorted with `<`; the `-0.0`s are then written back before the zeros.
+   */
+  @inline
+  final private[util] def sortImpl(a: ${A}, start: Int, end: Int): Unit = {
+    var nanStart = end
+    var negativeZeros = 0
+    var i = start
+    while (i < nanStart) {
+      val v = a(i)
+      if (v != v) {
+        nanStart -= 1
+        a(i) = a(nanStart)
+        a(nanStart) = v
+      } else {
+        if (${rawBits}(v) == ${negZeroBits}) {
+          a(i) = ${zero}
+          negativeZeros += 1
+        }
+        i += 1
+      }
+    }
+    pdqSort(a, start, nanStart)
+    if (negativeZeros > 0) {
+      var lo = start
+      var hi = nanStart
+      while (lo < hi) {
+        val mid = (lo + hi) >>> 1
+        if (a(mid) < ${zero}) lo = mid + 1
+        else hi = mid
+      }
+      while (negativeZeros > 0) {
+        a(lo) = -${zero}
+        lo += 1
+        negativeZeros -= 1
+      }
+    }
+  }
+%       else:
+
+  /** Unstable sort of `a(start until end)`. */
+  @inline
+  final private[util] def sortImpl(a: ${A}, start: Int, end: Int): Unit =
+    pdqSort(a, start, end)
+%       end
+
+  /* Pattern-defeating quicksort, ported from pdqsort
+   * (https://github.com/orlp/pdqsort). Altered: translated to Scala, one copy
+   * per element type, always the branchless block partition, offset buffers
+   * on the stack. Original licence:
+   *
+   * Copyright (c) 2021 Orson Peters <orsonpeters@gmail.com>
+   *
+   * This software is provided 'as-is', without any express or implied
+   * warranty. In no event will the authors be held liable for any damages
+   * arising from the use of this software.
+   *
+   * Permission is granted to anyone to use this software for any purpose,
+   * including commercial applications, and to alter it and redistribute it
+   * freely, subject to the following restrictions:
+   *
+   * 1. The origin of this software must not be misrepresented; you must not
+   *    claim that you wrote the original software. If you use this software
+   *    in a product, an acknowledgment in the product documentation would be
+   *    appreciated but is not required.
+   *
+   * 2. Altered source versions must be plainly marked as such, and must not
+   *    be misrepresented as being the original software.
+   *
+   * 3. This notice may not be removed or altered from any source
+   *    distribution.
+   */
+  @inline
+  final private[util] def pdqSort(a: ${A}, start: Int, end: Int): Unit =
+    if (end - start < PdqInsertionSortThreshold)
+      pdqInsertionSort(a, start, end)
+    else
+      pdqSortLarge(a, start, end)
+
+  @noinline
+  final private[util] def pdqSortLarge(a: ${A}, start: Int, end: Int): Unit = {
+    // Left and right offset buffers of the block partition.
+    val offsets = stackalloc[Byte](2 * PdqBlockSize)
+    val badAllowed = 31 - jl.Integer.numberOfLeadingZeros(end - start)
+    pdqLoop(a, start, end, badAllowed, true, offsets, offsets + PdqBlockSize)
+  }
+
+  @inline
+  final private[util] def pdqSwap(a: ${A}, i: Int, j: Int): Unit = {
+    val t = a(i)
+    a(i) = a(j)
+    a(j) = t
+  }
+
+  @inline
+  final private[util] def pdqSort2(a: ${A}, i: Int, j: Int): Unit =
+    if (a(j) < a(i)) pdqSwap(a, i, j)
+
+  @inline
+  final private[util] def pdqSort3(a: ${A}, i: Int, j: Int, k: Int): Unit = {
+    pdqSort2(a, i, j)
+    pdqSort2(a, j, k)
+    pdqSort2(a, i, j)
+  }
+
+  final private[util] def pdqInsertionSort(
+      a: ${A},
+      begin: Int,
+      end: Int
+  ): Unit = {
+    if (end - begin < 2) return
+    var cur = begin + 1
+    while (cur < end) {
+      val tmp = a(cur)
+      if (tmp < a(cur - 1)) {
+        var sift = cur
+        while ({
+          a(sift) = a(sift - 1)
+          sift -= 1
+          sift != begin && tmp < a(sift - 1)
+        }) ()
+        a(sift) = tmp
+      }
+      cur += 1
+    }
+  }
+
+  /** Requires `a(begin - 1)` to be no greater than any element of the range. */
+  final private[util] def pdqUnguardedInsertionSort(
+      a: ${A},
+      begin: Int,
+      end: Int
+  ): Unit = {
+    if (end - begin < 2) return
+    var cur = begin + 1
+    while (cur < end) {
+      val tmp = a(cur)
+      if (tmp < a(cur - 1)) {
+        var sift = cur
+        while ({
+          a(sift) = a(sift - 1)
+          sift -= 1
+          tmp < a(sift - 1)
+        }) ()
+        a(sift) = tmp
+      }
+      cur += 1
+    }
+  }
+
+  /** Insertion sort that gives up after `PdqPartialInsertionSortLimit`
+   *  moves; true when the range ended up sorted.
+   */
+  final private[util] def pdqPartialInsertionSort(
+      a: ${A},
+      begin: Int,
+      end: Int
+  ): Boolean = {
+    if (end - begin < 2) return true
+    var limit = 0
+    var cur = begin + 1
+    while (cur < end) {
+      val tmp = a(cur)
+      if (tmp < a(cur - 1)) {
+        var sift = cur
+        while ({
+          a(sift) = a(sift - 1)
+          sift -= 1
+          sift != begin && tmp < a(sift - 1)
+        }) ()
+        a(sift) = tmp
+        limit += cur - sift
+      }
+      if (limit > PdqPartialInsertionSortLimit) return false
+      cur += 1
+    }
+    true
+  }
+
+  final private[util] def pdqHeapSort(a: ${A}, begin: Int, end: Int): Unit = {
+    val n = end - begin
+    var i = n / 2 - 1
+    while (i >= 0) {
+      pdqSiftDown(a, begin, i, n)
+      i -= 1
+    }
+    var len = n - 1
+    while (len > 0) {
+      pdqSwap(a, begin, begin + len)
+      pdqSiftDown(a, begin, 0, len)
+      len -= 1
+    }
+  }
+
+  final private[util] def pdqSiftDown(
+      a: ${A},
+      begin: Int,
+      start: Int,
+      len: Int
+  ): Unit = {
+    val v = a(begin + start)
+    // Only nodes below len / 2 have children, so 2 * root + 1 cannot overflow.
+    val half = len >>> 1
+    var root = start
+    var sifting = true
+    while (sifting && root < half) {
+      var child = 2 * root + 1
+      if (child + 1 < len && a(begin + child) < a(begin + child + 1))
+        child += 1
+      if (v < a(begin + child)) {
+        a(begin + root) = a(begin + child)
+        root = child
+      } else {
+        sifting = false
+      }
+    }
+    a(begin + root) = v
+  }
+
+  /** Puts elements equal to the pivot `a(begin)` on its left; returns the
+   *  pivot's final position.
+   */
+  final private[util] def pdqPartitionLeft(
+      a: ${A},
+      begin: Int,
+      end: Int
+  ): Int = {
+    val pivot = a(begin)
+    var first = begin
+    var last = end - 1
+    while (pivot < a(last)) last -= 1
+    if (last + 1 == end) {
+      while (first < last && {
+        first += 1
+        !(pivot < a(first))
+      }) ()
+    } else {
+      first += 1
+      while (!(pivot < a(first))) first += 1
+    }
+    while (first < last) {
+      pdqSwap(a, first, last)
+      last -= 1
+      while (pivot < a(last)) last -= 1
+      first += 1
+      while (!(pivot < a(first))) first += 1
+    }
+    a(begin) = a(last)
+    a(last) = pivot
+    last
+  }
+
+  @inline
+  final private[util] def pdqSwapOffsets(
+      a: ${A},
+      first: Int,
+      last: Int,
+      offsetsL: Ptr[Byte],
+      offsetsR: Ptr[Byte],
+      num: Int,
+      useSwaps: Boolean
+  ): Unit = {
+    if (useSwaps) {
+      // Keeps the descending distribution linear.
+      var i = 0
+      while (i < num) {
+        pdqSwap(a, first + (offsetsL(i) & 0xff), last - (offsetsR(i) & 0xff))
+        i += 1
+      }
+    } else if (num > 0) {
+      var l = first + (offsetsL(0) & 0xff)
+      var r = last - (offsetsR(0) & 0xff)
+      val tmp = a(l)
+      a(l) = a(r)
+      var i = 1
+      while (i < num) {
+        l = first + (offsetsL(i) & 0xff)
+        a(r) = a(l)
+        r = last - (offsetsR(i) & 0xff)
+        a(l) = a(r)
+        i += 1
+      }
+      a(r) = tmp
+    }
+  }
+
+  /** Partitions around the pivot `a(begin)`, elements equal to it going
+   *  right, using blocks of offsets to avoid branch mispredictions. Returns
+   *  the pivot's final position, bit-inverted if no element had to move.
+   */
+  final private[util] def pdqPartitionRight(
+      a: ${A},
+      begin: Int,
+      end: Int,
+      offsetsL: Ptr[Byte],
+      offsetsR: Ptr[Byte]
+  ): Int = {
+    val pivot = a(begin)
+    var first = begin + 1
+    var last = end
+    // The median of 3 selection guarantees an element >= pivot on the right.
+    while (a(first) < pivot) first += 1
+    if (first - 1 == begin) {
+      while (first < last && {
+        last -= 1
+        !(a(last) < pivot)
+      }) ()
+    } else {
+      last -= 1
+      while (!(a(last) < pivot)) last -= 1
+    }
+    val alreadyPartitioned = first >= last
+    if (!alreadyPartitioned) {
+      pdqSwap(a, first, last)
+      first += 1
+      var baseL = first
+      var baseR = last
+      var numL = 0
+      var numR = 0
+      var startL = 0
+      var startR = 0
+      while (first < last) {
+        // Collect the offsets of elements on the wrong side, a block at a time.
+        val numUnknown = last - first
+        val leftSplit =
+          if (numL != 0) 0
+          else if (numR == 0) numUnknown / 2
+          else numUnknown
+        val rightSplit = if (numR == 0) numUnknown - leftSplit else 0
+        val blockL =
+          if (leftSplit >= PdqBlockSize) PdqBlockSize else leftSplit
+        var i = 0
+        while (i < blockL) {
+          offsetsL(numL) = i.toByte
+          numL += (if (a(first) < pivot) 0 else 1)
+          first += 1
+          i += 1
+        }
+        val blockR =
+          if (rightSplit >= PdqBlockSize) PdqBlockSize else rightSplit
+        i = 0
+        while (i < blockR) {
+          i += 1
+          offsetsR(numR) = i.toByte
+          last -= 1
+          numR += (if (a(last) < pivot) 1 else 0)
+        }
+
+        val num = if (numL < numR) numL else numR
+        pdqSwapOffsets(
+          a,
+          baseL,
+          baseR,
+          offsetsL + startL,
+          offsetsR + startR,
+          num,
+          numL == numR
+        )
+        numL -= num
+        numR -= num
+        startL += num
+        startR += num
+        if (numL == 0) {
+          startL = 0
+          baseL = first
+        }
+        if (numR == 0) {
+          startR = 0
+          baseR = last
+        }
+      }
+      // Move the leftovers of the unfinished block across.
+      if (numL != 0) {
+        while (numL > 0) {
+          numL -= 1
+          last -= 1
+          pdqSwap(a, baseL + (offsetsL(startL + numL) & 0xff), last)
+        }
+        first = last
+      }
+      if (numR != 0) {
+        while (numR > 0) {
+          numR -= 1
+          pdqSwap(a, baseR - (offsetsR(startR + numR) & 0xff), first)
+          first += 1
+        }
+        last = first
+      }
+    }
+    val pivotPos = first - 1
+    a(begin) = a(pivotPos)
+    a(pivotPos) = pivot
+    if (alreadyPartitioned) ~pivotPos else pivotPos
+  }
+
+  final private[util] def pdqLoop(
+      a: ${A},
+      start: Int,
+      end: Int,
+      initialBadAllowed: Int,
+      initialLeftmost: Boolean,
+      offsetsL: Ptr[Byte],
+      offsetsR: Ptr[Byte]
+  ): Unit = {
+    var begin = start
+    var badAllowed = initialBadAllowed
+    var leftmost = initialLeftmost
+    while (true) {
+      val size = end - begin
+      if (size < PdqInsertionSortThreshold) {
+        if (leftmost) pdqInsertionSort(a, begin, end)
+        else pdqUnguardedInsertionSort(a, begin, end)
+        return
+      }
+
+      // Pivot: median of 3, or pseudo-median of 9 for larger ranges.
+      val s2 = size / 2
+      if (size > PdqNintherThreshold) {
+        pdqSort3(a, begin, begin + s2, end - 1)
+        pdqSort3(a, begin + 1, begin + (s2 - 1), end - 2)
+        pdqSort3(a, begin + 2, begin + (s2 + 1), end - 3)
+        pdqSort3(a, begin + (s2 - 1), begin + s2, begin + (s2 + 1))
+        pdqSwap(a, begin, begin + s2)
+      } else {
+        pdqSort3(a, begin + s2, begin, end - 1)
+      }
+
+      if (!leftmost && !(a(begin - 1) < a(begin))) {
+        // The pivot equals the element left of the range, so it is the
+        // smallest value here: put all copies of it in place at once.
+        begin = pdqPartitionLeft(a, begin, end) + 1
+      } else {
+        val result = pdqPartitionRight(a, begin, end, offsetsL, offsetsR)
+        val alreadyPartitioned = result < 0
+        val pivotPos = if (alreadyPartitioned) ~result else result
+        val sizeL = pivotPos - begin
+        val sizeR = end - (pivotPos + 1)
+        if (sizeL < size / 8 || sizeR < size / 8) {
+          // Bad partition: fall back to heapsort after too many, otherwise
+          // shuffle some elements to break patterns.
+          badAllowed -= 1
+          if (badAllowed == 0) {
+            pdqHeapSort(a, begin, end)
+            return
+          }
+          if (sizeL >= PdqInsertionSortThreshold) {
+            pdqSwap(a, begin, begin + sizeL / 4)
+            pdqSwap(a, pivotPos - 1, pivotPos - sizeL / 4)
+            if (sizeL > PdqNintherThreshold) {
+              pdqSwap(a, begin + 1, begin + (sizeL / 4 + 1))
+              pdqSwap(a, begin + 2, begin + (sizeL / 4 + 2))
+              pdqSwap(a, pivotPos - 2, pivotPos - (sizeL / 4 + 1))
+              pdqSwap(a, pivotPos - 3, pivotPos - (sizeL / 4 + 2))
+            }
+          }
+          if (sizeR >= PdqInsertionSortThreshold) {
+            pdqSwap(a, pivotPos + 1, pivotPos + (1 + sizeR / 4))
+            pdqSwap(a, end - 1, end - sizeR / 4)
+            if (sizeR > PdqNintherThreshold) {
+              pdqSwap(a, pivotPos + 2, pivotPos + (2 + sizeR / 4))
+              pdqSwap(a, pivotPos + 3, pivotPos + (3 + sizeR / 4))
+              pdqSwap(a, end - 2, end - (1 + sizeR / 4))
+              pdqSwap(a, end - 3, end - (2 + sizeR / 4))
+            }
+          }
+        } else if (alreadyPartitioned &&
+            pdqPartialInsertionSort(a, begin, pivotPos) &&
+            pdqPartialInsertionSort(a, pivotPos + 1, end)) {
+          // Probably sorted already: done if a few moves finished it.
+          return
+        }
+
+        // Recurse on the left part, loop on the right one.
+        pdqLoop(a, begin, pivotPos, badAllowed, leftmost, offsetsL, offsetsR)
+        begin = pivotPos + 1
+        leftmost = false
+      }
+    }
+  }
+%     end
+%   end
+% end
+}

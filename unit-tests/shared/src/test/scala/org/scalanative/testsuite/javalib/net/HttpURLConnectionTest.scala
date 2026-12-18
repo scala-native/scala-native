@@ -686,7 +686,6 @@ class HttpURLConnectionTest {
   }
 
   @Test def proxyAuthentication(): Unit = {
-    assumeFalse("JDK 25 does not answer this 407", Platform.executingInJVM)
     withServer { r =>
       if (r.header("Proxy-Authorization") != null)
         ok(r.header("Proxy-Authorization") + "|" + r.header("Authorization"))

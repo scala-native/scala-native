@@ -89,27 +89,78 @@ class SystemTest {
     assertTrue("os.name should not be empty", osName.nonEmpty)
     if (isMacOs) {
       assertEquals("Mac OS X", osName)
+    } else if (isWindows) {
+      assertTrue(
+        s"os.name '$osName'",
+        osName.matches("""Windows( Server)? \d+( R2)?|Windows (Vista|8\.1)""")
+      )
     }
   }
 
   @Test def propertyOsVersionShouldBeSet(): Unit = {
-    if (!isWindows) {
-      val osVersion = System.getProperty("os.version")
-      assertNotNull("os.version should not be null", osVersion)
-      assertTrue("os.version should not be empty", osVersion.nonEmpty)
-      if (isApple) {
-        // macOS version should be a dotted numeric string like "15.4" or "14.2.1"
-        assertTrue(
-          s"os.version '$osVersion' should match macOS version pattern",
-          osVersion.matches("""\d+\.\d+(\.\d+)?""")
-        )
-      } else if (isLinux) {
-        // Linux kernel version like "6.5.0-44-generic" or "7.0-RC1"
-        assertTrue(
-          s"os.version '$osVersion' should match Linux kernel version pattern",
-          osVersion.matches("""\d+\.\d+.*""")
-        )
-      }
+    val osVersion = System.getProperty("os.version")
+    assertNotNull("os.version should not be null", osVersion)
+    assertTrue("os.version should not be empty", osVersion.nonEmpty)
+    if (isWindows) {
+      assertTrue(
+        s"os.version '$osVersion' should match Windows version pattern",
+        osVersion.matches("""\d+\.\d+""")
+      )
+    } else if (isApple) {
+      // macOS version should be a dotted numeric string like "15.4" or "14.2.1"
+      assertTrue(
+        s"os.version '$osVersion' should match macOS version pattern",
+        osVersion.matches("""\d+\.\d+(\.\d+)?""")
+      )
+    } else if (isLinux) {
+      // Linux kernel version like "6.5.0-44-generic" or "7.0-RC1"
+      assertTrue(
+        s"os.version '$osVersion' should match Linux kernel version pattern",
+        osVersion.matches("""\d+\.\d+.*""")
+      )
+    }
+  }
+
+  @Test def propertyOsArchOnWindows(): Unit = {
+    assumeTrue("Windows only", isWindows)
+    val arch = System.getProperty("os.arch")
+    assertTrue(s"os.arch '$arch'", Set("amd64", "x86", "aarch64")(arch))
+  }
+
+  @Test def propertyUserNameOnWindows(): Unit = {
+    assumeTrue("Windows only", isWindows)
+    val userName = System.getProperty("user.name")
+    assertNotNull("user.name", userName)
+    assertTrue("user.name should not be empty", userName.nonEmpty)
+    val envUserName = System.getenv("USERNAME")
+    if (envUserName != null && envUserName.nonEmpty)
+      assertEquals(envUserName, userName)
+  }
+
+  @Test def propertyUserLocaleOnWindows(): Unit = {
+    assumeTrue("Windows only", isWindows)
+    val language = System.getProperty("user.language")
+    assertTrue(s"user.language '$language'", language.matches("[a-z]{2,3}"))
+    val country = System.getProperty("user.country")
+    assertTrue(s"user.country '$country'", country.matches("[A-Z]{2}|\\d{3}"))
+  }
+
+  @Test def propertyTmpDirOnWindows(): Unit = {
+    assumeTrue("Windows only", isWindows)
+    val tmpDir = System.getProperty("java.io.tmpdir")
+    assertTrue(s"java.io.tmpdir '$tmpDir'", tmpDir.endsWith("\\"))
+    assertTrue(
+      s"java.io.tmpdir '$tmpDir'",
+      new java.io.File(tmpDir).isDirectory()
+    )
+    val tmpEnv = System.getenv("TMP")
+    // Drive- or root-relative values (C:temp, \temp) depend on per-drive state
+    lazy val tmpPath = Paths.get(tmpEnv)
+    if (tmpEnv != null && tmpEnv.nonEmpty &&
+        (tmpPath.isAbsolute() || tmpPath.getRoot() == null)) {
+      val resolved = tmpPath.toAbsolutePath().normalize().toString()
+      val expected = if (resolved.endsWith("\\")) resolved else resolved + "\\"
+      assertEquals(expected.toLowerCase(), tmpDir.toLowerCase())
     }
   }
 

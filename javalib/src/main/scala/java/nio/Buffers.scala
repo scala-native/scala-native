@@ -16,6 +16,9 @@ object ByteBuffer {
 
   def allocate(capacity: Int): ByteBuffer = wrap(new Array[Byte](capacity))
 
+  @inline private def compareElems(x: Byte, y: Byte): Int =
+    java.lang.Byte.compare(x, y)
+
   def allocateDirect(capacity: Int): ByteBuffer = allocate(capacity)
 
   def wrap(array: Array[Byte], offset: Int, length: Int): ByteBuffer =
@@ -136,11 +139,67 @@ abstract class ByteBuffer private[nio] (
 
 
   @noinline
-  def put(src: ByteBuffer): ByteBuffer =
-    genBuffer.generic_put(src)
+  def put(src: ByteBuffer): ByteBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    val srcLimit = src.limit()
+    val srcPos = src.position()
+    val length = srcLimit - srcPos
+    val selfPos = getPosAndAdvanceWrite(length)
+    src.position(srcLimit)
+    copyFrom(src, srcPos, selfPos, length)
+    this
+  }
 
   // Since: JDK16
-  def put(index: Int, src: ByteBuffer, offset: Int, length: Int) = GenBuffer[ByteBuffer](this).generic_put(index, src, offset, length)
+  def put(index: Int, src: ByteBuffer, offset: Int, length: Int): ByteBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    ju.Objects.checkFromIndexSize(index, length, limit())
+    ju.Objects.checkFromIndexSize(offset, length, src.limit())
+    copyFrom(src, offset, index, length)
+    this
+  }
+
+  /** Copies `length` elements of `src` starting at absolute index `srcIndex`
+   *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
+   */
+  private def copyFrom(
+      src: ByteBuffer,
+      srcIndex: Int,
+      selfIndex: Int,
+      length: Int
+  ): Unit = {
+    val srcArray = src._array // even if read-only
+    if (srcArray != null) {
+      store(selfIndex, srcArray, src._offset + srcIndex, length)
+    } else if (_array != null) {
+      src.load(srcIndex, _array, _offset + selfIndex, length)
+    } else {
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 1
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 1
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
+      }
+    }
+  }
 
   @noinline
   def put(src: Array[Byte], offset: Int, length: Int): ByteBuffer =
@@ -202,8 +261,28 @@ abstract class ByteBuffer private[nio] (
   // toString(): String inherited from Buffer
 
   @noinline
-  override def hashCode(): Int =
-    genBuffer.generic_hashCode(ByteBuffer.HashSeed)
+  override def hashCode(): Int = {
+    import scala.util.hashing.MurmurHash3.{mix, finalizeHash}
+    val start = position()
+    val end = limit()
+    var h = ByteBuffer.HashSeed
+    val array = _array // even if read-only
+    if (array != null) {
+      val offset = _offset
+      var i = start
+      while (i != end) {
+        h = mix(h, array(offset + i).##)
+        i += 1
+      }
+    } else {
+      var i = start
+      while (i != end) {
+        h = mix(h, load(i).##)
+        i += 1
+      }
+    }
+    finalizeHash(h, end - start)
+  }
 
   override def equals(that: Any): Boolean = that match {
     case that: ByteBuffer => compareTo(that) == 0
@@ -211,8 +290,36 @@ abstract class ByteBuffer private[nio] (
   }
 
   @noinline
-  def compareTo(that: ByteBuffer): Int =
-    genBuffer.generic_compareTo(that)(_.compareTo(_))
+  def compareTo(that: ByteBuffer): Int = {
+    if (this eq that) 0
+    else {
+      val thisStart = this.position()
+      val thisRemaining = this.limit() - thisStart
+      val thatStart = that.position()
+      val thatRemaining = that.limit() - thatStart
+      val shortestLength = Math.min(thisRemaining, thatRemaining)
+
+      var i = 0
+      var cmp = 0
+      val thisArray = this._array // even if read-only
+      val thatArray = that._array
+      if (thisArray != null && thatArray != null) {
+        val thisOffset = this._offset + thisStart
+        val thatOffset = that._offset + thatStart
+        while (cmp == 0 && i != shortestLength) {
+          cmp = ByteBuffer.compareElems(thisArray(thisOffset + i), thatArray(thatOffset + i))
+          i += 1
+        }
+      } else {
+        while (cmp == 0 && i != shortestLength) {
+          cmp = ByteBuffer.compareElems(this.load(thisStart + i), that.load(thatStart + i))
+          i += 1
+        }
+      }
+      if (cmp != 0) cmp
+      else Integer.compare(thisRemaining, thatRemaining)
+    }
+  }
 
   final def order(): ByteOrder =
     if (_isBigEndian) ByteOrder.BIG_ENDIAN
@@ -382,29 +489,40 @@ abstract class ByteBuffer private[nio] (
   @inline
   private[nio] def store(index: Int, elem: Byte): Unit = this.data(index) = elem
 
-  @inline
   private[nio] def load(
       startIndex: Int,
       dst: Array[Byte],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
 
-  @inline
   private[nio] def store(
       startIndex: Int,
       src: Array[Byte],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_store(startIndex, src, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 object CharBuffer {
   private final val HashSeed = -182887236 // "java.nio.CharBuffer".##
 
   def allocate(capacity: Int): CharBuffer = wrap(new Array[Char](capacity))
+
+  @inline private def compareElems(x: Char, y: Char): Int =
+    java.lang.Character.compare(x, y)
 
 
   def wrap(array: Array[Char], offset: Int, length: Int): CharBuffer =
@@ -544,11 +662,67 @@ abstract class CharBuffer private[nio] (
   }
 
   @noinline
-  def put(src: CharBuffer): CharBuffer =
-    genBuffer.generic_put(src)
+  def put(src: CharBuffer): CharBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    val srcLimit = src.limit()
+    val srcPos = src.position()
+    val length = srcLimit - srcPos
+    val selfPos = getPosAndAdvanceWrite(length)
+    src.position(srcLimit)
+    copyFrom(src, srcPos, selfPos, length)
+    this
+  }
 
   // Since: JDK16
-  def put(index: Int, src: CharBuffer, offset: Int, length: Int) = GenBuffer[CharBuffer](this).generic_put(index, src, offset, length)
+  def put(index: Int, src: CharBuffer, offset: Int, length: Int): CharBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    ju.Objects.checkFromIndexSize(index, length, limit())
+    ju.Objects.checkFromIndexSize(offset, length, src.limit())
+    copyFrom(src, offset, index, length)
+    this
+  }
+
+  /** Copies `length` elements of `src` starting at absolute index `srcIndex`
+   *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
+   */
+  private def copyFrom(
+      src: CharBuffer,
+      srcIndex: Int,
+      selfIndex: Int,
+      length: Int
+  ): Unit = {
+    val srcArray = src._array // even if read-only
+    if (srcArray != null) {
+      store(selfIndex, srcArray, src._offset + srcIndex, length)
+    } else if (_array != null) {
+      src.load(srcIndex, _array, _offset + selfIndex, length)
+    } else {
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 2
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 2
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
+      }
+    }
+  }
 
   @noinline
   def put(src: Array[Char], offset: Int, length: Int): CharBuffer =
@@ -617,8 +791,28 @@ abstract class CharBuffer private[nio] (
   // toString(): String inherited from Buffer
 
   @noinline
-  override def hashCode(): Int =
-    genBuffer.generic_hashCode(CharBuffer.HashSeed)
+  override def hashCode(): Int = {
+    import scala.util.hashing.MurmurHash3.{mix, finalizeHash}
+    val start = position()
+    val end = limit()
+    var h = CharBuffer.HashSeed
+    val array = _array // even if read-only
+    if (array != null) {
+      val offset = _offset
+      var i = start
+      while (i != end) {
+        h = mix(h, array(offset + i).##)
+        i += 1
+      }
+    } else {
+      var i = start
+      while (i != end) {
+        h = mix(h, load(i).##)
+        i += 1
+      }
+    }
+    finalizeHash(h, end - start)
+  }
 
   override def equals(that: Any): Boolean = that match {
     case that: CharBuffer => compareTo(that) == 0
@@ -626,8 +820,36 @@ abstract class CharBuffer private[nio] (
   }
 
   @noinline
-  def compareTo(that: CharBuffer): Int =
-    genBuffer.generic_compareTo(that)(_.compareTo(_))
+  def compareTo(that: CharBuffer): Int = {
+    if (this eq that) 0
+    else {
+      val thisStart = this.position()
+      val thisRemaining = this.limit() - thisStart
+      val thatStart = that.position()
+      val thatRemaining = that.limit() - thatStart
+      val shortestLength = Math.min(thisRemaining, thatRemaining)
+
+      var i = 0
+      var cmp = 0
+      val thisArray = this._array // even if read-only
+      val thatArray = that._array
+      if (thisArray != null && thatArray != null) {
+        val thisOffset = this._offset + thisStart
+        val thatOffset = that._offset + thatStart
+        while (cmp == 0 && i != shortestLength) {
+          cmp = CharBuffer.compareElems(thisArray(thisOffset + i), thatArray(thatOffset + i))
+          i += 1
+        }
+      } else {
+        while (cmp == 0 && i != shortestLength) {
+          cmp = CharBuffer.compareElems(this.load(thisStart + i), that.load(thatStart + i))
+          i += 1
+        }
+      }
+      if (cmp != 0) cmp
+      else Integer.compare(thisRemaining, thatRemaining)
+    }
+  }
 
   def order(): ByteOrder
 
@@ -683,29 +905,40 @@ abstract class CharBuffer private[nio] (
   @inline
   private[nio] def store(index: Int, elem: Char): Unit = this.data(index) = elem
 
-  @inline
   private[nio] def load(
       startIndex: Int,
       dst: Array[Char],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
 
-  @inline
   private[nio] def store(
       startIndex: Int,
       src: Array[Char],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_store(startIndex, src, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 object ShortBuffer {
   private final val HashSeed = 383731478 // "java.nio.ShortBuffer".##
 
   def allocate(capacity: Int): ShortBuffer = wrap(new Array[Short](capacity))
+
+  @inline private def compareElems(x: Short, y: Short): Int =
+    java.lang.Short.compare(x, y)
 
 
   def wrap(array: Array[Short], offset: Int, length: Int): ShortBuffer =
@@ -823,11 +1056,67 @@ abstract class ShortBuffer private[nio] (
 
 
   @noinline
-  def put(src: ShortBuffer): ShortBuffer =
-    genBuffer.generic_put(src)
+  def put(src: ShortBuffer): ShortBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    val srcLimit = src.limit()
+    val srcPos = src.position()
+    val length = srcLimit - srcPos
+    val selfPos = getPosAndAdvanceWrite(length)
+    src.position(srcLimit)
+    copyFrom(src, srcPos, selfPos, length)
+    this
+  }
 
   // Since: JDK16
-  def put(index: Int, src: ShortBuffer, offset: Int, length: Int) = GenBuffer[ShortBuffer](this).generic_put(index, src, offset, length)
+  def put(index: Int, src: ShortBuffer, offset: Int, length: Int): ShortBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    ju.Objects.checkFromIndexSize(index, length, limit())
+    ju.Objects.checkFromIndexSize(offset, length, src.limit())
+    copyFrom(src, offset, index, length)
+    this
+  }
+
+  /** Copies `length` elements of `src` starting at absolute index `srcIndex`
+   *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
+   */
+  private def copyFrom(
+      src: ShortBuffer,
+      srcIndex: Int,
+      selfIndex: Int,
+      length: Int
+  ): Unit = {
+    val srcArray = src._array // even if read-only
+    if (srcArray != null) {
+      store(selfIndex, srcArray, src._offset + srcIndex, length)
+    } else if (_array != null) {
+      src.load(srcIndex, _array, _offset + selfIndex, length)
+    } else {
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 2
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 2
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
+      }
+    }
+  }
 
   @noinline
   def put(src: Array[Short], offset: Int, length: Int): ShortBuffer =
@@ -889,8 +1178,28 @@ abstract class ShortBuffer private[nio] (
   // toString(): String inherited from Buffer
 
   @noinline
-  override def hashCode(): Int =
-    genBuffer.generic_hashCode(ShortBuffer.HashSeed)
+  override def hashCode(): Int = {
+    import scala.util.hashing.MurmurHash3.{mix, finalizeHash}
+    val start = position()
+    val end = limit()
+    var h = ShortBuffer.HashSeed
+    val array = _array // even if read-only
+    if (array != null) {
+      val offset = _offset
+      var i = start
+      while (i != end) {
+        h = mix(h, array(offset + i).##)
+        i += 1
+      }
+    } else {
+      var i = start
+      while (i != end) {
+        h = mix(h, load(i).##)
+        i += 1
+      }
+    }
+    finalizeHash(h, end - start)
+  }
 
   override def equals(that: Any): Boolean = that match {
     case that: ShortBuffer => compareTo(that) == 0
@@ -898,8 +1207,36 @@ abstract class ShortBuffer private[nio] (
   }
 
   @noinline
-  def compareTo(that: ShortBuffer): Int =
-    genBuffer.generic_compareTo(that)(_.compareTo(_))
+  def compareTo(that: ShortBuffer): Int = {
+    if (this eq that) 0
+    else {
+      val thisStart = this.position()
+      val thisRemaining = this.limit() - thisStart
+      val thatStart = that.position()
+      val thatRemaining = that.limit() - thatStart
+      val shortestLength = Math.min(thisRemaining, thatRemaining)
+
+      var i = 0
+      var cmp = 0
+      val thisArray = this._array // even if read-only
+      val thatArray = that._array
+      if (thisArray != null && thatArray != null) {
+        val thisOffset = this._offset + thisStart
+        val thatOffset = that._offset + thatStart
+        while (cmp == 0 && i != shortestLength) {
+          cmp = ShortBuffer.compareElems(thisArray(thisOffset + i), thatArray(thatOffset + i))
+          i += 1
+        }
+      } else {
+        while (cmp == 0 && i != shortestLength) {
+          cmp = ShortBuffer.compareElems(this.load(thisStart + i), that.load(thatStart + i))
+          i += 1
+        }
+      }
+      if (cmp != 0) cmp
+      else Integer.compare(thisRemaining, thatRemaining)
+    }
+  }
 
   def order(): ByteOrder
 
@@ -912,29 +1249,40 @@ abstract class ShortBuffer private[nio] (
   @inline
   private[nio] def store(index: Int, elem: Short): Unit = this.data(index) = elem
 
-  @inline
   private[nio] def load(
       startIndex: Int,
       dst: Array[Short],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
 
-  @inline
   private[nio] def store(
       startIndex: Int,
       src: Array[Short],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_store(startIndex, src, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 object IntBuffer {
   private final val HashSeed = 39599817 // "java.nio.IntBuffer".##
 
   def allocate(capacity: Int): IntBuffer = wrap(new Array[Int](capacity))
+
+  @inline private def compareElems(x: Int, y: Int): Int =
+    java.lang.Integer.compare(x, y)
 
 
   def wrap(array: Array[Int], offset: Int, length: Int): IntBuffer =
@@ -1052,11 +1400,67 @@ abstract class IntBuffer private[nio] (
 
 
   @noinline
-  def put(src: IntBuffer): IntBuffer =
-    genBuffer.generic_put(src)
+  def put(src: IntBuffer): IntBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    val srcLimit = src.limit()
+    val srcPos = src.position()
+    val length = srcLimit - srcPos
+    val selfPos = getPosAndAdvanceWrite(length)
+    src.position(srcLimit)
+    copyFrom(src, srcPos, selfPos, length)
+    this
+  }
 
   // Since: JDK16
-  def put(index: Int, src: IntBuffer, offset: Int, length: Int) = GenBuffer[IntBuffer](this).generic_put(index, src, offset, length)
+  def put(index: Int, src: IntBuffer, offset: Int, length: Int): IntBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    ju.Objects.checkFromIndexSize(index, length, limit())
+    ju.Objects.checkFromIndexSize(offset, length, src.limit())
+    copyFrom(src, offset, index, length)
+    this
+  }
+
+  /** Copies `length` elements of `src` starting at absolute index `srcIndex`
+   *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
+   */
+  private def copyFrom(
+      src: IntBuffer,
+      srcIndex: Int,
+      selfIndex: Int,
+      length: Int
+  ): Unit = {
+    val srcArray = src._array // even if read-only
+    if (srcArray != null) {
+      store(selfIndex, srcArray, src._offset + srcIndex, length)
+    } else if (_array != null) {
+      src.load(srcIndex, _array, _offset + selfIndex, length)
+    } else {
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 4
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 4
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
+      }
+    }
+  }
 
   @noinline
   def put(src: Array[Int], offset: Int, length: Int): IntBuffer =
@@ -1118,8 +1522,28 @@ abstract class IntBuffer private[nio] (
   // toString(): String inherited from Buffer
 
   @noinline
-  override def hashCode(): Int =
-    genBuffer.generic_hashCode(IntBuffer.HashSeed)
+  override def hashCode(): Int = {
+    import scala.util.hashing.MurmurHash3.{mix, finalizeHash}
+    val start = position()
+    val end = limit()
+    var h = IntBuffer.HashSeed
+    val array = _array // even if read-only
+    if (array != null) {
+      val offset = _offset
+      var i = start
+      while (i != end) {
+        h = mix(h, array(offset + i).##)
+        i += 1
+      }
+    } else {
+      var i = start
+      while (i != end) {
+        h = mix(h, load(i).##)
+        i += 1
+      }
+    }
+    finalizeHash(h, end - start)
+  }
 
   override def equals(that: Any): Boolean = that match {
     case that: IntBuffer => compareTo(that) == 0
@@ -1127,8 +1551,36 @@ abstract class IntBuffer private[nio] (
   }
 
   @noinline
-  def compareTo(that: IntBuffer): Int =
-    genBuffer.generic_compareTo(that)(_.compareTo(_))
+  def compareTo(that: IntBuffer): Int = {
+    if (this eq that) 0
+    else {
+      val thisStart = this.position()
+      val thisRemaining = this.limit() - thisStart
+      val thatStart = that.position()
+      val thatRemaining = that.limit() - thatStart
+      val shortestLength = Math.min(thisRemaining, thatRemaining)
+
+      var i = 0
+      var cmp = 0
+      val thisArray = this._array // even if read-only
+      val thatArray = that._array
+      if (thisArray != null && thatArray != null) {
+        val thisOffset = this._offset + thisStart
+        val thatOffset = that._offset + thatStart
+        while (cmp == 0 && i != shortestLength) {
+          cmp = IntBuffer.compareElems(thisArray(thisOffset + i), thatArray(thatOffset + i))
+          i += 1
+        }
+      } else {
+        while (cmp == 0 && i != shortestLength) {
+          cmp = IntBuffer.compareElems(this.load(thisStart + i), that.load(thatStart + i))
+          i += 1
+        }
+      }
+      if (cmp != 0) cmp
+      else Integer.compare(thisRemaining, thatRemaining)
+    }
+  }
 
   def order(): ByteOrder
 
@@ -1141,29 +1593,40 @@ abstract class IntBuffer private[nio] (
   @inline
   private[nio] def store(index: Int, elem: Int): Unit = this.data(index) = elem
 
-  @inline
   private[nio] def load(
       startIndex: Int,
       dst: Array[Int],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
 
-  @inline
   private[nio] def store(
       startIndex: Int,
       src: Array[Int],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_store(startIndex, src, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 object LongBuffer {
   private final val HashSeed = -1709696158 // "java.nio.LongBuffer".##
 
   def allocate(capacity: Int): LongBuffer = wrap(new Array[Long](capacity))
+
+  @inline private def compareElems(x: Long, y: Long): Int =
+    java.lang.Long.compare(x, y)
 
 
   def wrap(array: Array[Long], offset: Int, length: Int): LongBuffer =
@@ -1281,11 +1744,67 @@ abstract class LongBuffer private[nio] (
 
 
   @noinline
-  def put(src: LongBuffer): LongBuffer =
-    genBuffer.generic_put(src)
+  def put(src: LongBuffer): LongBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    val srcLimit = src.limit()
+    val srcPos = src.position()
+    val length = srcLimit - srcPos
+    val selfPos = getPosAndAdvanceWrite(length)
+    src.position(srcLimit)
+    copyFrom(src, srcPos, selfPos, length)
+    this
+  }
 
   // Since: JDK16
-  def put(index: Int, src: LongBuffer, offset: Int, length: Int) = GenBuffer[LongBuffer](this).generic_put(index, src, offset, length)
+  def put(index: Int, src: LongBuffer, offset: Int, length: Int): LongBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    ju.Objects.checkFromIndexSize(index, length, limit())
+    ju.Objects.checkFromIndexSize(offset, length, src.limit())
+    copyFrom(src, offset, index, length)
+    this
+  }
+
+  /** Copies `length` elements of `src` starting at absolute index `srcIndex`
+   *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
+   */
+  private def copyFrom(
+      src: LongBuffer,
+      srcIndex: Int,
+      selfIndex: Int,
+      length: Int
+  ): Unit = {
+    val srcArray = src._array // even if read-only
+    if (srcArray != null) {
+      store(selfIndex, srcArray, src._offset + srcIndex, length)
+    } else if (_array != null) {
+      src.load(srcIndex, _array, _offset + selfIndex, length)
+    } else {
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 8
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 8
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
+      }
+    }
+  }
 
   @noinline
   def put(src: Array[Long], offset: Int, length: Int): LongBuffer =
@@ -1347,8 +1866,28 @@ abstract class LongBuffer private[nio] (
   // toString(): String inherited from Buffer
 
   @noinline
-  override def hashCode(): Int =
-    genBuffer.generic_hashCode(LongBuffer.HashSeed)
+  override def hashCode(): Int = {
+    import scala.util.hashing.MurmurHash3.{mix, finalizeHash}
+    val start = position()
+    val end = limit()
+    var h = LongBuffer.HashSeed
+    val array = _array // even if read-only
+    if (array != null) {
+      val offset = _offset
+      var i = start
+      while (i != end) {
+        h = mix(h, array(offset + i).##)
+        i += 1
+      }
+    } else {
+      var i = start
+      while (i != end) {
+        h = mix(h, load(i).##)
+        i += 1
+      }
+    }
+    finalizeHash(h, end - start)
+  }
 
   override def equals(that: Any): Boolean = that match {
     case that: LongBuffer => compareTo(that) == 0
@@ -1356,8 +1895,36 @@ abstract class LongBuffer private[nio] (
   }
 
   @noinline
-  def compareTo(that: LongBuffer): Int =
-    genBuffer.generic_compareTo(that)(_.compareTo(_))
+  def compareTo(that: LongBuffer): Int = {
+    if (this eq that) 0
+    else {
+      val thisStart = this.position()
+      val thisRemaining = this.limit() - thisStart
+      val thatStart = that.position()
+      val thatRemaining = that.limit() - thatStart
+      val shortestLength = Math.min(thisRemaining, thatRemaining)
+
+      var i = 0
+      var cmp = 0
+      val thisArray = this._array // even if read-only
+      val thatArray = that._array
+      if (thisArray != null && thatArray != null) {
+        val thisOffset = this._offset + thisStart
+        val thatOffset = that._offset + thatStart
+        while (cmp == 0 && i != shortestLength) {
+          cmp = LongBuffer.compareElems(thisArray(thisOffset + i), thatArray(thatOffset + i))
+          i += 1
+        }
+      } else {
+        while (cmp == 0 && i != shortestLength) {
+          cmp = LongBuffer.compareElems(this.load(thisStart + i), that.load(thatStart + i))
+          i += 1
+        }
+      }
+      if (cmp != 0) cmp
+      else Integer.compare(thisRemaining, thatRemaining)
+    }
+  }
 
   def order(): ByteOrder
 
@@ -1370,29 +1937,47 @@ abstract class LongBuffer private[nio] (
   @inline
   private[nio] def store(index: Int, elem: Long): Unit = this.data(index) = elem
 
-  @inline
   private[nio] def load(
       startIndex: Int,
       dst: Array[Long],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
 
-  @inline
   private[nio] def store(
       startIndex: Int,
       src: Array[Long],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_store(startIndex, src, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 object FloatBuffer {
   private final val HashSeed = 1920204022 // "java.nio.FloatBuffer".##
 
   def allocate(capacity: Int): FloatBuffer = wrap(new Array[Float](capacity))
+
+  /* As specified by `compareTo`: like `java.lang.Float.compare`, except that
+   * -0.0 and 0.0 are equal.
+   */
+  @inline private def compareElems(x: Float, y: Float): Int =
+    if (x < y) -1
+    else if (x > y) 1
+    else if (x == y) 0
+    else if (java.lang.Float.isNaN(x)) { if (java.lang.Float.isNaN(y)) 0 else 1 }
+    else -1
 
 
   def wrap(array: Array[Float], offset: Int, length: Int): FloatBuffer =
@@ -1510,11 +2095,67 @@ abstract class FloatBuffer private[nio] (
 
 
   @noinline
-  def put(src: FloatBuffer): FloatBuffer =
-    genBuffer.generic_put(src)
+  def put(src: FloatBuffer): FloatBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    val srcLimit = src.limit()
+    val srcPos = src.position()
+    val length = srcLimit - srcPos
+    val selfPos = getPosAndAdvanceWrite(length)
+    src.position(srcLimit)
+    copyFrom(src, srcPos, selfPos, length)
+    this
+  }
 
   // Since: JDK16
-  def put(index: Int, src: FloatBuffer, offset: Int, length: Int) = GenBuffer[FloatBuffer](this).generic_put(index, src, offset, length)
+  def put(index: Int, src: FloatBuffer, offset: Int, length: Int): FloatBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    ju.Objects.checkFromIndexSize(index, length, limit())
+    ju.Objects.checkFromIndexSize(offset, length, src.limit())
+    copyFrom(src, offset, index, length)
+    this
+  }
+
+  /** Copies `length` elements of `src` starting at absolute index `srcIndex`
+   *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
+   */
+  private def copyFrom(
+      src: FloatBuffer,
+      srcIndex: Int,
+      selfIndex: Int,
+      length: Int
+  ): Unit = {
+    val srcArray = src._array // even if read-only
+    if (srcArray != null) {
+      store(selfIndex, srcArray, src._offset + srcIndex, length)
+    } else if (_array != null) {
+      src.load(srcIndex, _array, _offset + selfIndex, length)
+    } else {
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 4
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 4
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
+      }
+    }
+  }
 
   @noinline
   def put(src: Array[Float], offset: Int, length: Int): FloatBuffer =
@@ -1576,8 +2217,28 @@ abstract class FloatBuffer private[nio] (
   // toString(): String inherited from Buffer
 
   @noinline
-  override def hashCode(): Int =
-    genBuffer.generic_hashCode(FloatBuffer.HashSeed)
+  override def hashCode(): Int = {
+    import scala.util.hashing.MurmurHash3.{mix, finalizeHash}
+    val start = position()
+    val end = limit()
+    var h = FloatBuffer.HashSeed
+    val array = _array // even if read-only
+    if (array != null) {
+      val offset = _offset
+      var i = start
+      while (i != end) {
+        h = mix(h, array(offset + i).##)
+        i += 1
+      }
+    } else {
+      var i = start
+      while (i != end) {
+        h = mix(h, load(i).##)
+        i += 1
+      }
+    }
+    finalizeHash(h, end - start)
+  }
 
   override def equals(that: Any): Boolean = that match {
     case that: FloatBuffer => compareTo(that) == 0
@@ -1585,8 +2246,36 @@ abstract class FloatBuffer private[nio] (
   }
 
   @noinline
-  def compareTo(that: FloatBuffer): Int =
-    genBuffer.generic_compareTo(that)(_.compareTo(_))
+  def compareTo(that: FloatBuffer): Int = {
+    if (this eq that) 0
+    else {
+      val thisStart = this.position()
+      val thisRemaining = this.limit() - thisStart
+      val thatStart = that.position()
+      val thatRemaining = that.limit() - thatStart
+      val shortestLength = Math.min(thisRemaining, thatRemaining)
+
+      var i = 0
+      var cmp = 0
+      val thisArray = this._array // even if read-only
+      val thatArray = that._array
+      if (thisArray != null && thatArray != null) {
+        val thisOffset = this._offset + thisStart
+        val thatOffset = that._offset + thatStart
+        while (cmp == 0 && i != shortestLength) {
+          cmp = FloatBuffer.compareElems(thisArray(thisOffset + i), thatArray(thatOffset + i))
+          i += 1
+        }
+      } else {
+        while (cmp == 0 && i != shortestLength) {
+          cmp = FloatBuffer.compareElems(this.load(thisStart + i), that.load(thatStart + i))
+          i += 1
+        }
+      }
+      if (cmp != 0) cmp
+      else Integer.compare(thisRemaining, thatRemaining)
+    }
+  }
 
   def order(): ByteOrder
 
@@ -1599,29 +2288,47 @@ abstract class FloatBuffer private[nio] (
   @inline
   private[nio] def store(index: Int, elem: Float): Unit = this.data(index) = elem
 
-  @inline
   private[nio] def load(
       startIndex: Int,
       dst: Array[Float],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
 
-  @inline
   private[nio] def store(
       startIndex: Int,
       src: Array[Float],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_store(startIndex, src, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 object DoubleBuffer {
   private final val HashSeed = 2140173175 // "java.nio.DoubleBuffer".##
 
   def allocate(capacity: Int): DoubleBuffer = wrap(new Array[Double](capacity))
+
+  /* As specified by `compareTo`: like `java.lang.Double.compare`, except that
+   * -0.0 and 0.0 are equal.
+   */
+  @inline private def compareElems(x: Double, y: Double): Int =
+    if (x < y) -1
+    else if (x > y) 1
+    else if (x == y) 0
+    else if (java.lang.Double.isNaN(x)) { if (java.lang.Double.isNaN(y)) 0 else 1 }
+    else -1
 
 
   def wrap(array: Array[Double], offset: Int, length: Int): DoubleBuffer =
@@ -1739,11 +2446,67 @@ abstract class DoubleBuffer private[nio] (
 
 
   @noinline
-  def put(src: DoubleBuffer): DoubleBuffer =
-    genBuffer.generic_put(src)
+  def put(src: DoubleBuffer): DoubleBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    val srcLimit = src.limit()
+    val srcPos = src.position()
+    val length = srcLimit - srcPos
+    val selfPos = getPosAndAdvanceWrite(length)
+    src.position(srcLimit)
+    copyFrom(src, srcPos, selfPos, length)
+    this
+  }
 
   // Since: JDK16
-  def put(index: Int, src: DoubleBuffer, offset: Int, length: Int) = GenBuffer[DoubleBuffer](this).generic_put(index, src, offset, length)
+  def put(index: Int, src: DoubleBuffer, offset: Int, length: Int): DoubleBuffer = {
+    if (src eq this)
+      throw new IllegalArgumentException
+    ensureNotReadOnly()
+    ju.Objects.checkFromIndexSize(index, length, limit())
+    ju.Objects.checkFromIndexSize(offset, length, src.limit())
+    copyFrom(src, offset, index, length)
+    this
+  }
+
+  /** Copies `length` elements of `src` starting at absolute index `srcIndex`
+   *  to this buffer at absolute index `selfIndex`; indices are unchecked.
+   *
+   *  Buffers may share storage (e.g. two views of one ByteBuffer, or a pointer
+   *  buffer over a heap array), so the copy behaves as if it went through an
+   *  intermediate buffer: `System.arraycopy` and `memmove` handle overlap, and
+   *  the element loop runs backwards when the destination is above the source.
+   */
+  private def copyFrom(
+      src: DoubleBuffer,
+      srcIndex: Int,
+      selfIndex: Int,
+      length: Int
+  ): Unit = {
+    val srcArray = src._array // even if read-only
+    if (srcArray != null) {
+      store(selfIndex, srcArray, src._offset + srcIndex, length)
+    } else if (_array != null) {
+      src.load(srcIndex, _array, _offset + selfIndex, length)
+    } else {
+      val selfAddr = Intrinsics.castRawPtrToLong(_rawAddress) + selfIndex.toLong * 8
+      val srcAddr = Intrinsics.castRawPtrToLong(src._rawAddress) + srcIndex.toLong * 8
+      if (selfAddr > srcAddr) {
+        var i = length - 1
+        while (i >= 0) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i -= 1
+        }
+      } else {
+        var i = 0
+        while (i < length) {
+          store(selfIndex + i, src.load(srcIndex + i))
+          i += 1
+        }
+      }
+    }
+  }
 
   @noinline
   def put(src: Array[Double], offset: Int, length: Int): DoubleBuffer =
@@ -1805,8 +2568,28 @@ abstract class DoubleBuffer private[nio] (
   // toString(): String inherited from Buffer
 
   @noinline
-  override def hashCode(): Int =
-    genBuffer.generic_hashCode(DoubleBuffer.HashSeed)
+  override def hashCode(): Int = {
+    import scala.util.hashing.MurmurHash3.{mix, finalizeHash}
+    val start = position()
+    val end = limit()
+    var h = DoubleBuffer.HashSeed
+    val array = _array // even if read-only
+    if (array != null) {
+      val offset = _offset
+      var i = start
+      while (i != end) {
+        h = mix(h, array(offset + i).##)
+        i += 1
+      }
+    } else {
+      var i = start
+      while (i != end) {
+        h = mix(h, load(i).##)
+        i += 1
+      }
+    }
+    finalizeHash(h, end - start)
+  }
 
   override def equals(that: Any): Boolean = that match {
     case that: DoubleBuffer => compareTo(that) == 0
@@ -1814,8 +2597,36 @@ abstract class DoubleBuffer private[nio] (
   }
 
   @noinline
-  def compareTo(that: DoubleBuffer): Int =
-    genBuffer.generic_compareTo(that)(_.compareTo(_))
+  def compareTo(that: DoubleBuffer): Int = {
+    if (this eq that) 0
+    else {
+      val thisStart = this.position()
+      val thisRemaining = this.limit() - thisStart
+      val thatStart = that.position()
+      val thatRemaining = that.limit() - thatStart
+      val shortestLength = Math.min(thisRemaining, thatRemaining)
+
+      var i = 0
+      var cmp = 0
+      val thisArray = this._array // even if read-only
+      val thatArray = that._array
+      if (thisArray != null && thatArray != null) {
+        val thisOffset = this._offset + thisStart
+        val thatOffset = that._offset + thatStart
+        while (cmp == 0 && i != shortestLength) {
+          cmp = DoubleBuffer.compareElems(thisArray(thisOffset + i), thatArray(thatOffset + i))
+          i += 1
+        }
+      } else {
+        while (cmp == 0 && i != shortestLength) {
+          cmp = DoubleBuffer.compareElems(this.load(thisStart + i), that.load(thatStart + i))
+          i += 1
+        }
+      }
+      if (cmp != 0) cmp
+      else Integer.compare(thisRemaining, thatRemaining)
+    }
+  }
 
   def order(): ByteOrder
 
@@ -1828,22 +2639,30 @@ abstract class DoubleBuffer private[nio] (
   @inline
   private[nio] def store(index: Int, elem: Double): Unit = this.data(index) = elem
 
-  @inline
   private[nio] def load(
       startIndex: Int,
       dst: Array[Double],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
 
-  @inline
   private[nio] def store(
       startIndex: Int,
       src: Array[Double],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_store(startIndex, src, offset, length)
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 

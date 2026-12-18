@@ -20,9 +20,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 import org.scalanative.testsuite.utils.Platform.isWindows
 
-import scala.scalanative.junit.utils.AssumesHelper.{
-  assumeNotJVMCompliant, assumeSupportsSubprocesses
-}
+import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 import scala.scalanative.junit.utils.CollectionConverters._
 
 /* See also FilesCopyTest.scala. It provides additional Tests for
@@ -68,7 +66,10 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTargetExistsAndIsEmptyDir(): Unit = {
-    assumeNotJVMCompliant()
+    assumeFalse(
+      "the JDK on Windows reports AccessDeniedException",
+      Platform.executingInJVM && isWindows
+    )
 
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
@@ -112,7 +113,10 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTheTargetExistsAndIsNonEmptyDir(): Unit = {
-    assumeNotJVMCompliant()
+    assumeFalse(
+      "the JDK on Windows reports AccessDeniedException",
+      Platform.executingInJVM && isWindows
+    )
 
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
@@ -281,8 +285,10 @@ class FilesTest {
   }
 
   @Test def filesCopyShouldCopyAttributes(): Unit = {
-    // Incompatible resolution
-    assumeNotJVMCompliant()
+    assumeFalse(
+      "the JDK on Windows does not keep lastAccessTime",
+      Platform.executingInJVM && isWindows
+    )
 
     withTemporaryDirectory { dirFile =>
       val foo = dirFile.toPath.resolve("foo")
@@ -330,21 +336,37 @@ class FilesTest {
 
       val copyAttrs = Files.readAttributes(fooCopy, attrsCls)
 
+      // A JDK may copy times at a coarser resolution than the file system
+      // keeps: the Termux and NetBSD builds of OpenJDK set them in
+      // microseconds.
+      def comparable(time: FileTime): FileTime = {
+        import java.util.concurrent.TimeUnit.MICROSECONDS
+        if (Platform.executingInJVM)
+          FileTime.from(time.to(MICROSECONDS), MICROSECONDS)
+        else time
+      }
+
       assertEquals(
         "lastModifiedTime",
-        attrs.lastModifiedTime,
-        copyAttrs.lastModifiedTime
+        comparable(attrs.lastModifiedTime),
+        comparable(copyAttrs.lastModifiedTime)
       )
 
       assertEquals(
         "lastAccessTime",
-        attrs.lastAccessTime,
-        copyAttrs.lastAccessTime
+        comparable(attrs.lastAccessTime),
+        comparable(copyAttrs.lastAccessTime)
       )
 
       // ctime here is "change time" and should match.
-      // ctime is not "birth time", which may differ.
-      assertEquals("creationTime", attrs.creationTime, copyAttrs.creationTime)
+      // ctime is not "birth time", which may differ. The JDK on Linux reports
+      // birth time where the file system records it, and a copy gets a new one.
+      if (!(Platform.executingInJVM && Platform.isLinux))
+        assertEquals(
+          "creationTime",
+          comparable(attrs.creationTime),
+          comparable(copyAttrs.creationTime)
+        )
 
       (attrs, copyAttrs) match {
         case (attrs: PosixFileAttributes, copyAttrs: PosixFileAttributes) =>
@@ -1155,21 +1177,14 @@ class FilesTest {
 
       assertTrue("a1", Files.exists(file) && Files.isRegularFile(file))
 
-      val expectedException =
-        if (isWindows)
-
-          try {
-            val expectedException =
-              if (isWindows) classOf[IOException]
-              else classOf[NotDirectoryException]
-
-            assertThrows(
-              expectedException,
-              Files.list(file) // it's a file, not a directory
-            )
-          } finally {
-            Files.delete(file)
-          }
+      try {
+        assertThrows(
+          classOf[NotDirectoryException],
+          Files.list(file) // it's a file, not a directory
+        )
+      } finally {
+        Files.delete(file)
+      }
     }
   }
 
@@ -1868,8 +1883,6 @@ class FilesTest {
   }
 
   @Test def filesWalkFileTreeCanSkipSiblings(): Unit = {
-    assumeNotJVMCompliant()
-
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()
       val f1 = dir.resolve("f1")
@@ -2763,6 +2776,30 @@ class FilesTest {
       val expected = Array.tabulate[Byte](100003)(i => (i * 31).toByte)
       Files.write(f0, expected)
       assertArrayEquals("content", expected, Files.readAllBytes(f0))
+    }
+  }
+
+  @Test def filesReadAllBytesWhileFileIsOpenForWriting(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val f0 = dirFile.toPath().resolve("f0")
+      Files.write(f0, Array[Byte](1, 2, 3))
+      val out = new FileOutputStream(f0.toFile(), true)
+      try {
+        out.write(4)
+        assertArrayEquals(Array[Byte](1, 2, 3, 4), Files.readAllBytes(f0))
+      } finally out.close()
+      val raf = new RandomAccessFile(f0.toFile(), "rw")
+      try assertEquals(4, Files.readAllBytes(f0).length)
+      finally raf.close()
+    }
+  }
+
+  @Test def filesCreateFileKeepsExistingContent(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val file = dirFile.toPath().resolve("file")
+      Files.write(file, Array[Byte](1, 2, 3))
+      assertThrows(classOf[FileAlreadyExistsException], Files.createFile(file))
+      assertArrayEquals(Array[Byte](1, 2, 3), Files.readAllBytes(file))
     }
   }
 

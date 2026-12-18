@@ -19,6 +19,15 @@ class CFuncPtrOpsTest {
     )
   }
 
+  @Test def layoutIntrinsicsInFunctionAndArguments(): Unit = {
+    val scaled = CFuncPtr1.fromScalaFunction { (x: Int) =>
+      val ptr = stackalloc[Int]()
+      !ptr = x * sizeOf[Int]
+      !ptr
+    }
+    assertEquals(32, scaled(sizeOf[Long]))
+  }
+
   // issue #2564
   @Test def canBeSetToNull(): Unit = {
     type CFuncUnit = CFuncPtr0[Unit]

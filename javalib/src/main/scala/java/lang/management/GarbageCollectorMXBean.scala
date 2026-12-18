@@ -28,7 +28,7 @@ object GarbageCollectorMXBean {
   private class Impl extends GarbageCollectorMXBean {
     def getName(): String = LinktimeInfo.garbageCollector
     def isValid(): Boolean = true
-    def getMemoryPoolNames(): Array[String] = Array.empty
+    def getMemoryPoolNames(): Array[String] = MemoryPoolMXBean.poolNames
     def getCollectionCount(): Long = GC.getStatsCollectionTotal().toLong
     def getCollectionTime(): Long =
       GC.getStatsCollectionDurationTotal().toLong / NanosPerMilli

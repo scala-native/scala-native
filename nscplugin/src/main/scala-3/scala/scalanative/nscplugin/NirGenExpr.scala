@@ -344,6 +344,10 @@ trait NirGenExpr(using Context) {
         samMethods
           .map(_.symbol)
           .toList
+          .flatMap { sym =>
+            sym :: atPhase(Phases.erasurePhase)(sym.allOverriddenSymbols.toList)
+          }
+          .distinctBy(genMethodName(_).sig)
       }
 
       def genAnonClassMethod(sym: Symbol): nir.Defn = {
@@ -601,65 +605,55 @@ trait NirGenExpr(using Context) {
       val Match(scrutp, allcaseps) = m
       case class Case(
           id: nir.Local,
-          value: nir.Val,
+          literals: Seq[nir.Val],
           tree: Tree,
           position: nir.SourcePosition
       )
 
-      // Extract switch cases and assign unique names to them.
-      val caseps: Seq[Case] = allcaseps.flatMap {
-        case CaseDef(Ident(nme.WILDCARD), _, _) =>
-          Seq.empty
-        case cd @ CaseDef(pat, guard, body) =>
+      // Extract switch cases, one label per case shared by its alternatives.
+      val cases: Seq[Case] = allcaseps.collect {
+        case cd @ CaseDef(pat, guard, body) if !isDefaultCase(cd) =>
           assert(guard.isEmpty, "CaseDef guard was not empty")
-          val vals: Seq[nir.Val] = pat match {
-            case lit: Literal =>
-              List(genLiteralValue(lit))
-            case Alternative(alts) =>
-              alts.map {
-                case lit: Literal => genLiteralValue(lit)
-              }
-            case _ =>
-              Nil
-          }
-          vals.map(Case(fresh(), _, body, cd.span: nir.SourcePosition))
+          Case(fresh(), caseLiterals(pat), body, cd.span: nir.SourcePosition)
       }
 
       // Extract default case.
       val defaultp: Tree = allcaseps.collectFirst {
-        case c @ CaseDef(Ident(nme.WILDCARD), _, body) => body
+        case cd if isDefaultCase(cd) => cd.body
       }.get
 
       val retty = genType(m.tpe)
       val scrut = genExpr(scrutp)
 
-      // Generate code for the switch and its cases.
-      def genSwitch(): nir.Val = {
-        // Generate some more fresh names and types.
-        val casenexts = caseps.map {
-          case Case(n, v, _, _) => nir.Next.Case(v, n)
-        }
-        val defaultnext = nir.Next(fresh())
+      // Generates the default and then each case body under its label.
+      def genCaseBodies(default: nir.Local): nir.Val = {
         val merge = fresh()
         val mergev = nir.Val.Local(fresh(), retty)
-
         val defaultCasePos: nir.SourcePosition = defaultp.span
-
-        // Generate code for the switch and its cases.
-        val scrut = genExpr(scrutp)
-        buf.switch(scrut, defaultnext, casenexts)
-        buf.label(defaultnext.id)(using defaultCasePos)
+        buf.label(default)(using defaultCasePos)
         buf.jumpExcludeUnitValue(retty)(merge, genExpr(defaultp))(using
           defaultCasePos
         )
-        caseps.foreach {
-          case Case(n, _, expr, pos) =>
+        cases.foreach {
+          case Case(n, _, body, pos) =>
             given nir.SourcePosition = pos
             buf.label(n)
-            val caseres = genExpr(expr)
-            buf.jumpExcludeUnitValue(retty)(merge, caseres)
+            buf.jumpExcludeUnitValue(retty)(merge, genExpr(body))
         }
         buf.labelExcludeUnitValue(merge, mergev)
+      }
+
+      // Generate code for the switch and its cases.
+      def genSwitch(): nir.Val = {
+        val default = fresh()
+        val casenexts = for {
+          Case(n, literals, _, _) <- cases
+          v <- literals
+        } yield nir.Next.Case(v, n)
+
+        val scrut = genExpr(scrutp)
+        buf.switch(scrut, nir.Next(default), casenexts)
+        genCaseBodies(default)
       }
 
       def genIfsChain(): nir.Val = {
@@ -692,9 +686,9 @@ trait NirGenExpr(using Context) {
           case _              => None
         }
 
-        def loop(cases: List[Case]): nir.Val = {
+        def loop(cases: List[(nir.Val, Tree, nir.SourcePosition)]): nir.Val = {
           cases match {
-            case Case(_, caze, body, p) :: elsep =>
+            case (caze, body, p) :: elsep =>
               given nir.SourcePosition = p
 
               val cond =
@@ -714,16 +708,99 @@ trait NirGenExpr(using Context) {
             case Nil => optDefaultLabel.getOrElse(genExpr(defaultp))
           }
         }
-        loop(caseps.toList)
+        loop(cases.toList.flatMap {
+          case Case(_, literals, body, p) => literals.map((_, body, p))
+        })
+      }
+
+      /* A match on String literals is lowered the way the JVM backend
+       * (GenBCode) does it: switch on the scrutinee's hashCode, then compare
+       * with equals only the literals sharing that hash, in case order.
+       * A null scrutinee goes to `case null` if there is one, else to the
+       * default.
+       */
+      def genStringSwitch(): nir.Val = {
+        val buckets = cases
+          .flatMap {
+            case Case(n, literals, _, _) =>
+              literals.collect { case nir.Val.String(str) => (str, n) }
+          }
+          .groupBy(_._1.hashCode)
+          .toSeq
+          .sortBy(_._1)
+          .map { case (h, entries) => (h, fresh(), entries) }
+        val nonNull, default = fresh()
+
+        val isNull =
+          buf.comp(nir.Comp.Ieq, nir.Rt.Object, scrut, nir.Val.Null, unwind)
+        // Only `case null`, if any, can match a null scrutinee.
+        val nullCase = cases.collectFirst {
+          case Case(n, literals, _, _) if literals.contains(nir.Val.Null) => n
+        }
+        buf.branch(
+          isNull,
+          nir.Next(nullCase.getOrElse(default)),
+          nir.Next(nonNull)
+        )
+        buf.label(nonNull)
+        val hash = genApplyMethod(
+          defnNir.String_hashCode,
+          statically = true,
+          scrut,
+          Nil
+        )
+        buf.switch(
+          hash,
+          nir.Next(default),
+          buckets.map { case (h, id, _) => nir.Next.Case(nir.Val.Int(h), id) }
+        )
+        buckets.foreach {
+          case (_, id, entries) =>
+            buf.label(id)
+            entries.foreach {
+              case (str, n) =>
+                val isEqual = genApplyMethod(
+                  defnNir.String_equals,
+                  statically = true,
+                  nir.Val.String(str),
+                  Seq(ValTree(scrutp)(scrut))
+                )
+                val next = fresh()
+                buf.branch(isEqual, nir.Next(n), nir.Next(next))
+                buf.label(next)
+            }
+            buf.jump(nir.Next(default))
+        }
+        genCaseBodies(default)
       }
 
       /* Since 2.13 we need to enforce that only Int switch cases reach backend
        * For all other cases we're generating If-else chain */
       val isIntMatch = scrut.ty == nir.Type.Int &&
-        caseps.forall(_._2.ty == nir.Type.Int)
+        cases.forall(_.literals.forall(_.ty == nir.Type.Int))
+      def isStringMatch = scrut.ty match {
+        case nir.Type.Ref(nir.Rt.StringName, _, _) =>
+          cases.forall(_.literals.forall {
+            case _: nir.Val.String | nir.Val.Null => true
+            case _                                => false
+          })
+        case _ => false
+      }
 
       if (isIntMatch) genSwitch()
+      else if (isStringMatch) genStringSwitch()
       else genIfsChain()
+    }
+
+    private def isDefaultCase(cd: CaseDef): Boolean = cd.pat match {
+      case Ident(nme.WILDCARD) => true
+      case _                   => false
+    }
+
+    private def caseLiterals(pat: Tree): Seq[nir.Val] = pat match {
+      case lit: Literal      => List(genLiteralValue(lit))
+      case Alternative(alts) => alts.flatMap(caseLiterals)
+      case _                 => Nil
     }
 
     private def genMatch(prologue: List[Tree], lds: List[Labeled]): nir.Val = {
@@ -1227,7 +1304,6 @@ trait NirGenExpr(using Context) {
       given nir.SourcePosition = app.span
 
       val funSym = fun.symbol
-      genExpr(receiverp)
       if (funSym == defn.Object_synchronized)
         assert(argsp.size == 1, "synchronized with wrong number of args")
         genSynchronized(receiverp, argsp.head)
@@ -1812,7 +1888,7 @@ trait NirGenExpr(using Context) {
                 do
                   given nir.SourcePosition = tree.span
                   val tpe = tree
-                    .getAttachment(NirDefinitions.NonErasedType)
+                    .getAttachment(NirDefinitions.VarArgType)
                     .getOrElse(tree.tpe)
                   val arg = genArg(tree, tpe, isVarArg = true)
                   def isUnsigned = nir.Type.isUnsignedType(genType(tpe))
@@ -2024,11 +2100,16 @@ trait NirGenExpr(using Context) {
       val handler = fresh()
       val mergen = fresh()
 
+      // The receiver is evaluated once, and the exits release the object the
+      // entry locked: evaluating it again could return another object, and
+      // keeping it live across the block keeps it pinned for a moving GC.
+      val receiver = ValTree(receiverp)(genExpr(receiverp))
+
       // scalanative.runtime.`package`.enterMonitor(receiver)
       genApplyStaticMethod(
         defnNir.RuntimePackage_enterMonitor,
         defnNir.RuntimePackageClass,
-        List(receiverp)
+        List(receiver)
       )
 
       // synchronized block
@@ -2057,7 +2138,7 @@ trait NirGenExpr(using Context) {
           _.genApplyStaticMethod(
             defnNir.RuntimePackage_exitMonitor,
             defnNir.RuntimePackageClass,
-            List(receiverp)
+            List(receiver)
           )
         ),
         nested.toSeq
@@ -2286,6 +2367,11 @@ trait NirGenExpr(using Context) {
             self = castedValue,
             argsp = Nil
           )
+
+        case tpe
+            if !value.ty.isInstanceOf[nir.Type.RefKind] &&
+              genType(tpe) == value.ty =>
+          value
 
         case tpe =>
           val unboxed = buf.unboxValue(tpe, partial = true, value)
@@ -2552,12 +2638,10 @@ trait NirGenExpr(using Context) {
     }
 
     private lazy val optimizedFunctions = {
-      // Included functions should be pure, and should not narrow the result type
+      // Included functions should be pure, and should not narrow the value below Size or change how it is extended
       Set[Symbol](
         defnNir.Intrinsics_castIntToRawSize,
-        defnNir.Intrinsics_castIntToRawSizeUnsigned,
         defnNir.Intrinsics_castLongToRawSize,
-        defnNir.Intrinsics_castRawSizeToInt,
         defnNir.Intrinsics_castRawSizeToLong,
         defnNir.Intrinsics_castRawSizeToLongUnsigned,
         defnNir.Size_fromByte,
@@ -2568,7 +2652,10 @@ trait NirGenExpr(using Context) {
         defnNir.USize_fromUInt,
         defnNir.RuntimePackage_fromRawSize,
         defnNir.RuntimePackage_fromRawUSize
-      ) ++ defnNir.Intrinsics_unsignedOfAlts ++ defnNir.RuntimePackage_toRawSizeAlts
+      ) ++ defnNir.Intrinsics_unsignedOfAlts.filter(
+        // Other overloads take signed integers, stripped they would be sign-extended
+        _.info.resultType.typeSymbol == defnNir.USizeClass
+      ) ++ defnNir.RuntimePackage_toRawSizeAlts
     }
 
     private def getUnboxedSize(sizep: Tree)(using nir.SourcePosition): nir.Val =
@@ -2576,10 +2663,12 @@ trait NirGenExpr(using Context) {
         // Optimize call, strip numeric conversions
         case Literal(Constant(size: Int)) => nir.Val.Size(size)
         case Block(Nil, expr)             => getUnboxedSize(expr)
-        case Apply(fun, List(arg))
-            if optimizedFunctions.contains(fun.symbol) ||
-              arg.symbol.exists && optimizedFunctions.contains(arg.symbol) =>
+        case Apply(fun, List(arg)) if optimizedFunctions.contains(fun.symbol) =>
           getUnboxedSize(arg)
+        case Apply(fun, List(Literal(Constant(size: Int))))
+            if size >= 0 &&
+              fun.symbol == defnNir.Intrinsics_castIntToRawSizeUnsigned =>
+          nir.Val.Size(size)
         case Typed(expr, _) => getUnboxedSize(expr)
         case _              =>
           // actual unboxing
@@ -2598,7 +2687,12 @@ trait NirGenExpr(using Context) {
             }
 
           if (unboxed.ty == nir.Type.Size) unboxed
-          else buf.conv(nir.Conv.SSizeCast, nir.Type.Size, unboxed, unwind)
+          else {
+            val conv =
+              if nir.Type.isUnsignedType(sizeTy) then nir.Conv.ZSizeCast
+              else nir.Conv.SSizeCast
+            buf.conv(conv, nir.Type.Size, unboxed, unwind)
+          }
       }
 
     def genStackalloc(app: Apply): nir.Val = {

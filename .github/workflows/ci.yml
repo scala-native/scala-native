@@ -58,6 +58,8 @@ jobs:
         # Only main saves, so PR caches don't evict main's
         with:
           cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+          job: scala-cli
+          ignoreMatrix: true
       - name: Avoid Maven Central rate limits
         shell: bash
         run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -98,7 +100,12 @@ jobs:
       - name: Avoid Maven Central rate limits
         shell: bash
         run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # Only cs is needed, installing sbtn hits Maven Central rate limits
       - uses: coursier/setup-action@v3
+        env:
+          COURSIER_MIRRORS: ${{ github.workspace }}/.github/coursier-mirrors.properties
+        with:
+          apps: ""
       # Formatting requires clang-format 14
       - name: Install clang-format
         run: pip install clang-format==14.0.6
@@ -248,6 +255,10 @@ jobs:
     name: Linux Multiarch
     needs: *gates
     if: needs.plan.outputs.linux-multiarch != 'off'
+    # Used only by the job publishing the test image from main
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/run-tests-linux-multiarch.yml
 
   bsd:

@@ -1,0 +1,678 @@
+%{
+## ArraysParallelMethods.scala.gyb
+##
+## To generate this file's output, run `scripts/gyb_all.sh` from the project
+## root, or for this file alone:
+##
+##   scripts/gyb.py \
+##     javalib/src/main/scala/java/util/ArraysParallelMethods.scala.gyb \
+##     --line-directive '' \
+##     -o javalib/src/main/scala/java/util/ArraysParallelMethods.scala
+}%
+%{
+   # Element types of `parallelPrefix` and `parallelSetAll`.
+   scanVariants = [
+     # scala.T,  operator,               apply,           generator,             zero
+     ('Double',  'DoubleBinaryOperator', 'applyAsDouble', 'IntToDoubleFunction', '0.0'),
+     ('Int',     'IntBinaryOperator',    'applyAsInt',    'IntUnaryOperator',    '0'),
+     ('Long',    'LongBinaryOperator',   'applyAsLong',   'IntToLongFunction',   '0L'),
+     ('AnyRef',  'BinaryOperator[AnyRef]', 'apply',       'IntFunction[AnyRef]', 'null')
+   ]
+
+   # Element types of `parallelSort`.
+   sortVariants = [
+     # scala.T,  javaType,       kind
+     ('Byte',    'jl.Byte',      'integral'),
+     ('Char',    'jl.Character', 'integral'),
+     ('Double',  'jl.Double',    'floating'),
+     ('Float',   'jl.Float',     'floating'),
+     ('Int',     'jl.Integer',   'integral'),
+     ('Long',    'jl.Long',      'integral'),
+     ('Short',   'jl.Short',     'integral'),
+     ('AnyRef',  None,           'reference')
+   ]
+
+   # `x op y` in the ordering used by `sort`, as in
+   # ArraysSpecializedMethods.scala.gyb.
+   def cmp(javaType, kind, op, x, y):
+     if kind == 'floating':
+       return '%s.compare(%s, %s) %s 0' % (javaType, x, y, op)
+     if kind == 'reference':
+       return 'cmp.compare(%s, %s) %s 0' % (x, y, op)
+     return '%s %s %s' % (x, op, y)
+}%
+package java.util
+
+/* This code is generated from ArraysParallelMethods.scala.gyb.
+ * Any edits here and not in the .gyb will be lost when this file is next
+ * generated.
+ */
+
+// format: off
+
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.{CountedCompleter, ForkJoinPool, RecursiveAction}
+import java.util.function._
+import java.{lang => jl}
+
+import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
+
+/* Per element type helpers behind `Arrays.parallelPrefix`,
+ * `Arrays.parallelSetAll` and `Arrays.parallelSort`.
+ *
+ * They run in the common `ForkJoinPool` only when multithreading is enabled,
+ * the pool has more than one worker and the range is large enough to pay for
+ * the tasks. Otherwise they use the sequential algorithms. The multithreading
+ * check must stay a link-time `if` in each method, so that single-threaded
+ * builds do not reach the pool.
+ */
+private[util] trait ArraysParallelMethods { self: Arrays.type =>
+  import ArraysParallelMethods._
+% for (T, Op, apply, Gen, zero) in scanVariants:
+%   A = 'Array[scala.%s]' % T
+
+  final private[util] def parallelPrefixImpl(
+      a: ${A},
+      fromIndex: Int,
+      toIndex: Int,
+      op: ${Op}
+  ): Unit = {
+    val n = toIndex - fromIndex
+    if (!isMultithreadingEnabled)
+      sequentialPrefix(a, fromIndex, toIndex, op)
+    else if (!useCommonPool(n, MinParallelPrefixSize))
+      sequentialPrefix(a, fromIndex, toIndex, op)
+    else {
+      val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
+      val threshold = if (p <= MinPrefixPartition) MinPrefixPartition else p
+      val writers = new Writers
+      try {
+        new ${T}CumulateTask(
+          null, op, a, fromIndex, toIndex, threshold, fromIndex, toIndex,
+          writers
+        ).invoke()
+      } catch {
+        case t: Throwable =>
+          writers.stopAndAwait()
+          throw t
+      }
+    }
+  }
+
+  private def sequentialPrefix(
+      a: ${A},
+      fromIndex: Int,
+      toIndex: Int,
+      op: ${Op}
+  ): Unit = {
+    if (toIndex - fromIndex > 1) {
+      var sum = a(fromIndex)
+      var i = fromIndex + 1
+      while (i < toIndex) {
+        sum = op.${apply}(sum, a(i))
+        a(i) = sum
+        i += 1
+      }
+    }
+  }
+
+  final private[util] def parallelSetAllImpl(
+      a: ${A},
+      generator: ${Gen}
+  ): Unit = {
+    val n = a.length
+    if (!isMultithreadingEnabled)
+      sequentialSetAll(a, generator)
+    else if (!useCommonPool(n, MinParallelSetAllSize))
+      sequentialSetAll(a, generator)
+    else {
+      val p = n / (ForkJoinPool.getCommonPoolParallelism() << 3)
+      val threshold = if (p <= MinSetAllPartition) MinSetAllPartition else p
+      new ${T}SetAllTask(a, generator, 0, n, threshold).invoke()
+    }
+  }
+
+  private def sequentialSetAll(a: ${A}, generator: ${Gen}): Unit = {
+    var i = 0
+    while (i < a.length) {
+      a(i) = generator.${apply}(i)
+      i += 1
+    }
+  }
+% end
+% for (T, javaType, kind) in sortVariants:
+%   A = 'Array[scala.%s]' % T
+%   cmpParam = ',\n      cmp: Comparator[AnyRef]' if kind == 'reference' else ''
+%   cmpArg = ', cmp' if kind == 'reference' else ''
+
+  final private[util] def parallelSortImpl(
+      a: ${A},
+      fromIndex: Int,
+      toIndex: Int${cmpParam}
+  ): Unit = {
+    val n = toIndex - fromIndex
+    if (!isMultithreadingEnabled)
+      sortImpl(a, fromIndex, toIndex${cmpArg})
+    else if (!useCommonPool(n, MinParallelSortSize))
+      sortImpl(a, fromIndex, toIndex${cmpArg})
+    else {
+      val p = n / (ForkJoinPool.getCommonPoolParallelism() << 2)
+      val granularity = if (p <= MinSortPartition) MinSortPartition else p
+      val buffer = new ${A}(n)
+      new ${T}SortTask(
+        a, buffer, fromIndex, fromIndex, toIndex, false, granularity${cmpArg}
+      ).invoke()
+    }
+  }
+% end
+}
+
+private[util] object ArraysParallelMethods {
+
+  /** Ranges up to this size are scanned sequentially. */
+  final val MinParallelPrefixSize = 1 << 12
+
+  /** Smallest segment of a parallel scan. */
+  final val MinPrefixPartition = 16
+
+  /** Arrays up to this size are filled sequentially. */
+  final val MinParallelSetAllSize = 1 << 12
+
+  /** Smallest segment of a parallel fill. */
+  final val MinSetAllPartition = 1 << 9
+
+  /** Ranges up to this size are sorted sequentially. */
+  final val MinParallelSortSize = 1 << 13
+
+  /** Smallest segment sorted or merged sequentially by a parallel sort. */
+  final val MinSortPartition = 1 << 12
+
+  /** Whether `n` elements are worth splitting into tasks. Only call it under
+   *  `if (isMultithreadingEnabled)`, so single-threaded builds do not link
+   *  the pool.
+   */
+  @inline
+  def useCommonPool(n: Int, minSize: Int): Boolean =
+    n > minSize && ForkJoinPool.getCommonPoolParallelism() > 1
+
+  /** Runs `left` in this thread and `right` in parallel. If either fails, it
+   *  throws only once the other has completed too, so no task of the call can
+   *  still write to the array after the call has thrown.
+   */
+  def invokeBoth(left: RecursiveAction, right: RecursiveAction): Unit = {
+    right.fork()
+    try left.invoke()
+    catch {
+      case t: Throwable =>
+        if (!right.tryUnfork())
+          right.quietlyJoin()
+        throw t
+    }
+    right.join()
+  }
+
+  /** Tracks the scan segments that are writing to the array, so that a failed
+   *  scan throws only once none of its tasks can still write to it. A Scala
+   *  Native addition to the JSR-166 algorithm.
+   */
+  final class Writers {
+    private val stopped = new AtomicBoolean(false)
+    private val active = new AtomicInteger(0)
+
+    /** Whether the calling segment may write; if so, it must call `exit`. */
+    def enter(): Boolean = {
+      active.incrementAndGet()
+      if (stopped.get()) {
+        active.decrementAndGet()
+        false
+      } else true
+    }
+
+    def exit(): Unit = active.decrementAndGet()
+
+    /** Lets no new segment start, then waits for the running ones. */
+    def stopAndAwait(): Unit = {
+      stopped.set(true)
+      while (active.get() != 0)
+        Thread.`yield`()
+    }
+  }
+
+  /* Parallel prefix ----------------------------------------------------------
+   *
+   * The `CumulateTask`s are ported from JSR-166 `ArrayPrefixHelpers.java`,
+   * revision 1.13, written by Doug Lea with assistance from members of JCP
+   * JSR-166 Expert Group and released to the public domain, as explained at
+   * http://creativecommons.org/publicdomain/zero/1.0/
+   *
+   * Parallel prefix (aka cumulate, scan) task classes are based loosely on
+   * Guy Blelloch's original algorithm
+   * (http://www.cs.cmu.edu/~scandal/alg/scan.html):
+   *  Keep dividing by two to threshold segment size, and then:
+   *   Pass 1: Create tree of partial sums for each segment
+   *   Pass 2: For each segment, cumulate with offset of left sibling
+   *
+   * This version improves performance within FJ framework mainly by allowing
+   * the second pass of ready left-hand sides to proceed even if some
+   * right-hand side first passes are still executing. It also combines first
+   * and second pass for leftmost segment, and skips the first pass for
+   * rightmost segment (whose result is not needed for second pass). It
+   * similarly manages to avoid requiring that users supply an identity basis
+   * for accumulations by tracking those segments/subtasks for which the first
+   * existing element is used as base.
+   *
+   * Managing this relies on ORing some bits in the pendingCount for
+   * phases/states: CUMULATE, SUMMED, and FINISHED. CUMULATE is the main phase
+   * bit. When false, segments compute only their sum. When true, they
+   * cumulate array elements. CUMULATE is set at root at beginning of second
+   * pass and then propagated down. But it may also be set earlier for
+   * subtrees with lo==0 (the left spine of tree). SUMMED is a one bit join
+   * count. For leafs, it is set when summed. For internal nodes, it becomes
+   * true when one child is summed. When the second child finishes summing, we
+   * then moves up tree to trigger the cumulate phase. FINISHED is also a one
+   * bit join count. For leafs, it is set when cumulated. For internal nodes,
+   * it becomes true when one child is cumulated. When the second child
+   * finishes cumulating, it then moves up tree, completing at the root.
+   *
+   * To better exploit locality and reduce overhead, the compute method loops
+   * starting with the current task, moving if possible to one of its subtasks
+   * rather than forking.
+   */
+
+  final val CUMULATE = 1
+  final val SUMMED = 2
+  final val FINISHED = 4
+% for (T, Op, apply, Gen, zero) in scanVariants:
+%   A = 'Array[scala.%s]' % T
+%   Task = T + 'CumulateTask'
+
+  final class ${Task}(
+      parent: ${Task},
+      function: ${Op},
+      array: ${A},
+      origin: Int,
+      fence: Int,
+      threshold: Int,
+      val lo: Int,
+      val hi: Int,
+      writers: Writers
+  ) extends CountedCompleter[Void](parent) {
+    var left: ${Task} = _
+    var right: ${Task} = _
+    var in: scala.${T} = _
+    var out: scala.${T} = _
+
+    def compute(): Unit = {
+      val fn = function
+      val a = array
+      if (fn == null || a == null)
+        throw new NullPointerException() // hoist checks
+      val th = threshold
+      val org = origin
+      val fnc = fence
+      var t: ${Task} = this
+      var done = false
+      while (!done && t.lo >= 0 && t.hi <= a.length) {
+        val l = t.lo
+        val h = t.hi
+        if (h - l > th) {
+          var lt = t.left
+          var rt = t.right
+          var f: ${Task} = null
+          if (lt == null) { // first pass
+            val mid = (l + h) >>> 1
+            rt = new ${Task}(t, fn, a, org, fnc, th, mid, h, writers)
+            t.right = rt
+            f = rt
+            lt = new ${Task}(t, fn, a, org, fnc, th, l, mid, writers)
+            t.left = lt
+            t = lt
+          } else { // possibly refork
+            val pin = t.in
+            lt.in = pin
+            t = null
+            if (rt != null) {
+              val lout = lt.out
+              rt.in = if (l == org) lout else fn.${apply}(pin, lout)
+              var spin = true
+              while (spin) {
+                val c = rt.getPendingCount()
+                if ((c & CUMULATE) != 0)
+                  spin = false
+                else if (rt.compareAndSetPendingCount(c, c | CUMULATE)) {
+                  t = rt
+                  spin = false
+                }
+              }
+            }
+            var spin = true
+            while (spin) {
+              val c = lt.getPendingCount()
+              if ((c & CUMULATE) != 0)
+                spin = false
+              else if (lt.compareAndSetPendingCount(c, c | CUMULATE)) {
+                if (t != null)
+                  f = t
+                t = lt
+                spin = false
+              }
+            }
+            if (t == null)
+              done = true
+          }
+          if (f != null)
+            f.fork()
+        } else {
+          done = true
+          // Transition to sum, cumulate, or both
+          var state = 0
+          var alreadyDone = false
+          var spin = true
+          while (spin) {
+            val b = t.getPendingCount()
+            if ((b & FINISHED) != 0) {
+              alreadyDone = true
+              spin = false
+            } else {
+              state =
+                if ((b & CUMULATE) != 0) FINISHED
+                else if (l > org) SUMMED
+                else SUMMED | FINISHED
+              if (t.compareAndSetPendingCount(b, b | state))
+                spin = false
+            }
+          }
+
+          // Once the scan has failed, segments that have not started yet
+          // leave the array alone and the tree is never completed.
+          if (!alreadyDone && writers.enter()) try {
+            var sum: scala.${T} = ${zero}
+            if (state != SUMMED) {
+              var i = 0
+              if (l == org) { // leftmost; no in
+                sum = a(org)
+                i = org + 1
+              } else {
+                sum = t.in
+                i = l
+              }
+              while (i < h) { // cumulate
+                sum = fn.${apply}(sum, a(i))
+                a(i) = sum
+                i += 1
+              }
+            } else if (h < fnc) { // skip rightmost
+              sum = a(l)
+              var i = l + 1
+              while (i < h) { // sum only
+                sum = fn.${apply}(sum, a(i))
+                i += 1
+              }
+            } else {
+              sum = t.in
+            }
+            t.out = sum
+
+            var propagating = true
+            while (propagating) { // propagate
+              val par = t.getCompleter().asInstanceOf[${Task}]
+              if (par == null) {
+                if ((state & FINISHED) != 0) // enable join
+                  t.quietlyComplete()
+                propagating = false
+              } else {
+                val b = par.getPendingCount()
+                if ((b & state & FINISHED) != 0) {
+                  t = par // both done
+                } else if ((b & state & SUMMED) != 0) { // both summed
+                  val plt = par.left
+                  val prt = par.right
+                  if (plt != null && prt != null) {
+                    val lout = plt.out
+                    par.out =
+                      if (prt.hi == fnc) lout
+                      else fn.${apply}(lout, prt.out)
+                  }
+                  val refork =
+                    if ((b & CUMULATE) == 0 && par.lo == org) CUMULATE
+                    else 0
+                  val nextState = b | state | refork
+                  if (nextState == b ||
+                      par.compareAndSetPendingCount(b, nextState)) {
+                    state = SUMMED // drop finished
+                    t = par
+                    if (refork != 0)
+                      par.fork()
+                  }
+                } else if (par.compareAndSetPendingCount(b, b | state)) {
+                  propagating = false // sib not ready
+                }
+              }
+            }
+          } finally writers.exit()
+        }
+      }
+    }
+  }
+% end
+
+  /* Parallel setAll ----------------------------------------------------------
+   *
+   * Splits the range in halves, filling them in parallel, until it is at most
+   * `threshold` long.
+   */
+% for (T, Op, apply, Gen, zero) in scanVariants:
+%   A = 'Array[scala.%s]' % T
+%   Task = T + 'SetAllTask'
+
+  final class ${Task}(
+      array: ${A},
+      generator: ${Gen},
+      lo: Int,
+      hi: Int,
+      threshold: Int
+  ) extends RecursiveAction {
+    protected def compute(): Unit = {
+      val a = array
+      val gen = generator
+      if (hi - lo <= threshold) {
+        var i = lo
+        while (i < hi) {
+          a(i) = gen.${apply}(i)
+          i += 1
+        }
+      } else {
+        val mid = (lo + hi) >>> 1
+        invokeBoth(
+          new ${Task}(a, gen, lo, mid, threshold),
+          new ${Task}(a, gen, mid, hi, threshold)
+        )
+      }
+    }
+  }
+% end
+
+  /* Parallel sort ------------------------------------------------------------
+   *
+   * A stable merge sort over the array and a buffer as long as the sorted
+   * range, which holds `a(offset until offset + buffer.length)`. Indices are
+   * those of the array; the buffer is accessed at `index - offset`. A
+   * `SortTask` sorts its range, leaving the result in the buffer when
+   * `toBuffer` is set and in the array otherwise. Ranges up to the
+   * granularity are sorted with the sequential sort. Longer ones are split in two halves that are
+   * sorted in parallel into the other storage, then merged from there into
+   * the requested one, so no level copies its result back.
+   *
+   * A `MergeTask` merges two sorted runs of `src` into `dst`, which hold the
+   * elements at `index - srcOffset` and `index - dstOffset`. When the runs
+   * are long, it splits the longer run at its middle element and the other
+   * run at the matching position found by binary search, then merges the two
+   * pairs of halves in parallel. Equal elements of the left run are kept
+   * before those of the right run: when the left run is split, the right run
+   * is split before its first element not less than the pivot, and when the
+   * right run is split, the left run is split after its last element not
+   * greater than the pivot.
+   */
+% for (T, javaType, kind) in sortVariants:
+%   def lt(x, y): return cmp(javaType, kind, '<', x, y)
+%   def lteq(x, y): return cmp(javaType, kind, '<=', x, y)
+%   A = 'Array[scala.%s]' % T
+%   cmpParam = ',\n      cmp: Comparator[AnyRef]' if kind == 'reference' else ''
+%   cmpArg = ', cmp' if kind == 'reference' else ''
+%   SortTask = T + 'SortTask'
+%   MergeTask = T + 'MergeTask'
+
+  final class ${SortTask}(
+      array: ${A},
+      buffer: ${A},
+      offset: Int,
+      lo: Int,
+      hi: Int,
+      toBuffer: Boolean,
+      granularity: Int${cmpParam}
+  ) extends RecursiveAction {
+    protected def compute(): Unit = {
+      val a = array
+      val w = buffer
+      if (hi - lo <= granularity) {
+%   if kind == 'reference':
+        Arrays.stableSplitMerge(a, w, offset, lo, hi${cmpArg})
+%   else:
+        Arrays.sortImpl(a, lo, hi)
+%   end
+        if (toBuffer)
+          System.arraycopy(a, lo, w, lo - offset, hi - lo)
+      } else {
+        val mid = (lo + hi) >>> 1
+        val g = granularity
+        invokeBoth(
+          new ${SortTask}(a, w, offset, lo, mid, !toBuffer, g${cmpArg}),
+          new ${SortTask}(a, w, offset, mid, hi, !toBuffer, g${cmpArg})
+        )
+        val merge =
+          if (toBuffer)
+            new ${MergeTask}(a, 0, w, offset, lo, mid, mid, hi, lo, g${cmpArg})
+          else
+            new ${MergeTask}(w, offset, a, 0, lo, mid, mid, hi, lo, g${cmpArg})
+        merge.invoke()
+      }
+    }
+  }
+
+  final class ${MergeTask}(
+      src: ${A},
+      srcOffset: Int,
+      dst: ${A},
+      dstOffset: Int,
+      leftLo: Int,
+      leftHi: Int,
+      rightLo: Int,
+      rightHi: Int,
+      dstLo: Int,
+      granularity: Int${cmpParam}
+  ) extends RecursiveAction {
+    protected def compute(): Unit = {
+      val leftLength = leftHi - leftLo
+      val rightLength = rightHi - rightLo
+      if (leftLength + rightLength <= granularity) {
+        mergeRuns(
+          src, srcOffset, dst, dstOffset,
+          leftLo, leftHi, rightLo, rightHi, dstLo${cmpArg}
+        )
+      } else {
+        var leftMid = 0
+        var rightMid = 0
+        if (leftLength >= rightLength) {
+          leftMid = (leftLo + leftHi) >>> 1
+          val pivot = src(leftMid - srcOffset)
+          rightMid = firstNotLess(src, srcOffset, rightLo, rightHi, pivot${cmpArg})
+        } else {
+          rightMid = (rightLo + rightHi) >>> 1
+          val pivot = src(rightMid - srcOffset)
+          leftMid = firstGreater(src, srcOffset, leftLo, leftHi, pivot${cmpArg})
+        }
+        val dstMid = dstLo + (leftMid - leftLo) + (rightMid - rightLo)
+        val g = granularity
+        invokeBoth(
+          new ${MergeTask}(
+            src, srcOffset, dst, dstOffset,
+            leftLo, leftMid, rightLo, rightMid, dstLo, g${cmpArg}
+          ),
+          new ${MergeTask}(
+            src, srcOffset, dst, dstOffset,
+            leftMid, leftHi, rightMid, rightHi, dstMid, g${cmpArg}
+          )
+        )
+      }
+    }
+  }
+
+  /** First index in `lo until hi` whose element is not less than `key`. */
+  private def firstNotLess(
+      a: ${A},
+      offset: Int,
+      lo: Int,
+      hi: Int,
+      key: scala.${T}${cmpParam}
+  ): Int = {
+    var l = lo
+    var h = hi
+    while (l < h) {
+      val m = (l + h) >>> 1
+      if (${lt('a(m - offset)', 'key')}) l = m + 1
+      else h = m
+    }
+    l
+  }
+
+  /** First index in `lo until hi` whose element is greater than `key`. */
+  private def firstGreater(
+      a: ${A},
+      offset: Int,
+      lo: Int,
+      hi: Int,
+      key: scala.${T}${cmpParam}
+  ): Int = {
+    var l = lo
+    var h = hi
+    while (l < h) {
+      val m = (l + h) >>> 1
+      if (${lt('key', 'a(m - offset)')}) h = m
+      else l = m + 1
+    }
+    l
+  }
+
+  private def mergeRuns(
+      src: ${A},
+      srcOffset: Int,
+      dst: ${A},
+      dstOffset: Int,
+      leftLo: Int,
+      leftHi: Int,
+      rightLo: Int,
+      rightHi: Int,
+      dstLo: Int${cmpParam}
+  ): Unit = {
+    var l = leftLo
+    var r = rightLo
+    var d = dstLo
+    while (l < leftHi && r < rightHi) {
+      val x = src(l - srcOffset)
+      val y = src(r - srcOffset)
+      if (${lteq('x', 'y')}) {
+        dst(d - dstOffset) = x
+        l += 1
+      } else {
+        dst(d - dstOffset) = y
+        r += 1
+      }
+      d += 1
+    }
+    if (l < leftHi)
+      System.arraycopy(src, l - srcOffset, dst, d - dstOffset, leftHi - l)
+    else if (r < rightHi)
+      System.arraycopy(src, r - srcOffset, dst, d - dstOffset, rightHi - r)
+  }
+% end
+}

@@ -127,44 +127,38 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
 
   override def clone(): Object = new TreeMap(tree.treeCopy())(comp)
 
-  override def firstEntry(): Map.Entry[K, V] = RB.minNode(tree)
+  override def firstEntry(): Map.Entry[K, V] =
+    TreeMap.navigationSnapshot(RB.minNode(tree))
 
-  override def lastEntry(): Map.Entry[K, V] = RB.maxNode(tree)
+  override def lastEntry(): Map.Entry[K, V] =
+    TreeMap.navigationSnapshot(RB.maxNode(tree))
 
-  override def pollFirstEntry(): Map.Entry[K, V] = {
-    val node = RB.minNode(tree)
-    if (node ne null)
-      RB.deleteNode(tree, node)
-    node
-  }
+  override def pollFirstEntry(): Map.Entry[K, V] =
+    TreeMap.pollNode(tree, RB.minNode(tree))
 
-  override def pollLastEntry(): Map.Entry[K, V] = {
-    val node = RB.maxNode(tree)
-    if (node ne null)
-      RB.deleteNode(tree, node)
-    node
-  }
+  override def pollLastEntry(): Map.Entry[K, V] =
+    TreeMap.pollNode(tree, RB.maxNode(tree))
 
   def lowerEntry(key: K): Map.Entry[K, V] =
-    RB.maxNodeBefore(tree, key, RB.ExclusiveBound)
+    TreeMap.navigationSnapshot(RB.maxNodeBefore(tree, key, RB.ExclusiveBound))
 
   def lowerKey(key: K): K =
     RB.maxKeyBefore(tree, key, RB.ExclusiveBound)
 
   def floorEntry(key: K): Map.Entry[K, V] =
-    RB.maxNodeBefore(tree, key, RB.InclusiveBound)
+    TreeMap.navigationSnapshot(RB.maxNodeBefore(tree, key, RB.InclusiveBound))
 
   def floorKey(key: K): K =
     RB.maxKeyBefore(tree, key, RB.InclusiveBound)
 
   def ceilingEntry(key: K): Map.Entry[K, V] =
-    RB.minNodeAfter(tree, key, RB.InclusiveBound)
+    TreeMap.navigationSnapshot(RB.minNodeAfter(tree, key, RB.InclusiveBound))
 
   def ceilingKey(key: K): K =
     RB.minKeyAfter(tree, key, RB.InclusiveBound)
 
   def higherEntry(key: K): Map.Entry[K, V] =
-    RB.minNodeAfter(tree, key, RB.ExclusiveBound)
+    TreeMap.navigationSnapshot(RB.minNodeAfter(tree, key, RB.ExclusiveBound))
 
   def higherKey(key: K): K =
     RB.minKeyAfter(tree, key, RB.ExclusiveBound)
@@ -271,10 +265,31 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
 
 private object TreeMap {
 
+  private def navigationSnapshot[K, V](node: RB.Node[K, V]): Map.Entry[K, V] =
+    if (node eq null) null
+    else new AbstractMap.SimpleImmutableEntry(node.getKey(), node.getValue())
+
   @inline
   def checkModCount(tree: RB.Tree[_, _], expectedModCount: Int): Unit =
     if (tree.modCount != expectedModCount)
       throw new ConcurrentModificationException()
+
+  private def pollNode[K, V](
+      tree: RB.Tree[K, V],
+      node: RB.Node[K, V]
+  ): Map.Entry[K, V] = {
+    if (node eq null) {
+      null
+    } else {
+      // Polling must export a snapshot, not the mutable entry used by entrySet.
+      val entry = new AbstractMap.SimpleImmutableEntry[K, V](
+        node.getKey(),
+        node.getValue()
+      )
+      RB.deleteNode(tree, node)
+      entry
+    }
+  }
 
   private def afterCallback[T](
       tree: RB.Tree[_, _],
@@ -305,6 +320,7 @@ private object TreeMap {
       key: K,
       mappingFunction: Function[_ >: K, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(mappingFunction)
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
 
@@ -328,6 +344,7 @@ private object TreeMap {
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(remappingFunction)
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
     if ((node ne null) && node.getValue() != null)
@@ -345,6 +362,7 @@ private object TreeMap {
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(remappingFunction)
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
     if (node eq null) {
@@ -369,6 +387,7 @@ private object TreeMap {
       remappingFunction: BiFunction[_ >: V, _ >: V, _ <: V]
   )(implicit comp: Comparator[_ >: K]): V = {
     Objects.requireNonNull(value)
+    Objects.requireNonNull(remappingFunction)
 
     val node = RB.getNode(tree, key)
     val mc = tree.modCount
@@ -561,38 +580,48 @@ private object TreeMap {
       )
 
     def lowerEntry(key: K): Map.Entry[K, V] =
-      previousNode(key, RB.ExclusiveBound)
+      TreeMap.navigationSnapshot(previousNode(key, RB.ExclusiveBound))
 
     def lowerKey(key: K): K =
       RB.nullableNodeKey(previousNode(key, RB.ExclusiveBound))
 
     def floorEntry(key: K): Map.Entry[K, V] =
-      previousNode(key, RB.InclusiveBound)
+      TreeMap.navigationSnapshot(previousNode(key, RB.InclusiveBound))
 
     def floorKey(key: K): K =
       RB.nullableNodeKey(previousNode(key, RB.InclusiveBound))
 
     def ceilingEntry(key: K): Map.Entry[K, V] =
-      nextNode(key, RB.InclusiveBound)
+      TreeMap.navigationSnapshot(nextNode(key, RB.InclusiveBound))
 
     def ceilingKey(key: K): K =
       RB.nullableNodeKey(nextNode(key, RB.InclusiveBound))
 
     def higherEntry(key: K): Map.Entry[K, V] =
-      nextNode(key, RB.ExclusiveBound)
+      TreeMap.navigationSnapshot(nextNode(key, RB.ExclusiveBound))
 
     def higherKey(key: K): K =
       RB.nullableNodeKey(nextNode(key, RB.ExclusiveBound))
 
+    protected def firstNode(): RB.Node[K, V]
+    protected def lastNode(): RB.Node[K, V]
+
+    override final def firstEntry(): Map.Entry[K, V] = navigationSnapshot(
+      firstNode()
+    )
+    override final def lastEntry(): Map.Entry[K, V] = navigationSnapshot(
+      lastNode()
+    )
+
     def firstKey(): K = {
-      val e = firstEntry()
+      val e = firstNode()
       if (e eq null)
         throw new NoSuchElementException
       e.getKey()
     }
 
     def lastKey(): K = {
-      val e = lastEntry()
+      val e = lastNode()
       if (e eq null)
         throw new NoSuchElementException
       e.getKey()
@@ -640,31 +669,19 @@ private object TreeMap {
     @inline
     protected final def pollLowerEntry(): Map.Entry[K, V] = {
       val node = RB.minNodeAfter(tree, lowerBound, lowerKind)
-      if (node ne null) {
-        if (isWithinUpperBound(node.key)) {
-          RB.deleteNode(tree, node)
-          node
-        } else {
-          null
-        }
-      } else {
+      if ((node ne null) && isWithinUpperBound(node.key))
+        pollNode(tree, node)
+      else
         null
-      }
     }
 
     @inline
     protected final def pollUpperEntry(): Map.Entry[K, V] = {
       val node = RB.maxNodeBefore(tree, upperBound, upperKind)
-      if (node ne null) {
-        if (isWithinLowerBound(node.key)) {
-          RB.deleteNode(tree, node)
-          node
-        } else {
-          null
-        }
-      } else {
+      if ((node ne null) && isWithinLowerBound(node.key))
+        pollNode(tree, node)
+      else
         null
-      }
     }
 
     // Helpers
@@ -737,6 +754,16 @@ private object TreeMap {
         newToKey: K,
         newToBoundKind: RB.BoundKind
     ): NavigableMap[K, V] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newFromKey,
+        newFromBoundKind,
+        newToKey,
+        newToBoundKind
+      )
       val intersectedFromBound = RB.intersectLowerBounds(
         new RB.Bound(fromKey, fromBoundKind),
         new RB.Bound(newFromKey, newFromBoundKind)
@@ -759,10 +786,10 @@ private object TreeMap {
     def comparator(): Comparator[_ >: K] =
       NaturalComparator.unselect(comp)
 
-    override def firstEntry(): Map.Entry[K, V] =
+    protected def firstNode(): RB.Node[K, V] =
       nextNode(fromKey, fromBoundKind)
 
-    override def lastEntry(): Map.Entry[K, V] =
+    protected def lastNode(): RB.Node[K, V] =
       previousNode(toKey, toBoundKind)
 
     @noinline
@@ -845,6 +872,16 @@ private object TreeMap {
         newToKey: K,
         newToBoundKind: RB.BoundKind
     ): NavigableMap[K, V] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newToKey,
+        newToBoundKind,
+        newFromKey,
+        newFromBoundKind
+      )
       val intersectedFromBound = RB.intersectUpperBounds(
         new RB.Bound(fromKey, fromBoundKind),
         new RB.Bound(newFromKey, newFromBoundKind)
@@ -867,10 +904,10 @@ private object TreeMap {
     def comparator(): Comparator[_ >: K] =
       Collections.reverseOrder(NaturalComparator.unselect(comp))
 
-    override def firstEntry(): Map.Entry[K, V] =
+    protected def firstNode(): RB.Node[K, V] =
       nextNode(fromKey, fromBoundKind)
 
-    override def lastEntry(): Map.Entry[K, V] =
+    protected def lastNode(): RB.Node[K, V] =
       previousNode(toKey, toBoundKind)
 
     @noinline

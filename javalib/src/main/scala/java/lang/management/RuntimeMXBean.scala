@@ -68,26 +68,43 @@ object RuntimeMXBean {
     new Impl
 
   private class Impl extends RuntimeMXBean {
-    import scala.scalanative.posix._
+    import java.nio.charset.StandardCharsets
+
+    import scala.scalanative.meta.LinktimeInfo.isWindows
+    import scala.scalanative.posix.unistd
     import scala.scalanative.unsafe._
     import scala.scalanative.unsigned._
+    import scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcessId
+    import scala.scalanative.windows.SysInfoApi.GetComputerNameExW
+    import scala.scalanative.windows.SysInfoApiExt.ComputerNameDnsHostname
+    import scala.scalanative.windows.{DWord, WChar}
 
     def getPid(): Long =
-      unistd.getpid()
+      if (isWindows) GetCurrentProcessId().toLong
+      else unistd.getpid().toLong
 
     def getName(): String = {
       val pid = getPid()
 
       // InetAddress.getLocalHost returns IP (e.g. /127.0.0.1) while we need the name
-      val hostname = {
-        val hostNameLength = unistd._SC_HOST_NAME_MAX.toCSize
-        val hostName = stackalloc[Byte](hostNameLength)
-        if (unistd.gethostname(hostName, hostNameLength) == 0) {
-          fromCString(hostName)
+      val hostname =
+        if (isWindows) {
+          val maxLength = 256.toUInt
+          val hostName = stackalloc[WChar](maxLength)
+          val size = stackalloc[DWord]()
+          !size = maxLength
+          if (GetComputerNameExW(ComputerNameDnsHostname, hostName, size))
+            fromCWideString(hostName, StandardCharsets.UTF_16LE)
+          else "localhost"
         } else {
-          "localhost"
+          val hostNameLength = unistd._SC_HOST_NAME_MAX.toCSize
+          val hostName = stackalloc[Byte](hostNameLength)
+          if (unistd.gethostname(hostName, hostNameLength) == 0) {
+            fromCString(hostName)
+          } else {
+            "localhost"
+          }
         }
-      }
 
       pid + "@" + hostname
     }

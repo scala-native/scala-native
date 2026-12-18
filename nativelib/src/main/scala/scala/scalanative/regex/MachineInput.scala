@@ -23,12 +23,50 @@ abstract class MachineInput {
   // can we look ahead without losing info?
   def canCheckPrefix(): Boolean
 
+  // Whether the input up to |pos| reads the same forward from the start and
+  // backward from any position, without EOF before endPos(), which the DFAs
+  // and backtracking rely on to see it as the NFA does: UTF-16, or
+  // well-formed UTF-8. False if this input cannot tell.
+  private[regex] def wellFormedTo(pos: Int): Boolean = false
+
+  // Whether the input is well-formed to read it, and the context of matching,
+  // up to |pos|.
+  private[regex] final def wellFormedThrough(pos: Int): Boolean = {
+    val end = endPos()
+    val span = MachineInput.ContextSpan
+    wellFormedTo(if (end - pos > span) pos + span else end)
+  }
+
   // Returns the index relative to |pos| at which |re2.prefix| is found
   // in this input stream, or a negative value if not found.
   def index(re2: RE2, pos: Int): Int
 
-  // Returns a bitmask of EMPTY_* flags.
-  def context(pos: Int): Int
+  // Returns a bitmask of EMPTY_* flags. Inputs which cannot tell the rune
+  // before a position override it.
+  def context(pos: Int): Int = {
+    val r1 = runeBefore(pos)
+    val s2 = step(pos)
+    val r2 = s2 >> 3
+    Utils.emptyOpContext(r1, r2) |
+      finalLineTerminatorContext(pos, r1, r2, s2 & 7)
+  }
+
+  // Returns the first position >= pos whose rune is in |first|, or -1 if
+  // there is none.
+  private[regex] def skipToFirst(pos: Int, first: Prog.FirstSet): Int = {
+    var p = pos
+    while (true) {
+      val r = step(p)
+      if (r == MachineInput.EOF) return -1
+      if (first.contains(r >> 3)) return p
+      p += r & 7
+    }
+    -1
+  }
+
+  // Returns the rune before |pos|, -1 at the beginning of the input, or
+  // Unknown if this input cannot tell.
+  private[regex] def runeBefore(pos: Int): Int = MachineInput.Unknown
 
   // Returns the end position in the same units as step().
   def endPos(): Int
@@ -58,6 +96,27 @@ object MachineInput {
 
   final val EOF = (-1 << 3) | 0
 
+  private[regex] final val Unknown = -2
+
+  // The units after a position read to find the context of matching there,
+  // at most: a rune, then a line terminator and the rune after it.
+  private[regex] final val ContextSpan = 8
+
+  // |in| as a StringInput, null if it is not one.
+  @inline private[regex] def asString(in: MachineInput): StringInput =
+    in match {
+      case str: StringInput => str
+      case _                => null
+    }
+
+  // Reads the rune at |pos| of |in|, with a direct call for String inputs:
+  // |str| is asString(in).
+  @inline private[regex] def stepAt(
+      in: MachineInput,
+      str: StringInput,
+      pos: Int
+  ): Int = if (str != null) str.step(pos) else in.step(pos)
+
   def fromUTF8(b: Array[Byte]): MachineInput =
     new UTF8Input(b, 0, b.length)
 
@@ -65,10 +124,61 @@ object MachineInput {
     new UTF8Input(b, start, end)
 
   def fromUTF16(s: CharSequence): MachineInput =
-    new UTF16Input(s, 0, s.length())
+    fromUTF16(s, 0, s.length())
 
   def fromUTF16(s: CharSequence, start: Int, end: Int): MachineInput =
-    new UTF16Input(s, start, end)
+    s match {
+      case str: String => new StringInput(str, start, end)
+      case _           => new UTF16Input(s, start, end)
+    }
+
+  // UTF16Input specialised for java.lang.String: direct, devirtualised charAt.
+  private[regex] final class StringInput(
+      private[regex] val text: String,
+      private[regex] val base: Int,
+      end: Int
+  ) extends UTF16Input(text, base, end) {
+    override def step(_pos: Int): Int = {
+      val pos = _pos + base
+      if (pos < end) {
+        val c = text.charAt(pos)
+        if (Character.isHighSurrogate(c) && pos + 1 < end) {
+          val d = text.charAt(pos + 1)
+          if (Character.isLowSurrogate(d))
+            (Character.toCodePoint(c, d) << 3) | 2
+          else (c << 3) | 1
+        } else (c << 3) | 1
+      } else EOF
+    }
+
+    override def index(re2: RE2, _pos: Int): Int = {
+      val pos = _pos + base
+      val prefix = re2.prefix
+      var i = indexOfPrefix(prefix, pos)
+      // See UTF16Input.index().
+      while (i > pos && Character.isLowSurrogate(text.charAt(i)) &&
+          Character.isHighSurrogate(text.charAt(i - 1))) {
+        i = indexOfPrefix(prefix, i + 1)
+      }
+      if (i < 0) i else i - pos
+    }
+
+    private def indexOfPrefix(prefix: String, from: Int): Int =
+      if (end == text.length()) text.indexOf(prefix, from)
+      else indexOfBounded(text, prefix, from)
+
+    override private[regex] def skipToFirst(
+        _pos: Int,
+        first: Prog.FirstSet
+    ): Int = {
+      var p = _pos + base
+      while (p < end) {
+        if (first.contains(text.charAt(p))) return p - base
+        p += 1
+      }
+      -1
+    }
+  }
 
   // An implementation of MachineInput for UTF-8 byte arrays.
   // |pos| and |width| are byte indices.
@@ -78,6 +188,41 @@ object MachineInput {
       throw new ArrayIndexOutOfBoundsException(
         "end is greater than length: " + end + " > " + b.length
       )
+    }
+
+    // The input before |checked| is well-formed UTF-8, unless |malformed|.
+    private var checked = 0
+    private var malformed = false
+
+    override private[regex] def wellFormedTo(pos: Int): Boolean = {
+      if (!malformed && checked < pos) {
+        val stop = start + pos.min(end - start)
+        var i = start + checked
+        while (i < stop && !malformed) {
+          val x = b(i) & 0xff
+          if (x < 0x80) i += 1
+          else {
+            // Continuation bytes of the sequence led by x.
+            val n =
+              if (x >= 0xc2 && x <= 0xdf) 1
+              else if (x >= 0xe0 && x <= 0xef) 2
+              else if (x >= 0xf0 && x <= 0xf4) 3
+              else 0
+            var r = x & (0x3f >> n)
+            var k = 1
+            while (k <= n && i + k < end && (b(i + k) & 0xc0) == 0x80) {
+              r = r << 6 | b(i + k) & 0x3f
+              k += 1
+            }
+            val min = if (n == 1) 0x80 else if (n == 2) 0x800 else 0x10000
+            malformed = n == 0 || k <= n || r < min ||
+              r > Unicode.MAX_RUNE || (r >= 0xd800 && r <= 0xdfff)
+            i += n + 1
+          }
+        }
+        checked = i - start
+      }
+      !malformed
     }
 
     override def step(_i: Int): Int = {
@@ -140,13 +285,13 @@ object MachineInput {
       if (i < 0) i else i - pos
     }
 
-    override def context(_pos: Int): Int = {
+    override private[regex] def runeBefore(_pos: Int): Int = {
       var pos = _pos
       pos += this.start
       var r1 = -1
       if (pos > this.start && pos <= this.end) {
         var start = pos - 1
-        r1 = b(start)
+        r1 = b(start) & 0xff
         start -= 1
         if (r1 >= 0x80) { // decode UTF-8
           // Find start, up to 4 bytes earlier.
@@ -160,30 +305,33 @@ object MachineInput {
           if (start < this.start) {
             start = this.start
           }
-          r1 = step(start) >> 3
+          r1 = step(start - this.start) >> 3
         }
       }
-      val s2 = step(_pos)
-      val r2 = s2 >> 3
-      Utils.emptyOpContext(r1, r2) |
-        finalLineTerminatorContext(_pos, r1, r2, s2 & 7)
+      r1
     }
 
-    override def endPos(): Int = end
+    override def endPos(): Int = end - start
   }
 
   // |pos| and |width| are in Java "char" units.
-  private class UTF16Input(str: CharSequence, start: Int, end: Int)
+  private[regex] class UTF16Input(str: CharSequence, start: Int, end: Int)
       extends MachineInput {
+
+    override private[regex] def wellFormedTo(pos: Int): Boolean = true
 
     override def step(_pos: Int): Int = {
       var pos = _pos
       pos += start
       if (pos < end) {
-        val rune = Character.codePointAt(str, pos)
-        val nextPos = pos + Character.charCount(rune)
-        val width = nextPos - pos
-        rune << 3 | width
+        // A surrogate pair is decoded only if both units are in the input.
+        val c = str.charAt(pos)
+        if (Character.isHighSurrogate(c) && pos + 1 < end) {
+          val d = str.charAt(pos + 1)
+          if (Character.isLowSurrogate(d))
+            (Character.toCodePoint(c, d) << 3) | 2
+          else (c << 3) | 1
+        } else (c << 3) | 1
       } else {
         EOF
       }
@@ -194,23 +342,34 @@ object MachineInput {
     override def index(re2: RE2, _pos: Int): Int = {
       var pos = _pos
       pos += start
-      val i = indexOf(str, re2.prefix, pos)
+      val prefix = re2.prefix
+      var i = indexOfPrefix(prefix, pos)
+      // A hit on the low half of a surrogate pair is inside a rune: skip it,
+      // unless the search starts there.
+      while (i > pos && Character.isLowSurrogate(str.charAt(i)) &&
+          Character.isHighSurrogate(str.charAt(i - 1))) {
+        i = indexOfPrefix(prefix, i + 1)
+      }
       if (i < 0) i else i - pos
     }
 
-    override def context(_pos: Int): Int = {
-      var pos = _pos
-      pos += start
-      val r1 =
-        if (pos > start && pos <= end) Character.codePointBefore(str, pos)
-        else -1
-      val s2 = step(_pos)
-      val r2 = s2 >> 3
-      Utils.emptyOpContext(r1, r2) |
-        finalLineTerminatorContext(_pos, r1, r2, s2 & 7)
+    private def indexOfPrefix(prefix: String, from: Int): Int =
+      if (end == str.length()) indexOf(str, prefix, from)
+      else indexOfBounded(str, prefix, from)
+
+    override private[regex] def runeBefore(_pos: Int): Int = {
+      val pos = _pos + start
+      if (pos > start && pos <= end) {
+        val d = str.charAt(pos - 1)
+        if (Character.isLowSurrogate(d) && pos - 2 >= start) {
+          val c = str.charAt(pos - 2)
+          if (Character.isHighSurrogate(c)) Character.toCodePoint(c, d)
+          else d.toInt
+        } else d.toInt
+      } else -1
     }
 
-    override def endPos(): Int = end
+    override def endPos(): Int = end - start
 
     private def indexOf(hayStack: CharSequence, needle: String, pos: Int): Int =
       hayStack match {
@@ -221,18 +380,19 @@ object MachineInput {
         case hayStack: collection.mutable.StringBuilder =>
           hayStack.indexOf(needle, pos)
         case _ =>
-          indexOfFallback(hayStack, needle, pos)
+          indexOfBounded(hayStack, needle, pos)
       }
 
-    // Modified version of {@link String#indexOf(String) that allows a CharSequence.
-    private def indexOfFallback(
+    // Modified version of {@link String#indexOf(String) that allows a
+    // CharSequence and does not look past the end of the input.
+    protected final def indexOfBounded(
         hayStack: CharSequence,
         needle: String,
         _fromIndex: Int
     ): Int = {
       var fromIndex = _fromIndex
 
-      if (fromIndex >= hayStack.length()) {
+      if (fromIndex >= end) {
         return if (needle.isEmpty()) 0 else -1
       }
       if (fromIndex < 0) {
@@ -243,7 +403,7 @@ object MachineInput {
       }
 
       val first = needle.charAt(0)
-      val max = hayStack.length() - needle.length()
+      val max = end - needle.length()
       var i = fromIndex
 
       while (i <= max) {
@@ -256,13 +416,13 @@ object MachineInput {
         // Found first character, now look at the rest of v2
         if (i <= max) {
           var j = i + 1
-          val end = j + needle.length() - 1
+          val last = j + needle.length() - 1
           var k = 1
-          while (j < end && hayStack.charAt(j) == needle.charAt(k)) {
+          while (j < last && hayStack.charAt(j) == needle.charAt(k)) {
             j += 1
             k += 1
           }
-          if (j == end) {
+          if (j == last) {
             // Found whole string.
             return i
           }

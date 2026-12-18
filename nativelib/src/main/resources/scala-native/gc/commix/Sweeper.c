@@ -8,6 +8,7 @@
 #include "datastructures/BlockRange.h"
 #include "shared/Log.h"
 #include "SweepResult.h"
+#include "immix_commix/MemoryPools.h"
 
 // Sweeper implements concurrent sweeping by coordinating lazy sweeper on the
 // mutator thread with one or more concurrent sweepers on GC threads.
@@ -162,6 +163,8 @@ uint32_t Sweeper_sweepSimpleBlock(MutatorThread *thread, BlockMeta *blockMeta,
                 freeLines += size;
             }
         }
+        MemoryPools_countLive(&MemoryPools_liveSmallLines,
+                              LINE_COUNT - freeLines);
         // If there is no recyclable line, the block is unavailable
         if (lastRecyclable != NULL) {
             lastRecyclable->next = LAST_HOLE;
@@ -205,6 +208,7 @@ uint32_t Sweeper_sweepSuperblock(LargeAllocator *allocator,
     // Therefore we only need to look at a few locations.
     uint32_t superblockSize = BlockMeta_SuperblockSize(blockMeta);
     word_t *blockEnd = blockStart + WORDS_IN_BLOCK * superblockSize;
+    size_t freedChunks = 0;
 
 #ifdef GC_ASSERTIONS
     for (BlockMeta *block = blockMeta; block < blockMeta + superblockSize;
@@ -257,6 +261,7 @@ uint32_t Sweeper_sweepSuperblock(LargeAllocator *allocator,
                 size_t currentSize = (current - chunkStart) * WORD_SIZE;
                 LargeAllocator_AddChunk(allocator, (Chunk *)chunkStart,
                                         currentSize);
+                freedChunks += currentSize;
                 chunkStart = NULL;
             }
         }
@@ -302,8 +307,12 @@ uint32_t Sweeper_sweepSuperblock(LargeAllocator *allocator,
             size_t currentSize = (current - chunkStart) * WORD_SIZE;
             LargeAllocator_AddChunk(allocator, (Chunk *)chunkStart,
                                     currentSize);
+            freedChunks += currentSize;
         }
     }
+    MemoryPools_countLive(
+        &MemoryPools_liveLargeBytes,
+        (size_t)(superblockSize - freeCount) * BLOCK_TOTAL_SIZE - freedChunks);
     GC_LOG_DEBUG("sweepSuperblock %p %" PRIu32 " => FREE %" PRIu32 "/ %" PRIu32,
                  blockMeta,
                  BlockMeta_GetBlockIndex(allocator->blockMetaStart, blockMeta),

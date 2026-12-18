@@ -9,8 +9,9 @@ private[testinterface] object NativeEndpoints {
       : RPCEndpoint.EP[List[List[String]], List[Option[FrameworkInfo]]] =
     RPCEndpoint[List[List[String]], List[Option[FrameworkInfo]]](2)
 
-  val createController: RPCEndpoint.EP[RunnerArgs, Unit] =
-    RPCEndpoint[RunnerArgs, Unit](3)
+  /** Returns the controller's own args and remoteArgs, used for workers. */
+  val createController: RPCEndpoint.EP[RunnerArgs, RunnerArgs] =
+    RPCEndpoint[RunnerArgs, RunnerArgs](3)
 
   val createWorker: RPCEndpoint.EP[RunnerArgs, Unit] =
     RPCEndpoint[RunnerArgs, Unit](4)

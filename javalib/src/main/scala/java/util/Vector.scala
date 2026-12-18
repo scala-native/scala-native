@@ -160,14 +160,16 @@ class Vector[E <: AnyRef](
 
   def ensureCapacity(minimumCapacity: Int): Unit = synchronized {
     if (minimumCapacity > 0) modCount += 1
-    if (elementData.length < minimumCapacity) {
-      val next = (if (capacityIncrement <= 0) elementData.length
-                  else capacityIncrement) + elementData.length
-      grow(
-        if (minimumCapacity > next) minimumCapacity
-        else next
-      )
-    }
+    if (elementData.length < minimumCapacity) growToAtLeast(minimumCapacity)
+  }
+
+  private def growToAtLeast(minimumCapacity: Int): Unit = {
+    val next = (if (capacityIncrement <= 0) elementData.length
+                else capacityIncrement) + elementData.length
+    grow(
+      if (minimumCapacity > next) minimumCapacity
+      else next
+    )
   }
 
   override def equals(obj: Any): Boolean = obj match {
@@ -235,9 +237,12 @@ class Vector[E <: AnyRef](
 
   override def hashCode: Int = synchronized {
     var result = 1
-    for (i <- 0 until elementCount) {
+    val end = elementCount
+    var i = 0
+    while (i < end) {
       result = (31 * result) + (if (elementData(i) == null) 0
                                 else elementData(i).hashCode)
+      i += 1
     }
     result
   }
@@ -350,8 +355,10 @@ class Vector[E <: AnyRef](
 
   def removeAllElements(): Unit = synchronized {
     modCount += 1
-    for (i <- 0 until elementCount) {
+    var i = 0
+    while (i < elementCount) {
       elementData(i) = null.asInstanceOf[E]
+      i += 1
     }
     elementCount = 0
   }
@@ -432,8 +439,8 @@ class Vector[E <: AnyRef](
 
   def setSize(length: Int): Unit = synchronized {
     modCount += 1
-    if (length == elementCount) return ensureCapacity(length)
-    if (elementCount > length)
+    if (length > elementData.length) growToAtLeast(length)
+    else if (elementCount > length)
       Arrays.fill(
         elementData.asInstanceOf[Array[AnyRef]],
         length,
@@ -445,13 +452,12 @@ class Vector[E <: AnyRef](
 
   override def size(): Int = synchronized(elementCount)
 
-  // TODO: SynchronizedList, SynchronizedRandomAccessList
-  // override def subList(start: Int, end: Int): List[E] = synchronized {
-  //   new Collections.SynchronizedRandomAccessList[E](
-  //     super.subList(start, end),
-  //     this
-  //   )
-  //  }
+  override def subList(fromIndex: Int, toIndex: Int): List[E] = synchronized {
+    Collections.synchronizedListWithMutex(
+      super.subList(fromIndex, toIndex),
+      this
+    )
+  }
 
   override def iterator(): Iterator[E] = new Itr(0)
 
@@ -595,12 +601,13 @@ class Vector[E <: AnyRef](
     val length = elementCount - 1
     val buffer = new jl.StringBuilder(elementCount * 16)
     buffer.append('[')
-    for (i <- 0 until length) {
+    var i = 0
+    while (i < length) {
       if (elementData(i) eq this)
         buffer.append("(this Collection)")
       else buffer.append(elementData(i))
       buffer.append(", ")
-
+      i += 1
     }
     if (elementData(length) eq this)
       buffer.append("(this Collection)")
