@@ -5,9 +5,7 @@ import java.nio.file.attribute.PosixUserPrincipalLookupService
 import java.nio.file.{Files, Path}
 import java.{util => ju}
 
-import scala.annotation.tailrec
-
-import scala.scalanative.libc.{signal => csig}
+import scala.scalanative.libc.{signal => csig, stdlib}
 import scala.scalanative.posix.{signal => psig, unistd}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -18,26 +16,18 @@ private[process] abstract class UnixProcessTable extends ProcessTable {
 
   /** The live process, or null. CPU time and uid are read only if `details`.
    */
-  protected def stat(pid: Long, details: Boolean): Stat
+  protected def stat(pid: Long, details: Boolean): Entry
   protected def executable(pid: Long): String
 
   /** Arguments including argv[0], or null */
   protected def argv(pid: Long): Array[String]
 
-  private def validStat(pid: Long, details: Boolean): Stat =
+  private def validStat(pid: Long, details: Boolean): Entry =
     if (validPid(pid)) stat(pid, details) else null
 
   override def currentPid(): Long = unistd.getpid().toLong
 
-  override def startTime(pid: Long): Long = validStat(pid, false) match {
-    case null => NotFound
-    case st   => st.start
-  }
-
-  override def entry(pid: Long): Entry = validStat(pid, false) match {
-    case null => null
-    case st   => new Entry(pid, st.ppid, st.start)
-  }
+  override def entry(pid: Long): Entry = validStat(pid, false)
 
   override def info(pid: Long): ProcessInfoImpl = {
     val st = validStat(pid, true)
@@ -46,11 +36,10 @@ private[process] abstract class UnixProcessTable extends ProcessTable {
       val cmd = executable(pid)
       val all = argv(pid)
       val args =
-        if (all == null || all.isEmpty) null
-        else ju.Arrays.copyOfRange(all, 1, all.length)
+        if (all == null) null else ju.Arrays.copyOfRange(all, 1, all.length)
       val cmdLine =
         if (cmd != null) ProcessInfoImpl.commandLine(cmd, args)
-        else if (all != null && all.nonEmpty) all.mkString(" ")
+        else if (all != null) all.mkString(" ")
         else null
       val user =
         if (st.uid < 0) null
@@ -72,26 +61,10 @@ private[process] object UnixProcessTable {
 
   def validPid(pid: Long): Boolean = pid >= 0 && pid <= Int.MaxValue
 
-  /** ppid, start time (epoch millis), CPU time (nanos), uid; -1 if unknown */
-  final class Stat(
-      val ppid: Long,
-      val start: Long,
-      val cpuNanos: Long,
-      val uid: Long
-  )
-
-  /** Strings each terminated by NUL */
-  def splitNul(bytes: Array[Byte]): Array[String] = {
-    val res = new ju.ArrayList[String]()
-    var start = 0
-    for (i <- 0 until bytes.length if bytes(i) == 0) {
-      res.add(new String(bytes, start, i - start))
-      start = i + 1
-    }
-    if (start < bytes.length)
-      res.add(new String(bytes, start, bytes.length - start))
-    res.toArray(new Array[String](0))
-  }
+  /** Strings each terminated by NUL, or null if none */
+  def splitNul(s: String): Array[String] =
+    if (s.isEmpty) null
+    else (if (s.last == '\u0000') s.init else s).split("\u0000", -1)
 }
 
 /** Reads /proc, see proc_pid_stat(5) */
@@ -106,9 +79,14 @@ private[process] object LinuxProcessTable extends UnixProcessTable {
     try Files.readAllBytes(path)
     catch { case _: Exception => null }
 
-  private def lines(path: Path): Array[String] = readOrNull(path) match {
-    case null  => Array.empty
-    case bytes => new String(bytes).split("\n")
+  private def text(path: Path): String = readOrNull(path) match {
+    case null  => null
+    case bytes => new String(bytes)
+  }
+
+  private def lines(path: Path): Array[String] = text(path) match {
+    case null => Array.empty
+    case s    => s.split("\n")
   }
 
   private lazy val clockTicks: Long =
@@ -121,12 +99,11 @@ private[process] object LinuxProcessTable extends UnixProcessTable {
       }
       .getOrElse(Unknown)
 
-  override protected def stat(pid: Long, details: Boolean): Stat =
-    readOrNull(proc(pid, "stat")) match {
-      case null  => null
-      case bytes =>
+  override protected def stat(pid: Long, details: Boolean): Entry =
+    text(proc(pid, "stat")) match {
+      case null => null
+      case text =>
         // The command name in parentheses may contain any character
-        val text = new String(bytes)
         val fields = text.substring(text.lastIndexOf(')') + 2).split(' ')
         def field(n: Int): Long = fields(n - 3).toLong // first one is 3rd
         if (fields.length < 20 || fields(0) == "Z" || fields(0) == "X") null
@@ -148,7 +125,7 @@ private[process] object LinuxProcessTable extends UnixProcessTable {
                     l.substring(4).trim.split("\\s+")(1).toLong
                 }
                 .getOrElse(Unknown)
-          new Stat(field(4), start, cpu, uid)
+          new Entry(pid, field(4), start, cpu, uid)
         }
     }
 
@@ -169,9 +146,9 @@ private[process] object LinuxProcessTable extends UnixProcessTable {
     catch { case _: Exception => null }
 
   override protected def argv(pid: Long): Array[String] =
-    readOrNull(proc(pid, "cmdline")) match {
-      case null  => null
-      case bytes => splitNul(bytes)
+    text(proc(pid, "cmdline")) match {
+      case null => null
+      case s    => splitNul(s)
     }
 }
 
@@ -181,50 +158,41 @@ private[process] object SysctlProcessTable extends UnixProcessTable {
   import SysctlProcessInfo._
   import UnixProcessTable._
 
-  override protected def stat(pid: Long, details: Boolean): Stat = {
+  private def toEntry(st: Ptr[CStat]) =
+    new Entry(st._1, st._2, st._3, st._4, st._5)
+
+  override protected def stat(pid: Long, details: Boolean): Entry = {
     val st = stackalloc[CStat]()
-    if (SysctlProcessInfo.stat(pid.toInt, st, if (details) 1 else 0) != 0)
-      null
-    else new Stat(st._1, st._2, st._3, st._4)
+    val found = SysctlProcessInfo.stat(pid.toInt, st, if (details) 1 else 0)
+    if (found != 0) null else toEntry(st)
   }
 
-  override def list(): ju.List[Entry] = list(512)
-
-  @tailrec private def list(cap: Int): ju.List[Entry] = {
-    val pids, ppids = new Array[CInt](cap)
-    val starts = new Array[CLongLong](cap)
-    val n = SysctlProcessInfo.list(pids.at(0), ppids.at(0), starts.at(0), cap)
-    if (n > cap) list(n + n / 4)
-    else {
-      val res = new ju.ArrayList[Entry](n max 0)
-      for (i <- 0 until n)
-        res.add(new Entry(pids(i).toLong, ppids(i).toLong, starts(i)))
-      res
+  override def list(): ju.List[Entry] = {
+    val count = stackalloc[CInt]()
+    val all = SysctlProcessInfo.list(count)
+    val res = new ju.ArrayList[Entry]()
+    if (all != null) {
+      for (i <- 0 until !count) res.add(toEntry(all + i))
+      stdlib.free(all)
     }
+    res
   }
 
-  override protected def executable(pid: Long): String =
-    readBytes(SysctlProcessInfo.executable(pid.toInt, _, _)) match {
-      case null  => null
-      case bytes => new String(bytes)
-    }
+  override protected def executable(pid: Long): String = {
+    val path = SysctlProcessInfo.executable(pid.toInt)
+    if (path == null) null
+    else
+      try fromCString(path)
+      finally stdlib.free(path)
+  }
 
-  override protected def argv(pid: Long): Array[String] =
-    readBytes(SysctlProcessInfo.arguments(pid.toInt, _, _)) match {
-      case null  => null
-      case bytes => splitNul(bytes)
-    }
-
-  // Calls `fill(buffer, length)`, which returns the full size of the data
-  private def readBytes(fill: (Ptr[Byte], CLongLong) => CLongLong) = {
-    var buf = new Array[Byte](8192)
-    var n = fill(buf.at(0), buf.length)
-    if (n > buf.length) {
-      buf = new Array[Byte](n.toInt)
-      n = fill(buf.at(0), buf.length)
-    }
-    if (n < 0 || n > buf.length) null
-    else ju.Arrays.copyOf(buf, n.toInt)
+  override protected def argv(pid: Long): Array[String] = {
+    val len = stackalloc[CSize]()
+    val raw = SysctlProcessInfo.arguments(pid.toInt, len)
+    if (raw == null) null
+    else
+      try splitNul(fromCStringSlice(raw, !len))
+      finally stdlib.free(raw)
   }
 }
 
@@ -232,8 +200,10 @@ private[process] object SysctlProcessTable extends UnixProcessTable {
 @define("__SCALANATIVE_JAVALIB_PROCESS_INFO")
 private[process] object SysctlProcessInfo {
 
-  /** ppid, start time (epoch millis), CPU time (nanos), uid; -1 if unknown */
-  type CStat = CStruct4[CLongLong, CLongLong, CLongLong, CLongLong]
+  /** pid, ppid, start time (epoch millis), CPU time (nanos), uid; -1 if unknown
+   */
+  type CStat =
+    CStruct5[CLongLong, CLongLong, CLongLong, CLongLong, CLongLong]
 
   /** 0 if `pid` is a live process, which is then described in `out`. CPU time
    *  is read only if `details` is non-zero.
@@ -241,18 +211,15 @@ private[process] object SysctlProcessInfo {
   @name("scalanative_process_stat")
   def stat(pid: CInt, out: Ptr[CStat], details: CInt): CInt = extern
 
+  /** Live processes, to be freed, or null */
   @name("scalanative_process_list")
-  def list(
-      pids: Ptr[CInt],
-      ppids: Ptr[CInt],
-      starts: Ptr[CLongLong],
-      cap: CInt
-  ): CInt = extern
+  def list(count: Ptr[CInt]): Ptr[CStat] = extern
 
+  /** Executable path, to be freed, or null */
   @name("scalanative_process_executable")
-  def executable(pid: CInt, buf: Ptr[Byte], len: CLongLong): CLongLong =
-    extern
+  def executable(pid: CInt): CString = extern
 
+  /** Arguments, each NUL-terminated, to be freed, or null */
   @name("scalanative_process_arguments")
-  def arguments(pid: CInt, buf: Ptr[Byte], len: CLongLong): CLongLong = extern
+  def arguments(pid: CInt, len: Ptr[CSize]): Ptr[Byte] = extern
 }

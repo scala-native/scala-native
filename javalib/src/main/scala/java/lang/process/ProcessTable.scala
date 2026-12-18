@@ -13,7 +13,10 @@ private[process] abstract class ProcessTable {
   /** Start time in epoch millis, [[ProcessTable.Unknown]], or
    *  [[ProcessTable.NotFound]] if there is no such live process.
    */
-  def startTime(pid: Long): Long
+  def startTime(pid: Long): Long = entry(pid) match {
+    case null => ProcessTable.NotFound
+    case e    => e.start
+  }
 
   /** The live process, or null. */
   def entry(pid: Long): ProcessTable.Entry
@@ -33,7 +36,14 @@ private[process] object ProcessTable {
   final val Unknown = -1L
   final val NotFound = Long.MinValue
 
-  final class Entry(val pid: Long, val ppid: Long, val start: Long)
+  /** Start time in epoch millis, CPU time in nanos; [[Unknown]] if not read */
+  final class Entry(
+      val pid: Long,
+      val ppid: Long,
+      val start: Long,
+      val cpuNanos: Long = Unknown,
+      val uid: Long = Unknown
+  )
 
   val instance: ProcessTable =
     if (LinktimeInfo.isWindows) WindowsProcessTable
@@ -63,7 +73,7 @@ private[process] final class ProcessInfoImpl(
     cmdLine: String,
     val startMillis: Long,
     val cpuNanos: Long,
-    userName: String
+    val userName: String
 ) extends ProcessHandle.Info {
   override def command(): Optional[String] = Optional.ofNullable(cmd)
   override def arguments(): Optional[Array[String]] =
@@ -78,16 +88,10 @@ private[process] final class ProcessInfoImpl(
   override def user(): Optional[String] = Optional.ofNullable(userName)
 
   override def toString(): String = {
-    val sb = new java.lang.StringBuilder("[")
-    def add(name: String, value: AnyRef): Unit = {
-      if (sb.length() > 1) sb.append(", ")
-      sb.append(name).append(": ").append(value)
+    val argsText = arguments().map[String] { a =>
+      ju.Arrays.toString(a.asInstanceOf[Array[AnyRef]])
     }
-    if (userName != null) add("user", user())
-    if (cmd != null) add("cmd", cmd)
-    if (args != null)
-      add("args", ju.Arrays.toString(args.asInstanceOf[Array[AnyRef]]))
-    sb.append("]").toString()
+    s"[user: ${user()}, cmd: ${command()}, args: $argsText]"
   }
 }
 
@@ -95,8 +99,30 @@ private[process] object ProcessInfoImpl {
   val empty: ProcessInfoImpl =
     new ProcessInfoImpl(null, null, null, -1L, -1L, null)
 
+  /** Command and arguments as given to the builder, the rest from `os`, the
+   *  info of the live child, or null.
+   */
+  def ofChild(
+      command: ju.List[String],
+      os: ProcessInfoImpl,
+      createdAtMillis: Long
+  ): ProcessInfoImpl = {
+    val size = command.size()
+    val cmd = if (size == 0) null else command.get(0)
+    val args =
+      if (size == 0) null
+      else command.subList(1, size).toArray(new Array[String](size - 1))
+    val alive = os != null
+    new ProcessInfoImpl(
+      cmd,
+      args,
+      commandLine(cmd, args),
+      if (alive && os.startMillis >= 0) os.startMillis else createdAtMillis,
+      if (alive) os.cpuNanos else -1L,
+      if (alive) os.userName else System.getProperty("user.name")
+    )
+  }
+
   def commandLine(cmd: String, args: Array[String]): String =
-    if (cmd == null || args == null) null
-    else if (args.isEmpty) cmd
-    else args.mkString(cmd + " ", " ", "")
+    if (cmd == null || args == null) null else (cmd +: args).mkString(" ")
 }

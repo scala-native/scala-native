@@ -28,8 +28,6 @@ private[process] abstract class GenericProcessHandle(
   val builder: ProcessBuilder
 
   private val createdAtMillis = System.currentTimeMillis()
-  private lazy val processInfo: GenericProcessInfo =
-    GenericProcessInfo(builder, this, createdAtMillis)
   protected val completion = new CompletableFuture[java.lang.Integer]()
 
   /* Make sure we have exactly one entity calling waitpid on a process.
@@ -143,7 +141,10 @@ private[process] abstract class GenericProcessHandle(
   override def onExit(): CompletableFuture[ProcessHandle] =
     onExitApply(_ => this: ProcessHandle)
 
-  override def info(): ProcessHandle.Info = processInfo
+  override def info(): ProcessHandle.Info = {
+    val os = if (isAlive()) ProcessTable.instance.info(pid()) else null
+    ProcessInfoImpl.ofChild(builder.command(), os, createdAtMillis)
+  }
 
   override def toString: String =
     s"Process[pid=${pid()}, exitValue=${getCachedExitCode.getOrElse("\"not exited\"")}"

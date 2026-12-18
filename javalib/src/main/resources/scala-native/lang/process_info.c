@@ -6,9 +6,8 @@
 /* Process table queries for java.lang.ProcessHandle on macOS and the BSDs,
  * which need the per-OS sysctl structures. Linux reads /proc from Scala.
  *
- * Times are reported in milliseconds since the epoch (start) and nanoseconds
- * (CPU), unknown values as -1. Functions filling a caller buffer return the
- * full size of the data, which may exceed the buffer size, or -1.
+ * Times are in epoch milliseconds (start) and nanoseconds (CPU), unknown
+ * values -1. Returned buffers are malloc'ed and freed by the caller.
  */
 
 #include <errno.h>
@@ -37,6 +36,7 @@
 #endif
 
 typedef struct sn_process_stat {
+    int64_t pid;
     int64_t ppid;
     int64_t startMillis;
     int64_t cpuNanos;
@@ -49,10 +49,25 @@ typedef struct kinfo_proc2 sn_kinfo;
 typedef struct kinfo_proc sn_kinfo;
 #endif
 
-static int64_t copy_out(const char *src, int64_t size, char *buf, int64_t len) {
-    if (size <= len)
-        memcpy(buf, src, (size_t)size);
-    return size;
+/* Reads a sysctl value of unknown size into a malloc'ed buffer, or NULL. */
+static char *sysctl_alloc(int *mib, u_int miblen, size_t *len) {
+    size_t size = 0;
+    if (sysctl(mib, miblen, NULL, &size, NULL, 0) != 0 || size == 0)
+        size = 4096;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        size += size / 4;
+        char *buf = (char *)malloc(size);
+        if (buf == NULL)
+            return NULL;
+        *len = size;
+        if (sysctl(mib, miblen, buf, len, NULL, 0) == 0)
+            return buf;
+        free(buf);
+        if (errno != ENOMEM)
+            return NULL;
+        size *= 2;
+    }
+    return NULL;
 }
 
 #if defined(__APPLE__)
@@ -60,6 +75,7 @@ static int64_t copy_out(const char *src, int64_t size, char *buf, int64_t len) {
 static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
     if (kp->kp_proc.p_stat == SZOMB)
         return -1;
+    out->pid = kp->kp_proc.p_pid;
     out->ppid = kp->kp_eproc.e_ppid;
     out->startMillis = (int64_t)kp->kp_proc.p_starttime.tv_sec * 1000 +
                        kp->kp_proc.p_starttime.tv_usec / 1000;
@@ -86,6 +102,7 @@ static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
     (void)details;
     if (kp->ki_stat == SZOMB)
         return -1;
+    out->pid = kp->ki_pid;
     out->ppid = kp->ki_ppid;
     out->startMillis =
         (int64_t)kp->ki_start.tv_sec * 1000 + kp->ki_start.tv_usec / 1000;
@@ -100,6 +117,7 @@ static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
     (void)details;
     if (kp->p_stat == SZOMB)
         return -1;
+    out->pid = kp->p_pid;
     out->ppid = kp->p_ppid;
     out->startMillis =
         (int64_t)kp->p_ustart_sec * 1000 + kp->p_ustart_usec / 1000;
@@ -113,13 +131,12 @@ static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
 
 /* Fills `mib` for the process `pid`, or all processes if negative, and
  * returns its length. */
-static u_int kinfo_mib(int *mib, int pid, size_t count) {
+static u_int kinfo_mib(int *mib, int pid) {
     mib[0] = CTL_KERN;
+    mib[1] = KERN_PROC;
     mib[2] = pid >= 0 ? KERN_PROC_PID : KERN_PROC_ALL;
     mib[3] = pid >= 0 ? pid : 0;
 #if defined(__APPLE__) || defined(__FreeBSD__)
-    (void)count;
-    mib[1] = KERN_PROC;
 #if defined(__FreeBSD__)
     if (pid < 0)
         mib[2] = KERN_PROC_PROC; // processes, not threads
@@ -128,204 +145,103 @@ static u_int kinfo_mib(int *mib, int pid, size_t count) {
 #else
 #if defined(__NetBSD__)
     mib[1] = KERN_PROC2;
-#else
-    mib[1] = KERN_PROC;
 #endif
     mib[4] = (int)sizeof(sn_kinfo);
-    mib[5] = (int)count;
+    mib[5] = pid >= 0 ? 1 : (1 << 20); // most entries to return
     return 6;
 #endif
 }
 
-/* Reads the kinfo entries of all processes, returning a malloc'ed array and
- * its length, or NULL. */
-static sn_kinfo *read_all_kinfo(size_t *count) {
-    int mib[6];
-    for (int attempt = 0; attempt < 8; attempt++) {
-        size_t size = 0;
-        u_int miblen = kinfo_mib(mib, -1, 0);
-        if (sysctl(mib, miblen, NULL, &size, NULL, 0) != 0)
-            return NULL;
-        if (size == 0) {
-            *count = 0;
-            return NULL;
-        }
-        size += size / 8 + sizeof(sn_kinfo);
-        sn_kinfo *buf = (sn_kinfo *)malloc(size);
-        if (buf == NULL)
-            return NULL;
-        miblen = kinfo_mib(mib, -1, size / sizeof(sn_kinfo));
-        if (sysctl(mib, miblen, buf, &size, NULL, 0) == 0) {
-            *count = size / sizeof(sn_kinfo);
-            return buf;
-        }
-        free(buf);
-        if (errno != ENOMEM)
-            return NULL;
-    }
-    return NULL;
-}
-
-static pid_t kinfo_pid(const sn_kinfo *kp) {
-#if defined(__APPLE__)
-    return kp->kp_proc.p_pid;
-#elif defined(__FreeBSD__)
-    return kp->ki_pid;
-#else
-    return kp->p_pid;
-#endif
-}
-
 int scalanative_process_stat(int pid, sn_process_stat *out, int details) {
-    if (pid < 0)
-        return -1;
     int mib[6];
     sn_kinfo kp;
     size_t size = sizeof(kp);
-    u_int miblen = kinfo_mib(mib, pid, 1);
-    if (sysctl(mib, miblen, &kp, &size, NULL, 0) != 0 || size < sizeof(kp) ||
-        kinfo_pid(&kp) != pid)
+    if (pid < 0 || sysctl(mib, kinfo_mib(mib, pid), &kp, &size, NULL, 0) != 0 ||
+        size < sizeof(kp))
         return -1;
-    return fill_kinfo(&kp, out, details);
+    return fill_kinfo(&kp, out, details) == 0 && out->pid == pid ? 0 : -1;
 }
 
-/* Lists live processes as (pid, ppid, start) triples. Fills at most `cap`
- * entries and returns the number of processes found, or -1. */
-int scalanative_process_list(int *pids, int *ppids, int64_t *starts, int cap) {
-    int found = 0;
-    sn_process_stat st;
-    size_t count = 0;
-    sn_kinfo *kp = read_all_kinfo(&count);
+/* Live processes without CPU time and uid, or NULL. */
+sn_process_stat *scalanative_process_list(int *count) {
+    int mib[6];
+    size_t size;
+    sn_kinfo *kp = (sn_kinfo *)sysctl_alloc(mib, kinfo_mib(mib, -1), &size);
     if (kp == NULL)
-        return count == 0 ? 0 : -1;
-    for (size_t i = 0; i < count; i++) {
-        if (fill_kinfo(&kp[i], &st, 0) != 0)
-            continue;
-        if (found < cap) {
-            pids[found] = (int)kinfo_pid(&kp[i]);
-            ppids[found] = (int)st.ppid;
-            starts[found] = st.startMillis;
-        }
-        found++;
-    }
+        return NULL;
+    size_t n = size / sizeof(sn_kinfo);
+    sn_process_stat *res = (sn_process_stat *)malloc((n + 1) * sizeof(*res));
+    int found = 0;
+    for (size_t i = 0; res != NULL && i < n; i++)
+        if (fill_kinfo(&kp[i], &res[found], 0) == 0)
+            found++;
     free(kp);
-    return found;
+    *count = found;
+    return res;
 }
 
-// Path of the executable, not NUL-terminated.
-int64_t scalanative_process_executable(int pid, char *buf, int64_t len) {
+/* Path of the executable, NUL-terminated. */
+char *scalanative_process_executable(int pid) {
 #if defined(__APPLE__) && TARGET_OS_OSX
-    char target[PROC_PIDPATHINFO_MAXSIZE];
-    int n = proc_pidpath(pid, target, sizeof(target));
-    if (n <= 0)
-        return -1;
-    return copy_out(target, n, buf, len);
+    char *buf = (char *)malloc(PROC_PIDPATHINFO_MAXSIZE);
+    if (buf != NULL && proc_pidpath(pid, buf, PROC_PIDPATHINFO_MAXSIZE) > 0)
+        return buf;
+    free(buf);
+    return NULL;
 #elif defined(__FreeBSD__) || defined(__NetBSD__)
 #if defined(__FreeBSD__)
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, pid};
 #else
     int mib[4] = {CTL_KERN, KERN_PROC_ARGS, pid, KERN_PROC_PATHNAME};
 #endif
-    char target[4096];
-    size_t size = sizeof(target);
-    if (sysctl(mib, 4, target, &size, NULL, 0) != 0 || size <= 1)
-        return -1;
-    size_t n = strnlen(target, size);
-    return copy_out(target, (int64_t)n, buf, len);
+    size_t len;
+    return sysctl_alloc(mib, 4, &len);
 #else
-    return -1;
+    (void)pid;
+    return NULL;
 #endif
 }
 
 /* Arguments, including argv[0], each followed by NUL. */
-int64_t scalanative_process_arguments(int pid, char *buf, int64_t len) {
-#if defined(__APPLE__) && TARGET_OS_OSX
-    static int argmax = 0;
-    int mib[3] = {CTL_KERN, KERN_ARGMAX, 0};
-    size_t size = sizeof(argmax);
-    if (argmax <= 0 &&
-        (sysctl(mib, 2, &argmax, &size, NULL, 0) != 0 || argmax <= 0))
-        return -1;
-    char *raw = (char *)malloc((size_t)argmax);
-    if (raw == NULL)
-        return -1;
-    mib[1] = KERN_PROCARGS2;
-    mib[2] = pid;
-    size = (size_t)argmax;
-    int64_t res = -1;
-    int argc;
-    if (sysctl(mib, 3, raw, &size, NULL, 0) == 0 && size > sizeof(int)) {
-        // argc, executable path, NUL padding, then argv strings.
-        memcpy(&argc, raw, sizeof(int));
-        char *p = raw + sizeof(int);
-        char *end = raw + size;
-        while (p < end && *p != '\0')
-            p++;
-        while (p < end && *p == '\0')
-            p++;
-        char *start = p;
-        for (int i = 0; i < argc && p < end; i++) {
-            while (p < end && *p != '\0')
-                p++;
-            if (p < end)
-                p++;
-        }
-        if (argc > 0 && p > start)
-            res = copy_out(start, p - start, buf, len);
-    }
-    free(raw);
-    return res;
-#elif defined(__FreeBSD__) || defined(__NetBSD__)
-#if defined(__FreeBSD__)
+char *scalanative_process_arguments(int pid, size_t *len) {
+#if defined(__APPLE__)
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+#elif defined(__FreeBSD__)
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ARGS, pid};
 #else
     int mib[4] = {CTL_KERN, KERN_PROC_ARGS, pid, KERN_PROC_ARGV};
 #endif
-    size_t size = 0;
-    if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || size == 0)
-        return -1;
-    char *raw = (char *)malloc(size);
+    size_t size;
+    char *raw = sysctl_alloc(mib, sizeof(mib) / sizeof(int), &size);
     if (raw == NULL)
-        return -1;
-    int64_t res = -1;
-    if (sysctl(mib, 4, raw, &size, NULL, 0) == 0 && size > 0)
-        res = copy_out(raw, (int64_t)size, buf, len);
-    free(raw);
-    return res;
+        return NULL;
+    char *dst = raw;
+#if defined(__APPLE__)
+    // argc, executable path, NUL padding, then the argv strings
+    int argc;
+    char *p = raw + sizeof(int), *end = raw + size;
+    memcpy(&argc, raw, sizeof(int));
+    p += strnlen(p, end - p);
+    while (p < end && *p == '\0')
+        p++;
+    for (int i = 0; i < argc && p < end; i++) {
+        size_t n = strnlen(p, end - p - 1) + 1;
+        memmove(dst, p, n);
+        dst += n;
+        p += n;
+    }
 #elif defined(__OpenBSD__)
-    int mib[4] = {CTL_KERN, KERN_PROC_ARGS, pid, KERN_PROC_ARGV};
-    size_t size = 4096;
-    char *raw = NULL;
-    for (;;) {
-        char *next = (char *)realloc(raw, size);
-        if (next == NULL) {
-            free(raw);
-            return -1;
-        }
-        raw = next;
-        size_t got = size;
-        if (sysctl(mib, 4, raw, &got, NULL, 0) == 0)
-            break;
-        if (errno != ENOMEM || size > (64u << 20)) {
-            free(raw);
-            return -1;
-        }
-        size *= 2;
+    // NULL-terminated array of pointers to strings later in the buffer
+    for (char **argv = (char **)raw; *argv != NULL; argv++) {
+        size_t n = strlen(*argv) + 1;
+        memmove(dst, *argv, n);
+        dst += n;
     }
-    // A NULL-terminated array of pointers into the same buffer.
-    char **argv = (char **)raw;
-    int64_t total = 0;
-    for (int i = 0; argv[i] != NULL; i++) {
-        int64_t n = (int64_t)strlen(argv[i]) + 1;
-        if (total + n <= len)
-            memcpy(buf + total, argv[i], (size_t)n);
-        total += n;
-    }
-    free(raw);
-    return total > 0 ? total : -1;
 #else
-    return -1;
+    dst += size;
 #endif
+    *len = (size_t)(dst - raw);
+    return raw;
 }
 
 #endif // macOS and BSDs

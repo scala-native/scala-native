@@ -1,10 +1,12 @@
 package java.lang.process
 
 import java.util.Optional
-import java.util.concurrent.{CompletableFuture, ConcurrentHashMap}
+import java.util.concurrent.CompletableFuture
+import java.util.function.Supplier
 import java.util.stream.Stream
 import java.{util => ju}
 
+import scala.scalanative.concurrent.NativeExecutionContext
 import scala.scalanative.meta.LinktimeInfo
 
 /** Identity and process tree queries shared by all process handles. As in the
@@ -20,13 +22,12 @@ private[process] trait PidProcessHandle extends ProcessHandle {
   override final def parent(): Optional[ProcessHandle] =
     if (!isAlive()) Optional.empty() else parentOf(pid(), startMillis)
 
-  override final def children(): Stream[ProcessHandle] =
-    if (!isAlive()) Stream.empty()
-    else childrenOf(pid(), startMillis, recursive = false)
+  override final def children(): Stream[ProcessHandle] = tree(false)
+  override final def descendants(): Stream[ProcessHandle] = tree(true)
 
-  override final def descendants(): Stream[ProcessHandle] =
+  private def tree(recursive: Boolean): Stream[ProcessHandle] =
     if (!isAlive()) Stream.empty()
-    else childrenOf(pid(), startMillis, recursive = true)
+    else childrenOf(pid(), startMillis, recursive)
 
   override final def compareTo(other: ProcessHandle): Int =
     java.lang.Long.compare(pid(), other.pid())
@@ -47,17 +48,12 @@ private[lang] final class OsProcessHandle private (
   import OsProcessHandle._
   import ProcessTable._
 
-  private[process] val exitFuture = new CompletableFuture[ProcessHandle]()
-
   private def isCurrent: Boolean = _pid == instance.currentPid()
 
   override def pid(): Long = _pid
 
-  override def isAlive(): Boolean = {
-    val alive = sameStart(startMillis, instance.startTime(_pid))
-    if (!alive) exitFuture.complete(this)
-    alive
-  }
+  override def isAlive(): Boolean =
+    sameStart(startMillis, instance.startTime(_pid))
 
   override def info(): ProcessHandle.Info = instance.info(_pid) match {
     // The pid might have been reused in the meantime
@@ -69,8 +65,23 @@ private[lang] final class OsProcessHandle private (
   override def onExit(): CompletableFuture[ProcessHandle] = {
     if (isCurrent)
       throw new IllegalStateException("onExit for current process not allowed")
-    ExitPoller.watch(this)
-    exitFuture.copy()
+    if (LinktimeInfo.isMultithreadingEnabled)
+      CompletableFuture.supplyAsync(new Supplier[ProcessHandle] {
+        def get(): ProcessHandle = {
+          while (isAlive()) Thread.sleep(PollMillis)
+          OsProcessHandle.this
+        }
+      })
+    else {
+      val result = new CompletableFuture[ProcessHandle]()
+      NativeExecutionContext.queue.execute(new Runnable {
+        def run(): Unit =
+          if (result.isDone()) ()
+          else if (!isAlive()) result.complete(OsProcessHandle.this)
+          else NativeExecutionContext.queue.execute(this)
+      })
+      result
+    }
   }
 
   override def supportsNormalTermination(): Boolean =
@@ -91,15 +102,15 @@ private[lang] final class OsProcessHandle private (
 private[lang] object OsProcessHandle {
   import ProcessTable._
 
+  private final val PollMillis = 50L
+
   lazy val current: ProcessHandle = {
     val pid = instance.currentPid()
     new OsProcessHandle(pid, instance.startTime(pid))
   }
 
   def of(pid: Long): Optional[ProcessHandle] = {
-    val child = GenericProcessWatcher.lookup(pid)
-    if (child != null && child.isAlive()) Optional.of(child)
-    else if (pid == instance.currentPid()) Optional.of(current)
+    if (pid == instance.currentPid()) Optional.of(current)
     else {
       val start = instance.startTime(pid)
       if (start == NotFound) Optional.empty()
@@ -152,50 +163,5 @@ private[lang] object OsProcessHandle {
       }
     }
     res.stream()
-  }
-
-  /** Completes onExit futures of non-child processes by polling. Without
-   *  multithreading, only isAlive calls complete them.
-   */
-  private object ExitPoller {
-    private final val IntervalMillis = 50L
-    // Keyed by the future: distinct handles of one pid are equal
-    private val watched =
-      new ConcurrentHashMap[CompletableFuture[ProcessHandle], OsProcessHandle]
-    private var running = false
-
-    def watch(handle: OsProcessHandle): Unit =
-      if (LinktimeInfo.isMultithreadingEnabled) {
-        if (handle.isAlive()) {
-          watched.put(handle.exitFuture, handle)
-          startPolling()
-        }
-      } else handle.isAlive()
-
-    private def startPolling(): Unit = synchronized {
-      if (!running) {
-        running = true
-        val t = new Thread(() => poll(), "ProcessHandle exit poller")
-        t.setDaemon(true)
-        t.start()
-      }
-    }
-
-    private def poll(): Unit = {
-      var keepPolling = true
-      while (keepPolling) {
-        try Thread.sleep(IntervalMillis)
-        catch { case _: InterruptedException => () }
-        watched.forEach { (f, handle) =>
-          if (f.isDone() || !handle.isAlive()) watched.remove(f)
-        }
-        synchronized {
-          if (watched.isEmpty()) {
-            running = false
-            keepPolling = false
-          }
-        }
-      }
-    }
   }
 }

@@ -21,10 +21,6 @@ private[process] object GenericProcessWatcher {
   @alwaysinline def watchForTermination(handle: GenericProcessHandle): Unit =
     if (isEnabled) Processes.add(handle)
 
-  /** The watched, not yet reaped child with this pid, or null. */
-  def lookup(pid: Long): GenericProcessHandle =
-    if (isEnabled) Processes.get(pid) else null
-
   private object Processes {
     private val processes = new ConcurrentHashMap[jl.Long, GenericProcessHandle]
 
@@ -98,9 +94,6 @@ private[process] object GenericProcessWatcher {
 
     @alwaysinline
     def remove(pid: Long): GenericProcessHandle = processes.remove(pid)
-
-    @alwaysinline
-    def get(pid: Long): GenericProcessHandle = processes.get(pid)
 
     private final val watcherThread: Thread = Thread
       .ofPlatform()
