@@ -68,9 +68,10 @@ private[lang] object InternedStrings {
   }
 
   /** Open addressing outside the heap, guarded by its monitor. Immix and Commix
-   *  set a slot to null once its string is collected (GC.WeakSlots), so the
-   *  table holds no heap object per string; probes walk past such slots until
-   *  the table is rebuilt at half full.
+   *  set a slot to null once its string is collected
+   *  (Proxy.GC_WeakSlots_register), so the table holds no heap object per
+   *  string; probes walk past such slots until the table is rebuilt at half
+   *  full.
    */
   private object Slots {
     private final val MinCapacity = 1024
@@ -151,7 +152,7 @@ private[lang] object InternedStrings {
       )
       if (castRawPtrToLong(next) == 0L)
         throw new OutOfMemoryError("String.intern table")
-      GC.WeakSlots.register(next, castIntToRawSize(fit))
+      Proxy.GC_WeakSlots_register(next, castIntToRawSize(fit))
       used = 0
       slot = 0
       while (slot < capacity) {
@@ -166,7 +167,7 @@ private[lang] object InternedStrings {
         slot += 1
       }
       if (table != null) {
-        GC.WeakSlots.unregister(table)
+        Proxy.GC_WeakSlots_unregister(table)
         stdlib.free(fromRawPtr[Byte](table))
       }
       table = next

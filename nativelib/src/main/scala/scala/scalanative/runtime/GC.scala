@@ -252,9 +252,9 @@ object GC {
    */
   @extern object WeakSlots {
     @name("scalanative_GC_weak_slots_register")
-    def register(slots: RawPtr, count: RawSize): Unit = extern
+    private[runtime] def register(slots: RawPtr, count: RawSize): Unit = extern
 
     @name("scalanative_GC_weak_slots_unregister")
-    def unregister(slots: RawPtr): Unit = extern
+    private[runtime] def unregister(slots: RawPtr): Unit = extern
   }
 }
