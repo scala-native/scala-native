@@ -226,7 +226,7 @@ static bool placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
             size_t headroom =
                 asLimit > info.totalVm ? asLimit - info.totalVm : 0;
             size_t growthNeeded = info.mappedStart - candidate;
-            if (growthNeeded > headroom) {
+            if (growthNeeded > headroom / 2) {
                 // Reserve half of remaining address-space headroom for
                 // subsequent allocations (e.g. sigaltstack, heap) when
                 // RLIMIT_AS is tight.
@@ -295,7 +295,11 @@ static bool detectStackBounds(void *onStackPointer) {
         if (currentThreadInfo.isMainThread) {
             if (!placeLinuxMainThreadStack(stackTop, stackBottom,
                                            onStackPointer)) {
-                goto fallback;
+                // Keep the already-validated pthread bounds without probing.
+                currentThreadInfo.stackBottom = stackBottom;
+                currentThreadInfo.stackTop = stackTop;
+                currentThreadInfo.stackSize = size;
+                currentThreadInfo.maxStackSize = size;
             }
         } else {
             // Both glibc and musl exclude the guard region from the size
