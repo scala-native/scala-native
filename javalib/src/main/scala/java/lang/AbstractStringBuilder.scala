@@ -113,6 +113,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     value match {
       case b: Array[scala.Byte] => _String.narrowChars(src, from, b, index, len)
       case c: Array[scala.Char] =>
+        _String.checkRange(src.length, from, len)
         _String.checkRange(c.length, index, len)
         _String.copyRaw(src, from, c, index, len, 1)
     }
@@ -233,22 +234,25 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     src match {
       case b: Array[scala.Byte] =>
         reserve(len, wide = false)
+        val at = count // read once: the copy is checked against it
         value match {
           case d: Array[scala.Byte] =>
             _String.checkRange(b.length, start, len)
-            _String.checkRange(d.length, count, len)
-            _String.copyRaw(b, start, d, count, len, 0)
+            _String.checkRange(d.length, at, len)
+            _String.copyRaw(b, start, d, at, len, 0)
           case c: Array[scala.Char] =>
-            _String.inflateBytes(b, start, c, count, len)
+            _String.inflateBytes(b, start, c, at, len)
         }
+        count = at + len
       case c: Array[scala.Char] =>
         reserve(len, wide = true)
+        val at = count
         val d = value.asInstanceOf[Array[scala.Char]]
         _String.checkRange(c.length, start, len)
-        _String.checkRange(d.length, count, len)
-        _String.copyRaw(c, start, d, count, len, 1)
+        _String.checkRange(d.length, at, len)
+        _String.copyRaw(c, start, d, at, len, 1)
+        count = at + len
     }
-    count += len
   }
 
   protected final def append0(

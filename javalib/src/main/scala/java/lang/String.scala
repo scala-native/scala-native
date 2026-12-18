@@ -359,7 +359,13 @@ final class _String()
   /* Whether `len` chars from absolute index `o1` of this string equal those
    * from absolute index `o2` of `that`. Indices are not checked.
    */
-  @inline private def regionEquals(o1: Int, that: _String, o2: Int, len: Int) =
+  // Out of line, so that its many callers stay small
+  @noinline private def regionEquals(
+      o1: Int,
+      that: _String,
+      o2: Int,
+      len: Int
+  ): scala.Boolean =
     if (coder == that.coder) {
       val a = raw(o1)
       val b = that.raw(o2)
