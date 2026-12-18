@@ -3,9 +3,11 @@ package org.scalanative.testsuite.javalib.lang
 import java.nio.CharBuffer
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.executingInJVM
 
 /* Builders keep Latin1 content in bytes and widen to chars at the first
  * char above 0xFF. These tests cross that boundary with every mutator, also
@@ -259,7 +261,9 @@ class StringBuilderCompactTest {
     assertEquals("yab\u00e9", new StringBuffer("y").append(cs).toString)
   }
 
+  // Scala Native only: the JDK keeps the chars read before the failure
   @Test def failedGenericAppendLeavesBuilderUnchanged(): Unit = {
+    assumeFalse("JDK keeps the partial append", executingInJVM)
     val cs = new CharSequence {
       def length(): Int = 4
       def charAt(i: Int): Char =
