@@ -110,8 +110,10 @@ class Runtime private () {
         hooks(idx).startInternal()
         idx += 1
       }
-      for (i <- groupStart until limit) {
+      var i = groupStart
+      while (i < limit) {
         hooks(i).join()
+        i += 1
       }
     }
   }

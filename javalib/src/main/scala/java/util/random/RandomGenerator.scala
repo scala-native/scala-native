@@ -168,9 +168,11 @@ trait RandomGenerator {
     val len = bytes.length // implicit NPE
     var i = 0
 
-    for (_ <- 0 until (len >> 3)) {
+    val wholeLongsEnd = len & ~7
+    while (i < wholeLongsEnd) {
       var rnd = nextLong()
-      for (_ <- 0 until 8) {
+      val end = i + 8
+      while (i < end) {
         bytes(i) = rnd.toByte
         rnd >>>= 8
         i += 1
@@ -1207,8 +1209,11 @@ private[util] object RandomSupport {
 
     def getEntropyTlr(buffer: Array[Long]): Array[Long] = {
       val currentThread = java.util.concurrent.ThreadLocalRandom.current()
-      for (j <- 0 until buffer.size)
+      var j = 0
+      while (j < buffer.size) {
         buffer(j) = currentThread.nextLong()
+        j += 1
+      }
 
       buffer
     }
@@ -1238,10 +1243,12 @@ private[util] object RandomSupport {
      * Calling common code during development & infancy is well worth
      * the inelegance & inefficiency.
      */
-    for (j <- 0 until longs.size) {
+    var j = 0
+    while (j < longs.size) {
       val idx = j * 2
       buffer(idx + 0) = (longs(j) & 0x00000000ffffffffL).toInt
       buffer(idx + 1) = ((longs(j) & 0xffffffff00000000L) >>> 32).toInt
+      j += 1
     }
 
     buffer
@@ -1258,8 +1265,11 @@ private[util] object RandomSupport {
     val rng = new SplittableRandom(seed)
     val result = new Array[scala.Long](nLongs)
 
-    for (j <- 0 until result.length)
+    var j = 0
+    while (j < result.length) {
       result(j) = rng.nextLong()
+      j += 1
+    }
 
     result
   }

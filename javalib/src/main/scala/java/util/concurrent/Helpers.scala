@@ -23,7 +23,8 @@ object Helpers {
     if (size == 0) return "[]"
     var charLength = 0
     // Replace every array element with its string representation
-    for (i <- 0 until size) {
+    var i = 0
+    while (i < size) {
       val e = a(i)
       // Extreme compatibility with AbstractCollection.toString()
       val s =
@@ -31,6 +32,7 @@ object Helpers {
         else objectToString(e)
       a(i) = s
       charLength += s.length
+      i += 1
     }
     toString(a, size, charLength)
   }
@@ -50,7 +52,8 @@ object Helpers {
     val chars = new Array[Char](charLength + 2 * size)
     chars(0) = '['
     var j = 1
-    for (i <- 0 until size) {
+    var i = 0
+    while (i < size) {
       if (i > 0) {
         chars({ j += 1; j - 1 }) = ','
         chars({ j += 1; j - 1 }) = ' '
@@ -59,6 +62,7 @@ object Helpers {
       val len = s.length
       s.getChars(0, len, chars, j)
       j += len
+      i += 1
     }
     chars(j) = ']'
     // assert j == chars.length - 1;

@@ -237,9 +237,11 @@ class Vector[E <: AnyRef](
 
   override def hashCode: Int = synchronized {
     var result = 1
-    for (i <- 0 until elementCount) {
+    var i = 0
+    while (i < elementCount) {
       result = (31 * result) + (if (elementData(i) == null) 0
                                 else elementData(i).hashCode)
+      i += 1
     }
     result
   }
@@ -352,8 +354,10 @@ class Vector[E <: AnyRef](
 
   def removeAllElements(): Unit = synchronized {
     modCount += 1
-    for (i <- 0 until elementCount) {
+    var i = 0
+    while (i < elementCount) {
       elementData(i) = null.asInstanceOf[E]
+      i += 1
     }
     elementCount = 0
   }
@@ -596,12 +600,13 @@ class Vector[E <: AnyRef](
     val length = elementCount - 1
     val buffer = new jl.StringBuilder(elementCount * 16)
     buffer.append('[')
-    for (i <- 0 until length) {
+    var i = 0
+    while (i < length) {
       if (elementData(i) eq this)
         buffer.append("(this Collection)")
       else buffer.append(elementData(i))
       buffer.append(", ")
-
+      i += 1
     }
     if (elementData(length) eq this)
       buffer.append("(this Collection)")

@@ -455,9 +455,11 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     lock.lock()
     try {
       val n = Math.min(curSize, maxElements)
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         c.add(queue(0).asInstanceOf[E]) // In this order, in case add() throws.
         dequeue()
+        i += 1
       }
       n
     } finally lock.unlock()
@@ -575,7 +577,11 @@ class PriorityBlockingQueue[E <: AnyRef] private (
       val es = array
       index = hi // ensure exhaustion
 
-      for (i <- lo until hi) { action.accept(es(i).asInstanceOf[E]) }
+      var i = lo
+      while (i < hi) {
+        action.accept(es(i).asInstanceOf[E])
+        i += 1
+      }
     }
 
     override def tryAdvance(action: Consumer[_ >: E]): Boolean = {

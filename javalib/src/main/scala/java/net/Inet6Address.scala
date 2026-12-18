@@ -62,8 +62,11 @@ final class Inet6Address private (
   private def sumByteRange(bytes: Array[Byte], start: Int, end: Int): Int = {
     // "end" is Java style exclusive, i.e. one past active range.
     var count = 0
-    for (j <- start until end)
+    var j = start
+    while (j < end) {
       count += bytes(j)
+      j += 1
+    }
     count
   }
 
@@ -185,7 +188,8 @@ object Inet6Address {
     var isFirst = true
 
     // IPv6 binary addresses are defined as 16 bytes, so loop count is known.
-    for (i <- 0 until 16) {
+    var i = 0
+    while (i < 16) {
       if ((i & 1) == 0)
         isFirst = true
 
@@ -207,6 +211,7 @@ object Inet6Address {
       if ((i & 1) != 0 && (i + 1) == ia6ByteArray.length && isFirst) {
         buffer.append('0')
       }
+      i += 1
     }
 
     val suffix = in6Addr.formatScopeId()

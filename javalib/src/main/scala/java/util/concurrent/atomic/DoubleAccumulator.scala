@@ -127,10 +127,12 @@ class DoubleAccumulator(
     var result = longBitsToDouble(base)
 
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null)
           result = function.applyAsDouble(result, longBitsToDouble(c.value))
+        j += 1
       }
     }
 
@@ -148,10 +150,12 @@ class DoubleAccumulator(
     base = identity
 
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null)
           c.reset(identity)
+        j += 1
       }
     }
   }
@@ -170,12 +174,14 @@ class DoubleAccumulator(
     var result = longBitsToDouble(getAndSetBase(identity))
 
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null) {
           val v = longBitsToDouble(c.getAndSet(identity))
           result = function.applyAsDouble(result, v)
         }
+        j += 1
       }
     }
 

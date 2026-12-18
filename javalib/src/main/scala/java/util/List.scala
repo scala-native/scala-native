@@ -197,8 +197,11 @@ object List {
 
     val listSize = elements.size
 
-    for (j <- 0 until listSize)
+    var j = 0
+    while (j < listSize) {
       Objects.requireNonNull(elements(j))
+      j += 1
+    }
 
     val underlying = Arrays
       .copyOf(elements, listSize)
