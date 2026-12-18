@@ -13,8 +13,8 @@ typedef struct {
     size_t count;
 } Region;
 
-// Changed only outside collections: a mutator does not stop for one inside
-// these functions
+// Guarded by regionsLock, also during a collection: with strict extern call
+// semantics a mutator changes them while running unmanaged
 static struct {
     Region *items;
     size_t size;
@@ -61,6 +61,7 @@ void scalanative_GC_weak_slots_unregister(void **slots) {
 
 void WeakSlots_Clear(void) {
     Bytemap *bytemap = heap.bytemap;
+    lockRegions();
     for (size_t r = 0; r < regions.size; r++) {
         void **slots = regions.items[r].slots;
         size_t count = regions.items[r].count;
@@ -73,6 +74,7 @@ void WeakSlots_Clear(void) {
             }
         }
     }
+    unlockRegions();
 }
 
 #endif
