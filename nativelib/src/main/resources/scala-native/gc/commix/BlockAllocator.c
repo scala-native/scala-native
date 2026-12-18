@@ -193,8 +193,7 @@ INLINE BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
 
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
                                             uint32_t size) {
-    return BlockAllocator_GetFreeSuperblockChecked(blockAllocator, size,
-                                                 NULL);
+    return BlockAllocator_GetFreeSuperblockChecked(blockAllocator, size, NULL);
 }
 
 BlockMeta *BlockAllocator_GetFreeSuperblockChecked(
