@@ -27,4 +27,41 @@ class SystemWithPosixTest {
 
     assertEquals(cSeconds.toLong.toFloat, ctmSeconds.toFloat, tolerance.toFloat)
   }
+
+  @Test def systemGetenvReflectsInitialSnapshotAfterSetenv(): Unit =
+    if (!scala.scalanative.meta.LinktimeInfo.isWindows) {
+      import scala.scalanative.posix.stdlib.{setenv, unsetenv}
+      import scala.scalanative.unsafe._
+
+      val existingKey = "HOME"
+      val addedKey = "SCALA_NATIVE_ENV_ADDED_AFTER_SNAPSHOT"
+
+      // Trigger snapshot capture via single-key lookup first.
+      val initialHome = System.getenv(existingKey)
+      assertNotNull(initialHome)
+      assertNull(System.getenv(addedKey))
+
+      Zone.acquire { implicit z =>
+        assertEquals(
+          0,
+          setenv(toCString(existingKey), toCString("/tmp/mutated-home"), 1)
+        )
+        assertEquals(0, setenv(toCString(addedKey), toCString("mutated"), 1))
+      }
+      try {
+        // Single-key lookup and map view must both reflect the frozen snapshot.
+        assertEquals(initialHome, System.getenv(existingKey))
+        assertEquals(
+          System.getenv(existingKey),
+          System.getenv().get(existingKey)
+        )
+        assertNull(System.getenv(addedKey))
+        assertNull(System.getenv().get(addedKey))
+      } finally {
+        Zone.acquire { implicit z =>
+          setenv(toCString(existingKey), toCString(initialHome), 1)
+          unsetenv(toCString(addedKey))
+        }
+      }
+    }
 }

@@ -7,11 +7,12 @@ import java.{util => ju}
 
 import scala.scalanative.ffi.time
 import scala.scalanative.javalib.io.Terminal
+import scala.scalanative.libc.string
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.pwdOps._
 import scala.scalanative.posix.{pwd, unistd}
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{Intrinsics, Platform}
+import scala.scalanative.runtime.{ByteArray, Intrinsics, Platform, toRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.FileApi._
@@ -81,7 +82,7 @@ object System {
   def getenv(key: String): String = {
     ju.Objects.requireNonNull(key)
     if (isWindows) envVarsByFoldedName.get(key)
-    else envVars.get(key)
+    else EnvVars.getUnix(key)
   }
 
   /** The console attached to the process, or null if standard input or standard
@@ -561,20 +562,98 @@ private[java] object SystemProperties {
 }
 
 private object EnvVars {
-  val envVars: ju.Map[String, String] = {
+  // Capture an immutable snapshot of environ's raw bytes once on first access
+  // (skipping entries without '='). Both getenv(key) and getenv() read from
+  // this snapshot so they stay consistent with each other and immune to later
+  // setenv/unsetenv calls without eagerly decoding unrelated entries.
+  private lazy val rawUnixEntries: Array[Array[scala.Byte]] = {
+    val ptr: Ptr[CString] = unistd.environ
+    var count = 0
+    var i = 0
+    while (ptr(i) != null) {
+      val cstr = ptr(i)
+      val len = string.strlen(cstr).toInt
+      if (string.memchr(cstr, '=', len.toCSize) != null) {
+        count += 1
+      }
+      i += 1
+    }
+    val entries = new Array[Array[scala.Byte]](count)
+    var out = 0
+    i = 0
+    while (ptr(i) != null && out < count) {
+      val cstr = ptr(i)
+      val len = string.strlen(cstr).toInt
+      if (string.memchr(cstr, '=', len.toCSize) != null) {
+        entries(out) = ByteArray
+          .snapshot(len, toRawPtr(cstr))
+          .asInstanceOf[Array[scala.Byte]]
+        out += 1
+      }
+      i += 1
+    }
+    if (out == count) entries else ju.Arrays.copyOf(entries, out)
+  }
+
+  private def hasUnpairedSurrogate(s: String): Boolean = {
+    val len = s.length()
+    var i = 0
+    while (i < len) {
+      val c = s.charAt(i)
+      if (Character.isHighSurrogate(c)) {
+        if (i + 1 >= len || !Character.isLowSurrogate(s.charAt(i + 1)))
+          return true
+        i += 2
+      } else if (Character.isLowSurrogate(c)) {
+        return true
+      } else {
+        i += 1
+      }
+    }
+    false
+  }
+
+  private def indexOfEq(bytes: Array[scala.Byte]): Int = {
+    val len = bytes.length
+    var i = 0
+    while (i < len) {
+      if (bytes(i) == '='.toByte) return i
+      i += 1
+    }
+    -1
+  }
+
+  private def decodeValue(entry: Array[scala.Byte], eq: Int): String =
+    new String(entry, eq + 1, entry.length - eq - 1, StandardCharsets.UTF_8)
+
+  def getUnix(key: String): String = {
+    if (key.indexOf('=') >= 0 || key.indexOf('\u0000') >= 0) return null
+    if (hasUnpairedSurrogate(key)) return null
+    val keyBytes = key.getBytes(StandardCharsets.UTF_8)
+    val keyLen = keyBytes.length
+    val entries = rawUnixEntries
+    var i = 0
+    while (i < entries.length) {
+      val entry = entries(i)
+      if (entry.length > keyLen && entry(keyLen) == '='.toByte &&
+          ju.Arrays.equals(entry, 0, keyLen, keyBytes, 0, keyLen)) {
+        return decodeValue(entry, keyLen)
+      }
+      i += 1
+    }
+    null
+  }
+
+  lazy val envVars: ju.Map[String, String] = {
     def getEnvsUnix() = {
       val map = new ju.HashMap[String, String]()
-      val ptr: Ptr[CString] = unistd.environ
+      val entries = rawUnixEntries
       var i = 0
-      while (ptr(i) != null) {
-        val variable = fromCString(ptr(i))
-        val name = variable.takeWhile(_ != '=')
-        val value =
-          if (name.length < variable.length)
-            variable.substring(name.length + 1, variable.length)
-          else
-            ""
-        map.put(name, value)
+      while (i < entries.length) {
+        val entry = entries(i)
+        val eq = indexOfEq(entry)
+        val name = new String(entry, 0, eq, StandardCharsets.UTF_8)
+        map.putIfAbsent(name, decodeValue(entry, eq))
         i += 1
       }
       map
