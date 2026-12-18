@@ -272,6 +272,9 @@ trait NirGenExpr(using Context) {
         yield (tpe, name)
       }
       val (captureTypes, captureNames) = captureTypesAndNames.unzip
+      // Without captures, a module with an empty constructor: allocated
+      // statically, like LambdaMetafactory's single instance.
+      val isCapturing = allCaptureValues.nonEmpty
 
       def genAnonymousClass: nir.Defn = {
         val traits =
@@ -284,12 +287,10 @@ trait NirGenExpr(using Context) {
             }
           }
 
-        nir.Defn.Class(
-          attrs = nir.Attrs.None,
-          name = anonClassName,
-          parent = Some(nir.Rt.Object.name),
-          traits = traits
-        )
+        val parent = Some(nir.Rt.Object.name)
+        if isCapturing then
+          nir.Defn.Class(nir.Attrs.None, anonClassName, parent, traits)
+        else nir.Defn.Module(nir.Attrs.None, anonClassName, parent, traits)
       }
 
       def genCaptureFields: List[nir.Defn] = {
@@ -316,14 +317,10 @@ trait NirGenExpr(using Context) {
             val fresh = nir.Fresh()
             val buf = new nir.InstructionBuilder()(using fresh)
 
-            val superTy = nir.Type.Function(Seq(nir.Rt.Object), nir.Type.Unit)
-            val superName = nir.Rt.Object.name.member(nir.Sig.Ctor(Seq.empty))
-            val superCtor = nir.Val.Global(superName, nir.Type.Ptr)
-
             val self = nir.Val.Local(fresh(), nir.Type.Ref(anonClassName))
             val captureFormals = captureTypes.map(nir.Val.Local(fresh(), _))
             buf.label(fresh(), self +: captureFormals)
-            buf.call(superTy, superCtor, Seq(self), nir.Next.None)
+            // No call to the empty constructor of java.lang.Object
             captureNames.zip(captureFormals).foreach { (name, capture) =>
               buf.fieldstore(capture.ty, self, name, capture, nir.Next.None)
             }
@@ -452,7 +449,7 @@ trait NirGenExpr(using Context) {
           genAnonymousClassMethods
       }
 
-      def allocateClosure() = {
+      if isCapturing then
         val alloc = buf.classalloc(anonClassName, unwind)
         val captures = allCaptureValues.map(genExpr)
         buf.call(
@@ -462,8 +459,7 @@ trait NirGenExpr(using Context) {
           unwind
         )
         alloc
-      }
-      allocateClosure()
+      else buf.module(anonClassName, unwind)
     }
 
     def genIdent(tree: Ident): nir.Val =

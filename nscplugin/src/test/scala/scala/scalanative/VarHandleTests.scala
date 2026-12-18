@@ -1064,12 +1064,13 @@ class VarHandleTests {
           |}
           |""".stripMargin
     ) { defns =>
+      def isFieldBinding(traits: Seq[nir.Global.Top]) = traits.exists(
+        _.id == "scala.scalanative.runtime.NativeVarHandle$FieldBinding"
+      )
+      // Non-capturing lambdas are modules on Scala 3, classes on Scala 2
       val bindings = defns.collect {
-        case d: nir.Defn.Class
-            if d.traits.exists(
-              _.id == "scala.scalanative.runtime.NativeVarHandle$FieldBinding"
-            ) =>
-          d.name
+        case d: nir.Defn.Class if isFieldBinding(d.traits)  => d.name
+        case d: nir.Defn.Module if isFieldBinding(d.traits) => d.name
       }.toSet
       assertEquals(
         "one allocation-free binding for each field",
