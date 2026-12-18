@@ -17,6 +17,7 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   type AttributeViewMapping = SMap[AttributeViewClass, GenericViewCtor]
 
   protected def fs: FileSystem
+  def defaultFileSystem: FileSystem = fs
   protected def knownFileAttributeViews: AttributeViewMapping
 
   private[fs] def supportsFileAttributeView(tpe: AttributeViewClass): Boolean =
