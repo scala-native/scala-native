@@ -239,6 +239,7 @@ def check_objects(c):
     c.expect('either', 'Right(1)')
     c.expect('left', 'Left("nope")')
     c.expect('builder', 'StringBuilder("abc")')
+    c.expect('wideBuilder', 'StringBuilder("a\u0105c")')
 
 
 def check_collections(c):

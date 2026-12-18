@@ -1043,9 +1043,13 @@ class StringBuilderHandler(LeafHandler):
             target = obj.obj('underlying')
             if target is None:
                 return obj.info.simple_name
-        chars = rt.array(target.ptr('value'))
+        value = rt.array(target.ptr('value'))
         count = target.int('count') or 0
-        text = rt.read_chars(chars.data, min(count, chars.length)) if chars is not None else None
+        text = None
+        if value is not None:
+            # Compact builders hold a byte[] until the first char above 0xFF
+            read = rt.read_latin1 if value.kind == 'byte' else rt.read_chars
+            text = read(value.data, min(count, value.length))
         return '%s(%s)' % (obj.info.simple_name, quote_string(text or u''))
 
 
