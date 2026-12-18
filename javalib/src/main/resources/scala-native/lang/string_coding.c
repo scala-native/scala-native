@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 void scalanative_string_inflate(const uint8_t *src, uint16_t *dst, size_t len) {
     for (size_t i = 0; i < len; i++)
@@ -50,6 +51,59 @@ size_t scalanative_string_ascii_prefix(const uint8_t *src, size_t len) {
     while (i < len && src[i] < 0x80)
         i++;
     return i;
+}
+
+#define ASCII_MASK 0x8080808080808080ULL
+
+static inline uint64_t load8(const uint8_t *p) {
+    uint64_t w;
+    memcpy(&w, p, 8); // unaligned
+    return w;
+}
+
+// Number of chars in UTF-8 `src` if each is U+0000..U+00FF, else -1
+ptrdiff_t scalanative_string_utf8_latin1_length(const uint8_t *src,
+                                                size_t len) {
+    size_t i = 0, chars = 0;
+    while (i < len) {
+        if (i + 8 <= len && !(load8(src + i) & ASCII_MASK)) {
+            i += 8;
+            chars += 8;
+            continue;
+        }
+        uint8_t b = src[i];
+        if (b < 0x80)
+            i++;
+        else if ((b & 0xFE) == 0xC2 && i + 1 < len &&
+                 (src[i + 1] & 0xC0) == 0x80)
+            i += 2;
+        else
+            return -1;
+        chars++;
+    }
+    return (ptrdiff_t)chars;
+}
+
+// Decodes UTF-8 that scalanative_string_utf8_latin1_length accepted
+void scalanative_string_utf8_to_latin1(const uint8_t *src, uint8_t *dst,
+                                       size_t len) {
+    size_t i = 0, j = 0;
+    while (i < len) {
+        if (i + 8 <= len && !(load8(src + i) & ASCII_MASK)) {
+            memcpy(dst + j, src + i, 8);
+            i += 8;
+            j += 8;
+            continue;
+        }
+        uint8_t b = src[i];
+        if (b < 0x80) {
+            dst[j++] = b;
+            i++;
+        } else {
+            dst[j++] = (uint8_t)(((b & 3) << 6) | (src[i + 1] & 0x3F));
+            i += 2;
+        }
+    }
 }
 
 // Number of bytes >= 0x80

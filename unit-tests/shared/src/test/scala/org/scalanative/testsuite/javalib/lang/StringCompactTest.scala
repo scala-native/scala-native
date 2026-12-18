@@ -303,4 +303,73 @@ class StringCompactTest {
     assertEquals(106, s.indexOf("xy", 101) + 1)
     assertEquals(-1, s.indexOf("yy"))
   }
+
+  @Test def shortEqualsMismatchAtEveryByte(): Unit = {
+    val latin1 = "0123456789abcdefghijklmnopqrstuvwxyz\u00e9\u00ff0123"
+    val utf16 = latin1.replace('0', '\u0105')
+    for (base <- List(latin1, utf16); from <- 0 until 9; len <- 1 to 33) {
+      val a = base.substring(from, from + len)
+      for (at <- 0 until len) {
+        val chars = a.toCharArray
+        chars(at) = if (chars(at) == '#') '%' else '#'
+        assertNotEquals(s"from=$from len=$len at=$at", a, new String(chars))
+      }
+    }
+  }
+
+  @Test def mixedMismatchAtEveryChar(): Unit = {
+    // A substring keeps the UTF16 coder even when its chars are Latin1
+    val utf16 = ("\u0105" + "abcdefghij\u00e9").substring(1)
+    for (len <- 1 to utf16.length; at <- 0 until len) {
+      val a = utf16.substring(0, len)
+      val chars = a.toCharArray
+      chars(at) = '#'
+      val b = new String(chars)
+      assertNotEquals(s"len=$len at=$at", a, b)
+      assertEquals(s"len=$len at=$at", a.charAt(at) - '#', a.compareTo(b))
+    }
+  }
+
+  @Test def indexOfCharAtEveryPosition(): Unit = {
+    val base = "abcdefghijklmnopqrstuvwxyz" * 2
+    for (from <- 0 until 9; len <- 1 to 40; at <- 0 until len) {
+      val chars = base.toCharArray
+      chars(from + at) = '\u00ff'
+      val s = new String(chars).substring(from, from + len)
+      assertEquals(s"from=$from len=$len at=$at", at, s.indexOf('\u00ff'))
+      assertEquals(s"from=$from len=$len", -1, s.indexOf('#'))
+    }
+  }
+
+  @Test def latin1ToCharsAtEveryLength(): Unit = {
+    val base = ("abc\u00e9\u00ff" * 10).substring(0)
+    for (from <- 0 until 9; len <- 0 to 40) {
+      val s = base.substring(from, from + len)
+      val expected = Array.tabulate[Char](len)(i => base.charAt(from + i))
+      assertArrayEquals(s"from=$from len=$len", expected, s.toCharArray)
+      assertArrayEquals(
+        s"from=$from len=$len",
+        expected :+ '\u0105',
+        s.concat("\u0105").toCharArray
+      )
+      assertArrayEquals(
+        s"from=$from len=$len",
+        '\u0105' +: expected,
+        "\u0105".concat(s).toCharArray
+      )
+    }
+  }
+
+  @Test def longUtf8Latin1(): Unit = {
+    for (s <- List("\u00e9" * 100, ("abcdefghij" * 5) + "\u00ff" + "x" * 40)) {
+      val utf8 = s.getBytes(StandardCharsets.UTF_8)
+      assertEquals(s, new String(utf8, StandardCharsets.UTF_8))
+    }
+    // Truncated two-byte sequence after a long ASCII run
+    val bytes = ("a" * 40).getBytes(StandardCharsets.UTF_8) :+ 0xc3.toByte
+    assertEquals(
+      "a" * 40 + "\ufffd",
+      new String(bytes, StandardCharsets.UTF_8)
+    )
+  }
 }

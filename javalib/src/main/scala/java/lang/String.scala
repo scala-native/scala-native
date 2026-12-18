@@ -131,40 +131,14 @@ final class _String()
    */
   private def tryInitUtf8Latin1(raw: RawPtr, len: Int, from: Int): Boolean = {
     import Intrinsics._
-    @alwaysinline def byteAt(i: Int): Int = loadByte(elemRawPtr(raw, i))
-    var chars = from
-    var i = from
-    var valid = true
-    while (valid && i < len) {
-      val b = byteAt(i)
-      if (b >= 0) i += 1
-      else if ((b & 0xfe) == 0xc2 && i + 1 < len && (byteAt(
-            i + 1
-          ) & 0xc0) == 0x80)
-        i += 2
-      else valid = false
-      chars += 1
-    }
-    valid && {
+    val rest = elemRawPtr(raw, from)
+    val restChars = _String.utf8Latin1Length(rest, len - from)
+    restChars >= 0 && {
+      val chars = from + restChars
       val bytes = new Array[scala.Byte](chars)
       val dst = RuntimeArray.unsafeElemRawPtr(bytes, 0, LATIN1)
       ffi.memcpy(dst, raw, castIntToRawSizeUnsigned(from))
-      var j = from
-      i = from
-      while (i < len) {
-        val b = byteAt(i)
-        if (b >= 0) {
-          storeByte(elemRawPtr(dst, j), b.toByte)
-          i += 1
-        } else {
-          storeByte(
-            elemRawPtr(dst, j),
-            (((b & 3) << 6) | (byteAt(i + 1) & 0x3f)).toByte
-          )
-          i += 2
-        }
-        j += 1
-      }
+      _String.utf8ToLatin1(rest, elemRawPtr(dst, from), len - from)
       init(bytes, LATIN1, chars)
       true
     }
@@ -380,10 +354,7 @@ final class _String()
       val a = raw(o1)
       val b = that.raw(o2)
       val bytes = len.toLong << coder
-      val aligned = ((Intrinsics.castRawPtrToLong(a) |
-        Intrinsics.castRawPtrToLong(b)) & 7L) == 0L
-      // A libc call costs more than comparing a few aligned words
-      if (bytes <= 32 && aligned) _String.wordsEqual(a, b, bytes.toInt)
+      if (bytes <= 32) _String.shortEquals(a, b, bytes.toInt)
       else ffi.memcmp(a, b, Intrinsics.castLongToRawSize(bytes)) == 0
     } else mixedMismatch(o1, that, o2, len) == len
 
@@ -414,8 +385,8 @@ final class _String()
         _String.wrap(buffer, 0, len, LATIN1)
       } else {
         val buffer = new Array[Char](len)
-        getChars(0, count, buffer, 0)
-        string.getChars(0, string.count, buffer, count)
+        copyCharsTo(buffer, 0)
+        string.copyCharsTo(buffer, count)
         _String.wrap(buffer, 0, len, UTF16)
       }
     }
@@ -715,8 +686,7 @@ final class _String()
     val src = latin1Raw(offset + start)
     // Near hits (e.g. in split) are found inline; memchr pays off further on
     val head = if (len < _String.BulkThreshold) len else 16
-    var i = 0
-    while (i < head && _String.latin1At(src, i) != ch) i += 1
+    val i = _String.indexOfByte(src, ch, head)
     if (i < head) start + i
     else if (i == len) -1
     else {
@@ -1201,9 +1171,14 @@ final class _String()
 
   def toCharArray(): Array[Char] = {
     val buffer = new Array[Char](count)
-    getChars(0, count, buffer, 0)
+    copyCharsTo(buffer, 0)
     buffer
   }
+
+  // Copies all chars to `dst` from `index`, which the caller checked
+  private def copyCharsTo(dst: Array[Char], index: Int): Unit =
+    if (coder == UTF16) System.arraycopy(value, offset, dst, index, count)
+    else if (count > 0) _String.inflate(latin1Raw(offset), dst, index, count)
 
   // A new string holding a copy of `len` chars from absolute index `from`
   private def copyRange(from: Int, len: Int): _String =
@@ -2110,27 +2085,70 @@ object _String {
         .latin1MismatchUtf16(fromRawPtr(l), fromRawPtr(u), len.toCSize)
         .toInt
     else {
+      import Intrinsics._
+      @alwaysinline def diff(i: Int) = latin1At(l, i) ^ loadChar(charPtr(u, i))
       var i = 0
-      while (i < len &&
-          _String.latin1At(l, i) ==
-            Intrinsics.loadChar(charPtr(u, i))) i += 1
+      while (i <= len - 4 &&
+          (diff(i) | diff(i + 1) | diff(i + 2) | diff(i + 3)) == 0) i += 4
+      while (i < len && diff(i) == 0) i += 1
       i
     }
 
-  // Whether the `n` bytes at 8-byte aligned `a` and `b` are equal
-  @alwaysinline private def wordsEqual(a: RawPtr, b: RawPtr, n: Int) = {
+  // Whether the `n` <= 32 bytes at `a` and `b` are equal
+  @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
     import Intrinsics._
-    var eq = true
+    if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
+      // Straight-line word compares: no loop, so no GC poll
+      @alwaysinline def x(i: Int) =
+        loadLong(elemRawPtr(a, i)) ^ loadLong(elemRawPtr(b, i))
+      var d = 0L
+      var i = 0
+      if (n >= 16) { d = x(0) | x(8); i = 16 }
+      if (n - i >= 16) { d |= x(i) | x(i + 8); i += 16 }
+      if (n - i >= 8) { d |= x(i); i += 8 }
+      if (n - i >= 4) {
+        d |= loadInt(elemRawPtr(a, i)) ^ loadInt(elemRawPtr(b, i))
+        i += 4
+      }
+      if (n - i >= 2) {
+        d |= loadShort(elemRawPtr(a, i)) ^ loadShort(elemRawPtr(b, i))
+        i += 2
+      }
+      if (n - i >= 1)
+        d |= loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
+      d == 0L
+    } else if (n <= 16) {
+      @alwaysinline def x(i: Int) =
+        loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
+      var i = 0
+      while (i <= n - 4 && (x(i) | x(i + 1) | x(i + 2) | x(i + 3)) == 0) i += 4
+      while (i < n && x(i) == 0) i += 1
+      i == n
+    } else ffi.memcmp(a, b, castIntToRawSizeUnsigned(n)) == 0
+  }
+
+  // Index of the first of the `n` bytes at `src` equal to `b`, or `n`
+  private def indexOfByte(src: RawPtr, b: Int, n: Int): Int = {
+    import Intrinsics._
     var i = 0
-    while (eq && i <= n - 8) {
-      eq = loadLong(elemRawPtr(a, i)) == loadLong(elemRawPtr(b, i))
-      i += 8
-    }
-    while (eq && i < n) {
-      eq = loadByte(elemRawPtr(a, i)) == loadByte(elemRawPtr(b, i))
+    // Long loads must be 8-byte aligned on 32-bit ARM
+    val unaligned = ((8 - castRawPtrToLong(src)) & 7L).toInt.min(n)
+    while (i < unaligned) {
+      if (latin1At(src, i) == b) return i
       i += 1
     }
-    eq
+    val pattern = b.toLong * 0x0101010101010101L
+    while (i <= n - 8) {
+      val x = loadLong(elemRawPtr(src, i)) ^ pattern
+      // Some byte of `x` is zero: the match is in these 8 bytes
+      if (((x - 0x0101010101010101L) & ~x & 0x8080808080808080L) != 0L) {
+        while (latin1At(src, i) != b) i += 1
+        return i
+      }
+      i += 8
+    }
+    while (i < n && latin1At(src, i) != b) i += 1
+    i
   }
 
   // The `i`-th Latin1 char from `raw`
@@ -2162,8 +2180,15 @@ object _String {
     if (len >= BulkThreshold)
       StringCoding.inflate(fromRawPtr(src), fromRawPtr(dstRaw), len.toCSize)
     else {
-      // Unrolled: Scala loops poll for GC once per iteration
       var i = 0
+      if (((castRawPtrToLong(src) & 3L) | (castRawPtrToLong(
+            dstRaw
+          ) & 7L)) == 0L)
+        while (i <= len - 4) {
+          storeLong(charPtr(dstRaw, i), widen4(loadInt(elemRawPtr(src, i))))
+          i += 4
+        }
+      // Unrolled: Scala loops poll for GC once per iteration
       while (i <= len - 4) {
         storeChar(charPtr(dstRaw, i), latin1At(src, i).toChar)
         storeChar(charPtr(dstRaw, i + 1), latin1At(src, i + 1).toChar)
@@ -2176,6 +2201,15 @@ object _String {
         i += 1
       }
     }
+  }
+
+  /* The 4 bytes of `x` as 4 chars. Lane-wise, so the memory order of bytes
+   * and chars is the same on either byte order.
+   */
+  @alwaysinline private def widen4(x: Int): Long = {
+    val l = (x.toLong & 0xffffffffL) | ((x.toLong & 0xffffffffL) << 16)
+    val m = l & 0x0000ffff0000ffffL
+    (m | (m << 8)) & 0x00ff00ff00ff00ffL
   }
 
   // Stores the low byte of `len` chars at `src` to `dst`
@@ -2250,6 +2284,51 @@ object _String {
             loadByte(elemRawPtr(raw, i + 3))) >= 0) i += 4
       while (i < len && loadByte(elemRawPtr(raw, i)) >= 0) i += 1
       i
+    }
+
+  /* Number of chars in the `len` bytes of UTF-8 at `raw`, or -1 if one of
+   * them is not U+0000..U+00FF (lead byte 0xC2 or 0xC3) or is malformed.
+   */
+  private def utf8Latin1Length(raw: RawPtr, len: Int): Int =
+    if (len >= BulkThreshold)
+      StringCoding.utf8Latin1Length(fromRawPtr(raw), len.toCSize).toInt
+    else {
+      import Intrinsics._
+      @alwaysinline def byteAt(i: Int): Int = loadByte(elemRawPtr(raw, i))
+      var chars = 0
+      var i = 0
+      while (i < len) {
+        val b = byteAt(i)
+        if (b >= 0) i += 1
+        else if ((b & 0xfe) == 0xc2 && i + 1 < len &&
+            (byteAt(i + 1) & 0xc0) == 0x80) i += 2
+        else return -1
+        chars += 1
+      }
+      chars
+    }
+
+  // Decodes `len` bytes of UTF-8 at `src` that `utf8Latin1Length` accepted
+  private def utf8ToLatin1(src: RawPtr, dst: RawPtr, len: Int): Unit =
+    if (len >= BulkThreshold)
+      StringCoding.utf8ToLatin1(fromRawPtr(src), fromRawPtr(dst), len.toCSize)
+    else {
+      import Intrinsics._
+      @alwaysinline def byteAt(i: Int): Int = loadByte(elemRawPtr(src, i))
+      var i = 0
+      var j = 0
+      while (i < len) {
+        val b = byteAt(i)
+        if (b >= 0) {
+          storeByte(elemRawPtr(dst, j), b.toByte)
+          i += 1
+        } else {
+          val c = ((b & 3) << 6) | (byteAt(i + 1) & 0x3f)
+          storeByte(elemRawPtr(dst, j), c.toByte)
+          i += 2
+        }
+        j += 1
+      }
     }
 
   // Number of the `len` bytes at `raw` that are 0x80 or above
@@ -2354,6 +2433,17 @@ private[lang] object StringCoding {
 
   @name("scalanative_string_ascii_prefix")
   def asciiPrefix(src: Ptr[scala.Byte], len: CSize): CSize = extern
+
+  @name("scalanative_string_utf8_latin1_length")
+  def utf8Latin1Length(src: Ptr[scala.Byte], len: CSize): CSSize = extern
+
+  @name("scalanative_string_utf8_to_latin1")
+  def utf8ToLatin1(
+      src: Ptr[scala.Byte],
+      dst: Ptr[scala.Byte],
+      len: CSize
+  ): Unit =
+    extern
 
   @name("scalanative_string_count_high")
   def countHigh(src: Ptr[scala.Byte], len: CSize): CSize = extern
