@@ -15,6 +15,7 @@ import scala.annotation.{switch, tailrec}
 
 import scalanative.annotation.alwaysinline
 import scalanative.libc.string.memchr
+import scalanative.meta.LinktimeInfo
 import scalanative.runtime.{
   Array => RuntimeArray, Intrinsics, RawPtr, ffi, fromRawPtr, toRawPtr
 }
@@ -2197,10 +2198,32 @@ object _String {
     if (n <= 32) shortEquals(a, b, n)
     else ffi.memcmp(a, b, Intrinsics.castIntToRawSizeUnsigned(n)) == 0
 
+  // Targets where LLVM expands a short memcmp into unaligned loads
+  @resolvedAtLinktime
+  private def cheapUnaligned: scala.Boolean =
+    LinktimeInfo.target.arch == "x86_64" ||
+      LinktimeInfo.target.arch == "aarch64"
+
   @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
     import Intrinsics._
+    if (cheapUnaligned) {
+      // Two overlapping compares from each end, no branch on the exact
+      // length. A memcmp of constant size tested for equality is expanded
+      // into plain loads, which need no alignment.
+      @alwaysinline def eq(i: Int, w: Int) = ffi.memcmp(
+        elemRawPtr(a, i),
+        elemRawPtr(b, i),
+        castIntToRawSizeUnsigned(w)
+      ) == 0
+      if (n >= 8) {
+        if (n <= 16) eq(0, 8) && eq(n - 8, 8)
+        else eq(0, 16) && eq(n - 16, 16)
+      } else if (n >= 4) eq(0, 4) && eq(n - 4, 4)
+      else if (n >= 2) eq(0, 2) && eq(n - 2, 2)
+      else n == 0 || loadByte(a) == loadByte(b)
+    }
     // Word loads only at aligned addresses: LLVM assumes natural alignment
-    if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
+    else if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
       // Straight-line word compares: no loop, so no GC poll
       @alwaysinline def x(i: Int) =
         loadLong(elemRawPtr(a, i)) ^ loadLong(elemRawPtr(b, i))
