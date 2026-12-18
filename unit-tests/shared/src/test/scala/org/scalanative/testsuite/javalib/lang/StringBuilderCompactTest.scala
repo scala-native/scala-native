@@ -258,4 +258,20 @@ class StringBuilderCompactTest {
     assertEquals("ab\u00e9", new java.lang.StringBuilder(cs).toString)
     assertEquals("yab\u00e9", new StringBuffer("y").append(cs).toString)
   }
+
+  @Test def failedGenericAppendLeavesBuilderUnchanged(): Unit = {
+    val cs = new CharSequence {
+      def length(): Int = 4
+      def charAt(i: Int): Char =
+        if (i < 2) 'a'
+        else if (i == 2) '\u0105'
+        else throw new IllegalStateException()
+      def subSequence(s: Int, e: Int): CharSequence = ???
+      override def toString(): String = ???
+    }
+    val sb = new java.lang.StringBuilder("x")
+    assertThrows(classOf[IllegalStateException], sb.append(cs, 0, 4))
+    assertEquals("x", sb.toString)
+    assertEquals("xy", sb.append('y').toString)
+  }
 }

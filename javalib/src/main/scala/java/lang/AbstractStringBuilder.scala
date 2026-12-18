@@ -78,12 +78,13 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   private def enlargeBuffer(min: scala.Int): Unit =
     resize(grown(lengthOf(value), min))
 
-  // Widens the Latin1 buffer to chars, with room for `min` chars
-  private def inflate(min: scala.Int): Unit = {
+  // Widens the Latin1 buffer to chars, with room for `min` chars, keeping
+  // the first `used` (by default the committed ones)
+  private def inflate(min: scala.Int, used: scala.Int = count): Unit = {
     val bytes = value.asInstanceOf[Array[scala.Byte]]
     val len = bytes.length
     val chars = new Array[scala.Char](if (min <= len) len else grown(len, min))
-    _String.inflateBytes(bytes, 0, chars, 0, count)
+    _String.inflateBytes(bytes, 0, chars, 0, used)
     value = chars
     shared = false
   }
@@ -286,10 +287,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
               c += 1
               i += 1
             }
-            if (i < end) {
-              count = c
-              inflate(c + end - i)
-            }
+            // `count` is set only once all chars are read
+            if (i < end) inflate(c + end - i, c)
           case _ =>
         }
         if (i < end) {
