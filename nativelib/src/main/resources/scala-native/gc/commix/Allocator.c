@@ -451,11 +451,13 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
     return NULL; // unreachable
 }
 
+// Only called from GC_ALLOC_INLINE entry points
 INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
     assert(size % ALLOCATION_ALIGNMENT == 0);
     assert(size < MIN_BLOCK_SIZE);
 
-    Allocator *allocator = &currentMutatorThread->allocator;
+    Allocator *allocator =
+        &SN_THREAD_LOCAL_DIRECT(currentMutatorThread)->allocator;
     word_t *start = allocator->cursor;
     word_t *end = (word_t *)((uint8_t *)start + size);
 

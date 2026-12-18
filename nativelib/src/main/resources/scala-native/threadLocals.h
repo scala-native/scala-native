@@ -33,10 +33,12 @@
  * `name` may already be a macro here, so it is only used with ##.
  */
 #ifdef SN_THREAD_LOCALS_OUT_OF_LINE
-#define SN_THREAD_LOCAL_DECLARE(type, name) type *name##_threadLocal(void)
+#define SN_THREAD_LOCAL_DECLARE(type, name)                                    \
+    extern SN_ThreadLocal type name##_storage;                                 \
+    type *name##_threadLocal(void)
 // Volatile keeps LLVM from merging the calls around a suspend
 #define SN_THREAD_LOCAL_DEFINE(threadLocal, linkage, type, name, ...)          \
-    static threadLocal type name##_storage = __VA_ARGS__;                      \
+    linkage threadLocal type name##_storage = __VA_ARGS__;                     \
     linkage __attribute__((noinline)) type *name##_threadLocal(void) {         \
         type *volatile address = &name##_storage;                              \
         return address;                                                        \
@@ -49,5 +51,9 @@
     linkage threadLocal type name##_storage = __VA_ARGS__
 #define SN_THREAD_LOCAL(name) name##_storage
 #endif
+
+// Direct access, only for code that runs inside a function that is never
+// inlined into Scala code, such as GC_ALLOC_INLINE entry points
+#define SN_THREAD_LOCAL_DIRECT(name) name##_storage
 
 #endif // SCALANATIVE_THREAD_LOCALS_H

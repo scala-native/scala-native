@@ -2,10 +2,19 @@
 #define GC_TYPES_H
 
 #include <stdint.h>
+#include "threadLocals.h"
 
 #define NO_OPTIMIZE __attribute__((optnone))
 #define NOINLINE __attribute__((noinline))
 #define INLINE __attribute__((always_inline))
+
+// Allocation entry points stay out of Scala code when thread-locals are behind
+// accessors, so they can read them directly
+#ifdef SN_THREAD_LOCALS_OUT_OF_LINE
+#define GC_ALLOC_INLINE NOINLINE
+#else
+#define GC_ALLOC_INLINE INLINE
+#endif
 
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)

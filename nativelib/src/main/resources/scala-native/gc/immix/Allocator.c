@@ -299,8 +299,10 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
     return NULL; // unreachable
 }
 
+// Only called from GC_ALLOC_INLINE entry points
 INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
-    return Allocator_AllocInline(&currentMutatorThread->allocator, heap, size);
+    return Allocator_AllocInline(
+        &SN_THREAD_LOCAL_DIRECT(currentMutatorThread)->allocator, heap, size);
 }
 
 #endif
