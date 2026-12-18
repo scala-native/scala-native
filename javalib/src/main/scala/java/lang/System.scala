@@ -12,7 +12,7 @@ import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.pwdOps._
 import scala.scalanative.posix.{pwd, unistd}
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{Intrinsics, Platform}
+import scala.scalanative.runtime.{ByteArray, Intrinsics, Platform, toRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.FileApi._
@@ -567,23 +567,32 @@ private object EnvVars {
   // this snapshot so they stay consistent with each other and immune to later
   // setenv/unsetenv calls without eagerly decoding unrelated entries.
   private lazy val rawUnixEntries: Array[Array[scala.Byte]] = {
-    val entries = new ju.ArrayList[Array[scala.Byte]]()
     val ptr: Ptr[CString] = unistd.environ
+    var count = 0
     var i = 0
     while (ptr(i) != null) {
       val cstr = ptr(i)
       val len = string.strlen(cstr).toInt
-      val eq = string.memchr(cstr, '=', len.toCSize)
-      if (eq != null) {
-        val bytes = new Array[scala.Byte](len)
-        if (len > 0) {
-          string.memcpy(bytes.at(0), cstr, len.toCSize)
-        }
-        entries.add(bytes)
+      if (string.memchr(cstr, '=', len.toCSize) != null) {
+        count += 1
       }
       i += 1
     }
-    entries.toArray(new Array[Array[scala.Byte]](entries.size()))
+    val entries = new Array[Array[scala.Byte]](count)
+    var out = 0
+    i = 0
+    while (ptr(i) != null) {
+      val cstr = ptr(i)
+      val len = string.strlen(cstr).toInt
+      if (string.memchr(cstr, '=', len.toCSize) != null) {
+        entries(out) = ByteArray
+          .snapshot(len, toRawPtr(cstr))
+          .asInstanceOf[Array[scala.Byte]]
+        out += 1
+      }
+      i += 1
+    }
+    entries
   }
 
   private def hasUnpairedSurrogate(s: String): Boolean = {
@@ -614,32 +623,21 @@ private object EnvVars {
     -1
   }
 
+  private def decodeValue(entry: Array[scala.Byte], eq: Int): String =
+    new String(entry, eq + 1, entry.length - eq - 1, StandardCharsets.UTF_8)
+
   def getUnix(key: String): String = {
     if (key.indexOf('=') >= 0 || key.indexOf('\u0000') >= 0) return null
     if (hasUnpairedSurrogate(key)) return null
-    val keyBytes =
-      if (key.length() == 0) Array.emptyByteArray
-      else key.getBytes(StandardCharsets.UTF_8)
+    val keyBytes = key.getBytes(StandardCharsets.UTF_8)
     val keyLen = keyBytes.length
     val entries = rawUnixEntries
     var i = 0
     while (i < entries.length) {
       val entry = entries(i)
-      if (entry.length > keyLen && entry(keyLen) == '='.toByte) {
-        var j = 0
-        var matched = true
-        while (j < keyLen && matched) {
-          if (entry(j) != keyBytes(j)) matched = false
-          j += 1
-        }
-        if (matched) {
-          return new String(
-            entry,
-            keyLen + 1,
-            entry.length - keyLen - 1,
-            StandardCharsets.UTF_8
-          )
-        }
+      if (entry.length > keyLen && entry(keyLen) == '='.toByte &&
+          ju.Arrays.equals(entry, 0, keyLen, keyBytes, 0, keyLen)) {
+        return decodeValue(entry, keyLen)
       }
       i += 1
     }
@@ -654,16 +652,8 @@ private object EnvVars {
       while (i < entries.length) {
         val entry = entries(i)
         val eq = indexOfEq(entry)
-        if (eq >= 0) {
-          val name = new String(entry, 0, eq, StandardCharsets.UTF_8)
-          val value = new String(
-            entry,
-            eq + 1,
-            entry.length - eq - 1,
-            StandardCharsets.UTF_8
-          )
-          map.putIfAbsent(name, value)
-        }
+        val name = new String(entry, 0, eq, StandardCharsets.UTF_8)
+        map.putIfAbsent(name, decodeValue(entry, eq))
         i += 1
       }
       map
