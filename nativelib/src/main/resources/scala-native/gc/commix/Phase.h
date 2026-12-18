@@ -17,6 +17,7 @@ static inline void Phase_Set(Heap *heap, GCPhase phase) {
 }
 
 void Phase_Init(Heap *heap, uint32_t initialBlockCount);
+void Phase_InitSemaphores(Heap *heap);
 void Phase_StartMark(Heap *heap);
 void Phase_MarkDone(Heap *heap);
 void Phase_Nullify(Heap *heap, Stats *stats);

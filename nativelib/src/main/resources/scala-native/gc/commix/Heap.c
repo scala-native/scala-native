@@ -190,15 +190,11 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     // This must done before initializing other threads.
     heap->stats = Stats_OrNull(Heap_createMutatorStats());
 
-    int gcThreadCount = Settings_GCThreadCount();
-    heap->gcThreads.count = gcThreadCount;
+    // Defer semaphore creation and GC thread spawning until the first
+    // collection so short-lived processes avoid sem_open/pthread_create cost.
+    heap->gcThreads.count = 0;
+    heap->gcThreads.all = NULL;
     Phase_Set(heap, gc_idle);
-    GCThread *gcThreads = (GCThread *)malloc(sizeof(GCThread) * gcThreadCount);
-    heap->gcThreads.all = (void *)gcThreads;
-    for (int i = 0; i < gcThreadCount; i++) {
-        Stats *stats = Stats_OrNull(Heap_createStatsForThread(i));
-        GCThread_Init(&gcThreads[i], i, heap, stats);
-    }
 
     heap->mark.lastEnd_ns = Time_current_nanos();
 
@@ -280,6 +276,18 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
 #endif
     MemoryPools_beforeCollection();
     References_StartCollection(clearSoftReferences);
+    if (UNLIKELY(heap->gcThreads.all == NULL)) {
+        Phase_InitSemaphores(heap);
+        int gcThreadCount = Settings_GCThreadCount();
+        GCThread *gcThreads =
+            (GCThread *)malloc(sizeof(GCThread) * gcThreadCount);
+        heap->gcThreads.all = (void *)gcThreads;
+        heap->gcThreads.count = gcThreadCount;
+        for (int i = 0; i < gcThreadCount; i++) {
+            Stats *stats = Stats_OrNull(Heap_createStatsForThread(i));
+            GCThread_Init(&gcThreads[i], i, heap, stats);
+        }
+    }
     GCHooks_markStarted();
     Phase_StartMark(heap);
     Marker_MarkRoots(heap, stats);

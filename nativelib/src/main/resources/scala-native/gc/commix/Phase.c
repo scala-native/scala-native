@@ -40,7 +40,7 @@ The +1 accounts for the null char at the end of the name
 #define SEM_MAX_LENGTH _POSIX_PATH_MAX + 1
 #endif
 
-void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
+void Phase_InitSemaphores(Heap *heap) {
     pid_t pid = process_getid();
     char startWorkersName[SEM_MAX_LENGTH];
     char startMasterName[SEM_MAX_LENGTH];
@@ -88,6 +88,9 @@ void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
     }
 #endif
 
+}
+
+void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
     heap->sweep.cursor = initialBlockCount;
     heap->lazySweep.cursorDone = initialBlockCount;
     heap->sweep.limit = initialBlockCount;
