@@ -115,6 +115,38 @@ static bool approximateStackBounds(void *stackBottom, size_t stackSize,
 // directly (not via dlopen/dlsym) so it resolves at link time in fully-static
 // binaries, where musl's dlopen is a no-op stub.
 extern int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
+
+// Cap main-thread stack growth when RLIMIT_STACK is very large or
+// RLIM_INFINITY so the single probe read cannot underflow or map an unbounded
+// region.
+#define SN_LINUX_MAIN_STACK_CAP (8UL * 1024 * 1024)
+
+static void placeLinuxMainThreadStack(void *stackBottom, void *onStackPointer) {
+    size_t targetSize = currentThreadInfo.maxStackSize;
+    if (targetSize > SN_LINUX_MAIN_STACK_CAP) {
+        targetSize = SN_LINUX_MAIN_STACK_CAP;
+    }
+    uintptr_t bottom = (uintptr_t)stackBottom;
+    void *activeTop = alignToPageStart(onStackPointer);
+    void *targetTop = activeTop;
+    if (bottom > targetSize) {
+        void *candidate = alignToNextPage((void *)(bottom - targetSize));
+        if (candidate < targetTop) {
+            targetTop = candidate;
+        }
+    }
+    // On Linux the main thread's [stack] VMA expands downward on demand. A
+    // single read at targetTop expands the VMA once without committing
+    // intermediate pages.
+    volatile char *probe = (volatile char *)targetTop;
+    char value = *probe;
+    (void)value;
+    currentThreadInfo.stackBottom = stackBottom;
+    currentThreadInfo.stackTop = targetTop;
+    currentThreadInfo.stackSize =
+        (size_t)((char *)stackBottom - (char *)targetTop);
+    currentThreadInfo.maxStackSize = currentThreadInfo.stackSize;
+}
 #endif
 
 static bool detectStackBounds(void *onStackPointer) {
@@ -146,21 +178,19 @@ static bool detectStackBounds(void *onStackPointer) {
         if (!isInRange(onStackPointer, stackTop, stackBottom)) {
             goto fallback;
         }
-        currentThreadInfo.stackBottom = stackBottom;
-        currentThreadInfo.stackTop = alignToPageStart(onStackPointer);
-        size_t usedStackSize = stackBottom - currentThreadInfo.stackTop;
-        currentThreadInfo.stackSize = usedStackSize;
         // For the main thread, Linux's pthread_attr_getstack reports the
-        // currently-mapped stack region rather than RLIMIT_STACK; overwriting
-        // would clobber the RLIMIT_STACK-derived value already set via
+        // currently-mapped stack region rather than RLIMIT_STACK; keep the
+        // RLIMIT_STACK-derived value already set via
         // scalanative_mainThreadMaxStackSize.
-        if (!currentThreadInfo.isMainThread) {
-            currentThreadInfo.maxStackSize = size - guardSize;
+        if (currentThreadInfo.isMainThread) {
+            placeLinuxMainThreadStack(stackBottom, onStackPointer);
+        } else {
+            size_t usableSize = size > guardSize ? size - guardSize : size;
+            currentThreadInfo.stackBottom = stackBottom;
+            currentThreadInfo.stackTop = (char *)stackBottom - usableSize;
+            currentThreadInfo.stackSize = usableSize;
+            currentThreadInfo.maxStackSize = usableSize;
         }
-        if (currentThreadInfo.stackSize > currentThreadInfo.maxStackSize) {
-            currentThreadInfo.stackSize = currentThreadInfo.maxStackSize;
-        }
-        currentThreadInfo.stackTop = alignToPageStart(onStackPointer);
         return true;
     }
 fallback:;
@@ -181,14 +211,15 @@ fallback:;
         if (sscanf(line, format, &start, &end) == 2) {
             if (isInRange(onStackPointer, (void *)start, (void *)end)) {
                 size_t size = end - start;
-                currentThreadInfo.stackBottom = (void *)end;
-                currentThreadInfo.stackTop = alignToPageStart(onStackPointer);
-                size_t usedStackSize =
-                    currentThreadInfo.stackBottom - currentThreadInfo.stackTop;
-                size_t maxStackSize = currentThreadInfo.maxStackSize;
-                currentThreadInfo.stackSize = (usedStackSize > maxStackSize)
-                                                  ? maxStackSize
-                                                  : usedStackSize;
+                void *stackBottom = (void *)end;
+                if (currentThreadInfo.isMainThread) {
+                    placeLinuxMainThreadStack(stackBottom, onStackPointer);
+                } else {
+                    currentThreadInfo.stackBottom = stackBottom;
+                    currentThreadInfo.stackTop = (void *)start;
+                    currentThreadInfo.stackSize = size;
+                    currentThreadInfo.maxStackSize = size;
+                }
 
                 fclose(maps);
                 return true;

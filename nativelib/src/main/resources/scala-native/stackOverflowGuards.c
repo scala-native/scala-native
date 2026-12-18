@@ -204,32 +204,23 @@ static void unprotectStackGuardPage() {
     scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, true);
 }
 
+#if defined(__FreeBSD__) || defined(__NetBSD__)
+// BSD main stacks grow on demand and cannot safely place the guard at the full
+// limit upfront (see nativeThreadTLS.c), so keep incremental growth there.
 static bool tryGrowStack() {
     size_t curStackSize = currentThreadInfo.stackSize;
     size_t maxStackSize = currentThreadInfo.maxStackSize;
     if (curStackSize < maxStackSize) {
-        size_t newSize = curStackSize + 1024 * 1024; // +512 KB
+        size_t newSize = curStackSize + 1024 * 1024; // +1 MB
         if (newSize > maxStackSize)
             newSize = maxStackSize;
         void *newStackTop = (char *)(currentThreadInfo.stackBottom) - newSize;
 
-#if defined(__linux__)
-        if (currentThreadInfo.isMainThread) {
-            /* On Linux the main thread's [stack] VMA expands downward on
-             * demand. Touch only the target page instead of every intermediate
-             * page so startup does not incur ~500 unnecessary minor faults. */
-            volatile char *target = (volatile char *)newStackTop;
-            char value = *target;
-            (void)value;
-        } else
-#endif
-        {
-            volatile char *cursor = currentThreadInfo.stackTop;
-            while ((void *)cursor > newStackTop) {
-                char value = *cursor;
-                *cursor = value; // Write to the memory to force allocation
-                cursor -= resolvePageSize();
-            }
+        volatile char *cursor = currentThreadInfo.stackTop;
+        while ((void *)cursor > newStackTop) {
+            char value = *cursor;
+            *cursor = value; // Write to the memory to force allocation
+            cursor -= resolvePageSize();
         }
         currentThreadInfo.stackSize = newSize;
         currentThreadInfo.stackTop = newStackTop;
@@ -237,6 +228,7 @@ static bool tryGrowStack() {
     }
     return false;
 }
+#endif
 
 static void setupStackOverflowGuards() {
     assert(currentThreadInfo.stackSize > 0);
@@ -248,14 +240,15 @@ static void setupStackOverflowGuards() {
                  scalanative_StackOverflowGuards_size());
 
     if (currentThreadInfo.stackGuardPage >= currentThreadInfo.stackBottom) {
+#if defined(__FreeBSD__) || defined(__NetBSD__)
         if (tryGrowStack()) {
             return setupStackOverflowGuards();
-        } else {
-            fprintf(stderr, "%s Cannot setup StackOverflowGuards handler\n",
-                    SN_ERROR_PREFIX);
-            // _exit rather than exit: reachable from the signal handler.
-            _exit(EXIT_FAILURE);
         }
+#endif
+        fprintf(stderr, "%s Cannot setup StackOverflowGuards handler\n",
+                SN_ERROR_PREFIX);
+        // _exit rather than exit: reachable from the signal handler.
+        _exit(EXIT_FAILURE);
     }
     assert(currentThreadInfo.stackGuardPage > currentThreadInfo.stackTop);
     assert(currentThreadInfo.stackGuardPage < currentThreadInfo.stackBottom);
@@ -316,12 +309,14 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
          */
         if (inStackGuard(&threadInfo, faultAddr)) {
             unprotectStackGuardPage();
+#if defined(__FreeBSD__) || defined(__NetBSD__)
             if (threadInfo.stackSize < threadInfo.maxStackSize) {
                 if (tryGrowStack()) {
                     setupStackOverflowGuards();
                     return;
                 }
             }
+#endif
             // Let the exception be thrown after polling
             setPendingStackOverflow(true);
             return;
