@@ -1,11 +1,13 @@
 package java.lang
 
-import java.lang.ref.{WeakReference, WeakReferents}
+import java.lang.ref.WeakReference
 
+import scala.scalanative.libc.stdlib
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{GC, RawPtr}
+import scala.scalanative.runtime.{GC, RawPtr, RawSize, fromRawPtr, toRawPtr}
+import scala.scalanative.unsigned._
 
 /** Canonical strings of String.intern. The linker keeps one instance of each
  *  literal, listed in a section indexed on first use; other strings are held
@@ -17,14 +19,17 @@ private[lang] object InternedStrings {
     val h = s.hashCode()
     val literal = find(literals, s, h)
     if (literal != null) literal
+    else if (LinktimeInfo.gc.isImmix || LinktimeInfo.gc.isCommix)
+      Slots.intern(s, h)
     else Dynamic.intern(s, h)
   }
 
   private def spread(h: Int): Int = h ^ (h >>> 16)
 
+  private val ptrSize = castRawSizeToInt(sizeOf[RawPtr])
+
   // Open addressing, at most half full, read-only once built
   private lazy val literals: Array[String] = {
-    val ptrSize = castRawSizeToInt(sizeOf[RawPtr])
     val section = Proxy.stringListSection()
     val start = loadRawPtr(section)
     val end = loadRawPtr(elemRawPtr(section, castIntToRawSize(ptrSize)))
@@ -61,22 +66,126 @@ private[lang] object InternedStrings {
     null
   }
 
-  private final class Entry(s: String, var hash: Int, var next: Entry)
+  /** Open addressing outside the heap, guarded by its monitor. Immix and Commix
+   *  set a slot to null once its string is collected (GC.WeakSlots), so the
+   *  table holds no heap object per string; probes walk past such slots until
+   *  the table is rebuilt at half full.
+   */
+  private object Slots {
+    private final val MinCapacity = 1024
+    private final val HashSize = 4
+
+    // `capacity` string pointers, then as many hashes, 0 in a free slot
+    private var table: RawPtr = null
+    private var capacity = 0
+    // Slots with a hash, cleared ones included
+    private var used = 0
+
+    private def stringAt(table: RawPtr, slot: Int): RawPtr =
+      loadRawPtr(elemRawPtr(table, castLongToRawSize(slot.toLong * ptrSize)))
+
+    private def setString(table: RawPtr, slot: Int, s: RawPtr): Unit =
+      storeRawPtr(
+        elemRawPtr(table, castLongToRawSize(slot.toLong * ptrSize)),
+        s
+      )
+
+    private def hashAt(table: RawPtr, capacity: Int, slot: Int): Int =
+      loadInt(elemRawPtr(table, hashOffset(capacity, slot)))
+
+    private def setHash(table: RawPtr, capacity: Int, slot: Int, h: Int) =
+      storeInt(elemRawPtr(table, hashOffset(capacity, slot)), h)
+
+    private def hashOffset(capacity: Int, slot: Int): RawSize =
+      castLongToRawSize(capacity.toLong * ptrSize + slot.toLong * HashSize)
+
+    def intern(s: String, h: Int): String = synchronized {
+      if (table == null) rebuild()
+      val tag = if (h == 0) 1 else h
+      val mask = capacity - 1
+      var slot = spread(tag) & mask
+      var stored = hashAt(table, capacity, slot)
+      while (stored != 0) {
+        if (stored == tag) {
+          val ptr = stringAt(table, slot)
+          if (castRawPtrToLong(ptr) != 0L) {
+            val interned = castRawPtrToObject(ptr).asInstanceOf[String]
+            if (interned == s) return interned
+          }
+        }
+        slot = (slot + 1) & mask
+        stored = hashAt(table, capacity, slot)
+      }
+      if (used >= (capacity >> 1)) {
+        rebuild()
+        slot = freeSlot(table, capacity, tag)
+      }
+      // The hash first: a slot with a hash may be cleared, not the reverse
+      setHash(table, capacity, slot, tag)
+      setString(table, slot, castObjectToRawPtr(s))
+      used += 1
+      s
+    }
+
+    private def freeSlot(table: RawPtr, capacity: Int, tag: Int): Int = {
+      var slot = spread(tag) & (capacity - 1)
+      while (hashAt(table, capacity, slot) != 0)
+        slot = (slot + 1) & (capacity - 1)
+      slot
+    }
+
+    // Drops the cleared slots, keeping the strings in at most 1/4 of the
+    // capacity
+    private def rebuild(): Unit = {
+      var live = 0
+      var slot = 0
+      while (slot < capacity) {
+        if (castRawPtrToLong(stringAt(table, slot)) != 0L) live += 1
+        slot += 1
+      }
+      var fit = MinCapacity
+      while (live >= (fit >> 2)) fit <<= 1
+      val next = toRawPtr(
+        stdlib.calloc(fit.toUSize, (ptrSize + HashSize).toUSize)
+      )
+      if (castRawPtrToLong(next) == 0L)
+        throw new OutOfMemoryError("String.intern table")
+      GC.WeakSlots.register(next, castIntToRawSize(fit))
+      used = 0
+      slot = 0
+      while (slot < capacity) {
+        val ptr = stringAt(table, slot)
+        if (castRawPtrToLong(ptr) != 0L) {
+          val tag = hashAt(table, capacity, slot)
+          val to = freeSlot(next, fit, tag)
+          setHash(next, fit, to, tag)
+          setString(next, to, ptr)
+          used += 1
+        }
+        slot += 1
+      }
+      if (table != null) {
+        GC.WeakSlots.unregister(table)
+        stdlib.free(fromRawPtr[Byte](table))
+      }
+      table = next
+      capacity = fit
+    }
+  }
+
+  private final class Entry(s: String, val hash: Int, var next: Entry)
       extends WeakReference[String](s)
 
-  /** Chained hash table guarded by its monitor. After a GC, misses sweep a few
-   *  buckets each until all cleared entries are unlinked; the table shrinks
-   *  once mostly empty. Buckets are held in chunks below the GC's large object
-   *  size (LARGE_OBJECT_MIN_SIZE_BITS), which a fragmented heap may not fit.
+  /** Chained hash table guarded by its monitor, for Boehm and no GC. After a
+   *  GC, misses sweep a few buckets each until all cleared entries are
+   *  unlinked; the table shrinks once mostly empty.
    */
   private object Dynamic {
-    private final val ChunkBits = 9
-    private final val ChunkSize = 1 << ChunkBits
+    private final val MinCapacity = 512
     private final val BucketsPerSweep = 16
 
-    // A power of two, at least ChunkSize
-    private var capacity = ChunkSize
-    private var chunks = newChunks(capacity)
+    // A power of two, at least MinCapacity
+    private var buckets = new Array[Entry](MinCapacity)
     // Entries, cleared ones included
     private var size = 0
     // Collections seen by the last sweep
@@ -84,24 +193,8 @@ private[lang] object InternedStrings {
     // Next bucket to sweep, -1 between sweeps
     private var sweepCursor = -1
 
-    private def newChunks(capacity: Int): Array[Array[Entry]] = {
-      val chunks = new Array[Array[Entry]](capacity >>> ChunkBits)
-      var i = 0
-      while (i < chunks.length) {
-        chunks(i) = new Array[Entry](ChunkSize)
-        i += 1
-      }
-      chunks
-    }
-
-    private def bucket(slot: Int): Entry =
-      chunks(slot >>> ChunkBits)(slot & (ChunkSize - 1))
-
-    private def setBucket(slot: Int, entry: Entry): Unit =
-      chunks(slot >>> ChunkBits)(slot & (ChunkSize - 1)) = entry
-
     def intern(s: String, h: Int): String = synchronized {
-      var entry = bucket(spread(h) & (capacity - 1))
+      var entry = buckets(spread(h) & (buckets.length - 1))
       while (entry != null) {
         if (entry.hash == h) {
           val interned = entry.get()
@@ -110,48 +203,11 @@ private[lang] object InternedStrings {
         entry = entry.next
       }
       sweep()
-      if (size >= capacity - (capacity >> 2)) resize()
-      val home = spread(h) & (capacity - 1)
-      setBucket(home, newEntry(s, h, bucket(home)))
+      if (size >= buckets.length - (buckets.length >> 2)) resize()
+      val home = spread(h) & (buckets.length - 1)
+      buckets(home) = new Entry(s, h, buckets(home))
       size += 1
       s
-    }
-
-    /* On Immix and Commix an entry allocated beside its string would keep the
-     * memory of the string's block once the string is collected: entries are
-     * reused and allocated in batches instead.
-     */
-    private final val Pooled =
-      LinktimeInfo.gc.isImmix || LinktimeInfo.gc.isCommix
-    private var pool: Entry = null
-
-    private def newEntry(s: String, h: Int, next: Entry): Entry =
-      if (!Pooled) new Entry(s, h, next)
-      else {
-        if (pool == null) {
-          var i = Math.max(16, size >> 2)
-          while (i > 0) { pool = new Entry(null, 0, pool); i -= 1 }
-        }
-        val entry = pool
-        pool = entry.next
-        WeakReferents.set(entry, s)
-        entry.hash = h
-        entry.next = next
-        entry
-      }
-
-    private def release(entry: Entry): Unit =
-      if (Pooled) {
-        entry.next = pool
-        pool = entry
-      }
-
-    // Keeps at most as many pooled entries as entries in the table
-    private def trimPool(): Unit = {
-      var kept = pool
-      var i = Math.max(size, 64)
-      while (kept != null && i > 1) { kept = kept.next; i -= 1 }
-      if (kept != null) kept.next = null
     }
 
     private def sweep(): Unit = {
@@ -163,28 +219,26 @@ private[lang] object InternedStrings {
         }
       }
       if (sweepCursor >= 0) {
-        val end = Math.min(sweepCursor + BucketsPerSweep, capacity)
+        val end = Math.min(sweepCursor + BucketsPerSweep, buckets.length)
         while (sweepCursor < end) {
           unlinkCleared(sweepCursor)
           sweepCursor += 1
         }
-        if (sweepCursor == capacity) {
+        if (sweepCursor == buckets.length) {
           sweepCursor = -1
-          if (size < (capacity >> 3)) resize()
-          trimPool()
+          if (size < (buckets.length >> 3)) resize()
         }
       }
     }
 
     private def unlinkCleared(slot: Int): Unit = {
       var prev: Entry = null
-      var entry = bucket(slot)
+      var entry = buckets(slot)
       while (entry != null) {
         val next = entry.next
         if (entry.get() == null) {
-          if (prev == null) setBucket(slot, next) else prev.next = next
+          if (prev == null) buckets(slot) = next else prev.next = next
           size -= 1
-          release(entry)
         } else prev = entry
         entry = next
       }
@@ -194,27 +248,27 @@ private[lang] object InternedStrings {
     // of the capacity
     private def resize(): Unit = {
       var slot = 0
-      while (slot < capacity) { unlinkCleared(slot); slot += 1 }
-      var fit = capacity
+      while (slot < buckets.length) { unlinkCleared(slot); slot += 1 }
+      var fit = buckets.length
       while (size >= (fit >> 1) - (fit >> 3)) fit <<= 1
-      while (fit > ChunkSize && size < (fit >> 3)) fit >>= 1
-      if (fit != capacity) {
-        val old = chunks
-        chunks = newChunks(fit)
-        capacity = fit
+      while (fit > MinCapacity && size < (fit >> 3)) fit >>= 1
+      if (fit != buckets.length) {
+        val old = buckets
+        val next = new Array[Entry](fit)
         // Allocates nothing: an OutOfMemoryError here would lose entries
         slot = 0
-        while (slot < old.length * ChunkSize) {
-          var e = old(slot >>> ChunkBits)(slot & (ChunkSize - 1))
+        while (slot < old.length) {
+          var e = old(slot)
           while (e != null) {
-            val next = e.next
-            val home = spread(e.hash) & (capacity - 1)
-            e.next = bucket(home)
-            setBucket(home, e)
-            e = next
+            val after = e.next
+            val home = spread(e.hash) & (fit - 1)
+            e.next = next(home)
+            next(home) = e
+            e = after
           }
           slot += 1
         }
+        buckets = next
       }
       sweepCursor = -1
     }

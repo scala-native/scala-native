@@ -246,4 +246,15 @@ object GC {
     @name("scalanative_GC_weak_ref_clear")
     private[runtime] def weakRefClear(field: RawPtr): Unit = extern
   }
+
+  /** Pointer arrays outside the heap whose objects Immix and Commix do not keep
+   *  alive: a slot is set to null once its object is collected.
+   */
+  @extern object WeakSlots {
+    @name("scalanative_GC_weak_slots_register")
+    def register(slots: RawPtr, count: RawSize): Unit = extern
+
+    @name("scalanative_GC_weak_slots_unregister")
+    def unregister(slots: RawPtr): Unit = extern
+  }
 }
