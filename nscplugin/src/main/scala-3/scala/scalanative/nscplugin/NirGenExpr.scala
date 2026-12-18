@@ -22,6 +22,7 @@ import core.Constants._
 import core.Contexts._
 import core.Denotations._
 import core.Flags._
+import core.NameOps._
 import core.Names._
 import core.StdNames._
 import core.SymDenotations._
@@ -346,7 +347,27 @@ trait NirGenExpr(using Context) {
           .flatMap { sym =>
             sym :: atPhase(Phases.erasurePhase)(sym.allOverriddenSymbols.toList)
           }
+          .++(specializedApplyMethod)
           .distinctBy(genMethodName(_).sig)
+      }
+
+      // Erasure picks `JFunctionN$mc..$sp` only for closures without an
+      // explicit interface, so by-name closures lack the specialized apply
+      // their callers use; FunctionN's default for it boxes.
+      def specializedApplyMethod: Option[Symbol] = {
+        val cls = if funInterfaceSym.exists then funInterfaceSym else treeTpe
+        // Value classes are still `ErasedValueType`s here: never specialized.
+        val implType = atPhase(Phases.elimErasedValueTypePhase)(funSym.info)
+        val paramTypes = implType.paramInfoss.flatten.drop(env.size)
+        val retType = implType.finalResultType
+        if !cls.isClass ||
+            !defn.isSpecializableFunction(cls.asClass, paramTypes, retType)
+        then None
+        else
+          val name = nme.apply.specializedFunction(retType, paramTypes)
+          val sym = cls.info.member(name).symbol
+          // Not when the interface declares or implements it itself
+          Option.when(sym.exists && defn.isFunctionClass(sym.owner))(sym)
       }
 
       def genAnonClassMethod(sym: Symbol): nir.Defn = {

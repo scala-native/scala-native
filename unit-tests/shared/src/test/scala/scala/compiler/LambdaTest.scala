@@ -55,6 +55,21 @@ class LambdaTest {
     def twice(x: => Int): Int = x + x
     assertEquals(6, twice { evaluated += 1; 3 })
     assertEquals(2, evaluated)
+
+    def double(x: => Double): Double = x
+    def bool(x: => Boolean): Boolean = x
+    def char(x: => Char): Char = x
+    def long(x: => Long): Long = x
+    def valueClass(x: => LambdaTest.IntBox): Int = x.value
+    def byNameGeneric[T](x: => T): T = x
+    val d = 1.5
+    assertEquals(3.0, double(d * 2), 0.0)
+    assertTrue(bool(evaluated == 2))
+    assertEquals('b', char(('a' + evaluated - 1).toChar))
+    assertEquals(Long.MaxValue, long(Long.MaxValue - evaluated + 2))
+    assertEquals(42, valueClass(new LambdaTest.IntBox(40 + evaluated)))
+    assertEquals(5, byNameGeneric(evaluated + 3))
+    assertEquals(8, twice(twice(evaluated)))
   }
 
   @Test def lambdasOnBoxedOrReferenceTypes(): Unit = {
@@ -78,4 +93,8 @@ class LambdaTest {
     assertEquals(0, None.getOrElse(0))
     assertEquals(f.getClass, g.getClass)
   }
+}
+
+object LambdaTest {
+  final class IntBox(val value: Int) extends AnyVal
 }

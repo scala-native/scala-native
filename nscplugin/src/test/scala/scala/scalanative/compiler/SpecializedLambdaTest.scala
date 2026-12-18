@@ -24,12 +24,17 @@ class SpecializedLambdaTest {
     }
   }
 
-  private def assertLambdaImplements(source: String, method: String): Unit =
+  private def assertLambdaImplements(
+      source: String,
+      method: String,
+      expected: Boolean = true
+  ): Unit =
     compileAndLoad("Test.scala" -> s"object Test { $source }") { defns =>
       val lambdas = lambdaMethods(defns)
       assertEquals(s"lambda classes: $lambdas", 1, lambdas.size)
-      assertTrue(
-        s"$method not in ${lambdas.head}",
+      assertEquals(
+        s"$method in ${lambdas.head}",
+        expected,
         lambdas.head.contains(method)
       )
     }
@@ -56,5 +61,28 @@ class SpecializedLambdaTest {
     assertLambdaImplements(
       "var sum = 0; def f: Int => Unit = sum += _",
       "apply$mcVI$sp"
+    )
+
+  // A by-name `Int` is a `Function0[Int]`
+  @Test def byNameInt(): Unit =
+    assertLambdaImplements(
+      "def byName(x: => Int): Int = x; def f(i: Int): Int = byName(i + 1)",
+      "apply$mcI$sp"
+    )
+
+  @Test def byNameDouble(): Unit =
+    assertLambdaImplements(
+      "def byName(x: => Double) = x; def f(d: Double) = byName(d * 2)",
+      "apply$mcD$sp"
+    )
+
+  // Value classes are never specialized
+  @Test def byNameValueClass(): Unit =
+    assertLambdaImplements(
+      """|final class V(val x: Int) extends AnyVal
+         |def byName(v: => V): Int = v.x
+         |def f(i: Int): Int = byName(new V(i))""".stripMargin,
+      "apply$mcI$sp",
+      expected = false
     )
 }
