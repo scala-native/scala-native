@@ -281,12 +281,18 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
         int gcThreadCount = Settings_GCThreadCount();
         GCThread *gcThreads =
             (GCThread *)malloc(sizeof(GCThread) * gcThreadCount);
+        if (gcThreads == NULL) {
+            GC_LOG_ERROR("Allocating GCThread array failed in Heap_Collect");
+            exit(1);
+        }
+        for (int i = 0; i < gcThreadCount; i++) {
+            Stats *threadStats = Stats_OrNull(Heap_createStatsForThread(i));
+            if (!GCThread_Init(&gcThreads[i], i, heap, threadStats)) {
+                exit(1);
+            }
+        }
         heap->gcThreads.all = (void *)gcThreads;
         heap->gcThreads.count = gcThreadCount;
-        for (int i = 0; i < gcThreadCount; i++) {
-            Stats *stats = Stats_OrNull(Heap_createStatsForThread(i));
-            GCThread_Init(&gcThreads[i], i, heap, stats);
-        }
     }
     GCHooks_markStarted();
     Phase_StartMark(heap);

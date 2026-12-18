@@ -87,7 +87,6 @@ void Phase_InitSemaphores(Heap *heap) {
         exit(errno);
     }
 #endif
-
 }
 
 void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
