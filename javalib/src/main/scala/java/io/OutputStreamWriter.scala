@@ -81,9 +81,6 @@ class OutputStreamWriter(
   override def write(cbuf: Array[Char], off: Int, len: Int): Unit =
     writeImpl(CharBuffer.wrap(cbuf, off, len))
 
-  override def write(str: String): Unit =
-    writeChars(str, 0, str.length())
-
   override def write(str: String, off: Int, len: Int): Unit = {
     Objects.checkFromIndexSize(off, len, str.length())
     writeChars(str, off, off + len)
@@ -98,7 +95,8 @@ class OutputStreamWriter(
     while (i < end) {
       var n = Math.min(end - i, ScratchSize)
       csq.getChars(i, i + n, chars, 0)
-      // Keep a surrogate pair within one chunk
+      // Not needed for correctness (writeImpl carries a lone high surrogate
+      // over), but it avoids that path's String concatenation
       if (i + n < end && Character.isHighSurrogate(chars(n - 1))) n -= 1
       buf.position(0).limit(n)
       writeImpl(buf)
@@ -219,6 +217,6 @@ class OutputStreamWriter(
   }
 }
 
-private object OutputStreamWriter {
-  private final val ScratchSize = 1024
+private[io] object OutputStreamWriter {
+  private[io] final val ScratchSize = 1024
 }

@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.io
 
-import java.io.{ByteArrayOutputStream, File, PrintStream}
+import java.io.{ByteArrayOutputStream, File, OutputStream, PrintStream}
 import java.nio.charset.StandardCharsets
 
 import org.junit.Assert._
@@ -84,5 +84,26 @@ class PrintStreamTest {
     ps.append(new java.lang.StringBuilder("ab"))
     ps.append("cde", 1, 2)
     assertEquals("[ab][d]", seen.toString())
+  }
+
+  @Test def printStringBuilderChangedByTheStream(): Unit = {
+    for (len <- Seq(600, 3000)) {
+      val sb = new java.lang.StringBuilder
+      while (sb.length() < len) sb.append("abc\u00e9")
+      val expected = sb.toString()
+      val bytes = new ByteArrayOutputStream
+      val out = new OutputStream {
+        def write(b: Int): Unit = { sb.setLength(0); bytes.write(b) }
+        override def write(b: Array[Byte], off: Int, n: Int): Unit = {
+          sb.setLength(0)
+          bytes.write(b, off, n)
+        }
+      }
+      val ps = new PrintStream(out, false, "UTF-8")
+      ps.print(sb: AnyRef)
+      ps.flush()
+      assertFalse(ps.checkError())
+      assertEquals(expected, bytes.toString("UTF-8"))
+    }
   }
 }

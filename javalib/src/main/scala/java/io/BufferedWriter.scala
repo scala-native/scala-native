@@ -35,6 +35,7 @@ class BufferedWriter(out: Writer, sz: Int) extends Writer {
 
   override def write(c: Int): Unit = {
     ensureOpen()
+    if (pos == sz) flushBuffer() // an earlier hand-off failed
     buffer(pos) = c.toChar
     pos += 1
     if (pos == sz) flushBuffer()

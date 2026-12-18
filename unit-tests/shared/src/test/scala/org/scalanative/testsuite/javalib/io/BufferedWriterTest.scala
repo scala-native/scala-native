@@ -106,4 +106,21 @@ class BufferedWriterTest {
     assertThrows(classOf[IOException], writer.write("abc"))
     assertThrows(classOf[IOException], writer.write('a'))
   }
+
+  @Test def writeAfterFailedHandOff(): Unit = {
+    var failNext = true
+    val out = new RecordingWriter {
+      override def write(cbuf: Array[Char], off: Int, len: Int): Unit = {
+        if (failNext) { failNext = false; throw new IOException("boom") }
+        super.write(cbuf, off, len)
+      }
+    }
+    val writer = new BufferedWriter(out, 2)
+    for (c <- "abc") {
+      try writer.write(c)
+      catch { case _: IOException => () }
+    }
+    writer.flush()
+    assertTrue(out.chars.toString(), out.chars.toString().startsWith("ab"))
+  }
 }
