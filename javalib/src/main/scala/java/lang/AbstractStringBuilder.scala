@@ -277,14 +277,20 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       case asb: AbstractStringBuilder =>
         appendBuffer(asb.value, start, length)
       case _ =>
-        // Read every char first: charAt may run code that uses this builder
-        val tmp = new Array[scala.Char](length)
-        var i = 0
-        while (i < length) {
-          tmp(i) = chars0.charAt(start + i)
-          i += 1
+        // Read each chunk before writing it: charAt may run code that uses
+        // this builder. Chunks keep the scratch space small.
+        val tmp = new Array[scala.Char](Math.min(length, 256))
+        var i = start
+        while (i < end) {
+          val n = Math.min(end - i, tmp.length)
+          var j = 0
+          while (j < n) {
+            tmp(j) = chars0.charAt(i + j)
+            j += 1
+          }
+          append0(tmp, 0, n)
+          i += n
         }
-        append0(tmp, 0, length)
     }
   }
 

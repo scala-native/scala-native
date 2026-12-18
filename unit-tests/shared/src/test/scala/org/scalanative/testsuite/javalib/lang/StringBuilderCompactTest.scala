@@ -295,7 +295,20 @@ class StringBuilderCompactTest {
     assertEquals("yab\u00e9", new StringBuffer("y").append(cs).toString)
   }
 
-  // Scala Native only: the JDK keeps the chars read before the failure
+  @Test def longGenericCharSequences(): Unit = {
+    // Longer than one 256-char read, with the wide char in a later chunk
+    val text = ("abc" * 200) + "ą" + ("dé" * 100)
+    val cs: CharSequence = java.nio.CharBuffer.wrap(text)
+    assertEquals(text, new java.lang.StringBuilder().append(cs).toString)
+    assertEquals(
+      "x" + text.substring(5, 700),
+      new java.lang.StringBuilder("x").append(cs, 5, 700).toString
+    )
+    assertEquals(text, new java.lang.StringBuilder(cs).toString)
+  }
+
+  // Scala Native only: the JDK keeps the chars read before the failure.
+  // A failure past the first 256 chars keeps the earlier chunks here too.
   @Test def failedGenericAppendLeavesBuilderUnchanged(): Unit = {
     assumeFalse("JDK keeps the partial append", executingInJVM)
     val cs = new CharSequence {
