@@ -66,6 +66,18 @@ private[stream] class StreamImpl[T](
     _characteristics = characteristics
   }
 
+  def this(
+      supplier: Supplier[Spliterator[T]],
+      characteristics: Int,
+      parallel: Boolean,
+      pipeline: ArrayDeque[StreamImpl[T]]
+  ) = {
+    this(pipeline)
+    _supplier = supplier
+    _parallel = parallel
+    _characteristics = characteristics
+  }
+
 // Methods specified in interface BaseStream ----------------------------
 
   /* Throw IllegalStateException() if an attempt is made to operate
@@ -955,7 +967,8 @@ private[stream] class StreamImpl[T](
     new StreamImpl[T](
       supplier,
       characteristics = supplier.downstreamCharacteristics(),
-      _parallel
+      _parallel,
+      pipeline
     )
   }
 
