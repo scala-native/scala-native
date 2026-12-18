@@ -63,13 +63,15 @@ void Phase_InitSemaphores(Heap *heap) {
     if (!semaphore_open(&heap->gcThreads.startWorkers, startWorkersName, 0U)) {
         GC_LOG_ERROR("Opening worker semaphore failed in commix Phase_Init: %d",
                      errno);
-        exit(errno);
+        fflush(stdout);
+        _Exit(errno);
     }
 
     if (!semaphore_open(&heap->gcThreads.startMaster, startMasterName, 0U)) {
         GC_LOG_ERROR("Opening master semaphore failed in commix Phase_Init: %d",
                      errno);
-        exit(errno);
+        fflush(stdout);
+        _Exit(errno);
     }
     // clean up when process closes
     // also prevents any other process from `sem_open`ing it
@@ -80,11 +82,13 @@ void Phase_InitSemaphores(Heap *heap) {
 #ifndef _WIN32
     if (sem_unlink(startWorkersName) != 0) {
         GC_LOG_ERROR("Unlinking worker semaphore failed in commix Phase_Init");
-        exit(errno);
+        fflush(stdout);
+        _Exit(errno);
     }
     if (sem_unlink(startMasterName) != 0) {
         GC_LOG_ERROR("Unlinking master semaphore failed in commix Phase_Init");
-        exit(errno);
+        fflush(stdout);
+        _Exit(errno);
     }
 #endif
 }
