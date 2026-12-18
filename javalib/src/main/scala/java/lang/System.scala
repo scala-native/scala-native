@@ -581,7 +581,7 @@ private object EnvVars {
     val entries = new Array[Array[scala.Byte]](count)
     var out = 0
     i = 0
-    while (ptr(i) != null) {
+    while (ptr(i) != null && out < count) {
       val cstr = ptr(i)
       val len = string.strlen(cstr).toInt
       if (string.memchr(cstr, '=', len.toCSize) != null) {
@@ -592,7 +592,7 @@ private object EnvVars {
       }
       i += 1
     }
-    entries
+    if (out == count) entries else ju.Arrays.copyOf(entries, out)
   }
 
   private def hasUnpairedSurrogate(s: String): Boolean = {
