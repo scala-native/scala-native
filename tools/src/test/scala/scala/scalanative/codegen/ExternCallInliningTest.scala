@@ -38,7 +38,7 @@ class ExternCallInliningTest extends CodeGenSpec {
           lines
             .filter(l =>
               (l.contains("call ") || l.contains("invoke ")) &&
-                l.contains(s"$name\"(")
+                l.contains(name + "\"(")
             )
             .map(l =>
               Seq("noinline", "alwaysinline").find(h => l.contains(s") $h"))
