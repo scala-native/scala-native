@@ -121,30 +121,53 @@ extern int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
 // user limits (e.g. `ulimit -s 16384`) are preserved.
 #define SN_LINUX_MAIN_STACK_CAP (8UL * 1024 * 1024)
 
-// Returns the end address of the highest mapping strictly below `stackStart`,
-// or 0 if none is found (or /proc/self/maps cannot be read).
-static uintptr_t findLinuxMainStackLowerBound(uintptr_t stackStart) {
+typedef struct {
+    uintptr_t mappedStart;
+    uintptr_t prevEnd;
+    size_t totalVm;
+} LinuxStackMapsInfo;
+
+// Scans /proc/self/maps (skipping continuation chunks from long pathnames) to
+// locate the actual mapped stack VMA start containing `onStackAddr`, the end
+// of the highest mapping strictly below it, and the total mapped VM size.
+static LinuxStackMapsInfo scanLinuxStackMaps(uintptr_t onStackAddr) {
+    LinuxStackMapsInfo info = {0, 0, 0};
     FILE *maps = fopen("/proc/self/maps", "r");
     if (!maps) {
-        return 0;
+        return info;
     }
     uintptr_t start, end;
-    uintptr_t prevEnd = 0;
     char line[256];
 #ifdef __ILP32__
     const char *format = "%x-%x ";
 #else
     const char *format = "%lx-%lx ";
 #endif
+    bool atLineStart = true;
     while (fgets(line, sizeof(line), maps)) {
-        if (sscanf(line, format, &start, &end) == 2 && end <= stackStart) {
-            if (end > prevEnd) {
-                prevEnd = end;
+        bool isLineStart = atLineStart;
+        atLineStart = strchr(line, '\n') != NULL;
+        if (!isLineStart) {
+            continue;
+        }
+        if (sscanf(line, format, &start, &end) == 2 && end > start) {
+            size_t span = (size_t)(end - start);
+            if (SIZE_MAX - info.totalVm >= span) {
+                info.totalVm += span;
+            } else {
+                info.totalVm = SIZE_MAX;
+            }
+            if (info.mappedStart == 0) {
+                if (start <= onStackAddr && onStackAddr < end) {
+                    info.mappedStart = start;
+                } else if (end <= onStackAddr && end > info.prevEnd) {
+                    info.prevEnd = end;
+                }
             }
         }
     }
     fclose(maps);
-    return prevEnd;
+    return info;
 }
 
 static void placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
@@ -165,20 +188,46 @@ static void placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
     void *activeTop = alignToPageStart(onStackPointer);
     void *targetTop = activeTop;
     if (bottom > targetSize) {
-        uintptr_t candidate = (uintptr_t)alignToNextPage(
-            (void *)(bottom - targetSize));
+        uintptr_t candidate =
+            (uintptr_t)alignToNextPage((void *)(bottom - targetSize));
+        LinuxStackMapsInfo info = scanLinuxStackMaps((uintptr_t)onStackPointer);
         // Keep clear of the nearest lower mapping plus Linux's default 256-page
         // stack_guard_gap so the single probe read cannot fault on another VMA.
-        uintptr_t prevEnd = findLinuxMainStackLowerBound(start);
-        if (prevEnd > 0) {
+        // Do not clamp safeFloor down to a synthetic pthread lower bound that
+        // may equal prevEnd; only clamp to the actual mapped stack start.
+        if (info.prevEnd > 0) {
             size_t guardGap = 256 * pageSize;
-            uintptr_t safeFloor = prevEnd + guardGap;
-            if (safeFloor < prevEnd || safeFloor > start) {
-                safeFloor = start;
+            uintptr_t safeFloor = info.prevEnd + guardGap;
+            if (safeFloor < info.prevEnd) {
+                safeFloor = info.mappedStart > 0 ? info.mappedStart : start;
+            } else if (info.mappedStart > 0 && safeFloor > info.mappedStart) {
+                safeFloor = info.mappedStart;
             }
             safeFloor = (uintptr_t)alignToNextPage((void *)safeFloor);
             if (candidate < safeFloor) {
                 candidate = safeFloor;
+            }
+        }
+        // Respect RLIMIT_AS so the upfront probe cannot exceed remaining
+        // address-space headroom and SIGSEGV during startup.
+        struct rlimit rlAs;
+        if (info.mappedStart > 0 && candidate < info.mappedStart &&
+            getrlimit(RLIMIT_AS, &rlAs) == 0 &&
+            rlAs.rlim_cur != RLIM_INFINITY) {
+            size_t asLimit = rlAs.rlim_cur < (rlim_t)SIZE_MAX
+                                 ? (size_t)rlAs.rlim_cur
+                                 : SIZE_MAX;
+            size_t headroom =
+                asLimit > info.totalVm ? asLimit - info.totalVm : 0;
+            size_t growthNeeded = info.mappedStart - candidate;
+            if (growthNeeded > headroom) {
+                uintptr_t asFloor =
+                    headroom < info.mappedStart ? info.mappedStart - headroom
+                                                : 0;
+                asFloor = (uintptr_t)alignToNextPage((void *)asFloor);
+                if (candidate < asFloor) {
+                    candidate = asFloor;
+                }
             }
         }
         if ((void *)candidate < targetTop) {
