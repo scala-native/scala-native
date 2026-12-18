@@ -243,6 +243,6 @@ private[lang] object StringSpecialCasing {
     case '\uFB15' => "\u0544\u053B" // ﬕ to ՄԻ
     case '\uFB16' => "\u054E\u0546" // ﬖ to ՎՆ
     case '\uFB17' => "\u0544\u053D" // ﬗ to ՄԽ
-    case _ => null
+    case _        => null
   }
 }
