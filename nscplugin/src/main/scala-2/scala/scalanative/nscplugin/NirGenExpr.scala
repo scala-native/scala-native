@@ -1205,9 +1205,10 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
     def functionMethodSymbols(tree: Function): Seq[Symbol] = {
       val funSym = tree.tpe.typeSymbolDirect
       if (isFunctionSymbol(funSym)) {
-        unspecializedSymbol(funSym).info.members
+        val functionSym = unspecializedSymbol(funSym)
+        functionSym.info.members
           .filter(_.name.toString == "apply")
-          .toSeq
+          .toSeq ++ specializedApplySymbol(tree, functionSym)
       } else {
         val samInfo = tree.attachments.get[SAMFunction].getOrElse {
           abort(
@@ -1240,6 +1241,26 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         }
 
         samsBuilder.result()
+      }
+    }
+
+    /* `apply$mc..$sp` for the lambda's primitive types, if FunctionN has one:
+     * callers use it, and its default in FunctionN boxes.
+     */
+    private def specializedApplySymbol(
+        tree: Function,
+        functionSym: Symbol
+    ): Option[Symbol] = {
+      val Function(vparams, Apply(target, _)) = tree
+      // Value classes, never specialized, are still visible here
+      val types = enteringPhase(currentRun.posterasurePhase) {
+        target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe)
+      }
+      val tags = types.flatMap(tpe => abbrvTag.get(tpe.typeSymbol))
+      if (tags.length != types.length) None
+      else {
+        val name = TermName(tags.mkString("apply$mc", "", "$sp"))
+        functionSym.info.member(name).toOption
       }
     }
 
