@@ -207,21 +207,24 @@ final class _String()
     Character.toUpperCase(ch)
 
   def compareTo(string: _String): Int = {
-    var o1 = offset
-    var o2 = string.offset
-    val end =
-      if (count < string.count) offset + count
-      else offset + string.count
-    val target = string.value
-    while (o1 < end) {
-      val result = value(o1) - target(o2)
-      o1 += 1
-      o2 += 1
-      if (result != 0) {
-        return result
+    val thisCount = count
+    val thatCount = string.count
+    val common = if (thisCount < thatCount) thisCount else thatCount
+    if (common > 0) {
+      // Both regions are within their arrays: read them without bounds
+      // checks, the hottest loop of sorted maps and sorts with String keys
+      val chars1 = toRawPtr(value.at(offset))
+      val chars2 = toRawPtr(string.value.at(string.offset))
+      var i = 0
+      while (i < common) {
+        val result =
+          Intrinsics.loadChar(Intrinsics.elemRawPtr(chars1, i * 2)) -
+            Intrinsics.loadChar(Intrinsics.elemRawPtr(chars2, i * 2))
+        if (result != 0) return result
+        i += 1
       }
     }
-    count - string.count
+    thisCount - thatCount
   }
 
   def compareToIgnoreCase(str: _String): Int = {
