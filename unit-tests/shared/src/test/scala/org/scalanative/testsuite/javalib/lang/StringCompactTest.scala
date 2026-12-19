@@ -363,6 +363,30 @@ class StringCompactTest {
     }
   }
 
+  @Test def mixedEqualsAtEveryLength(): Unit = {
+    val text = "abcdefghijklmnopqrsé"
+    // UTF16 copies of Latin1 chars, at an aligned and an unaligned offset
+    def utf16s(s: String) = List(asUtf16(s), ("ą" + s).substring(1))
+    for (len <- 0 to 19; skip <- 0 to 1) {
+      val latin1 = text.substring(skip, skip + len)
+      for (utf16 <- utf16s(latin1)) {
+        assertTrue(s"len=$len", latin1.equals(utf16))
+        assertTrue(s"len=$len", utf16.equals(latin1))
+      }
+      for (at <- 0 until len) {
+        val chars = latin1.toCharArray
+        // Differs only in the high byte, then only in the low byte
+        chars(at) = (chars(at) | 0x100).toChar
+        val high = new String(chars)
+        chars(at) = (latin1.charAt(at) ^ 1).toChar
+        for (other <- high :: utf16s(new String(chars))) {
+          assertFalse(s"len=$len at=$at", latin1.equals(other))
+          assertFalse(s"len=$len at=$at", other.equals(latin1))
+        }
+      }
+    }
+  }
+
   @Test def indexOfCharAtEveryPosition(): Unit = {
     val base = "abcdefghijklmnopqrstuvwxyz" * 2
     for (from <- 0 until 9; len <- 1 to 40; at <- 0 until len) {
@@ -404,6 +428,16 @@ class StringCompactTest {
       "a" * 40 + "\ufffd",
       new String(bytes, StandardCharsets.UTF_8)
     )
+    // Only bytes that Latin1 chars use, but not as lead and continuation
+    val prefix = ("a" * 40).getBytes(StandardCharsets.UTF_8)
+    val misordered = List(
+      Array(0x80, 0x80) -> "\ufffd\ufffd",
+      Array(0xc3, 0xc3, 0xa9, 0xa9) -> "\ufffd\u00e9\ufffd"
+    )
+    for ((tail, exp) <- misordered) {
+      val input = prefix ++ tail.map(_.toByte)
+      assertEquals("a" * 40 + exp, new String(input, StandardCharsets.UTF_8))
+    }
   }
 
   @Test def emptyStringGetBytes(): Unit = {
