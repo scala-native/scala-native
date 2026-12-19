@@ -1,31 +1,110 @@
 package java.nio.channels.spi
 
 import java.nio.channels._
+import java.util.concurrent.locks.ReentrantLock
 
 abstract class AbstractSelectableChannel protected (
     _provider: SelectorProvider
 ) extends SelectableChannel {
 
+  // configureBlocking and register synchronize on it (blockingLock()).
   private val regLock = new Object()
+  // Guards `keys`. Never held while calling into a selector's deregistration,
+  // which takes the selector's own locks first.
+  private val keyLock = new ReentrantLock()
+  private var keys: Array[SelectionKey] = new Array[SelectionKey](2)
+  private var keyCount = 0
   @volatile private var blocking = true
+
+  @inline private def withKeys[T](body: => T): T = {
+    keyLock.lock()
+    try body
+    finally keyLock.unlock()
+  }
 
   final def provider(): SelectorProvider = _provider
 
-  // Selectors are a later change: no channel is ever registered yet.
-  final def isRegistered(): Boolean = false
+  final def isRegistered(): Boolean = withKeys(keyCount > 0)
 
-  final def keyFor(sel: Selector): SelectionKey = null
+  final def keyFor(sel: Selector): SelectionKey = withKeys(findKey(sel))
 
-  final def register(sel: Selector, ops: Int, att: Object): SelectionKey = {
-    if (!isOpen()) throw new ClosedChannelException()
-    if ((ops & ~validOps()) != 0) throw new IllegalArgumentException()
-    if (isBlocking()) throw new IllegalBlockingModeException()
-    throw new UnsupportedOperationException(
-      "Selector is not yet supported by Scala Native"
-    )
+  private def findKey(sel: Selector): SelectionKey = {
+    var i = 0
+    while (i < keyCount) {
+      val k = keys(i)
+      if (k.selector() eq sel) return k
+      i += 1
+    }
+    null
   }
 
-  protected final def implCloseChannel(): Unit = implCloseSelectableChannel()
+  private def addKey(k: SelectionKey): Unit = {
+    if (keyCount == keys.length)
+      keys = java.util.Arrays.copyOf(keys, keys.length * 2)
+    keys(keyCount) = k
+    keyCount += 1
+  }
+
+  private[spi] final def removeKey(k: SelectionKey): Unit = withKeys {
+    var i = 0
+    while (i < keyCount) {
+      if (keys(i) eq k) {
+        keyCount -= 1
+        keys(i) = keys(keyCount)
+        keys(keyCount) = null
+        i = keyCount
+      } else i += 1
+    }
+  }
+
+  /** The keys of this channel, including cancelled ones that are still
+   *  registered.
+   */
+  private[channels] final def keysSnapshot(): Array[SelectionKey] = withKeys {
+    java.util.Arrays.copyOf(keys, keyCount)
+  }
+
+  final def register(sel: Selector, ops: Int, att: Object): SelectionKey =
+    regLock.synchronized {
+      if (!isOpen()) throw new ClosedChannelException()
+      if ((ops & ~validOps()) != 0) throw new IllegalArgumentException()
+      if (isBlocking()) throw new IllegalBlockingModeException()
+      val existing = withKeys(findKey(sel))
+      if (existing != null) {
+        if (!existing.isValid()) throw new CancelledKeyException()
+        existing.interestOps(ops)
+        /* Replaced even by null: what JDK 25 does in our shared tests (the
+         * javadoc only promises it for a non-null attachment).
+         */
+        existing.attach(att)
+        existing
+      } else {
+        val as = sel match {
+          case as: AbstractSelector => as
+          case _                    => throw new IllegalSelectorException()
+        }
+        /* Under keyLock, so a concurrent close (which cancels the keys it
+         * finds under keyLock) cancels this one too.
+         */
+        withKeys {
+          if (!isOpen()) throw new ClosedChannelException()
+          val k = as.registerChannel(this, ops, att)
+          addKey(k)
+          k
+        }
+      }
+    }
+
+  protected final def implCloseChannel(): Unit = {
+    implCloseSelectableChannel()
+    // isOpen() is already false: no key can be added after this snapshot.
+    val ks = keysSnapshot()
+    var i = 0
+    while (i < ks.length) {
+      ks(i).cancel()
+      i += 1
+    }
+  }
 
   protected def implCloseSelectableChannel(): Unit
 
