@@ -31,7 +31,11 @@ private[process] object WindowsProcessTable extends ProcessTable {
   )(fn: Handle => T): T = {
     val handle =
       if (validPid(pid)) OpenProcess(access, 0, pid.toUInt) else null
-    if (handle == null) onError(GetLastError())
+    if (handle == null)
+      onError(
+        if (validPid(pid)) GetLastError()
+        else ErrorCodes.ERROR_INVALID_PARAMETER
+      )
     else
       try fn(handle)
       finally CloseHandle(handle)
@@ -157,10 +161,18 @@ private[process] object WindowsProcessTable extends ProcessTable {
       finally CloseHandle(!token)
   }
 
-  override def terminate(pid: Long, force: Boolean): Boolean =
-    withProcess(pid, PROCESS_TERMINATE)(_ => false) { handle =>
+  // Checked on the handle terminated, so a reused pid is not killed
+  override def terminate(
+      pid: Long,
+      startMillis: Long,
+      force: Boolean
+  ): Boolean = {
+    val access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+    withProcess(pid, access)(_ => false) { handle =>
+      isRunning(handle) && sameStart(startMillis, times(handle)._1) &&
       TerminateProcess(handle, 1.toUInt)
     }
+  }
 
   override def supportsNormalTermination: Boolean = false
 }

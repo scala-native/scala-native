@@ -11,7 +11,7 @@ private[process] class UnixProcessHandle(_pid: CInt)(
   override final def supportsNormalTermination(): Boolean = true
 
   override protected final def destroyImpl(force: Boolean): Boolean =
-    ProcessTable.instance.terminate(_pid, force)
+    ProcessTable.instance.terminate(_pid, ProcessTable.Unknown, force)
 
   override protected def getExitCodeImpl: Option[Int] =
     UnixProcess.waitpidNoECHILD(_pid) match {

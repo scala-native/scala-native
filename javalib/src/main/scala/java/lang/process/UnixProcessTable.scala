@@ -50,8 +50,13 @@ private[process] abstract class UnixProcessTable extends ProcessTable {
     }
   }
 
-  override def terminate(pid: Long, force: Boolean): Boolean =
-    validPid(pid) &&
+  // pid 0 would signal the whole process group
+  override def terminate(
+      pid: Long,
+      startMillis: Long,
+      force: Boolean
+  ): Boolean =
+    pid > 0 && validPid(pid) &&
       psig.kill(pid.toInt, if (force) psig.SIGKILL else csig.SIGTERM) == 0
 
   override def supportsNormalTermination: Boolean = true

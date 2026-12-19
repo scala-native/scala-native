@@ -231,12 +231,21 @@ char *scalanative_process_arguments(int pid, size_t *len) {
         p += n;
     }
 #elif defined(__OpenBSD__)
-    // NULL-terminated array of pointers to strings later in the buffer
+    // NULL-terminated array of pointers to strings later in the buffer, which
+    // copying in place would overwrite
+    char *out = (char *)malloc(size);
+    if (out == NULL) {
+        free(raw);
+        return NULL;
+    }
+    dst = out;
     for (char **argv = (char **)raw; *argv != NULL; argv++) {
         size_t n = strlen(*argv) + 1;
-        memmove(dst, *argv, n);
+        memcpy(dst, *argv, n);
         dst += n;
     }
+    free(raw);
+    raw = out;
 #else
     dst += size;
 #endif

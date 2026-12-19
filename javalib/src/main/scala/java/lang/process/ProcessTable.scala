@@ -27,7 +27,11 @@ private[process] abstract class ProcessTable {
   /** Info of a live process, or null. */
   def info(pid: Long): ProcessInfoImpl
 
-  def terminate(pid: Long, force: Boolean): Boolean
+  /** Terminates `pid` if it started at `startMillis`, or [[Unknown]]. Only
+   *  Windows checks the start time on the handle it terminates; a Unix kill is
+   *  by pid alone.
+   */
+  def terminate(pid: Long, startMillis: Long, force: Boolean): Boolean
 
   def supportsNormalTermination: Boolean
 }

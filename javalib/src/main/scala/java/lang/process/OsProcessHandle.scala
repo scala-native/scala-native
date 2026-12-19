@@ -29,8 +29,10 @@ private[process] trait PidProcessHandle extends ProcessHandle {
     if (!isAlive()) Stream.empty()
     else childrenOf(pid(), startMillis, recursive)
 
-  override final def compareTo(other: ProcessHandle): Int =
-    java.lang.Long.compare(pid(), other.pid())
+  override final def compareTo(other: ProcessHandle): Int = other match {
+    case other: PidProcessHandle => java.lang.Long.compare(pid(), other.pid())
+    case _ => throw new ClassCastException(other.getClass().getName())
+  }
 
   override final def equals(that: Any): Boolean = that match {
     case other: PidProcessHandle => pid() == other.pid()
@@ -100,7 +102,7 @@ private[lang] final class OsProcessHandle private (
   private def destroy(force: Boolean): Boolean = {
     if (isCurrent)
       throw new IllegalStateException("destroy of current process not allowed")
-    isAlive() && instance.terminate(_pid, force)
+    isAlive() && instance.terminate(_pid, startMillis, force)
   }
 
   override def toString(): String = _pid.toString

@@ -27,6 +27,9 @@ private[process] abstract class GenericProcessHandle(
 
   val builder: ProcessBuilder
 
+  // The builder may be changed for later starts
+  private val command = new java.util.ArrayList[String](builder.command())
+
   private val createdAtMillis = System.currentTimeMillis()
   protected val completion = new CompletableFuture[java.lang.Integer]()
 
@@ -97,8 +100,12 @@ private[process] abstract class GenericProcessHandle(
 
   override final def destroy(): Boolean = destroy(force = false)
   override final def destroyForcibly(): Boolean = destroy(force = true)
-  @inline private def destroy(force: Boolean) =
-    !hasExited && destroyImpl(force = force)
+  // Without the watcher thread, nothing else reaps an exited child
+  @inline private def destroy(force: Boolean) = {
+    val exited =
+      if (LinktimeInfo.isMultithreadingEnabled) hasExited else checkIfExited()
+    !exited && destroyImpl(force = force)
+  }
 
   private def waitForWith(check: => Boolean) =
     hasExited || exitedWhileInterrupted() || check && hasExited
@@ -143,7 +150,7 @@ private[process] abstract class GenericProcessHandle(
 
   override def info(): ProcessHandle.Info = {
     val os = if (isAlive()) ProcessTable.instance.info(pid()) else null
-    ProcessInfoImpl.ofChild(builder.command(), os, createdAtMillis)
+    ProcessInfoImpl.ofChild(command, os, createdAtMillis)
   }
 
   override def toString: String =
