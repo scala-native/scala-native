@@ -195,8 +195,17 @@ private[interflow] trait Eval { self: Interflow =>
       case nir.Op.Call(sig, meth, args) =>
         val emeth = eval(meth)
 
-        def nonIntrinsic = {
+        def nonIntrinsic: nir.Val = {
           val eargs = args.map(eval)
+          emeth match {
+            case nir.Val.Global(name: nir.Global.Member, _)
+                if mode != build.Mode.Debug =>
+              evalVirtualTuple2(name, eargs) match {
+                case Some(value) => return value
+                case None        => ()
+              }
+            case _ => ()
+          }
           val argtys = duplicateArgumentTypes(eargs)
 
           val (dsig, dtarget) = emeth match {
@@ -1254,5 +1263,99 @@ private[interflow] trait Eval { self: Interflow =>
     }
 
     isPureModule(clsName)
+  }
+
+  private final val Tuple2Name = nir.Global.Top("scala.Tuple2")
+  private final val Tuple2ModuleName = nir.Global.Top("scala.Tuple2$")
+  private final val Tuple2Ref = nir.Type.Ref(Tuple2Name)
+
+  private def tuple2FieldIndices(cls: Class): Option[(Int, Int)] = {
+    if (cls.name != Tuple2Name || cls.fields.size != 2) return None
+    def fieldIndex(fieldName: String): Int =
+      cls.fields.indexWhere { fld =>
+        fld.name.sig.unmangled match {
+          case nir.Sig.Field(id, _) => id == fieldName
+          case _                    => false
+        }
+      }
+    val f1 = fieldIndex("_1")
+    val f2 = fieldIndex("_2")
+    if (f1 < 0 || f2 < 0 || f1 == f2) None else Some((f1, f2))
+  }
+
+  /** Scalar-replaces `Tuple2.apply`, constructor, and accessor calls on
+   *  non-escaping exact `scala.Tuple2` virtual instances even when caller size
+   *  prevents inlining (e.g. Scala 3 `(l, r) match` emits `Tuple2$.apply`).
+   *
+   *  Any other operation (escaping to fields/arrays/uninlined calls, return,
+   *  throw, `hashCode`/`toString`/`equals`, generic `Product` dispatch, or
+   *  merging distinct tuple instances) falls back to normal evaluation and
+   *  materialization.
+   */
+  private def evalVirtualTuple2(
+      name: nir.Global.Member,
+      eargs: Seq[nir.Val]
+  )(implicit
+      state: State,
+      analysis: ReachabilityAnalysis.Result,
+      srcPosition: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Option[nir.Val] = {
+    val baseSig = name.sig.unmangled match {
+      case nir.Sig.Duplicate(orig, _) => orig.unmangled
+      case other                      => other
+    }
+    if (name.owner == Tuple2ModuleName && eargs.size == 3) {
+      baseSig match {
+        case nir.Sig.Method(
+              "apply",
+              Seq(nir.Rt.Object, nir.Rt.Object, Tuple2Ref),
+              _
+            ) =>
+          analysis.infos.get(Tuple2Name) match {
+            case Some(cls: Class) =>
+              tuple2FieldIndices(cls).map {
+                case (f1, f2) =>
+                  val addr = state.allocClass(cls, zone = None)
+                  val values = state.derefVirtual(addr).values
+                  values(f1) = eargs(1)
+                  values(f2) = eargs(2)
+                  nir.Val.Virtual(addr)
+              }
+            case _ =>
+              None
+          }
+        case _ =>
+          None
+      }
+    } else if (name.owner == Tuple2Name && eargs.nonEmpty) {
+      eargs.head match {
+        case nir.Val.Virtual(addr) =>
+          state.deref(addr) match {
+            case VirtualInstance(ClassKind, cls, values, None) =>
+              tuple2FieldIndices(cls).flatMap {
+                case (f1, f2) =>
+                  (baseSig, eargs.size) match {
+                    case (nir.Sig.Ctor(Seq(nir.Rt.Object, nir.Rt.Object)), 3) =>
+                      values(f1) = eargs(1)
+                      values(f2) = eargs(2)
+                      Some(nir.Val.Unit)
+                    case (nir.Sig.Method("_1", Seq(nir.Rt.Object), _), 1) =>
+                      Some(values(f1))
+                    case (nir.Sig.Method("_2", Seq(nir.Rt.Object), _), 1) =>
+                      Some(values(f2))
+                    case _ =>
+                      None
+                  }
+              }
+            case _ =>
+              None
+          }
+        case _ =>
+          None
+      }
+    } else {
+      None
+    }
   }
 }
