@@ -22,6 +22,7 @@ import core.Constants._
 import core.Contexts._
 import core.Denotations._
 import core.Flags._
+import core.NameOps._
 import core.Names._
 import core.StdNames._
 import core.SymDenotations._
@@ -138,6 +139,8 @@ trait NirGenExpr(using Context) {
               zone = app.getAttachment(SafeZoneInstance)
             )
           else genApplyMethod(sym, statically = isStatic, qualifier, args)
+        case _ if sym == defnNir.Statics_anyHash =>
+          genHashCode(arg)
         case _ =>
           if (nirPrimitives.isPrimitiveTree(fun)) genApplyPrimitive(app)
           else if (Erasure.Boxing.isBox(sym)) genApplyBox(arg.tpe, arg)
@@ -272,6 +275,9 @@ trait NirGenExpr(using Context) {
         yield (tpe, name)
       }
       val (captureTypes, captureNames) = captureTypesAndNames.unzip
+      // Without captures, a module with an empty constructor: allocated
+      // statically, like LambdaMetafactory's single instance.
+      val isCapturing = allCaptureValues.nonEmpty
 
       def genAnonymousClass: nir.Defn = {
         val traits =
@@ -284,12 +290,10 @@ trait NirGenExpr(using Context) {
             }
           }
 
-        nir.Defn.Class(
-          attrs = nir.Attrs.None,
-          name = anonClassName,
-          parent = Some(nir.Rt.Object.name),
-          traits = traits
-        )
+        val parent = Some(nir.Rt.Object.name)
+        if isCapturing then
+          nir.Defn.Class(nir.Attrs.None, anonClassName, parent, traits)
+        else nir.Defn.Module(nir.Attrs.None, anonClassName, parent, traits)
       }
 
       def genCaptureFields: List[nir.Defn] = {
@@ -316,14 +320,10 @@ trait NirGenExpr(using Context) {
             val fresh = nir.Fresh()
             val buf = new nir.InstructionBuilder()(using fresh)
 
-            val superTy = nir.Type.Function(Seq(nir.Rt.Object), nir.Type.Unit)
-            val superName = nir.Rt.Object.name.member(nir.Sig.Ctor(Seq.empty))
-            val superCtor = nir.Val.Global(superName, nir.Type.Ptr)
-
             val self = nir.Val.Local(fresh(), nir.Type.Ref(anonClassName))
             val captureFormals = captureTypes.map(nir.Val.Local(fresh(), _))
             buf.label(fresh(), self +: captureFormals)
-            buf.call(superTy, superCtor, Seq(self), nir.Next.None)
+            // No call to the empty constructor of java.lang.Object
             captureNames.zip(captureFormals).foreach { (name, capture) =>
               buf.fieldstore(capture.ty, self, name, capture, nir.Next.None)
             }
@@ -347,7 +347,27 @@ trait NirGenExpr(using Context) {
           .flatMap { sym =>
             sym :: atPhase(Phases.erasurePhase)(sym.allOverriddenSymbols.toList)
           }
+          .++(specializedApplyMethod)
           .distinctBy(genMethodName(_).sig)
+      }
+
+      // Erasure picks `JFunctionN$mc..$sp` only for closures without an
+      // explicit interface, so by-name closures lack the specialized apply
+      // their callers use; FunctionN's default for it boxes.
+      def specializedApplyMethod: Option[Symbol] = {
+        val cls = if funInterfaceSym.exists then funInterfaceSym else treeTpe
+        // Value classes are still `ErasedValueType`s here: never specialized.
+        val implType = atPhase(Phases.elimErasedValueTypePhase)(funSym.info)
+        val paramTypes = implType.paramInfoss.flatten.drop(env.size)
+        val retType = implType.finalResultType
+        if !cls.isClass ||
+            !defn.isSpecializableFunction(cls.asClass, paramTypes, retType)
+        then None
+        else
+          val name = nme.apply.specializedFunction(retType, paramTypes)
+          val sym = cls.info.member(name).symbol
+          // Not when the interface declares or implements it itself
+          Option.when(sym.exists && defn.isFunctionClass(sym.owner))(sym)
       }
 
       def genAnonClassMethod(sym: Symbol): nir.Defn = {
@@ -452,7 +472,7 @@ trait NirGenExpr(using Context) {
           genAnonymousClassMethods
       }
 
-      def allocateClosure() = {
+      if isCapturing then
         val alloc = buf.classalloc(anonClassName, unwind)
         val captures = allCaptureValues.map(genExpr)
         buf.call(
@@ -462,8 +482,7 @@ trait NirGenExpr(using Context) {
           unwind
         )
         alloc
-      }
-      allocateClosure()
+      else buf.module(anonClassName, unwind)
     }
 
     def genIdent(tree: Ident): nir.Val =
@@ -824,7 +843,13 @@ trait NirGenExpr(using Context) {
       }
       else sym
       val name = genModuleName(moduleSym)
-      buf.module(name, unwind)
+      // The module's own methods use `this`, like the JVM backend
+      val curThis =
+        if curMethodThis.isInitialized then curMethodThis.get else None
+      curThis match {
+        case Some(v @ nir.Val.Local(_, nir.Type.Ref(`name`, _, _))) => v
+        case _ => buf.module(name, unwind)
+      }
     }
 
     def genReturn(tree: Return): nir.Val = {
@@ -1936,12 +1961,21 @@ trait NirGenExpr(using Context) {
       else buf.arraylength(array, unwind)
     }
 
+    // The hash of a boxed Int, Short, Byte or Char is the value widened to Int
     private def genHashCode(argp: Tree)(using nir.SourcePosition): nir.Val =
-      genApplyStaticMethod(
-        defn.staticsMethod(nme.anyHash),
-        defn.ScalaStaticsModule,
-        Seq(argp)
-      )
+      argp match {
+        case Apply(boxFun, List(value))
+            if Erasure.Boxing.isBox(boxFun.symbol) &&
+              defnNir.IntLikeClasses(value.tpe.widenDealias.typeSymbol) =>
+          val v = genExpr(value)
+          genCoercion(v, v.ty, nir.Type.Int)
+        case _ =>
+          genApplyStaticMethod(
+            defnNir.Statics_anyHash,
+            defn.ScalaStaticsModule,
+            Seq(argp)
+          )
+      }
 
     /*
      * Returns a list of trees that each should be concatenated, from left to right.
@@ -2040,13 +2074,14 @@ trait NirGenExpr(using Context) {
               case other => other
             }
             .toList
-          // Estimate capacity needed for the string builder
-          val approxBuilderSize = concatArguments.view.map {
+          // Constants' length, plus 16 if there are other values
+          val constantSizes = concatArguments.collect {
             case Literal(Constant(s: String))       => s.length
             case Literal(c: Constant) if c.isAnyVal =>
               String.valueOf(c.value).length
-            case _ => 0
-          }.sum
+          }
+          val approxBuilderSize = constantSizes.sum +
+            (if (constantSizes.size < concatArguments.size) 16 else 0)
 
           // new StringBuidler(approxBuilderSize)
           val stringBuilder =
@@ -3147,6 +3182,7 @@ trait NirGenExpr(using Context) {
       val forwarderName = funcName.member(ExternForwarderSig)
       val forwarderBody = scoped(
         curUnwindHandler := None,
+        curMethodThis := None,
         curScopeId := nir.ScopeId.TopLevel
       ) {
         val fresh = nir.Fresh()

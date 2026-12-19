@@ -14,6 +14,22 @@ class HashCodeTest {
     assertTrue("hello".hashCode == 99162322)
   }
 
+  @Test def hashOfPrimitivesMatchesHashOfBoxedValues(): Unit = {
+    val values =
+      Seq(0, 1, -1, 127, -128, 32767, -32768, 65535, Int.MaxValue, Int.MinValue)
+    for (i <- values) {
+      assertEquals(i.##, (i: Any).##)
+      assertEquals(i.toShort.##, (i.toShort: Any).##)
+      assertEquals(i.toByte.##, (i.toByte: Any).##)
+      assertEquals(i.toChar.##, (i.toChar: Any).##)
+      assertEquals(i.toShort.toInt, i.toShort.##)
+      assertEquals(i.toByte.toInt, i.toByte.##)
+      assertEquals(i.toChar.toInt, i.toChar.##)
+    }
+    assertEquals(true.hashCode, true.##)
+    assertEquals(false.hashCode, false.##)
+  }
+
   @Test def hashCodeOfCaseClassMatchesScalaJVM(): Unit = {
     val expectedHashCode =
       if (scala212) -1824015247

@@ -791,7 +791,19 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           unwind = unwind
         )
       } else {
-        buf.module(genModuleName(sym), unwind)
+        val name = genModuleName(sym)
+        // The module's own methods use `this`, like the JVM backend. Not
+        // lambda bodies: CFuncPtr forwarders call them without the module.
+        val curThis =
+          if (curMethodThis.isInitialized) curMethodThis.get else None
+        def inLambdaBody =
+          curMethodSym.isInitialized && curMethodSym.get.isDelambdafyTarget
+        curThis match {
+          case Some(v @ nir.Val.Local(_, nir.Type.Ref(`name`, _, _)))
+              if !inLambdaBody =>
+            v
+          case _ => buf.module(name, unwind)
+        }
       }
     }
 
@@ -1002,7 +1014,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           curMethodInfo := (new CollectMethodInfo).collect(EmptyTree),
           curFresh := bodyFresh,
           curScopeId := nir.ScopeId.TopLevel,
-          curUnwindHandler := None
+          curUnwindHandler := None,
+          curMethodThis := None
         ) {
           val fresh = nir.Fresh()
           val buf = new ExprBuffer()(fresh)
@@ -1205,9 +1218,10 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
     def functionMethodSymbols(tree: Function): Seq[Symbol] = {
       val funSym = tree.tpe.typeSymbolDirect
       if (isFunctionSymbol(funSym)) {
-        unspecializedSymbol(funSym).info.members
+        val functionSym = unspecializedSymbol(funSym)
+        functionSym.info.members
           .filter(_.name.toString == "apply")
-          .toSeq
+          .toSeq ++ specializedApplySymbol(tree, functionSym)
       } else {
         val samInfo = tree.attachments.get[SAMFunction].getOrElse {
           abort(
@@ -1240,6 +1254,26 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         }
 
         samsBuilder.result()
+      }
+    }
+
+    /* `apply$mc..$sp` for the lambda's primitive types, if FunctionN has one:
+     * callers use it, and its default in FunctionN boxes.
+     */
+    private def specializedApplySymbol(
+        tree: Function,
+        functionSym: Symbol
+    ): Option[Symbol] = {
+      val Function(vparams, Apply(target, _)) = tree
+      // Value classes, never specialized, are still visible here
+      val types = enteringPhase(currentRun.posterasurePhase) {
+        target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe)
+      }
+      val tags = types.flatMap(tpe => abbrvTag.get(tpe.typeSymbol))
+      if (tags.length != types.length) None
+      else {
+        val name = TermName(tags.mkString("apply$mc", "", "$sp"))
+        functionSym.info.member(name).toOption
       }
     }
 
@@ -1423,6 +1457,19 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           genArrayValue(TypeTree(elem.tpe.widen), elem :: Nil)
 
         // format: on
+        case Apply(
+              appMeth,
+              WrapArray(StripCast(ArrayValue(elemtpt, elems))) :: Nil
+            )
+            if SeqLiteral.isSeqApply(appMeth) &&
+              elems.lengthCompare(8) < 0 &&
+              elemtpt.tpe.typeSymbol != UnitClass =>
+          genSeqLiteral(elems, elemtpt.tpe)
+
+        case Apply(appMeth, (nil: RefTree) :: Nil)
+            if nil.symbol == NilModule && SeqLiteral.isSeqApply(appMeth) =>
+          genModule(NilModule)
+
         case _ =>
           val sym = fun.symbol
           if (sym.isLabel) {
@@ -1452,6 +1499,29 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val args = genSimpleArgs(argsp)
       buf.jump(label, args)(tree.pos)
       nir.Val.Unit
+    }
+
+    /** `new ::(a, new ::(b, Nil))`, see [[SeqLiteral]]. */
+    def genSeqLiteral(elems: List[Tree], elemTpe: Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val = {
+      val boxed = isPrimitiveValueType(elemTpe)
+      // Head before tail: keeps the elements' evaluation order
+      def loop(elems: List[Tree]): nir.Val = elems match {
+        case Nil          => genModule(NilModule)
+        case elem :: rest =>
+          val alloc = buf.classalloc(genTypeName(ConsClass), unwind)
+          val head = if (boxed) genApplyBox(elemTpe, elem) else genExpr(elem)
+          val tail = loop(rest)
+          genApplyMethod(
+            ConsClass.primaryConstructor,
+            statically = true,
+            alloc,
+            ValTree(elem)(head) :: ValTree(elem)(tail) :: Nil
+          )
+          alloc
+      }
+      loop(elems)
     }
 
     def genApplyBox(tpe: Type, argp: Tree)(implicit
@@ -1662,6 +1732,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val forwarderName = funcName.member(ExternForwarderSig)
       val forwarderBody = scoped(
         curUnwindHandler := None,
+        curMethodThis := None,
         curScopeId := nir.ScopeId.TopLevel
       ) {
         val fresh = nir.Fresh()
@@ -2215,13 +2286,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
               case other => other
             }
             .toList
-          // Estimate capacity needed for the string builder
-          val approxBuilderSize = concatArguments.view.map {
+          // Constants' length, plus 16 if there are other values
+          val constantSizes = concatArguments.collect {
             case Literal(Constant(s: String))                  => s.length
             case Literal(c @ Constant(_)) if c.isNonUnitAnyVal =>
-              String.valueOf(c).length
-            case _ => 0
-          }.sum
+              String.valueOf(c.value).length
+          }
+          val approxBuilderSize = constantSizes.sum +
+            (if (constantSizes.size < concatArguments.size) 16 else 0)
 
           // new StringBuidler(approxBuilderSize)
           val stringBuilder =
@@ -3342,6 +3414,25 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         case _ =>
           buf.jump(label, Seq(value))
       }
+  }
+
+  /** Short `List(..)`/`Seq(..)` literals are built from `::` cells, as in 2.13
+   *  CleanUp; `Seq()` is `Nil`. Both factories build a `List`.
+   */
+  object SeqLiteral {
+    private val factories: Set[Symbol] = Set(
+      ListModule,
+      rootMirror.getModuleIfDefined("scala.collection.Seq"),
+      rootMirror.getModuleIfDefined("scala.collection.immutable.Seq"),
+      getMemberIfDefined(ScalaPackageClass, nme.List),
+      getMemberIfDefined(ScalaPackageClass, nme.Seq)
+    ).filter(_ != NoSymbol)
+
+    def isSeqApply(fun: Tree): Boolean = fun match {
+      case Select(qual, nme.apply) =>
+        factories(qual.symbol) && treeInfo.isQualifierSafeToElide(qual)
+      case _ => false
+    }
   }
 
   object WrapArray {
