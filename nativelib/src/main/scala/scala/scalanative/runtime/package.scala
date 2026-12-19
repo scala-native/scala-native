@@ -137,6 +137,11 @@ package object runtime {
       }
       shouldWaitForThreads || shouldRunQueuedTasks
     }) ()
+    // A signal shutdown runs the hooks and exits on another thread. Returning
+    // from main would exit concurrently, with the status of main.
+    if (isMultithreadingEnabled) {
+      if (!gracefully) while (true) LockSupport.park()
+    }
     NativeThread.TLS.currentThreadInfo().isInitialized = false
     StackOverflowGuards.close()
   }

@@ -145,3 +145,50 @@ runTestConsoleCtrl := {
       )
     } assert(lines.count(_ == line) == expected, line)
 }
+
+val runTestSignalShutdown = taskKey[Unit](
+  "test shutdown hooks run on SIGINT, SIGTERM and SIGHUP while threads go on"
+)
+runTestSignalShutdown := {
+  if (isWindows)
+    System.err.println("Not testing signal shutdown on Windows")
+  else {
+    implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+    val cmd = nativeExecutable((Compile / nativeLink).value).toString
+    val errFile = Files.createTempFile("proc-err", ".log").toFile()
+    errFile.deleteOnExit()
+    // Returns the stdout after `ready`, the exit code and the stderr
+    def sendSignal(name: String): (List[String], Int, String) = {
+      val proc = new ProcessBuilder(cmd).redirectError(errFile).start()
+      try {
+        val out = new java.io.BufferedReader(
+          new java.io.InputStreamReader(proc.getInputStream())
+        )
+        assert(out.readLine() == "ready", s"SIG$name: not ready")
+        Thread.sleep(30)
+        val kill = new ProcessBuilder("kill", s"-$name", proc.pid().toString)
+        assert(kill.start().waitFor() == 0)
+        assert(proc.waitFor(10, TimeUnit.SECONDS), s"SIG$name: hung")
+        val lines =
+          Iterator.continually(out.readLine()).takeWhile(_ != null).toList
+        (lines, proc.exitValue, scala.io.Source.fromFile(errFile).mkString)
+      } finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+    }
+    // The signals that run the hooks on the JVM
+    for ((name, number) <- Seq("HUP" -> 1, "INT" -> 2, "TERM" -> 15);
+        run <- 1 to 5) {
+      val (lines, exitCode, stderr) = sendSignal(name)
+      assert(
+        lines == List("hook: unwound"),
+        s"SIG$name run $run: stdout $lines, stderr: $stderr"
+      )
+      assert(exitCode == 128 + number, s"SIG$name run $run: exit $exitCode")
+    }
+    // Other terminating signals kill the process without hooks, as on the JVM
+    for (name <- Seq("USR1", "ALRM")) {
+      val (lines, exitCode, stderr) = sendSignal(name)
+      assert(lines.isEmpty, s"SIG$name: stdout $lines, stderr: $stderr")
+      assert(exitCode > 128, s"SIG$name: exit $exitCode")
+    }
+  }
+}

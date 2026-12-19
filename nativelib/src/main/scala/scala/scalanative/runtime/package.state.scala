@@ -7,7 +7,8 @@ import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 // Extracted fields from runtime package to ensure it does not require initialization
 private[scalanative] object MainThreadShutdownContext {
   @volatile var shutdownThread: Thread = _
-  var gracefully: Boolean = true
+  // Unset when a signal starts the shutdown, the process exits with its status
+  @volatile var gracefully: Boolean = true
 
   def inShutdown: Boolean = shutdownThread != null
 

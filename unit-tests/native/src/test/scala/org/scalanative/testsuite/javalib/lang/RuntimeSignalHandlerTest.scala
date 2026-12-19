@@ -19,6 +19,9 @@ object RuntimeSignalHandlerTest {
 class RuntimeSignalHandlerTest {
   import RuntimeSignalHandlerTest._
 
+  // Issue #5803: SIGHUP runs the shutdown hooks as on the JVM
+  private def shutdownSignals = Seq(SIGINT, SIGTERM, SIGHUP)
+
   private def currentHandler(sig: CInt): CVoidPtr = {
     val current = stackalloc[sigaction]()
     assertEquals(0, sigaction(sig, null, current))
@@ -47,7 +50,7 @@ class RuntimeSignalHandlerTest {
   }
 
   @Test def keepsApplicationSignalHandlers(): Unit = if (!isWindows) {
-    for (sig <- Seq(SIGINT, SIGTERM)) withDisposition(sig, handler) {
+    for (sig <- shutdownSignals) withDisposition(sig, handler) {
       assertEquals(CFuncPtr.toPtr(handler), currentHandler(sig))
       received = 0
       assertEquals(0, raise(sig))
@@ -56,13 +59,13 @@ class RuntimeSignalHandlerTest {
   }
 
   @Test def keepsIgnoredSignals(): Unit = if (!isWindows) {
-    for (sig <- Seq(SIGINT, SIGTERM)) withDisposition(sig, SIG_IGN) {
+    for (sig <- shutdownSignals) withDisposition(sig, SIG_IGN) {
       assertEquals(address(SIG_IGN), currentHandler(sig))
     }
   }
 
   @Test def installsHandlerOverDefaultDisposition(): Unit = if (!isWindows) {
-    for (sig <- Seq(SIGINT, SIGTERM)) withDisposition(sig, SIG_DFL) {
+    for (sig <- shutdownSignals) withDisposition(sig, SIG_DFL) {
       val installed = currentHandler(sig)
       assertNotEquals(address(SIG_DFL), installed)
       assertNotEquals(address(SIG_IGN), installed)

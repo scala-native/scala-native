@@ -1,13 +1,14 @@
 package java.lang
 
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
+import java.io.{File, IOException, SharedHandle}
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.{Comparator, Set => juSet}
 
 import scala.annotation.tailrec
 
-import scala.scalanative.libc.{signal, stdlib}
+import scala.scalanative.libc.{errno, signal, stdlib}
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.posix.errno.EINTR
 import scala.scalanative.posix.unistd._
 import scala.scalanative.runtime.GC
 import scala.scalanative.runtime.javalib.Proxy
@@ -20,15 +21,18 @@ import scala.scalanative.windows.{BOOL, TRUE, crt}
 class Runtime private () {
   import Runtime._
   @volatile private var shutdownStarted = false
+  private val shutdownCause = new AtomicInteger(ShutdownNotStarted)
   private lazy val hooks: juSet[Thread] = new java.util.HashSet()
 
   lazy val setupAtExitHandler = {
-    stdlib.atexit(() => Runtime.getRuntime().runHooks())
+    stdlib.atexit(() => Runtime.getRuntime().onExit())
   }
 
-  // New signals must also be blocked during GC, see `signalsBlockedDuringGC`
+  // The signals that run the shutdown hooks on the JVM
   private def setupSignalHandlers(): Unit = {
     installSignalHandler(signal.SIGTERM)
+    if (!LinktimeInfo.isWindows)
+      installSignalHandler(scala.scalanative.posix.signal.SIGHUP)
     // On Windows console events run handlers on a new thread, which a
     // single-threaded executable cannot adopt
     if (!LinktimeInfo.isWindows || LinktimeInfo.isMultithreadingEnabled) {
@@ -44,16 +48,25 @@ class Runtime private () {
   private lazy val setupConsoleCtrlHandler =
     SetConsoleCtrlHandler(handleConsoleCtrl(_), add = TRUE)
 
+  /* With multithreading on POSIX the handler only notifies a dispatcher thread
+   * and returns, see signal_dispatcher.c. Elsewhere the hooks are run within
+   * the handler: on Windows it runs on its own thread, without multithreading
+   * there is no other thread to run them. Null if the dispatcher cannot start.
+   */
+  private lazy val signalHandler: CFuncPtr1[CInt, Unit] =
+    if (LinktimeInfo.isMultithreadingEnabled && !LinktimeInfo.isWindows)
+      startSignalDispatcher()
+    else (sig: CInt) => Runtime.getRuntime().onSignal(sig)
+
   // Only replaces SIG_DFL, keeps handlers and SIG_IGN set by the application
   private def installSignalHandler(sig: CInt): Unit = {
-    val handler: CFuncPtr1[CInt, Unit] = handleSignal(_)
     // SIG_DFL is a null pointer, boxed by the extern call as a null CFuncPtr
     def address(fn: CFuncPtr): CVoidPtr =
       if (fn == null) null else CFuncPtr.toPtr(fn)
     def isDefault(fn: CFuncPtr1[CInt, Unit]): scala.Boolean =
       address(fn) == address(signal.SIG_DFL)
     if (LinktimeInfo.isWindows) {
-      val previous = signal.signal(sig, handler)
+      val previous = signal.signal(sig, signalHandler)
       if (!isDefault(previous) &&
           address(previous) != address(signal.SIG_ERR))
         signal.signal(sig, previous)
@@ -62,9 +75,9 @@ class Runtime private () {
       import scala.scalanative.posix.signalOps.sigaction_ops
       val current = stackalloc[psignal.sigaction]()
       if (psignal.sigaction(sig, null, current) == 0 &&
-          isDefault(current.sa_handler)) {
+          isDefault(current.sa_handler) && signalHandler != null) {
         val action = stackalloc[psignal.sigaction]()
-        action.sa_handler = handler
+        action.sa_handler = signalHandler
         action.sa_flags = psignal.SA_RESTART
         psignal.sigaction(sig, action, null)
       }
@@ -130,6 +143,45 @@ class Runtime private () {
         }
       }
   }
+  // Called by the C library exit, after the signal shutdown too. It must not
+  // block for good: a concurrent exit can wait for this one to finish.
+  private def onExit(): Unit = {
+    shutdownCause.compareAndSet(ShutdownNotStarted, ShutdownOnExit)
+    runHooks()
+  }
+
+  private def onSignal(sig: CInt): Unit =
+    if (shutdownCause.compareAndSet(ShutdownNotStarted, ShutdownOnSignal)) {
+      Proxy.disableGracefullShutdown()
+      try runHooks()
+      finally stdlib.exit(128 + sig)
+    }
+    // Ignored when the shutdown has started already, as on the JVM. On Windows
+    // returning would let the CRT or default handler end the process.
+    else if (LinktimeInfo.isWindows) awaitExit()
+
+  private def startSignalDispatcher(): CFuncPtr1[CInt, Unit] = {
+    val pipe =
+      try SharedHandle.WakePipe()
+      catch { case _: IOException => return null }
+    val readFd = pipe.readFd
+    val dispatcher =
+      new Thread(() => dispatchSignals(readFd), "Signal Dispatcher")
+    dispatcher.setDaemon(true)
+    dispatcher.startInternal()
+    CFuncPtr.fromPtr[CFuncPtr1[CInt, Unit]](SignalDispatcher.init(pipe.writeFd))
+  }
+
+  private def dispatchSignals(readFd: CInt): Unit = {
+    val sig = stackalloc[scala.Byte]()
+    var open = true
+    while (open) {
+      if (read(readFd, sig, 1.toUSize) == 1)
+        onSignal(java.lang.Byte.toUnsignedInt(!sig))
+      else open = errno.errno == EINTR
+    }
+  }
+
   private def runHooks() = {
     import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
     hooks.synchronized {
@@ -237,7 +289,15 @@ class Runtime private () {
     if (limit == ~0.toUSize || max < 0L) scala.Long.MaxValue else max
   }
 
-  def exit(status: Int): Unit = stdlib.exit(status)
+  def exit(status: Int): Unit = {
+    // As on the JVM, exit blocks once a signal started the shutdown, so the
+    // process ends with the status of the signal. The main thread does the
+    // same when it ends, see `scala.scalanative.runtime.onShutdown`.
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (shutdownCause.get() == ShutdownOnSignal) awaitExit()
+    }
+    stdlib.exit(status)
+  }
   def gc(): Unit = System.gc()
 
   def exec(cmdarray: Array[String]): Process =
@@ -263,16 +323,17 @@ private object ShutdownHookUncaughtExceptionHandler
 object Runtime extends Runtime() {
   def getRuntime(): Runtime = this
 
-  private val signalShutdownStarted = new AtomicBoolean(false)
+  private final val ShutdownNotStarted = 0
+  private final val ShutdownOnExit = 1
+  private final val ShutdownOnSignal = 2
 
   private def handleConsoleCtrl(event: UInt): BOOL = {
     // Later events would reach the CRT or default handler and end the process
-    if (signalShutdownStarted.get() || getRuntime().shutdownStarted)
-      awaitExit()
+    if (getRuntime().shutdownCause.get() != ShutdownNotStarted) awaitExit()
     if (event == CTRL_CLOSE_EVENT || event == CTRL_LOGOFF_EVENT ||
         event == CTRL_SHUTDOWN_EVENT) {
-      // The process is killed as soon as the handler returns, handleSignal exits
-      handleSignal(signal.SIGTERM)
+      // The process is killed as soon as the handler returns, onSignal exits
+      getRuntime().onSignal(signal.SIGTERM)
       1
     } else 0
   }
@@ -281,32 +342,6 @@ object Runtime extends Runtime() {
     try Thread.sleep(scala.Long.MaxValue)
     catch { case _: InterruptedException => () }
     awaitExit()
-  }
-
-  private def handleSignal(sig: CInt): Unit = {
-    Proxy.disableGracefullShutdown()
-    def runHooksAndExit(): Unit =
-      try Runtime.getRuntime().runHooks()
-      finally exit(128 + sig)
-
-    // On Windows the handler runs on its own thread, it never interrupts a park
-    if (LinktimeInfo.isWindows) {
-      if (signalShutdownStarted.compareAndSet(false, true)) runHooksAndExit()
-      else awaitExit()
-    } else if (!LinktimeInfo.isMultithreadingEnabled)
-      runHooksAndExit()
-    // Hooks are already run by exit, possibly by the interrupted thread
-    else if (!getRuntime().shutdownStarted || signalShutdownStarted.get()) {
-      // The handler might have interrupted a thread in the middle of a park or
-      // a monitor wait, joining the hooks on it would corrupt these operations
-      if (signalShutdownStarted.compareAndSet(false, true)) {
-        val shutdownThread = new Thread(() => runHooksAndExit())
-        shutdownThread.setDaemon(true)
-        shutdownThread.startInternal()
-      }
-      // Returning could let the main thread finish with its own exit status
-      while (true) pause()
-    }
   }
 
   private implicit class ProcessBuilderOps(val pb: ProcessBuilder)
@@ -330,4 +365,13 @@ object Runtime extends Runtime() {
       pb
     }
   }
+}
+
+@extern
+@define("__SCALANATIVE_JAVALIB_SIGNAL_DISPATCHER")
+private object SignalDispatcher {
+
+  /** Sets the pipe the handler writes to, returns the handler. */
+  @name("scalanative_signal_dispatcher_init")
+  def init(writeFd: CInt): CVoidPtr = extern
 }

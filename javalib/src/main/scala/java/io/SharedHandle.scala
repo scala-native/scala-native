@@ -132,8 +132,9 @@ private[java] object SharedHandle {
   private final val Closing = 1 << 30
   private final val CancelTimeoutNanos = 2L * 1000 * 1000 * 1000
 
-  // Unix: channel operations poll the read end with their fd.
-  private final class WakePipe(val readFd: Int, writeFd: Int) {
+  // Unix: channel operations poll the read end with their fd. Also used by
+  // the signal dispatcher of java.lang.Runtime.
+  private[java] final class WakePipe(val readFd: Int, val writeFd: Int) {
     def signal(): Unit = {
       val b = stackalloc[Byte]()
       unistd.write(writeFd, b, 1.toUInt)
@@ -144,7 +145,7 @@ private[java] object SharedHandle {
     }
   }
 
-  private object WakePipe {
+  private[java] object WakePipe {
     def apply(): WakePipe = {
       val fds = stackalloc[CInt](2)
       // pipe2 sets close-on-exec atomically; Apple has no pipe2.
