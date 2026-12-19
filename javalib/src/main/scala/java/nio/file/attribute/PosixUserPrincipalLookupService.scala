@@ -55,7 +55,7 @@ object PosixUserPrincipalLookupService extends UserPrincipalLookupService {
       }
   }
 
-  private[attribute] def getUsername(uid: stat.uid_t): String = Zone.acquire {
+  private[java] def getUsername(uid: stat.uid_t): String = Zone.acquire {
     implicit z =>
       val buf = alloc[pwd.passwd]()
 
