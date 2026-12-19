@@ -175,9 +175,10 @@ class ProcessHandleTestOnJDK9 {
         .toSet
       def isSleep(cmd: String) = cmd.contains("sleep") || sleepPaths(cmd)
       // sh and sleep may be the same multicall binary: check arguments too
+      val needsArgs = executingInScalaNative && !isAppleEmbedded
       def execed(info: ProcessHandle.Info) =
         info.command().map[Boolean](c => isSleep(c)).orElse(true) &&
-          info.arguments().map[Boolean](_.toSeq == Seq("60")).orElse(true)
+          info.arguments().map[Boolean](_.toSeq == Seq("60")).orElse(!needsArgs)
       // The pid is printed before the background shell execs `sleep`
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       var info = handle.info()
@@ -189,8 +190,7 @@ class ProcessHandleTestOnJDK9 {
       info.arguments().ifPresent { args =>
         assertEquals(Seq("60"), args.toSeq)
       }
-      if (executingInScalaNative && !isAppleEmbedded)
-        assertTrue(s"$info", info.arguments().isPresent())
+      if (needsArgs) assertTrue(s"$info", info.arguments().isPresent())
 
       val exit = handle.onExit()
       assertFalse(exit.isDone())
