@@ -21,6 +21,32 @@ class InetAddressTest {
     assertEquals(ia1, ia2)
   }
 
+  @Test def equalsAndHashCodeUseOnlyAddressBytes(): Unit = {
+    val v4Bytes = Array[Byte](127.toByte, 0.toByte, 0.toByte, 1.toByte)
+    val v4a = InetAddress.getByAddress("host-a", v4Bytes)
+    val v4b = InetAddress.getByAddress("host-b", v4Bytes)
+
+    assertEquals(v4a, v4b)
+    assertEquals(v4a.hashCode(), v4b.hashCode())
+    assertEquals(0x7f000001, v4a.hashCode())
+
+    val otherV4Bytes = v4Bytes.clone()
+    otherV4Bytes(3) = 2.toByte
+    assertNotEquals(v4a, InetAddress.getByAddress("host-a", otherV4Bytes))
+
+    val v6Bytes = Array.fill[Byte](16)(0)
+    v6Bytes(15) = 1.toByte
+    val v6a = InetAddress.getByAddress("host-a", v6Bytes)
+    val v6b = InetAddress.getByAddress("host-b", v6Bytes)
+
+    assertEquals(v6a, v6b)
+    assertEquals(v6a.hashCode(), v6b.hashCode())
+
+    val otherV6Bytes = v6Bytes.clone()
+    otherV6Bytes(15) = 2.toByte
+    assertNotEquals(v6a, InetAddress.getByAddress("host-a", otherV6Bytes))
+  }
+
   @Test def getAddress(): Unit = {
     try {
       val ia = InetAddress.getByName("127.0.0.1")
