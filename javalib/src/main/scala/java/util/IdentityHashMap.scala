@@ -142,6 +142,39 @@ class IdentityHashMap[K, V] private (
     true
   }
 
+  override def remove(key: Any, value: Any): Boolean =
+    removeMapping(key, value)
+
+  override def replace(key: K, oldValue: V, newValue: V): Boolean = {
+    val idx = findKeyIndex(maskNull(key))
+    if (idx >= 0 && same(table(idx + 1), oldValue)) {
+      table(idx + 1) = newValue.asInstanceOf[AnyRef]
+      true
+    } else {
+      false
+    }
+  }
+
+  override def equals(o: Any): Boolean = {
+    if (o.asInstanceOf[AnyRef] eq this) true
+    else
+      o match {
+        case m: java.util.Map[_, _] =>
+          if (m.size() != _size) false
+          else {
+            val it = m.entrySet().iterator()
+            var equal = true
+            while (equal && it.hasNext()) {
+              val e = it.next()
+              val idx = findKeyIndex(maskNull(e.getKey()))
+              equal = idx >= 0 && same(table(idx + 1), e.getValue())
+            }
+            equal
+          }
+        case _ => false
+      }
+  }
+
   override def remove(key: Any): V = {
     val k = maskNull(key)
     val tab = table
