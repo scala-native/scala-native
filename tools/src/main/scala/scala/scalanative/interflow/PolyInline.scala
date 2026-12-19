@@ -70,13 +70,7 @@ private[interflow] trait PolyInline { self: Interflow =>
       case ClassRef(cls) if !sig.isVirtual =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ScopeRef(scope) =>
-        val targets = mutable.UnrolledBuffer.empty[(Class, nir.Global.Member)]
-        scope.implementors.foreach { cls =>
-          if (cls.allocated) {
-            cls.resolve(sig).foreach { g => targets += ((cls, g)) }
-          }
-        }
-        targets.toIndexedSeq
+        analysis.implementations(scope, sig)
       case _ =>
         IndexedSeq.empty
     }

@@ -381,7 +381,7 @@ private[interflow] trait Eval { self: Interflow =>
           case ClassRef(cls) if !sig.isVirtual =>
             cls.resolve(sig).toSeq
           case ScopeRef(scope) =>
-            scope.targets(sig)
+            analysis.targets(scope, sig)
           case _ =>
             bailOut
         }

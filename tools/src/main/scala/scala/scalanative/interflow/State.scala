@@ -403,13 +403,28 @@ private[interflow] final class State(
       shareNames: Boolean = false,
       emittedOps: HashMap[nir.Op, nir.Val.Local] = emitted
   ): State = {
-    val ownNames = preserveDebugInfo && !shareNames
+    copyWith(
+      block,
+      heap.mapValuesNow(_.clone()),
+      locals.clone(),
+      ownNames = preserveDebugInfo && !shareNames,
+      emittedOps
+    )
+  }
+
+  private def copyWith(
+      block: nir.Local,
+      heap: mutable.LongMap[Instance],
+      locals: LocalsMap,
+      ownNames: Boolean,
+      emittedOps: HashMap[nir.Op, nir.Val.Local]
+  ): State = {
     val newstate = new State(
       block,
       inOuterRegion,
       blockFresh,
-      heap.mapValuesNow(_.clone()),
-      locals.clone(),
+      heap,
+      locals,
       if (ownNames) localNames.clone() else localNames,
       if (ownNames) virtualNames.mapValuesNow(identity) else virtualNames
     )(preserveDebugInfo)
@@ -418,6 +433,29 @@ private[interflow] final class State(
     newstate.getClassCache = getClassCache
     newstate
   }
+
+  /** Successors still to merge this end state, when each merges it exactly
+   *  once; zero otherwise.
+   */
+  var takers: Int = 0
+
+  /** The state a successor with no other predecessor starts with: a copy,
+   *  except that the last of the `takers` gets the heap and the locals
+   *  themselves. This state must not be used afterwards.
+   */
+  def continueIn(block: nir.Local): State =
+    if (takers != 1) {
+      if (takers > 1) takers -= 1
+      fullClone(block)
+    } else {
+      takers = 0
+      val newstate =
+        copyWith(block, heap, locals.cloneInPlace(), preserveDebugInfo, emitted)
+      // Fail fast on any later use
+      heap = null
+      locals = null
+      newstate
+    }
 
   /** The heap and the locals as they are now, to compare with a later state:
    *  much smaller than a copy.
