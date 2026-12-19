@@ -153,7 +153,14 @@ class ProcessHandleTestOnJDK9 {
       info.arguments().ifPresent { args =>
         assertEquals(Seq("60"), args.toSeq)
       }
-      info.command().ifPresent { cmd => assertTrue(cmd, cmd.contains("sleep")) }
+      // `sleep` may be a link to a multicall binary, e.g. on Termux
+      info.command().ifPresent { cmd =>
+        val multicall = Seq("/coreutils", "/busybox", "/toybox")
+        assertTrue(
+          cmd,
+          cmd.contains("sleep") || multicall.exists(m => cmd.endsWith(m))
+        )
+      }
       if (executingInScalaNative && !isAppleEmbedded)
         assertTrue(s"$info", info.arguments().isPresent())
 
