@@ -2,6 +2,7 @@
 
 package java.util
 
+import java.util.function.Consumer
 import java.{util => ju}
 
 /* The additional `internal` parameter works around
@@ -47,31 +48,24 @@ class IdentityHashMap[K, V] private (
   override def isEmpty(): Boolean = _size == 0
 
   override def get(key: Any): V = {
-    val k = maskNull(key)
-    val tab = table
-    val len = tab.length
-    var i = hash(k, len)
-    while (true) {
-      val item = tab(i)
-      if (item eq k) return tab(i + 1).asInstanceOf[V]
-      if (item eq null) return null.asInstanceOf[V]
-      i = nextKeyIndex(i, len)
-    }
-    null.asInstanceOf[V]
+    val idx = findKeyIndex(maskNull(key))
+    if (idx >= 0) table(idx + 1).asInstanceOf[V] else null.asInstanceOf[V]
   }
 
-  override def containsKey(key: Any): Boolean = {
-    val k = maskNull(key)
+  override def containsKey(key: Any): Boolean =
+    findKeyIndex(maskNull(key)) >= 0
+
+  private def findKeyIndex(k: AnyRef): Int = {
     val tab = table
     val len = tab.length
     var i = hash(k, len)
     while (true) {
       val item = tab(i)
-      if (item eq k) return true
-      if (item eq null) return false
+      if (item eq k) return i
+      if (item eq null) return -1
       i = nextKeyIndex(i, len)
     }
-    false
+    -1
   }
 
   override def containsValue(value: Any): Boolean = {
@@ -234,12 +228,29 @@ class IdentityHashMap[K, V] private (
   override def keySet(): ju.Set[K] = new KeySet
   override def entrySet(): Set[Map.Entry[K, V]] = new EntrySet
 
+  private def forEachChecked[T](
+      iter: IdentityHashMapIterator[T],
+      action: Consumer[_ >: T]
+  ): Unit = {
+    Objects.requireNonNull(action)
+    while (iter.hasNext()) {
+      val elem = iter.next()
+      action.accept(elem)
+      iter.checkModCount()
+    }
+  }
+
   private abstract class IdentityHashMapIterator[T] extends Iterator[T] {
     protected var index: Int = if (_size != 0) 0 else table.length
     protected var expectedModCount: Int = modCount
     protected var lastReturnedIndex: Int = -1
     private var indexValid: Boolean = false
     protected var traversalTable: Array[AnyRef] = table
+
+    def checkModCount(): Unit = {
+      if (modCount != expectedModCount)
+        throw new ConcurrentModificationException()
+    }
 
     override def hasNext(): Boolean = {
       val tab = traversalTable
@@ -257,8 +268,7 @@ class IdentityHashMap[K, V] private (
     }
 
     protected def nextIndex(): Int = {
-      if (modCount != expectedModCount)
-        throw new ConcurrentModificationException()
+      checkModCount()
       if (!indexValid && !hasNext())
         throw new NoSuchElementException()
       indexValid = false
@@ -270,17 +280,47 @@ class IdentityHashMap[K, V] private (
     override def remove(): Unit = {
       if (lastReturnedIndex == -1)
         throw new IllegalStateException()
-      if (modCount != expectedModCount)
-        throw new ConcurrentModificationException()
+      checkModCount()
+      val deletedSlot = lastReturnedIndex
+      val tab = traversalTable
+      val len = tab.length
+
+      // Snapshot the unvisited suffix before mutating the table so an OOM
+      // during allocation cannot leave a hole in the live probe cluster.
+      var pendingCopy: Array[AnyRef] = null
+      if (tab eq self.table) {
+        var dSim = deletedSlot
+        var iSim = nextKeyIndex(dSim, len)
+        var itemSim = tab(iSim)
+        var needsCopy = false
+        while ((itemSim ne null) && !needsCopy) {
+          val rSim = hash(itemSim, len)
+          if ((iSim < rSim && (rSim <= dSim || dSim <= iSim)) ||
+              (rSim <= dSim && dSim <= iSim)) {
+            if (iSim < deletedSlot && dSim >= deletedSlot)
+              needsCopy = true
+            else
+              dSim = iSim
+          }
+          iSim = nextKeyIndex(iSim, len)
+          itemSim = tab(iSim)
+        }
+        if (needsCopy) {
+          val remaining = len - deletedSlot
+          val copy = new Array[AnyRef](remaining)
+          System.arraycopy(tab, deletedSlot, copy, 0, remaining)
+          copy(0) = null
+          copy(1) = null
+          pendingCopy = copy
+        }
+      }
+
       expectedModCount = modCount + 1
       modCount = expectedModCount
-      val deletedSlot = lastReturnedIndex
       lastReturnedIndex = -1
       index = deletedSlot
       indexValid = false
 
-      val tab = traversalTable
-      val len = tab.length
       var d = deletedSlot
       val key = tab(d)
       tab(d) = null
@@ -296,13 +336,6 @@ class IdentityHashMap[K, V] private (
       while (item ne null) {
         val r = hash(item, len)
         if ((i < r && (r <= d || d <= i)) || (r <= d && d <= i)) {
-          if (i < deletedSlot && d >= deletedSlot && (traversalTable eq self.table)) {
-            val remaining = len - deletedSlot
-            val newTable = new Array[AnyRef](remaining)
-            System.arraycopy(tab, deletedSlot, newTable, 0, remaining)
-            traversalTable = newTable
-            index = 0
-          }
           tab(d) = item
           tab(d + 1) = tab(i + 1)
           tab(i) = null
@@ -312,14 +345,32 @@ class IdentityHashMap[K, V] private (
         i = nextKeyIndex(i, len)
         item = tab(i)
       }
+      if (pendingCopy ne null) {
+        traversalTable = pendingCopy
+        index = 0
+      }
     }
   }
 
   private final class Values extends AbstractCollection[V] {
-    def iterator(): ju.Iterator[V] =
+    private def newIterator(): IdentityHashMapIterator[V] =
       new IdentityHashMapIterator[V] {
-        def next(): V = traversalTable(nextIndex() + 1).asInstanceOf[V]
+        def next(): V = {
+          val idx = nextIndex()
+          val tab = traversalTable
+          if (tab eq self.table) tab(idx + 1).asInstanceOf[V]
+          else {
+            val liveIdx = findKeyIndex(tab(idx))
+            if (liveIdx >= 0) self.table(liveIdx + 1).asInstanceOf[V]
+            else tab(idx + 1).asInstanceOf[V]
+          }
+        }
       }
+
+    def iterator(): ju.Iterator[V] = newIterator()
+
+    override def forEach(action: Consumer[_ >: V]): Unit =
+      forEachChecked(newIterator(), action)
 
     def size(): Int = self.size()
 
@@ -346,10 +397,15 @@ class IdentityHashMap[K, V] private (
   }
 
   private final class KeySet extends AbstractSet[K] {
-    def iterator(): Iterator[K] =
+    private def newIterator(): IdentityHashMapIterator[K] =
       new IdentityHashMapIterator[K] {
         def next(): K = unmaskNull(traversalTable(nextIndex())).asInstanceOf[K]
       }
+
+    def iterator(): Iterator[K] = newIterator()
+
+    override def forEach(action: Consumer[_ >: K]): Unit =
+      forEachChecked(newIterator(), action)
 
     def size(): Int = self.size()
 
@@ -371,7 +427,7 @@ class IdentityHashMap[K, V] private (
   }
 
   private final class EntrySet extends AbstractSet[Map.Entry[K, V]] {
-    def iterator(): Iterator[Map.Entry[K, V]] =
+    private def newIterator(): IdentityHashMapIterator[Map.Entry[K, V]] =
       new IdentityHashMapIterator[Map.Entry[K, V]] {
         private var lastReturnedEntry: MapEntry = null
 
@@ -389,6 +445,11 @@ class IdentityHashMap[K, V] private (
           lastReturnedEntry = null
         }
       }
+
+    def iterator(): Iterator[Map.Entry[K, V]] = newIterator()
+
+    override def forEach(action: Consumer[_ >: Map.Entry[K, V]]): Unit =
+      forEachChecked(newIterator(), action)
 
     def size(): Int = self.size()
 
@@ -426,6 +487,14 @@ class IdentityHashMap[K, V] private (
         throw new IllegalStateException("Entry was removed")
     }
 
+    private def readValue(): AnyRef = {
+      if (tab eq self.table) tab(index + 1)
+      else {
+        val liveIdx = findKeyIndex(tab(index))
+        if (liveIdx >= 0) self.table(liveIdx + 1) else tab(index + 1)
+      }
+    }
+
     def getKey(): K = {
       checkIndexForEntryUse()
       unmaskNull(tab(index)).asInstanceOf[K]
@@ -433,14 +502,24 @@ class IdentityHashMap[K, V] private (
 
     def getValue(): V = {
       checkIndexForEntryUse()
-      tab(index + 1).asInstanceOf[V]
+      readValue().asInstanceOf[V]
     }
 
     def setValue(value: V): V = {
       checkIndexForEntryUse()
-      val old = tab(index + 1).asInstanceOf[V]
-      tab(index + 1) = value.asInstanceOf[AnyRef]
-      old
+      val v = value.asInstanceOf[AnyRef]
+      if (tab eq self.table) {
+        val old = tab(index + 1).asInstanceOf[V]
+        tab(index + 1) = v
+        old
+      } else {
+        val liveIdx = findKeyIndex(tab(index))
+        if (liveIdx < 0)
+          throw new IllegalStateException("Entry was removed")
+        val old = self.table(liveIdx + 1).asInstanceOf[V]
+        self.table(liveIdx + 1) = v
+        old
+      }
     }
 
     override def equals(other: Any): Boolean = {
@@ -448,7 +527,7 @@ class IdentityHashMap[K, V] private (
       other match {
         case o: Map.Entry[_, _] =>
           same(unmaskNull(tab(index)), o.getKey()) &&
-            same(tab(index + 1), o.getValue())
+            same(readValue(), o.getValue())
         case _ => false
       }
     }
@@ -456,12 +535,12 @@ class IdentityHashMap[K, V] private (
     override def hashCode(): Int = {
       if (index < 0) return super.hashCode()
       System.identityHashCode(unmaskNull(tab(index))) ^
-        System.identityHashCode(tab(index + 1))
+        System.identityHashCode(readValue())
     }
 
     override def toString(): String = {
       checkIndexForEntryUse()
-      "" + unmaskNull(tab(index)) + "=" + tab(index + 1)
+      "" + unmaskNull(tab(index)) + "=" + readValue()
     }
   }
 }
@@ -488,7 +567,8 @@ object IdentityHashMap {
   }
 
   @inline private def hash(x: AnyRef, length: Int): Int = {
-    val h = System.identityHashCode(x)
+    val h0 = System.identityHashCode(x)
+    val h = h0 ^ (h0 >>> 16)
     ((h << 1) - (h << 8)) & (length - 1)
   }
 
