@@ -135,7 +135,12 @@ class ProcessHandleTestOnJDK9 {
     assumeFalse("needs true", isWindows)
     val proc = processForCommand("true").start()
     val handle = proc.toHandle()
-    Thread.sleep(500)
+    // The OS table lists zombies as gone, without reaping the child
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (ProcessHandle.of(proc.pid()).isPresent() &&
+        System.nanoTime() < deadline)
+      Thread.sleep(20)
+    assertFalse(ProcessHandle.of(proc.pid()).isPresent())
     assertFalse(handle.destroy())
     assertFalse(handle.isAlive())
     assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
@@ -169,10 +174,10 @@ class ProcessHandleTestOnJDK9 {
         .map(_.toRealPath().toString)
         .toSet
       def isSleep(cmd: String) = cmd.contains("sleep") || sleepPaths(cmd)
+      // sh and sleep may be the same multicall binary: check arguments too
       def execed(info: ProcessHandle.Info) =
-        info.command().map[Boolean](c => isSleep(c)).orElseGet { () =>
+        info.command().map[Boolean](c => isSleep(c)).orElse(true) &&
           info.arguments().map[Boolean](_.toSeq == Seq("60")).orElse(true)
-        }
       // The pid is printed before the background shell execs `sleep`
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       var info = handle.info()
