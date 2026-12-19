@@ -135,11 +135,13 @@ class ProcessHandleTestOnJDK9 {
     assumeFalse("needs true", isWindows)
     val proc = processForCommand("true").start()
     val handle = proc.toHandle()
-    // The OS table lists zombies as gone, without reaping the child
+    // The OS table drops zombies without reaping; with threads, the watcher
+    // reaps and records the exit that destroy reads, so wait for it too.
+    def pending =
+      ProcessHandle.of(proc.pid()).isPresent() ||
+        (isMultithreadingEnabled && handle.isAlive())
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-    while (ProcessHandle.of(proc.pid()).isPresent() &&
-        System.nanoTime() < deadline)
-      Thread.sleep(20)
+    while (pending && System.nanoTime() < deadline) Thread.sleep(20)
     assertFalse(ProcessHandle.of(proc.pid()).isPresent())
     assertFalse(handle.destroy())
     assertFalse(handle.isAlive())

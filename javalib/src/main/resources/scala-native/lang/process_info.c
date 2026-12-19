@@ -86,9 +86,8 @@ static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
     if (details && proc_pidinfo(kp->kp_proc.p_pid, PROC_PIDTASKINFO, 0, &ti,
                                 sizeof(ti)) == (int)sizeof(ti)) {
         // Reported in Mach absolute time units.
-        static mach_timebase_info_data_t tb;
-        if (tb.denom == 0)
-            mach_timebase_info(&tb);
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
         uint64_t total = ti.pti_total_user + ti.pti_total_system;
         out->cpuNanos = (int64_t)(total * tb.numer / tb.denom);
     }
