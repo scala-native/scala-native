@@ -41,10 +41,12 @@ private[process] object WindowsProcessTable extends ProcessTable {
       finally CloseHandle(handle)
   }
 
-  private def isRunning(handle: Handle): Boolean = {
-    val exitCode = stackalloc[DWord]()
-    GetExitCodeProcess(handle, exitCode) && !exitCode == STILL_ACTIVE
-  }
+  // Signaled once exited; an exit code can equal STILL_ACTIVE
+  private def isRunning(handle: Handle): Boolean =
+    SynchApi.WaitForSingleObject(handle, 0.toUInt) == SynchApiExt.WAIT_TIMEOUT
+
+  private val QueryAccess =
+    PROCESS_QUERY_LIMITED_INFORMATION | winnt.AccessRights.SYNCHRONIZE
 
   // Creation time in epoch millis and CPU time in nanos
   private def times(handle: Handle): (Long, Long) = {
@@ -59,7 +61,7 @@ private[process] object WindowsProcessTable extends ProcessTable {
   }
 
   override def startTime(pid: Long): Long =
-    withProcess(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+    withProcess(pid, QueryAccess) {
       // Protected processes exist, but cannot be opened
       case ErrorCodes.ERROR_ACCESS_DENIED => Unknown
       case _                              => NotFound
@@ -109,9 +111,7 @@ private[process] object WindowsProcessTable extends ProcessTable {
   }
 
   override def info(pid: Long): ProcessInfoImpl =
-    withProcess[ProcessInfoImpl](pid, PROCESS_QUERY_LIMITED_INFORMATION)(_ =>
-      null
-    ) { handle =>
+    withProcess[ProcessInfoImpl](pid, QueryAccess)(_ => null) { handle =>
       if (!isRunning(handle)) null
       else {
         val (start, cpu) = times(handle)
@@ -167,9 +167,11 @@ private[process] object WindowsProcessTable extends ProcessTable {
       startMillis: Long,
       force: Boolean
   ): Boolean = {
-    val access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+    val access = PROCESS_TERMINATE | QueryAccess
     withProcess(pid, access)(_ => false) { handle =>
-      isRunning(handle) && sameStart(startMillis, times(handle)._1) &&
+      // Fails closed: an unknown start time cannot rule out a reused pid
+      startMillis != Unknown && isRunning(handle) &&
+      times(handle)._1 == startMillis &&
       TerminateProcess(handle, 1.toUInt)
     }
   }

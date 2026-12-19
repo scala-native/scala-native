@@ -129,6 +129,18 @@ class ProcessHandleTestOnJDK9 {
     } finally stop(proc)
   }
 
+  // Exited but possibly not yet reaped
+  @Test def destroyExitedChild(): Unit = {
+    assumeSupportsSubprocesses()
+    assumeFalse("needs true", isWindows)
+    val proc = processForCommand("true").start()
+    val handle = proc.toHandle()
+    Thread.sleep(500)
+    assertFalse(handle.destroy())
+    assertFalse(handle.isAlive())
+    assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
+  }
+
   // A grandchild is not started by this process, so it is not reaped by it.
   @Test def grandchild(): Unit = {
     assumeSubprocesses()
@@ -151,17 +163,20 @@ class ProcessHandleTestOnJDK9 {
       assertFalse(ProcessHandle.current().children().anyMatch(_ == handle))
 
       // `sleep` may be a link to a multicall binary, e.g. on Termux
-      val sleepPath = Seq(s"$unixBinDir/sleep", "/usr/bin/sleep")
-        .map(Paths.get(_))
-        .find(p => Files.exists(p))
+      val sleepPaths = (sys.env.getOrElse("PATH", "").split(':') :+ unixBinDir)
+        .map(dir => Paths.get(dir, "sleep"))
+        .filter(p => Files.exists(p))
         .map(_.toRealPath().toString)
-      def isSleep(cmd: String) =
-        cmd.contains("sleep") || sleepPath.contains(cmd)
+        .toSet
+      def isSleep(cmd: String) = cmd.contains("sleep") || sleepPaths(cmd)
+      def execed(info: ProcessHandle.Info) =
+        info.command().map[Boolean](c => isSleep(c)).orElseGet { () =>
+          info.arguments().map[Boolean](_.toSeq == Seq("60")).orElse(true)
+        }
       // The pid is printed before the background shell execs `sleep`
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       var info = handle.info()
-      while (info.command().filter(c => !isSleep(c)).isPresent() &&
-          System.nanoTime() < deadline) {
+      while (!execed(info) && System.nanoTime() < deadline) {
         Thread.sleep(50)
         info = handle.info()
       }
