@@ -2193,12 +2193,11 @@ object _String {
       i
     }
 
-  // Whether the `n` <= 32 bytes at `a` and `b` are equal
+  // Whether the `n` bytes at `a` and `b` are equal
   @alwaysinline private def bytesEqual(a: RawPtr, b: RawPtr, n: Int) =
     if (n <= 32) shortEquals(a, b, n)
     else ffi.memcmp(a, b, Intrinsics.castIntToRawSizeUnsigned(n)) == 0
 
-  // Targets where LLVM expands a short memcmp into unaligned loads
   @resolvedAtLinktime
   private def cheapUnaligned: scala.Boolean =
     LinktimeInfo.target.arch == "x86_64" ||
@@ -2207,18 +2206,16 @@ object _String {
   @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
     import Intrinsics._
     if (cheapUnaligned) {
-      // Two overlapping compares from each end, no branch on the exact
-      // length. A memcmp of constant size tested for equality is expanded
-      // into plain loads, which need no alignment.
+      // Two overlapping compares from each end. LLVM expands a constant-size
+      // memcmp tested for equality into plain loads, valid at any alignment.
       @alwaysinline def eq(i: Int, w: Int) = ffi.memcmp(
         elemRawPtr(a, i),
         elemRawPtr(b, i),
         castIntToRawSizeUnsigned(w)
       ) == 0
-      if (n >= 8) {
-        if (n <= 16) eq(0, 8) && eq(n - 8, 8)
-        else eq(0, 16) && eq(n - 16, 16)
-      } else if (n >= 4) eq(0, 4) && eq(n - 4, 4)
+      if (n > 16) eq(0, 16) && eq(n - 16, 16)
+      else if (n >= 8) eq(0, 8) && eq(n - 8, 8)
+      else if (n >= 4) eq(0, 4) && eq(n - 4, 4)
       else if (n >= 2) eq(0, 2) && eq(n - 2, 2)
       else n == 0 || loadByte(a) == loadByte(b)
     }
