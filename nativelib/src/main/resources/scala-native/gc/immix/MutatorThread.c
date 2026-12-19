@@ -38,6 +38,29 @@ void MutatorThread_admit(MutatorThread *self) {
     if (atomic_load_explicit(&self->state, memory_order_acquire) ==
         GC_MutatorThreadState_Managed)
         return;
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    // Skip the lock unless a collection is stopping threads. The fence pairs
+    // with the collector's: it sees the tag or we see the stop request.
+    intptr_t top = atomic_load_explicit(&self->stackTop, memory_order_relaxed) &
+                   ~MutatorThread_admittingTag;
+    intptr_t tagged = top | MutatorThread_admittingTag;
+    if (top == 0) {
+        // A signal handler interrupted an admission that already committed
+        MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
+        return;
+    }
+    atomic_store_explicit(&self->stackTop, tagged, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    // Acquire, like the lock: a collection that ended rewrote our allocator.
+    // The CAS fails if a signal handler published its own stack top.
+    if (!atomic_load_explicit(&Synchronizer_stopThreads,
+                              memory_order_acquire) &&
+        atomic_compare_exchange_strong(&self->stackTop, &tagged, 0)) {
+        MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
+        return;
+    }
+    atomic_compare_exchange_strong(&self->stackTop, &tagged, top);
+#endif
     /* GC holds this lifecycle lock while it stops and scans mutators. Wait
      * while still unmanaged, then publish admission before unlocking. */
     MutatorThreads_lock();

@@ -217,7 +217,9 @@ INLINE void MutatorThread_switchState(MutatorThread *self,
 }
 
 word_t **MutatorThread_getStackTop(MutatorThread *thread, bool allowEstimated) {
-    intptr_t sp = atomic_load_explicit(&thread->stackTop, memory_order_acquire);
+    intptr_t sp =
+        atomic_load_explicit(&thread->stackTop, memory_order_acquire) &
+        ~MutatorThread_admittingTag;
     if (sp != 0)
         return (word_t **)sp;
     if (allowEstimated && thread->threadInfo != NULL &&
@@ -229,8 +231,9 @@ word_t **MutatorThread_getStackTop(MutatorThread *thread, bool allowEstimated) {
 bool MutatorThread_isAtSafepoint(MutatorThread *thread) {
     // A thread is at safepoint when stackTop is non-NULL
     // This means it has switched to Unmanaged state and saved its
-    // stack/registers
-    return atomic_load_explicit(&thread->stackTop, memory_order_acquire) != 0;
+    // stack/registers. An admitting thread is about to run managed code.
+    intptr_t sp = atomic_load_explicit(&thread->stackTop, memory_order_acquire);
+    return sp != 0 && !(sp & MutatorThread_admittingTag);
 }
 
 bool MutatorThread_isAlive(MutatorThread *thread) {
