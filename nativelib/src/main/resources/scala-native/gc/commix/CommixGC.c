@@ -32,6 +32,9 @@ void scalanative_afterexit() {
 
     int gcThreadCount = heap.gcThreads.count;
     GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
+    if (gcThreads == NULL) {
+        return;
+    }
     for (int i = 0; i < gcThreadCount; i++) {
         Stats_OnExit(gcThreads[i].stats);
     }

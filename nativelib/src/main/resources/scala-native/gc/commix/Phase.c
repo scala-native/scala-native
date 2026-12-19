@@ -41,7 +41,7 @@ The +1 accounts for the null char at the end of the name
 #define SEM_MAX_LENGTH _POSIX_PATH_MAX + 1
 #endif
 
-void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
+void Phase_InitSemaphores(Heap *heap) {
     pid_t pid = process_getid();
     char startWorkersName[SEM_MAX_LENGTH];
     char startMasterName[SEM_MAX_LENGTH];
@@ -62,15 +62,27 @@ void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
     // We open the semaphores and try to check the call succeeded,
     // if not, we exit the process
     if (!semaphore_open(&heap->gcThreads.startWorkers, startWorkersName, 0U)) {
-        GC_LOG_ERROR("Opening worker semaphore failed in commix Phase_Init: %d",
-                     errno);
-        exit(errno);
+#ifdef _WIN32
+        int err = (int)GetLastError();
+#else
+        int err = errno;
+#endif
+        GC_LOG_ERROR("Opening worker semaphore failed in commix "
+                     "Phase_InitSemaphores: %d",
+                     err);
+        _Exit(err);
     }
 
     if (!semaphore_open(&heap->gcThreads.startMaster, startMasterName, 0U)) {
-        GC_LOG_ERROR("Opening master semaphore failed in commix Phase_Init: %d",
-                     errno);
-        exit(errno);
+#ifdef _WIN32
+        int err = (int)GetLastError();
+#else
+        int err = errno;
+#endif
+        GC_LOG_ERROR("Opening master semaphore failed in commix "
+                     "Phase_InitSemaphores: %d",
+                     err);
+        _Exit(err);
     }
     // clean up when process closes
     // also prevents any other process from `sem_open`ing it
@@ -80,15 +92,21 @@ void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
     // semaphores.
 #ifndef _WIN32
     if (sem_unlink(startWorkersName) != 0) {
-        GC_LOG_ERROR("Unlinking worker semaphore failed in commix Phase_Init");
-        exit(errno);
+        int err = errno;
+        GC_LOG_ERROR(
+            "Unlinking worker semaphore failed in commix Phase_InitSemaphores");
+        _Exit(err);
     }
     if (sem_unlink(startMasterName) != 0) {
-        GC_LOG_ERROR("Unlinking master semaphore failed in commix Phase_Init");
-        exit(errno);
+        int err = errno;
+        GC_LOG_ERROR(
+            "Unlinking master semaphore failed in commix Phase_InitSemaphores");
+        _Exit(err);
     }
 #endif
+}
 
+void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
     heap->sweep.cursor = initialBlockCount;
     heap->lazySweep.cursorDone = initialBlockCount;
     heap->sweep.limit = initialBlockCount;

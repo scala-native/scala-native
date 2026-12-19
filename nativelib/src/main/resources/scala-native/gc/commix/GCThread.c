@@ -203,7 +203,7 @@ void *GCThread_loopMaster(void *arg) {
     return NULL;
 }
 
-void GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats) {
+bool GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats) {
     thread->id = id;
     thread->heap = heap;
     thread->stats = stats;
@@ -211,11 +211,18 @@ void GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats) {
     // we do not use the thread handle
     thread_t self;
 
+    bool created;
     if (id == 0) {
-        thread_create(&self, GCThread_loopMaster, (void *)thread);
+        created = thread_create(&self, GCThread_loopMaster, (void *)thread);
     } else {
-        thread_create(&self, GCThread_loop, (void *)thread);
+        created = thread_create(&self, GCThread_loop, (void *)thread);
     }
+    if (!created) {
+        GC_LOG_ERROR("Creating GC thread %d failed in commix GCThread_Init",
+                     id);
+        return false;
+    }
+    return true;
 }
 
 bool GCThread_AnyActive(Heap *heap) {
