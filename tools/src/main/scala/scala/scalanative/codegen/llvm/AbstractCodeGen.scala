@@ -1350,15 +1350,17 @@ private[codegen] abstract class AbstractCodeGen(
          * on function types, each extern method in deps is generated only once in IR file.
          * In this case LLVM linking would otherwise result in call arguments type mismatch.
          */
-        val callDef = call.ptr match {
+        val (callDef, inlining) = call.ptr match {
           case nir.Val.Global(m @ nir.Global.Member(_, sig), valty)
               if sig.isExtern && !isExternRedirect(m) =>
+            // Hint of this binding, not of the one its symbol is emitted as
+            val inlining = externCallInlining(m)
             val glob = externSigMembers.getOrElseUpdate(sig, m)
-            if (glob == m) call
-            else call.copy(ptr = nir.Val.Global(glob, valty))
-          case _ => call
+            if (glob == m) (call, inlining)
+            else (call.copy(ptr = nir.Val.Global(glob, valty)), inlining)
+          case _ => (call, ir.AttributeSetId.Empty)
         }
-        genCall(result, callDef, unwind, inst.pos, inst.scopeId)
+        genCall(result, callDef, unwind, inst.pos, inst.scopeId, inlining)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
       case nir.Op.Load(ty, ptr, memoryOrder) =>
@@ -1441,7 +1443,8 @@ private[codegen] abstract class AbstractCodeGen(
       call: nir.Op.Call,
       unwind: nir.Next,
       srcPos: nir.SourcePosition,
-      scopeId: nir.ScopeId
+      scopeId: nir.ScopeId,
+      externInlining: ir.AttributeSetId = ir.AttributeSetId.Empty
   ): Unit = {
 
     /** There are situations where the position is empty, for example in
@@ -1534,13 +1537,10 @@ private[codegen] abstract class AbstractCodeGen(
       case nir.Val.Global(pointee: nir.Global.Member, _)
           if lookup(pointee) == ty =>
         touch(pointee)
-        genCallTo(
-          ir.Value.global(globalRef(pointee)),
-          externCallInlining(pointee)
-        )
+        genCallTo(ir.Value.global(globalRef(pointee)), externInlining)
 
       case ptr =>
-        genCallTo(value(ptr))
+        genCallTo(value(ptr), externInlining)
     }
 
   }

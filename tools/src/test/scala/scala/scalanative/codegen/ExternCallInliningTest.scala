@@ -18,6 +18,12 @@ class ExternCallInliningTest extends CodeGenSpec {
          |  @noinline def native_never(): Unit = extern
          |  @alwaysinline def native_always(): Unit = extern
          |  def native_default(): Unit = extern
+         |  def native_shared(): Unit = extern
+         |}
+         |
+         |@extern
+         |object Other {
+         |  @noinline def native_shared(): Unit = extern
          |}
          |
          |object Main {
@@ -25,6 +31,8 @@ class ExternCallInliningTest extends CodeGenSpec {
          |    Native.native_never()
          |    Native.native_always()
          |    Native.native_default()
+         |    Native.native_shared()
+         |    Other.native_shared()
          |  }
          |}""".stripMargin
   )
@@ -48,5 +56,7 @@ class ExternCallInliningTest extends CodeGenSpec {
         assertEquals(Set(Some("noinline")), hints("native_never"))
         assertEquals(Set(Some("alwaysinline")), hints("native_always"))
         assertEquals(Set(None), hints("native_default"))
+        // Bindings of one symbol keep their own hint
+        assertEquals(Set(None, Some("noinline")), hints("native_shared"))
     }
 }

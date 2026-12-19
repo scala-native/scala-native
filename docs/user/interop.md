@@ -160,6 +160,8 @@ object mylib {
 A function that reads C thread-local variables should be `@noinline` if it is
 called from a continuation or a virtual thread: these can resume on another
 thread, while inlined code may keep using the thread-locals of the first one.
+The annotation applies to the extern method that is called; an
+`externRedirect` method uses the annotation of the extern it calls.
 
 ### Variadic functions
 
