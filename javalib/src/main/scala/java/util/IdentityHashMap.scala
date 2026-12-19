@@ -370,7 +370,7 @@ class IdentityHashMap[K, V] private (
     def iterator(): ju.Iterator[V] = newIterator()
 
     override def forEach(action: Consumer[_ >: V]): Unit =
-      forEachChecked(newIterator(), action)
+      forEachChecked[V](newIterator(), action)
 
     def size(): Int = self.size()
 
@@ -405,7 +405,7 @@ class IdentityHashMap[K, V] private (
     def iterator(): Iterator[K] = newIterator()
 
     override def forEach(action: Consumer[_ >: K]): Unit =
-      forEachChecked(newIterator(), action)
+      forEachChecked[K](newIterator(), action)
 
     def size(): Int = self.size()
 
@@ -449,7 +449,7 @@ class IdentityHashMap[K, V] private (
     def iterator(): Iterator[Map.Entry[K, V]] = newIterator()
 
     override def forEach(action: Consumer[_ >: Map.Entry[K, V]]): Unit =
-      forEachChecked(newIterator(), action)
+      forEachChecked[Map.Entry[K, V]](newIterator(), action)
 
     def size(): Int = self.size()
 
