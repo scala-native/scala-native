@@ -442,19 +442,21 @@ object Integer {
     new String(buffer)
   }
 
-  def toString(i: scala.Int): String = {
+  // Out of line: inlined, it grows every caller
+  @noinline def toString(i: scala.Int): String = {
     if (i == 0) { "0" }
     else if (i == java.lang.Integer.MIN_VALUE) { "-2147483648" }
     else if (i == java.lang.Integer.MAX_VALUE) { "2147483647" }
     else {
       val negative = i < 0
       val bufferSize = if (i < 1000 && i > -1000) 4 else 11
-      val buffer = new Array[Char](bufferSize)
+      // ASCII digits, so the string owns the buffer as Latin1
+      val buffer = new Array[scala.Byte](bufferSize)
       var positiveValue = Math.abs(i)
       var offset = bufferSize - 1
       while (positiveValue != 0 && offset > 0) {
         val next = positiveValue / 10
-        buffer(offset) = ((positiveValue - next * 10) + '0').toChar
+        buffer(offset) = ((positiveValue - next * 10) + '0').toByte
         offset = offset - 1
         positiveValue = next
       }
@@ -465,7 +467,9 @@ object Integer {
         offset = offset + 1
       }
 
-      new String(buffer, offset, bufferSize - offset)
+      _String
+        .ownLatin1(buffer, offset, bufferSize - offset)
+        .asInstanceOf[String]
     }
   }
 

@@ -440,7 +440,8 @@ object Long {
   @inline def toString(l: scala.Long): String =
     toString(l, 10)
 
-  def toString(_l: scala.Long, _radix: Int): String = {
+  // Out of line: inlined, it grows every caller
+  @noinline def toString(_l: scala.Long, _radix: Int): String = {
     if (_l == 0) {
       "0"
     } else {
@@ -462,7 +463,8 @@ object Long {
         l = l / radix
       }
 
-      val buffer = new Array[Char](count)
+      // ASCII digits, so the string owns the buffer as Latin1
+      val buffer = new Array[scala.Byte](count)
       while ({
         var ch = 0 - (j % radix)
         if (ch > 9) {
@@ -471,7 +473,7 @@ object Long {
           ch += '0'
         }
         count -= 1
-        buffer(count) = ch.toChar
+        buffer(count) = ch.toByte
         j = j / radix
         j != 0
       }) ()
@@ -480,7 +482,7 @@ object Long {
         buffer(0) = '-'
       }
 
-      new String(buffer)
+      _String.ownLatin1(buffer, 0, buffer.length).asInstanceOf[String]
     }
   }
 
