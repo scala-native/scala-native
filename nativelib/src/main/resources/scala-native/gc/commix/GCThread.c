@@ -127,7 +127,7 @@ void *GCThread_loop(void *arg) {
     GCThread_blockShutdownSignals();
     GCThread *thread = (GCThread *)arg;
     Heap *heap = thread->heap;
-    semaphore_t start = heap->gcThreads.startWorkers;
+    semaphore_t *start = &heap->gcThreads.startWorkers;
     Stats *stats = Stats_OrNull(thread->stats);
 
     while (true) {
@@ -163,11 +163,41 @@ void *GCThread_loop(void *arg) {
     return NULL;
 }
 
+static void GCThread_spawnRemainingWorkers(GCThread *master, Heap *heap) {
+#ifndef ENABLE_GC_STATS
+    int targetCount = heap->gcThreads.targetCount;
+    if (targetCount <= 1) {
+        return;
+    }
+    int createdCount = 1;
+    for (int i = 1; i < targetCount; i++) {
+        if (!GCThread_Init(&master[i], i, heap, NULL)) {
+            GC_LOG_WARN("Continuing with %d of %d GC threads after thread "
+                        "creation failure",
+                        i, targetCount);
+            break;
+        }
+        createdCount++;
+    }
+    // Publish all created workers at once before entering the master loop.
+    // While count == 1, Phase_StartSweep wakes only the master thread, so no
+    // worker can wake before the full worker count is visible.
+    if (createdCount > 1) {
+        atomic_store_explicit(&heap->gcThreads.count, createdCount,
+                              memory_order_release);
+    }
+#else
+    (void)master;
+    (void)heap;
+#endif
+}
+
 void *GCThread_loopMaster(void *arg) {
     GCThread_blockShutdownSignals();
     GCThread *thread = (GCThread *)arg;
     Heap *heap = thread->heap;
-    semaphore_t start = heap->gcThreads.startMaster;
+    GCThread_spawnRemainingWorkers(thread, heap);
+    semaphore_t *start = &heap->gcThreads.startMaster;
     Stats *stats = Stats_OrNull(thread->stats);
     while (true) {
         thread->active = false;
@@ -203,7 +233,7 @@ void *GCThread_loopMaster(void *arg) {
     return NULL;
 }
 
-void GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats) {
+bool GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats) {
     thread->id = id;
     thread->heap = heap;
     thread->stats = stats;
@@ -211,17 +241,28 @@ void GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats) {
     // we do not use the thread handle
     thread_t self;
 
+    bool created;
     if (id == 0) {
-        thread_create(&self, GCThread_loopMaster, (void *)thread);
+        created = thread_create(&self, GCThread_loopMaster, (void *)thread);
     } else {
-        thread_create(&self, GCThread_loop, (void *)thread);
+        created = thread_create(&self, GCThread_loop, (void *)thread);
     }
+    if (!created) {
+        GC_LOG_ERROR("Creating GC thread %d failed in commix GCThread_Init",
+                     id);
+        return false;
+    }
+    return true;
 }
 
 bool GCThread_AnyActive(Heap *heap) {
-    int gcThreadCount = heap->gcThreads.count;
-    GCThread *gcThreads = (GCThread *)heap->gcThreads.all;
-    bool anyActive = false;
+    GCThread *gcThreads = (GCThread *)atomic_load_explicit(
+        &heap->gcThreads.all, memory_order_acquire);
+    if (gcThreads == NULL) {
+        return false;
+    }
+    int gcThreadCount =
+        atomic_load_explicit(&heap->gcThreads.count, memory_order_acquire);
     for (int i = 0; i < gcThreadCount; i++) {
         if (gcThreads[i].active) {
             return true;
@@ -231,8 +272,13 @@ bool GCThread_AnyActive(Heap *heap) {
 }
 
 int GCThread_ActiveCount(Heap *heap) {
-    int gcThreadCount = heap->gcThreads.count;
-    GCThread *gcThreads = (GCThread *)heap->gcThreads.all;
+    GCThread *gcThreads = (GCThread *)atomic_load_explicit(
+        &heap->gcThreads.all, memory_order_acquire);
+    if (gcThreads == NULL) {
+        return 0;
+    }
+    int gcThreadCount =
+        atomic_load_explicit(&heap->gcThreads.count, memory_order_acquire);
     int count = 0;
     for (int i = 0; i < gcThreadCount; i++) {
         if (gcThreads[i].active) {
@@ -243,7 +289,7 @@ int GCThread_ActiveCount(Heap *heap) {
 }
 
 INLINE void GCThread_WakeMaster(Heap *heap) {
-    if (!semaphore_unlock(heap->gcThreads.startMaster)) {
+    if (!semaphore_unlock(&heap->gcThreads.startMaster)) {
         GC_LOG_ERROR(
             "Releasing semaphore failed in commix GCThread_WakeMaster, "
             "error=%" PRIdErr,
@@ -253,12 +299,15 @@ INLINE void GCThread_WakeMaster(Heap *heap) {
 }
 
 INLINE void GCThread_WakeWorkers(Heap *heap, int toWake) {
-    semaphore_t startWorkers = heap->gcThreads.startWorkers;
-    int maxThreads = heap->gcThreads.count;
+    semaphore_t *startWorkers = &heap->gcThreads.startWorkers;
+    int maxThreads =
+        atomic_load_explicit(&heap->gcThreads.count, memory_order_acquire);
     long prevCount = 0;
+    (void)maxThreads;
+    (void)prevCount;
     for (int i = 0; i < toWake; i++) {
 #ifdef _WIN32
-        bool status = ReleaseSemaphore(startWorkers, 1, &prevCount);
+        bool status = ReleaseSemaphore(*startWorkers, 1, &prevCount);
         if (prevCount > maxThreads)
             break;
         if (!status) {
@@ -282,7 +331,8 @@ INLINE void GCThread_Wake(Heap *heap, int toWake) {
 
 void GCThread_ScaleMarkerThreads(Heap *heap, uint32_t remainingFullPackets) {
     if (remainingFullPackets > MARK_SPAWN_THREADS_MIN_PACKETS) {
-        int maxThreads = heap->gcThreads.count;
+        int maxThreads =
+            atomic_load_explicit(&heap->gcThreads.count, memory_order_acquire);
         int targetThreadCount =
             (remainingFullPackets - MARK_SPAWN_THREADS_MIN_PACKETS) /
             MARK_MIN_PACKETS_PER_THREAD;

@@ -1,6 +1,9 @@
 #include "shared/ThreadUtil.h"
 #include <stdio.h>
 #include <limits.h>
+#ifndef _WIN32
+#include <errno.h>
+#endif
 
 INLINE
 bool thread_create(thread_t *ref, routine_fn routine, void *data) {
@@ -87,31 +90,53 @@ bool mutex_unlock(mutex_t *ref) {
 }
 
 INLINE
-bool semaphore_open(semaphore_t *ref, char *name, unsigned int initValue) {
+bool semaphore_init(semaphore_t *ref, unsigned int initValue) {
 #ifdef _WIN32
     HANDLE sem = CreateSemaphore(NULL, initValue, LONG_MAX, NULL);
     *ref = sem;
     return sem != NULL;
-#else
-    sem_t *sem = sem_open(name, O_CREAT | O_EXCL, 0644, initValue);
+#elif defined(__APPLE__)
+    dispatch_semaphore_t sem = dispatch_semaphore_create((intptr_t)initValue);
     *ref = sem;
-    return sem != SEM_FAILED;
-#endif
-}
-
-INLINE
-bool semaphore_wait(semaphore_t ref) {
-#ifdef _WIN32
-    return WaitForSingleObject(ref, INFINITE) == WAIT_OBJECT_0;
+    return sem != NULL;
 #else
-    return sem_wait(ref) == 0;
+    return sem_init(ref, 0, initValue) == 0;
 #endif
 }
 
 INLINE
-bool semaphore_unlock(semaphore_t ref) {
+void semaphore_destroy(semaphore_t *ref) {
 #ifdef _WIN32
-    return ReleaseSemaphore(ref, 1, NULL);
+    CloseHandle(*ref);
+#elif defined(__APPLE__)
+    dispatch_release(*ref);
+#else
+    sem_destroy(ref);
+#endif
+}
+
+INLINE
+bool semaphore_wait(semaphore_t *ref) {
+#ifdef _WIN32
+    return WaitForSingleObject(*ref, INFINITE) == WAIT_OBJECT_0;
+#elif defined(__APPLE__)
+    return dispatch_semaphore_wait(*ref, DISPATCH_TIME_FOREVER) == 0;
+#else
+    int res;
+    do {
+        res = sem_wait(ref);
+    } while (res == -1 && errno == EINTR);
+    return res == 0;
+#endif
+}
+
+INLINE
+bool semaphore_unlock(semaphore_t *ref) {
+#ifdef _WIN32
+    return ReleaseSemaphore(*ref, 1, NULL) != 0;
+#elif defined(__APPLE__)
+    dispatch_semaphore_signal(*ref);
+    return true;
 #else
     return sem_post(ref) == 0;
 #endif

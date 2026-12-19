@@ -10,5 +10,7 @@ double Settings_MaxMarkTimeRatio(void);
 double Settings_MinFreeRatio(void);
 double Settings_MaxFreeRatio(void);
 int Settings_GCThreadCount(void);
+int Settings_GCThreadCountFromEnv(void);
+int Settings_ResolveGCThreadCount(int envCount);
 
 #endif // COMMIX_SETTINGS_H

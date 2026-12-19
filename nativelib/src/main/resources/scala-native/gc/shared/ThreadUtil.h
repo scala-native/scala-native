@@ -9,7 +9,11 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#else
 #include <semaphore.h>
+#endif
 #include <sched.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -44,7 +48,11 @@ typedef pthread_t thread_t;
 typedef pthread_t thread_id;
 typedef pthread_mutex_t mutex_t;
 typedef pthread_rwlock_t rwlock_t;
-typedef sem_t *semaphore_t;
+#ifdef __APPLE__
+typedef dispatch_semaphore_t semaphore_t;
+#else
+typedef sem_t semaphore_t;
+#endif
 #endif
 
 bool thread_create(thread_t *ref, routine_fn routine, void *data);
@@ -59,9 +67,10 @@ bool mutex_lock(mutex_t *ref);
 bool mutex_tryLock(mutex_t *ref);
 bool mutex_unlock(mutex_t *ref);
 
-bool semaphore_open(semaphore_t *ref, char *name, unsigned int initValue);
-bool semaphore_wait(semaphore_t ref);
-bool semaphore_unlock(semaphore_t ref);
+bool semaphore_init(semaphore_t *ref, unsigned int initValue);
+void semaphore_destroy(semaphore_t *ref);
+bool semaphore_wait(semaphore_t *ref);
+bool semaphore_unlock(semaphore_t *ref);
 
 bool rwlock_init(rwlock_t *ref);
 bool rwlock_lockRead(rwlock_t *ref);

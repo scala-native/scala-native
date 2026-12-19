@@ -58,16 +58,24 @@ static int Settings_otherProcessors(void) {
     return processorCount > 1 ? processorCount - 1 : 1;
 }
 
-// GC_NPROCS from the environment, else the count set in the build capped at
-// the processor count - 1, else the processor count - 1 capped at 8. At
-// least 1.
-int Settings_GCThreadCount(void) {
+// Returns positive GC_NPROCS override captured from the environment, or 0 if
+// unset/invalid. Calling this at startup preserves the launch-time GC_NPROCS
+// contract without invoking sysconf(_SC_NPROCESSORS_ONLN) on short-lived runs.
+int Settings_GCThreadCountFromEnv(void) {
     int count;
     const char *env = getenv("GC_NPROCS");
     if (Settings_parseThreadCount("GC_NPROCS", env, &count)) {
         GC_LOG_INFO("Found GC_NPROCS=%s, using %d GC threads", env, count);
         return count;
     }
+    return 0;
+}
+
+int Settings_ResolveGCThreadCount(int envCount) {
+    if (envCount > 0) {
+        return envCount;
+    }
+    int count;
     int others = Settings_otherProcessors();
 #ifdef SCALANATIVE_GC_CONFIG_THREADS
     count = SCALANATIVE_GC_CONFIG_THREADS;
@@ -82,6 +90,13 @@ int Settings_GCThreadCount(void) {
     GC_LOG_INFO("GC_NPROCS not set, using %d GC threads", count);
 #endif
     return count;
+}
+
+// GC_NPROCS from the environment, else the count set in the build capped at
+// the processor count - 1, else the processor count - 1 capped at 8. At
+// least 1.
+int Settings_GCThreadCount(void) {
+    return Settings_ResolveGCThreadCount(Settings_GCThreadCountFromEnv());
 }
 
 #endif // SCALANATIVE_GC_COMMIX

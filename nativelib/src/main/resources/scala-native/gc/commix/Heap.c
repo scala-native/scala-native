@@ -27,10 +27,13 @@
 #include "immix_commix/Synchronizer.h"
 
 #ifdef ENABLE_GC_STATS
-INLINE Stats *Heap_createMutatorStats(void) {
-    char *statsFile = Settings_StatsFileName();
+INLINE Stats *Heap_createMutatorStats(const char *statsFile) {
     if (statsFile != NULL) {
         Stats *stats = malloc(sizeof(Stats));
+        if (stats == NULL) {
+            GC_LOG_WARN("Allocating mutator Stats failed");
+            return NULL;
+        }
         if (!Stats_Init(stats, statsFile, MUTATOR_THREAD_ID)) {
             free(stats);
             return NULL;
@@ -41,14 +44,25 @@ INLINE Stats *Heap_createMutatorStats(void) {
     }
 }
 
-INLINE Stats *Heap_createStatsForThread(int id) {
-    char *statsFile = Settings_StatsFileName();
+INLINE Stats *Heap_createStatsForThread(const char *statsFile, int id) {
     if (statsFile != NULL) {
-        int len = strlen(statsFile) + 5;
+        size_t len = strlen(statsFile) + 16;
         char *threadSpecificFile = (char *)malloc(len);
+        if (threadSpecificFile == NULL) {
+            GC_LOG_WARN("Allocating stats file name failed in "
+                        "Heap_createStatsForThread");
+            return NULL;
+        }
         snprintf(threadSpecificFile, len, "%s.t%d", statsFile, id);
         Stats *stats = malloc(sizeof(Stats));
-        if (!Stats_Init(stats, threadSpecificFile, (uint8_t)id)) {
+        if (stats == NULL) {
+            free(threadSpecificFile);
+            GC_LOG_WARN("Allocating Stats failed in Heap_createStatsForThread");
+            return NULL;
+        }
+        bool ok = Stats_Init(stats, threadSpecificFile, (int8_t)id);
+        free(threadSpecificFile);
+        if (!ok) {
             free(stats);
             return NULL;
         }
@@ -132,13 +146,10 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
         (Bytemap *)Heap_mapAndAlign(bytemapSpaceSize, ALLOCATION_ALIGNMENT);
     heap->bytemap = bytemap;
 
-    uint32_t greyPacketCount =
-        (uint32_t)(maxHeapSize * GREY_PACKET_RATIO / GREY_PACKET_SIZE);
-    heap->mark.total = greyPacketCount;
-    size_t greyPacketsSpaceSize = greyPacketCount * sizeof(GreyPacket);
-    word_t *greyPacketsStart =
-        Heap_mapAndAlign(greyPacketsSpaceSize, WORD_SIZE);
-    heap->greyPacketsStart = greyPacketsStart;
+    // Defer mapping grey packets until the first collection so short-lived
+    // processes that never trigger GC avoid an mmap and startup page faults.
+    heap->mark.total = 0;
+    heap->greyPacketsStart = NULL;
 
     // Init heap for small objects
     word_t *heapStart = Heap_mapAndAlign(maxHeapSize, BLOCK_TOTAL_SIZE);
@@ -161,7 +172,6 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
         memoryCommit(blockMetaStart, blockMetaSpaceSize) &&
         memoryCommit(lineMetaStart, lineMetaSpaceSize) &&
         memoryCommit(bytemap, bytemapSpaceSize) &&
-        memoryCommit(greyPacketsStart, greyPacketsSpaceSize) &&
         // Due to lack of over-committing on Windows on Heap init reserve memory
         // chunk equal to maximal size of heap, but commit only minimal needed
         // chunk of memory. Additional chunks of heap should be committed on
@@ -177,28 +187,39 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     GreyList_Init(&heap->mark.full);
     GreyList_Init(&heap->mark.foundWeakRefs);
 
-    GreyList_PushAll(&heap->mark.empty, greyPacketsStart,
-                     (GreyPacket *)greyPacketsStart, greyPacketCount);
-
     Phase_Init(heap, initialBlockCount);
 
     Bytemap_Init(bytemap, heapStart, maxHeapSize);
     Heap_RefillEmergencyBlock(heap);
 
-    // Init all GCThreads
     // Init stats if enabled.
-    // This must done before initializing other threads.
-    heap->stats = Stats_OrNull(Heap_createMutatorStats());
-
-    int gcThreadCount = Settings_GCThreadCount();
-    heap->gcThreads.count = gcThreadCount;
-    Phase_Set(heap, gc_idle);
-    GCThread *gcThreads = (GCThread *)malloc(sizeof(GCThread) * gcThreadCount);
-    heap->gcThreads.all = (void *)gcThreads;
-    for (int i = 0; i < gcThreadCount; i++) {
-        Stats *stats = Stats_OrNull(Heap_createStatsForThread(i));
-        GCThread_Init(&gcThreads[i], i, heap, stats);
+    // Capture GC_STATS_FILE at startup so later env changes do not split
+    // mutator and worker stats destinations.
+#ifdef ENABLE_GC_STATS
+    char *statsFileEnv = Settings_StatsFileName();
+    if (statsFileEnv != NULL) {
+        size_t slen = strlen(statsFileEnv) + 1;
+        heap->statsFile = (char *)malloc(slen);
+        if (heap->statsFile != NULL) {
+            memcpy(heap->statsFile, statsFileEnv, slen);
+        }
+    } else {
+        heap->statsFile = NULL;
     }
+    heap->stats = Stats_OrNull(Heap_createMutatorStats(heap->statsFile));
+#else
+    heap->stats = NULL;
+#endif
+
+    // Defer semaphore creation and GC thread spawning until the heap grows
+    // large enough for parallel GC to pay off. Capture any GC_NPROCS override
+    // now without invoking sysconf(_SC_NPROCESSORS_ONLN) on startup.
+    atomic_init(&heap->gcThreads.count, 0);
+    heap->gcThreads.envTargetCount = Settings_GCThreadCountFromEnv();
+    heap->gcThreads.targetCount = 0;
+    atomic_init(&heap->gcThreads.initState, 0);
+    atomic_init(&heap->gcThreads.all, NULL);
+    Phase_Set(heap, gc_idle);
 
     heap->mark.lastEnd_ns = Time_current_nanos();
 
@@ -230,6 +251,149 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     allocator->blockStart = blockStart;
     Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
     atomic_thread_fence(memory_order_release);
+    return true;
+}
+
+enum {
+    GC_THREADS_UNINIT = 0,
+    GC_THREADS_INITIALIZING = 1,
+    GC_THREADS_READY = 2,
+    GC_THREADS_FAILED = 3
+};
+
+static NOINLINE void Heap_initGreyPackets(Heap *heap) {
+    uint32_t greyPacketCount =
+        (uint32_t)(heap->maxHeapSize * GREY_PACKET_RATIO / GREY_PACKET_SIZE);
+    size_t greyPacketsSpaceSize = greyPacketCount * sizeof(GreyPacket);
+    word_t *greyPacketsStart =
+        Heap_mapAndAlign(greyPacketsSpaceSize, WORD_SIZE);
+    if (!greyPacketsStart) {
+        Heap_exitWithOutOfMemory("for grey packets");
+    }
+#ifdef _WIN32
+    if (!memoryCommit(greyPacketsStart, greyPacketsSpaceSize)) {
+        Heap_exitWithOutOfMemory("Failed to commit grey packets memory");
+    }
+#endif
+    heap->mark.total = greyPacketCount;
+    heap->greyPacketsStart = greyPacketsStart;
+    GreyList_PushAll(&heap->mark.empty, greyPacketsStart,
+                     (GreyPacket *)greyPacketsStart, greyPacketCount);
+}
+
+static void Heap_sweepSynchronously(Heap *heap, MutatorThread *mutatorThread,
+                                    Stats *stats) {
+    uint32_t limit = heap->sweep.limit;
+    // Mark mutator lazy sweep active so Sweeper_minSweepCursor tracks
+    // heap->lazySweep.cursorDone during coalescing.
+    heap->lazySweep.lastActivity = BlockRange_Pack(1, 0);
+    if (limit > 0) {
+        Sweeper_Sweep(stats, &heap->lazySweep.cursorDone, limit, mutatorThread);
+    }
+    heap->lazySweep.cursorDone = limit;
+    heap->lazySweep.lastActivity = BlockRange_Pack(0, limit);
+    while (!Sweeper_IsCoalescingDone(heap)) {
+        Sweeper_LazyCoalesce(heap, stats);
+    }
+    Phase_SweepDone(heap, stats);
+}
+
+#define GC_THREADS_SPAWN_MIN_BLOCKS                                            \
+    ((uint32_t)(SWEEP_BATCH_SIZE * MIN_SWEEP_BATCHES_PER_THREAD * 2))
+
+static inline bool Heap_shouldSpawnGCThreads(Heap *heap) {
+    return heap->blockCount >= GC_THREADS_SPAWN_MIN_BLOCKS;
+}
+
+bool Heap_CanSpawnGCThreads(Heap *heap) {
+    return atomic_load_explicit(&heap->gcThreads.initState,
+                                memory_order_relaxed) == GC_THREADS_UNINIT;
+}
+
+NOINLINE bool Heap_SpawnGCThreads(Heap *heap) {
+    uint_fast8_t expected = GC_THREADS_UNINIT;
+    if (!atomic_compare_exchange_strong_explicit(
+            &heap->gcThreads.initState, &expected, GC_THREADS_INITIALIZING,
+            memory_order_acq_rel, memory_order_acquire)) {
+        return atomic_load_explicit(&heap->gcThreads.all,
+                                    memory_order_acquire) != NULL;
+    }
+
+    int gcThreadCount =
+        Settings_ResolveGCThreadCount(heap->gcThreads.envTargetCount);
+    if (!Phase_InitSemaphores(heap)) {
+        GC_LOG_WARN("Continuing with synchronous GC after semaphore init "
+                    "failure");
+        atomic_store_explicit(&heap->gcThreads.initState, GC_THREADS_FAILED,
+                              memory_order_release);
+        return false;
+    }
+
+    GCThread *gcThreads =
+        (GCThread *)calloc((size_t)gcThreadCount, sizeof(GCThread));
+    if (gcThreads == NULL) {
+        GC_LOG_WARN("Allocating GCThread array failed; continuing with "
+                    "synchronous GC");
+        semaphore_destroy(&heap->gcThreads.startMaster);
+        semaphore_destroy(&heap->gcThreads.startWorkers);
+        atomic_store_explicit(&heap->gcThreads.initState, GC_THREADS_FAILED,
+                              memory_order_release);
+        return false;
+    }
+
+    heap->gcThreads.targetCount = gcThreadCount;
+
+#ifdef ENABLE_GC_STATS
+    int createdCount = 0;
+    for (int i = 0; i < gcThreadCount; i++) {
+        Stats *threadStats =
+            Stats_OrNull(Heap_createStatsForThread(heap->statsFile, i));
+        if (!GCThread_Init(&gcThreads[i], i, heap, threadStats)) {
+            if (threadStats != NULL) {
+                Stats_OnExit(threadStats);
+                free(threadStats);
+            }
+            if (i == 0) {
+                free(gcThreads);
+                semaphore_destroy(&heap->gcThreads.startMaster);
+                semaphore_destroy(&heap->gcThreads.startWorkers);
+                GC_LOG_WARN("Continuing with synchronous GC after master "
+                            "thread creation failure");
+                atomic_store_explicit(&heap->gcThreads.initState,
+                                      GC_THREADS_FAILED, memory_order_release);
+                return false;
+            }
+            GC_LOG_WARN("Continuing with %d of %d GC threads after thread "
+                        "creation failure",
+                        i, gcThreadCount);
+            break;
+        }
+        createdCount++;
+    }
+    atomic_store_explicit(&heap->gcThreads.count, createdCount,
+                          memory_order_release);
+#else
+    // Publish count=1 before creating the master thread so only the master
+    // thread updates gcThreads.count once it spawns remaining workers in
+    // parallel, keeping mutator stall to a single thread creation.
+    atomic_store_explicit(&heap->gcThreads.count, 1, memory_order_release);
+    if (!GCThread_Init(&gcThreads[0], 0, heap, NULL)) {
+        atomic_store_explicit(&heap->gcThreads.count, 0, memory_order_relaxed);
+        free(gcThreads);
+        semaphore_destroy(&heap->gcThreads.startMaster);
+        semaphore_destroy(&heap->gcThreads.startWorkers);
+        GC_LOG_WARN("Continuing with synchronous GC after master thread "
+                    "creation failure");
+        atomic_store_explicit(&heap->gcThreads.initState, GC_THREADS_FAILED,
+                              memory_order_release);
+        return false;
+    }
+#endif
+
+    atomic_store_explicit(&heap->gcThreads.all, (void *)gcThreads,
+                          memory_order_release);
+    atomic_store_explicit(&heap->gcThreads.initState, GC_THREADS_READY,
+                          memory_order_release);
     return true;
 }
 
@@ -265,6 +429,9 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     while (!Sweeper_IsSweepDone(heap))
         thread_yield();
 #endif
+    if (UNLIKELY(heap->greyPacketsStart == NULL)) {
+        Heap_initGreyPackets(heap);
+    }
     // Stored before the phase change, so the sweeping thread sees it.
     atomic_store_explicit(&heap->growAfterCollection, allowHeapGrowth,
                           memory_order_release);
@@ -280,22 +447,41 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
 #endif
     MemoryPools_beforeCollection();
     References_StartCollection(clearSoftReferences);
+    bool syncCollect = atomic_load_explicit(&heap->gcThreads.all,
+                                            memory_order_acquire) == NULL;
     GCHooks_markStarted();
-    Phase_StartMark(heap);
+    Phase_StartMark(heap, syncCollect);
     Marker_MarkRoots(heap, stats);
-    Marker_MarkUntilDone(heap, stats);
+    if (UNLIKELY(syncCollect)) {
+        syncCollect = Marker_MarkSync(heap, stats);
+    } else {
+        Marker_MarkUntilDone(heap, stats);
+    }
     Phase_MarkDone(heap);
     GCHooks_markCompleted();
     Stats_RecordEvent(stats, event_mark, heap->mark.currentStart_ns,
                       heap->mark.currentEnd_ns);
-    Phase_Nullify(heap, stats);
-    Phase_StartSweep(heap);
+    Phase_Nullify(heap, stats, syncCollect);
+    Phase_StartSweep(heap, syncCollect);
+    bool shouldSpawnGCThreads = false;
+    if (UNLIKELY(syncCollect)) {
+        Heap_sweepSynchronously(heap, mutatorThread, stats);
+        // Evaluate heap->blockCount before releasing STW so it never races
+        // with concurrent Heap_TryGrow updates from resumed mutators.
+        shouldSpawnGCThreads =
+            atomic_load_explicit(&heap->gcThreads.initState,
+                                 memory_order_relaxed) == GC_THREADS_UNINIT &&
+            Heap_shouldSpawnGCThreads(heap);
+    }
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     Synchronizer_release();
 #else
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Managed);
 #endif
+    if (UNLIKELY(shouldSpawnGCThreads)) {
+        Heap_SpawnGCThreads(heap);
+    }
     WeakReferences_InvokeGCFinishedCallback();
     return true;
 }

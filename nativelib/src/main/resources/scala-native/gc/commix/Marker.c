@@ -14,6 +14,7 @@
 #include "immix_commix/ObjectSize.h"
 #include "datastructures/GreyPacket.h"
 #include "GCThread.h"
+#include "Phase.h"
 #include "shared/ThreadUtil.h"
 #include "SyncGreyLists.h"
 #include "stackOverflowGuards.h"
@@ -344,19 +345,20 @@ int Marker_splitObjectArray(Heap *heap, Stats *stats, GreyPacket **outHolder,
     return objectsTraced;
 }
 
-static int Marker_markObjectArray(Heap *heap, Stats *stats, Object *object,
-                                  GreyPacket **outHolder,
-                                  GreyPacket **outWeakRefHolder) {
+static inline int Marker_markObjectArray(Heap *heap, Stats *stats,
+                                         Object *object, GreyPacket **outHolder,
+                                         GreyPacket **outWeakRefHolder,
+                                         bool singleThreaded) {
     ArrayHeader *arrayHeader = (ArrayHeader *)object;
     size_t length = arrayHeader->length;
     word_t **fields = (word_t **)(arrayHeader + 1);
     int objectsTraced;
-    if (length <= ARRAY_SPLIT_THRESHOLD) {
+    if (singleThreaded || length <= ARRAY_SPLIT_THRESHOLD) {
         objectsTraced =
             Marker_markRange(heap, stats, outHolder, outWeakRefHolder, fields,
                              length, sizeof(word_t));
     } else {
-        // object array is two large, split it into pieces for multiple threads
+        // object array is too large, split it into pieces for multiple threads
         // to handle
         objectsTraced = Marker_splitObjectArray(
             heap, stats, outHolder, outWeakRefHolder, fields, length);
@@ -364,21 +366,22 @@ static int Marker_markObjectArray(Heap *heap, Stats *stats, Object *object,
     return objectsTraced;
 }
 
-static int Marker_markBlobArray(Heap *heap, Stats *stats, Object *object,
-                                GreyPacket **outHolder,
-                                GreyPacket **outWeakRefHolder) {
+static inline int Marker_markBlobArray(Heap *heap, Stats *stats, Object *object,
+                                       GreyPacket **outHolder,
+                                       GreyPacket **outWeakRefHolder,
+                                       bool singleThreaded) {
     ArrayHeader *arrayHeader = (ArrayHeader *)object;
     size_t bytesLength = BlobArray_ScannableLimit(arrayHeader);
     size_t objectsLength = (bytesLength + sizeof(word_t) - 1) / sizeof(word_t);
     word_t **blobStart = (word_t **)(arrayHeader + 1);
     int objectsTraced;
-    // From that point we can treat it similary as object array
-    if (objectsLength <= ARRAY_SPLIT_THRESHOLD) {
+    // From that point we can treat it similarly as object array
+    if (singleThreaded || objectsLength <= ARRAY_SPLIT_THRESHOLD) {
         objectsTraced =
             Marker_markRange(heap, stats, outHolder, outWeakRefHolder,
                              blobStart, objectsLength, sizeof(word_t));
     } else {
-        // object array is two large, split it into pieces for multiple threads
+        // object array is too large, split it into pieces for multiple threads
         // to handle
         objectsTraced = Marker_splitObjectArray(
             heap, stats, outHolder, outWeakRefHolder, blobStart, objectsLength);
@@ -406,8 +409,10 @@ static inline void Marker_RetakeIfNull(Heap *heap, Stats *stats,
     }
 }
 
-void Marker_markPacket(Heap *heap, Stats *stats, GreyPacket *in,
-                       GreyPacket **outHolder, GreyPacket **outWeakRefHolder) {
+static inline void Marker_markPacketImpl(Heap *heap, Stats *stats,
+                                         GreyPacket *in, GreyPacket **outHolder,
+                                         GreyPacket **outWeakRefHolder,
+                                         bool singleThreaded) {
     Bytemap *bytemap = heap->bytemap;
     Marker_RetakeIfNull(heap, stats, outHolder);
     Marker_RetakeIfNull(heap, stats, outWeakRefHolder);
@@ -417,18 +422,20 @@ void Marker_markPacket(Heap *heap, Stats *stats, GreyPacket *in,
         if (Object_IsArray(object)) {
             const Rtti *rtti = Object_Rtti(object);
             if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
-                objectsTraced += Marker_markObjectArray(
-                    heap, stats, object, outHolder, outWeakRefHolder);
+                objectsTraced +=
+                    Marker_markObjectArray(heap, stats, object, outHolder,
+                                           outWeakRefHolder, singleThreaded);
             } else if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_CONSERVATIVE) {
-                objectsTraced += Marker_markBlobArray(
-                    heap, stats, object, outHolder, outWeakRefHolder);
+                objectsTraced +=
+                    Marker_markBlobArray(heap, stats, object, outHolder,
+                                         outWeakRefHolder, singleThreaded);
             }
             // non-object arrays do not contain pointers
         } else {
             objectsTraced += Marker_markRegularObject(
                 heap, stats, object, outHolder, outWeakRefHolder, bytemap);
         }
-        if (objectsTraced > MARK_MAX_WORK_PER_PACKET) {
+        if (!singleThreaded && objectsTraced > MARK_MAX_WORK_PER_PACKET) {
             // the packet has a lot of work split the remainder in two
             Marker_splitIncomingPacket(heap, stats, in);
             objectsTraced = 0;
@@ -436,10 +443,16 @@ void Marker_markPacket(Heap *heap, Stats *stats, GreyPacket *in,
     }
 }
 
+void Marker_markPacket(Heap *heap, Stats *stats, GreyPacket *in,
+                       GreyPacket **outHolder, GreyPacket **outWeakRefHolder) {
+    Marker_markPacketImpl(heap, stats, in, outHolder, outWeakRefHolder, false);
+}
+
 void Marker_markRangePacket(Heap *heap, Stats *stats, GreyPacket *in,
                             GreyPacket **outHolder,
                             GreyPacket **outWeakRefHolder) {
     Bytemap *bytemap = heap->bytemap;
+    (void)bytemap;
     Marker_RetakeIfNull(heap, stats, outHolder);
     Marker_RetakeIfNull(heap, stats, outWeakRefHolder);
     word_t **fields = (word_t **)in->items[0];
@@ -451,15 +464,14 @@ void Marker_markRangePacket(Heap *heap, Stats *stats, GreyPacket *in,
 
 static inline void Marker_markBatch(Heap *heap, Stats *stats, GreyPacket *in,
                                     GreyPacket **outHolder,
-                                    GreyPacket **outWeakRefHolder) {
+                                    GreyPacket **outWeakRefHolder,
+                                    bool singleThreaded) {
     Stats_RecordTimeBatch(stats, start_ns);
-    switch (in->type) {
-    case grey_packet_reflist:
-        Marker_markPacket(heap, stats, in, outHolder, outWeakRefHolder);
-        break;
-    case grey_packet_refrange:
+    if (singleThreaded || in->type == grey_packet_reflist) {
+        Marker_markPacketImpl(heap, stats, in, outHolder, outWeakRefHolder,
+                              singleThreaded);
+    } else {
         Marker_markRangePacket(heap, stats, in, outHolder, outWeakRefHolder);
-        break;
     }
     Stats_RecordTimeBatch(stats, end_ns);
     Stats_RecordEventBatches(stats, event_mark_batch, start_ns, end_ns);
@@ -471,22 +483,30 @@ static inline GreyPacket *Marker_nextPacket(Heap *heap, Stats *stats,
                                             GreyPacket *in,
                                             GreyPacket **outHolder,
                                             GreyPacket **outWeakRefHolder,
-                                            bool scale) {
+                                            bool scale, bool singleThreaded) {
     assert(GreyPacket_IsEmpty(in));
     if (overflow.size > 0) {
-        // Let other markers help when packets are free again.
-        while (overflow.size > GREY_PACKET_ITEMS) {
-            GreyPacket *slice = Marker_tryTakeEmptyPacket(heap, stats);
-            if (slice == NULL) {
-                break;
+        if (!singleThreaded) {
+            // Let other markers help when packets are free again.
+            while (overflow.size > GREY_PACKET_ITEMS) {
+                GreyPacket *slice = Marker_tryTakeEmptyPacket(heap, stats);
+                if (slice == NULL) {
+                    break;
+                }
+                Marker_refillFromOverflow(slice);
+                Marker_giveFullPacket(heap, stats, slice);
             }
-            Marker_refillFromOverflow(slice);
-            Marker_giveFullPacket(heap, stats, slice);
         }
         Marker_refillFromOverflow(in);
         return in;
     }
     GreyPacket *out = *outHolder;
+    if (singleThreaded && out != NULL && !GreyPacket_IsEmpty(out)) {
+        // Stay thread-local without atomic GreyList traffic when collecting
+        // synchronously on the mutator thread.
+        *outHolder = in;
+        return out;
+    }
     GreyPacket *next = Marker_takeFullPacket(heap, stats);
     if (next != NULL) {
         Marker_giveEmptyPacket(heap, stats, in);
@@ -501,7 +521,7 @@ static inline GreyPacket *Marker_nextPacket(Heap *heap, Stats *stats,
             // overhead by checking the list of full packets.
             GCThread_ScaleMarkerThreads(heap, remainingFullPackets);
         }
-    } else if (out != NULL && !GreyPacket_IsEmpty(out)) {
+    } else if (!singleThreaded && out != NULL && !GreyPacket_IsEmpty(out)) {
         // use the out packet as source
         next = out;
         *outHolder = in;
@@ -519,22 +539,71 @@ static inline GreyPacket *Marker_nextPacket(Heap *heap, Stats *stats,
     return next;
 }
 
-static inline void Marker_markLoop(Heap *heap, Stats *stats, bool scale) {
+static inline void Marker_markLoop(Heap *heap, Stats *stats, bool scale,
+                                   bool singleThreaded) {
     GreyPacket *in = Marker_takeFullPacket(heap, stats);
     GreyPacket *out = NULL;
     GreyPacket *weakRefOut = NULL;
     while (in != NULL) {
-        Marker_markBatch(heap, stats, in, &out, &weakRefOut);
-        in = Marker_nextPacket(heap, stats, in, &out, &weakRefOut, scale);
+        Marker_markBatch(heap, stats, in, &out, &weakRefOut, singleThreaded);
+        in = Marker_nextPacket(heap, stats, in, &out, &weakRefOut, scale,
+                               singleThreaded);
     }
 }
 
 void Marker_Mark(Heap *heap, Stats *stats) {
-    Marker_markLoop(heap, stats, false);
+    Marker_markLoop(heap, stats, false, false);
+}
+
+static NOINLINE bool Marker_tryEscalateToParallel(Heap *heap) {
+    if (!Heap_SpawnGCThreads(heap)) {
+        return false;
+    }
+    Phase_ResumeParallelMark(heap);
+    return true;
+}
+
+bool Marker_MarkSync(Heap *heap, Stats *stats) {
+    bool canEscalate = Heap_CanSpawnGCThreads(heap);
+    if (UNLIKELY(canEscalate && GreyList_Size(&heap->mark.full) >=
+                                    MARK_SPAWN_THREADS_MIN_PACKETS)) {
+        if (Marker_tryEscalateToParallel(heap)) {
+            Marker_MarkUntilDone(heap, stats);
+            return false;
+        }
+        canEscalate = false;
+    }
+
+    GreyPacket *in = Marker_takeFullPacket(heap, stats);
+    GreyPacket *out = NULL;
+    GreyPacket *weakRefOut = NULL;
+    while (in != NULL) {
+        Marker_markBatch(heap, stats, in, &out, &weakRefOut, true);
+        if (UNLIKELY(canEscalate && GreyList_Size(&heap->mark.full) >=
+                                        MARK_SPAWN_THREADS_MIN_PACKETS)) {
+            if (Marker_tryEscalateToParallel(heap)) {
+                // Switch seamlessly to parallel marking while preserving our
+                // current out/weakRefOut packets and overflow stack.
+                in = Marker_nextPacket(heap, stats, in, &out, &weakRefOut,
+                                       false, false);
+                while (in != NULL) {
+                    Marker_markBatch(heap, stats, in, &out, &weakRefOut, false);
+                    in = Marker_nextPacket(heap, stats, in, &out, &weakRefOut,
+                                           false, false);
+                }
+                Marker_MarkUntilDone(heap, stats);
+                return false;
+            }
+            canEscalate = false;
+        }
+        in = Marker_nextPacket(heap, stats, in, &out, &weakRefOut, false, true);
+    }
+    assert(Marker_IsMarkDone(heap));
+    return true;
 }
 
 void Marker_MarkAndScale(Heap *heap, Stats *stats) {
-    Marker_markLoop(heap, stats, true);
+    Marker_markLoop(heap, stats, true, false);
 }
 
 void Marker_MarkUntilDone(Heap *heap, Stats *stats) {

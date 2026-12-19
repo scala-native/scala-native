@@ -13,6 +13,14 @@
 #include <fcntl.h>
 #include "shared/Time.h"
 
+#ifndef COMMIX_CACHE_LINE_SIZE
+#if defined(__APPLE__) && defined(__aarch64__)
+#define COMMIX_CACHE_LINE_SIZE 128
+#else
+#define COMMIX_CACHE_LINE_SIZE 64
+#endif
+#endif
+
 typedef struct {
     word_t *blockMetaStart;
     word_t *blockMetaEnd;
@@ -40,8 +48,11 @@ typedef struct {
         semaphore_t startWorkers;
         semaphore_t startMaster;
         atomic_uint_fast8_t phase;
-        int count;
-        void *all;
+        atomic_int count;
+        int envTargetCount;
+        int targetCount;
+        atomic_uint_fast8_t initState;
+        _Atomic(void *) all;
     } gcThreads;
     struct {
         atomic_uint_fast32_t cursor;
@@ -66,12 +77,17 @@ typedef struct {
         uint64_t currentStart_ns;
         uint64_t currentEnd_ns;
         atomic_uint_fast32_t total;
-        GreyList empty;
-        GreyList full;
-        GreyList foundWeakRefs;
+        // Isolate hot atomic GreyList heads onto separate cache lines so
+        // concurrent marker threads do not false-share empty vs full CASes.
+        _Alignas(COMMIX_CACHE_LINE_SIZE) GreyList empty;
+        _Alignas(COMMIX_CACHE_LINE_SIZE) GreyList full;
+        _Alignas(COMMIX_CACHE_LINE_SIZE) GreyList foundWeakRefs;
     } mark;
-    Bytemap *bytemap;
+    _Alignas(COMMIX_CACHE_LINE_SIZE) Bytemap *bytemap;
     Stats *stats;
+#ifdef ENABLE_GC_STATS
+    char *statsFile;
+#endif
     mutex_t lock;
 } Heap;
 
@@ -84,5 +100,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences);
 void Heap_GrowIfNeeded(Heap *heap);
 bool Heap_TryGrow(Heap *heap, uint32_t increment);
 bool Heap_BeginEmergencyAllocation(Heap *heap);
+bool Heap_CanSpawnGCThreads(Heap *heap);
+bool Heap_SpawnGCThreads(Heap *heap);
 
 #endif // IMMIX_HEAP_H

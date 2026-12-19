@@ -18,7 +18,7 @@ typedef struct {
     Stats *stats;
 } GCThread;
 
-void GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats);
+bool GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats);
 bool GCThread_AnyActive(Heap *heap);
 int GCThread_ActiveCount(Heap *heap);
 void GCThread_Wake(Heap *heap, int toWake);

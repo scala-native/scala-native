@@ -551,13 +551,17 @@ uint_fast32_t Sweeper_minSweepCursor(Heap *heap) {
         min = heap->sweep.limit;
     }
 
-    int gcThreadCount = heap->gcThreads.count;
-    GCThread *gcThreads = (GCThread *)heap->gcThreads.all;
-    for (int i = 0; i < gcThreadCount; i++) {
-        uint_fast32_t cursorDone = atomic_load_explicit(
-            &gcThreads[i].sweep.cursorDone, memory_order_acquire);
-        if (gcThreads[i].active && cursorDone < min) {
-            min = cursorDone;
+    GCThread *gcThreads = (GCThread *)atomic_load_explicit(
+        &heap->gcThreads.all, memory_order_acquire);
+    if (gcThreads != NULL) {
+        int gcThreadCount =
+            atomic_load_explicit(&heap->gcThreads.count, memory_order_acquire);
+        for (int i = 0; i < gcThreadCount; i++) {
+            uint_fast32_t cursorDone = atomic_load_explicit(
+                &gcThreads[i].sweep.cursorDone, memory_order_acquire);
+            if (gcThreads[i].active && cursorDone < min) {
+                min = cursorDone;
+            }
         }
     }
     heap->lazySweep.lastActivityObserved = lastActivity;
