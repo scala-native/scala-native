@@ -261,6 +261,7 @@ object Test {
     val either: Either[String, Int] = Right(1 + n)
     val left: Either[String, Int] = Left("nope")
     val builder = new java.lang.StringBuilder("abc")
+    val wideBuilder = new java.lang.StringBuilder("a\u0105c")
     sink(
       boxedInt,
       boxedLong,
@@ -283,7 +284,8 @@ object Test {
       ex,
       either,
       left,
-      builder
+      builder,
+      wideBuilder
     )
     pause() // break: objects
   }

@@ -57,7 +57,10 @@ private[scalanative] object Lower {
     private val stringFieldNames = {
       val node = ClassRef.unapply(nir.Rt.StringName).get
       val names = layout(node).entries.map(_.name)
-      assert(names.length == 4, "java.lang.String is expected to have 4 fields")
+      assert(
+        names.length == nir.Rt.jlStringFields.length,
+        "unexpected fields of java.lang.String"
+      )
       names
     }
 
@@ -2277,21 +2280,36 @@ private[scalanative] object Lower {
 
     def genStringVal(value: String): nir.Val = {
       val StringCls = ClassRef.unapply(nir.Rt.StringName).get
-      val CharArrayCls = ClassRef.unapply(CharArrayName).get
 
-      val chars = value.toCharArray
-      val charsLength = nir.Val.Int(chars.length)
+      val charsLength = nir.Val.Int(value.length)
+      // Compact strings: one byte per char when every char is Latin1
+      val latin1 = JavaStrings.isLatin1(value)
+      /* A Latin1 payload is one data constant; its implicit NUL is past the
+       * end of the array. The stride is used only by the GC.
+       */
+      val (arrayName, stride, payload) =
+        if (latin1)
+          (
+            ByteArrayName,
+            1,
+            nir.Val.ByteString(
+              value.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)
+            )
+          )
+        else
+          (
+            CharArrayName,
+            2,
+            nir.Val.ArrayValue(nir.Type.Char, value.toSeq.map(nir.Val.Char(_)))
+          )
       val charsConst = meta.globalSections.constant(
         GlobalSections.Strings,
         nir.Val.StructValue(
-          meta.staticHeaderWord(CharArrayCls) ::
+          meta.staticHeaderWord(ClassRef.unapply(arrayName).get) ::
             meta.lockWordVals :::
             charsLength ::
-            nir.Val.Int(2) :: // stride is used only by GC
-            nir.Val.ArrayValue(
-              nir.Type.Char,
-              chars.toSeq.map(nir.Val.Char(_))
-            ) :: Nil
+            nir.Val.Int(stride) ::
+            payload :: Nil
         )
       )
 
@@ -2303,7 +2321,9 @@ private[scalanative] object Lower {
         case nir.Rt.StringCountName =>
           charsLength
         case nir.Rt.StringCachedHashCodeName =>
-          nir.Val.Int(stringHashCode(value))
+          nir.Val.Int(JavaStrings.hashCode(value))
+        case nir.Rt.StringCoderName =>
+          nir.Val.Byte(JavaStrings.coder(latin1))
         case _ =>
           util.unreachable
       }
@@ -2417,21 +2437,6 @@ private[scalanative] object Lower {
       }
   }
 
-  // Update java.lang.String::hashCode whenever you change this method.
-  def stringHashCode(s: String): Int =
-    if (s.length == 0) {
-      0
-    } else {
-      val value = s.toCharArray
-      var hash = 0
-      var i = 0
-      while (i < value.length) {
-        hash = value(i) + ((hash << 5) - hash)
-        i += 1
-      }
-      hash
-    }
-
   val LARGE_OBJECT_MIN_SIZE = 8192
 
   val allocSig: nir.Type.Function =
@@ -2487,6 +2492,8 @@ private[scalanative] object Lower {
 
   val CharArrayName =
     nir.Global.Top("scala.scalanative.runtime.CharArray")
+  val ByteArrayName =
+    nir.Global.Top("scala.scalanative.runtime.ByteArray")
 
   val BoxesRunTime = nir.Global.Top("scala.runtime.BoxesRunTime$")
   val RuntimeBoxes = nir.Global.Top("scala.scalanative.runtime.Boxes$")
@@ -2796,6 +2803,7 @@ private[scalanative] object Lower {
     buf += nir.Rt.StringName
     buf ++= nir.Rt.jlStringFields
     buf += CharArrayName
+    buf += ByteArrayName
     buf += BoxesRunTime
     buf += RuntimeBoxes
     buf += unitName

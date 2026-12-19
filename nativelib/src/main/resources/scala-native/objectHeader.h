@@ -166,14 +166,25 @@ typedef struct {
     uint16_t values[0];
 } CharArray;
 
+typedef struct {
+    ArrayHeader header;
+    uint8_t values[0];
+} ByteArray;
+
+// Values of StringObject.coder
+#define STRING_CODER_LATIN1 0
+#define STRING_CODER_UTF16 1
+
 typedef struct StringObject {
     ObjectHeader header;
     // Object fields
     // Best effort, order of fields is not guaranteed
-    CharArray *value;
+    // ByteArray when coder is STRING_CODER_LATIN1, CharArray otherwise
+    ArrayHeader *value;
     int32_t offset;
     int32_t count;
     int32_t cached_hash_code;
+    int8_t coder;
 } StringObject;
 
 /* java.lang.ref.Reference: codegen.FieldLayout pins the referent right after
@@ -308,11 +319,14 @@ static inline void Object_AssertLockWords(const Object *object) {
 static inline wchar_t *Object_nameWString(Object *object) {
     // Depending on platform wchar_t might be 2 or 4 bytes
     // Always convert Scala Char to wchar_t
-    CharArray *strChars = Object_Rtti(object)->rt.name->value;
-    int nameLength = strChars->header.length;
+    StringObject *name = Object_Rtti(object)->rt.name;
+    int nameLength = name->count;
     wchar_t *buf = calloc(nameLength + 1, sizeof(wchar_t));
     for (int i = 0; i < nameLength; i++) {
-        buf[i] = (wchar_t)strChars->values[i];
+        int idx = name->offset + i;
+        buf[i] = name->coder == STRING_CODER_LATIN1
+                     ? (wchar_t)((ByteArray *)name->value)->values[idx]
+                     : (wchar_t)((CharArray *)name->value)->values[idx];
     }
     buf[nameLength] = 0;
     return buf;
