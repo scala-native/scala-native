@@ -22,7 +22,7 @@ class Tuple2SraTest extends OptimizerSpec {
       mode: Mode
   ): build.NativeConfig => build.NativeConfig =
     _.withMode(mode).withOptimizerConfig(
-      _.withMaxCallerSize(64)
+      _.withMaxCallerSize(16)
     )
 
   private val sources = Map(
@@ -51,14 +51,12 @@ class Tuple2SraTest extends OptimizerSpec {
          |  // Non-escaping tuple match in a caller over maxCallerSize.
          |  @noinline def nonEscapingMatch(l: V, r: V, n: Int): Int = {
          |    var h = n
-         |    h += pad(h + 1)
-         |    h += pad(h + 2)
-         |    h += pad(h + 3)
-         |    h += pad(h + 4)
-         |    h += pad(h + 5)
-         |    h += pad(h + 6)
-         |    h += pad(h + 7)
-         |    h += pad(h + 8)
+         |    // Branch so prior blocks finalize before the Tuple2 operation
+         |    // and MergeProcessor.currentSize() exceeds maxCallerSize.
+         |    if ((n & 1) != 0) h += pad(h + 1) else h += pad(h + 2)
+         |    if ((n & 2) != 0) h += pad(h + 3) else h += pad(h + 4)
+         |    if ((n & 4) != 0) h += pad(h + 5) else h += pad(h + 6)
+         |    if ((n & 8) != 0) h += pad(h + 7) else h += pad(h + 8)
          |    val res = (l, r) match {
          |      case (Num(a), Num(b)) => if (a < b) 1 else 0
          |      case (Str(a), Str(b)) => a.compareTo(b)
@@ -70,14 +68,12 @@ class Tuple2SraTest extends OptimizerSpec {
          |
          |  @noinline def nonEscapingApplyMatch(l: V, r: V, n: Int): Int = {
          |    var h = n
-         |    h += pad(h + 1)
-         |    h += pad(h + 2)
-         |    h += pad(h + 3)
-         |    h += pad(h + 4)
-         |    h += pad(h + 5)
-         |    h += pad(h + 6)
-         |    h += pad(h + 7)
-         |    h += pad(h + 8)
+         |    // Branch so prior blocks finalize before the Tuple2 operation
+         |    // and MergeProcessor.currentSize() exceeds maxCallerSize.
+         |    if ((n & 1) != 0) h += pad(h + 1) else h += pad(h + 2)
+         |    if ((n & 2) != 0) h += pad(h + 3) else h += pad(h + 4)
+         |    if ((n & 4) != 0) h += pad(h + 5) else h += pad(h + 6)
+         |    if ((n & 8) != 0) h += pad(h + 7) else h += pad(h + 8)
          |    val t = Tuple2.apply(l, r)
          |    val res = t._1 match {
          |      case Num(a) =>
@@ -176,21 +172,24 @@ class Tuple2SraTest extends OptimizerSpec {
       sources = sources
     ) {
       case (_, result) =>
-        val methods = result.defns.collect {
-          case d: nir.Defn.Define =>
-            d.name match {
-              case nir.Global.Member(nir.Global.Top("Test$"), sig) =>
-                val base = sig.unmangled match {
-                  case nir.Sig.Duplicate(inner, _) => inner.unmangled
-                  case other                       => other
-                }
-                base match {
-                  case nir.Sig.Method(name, _, _) => Some(name -> d)
-                  case _                          => None
-                }
-              case _ => None
-            }
-        }.flatten.toMap
+        val methods = result.defns
+          .collect {
+            case d: nir.Defn.Define =>
+              d.name match {
+                case nir.Global.Member(nir.Global.Top("Test$"), sig) =>
+                  val base = sig.unmangled match {
+                    case nir.Sig.Duplicate(inner, _) => inner.unmangled
+                    case other                       => other
+                  }
+                  base match {
+                    case nir.Sig.Method(name, _, _) => Some(name -> d)
+                    case _                          => None
+                  }
+                case _ => None
+              }
+          }
+          .flatten
+          .toMap
         check(methods)
     }
   }
