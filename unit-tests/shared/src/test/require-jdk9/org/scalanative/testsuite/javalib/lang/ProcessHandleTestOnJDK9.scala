@@ -1,6 +1,7 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.io.{BufferedReader, InputStreamReader}
+import java.nio.file.{Files, Paths}
 import java.util.concurrent.TimeUnit
 
 import org.junit.Assert._
@@ -149,17 +150,24 @@ class ProcessHandleTestOnJDK9 {
       assertTrue(ProcessHandle.current().descendants().anyMatch(_ == handle))
       assertFalse(ProcessHandle.current().children().anyMatch(_ == handle))
 
-      val info = handle.info()
+      // `sleep` may be a link to a multicall binary, e.g. on Termux
+      val sleepPath = Seq(s"$unixBinDir/sleep", "/usr/bin/sleep")
+        .map(Paths.get(_))
+        .find(p => Files.exists(p))
+        .map(_.toRealPath().toString)
+      def isSleep(cmd: String) =
+        cmd.contains("sleep") || sleepPath.contains(cmd)
+      // The pid is printed before the background shell execs `sleep`
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+      var info = handle.info()
+      while (info.command().filter(c => !isSleep(c)).isPresent() &&
+          System.nanoTime() < deadline) {
+        Thread.sleep(50)
+        info = handle.info()
+      }
+      info.command().ifPresent(cmd => assertTrue(cmd, isSleep(cmd)))
       info.arguments().ifPresent { args =>
         assertEquals(Seq("60"), args.toSeq)
-      }
-      // `sleep` may be a link to a multicall binary, e.g. on Termux
-      info.command().ifPresent { cmd =>
-        val multicall = Seq("/coreutils", "/busybox", "/toybox")
-        assertTrue(
-          cmd,
-          cmd.contains("sleep") || multicall.exists(m => cmd.endsWith(m))
-        )
       }
       if (executingInScalaNative && !isAppleEmbedded)
         assertTrue(s"$info", info.arguments().isPresent())
