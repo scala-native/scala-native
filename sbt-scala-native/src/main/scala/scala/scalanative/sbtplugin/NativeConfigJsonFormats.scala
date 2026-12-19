@@ -392,6 +392,8 @@ object NativeConfigJsonFormats {
       final val StatsEnabled = "statsEnabled"
       final val MetricsEnabled = "metricsEnabled"
       final val TrapBasedYieldPoints = "trapBasedYieldPoints"
+      final val Generational = "generational"
+      final val OldGenerationGrowth = "oldGenerationGrowth"
     }
 
     def write[J](obj: GarbageCollectorConfig, builder: Builder[J]): Unit = {
@@ -411,6 +413,8 @@ object NativeConfigJsonFormats {
       builder.addField(Field.StatsEnabled, obj.statsEnabled)
       builder.addField(Field.MetricsEnabled, obj.metricsEnabled)
       builder.addField(Field.TrapBasedYieldPoints, obj.trapBasedYieldPoints)
+      builder.addField(Field.Generational, obj.generational)
+      builder.addField(Field.OldGenerationGrowth, obj.oldGenerationGrowth)
       builder.endObject()
     }
 
@@ -436,7 +440,9 @@ object NativeConfigJsonFormats {
           field[String](Field.StatsFile)((c, v) => c.withStatsFile(Paths.get(v))),
           field[Boolean](Field.StatsEnabled)(_.withStatsEnabled(_)),
           field[Boolean](Field.MetricsEnabled)(_.withMetricsEnabled(_)),
-          field[Boolean](Field.TrapBasedYieldPoints)(_.withTrapBasedYieldPoints(_))
+          field[Boolean](Field.TrapBasedYieldPoints)(_.withTrapBasedYieldPoints(_)),
+          field[Boolean](Field.Generational)(_.withGenerational(_)),
+          field[Double](Field.OldGenerationGrowth)(_.withOldGenerationGrowth(_))
         ).foldLeft(GarbageCollectorConfig.default)((config, update) => update(config))
       } finally unbuilder.endObject()
     }

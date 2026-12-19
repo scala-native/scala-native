@@ -298,7 +298,13 @@ private[codegen] abstract class AbstractCodeGen(
         case v: ir.Global.Variable =>
           moduleBuilder.variable(v.name, v.valueType, v.isConstant, v.attrs)
         case f: ir.Global.Function =>
-          moduleBuilder.function(f.name, f.valueType, f.attributeList, f.attrs)
+          moduleBuilder.function(
+            f.name,
+            f.valueType,
+            f.attributeList,
+            f.attrs,
+            f.callingConv
+          )
         case _ => unreachable
       }
   }
@@ -319,11 +325,25 @@ private[codegen] abstract class AbstractCodeGen(
       case nir.Defn.Const(_, _, ty, _) =>
         variableDeclaration(n, mn, ty, isConst = true)
       case nir.Defn.Declare(attrs, _, sig) =>
-        functionDeclaration(mn, attrs, sig)
+        functionDeclaration(n, mn, attrs, sig)
       case nir.Defn.Define(attrs, _, sig, _, _) =>
-        functionDeclaration(mn, attrs, sig)
+        functionDeclaration(n, mn, attrs, sig)
       case _ => unreachable
     }
+
+  // The GC sets the write barrier's heap range and bytemap once, before any
+  // Scala code runs. Declaring them constant lets LLVM load them once per
+  // function instead of after every store.
+  private def isWriteBarrierConstant(name: nir.Global): Boolean =
+    meta.platform.useGCWriteBarrier && Lower.GCBarrierConstants.contains(name)
+
+  private lazy val writeBarrierSlowPaths = Lower.GCWriteBarrierSlowPaths.toSet
+
+  /** The slow paths of the write barrier keep the caller's registers. */
+  private def callingConv(name: nir.Global): ir.CallingConv =
+    if (meta.buildConfig.gcBarrierPreservesMost &&
+        writeBarrierSlowPaths.contains(name)) ir.CallingConv.PreserveMost
+    else ir.CallingConv.C
 
   private def variableDeclaration(
       n: nir.Global.Member,
@@ -331,8 +351,9 @@ private[codegen] abstract class AbstractCodeGen(
       ty: nir.Type,
       isConst: Boolean
   ): ir.Global.Variable = {
+    val constant = isConst || isWriteBarrierConstant(n)
     def declare(valueType: ir.TypeId, attrs: ir.GlobalAttrs) =
-      ir.Global.Variable(mn, valueType, isConst, ir.Value.None, attrs)
+      ir.Global.Variable(mn, valueType, constant, ir.Value.None, attrs)
     n match {
       case ClassReference.BaseName =>
         // Other compilation units use only the address. Hidden: do not load
@@ -344,6 +365,7 @@ private[codegen] abstract class AbstractCodeGen(
   }
 
   private def functionDeclaration(
+      n: nir.Global.Member,
       mn: String,
       attrs: nir.Attrs,
       sig: nir.Type.Function
@@ -351,8 +373,8 @@ private[codegen] abstract class AbstractCodeGen(
     ir.Global.Function(
       mn,
       functionType(sig),
-      ir.CallingConv.C,
-      functionAttrs(attrs, sig.ret, isDecl = true),
+      callingConv(n),
+      functionAttrs(n, attrs, sig.ret, isDecl = true),
       ir.Value.None,
       ir.MetadataRef.None,
       ir.GlobalAttrs.default,
@@ -360,6 +382,7 @@ private[codegen] abstract class AbstractCodeGen(
     )
 
   private def functionAttrs(
+      name: nir.Global,
       attrs: nir.Attrs,
       retty: nir.Type,
       isDecl: Boolean
@@ -378,6 +401,9 @@ private[codegen] abstract class AbstractCodeGen(
           case _                     => ()
         }
     }
+    // Taken only for old objects not remembered yet: off the hot path
+    if (isDecl && name == Lower.GCWriteBarrierSlow.name)
+      add(ir.AttributeKind.Cold)
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
@@ -970,8 +996,8 @@ private[codegen] abstract class AbstractCodeGen(
       ir.Global.Function(
         mn,
         functionType(sig),
-        ir.CallingConv.C,
-        functionAttrs(attrs, retty, isDecl),
+        callingConv(name),
+        functionAttrs(name, attrs, retty, isDecl),
         // Only with landing pads, or the unwinder calls it in every frame
         defn match {
           case defn: nir.Defn.Define if defn.hasUnwind => os.personality
@@ -1457,6 +1483,11 @@ private[codegen] abstract class AbstractCodeGen(
 
     val nir.Op.Call(ty, pointee, args) = call
 
+    val cc = pointee match {
+      case nir.Val.Global(name, _) => callingConv(name)
+      case _                       => ir.CallingConv.C
+    }
+
     def genCallTo(callee: ir.Value): Unit = {
       val nir.Type.Function(argtys, retty) = ty
       val fnTy = llvmType(ty)
@@ -1489,7 +1520,8 @@ private[codegen] abstract class AbstractCodeGen(
             callee,
             new ir.Values(values),
             result(),
-            attrs
+            attrs,
+            cc
           )
           genDbgPosition()
         case _ =>
@@ -1502,7 +1534,8 @@ private[codegen] abstract class AbstractCodeGen(
             normal,
             target(unwind),
             result(),
-            attrs
+            attrs,
+            cc
           )
           genDbgPosition()
           functionBuilder.startBlock(normal)
