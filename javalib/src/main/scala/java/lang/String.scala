@@ -719,16 +719,19 @@ final class _String()
   private def indexOfLatin1(ch: Int, start: Int, endIndex: Int): Int = {
     val len = endIndex - start
     val src = latin1Raw(offset + start)
-    // Short ranges and near hits (e.g. in split) are searched inline
-    val head = if (len < _String.BulkThreshold) len else 16
-    val i = _String.indexOfByte(src, ch, head)
-    if (i < head) start + i
-    else if (head == len) -1
-    else {
-      // memchr pays off further on
-      val p = fromRawPtr[scala.Byte](src)
-      val found = memchr(p + head, ch, (len - head).toCSize)
-      if (found == null) -1 else start + (found - p).toInt
+    if (len < _String.BulkThreshold) {
+      val i = _String.indexOfByte(src, ch, len)
+      if (i < len) start + i else -1
+    } else {
+      // Near hits (e.g. in split) are found inline, memchr pays off further on
+      var i = 0
+      while (i < 8 && _String.latin1At(src, i) != ch) i += 1
+      if (i < 8) start + i
+      else {
+        val p = fromRawPtr[scala.Byte](src)
+        val found = memchr(p + 8, ch, (len - 8).toCSize)
+        if (found == null) -1 else start + (found - p).toInt
+      }
     }
   }
 
