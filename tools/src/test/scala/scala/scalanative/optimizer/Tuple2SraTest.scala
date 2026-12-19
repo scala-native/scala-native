@@ -20,23 +20,21 @@ class Tuple2SraTest extends OptimizerSpec {
     }
 
   private def tuple2ApplyCalls(defn: nir.Defn.Define): Seq[nir.Op.Call] =
-    defn.insts
-      .collect {
-        case nir.Inst.Let(
-              _,
-              op @ nir.Op.Call(_, nir.Val.Global(m: nir.Global.Member, _), _),
-              _
-            ) if m.owner == Tuple2ModuleGlobal =>
-          val base = m.sig.unmangled match {
-            case nir.Sig.Duplicate(inner, _) => inner.unmangled
-            case other                       => other
-          }
-          base match {
-            case nir.Sig.Method("apply", _, _) => Some(op)
-            case _                             => None
-          }
-      }
-      .flatten
+    defn.insts.collect {
+      case nir.Inst.Let(
+            _,
+            op @ nir.Op.Call(_, nir.Val.Global(m: nir.Global.Member, _), _),
+            _
+          ) if m.owner == Tuple2ModuleGlobal =>
+        val base = m.sig.unmangled match {
+          case nir.Sig.Duplicate(inner, _) => inner.unmangled
+          case other                       => other
+        }
+        base match {
+          case nir.Sig.Method("apply", _, _) => Some(op)
+          case _                             => None
+        }
+    }.flatten
 
   private def withSmallCallerBudget(
       mode: Mode
