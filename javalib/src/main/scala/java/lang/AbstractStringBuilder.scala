@@ -267,13 +267,10 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
         }
         count = at + len
       case c: Array[scala.Char] =>
-        reserve(len, wide = true)
-        val at = count
-        val d = value.asInstanceOf[Array[scala.Char]]
-        _String.checkRange(c.length, start, len)
-        _String.checkRange(d.length, at, len)
-        _String.copyRaw(c, start, d, at, len, 1)
-        count = at + len
+        // The range may still be all Latin1: widen only if it is not
+        reserve(len, isLatin1(value) && !_String.isLatin1Chars(c, start, len))
+        putChars(c, start, count, len)
+        count += len
     }
   }
 

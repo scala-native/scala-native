@@ -228,6 +228,17 @@ class StringBuilderCompactTest {
     assertEquals("-Infinity", java.lang.Float.toString(Float.NegativeInfinity))
   }
 
+  @Test def rangesOfWideBuilders(): Unit = {
+    val src = new java.lang.StringBuilder("abc\u0105def")
+    for ((start, end) <- List((0, 3), (4, 7), (2, 2))) {
+      val sb = new java.lang.StringBuilder(4).append("x")
+      sb.append(src, start, end)
+      assertEquals("x" + src.substring(start, end), sb.toString)
+    }
+    val wide = new java.lang.StringBuilder("x").append(src, 2, 5)
+    assertEquals("xc\u0105d", wide.toString)
+  }
+
   @Test def floatingPointAppendsGrowOnlyWhenNeeded(): Unit = {
     assumeFalse("JDK sizes the buffer its own way", executingInJVM)
     for (prefix <- List("a", "\u0105")) {
