@@ -1,0 +1,4 @@
+# The setup of issue #3295 without SDL2main: a GUI application calling
+# SDL_SetMainReady itself. Runs on Windows when SDL2_DIR points to SDL2
+# installed by vcpkg, required in CI.
+> checkSdlApp
