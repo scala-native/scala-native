@@ -76,7 +76,7 @@ private[scalanative] object AttributeKind {
   val AllocatedPointer = kind("allocptr", Code.AttributeKind.AllocatedPointer, Form.Enum)
   val AllocKind = kind("allockind", Code.AttributeKind.AllocKind, Form.Int)
 
-  /** Upgraded to `memory(inaccessiblemem: readwrite)` by readers of LLVM 16+, text needs `memory` there */
+  /** Bitcode only: LLVM 15 reads it as is, 16+ upgrade it to `memory(inaccessiblemem: readwrite)` */
   val InaccessibleMemOnly = kind("inaccessiblememonly", Code.AttributeKind.InaccessibleMemOnly, Form.Enum)
   val Memory = kind("memory", Code.AttributeKind.Memory, Form.Int, since = 16)
 }

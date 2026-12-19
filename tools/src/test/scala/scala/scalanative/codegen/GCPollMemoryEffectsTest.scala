@@ -1,12 +1,12 @@
 package scala.scalanative.codegen
 
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path}
-
-import scala.sys.process._
+import java.nio.file.Files
 
 import org.junit.Assert._
 import org.junit.{Assume, Test}
+
+import scala.scalanative.codegen.llvm.ir.BitcodeWriterTest.{clang, disassemble}
 
 /** The trap-based GC poll on aarch64 is inline assembly. LLVM takes inline
  *  assembly for a read and write of any memory unless the call says otherwise,
@@ -27,34 +27,6 @@ class GCPollMemoryEffectsTest extends CodeGenSpec {
          |  def main(args: Array[String]): Unit = println(sum())
          |}""".stripMargin
   )
-
-  private lazy val clang: Option[String] =
-    scala.scalanative.build.Discover
-      .tryDiscover("clang", "LLVM_BIN")
-      .toOption
-      .map(_.toString)
-
-  private def disassemble(file: Path): String = {
-    val out = file.resolveSibling(file.getFileName.toString + ".dis.ll")
-    val command = Seq(
-      clang.get,
-      "-S",
-      "-emit-llvm",
-      "-Xclang",
-      "-disable-llvm-passes",
-      "-Wno-override-module",
-      "-x",
-      "ir",
-      file.toString,
-      "-o",
-      out.toString
-    )
-    val err = new StringBuilder
-    val code =
-      command.!(ProcessLogger(_ => (), e => err.append(e).append('\n')))
-    if (code != 0) fail(s"clang rejected $file:\n$err")
-    new String(Files.readAllBytes(out), UTF_8)
-  }
 
   /** The attributes of the poll calls of the program, as LLVM reads them. */
   private def pollAttributes(textual: Boolean): Seq[String] =
