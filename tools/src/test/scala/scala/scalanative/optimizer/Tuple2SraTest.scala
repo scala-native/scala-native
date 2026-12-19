@@ -12,11 +12,31 @@ import scala.scalanative.build.Mode
 class Tuple2SraTest extends OptimizerSpec {
 
   private val Tuple2Global = nir.Global.Top("scala.Tuple2")
+  private val Tuple2ModuleGlobal = nir.Global.Top("scala.Tuple2$")
 
   private def tuple2Allocs(defn: nir.Defn.Define): Seq[nir.Op.Classalloc] =
     defn.insts.collect {
       case nir.Inst.Let(_, op @ nir.Op.Classalloc(`Tuple2Global`, _), _) => op
     }
+
+  private def tuple2ApplyCalls(defn: nir.Defn.Define): Seq[nir.Op.Call] =
+    defn.insts
+      .collect {
+        case nir.Inst.Let(
+              _,
+              op @ nir.Op.Call(_, nir.Val.Global(m: nir.Global.Member, _), _),
+              _
+            ) if m.owner == Tuple2ModuleGlobal =>
+          val base = m.sig.unmangled match {
+            case nir.Sig.Duplicate(inner, _) => inner.unmangled
+            case other                       => other
+          }
+          base match {
+            case nir.Sig.Method("apply", _, _) => Some(op)
+            case _                             => None
+          }
+      }
+      .flatten
 
   private def withSmallCallerBudget(
       mode: Mode
@@ -201,9 +221,19 @@ class Tuple2SraTest extends OptimizerSpec {
       tuple2Allocs(m("nonEscapingMatch")).size
     )
     assertEquals(
+      "non-escaping (l, r) match must not retain Tuple2$.apply call",
+      0,
+      tuple2ApplyCalls(m("nonEscapingMatch")).size
+    )
+    assertEquals(
       "non-escaping Tuple2.apply must eliminate Tuple2 above maxCallerSize",
       0,
       tuple2Allocs(m("nonEscapingApplyMatch")).size
+    )
+    assertEquals(
+      "non-escaping Tuple2.apply must not retain Tuple2$.apply call",
+      0,
+      tuple2ApplyCalls(m("nonEscapingApplyMatch")).size
     )
     assertTrue(
       "storing Tuple2 in heap field must retain allocation",
@@ -234,6 +264,11 @@ class Tuple2SraTest extends OptimizerSpec {
       0,
       tuple2Allocs(m("eqWithExternal")).size
     )
+    assertEquals(
+      "eq with external ref must not retain Tuple2$.apply call",
+      0,
+      tuple2ApplyCalls(m("eqWithExternal")).size
+    )
     assertTrue(
       "eq after escape must retain allocation",
       tuple2Allocs(m("eqAfterEscape")).nonEmpty
@@ -251,9 +286,19 @@ class Tuple2SraTest extends OptimizerSpec {
       tuple2Allocs(m("nonEscapingMatch")).size
     )
     assertEquals(
+      "non-escaping (l, r) match must not retain Tuple2$.apply call",
+      0,
+      tuple2ApplyCalls(m("nonEscapingMatch")).size
+    )
+    assertEquals(
       "non-escaping Tuple2.apply must eliminate Tuple2 above maxCallerSize",
       0,
       tuple2Allocs(m("nonEscapingApplyMatch")).size
+    )
+    assertEquals(
+      "non-escaping Tuple2.apply must not retain Tuple2$.apply call",
+      0,
+      tuple2ApplyCalls(m("nonEscapingApplyMatch")).size
     )
     assertTrue(
       "storing Tuple2 in heap field must retain allocation",
