@@ -24,7 +24,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "gc/shared/ThreadUtil.h"
+#include "threadLocals.h"
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
 
@@ -213,9 +213,10 @@ handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
  * trusted. Never inlined: the record it skips first is its own. */
 __attribute__((noinline)) int scalanative_frame_pointer_walk(uintptr_t **out) {
     uintptr_t *record = __builtin_frame_address(0);
-    if (!isOnThreadStack(&currentThreadInfo, record))
+    ThreadInfo *info = &currentThreadInfo;
+    if (!isOnThreadStack(info, record))
         return -1;
-    uintptr_t bottom = (uintptr_t)currentThreadInfo.stackBottom;
+    uintptr_t bottom = (uintptr_t)info->stackBottom;
 #ifdef SCALANATIVE_FRAME_POINTER_HANDOFF
     if (!ownTextFound())
         return -1;

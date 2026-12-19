@@ -124,13 +124,17 @@ private[scalanative] object LLVM {
         if (config.usingCppExceptions)
           Seq("-DSCALANATIVE_USING_CPP_EXCEPTIONS")
         else Nil
+      val ltoEnabled =
+        if (config.compilerConfig.lto != LTO.None)
+          Seq("-DSCALANATIVE_LTO_ENABLED")
+        else Nil
       val allowTargetOverrrides =
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
       val framePointers =
         if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
         else Nil
       multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
-        framePointers
+        framePointers ++ ltoEnabled
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isIR) steppingFlags else Nil)
@@ -141,7 +145,7 @@ private[scalanative] object LLVM {
       else Seq("-fomit-frame-pointer")
 
     val flags: Seq[String] =
-      buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
+      buildTargetCompileOpts ++ flto ++ sanitizer ++
         target ++ langOptions ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
         framePointerFlags ++
@@ -367,7 +371,7 @@ private[scalanative] object LLVM {
 
       try {
         buildTargetLinkOpts.foreach(add)
-        flto().foreach(add)
+        flto.foreach(add)
         debugFlags.foreach(add)
         platformFlags.foreach(add)
         linkNameFlags.foreach(add)
@@ -513,24 +517,11 @@ private[scalanative] object LLVM {
       Seq("-g")
     } else Nil
 
-  /** LTO flags for compiling `compiledFile`, or for linking if `None`. */
-  private def flto(compiledFile: Option[String] = None)(implicit
-      config: Config,
-      analysis: ReachabilityAnalysis.Result
-  ): Seq[String] = {
-    def isNativeSource = compiledFile.exists(!isLlvmIR(_))
-    def usesContinuations = analysis.preprocessorDefinitions
-      .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
+  private def flto(implicit config: Config): Seq[String] =
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
-      // Inlined C/C++ could reuse a TLS address across a continuation suspend,
-      // reading the old carrier's state after a virtual thread migrates.
-      case _
-          if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
-        Seq("-fno-lto")
-      case lto => Seq(s"-flto=${lto.name}")
+      case lto      => Seq(s"-flto=${lto.name}")
     }
-  }
 
   private def sanitizer(implicit config: Config): Seq[String] =
     config.compilerConfig.sanitizer match {
