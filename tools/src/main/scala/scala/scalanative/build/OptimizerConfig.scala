@@ -7,7 +7,10 @@ sealed trait OptimizerConfig {
    */
   def maxInlineDepth: Int
 
-  /** The maximum number of instructions allowed in the caller function */
+  /** The maximum number of instructions allowed in the caller function. In
+   *  release modes it does not apply to call-free callees no bigger than the
+   *  call.
+   */
   def maxCallerSize: Int
 
   /** The maximum number of instructions allowed in the inlined function */
