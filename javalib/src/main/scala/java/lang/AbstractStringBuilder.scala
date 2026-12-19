@@ -172,33 +172,59 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     count += 1
   }
 
-  // Appends `n` ASCII chars of `chars` without checking that they fit Latin1
-  private def appendAscii(chars: Array[scala.Char], n: scala.Int): Unit = {
+  // Writes the decimal digits of `l` straight into the buffer; out of line,
+  // as inlined it grows every caller
+  @noinline protected final def append0Decimal(l: scala.Long): Unit = {
+    val negative = l < 0
+    // Negative, so that Long.MinValue needs no special case
+    var j = if (negative) l else -l
+    var digits = 1
+    var bound = 10L // overflows only once the loop is done
+    while (digits < 19 && j <= -bound) {
+      digits += 1
+      bound *= 10
+    }
+    val n = if (negative) digits + 1 else digits
     reserve(n, wide = false)
-    putChars(chars, 0, count, n)
+    var at = count + n
+    value match {
+      case b: Array[scala.Byte] =>
+        while ({
+          at -= 1
+          b(at) = ('0' - j % 10).toByte
+          j /= 10
+          j != 0
+        }) ()
+        if (negative) b(at - 1) = '-'
+      case c: Array[scala.Char] =>
+        while ({
+          at -= 1
+          c(at) = ('0' - j % 10).toChar
+          j /= 10
+          j != 0
+        }) ()
+        if (negative) c(at - 1) = '-'
+    }
     count += n
   }
 
-  // Ryu writes chars: straight into a char buffer with room, else via a
-  // scratch array, so that the buffer grows only by what is appended
-  protected final def append0(f: scala.Float): Unit = value match {
-    case a: Array[scala.Char]
-        if a.length - count >= RyuFloat.RESULT_STRING_MAX_LENGTH =>
-      count = RyuFloat.floatToChars(f, RyuRoundingMode.Conservative, a, count)
-    case _ =>
-      val chars = new Array[scala.Char](RyuFloat.RESULT_STRING_MAX_LENGTH)
-      val n = RyuFloat.floatToChars(f, RyuRoundingMode.Conservative, chars, 0)
-      appendAscii(chars, n)
+  // Ryu writes ASCII straight into the buffer, of either kind
+  protected final def append0(f: scala.Float): Unit = {
+    reserve(RyuFloat.RESULT_STRING_MAX_LENGTH, wide = false)
+    val mode = RyuRoundingMode.Conservative
+    count = value match {
+      case b: Array[scala.Byte] => RyuFloat.floatToBytes(f, mode, b, count)
+      case a: Array[scala.Char] => RyuFloat.floatToChars(f, mode, a, count)
+    }
   }
 
-  protected final def append0(d: scala.Double): Unit = value match {
-    case a: Array[scala.Char]
-        if a.length - count >= RyuDouble.RESULT_STRING_MAX_LENGTH =>
-      count = RyuDouble.doubleToChars(d, RyuRoundingMode.Conservative, a, count)
-    case _ =>
-      val chars = new Array[scala.Char](RyuDouble.RESULT_STRING_MAX_LENGTH)
-      val n = RyuDouble.doubleToChars(d, RyuRoundingMode.Conservative, chars, 0)
-      appendAscii(chars, n)
+  protected final def append0(d: scala.Double): Unit = {
+    reserve(RyuDouble.RESULT_STRING_MAX_LENGTH, wide = false)
+    val mode = RyuRoundingMode.Conservative
+    count = value match {
+      case b: Array[scala.Byte] => RyuDouble.doubleToBytes(d, mode, b, count)
+      case a: Array[scala.Char] => RyuDouble.doubleToChars(d, mode, a, count)
+    }
   }
 
   @inline protected final def append0(string: String): Unit = {

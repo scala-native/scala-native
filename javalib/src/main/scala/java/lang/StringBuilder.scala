@@ -32,12 +32,12 @@ final class StringBuilder
   }
 
   def append(i: scala.Int): StringBuilder = {
-    append0(Integer.toString(i))
+    append0Decimal(i)
     this
   }
 
   def append(l: scala.Long): StringBuilder = {
-    append0(Long.toString(l))
+    append0Decimal(l)
     this
   }
 

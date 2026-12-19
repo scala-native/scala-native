@@ -161,6 +161,59 @@ class StringBuilderCompactTest {
     assertEquals(sb.length, sb.capacity())
   }
 
+  @Test def decimalAppendsAtEveryDigitCount(): Unit = {
+    val powers = (1 to 18).map(k => BigInt(10).pow(k).toLong)
+    val values = List(0L, 1L, -1L, Int.MaxValue.toLong, Int.MinValue.toLong) ++
+      List(Long.MaxValue, Long.MinValue) ++
+      powers.flatMap(p => List(p - 1, p, 1 - p, -p))
+    for (v <- values; prefix <- List("a", "ą")) {
+      val expected = prefix + BigInt(v).toString
+      assertEquals(
+        expected,
+        new java.lang.StringBuilder(prefix).append(v).toString
+      )
+      assertEquals(
+        expected,
+        new java.lang.StringBuffer(prefix).append(v).toString
+      )
+      if (v.isValidInt) {
+        val i = v.toInt
+        assertEquals(
+          expected,
+          new java.lang.StringBuilder(prefix).append(i).toString
+        )
+        assertEquals(
+          expected,
+          new java.lang.StringBuffer(prefix).append(i).toString
+        )
+        assertEquals(BigInt(v).toString, Integer.toString(i))
+      }
+      assertEquals(BigInt(v).toString, java.lang.Long.toString(v))
+    }
+  }
+
+  @Test def floatingPointAppendsAtAnyBufferKind(): Unit = {
+    val doubles =
+      List(0.0, -0.0, 3.25, -1e-7, 1e21, Double.NaN, Double.MinValue)
+    for (d <- doubles; prefix <- List("a", "ą")) {
+      val expected = prefix + java.lang.Double.toString(d)
+      assertEquals(
+        expected,
+        new java.lang.StringBuilder(prefix).append(d).toString
+      )
+      val f = d.toFloat
+      val expectedF = prefix + java.lang.Float.toString(f)
+      assertEquals(
+        expectedF,
+        new java.lang.StringBuffer(prefix).append(f).toString
+      )
+    }
+    assertEquals("3.25", java.lang.Double.toString(3.25))
+    assertEquals("-1.0E-7", java.lang.Double.toString(-1e-7))
+    assertEquals("1.0E21", java.lang.Double.toString(1e21))
+    assertEquals("-Infinity", java.lang.Float.toString(Float.NegativeInfinity))
+  }
+
   @Test def freshBuilders(): Unit = {
     assertEquals(16, new java.lang.StringBuilder().capacity())
     assertEquals(5, new java.lang.StringBuilder(5).capacity())

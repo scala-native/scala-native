@@ -46,10 +46,16 @@ final class StringBuffer
     }
 
   def append(i: scala.Int): StringBuffer =
-    append(Integer.toString(i))
+    synchronized {
+      append0Decimal(i)
+      this
+    }
 
   def append(l: scala.Long): StringBuffer =
-    append(Long.toString(l))
+    synchronized {
+      append0Decimal(l)
+      this
+    }
 
   def append(obj: Object): StringBuffer =
     synchronized {

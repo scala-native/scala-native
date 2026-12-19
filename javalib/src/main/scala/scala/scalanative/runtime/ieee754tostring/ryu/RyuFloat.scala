@@ -34,6 +34,8 @@
 package scala.scalanative
 package runtime.ieee754tostring.ryu
 
+import scala.scalanative.annotation.alwaysinline
+
 object RyuFloat {
 
   // Scala/Java magic number 15 is derived from original RYU C code magic number 16 (which includes NUL terminator).
@@ -178,13 +180,24 @@ object RyuFloat {
 // format: on
 
   @inline
-  private def copyLiteralToCharArray(
+  // Stores `c` at `i` of `result`, an Array[Char] or an Array[Byte]
+  @alwaysinline private def put(result: AnyRef, i: Int, c: Char): Unit =
+    result match {
+      case a: scala.Array[Char]       => a(i) = c
+      case b: scala.Array[scala.Byte] => b(i) = c.toByte
+    }
+
+  private def copyLiteral(
       literal: String,
       literalLength: Int,
-      result: scala.Array[scala.Char],
+      result: AnyRef,
       offset: Int
   ): Int = {
-    literal.getChars(0, literalLength, result, offset)
+    var i = 0
+    while (i < literalLength) {
+      put(result, offset + i, literal.charAt(i))
+      i += 1
+    }
     offset + literalLength
   }
 
@@ -213,23 +226,39 @@ object RyuFloat {
   def floatToChars(
       value: Float,
       roundingMode: RyuRoundingMode,
-      result: scala.Array[scala.Char],
+      result: scala.Array[Char],
+      offset: Int
+  ): Int = floatToArray(value, roundingMode, result, offset)
+
+  /** As `floatToChars`, into Latin1 bytes: the result is ASCII. */
+  def floatToBytes(
+      value: Float,
+      roundingMode: RyuRoundingMode,
+      result: scala.Array[scala.Byte],
+      offset: Int
+  ): Int = floatToArray(value, roundingMode, result, offset)
+
+  // Writes into `result`, an Array[Char] or an Array[Byte]
+  private def floatToArray(
+      value: Float,
+      roundingMode: RyuRoundingMode,
+      result: AnyRef,
       offset: Int
   ): Int = {
 
     // Handle all the trivial cases.
     if (value.isNaN())
-      return copyLiteralToCharArray("NaN", 3, result, offset)
+      return copyLiteral("NaN", 3, result, offset)
     if (value == Float.PositiveInfinity)
-      return copyLiteralToCharArray("Infinity", 8, result, offset)
+      return copyLiteral("Infinity", 8, result, offset)
     if (value == Float.NegativeInfinity)
-      return copyLiteralToCharArray("-Infinity", 9, result, offset)
+      return copyLiteral("-Infinity", 9, result, offset)
 
     val bits = java.lang.Float.floatToIntBits(value)
     if (bits == 0)
-      return copyLiteralToCharArray("0.0", 3, result, offset)
+      return copyLiteral("0.0", 3, result, offset)
     if (bits == 0x80000000)
-      return copyLiteralToCharArray("-0.0", 4, result, offset)
+      return copyLiteral("-0.0", 4, result, offset)
 
     // Otherwise extract the mantissa and exponent bits and run the full algorithm.
     // Step 1: Decode the floating point number, and unify normalized and subnormal cases.
@@ -383,7 +412,7 @@ object RyuFloat {
     // We follow Float.toString semantics here.
     var index = offset
     if (sign) {
-      result(index) = '-'
+      put(result, index, '-')
       index += 1
     }
 
@@ -393,48 +422,48 @@ object RyuFloat {
       while (i < olength - 1) {
         val c = output % 10
         output /= 10
-        result(index + olength - i) = ('0' + c).toChar
+        put(result, index + olength - i, ('0' + c).toChar)
         i += 1
       }
-      result(index) = ('0' + output % 10).toChar
-      result(index + 1) = '.'
+      put(result, index, ('0' + output % 10).toChar)
+      put(result, index + 1, '.')
       index += olength + 1
       if (olength == 1) {
-        result(index) = '0'
+        put(result, index, '0')
         index += 1
       }
       // Print 'E', the exponent sign, and the exponent, which has at most two digits.
-      result(index) = 'E'
+      put(result, index, 'E')
       index += 1
       if (exp < 0) {
-        result(index) = '-'
+        put(result, index, '-')
         index += 1
         exp = -exp
       }
       if (exp >= 10) {
-        result(index) = ('0' + exp / 10).toChar
+        put(result, index, ('0' + exp / 10).toChar)
         index += 1
       }
-      result(index) = ('0' + exp % 10).toChar
+      put(result, index, ('0' + exp % 10).toChar)
       index += 1
     } else {
       // Otherwise follow the Java spec for values in the interval [1E-3, 1E7).
       if (exp < 0) {
         // Decimal dot is before any of the digits.
-        result(index) = '0'
+        put(result, index, '0')
         index += 1
-        result(index) = '.'
+        put(result, index, '.')
         index += 1
         var i = -1
         while (i > exp) {
-          result(index) = '0'
+          put(result, index, '0')
           index += 1
           i -= 1
         }
         val current = index
         i = 0
         while (i < olength) {
-          result(current + olength - i - 1) = ('0' + output % 10).toChar
+          put(result, current + olength - i - 1, ('0' + output % 10).toChar)
           output /= 10
           index += 1
           i += 1
@@ -442,20 +471,20 @@ object RyuFloat {
       } else if (exp + 1 >= olength) {
         var i = 0
         while (i < olength) {
-          result(index + olength - i - 1) = ('0' + output % 10).toChar
+          put(result, index + olength - i - 1, ('0' + output % 10).toChar)
           output /= 10
           i += 1
         }
         index += olength
         i = olength
         while (i <= exp) {
-          result(index) = '0'
+          put(result, index, '0')
           index += 1
           i += 1
         }
-        result(index) = '.'
+        put(result, index, '.')
         index += 1
-        result(index) = '0'
+        put(result, index, '0')
         index += 1
       } else {
         // Decimal dot is somewhere between the digits.
@@ -463,10 +492,10 @@ object RyuFloat {
         var i = 0
         while (i < olength) {
           if (olength - i - 1 == exp) {
-            result(current + olength - i - 1) = '.'
+            put(result, current + olength - i - 1, '.')
             current -= 1
           }
-          result(current + olength - i - 1) = ('0' + output % 10).toChar
+          put(result, current + olength - i - 1, ('0' + output % 10).toChar)
           output /= 10
           i += 1
         }
