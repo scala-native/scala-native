@@ -116,9 +116,10 @@ private[interflow] trait Inline { self: Interflow =>
 
   /** Instructions a call takes in the caller, virtual arguments allocated. */
   private def callWeight(args: Seq[nir.Val])(implicit state: State): Int =
-    // A repeated virtual argument is allocated once
+    // A repeated virtual argument is allocated once, a default value of
+    // a field is not stored
     1 + args.size + args.distinct.iterator.map {
-      case VirtualRef(ClassKind, _, values)    => 1 + values.length
+      case VirtualRef(ClassKind, _, vs) => 1 + vs.count(!_.isDefaultValue)
       case VirtualRef(_, _, _) | DelayedRef(_) => 1
       case _                                   => 0
     }.sum
