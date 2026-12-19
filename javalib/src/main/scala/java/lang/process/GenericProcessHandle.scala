@@ -2,8 +2,7 @@ package java.lang.process
 
 import java.time.Duration
 import java.util.concurrent.{CompletableFuture, TimeUnit, TimeoutException}
-import java.util.stream.Stream
-import java.util.{Optional, function}
+import java.util.function
 
 import scala.scalanative.javalib.io.ObjectHandle
 import scala.scalanative.meta.LinktimeInfo
@@ -12,7 +11,7 @@ import scala.scalanative.meta.LinktimeInfo
 // Cannot be used with processes started by other programs
 private[process] abstract class GenericProcessHandle(
     protected val processId: ObjectHandle
-) extends ProcessHandle {
+) extends PidProcessHandle {
   protected def getExitCodeImpl: Option[Int]
   protected def destroyImpl(force: Boolean): Boolean
 
@@ -28,7 +27,10 @@ private[process] abstract class GenericProcessHandle(
 
   val builder: ProcessBuilder
 
-  private val processInfo: GenericProcessInfo = GenericProcessInfo(builder)
+  // The builder may be changed for later starts
+  private val command = new java.util.ArrayList[String](builder.command())
+
+  private val createdAtMillis = System.currentTimeMillis()
   protected val completion = new CompletableFuture[java.lang.Integer]()
 
   /* Make sure we have exactly one entity calling waitpid on a process.
@@ -93,16 +95,17 @@ private[process] abstract class GenericProcessHandle(
     else
       completion.handle(fn)
 
-  override def parent(): Optional[ProcessHandle] = Optional.empty()
-
-  // We don't track transitive children
-  override def children(): Stream[ProcessHandle] = Stream.empty()
-  override def descendants(): Stream[ProcessHandle] = Stream.empty()
+  // Not needed: the pid of a child cannot be reused before it is reaped
+  override protected def startMillis: Long = ProcessTable.Unknown
 
   override final def destroy(): Boolean = destroy(force = false)
   override final def destroyForcibly(): Boolean = destroy(force = true)
-  @inline private def destroy(force: Boolean) =
-    hasExited || destroyImpl(force = force)
+  // Without the watcher thread, nothing else reaps an exited child
+  @inline private def destroy(force: Boolean) = {
+    val exited =
+      if (LinktimeInfo.isMultithreadingEnabled) hasExited else checkIfExited()
+    !exited && destroyImpl(force = force)
+  }
 
   private def waitForWith(check: => Boolean) =
     hasExited || exitedWhileInterrupted() || check && hasExited
@@ -145,21 +148,11 @@ private[process] abstract class GenericProcessHandle(
   override def onExit(): CompletableFuture[ProcessHandle] =
     onExitApply(_ => this: ProcessHandle)
 
-  override def info(): ProcessHandle.Info = processInfo
+  override def info(): ProcessHandle.Info = {
+    val os = if (isAlive()) ProcessTable.instance.info(pid()) else null
+    ProcessInfoImpl.ofChild(command, os, createdAtMillis)
+  }
 
-  override def compareTo(other: ProcessHandle): Int = other match {
-    case other: GenericProcessHandle =>
-      val res = pid().compareTo(other.pid())
-      if (res != 0) res
-      else processInfo.createdAt.compareTo(other.processInfo.createdAt)
-    case _ => -1
-  }
-  override def equals(that: Any): Boolean = that match {
-    case other: ProcessHandle => this.compareTo(other) == 0
-    case _                    => false
-  }
-  override def hashCode(): Int =
-    ((31 * this.pid().##) * 31) + processInfo.createdAt.##
   override def toString: String =
     s"Process[pid=${pid()}, exitValue=${getCachedExitCode.getOrElse("\"not exited\"")}"
 
