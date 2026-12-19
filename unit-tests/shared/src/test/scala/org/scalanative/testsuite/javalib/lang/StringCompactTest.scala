@@ -438,6 +438,19 @@ class StringCompactTest {
       val input = prefix ++ tail.map(_.toByte)
       assertEquals("a" * 40 + exp, new String(input, StandardCharsets.UTF_8))
     }
+    // Long enough for the bulk decoder, with no ASCII prefix to skip:
+    // stray continuations at the start and right after ASCII blocks
+    def utf8(parts: Any*): Array[Byte] = parts.toArray.flatMap {
+      case b: Int    => Array(b.toByte)
+      case s: String => s.getBytes(StandardCharsets.UTF_8)
+    }
+    val bulk = List(
+      utf8(0x80, 0x80, "b" * 30) -> ("\ufffd\ufffd" + "b" * 30),
+      utf8(0xc3, 0xa9, "c" * 14, 0x80, "d" * 15, 0x80) ->
+        ("\u00e9" + "c" * 14 + "\ufffd" + "d" * 15 + "\ufffd")
+    )
+    for ((input, exp) <- bulk)
+      assertEquals(exp, new String(input, StandardCharsets.UTF_8))
   }
 
   @Test def emptyStringGetBytes(): Unit = {

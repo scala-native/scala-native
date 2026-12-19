@@ -108,6 +108,8 @@ ptrdiff_t scalanative_string_utf8_to_latin1(const uint8_t *src, size_t len,
         // Blocks of 8 that leave the last byte for the tail below
         if (i + 9 <= len && j + 8 <= dst_len) {
             if (!(load8(src + i) & ASCII_MASK)) {
+                // The byte after the block must not be a continuation
+                bad |= (src[i + 8] & 0xC0) == 0x80;
                 memcpy(dst + j, src + i, 8);
                 i += 8;
                 j += 8;

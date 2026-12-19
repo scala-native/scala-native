@@ -187,38 +187,39 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     count = end
   }
 
-  // Ryu writes ASCII bytes: straight into a Latin1 buffer, else widened
+  // Ryu writes ASCII bytes: straight into a Latin1 buffer with room for the
+  // longest result, else into scratch, then copied with only the room it needs
   protected final def append0(f: scala.Float): Unit = {
     val mode = RyuRoundingMode.Conservative
-    reserve(RyuFloat.RESULT_STRING_MAX_LENGTH, wide = false)
+    val max = RyuFloat.RESULT_STRING_MAX_LENGTH
     value match {
-      case b: Array[scala.Byte] =>
+      case b: Array[scala.Byte] if max <= b.length - count =>
         count = RyuFloat.floatToBytes(f, mode, b, count)
-      case c: Array[scala.Char] =>
-        val bytes = new Array[scala.Byte](RyuFloat.RESULT_STRING_MAX_LENGTH)
-        appendWidened(bytes, RyuFloat.floatToBytes(f, mode, bytes, 0), c)
+      case _ =>
+        val bytes = new Array[scala.Byte](max)
+        appendAscii(bytes, RyuFloat.floatToBytes(f, mode, bytes, 0))
     }
   }
 
   protected final def append0(d: scala.Double): Unit = {
     val mode = RyuRoundingMode.Conservative
-    reserve(RyuDouble.RESULT_STRING_MAX_LENGTH, wide = false)
+    val max = RyuDouble.RESULT_STRING_MAX_LENGTH
     value match {
-      case b: Array[scala.Byte] =>
+      case b: Array[scala.Byte] if max <= b.length - count =>
         count = RyuDouble.doubleToBytes(d, mode, b, count)
-      case c: Array[scala.Char] =>
-        val bytes = new Array[scala.Byte](RyuDouble.RESULT_STRING_MAX_LENGTH)
-        appendWidened(bytes, RyuDouble.doubleToBytes(d, mode, bytes, 0), c)
+      case _ =>
+        val bytes = new Array[scala.Byte](max)
+        appendAscii(bytes, RyuDouble.doubleToBytes(d, mode, bytes, 0))
     }
   }
 
-  // Appends the first `n` Latin1 `bytes` to the char buffer `c`, with room
-  private def appendWidened(
-      bytes: Array[scala.Byte],
-      n: scala.Int,
-      c: Array[scala.Char]
-  ): Unit = {
-    _String.inflateBytes(bytes, 0, c, count, n)
+  // Appends the first `n` ASCII `bytes`
+  private def appendAscii(bytes: Array[scala.Byte], n: scala.Int): Unit = {
+    reserve(n, wide = false)
+    value match {
+      case b: Array[scala.Byte] => System.arraycopy(bytes, 0, b, count, n)
+      case c: Array[scala.Char] => _String.inflateBytes(bytes, 0, c, count, n)
+    }
     count += n
   }
 

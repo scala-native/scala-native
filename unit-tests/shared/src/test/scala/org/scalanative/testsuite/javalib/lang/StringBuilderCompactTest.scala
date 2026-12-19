@@ -161,14 +161,27 @@ class StringBuilderCompactTest {
     assertEquals(sb.length, sb.capacity())
   }
 
+  // Decimal digits of `v`, built without the number formatting under test
+  private def digits(v: Long): String =
+    if (v == 0) "0"
+    else {
+      val sb = new scala.collection.mutable.StringBuilder
+      var k = v
+      while (k != 0) {
+        sb.append(('0' + math.abs(k % 10).toInt).toChar)
+        k /= 10
+      }
+      (if (v < 0) "-" else "") + sb.reverse.toString
+    }
+
   @Test def decimalAppendsAtEveryDigitCount(): Unit = {
-    val powers = (1 to 18).map(k => BigInt(10).pow(k).toLong)
+    val powers = (1 to 18).map(k => (1 to k).foldLeft(1L)((p, _) => p * 10))
     val values = List(0L, 1L, -1L, Int.MaxValue.toLong, Int.MinValue.toLong) ++
       List(Int.MaxValue + 2L, Int.MinValue - 2L) ++
       List(Long.MaxValue, Long.MinValue) ++
       powers.flatMap(p => List(p - 1, p, 1 - p, -p))
     for (v <- values; prefix <- List("a", "ą")) {
-      val expected = prefix + BigInt(v).toString
+      val expected = prefix + digits(v)
       assertEquals(
         expected,
         new java.lang.StringBuilder(prefix).append(v).toString
@@ -187,9 +200,9 @@ class StringBuilderCompactTest {
           expected,
           new java.lang.StringBuffer(prefix).append(i).toString
         )
-        assertEquals(BigInt(v).toString, Integer.toString(i))
+        assertEquals(digits(v), Integer.toString(i))
       }
-      assertEquals(BigInt(v).toString, java.lang.Long.toString(v))
+      assertEquals(digits(v), java.lang.Long.toString(v))
     }
   }
 
@@ -213,6 +226,18 @@ class StringBuilderCompactTest {
     assertEquals("-1.0E-7", java.lang.Double.toString(-1e-7))
     assertEquals("1.0E21", java.lang.Double.toString(1e21))
     assertEquals("-Infinity", java.lang.Float.toString(Float.NegativeInfinity))
+  }
+
+  @Test def floatingPointAppendsGrowOnlyWhenNeeded(): Unit = {
+    assumeFalse("JDK sizes the buffer its own way", executingInJVM)
+    for (prefix <- List("a", "\u0105")) {
+      val sb = new java.lang.StringBuilder(4).append(prefix)
+      assertEquals(prefix + "0.0", sb.append(0.0d).toString)
+      assertEquals(4, sb.capacity())
+      val sf = new java.lang.StringBuilder(4).append(prefix)
+      assertEquals(prefix + "0.0", sf.append(0.0f).toString)
+      assertEquals(4, sf.capacity())
+    }
   }
 
   @Test def freshBuilders(): Unit = {
