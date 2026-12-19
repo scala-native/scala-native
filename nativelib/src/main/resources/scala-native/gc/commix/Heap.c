@@ -202,8 +202,10 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
 
     // Defer semaphore creation and GC thread spawning until the first
     // collection so short-lived processes avoid sem_open/pthread_create cost.
-    atomic_init(&heap->gcThreads.count, 0);
-    atomic_init(&heap->gcThreads.all, NULL);
+    // Note: GC threads inherit attributes (such as CPU affinity and
+    // scheduling policy) of the thread triggering the first collection.
+    heap->gcThreads.count = 0;
+    heap->gcThreads.all = NULL;
     Phase_Set(heap, gc_idle);
 
     heap->mark.lastEnd_ns = Time_current_nanos();
@@ -286,8 +288,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
 #endif
     MemoryPools_beforeCollection();
     References_StartCollection(clearSoftReferences);
-    if (UNLIKELY(atomic_load_explicit(&heap->gcThreads.all,
-                                      memory_order_acquire) == NULL)) {
+    if (UNLIKELY(heap->gcThreads.all == NULL)) {
         Phase_InitSemaphores(heap);
         int gcThreadCount = Settings_GCThreadCount();
         GCThread *gcThreads =
@@ -296,16 +297,28 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
             GC_LOG_ERROR("Allocating GCThread array failed in Heap_Collect");
             _Exit(1);
         }
+        int createdCount = 0;
         for (int i = 0; i < gcThreadCount; i++) {
             Stats *threadStats = Stats_OrNull(Heap_createStatsForThread(i));
             if (!GCThread_Init(&gcThreads[i], i, heap, threadStats)) {
-                _Exit(1);
+                if (i == 0) {
+                    _Exit(1);
+                }
+                GC_LOG_WARN("Continuing with %d of %d GC threads after "
+                            "thread creation failure",
+                            i, gcThreadCount);
+#ifdef ENABLE_GC_STATS
+                if (threadStats != NULL) {
+                    Stats_OnExit(threadStats);
+                    free(threadStats);
+                }
+#endif
+                break;
             }
+            createdCount++;
         }
-        atomic_store_explicit(&heap->gcThreads.all, (void *)gcThreads,
-                              memory_order_release);
-        atomic_store_explicit(&heap->gcThreads.count, gcThreadCount,
-                              memory_order_release);
+        heap->gcThreads.all = (void *)gcThreads;
+        heap->gcThreads.count = createdCount;
     }
     GCHooks_markStarted();
     Phase_StartMark(heap);

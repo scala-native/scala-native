@@ -15,6 +15,7 @@
 #include "Settings.h"
 #include "GCThread.h"
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
 #include "Sweeper.h"
 #include "immix_commix/Synchronizer.h"
 #include "shared/jmx.h"
@@ -29,10 +30,8 @@ void scalanative_afterexit() {
 #ifdef ENABLE_GC_STATS
     Stats_OnExit(heap.stats);
 
-    int gcThreadCount =
-        atomic_load_explicit(&heap.gcThreads.count, memory_order_acquire);
-    GCThread *gcThreads = (GCThread *)atomic_load_explicit(
-        &heap.gcThreads.all, memory_order_acquire);
+    int gcThreadCount = heap.gcThreads.count;
+    GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
     if (gcThreads == NULL) {
         return;
     }
@@ -46,6 +45,7 @@ NOINLINE void scalanative_GC_init() {
     GC_Log_Init();
     Settings_Init();
     Heap_Init(&heap, Settings_MinHeapSize(), Settings_MaxHeapSize());
+    WeakSlots_Init();
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     Synchronizer_init();
 #endif

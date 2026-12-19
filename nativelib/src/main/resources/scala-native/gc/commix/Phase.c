@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
 #include "Stats.h"
 #ifndef _WIN32
 #include <unistd.h>
@@ -66,7 +67,8 @@ void Phase_InitSemaphores(Heap *heap) {
 #else
         int err = errno;
 #endif
-        GC_LOG_ERROR("Opening worker semaphore failed in commix Phase_Init: %d",
+        GC_LOG_ERROR("Opening worker semaphore failed in commix "
+                     "Phase_InitSemaphores: %d",
                      err);
         _Exit(err);
     }
@@ -77,7 +79,8 @@ void Phase_InitSemaphores(Heap *heap) {
 #else
         int err = errno;
 #endif
-        GC_LOG_ERROR("Opening master semaphore failed in commix Phase_Init: %d",
+        GC_LOG_ERROR("Opening master semaphore failed in commix "
+                     "Phase_InitSemaphores: %d",
                      err);
         _Exit(err);
     }
@@ -90,12 +93,14 @@ void Phase_InitSemaphores(Heap *heap) {
 #ifndef _WIN32
     if (sem_unlink(startWorkersName) != 0) {
         int err = errno;
-        GC_LOG_ERROR("Unlinking worker semaphore failed in commix Phase_Init");
+        GC_LOG_ERROR(
+            "Unlinking worker semaphore failed in commix Phase_InitSemaphores");
         _Exit(err);
     }
     if (sem_unlink(startMasterName) != 0) {
         int err = errno;
-        GC_LOG_ERROR("Unlinking master semaphore failed in commix Phase_Init");
+        GC_LOG_ERROR(
+            "Unlinking master semaphore failed in commix Phase_InitSemaphores");
         _Exit(err);
     }
 #endif
@@ -123,6 +128,7 @@ void Phase_MarkDone(Heap *heap) {
 }
 
 void Phase_Nullify(Heap *heap, Stats *stats) {
+    WeakSlots_Clear();
     if (GreyList_Size(&heap->mark.foundWeakRefs) != 0 ||
         WeakReferences_HasOverflow()) {
         uint64_t nullifyStart = Time_current_nanos();

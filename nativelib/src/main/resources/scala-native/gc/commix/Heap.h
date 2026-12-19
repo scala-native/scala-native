@@ -40,8 +40,8 @@ typedef struct {
         semaphore_t startWorkers;
         semaphore_t startMaster;
         atomic_uint_fast8_t phase;
-        atomic_int count;
-        _Atomic(void *) all;
+        int count;
+        void *all;
     } gcThreads;
     struct {
         atomic_uint_fast32_t cursor;
