@@ -1,3 +1,5 @@
+// Ported from Scala.js commit: a6c1451 dated: 2021-10-16
+
 package java.util
 
 import java.{util => ju}
