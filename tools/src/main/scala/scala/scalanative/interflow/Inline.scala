@@ -116,13 +116,12 @@ private[interflow] trait Inline { self: Interflow =>
 
   /** Instructions a call takes in the caller, virtual arguments allocated. */
   private def callWeight(args: Seq[nir.Val])(implicit state: State): Int =
-    args.foldLeft(1) { (weight, arg) =>
-      weight + (arg match {
-        case VirtualRef(ClassKind, _, values)    => 2 + values.length
-        case VirtualRef(_, _, _) | DelayedRef(_) => 2
-        case _                                   => 1
-      })
-    }
+    // A repeated virtual argument is allocated once
+    1 + args.size + args.distinct.iterator.map {
+      case VirtualRef(ClassKind, _, values)    => 1 + values.length
+      case VirtualRef(_, _, _) | DelayedRef(_) => 1
+      case _                                   => 0
+    }.sum
 
   def adapt(value: nir.Val, ty: nir.Type)(implicit
       state: State,
