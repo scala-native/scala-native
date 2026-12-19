@@ -115,6 +115,148 @@ static bool approximateStackBounds(void *stackBottom, size_t stackSize,
 // directly (not via dlopen/dlsym) so it resolves at link time in fully-static
 // binaries, where musl's dlopen is a no-op stub.
 extern int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
+
+// Default cap used only when RLIMIT_STACK is RLIM_INFINITY (or unreadable) so
+// the single probe read cannot underflow or map an unbounded region. Finite
+// user limits (e.g. `ulimit -s 16384`) are preserved.
+#define SN_LINUX_MAIN_STACK_CAP (8UL * 1024 * 1024)
+
+typedef struct {
+    uintptr_t mappedStart;
+    uintptr_t prevEnd;
+    size_t totalVm;
+} LinuxStackMapsInfo;
+
+// Scans /proc/self/maps (skipping continuation chunks from long pathnames) to
+// locate the actual mapped stack VMA start containing `onStackAddr`, the end
+// of the highest mapping strictly below it, and the total mapped VM size.
+static LinuxStackMapsInfo scanLinuxStackMaps(uintptr_t onStackAddr) {
+    LinuxStackMapsInfo info = {0, 0, 0};
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps) {
+        return info;
+    }
+    uintptr_t start, end;
+    char line[256];
+#ifdef __ILP32__
+    const char *format = "%x-%x ";
+#else
+    const char *format = "%lx-%lx ";
+#endif
+    bool atLineStart = true;
+    while (fgets(line, sizeof(line), maps)) {
+        bool isLineStart = atLineStart;
+        atLineStart = strchr(line, '\n') != NULL;
+        if (!isLineStart) {
+            continue;
+        }
+        if (sscanf(line, format, &start, &end) == 2 && end > start) {
+            size_t span = (size_t)(end - start);
+            if (SIZE_MAX - info.totalVm >= span) {
+                info.totalVm += span;
+            } else {
+                info.totalVm = SIZE_MAX;
+            }
+            if (info.mappedStart == 0) {
+                if (start <= onStackAddr && onStackAddr < end) {
+                    info.mappedStart = start;
+                } else if (end <= onStackAddr && end > info.prevEnd) {
+                    info.prevEnd = end;
+                }
+            }
+        }
+    }
+    fclose(maps);
+    return info;
+}
+
+// Places the Linux main-thread stack limit using a single probe read at the
+// safe lower bound. Returns false without probing if /proc/self/maps cannot
+// establish the mapped stack bounds.
+static bool placeLinuxMainThreadStack(void *stackStart, void *stackBottom,
+                                      void *onStackPointer) {
+    size_t pageSize = resolvePageSize();
+    size_t targetSize = currentThreadInfo.maxStackSize;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY) {
+        size_t cap = SN_LINUX_MAIN_STACK_CAP > 4 * pageSize
+                         ? SN_LINUX_MAIN_STACK_CAP - 4 * pageSize
+                         : SN_LINUX_MAIN_STACK_CAP;
+        if (targetSize > cap) {
+            targetSize = cap;
+        }
+    }
+    uintptr_t start = (uintptr_t)stackStart;
+    uintptr_t bottom = (uintptr_t)stackBottom;
+    void *activeTop = alignToPageStart(onStackPointer);
+    void *targetTop = activeTop;
+    if (bottom > targetSize) {
+        uintptr_t candidate =
+            (uintptr_t)alignToNextPage((void *)(bottom - targetSize));
+        LinuxStackMapsInfo info = scanLinuxStackMaps((uintptr_t)onStackPointer);
+        if (info.mappedStart == 0) {
+            return false;
+        }
+        // Keep clear of the nearest lower mapping plus Linux's default 256-page
+        // stack_guard_gap so the single probe read cannot fault on another VMA.
+        // Do not clamp safeFloor down to a synthetic pthread lower bound that
+        // may equal prevEnd; only clamp to the actual mapped stack start.
+        if (info.prevEnd > 0) {
+            size_t guardGap = 256 * pageSize;
+            uintptr_t safeFloor = info.prevEnd + guardGap;
+            if (safeFloor < info.prevEnd) {
+                safeFloor = info.mappedStart > 0 ? info.mappedStart : start;
+            } else if (info.mappedStart > 0 && safeFloor > info.mappedStart) {
+                safeFloor = info.mappedStart;
+            }
+            safeFloor = (uintptr_t)alignToNextPage((void *)safeFloor);
+            if (candidate < safeFloor) {
+                candidate = safeFloor;
+            }
+        }
+        // Respect RLIMIT_AS so the upfront probe cannot exceed remaining
+        // address-space headroom and SIGSEGV during startup.
+        struct rlimit rlAs;
+        if (info.mappedStart > 0 && candidate < info.mappedStart &&
+            getrlimit(RLIMIT_AS, &rlAs) == 0 &&
+            rlAs.rlim_cur != RLIM_INFINITY) {
+            size_t asLimit = rlAs.rlim_cur < (rlim_t)SIZE_MAX
+                                 ? (size_t)rlAs.rlim_cur
+                                 : SIZE_MAX;
+            size_t headroom =
+                asLimit > info.totalVm ? asLimit - info.totalVm : 0;
+            size_t growthNeeded = info.mappedStart - candidate;
+            if (growthNeeded > headroom / 2) {
+                // Reserve half of remaining address-space headroom for
+                // subsequent allocations (e.g. sigaltstack, heap) when
+                // RLIMIT_AS is tight.
+                size_t allowedGrowth = headroom / 2;
+                uintptr_t asFloor = allowedGrowth < info.mappedStart
+                                        ? info.mappedStart - allowedGrowth
+                                        : 0;
+                asFloor = (uintptr_t)alignToNextPage((void *)asFloor);
+                if (candidate < asFloor) {
+                    candidate = asFloor;
+                }
+            }
+        }
+        if ((void *)candidate < targetTop) {
+            targetTop = (void *)candidate;
+        }
+    }
+    // On Linux the main thread's [stack] VMA expands downward on demand. A
+    // single read at targetTop expands the VMA once without committing
+    // intermediate pages.
+    volatile char *probe = (volatile char *)targetTop;
+    char value = *probe;
+    (void)value;
+    currentThreadInfo.stackBottom = stackBottom;
+    currentThreadInfo.stackTop = targetTop;
+    currentThreadInfo.stackSize =
+        (size_t)((char *)stackBottom - (char *)targetTop);
+    currentThreadInfo.maxStackSize = currentThreadInfo.stackSize;
+    return true;
+}
 #endif
 
 static bool detectStackBounds(void *onStackPointer) {
@@ -146,21 +288,30 @@ static bool detectStackBounds(void *onStackPointer) {
         if (!isInRange(onStackPointer, stackTop, stackBottom)) {
             goto fallback;
         }
-        currentThreadInfo.stackBottom = stackBottom;
-        currentThreadInfo.stackTop = alignToPageStart(onStackPointer);
-        size_t usedStackSize = stackBottom - currentThreadInfo.stackTop;
-        currentThreadInfo.stackSize = usedStackSize;
         // For the main thread, Linux's pthread_attr_getstack reports the
-        // currently-mapped stack region rather than RLIMIT_STACK; overwriting
-        // would clobber the RLIMIT_STACK-derived value already set via
+        // currently-mapped stack region rather than RLIMIT_STACK; keep the
+        // RLIMIT_STACK-derived value already set via
         // scalanative_mainThreadMaxStackSize.
-        if (!currentThreadInfo.isMainThread) {
-            currentThreadInfo.maxStackSize = size - guardSize;
+        if (currentThreadInfo.isMainThread) {
+            if (!placeLinuxMainThreadStack(stackTop, stackBottom,
+                                           onStackPointer)) {
+                // Keep the already-validated pthread bounds without probing.
+                currentThreadInfo.stackBottom = stackBottom;
+                currentThreadInfo.stackTop = stackTop;
+                currentThreadInfo.stackSize = size;
+                currentThreadInfo.maxStackSize = size;
+            }
+        } else {
+            // Both glibc and musl exclude the guard region from the size
+            // reported by pthread_getattr_np / pthread_attr_getstack (it lies
+            // below stackTop).
+            (void)guardSize;
+            size_t usableSize = size;
+            currentThreadInfo.stackBottom = stackBottom;
+            currentThreadInfo.stackTop = (char *)stackBottom - usableSize;
+            currentThreadInfo.stackSize = usableSize;
+            currentThreadInfo.maxStackSize = usableSize;
         }
-        if (currentThreadInfo.stackSize > currentThreadInfo.maxStackSize) {
-            currentThreadInfo.stackSize = currentThreadInfo.maxStackSize;
-        }
-        currentThreadInfo.stackTop = alignToPageStart(onStackPointer);
         return true;
     }
 fallback:;
@@ -181,16 +332,16 @@ fallback:;
         if (sscanf(line, format, &start, &end) == 2) {
             if (isInRange(onStackPointer, (void *)start, (void *)end)) {
                 size_t size = end - start;
-                currentThreadInfo.stackBottom = (void *)end;
-                currentThreadInfo.stackTop = alignToPageStart(onStackPointer);
-                size_t usedStackSize =
-                    currentThreadInfo.stackBottom - currentThreadInfo.stackTop;
-                size_t maxStackSize = currentThreadInfo.maxStackSize;
-                currentThreadInfo.stackSize = (usedStackSize > maxStackSize)
-                                                  ? maxStackSize
-                                                  : usedStackSize;
-
+                void *stackBottom = (void *)end;
                 fclose(maps);
+                if (!currentThreadInfo.isMainThread ||
+                    !placeLinuxMainThreadStack((void *)start, stackBottom,
+                                               onStackPointer)) {
+                    currentThreadInfo.stackBottom = stackBottom;
+                    currentThreadInfo.stackTop = (void *)start;
+                    currentThreadInfo.stackSize = size;
+                    currentThreadInfo.maxStackSize = size;
+                }
                 return true;
             }
         }
