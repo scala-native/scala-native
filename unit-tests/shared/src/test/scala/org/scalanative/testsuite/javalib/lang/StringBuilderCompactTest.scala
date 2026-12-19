@@ -228,6 +228,24 @@ class StringBuilderCompactTest {
     assertEquals("-Infinity", java.lang.Float.toString(Float.NegativeInfinity))
   }
 
+  @Test def emptyRangeAppendsCheckBounds(): Unit = {
+    val sb = new java.lang.StringBuilder("a")
+    assertThrows(classOf[IndexOutOfBoundsException], sb.append("", 0, 1))
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sb.append(CharBuffer.wrap(""), 1, 0)
+    )
+    assertEquals("a", sb.append("xyz", 2, 2).toString)
+  }
+
+  @Test def replaceWithWideTextAndGrowth(): Unit = {
+    val sb = new java.lang.StringBuilder(4).append("abcd")
+    val snapshot = sb.toString
+    sb.replace(1, 2, "\u0105" * 10)
+    assertEquals("a" + "\u0105" * 10 + "cd", sb.toString)
+    assertEquals("abcd", snapshot)
+  }
+
   @Test def rangesOfWideBuilders(): Unit = {
     val src = new java.lang.StringBuilder("abc\u0105def")
     for ((start, end) <- List((0, 3), (4, 7), (2, 2))) {

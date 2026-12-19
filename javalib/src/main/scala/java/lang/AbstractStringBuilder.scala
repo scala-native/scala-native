@@ -282,10 +282,9 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val chars0 = if (chars != null) chars else "null"
 
     val nChars = chars0.length()
-    if (nChars == 0) return
-
     if (start < 0 || end < 0 || start > end || end > nChars)
       throw new IndexOutOfBoundsException()
+    if (start == end) return
 
     val length = end - start
     chars0 match {
@@ -297,7 +296,9 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
         appendBuffer(asb.value, start, length)
       case _ =>
         // Read each chunk before writing it: charAt may run code that uses
-        // this builder. Chunks keep the scratch space small.
+        // this builder. Chunks keep the scratch space small; the room for
+        // all of them is made first.
+        reserve(length, wide = false)
         val tmp = new Array[scala.Char](Math.min(length, 256))
         var i = start
         while (i < end) {
@@ -586,8 +587,9 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       }
       if (end > start) {
         val stringLength = string.length()
-        if (widens(string, 0, stringLength)) inflate(count)
         val diff = end - start - stringLength
+        // One allocation: widened with room for the result
+        if (widens(string, 0, stringLength)) inflate(count - diff)
         if (diff > 0) {
           if (!shared) {
             System
