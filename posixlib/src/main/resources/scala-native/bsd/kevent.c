@@ -23,6 +23,7 @@
 int scalanative_kevent_evfilt_read() { return EVFILT_READ; }
 int scalanative_kevent_evfilt_write() { return EVFILT_WRITE; }
 int scalanative_kevent_evfilt_proc() { return EVFILT_PROC; }
+int scalanative_kevent_evfilt_user() { return EVFILT_USER; }
 
 // actions
 int scalanative_kevent_ev_add() { return EV_ADD; }
@@ -44,6 +45,7 @@ int scalanative_kevent_ev_eof() { return EV_EOF; }
 int scalanative_kevent_ev_error() { return EV_ERROR; }
 
 int scalanative_kevent_note_exit() { return NOTE_EXIT; }
+int scalanative_kevent_note_trigger() { return NOTE_TRIGGER; }
 int scalanative_kevent_note_exitstatus() {
 #ifdef NOTE_EXITSTATUS
     return NOTE_EXITSTATUS;
