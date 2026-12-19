@@ -356,6 +356,12 @@ final class _String()
       _String.latin1MismatchUtf16(latin1Raw(o1), that.utf16Raw(o2), len)
     else _String.latin1MismatchUtf16(that.latin1Raw(o2), utf16Raw(o1), len)
 
+  // As `mixedMismatch(...) == len`
+  private def mixedEquals(o1: Int, that: _String, o2: Int, len: Int) =
+    if (coder == LATIN1)
+      _String.latin1EqualsUtf16(latin1Raw(o1), that.utf16Raw(o2), len)
+    else _String.latin1EqualsUtf16(that.latin1Raw(o2), utf16Raw(o1), len)
+
   /* Whether `len` chars from absolute index `o1` of this string equal those
    * from absolute index `o2` of `that`. Indices are not checked.
    */
@@ -372,9 +378,7 @@ final class _String()
       val bytes = len.toLong << coder
       if (bytes <= 32) _String.shortEquals(a, b, bytes.toInt)
       else ffi.memcmp(a, b, Intrinsics.castLongToRawSize(bytes)) == 0
-    } else if (coder == LATIN1)
-      _String.latin1EqualsUtf16(latin1Raw(o1), that.utf16Raw(o2), len)
-    else _String.latin1EqualsUtf16(that.latin1Raw(o2), utf16Raw(o1), len)
+    } else mixedEquals(o1, that, o2, len)
 
   def compareToIgnoreCase(str: _String): Int = {
     val cmp = compareRegionIgnoreCase(
@@ -2507,7 +2511,7 @@ object _String {
           loadChar(charPtr(src, i + 2)) | loadChar(charPtr(src, i + 3))
         i += 4
       }
-      while (i < len && acc <= 0xff) {
+      while (i < len) {
         acc |= loadChar(charPtr(src, i))
         i += 1
       }
@@ -2554,7 +2558,7 @@ object _String {
   /* Decodes `len` bytes of UTF-8 at `src` that `utf8Latin1Length` accepted
    * into at most `dstLen` bytes at `dst`. Returns the bytes written, or -1 if
    * the input no longer fits (the caller's array may change between passes)
-   * or, for long inputs, whose length was only counted, is not such UTF-8.
+   * or, past BulkThreshold, the UTF-8 is malformed.
    */
   private def utf8ToLatin1(
       src: RawPtr,

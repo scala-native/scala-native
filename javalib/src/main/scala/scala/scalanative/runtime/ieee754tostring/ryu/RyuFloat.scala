@@ -34,8 +34,6 @@
 package scala.scalanative
 package runtime.ieee754tostring.ryu
 
-import scala.scalanative.annotation.alwaysinline
-
 object RyuFloat {
 
   // Scala/Java magic number 15 is derived from original RYU C code magic number 16 (which includes NUL terminator).
@@ -179,23 +177,15 @@ object RyuFloat {
 
 // format: on
 
-  @inline
-  // Stores `c` at `i` of `result`, an Array[Char] or an Array[Byte]
-  @alwaysinline private def put(result: AnyRef, i: Int, c: Char): Unit =
-    result match {
-      case a: scala.Array[Char]       => a(i) = c
-      case b: scala.Array[scala.Byte] => b(i) = c.toByte
-    }
-
   private def copyLiteral(
       literal: String,
       literalLength: Int,
-      result: AnyRef,
+      result: scala.Array[scala.Byte],
       offset: Int
   ): Int = {
     var i = 0
     while (i < literalLength) {
-      put(result, offset + i, literal.charAt(i))
+      result(offset + i) = literal.charAt(i).toByte
       i += 1
     }
     offset + literalLength
@@ -204,7 +194,7 @@ object RyuFloat {
   // See: https://github.com/scala-native/scala-native/issues/2902
   /** Low-level function executing the Ryu algorithm on `Float`` value. This
    *  function allows destination passing style. This means that the result
-   *  destination (`Array[Char]`) has to be passed as an argument. The goal is
+   *  destination (`Array[Byte]`) has to be passed as an argument. The goal is
    *  to avoid additional allocations when possible. Warnings: this function
    *  makes no verification of destination bounds (offset and length are assumed
    *  to be valid). The caller must thus ensure that `result.length - offset >=
@@ -215,34 +205,18 @@ object RyuFloat {
    *  @param roundingMode
    *    customization of Ryu rounding mode
    *  @param result
-   *    the `Array[Char]` destination of the conversion result
+   *    the `Array[Byte]` destination of the conversion result
    *  @param offset
-   *    index in `Array[Char]` destination where new chars will start to be
+   *    index in `Array[Byte]` destination where new chars will start to be
    *    written
    *  @return
    *    new offset as: old offset + number of created chars (i.e. last modified
    *    index + 1)
    */
-  def floatToChars(
-      value: Float,
-      roundingMode: RyuRoundingMode,
-      result: scala.Array[Char],
-      offset: Int
-  ): Int = floatToArray(value, roundingMode, result, offset)
-
-  /** As `floatToChars`, into Latin1 bytes: the result is ASCII. */
   def floatToBytes(
       value: Float,
       roundingMode: RyuRoundingMode,
       result: scala.Array[scala.Byte],
-      offset: Int
-  ): Int = floatToArray(value, roundingMode, result, offset)
-
-  // Writes into `result`, an Array[Char] or an Array[Byte]
-  private def floatToArray(
-      value: Float,
-      roundingMode: RyuRoundingMode,
-      result: AnyRef,
       offset: Int
   ): Int = {
 
@@ -412,7 +386,7 @@ object RyuFloat {
     // We follow Float.toString semantics here.
     var index = offset
     if (sign) {
-      put(result, index, '-')
+      result(index) = '-'.toByte
       index += 1
     }
 
@@ -422,48 +396,48 @@ object RyuFloat {
       while (i < olength - 1) {
         val c = output % 10
         output /= 10
-        put(result, index + olength - i, ('0' + c).toChar)
+        result(index + olength - i) = ('0' + c).toByte
         i += 1
       }
-      put(result, index, ('0' + output % 10).toChar)
-      put(result, index + 1, '.')
+      result(index) = ('0' + output % 10).toByte
+      result(index + 1) = '.'.toByte
       index += olength + 1
       if (olength == 1) {
-        put(result, index, '0')
+        result(index) = '0'.toByte
         index += 1
       }
       // Print 'E', the exponent sign, and the exponent, which has at most two digits.
-      put(result, index, 'E')
+      result(index) = 'E'.toByte
       index += 1
       if (exp < 0) {
-        put(result, index, '-')
+        result(index) = '-'.toByte
         index += 1
         exp = -exp
       }
       if (exp >= 10) {
-        put(result, index, ('0' + exp / 10).toChar)
+        result(index) = ('0' + exp / 10).toByte
         index += 1
       }
-      put(result, index, ('0' + exp % 10).toChar)
+      result(index) = ('0' + exp % 10).toByte
       index += 1
     } else {
       // Otherwise follow the Java spec for values in the interval [1E-3, 1E7).
       if (exp < 0) {
         // Decimal dot is before any of the digits.
-        put(result, index, '0')
+        result(index) = '0'.toByte
         index += 1
-        put(result, index, '.')
+        result(index) = '.'.toByte
         index += 1
         var i = -1
         while (i > exp) {
-          put(result, index, '0')
+          result(index) = '0'.toByte
           index += 1
           i -= 1
         }
         val current = index
         i = 0
         while (i < olength) {
-          put(result, current + olength - i - 1, ('0' + output % 10).toChar)
+          result(current + olength - i - 1) = ('0' + output % 10).toByte
           output /= 10
           index += 1
           i += 1
@@ -471,20 +445,20 @@ object RyuFloat {
       } else if (exp + 1 >= olength) {
         var i = 0
         while (i < olength) {
-          put(result, index + olength - i - 1, ('0' + output % 10).toChar)
+          result(index + olength - i - 1) = ('0' + output % 10).toByte
           output /= 10
           i += 1
         }
         index += olength
         i = olength
         while (i <= exp) {
-          put(result, index, '0')
+          result(index) = '0'.toByte
           index += 1
           i += 1
         }
-        put(result, index, '.')
+        result(index) = '.'.toByte
         index += 1
-        put(result, index, '0')
+        result(index) = '0'.toByte
         index += 1
       } else {
         // Decimal dot is somewhere between the digits.
@@ -492,10 +466,10 @@ object RyuFloat {
         var i = 0
         while (i < olength) {
           if (olength - i - 1 == exp) {
-            put(result, current + olength - i - 1, '.')
+            result(current + olength - i - 1) = '.'.toByte
             current -= 1
           }
-          put(result, current + olength - i - 1, ('0' + output % 10).toChar)
+          result(current + olength - i - 1) = ('0' + output % 10).toByte
           output /= 10
           i += 1
         }

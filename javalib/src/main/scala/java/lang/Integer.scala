@@ -444,32 +444,8 @@ object Integer {
 
   // Out of line: inlined, it grows every caller
   @noinline def toString(i: scala.Int): String = {
-    if (i == 0) { "0" }
-    else if (i == java.lang.Integer.MIN_VALUE) { "-2147483648" }
-    else if (i == java.lang.Integer.MAX_VALUE) { "2147483647" }
-    else {
-      val negative = i < 0
-      var positiveValue = Math.abs(i)
-      // At most 10 digits; `bound` overflows only once the loop is done
-      var digits = 1
-      var bound = 10
-      while (digits < 10 && positiveValue >= bound) {
-        digits += 1
-        bound *= 10
-      }
-      val size = if (negative) digits + 1 else digits
-      // ASCII digits, so the string owns the buffer as Latin1
-      val buffer = new Array[scala.Byte](size)
-      var offset = size - 1
-      while (positiveValue != 0) {
-        val next = positiveValue / 10
-        buffer(offset) = ((positiveValue - next * 10) + '0').toByte
-        offset -= 1
-        positiveValue = next
-      }
-      if (negative) buffer(0) = '-'
-      _String.ownLatin1(buffer, 0, size).asInstanceOf[String]
-    }
+    val j = if (i < 0) i else -i
+    Decimal.string(j, Decimal.length(j), i < 0)
   }
 
   def toString(_i: scala.Int, _radix: scala.Int): String = {

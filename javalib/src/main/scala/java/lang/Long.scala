@@ -437,12 +437,15 @@ object Long {
     new String(buffer)
   }
 
-  @inline def toString(l: scala.Long): String =
-    toString(l, 10)
-
   // Out of line: inlined, it grows every caller
-  @noinline def toString(_l: scala.Long, _radix: Int): String = {
-    if (_l == 0) {
+  @noinline def toString(l: scala.Long): String = {
+    val j = if (l < 0) l else -l
+    Decimal.string(j, Decimal.length(j), l < 0)
+  }
+
+  def toString(_l: scala.Long, _radix: Int): String = {
+    if (_radix == 10) toString(_l)
+    else if (_l == 0) {
       "0"
     } else {
       val radix =

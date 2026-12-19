@@ -164,6 +164,7 @@ class StringBuilderCompactTest {
   @Test def decimalAppendsAtEveryDigitCount(): Unit = {
     val powers = (1 to 18).map(k => BigInt(10).pow(k).toLong)
     val values = List(0L, 1L, -1L, Int.MaxValue.toLong, Int.MinValue.toLong) ++
+      List(Int.MaxValue + 2L, Int.MinValue - 2L) ++
       List(Long.MaxValue, Long.MinValue) ++
       powers.flatMap(p => List(p - 1, p, 1 - p, -p))
     for (v <- values; prefix <- List("a", "ą")) {
