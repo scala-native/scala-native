@@ -4,6 +4,9 @@ package java.util
 
 import java.{util => ju}
 
+/* The additional `internal` parameter works around
+ * https://github.com/scala/bug/issues/11755
+ */
 class IdentityHashMap[K, V] private (
     private var table: Array[AnyRef],
     private var _size: Int,
