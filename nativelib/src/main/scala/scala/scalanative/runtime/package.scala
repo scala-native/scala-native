@@ -138,9 +138,20 @@ package object runtime {
       shouldWaitForThreads || shouldRunQueuedTasks
     }) ()
     // A signal shutdown runs the hooks and exits on another thread. Returning
-    // from main would exit concurrently, with the status of main.
+    // from main would exit concurrently, with the status of main. Main ends as
+    // seen by the hooks, so joining it returns, but its stack stays for good.
     if (isMultithreadingEnabled) {
-      if (!gracefully) while (true) LockSupport.park()
+      if (!gracefully) {
+        val thread = Thread.currentThread()
+        thread.synchronized {
+          NativeThread.currentNativeThread.state = NativeThread.State.Terminated
+          thread.notifyAll()
+        }
+        while (true) {
+          Thread.interrupted() // a pending interrupt makes park return at once
+          LockSupport.park()
+        }
+      }
     }
     NativeThread.TLS.currentThreadInfo().isInitialized = false
     StackOverflowGuards.close()

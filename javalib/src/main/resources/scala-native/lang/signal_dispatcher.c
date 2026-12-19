@@ -9,12 +9,22 @@
  * interrupted thread is in the middle of an allocation or already stopped. */
 
 #include <errno.h>
+#include <signal.h>
 #include <unistd.h>
 
 static int writeFd = -1;
+static pid_t owner = -1;
 
 static void handle(int sig) {
     int savedErrno = errno;
+    // A child forked before exec inherits the handler and the pipe: it must not
+    // notify the parent. It gets the default action instead.
+    if (getpid() != owner) {
+        signal(sig, SIG_DFL);
+        raise(sig);
+        errno = savedErrno;
+        return;
+    }
     unsigned char value = (unsigned char)sig;
     // The write end is non-blocking: when the pipe is full a signal is pending
     while (write(writeFd, &value, 1) < 0 && errno == EINTR)
@@ -24,6 +34,7 @@ static void handle(int sig) {
 
 void *scalanative_signal_dispatcher_init(int fd) {
     writeFd = fd;
+    owner = getpid();
     return (void *)&handle;
 }
 

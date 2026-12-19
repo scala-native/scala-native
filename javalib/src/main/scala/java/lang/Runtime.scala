@@ -168,7 +168,12 @@ class Runtime private () {
     val dispatcher =
       new Thread(() => dispatchSignals(readFd), "Signal Dispatcher")
     dispatcher.setDaemon(true)
-    dispatcher.startInternal()
+    try dispatcher.startInternal()
+    catch {
+      case _: RuntimeException =>
+        pipe.close()
+        return null
+    }
     CFuncPtr.fromPtr[CFuncPtr1[CInt, Unit]](SignalDispatcher.init(pipe.writeFd))
   }
 
@@ -293,8 +298,10 @@ class Runtime private () {
     // As on the JVM, exit blocks once a signal started the shutdown, so the
     // process ends with the status of the signal. The main thread does the
     // same when it ends, see `scala.scalanative.runtime.onShutdown`.
-    if (LinktimeInfo.isMultithreadingEnabled) {
-      if (shutdownCause.get() == ShutdownOnSignal) awaitExit()
+    if (!shutdownCause.compareAndSet(ShutdownNotStarted, ShutdownOnExit)) {
+      if (LinktimeInfo.isMultithreadingEnabled) {
+        if (shutdownCause.get() == ShutdownOnSignal) awaitExit()
+      }
     }
     stdlib.exit(status)
   }
