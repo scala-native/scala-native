@@ -1520,7 +1520,7 @@ object StreamImpl {
       def updateFailureThrowable(cause: Throwable): Unit = {
         if (failureThrowable == null)
           failureThrowable = cause
-        else
+        else if (cause != failureThrowable)
           failureThrowable.addSuppressed(cause)
       }
 
@@ -1528,22 +1528,20 @@ object StreamImpl {
         primary.spliterator()
       } catch {
         case cause_1: Throwable => {
-          // Somebody is having a bad day.
           updateFailureThrowable(cause_1)
+
           try {
             primary.close()
           } catch {
-            // Somebody is having a very bad day.
-            case cause_2: Throwable => {
+            case cause_2: Throwable =>
               updateFailureThrowable(cause_2)
-              try {
-                secondary.close()
-              } catch {
-                // Somebody is having a _very_very_ bad day.
-                case cause_3: Throwable =>
-                  updateFailureThrowable(cause_3)
-              }
-            }
+          }
+
+          try {
+            secondary.close()
+          } catch {
+            case cause_3: Throwable =>
+              updateFailureThrowable(cause_3)
           }
 
           throw failureThrowable
@@ -1622,7 +1620,7 @@ object StreamImpl {
         def updateFailureThrowable(cause: Throwable): Unit = {
           if (failureThrowable == null)
             failureThrowable = cause
-          else
+          else if (cause != failureThrowable)
             failureThrowable.addSuppressed(cause)
         }
 
