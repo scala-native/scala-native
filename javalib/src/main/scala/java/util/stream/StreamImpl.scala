@@ -1615,12 +1615,33 @@ object StreamImpl {
     }
 
     class Closer(s1: Stream[_ <: T], s2: Stream[_ <: T]) extends Runnable {
+
       override def run(): Unit = {
+        var failureThrowable: Throwable = null
+
+        def updateFailureThrowable(cause: Throwable): Unit = {
+          if (failureThrowable == null)
+            failureThrowable = cause
+          else
+            failureThrowable.addSuppressed(cause)
+        }
+
         try {
           s1.close()
-        } finally {
-          s2.close()
+        } catch {
+          case cause_1: Throwable =>
+            updateFailureThrowable(cause_1)
         }
+
+        try {
+          s2.close()
+        } catch {
+          case cause_2: Throwable =>
+            updateFailureThrowable(cause_2)
+        }
+
+        if (failureThrowable != null)
+          throw failureThrowable
       }
     }
 

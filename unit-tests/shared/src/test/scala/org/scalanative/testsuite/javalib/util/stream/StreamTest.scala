@@ -369,7 +369,7 @@ class StreamTest {
 
     val timeout = 30L
     assertTrue(
-      "close handler did not run within ${timeout} seconds",
+      s"close handler did not run within ${timeout} seconds",
       latch.await(timeout, TimeUnit.SECONDS)
     )
   }
@@ -759,12 +759,12 @@ class StreamTest {
     class OuterCloser() extends Runnable {
       override def run(): Unit = {
         assertTrue(
-          "concat streamA close handler did not run within ${timeout} seconds",
+          s"concat streamA close handler did not run within ${timeout} seconds",
           latchA.await(timeout, TimeUnit.SECONDS)
         )
 
         assertTrue(
-          "concat streamB close handler did not run within ${timeout} seconds",
+          s"concat streamB close handler did not run within ${timeout} seconds",
           latchB.await(timeout, TimeUnit.SECONDS)
         )
 
@@ -791,7 +791,7 @@ class StreamTest {
     sAB2.close() // should close all three
 
     assertTrue(
-      "concat outer close handler did not run within ${timeout} seconds",
+      s"concat outer close handler did not run within ${timeout} seconds",
       latchAB.await(timeout, TimeUnit.SECONDS)
     )
 
