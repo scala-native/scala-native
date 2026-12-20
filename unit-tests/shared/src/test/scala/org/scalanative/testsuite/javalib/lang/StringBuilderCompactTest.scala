@@ -460,4 +460,89 @@ class StringBuilderCompactTest {
       }
     }
   }
+
+  @Test def appendStringSliceFastPaths(): Unit = {
+    val latin = "0123456789abcdefghijklmnopqrstuvwxyz"
+    val mixed = "abcądef"
+
+    // Latin1 -> Latin1 within capacity
+    val sb1 = new java.lang.StringBuilder(32).append("pre:")
+    sb1.append(latin: CharSequence, 4, 14)
+    assertEquals("pre:456789abcd", sb1.toString)
+
+    // Latin1 -> Latin1 growing past capacity
+    val sb2 = new java.lang.StringBuilder(4).append("x")
+    sb2.append(latin: CharSequence, 0, latin.length)
+    assertEquals("x" + latin, sb2.toString)
+
+    // UTF16 string with Latin1-only slice -> Latin1 builder
+    val sb3 = new java.lang.StringBuilder(16).append("head-")
+    sb3.append(mixed: CharSequence, 4, 7)
+    assertEquals("head-def", sb3.toString)
+
+    // UTF16 string with non-Latin1 slice -> widens Latin1 builder
+    val sb4 = new java.lang.StringBuilder(16).append("head-")
+    sb4.append(mixed: CharSequence, 2, 5)
+    assertEquals("head-cąd", sb4.toString)
+
+    // UTF16 builder within capacity and growing
+    val sb5 = new java.lang.StringBuilder(16).append("ą:")
+    sb5.append(latin: CharSequence, 10, 15)
+    assertEquals("ą:abcde", sb5.toString)
+    sb5.append(mixed: CharSequence, 0, mixed.length)
+    assertEquals("ą:abcde" + mixed, sb5.toString)
+
+    // Empty slice and null CharSequence
+    sb5.append(latin: CharSequence, 3, 3)
+    sb5.append(null: CharSequence, 1, 3)
+    assertEquals("ą:abcde" + mixed + "ul", sb5.toString)
+  }
+
+  @Test def appendStringSliceEdgeCases(): Unit = {
+    val latin = "0123456789abcdefghijklmnopqrstuvwxyz"
+    val mixed = "abcądef"
+    val subMixed = mixed.substring(1) // non-zero offset UTF16 string
+
+    // Substring with non-zero offset: Latin1-only slice and non-Latin1 boundaries
+    val sb1 = new java.lang.StringBuilder(16).append("x")
+    sb1.append(subMixed: CharSequence, 3, 6) // "def" (adjacent to 'ą')
+    assertEquals("xdef", sb1.toString)
+    val sb2 = new java.lang.StringBuilder(16).append("x")
+    sb2.append(subMixed: CharSequence, 2, 3) // "ą" at start == end - 1
+    assertEquals("xą", sb2.toString)
+
+    // Published (shared) buffer remains immutable across in-capacity and growing slice appends
+    val sbShared = new java.lang.StringBuilder(16).append("base:")
+    val snap1 = sbShared.toString
+    sbShared.append(latin: CharSequence, 0, 4) // in-capacity
+    val snap2 = sbShared.toString
+    sbShared.append(latin: CharSequence, 4, 24) // forces grow
+    assertEquals("base:", snap1)
+    assertEquals("base:0123", snap2)
+    assertEquals("base:0123456789abcdefghijklmn", sbShared.toString)
+
+    // Bounds checks (including invalid empty ranges)
+    val sbErr = new java.lang.StringBuilder("ok")
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, -1, 2)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, 5, 3)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, 0, latin.length + 1)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, -1, -1)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, latin.length + 1, latin.length + 1)
+    )
+    assertEquals("ok", sbErr.toString)
+  }
 }

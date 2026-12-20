@@ -289,9 +289,44 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val length = end - start
     chars0 match {
       case str: String =>
-        reserve(length, widens(str, start, end))
-        str.copyChars(start, end, value, count)
-        count += length
+        val c = count
+        value match {
+          // Fast paths: avoid widens(), reserve(), and redundant dispatch
+          case b: Array[scala.Byte] =>
+            if (str.hasLatin1Coder()) {
+              if (length <= b.length - c) {
+                str.copyLatin1(start, end, b, c)
+              } else {
+                enlargeBuffer(c + length)
+                str.copyChars(start, end, value, c)
+              }
+            } else {
+              if (str.fitsLatin1(start, end)) {
+                if (length <= b.length - c) {
+                  str.copyChars(start, end, b, c)
+                } else {
+                  enlargeBuffer(c + length)
+                  str.copyChars(start, end, value, c)
+                }
+              } else {
+                inflate(c + length)
+                str.copyChars(start, end, value, c)
+              }
+            }
+          case a: Array[scala.Char] =>
+            if (length <= a.length - c) {
+              str.getChars(start, end, a, c)
+            } else {
+              enlargeBuffer(c + length)
+              str.getChars(
+                start,
+                end,
+                value.asInstanceOf[Array[scala.Char]],
+                c
+              )
+            }
+        }
+        count = c + length
       case asb: AbstractStringBuilder =>
         appendBuffer(asb.value, start, length)
       case _ =>
