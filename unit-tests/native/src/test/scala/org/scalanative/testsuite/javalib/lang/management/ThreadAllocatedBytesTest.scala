@@ -26,8 +26,7 @@ object ThreadAllocatedBytesTest {
   def aligned(size: Long): Long = (size + alignment - 1) & ~(alignment - 1L)
 
   // An object without fields is only a header; arrays add length and stride
-  private final class NoFields
-  private def objectHeader = castRawSizeToInt(sizeOf[NoFields])
+  private def objectHeader = castRawSizeToInt(sizeOf[Object])
   def arraySize(length: Int, stride: Int): Long =
     aligned(objectHeader + 8 + length.toLong * stride)
   def longPairSize: Long = arraySize(2, 8)
