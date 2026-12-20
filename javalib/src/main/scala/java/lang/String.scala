@@ -211,8 +211,7 @@ final class _String()
     val thatCount = string.count
     val common = if (thisCount < thatCount) thisCount else thatCount
     if (common > 0) {
-      // Both regions are within their arrays: read them without bounds
-      // checks, the hottest loop of sorted maps and sorts with String keys
+      // Both ranges are in bounds, skip the checks
       val chars1 = toRawPtr(value.at(offset))
       val chars2 = toRawPtr(string.value.at(string.offset))
       var i = 0

@@ -8,9 +8,7 @@ import org.junit.{Assume, Test}
 
 import scala.scalanative.codegen.llvm.ir.BitcodeWriterTest.{clang, disassemble}
 
-/** The trap-based GC poll on aarch64 is inline assembly. LLVM takes inline
- *  assembly for a read and write of any memory unless the call says otherwise,
- *  and then reloads every field and array length of a loop after its poll.
+/** The aarch64 trap-based GC poll must not block hoisting loads out of loops.
  */
 class GCPollMemoryEffectsTest extends CodeGenSpec {
 
@@ -28,7 +26,7 @@ class GCPollMemoryEffectsTest extends CodeGenSpec {
          |}""".stripMargin
   )
 
-  /** The attributes of the poll calls of the program, as LLVM reads them. */
+  /** Attributes of the poll calls, as LLVM reads them. */
   private def pollAttributes(textual: Boolean): Seq[String] =
     codegen(
       entry = "Main",
@@ -61,7 +59,7 @@ class GCPollMemoryEffectsTest extends CodeGenSpec {
     val attrs = pollAttributes(textual = false)
     assertTrue("no poll found", attrs.nonEmpty)
     for (a <- attrs) {
-      // LLVM 16+ upgrades `inaccessiblememonly` of the bitcode to `memory`
+      // LLVM 16+ shows it as `memory(...)`
       assertTrue(
         a,
         a.contains("memory(inaccessiblemem: readwrite)") ||

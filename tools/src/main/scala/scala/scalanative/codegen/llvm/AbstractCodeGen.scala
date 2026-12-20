@@ -1441,13 +1441,9 @@ private[codegen] abstract class AbstractCodeGen(
       )
     )
 
-  // The poll reads only the trap page, which no other code of the module
-  // touches. Without this LLVM takes the asm for a write of any memory and
-  // reloads every field and array length of a loop after each poll. Plain
-  // loads and stores may move across a safepoint: the collectors do not move
-  // objects, the trampoline saves all registers for the conservative scan, and
-  // the referents that collectors clear are volatile. Textual IR goes without
-  // the attribute, its spelling depends on the LLVM version.
+  // Lets LLVM hoist loads past the poll, which reads only the trap page.
+  // Safe as the collectors don't move objects. Bitcode only: the textual
+  // spelling depends on the LLVM version.
   private lazy val gcPollAttrs: ir.AttributeListId =
     if (meta.config.emitTextualIR) ir.AttributeListId.Empty
     else {
