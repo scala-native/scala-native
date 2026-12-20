@@ -34,7 +34,8 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
   private val done = mutable.Map.empty[nir.Global.Member, nir.Defn.Define]
   private val started = mutable.Set.empty[nir.Global.Member]
   private val denylist = mutable.Set.empty[nir.Global.Member]
-  private val reached = mutable.HashSet.empty[nir.Global.Member]
+  private val reached =
+    java.util.concurrent.ConcurrentHashMap.newKeySet[nir.Global.Member]()
   private val modulePurity = mutable.Map.empty[nir.Global.Top, Boolean]
 
   import Interflow.SymbolsStack
@@ -73,12 +74,7 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
       }
     }
   def pushTodo(name: nir.Global.Member): Unit =
-    todo.synchronized {
-      if (!reached.contains(name)) {
-        todo.enqueue(name)
-        reached += name
-      }
-    }
+    if (reached.add(name)) todo.synchronized { todo.enqueue(name) }
   def allTodo(): Seq[nir.Global.Member] =
     todo.synchronized {
       todo.toSeq
