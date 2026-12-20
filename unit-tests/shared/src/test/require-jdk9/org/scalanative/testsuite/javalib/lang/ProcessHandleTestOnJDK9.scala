@@ -61,7 +61,8 @@ class ProcessHandleTestOnJDK9 {
     val info = ProcessHandle.current().info()
     assertTrue(s"$info", info.user().isPresent())
     val user = System.getProperty("user.name")
-    if (user != null && !isAndroid)
+    // In Apple simulators the uid has no passwd entry, the user is its number
+    if (user != null && !isAndroid && !isAppleSimulator)
       assertTrue(
         s"$info",
         info.user().get().toLowerCase().endsWith(user.toLowerCase())
