@@ -84,6 +84,26 @@ class FileTest {
     userDir
   }
 
+  @Test def getAbsolutePathForRelativePath(): Unit = {
+    val sep = File.separator
+    val cwd = System.getProperty("user.dir").stripSuffix(sep)
+    val expected = Seq(cwd, "foo", "bar").mkString(sep)
+    val files = Seq(
+      new File(s"foo${sep}bar"),
+      new File("foo", "bar"),
+      new File(new File("foo"), "bar"),
+      new File(s"foo${sep}bar${sep}baz").getParentFile()
+    )
+    for (file <- files) {
+      assertFalse(file.isAbsolute())
+      assertEquals(s"foo${sep}bar", file.getPath())
+      assertEquals(expected, file.getAbsolutePath())
+      assertEquals(expected, file.getAbsolutePath())
+      assertEquals(expected, file.getAbsoluteFile().getPath())
+      assertEquals(files.head, file)
+    }
+  }
+
   @Test def createNewFileReturnsFalseIfPathExists(): Unit = {
     val file = File.createTempFile("test", ".tmp")
     try {
