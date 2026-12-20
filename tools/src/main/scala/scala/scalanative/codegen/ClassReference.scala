@@ -100,8 +100,8 @@ private[scalanative] object ClassReference {
  *  block, and the class reference is the offset in the block.
  *
  *  The block starts with a zero word, so that a zeroed header is not a class
- *  reference. Then it holds the RTTI of java.lang.Class, CharArray and
- *  java.lang.String, and then the RTTI of constant modules.
+ *  reference. Then it holds the RTTI of java.lang.Class, CharArray, ByteArray
+ *  and java.lang.String, and then the RTTI of constant modules.
  */
 private[codegen] final class ClassBase(implicit meta: Metadata) {
   import meta.platform
@@ -118,6 +118,7 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
       val wellKnown = Seq(
         cls(nir.Rt.Class.name),
         cls(Lower.CharArrayName),
+        cls(Lower.ByteArrayName),
         cls(nir.Rt.StringName)
       )
       val constantModules = meta.classes

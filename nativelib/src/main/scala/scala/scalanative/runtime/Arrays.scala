@@ -72,6 +72,23 @@ sealed abstract class Array[T]
 }
 
 object Array {
+
+  /** Address of element `index` of `array`, whose elements are
+   *  `1 << log2ElemSize` bytes, without a type, null or bounds check. For javalib internals, e.g. java.lang.String,
+   *  whose storage is an array of one of several types.
+   */
+  @alwaysinline def unsafeElemRawPtr(
+      array: AnyRef,
+      index: Int,
+      log2ElemSize: Int
+  ): RawPtr =
+    elemRawPtr(
+      castObjectToRawPtr(array),
+      castLongToRawSize(
+        MemoryLayout.Array.ValuesOffset.toLong + (index.toLong << log2ElemSize)
+      )
+    )
+
   def copy(from: AnyRef,
            fromPos: Int,
            to: AnyRef,
