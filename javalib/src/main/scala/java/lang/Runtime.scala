@@ -1,7 +1,6 @@
 package java.lang
 
 import java.io.{File, IOException, SharedHandle}
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.{Comparator, Set => juSet}
 
 import scala.annotation.tailrec
@@ -21,7 +20,6 @@ import scala.scalanative.windows.{BOOL, TRUE, crt}
 class Runtime private () {
   import Runtime._
   @volatile private var shutdownStarted = false
-  private val shutdownCause = new AtomicInteger(ShutdownNotStarted)
   private lazy val hooks: juSet[Thread] = new java.util.HashSet()
 
   lazy val setupAtExitHandler = {
@@ -93,8 +91,14 @@ class Runtime private () {
   def addShutdownHook(thread: Thread): Unit = hooks.synchronized {
     ensureCanModify(thread)
     hooks.add(thread)
-    setupAtExitHandler
-    setupSignalHandlers()
+    try {
+      setupAtExitHandler
+      setupSignalHandlers()
+    } catch {
+      case e: Throwable =>
+        hooks.remove(thread)
+        throw e
+    }
   }
 
   def removeShutdownHook(thread: Thread): scala.Boolean = hooks.synchronized {
@@ -146,13 +150,12 @@ class Runtime private () {
   // Called by the C library exit, after the signal shutdown too. It must not
   // block for good: a concurrent exit can wait for this one to finish.
   private def onExit(): Unit = {
-    shutdownCause.compareAndSet(ShutdownNotStarted, ShutdownOnExit)
+    Proxy.claimShutdownOnExit()
     runHooks()
   }
 
   private def onSignal(sig: CInt): Unit =
-    if (shutdownCause.compareAndSet(ShutdownNotStarted, ShutdownOnSignal)) {
-      Proxy.disableGracefullShutdown()
+    if (Proxy.claimShutdownOnSignal()) {
       try runHooks()
       finally stdlib.exit(128 + sig)
     }
@@ -162,14 +165,25 @@ class Runtime private () {
 
   private def startSignalDispatcher(): CFuncPtr1[CInt, Unit] = {
     val pipe =
-      try SharedHandle.WakePipe()
+      try SharedHandle.WakePipe.forSignalDispatcher()
       catch { case _: IOException => return null }
     val readFd = pipe.readFd
-    val dispatcher =
-      new Thread(() => dispatchSignals(readFd), "Signal Dispatcher")
-    dispatcher.setDaemon(true)
-    try dispatcher.startInternal()
-    catch {
+    try {
+      val handler =
+        CFuncPtr.fromPtr[CFuncPtr1[CInt, Unit]](
+          SignalDispatcher.init(pipe.writeFd)
+        )
+      val dispatcher = new Thread(
+        null,
+        () => dispatchSignals(readFd),
+        "Signal Dispatcher",
+        0L,
+        false
+      )
+      dispatcher.setDaemon(true)
+      dispatcher.startInternal()
+      handler
+    } catch {
       case _: RuntimeException =>
         pipe.close()
         return null
@@ -177,16 +191,19 @@ class Runtime private () {
         pipe.close()
         throw e
     }
-    CFuncPtr.fromPtr[CFuncPtr1[CInt, Unit]](SignalDispatcher.init(pipe.writeFd))
   }
 
   private def dispatchSignals(readFd: CInt): Unit = {
     val sig = stackalloc[scala.Byte]()
     var open = true
     while (open) {
-      if (read(readFd, sig, 1.toUSize) == 1)
-        onSignal(java.lang.Byte.toUnsignedInt(!sig))
-      else open = errno.errno == EINTR
+      val count = read(readFd, sig, 1.toUSize)
+      if (count == 1) {
+        val value = java.lang.Byte.toUnsignedInt(!sig)
+        if (value == signal.SIGINT || value == signal.SIGTERM ||
+            value == scala.scalanative.posix.signal.SIGHUP)
+          onSignal(value)
+      } else open = count < 0 && errno.errno == EINTR
     }
   }
 
@@ -301,10 +318,9 @@ class Runtime private () {
     // As on the JVM, exit blocks once a signal started the shutdown, so the
     // process ends with the status of the signal. The main thread does the
     // same when it ends, see `scala.scalanative.runtime.onShutdown`.
-    if (!shutdownCause.compareAndSet(ShutdownNotStarted, ShutdownOnExit)) {
-      if (LinktimeInfo.isMultithreadingEnabled) {
-        if (shutdownCause.get() == ShutdownOnSignal) awaitExit()
-      }
+    Proxy.claimShutdownOnExit()
+    if (LinktimeInfo.isMultithreadingEnabled) {
+      if (Proxy.isSignalShutdown()) awaitExit()
     }
     stdlib.exit(status)
   }
@@ -333,13 +349,9 @@ private object ShutdownHookUncaughtExceptionHandler
 object Runtime extends Runtime() {
   def getRuntime(): Runtime = this
 
-  private final val ShutdownNotStarted = 0
-  private final val ShutdownOnExit = 1
-  private final val ShutdownOnSignal = 2
-
   private def handleConsoleCtrl(event: UInt): BOOL = {
     // Later events would reach the CRT or default handler and end the process
-    if (getRuntime().shutdownCause.get() != ShutdownNotStarted) awaitExit()
+    if (Proxy.shutdownHasStarted()) awaitExit()
     if (event == CTRL_CLOSE_EVENT || event == CTRL_LOGOFF_EVENT ||
         event == CTRL_SHUTDOWN_EVENT) {
       // The process is killed as soon as the handler returns, onSignal exits

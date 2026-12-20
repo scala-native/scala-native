@@ -424,8 +424,6 @@ static bool Synchronizer_reapTerminated(MutatorThread *self) {
 // =============================================================================
 void Synchronizer_init(void) {
     mutex_init(&synchronizerLock);
-#ifndef _WIN32
-#endif
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
     scalanative_GC_yieldpoint_trap = YieldPointTrap_init();
     if (scalanative_GC_yieldpoint_trap == NULL)

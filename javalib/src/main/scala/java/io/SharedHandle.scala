@@ -146,12 +146,29 @@ private[java] object SharedHandle {
   }
 
   private[java] object WakePipe {
-    def apply(): WakePipe = {
+    @resolvedAtLinktime
+    private def hasPipe2: Boolean =
+      isLinux || isFreeBSD || isOpenBSD || isNetBSD
+
+    def apply(): WakePipe = create()
+
+    // The dispatcher pipe is an authority to terminate this process. On
+    // systems without pipe2, serialize creation with ProcessBuilder starts
+    // until both descriptors are close-on-exec.
+    def forSignalDispatcher(): WakePipe = {
+      if (!hasPipe2 && isMultithreadingEnabled) {
+        val lock = java.lang.process.GenericProcessWatcher.startLock
+        lock.lock()
+        try create()
+        finally lock.unlock()
+      } else create()
+    }
+
+    private def create(): WakePipe = {
       val fds = stackalloc[CInt](2)
       // pipe2 sets close-on-exec atomically; Apple has no pipe2.
       val created =
-        if (isLinux || isFreeBSD || isOpenBSD || isNetBSD)
-          unistd.pipe2(fds, fcntl.O_CLOEXEC) == 0
+        if (hasPipe2) unistd.pipe2(fds, fcntl.O_CLOEXEC) == 0
         else
           unistd.pipe(fds) == 0 && {
             val ok =
@@ -161,13 +178,31 @@ private[java] object SharedHandle {
             ok
           }
       if (!created) throw new IOException("Cannot create a wake-up pipe")
-      val flags = fcntl.fcntl(fds(1), fcntl.F_GETFL, 0)
-      if (flags == -1 ||
-          fcntl.fcntl(fds(1), fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1) {
-        closeBoth(fds)
-        throw new IOException("Cannot create a wake-up pipe")
+      try {
+        // Keep both ends separate from the standard streams even if those
+        // descriptors were closed before pipe creation.
+        var i = 0
+        while (i < 2) {
+          val fd = fds(i)
+          if (fd <= 2) {
+            val replacement = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+            if (replacement == -1)
+              throw new IOException("Cannot create a wake-up pipe")
+            fds(i) = replacement
+            unistd.close(fd)
+          }
+          i += 1
+        }
+        val flags = fcntl.fcntl(fds(1), fcntl.F_GETFL, 0)
+        if (flags == -1 ||
+            fcntl.fcntl(fds(1), fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
+          throw new IOException("Cannot create a wake-up pipe")
+        new WakePipe(fds(0), fds(1))
+      } catch {
+        case e: Throwable =>
+          closeBoth(fds)
+          throw e
       }
-      new WakePipe(fds(0), fds(1))
     }
 
     private def closeBoth(fds: Ptr[CInt]): Unit = {

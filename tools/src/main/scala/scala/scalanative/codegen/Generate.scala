@@ -91,7 +91,7 @@ private[codegen] object Generate {
 
     /* Generate set of instructions using common exception handling, generate method
      * would return 0 if would execute successfully exception and 1 in otherwise */
-    private def withExceptionHandler(
+    private def withExceptionHandler(isMain: Boolean)(
         body: (() => nir.Next.Unwind) => Seq[nir.Inst]
     )(implicit fresh: nir.Fresh): Seq[nir.Inst] = {
       val exc = nir.Val.Local(fresh(), nir.Rt.Throwable)
@@ -126,7 +126,12 @@ private[codegen] object Generate {
             Seq(nir.Val.Null, nir.Val.Local(ueh, JavaThreadUEHRef), nir.Val.Local(thread, JavaThreadRef), exc)
           ),
           nir.Next.None
-        ),
+        )
+      ) ++ (if (isMain)
+              Seq(
+                nir.Inst.Let(nir.Op.Call(RuntimeOnMainExitSig, RuntimeOnMainExit, Seq(nir.Val.Null)), nir.Next.None)
+              )
+            else Nil) ++ Seq(
         nir.Inst.Let(nir.Op.Call(ThreadBootstrapFailedSig, ThreadBootstrapFailed, Seq.empty), nir.Next.None),
         nir.Inst.Ret(nir.Val.Int(1))
       )
@@ -196,7 +201,7 @@ private[codegen] object Generate {
         nir.Attrs.None.withIsExtern(true),
         LibraryInitName,
         LibraryInitSig,
-        withExceptionHandler { unwindProvider =>
+        withExceptionHandler(isMain = false) { unwindProvider =>
           val rt = nir.Val.Local(fresh(), Runtime)
           Seq(nir.Inst.Label(fresh(), Nil)) ++
             genThreadBootstrap(library = true, complete = false) ++
@@ -219,7 +224,7 @@ private[codegen] object Generate {
         nir.Attrs.None,
         MainName,
         MainSig,
-        withExceptionHandler { unwindProvider =>
+        withExceptionHandler(isMain = true) { unwindProvider =>
           val entryMainTy = nir.Type.Function(Seq(ObjectArray), nir.Type.Unit)
           val entryMainMethod =
             nir.Val.Global(entry.member(nir.Rt.ScalaMainSig), nir.Type.Ptr)
@@ -493,6 +498,10 @@ private[codegen] object Generate {
     val RuntimeOnShutdownName = Runtime.name
       .member(nir.Sig.Method("onShutdown", Seq(nir.Type.Unit)))
     val RuntimeOnShutdown = nir.Val.Global(RuntimeOnShutdownName, nir.Type.Ptr)
+    val RuntimeOnMainExitSig = nir.Type.Function(Seq(Runtime), nir.Type.Unit)
+    val RuntimeOnMainExitName = Runtime.name
+      .member(nir.Sig.Method("onMainExit", Seq(nir.Type.Unit)))
+    val RuntimeOnMainExit = nir.Val.Global(RuntimeOnMainExitName, nir.Type.Ptr)
 
     val LibraryInitName = Extern("ScalaNativeInit")
     val LibraryInitSig = nir.Type.Function(Seq.empty, nir.Type.Int)
@@ -550,6 +559,7 @@ private[codegen] object Generate {
       RuntimeInit.name,
       RuntimeInitLibrary.name,
       RuntimeOnShutdown.name,
+      RuntimeOnMainExit.name,
       RuntimeExecuteUEH,
       JavaThread,
       JavaThreadCurrentThread,
