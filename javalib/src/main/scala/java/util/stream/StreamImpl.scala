@@ -841,8 +841,7 @@ private[stream] class StreamImpl[T](
      * the board for Scala Native 1.0.
      *
      * Until then make the shaky assumption that the class creator is always
-     * specifying T <: AnyRef so that the coercion will work at
-     * runtime.
+     * specifying T <: AnyRef so that the coercion will work at runtime.
      */
 
     class SortingSpliterSupplier[T](
