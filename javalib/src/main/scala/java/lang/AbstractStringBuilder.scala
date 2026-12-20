@@ -298,20 +298,20 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
                 str.copyLatin1(start, end, b, c)
               } else {
                 enlargeBuffer(c + length)
-                str.copyLatin1(
-                  start,
-                  end,
-                  value.asInstanceOf[Array[scala.Byte]],
-                  c
-                )
+                str.copyChars(start, end, value, c)
               }
             } else {
               if (str.fitsLatin1(start, end)) {
-                if (length > b.length - c) enlargeBuffer(c + length)
+                if (length <= b.length - c) {
+                  str.copyChars(start, end, b, c)
+                } else {
+                  enlargeBuffer(c + length)
+                  str.copyChars(start, end, value, c)
+                }
               } else {
                 inflate(c + length)
+                str.copyChars(start, end, value, c)
               }
-              str.copyChars(start, end, value, c)
             }
           case a: Array[scala.Char] =>
             if (length <= a.length - c) {

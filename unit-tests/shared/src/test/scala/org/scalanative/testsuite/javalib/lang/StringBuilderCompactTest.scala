@@ -497,4 +497,52 @@ class StringBuilderCompactTest {
     sb5.append(null: CharSequence, 1, 3)
     assertEquals("ą:abcde" + mixed + "ul", sb5.toString)
   }
+
+  @Test def appendStringSliceEdgeCases(): Unit = {
+    val latin = "0123456789abcdefghijklmnopqrstuvwxyz"
+    val mixed = "abcądef"
+    val subMixed = mixed.substring(1) // non-zero offset UTF16 string
+
+    // Substring with non-zero offset: Latin1-only slice and non-Latin1 boundaries
+    val sb1 = new java.lang.StringBuilder(16).append("x")
+    sb1.append(subMixed: CharSequence, 3, 6) // "def" (adjacent to 'ą')
+    assertEquals("xdef", sb1.toString)
+    val sb2 = new java.lang.StringBuilder(16).append("x")
+    sb2.append(subMixed: CharSequence, 2, 3) // "ą" at start == end - 1
+    assertEquals("xą", sb2.toString)
+
+    // Published (shared) buffer remains immutable across in-capacity and growing slice appends
+    val sbShared = new java.lang.StringBuilder(16).append("base:")
+    val snap1 = sbShared.toString
+    sbShared.append(latin: CharSequence, 0, 4) // in-capacity
+    val snap2 = sbShared.toString
+    sbShared.append(latin: CharSequence, 4, 24) // forces grow
+    assertEquals("base:", snap1)
+    assertEquals("base:0123", snap2)
+    assertEquals("base:0123456789abcdefghijklmn", sbShared.toString)
+
+    // Bounds checks (including invalid empty ranges)
+    val sbErr = new java.lang.StringBuilder("ok")
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, -1, 2)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, 5, 3)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, 0, latin.length + 1)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, -1, -1)
+    )
+    assertThrows(
+      classOf[IndexOutOfBoundsException],
+      sbErr.append(latin: CharSequence, latin.length + 1, latin.length + 1)
+    )
+    assertEquals("ok", sbErr.toString)
+  }
 }
