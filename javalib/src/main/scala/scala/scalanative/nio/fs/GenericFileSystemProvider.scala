@@ -41,7 +41,7 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem =
     if (uri.getPath() != "/") {
       throw new IllegalArgumentException("Path component should be '/'")
-    } else if (uri.getScheme() != "file") {
+    } else if (!"file".equalsIgnoreCase(uri.getScheme())) {
       throw new IllegalArgumentException("URI does not match this provider.")
     } else {
       throw new FileSystemAlreadyExistsException()
@@ -50,7 +50,7 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
   override def getFileSystem(uri: URI): FileSystem =
     if (uri.getPath() != "/") {
       throw new IllegalArgumentException("Path component should be '/'")
-    } else if (uri.getScheme() != "file") {
+    } else if (!"file".equalsIgnoreCase(uri.getScheme())) {
       throw new IllegalArgumentException("URI does not match this provider")
     } else {
       fs
@@ -66,9 +66,6 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
     }
 
   protected def pathOf(uri: URI): String = uri.getPath()
-
-  override def newFileSystem(path: Path, env: Map[String, _]): FileSystem =
-    newFileSystem(path.toUri(), env)
 
   override def newFileChannel(
       path: Path,
