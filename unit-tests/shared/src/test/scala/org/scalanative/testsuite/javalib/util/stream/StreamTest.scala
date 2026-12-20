@@ -806,6 +806,48 @@ class StreamTest {
     )
   }
 
+  @Test def streamConcat_closed(): Unit = {
+    // Descended from CodeRabbit review example in PR #5748
+
+    val sLeft = Arrays.stream(Array("b", "a"))
+    val sRight = Arrays.stream(Array("X", "Y"))
+
+    val sConcat = Stream.concat(sLeft, sRight)
+
+    sConcat.close()
+
+    assertThrows(
+      "Terminal operations on a closed concatenated stream should throw",
+      classOf[java.lang.IllegalStateException],
+      sConcat.findFirst()
+    )
+
+    // closing concatenated stream should also close both constituent streams
+    assertThrows(
+      "Operations on a closed concat() origin stream should throw: left",
+      classOf[java.lang.IllegalStateException],
+      sLeft.count()
+    )
+
+    assertThrows(
+      "Operations on a closed concat() origin stream should throw: right",
+      classOf[java.lang.IllegalStateException],
+      sRight.count()
+    )
+  }
+
+  @Test def streamSorted_MarksEagerly(): Unit = {
+    val srcStream = Arrays.stream(Array("b", "a"))
+
+    val s2 = srcStream.sorted()
+
+    assertThrows(
+      "sorted() should have marked srcStream as 'operated upon",
+      classOf[java.lang.IllegalStateException],
+      srcStream.count()
+    )
+  }
+
 // generate() ...........................................................
 
   @Test def streamGenerate(): Unit = {
@@ -2099,6 +2141,32 @@ class StreamTest {
     )
   }
 
+  @Test def streamSorted_marksEagerly(): Unit = {
+    val srcStream = Arrays.stream(Array("b", "a"))
+
+    val s2 = srcStream.sorted()
+
+    assertThrows(
+      "sorted() should have marked srcStream as 'operated upon or closed'",
+      classOf[java.lang.IllegalStateException],
+      srcStream.count()
+    )
+  }
+
+  @Test def streamSorted_closed(): Unit = {
+    // Descended from CodeRabbit review example in PR #5748
+
+    val srcStream = Arrays.stream(Array("b", "a"))
+
+    srcStream.close()
+
+    assertThrows(
+      "Terminal operations on a closed stream should throw",
+      classOf[java.lang.IllegalStateException],
+      srcStream.sorted().findFirst()
+    )
+  }
+
   @Test def streamSortedUnknownSizeButSmall(): Unit = {
 
     /* To fit array, nElements should be <= Integer.MAX_VALUE.
@@ -2317,5 +2385,4 @@ class StreamTest {
     for (j <- 0 until nElements)
       assertEquals("elements do not match, ", sisters.get(j), resultantArray(j))
   }
-
 }

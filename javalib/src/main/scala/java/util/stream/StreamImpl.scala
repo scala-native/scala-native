@@ -97,6 +97,8 @@ private[stream] class StreamImpl[T](
 
   def close(): Unit = {
     if (!_closed) {
+      _closed = true
+
       val exceptionBuffer = new StreamImpl.CloseExceptionBuffer()
       val it = pipeline.iterator()
 
@@ -372,6 +374,7 @@ private[stream] class StreamImpl[T](
 
   def findFirst(): Optional[T] = {
     commenceOperation()
+
     var optional = Optional.empty[T]()
     _spliter.tryAdvance((e) => { optional = Optional.of(e.asInstanceOf[T]) })
     optional
@@ -449,6 +452,7 @@ private[stream] class StreamImpl[T](
   }
 
   def forEach(action: Consumer[_ >: T]): Unit = {
+    commenceOperation()
     _spliter.forEachRemaining(action)
   }
 
@@ -814,13 +818,14 @@ private[stream] class StreamImpl[T](
   }
 
   def sorted(): Stream[T] = {
-    // No commenceOperation() here. This is an intermediate operation.
+    // No commenceOperation() here, sorted(comparator) will call it.
 
     sorted(null) // null indicates NaturalOrder.
   }
 
   def sorted(comparator: Comparator[_ >: T]): Stream[T] = {
-    // No commenceOperation() here. This is an intermediate operation.
+
+    commenceOperation()
 
     /* There is a bit of type nastiness/abuse going on here.
      * The hidden assumption is that type T is a subclass of Object, or at
@@ -943,8 +948,8 @@ private[stream] class StreamImpl[T](
               if (remaining <= 0) false
               else {
                 val bufferIndex = (buffer.size - remaining).toInt
-                action.accept(buffer(bufferIndex).asInstanceOf[T])
                 remaining -= 1
+                action.accept(buffer(bufferIndex).asInstanceOf[T])
                 true
               }
             }
