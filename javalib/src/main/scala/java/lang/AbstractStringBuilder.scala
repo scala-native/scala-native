@@ -247,16 +247,6 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     string.copyChars(0, adding, value, count)
   }
 
-  @noinline private def appendGrowing(
-      string: String,
-      start: scala.Int,
-      end: scala.Int,
-      adding: scala.Int
-  ): Unit = {
-    reserve(adding, widens(string, start, end))
-    string.copyChars(start, end, value, count)
-  }
-
   // Appends the chars of another builder, read once as above
   protected final def appendBuilder(asb: AbstractStringBuilder): Unit =
     appendBuffer(asb.value, 0, asb.length())
@@ -301,14 +291,40 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       case str: String =>
         val c = count
         value match {
-          // Fast paths: the chars fit as they are
-          case b: Array[scala.Byte]
-              if str.hasLatin1Coder() && length <= b.length - c =>
-            str.copyLatin1(start, end, b, c)
-          case a: Array[scala.Char] if length <= a.length - c =>
-            str.getChars(start, end, a, c)
-          case _ =>
-            appendGrowing(str, start, end, length)
+          // Fast paths: avoid widens(), reserve(), and redundant dispatch
+          case b: Array[scala.Byte] =>
+            if (str.hasLatin1Coder()) {
+              if (length <= b.length - c) {
+                str.copyLatin1(start, end, b, c)
+              } else {
+                enlargeBuffer(c + length)
+                str.copyLatin1(
+                  start,
+                  end,
+                  value.asInstanceOf[Array[scala.Byte]],
+                  c
+                )
+              }
+            } else {
+              if (str.fitsLatin1(start, end)) {
+                if (length > b.length - c) enlargeBuffer(c + length)
+              } else {
+                inflate(c + length)
+              }
+              str.copyChars(start, end, value, c)
+            }
+          case a: Array[scala.Char] =>
+            if (length <= a.length - c) {
+              str.getChars(start, end, a, c)
+            } else {
+              enlargeBuffer(c + length)
+              str.getChars(
+                start,
+                end,
+                value.asInstanceOf[Array[scala.Char]],
+                c
+              )
+            }
         }
         count = c + length
       case asb: AbstractStringBuilder =>
