@@ -173,6 +173,9 @@ class Runtime private () {
       case _: RuntimeException =>
         pipe.close()
         return null
+      case e: Error =>
+        pipe.close()
+        throw e
     }
     CFuncPtr.fromPtr[CFuncPtr1[CInt, Unit]](SignalDispatcher.init(pipe.writeFd))
   }
