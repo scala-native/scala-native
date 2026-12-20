@@ -356,6 +356,144 @@ private[interflow] final class MergeProcessor(
           }
         }
 
+        /* Non-box VirtualInstance values for immutable scala.Tuple2 (and its
+         * specialized subclasses) cross control-flow merges by fields when
+         * every incoming value is an unescaped, heap-allocated VirtualInstance
+         * of the exact same class whose identity cannot be observed after the
+         * merge. The same incoming tuple sequence merges to the same virtual
+         * address so aliases stay aliased.
+         */
+        def mergeVirtualTuples(
+            values: Seq[nir.Val],
+            localName: Option[String]
+        ): Option[nir.Val] =
+          if (!values.forall(_.isInstanceOf[nir.Val.Virtual])) None
+          else
+            mergedBoxes.get(values).orElse {
+              val merged = mergeNewVirtualTuples(values, localName)
+              merged.foreach(mergedBoxes(values) = _)
+              merged
+            }
+
+        def mergeNewVirtualTuples(
+            values: Seq[nir.Val],
+            localName: Option[String]
+        ): Option[nir.Val] = {
+          val n = values.size
+          val instances = new Array[VirtualInstance](n)
+          val addrs = new Array[Addr](n)
+          var i = 0
+          var ok = n > 0
+          var headCls: linker.Class = null
+          var fieldCount = 0
+          while (ok && i < n) {
+            val state = states(i)
+            values(i) match {
+              case nir.Val.Virtual(addr) if !state.hasEscaped(addr) =>
+                state.heap.getOrNull(addr) match {
+                  case inst @ VirtualInstance(ClassKind, cls, fieldVals, None)
+                      if MergeProcessor.isVirtualTuple2Class(cls.name) =>
+                    if (i == 0) {
+                      headCls = cls
+                      fieldCount = fieldVals.length
+                    } else if (
+                      cls != headCls || fieldVals.length != fieldCount
+                    ) {
+                      ok = false
+                    }
+                    instances(i) = inst
+                    addrs(i) = addr
+                  case _ => ok = false
+                }
+              case _ => ok = false
+            }
+            i += 1
+          }
+          if (!ok) None
+          else {
+            // An instance present in every incoming state may survive the merge
+            // directly under its original address, where `eq` can compare it
+            // with the merged value.
+            val survivesInAll = addrs.exists { addr =>
+              lastFirst.forall(state => state.heap.contains(addr))
+            }
+            if (survivesInAll || !allAliasesMatch(values, addrs)) None
+            else {
+              val head = instances(0)
+              val mergedFields = new Array[nir.Val](fieldCount)
+              var idx = 0
+              while (idx < fieldCount) {
+                val fieldValues = new Array[nir.Val](n)
+                var j = 0
+                while (j < n) {
+                  fieldValues(j) = instances(j).values(idx)
+                  j += 1
+                }
+                val bound = Some(head.cls.fields(idx).ty)
+                mergedFields(idx) = mergePhi(
+                  fieldValues.toSeq,
+                  bound,
+                  localName
+                )
+                idx += 1
+              }
+              val addr = mergeFresh().id
+              mergeHeap(addr) = VirtualInstance(
+                ClassKind,
+                head.cls,
+                mergedFields,
+                None
+              )(head.srcPosition, head.scopeId)
+              if (eval.preserveDebugInfo) {
+                localName.foreach(mergeVirtualNames.getOrElseUpdate(addr, _))
+              }
+              Some(nir.Val.Virtual(addr))
+            }
+          }
+        }
+
+        def allAliasesMatch(
+            values: Seq[nir.Val],
+            addrs: Array[Addr]
+        ): Boolean = {
+          val n = addrs.length
+          var i = 0
+          var ok = true
+          while (ok && i < n) {
+            val state = states(i)
+            val target = nir.Val.Virtual(addrs(i))
+            state.locals.foreach { (local, v) =>
+              if (
+                ok && v == target && lastFirst.forall(_.locals.getOrNull(local) ne null)
+              ) {
+                var j = 0
+                while (ok && j < n) {
+                  if (states(j).locals.getOrNull(local) != values(j))
+                    ok = false
+                  j += 1
+                }
+              }
+            }
+            if (ok) {
+              state.heap.foreach { case (otherAddr, inst) =>
+                if (ok && lastFirst.forall(_.heap.contains(otherAddr))) {
+                  inst match {
+                    case VirtualInstance(_, _, fieldVals, _) =>
+                      var f = 0
+                      while (ok && f < fieldVals.length) {
+                        if (fieldVals(f) == target) ok = false
+                        f += 1
+                      }
+                    case _ => ()
+                  }
+                }
+              }
+            }
+            i += 1
+          }
+          ok
+        }
+
         def mergePhi(
             values: Seq[nir.Val],
             bound: Option[nir.Type],
@@ -363,9 +501,9 @@ private[interflow] final class MergeProcessor(
         ): nir.Val =
           if (isSingleValue(values)) values.head
           else
-            mergeBoxes(values, localName).getOrElse(
-              mergeMaterialized(values, bound, localName)
-            )
+            mergeBoxes(values, localName)
+              .orElse(mergeVirtualTuples(values, localName))
+              .getOrElse(mergeMaterialized(values, bound, localName))
 
         def mergeMaterialized(
             values: Seq[nir.Val],
@@ -1141,6 +1279,15 @@ private[interflow] object MergeProcessor {
   /** Keeps one of the values that are the same object. The states of the unwind
    *  sites of a block share the names of the block.
    */
+  private val Tuple2Name = nir.Global.Top("scala.Tuple2")
+
+  private def isVirtualTuple2Class(name: nir.Global): Boolean = name match {
+    case Tuple2Name => true
+    case nir.Global.Top(id) =>
+      id.startsWith("scala.Tuple2$mc") && id.endsWith("$sp")
+    case _ => false
+  }
+
   def distinctByIdentity[T <: AnyRef](values: Seq[T]): Seq[T] = {
     val seen = new java.util.IdentityHashMap[T, T]
     values.filter(value => seen.put(value, value) == null)
