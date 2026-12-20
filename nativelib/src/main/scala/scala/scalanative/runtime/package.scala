@@ -128,8 +128,9 @@ package object runtime {
 
     // Both runnable from the NativeExecutionContext.queue and the running threads can spawn new runnables
     while ({
-      // drain the queue
-      if (gracefully) queue.helpComplete()
+      // A signal can claim shutdown while a task is running. Recheck the
+      // claim before taking another task, including when tasks refill the queue.
+      while (gracefully && queue.nonEmpty) queue.stealWork(1)
       // queue is empty, threads might be still running
       if (isMultithreadingEnabled) {
         if (shouldWaitForThreads) LockSupport.park()

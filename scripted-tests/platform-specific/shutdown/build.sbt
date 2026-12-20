@@ -213,6 +213,7 @@ runTestSignalShutdown := {
       // normal/exceptional exit after the dispatcher claims shutdown.
       for ((mode, expectedLine, expectedCode) <- Seq(
             ("parked", "hook: unwound", 143),
+            ("queued", "hook: unwound", 143),
             ("throw", "hook: unwound", 143),
             ("closed-standard", "hook: unwound", 143),
             ("explicit-exit", "hook: exit waited", 143),
@@ -226,6 +227,12 @@ runTestSignalShutdown := {
         assert(exitCode == expectedCode, s"$mode: exit $exitCode")
         if (mode == "throw") assert(stderr.contains("main failed"))
       }
+      val (lines, exitCode, stderr) = sendSignal("HUP", "forged-wakeup")
+      assert(
+        lines == List("hook: unwound"),
+        s"forged wakeup: stdout $lines, stderr: $stderr"
+      )
+      assert(exitCode == 129, s"forged wakeup: exit $exitCode")
     }
     // Other terminating signals kill the process without hooks, as on the JVM
     for (name <- Seq("USR1", "ALRM")) {

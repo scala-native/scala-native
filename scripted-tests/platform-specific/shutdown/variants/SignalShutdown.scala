@@ -1,5 +1,9 @@
+import scala.scalanative.concurrent.NativeExecutionContext
+import scala.scalanative.libc.signal.SIGTERM
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.{fcntl, unistd}
+import scala.scalanative.unsafe._
+import scala.scalanative.unsigned._
 
 object Test {
   @volatile var stop = false
@@ -41,7 +45,23 @@ object Test {
       unistd.close(0)
       unistd.close(2)
     }
+    def wakeWriters = (3 until 256).filter { fd =>
+      val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
+      flags != -1 &&
+        (flags & fcntl.O_ACCMODE) == fcntl.O_WRONLY &&
+        (flags & fcntl.O_NONBLOCK) != 0
+    }
+    val before = if (mode == "forged-wakeup") wakeWriters else Nil
     Runtime.getRuntime.addShutdownHook(hook)
+    if (mode == "forged-wakeup") {
+      val writers = wakeWriters.filterNot(before.contains)
+      assert(writers.size == 1, s"Expected one new wake pipe writer: $writers")
+      val byte = stackalloc[Byte]()
+      !byte = SIGTERM.toByte
+      assert(unistd.write(writers.head, byte, 1.toUSize) == 1)
+      // Give a dispatcher that trusts pipe contents time to process the byte.
+      Thread.sleep(150)
+    }
     if (mode == "closed-standard") {
       assert(fcntl.fcntl(0, fcntl.F_GETFD, 0) == -1)
       assert(fcntl.fcntl(2, fcntl.F_GETFD, 0) == -1)
@@ -49,7 +69,19 @@ object Test {
     local.remove()
 
     if (mode == "normal-exit") System.exit(7)
-    else if (mode == "parked") {
+    else if (mode == "queued") {
+      val queue = NativeExecutionContext.queue
+      queue.execute(new Runnable {
+        private var first = true
+        def run(): Unit = {
+          if (first) {
+            first = false
+            println("ready")
+          }
+          queue.execute(this)
+        }
+      })
+    } else if (mode == "parked") {
       val worker = new Thread(() => {
         val deadline = System.nanoTime() + 3000000000L
         while (main.getState() != Thread.State.WAITING &&

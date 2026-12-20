@@ -150,21 +150,20 @@ private[java] object SharedHandle {
     private def hasPipe2: Boolean =
       isLinux || isFreeBSD || isOpenBSD || isNetBSD
 
-    def apply(): WakePipe = create()
+    def apply(): WakePipe = create(nonBlockingRead = false)
 
-    // The dispatcher pipe is an authority to terminate this process. On
-    // systems without pipe2, serialize creation with ProcessBuilder starts
+    // On systems without pipe2, serialize creation with ProcessBuilder starts
     // until both descriptors are close-on-exec.
     def forSignalDispatcher(): WakePipe = {
       if (!hasPipe2 && isMultithreadingEnabled) {
         val lock = java.lang.process.GenericProcessWatcher.startLock
         lock.lock()
-        try create()
+        try create(nonBlockingRead = true)
         finally lock.unlock()
-      } else create()
+      } else create(nonBlockingRead = true)
     }
 
-    private def create(): WakePipe = {
+    private def create(nonBlockingRead: Boolean): WakePipe = {
       val fds = stackalloc[CInt](2)
       // pipe2 sets close-on-exec atomically; Apple has no pipe2.
       val created =
@@ -193,16 +192,21 @@ private[java] object SharedHandle {
           }
           i += 1
         }
-        val flags = fcntl.fcntl(fds(1), fcntl.F_GETFL, 0)
-        if (flags == -1 ||
-            fcntl.fcntl(fds(1), fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
-          throw new IOException("Cannot create a wake-up pipe")
+        setNonBlocking(fds(1))
+        if (nonBlockingRead) setNonBlocking(fds(0))
         new WakePipe(fds(0), fds(1))
       } catch {
         case e: Throwable =>
           closeBoth(fds)
           throw e
       }
+    }
+
+    private def setNonBlocking(fd: CInt): Unit = {
+      val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
+      if (flags == -1 ||
+          fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
+        throw new IOException("Cannot create a wake-up pipe")
     }
 
     private def closeBoth(fds: Ptr[CInt]): Unit = {

@@ -5,9 +5,8 @@ import java.util.{Comparator, Set => juSet}
 
 import scala.annotation.tailrec
 
-import scala.scalanative.libc.{errno, signal, stdlib}
+import scala.scalanative.libc.{signal, stdlib}
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.posix.errno.EINTR
 import scala.scalanative.posix.unistd._
 import scala.scalanative.runtime.GC
 import scala.scalanative.runtime.javalib.Proxy
@@ -193,19 +192,8 @@ class Runtime private () {
     }
   }
 
-  private def dispatchSignals(readFd: CInt): Unit = {
-    val sig = stackalloc[scala.Byte]()
-    var open = true
-    while (open) {
-      val count = read(readFd, sig, 1.toUSize)
-      if (count == 1) {
-        val value = java.lang.Byte.toUnsignedInt(!sig)
-        if (value == signal.SIGINT || value == signal.SIGTERM ||
-            value == scala.scalanative.posix.signal.SIGHUP)
-          onSignal(value)
-      } else open = count < 0 && errno.errno == EINTR
-    }
-  }
+  private def dispatchSignals(readFd: CInt): Unit =
+    while (true) onSignal(SignalDispatcher.waitForSignal(readFd))
 
   private def runHooks() = {
     import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
@@ -396,4 +384,8 @@ private object SignalDispatcher {
   /** Sets the pipe the handler writes to, returns the handler. */
   @name("scalanative_signal_dispatcher_init")
   def init(writeFd: CInt): CVoidPtr = extern
+
+  @blocking
+  @name("scalanative_signal_dispatcher_wait")
+  def waitForSignal(readFd: CInt): CInt = extern
 }
