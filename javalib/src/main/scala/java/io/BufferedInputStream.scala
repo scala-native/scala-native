@@ -266,19 +266,21 @@ class BufferedInputStream(_in: InputStream, initialSize: Int)
         bytesRead += available
         remaining -= available
 
-        // fill source buffer from source stream
-        fillBuffer(sourceBuffer, source) match {
-          // end of source stream
-          case None =>
-            if (bytesRead == 0)
-              bytesRead = -1
+        // Once some bytes are read, a refill must not block (interactive input)
+        if (bytesRead > 0 && source.available() <= 0) remaining = 0
+        else
+          fillBuffer(sourceBuffer, source) match {
+            // end of source stream
+            case None =>
+              if (bytesRead == 0)
+                bytesRead = -1
 
-            remaining = 0
+              remaining = 0
 
-          // source read into nextBuffer
-          case Some(nextBuffer) =>
-            sourceBuffer = nextBuffer
-        }
+            // source read into nextBuffer
+            case Some(nextBuffer) =>
+              sourceBuffer = nextBuffer
+          }
       }
     }
 
@@ -305,16 +307,17 @@ class BufferedInputStream(_in: InputStream, initialSize: Int)
         bytesSkipped += available
         remaining -= available
 
-        // fill source buffer from in stream
-        fillBuffer(sourceBuffer, source) match {
-          // end of source stream
-          case None =>
-            remaining = 0
+        if (bytesSkipped > 0 && source.available() <= 0) remaining = 0
+        else
+          fillBuffer(sourceBuffer, source) match {
+            // end of source stream
+            case None =>
+              remaining = 0
 
-          // source read into nextBuffer
-          case Some(nextBuffer) =>
-            sourceBuffer = nextBuffer
-        }
+            // source read into nextBuffer
+            case Some(nextBuffer) =>
+              sourceBuffer = nextBuffer
+          }
       }
     }
 
