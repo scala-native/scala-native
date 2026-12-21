@@ -210,18 +210,16 @@ final class _String()
     val thisCount = count
     val thatCount = string.count
     val common = if (thisCount < thatCount) thisCount else thatCount
-    if (common > 0) {
-      // Both ranges are in bounds, skip the checks
-      val chars1 = toRawPtr(value.at(offset))
-      val chars2 = toRawPtr(string.value.at(string.offset))
-      var i = 0
-      while (i < common) {
-        val result =
-          Intrinsics.loadChar(Intrinsics.elemRawPtr(chars1, i * 2)) -
-            Intrinsics.loadChar(Intrinsics.elemRawPtr(chars2, i * 2))
-        if (result != 0) return result
-        i += 1
-      }
+    // Both ranges are in bounds, skip the checks
+    val chars1 = toRawPtr(value.atUnsafe(offset))
+    val chars2 = toRawPtr(string.value.atUnsafe(string.offset))
+    var i = 0
+    while (i < common) {
+      val result =
+        Intrinsics.loadChar(Intrinsics.elemRawPtr(chars1, i * 2)) -
+          Intrinsics.loadChar(Intrinsics.elemRawPtr(chars2, i * 2))
+      if (result != 0) return result
+      i += 1
     }
     thisCount - thatCount
   }

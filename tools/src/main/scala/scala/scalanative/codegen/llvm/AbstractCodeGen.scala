@@ -1442,8 +1442,7 @@ private[codegen] abstract class AbstractCodeGen(
     )
 
   // Lets LLVM hoist loads past the poll, which reads only the trap page.
-  // Safe as the collectors don't move objects. Bitcode only: the textual
-  // spelling depends on the LLVM version.
+  // Safe as the collectors don't move objects. See InaccessibleMemOnly.
   private lazy val gcPollAttrs: ir.AttributeListId =
     if (meta.config.emitTextualIR) ir.AttributeListId.Empty
     else {

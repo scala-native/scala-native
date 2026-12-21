@@ -41,15 +41,14 @@ class GCPollMemoryEffectsTest extends CodeGenSpec {
           if (textual)
             outfiles.map(p => new String(Files.readAllBytes(p), UTF_8))
           else outfiles.filter(_.toString.endsWith(".bc")).map(disassemble)
-        val Poll = """.*call void asm sideeffect "ldr x16, \[\$0\]".*\)(.*)""".r
-        val Group = """attributes (#\d+) = \{(.*)\}""".r
+        val GroupId = """#\d+""".r
         modules.flatMap { module =>
-          val lines = module.linesIterator.toSeq
-          val groups =
-            lines.collect { case Group(id, attrs) => id -> attrs }.toMap
-          lines.collect {
-            case Poll(suffix) =>
-              """#\d+""".r.findFirstIn(suffix).map(groups).getOrElse("")
+          val lines = module.linesIterator.toVector
+          lines.filter(_.contains("asm sideeffect \"ldr x16")).map { poll =>
+            GroupId
+              .findFirstIn(poll.substring(poll.lastIndexOf(')')))
+              .flatMap(id => lines.find(_.startsWith(s"attributes $id =")))
+              .getOrElse("")
           }
         }
     }
