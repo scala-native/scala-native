@@ -141,7 +141,13 @@ object Files {
       val in = newInputStream(source, Array.empty)
       try {
         replaceTarget()
-        copy(in, target, Array.empty[CopyOption])
+        // CREATE_NEW: a file that appeared after the check is not replaced
+        val out = newOutputStream(
+          target,
+          Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        )
+        try in.transferTo(out)
+        finally out.close()
       } finally in.close()
     }
 
@@ -192,7 +198,19 @@ object Files {
       Array[CopyOption](COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS) ++
         options.filter(_ == REPLACE_EXISTING)
     copyAcrossProviders(source, target, copyOptions)
-    delete(source)
+    // Paths of two providers may name the same file, now the moved one
+    if (!sameFileKey(source, target)) delete(source)
+  }
+
+  private def sameFileKey(path: Path, path2: Path): Boolean = {
+    def keyOf(p: Path): Object =
+      readAttributes(
+        p,
+        classOf[BasicFileAttributes],
+        Array(LinkOption.NOFOLLOW_LINKS)
+      ).fileKey()
+    val key = keyOf(path)
+    key != null && key == keyOf(path2)
   }
 
   private def foreignList(dir: Path): Stream[Path] = {
@@ -803,7 +821,7 @@ object Files {
     if (isForeign(link)) {
       providerOf(link).createSymbolicLink(link, target, attrs)
       return link
-    }
+    } else if (isForeign(target)) throw new ProviderMismatchException()
 
     def tryCreateLink() = Zone.acquire { implicit z =>
       if (isWindows) {

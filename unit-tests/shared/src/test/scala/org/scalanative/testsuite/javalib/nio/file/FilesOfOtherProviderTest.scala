@@ -151,6 +151,28 @@ class FilesOfOtherProviderTest {
     assertEquals("abc", new String(Files.readAllBytes(local)))
   }
 
+  @Test def movingOntoTheSameFileOfAnotherProviderKeepsIt(): Unit = {
+    assumeFalse(
+      "JDK 21 deletes the target before opening the source",
+      executingInJVM
+    )
+    val local = Files.write(base.resolve("a.txt"), "abc".getBytes())
+    val other = path("/a.txt")
+    try Files.move(local, other, StandardCopyOption.REPLACE_EXISTING)
+    catch { case _: IOException => () } // the file is in use, e.g. on Windows
+    assertEquals("abc", new String(Files.readAllBytes(local)))
+  }
+
+  @Test def symbolicLinkToPathOfOtherProviderIsRejected(): Unit = {
+    assertThrows(
+      classOf[ProviderMismatchException],
+      Files.createSymbolicLink(base.resolve("link"), path("/a.txt"))
+    )
+    assertFalse(
+      Files.exists(base.resolve("link"), LinkOption.NOFOLLOW_LINKS)
+    )
+  }
+
   @Test def createLinkToPathOfOtherProviderIsRejected(): Unit = {
     val existing = path("/a.txt")
     Files.write(existing, "abc".getBytes())
