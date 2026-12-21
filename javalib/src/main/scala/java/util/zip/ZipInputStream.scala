@@ -37,8 +37,8 @@ class ZipInputStream(_in: InputStream, charset: Charset)
 
   override def close(): Unit =
     if (!closed) {
-      closeEntry() // Close the current entry
-      super.close()
+      try closeEntry() // Close the current entry
+      finally super.close()
     }
 
   def closeEntry(): Unit = {
@@ -243,14 +243,14 @@ class ZipInputStream(_in: InputStream, charset: Charset)
         }
       }
 
-      currentEntry = createZipEntry(
+      // Published only once the whole header is read and checked
+      val entry = createZipEntry(
         ZipByteConversions.bytesToString(nameBuf, flags.toShort, charset)
       )
-      entryEOF = false
 
-      currentEntry.time = cetime
-      currentEntry.modDate = cemodDate
-      currentEntry.setMethod(cecompressionMethod)
+      entry.time = cetime
+      entry.modDate = cemodDate
+      entry.setMethod(cecompressionMethod)
       if (elen > 0) {
         count = 0
         val e = new Array[Byte](elen)
@@ -264,7 +264,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
             throw new EOFException()
           }
         }
-        currentEntry.setExtra(e)
+        entry.setExtra(e)
       }
 
       /* A ZIP64 local header has 0xFFFFFFFF sizes, with both real sizes in
@@ -274,20 +274,24 @@ class ZipInputStream(_in: InputStream, charset: Charset)
        * there is a ZIP64 extra field, as JDK 21 and 27 read it.
        */
       val zip64Extra =
-        if (sizesAreZip64) ZipEntry.zip64Extra(currentEntry.extra)
+        if (sizesAreZip64) ZipEntry.zip64Extra(entry.extra)
         else null
       hasZip64DD = hasDD && zip64Extra != null
       if (!hasDD) {
         if (zip64Extra != null) {
           cesize = zip64Extra.next()
           cecompressedSize = zip64Extra.next()
-        }
-        currentEntry.setCrc(cecrc)
-        currentEntry.size = cesize
-        currentEntry.compressedSize = cecompressedSize
+        } else if (sizesAreZip64)
+          // Without the extra field, the end of the data is not known
+          throw new ZipException("Missing ZIP64 extra field")
+        entry.setCrc(cecrc)
+        entry.size = cesize
+        entry.compressedSize = cecompressedSize
       }
 
-      currentEntry
+      currentEntry = entry
+      entryEOF = false
+      entry
     }
   }
 

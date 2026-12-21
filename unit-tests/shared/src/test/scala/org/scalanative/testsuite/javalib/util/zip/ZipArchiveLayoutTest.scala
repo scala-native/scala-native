@@ -451,6 +451,11 @@ object ZipArchiveLayoutTest {
     w.toByteArray()
   }
 
+  class ClosingSource(bytes: Array[Byte]) extends ByteArrayInputStream(bytes) {
+    var closed = false
+    override def close(): Unit = closed = true
+  }
+
   // Its CRC is the signature of a data descriptor
   final val crcLikeSignature = Array[Byte](0xac.toByte, 0x0a, 0x7a, 0xd5.toByte)
 
@@ -652,8 +657,8 @@ class ZipArchiveLayoutTest {
   }
 
   @Test def zipInputStreamStopsAtTruncatedDeflatedData(): Unit = {
-    val zis =
-      new ZipInputStream(new ByteArrayInputStream(truncatedDeflatedEntry()))
+    val source = new ClosingSource(truncatedDeflatedEntry())
+    val zis = new ZipInputStream(source)
     try {
       assertEquals("truncated.txt", zis.getNextEntry().getName())
       try {
@@ -664,6 +669,52 @@ class ZipArchiveLayoutTest {
       try zis.close()
       catch { case _: IOException => () }
     }
+    // Closing the entry failed, the source is closed all the same
+    assertTrue(source.closed)
+  }
+
+  @Test def zipInputStreamRejectsZip64SizesWithoutTheExtraField(): Unit = {
+    assumeFalse("JDK 21 accepts the header", executingInJVM)
+    val w = new LEWriter
+    val name = ascii("stored.txt")
+    val data = ascii("hello")
+    localHeader(
+      w,
+      20,
+      0,
+      ZipEntry.STORED,
+      crcOf(data),
+      Max32,
+      Max32,
+      name,
+      Array.emptyByteArray
+    )
+    w.bytes(data)
+    val zis = new ZipInputStream(new ByteArrayInputStream(w.toByteArray()))
+    try {
+      zis.getNextEntry()
+      fail("expected ZipException")
+    } catch { case _: ZipException => () }
+    finally zis.close()
+  }
+
+  @Test def zipInputStreamRejectsShortZip64Sizes(): Unit = {
+    assumeFalse("JDK 21 accepts the header", executingInJVM)
+    val w = new LEWriter
+    val name = ascii("short.txt")
+    // ZIP64 sizes, but an extra field with one of the two values
+    val extra = extraField(Zip64ExtraTag)(_.u64(5L))
+    localHeader(w, 45, 0, ZipEntry.DEFLATED, 0L, Max32, Max32, name, extra)
+    w.bytes(deflate(ascii("hello")))
+    val source = new ClosingSource(w.toByteArray())
+    val zis = new ZipInputStream(source)
+    try {
+      zis.getNextEntry()
+      fail("expected ZipException")
+    } catch { case _: ZipException => () }
+    // The rejected entry is not read when the stream is closed
+    zis.close()
+    assertTrue(source.closed)
   }
 
   @Test def zipFileOpensClassicArchiveWith65535Entries(): Unit = {
