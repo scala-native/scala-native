@@ -776,7 +776,10 @@ private[zip] final class ZipFileSystem(
         out.force(true)
       } finally out.close()
       // Windows has no posix attribute view
-      if (archive.getFileSystem().supportedFileAttributeViews().contains("posix"))
+      if (archive
+            .getFileSystem()
+            .supportedFileAttributeViews()
+            .contains("posix"))
         try
           Files.setPosixFilePermissions(
             temp,
