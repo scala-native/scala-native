@@ -123,11 +123,10 @@ object ArrayClasses {
         "Cannot create an array of " + component.getName()
       )
 
-  /* Like the JVM out of space for class metadata. Lists the array types
-   * created at runtime so far: naming them in code, e.g. with
-   * `classOf[Array[T]]`, makes the linker define their classes.
-   */
-  private def poolExhausted(component: _Class[_]): OutOfMemoryError = {
+  // Lists the array types created at runtime, to name in code instead
+  private def poolExhausted(
+      component: _Class[_]
+  ): scala.scalanative.reflect.OutOfRuntimeClassSpaceError = {
     val names = new java.util.ArrayList[String]
     classes.values().forEach { cls =>
       if (!StaticRoots.isStaticObject(castObjectToRawPtr(cls)))
@@ -136,7 +135,7 @@ object ArrayClasses {
     names.sort(null)
     val created = new java.lang.StringBuilder
     names.forEach(name => created.append("\n  ").append(name))
-    new OutOfMemoryError(
+    new scala.scalanative.reflect.OutOfRuntimeClassSpaceError(
       "Cannot create the class of arrays of " + component.getName() +
         ": the pool of array classes created at runtime (" +
         castRawSizeToLong(StaticRoots.runtimeClassPoolSize()) +
@@ -147,7 +146,9 @@ object ArrayClasses {
   }
 
   private def create(component: _Class[_]): Class[_] = {
-    val dims = dimensions(component) + 1
+    // The abstract runtime.Array has the array flag but no component type
+    val ofArrays = component.getComponentType() != null
+    val dims = if (ofArrays) dimensions(component) + 1 else 1
     if (dims > MaxDimensions)
       throw new IllegalArgumentException(
         "Cannot create an array type with more than " + MaxDimensions +
@@ -166,7 +167,7 @@ object ArrayClasses {
       (dims << _Class.Flags.ArrayDimensionsShift)
     cls.refFieldOffsets = castObjectToRawPtr(component)
     cls.name =
-      if (component.isArray()) "[" + component.getName()
+      if (ofArrays) "[" + component.getName()
       else "[L" + component.getName() + ";"
     cls.asInstanceOf[Class[_]]
   }

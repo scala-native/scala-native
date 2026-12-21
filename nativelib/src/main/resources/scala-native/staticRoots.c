@@ -34,12 +34,16 @@ SN_SECTION_LOCAL bool scalanative_is_static_object(void *object) {
  * static storage, so that compact class references reach them, and are never
  * freed. The pool is a root range: their names are the only references they
  * hold to the heap. Lock words hold none, the monitor table keeps monitors.
+ * The usable part grows with the number of classes the program defines;
+ * untouched pages of the reserved maximum cost no memory.
  */
-#define RUNTIME_CLASS_POOL_SIZE 4096
+#define RUNTIME_CLASS_POOL_MIN 4096
+#define RUNTIME_CLASS_POOL_MAX 65536
+#define RUNTIME_CLASS_POOL_BYTES_PER_CLASS 8
 #define RUNTIME_CLASS_ALIGNMENT 16
 
 static _Alignas(
-    RUNTIME_CLASS_ALIGNMENT) char runtimeClassPool[RUNTIME_CLASS_POOL_SIZE];
+    RUNTIME_CLASS_ALIGNMENT) char runtimeClassPool[RUNTIME_CLASS_POOL_MAX];
 static size_t runtimeClassPoolUsed;
 
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) && defined(_WIN32)
@@ -58,12 +62,25 @@ static void lockPool(void) {}
 static void unlockPool(void) {}
 #endif
 
+SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void) {
+    const SNStaticSection *classes = scalanative_static_classlist_section();
+    size_t count =
+        ((uintptr_t)classes->end - (uintptr_t)classes->start) / sizeof(void *);
+    size_t size = count * RUNTIME_CLASS_POOL_BYTES_PER_CLASS;
+    if (size < RUNTIME_CLASS_POOL_MIN)
+        return RUNTIME_CLASS_POOL_MIN;
+    if (size > RUNTIME_CLASS_POOL_MAX)
+        return RUNTIME_CLASS_POOL_MAX;
+    return size & ~(size_t)(RUNTIME_CLASS_ALIGNMENT - 1);
+}
+
 SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size) {
     size_t aligned = (size + RUNTIME_CLASS_ALIGNMENT - 1) &
                      ~(size_t)(RUNTIME_CLASS_ALIGNMENT - 1);
+    size_t limit = scalanative_runtime_class_pool_size();
     void *cls = NULL;
     lockPool();
-    if (aligned <= RUNTIME_CLASS_POOL_SIZE - runtimeClassPoolUsed) {
+    if (aligned <= limit - runtimeClassPoolUsed) {
         cls = runtimeClassPool + runtimeClassPoolUsed;
         runtimeClassPoolUsed += aligned;
     }
@@ -71,12 +88,8 @@ SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size) {
     return cls;
 }
 
-SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void) {
-    return RUNTIME_CLASS_POOL_SIZE;
-}
-
 SN_SECTION_LOCAL void scalanative_register_static_roots(void) {
     registerSection(scalanative_static_globals_section());
     scalanative_GC_add_roots(runtimeClassPool,
-                             runtimeClassPool + RUNTIME_CLASS_POOL_SIZE);
+                             runtimeClassPool + RUNTIME_CLASS_POOL_MAX);
 }

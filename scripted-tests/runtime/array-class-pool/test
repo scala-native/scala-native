@@ -1,0 +1,5 @@
+# Array classes the linker did not define are created at runtime in a space of
+# bounded size. A full space is reported as OutOfRuntimeClassSpaceError listing
+# the array types created at runtime, while classes created before and the
+# classes the linker defined keep working.
+> run

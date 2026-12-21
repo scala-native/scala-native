@@ -24,7 +24,8 @@ SN_SECTION_LOCAL bool scalanative_is_static_object(void *object);
  */
 SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size);
 
-/* Size in bytes of the pool of classes created at runtime. */
+/* Usable size in bytes of the pool of classes created at runtime: 8 bytes
+ * per class of the program, from 4 KiB to 64 KiB. */
 SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void);
 
 #ifdef __cplusplus

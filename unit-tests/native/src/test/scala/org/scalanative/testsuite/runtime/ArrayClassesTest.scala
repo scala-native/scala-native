@@ -75,6 +75,17 @@ class ArrayClassesTest {
     assertSame(classOf[ObjectArray], ArrayClasses.of(classOf[Object]))
   }
 
+  // runtime.Array has the array flag, but it is no array type
+  @Test def classOfArraysOfTheAbstractArrayClass(): Unit = {
+    val component = classOf[scala.scalanative.runtime.Array[_]]
+    val cls = ArrayClasses.of(component)
+    assertEquals("[Lscala.scalanative.runtime.Array;", cls.getName)
+    assertSame(component, cls.getComponentType)
+    assertTrue(cls.isInstance(new Array[Array[Int]](1)))
+    assertTrue(cls.isInstance(new Array[Array[String]](1)))
+    assertFalse(cls.isInstance(new Array[String](1)))
+  }
+
   // The name is referenced only from outside the heap
   @Test def nameOfARuntimeClassSurvivesCollections(): Unit = {
     val name = new WeakReference(
