@@ -55,7 +55,8 @@ import scala.scalanative.unsafe._
  *      `EINTR`. The record is cleared under `lock`, which `close` holds while
  *      signalling, so a signal never reaches a thread that has moved on.
  *  Without the signal handler (the application has its own) such an fd stays
- *  non-blocking.
+ *  non-blocking. On Windows only stream sockets block: `shutdown` fails the
+ *  calls that start later and `CancelIoEx` ends the blocked ones.
  *
  *  This object owns the fd, so it parks with [[IOPoller.parkOwned]] (callers
  *  wait only after `EAGAIN`), and the poller may keep the fd registered between
@@ -169,7 +170,8 @@ final class NetFd(val fd: Int, stream: Boolean = true)
        * recorded here and its call is ended.
        */
       if (readerInCall || writerInCall) {
-        if (stream) socket.shutdown(fd, socket.SHUT_RDWR)
+        if (isWindows) WinSock.endBlockedCalls(fd)
+        else if (stream) socket.shutdown(fd, socket.SHUT_RDWR)
         else endCallsBySignal()
       }
     } finally unlock(interrupted)
@@ -188,7 +190,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  read, and an operation reads it after taking its lease, so one of the two
    *  sees the other.
    */
-  def enterBlockingMode(): Unit = if (!isWindows) {
+  def enterBlockingMode(): Unit =
     if ((stream || signalWakeAvailable) && tryAcquire()) {
       try {
         val interrupted = lockQuietly()
@@ -201,7 +203,6 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         finally unlock(interrupted)
       } finally release()
     }
-  }
 
   /** Sets `O_NONBLOCK` for good: a virtual thread is about to wait on the fd,
    *  or an operation does not block. The caller holds a lease, so this works
@@ -212,16 +213,13 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     val interrupted = lockQuietly()
     try {
       nonBlockingForGood = true
-      // Never set on Windows; the link-time branch keeps fcntl(2) out of it.
-      if (!isWindows) {
-        if (blockingMode) {
-          if (!setNonBlocking(true))
-            throw Net.socketException(
-              "fcntl",
-              scala.scalanative.libc.errno.errno
-            )
-          blockingMode = false
-        }
+      if (blockingMode) {
+        if (!setNonBlocking(true))
+          throw Net.socketException(
+            if (isWindows) "ioctlsocket" else "fcntl",
+            Net.lastError()
+          )
+        blockingMode = false
       }
     } finally unlock(interrupted)
   }
@@ -235,7 +233,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       finally release()
     }
 
-  private def setNonBlocking(on: Boolean): Boolean = {
+  private def setNonBlocking(on: Boolean): Boolean =
+    if (isWindows) WinSock.setNonBlocking(fd, on)
+    else setNonBlockingPosix(on)
+
+  private def setNonBlockingPosix(on: Boolean): Boolean = {
     val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
     flags != -1 && {
       val next =
@@ -264,7 +266,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     } finally unlock(interrupted)
   }
 
-  // Under `lock`. Never on Windows, where blocking mode stays off.
+  // Under `lock`. Never on Windows, where only stream sockets block.
   private def endCallsBySignal(): Unit = if (!isWindows) {
     // dup2 clears FD_CLOEXEC; the fd is closed soon, at the last lease.
     if (unistd.dup2(placeholderFd, fd) >= 0)
@@ -275,7 +277,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
 
   // Link-time guard: posixlib's pthread links a library Windows lacks.
   private def currentThread(): pthread_t =
-    if (isWindows) readerThread // unused: blocking mode is off on Windows
+    if (isWindows) readerThread // unused: only stream sockets block there
     else pthread_self()
 
   def endDirect(events: Int): Unit = {

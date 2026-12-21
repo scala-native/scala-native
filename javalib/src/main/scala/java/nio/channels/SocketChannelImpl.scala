@@ -140,7 +140,7 @@ private[channels] final class SocketChannelImpl private (
    * thread to wait on it switches it back for good.
    */
   private[channels] def useBlockingModeIfPlatform(): Unit =
-    if (isBlocking() && IOWait.currentPoller() == null)
+    if (isBlocking() && IOWait.threadMayBlock())
       nfd.enterBlockingMode()
 
   /* A connect that fails with an IOException closes the channel. An async
