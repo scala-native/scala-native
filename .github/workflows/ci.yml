@@ -63,7 +63,7 @@ jobs:
       - name: Avoid Maven Central rate limits
         shell: bash
         run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: VirtusLab/scala-cli-setup@v1.19
+      - uses: VirtusLab/scala-cli-setup@v1.20
       - name: Select jobs
         id: plan
         env:
