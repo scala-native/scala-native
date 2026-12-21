@@ -13,6 +13,16 @@ class LinktimePropertyParserTest {
     assertTrue(obtained.contains(expected))
   }
 
+  @Test def keepWholeValue(): Unit = {
+    val input = List("a=b=c", "multi=first\nsecond", "empty=")
+    val expected = Map[String, Any](
+      "a" -> "b=c",
+      "multi" -> "first\nsecond",
+      "empty" -> ""
+    )
+    assertEquals(Right(expected), LinktimePropertyParser.parseAll(input))
+  }
+
   @Test def returnErrorOnUndefinedStringPatterns(): Unit = {
     val noEquals = List("key-true")
     val obtainedNoEquals = LinktimePropertyParser.parseAll(noEquals)

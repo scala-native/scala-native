@@ -34,11 +34,11 @@ object ConfigConverter {
         )
       )
     } else {
-      generateConfig(options, main, classpath).flatMap(config =>
-        Try(options.config.outpath.map(Paths.get(_))).toEither.map(outpath =>
-          BuildOptions(config, outpath)
+      Try {
+        generateConfig(options, main, classpath).map(config =>
+          BuildOptions(config, options.config.outpath.map(Paths.get(_)))
         )
-      )
+      }.toEither.joinRight
     }
   }
 
@@ -62,13 +62,10 @@ object ConfigConverter {
               _.replace('/', File.separatorChar)
                 .replace('\\', File.separatorChar)
             )
-            .fold[Either[Throwable, String]](Right("scala-native")) {
-              Paths
-                .get(_)
-                .getFileName()
-                .toString()
-                .split('.')
-                .headOption match {
+            .fold[Either[Throwable, String]](Right("scala-native")) { path =>
+              Option(Paths.get(path).getFileName())
+                .flatMap(_.toString().split('.').headOption)
+                .filter(_.nonEmpty) match {
                 case Some(name) => Right(name)
                 case None       =>
                   Left(

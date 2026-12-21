@@ -5,6 +5,7 @@ import java.nio.file._
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration.Duration
+import scala.util.control.NonFatal
 
 import scala.scalanative.build._
 import scala.scalanative.cli.options._
@@ -86,22 +87,28 @@ object ScalaNativeLd {
           1
         case Right(buildOptions) =>
           // The scope owns the classpath jars, the build must finish within it
-          Scope { implicit scope =>
-            val build = Build
-              .build(buildOptions.config)
-              .map { outputFile =>
-                options.config.outpath.map(Paths.get(_)).foreach { outpath =>
-                  Files.copy(
-                    outputFile,
-                    outpath,
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.COPY_ATTRIBUTES
-                  )
+          try
+            Scope { implicit scope =>
+              val build = Build
+                .build(buildOptions.config)
+                .map { outputFile =>
+                  options.config.outpath.map(Paths.get(_)).foreach { outpath =>
+                    Files.copy(
+                      outputFile,
+                      outpath,
+                      StandardCopyOption.REPLACE_EXISTING,
+                      StandardCopyOption.COPY_ATTRIBUTES
+                    )
+                  }
                 }
-              }
-            Await.result(build, Duration.Inf)
+              Await.result(build, Duration.Inf)
+              0
+            }
+          catch {
+            case NonFatal(e) =>
+              System.err.println(e.getMessage())
+              1
           }
-          0
       }
     }
   }

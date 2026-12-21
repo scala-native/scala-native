@@ -1,10 +1,6 @@
 package scala.scalanative.cli.utils
 
-import java.util.regex.Pattern
-
 private[utils] object LinktimePropertyParser {
-
-  private val ltpPattern = Pattern.compile("(.*?)=(.*)")
 
   @inline
   private def getLtpPatternException(incorrectPattern: String) =
@@ -19,14 +15,13 @@ private[utils] object LinktimePropertyParser {
     val eitherList =
       ltpStrings
         .map { inputPattern =>
-          val matcher = ltpPattern.matcher(inputPattern)
-          if (!matcher.find() ||
-              matcher.groupCount() != 2 || matcher.group(1).isEmpty()) {
-            Left(getLtpPatternException(inputPattern))
-          } else {
-            val (key, value) = (matcher.group(1), matcher.group(2))
-            Right((key, value))
-          }
+          val separator = inputPattern.indexOf('=')
+          if (separator <= 0) Left(getLtpPatternException(inputPattern))
+          else
+            Right(
+              inputPattern.substring(0, separator) ->
+                inputPattern.substring(separator + 1)
+            )
         }
 
     flattenEither(eitherList)
