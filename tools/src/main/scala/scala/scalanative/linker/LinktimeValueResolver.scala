@@ -58,7 +58,9 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
   private val resolvedValues = mutable.Map.empty[String, LinktimeValue]
 
   // required for @scala.scalanative.annotation.align(), always resolve
-  resolveLinktimeProperty(contendedPaddingWidth)(nir.SourcePosition.NoPosition)
+  resolveLinktimeProperty(contendedPaddingWidth, Some(nir.Type.Int))(
+    nir.SourcePosition.NoPosition
+  )
 
   // For compat with 2.13 where mapValues is deprecated
   def resolvedNirValues: mutable.Map[String, nir.Val] = resolvedValues.map {
@@ -83,11 +85,10 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
 
         case Seq(
               _,
-              nir.Inst.Let(_, ReferencedPropertyOp(propertyName), _),
+              nir.Inst.Let(_, ReferencedPropertyOp(propertyName, ty), _),
               nir.Inst.Ret(_)
             ) =>
-          val value = resolveLinktimeProperty(propertyName)
-          resolvedValues.getOrElseUpdate(propertyName, value)
+          val value = resolveLinktimeProperty(propertyName, Some(ty))
           buf.ret(value.nirValue)
           defn.copy(insts = buf.toSeq)
 
@@ -105,8 +106,13 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
       val resolvedInsts = nir.ControlFlow.removeDeadBlocks {
         defn.insts.map {
           case inst: nir.Inst.LinktimeIf => resolveLinktimeIf(inst)
-          case inst @ nir.Inst.Let(_, ReferencedPropertyOp(propertyName), _) =>
-            val resolvedVal = resolveLinktimeProperty(propertyName).nirValue
+          case inst @ nir.Inst.Let(
+                _,
+                ReferencedPropertyOp(propertyName, ty),
+                _
+              ) =>
+            val resolvedVal =
+              resolveLinktimeProperty(propertyName, Some(ty)).nirValue
             inst.copy(op = nir.Op.Copy(resolvedVal))(inst.pos, inst.scopeId)
           case inst => inst
         }
@@ -149,10 +155,59 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
     else defn
   }
 
-  private def resolveLinktimeProperty(name: String)(implicit
-      pos: nir.SourcePosition
-  ): LinktimeValue =
-    resolvedValues.getOrElseUpdate(name, lookupLinktimeProperty(name))
+  private def resolveLinktimeProperty(
+      name: String,
+      declaredType: Option[nir.Type] = None
+  )(implicit pos: nir.SourcePosition): LinktimeValue = {
+    val value =
+      resolvedValues.getOrElseUpdate(name, lookupLinktimeProperty(name))
+    declaredType.fold(value) { ty =>
+      val converted = convertToDeclaredType(name, value, ty)
+      if (converted ne value) resolvedValues(name) = converted
+      converted
+    }
+  }
+
+  /** Converts String values, e.g. passed from the command line, to the type of
+   *  the `@resolvedAtLinktime` member using them.
+   */
+  private def convertToDeclaredType(
+      name: String,
+      value: LinktimeValue,
+      ty: nir.Type,
+      inCondition: Boolean = false
+  ): LinktimeValue = value.nirValue match {
+    case nir.Val.String(str) =>
+      val input = str.trim
+      def parse[T](fn: String => T): Option[Any] =
+        scala.util.Try(fn(input)).toOption
+      val parsed: Option[Any] = ty match {
+        case nir.Type.Bool =>
+          input.toLowerCase match {
+            case "true"  => Some(true)
+            case "false" => Some(false)
+            case _       => None
+          }
+        case nir.Type.Char =>
+          if (str.length == 1) Some(str.charAt(0)) else None
+        // Literal type in a condition can be wider or narrower than the declared one
+        case _: nir.Type.I | _: nir.Type.F if inCondition =>
+          parse(_.toLong).orElse(parse(_.toDouble))
+        case nir.Type.Byte   => parse(_.toByte)
+        case nir.Type.Short  => parse(_.toShort)
+        case nir.Type.Int    => parse(_.toInt)
+        case nir.Type.Long   => parse(_.toLong)
+        case nir.Type.Float  => parse(_.toFloat)
+        case nir.Type.Double => parse(_.toDouble)
+        case _               => return value
+      }
+      parsed.map(ComparableVal.fromAny(_).asAny).getOrElse {
+        throw new LinkingException(
+          s"Link-time property `$name` has value `$str` that cannot be converted to ${ty.show}"
+        )
+      }
+    case _ => value
+  }
 
   private def lookupLinktimeProperty(
       propertyName: String
@@ -201,7 +256,12 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         resolveCondition(left) || resolveCondition(right)
 
       case SimpleCondition(name, comparison, condVal) =>
-        val resolvedValue = resolveLinktimeProperty(name)
+        val resolvedValue = convertToDeclaredType(
+          name,
+          resolveLinktimeProperty(name),
+          condVal.ty,
+          inCondition = true
+        )
 
         (ComparableVal.fromNir(condVal), resolvedValue) match {
           case ComparableTuple(ordering, condition, resolved) =>
@@ -306,13 +366,13 @@ private[linker] object LinktimeValueResolver {
   type LinktimeValue = ComparableVal[Any]
 
   object ReferencedPropertyOp {
-    def unapply(op: nir.Op): Option[String] = op match {
+    def unapply(op: nir.Op): Option[(String, nir.Type)] = op match {
       case nir.Op.Call(
-            _,
+            nir.Type.Function(_, retty),
             nir.Val.Global(nir.Linktime.PropertyResolveFunctionName, _),
             Seq(nir.Val.String(propertyName))
           ) =>
-        Some(propertyName)
+        Some((propertyName, retty))
       case _ => None
     }
   }

@@ -316,6 +316,133 @@ class LinktimeConditionsSpec extends OptimizerSpec {
       }
   }
 
+  @Test def stringPropertiesInBooleanConditions(): Unit = {
+    val pathsRange = 1.to(3)
+    val compilationUnit = Map(
+      "props.scala" -> props,
+      "main.scala" ->
+        s"""|
+            |import scala.scalanative.linktime
+            |object Main {
+            |  ${pathStrings(pathsRange)}
+            |  def main(args: Array[String]): Unit = {
+            |    if(linktime.bool && linktime.int > 1) path1()
+            |    else if(linktime.bool) path2()
+            |    else path3()
+            |  }
+            |}""".stripMargin
+    )
+    val cases =
+      List(("true", "2") -> 1, ("TRUE", "0") -> 2, ("false", "2") -> 3)
+    for (((bool, int), pathNumber) <- cases)
+      doesNotLinkWithProps(compilationUnit.toSeq: _*)(
+        "bool" -> bool,
+        "int" -> int
+      ) {
+        case (_, result: ReachabilityAnalysis.Failure) =>
+          assertEquals(
+            Set(pathForNumber(pathNumber)),
+            result.unreachable.map(_.name).toSet
+          )
+      }
+  }
+
+  @Test def convertsStringPropertiesToDeclaredType(): Unit = {
+    linkWithProps(
+      "props.scala" -> props,
+      "main.scala" -> allPropsUsage
+    )(
+      "int" -> "42",
+      "bool" -> "true",
+      "welcomeMessage" -> "Hello native",
+      "float" -> "3.14",
+      "decimalSeparator" -> "-",
+      "inner.countFrom" -> "123456",
+      "secret.performance.multiplier" -> "9.99"
+    ) { (_, result) =>
+      val expected = Map(
+        "int" -> nir.Val.Int(42),
+        "bool" -> nir.Val.True,
+        "welcomeMessage" -> nir.Val.String("Hello native"),
+        "float" -> nir.Val.Float(3.14f),
+        "decimalSeparator" -> nir.Val.Char('-'),
+        "inner.countFrom" -> nir.Val.Long(123456L),
+        "secret.performance.multiplier" -> nir.Val.Double(9.99)
+      )
+      assertEquals(
+        expected,
+        result.resolvedVals.toMap.filter {
+          case (key, _) => expected.contains(key)
+        }
+      )
+    }
+  }
+
+  @Test def stringPropertiesInNumericConditions(): Unit = {
+    val long = "linktime.inner.countFrom"
+    val double = "linktime.inner.performanceMultiplier"
+    val pathsRange = 1.to(3)
+    def main(paths: String) =
+      s"""|
+          |import scala.scalanative.linktime
+          |object Main {
+          |  $paths
+          |  def main(args: Array[String]): Unit = {
+          |    if($long == 3 && $double >= 1) path1()
+          |    else if($long > 3 || $double == -1.5) path2()
+          |    else path3()
+          |    println($long)
+          |    println($double)
+          |  }
+          |}""".stripMargin
+    val cases = List(("3", "1.5") -> 1, ("4", "0") -> 2, ("1", "-1.5") -> 2)
+    for (((longValue, doubleValue), pathNumber) <- cases) {
+      val props = Seq(
+        "inner.countFrom" -> longValue,
+        "secret.performance.multiplier" -> doubleValue
+      )
+      doesNotLinkWithProps(
+        "props.scala" -> this.props,
+        "main.scala" -> main(pathStrings(pathsRange))
+      )(props: _*) {
+        case (_, result: ReachabilityAnalysis.Failure) =>
+          assertEquals(
+            Set(pathForNumber(pathNumber)),
+            result.unreachable.map(_.name).toSet
+          )
+      }
+      val definedPaths =
+        pathsRange.map(n => s"def path$n(): Unit = ()").mkString("\n")
+      linkWithProps(
+        "props.scala" -> this.props,
+        "main.scala" -> main(definedPaths)
+      )(props: _*) { (_, result) =>
+        assertEquals(
+          nir.Val.Long(longValue.toLong),
+          result.resolvedVals("inner.countFrom")
+        )
+        assertEquals(
+          nir.Val.Double(doubleValue.toDouble),
+          result.resolvedVals("secret.performance.multiplier")
+        )
+      }
+    }
+  }
+
+  @Test def failsOnInvalidStringProperty(): Unit = {
+    for ((name, value) <- Seq("bool" -> "yes", "int" -> "4.2")) {
+      val ex = assertThrows(
+        classOf[LinkingException],
+        () =>
+          mayLinkWithProps(
+            "props.scala" -> props,
+            "main.scala" -> allPropsUsage
+          )((defaultProperties.toMap + (name -> value)).toSeq: _*)((_, _) => ())
+      )
+      assertTrue(ex.getMessage, ex.getMessage.contains(s"`$name`"))
+    }
+  }
+
   @Test def referenceLinktimeConditionAtRuntime(): Unit = {
     linkWithProps(
       "props.scala" ->
