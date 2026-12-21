@@ -455,7 +455,10 @@ class ZipFileSystemWriteTest {
           ch.write(ByteBuffer.wrap("X".getBytes(UTF_8)))
         } finally ch.close()
       }
-      assertEquals(javaList("gap.bin=AB\u0000\u0000X"), zipInputStreamContents(archive))
+      assertEquals(
+        javaList("gap.bin=AB\u0000\u0000X"),
+        zipInputStreamContents(archive)
+      )
   }
 
   private def fileBesideEntriesBelowIt(dir: Path): Path = Files.write(

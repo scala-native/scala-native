@@ -183,10 +183,12 @@ class ZipFileSystemFormatTest {
       )
     }
     val probe = archive(0)
-    val record = probe.indices.find(i =>
-      probe(i) == 0x50 && probe(i + 1) == 0x4b && probe(i + 2) == 0x06 &&
-        probe(i + 3) == 0x06
-    ).get
+    val record = probe.indices
+      .find(i =>
+        probe(i) == 0x50 && probe(i + 1) == 0x4b && probe(i + 2) == 0x06 &&
+          probe(i + 3) == 0x06
+      )
+      .get
     val locatorPosition = probe.length - 22 - 20
     withBytes(archive(locatorPosition - record - 12)) { fs =>
       assertEquals(
