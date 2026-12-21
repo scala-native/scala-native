@@ -42,17 +42,8 @@ object ZipTestWriting {
   def writeString(path: Path, s: String): Path =
     Files.write(path, s.getBytes(UTF_8))
 
-  /** Entry names and their content, as `java.util.zip.ZipFile` reads them. The
-   *  ZipFile of javalib does not open archives without entries: those are read
-   *  with ZipInputStream there.
-   */
-  def zipFileContents(archive: Path): JList[String] =
-    if (!org.scalanative.testsuite.utils.Platform.executingInJVM &&
-        Files.size(archive) == 22L)
-      zipInputStreamContents(archive)
-    else zipFileContentsOf(archive)
-
-  private def zipFileContentsOf(archive: Path): JList[String] = {
+  /** Entry names and their content, as `java.util.zip.ZipFile` reads them. */
+  def zipFileContents(archive: Path): JList[String] = {
     val zf = new ZipFile(archive.toFile())
     try {
       val list = new ArrayList[String]()

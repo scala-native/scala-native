@@ -8,7 +8,7 @@ import java.nio.file.attribute.{
   PosixFilePermissions
 }
 import java.util.Arrays
-import java.util.zip.ZipEntry
+import java.util.zip.{ZipEntry, ZipFile, ZipInputStream}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -64,7 +64,7 @@ class ZipFileSystemPersistenceTest {
         assertEquals("top", readString(fs.getPath("/top.txt")))
       }
       // Readers of the MS-DOS time see it too (to the 2 seconds it keeps)
-      val zf = new java.util.zip.ZipFile(archive.toFile())
+      val zf = new ZipFile(archive.toFile())
       try
         assertTrue(
           Math.abs(m.toMillis() - zf.getEntry("top.txt").getTime()) <= 2000L
@@ -263,18 +263,15 @@ class ZipFileSystemPersistenceTest {
       try assertEquals(count.toLong, s.count())
       finally s.close()
     }
-    val in = new java.util.zip.ZipInputStream(Files.newInputStream(archive))
+    val in = new ZipInputStream(Files.newInputStream(archive))
     try {
       var n = 0
       while (in.getNextEntry() != null) n += 1
       assertEquals(count + 1, n)
     } finally in.close()
-    // The ZipFile of javalib does not read ZIP64 archives
-    if (executingInJVM) {
-      val zf = new java.util.zip.ZipFile(archive.toFile())
-      try assertEquals(count + 1, zf.size())
-      finally zf.close()
-    }
+    val zf = new ZipFile(archive.toFile())
+    try assertEquals(count + 1, zf.size())
+    finally zf.close()
   }
 
   @Test def entriesOver4GiB(): Unit = withTempDir { dir =>
