@@ -233,6 +233,8 @@ private[codegen] object LambdaEscapeAnalysis {
       val pending = mutable.Queue.empty[nir.Local]
       var escapes = false
       var flowsToResult = false
+      // Call results which may alias other objects
+      val mayAliasOthers = mutable.HashSet.empty[nir.Local]
       def escape(): Unit = escapes = true
       def track(local: nir.Local): Unit = {
         val root = find(local)
@@ -268,8 +270,10 @@ private[codegen] object LambdaEscapeAnalysis {
                   case nir.Val.Local(id, _) if isTracked(obj) =>
                     // Any allocated class of the shape, specialized ones included
                     val own = analysis.targets(shape, sig).toSeq
-                    // A receiver merged at a phi may be another object
-                    if (!info.phiRoots.contains(find(id))) Some(own)
+                    // A merged receiver may be another object
+                    val root = find(id)
+                    if (!info.phiRoots.contains(root) &&
+                        !mayAliasOthers.contains(root)) Some(own)
                     else declared.map(other => (own ++ other).distinct)
                   case _ => declared
                 }
@@ -288,7 +292,10 @@ private[codegen] object LambdaEscapeAnalysis {
                     val calleeKey = ParamKey(target, idx, shape)
                     val res = query(calleeKey, key)
                     if (res.escapes) escape()
-                    if (res.flowsToResult) track(result)
+                    if (res.flowsToResult) {
+                      mayAliasOthers += find(result)
+                      track(result)
+                    }
                 }
             }
         }
