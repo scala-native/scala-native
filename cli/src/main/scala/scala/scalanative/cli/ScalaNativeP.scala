@@ -7,33 +7,22 @@ import scala.util.control.NonFatal
 
 import scala.scalanative.build.Config
 import scala.scalanative.cli.options._
-import scala.scalanative.cli.settings.{CommandLineApp, Settings}
+import scala.scalanative.cli.settings._
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.linker.ClassLoader
 import scala.scalanative.nir.serialization.deserializeBinary
 import scala.scalanative.nir.{Defn, Global}
 import scala.scalanative.util.Scope
 
-object ScalaNativeP
-    extends CommandLineApp[PrinterOptions](
-      "scala-native-p",
-      ScalaNativeBuildInfo.version
-    ) {
+object ScalaNativeP extends CommandLineApp[PrinterOptions] {
 
-  protected def defaults: PrinterOptions = PrinterOptions()
-
-  protected def declare(s: Settings[PrinterOptions]): Unit = {
-    s.positional("class names")((x, c) =>
-      c.copy(classNames = c.classNames :+ x)
-    )
-
-    s.section("Help options:")
-    s.help("--help", "-h")("Print this usage text and exit.")
-    s.version("--version")("Print scala-native-cli version and exit.")
-
-    s.section("Other options:")
-    PrinterOptions.declare(s)
-  }
+  val settings: Settings[PrinterOptions] = new Settings(
+    "scala-native-p",
+    ScalaNativeBuildInfo.version,
+    PrinterOptions(),
+    Positional("class names", (c, x) => c.copy(classNames = c.classNames :+ x)),
+    List(new HelpOptions[PrinterOptions].section, PrinterOptions.section)
+  )
 
   def run(options: PrinterOptions): Int = runPrinter(options)
 

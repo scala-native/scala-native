@@ -1,27 +1,20 @@
 package scala.scalanative.cli.options
 
-import scala.scalanative.cli.settings.{Read, Settings}
+import java.nio.file.Paths
 
-case class ConfigOptions(
-    main: Option[String] = None,
-    outpath: Option[String] = None,
-    workdir: String = "."
-)
+import scala.scalanative.cli.settings.Options
 
-object ConfigOptions {
-  def declare(s: Settings[LinkerOptions]): Unit = {
-    s.section("Config options:")
-    s.value[String]("--main")(
-      "<main>",
-      "Main class - entry point for application"
-    )((x, c) => c.copy(config = c.config.copy(main = Some(x))))
-    s.value[String]("--outpath", "-o")(
-      "<output-path>",
-      "Path of the resulting output binary."
-    )((x, c) => c.copy(config = c.config.copy(outpath = Some(x))))
-    s.value[String]("--workdir")(
-      "<path-to-directory>",
-      "Scala Native working directory. [.]"
-    )((x, c) => c.copy(config = c.config.copy(workdir = x)))
-  }
+object ConfigOptions extends Options[LinkerOptions]("Config options:") {
+  val main = value[String]("--main")(
+    "<main>",
+    "Main class - entry point for application"
+  )((o, x) => o.copy(config = o.config.withMainClass(Some(x))))
+  val outpath = value[String]("--outpath", "-o")(
+    "<output-path>",
+    "Path of the resulting output binary."
+  )((o, x) => o.copy(outpath = Some(x)))
+  val workdir = value[String]("--workdir")(
+    "<path-to-directory>",
+    "Scala Native working directory. [.]"
+  )((o, x) => o.copy(config = o.config.withBaseDir(Paths.get(x))))
 }
