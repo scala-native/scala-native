@@ -286,14 +286,16 @@ private[zip] final class ZipFileSystem(
       node.entry
     }
 
+  // Made under the lock, so that a close cannot come before handOut
   private[zip] def newInputStream(path: ZipPath): InputStream =
-    handOut(newEntryStream(fileEntry(path)))
+    lock.synchronized(handOut(newEntryStream(fileEntry(path))))
 
-  private[zip] def newByteChannel(path: ZipPath): SeekableByteChannel = {
-    val entry = fileEntry(path)
-    ZipEntryStreams.checkReadable(entry)
-    handOut(new ZipEntryChannel(this, entry))
-  }
+  private[zip] def newByteChannel(path: ZipPath): SeekableByteChannel =
+    lock.synchronized {
+      val entry = fileEntry(path)
+      ZipEntryStreams.checkReadable(entry)
+      handOut(new ZipEntryChannel(this, entry))
+    }
 
   private[zip] def newEntryStream(entry: ZipEntryRecord): InputStream = {
     ZipEntryStreams.checkReadable(entry)
@@ -346,13 +348,23 @@ private[zip] final class ZipFileSystem(
   private def put(path: ZipPath, entry: ZipEntryRecord): ZipNode = {
     val node = new ZipNode
     node.entry = entry
-    if (entry.isDirectoryEntry)
+    val old = siblingsOf(path).get(baseName(path))
+    // Entries below a file of that name (`a/b` beside `a`) are kept
+    if (old != null && old.hasChildren) node.children = old.children
+    else if (entry.isDirectoryEntry)
       node.children = new LinkedHashMap[String, ZipNode]()
     siblingsOf(path).put(baseName(path), node)
     dropShadowed(path)
     changed = true
     node
   }
+
+  /* Removes the entry of `node`. Entries below a file of that name (`a/b`
+   * beside `a`) stay, below a directory without an entry.
+   */
+  private def removeEntry(path: ZipPath, node: ZipNode): Unit =
+    if (node.hasChildren) node.entry = null
+    else siblingsOf(path).remove(baseName(path))
 
   // Forgets shadowed entries of the name of `path`; true if there were any
   private def dropShadowed(path: ZipPath): Boolean =
@@ -566,9 +578,9 @@ private[zip] final class ZipFileSystem(
         throw new DirectoryNotEmptyException(path.toString)
       if (node eq root)
         throw new FileSystemException(path.toString, null, "is the root")
-      siblingsOf(path).remove(baseName(path))
       // A directory without an entry is not in the archive
       if (node.entry != null) changed = true
+      removeEntry(path, node)
       if (dropShadowed(path)) changed = true
       true
     }
@@ -668,7 +680,7 @@ private[zip] final class ZipFileSystem(
       val record =
         if (node.entry == null) newDirectoryRecord(target, timesOf(node))
         else renamed(node.entry, target)
-      siblingsOf(source).remove(baseName(source))
+      removeEntry(source, node)
       dropShadowed(source)
       put(target, record)
     }

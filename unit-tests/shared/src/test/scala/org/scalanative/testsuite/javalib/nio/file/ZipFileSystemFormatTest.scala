@@ -132,6 +132,29 @@ class ZipFileSystemFormatTest {
     catch { case _: ZipException if executingInJVM => () }
   }
 
+  @Test def prefixedZip64ArchiveWithLargeExtensibleData(): Unit = {
+    val prefix = Array.fill[Byte](1000)(1)
+    val data = Array.fill[Byte](200000)(7)
+    val archive =
+      prefix ++ bytes(entries, zip64Records = true, zip64ExtensibleData = data)
+    try withBytes(archive)(checkEntries)
+    catch { case _: ZipException if executingInJVM => () }
+  }
+
+  @Test def prefixWithAZip64SignatureAtTheRecordedOffset(): Unit = {
+    assumeFalse("JDK 21 reads a record at the recorded offset", executingInJVM)
+    val archive = bytes(entries, zip64Records = true)
+    // The prefix has the size of the archive: at the offset recorded for
+    // the ZIP64 end record, it has a signature but no matching size
+    val prefix = new Array[Byte](archive.length)
+    val recorded = archive.length - 20 - 22 - 56
+    prefix(recorded) = 0x50
+    prefix(recorded + 1) = 0x4b
+    prefix(recorded + 2) = 0x06
+    prefix(recorded + 3) = 0x06
+    withBytes(prefix ++ archive)(checkEntries)
+  }
+
   @Test def classicArchiveEndingLikeALocator(): Unit = {
     // The last central header's comment looks like a ZIP64 end of central
     // directory locator, with an offset which overflows when added to
@@ -141,8 +164,30 @@ class ZipFileSystemFormatTest {
     le64(locator, Long.MaxValue)
     le32(locator, 1)
     val last = entries.last.copy(comment = locator.toByteArray())
-    withBytes(bytes(entries.init :+ last))(checkEntries)
+    withJdkReadFailure(withBytes(bytes(entries.init :+ last))(checkEntries))
   }
+
+  @Test def classicArchiveWithZip64RecordBeforeALocator(): Unit = {
+    // As above, after something like a ZIP64 end record of no entries,
+    // which the offset of the locator cannot point to
+    val comment = new java.io.ByteArrayOutputStream()
+    le32(comment, 0x06064b50L)
+    le64(comment, Zip64EndSize - 12)
+    for (_ <- 0 until (Zip64EndSize - 12) / 4) le32(comment, 0)
+    le32(comment, 0x07064b50L)
+    le32(comment, 0)
+    le64(comment, Long.MaxValue)
+    le32(comment, 1)
+    val last = entries.last.copy(comment = comment.toByteArray())
+    withJdkReadFailure(withBytes(bytes(entries.init :+ last))(checkEntries))
+  }
+
+  // JDK 21 fails to read at the offset of the locator on Linux and Windows
+  private def withJdkReadFailure(body: => Unit): Unit =
+    try body
+    catch { case _: IOException if executingInJVM => () }
+
+  private final val Zip64EndSize = 56
 
   @Test def moreThan65535Entries(): Unit = {
     val count = 70000

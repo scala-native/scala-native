@@ -443,6 +443,34 @@ class ZipFileSystemWriteTest {
     )
   }
 
+  private def fileBesideEntriesBelowIt(dir: Path): Path = Files.write(
+    dir.resolve("test.zip"),
+    bytes(Seq(file("a", "file"), file("a/b", "below")))
+  )
+
+  @Test def writingAFileKeepsEntriesBelowIt(): Unit = withTempDir { dir =>
+    val archive = fileBesideEntriesBelowIt(dir)
+    update(archive)(fs => writeString(fs.getPath("/a"), "new"))
+    assertEquals(javaList("a/b=below", "a=new"), zipInputStreamContents(archive))
+  }
+
+  @Test def deletingAFileKeepsEntriesBelowIt(): Unit = withTempDir { dir =>
+    assumeFalse("JDK 21 drops the entries below", executingInJVM)
+    val archive = fileBesideEntriesBelowIt(dir)
+    update(archive)(fs => Files.delete(fs.getPath("/a")))
+    assertEquals(javaList("a/b=below"), zipInputStreamContents(archive))
+  }
+
+  @Test def movingAFileKeepsEntriesBelowIt(): Unit = withTempDir { dir =>
+    assumeFalse("JDK 21 drops the entries below", executingInJVM)
+    val archive = fileBesideEntriesBelowIt(dir)
+    update(archive)(fs => Files.move(fs.getPath("/a"), fs.getPath("/c")))
+    assertEquals(
+      javaList("a/b=below", "c=file"),
+      zipInputStreamContents(archive)
+    )
+  }
+
   @Test def archiveBehindASymbolicLink(): Unit = withTempDir { dir =>
     assumeFalse("symbolic links need privileges on Windows", isWindows)
     assumeFalse("JDK 21 replaces the link with the archive", executingInJVM)

@@ -22,15 +22,34 @@ private[zip] final class SpillBuffer {
   private var channel: FileChannel = null
   private var length = 0L
   private var released = false
+  // A write failed part way
+  private var failed = false
 
   def size: Long = synchronized(length)
 
-  private def checkUsable(): Unit =
+  private def checkUsable(): Unit = {
     if (released) throw new IOException("data of the entry was released")
+    if (failed) throw new IOException("a write to the entry failed")
+  }
 
   def write(buf: Array[Byte], off: Int, len: Int, position: Long): Unit =
     synchronized {
       checkUsable()
+      try writeAt(buf, off, len, position)
+      catch {
+        // What the buffer holds is no longer known
+        case e: Throwable =>
+          failed = true
+          throw e
+      }
+    }
+
+  private def writeAt(
+      buf: Array[Byte],
+      off: Int,
+      len: Int,
+      position: Long
+  ): Unit = {
       val end = position + len
       if (channel == null && end > Threshold) spill()
       if (channel == null) {
@@ -49,7 +68,7 @@ private[zip] final class SpillBuffer {
         while (bb.hasRemaining()) at += channel.write(bb, at)
       }
       if (end > length) length = end
-    }
+  }
 
   def read(buf: Array[Byte], off: Int, len: Int, position: Long): Int =
     synchronized {
@@ -86,10 +105,8 @@ private[zip] final class SpillBuffer {
     if (!released) {
       released = true
       memory = null
-      if (channel != null) {
-        try channel.close()
-        finally Files.deleteIfExists(file)
-      }
+      try if (channel != null) channel.close()
+      finally if (file != null) Files.deleteIfExists(file)
     }
   }
 }
@@ -148,9 +165,10 @@ private[zip] final class EntryEncoder(val method: Int) {
     if (!finished) {
       finished = true
       if (deflater != null) {
-        deflater.finish()
-        while (!deflater.finished()) drain()
-        deflater.end()
+        try {
+          deflater.finish()
+          while (!deflater.finished()) drain()
+        } finally deflater.end()
       } else if (method == ZipFormat.Deflated)
         // No data: a final, empty block with fixed Huffman codes (RFC 1951)
         data.write(EmptyDeflated, 0, EmptyDeflated.length, 0L)
@@ -310,8 +328,8 @@ private[zip] final class ZipEntryWriteChannel(
           encoder.discard()
           throw e
       } finally {
-        content.release()
-        fs.writeEnded(this, path, createNew)
+        try content.release()
+        finally fs.writeEnded(this, path, createNew)
       }
     }
   }
