@@ -849,9 +849,7 @@ private[stream] class StreamImpl[T](
         comparator: Comparator[_ >: T]
     ) extends Supplier[Spliterator[T]] {
 
-      def downstreamCharacteristics(): Int = {
-        val upstreamSize = srcSpliter.getExactSizeIfKnown()
-
+      def genDownstreamCharacteristics(upstreamSize: jl.Long): Int = {
         val startingBits = srcSpliter.characteristics()
         val alwaysSetBits =
           Spliterator.SORTED | Spliterator.ORDERED
@@ -919,10 +917,13 @@ private[stream] class StreamImpl[T](
           if (knownSize >= 0) knownSize
           else jl.Long.MAX_VALUE
 
+        val downstreamCharacteristics =
+          genDownstreamCharacteristics(downstreamSize)
+
         val downstreamSpliterator =
           new Spliterators.AbstractSpliterator[T](
             downstreamSize,
-            downstreamCharacteristics()
+            downstreamCharacteristics
           ) {
 
             lazy val buffer = {
@@ -960,7 +961,7 @@ private[stream] class StreamImpl[T](
             }
 
             override def characteristics(): Int =
-              downstreamCharacteristics()
+              downstreamCharacteristics
 
             override def getComparator(): Comparator[_ >: T] =
               comparator
@@ -978,7 +979,7 @@ private[stream] class StreamImpl[T](
     val supplier = new SortingSpliterSupplier[T](_spliter, comparator)
     new StreamImpl[T](
       supplier,
-      characteristics = supplier.downstreamCharacteristics(),
+      characteristics = 0, // supplier will set in its spliterator
       _parallel,
       pipeline
     )
