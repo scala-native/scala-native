@@ -4,7 +4,7 @@ import java.nio.channels.FileChannel
 import java.nio.charset.{
   CharacterCodingException, CodingErrorAction, StandardCharsets
 }
-import java.nio.{ByteBuffer, ByteOrder}
+import java.nio.ByteBuffer
 import java.util.zip.ZipException
 
 /* Record layouts of the .ZIP File Format Specification (PKWARE APPNOTE.TXT,
@@ -70,17 +70,19 @@ private[zip] object ZipFormat {
   }
 
   def decodeName(bytes: Array[Byte]): String =
-    try
-      StandardCharsets.UTF_8
-        .newDecoder()
-        .onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT)
-        .decode(ByteBuffer.wrap(bytes))
-        .toString
-    catch {
-      case _: CharacterCodingException =>
-        throw new ZipException("invalid entry name: not valid UTF-8")
-    }
+    if (bytes.forall(_ >= 0)) new String(bytes, StandardCharsets.US_ASCII)
+    else
+      try
+        StandardCharsets.UTF_8
+          .newDecoder()
+          .onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT)
+          .decode(ByteBuffer.wrap(bytes))
+          .toString
+      catch {
+        case _: CharacterCodingException =>
+          throw new ZipException("invalid entry name: not valid UTF-8")
+      }
 
   def putU16(out: java.io.ByteArrayOutputStream, v: Int): Unit = {
     out.write(v & 0xff)
@@ -99,6 +101,9 @@ private[zip] object ZipFormat {
 
   /** `extra` without the blocks with one of the `ids`. */
   def withoutExtra(extra: Array[Byte], ids: Array[Int]): Array[Byte] = {
+    var found = false
+    foreachExtra(extra)((id, _, _) => if (ids.contains(id)) found = true)
+    if (!found) return extra
     val out = new java.io.ByteArrayOutputStream(extra.length)
     var end = 0
     foreachExtra(extra) { (id, at, len) =>
@@ -182,7 +187,7 @@ private[zip] final class ZipEntryRecord(
   /* Times in milliseconds, NoTime if absent: the ones set through the file
    * system, else those of the extra field.
    */
-  private val times: Array[Long] =
+  private lazy val times: Array[Long] =
     if (explicitTimes != null) explicitTimes
     else ZipEntryRecord.timesOf(extra)
   def mtime: Long = times(0)
@@ -251,8 +256,6 @@ private[zip] object ZipEntryRecord {
 private[zip] final class ZipDirectory(
     val entries: Array[ZipEntryRecord],
     val comment: Array[Byte],
-    // Bytes before the archive which the recorded offsets do not count
-    val offsetShift: Long,
     // Where the central directory starts in the file
     val directoryStart: Long
 )
@@ -384,15 +387,15 @@ private[zip] object ZipDirectory {
       if (pos + 4 <= cd.length && u32(cd, pos) == DigitalSignatureSignature)
         pos = cd.length
       else {
-        val (entry, next) = readCentralHeader(cd, pos, shift, cdStart)
+        val entry = readCentralHeader(cd, pos, shift, cdStart)
         entries.add(entry)
-        pos = next
+        pos += CentralHeaderSize + entry.rawName.length + entry.extra.length +
+          entry.comment.length
       }
     }
     new ZipDirectory(
       entries.toArray(new Array[ZipEntryRecord](entries.size())),
       comment,
-      shift,
       cdStart
     )
   }
@@ -402,7 +405,7 @@ private[zip] object ZipDirectory {
       at: Int,
       shift: Long,
       cdStart: Long
-  ): (ZipEntryRecord, Int) = {
+  ): ZipEntryRecord = {
     if (at + CentralHeaderSize > cd.length ||
         u32(cd, at) != CentralHeaderSignature)
       throw new ZipException("invalid CEN header (bad signature)")
@@ -458,7 +461,7 @@ private[zip] object ZipDirectory {
     if (localHeaderOffset < 0 || localHeaderOffset >= cdStart)
       throw new ZipException("invalid CEN header (bad local header offset)")
 
-    val entry = new ZipEntryRecord(
+    new ZipEntryRecord(
       name = decodeName(rawName),
       rawName = rawName,
       versionMadeBy = u16(cd, at + 4),
@@ -475,7 +478,6 @@ private[zip] object ZipDirectory {
       extra = extra,
       comment = comment
     )
-    (entry, next)
   }
 
   /* Where the data of an entry starts: after its local header, whose name

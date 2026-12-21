@@ -50,11 +50,15 @@ private[zip] object ZipEntryStreams {
     }
   }
 
-  /* Common to both kinds of streams: counts what was produced and checks
-   * size and CRC at the end of the data.
+  /* Common to both kinds of streams: reads the compressed bytes, counts
+   * what was produced and checks size and CRC at the end of the data.
    */
-  private abstract class EntryStream(entry: ZipEntryRecord)
-      extends InputStream {
+  private abstract class EntryStream(
+      fs: ZipFileSystem,
+      entry: ZipEntryRecord,
+      start: Long
+  ) extends InputStream {
+    protected val window = new Window(fs, entry, start, entry.compressedSize)
     private val crc = new CRC32()
     private val one = new Array[Byte](1)
     protected var produced = 0L
@@ -89,6 +93,16 @@ private[zip] object ZipEntryStreams {
           )
       }
 
+    /* Reads at least one byte into `buf`, -1 at the end of the data. */
+    protected def readSome(buf: Array[Byte], off: Int, len: Int): Int
+
+    final override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+      checkNotClosed()
+      if (off < 0 || len < 0 || len > buf.length - off)
+        throw new IndexOutOfBoundsException()
+      if (len == 0) 0 else readSome(buf, off, len)
+    }
+
     override def read(): Int = {
       var n = read(one, 0, 1)
       while (n == 0) n = read(one, 0, 1)
@@ -105,14 +119,8 @@ private[zip] object ZipEntryStreams {
       fs: ZipFileSystem,
       entry: ZipEntryRecord,
       start: Long
-  ) extends EntryStream(entry) {
-    private val window = new Window(fs, entry, start, entry.compressedSize)
-
-    override def read(buf: Array[Byte], off: Int, len: Int): Int = {
-      checkNotClosed()
-      if (off < 0 || len < 0 || len > buf.length - off)
-        throw new IndexOutOfBoundsException()
-      if (len == 0) return 0
+  ) extends EntryStream(fs, entry, start) {
+    protected def readSome(buf: Array[Byte], off: Int, len: Int): Int = {
       val n = window.read(buf, off, len)
       if (n < 0) { atEnd(); -1 }
       else { account(buf, off, n); n }
@@ -136,19 +144,14 @@ private[zip] object ZipEntryStreams {
       fs: ZipFileSystem,
       entry: ZipEntryRecord,
       start: Long
-  ) extends EntryStream(entry) {
-    private val window = new Window(fs, entry, start, entry.compressedSize)
+  ) extends EntryStream(fs, entry, start) {
     private val inflater = new Inflater(true)
     private val input = new Array[Byte](
       Math.max(64L, Math.min(8192L, entry.compressedSize)).toInt
     )
     private var dummyGiven = false
 
-    override def read(buf: Array[Byte], off: Int, len: Int): Int = {
-      checkNotClosed()
-      if (off < 0 || len < 0 || len > buf.length - off)
-        throw new IndexOutOfBoundsException()
-      if (len == 0) return 0
+    protected def readSome(buf: Array[Byte], off: Int, len: Int): Int = {
       var n = 0
       while (n == 0) {
         if (inflater.finished() || inflater.needsDictionary()) {
@@ -203,8 +206,7 @@ private[zip] final class ZipEntryChannel(
   private var pos = 0L
   private var stream: InputStream = null
   private var streamPos = 0L
-  private val skipBuffer = new Array[Byte](8192)
-  private var dataStart = -1L
+  private val buffer = new Array[Byte](8192)
 
   private def checkOpen(): Unit =
     if (!open) throw new ClosedChannelException()
@@ -244,16 +246,13 @@ private[zip] final class ZipEntryChannel(
       streamPos = 0L
     }
     while (streamPos < pos) {
-      val want = Math.min(skipBuffer.length.toLong, pos - streamPos).toInt
-      val n = stream.read(skipBuffer, 0, want)
+      val want = Math.min(buffer.length.toLong, pos - streamPos).toInt
+      val n = stream.read(buffer, 0, want)
       if (n < 0) throw new ZipException("unexpected end of entry data")
       streamPos += n
     }
-    val len = Math.min(dst.remaining().toLong, entry.size - pos).toInt
-    val bytes = new Array[Byte](len)
-    val n = stream.read(bytes, 0, len)
+    val n = readInto(dst)(stream.read(_, _, _))
     if (n > 0) {
-      dst.put(bytes, 0, n)
       pos += n
       streamPos += n
     }
@@ -261,19 +260,29 @@ private[zip] final class ZipEntryChannel(
   }
 
   private def readStored(dst: ByteBuffer): Int = {
-    if (dataStart < 0) dataStart = fs.dataOffset(entry)
+    val start = fs.dataOffset(entry)
+    val n = readInto(dst)(fs.readData(entry, _, _, _, start + pos))
+    if (n <= 0) throw new ZipException("unexpected end of archive")
+    pos += n
+    n
+  }
+
+  /* Reads with `read(buf, off, len)` into `dst`, at most up to the end of
+   * the entry; into its array if it has one.
+   */
+  private def readInto(
+      dst: ByteBuffer
+  )(read: (Array[Byte], Int, Int) => Int): Int = {
     val len = Math.min(dst.remaining().toLong, entry.size - pos).toInt
-    val bytes = new Array[Byte](len)
-    var total = 0
-    while (total < len) {
-      val n =
-        fs.readData(entry, bytes, total, len - total, dataStart + pos + total)
-      if (n <= 0) throw new ZipException("unexpected end of archive")
-      total += n
+    if (dst.hasArray()) {
+      val n = read(dst.array(), dst.arrayOffset() + dst.position(), len)
+      if (n > 0) dst.position(dst.position() + n)
+      n
+    } else {
+      val n = read(buffer, 0, Math.min(len, buffer.length))
+      if (n > 0) dst.put(buffer, 0, n)
+      n
     }
-    dst.put(bytes, 0, total)
-    pos += total
-    total
   }
 
   override def write(src: ByteBuffer): Int = {

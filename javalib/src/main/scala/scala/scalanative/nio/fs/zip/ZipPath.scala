@@ -209,15 +209,11 @@ private[zip] final class ZipPath(val fs: ZipFileSystem, val path: String)
   /* The entry of the archive this path stands for: no leading "/", dot
    * elements resolved against the root.
    */
-  private[zip] def entryName: String = {
-    val normalized = toAbsolutePath().normalize().asInstanceOf[ZipPath].path
-    normalized.substring(1)
-  }
+  private[zip] lazy val entryName: String =
+    toAbsolutePath().normalize().asInstanceOf[ZipPath].path.substring(1)
 
   private[zip] def child(name: String): ZipPath =
-    if (path.isEmpty) new ZipPath(fs, name)
-    else if (path == "/") new ZipPath(fs, "/" + name)
-    else new ZipPath(fs, path + "/" + name)
+    resolve(new ZipPath(fs, name)).asInstanceOf[ZipPath]
 }
 
 private[zip] object ZipPath {

@@ -1,6 +1,6 @@
 package scala.scalanative.nio.fs.zip
 
-import java.io.{ByteArrayOutputStream, IOException, OutputStream}
+import java.io.{ByteArrayOutputStream, OutputStream}
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.zip.ZipException
@@ -24,8 +24,10 @@ private[zip] final class ZipWriter(out: OutputStream, oldArchive: FileChannel) {
     position += len
   }
 
-  private def emit(bytes: ByteArrayOutputStream): Unit =
-    emit(bytes.toByteArray(), 0, bytes.size())
+  private def emit(bytes: ByteArrayOutputStream): Unit = {
+    bytes.writeTo(out)
+    position += bytes.size()
+  }
 
   /** Copies `length` bytes of the old archive from its start. */
   def prefix(length: Long): Unit = copyArchive(0L, length)

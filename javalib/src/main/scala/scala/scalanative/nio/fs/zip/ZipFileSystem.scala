@@ -16,16 +16,13 @@ import java.util.{ArrayList, Collections, HashSet, LinkedHashMap, Map, Set}
 /* A node of the tree of entries: a file or directory entry of the archive,
  * or a directory which exists only because entries are below it.
  */
-private[zip] final class ZipNode(val name: String) {
+private[zip] final class ZipNode {
+  // Null for a directory which exists only because entries are below it
   var entry: ZipEntryRecord = null
-  var explicitDirectory = false
   // Not null for nodes with entries below them
   var children: LinkedHashMap[String, ZipNode] = null
 
-  /* A directory entry wins over a file entry of the same name, a file entry
-   * over a directory which exists only implicitly.
-   */
-  def isDirectory: Boolean = explicitDirectory || entry == null
+  def isDirectory: Boolean = entry == null || entry.isDirectoryEntry
 
   def hasChildren: Boolean = children != null && !children.isEmpty()
 }
@@ -39,7 +36,7 @@ private[zip] final class ZipFileSystem(
     val archive: Path,
     // The key in the provider's registry, null if opened by path
     private[zip] val registryKey: Path,
-    env: Map[String, _]
+    options: ZipFileSystem.Options
 ) extends FileSystem {
   import ZipFileSystem._
   import ZipFormat._
@@ -50,7 +47,7 @@ private[zip] final class ZipFileSystem(
   private val archiveUri: String = archive.toUri().toString
 
   // The provider has checked that the archive exists
-  private[zip] val readOnly: Boolean = accessMode(env) match {
+  private[zip] val readOnly: Boolean = options.accessMode match {
     case Some(ReadOnly)  => true
     case Some(ReadWrite) =>
       if (!Files.isWritable(archive))
@@ -60,7 +57,7 @@ private[zip] final class ZipFileSystem(
   }
 
   // The compression method of new entries
-  private val newEntryMethod: Int = compressionMethod(env)
+  private val newEntryMethod: Int = options.method
 
   private val channel: FileChannel =
     FileChannel.open(archive, Array[OpenOption](StandardOpenOption.READ))
@@ -187,19 +184,24 @@ private[zip] final class ZipFileSystem(
   private[zip] def lookup(path: ZipPath): ZipNode = lock.synchronized {
     checkOpen()
     val name = path.entryName
+    nodeAt(name, name.length)
+  }
+
+  /* The node of the entry name made of the first `end` characters of
+   * `name`, null if there is none.
+   */
+  private def nodeAt(name: String, end: Int): ZipNode = {
     var node = root
-    if (!name.isEmpty) {
-      var start = 0
-      while (node != null && start <= name.length) {
-        val end = name.indexOf('/', start) match {
-          case -1 => name.length
-          case i  => i
-        }
-        node =
-          if (node.children == null || !node.isDirectory) null
-          else node.children.get(name.substring(start, end))
-        start = end + 1
+    var start = 0
+    while (node != null && start < end) {
+      val next = name.indexOf('/', start) match {
+        case i if i >= 0 && i < end => i
+        case _                      => end
       }
+      node =
+        if (node.children == null || !node.isDirectory) null
+        else node.children.get(name.substring(start, next))
+      start = next + 1
     }
     node
   }
@@ -273,42 +275,31 @@ private[zip] final class ZipFileSystem(
 
   // Changes -------------------------------------------------------------------
 
-  /* The directory node which holds `path` and the name of `path` in it.
+  /* The children of the directory which holds `path`.
    * NoSuchFileException if there is no such directory.
    */
-  private def parentOf(path: ZipPath): (ZipNode, String) = {
+  private def siblingsOf(path: ZipPath): LinkedHashMap[String, ZipNode] = {
     val name = path.entryName
-    val slash = name.lastIndexOf('/')
-    var parent = root
-    if (slash >= 0) {
-      var start = 0
-      while (parent != null && start < slash) {
-        val end = name.indexOf('/', start) match {
-          case i if i >= 0 && i <= slash => i
-          case _                         => slash
-        }
-        parent =
-          if (parent.children == null || !parent.isDirectory) null
-          else parent.children.get(name.substring(start, end))
-        start = end + 1
-      }
-    }
+    val parent = nodeAt(name, Math.max(name.lastIndexOf('/'), 0))
     if (parent == null || !parent.isDirectory)
       throw new NoSuchFileException(path.toString)
     if (parent.children == null)
       parent.children = new LinkedHashMap[String, ZipNode]()
-    (parent, name.substring(slash + 1))
+    parent.children
+  }
+
+  // The last name element of `path`
+  private def baseName(path: ZipPath): String = {
+    val name = path.entryName
+    name.substring(name.lastIndexOf('/') + 1)
   }
 
   private def put(path: ZipPath, entry: ZipEntryRecord): ZipNode = {
-    val (parent, name) = parentOf(path)
-    val node = new ZipNode(path.entryName)
+    val node = new ZipNode
     node.entry = entry
-    if (entry.isDirectoryEntry) {
-      node.explicitDirectory = true
+    if (entry.isDirectoryEntry)
       node.children = new LinkedHashMap[String, ZipNode]()
-    }
-    parent.children.put(name, node)
+    siblingsOf(path).put(baseName(path), node)
     changed = true
     node
   }
@@ -372,8 +363,7 @@ private[zip] final class ZipFileSystem(
     checkOpen()
     if (path.entryName.isEmpty)
       throw new FileAlreadyExistsException(path.toString)
-    val (parent, name) = parentOf(path)
-    val node = parent.children.get(name)
+    val node = siblingsOf(path).get(baseName(path))
     if (node != null) {
       if (node.isDirectory || o.createNew)
         throw new FileAlreadyExistsException(path.toString)
@@ -411,33 +401,19 @@ private[zip] final class ZipFileSystem(
     checkReadOnly()
     lock.synchronized {
       val existing = prepareWrite(path, o)
-      if (existing != null && !o.truncate && !o.append &&
-          existing.entry.size > 0) {
-        // Bytes are written over the existing ones, from the start
+      if (existing != null && !o.truncate) {
+        // Bytes are written over the existing ones, or after them
         val ch = new ZipEntryWriteChannel(
           this,
           path,
           contentOf(existing.entry),
           readable = false,
-          append = false,
+          append = o.append,
           newEntryMethod
         )
         Channels.newOutputStream(ch)
-      } else {
-        val encoder = new EntryEncoder(newEntryMethod)
-        if (existing != null && o.append) {
-          val in = newEntryStream(existing.entry)
-          try {
-            val buf = new Array[Byte](8192)
-            var n = in.read(buf)
-            while (n >= 0) {
-              encoder.write(buf, 0, n)
-              n = in.read(buf)
-            }
-          } finally in.close()
-        }
-        new ZipEntryOutputStream(this, path, encoder)
-      }
+      } else
+        new ZipEntryOutputStream(this, path, new EntryEncoder(newEntryMethod))
     }
   }
 
@@ -473,8 +449,7 @@ private[zip] final class ZipFileSystem(
       checkReadOnly()
       val data = encoder.finish()
       buffers.add(data)
-      val (parent, name) = parentOf(path)
-      val old = parent.children.get(name)
+      val old = siblingsOf(path).get(baseName(path))
       if (old != null && old.isDirectory)
         throw new FileAlreadyExistsException(path.toString)
       val base = if (old != null) old.entry else null
@@ -498,8 +473,7 @@ private[zip] final class ZipFileSystem(
     lock.synchronized {
       if (dir.entryName.isEmpty)
         throw new FileAlreadyExistsException(dir.toString)
-      val (parent, name) = parentOf(dir)
-      if (parent.children.containsKey(name))
+      if (siblingsOf(dir).containsKey(baseName(dir)))
         throw new FileAlreadyExistsException(dir.toString)
       put(dir, newDirectoryRecord(dir, currentTimes()))
     }
@@ -517,8 +491,7 @@ private[zip] final class ZipFileSystem(
         throw new DirectoryNotEmptyException(path.toString)
       if (node eq root)
         throw new FileSystemException(path.toString, null, "is the root")
-      val (parent, name) = parentOf(path)
-      parent.children.remove(name)
+      siblingsOf(path).remove(baseName(path))
       // A directory without an entry is not in the archive
       if (node.entry != null) changed = true
       true
@@ -531,8 +504,7 @@ private[zip] final class ZipFileSystem(
   private def prepareTarget(target: ZipPath, replace: Boolean): Unit = {
     if (target.entryName.isEmpty)
       throw new FileAlreadyExistsException(target.toString)
-    val (parent, name) = parentOf(target)
-    val existing = parent.children.get(name)
+    val existing = siblingsOf(target).get(baseName(target))
     if (existing != null) {
       if (!replace) throw new FileAlreadyExistsException(target.toString)
       if (existing.isDirectory && existing.hasChildren)
@@ -620,8 +592,7 @@ private[zip] final class ZipFileSystem(
       val record =
         if (node.entry == null) newDirectoryRecord(target, timesOf(node))
         else renamed(node.entry, target)
-      val (parent, name) = parentOf(source)
-      parent.children.remove(name)
+      siblingsOf(source).remove(baseName(source))
       put(target, record)
     }
   }
@@ -643,16 +614,15 @@ private[zip] final class ZipFileSystem(
       if (lastModified != null) times(0) = lastModified.toMillis()
       if (lastAccess != null) times(1) = lastAccess.toMillis()
       if (creation != null) times(2) = creation.toMillis()
-      if (node.entry == null) {
-        node.entry = newDirectoryRecord(path, times)
-        node.explicitDirectory = true
-      } else
-        node.entry = node.entry.copy(
-          explicitTimes = times,
-          dosTime =
-            if (lastModified == null) node.entry.dosTime
-            else DosTime.fromEpochMillis(times(0))
-        )
+      node.entry =
+        if (node.entry == null) newDirectoryRecord(path, times)
+        else
+          node.entry.copy(
+            explicitTimes = times,
+            dosTime =
+              if (lastModified == null) node.entry.dosTime
+              else DosTime.fromEpochMillis(times(0))
+          )
       changed = true
     }
   }
@@ -669,10 +639,8 @@ private[zip] final class ZipFileSystem(
     lock.synchronized {
       val node = checkExists(path)
       if (node eq root) return
-      if (node.entry == null) {
+      if (node.entry == null)
         node.entry = newDirectoryRecord(path, timesOf(node))
-        node.explicitDirectory = true
-      }
       val all = PosixFilePermission.values
       var mode = 0
       var i = 0
@@ -765,7 +733,7 @@ private[zip] final class ZipFileSystem(
   // Building the tree ---------------------------------------------------------
 
   private def buildTree(entries: Array[ZipEntryRecord]): ZipNode = {
-    val root = new ZipNode("")
+    val root = new ZipNode
     root.children = new LinkedHashMap[String, ZipNode]()
     entries.foreach { entry =>
       val names = nameElements(entry.name)
@@ -778,10 +746,9 @@ private[zip] final class ZipFileSystem(
         }
         val node =
           childOf(parent, names(names.length - 1), entry.isDirectoryEntry)
-        if (entry.isDirectoryEntry) {
+        // A directory entry wins over a file entry of the same name
+        if (entry.isDirectoryEntry || !node.isDirectory || node.entry == null)
           node.entry = entry
-          node.explicitDirectory = true
-        } else if (!node.explicitDirectory) node.entry = entry
       }
     }
     root
@@ -796,8 +763,7 @@ private[zip] final class ZipFileSystem(
       parent.children = new LinkedHashMap[String, ZipNode]()
     var node = parent.children.get(name)
     if (node == null) {
-      val full = if (parent.name.isEmpty) name else parent.name + "/" + name
-      node = new ZipNode(full)
+      node = new ZipNode
       parent.children.put(name, node)
     }
     if (directory && node.children == null)
@@ -811,10 +777,22 @@ private[zip] object ZipFileSystem {
   case object ReadOnly extends AccessMode
   case object ReadWrite extends AccessMode
 
+  /* The properties of a file system, checked before anything is opened. */
+  final class Options(env: Map[String, _]) {
+    val accessMode: Option[AccessMode] = ZipFileSystem.accessMode(env)
+    val create: Boolean = isTrue(env, "create")
+    // The compression method of new entries
+    val method: Int = compressionMethod(env)
+    if (create && accessMode == Some(ReadOnly))
+      throw new IllegalArgumentException(
+        "a read-only zip file system can not create its archive"
+      )
+  }
+
   /* The "accessMode" property, documented since JDK 25: "readOnly" or
    * "readWrite".
    */
-  def accessMode(env: Map[String, _]): Option[AccessMode] =
+  private def accessMode(env: Map[String, _]): Option[AccessMode] =
     if (env == null) None
     else
       env.get("accessMode") match {
@@ -825,7 +803,7 @@ private[zip] object ZipFileSystem {
           throw new IllegalArgumentException("unknown accessMode: " + v)
       }
 
-  def isTrue(env: Map[String, _], name: String): Boolean =
+  private def isTrue(env: Map[String, _], name: String): Boolean =
     env != null && (env.get(name) match {
       case b: java.lang.Boolean => b.booleanValue()
       case s: String            => java.lang.Boolean.parseBoolean(s)
@@ -866,7 +844,7 @@ private[zip] object ZipFileSystem {
   /* The method of new entries: env "compressionMethod" ("STORED" or
    * "DEFLATED") or "noCompression".
    */
-  def compressionMethod(env: Map[String, _]): Int = {
+  private def compressionMethod(env: Map[String, _]): Int = {
     val method = if (env == null) null else env.get("compressionMethod")
     if (method == null) {
       if (isTrue(env, "noCompression")) ZipFormat.Stored

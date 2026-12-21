@@ -193,10 +193,8 @@ private[zip] final class ZipEntryOutputStream(
 
   override def close(): Unit = if (!closed) {
     closed = true
-    try {
-      fs.checkOpen()
-      fs.commitEntry(path, encoder)
-    } catch {
+    try fs.commitEntry(path, encoder)
+    catch {
       case e: Throwable =>
         encoder.discard()
         throw e
@@ -217,6 +215,7 @@ private[zip] final class ZipEntryWriteChannel(
 ) extends SeekableByteChannel {
   private var open = true
   private var pos = if (append) content.size else 0L
+  private val buffer = new Array[Byte](8192)
 
   private def checkOpen(): Unit = if (!open) throw new ClosedChannelException()
 
@@ -226,10 +225,9 @@ private[zip] final class ZipEntryWriteChannel(
     checkOpen()
     if (!readable) throw new NonReadableChannelException()
     if (!dst.hasRemaining()) return 0
-    val bytes = new Array[Byte](Math.min(dst.remaining(), 8192))
-    val n = content.read(bytes, 0, bytes.length, pos)
+    val n = content.read(buffer, 0, Math.min(dst.remaining(), 8192), pos)
     if (n > 0) {
-      dst.put(bytes, 0, n)
+      dst.put(buffer, 0, n)
       pos += n
     }
     n
@@ -240,11 +238,10 @@ private[zip] final class ZipEntryWriteChannel(
     fs.checkOpen()
     if (append) pos = content.size
     val total = src.remaining()
-    val bytes = new Array[Byte](Math.min(total, 8192))
     while (src.hasRemaining()) {
-      val n = Math.min(src.remaining(), bytes.length)
-      src.get(bytes, 0, n)
-      content.write(bytes, 0, n, pos)
+      val n = Math.min(src.remaining(), buffer.length)
+      src.get(buffer, 0, n)
+      content.write(buffer, 0, n, pos)
       pos += n
     }
     total
@@ -280,13 +277,12 @@ private[zip] final class ZipEntryWriteChannel(
     val encoder = new EntryEncoder(method)
     try {
       fs.checkOpen()
-      val buf = new Array[Byte](8192)
       var at = 0L
-      var n = content.read(buf, 0, buf.length, at)
+      var n = content.read(buffer, 0, buffer.length, at)
       while (n > 0) {
-        encoder.write(buf, 0, n)
+        encoder.write(buffer, 0, n)
         at += n
-        n = content.read(buf, 0, buf.length, at)
+        n = content.read(buffer, 0, buffer.length, at)
       }
       fs.commitEntry(path, encoder)
     } catch {

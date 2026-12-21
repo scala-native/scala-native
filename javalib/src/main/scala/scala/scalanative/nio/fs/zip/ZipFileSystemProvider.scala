@@ -49,22 +49,17 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       case _: IOException => archive.toAbsolutePath().normalize()
     }
 
-  private def checkArchive(archive: Path, env: Map[String, _]): Path = {
+  private def checkArchive(
+      archive: Path,
+      options: ZipFileSystem.Options
+  ): Path = {
     if (archive.getFileSystem() ne FileSystems.getDefault())
       throw new UnsupportedOperationException(
         "archives must be files of the default file system"
       )
-    // Validate the properties before opening anything
-    val mode = ZipFileSystem.accessMode(env)
-    val create = ZipFileSystem.isTrue(env, "create")
-    if (create && mode == Some(ZipFileSystem.ReadOnly))
-      throw new IllegalArgumentException(
-        "a read-only zip file system can not create its archive"
-      )
-    ZipFileSystem.compressionMethod(env)
     val absolute = archive.toAbsolutePath()
     if (!Files.exists(absolute, Array.empty[LinkOption])) {
-      if (!create) throw new NoSuchFileException(archive.toString)
+      if (!options.create) throw new NoSuchFileException(archive.toString)
       // An empty archive, like the JVM creates
       try
         Files.write(
@@ -89,9 +84,9 @@ final class ZipFileSystemProvider extends FileSystemProvider {
   private def open(
       archive: Path,
       key: Path,
-      env: Map[String, _]
+      options: ZipFileSystem.Options
   ): ZipFileSystem =
-    try new ZipFileSystem(this, archive, key, env)
+    try new ZipFileSystem(this, archive, key, options)
     catch {
       case e: java.util.zip.ZipException =>
         val name = String.valueOf(archive.getFileName())
@@ -104,19 +99,31 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     }
 
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem = {
-    val archive = checkArchive(archiveOf(uri), env)
+    val options = new ZipFileSystem.Options(env)
+    val archive = checkArchive(archiveOf(uri), options)
     fileSystems.synchronized {
       val key = keyOf(archive)
       if (fileSystems.containsKey(key))
         throw new FileSystemAlreadyExistsException(uri.toString)
-      val fs = open(archive, key, env)
+      val fs = open(archive, key, options)
       fileSystems.put(key, fs)
       fs
     }
   }
 
-  override def newFileSystem(path: Path, env: Map[String, _]): FileSystem =
-    open(checkArchive(path, env), null, env)
+  /* FileSystems.newFileSystem(path) tries the next provider when this one
+   * throws UnsupportedOperationException.
+   */
+  override def newFileSystem(path: Path, env: Map[String, _]): FileSystem = {
+    val options = new ZipFileSystem.Options(env)
+    try open(checkArchive(path, options), null, options)
+    catch {
+      case e: ProviderNotFoundException =>
+        val unsupported = new UnsupportedOperationException(e.getMessage())
+        unsupported.initCause(e.getCause())
+        throw unsupported
+    }
+  }
 
   override def getFileSystem(uri: URI): FileSystem = {
     val archive = archiveOf(uri)
@@ -233,20 +240,9 @@ final class ZipFileSystemProvider extends FileSystemProvider {
   ): Unit = {
     val s = checkPath(source)
     val t = checkPath(target)
-    var replace = false
-    var copyAttributes = false
-    options.foreach {
-      case StandardCopyOption.REPLACE_EXISTING => replace = true
-      case StandardCopyOption.COPY_ATTRIBUTES  => copyAttributes = true
-      case LinkOption.NOFOLLOW_LINKS           => ()
-      case null   => throw new NullPointerException()
-      case option =>
-        throw new UnsupportedOperationException(
-          "unsupported copy option: " + option
-        )
-    }
-    if (s.fs eq t.fs) s.fs.copy(s, t, replace, copyAttributes)
-    else copyBetween(s, t, replace, copyAttributes)
+    val o = new CopyOptions(options, move = false)
+    if (s.fs eq t.fs) s.fs.copy(s, t, o.replace, o.copyAttributes)
+    else copyBetween(s, t, o.replace, o.copyAttributes)
   }
 
   override def move(
@@ -256,28 +252,16 @@ final class ZipFileSystemProvider extends FileSystemProvider {
   ): Unit = {
     val s = checkPath(source)
     val t = checkPath(target)
-    var replace = false
-    var atomic = false
-    options.foreach {
-      case StandardCopyOption.REPLACE_EXISTING => replace = true
-      case StandardCopyOption.ATOMIC_MOVE      => atomic = true
-      case StandardCopyOption.COPY_ATTRIBUTES | LinkOption.NOFOLLOW_LINKS =>
-        ()
-      case null   => throw new NullPointerException()
-      case option =>
-        throw new UnsupportedOperationException(
-          "unsupported copy option: " + option
-        )
-    }
-    if (s.fs eq t.fs) s.fs.move(s, t, replace)
-    else if (atomic)
+    val o = new CopyOptions(options, move = true)
+    if (s.fs eq t.fs) s.fs.move(s, t, o.replace)
+    else if (o.atomic)
       throw new AtomicMoveNotSupportedException(
         s.toString,
         t.toString,
         "move between archives"
       )
     else {
-      copyBetween(s, t, replace, copyAttributes = true)
+      copyBetween(s, t, o.replace, copyAttributes = true)
       s.fs.delete(s, ifExists = false)
     }
   }
@@ -424,5 +408,23 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     val p = checkPath(path)
     val (view, names) = ZipFileAttributes.parse(attributes)
     p.fs.attributes(p).toMap(view, names)
+  }
+}
+
+/* The options of a copy or a move; ATOMIC_MOVE only for a move. */
+private final class CopyOptions(options: Array[CopyOption], move: Boolean) {
+  var replace = false
+  var copyAttributes = false
+  var atomic = false
+  options.foreach {
+    case StandardCopyOption.REPLACE_EXISTING   => replace = true
+    case StandardCopyOption.COPY_ATTRIBUTES    => copyAttributes = true
+    case StandardCopyOption.ATOMIC_MOVE if move => atomic = true
+    case LinkOption.NOFOLLOW_LINKS             => ()
+    case null                                  => throw new NullPointerException()
+    case option                                =>
+      throw new UnsupportedOperationException(
+        "unsupported copy option: " + option
+      )
   }
 }
