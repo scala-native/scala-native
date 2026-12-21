@@ -349,10 +349,17 @@ object Build {
         Compile / run / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
         libraryDependencies ++= Deps.Scopt :: Deps.JUnitJvm,
         forkedJUnitSettings,
-        Test / parallelExecution := false
+        Test / parallelExecution := false,
+        // Used to run the entry points in a separate process
+        Test / javaOptions += Def.uncached {
+          val classpath = (Runtime / fullClasspath).value
+            .map(attr => fileConverter.value.toPath(attr.data).toAbsolutePath.toString)
+            .mkString(pathSeparator)
+          s"-Dscalanative.cli.classpath=$classpath"
+        }
       )
       .withBuildInfo(Compile, Some("scala.scalanative.cli"))
-      .dependsOn(toolsJVM, toolsJVM % "test->test")
+      .dependsOn(toolsJVM % "compile->compile;test->test")
 
   private def toolsBuildInfoSettings(
       nscPlugin: LocalProject,

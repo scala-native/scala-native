@@ -2,7 +2,7 @@ package scala.scalanative.cli
 
 import java.io.File
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, Paths}
 
 import org.junit.Assert._
 import org.junit.{AfterClass, BeforeClass, Test}
@@ -65,6 +65,37 @@ class LinkerTest {
   @Test def failsWithoutClasspath(): Unit =
     assertEquals(1, ScalaNativeLd.run(Array("--main", "Main")))
 
+  // scopt exits the JVM for these, run them in a separate process
+  private def runCli(mainClass: String, args: String*): (Int, String) =
+    withOutput { log =>
+      val java = Paths.get(System.getProperty("java.home"), "bin", "java")
+      val cp = System.getProperty("scalanative.cli.classpath")
+      val cmd = Seq(java.toString, "-cp", cp, mainClass) ++ args
+      new ProcessBuilder(cmd: _*)
+        .redirectErrorStream(true)
+        .redirectOutput(log.toFile)
+        .start()
+        .waitFor()
+    }
+
+  private def withOutput(run: Path => Int): (Int, String) = {
+    val log = Files.createTempFile("scala-native-cli", ".log")
+    try {
+      val code = run(log)
+      (code, new String(Files.readAllBytes(log), StandardCharsets.UTF_8))
+    } finally Files.delete(log)
+  }
+
+  @Test def printsVersionAndHelp(): Unit =
+    for (main <- Seq(ldMain, printerMain)) {
+      val (versionCode, version) = runCli(main, "--version")
+      assertEquals(version, 0, versionCode)
+      assertTrue(version, version.contains(ScalaNativeBuildInfo.version))
+      val (helpCode, help) = runCli(main, "--help")
+      assertEquals(help, 0, helpCode)
+      assertTrue(help, help.contains("Usage:"))
+    }
+
   @Test def linkDynamicLibrary(): Unit = linkLibrary("library-dynamic")
 
   @Test def linkStaticLibrary(): Unit = linkLibrary("library-static")
@@ -84,6 +115,8 @@ class LinkerTest {
 }
 
 object LinkerTest {
+  private val ldMain = "scala.scalanative.cli.ScalaNativeLd"
+  private val printerMain = "scala.scalanative.cli.ScalaNativeP"
   private var classesDir: Path = _
   private var classpath: Seq[String] = _
 
