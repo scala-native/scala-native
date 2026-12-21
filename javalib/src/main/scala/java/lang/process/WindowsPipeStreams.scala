@@ -18,12 +18,16 @@ import scala.scalanative.unsigned._
  * thread blocked in the stream (a reader sees end of stream, a writer an
  * IOException); later calls throw IOException("Stream closed").
  */
-private[process] final class WindowsPipeHandle(val handle: Long) {
+private[process] final class WindowsPipeHandle(val handle: Long)
+    extends WinOverlapped.Cancellation {
   private val lock = new ReentrantLock()
   private var inFlight = 0
   @volatile private var closing = false
 
   def isClosing: Boolean = closing
+
+  // A request issued after close's cancel aborts itself (see WinOverlapped).
+  def isCancelled: Boolean = closing
 
   /** False once closing. */
   def acquire(): Boolean = {
@@ -155,7 +159,7 @@ private[process] final class WindowsPipeInputStream(handle: Long)
   private def readPipeLeased(buf: Array[Byte], off: Int, len: Int): Int = {
     val op = WinOverlapped.allocate(len)
     try {
-      val n = WinOverlapped.read(pipe.handle, op, len)
+      val n = WinOverlapped.read(pipe.handle, op, len, pipe)
       if (n > 0) copyOut(WinOverlapped.data(op), buf, off, n)
       n
     } finally WinOverlapped.free(op)
@@ -188,7 +192,7 @@ private[process] final class WindowsPipeOutputStream(handle: Long)
             val op = WinOverlapped.allocate(n)
             try {
               copyIn(buf, off + done, WinOverlapped.data(op), n)
-              val w = WinOverlapped.write(pipe.handle, op, n)
+              val w = WinOverlapped.write(pipe.handle, op, n, pipe)
               if (w < 0) throw streamClosed()
               done += w
             } finally WinOverlapped.free(op)
