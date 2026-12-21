@@ -124,6 +124,7 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
 
   override def checkAccess(path: Path, modes: Array[AccessMode]): Unit = {
     val file = path.toFile()
+    if (!file.exists()) throw new NoSuchFileException(path.toString)
     if (modes.contains(AccessMode.READ) && !file.canRead())
       throw new AccessDeniedException(path.toString)
     if (modes.contains(AccessMode.WRITE) && !file.canWrite())

@@ -123,6 +123,18 @@ class FileSystemsTest {
     )
   }
 
+  @Test def defaultProviderCheckAccessOfMissingFileThrows(): Unit = {
+    val dir = Files.createTempDirectory("FileSystemsTest")
+    try {
+      val provider = FileSystems.getDefault().provider()
+      provider.checkAccess(dir)
+      assertThrows(
+        classOf[NoSuchFileException],
+        provider.checkAccess(dir.resolve("missing"))
+      )
+    } finally Files.delete(dir)
+  }
+
   @Test def defaultFileSystemPathsUseDefaultProvider(): Unit = {
     val path = Paths.get("foo")
     assertSame(FileSystems.getDefault(), path.getFileSystem())

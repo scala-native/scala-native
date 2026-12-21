@@ -19,8 +19,8 @@ import java.{lang => jl}
 
 import scalanative.libc.{errno => _, _}
 import scalanative.meta.LinktimeInfo.isWindows
-import scalanative.nio.fs.FileHelpers
 import scalanative.nio.fs.unix.UnixException
+import scalanative.nio.fs.{FileHelpers, GenericFileSystemProvider}
 import scalanative.posix.dirent._
 import scalanative.posix.direntOps._
 import scalanative.posix.errno._
@@ -39,11 +39,14 @@ object Files {
   private final val emptyPath = Paths.get("", Array.empty)
   private final val defaultFs = FileSystems.getDefault()
 
-  /* Paths of the default file system are served by the system call based
+  /* Paths of the built-in providers are served by the system call based
    * code of this file, any other path by the provider of its file system.
+   * The built-in providers implement their operations with this code, so
+   * delegating paths of a separately constructed instance would recurse.
    */
   @inline private def isForeign(path: Path): Boolean =
-    path.getFileSystem() ne defaultFs
+    (path.getFileSystem() ne defaultFs) &&
+      !path.getFileSystem().provider().isInstanceOf[GenericFileSystemProvider]
 
   @inline private def providerOf(path: Path): FileSystemProvider =
     path.getFileSystem().provider()
@@ -56,6 +59,22 @@ object Files {
       else providerOf(path).checkAccess(path, Array.empty)
       true
     } catch { case _: IOException => false }
+
+  // Only a confirmed absence, false when existence cannot be determined
+  private def foreignNotExists(
+      path: Path,
+      options: Array[LinkOption]
+  ): Boolean =
+    try {
+      if (options.contains(LinkOption.NOFOLLOW_LINKS))
+        providerOf(path)
+          .readAttributes(path, classOf[BasicFileAttributes], options)
+      else providerOf(path).checkAccess(path, Array.empty)
+      false
+    } catch {
+      case _: NoSuchFileException => true
+      case _: IOException         => false
+    }
 
   private def foreignAccessible(path: Path, mode: AccessMode): Boolean =
     try {
@@ -143,6 +162,16 @@ object Files {
       target: Path,
       options: Array[CopyOption]
   ): Unit = {
+    options.foreach {
+      case REPLACE_EXISTING | ATOMIC_MOVE | COPY_ATTRIBUTES |
+          LinkOption.NOFOLLOW_LINKS =>
+        ()
+      case null   => throw new NullPointerException()
+      case option =>
+        throw new UnsupportedOperationException(
+          s"'$option' is not a recognized move option"
+        )
+    }
     if (options.contains(ATOMIC_MOVE))
       throw new AtomicMoveNotSupportedException(
         source.toString,
@@ -159,8 +188,24 @@ object Files {
   private def foreignList(dir: Path): Stream[Path] = {
     val dirStream = newDirectoryStream(dir)
     try {
+      val it = dirStream.iterator()
+      // Errors after the stream is returned are unchecked, as for posixList
+      val unchecked = new Iterator[Path] {
+        def hasNext(): Boolean =
+          try it.hasNext()
+          catch {
+            case ex: DirectoryIteratorException =>
+              throw new UncheckedIOException(ex.getCause())
+          }
+        def next(): Path =
+          try it.next()
+          catch {
+            case ex: DirectoryIteratorException =>
+              throw new UncheckedIOException(ex.getCause())
+          }
+      }
       val spliterator = Spliterators.spliteratorUnknownSize[Path](
-        dirStream.iterator(),
+        unchecked,
         Spliterator.DISTINCT
       )
       StreamSupport
@@ -964,6 +1009,10 @@ object Files {
           attribute.substring(0, sepIndex),
           attribute.substring(sepIndex + 1, attribute.length)
         )
+    if (attrName == "*" || attrName.indexOf(',') >= 0)
+      throw new IllegalArgumentException(
+        s"'$attribute' does not name a single attribute"
+      )
     // The provider knows its own views, e.g. "zip"
     if (isForeign(path))
       return providerOf(path)
@@ -1555,7 +1604,8 @@ object Files {
     path.getFileSystem().provider().newOutputStream(path, options)
 
   def notExists(path: Path, options: Array[LinkOption]): Boolean =
-    !exists(path, options)
+    if (isForeign(path)) foreignNotExists(path, options)
+    else !exists(path, options)
 
   def readAllBytes(path: Path): Array[Byte] =
     if (isForeign(path)) foreignReadAllBytes(path)
