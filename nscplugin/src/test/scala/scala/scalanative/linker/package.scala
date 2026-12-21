@@ -56,7 +56,10 @@ package object linker {
 
   /** All lambdas created by given definitions */
   def lambdaOps(defns: Seq[nir.Defn]): Seq[nir.Op.Lambda] =
-    allInsts(defns).collect { case nir.Inst.Let(_, op: nir.Op.Lambda, _) => op }
+    allInsts(defns).flatMap {
+      case nir.Inst.Let(_, op: nir.Op.Lambda, _) => op :: Nil
+      case _                                     => Nil
+    }
 
   /** Names of the SAM and bridge methods of a lambda */
   def lambdaMethodNames(op: nir.Op.Lambda): Seq[String] =

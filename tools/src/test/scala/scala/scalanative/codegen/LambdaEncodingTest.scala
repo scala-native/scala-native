@@ -5,6 +5,7 @@ import org.junit.Assert._
 import org.junit._
 
 import scala.scalanative.build.Mode
+import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 
 class LambdaEncodingTest extends CodeGenSpec {
 
@@ -12,10 +13,16 @@ class LambdaEncodingTest extends CodeGenSpec {
     name.top.id.contains(nir.LambdaDescriptor.ClassNameInfix)
 
   private def lambdaClasses(defns: Seq[nir.Defn]): Seq[nir.Defn.Class] =
-    defns.collect { case cls: nir.Defn.Class if isLambdaClass(cls.name) => cls }
+    defns.flatMap {
+      case cls: nir.Defn.Class if isLambdaClass(cls.name) => cls :: Nil
+      case _                                              => Nil
+    }
 
   private def lambdaOps(defn: nir.Defn.Define): Seq[nir.Op.Lambda] =
-    defn.insts.collect { case nir.Inst.Let(_, op: nir.Op.Lambda, _) => op }
+    defn.insts.flatMap {
+      case nir.Inst.Let(_, op: nir.Op.Lambda, _) => op :: Nil
+      case _                                     => Nil
+    }
 
   private def allocatesLambdaClass(defn: nir.Defn.Define): Boolean =
     defn.insts.exists {
@@ -172,48 +179,55 @@ class LambdaEncodingTest extends CodeGenSpec {
         )
     }
 
-  @Test def nonCapturingLambdaUsesStaticInstance(): Unit = lowered(
-    entry = "Test",
-    sources = Map(
-      "Test.scala" ->
-        """
-          |object Test {
-          |  @noinline def run(f: Int => Int): Int = f(42)
-          |  def main(args: Array[String]): Unit =
-          |    println(run(x => x + 1))
-          |}
-          |""".stripMargin
-    ),
-    setupConfig = _.withMode(Mode.releaseFast)
-  ) { defns =>
-    val instances = defns.collect {
-      case nir.Defn.Var(_, name @ nir.Global.Member(_, sig), _, _)
-          if sig.isGenerated && sig.mangle.endsWith("$lambdaInstance") &&
-            name.top.id == "Test$" =>
-        name
-    }
-    assertEquals(s"Expected single static instance", 1, instances.size)
-    val users = defns.collect {
-      case defn: nir.Defn.Define if defn.insts.exists {
-            case nir.Inst.Let(_, nir.Op.Copy(nir.Val.Global(name, _)), _) =>
-              name == instances.head
+  // Scala 2 lambdas capture the enclosing instance, a module included
+  private def assumeScala3(): Unit =
+    Assume.assumeTrue(ScalaNativeBuildInfo.scalaVersion.startsWith("3"))
+
+  @Test def nonCapturingLambdaUsesStaticInstance(): Unit = {
+    assumeScala3()
+    lowered(
+      entry = "Test",
+      sources = Map(
+        "Test.scala" ->
+          """
+            |object Test {
+            |  @noinline def run(f: Int => Int): Int = f(42)
+            |  def main(args: Array[String]): Unit =
+            |    println(run(x => x + 1))
+            |}
+            |""".stripMargin
+      ),
+      setupConfig = _.withMode(Mode.releaseFast)
+    ) { defns =>
+      val instances = defns.collect {
+        case nir.Defn.Var(_, name @ nir.Global.Member(_, sig), _, _)
+            if sig.isGenerated && sig.mangle.endsWith("$lambdaInstance") &&
+              name.top.id == "Test$" =>
+          name
+      }
+      assertEquals(s"Expected single static instance", 1, instances.size)
+      val users = defns.collect {
+        case defn: nir.Defn.Define if defn.insts.exists {
+              case nir.Inst.Let(_, nir.Op.Copy(nir.Val.Global(name, _)), _) =>
+                name == instances.head
+              case _ => false
+            } =>
+          defn
+      }
+      assertTrue("Static instance is not used", users.nonEmpty)
+      users.foreach { defn =>
+        assertFalse(
+          s"Non-capturing lambda should not be allocated:\n${defn.show}",
+          defn.insts.exists {
+            case nir.Inst.Let(_, op: nir.Op.Call, _) =>
+              op.args.exists {
+                case nir.Val.Global(name, _) => isLambdaClass(name)
+                case _                       => false
+              }
             case _ => false
-          } =>
-        defn
-    }
-    assertTrue("Static instance is not used", users.nonEmpty)
-    users.foreach { defn =>
-      assertFalse(
-        s"Non-capturing lambda should not be allocated:\n${defn.show}",
-        defn.insts.exists {
-          case nir.Inst.Let(_, op: nir.Op.Call, _) =>
-            op.args.exists {
-              case nir.Val.Global(name, _) => isLambdaClass(name)
-              case _                       => false
-            }
-          case _ => false
-        }
-      )
+          }
+        )
+      }
     }
   }
 
@@ -241,7 +255,7 @@ class LambdaEncodingTest extends CodeGenSpec {
         1,
         ops.size
       )
-      assertEquals(Seq(nir.Type.Int), ops.head.desc.captureTypes)
+      assertEquals(nir.Type.Int, ops.head.desc.captureTypes.last)
   }
 
   @Test def nonEscapingCapturingLambdaIsStackAllocated(): Unit = lowered(
@@ -349,5 +363,67 @@ class LambdaEncodingTest extends CodeGenSpec {
           }
         )
       }
+  }
+
+  @Test def embeddedLambdaWithLinktimeCondition(): Unit = optimize(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """
+          |import scala.scalanative.meta.LinktimeInfo
+          |object Test {
+          |  @noinline def run(f: Int => Int): Int = f(42)
+          |  def main(args: Array[String]): Unit = {
+          |    val k = args.length
+          |    println(run(x => if (LinktimeInfo.isWindows) x - k else x + k))
+          |  }
+          |}
+          |""".stripMargin
+    ),
+    setupConfig = _.withMode(Mode.releaseFast)
+  ) {
+    case (_, result) =>
+      assertFalse(
+        result.defns.exists {
+          case defn: nir.Defn.Define =>
+            defn.insts.exists(_.isInstanceOf[nir.Inst.LinktimeCf])
+          case _ => false
+        }
+      )
+  }
+
+  @Test def lambdaPassedToItsOwnSamEscapes(): Unit = lowered(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """
+          |import java.util.function.Consumer
+          |object Test {
+          |  var stored: AnyRef = null
+          |  @noinline def self(f: Consumer[AnyRef]): Unit = f.accept(f)
+          |  def main(args: Array[String]): Unit = {
+          |    val k = args.length
+          |    self(x => { stored = x; println(k) })
+          |    println(stored)
+          |  }
+          |}
+          |""".stripMargin
+    ),
+    setupConfig = _.withMode(Mode.releaseFast)
+      .withOptimizerConfig(_.withStackAllocateLambdas(true))
+  ) { defns =>
+    val stackSlots = defns.collect {
+      case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
+        defn.insts.count {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Stackalloc(nir.Type.StructValue(_), _),
+                _
+              ) =>
+            true
+          case _ => false
+        }
+    }.sum
+    assertEquals("The lambda is stored by its SAM", 0, stackSlots)
   }
 }

@@ -967,7 +967,9 @@ private[linker] class Reach(
           if LambdaClasses.isSpecializing(config) =>
         val name = desc.specializedClassName(implName)
         loadSynthesized(name) {
+          // Linktime conditions are resolved before the body is embedded
           val implDefn = lookup(implName, ignoreIfUnavailable = true)
+            .map(preprocessDefn)
             .collect { case defn: nir.Defn.Define => defn }
           // Position of the implementation is visible in stack traces
           LambdaClasses.synthesizeSpecialized(

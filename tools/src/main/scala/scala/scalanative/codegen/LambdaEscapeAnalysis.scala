@@ -231,18 +231,22 @@ private[codegen] object LambdaEscapeAnalysis {
       // Alias classes of the value, each visited once
       val tracked = mutable.HashSet.empty[nir.Local]
       val pending = mutable.Queue.empty[nir.Local]
+      var escapes = false
+      var flowsToResult = false
+      def escape(): Unit = escapes = true
       def track(local: nir.Local): Unit = {
         val root = find(local)
-        if (tracked.add(root)) pending += root
+        if (tracked.add(root)) {
+          pending += root
+          // A site's slot is reused by its next execution
+          if (isSite && info.phiRoots.contains(root)) escape()
+        }
       }
       track(startLocal)
       def isTracked(v: nir.Val): Boolean = v match {
         case nir.Val.Local(id, _) => tracked.contains(find(id))
         case _                    => false
       }
-      var escapes = false
-      var flowsToResult = false
-      def escape(): Unit = escapes = true
 
       def onCall(result: nir.Local, ptr: nir.Val, args: Seq[nir.Val]): Unit = {
         val trackedArgs = args.zipWithIndex.filter {
@@ -253,7 +257,8 @@ private[codegen] object LambdaEscapeAnalysis {
           case nir.Val.Local(id, _)    =>
             info.methodPtrs.get(id).flatMap {
               case nir.Op.Method(obj, sig) =>
-                if (isTracked(obj)) Some(shape.resolve(sig).toSeq)
+                // Any allocated class of the shape, specialized ones included
+                if (isTracked(obj)) Some(analysis.targets(shape, sig).toSeq)
                 else
                   obj.ty match {
                     case ty: nir.Type.RefKind =>
@@ -282,9 +287,6 @@ private[codegen] object LambdaEscapeAnalysis {
             }
         }
       }
-
-      if (isSite && info.phiRoots.contains(find(startLocal)))
-        escape()
 
       def escapeIfUses(v: nir.Val): Unit =
         if (localsOf(v).exists(l => tracked.contains(find(l)))) escape()

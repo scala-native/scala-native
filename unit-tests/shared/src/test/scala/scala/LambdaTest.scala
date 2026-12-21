@@ -6,6 +6,8 @@ import java.util.function._
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
 object LambdaTest {
   final class Meters(val value: Double) extends AnyVal
 
@@ -165,6 +167,7 @@ class LambdaTest {
   }
 
   @Test def lambdasUsedFromThreads(): Unit = {
+    assumeMultithreadingIsEnabled()
     val counter = new AtomicInteger()
     val threads = (1 to 4).map { i =>
       val task: Runnable = () => (1 to 1000).foreach(_ => counter.addAndGet(i))
