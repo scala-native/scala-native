@@ -439,7 +439,8 @@ abstract class EventQueueSuite {
   private def watchWaitableObject(): Unit = {
     assumeTrue(backend == Backend.Iocp)
     import scala.scalanative.windows.SynchApi._
-    val ev = CreateEventW(null, true, false, null)
+    import scala.scalanative.windows.{FALSE, TRUE}
+    val ev = CreateEventW(null, TRUE, FALSE, null)
     val h = ev.toLong
     try {
       assertThrows(
