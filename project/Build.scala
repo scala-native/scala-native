@@ -350,6 +350,8 @@ object Build {
         libraryDependencies ++= Deps.Scopt :: Deps.JUnitJvm,
         forkedJUnitSettings,
         Test / parallelExecution := false,
+        // Released command line interface, see InterfaceCompatibilityTest
+        Test / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "cli" / "interface",
         // Used to run the entry points in a separate process
         Test / javaOptions += Def.uncached {
           val classpath = (Runtime / fullClasspath).value

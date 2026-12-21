@@ -24,12 +24,16 @@ object ScalaNativeLd {
       case None => 1
     }
 
-  private[cli] def parse(args: Seq[String]): Option[LinkerOptions] =
-    parser.parse(args, LinkerOptions())
+  private[cli] def parse(
+      args: Seq[String],
+      warn: String => Unit = msg => System.err.println("Warning: " + msg)
+  ): Option[LinkerOptions] =
+    parser(warn).parse(args, LinkerOptions())
 
-  private[cli] def parser: scopt.OptionParser[LinkerOptions] =
+  private def parser(warn: String => Unit): scopt.OptionParser[LinkerOptions] =
     new scopt.OptionParser[LinkerOptions]("scala-native-ld") {
       override def errorOnUnknownArgument = false
+      override def reportWarning(msg: String): Unit = warn(msg)
       head("scala-native-ld", ScalaNativeBuildInfo.version)
       arg[String]("classpath")
         .hidden()

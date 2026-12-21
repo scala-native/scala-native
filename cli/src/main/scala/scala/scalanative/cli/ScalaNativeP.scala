@@ -23,12 +23,16 @@ object ScalaNativeP {
         sys.exit(1)
     }
 
-  private[cli] def parse(args: Seq[String]): Option[PrinterOptions] =
-    parser.parse(args, PrinterOptions())
+  private[cli] def parse(
+      args: Seq[String],
+      warn: String => Unit = msg => System.err.println("Warning: " + msg)
+  ): Option[PrinterOptions] =
+    parser(warn).parse(args, PrinterOptions())
 
-  private[cli] def parser: scopt.OptionParser[PrinterOptions] =
+  private def parser(warn: String => Unit): scopt.OptionParser[PrinterOptions] =
     new scopt.OptionParser[PrinterOptions]("scala-native-p") {
       override def errorOnUnknownArgument = false
+      override def reportWarning(msg: String): Unit = warn(msg)
 
       head("scala-native-p", ScalaNativeBuildInfo.version)
       arg[String]("Class names")
