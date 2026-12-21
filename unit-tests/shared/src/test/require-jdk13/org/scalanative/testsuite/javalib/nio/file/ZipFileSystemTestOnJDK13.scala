@@ -10,8 +10,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.{
-  executingInJVMOnLowerThanJDK,
-  isWindows
+  executingInJVMOnLowerThanJDK, isWindows
 }
 
 import ZipTestArchive._
