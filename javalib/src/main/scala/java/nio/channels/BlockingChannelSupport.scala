@@ -12,11 +12,9 @@ private[channels] trait BlockingChannelSupport
   protected final def ensureOpen(): Unit =
     if (!isOpen()) throw new ClosedChannelException()
 
-  @inline protected final def locked[T](lock: ReentrantLock)(body: => T): T = {
-    lock.lock()
-    try body
-    finally lock.unlock()
-  }
+  // Close may take the lock: see QuietLock.
+  @inline protected final def locked[T](lock: ReentrantLock)(body: => T): T =
+    QuietLock.locked(lock)(body)
 
   /* Runs `body` under `lock`, between begin() and end(). begin() comes first,
    * so an interrupt also releases a thread still waiting for the lock: it
