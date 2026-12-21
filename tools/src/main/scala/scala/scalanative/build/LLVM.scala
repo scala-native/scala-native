@@ -94,11 +94,32 @@ private[scalanative] object LLVM {
     val inpath = srcPath.abs
     val outpath = objPath.abs
     val isCpp = inpath.endsWith(cppExt)
+    val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
+    val compilec: Seq[String] =
+      Seq(compiler, "-c", inpath, "-o", outpath) ++
+        compileFlags(inpath, fileOptions)
+
+    // compile
+    config.logger.running(compilec)
+    val result = Process(compilec, config.workDir.toFile) !
+      Logger.toCompilerProcessLogger(config.logger)
+    if (result != 0) {
+      throw new BuildException(s"Failed to compile ${inpath}")
+    }
+
+    objPath
+  }
+
+  /** Flags passed to clang when compiling `inpath`. */
+  private[build] def compileFlags(inpath: String, fileOptions: Seq[String])(
+      implicit
+      config: Config,
+      analysis: ReachabilityAnalysis.Result
+  ): Seq[String] = {
+    val isCpp = inpath.endsWith(cppExt)
     val isIR = isLlvmIR(inpath)
-    val workDir = config.workDir
     val keepsFramePointers = config.keepsFramePointers
 
-    val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
     val langOptions = {
       if (isIR) Nil
       else if (isCpp) cppOptions(analysis)
@@ -140,25 +161,12 @@ private[scalanative] object LLVM {
         Seq("-fno-omit-frame-pointer")
       else Seq("-fomit-frame-pointer")
 
-    val flags: Seq[String] =
-      buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
-        target ++ platformFlags ++ debugFlags ++
-        configFlags ++ Seq("-fvisibility=hidden", opt) ++
-        framePointerFlags ++
-        // C and C++ options come after the general ones, so they win
-        config.compileOptions ++ langOptions ++ fileOptions
-    val compilec: Seq[String] =
-      Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
-
-    // compile
-    config.logger.running(compilec)
-    val result = Process(compilec, workDir.toFile) !
-      Logger.toCompilerProcessLogger(config.logger)
-    if (result != 0) {
-      throw new BuildException(s"Failed to compile ${inpath}")
-    }
-
-    objPath
+    buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
+      target ++ platformFlags ++ debugFlags ++
+      configFlags ++ Seq("-fvisibility=hidden", opt) ++
+      framePointerFlags ++
+      // C and C++ options come after the general ones, so they win
+      config.compileOptions ++ langOptions ++ fileOptions
   }
 
   /** Links a collection of `.ll.o` files and the `.o` files from the
