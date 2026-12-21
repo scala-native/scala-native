@@ -96,6 +96,43 @@ class LinkerTest {
       assertTrue(help, help.contains("Usage:"))
     }
 
+  private def printer(args: String*): String = {
+    val out = new java.io.ByteArrayOutputStream()
+    val code = Console.withOut(new java.io.PrintStream(out, true, "UTF-8")) {
+      ScalaNativeP.run(args.toArray)
+    }
+    assertEquals(0, code)
+    out.toString("UTF-8")
+  }
+
+  @Test def printerFailures(): Unit = {
+    assertEquals(1, ScalaNativeP.run(Array("--cp", classesDir.toString)))
+    assertEquals(
+      1,
+      ScalaNativeP.run(Array("--cp", classesDir.toString, "Nope"))
+    )
+    assertEquals(
+      1,
+      ScalaNativeP.run(
+        Array("--from-path", "--cp", classesDir.toString, "Nope.nir")
+      )
+    )
+  }
+
+  @Test def printNIRByName(): Unit = {
+    val out = printer("--cp", classesDir.toString, "Main$")
+    assertTrue(out, out.contains("Main$"))
+    assertFalse(out, out.contains("println"))
+    val verbose = printer("--cp", classesDir.toString, "-v", "Main$")
+    assertTrue(verbose, verbose.contains("println"))
+  }
+
+  @Test def printNIRFromPath(): Unit = {
+    val out =
+      printer("--from-path", "--cp", classesDir.toString, "Main$.nir")
+    assertTrue(out, out.contains("Main$"))
+  }
+
   @Test def linkDynamicLibrary(): Unit = linkLibrary("library-dynamic")
 
   @Test def linkStaticLibrary(): Unit = linkLibrary("library-static")

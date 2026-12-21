@@ -14,13 +14,14 @@ import scala.scalanative.util.Scope
 object ScalaNativeP {
 
   def main(args: Array[String]): Unit =
+    sys.exit(run(args))
+
+  /** Parses `args` and prints NIR, returns the process exit code. */
+  def run(args: Array[String]): Int =
     parse(args) match {
-      case Some(config) =>
-        runPrinter(config)
-        sys.exit(0)
-      case _ =>
-        // arguments are of bad format, scopt will have displayed errors automatically
-        sys.exit(1)
+      case Some(options) => runPrinter(options)
+      // arguments are of bad format, scopt will have displayed errors automatically
+      case None => 1
     }
 
   private[cli] def parse(
@@ -51,13 +52,20 @@ object ScalaNativeP {
       PrinterOptions.set(this)
     }
 
-  private def runPrinter(options: PrinterOptions): Unit = {
+  private def runPrinter(options: PrinterOptions): Int =
+    try {
+      print(options)
+      0
+    } catch {
+      case Failed(msg) =>
+        System.err.println(msg)
+        1
+    }
+
+  private def print(options: PrinterOptions): Unit = {
     if (options.classNames.isEmpty) {
-      if (options.fromPath)
-        System.err.println("Required NIR file not specified.")
-      else
-        System.err.println("Required class/object not specified.")
-      sys.exit(1)
+      if (options.fromPath) fail("Required NIR file not specified.")
+      else fail("Required class/object not specified.")
     }
 
     val (classpath, ignoredPaths) =
@@ -108,13 +116,12 @@ object ScalaNativeP {
         val relativeInJar = virtualPath.toString().stripPrefix("/")
         relativeInJar == regularPath.toString()
       }
+      // Opened once, on the first lookup
+      lazy val cp = classpath.map(VirtualDirectory.real(_))
       def findInClasspathAndRead(
           path: Path
       ): Option[(VirtualDirectory, Path)] =
-        classpath.iterator
-          .map(VirtualDirectory.real(_))
-          .find(_.files.exists(virtualDirPathMatches(_, path)))
-          .map(_ -> path)
+        cp.find(_.files.exists(virtualDirPathMatches(_, path))).map(_ -> path)
 
       def tryReadFromPath(path: Path): Option[(VirtualDirectory, Path)] = {
         val file = path.toFile()
@@ -154,9 +161,10 @@ object ScalaNativeP {
         println()
       }
 
-  private def fail(msg: String): Nothing = {
-    Console.err.println(msg)
-    sys.exit(1)
-  }
+  private case class Failed(msg: String)
+      extends Exception(msg)
+      with scala.util.control.NoStackTrace
+
+  private def fail(msg: String): Nothing = throw Failed(msg)
 
 }
