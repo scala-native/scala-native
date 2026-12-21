@@ -130,15 +130,29 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     }
   }
 
+  // Whether a data descriptor without signature in `hdrBuf` fits the data
+  private def descriptorMatches(sizeLen: Int, inB: Long, out: Long): Boolean = {
+    def sizeAt(at: Int) =
+      if (sizeLen == 8) ZipFile.getU64(hdrBuf, at) else getLong(hdrBuf, at)
+    getLong(hdrBuf, 0) == crc.getValue() && sizeAt(4) == inB &&
+    sizeAt(4 + sizeLen) == out
+  }
+
   private def readAndVerifyDataDescriptor(inB: Long, out: Long): Unit = {
     if (hasDD) {
       /* The signature of a data descriptor is optional (APPNOTE 4.3.9.3):
-       * without it, the descriptor starts with the CRC.
+       * without it, the descriptor starts with the CRC. A CRC equal to the
+       * signature is told apart by the fields matching the data read.
        */
-      readHeaderBytes(0, 4)
-      val crcAt = if (getLong(hdrBuf, 0) == EXTSIG) 4 else 0
       val sizeLen = if (hasZip64DD) 8 else 4
-      readHeaderBytes(4, crcAt + 4 + 2 * sizeLen - 4)
+      val unsignedLen = 4 + 2 * sizeLen
+      readHeaderBytes(0, unsignedLen)
+      val crcAt =
+        if (getLong(hdrBuf, 0) == EXTSIG &&
+            !descriptorMatches(sizeLen, inB, out)) {
+          readHeaderBytes(unsignedLen, 4)
+          4
+        } else 0
       currentEntry.crc = getLong(hdrBuf, crcAt)
       if (hasZip64DD) {
         currentEntry.compressedSize = ZipFile.getU64(hdrBuf, crcAt + 4)
@@ -336,6 +350,9 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     }
     if (read == 0 && inf.finished()) {
       -1
+    } else if (read == 0 && len == -1 && length > 0) {
+      // The data ends before the deflated stream does
+      throw new EOFException()
     } else {
       crc.update(buffer, start, read)
       inflated += read
