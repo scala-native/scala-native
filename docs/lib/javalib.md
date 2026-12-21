@@ -241,7 +241,8 @@ contents of a zip or jar archive as a file system: the provider of the
 `jar` URI scheme. Scala Native's javalib includes one,
 `scala.scalanative.nio.fs.zip.ZipFileSystemProvider`. Like any other
 service provider (see [below](service_providers)) it is linked only when
-enabled in the configuration:
+enabled in the configuration. It reads and writes entries with
+`java.util.zip`, so a program which enables it links zlib (`libz`):
 
 ``` scala
 nativeConfig ~= { _.withServiceProviders(
