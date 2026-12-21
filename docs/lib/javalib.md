@@ -261,13 +261,19 @@ import java.nio.file.{FileSystems, Files, Paths}
 
 val jar = Paths.get("lib/foo.jar")
 val fs = FileSystems.newFileSystem(jar, null: ClassLoader)
-try Files.walk(fs.getPath("/")).forEach(println)
-finally fs.close()
+try {
+  val paths = Files.walk(fs.getPath("/"))
+  try paths.forEach(println)
+  finally paths.close()
+} finally fs.close()
 
 // Or by URI: the file system can then be found again by its URI
 val uri = URI.create("jar:" + jar.toUri())
 val byUri = FileSystems.newFileSystem(uri, new java.util.HashMap[String, Any]())
-val manifest = Paths.get(URI.create(uri.toString + "!/META-INF/MANIFEST.MF"))
+try {
+  val manifest = Paths.get(URI.create(uri.toString + "!/META-INF/MANIFEST.MF"))
+  println(Files.readString(manifest))
+} finally byUri.close()
 ```
 
 Supported:
@@ -300,15 +306,19 @@ Writing archives:
     `createDirectories`, `delete`, `copy` and `move` (inside an archive,
     between archives and with the default file system), setting times and
     `zip:permissions`. An entry written through a stream or a channel
-    appears when the stream or the channel is closed. A directory which is
-    not empty can not be moved or replaced.
+    appears when the stream or the channel is closed; closing the file
+    system closes the streams and channels still open, and the entries they
+    were writing are not written. A directory which is not empty can not be
+    moved or replaced.
 -   Changes are written when the file system is closed: the archive is
     written anew to a temporary file next to it, which then replaces it, so
     a failure leaves the old archive as it was. An archive without changes
     is not written. Entries which were not changed keep their data, names,
-    times and extra fields; data before the archive and the archive's
-    comment are kept, ZIP64 records are written where needed, and the
-    archive keeps its file permissions.
+    times and extra fields, entries of a repeated name included; data
+    before the archive and the archive's comment are kept, ZIP64 records
+    are written where needed, and the archive keeps its file permissions.
+    An archive opened through a symbolic link is written where the link
+    points.
 
 The file system is read only (`ReadOnlyFileSystemException`) when the
 archive is not writable or the `accessMode` property is `readOnly`.

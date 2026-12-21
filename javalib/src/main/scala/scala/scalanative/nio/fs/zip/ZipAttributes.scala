@@ -274,13 +274,17 @@ private[zip] object ZipPathMatcher {
 
 /* The entries of a directory, as they were when the stream was opened. */
 private[zip] final class ZipDirectoryStream(
+    fs: ZipFileSystem,
     entries: java.util.List[Path],
     filter: DirectoryStream.Filter[_ >: Path]
 ) extends DirectoryStream[Path] {
   @volatile private var closed = false
   private var iterated = false
 
-  override def close(): Unit = closed = true
+  override def close(): Unit = {
+    closed = true
+    fs.handedBack(this)
+  }
 
   override def iterator(): java.util.Iterator[Path] = synchronized {
     if (closed) throw new ClosedDirectoryStreamException()

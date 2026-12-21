@@ -115,6 +115,35 @@ class ZipFileSystemFormatTest {
     catch { case _: ZipException if executingInJVM => () }
   }
 
+  @Test def zip64RecordWithExtensibleData(): Unit = {
+    val data = Array.fill[Byte](16)(7)
+    withBytes(
+      bytes(entries, zip64Records = true, zip64ExtensibleData = data)
+    )(checkEntries)
+  }
+
+  @Test def prefixedZip64ArchiveWithExtensibleData(): Unit = {
+    val prefix = Array.fill[Byte](1000)(1)
+    val data = Array.fill[Byte](16)(7)
+    val archive =
+      prefix ++ bytes(entries, zip64Records = true, zip64ExtensibleData = data)
+    // JDK 21 rejects it, like the one without extensible data
+    try withBytes(archive)(checkEntries)
+    catch { case _: ZipException if executingInJVM => () }
+  }
+
+  @Test def classicArchiveEndingLikeALocator(): Unit = {
+    // The last central header's comment looks like a ZIP64 end of central
+    // directory locator, with an offset which overflows when added to
+    val locator = new java.io.ByteArrayOutputStream()
+    le32(locator, 0x07064b50L)
+    le32(locator, 0)
+    le64(locator, Long.MaxValue)
+    le32(locator, 1)
+    val last = entries.last.copy(comment = locator.toByteArray())
+    withBytes(bytes(entries.init :+ last))(checkEntries)
+  }
+
   @Test def moreThan65535Entries(): Unit = {
     val count = 70000
     val many = (0 until count).map(i =>

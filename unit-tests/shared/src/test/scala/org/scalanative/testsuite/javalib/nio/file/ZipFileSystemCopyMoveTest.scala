@@ -7,6 +7,7 @@ import java.nio.file._
 import java.nio.file.attribute.FileTime
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -184,6 +185,26 @@ class ZipFileSystemCopyMoveTest {
       javaList("copied.txt=a", "moved.txt=a"),
       zipFileContents(dir.resolve("two.zip"))
     )
+  }
+
+  @Test def betweenTwoArchivesWithABadCrc(): Unit = withTempDir { dir =>
+    assumeFalse("JDK 21 copies the data without an error", executingInJVM)
+    val bad = file("bad.txt", "data").copy(recordedCrc = 1L)
+    val source = write(dir.resolve("one.zip"), Seq(bad))
+    val fs1 = open(source)
+    val fs2 = create(dir.resolve("two.zip"))
+    try {
+      assertThrows(
+        classOf[IOException],
+        Files.copy(fs1.getPath("/bad.txt"), fs2.getPath("/bad.txt"))
+      )
+      // Data which fails its CRC check is not written
+      assertFalse(Files.exists(fs2.getPath("/bad.txt")))
+    } finally {
+      fs1.close()
+      fs2.close()
+    }
+    assertEquals(javaList(), zipFileContents(dir.resolve("two.zip")))
   }
 
   @Test def streams(): Unit = withNewArchive { (archive, fs) =>

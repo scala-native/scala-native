@@ -74,7 +74,8 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     }
     if (Files.isDirectory(absolute, Array.empty[LinkOption]))
       throw new ProviderNotFoundException(archive.toString + " is a directory")
-    absolute
+    // The archive is written to the file a symbolic link points to
+    absolute.toRealPath(Array.empty[LinkOption])
   }
 
   /* A file which is not an archive is refused as such only when its name
@@ -165,7 +166,20 @@ final class ZipFileSystemProvider extends FileSystemProvider {
         throw new UnsupportedOperationException(
           "'" + options.mkString(", ") + "' not allowed for reading"
         )
-      case _ => ()
+      case _: StandardOpenOption => ()
+      case o => throw new UnsupportedOperationException(o.toString)
+    }
+
+  // CREATE and the like are ignored when a channel only reads
+  private def checkReadChannelOptions(options: Set[_ <: OpenOption]): Unit =
+    options.forEach {
+      case StandardOpenOption.DELETE_ON_CLOSE =>
+        throw new UnsupportedOperationException(
+          "DELETE_ON_CLOSE is not supported"
+        )
+      case null => throw new NullPointerException()
+      case _: StandardOpenOption | LinkOption.NOFOLLOW_LINKS => ()
+      case o => throw new UnsupportedOperationException(o.toString)
     }
 
   private def isWriteOption(o: OpenOption): Boolean =
@@ -196,8 +210,16 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     val p = checkPath(path)
     var writing = false
     options.forEach(o => if (isWriteOption(o)) writing = true)
-    if (writing) p.fs.newWriteChannel(p, options)
-    else p.fs.newByteChannel(p)
+    if (writing) {
+      if (attrs.nonEmpty)
+        throw new UnsupportedOperationException(
+          "initial attributes are not supported"
+        )
+      p.fs.newWriteChannel(p, options)
+    } else {
+      checkReadChannelOptions(options)
+      p.fs.newByteChannel(p)
+    }
   }
 
   override def newDirectoryStream(
@@ -206,7 +228,9 @@ final class ZipFileSystemProvider extends FileSystemProvider {
   ): DirectoryStream[Path] = {
     val d = checkPath(dir)
     if (filter == null) throw new NullPointerException()
-    new ZipDirectoryStream(d.fs.directoryChildren(d), filter)
+    d.fs.handOut(
+      new ZipDirectoryStream(d.fs, d.fs.directoryChildren(d), filter)
+    )
   }
 
   // Changes ------------------------------------------------------------------
@@ -290,8 +314,16 @@ final class ZipFileSystemProvider extends FileSystemProvider {
             StandardOpenOption.WRITE
           )
         )
-        try in.transferTo(out)
-        finally out.close()
+        // Data which fails its CRC check is not written
+        var copied = false
+        try {
+          in.transferTo(out)
+          copied = true
+        } finally
+          out match {
+            case z: ZipEntryOutputStream if !copied => z.discard()
+            case _                                   => out.close()
+          }
       } finally in.close()
     }
     if (copyAttributes)

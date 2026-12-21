@@ -112,23 +112,30 @@ private[zip] final class EntryEncoder(val method: Int) {
   private var deflater: Deflater = null
   private var out: Array[Byte] = null
   private var finished = false
+  // A write failed: what the data holds no longer matches the counts
+  private var failed = false
 
   def size: Long = count
   def crc: Long = crc32.getValue()
 
-  def write(buf: Array[Byte], off: Int, len: Int): Unit = {
-    crc32.update(buf, off, len)
-    count += len
-    if (method != ZipFormat.Deflated) data.write(buf, off, len, data.size)
-    else if (len > 0) {
-      if (deflater == null) {
-        deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)
-        out = new Array[Byte](8192)
+  def write(buf: Array[Byte], off: Int, len: Int): Unit =
+    try {
+      crc32.update(buf, off, len)
+      count += len
+      if (method != ZipFormat.Deflated) data.write(buf, off, len, data.size)
+      else if (len > 0) {
+        if (deflater == null) {
+          deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)
+          out = new Array[Byte](8192)
+        }
+        deflater.setInput(buf, off, len)
+        while (!deflater.needsInput()) drain()
       }
-      deflater.setInput(buf, off, len)
-      while (!deflater.needsInput()) drain()
+    } catch {
+      case e: Throwable =>
+        failed = true
+        throw e
     }
-  }
 
   private def drain(): Unit = {
     val n = deflater.deflate(out, 0, out.length)
@@ -137,6 +144,7 @@ private[zip] final class EntryEncoder(val method: Int) {
 
   /** Ends the data; returns the buffer of the compressed data. */
   def finish(): SpillBuffer = {
+    if (failed) throw new IOException("a write to the entry failed")
     if (!finished) {
       finished = true
       if (deflater != null) {
@@ -170,7 +178,8 @@ private[zip] object EntryEncoder {
 private[zip] final class ZipEntryOutputStream(
     fs: ZipFileSystem,
     path: ZipPath,
-    encoder: EntryEncoder
+    encoder: EntryEncoder,
+    createNew: Boolean
 ) extends OutputStream {
   private var closed = false
   private val one = new Array[Byte](1)
@@ -193,12 +202,19 @@ private[zip] final class ZipEntryOutputStream(
 
   override def close(): Unit = if (!closed) {
     closed = true
-    try fs.commitEntry(path, encoder)
+    try fs.commitEntry(path, encoder, createNew)
     catch {
       case e: Throwable =>
         encoder.discard()
         throw e
-    }
+    } finally fs.writeEnded(this, path, createNew)
+  }
+
+  /** Closes the stream without creating or replacing the entry. */
+  def discard(): Unit = if (!closed) {
+    closed = true
+    try encoder.discard()
+    finally fs.writeEnded(this, path, createNew)
   }
 }
 
@@ -211,7 +227,8 @@ private[zip] final class ZipEntryWriteChannel(
     content: SpillBuffer,
     readable: Boolean,
     append: Boolean,
-    method: Int
+    method: Int,
+    createNew: Boolean
 ) extends SeekableByteChannel {
   private var open = true
   private var pos = if (append) content.size else 0L
@@ -221,7 +238,8 @@ private[zip] final class ZipEntryWriteChannel(
 
   override def isOpen(): Boolean = open
 
-  override def read(dst: ByteBuffer): Int = {
+  // Operations are serialized: they share `buffer` and `pos`
+  override def read(dst: ByteBuffer): Int = synchronized {
     checkOpen()
     if (!readable) throw new NonReadableChannelException()
     if (!dst.hasRemaining()) return 0
@@ -233,7 +251,7 @@ private[zip] final class ZipEntryWriteChannel(
     n
   }
 
-  override def write(src: ByteBuffer): Int = {
+  override def write(src: ByteBuffer): Int = synchronized {
     checkOpen()
     fs.checkOpen()
     if (append) pos = content.size
@@ -247,24 +265,25 @@ private[zip] final class ZipEntryWriteChannel(
     total
   }
 
-  override def position(): Long = {
+  override def position(): Long = synchronized {
     checkOpen()
     pos
   }
 
-  override def position(newPosition: Long): SeekableByteChannel = {
-    if (newPosition < 0) throw new IllegalArgumentException()
-    checkOpen()
-    pos = newPosition
-    this
-  }
+  override def position(newPosition: Long): SeekableByteChannel =
+    synchronized {
+      if (newPosition < 0) throw new IllegalArgumentException()
+      checkOpen()
+      pos = newPosition
+      this
+    }
 
-  override def size(): Long = {
+  override def size(): Long = synchronized {
     checkOpen()
     content.size
   }
 
-  override def truncate(size: Long): SeekableByteChannel = {
+  override def truncate(size: Long): SeekableByteChannel = synchronized {
     if (size < 0) throw new IllegalArgumentException()
     checkOpen()
     content.truncate(size)
@@ -272,23 +291,28 @@ private[zip] final class ZipEntryWriteChannel(
     this
   }
 
-  override def close(): Unit = if (open) {
-    open = false
-    val encoder = new EntryEncoder(method)
-    try {
-      fs.checkOpen()
-      var at = 0L
-      var n = content.read(buffer, 0, buffer.length, at)
-      while (n > 0) {
-        encoder.write(buffer, 0, n)
-        at += n
-        n = content.read(buffer, 0, buffer.length, at)
+  override def close(): Unit = synchronized {
+    if (open) {
+      open = false
+      val encoder = new EntryEncoder(method)
+      try {
+        fs.checkOpen()
+        var at = 0L
+        var n = content.read(buffer, 0, buffer.length, at)
+        while (n > 0) {
+          encoder.write(buffer, 0, n)
+          at += n
+          n = content.read(buffer, 0, buffer.length, at)
+        }
+        fs.commitEntry(path, encoder, createNew)
+      } catch {
+        case e: Throwable =>
+          encoder.discard()
+          throw e
+      } finally {
+        content.release()
+        fs.writeEnded(this, path, createNew)
       }
-      fs.commitEntry(path, encoder)
-    } catch {
-      case e: Throwable =>
-        encoder.discard()
-        throw e
-    } finally content.release()
+    }
   }
 }

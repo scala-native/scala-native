@@ -228,11 +228,13 @@ class ZipFileSystemReadTest {
       val in = Files.newInputStream(fs.getPath("/pattern.bin"))
       val ch = Files.newByteChannel(fs.getPath("/pattern-stored.bin"))
       fs.close()
-      // JDK 21 keeps the channel readable; ClosedFileSystemException is fine
+      // JDK 21 keeps the channel readable; here closing the file system
+      // closes both
+      if (!executingInJVM) assertFalse(ch.isOpen())
       try in.read()
-      catch { case _: ClosedFileSystemException => () }
+      catch { case _: ClosedFileSystemException | _: IOException => () }
       try ch.read(ByteBuffer.allocate(4))
-      catch { case _: ClosedFileSystemException => () }
+      catch { case _: ClosedFileSystemException | _: IOException => () }
       in.close()
       ch.close()
     }

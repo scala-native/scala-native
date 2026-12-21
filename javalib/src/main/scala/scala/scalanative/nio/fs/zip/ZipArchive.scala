@@ -24,6 +24,8 @@ private[zip] object ZipFormat {
   final val EndSize = 22
   final val Zip64EndSize = 56
   final val Zip64LocatorSize = 20
+  // How far before its locator a ZIP64 end record is looked for
+  final val MaxExtensibleData = 1 << 16
   final val MaxCommentLength = 0xffff
 
   final val Stored = 0
@@ -120,7 +122,7 @@ private[zip] object ZipFormat {
     val buf = ByteBuffer.wrap(bytes)
     while (buf.hasRemaining()) {
       val n = ch.read(buf, position + buf.position())
-      if (n < 0) throw new ZipException("unexpected end of archive")
+      if (n <= 0) throw new ZipException("unexpected end of archive")
     }
     bytes
   }
@@ -302,6 +304,27 @@ private[zip] object ZipDirectory {
     throw firstError
   }
 
+  /* The position of a ZIP64 end record which ends where the locator
+   * starts, found by its signature and its size (it may have an extensible
+   * data sector).
+   */
+  private def zip64EndBefore(
+      ch: FileChannel,
+      locatorPosition: Long
+  ): Option[Long] = {
+    val start =
+      Math.max(0L, locatorPosition - Zip64EndSize - MaxExtensibleData)
+    val bytes = readFully(ch, start, (locatorPosition - start).toInt)
+    var at = bytes.length - Zip64EndSize
+    while (at >= 0) {
+      if (u32(bytes, at) == Zip64EndSignature &&
+          u64(bytes, at + 4) == (bytes.length - at - 12).toLong)
+        return Some(start + at)
+      at -= 1
+    }
+    None
+  }
+
   private def readFrom(
       ch: FileChannel,
       fileSize: Long,
@@ -329,12 +352,12 @@ private[zip] object ZipDirectory {
         u32(readFully(ch, locatorPosition, 4), 0) == Zip64LocatorSignature) {
       val locator = readFully(ch, locatorPosition, Zip64LocatorSize)
       val recorded = u64(locator, 8)
-      // Recorded relative to the archive or to the file
-      val candidates = Seq(recorded, locatorPosition - Zip64EndSize)
-      val found = candidates.find { pos =>
-        pos >= 0 && pos + Zip64EndSize <= locatorPosition &&
-        u32(readFully(ch, pos, 4), 0) == Zip64EndSignature
-      }
+      // Recorded relative to the file, else to the archive after a prefix
+      val found =
+        if (recorded >= 0 && recorded <= locatorPosition - Zip64EndSize &&
+            u32(readFully(ch, recorded, 4), 0) == Zip64EndSignature)
+          Some(recorded)
+        else zip64EndBefore(ch, locatorPosition)
       found match {
         case Some(pos) =>
           val record = readFully(ch, pos, Zip64EndSize)

@@ -70,6 +70,9 @@ private[zip] object ZipEntryStreams {
     protected def checkNotClosed(): Unit =
       if (closed) throw new IOException("Stream closed")
 
+    // Closed by itself, no longer by the file system
+    protected def handBack(): Unit = fs.handedBack(this)
+
     protected def account(buf: Array[Byte], off: Int, n: Int): Unit =
       if (n > 0) {
         if (crcKnown) crc.update(buf, off, n)
@@ -137,7 +140,10 @@ private[zip] object ZipEntryStreams {
       skipped
     }
 
-    override def close(): Unit = closed = true
+    override def close(): Unit = {
+      closed = true
+      handBack()
+    }
   }
 
   private final class InflatingStream(
@@ -190,6 +196,7 @@ private[zip] object ZipEntryStreams {
       if (!closed) {
         closed = true
         inflater.end()
+        handBack()
       }
   }
 }
@@ -215,7 +222,8 @@ private[zip] final class ZipEntryChannel(
 
   override def close(): Unit = if (open) {
     open = false
-    if (stream != null) stream.close()
+    try if (stream != null) stream.close()
+    finally fs.handedBack(this)
   }
 
   override def size(): Long = {

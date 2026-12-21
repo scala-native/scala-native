@@ -71,6 +71,12 @@ private[zip] final class ZipFileSystem(
     ZipDirectory.read(channel)
   }
 
+  /* Entries the tree cannot show: a later entry of the same name, or a name
+   * without elements. They are written back as they are, unless an entry of
+   * their name is written or deleted.
+   */
+  private val shadowed = new ArrayList[ZipEntryRecord]()
+
   private val root: ZipNode = closingOnFailure(buildTree(directory.entries))
 
   // Bytes before the first entry, kept when the archive is written
@@ -85,6 +91,10 @@ private[zip] final class ZipFileSystem(
   private var changed = false
   // Data of entries written, released when the file system is closed
   private val buffers = new ArrayList[SpillBuffer]()
+  // Streams, channels and directory streams open, closed with it
+  private val handedOut = new HashSet[java.io.Closeable]()
+  // Names written by streams and channels opened with CREATE_NEW
+  private val reserved = new HashSet[String]()
 
   private def closingOnFailure[T](body: => T): T =
     try body
@@ -105,18 +115,57 @@ private[zip] final class ZipFileSystem(
       was
     }
     if (wasOpen) {
-      try lock.synchronized { if (changed) writeArchive() }
-      finally {
-        try channel.close()
-        finally {
-          lock.synchronized {
-            buffers.forEach(_.release())
-            buffers.clear()
-          }
-          zipProvider.removeFileSystem(this)
+      var error: Throwable = null
+      def attempt(body: => Unit): Unit =
+        try body
+        catch {
+          case e: Throwable =>
+            if (error == null) error = e
+            else if (error ne e) error.addSuppressed(e)
+        }
+      attempt(lock.synchronized { if (changed) writeArchive() })
+      // Entries still being written are given up
+      val left = lock.synchronized {
+        val all = handedOut.toArray(new Array[java.io.Closeable](0))
+        handedOut.clear()
+        all
+      }
+      left.foreach { c =>
+        attempt {
+          try c.close()
+          catch { case _: ClosedFileSystemException => () }
         }
       }
+      attempt(channel.close())
+      lock.synchronized {
+        buffers.forEach(b => attempt(b.release()))
+        buffers.clear()
+      }
+      attempt(zipProvider.removeFileSystem(this))
+      if (error != null) throw error
     }
+  }
+
+  /* Registers a stream, channel or directory stream which is closed when
+   * the file system is.
+   */
+  private[zip] def handOut[T <: java.io.Closeable](c: T): T =
+    lock.synchronized {
+      checkOpen()
+      handedOut.add(c)
+      c
+    }
+
+  private[zip] def handedBack(c: java.io.Closeable): Unit =
+    lock.synchronized(handedOut.remove(c))
+
+  private[zip] def writeEnded(
+      c: java.io.Closeable,
+      path: ZipPath,
+      createNew: Boolean
+  ): Unit = lock.synchronized {
+    handedOut.remove(c)
+    if (createNew) reserved.remove(path.entryName)
   }
 
   override def isOpen(): Boolean = open
@@ -238,12 +287,12 @@ private[zip] final class ZipFileSystem(
     }
 
   private[zip] def newInputStream(path: ZipPath): InputStream =
-    newEntryStream(fileEntry(path))
+    handOut(newEntryStream(fileEntry(path)))
 
   private[zip] def newByteChannel(path: ZipPath): SeekableByteChannel = {
     val entry = fileEntry(path)
     ZipEntryStreams.checkReadable(entry)
-    new ZipEntryChannel(this, entry)
+    handOut(new ZipEntryChannel(this, entry))
   }
 
   private[zip] def newEntryStream(entry: ZipEntryRecord): InputStream = {
@@ -300,9 +349,16 @@ private[zip] final class ZipFileSystem(
     if (entry.isDirectoryEntry)
       node.children = new LinkedHashMap[String, ZipNode]()
     siblingsOf(path).put(baseName(path), node)
+    dropShadowed(path)
     changed = true
     node
   }
+
+  // Forgets shadowed entries of the name of `path`; true if there were any
+  private def dropShadowed(path: ZipPath): Boolean =
+    !shadowed.isEmpty() && shadowed.removeIf(e =>
+      nameElements(e.name).mkString("/") == path.entryName
+    )
 
   private def now(): Long = System.currentTimeMillis()
 
@@ -371,6 +427,9 @@ private[zip] final class ZipFileSystem(
     } else {
       if (!o.create && !o.createNew)
         throw new NoSuchFileException(path.toString)
+      // Another stream or channel may be creating it
+      if (o.createNew && !reserved.add(path.entryName))
+        throw new FileAlreadyExistsException(path.toString)
       null
     }
   }
@@ -409,11 +468,19 @@ private[zip] final class ZipFileSystem(
           contentOf(existing.entry),
           readable = false,
           append = o.append,
-          newEntryMethod
+          newEntryMethod,
+          createNew = false
         )
-        Channels.newOutputStream(ch)
+        Channels.newOutputStream(handOut(ch))
       } else
-        new ZipEntryOutputStream(this, path, new EntryEncoder(newEntryMethod))
+        handOut(
+          new ZipEntryOutputStream(
+            this,
+            path,
+            new EntryEncoder(newEntryMethod),
+            o.createNew
+          )
+        )
     }
   }
 
@@ -432,26 +499,34 @@ private[zip] final class ZipFileSystem(
           buffers.add(b)
           b
         }
-      new ZipEntryWriteChannel(
-        this,
-        path,
-        content,
-        o.read,
-        o.append,
-        newEntryMethod
+      handOut(
+        new ZipEntryWriteChannel(
+          this,
+          path,
+          content,
+          o.read,
+          o.append,
+          newEntryMethod,
+          o.createNew
+        )
       )
     }
   }
 
   /** Creates or replaces the file entry `path` with what `encoder` holds. */
-  private[zip] def commitEntry(path: ZipPath, encoder: EntryEncoder): Unit =
+  private[zip] def commitEntry(
+      path: ZipPath,
+      encoder: EntryEncoder,
+      createNew: Boolean
+  ): Unit =
     lock.synchronized {
+      checkOpen()
       checkReadOnly()
+      val old = siblingsOf(path).get(baseName(path))
+      if (old != null && (old.isDirectory || createNew))
+        throw new FileAlreadyExistsException(path.toString)
       val data = encoder.finish()
       buffers.add(data)
-      val old = siblingsOf(path).get(baseName(path))
-      if (old != null && old.isDirectory)
-        throw new FileAlreadyExistsException(path.toString)
       val base = if (old != null) old.entry else null
       put(
         path,
@@ -494,6 +569,7 @@ private[zip] final class ZipFileSystem(
       siblingsOf(path).remove(baseName(path))
       // A directory without an entry is not in the archive
       if (node.entry != null) changed = true
+      if (dropShadowed(path)) changed = true
       true
     }
   }
@@ -593,6 +669,7 @@ private[zip] final class ZipFileSystem(
         if (node.entry == null) newDirectoryRecord(target, timesOf(node))
         else renamed(node.entry, target)
       siblingsOf(source).remove(baseName(source))
+      dropShadowed(source)
       put(target, record)
     }
   }
@@ -693,6 +770,7 @@ private[zip] final class ZipFileSystem(
           )
         val writer = new ZipWriter(stream, channel)
         writer.prefix(prefixLength)
+        shadowed.forEach(e => writer.entry(e))
         foreachEntry(root)(writer.entry)
         writer.finish(directory.comment)
         out.force(true)
@@ -737,7 +815,8 @@ private[zip] final class ZipFileSystem(
     root.children = new LinkedHashMap[String, ZipNode]()
     entries.foreach { entry =>
       val names = nameElements(entry.name)
-      if (names.length > 0) {
+      if (names.length == 0) shadowed.add(entry)
+      else {
         var parent = root
         var i = 0
         while (i < names.length - 1) {
@@ -747,8 +826,10 @@ private[zip] final class ZipFileSystem(
         val node =
           childOf(parent, names(names.length - 1), entry.isDirectoryEntry)
         // A directory entry wins over a file entry of the same name
-        if (entry.isDirectoryEntry || !node.isDirectory || node.entry == null)
+        if (entry.isDirectoryEntry || !node.isDirectory || node.entry == null) {
+          if (node.entry != null) shadowed.add(node.entry)
           node.entry = entry
+        } else shadowed.add(entry)
       }
     }
     root

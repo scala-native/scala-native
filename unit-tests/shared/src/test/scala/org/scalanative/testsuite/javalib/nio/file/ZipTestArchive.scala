@@ -132,7 +132,9 @@ object ZipTestArchive {
       entries: Seq[Entry],
       comment: Array[Byte] = Array.emptyByteArray,
       zip64Records: Boolean = false,
-      recordedBase: Long = 0L
+      recordedBase: Long = 0L,
+      // The extensible data sector of the ZIP64 end record
+      zip64ExtensibleData: Array[Byte] = Array.emptyByteArray
   ): Array[Byte] = {
     val out = new ByteArrayOutputStream()
     val offsets = new Array[Long](entries.size)
@@ -238,7 +240,8 @@ object ZipTestArchive {
     if (needsZip64) {
       val zip64EocdOffset = recordedBase + out.size()
       le32(out, 0x06064b50L)
-      le64(out, 44L) // size of the remaining record
+      // size of the remaining record
+      le64(out, 44L + zip64ExtensibleData.length)
       le16(out, 45)
       le16(out, 45)
       le32(out, 0) // this disk
@@ -247,6 +250,7 @@ object ZipTestArchive {
       le64(out, count)
       le64(out, cdSize)
       le64(out, cdStart)
+      out.write(zip64ExtensibleData)
       le32(out, 0x07064b50L) // locator
       le32(out, 0)
       le64(out, zip64EocdOffset)

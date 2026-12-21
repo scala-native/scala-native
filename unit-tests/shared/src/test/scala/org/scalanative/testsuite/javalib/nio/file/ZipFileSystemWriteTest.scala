@@ -8,13 +8,15 @@ import java.nio.channels.{
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.StandardOpenOption._
 import java.nio.file._
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.zip.ZipEntry
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.executingInJVM
+import org.scalanative.testsuite.utils.Platform.{executingInJVM, isWindows}
 
 import ZipTestArchive._
 import ZipTestWriting._
@@ -344,13 +346,112 @@ class ZipFileSystemWriteTest {
     // JDK 21 throws a NullPointerException
     if (!executingInJVM)
       assertThrows(classOf[ClosedFileSystemException], Files.delete(path))
+    def writeToDangling(): Unit = {
+      dangling.write(1)
+      dangling.close()
+    }
     // The JDK throws a NullPointerException
-    assertThrows(
-      classOf[RuntimeException], {
-        dangling.write(1)
-        dangling.close()
-      }
-    )
+    if (executingInJVM)
+      assertThrows(classOf[RuntimeException], writeToDangling())
+    // The file system closed the stream
+    else assertThrows(classOf[IOException], writeToDangling())
     assertEquals(javaList(), zipFileContents(archive))
+  }
+
+  @Test def closingTheFileSystemClosesWhatIsOpen(): Unit = withTempDir {
+    dir =>
+      assumeFalse("JDK 21 leaves the channels open", executingInJVM)
+      val archive = write(dir.resolve("test.zip"), standardEntries)
+      val fs = open(archive)
+      val file = fs.getPath("/a/b/c.txt")
+      val writer = Files.newByteChannel(fs.getPath("/new"), CREATE, WRITE)
+      writer.write(ByteBuffer.wrap("new".getBytes(UTF_8)))
+      val reader = Files.newByteChannel(file)
+      val in = Files.newInputStream(file)
+      val dirs = Files.newDirectoryStream(fs.getPath("/"))
+      fs.close()
+      assertFalse(writer.isOpen())
+      assertFalse(reader.isOpen())
+      assertThrows(classOf[IOException], in.read())
+      assertThrows(classOf[ClosedDirectoryStreamException], dirs.iterator())
+      // The entry being written is given up
+      assertFalse(zipFileContents(archive).contains("new=new"))
+  }
+
+  @Test def createNewReservesTheName(): Unit = withNewArchive { (_, fs) =>
+    assumeFalse("JDK 21 opens a second CREATE_NEW channel", executingInJVM)
+    val path = fs.getPath("/new.txt")
+    val first = Files.newOutputStream(path, CREATE_NEW, WRITE)
+    assertThrows(
+      classOf[FileAlreadyExistsException],
+      Files.newByteChannel(path, CREATE_NEW, WRITE)
+    )
+    first.write('a')
+    first.close()
+    assertEquals("a", readString(path))
+  }
+
+  @Test def createFileWithAttributes(): Unit = withNewArchive { (_, fs) =>
+    assumeFalse("JDK 21 accepts the attributes", executingInJVM)
+    val path = fs.getPath("/new.txt")
+    val perms = PosixFilePermissions.asFileAttribute(
+      PosixFilePermissions.fromString("rw-r--r--")
+    )
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      Files.createFile(path, perms)
+    )
+    assertFalse(Files.exists(path))
+  }
+
+  @Test def readChannelWithDeleteOnClose(): Unit = withNewArchive {
+    (_, fs) =>
+      assumeFalse("JDK 21 accepts DELETE_ON_CLOSE", executingInJVM)
+      val path = writeString(fs.getPath("/kept.txt"), "kept")
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        Files.newByteChannel(path, READ, DELETE_ON_CLOSE)
+      )
+      assertEquals("kept", readString(path))
+  }
+
+  @Test def entriesOfRepeatedNamesAreKept(): Unit = withTempDir { dir =>
+    assumeFalse("JDK 21 keeps one entry of a name", executingInJVM)
+    val archive = Files.write(
+      dir.resolve("test.zip"),
+      bytes(
+        Seq(
+          file("twice.txt", "first"),
+          file("twice.txt", "second"),
+          file("other.txt", "other")
+        )
+      )
+    )
+    update(archive)(fs => writeString(fs.getPath("/new.txt"), "new"))
+    assertEquals(
+      javaList(
+        "new.txt=new",
+        "other.txt=other",
+        "twice.txt=first",
+        "twice.txt=second"
+      ),
+      zipInputStreamContents(archive)
+    )
+    // Writing an entry of that name replaces both
+    update(archive)(fs => writeString(fs.getPath("/twice.txt"), "third"))
+    assertEquals(
+      javaList("new.txt=new", "other.txt=other", "twice.txt=third"),
+      zipInputStreamContents(archive)
+    )
+  }
+
+  @Test def archiveBehindASymbolicLink(): Unit = withTempDir { dir =>
+    assumeFalse("symbolic links need privileges on Windows", isWindows)
+    assumeFalse("JDK 21 replaces the link with the archive", executingInJVM)
+    val real = write(dir.resolve("real.zip"), standardEntries)
+    val link = Files.createSymbolicLink(dir.resolve("link.zip"), real)
+    update(link)(fs => writeString(fs.getPath("/new.txt"), "new"))
+    assertTrue(Files.isSymbolicLink(link))
+    assertTrue(zipFileContents(real).contains("new.txt=new"))
   }
 }
