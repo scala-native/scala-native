@@ -172,7 +172,7 @@ object NativeConfigOptions {
     )((value, c) =>
       c.copy(nativeConfig =
         c.nativeConfig
-          .copy(cCompileOptions = c.nativeConfig.cCompileOptions :+ value)
+          .copy(compileOption = c.nativeConfig.compileOption :+ value)
       )
     )
     s.value[String]("--c-compile-option", "--copt")(
@@ -192,7 +192,7 @@ object NativeConfigOptions {
     )((value, c) =>
       c.copy(nativeConfig =
         c.nativeConfig
-          .copy(cCompileOptions = c.nativeConfig.cppCompileOptions :+ value)
+          .copy(cppCompileOptions = c.nativeConfig.cppCompileOptions :+ value)
       )
     )
     s.value[String]("--target-triple")(

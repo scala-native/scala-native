@@ -102,11 +102,9 @@ class LinkerInterfaceTest {
       List("-lpython3", "-lm", "-Wl,-soname,libfoo.so"),
       nc.linkingOption
     )
-    // Released behaviour: --compile-option is collected as a C option, and
-    // --cpp-compile-option replaces the C options
-    assertEquals(Nil, nc.compileOption)
-    assertEquals(List("-DCPP"), nc.cCompileOptions)
-    assertEquals(Nil, nc.cppCompileOptions)
+    assertEquals(List("-O2"), nc.compileOption)
+    assertEquals(List("-DC"), nc.cCompileOptions)
+    assertEquals(List("-DCPP"), nc.cppCompileOptions)
     assertTrue(nc.embedResources)
     assertEquals(Some(false), nc.multithreading)
   }
@@ -129,10 +127,9 @@ class LinkerInterfaceTest {
       Seq("-lpython3", "-lm", "-Wl,-soname,libfoo.so"),
       nc.linkingOptions
     )
-    // Released behaviour, see scalaCliInvocation
-    assertEquals(Nil, nc.compileOptions)
-    assertEquals(Seq("-DCPP"), nc.cOptions)
-    assertEquals(Nil, nc.cppOptions)
+    assertEquals(Seq("-O2"), nc.compileOptions)
+    assertEquals(Seq("-DC"), nc.cOptions)
+    assertEquals(Seq("-DCPP"), nc.cppOptions)
     assertTrue(nc.embedResources)
     assertEquals(Some(false), nc.multithreading)
   }
@@ -259,8 +256,8 @@ class LinkerInterfaceTest {
       "/bin/clang++"
     ).nativeConfig
     assertEquals(Some(true), nc.multithreading)
-    assertEquals(List("-DCPP"), nc.cCompileOptions)
-    assertEquals(Nil, nc.cppCompileOptions)
+    assertEquals(List("-DC"), nc.cCompileOptions)
+    assertEquals(List("-DCPP"), nc.cppCompileOptions)
     assertEquals(Some("/bin/clang++"), nc.clangPP)
   }
 
