@@ -239,9 +239,9 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
     def agrees(r: Array[Byte]): Boolean =
       (diskNumber == 0xffffL || diskNumber == ZipFile.getU32(r, 16)) &&
         (diskWithCentralDir == 0xffffL ||
-          diskWithCentralDir == ZipFile.getU32(r, 20)) &&
+        diskWithCentralDir == ZipFile.getU32(r, 20)) &&
         (numEntriesOnDisk == 0xffffL ||
-          numEntriesOnDisk == ZipFile.getU64(r, 24)) &&
+        numEntriesOnDisk == ZipFile.getU64(r, 24)) &&
         (numEntries == 0xffffL || numEntries == ZipFile.getU64(r, 32)) &&
         (centralDirSize == ZipEntry.ZIP64_MAGICVAL ||
         centralDirSize == ZipFile.getU64(r, 40)) &&

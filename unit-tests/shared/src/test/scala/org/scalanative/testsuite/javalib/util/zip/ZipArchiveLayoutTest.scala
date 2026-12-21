@@ -801,7 +801,17 @@ class ZipArchiveLayoutTest {
     assumeFalse("JDK 21 reads the entry", executingInJVM)
     val w = new LEWriter
     val data = ascii("hello")
-    localHeader(w, 20, 0, ZipEntry.STORED, crcOf(data), 5L, 6L, ascii("s"), Array())
+    localHeader(
+      w,
+      20,
+      0,
+      ZipEntry.STORED,
+      crcOf(data),
+      5L,
+      6L,
+      ascii("s"),
+      Array()
+    )
     w.bytes(data)
     val zis = new ZipInputStream(new ByteArrayInputStream(w.toByteArray()))
     try assertThrows(classOf[ZipException], zis.getNextEntry())
