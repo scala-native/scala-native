@@ -6,8 +6,7 @@ import scala.scalanative.build._
 
 /** The parsed `scala-native-ld` command line.
  *
- *  Options update `config` directly. Values left empty there, such as `clang`
- *  or `baseName`, are resolved by
+ *  Options update `config` directly. Values left empty there, such as `clang` or `baseName`, are resolved by
  *  [[scala.scalanative.cli.utils.ConfigConverter]].
  */
 case class LinkerOptions(

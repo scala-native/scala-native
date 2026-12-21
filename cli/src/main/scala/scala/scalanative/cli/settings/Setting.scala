@@ -75,8 +75,7 @@ final case class Section[C](title: String, settings: List[Setting[C]]) {
  *  }
  *  }}}
  *
- *  Options are listed in the order of declaration. `Read` instances used by
- *  them have to be defined before.
+ *  Options are listed in the order of declaration. `Read` instances used by them have to be defined before.
  */
 abstract class Options[C](val title: String) {
   private val declared = scala.collection.mutable.ListBuffer.empty[Setting[C]]
@@ -102,9 +101,7 @@ abstract class Options[C](val title: String) {
       help: String,
       repeatable: Boolean = false
   )(update: (C, T) => C)(implicit read: Read[T]): Setting[C] =
-    validated[T](names: _*)(valueName, help, repeatable)((c, x) =>
-      Right(update(c, x))
-    )
+    validated[T](names: _*)(valueName, help, repeatable)((c, x) => Right(update(c, x)))
 
   /** A value that is ignored with a warning when `update` returns `Left`. */
   protected def validated[T](names: String*)(

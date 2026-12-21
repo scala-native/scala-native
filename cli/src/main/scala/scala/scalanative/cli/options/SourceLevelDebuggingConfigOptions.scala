@@ -6,9 +6,7 @@ import scala.scalanative.build.SourceLevelDebuggingConfig
 import scala.scalanative.cli.settings.Options
 
 object SourceLevelDebuggingConfigOptions
-    extends Options[SourceLevelDebuggingConfig](
-      "Source Level Debugging options:"
-    ) {
+    extends Options[SourceLevelDebuggingConfig]("Source Level Debugging options:") {
   val enabled = value[Boolean]("--debug-info")(
     "<value>",
     "Should enable generation of source level debug metadata"

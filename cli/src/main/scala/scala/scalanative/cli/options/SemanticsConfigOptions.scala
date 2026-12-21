@@ -3,8 +3,7 @@ package scala.scalanative.cli.options
 import scala.scalanative.build.{JVMMemoryModelCompliance, SemanticsConfig}
 import scala.scalanative.cli.settings.{Options, Read}
 
-object SemanticsConfigOptions
-    extends Options[SemanticsConfig]("Semantics options:") {
+object SemanticsConfigOptions extends Options[SemanticsConfig]("Semantics options:") {
   implicit val finalFieldsRead: Read[JVMMemoryModelCompliance] =
     Read.choice(
       "none" -> JVMMemoryModelCompliance.None,

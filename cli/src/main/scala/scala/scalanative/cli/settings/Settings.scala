@@ -15,11 +15,10 @@ object Parsed {
   case object Version extends Exit
 }
 
-/** Declarative command line settings, in the spirit of the Scala compiler
- *  settings.
+/** Declarative command line settings, in the spirit of the Scala compiler settings.
  *
- *  Options are matched the same way as by scopt, which the command line
- *  interface was released with. Unknown options are reported as warnings.
+ *  Options are matched the same way as by scopt, which the command line interface was released with. Unknown options
+ *  are reported as warnings.
  */
 final class Settings[C](
     val program: String,
