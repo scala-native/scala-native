@@ -49,6 +49,8 @@ object ConfigConverter {
         .withClang(orDiscover(c.clang)(Discover.clang()))
         .withClangPP(orDiscover(c.clangPP)(Discover.clangpp()))
         .withBaseName(baseName)
+        // Sets or clears the JVM-wide target.triple property
+        .withTargetTriple(c.targetTriple)
         .withResourceIncludePatterns(
           if (c.resourceIncludePatterns.isEmpty)
             NativeConfig.empty.resourceIncludePatterns

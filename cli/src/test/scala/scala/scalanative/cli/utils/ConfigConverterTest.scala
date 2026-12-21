@@ -59,4 +59,12 @@ class ConfigConverterTest {
         .fold(throw _, _.config.baseDir)
     )
   }
+
+  @Test def syncsTargetTripleProperty(): Unit = {
+    val triple = "x86_64-unknown-linux-gnu"
+    assertTrue(convert("--target-triple", triple)("A.jar").isRight)
+    assertEquals(triple, System.getProperty("target.triple"))
+    assertTrue(convert()("A.jar").isRight)
+    assertNull(System.getProperty("target.triple"))
+  }
 }
