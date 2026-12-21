@@ -257,16 +257,22 @@ private[codegen] object LambdaEscapeAnalysis {
           case nir.Val.Local(id, _)    =>
             info.methodPtrs.get(id).flatMap {
               case nir.Op.Method(obj, sig) =>
-                // Any allocated class of the shape, specialized ones included
-                if (isTracked(obj)) Some(analysis.targets(shape, sig).toSeq)
-                else
-                  obj.ty match {
-                    case ty: nir.Type.RefKind =>
-                      ScopeRef
-                        .unapply(ty.className)
-                        .map(analysis.targets(_, sig).toSeq)
-                    case _ => None
-                  }
+                def declared = obj.ty match {
+                  case ty: nir.Type.RefKind =>
+                    ScopeRef
+                      .unapply(ty.className)
+                      .map(analysis.targets(_, sig).toSeq)
+                  case _ => None
+                }
+                obj match {
+                  case nir.Val.Local(id, _) if isTracked(obj) =>
+                    // Any allocated class of the shape, specialized ones included
+                    val own = analysis.targets(shape, sig).toSeq
+                    // A receiver merged at a phi may be another object
+                    if (!info.phiRoots.contains(find(id))) Some(own)
+                    else declared.map(other => (own ++ other).distinct)
+                  case _ => declared
+                }
             }
           case _ => None
         }

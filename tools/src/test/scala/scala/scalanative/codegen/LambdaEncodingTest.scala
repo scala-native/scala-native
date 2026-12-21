@@ -426,4 +426,43 @@ class LambdaEncodingTest extends CodeGenSpec {
     }.sum
     assertEquals("The lambda is stored by its SAM", 0, stackSlots)
   }
+
+  @Test def lambdaPassedToMergedReceiverEscapes(): Unit = lowered(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """
+          |import java.util.function.Consumer
+          |object Test {
+          |  var stored: AnyRef = null
+          |  @noinline def use(f: Consumer[AnyRef], g: Consumer[AnyRef], b: Boolean): Unit = {
+          |    val r = if (b) f else g
+          |    r.accept(f)
+          |  }
+          |  def main(args: Array[String]): Unit = {
+          |    val k = args.length
+          |    val l = k.toLong
+          |    use(x => println(k), x => { stored = x; println(l) }, k > 0)
+          |    println(stored)
+          |  }
+          |}
+          |""".stripMargin
+    ),
+    setupConfig = _.withMode(Mode.releaseFast)
+      .withOptimizerConfig(_.withStackAllocateLambdas(true))
+  ) { defns =>
+    val intSlots = defns.collect {
+      case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
+        defn.insts.count {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Stackalloc(nir.Type.StructValue(tys), _),
+                _
+              ) =>
+            tys.contains(nir.Type.Int)
+          case _ => false
+        }
+    }.sum
+    assertEquals("The lambda is stored through the other receiver", 0, intSlots)
+  }
 }
