@@ -1,30 +1,20 @@
 package scala.scalanative.cli.settings
 
-/** Entry point parsing its arguments into `C` with declared settings.
+/** Entry point parsing its arguments with `settings`.
  *
  *  Only `main` exits the process, `run` returns the exit code.
  */
-abstract class CommandLineApp[C](program: String, version: String) {
+abstract class CommandLineApp[C] {
 
-  /** Value of the settings when no option is given. */
-  protected def defaults: C
-
-  /** Declares the settings of the program. */
-  protected def declare(settings: Settings[C]): Unit
+  def settings: Settings[C]
 
   /** Runs the program with parsed settings, returns the exit code. */
   def run(options: C): Int
 
-  lazy val settings: Settings[C] = {
-    val s = new Settings[C](program, version)
-    declare(s)
-    s
-  }
-
   final def main(args: Array[String]): Unit = sys.exit(run(args))
 
   final def run(args: Array[String]): Int =
-    settings.parse(args.toSeq, defaults) match {
+    settings.parse(args.toSeq) match {
       case Parsed.Success(options) => run(options)
       case Parsed.Help             => println(settings.usage); 0
       case Parsed.Version          => println(settings.header); 0
@@ -39,7 +29,7 @@ abstract class CommandLineApp[C](program: String, version: String) {
       args: Seq[String],
       warn: String => Unit = msg => System.err.println("Warning: " + msg)
   ): Option[C] =
-    settings.parse(args, defaults, warn) match {
+    settings.parse(args, settings.defaults, warn) match {
       case Parsed.Success(options) => Some(options)
       case Parsed.Failure(errors)  =>
         errors.foreach(e => System.err.println("Error: " + e))

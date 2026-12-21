@@ -1,6 +1,6 @@
 package scala.scalanative.cli.options
 
-import scala.scalanative.cli.settings.{Read, Settings}
+import scala.scalanative.cli.settings.Options
 
 case class PrinterOptions(
     classNames: List[String] = Nil,
@@ -10,24 +10,20 @@ case class PrinterOptions(
     verbose: Boolean = false
 )
 
-object PrinterOptions {
-  def declare(s: Settings[PrinterOptions]): Unit = {
-    s.value[String]("--classpath", "--cp")(
-      "<path>",
-      "Specify where to find user class files.",
-      repeatable = true
-    )((x, c) =>
-      if (c.usingDefaultClassPath)
-        c.copy(classpath = x :: Nil, usingDefaultClassPath = false)
-      else
-        c.copy(classpath = c.classpath :+ x)
-    )
-    s.flag("--from-path")(
-      "Instead of passing class/object names, pass NIR file paths."
-    )(c => c.copy(fromPath = true))
-    s.flag("--verbose", "-v")(
-      "Print all informations about NIR, including method definitions."
-    )(c => c.copy(verbose = true))
-
-  }
+object PrinterOptions extends Options[PrinterOptions]("Other options:") {
+  val classpath = value[String]("--classpath", "--cp")(
+    "<path>",
+    "Specify where to find user class files.",
+    repeatable = true
+  )((c, x) =>
+    if (c.usingDefaultClassPath)
+      c.copy(classpath = x :: Nil, usingDefaultClassPath = false)
+    else c.copy(classpath = c.classpath :+ x)
+  )
+  val fromPath = flag("--from-path")(
+    "Instead of passing class/object names, pass NIR file paths."
+  )(_.copy(fromPath = true))
+  val verbose = flag("--verbose", "-v")(
+    "Print all informations about NIR, including method definitions."
+  )(_.copy(verbose = true))
 }

@@ -2,11 +2,13 @@ package scala.scalanative.cli
 
 import java.nio.file.Paths
 
+import scala.concurrent.duration._
+
 import org.junit.Assert._
 import org.junit.Test
 
 import scala.scalanative.build.GarbageCollectorConfig.LogLevel
-import scala.scalanative.build.{BuildTarget, Config, GC, LTO, MemorySize, Mode}
+import scala.scalanative.build._
 import scala.scalanative.cli.options._
 import scala.scalanative.cli.settings.Parsed
 import scala.scalanative.cli.utils.ConfigConverter
@@ -31,7 +33,7 @@ class LinkerInterfaceTest {
   private def config(args: String*): Config = {
     val opts = parse(args: _*)
     ConfigConverter
-      .convert(opts, opts.config.main, opts.classpath)
+      .convert(opts, opts.classpath)
       .fold(throw _, _.config)
   }
 
@@ -80,37 +82,6 @@ class LinkerInterfaceTest {
     assertEquals(LinkerOptions(), parse())
 
   @Test def scalaCliInvocation(): Unit = {
-    val opts = parse(scalaCliArgs: _*)
-    val nc = opts.nativeConfig
-    assertEquals(List("A.jar", "classes"), opts.classpath)
-    assertEquals(
-      ConfigOptions(
-        main = Some("Main"),
-        outpath = Some("out/app"),
-        workdir = "work"
-      ),
-      opts.config
-    )
-    assertEquals(2, opts.verbose)
-    assertEquals(GC.immix, nc.gc)
-    assertEquals(Mode.releaseFast, nc.mode)
-    assertEquals(LTO.thin, nc.lto)
-    assertEquals(BuildTarget.libraryDynamic, nc.buildTarget)
-    assertEquals(Some("/usr/bin/clang"), nc.clang)
-    assertEquals(Some("/usr/bin/clang++"), nc.clangPP)
-    assertEquals(
-      List("-lpython3", "-lm", "-Wl,-soname,libfoo.so"),
-      nc.linkingOption
-    )
-    assertEquals(List("-O2"), nc.compileOption)
-    assertEquals(List("-DC"), nc.cCompileOptions)
-    assertEquals(List("-DCPP"), nc.cppCompileOptions)
-    assertTrue(nc.embedResources)
-    assertEquals(Some(false), nc.multithreading)
-  }
-
-  // Independent of how the options are parsed
-  @Test def scalaCliInvocationConfig(): Unit = {
     val c = config(scalaCliArgs: _*)
     val nc = c.compilerConfig
     assertEquals(Some("Main"), c.mainClass)
@@ -132,12 +103,21 @@ class LinkerInterfaceTest {
     assertEquals(Seq("-DCPP"), nc.cppOptions)
     assertTrue(nc.embedResources)
     assertEquals(Some(false), nc.multithreading)
+    assertEquals(2, parse(scalaCliArgs: _*).verbose)
+  }
+
+  @Test def completedDefaults(): Unit = {
+    val nc = config("--outpath", "dir/app.out", "A.jar").compilerConfig
+    assertEquals("app", nc.baseName)
+    assertEquals(Seq("**"), nc.resourceIncludePatterns)
+    assertFalse(nc.useIncrementalCompilation)
+    assertEquals("scala-native", config("A.jar").compilerConfig.baseName)
   }
 
   @Test def configOptions(): Unit = {
-    assertEquals(Some("out"), parse("-o", "out").config.outpath)
-    assertEquals(Some("out"), parse("--outpath=out").config.outpath)
-    assertEquals(Some("a.Main"), parse("--main=a.Main").config.main)
+    assertEquals(Some("out"), parse("-o", "out").outpath)
+    assertEquals(Some("out"), parse("--outpath=out").outpath)
+    assertEquals(Some("a.Main"), parse("--main=a.Main").config.mainClass)
   }
 
   @Test def enumOptions(): Unit = {
@@ -196,14 +176,14 @@ class LinkerInterfaceTest {
     assertTrue(nc.linkStubs)
     assertTrue(nc.check)
     assertTrue(nc.checkFatalWarnings)
-    assertEquals(Some(false), nc.checkFeatures)
+    assertFalse(nc.checkFeatures)
     assertTrue(nc.dump)
-    assertTrue(nc.noOptimize)
-    assertTrue(nc.incrementalCompilation)
-    assertEquals(Some(true), nc.emitTextualIR)
-    assertEquals(Some("app"), nc.baseName)
+    assertFalse(nc.optimize)
+    assertTrue(nc.useIncrementalCompilation)
+    assertTrue(nc.emitTextualIR)
+    assertEquals("app", nc.baseName)
     assertEquals(Some("x86_64-unknown-linux-gnu"), nc.targetTriple)
-    assertEquals(Some("address"), nc.sanitizer)
+    assertEquals(Some(Sanitizer.AddressSanitizer), nc.sanitizer)
   }
 
   @Test def ignoresUnsupportedValues(): Unit = {
@@ -216,8 +196,8 @@ class LinkerInterfaceTest {
       "  "
     ).nativeConfig
     assertEquals(None, nc.sanitizer)
-    assertEquals(Nil, nc.serviceProviders)
-    assertEquals(None, nc.baseName)
+    assertEquals(Map.empty, nc.serviceProviders)
+    assertEquals("", nc.baseName)
   }
 
   @Test def repeatableOptions(): Unit = {
@@ -238,10 +218,10 @@ class LinkerInterfaceTest {
       "S:I2"
     ).nativeConfig
     // Released behaviour: resource patterns are prepended
-    assertEquals(List("b/**", "a/**"), nc.resourceIncludePatterns)
-    assertEquals(List("c/**"), nc.resourceExcludePatterns)
-    assertEquals(List("a=1", "b=true"), nc.ltp)
-    assertEquals(List("S" -> "I1", "S" -> "I2"), nc.serviceProviders)
+    assertEquals(Seq("b/**", "a/**"), nc.resourceIncludePatterns)
+    assertEquals(Seq("c/**"), nc.resourceExcludePatterns)
+    assertEquals(Map("a" -> "1", "b" -> "true"), nc.linktimeProperties)
+    assertEquals(Seq("I1", "I2"), nc.serviceProviders("S").toSeq)
   }
 
   @Test def shortAliases(): Unit = {
@@ -256,9 +236,9 @@ class LinkerInterfaceTest {
       "/bin/clang++"
     ).nativeConfig
     assertEquals(Some(true), nc.multithreading)
-    assertEquals(List("-DC"), nc.cCompileOptions)
-    assertEquals(List("-DCPP"), nc.cppCompileOptions)
-    assertEquals(Some("/bin/clang++"), nc.clangPP)
+    assertEquals(Seq("-DC"), nc.cOptions)
+    assertEquals(Seq("-DCPP"), nc.cppOptions)
+    assertEquals(Paths.get("/bin/clang++"), nc.clangPP)
   }
 
   @Test def optimizerOptions(): Unit = {
@@ -271,39 +251,42 @@ class LinkerInterfaceTest {
       "3",
       "--max-inline-size",
       "4"
-    ).optimizerConifg
-    assertEquals(OptimizerConfigOptions(Some(1), Some(3), Some(2), Some(4)), oc)
+    ).nativeConfig.optimizerConfig
+    assertEquals(1, oc.maxInlineDepth)
+    assertEquals(2, oc.maxCallerSize)
+    assertEquals(3, oc.maxCalleeSize)
+    assertEquals(4, oc.smallFunctionSize)
   }
 
   @Test def semanticsOptions(): Unit = {
     def finalFields(v: String) =
-      parse("--final-fields-semantics", v).semanticsConfig.finalFields
-    assertEquals(Some(JVMMemoryModelCompliance.None), finalFields("none"))
-    assertEquals(Some(JVMMemoryModelCompliance.Relaxed), finalFields("relaxed"))
-    assertEquals(Some(JVMMemoryModelCompliance.Strict), finalFields("strict"))
-    assertEquals(
-      Some(true),
+      parse(
+        "--final-fields-semantics",
+        v
+      ).nativeConfig.semanticsConfig.finalFields
+    assertEquals(JVMMemoryModelCompliance.None, finalFields("none"))
+    assertEquals(JVMMemoryModelCompliance.Relaxed, finalFields("relaxed"))
+    assertEquals(JVMMemoryModelCompliance.Strict, finalFields("strict"))
+    assertTrue(
       parse(
         "--strict-extern-call-semantics",
         "true"
-      ).semanticsConfig.strictExternCalls
+      ).nativeConfig.semanticsConfig.strictExternCallSemantics
     )
   }
 
   @Test def sourceLevelDebuggingOptions(): Unit = {
-    val all = SourceLevelDebuggingConfigOptions(
-      enabled = Some(true),
-      genFunctionSourcePositions = Some(true),
-      genLocalVariables = Some(true)
-    )
-    assertEquals(all, parse("-g").sourceLevelDebuggingConfig)
-    assertEquals(all, parse("--debug-all").sourceLevelDebuggingConfig)
-    // Released with a leading dash in the option name
-    assertEquals(
-      Some(false),
-      parse("---debug-info", "false").sourceLevelDebuggingConfig.enabled
-    )
-    val dc = parse(
+    def debugging(args: String*) =
+      parse(args: _*).nativeConfig.sourceLevelDebuggingConfig
+    for (all <- Seq(debugging("-g"), debugging("--debug-all"))) {
+      assertTrue(all.enabled)
+      assertTrue(all.generateFunctionSourcePositions)
+      assertTrue(all.generateLocalVariables)
+    }
+    assertTrue(debugging("--debug-info", "true").enabled)
+    val dc = debugging(
+      "--debug-info",
+      "true",
       "--debug-function-source-positions",
       "true",
       "--debug-local-variables",
@@ -312,9 +295,9 @@ class LinkerInterfaceTest {
       "a",
       "--debug-source-root",
       "b"
-    ).sourceLevelDebuggingConfig
-    assertEquals(Some(true), dc.genFunctionSourcePositions)
-    assertEquals(Some(false), dc.genLocalVariables)
+    )
+    assertTrue(dc.generateFunctionSourcePositions)
+    assertFalse(dc.generateLocalVariables)
     assertEquals(Seq(Paths.get("b"), Paths.get("a")), dc.customSourceRoots)
   }
 
@@ -350,32 +333,31 @@ class LinkerInterfaceTest {
       "false",
       "--gc-trap-based-yieldpoints",
       "true"
-    ).gcConfig
+    ).nativeConfig.garbageCollectorConfig
     assertEquals(
-      GarbageCollectorConfigOptions(
-        initialHeapSize = Some(MemorySize.mb(64)),
-        maxHeapSize = Some(MemorySize.gb(2)),
-        threadHeapBlockSize = Some(MemorySize.kb(512)),
-        threads = Some(4),
-        timeRatio = Some(0.1),
-        freeRatio = Some(0.2),
-        maxFreeRatio = Some(0.3),
-        syncTimeoutMs = Some(1500L),
-        syncWarningIntervalMs = Some(250L),
-        logLevel = Some(LogLevel.Warn),
-        logFile = Some("gc.log"),
-        statsFile = Some("gc.stats"),
-        statsEnabled = Some(true),
-        metricsEnabled = Some(false),
-        trapBasedYieldPoints = Some(true)
-      ),
+      GarbageCollectorConfig.default
+        .withInitialHeapSize(MemorySize.mb(64))
+        .withMaxHeapSize(MemorySize.gb(2))
+        .withThreadHeapBlockSize(MemorySize.kb(512))
+        .withThreads(4)
+        .withTimeRatio(0.1)
+        .withFreeRatio(0.2)
+        .withMaxFreeRatio(0.3)
+        .withSyncTimeout(1500.millis)
+        .withSyncWarningInterval(250.millis)
+        .withLogLevel(LogLevel.Warn)
+        .withLogFile(Paths.get("gc.log"))
+        .withStatsFile(Paths.get("gc.stats"))
+        .withStatsEnabled(true)
+        .withMetricsEnabled(false)
+        .withTrapBasedYieldPoints(true),
       gc
     )
   }
 
   @Test def unknownOptionsAreTolerated(): Unit = {
     val opts = parse("--unspecified", "--main", "Main", "A.jar")
-    assertEquals(Some("Main"), opts.config.main)
+    assertEquals(Some("Main"), opts.config.mainClass)
     assertEquals(List("A.jar"), opts.classpath)
   }
 
@@ -396,27 +378,28 @@ class LinkerInterfaceTest {
 
   @Test def valuesMayStartWithDash(): Unit = {
     val opts = parse("--linking-option", "-lm", "--main", "-Main")
-    assertEquals(List("-lm"), opts.nativeConfig.linkingOption)
-    assertEquals(Some("-Main"), opts.config.main)
+    assertEquals(Seq("-lm"), opts.nativeConfig.linkingOptions)
+    assertEquals(Some("-Main"), opts.config.mainClass)
   }
 
   // Released behaviour: the second occurrence is an unknown option
   @Test def repeatedSingleOption(): Unit = {
     val opts = parse("--main", "A", "--main", "B", "X.jar")
-    assertEquals(Some("A"), opts.config.main)
+    assertEquals(Some("A"), opts.config.mainClass)
     assertEquals(List("B", "X.jar"), opts.classpath)
   }
 
   @Test def hexadecimalNumbers(): Unit = {
     val opts = parse("--max-inline-depth", "0x10", "--gc-sync-timeout", "0x20")
-    assertEquals(Some(16), opts.optimizerConifg.maxInlineDepth)
-    assertEquals(Some(32L), opts.gcConfig.syncTimeoutMs)
+    val nc = opts.nativeConfig
+    assertEquals(16, nc.optimizerConfig.maxInlineDepth)
+    assertEquals(Some(32.millis), nc.garbageCollectorConfig.syncTimeout)
   }
 
   @Test def groupedShortFlags(): Unit = {
     val opts = parse("-gv")
     assertEquals(1, opts.verbose)
-    assertEquals(Some(true), opts.sourceLevelDebuggingConfig.enabled)
+    assertTrue(opts.nativeConfig.sourceLevelDebuggingConfig.enabled)
   }
 
   @Test def verbosityIsCumulative(): Unit = {

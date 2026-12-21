@@ -3,48 +3,6 @@ package scala.scalanative.cli.settings
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
-/** A command line option updating the parsed value of type `C`. */
-sealed abstract class Setting[C] {
-
-  /** Names accepted on the command line, the primary one first. */
-  def names: List[String]
-  def help: String
-
-  /** Can be given more than once. */
-  def repeatable: Boolean
-
-  def name: String = names.head
-}
-
-object Setting {
-
-  /** Takes no value, like `--check`. */
-  final case class Flag[C](
-      names: List[String],
-      help: String,
-      repeatable: Boolean,
-      update: C => C
-  ) extends Setting[C]
-
-  /** Takes a value, as `--gc immix`, `--gc=immix` or `--gc:immix`. */
-  final case class Value[C](
-      names: List[String],
-      valueName: String,
-      help: String,
-      repeatable: Boolean,
-      update: (String, C) => C
-  ) extends Setting[C]
-
-  /** Ends parsing with the given outcome, like `--help`. */
-  final case class Exit[C](
-      names: List[String],
-      help: String,
-      outcome: Parsed.Exit
-  ) extends Setting[C] {
-    def repeatable: Boolean = true
-  }
-}
-
 /** Outcome of parsing the command line. */
 sealed abstract class Parsed[+C]
 
@@ -63,62 +21,24 @@ object Parsed {
  *  Options are matched the same way as by scopt, which the command line
  *  interface was released with. Unknown options are reported as warnings.
  */
-final class Settings[C](val program: String, val version: String) {
+final class Settings[C](
+    val program: String,
+    val version: String,
+    val defaults: C,
+    val positional: Positional[C],
+    val sections: List[Section[C]]
+) {
   import Setting._
 
-  private val entries = mutable.ListBuffer.empty[Either[String, Setting[C]]]
-  private var positionalName = "args"
-  private var positionalUpdate: (String, C) => C = (_, c) => c
-  private val currentWarn =
-    new scala.util.DynamicVariable[String => Unit](msg =>
-      System.err.println("Warning: " + msg)
+  val settings: List[Setting[C]] = sections.flatMap(_.settings)
+
+  locally {
+    val names = settings.flatMap(_.names)
+    val duplicates = names.diff(names.distinct)
+    require(
+      duplicates.isEmpty,
+      s"Duplicate options ${duplicates.mkString(", ")}"
     )
-
-  def settings: List[Setting[C]] = entries.collect { case Right(s) => s }.toList
-
-  /** Starts a section of the usage text. */
-  def section(title: String): Unit = entries += Left(title)
-
-  def flag(names: String*)(help: String, repeatable: Boolean = false)(
-      update: C => C
-  ): Unit = add(Flag(names.toList, help, repeatable, update))
-
-  def value[T](names: String*)(
-      valueName: String,
-      help: String,
-      repeatable: Boolean = false
-  )(update: (T, C) => C)(implicit read: Read[T]): Unit =
-    add(
-      Value[C](
-        names.toList,
-        valueName,
-        help,
-        repeatable,
-        (v, c) => update(read(v), c)
-      )
-    )
-
-  def help(names: String*)(help: String): Unit =
-    add(Exit(names.toList, help, Parsed.Help))
-
-  def version(names: String*)(help: String): Unit =
-    add(Exit(names.toList, help, Parsed.Version))
-
-  /** Arguments not starting with a dash. */
-  def positional(name: String)(update: (String, C) => C): Unit = {
-    positionalName = name
-    positionalUpdate = update
-  }
-
-  /** Reports a warning from an update function. */
-  def warn(msg: String): Unit = currentWarn.value(msg)
-
-  private def add(setting: Setting[C]): Unit = {
-    val taken = settings.flatMap(_.names).toSet
-    setting.names.foreach { name =>
-      require(!taken(name), s"Duplicate option $name")
-    }
-    entries += Right(setting)
   }
 
   def header: String = s"$program $version"
@@ -126,10 +46,10 @@ final class Settings[C](val program: String, val version: String) {
   def usage: String = {
     val sb = new StringBuilder
     sb ++= header ++= "\n"
-    sb ++= s"Usage: $program [options] [$positionalName...]\n"
-    entries.foreach {
-      case Left(title)    => sb ++= "\n" ++= title ++= "\n"
-      case Right(setting) =>
+    sb ++= s"Usage: $program [options] [${positional.name}...]\n"
+    for (section <- sections) {
+      sb ++= "\n" ++= section.title ++= "\n"
+      section.settings.foreach { setting =>
         val names = setting.names.reverse.mkString(", ")
         val signature = setting match {
           case v: Value[C] => s"$names ${v.valueName}"
@@ -141,16 +61,16 @@ final class Settings[C](val program: String, val version: String) {
           sb ++= " " * (column - signature.length - 2)
         else sb ++= "\n" ++= " " * column
         sb ++= setting.help ++= "\n"
+      }
     }
     sb.toString
   }
 
   def parse(
       args: Seq[String],
-      init: C,
-      warn: String => Unit = currentWarn.value
-  ): Parsed[C] =
-    currentWarn.withValue(warn)(new Run(args.toIndexedSeq, init, warn).result)
+      init: C = defaults,
+      warn: String => Unit = msg => System.err.println("Warning: " + msg)
+  ): Parsed[C] = new Run(args.toIndexedSeq, init, warn).result
 
   private final class Run(
       args: IndexedSeq[String],
@@ -194,7 +114,7 @@ final class Settings[C](val program: String, val version: String) {
           value match {
             case None    => warn(s"Missing value after $arg")
             case Some(x) =>
-              try config = v.update(x, config)
+              try v.update(config, x).fold(warn, config = _)
               catch {
                 case NonFatal(e) =>
                   errors += s"Option ${v.name} failed when given '$x'. ${e.getMessage}"
@@ -235,7 +155,7 @@ final class Settings[C](val program: String, val version: String) {
             case None if arg.startsWith("--") => warn(s"Unknown option $arg")
             case None                         => shortOptions(arg.substring(1))
           }
-        } else config = positionalUpdate(arg, config)
+        } else config = positional.update(config, arg)
         i += 1
       }
       exit.getOrElse {
