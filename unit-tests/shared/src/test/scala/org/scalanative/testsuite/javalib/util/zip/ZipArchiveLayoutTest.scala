@@ -11,6 +11,7 @@ import org.junit.Assert._
 import org.junit.Assume.assumeFalse
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.{
   executingInJVM, executingInJVMOnLowerThanJDK
 }
@@ -762,21 +763,49 @@ class ZipArchiveLayoutTest {
   }
 
   @Test def zipFileIgnoresZip64RecordLookalikeEndingAtTheLocator(): Unit = {
-    // As above, with a size which ends it at the locator lookalike
-    def record(size: Long): Array[Byte] = {
+    assumeFalse("JDK 21 takes the second record", executingInJVM)
+    // As above, with a size which ends it at the locator lookalike: it has
+    // no entries, or the end record's entries on all disks but none on this
+    def record(size: Long, onDisk: Long, total: Long, cd: Array[Byte]) = {
       val w = new LEWriter
-      w.u32(0x06064b50L).u64(size)
-      for (_ <- 0 until 11) w.u32(0)
+      w.u32(0x06064b50L).u64(size).u32(0).u32(0).u32(0)
+      w.u64(onDisk).u64(total).bytes(cd)
       w.toByteArray()
     }
     val at = 30L + "classic.txt".length
-    val probe = locatorLookalikeArchive(record(0L), at)
-    val locatorOffset = probe.length - 22 - 20
-    val data = record(locatorOffset - at - 12)
-    withZipFile(locatorLookalikeArchive(data, at)) { zip =>
-      assertEquals(1, zip.size())
-      assertArrayEquals(data, readEntry(zip, "classic.txt"))
-    }
+    val probe = locatorLookalikeArchive(record(0L, 0L, 0L, new Array(16)), at)
+    val size = probe.length - 22 - 20 - at - 12
+    // The end record's central directory size and offset, as 8-byte values
+    val end = probe.length - 22
+    val zero = new Array[Byte](4)
+    val cd = probe.slice(end + 12, end + 16) ++ zero ++
+      probe.slice(end + 16, end + 20) ++ zero
+    for (data <- Seq(
+          record(size, 0L, 0L, new Array(16)),
+          record(size, 0L, 1L, cd)
+        ))
+      withZipFile(locatorLookalikeArchive(data, at)) { zip =>
+        assertEquals(1, zip.size())
+        assertArrayEquals(data, readEntry(zip, "classic.txt"))
+      }
+  }
+
+  @Test def zipFileRejectsAnEmptyEndRecordWithADirectory(): Unit = {
+    assumeFalse("JDK 21 opens it as empty", executingInJVM)
+    val w = new LEWriter
+    endRecord(w, 0, 46L, 0L)
+    assertThrows(classOf[ZipException], withZipFile(w.toByteArray())(_ => ()))
+  }
+
+  @Test def zipInputStreamRejectsDifferentStoredSizes(): Unit = {
+    assumeFalse("JDK 21 reads the entry", executingInJVM)
+    val w = new LEWriter
+    val data = ascii("hello")
+    localHeader(w, 20, 0, ZipEntry.STORED, crcOf(data), 5L, 6L, ascii("s"), Array())
+    w.bytes(data)
+    val zis = new ZipInputStream(new ByteArrayInputStream(w.toByteArray()))
+    try assertThrows(classOf[ZipException], zis.getNextEntry())
+    finally zis.close()
   }
 
   @Test def zipFileChecksLocalHeaderSignature(): Unit = {
