@@ -45,10 +45,12 @@ class GCPollMemoryEffectsTest extends CodeGenSpec {
         modules.flatMap { module =>
           val lines = module.linesIterator.toVector
           lines.filter(_.contains("asm sideeffect \"ldr x16")).map { poll =>
+            // Textual IR writes the attributes inline, bitcode as a `#N` group
+            val attrs = poll.substring(poll.lastIndexOf(')') + 1).trim
             GroupId
-              .findFirstIn(poll.substring(poll.lastIndexOf(')')))
+              .findFirstIn(attrs)
               .flatMap(id => lines.find(_.startsWith(s"attributes $id =")))
-              .getOrElse("")
+              .getOrElse(attrs)
           }
         }
     }
