@@ -9,7 +9,10 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.executingInJVMOnLowerThanJDK
+import org.scalanative.testsuite.utils.Platform.{
+  executingInJVMOnLowerThanJDK,
+  isWindows
+}
 
 import ZipTestArchive._
 
@@ -105,14 +108,17 @@ class ZipFileSystemTestOnJDK13 {
       try assertEquals("new", Files.readString(reopened.getPath("/new.txt")))
       finally reopened.close()
 
-      archive.toFile().setWritable(false)
-      try {
-        assumeFalse("running as root?", Files.isWritable(archive))
-        assertThrows(
-          classOf[java.io.IOException],
-          FileSystems.newFileSystem(archive, env)
-        )
-      } finally archive.toFile().setWritable(true)
+      // On Windows the read-only file then fails to be deleted
+      if (!isWindows) {
+        archive.toFile().setWritable(false)
+        try {
+          assumeFalse("running as root?", Files.isWritable(archive))
+          assertThrows(
+            classOf[java.io.IOException],
+            FileSystems.newFileSystem(archive, env)
+          )
+        } finally archive.toFile().setWritable(true)
+      }
     }
   }
 }
