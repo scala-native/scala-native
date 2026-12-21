@@ -210,8 +210,8 @@ object NativeConfigOptions {
       "Path to the `clang++` executable. Internally discovered if not specified."
     )((x, c) => c.copy(nativeConfig = c.nativeConfig.copy(clangPP = Some(x))))
     s.value[String]("--sanitizer")(
-      "<value>",
-      "Path to the `clang++` executable. Internally discovered if not specified."
+      "<sanitizer> (thread, address or undefined)",
+      "Sanitizer used to instrument the build."
     )({ (x, c) =>
       val supportedSanitizers = Seq("thread", "address", "undefined")
       if (supportedSanitizers.contains(x))

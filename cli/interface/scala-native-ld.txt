@@ -53,7 +53,7 @@
 --strict-extern-call-semantics : boolean
 
 # Source level debugging
----debug-info : boolean
+--debug-info ---debug-info : boolean
 --debug-all -g : flag
 --debug-function-source-positions : boolean
 --debug-local-variables : boolean

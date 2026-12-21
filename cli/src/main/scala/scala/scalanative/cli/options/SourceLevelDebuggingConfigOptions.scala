@@ -18,7 +18,7 @@ object SourceLevelDebuggingConfigOptions {
     ) =
       c.copy(sourceLevelDebuggingConfig = fn(c.sourceLevelDebuggingConfig))
     s.section("Source Level Debugging options:")
-    s.value[Boolean]("---debug-info")(
+    s.value[Boolean]("--debug-info", "---debug-info")(
       "<value>",
       "Should enable generation of source level debug metadata"
     )((x, c) => update(c)(_.copy(enabled = Some(x))))
