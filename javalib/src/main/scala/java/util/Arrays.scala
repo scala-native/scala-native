@@ -396,8 +396,7 @@ object Arrays
 
   @noinline
   def copyOf[T <: AnyRef](original: Array[T], newLength: Int): Array[T] =
-    copyOfImpl(original.asInstanceOf[Array[AnyRef]], newLength)
-      .asInstanceOf[Array[T]]
+    copyOf[T, T](original, newLength, arrayClassOf(original))
 
   @noinline
   def copyOf[T <: AnyRef, U <: AnyRef](
@@ -444,8 +443,7 @@ object Arrays
       from: Int,
       to: Int
   ): Array[T] =
-    copyOfRangeImpl(original.asInstanceOf[Array[AnyRef]], from, to)
-      .asInstanceOf[Array[T]]
+    copyOfRange[T, T](original, from, to, arrayClassOf(original))
 
   @noinline
   def copyOfRange[T <: AnyRef, U <: AnyRef](
@@ -462,6 +460,12 @@ object Arrays
     System.arraycopy(original, from, ret, 0, copyLength)
     ret
   }
+
+  // The copy has the type of the original
+  @inline private def arrayClassOf[T <: AnyRef](
+      original: Array[T]
+  ): Class[_ <: Array[T]] =
+    original.getClass().asInstanceOf[Class[_ <: Array[T]]]
 
   @inline
   private def newArray[T <: AnyRef](
