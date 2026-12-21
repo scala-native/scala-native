@@ -36,6 +36,8 @@ private[process] final class UnixPipeInputStream(fd: Int)
    * `available` reads it without.
    */
   @volatile private var rest: InputStream = null
+  // Set once drain starts taking the pipe's bytes; they show in `rest` after.
+  @volatile private var draining = false
 
   private def ensureOpen(): Unit = if (closed) throw streamClosed()
 
@@ -80,8 +82,18 @@ private[process] final class UnixPipeInputStream(fd: Int)
     val r = rest
     if (r != null) r.available()
     else
-      try Net.available(nfd)
-      catch {
+      try {
+        val n = Net.available(nfd)
+        if (!draining) n
+        else {
+          // drain may have emptied the pipe before the count: wait for `rest`.
+          lock.lock()
+          val drained =
+            try rest
+            finally lock.unlock()
+          if (drained != null) drained.available() else n
+        }
+      } catch {
         // Released meanwhile; `rest` was set first.
         case _: ClosedChannelException => ensureOpen(); rest.available()
       }
@@ -99,9 +111,11 @@ private[process] final class UnixPipeInputStream(fd: Int)
   override def drain(): Unit =
     if (lock.tryLock()) {
       try
-        if (!closed && rest == null)
+        if (!closed && rest == null) {
+          draining = true
           release(new ByteArrayInputStream(readAvailable()))
-      catch { case _: IOException => () } // keep what the stream has
+        }
+      catch { case _: IOException => draining = false } // keep what it has
       finally lock.unlock()
     }
 
