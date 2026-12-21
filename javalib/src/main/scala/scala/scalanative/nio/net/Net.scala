@@ -517,7 +517,7 @@ object Net {
       // Blocking mode stays only for a blocking operation on a thread that
       // may block (not an unpinned virtual thread).
       val direct = nfd.inBlockingMode && {
-        val keep = blocking && IOWait.currentPoller() == null
+        val keep = blocking && IOWait.threadMayBlock()
         if (!keep) nfd.leaveBlockingMode()
         keep
       }
@@ -690,7 +690,7 @@ object Net {
     if (isWindows) {
       val bufs = stackalloc[Byte](count * WinSock.WsabufSize)
       fillWsabufs(bufs, addrs, lens, 0, 0, count)
-      WinSock.readv(fd, bufs, count)
+      WinSock.readv(fd, bufs, count, mayBlock)
     } else {
       val iov = stackalloc[iovec](count)
       fillIovecs(iov, addrs, lens, 0, 0, count)
@@ -886,7 +886,7 @@ object Net {
     if (isWindows) {
       val bufs = stackalloc[Byte](n * WinSock.WsabufSize)
       fillWsabufs(bufs, addrs, lens, first, skip, count)
-      WinSock.writev(fd, bufs, n)
+      WinSock.writev(fd, bufs, n, mayBlock)
     } else sendmsgPosix(fd, addrs, lens, first, skip, count, n, mayBlock)
   }
 

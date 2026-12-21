@@ -50,10 +50,22 @@ private[scalanative] object WinSock {
     }
   }
 
-  private def nonBlocking(fd: Int): Boolean = {
-    val on = stackalloc[CInt]()
-    !on = 1
-    WinSocketApi.ioctlSocket(handle(fd), WinSocketApi.FIONBIO, on) == 0
+  private def nonBlocking(fd: Int): Boolean = setNonBlocking(fd, true)
+
+  /** Sets `FIONBIO`; false with [[lastError]] set. */
+  def setNonBlocking(fd: Int, on: Boolean): Boolean = {
+    val arg = stackalloc[CInt]()
+    !arg = if (on) 1 else 0
+    WinSocketApi.ioctlSocket(handle(fd), WinSocketApi.FIONBIO, arg) == 0
+  }
+
+  /** Ends the calls blocked on a stream socket in blocking mode, and makes
+   *  those that start later fail at once: `shutdown` alone leaves a blocked
+   *  `recv` waiting, `CancelIoEx` alone misses a call that starts after it.
+   */
+  def endBlockedCalls(fd: Int): Unit = {
+    Native.shutdown(handle(fd), SHUT_RDWR)
+    Native.CancelIoEx(handle(fd), null)
   }
 
   /** Non-blocking and not inherited; false with [[lastError]] set. */
@@ -106,11 +118,18 @@ private[scalanative] object WinSock {
   /** Scatter read into `count` (address, length) pairs: the bytes read, 0 at
    *  end of stream, or -1 with [[lastError]] set.
    */
-  def readv(fd: Int, bufs: Ptr[Byte], count: Int): Long = {
+  def readv(
+      fd: Int,
+      bufs: Ptr[Byte],
+      count: Int,
+      mayBlock: Boolean = false
+  ): Long = {
     val received = stackalloc[CUnsignedInt]()
     val flags = stackalloc[CUnsignedInt]()
     !flags = 0.toUInt
-    if (Native.WSARecv(
+    val rc =
+      if (mayBlock)
+        Blocking.WSARecv(
           handle(fd),
           bufs,
           count.toUInt,
@@ -118,14 +137,31 @@ private[scalanative] object WinSock {
           flags,
           null,
           null
-        ) != 0) -1L
-    else (!received).toLong
+        )
+      else
+        Native.WSARecv(
+          handle(fd),
+          bufs,
+          count.toUInt,
+          received,
+          flags,
+          null,
+          null
+        )
+    if (rc != 0) -1L else (!received).toLong
   }
 
   /** Gather write; the bytes sent, or -1 with [[lastError]] set. */
-  def writev(fd: Int, bufs: Ptr[Byte], count: Int): Long = {
+  def writev(
+      fd: Int,
+      bufs: Ptr[Byte],
+      count: Int,
+      mayBlock: Boolean = false
+  ): Long = {
     val sent = stackalloc[CUnsignedInt]()
-    if (Native.WSASend(
+    val rc =
+      if (mayBlock)
+        Blocking.WSASend(
           handle(fd),
           bufs,
           count.toUInt,
@@ -133,8 +169,18 @@ private[scalanative] object WinSock {
           0.toUInt,
           null,
           null
-        ) != 0) -1L
-    else (!sent).toLong
+        )
+      else
+        Native.WSASend(
+          handle(fd),
+          bufs,
+          count.toUInt,
+          sent,
+          0.toUInt,
+          null,
+          null
+        )
+    if (rc != 0) -1L else (!sent).toLong
   }
 
   /** Whether a UDP socket reports an ICMP port unreachable as `ECONNRESET` on
@@ -243,6 +289,8 @@ private[scalanative] object WinSock {
   @extern
   private object Native {
     def WSASetLastError(err: CInt): Unit = extern
+    def shutdown(s: CVoidPtr, how: CInt): CInt = extern
+    def CancelIoEx(handle: CVoidPtr, overlapped: CVoidPtr): CInt = extern
     def WSAIoctl(
         s: CVoidPtr,
         code: CInt,
@@ -270,6 +318,32 @@ private[scalanative] object WinSock {
         overlapped: CVoidPtr,
         routine: CVoidPtr
     ): CInt = extern
+    def WSASend(
+        s: CVoidPtr,
+        bufs: Ptr[Byte],
+        count: CUnsignedInt,
+        sent: Ptr[CUnsignedInt],
+        flags: CUnsignedInt,
+        overlapped: CVoidPtr,
+        routine: CVoidPtr
+    ): CInt = extern
+  }
+
+  // For a socket in blocking mode: these wait.
+  @link("ws2_32")
+  @extern
+  private object Blocking {
+    @blocking
+    def WSARecv(
+        s: CVoidPtr,
+        bufs: Ptr[Byte],
+        count: CUnsignedInt,
+        received: Ptr[CUnsignedInt],
+        flags: Ptr[CUnsignedInt],
+        overlapped: CVoidPtr,
+        routine: CVoidPtr
+    ): CInt = extern
+    @blocking
     def WSASend(
         s: CVoidPtr,
         bufs: Ptr[Byte],
