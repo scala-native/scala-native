@@ -65,6 +65,21 @@ class ServiceLoaderReachabilityTest extends LinkerSpec {
       assertEquals(ServiceProviderStatus.Loaded, provider("Baz").status)
   }
 
+  @Test def canFindProvidersInSubdirectories(): Unit = link(
+    "Test",
+    simpleServicesSources - "META-INF/services/Service" ++ Map(
+      "META-INF/services/scala-native/Service" -> "Foo\nBar\nBaz\n"
+    ),
+    _.withServiceProviders(Map("Service" -> Seq("Foo")))
+  ) {
+    case (_, result) =>
+      val providers = result.foundServiceProviders.serviceProviders("Service")
+      assertEquals(3, providers.size)
+      def provider(name: String) = providers.find(_.name == name).get
+      assertEquals(ServiceProviderStatus.Loaded, provider("Foo").status)
+      assertEquals(ServiceProviderStatus.Available, provider("Bar").status)
+  }
+
   @Test def canFindMissingProviders(): Unit = link(
     "Test",
     simpleServicesSources ++ Map(

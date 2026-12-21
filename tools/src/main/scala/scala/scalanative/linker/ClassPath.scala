@@ -50,7 +50,10 @@ object ClassPath {
           val name = nir.Global.Top(io.packageNameFromPath(path))
           nirFiles.update(name, path)
 
-        // First variant for jars, seconds for local directories
+        // First variant for jars, seconds for local directories.
+        // Files in subdirectories count too (documented): a JVM reads only
+        // META-INF/services/<name>, so providers in for example
+        // META-INF/services/scala-native/ are seen by Scala Native alone.
         case path
             if (path.startsWith("/META-INF/services/") ||
               path.startsWith("META-INF/services/")) =>

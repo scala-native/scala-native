@@ -358,6 +358,14 @@ contain a file called `java.nio.file.spi.FileSystemProvider`.
 
 That file contains the line: `my.lib.MyCustomFileSystem`
 
+The toolchain also reads such files in subdirectories of
+`META-INF/services/`, for example
+`META-INF/services/scala-native/java.nio.file.spi.FileSystemProvider`,
+while a JVM reads only the files directly in `META-INF/services/`. A
+library built for both the JVM and Scala Native can put its Scala
+Native specific providers there, so that a JVM never tries to load
+them. The javalib does so for its zip file system provider.
+
 ### Step 2: Configure Scala Native
 
 Scala Native uses an ahead of time compilation model and requires
