@@ -99,6 +99,56 @@ private[scalanative] class Metadata(
   lazy val linkedEnums: Seq[(nir.Global.Top, nir.Global.Member)] =
     linker.LinkedEnums.linked(analysis)
 
+  // Lazy: the class base asks for lambda classes while Metadata initializes
+  private lazy val lambdaClasses =
+    scala.collection.concurrent.TrieMap
+      .empty[(nir.Global, nir.Global.Top), Class]
+
+  /** Class instantiated by given nir.Op.Lambda */
+  def lambdaClass(desc: nir.LambdaDescriptor, impl: nir.Global): Class =
+    lambdaClasses.getOrElseUpdate(
+      (impl, desc.className),
+      linker.LambdaClasses.classOf(analysis, desc, impl)
+    )
+
+  /** Non-capturing lambdas, each has a static instance */
+  lazy val constantLambdas
+      : Seq[(nir.Global.Member, nir.LambdaDescriptor, Class)] = {
+    val instances =
+      mutable.LinkedHashMap.empty[nir.Global.Member, nir.LambdaDescriptor]
+    analysis.defns.foreach {
+      case defn: nir.Defn.Define =>
+        defn.insts.foreach {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Lambda(
+                  desc,
+                  nir.Val.Global(impl: nir.Global.Member, _),
+                  Seq()
+                ),
+                _
+              ) =>
+            instances.getOrElseUpdate(impl, desc)
+          case _ => ()
+        }
+      case _ => ()
+    }
+    instances.iterator.map {
+      case (impl, desc) => (impl, desc, lambdaClass(desc, impl))
+    }.toSeq
+  }
+
+  /** Lambda allocations (per method) that can be placed on the stack */
+  lazy val stackAllocatedLambdas: Map[nir.Global, Map[nir.Local, Class]] =
+    if (config.optimizerConfig.stackAllocateLambdas && config.mode != build.Mode.Debug && config.optimize)
+      LambdaEscapeAnalysis(analysis)
+    else Map.empty
+
+  /** Multi-shot continuations relocate frames, see docs/contrib/nir.md */
+  lazy val usesMultiShotContinuations: Boolean =
+    analysis.preprocessorDefinitions
+      .exists(_.name == "__SCALANATIVE_DELIMCC_MULTISHOT")
+
   /** Proxies of reflectively called methods, registered at startup */
   lazy val reflectiveProxies: nir.Defn.Const =
     ReflectiveProxyTable.defn(proxies)

@@ -4,7 +4,7 @@ package compiler
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.linker.{compileAndLoad, methodName}
+import scala.scalanative.linker.{compileAndLoad, lambdaMethodNames, lambdaOps}
 import scala.scalanative.nir._
 
 class SpecializedLambdaTest2 {
@@ -21,10 +21,7 @@ class SpecializedLambdaTest2 {
            |final class V(val value: Float) extends AnyVal
            |""".stripMargin
     ) { defns =>
-      val methods = defns.collect {
-        case d: Defn.Define if d.name.top.id.startsWith("Test$$$Lambda") =>
-          methodName(d.name.asInstanceOf[Global.Member].sig).getOrElse("")
-      }.toSet
+      val methods = lambdaOps(defns).flatMap(lambdaMethodNames).toSet
       assertTrue(methods.toString, methods("apply$mcVI$sp"))
       assertFalse(methods.toString, methods.exists(_.startsWith("apply$mcL")))
       assertFalse(methods.toString, methods("apply$mcFF$sp"))

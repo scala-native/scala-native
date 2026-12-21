@@ -24,6 +24,7 @@ sealed abstract class Op {
     case Op.Fence(_)               => Type.Unit
 
     case Op.Classalloc(n, _)    => Type.Ref(n, exact = true, nullable = false)
+    case Op.Lambda(desc, _, _)  => desc.resultType
     case Op.Fieldload(ty, _, _) => ty
     case Op.Fieldstore(ty, _, _, _) => Type.Unit
     case Op.Field(_, _)             => Type.Ptr
@@ -164,4 +165,13 @@ object Op {
   final case class Arraystore(ty: Type, arr: Val, idx: Val, value: Val)
       extends Op
   final case class Arraylength(arr: Val) extends Op
+
+  /** Allocates a lambda of shape `desc` whose SAM calls static `impl` with
+   *  `captures` prepended to its arguments.
+   */
+  final case class Lambda(
+      desc: LambdaDescriptor,
+      impl: Val.Global,
+      captures: Seq[Val]
+  ) extends Op
 }

@@ -92,6 +92,28 @@ private[interflow] final class State(
     val fields = cls.fields.map(fld => nir.Val.Zero(fld.ty).canonicalize)
     alloc(ClassKind, cls, fields.toArray[nir.Val], zone)
   }
+  private def fieldIndex(name: nir.Global.Member)(implicit
+      analysis: ReachabilityAnalysis.Result
+  ): Int = analysis.infos(name).asInstanceOf[Field].index
+
+  def allocLambda(
+      cls: Class,
+      desc: nir.LambdaDescriptor,
+      impl: nir.Val.Global,
+      captures: Seq[nir.Val]
+  )(implicit
+      analysis: ReachabilityAnalysis.Result,
+      srcPosition: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Addr = {
+    val values =
+      cls.fields.map(fld => nir.Val.Zero(fld.ty).canonicalize).toArray[nir.Val]
+    values(fieldIndex(desc.implField)) = impl
+    desc.captureFields.zip(captures).foreach {
+      case (fld, value) => values(fieldIndex(fld)) = value
+    }
+    alloc(LambdaKind, cls, values, zone = None)
+  }
   def allocArray(elemty: nir.Type, count: Int, zone: Option[nir.Val])(implicit
       analysis: ReachabilityAnalysis.Result,
       srcPosition: nir.SourcePosition,
@@ -390,6 +412,7 @@ private[interflow] final class State(
       case nir.Op.Varload(v)               => reachVal(v)
       case nir.Op.Varstore(v1, v2)         => reachVal(v1); reachVal(v2)
       case nir.Op.Arrayalloc(_, v1, zh)    => reachVal(v1); zh.foreach(reachVal)
+      case nir.Op.Lambda(_, _, vs)         => vs.foreach(reachVal)
       case nir.Op.Arrayload(_, v1, v2)     => reachVal(v1); reachVal(v2)
       case nir.Op.Arraystore(_, v1, v2, v3) =>
         reachVal(v1); reachVal(v2); reachVal(v3)
@@ -536,6 +559,8 @@ private[interflow] final class State(
       if (materialized == null) materialized = mutable.Map.empty
       materialized
     }
+    // Lambda instances materialized using a single nir.Op.Lambda
+    var lambdaOps: mutable.Set[Addr] = null
     def reachAddr(addr: Addr): Unit = {
       if (!locals.contains(addr)) {
         val local = reachAlloc(addr)
@@ -581,6 +606,22 @@ private[interflow] final class State(
           }
           .toArray[Char]
         nir.Val.String(new java.lang.String(chars))
+      case VirtualInstance(LambdaKind, cls, values, _)
+          if canMaterializeAsLambdaOp(cls, values) =>
+        val desc = cls.lambdaDescriptor.get
+        val impl = values(fieldIndex(desc.implField))
+          .asInstanceOf[nir.Val.Global]
+        val captures = desc.captureFields.map(f => values(fieldIndex(f)))
+        captures.foreach(reachVal)
+        if (lambdaOps == null) lambdaOps = mutable.Set.empty
+        lambdaOps += addr
+        val lambda = emitVirtual(addr)(
+          nir.Op.Lambda(desc, impl, captures.map(escapedVal))
+        )
+        // Op.Lambda is typed as the functional interface, but optimizer
+        // might have already specialized code for the exact lambda class
+        val clsTy = nir.Type.Ref(cls.name, exact = true, nullable = false)
+        emitVirtual(addr)(nir.Op.Conv(nir.Conv.Bitcast, clsTy, lambda))
       case VirtualInstance(_, cls, values, zone) =>
         emitVirtual(addr)(
           nir.Op.Classalloc(cls.name, zone.map(escapedVal))
@@ -596,7 +637,25 @@ private[interflow] final class State(
         escapedVal(value)
     }
 
+    // Atomic Op.Lambda only if no capture is an unmaterialized virtual
+    // instance, which might reference the lambda itself
+    def canMaterializeAsLambdaOp(cls: Class, values: Array[nir.Val]): Boolean =
+      cls.lambdaDescriptor.exists { desc =>
+        values(fieldIndex(desc.implField)).isInstanceOf[nir.Val.Global] &&
+        values.forall {
+          case nir.Val.Virtual(addr) =>
+            locals.contains(addr) || (heap(addr) match {
+              case _: VirtualInstance => false
+              case _                  => true
+            })
+          case _ => true
+        }
+      }
+
     def reachInit(local: nir.Val, addr: Addr): Unit = heap(addr) match {
+      case VirtualInstance(LambdaKind, _, _, _)
+          if lambdaOps != null && lambdaOps.contains(addr) =>
+        ()
       case VirtualInstance(ArrayKind, cls, values, zone) =>
         val ArrayRef(elemty, _) = cls.ty: @unchecked
         val canConstantInit =
@@ -626,9 +685,12 @@ private[interflow] final class State(
           if !hasEscaped(values(analysis.StringValueField.index)) =>
         ()
       case VirtualInstance(_, cls, vals, zone) =>
+        val unusedField = cls.lambdaDescriptor.collect {
+          case desc if !LambdaClasses.usesImplField(cls) => desc.implField
+        }
         cls.fields.zip(vals).foreach {
           case (fld, value) =>
-            if (!value.isDefaultValue) {
+            if (!value.isDefaultValue && !unusedField.contains(fld.name)) {
               reachVal(value)
               zone.foreach(reachVal)
               emitVirtual(addr)(
@@ -687,6 +749,7 @@ private[interflow] final class State(
       case nir.Op.Varload(v)               => reachVal(v)
       case nir.Op.Varstore(v1, v2)         => reachVal(v1); reachVal(v2)
       case nir.Op.Arrayalloc(_, v1, zh)    => reachVal(v1); zh.foreach(reachVal)
+      case nir.Op.Lambda(_, _, vs)         => vs.foreach(reachVal)
       case nir.Op.Arrayload(_, v1, v2)     => reachVal(v1); reachVal(v2)
       case nir.Op.Arraystore(_, v1, v2, v3) =>
         reachVal(v1); reachVal(v2); reachVal(v3)
@@ -757,6 +820,8 @@ private[interflow] final class State(
         nir.Op.Varstore(escapedVal(v1), escapedVal(v2))
       case nir.Op.Arrayalloc(ty, v1, zh) =>
         nir.Op.Arrayalloc(ty, escapedVal(v1), zh.map(escapedVal))
+      case nir.Op.Lambda(desc, impl, vs) =>
+        nir.Op.Lambda(desc, impl, vs.map(escapedVal))
       case nir.Op.Arrayload(ty, v1, v2) =>
         nir.Op.Arrayload(ty, escapedVal(v1), escapedVal(v2))
       case nir.Op.Arraystore(ty, v1, v2, v3) =>

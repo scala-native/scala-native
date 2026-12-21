@@ -119,6 +119,9 @@ final class Class(
   var allocations = 0
   def allocated = allocations > 0
 
+  /** Set for classes implementing `nir.Op.Lambda` */
+  var lambdaDescriptor: Option[nir.LambdaDescriptor] = None
+
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]
     def add(info: Class): Unit = {

@@ -54,6 +54,14 @@ package object linker {
   def allInsts(defns: Seq[nir.Defn]): Seq[nir.Inst] =
     defns.collect { case defn: nir.Defn.Define => defn.insts }.flatten
 
+  /** All lambdas created by given definitions */
+  def lambdaOps(defns: Seq[nir.Defn]): Seq[nir.Op.Lambda] =
+    allInsts(defns).collect { case nir.Inst.Let(_, op: nir.Op.Lambda, _) => op }
+
+  /** Names of the SAM and bridge methods of a lambda */
+  def lambdaMethodNames(op: nir.Op.Lambda): Seq[String] =
+    (op.desc.sam +: op.desc.bridges).flatMap(methodName)
+
   /** Names of layout intrinsics left unresolved by the compiler plugin */
   def unresolvedLayoutIntrinsics(insts: Seq[nir.Inst]): Seq[String] =
     insts

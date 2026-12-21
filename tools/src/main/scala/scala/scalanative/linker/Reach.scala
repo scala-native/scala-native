@@ -39,6 +39,8 @@ private[linker] class Reach(
       pos: nir.SourcePosition
   )
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
+  private val lambdaDescriptors =
+    mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
 
   // See LinkedEnums
   private val enumClasses = mutable.Set.empty[nir.Global.Top]
@@ -931,6 +933,10 @@ private[linker] class Reach(
     case nir.Op.Varstore(slot, value) =>
       reachVal(slot)
       reachVal(value)
+    case nir.Op.Lambda(desc, impl, captures) =>
+      // A specialized class reaches the implementation itself if it calls it
+      if (!reachLambda(desc, impl)) reachVal(impl)
+      captures.foreach(reachVal)
     case nir.Op.Arrayalloc(ty, init, zoneHandle) =>
       classInfo(nir.Type.toArrayClass(ty)).foreach(reachAllocation)
       reachType(ty)
@@ -947,6 +953,75 @@ private[linker] class Reach(
       reachVal(value)
     case nir.Op.Arraylength(arr) =>
       reachVal(arr)
+  }
+
+  /** Synthesize (once per shape) and allocate the class implementing lambdas of
+   *  the given shape. Returns whether it is a class specialized for `impl`.
+   */
+  def reachLambda(desc: nir.LambdaDescriptor, impl: nir.Val.Global)(implicit
+      srcPosition: nir.SourcePosition
+  ): Boolean = {
+    reachLambdaShape(desc)
+    impl.name match {
+      case implName: nir.Global.Member
+          if LambdaClasses.isSpecializing(config) =>
+        val name = desc.specializedClassName(implName)
+        loadSynthesized(name) {
+          val implDefn = lookup(implName, ignoreIfUnavailable = true)
+            .collect { case defn: nir.Defn.Define => defn }
+          // Position of the implementation is visible in stack traces
+          LambdaClasses.synthesizeSpecialized(
+            desc,
+            implName,
+            implDefn,
+            embed = LambdaClasses.embedsImplementation(config)
+          )(implDefn.fold(srcPosition)(_.pos))
+        }
+        classInfo(name).foreach { cls =>
+          cls.lambdaDescriptor = Some(desc)
+          reachAllocation(cls)
+        }
+        true
+      case _ =>
+        classInfo(desc.className).foreach(reachAllocation)
+        false
+    }
+  }
+
+  /** When re-linking after optimization the (optimized) definitions of a
+   *  synthesized class are already available
+   */
+  private def loadSynthesized(
+      name: nir.Global.Top
+  )(synthesize: => Seq[nir.Defn]): Unit =
+    if (!loaded.contains(name)) {
+      val scope = mutable.Map.empty[nir.Global, nir.Defn]
+      loader.load(name).getOrElse(synthesize).foreach { defn =>
+        scope(defn.name) = defn
+      }
+      loaded(name) = scope
+    }
+
+  private def reachLambdaShape(
+      desc: nir.LambdaDescriptor
+  )(implicit srcPosition: nir.SourcePosition): Unit = {
+    val name = desc.className
+    lambdaDescriptors.get(name) match {
+      case Some(existing) =>
+        if (existing != desc)
+          fail(
+            s"Lambda class name conflict for ${name.show}: $existing and $desc"
+          )
+      case None =>
+        lambdaDescriptors(name) = desc
+        loadSynthesized(name)(LambdaClasses.synthesize(desc))
+        classInfo(name).foreach { cls =>
+          cls.lambdaDescriptor = Some(desc)
+          // Fields are always written when lowering Op.Lambda
+          reachGlobal(desc.implField)
+          desc.captureFields.foreach(reachGlobal)
+        }
+    }
   }
 
   def reachNext(
