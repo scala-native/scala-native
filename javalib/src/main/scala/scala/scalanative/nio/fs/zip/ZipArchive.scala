@@ -295,7 +295,9 @@ private[zip] object ZipDirectory {
     var firstError: ZipException = null
     // Where the locator of each candidate would start
     val locators = new java.util.HashSet[java.lang.Long]()
-    exact.forEach(at => locators.add(tailStart + at.intValue() - Zip64LocatorSize))
+    exact.forEach(at =>
+      locators.add(tailStart + at.intValue() - Zip64LocatorSize)
+    )
     val search = new Zip64EndSearch(ch, fileSize, locators)
     val it = exact.iterator()
     while (it.hasNext()) {

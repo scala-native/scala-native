@@ -110,7 +110,10 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     if (Files.exists(absolute, Array.empty[LinkOption]) || parent == null)
       keyOf(absolute)
     else
-      try parent.toRealPath(Array.empty[LinkOption]).resolve(absolute.getFileName())
+      try
+        parent
+          .toRealPath(Array.empty[LinkOption])
+          .resolve(absolute.getFileName())
       catch { case _: IOException => absolute.normalize() }
   }
 
