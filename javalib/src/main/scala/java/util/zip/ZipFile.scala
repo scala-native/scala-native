@@ -69,7 +69,14 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
 
   private val mEntries = new ju.LinkedHashMap[String, ZipEntry](64)
 
-  readCentralDir()
+  // A file which is not a valid archive is not left open
+  try readCentralDir()
+  catch {
+    case e: Throwable =>
+      try mRaf.close()
+      catch { case suppressed: Throwable => e.addSuppressed(suppressed) }
+      throw e
+  }
 
   override protected def finalize(): Unit =
     close()
