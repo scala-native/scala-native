@@ -9,7 +9,7 @@ object SourceLevelDebuggingConfigOptions
     extends Options[SourceLevelDebuggingConfig](
       "Source Level Debugging options:"
     ) {
-  val enabled = value[Boolean]("--debug-info", "---debug-info")(
+  val enabled = value[Boolean]("--debug-info")(
     "<value>",
     "Should enable generation of source level debug metadata"
   )(_.enabled(_))
