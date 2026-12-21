@@ -20,9 +20,11 @@ object PrinterOptions extends Options[PrinterOptions]("Other options:") {
       c.copy(classpath = x :: Nil, usingDefaultClassPath = false)
     else c.copy(classpath = c.classpath :+ x)
   )
+
   val fromPath = flag("--from-path")(
     "Instead of passing class/object names, pass NIR file paths."
   )(_.copy(fromPath = true))
+
   val verbose = flag("--verbose", "-v")(
     "Print all informations about NIR, including method definitions."
   )(_.copy(verbose = true))

@@ -9,10 +9,12 @@ object ConfigOptions extends Options[LinkerOptions]("Config options:") {
     "<main>",
     "Main class - entry point for application"
   )((o, x) => o.copy(config = o.config.withMainClass(Some(x))))
+
   val outpath = value[String]("--outpath", "-o")(
     "<output-path>",
     "Path of the resulting output binary."
   )((o, x) => o.copy(outpath = Some(x)))
+
   val workdir = value[String]("--workdir")(
     "<path-to-directory>",
     "Scala Native working directory. [.]"

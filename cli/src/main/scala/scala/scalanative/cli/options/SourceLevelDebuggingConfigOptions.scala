@@ -13,6 +13,7 @@ object SourceLevelDebuggingConfigOptions
     "<value>",
     "Should enable generation of source level debug metadata"
   )(_.enabled(_))
+
   val all = flag("--debug-all", "-g")(
     "Should enable all debug metadata generation"
   )(
@@ -20,15 +21,18 @@ object SourceLevelDebuggingConfigOptions
       .generateFunctionSourcePositions(true)
       .generateLocalVariables(true)
   )
+
   val functionSourcePositions =
     value[Boolean]("--debug-function-source-positions")(
       "<value>",
       "Should enable generation of function source position for stack traces"
     )(_.generateFunctionSourcePositions(_))
+
   val localVariables = value[Boolean]("--debug-local-variables")(
     "<value>",
     "Should enable generation of localv variables metadata"
   )(_.generateLocalVariables(_))
+
   val sourceRoot = value[String]("--debug-source-root")(
     "<value>",
     "Add custom sources root directory",

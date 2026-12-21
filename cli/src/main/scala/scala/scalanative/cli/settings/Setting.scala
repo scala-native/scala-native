@@ -132,6 +132,7 @@ abstract class Options[C](val title: String) {
 /** `--help` and `--version`. */
 final class HelpOptions[C] extends Options[C]("Help options:") {
   val printHelp = help("--help", "-h")("Print this usage text and exit.")
+
   val printVersion =
     version("--version")("Print scala-native-cli version and exit.")
 }
