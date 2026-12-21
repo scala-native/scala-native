@@ -128,8 +128,9 @@ package object runtime {
 
     // Both runnable from the NativeExecutionContext.queue and the running threads can spawn new runnables
     while ({
-      // drain the queue
-      queue.helpComplete()
+      // A signal can claim shutdown while a task is running. Recheck the
+      // claim before taking another task, including when tasks refill the queue.
+      while (gracefully && queue.nonEmpty) queue.stealWork(1)
       // queue is empty, threads might be still running
       if (isMultithreadingEnabled) {
         if (shouldWaitForThreads) LockSupport.park()
@@ -137,8 +138,32 @@ package object runtime {
       }
       shouldWaitForThreads || shouldRunQueuedTasks
     }) ()
+    onMainExit()
     NativeThread.TLS.currentThreadInfo().isInitialized = false
     StackOverflowGuards.close()
+  }
+
+  // The generated executable also calls this when main throws, without
+  // waiting for unrelated non-daemon threads.
+  @noinline private[runtime] def onMainExit(): Unit = {
+    import MainThreadShutdownContext._
+    claimExit()
+    // A signal shutdown runs the hooks and exits on another thread. Returning
+    // from main would exit concurrently, with the status of main. Main ends as
+    // seen by the hooks, so joining it returns, but its stack stays for good.
+    if (isMultithreadingEnabled) {
+      if (!gracefully) {
+        val thread = Thread.currentThread()
+        thread.synchronized {
+          NativeThread.currentNativeThread.state = NativeThread.State.Terminated
+          thread.notifyAll()
+        }
+        while (true) {
+          Thread.interrupted() // a pending interrupt makes park return at once
+          LockSupport.park()
+        }
+      }
+    }
   }
 
   @nowarn("msg=Catching Throwable")

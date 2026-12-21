@@ -11,11 +11,7 @@ import java.nio.file.attribute.{
   BasicFileAttributes, FileAttribute, FileAttributeView
 }
 import java.util.concurrent.ExecutorService
-import java.util.{LinkedList, List, Map, ServiceLoader, Set}
-
-import scala.scalanative.meta.LinktimeInfo.isWindows
-import scala.scalanative.nio.fs.unix.UnixFileSystemProvider
-import scala.scalanative.nio.fs.windows.WindowsFileSystemProvider
+import java.util.{ArrayList, Collections, List, Map, ServiceLoader, Set}
 
 abstract class FileSystemProvider protected () {
 
@@ -77,7 +73,7 @@ abstract class FileSystemProvider protected () {
       options: Set[_ <: OpenOption],
       attrs: Array[FileAttribute[_]]
   ): SeekableByteChannel =
-    FileChannel.open(path, options, attrs)
+    newFileChannel(path, options, attrs)
 
   def newDirectoryStream(
       dir: Path,
@@ -145,16 +141,37 @@ abstract class FileSystemProvider protected () {
 }
 
 object FileSystemProvider {
-  def installedProviders: List[FileSystemProvider] = {
-    val list = new LinkedList[FileSystemProvider]
-    val defaultProvider =
-      if (isWindows) new WindowsFileSystemProvider()
-      else new UnixFileSystemProvider()
 
-    list.add(defaultProvider)
-    ServiceLoader.load(classOf[FileSystemProvider]).forEach(list.add(_))
+  /* The provider of the default file system first, then the providers
+   * enabled at link time (see NativeConfig.withServiceProviders). Loaded
+   * once: file systems are looked up in the provider which created them.
+   */
+  private lazy val providers: List[FileSystemProvider] = {
+    val list = new ArrayList[FileSystemProvider]
+    list.add(FileSystems.getDefault().provider())
+    ServiceLoader
+      .load(classOf[FileSystemProvider])
+      .forEach { provider =>
+        if (forScheme(list, provider.getScheme()) == null) list.add(provider)
+      }
+    Collections.unmodifiableList(list)
+  }
 
-    list
+  def installedProviders: List[FileSystemProvider] = providers
+
+  private[file] def forScheme(scheme: String): FileSystemProvider =
+    forScheme(providers, scheme)
+
+  private def forScheme(
+      providers: List[FileSystemProvider],
+      scheme: String
+  ): FileSystemProvider = {
+    val it = providers.iterator()
+    while (it.hasNext()) {
+      val provider = it.next()
+      if (provider.getScheme().equalsIgnoreCase(scheme)) return provider
+    }
+    null
   }
 
 }

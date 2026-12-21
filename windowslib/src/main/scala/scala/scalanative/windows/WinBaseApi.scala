@@ -124,6 +124,13 @@ object WinBaseApi {
       flags: DWord
   ): Boolean = extern
 
+  def QueryFullProcessImageNameW(
+      process: Handle,
+      flags: DWord,
+      exeName: CWString,
+      size: Ptr[DWord]
+  ): Boolean = extern
+
   def RegisterWaitForSingleObject(
       retHandle: Ptr[Handle],
       ref: Handle,

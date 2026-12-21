@@ -1,7 +1,5 @@
 package java.lang
 
-import AbstractStringBuilder.INITIAL_CAPACITY
-
 final class StringBuilder
     extends AbstractStringBuilder
     with Appendable
@@ -10,24 +8,17 @@ final class StringBuilder
     with Serializable {
   def this(capacity: Int) = {
     this()
-    value = new Array[scala.Char](capacity)
+    value = new Array[scala.Byte](capacity)
   }
 
   def this(seq: CharSequence) = {
     this()
-    val string = seq.toString
-    count = string.length()
-    shared = false
-    value = new Array[scala.Char](count + INITIAL_CAPACITY)
-    string.getChars(0, count, value, 0)
+    initFrom(seq)
   }
 
   def this(string: String) = {
     this()
-    count = string.length()
-    shared = false
-    value = new Array[scala.Char](count + INITIAL_CAPACITY)
-    string.getChars(0, count, value, 0)
+    initFrom(string)
   }
 
   def append(b: scala.Boolean): StringBuilder = {
@@ -35,18 +26,18 @@ final class StringBuilder
     this
   }
 
-  def append(c: scala.Char): StringBuilder = {
+  @inline def append(c: scala.Char): StringBuilder = {
     append0(c)
     this
   }
 
   def append(i: scala.Int): StringBuilder = {
-    append0(Integer.toString(i))
+    append0Decimal(i)
     this
   }
 
   def append(l: scala.Long): StringBuilder = {
-    append0(Long.toString(l))
+    append0Decimal(l)
     this
   }
 
@@ -66,7 +57,7 @@ final class StringBuilder
     this
   }
 
-  def append(str: String): StringBuilder = {
+  @inline def append(str: String): StringBuilder = {
     append0(str)
     this
   }
@@ -75,7 +66,7 @@ final class StringBuilder
     if (sb == null) {
       appendNull()
     } else {
-      append0(sb.getValue(), 0, sb.length())
+      appendBuilder(sb)
     }
     this
   }
@@ -95,8 +86,11 @@ final class StringBuilder
   }
 
   def append(seq: CharSequence): StringBuilder = {
-    if (seq == null) appendNull()
-    else append0(seq.toString)
+    seq match {
+      case null      => appendNull()
+      case s: String => append0(s)
+      case _         => append0(seq, 0, seq.length())
+    }
     this
   }
 
