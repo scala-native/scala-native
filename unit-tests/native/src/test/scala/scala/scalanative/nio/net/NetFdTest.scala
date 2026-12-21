@@ -75,6 +75,27 @@ class NetFdTest {
     IOTestUtils.close(w)
   }
 
+  /* An operation that holds a lease may be about to make a call that must not
+   * block, so the fd stays non-blocking until it leaves.
+   */
+  @Test def blockingModeWaitsForOtherLeases(): Unit = {
+    assumeFalse("POSIX only", isWindows)
+    val (r, w) = IOTestUtils.pipe()
+    val nfd = new NetFd(r, stream = false)
+    try {
+      nfd.acquire()
+      try {
+        nfd.enterBlockingMode()
+        assertFalse("blocking mode under a lease", nfd.inBlockingMode)
+      } finally nfd.release()
+      nfd.enterBlockingMode()
+      assertTrue("blocking mode", nfd.inBlockingMode)
+    } finally {
+      nfd.close()
+      IOTestUtils.close(w)
+    }
+  }
+
   // The close lands anywhere from before the call to inside it.
   @Test def closeRacingWithBlockingPipeReadNeverHangs(): Unit = {
     assumeFalse("POSIX only", isWindows)

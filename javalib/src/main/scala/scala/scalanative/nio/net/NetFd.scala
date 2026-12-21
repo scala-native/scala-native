@@ -158,15 +158,24 @@ final class NetFd(val fd: Int, stream: Boolean = true)
 
   /** Clears `O_NONBLOCK` unless the fd has to stay non-blocking. Only for a
    *  connected stream socket whose blocked calls `shutdown(2)` ends, by a
-   *  thread that is not an unpinned virtual thread.
+   *  thread that is not an unpinned virtual thread, and holding no lease.
+   *
+   *  Does nothing while another operation holds a lease: it may have seen the
+   *  fd non-blocking and be about to make a call that must not block (a virtual
+   *  thread would block its carrier). The flag is set before the leases are
+   *  read, and an operation reads it after taking its lease, so one of the two
+   *  sees the other.
    */
   def enterBlockingMode(): Unit = if (!isWindows) {
     if ((stream || signalWakeAvailable) && tryAcquire()) {
       try {
         lock.lock()
         try
-          if (!nonBlockingForGood && !blockingMode && setNonBlocking(false))
+          if (!nonBlockingForGood && !blockingMode) {
             blockingMode = true
+            val alone = (state.get() & ~Closing) == 1
+            if (!alone || !setNonBlocking(false)) blockingMode = false
+          }
         finally lock.unlock()
       } finally release()
     }
