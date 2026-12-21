@@ -342,12 +342,16 @@ object Net {
       val failed = stackalloc[Boolean]()
       val rc = WinSock.connectReady(fd, failed)
       if (rc < 0) throw socketException("WSAPoll", lastError())
-      else if (rc == 0) false
       else {
+        // Also when not ready: before Windows 10 2004 WSAPoll does not
+        // report a failed connect.
         val err = intOption(fd, socket.SOL_SOCKET, socket.SO_ERROR)
         if (err != 0) throw connectException(WinSock.translate(err))
-        if (!failed) throw new ConnectException("Connection failed")
-        true
+        if (rc == 0) false
+        else {
+          if (!failed) throw new ConnectException("Connection failed")
+          true
+        }
       }
     } else connectOutcomePosix(fd)
 
