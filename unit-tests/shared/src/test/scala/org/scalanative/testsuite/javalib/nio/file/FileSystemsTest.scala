@@ -2,10 +2,12 @@ package org.scalanative.testsuite.javalib.nio.file
 
 import java.net.URI
 import java.nio.file._
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.spi.FileSystemProvider
 import java.util.HashMap
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -133,6 +135,24 @@ class FileSystemsTest {
         provider.checkAccess(dir.resolve("missing"))
       )
     } finally Files.delete(dir)
+  }
+
+  @Test def fileKeysEqualOnlyKeysOfTheSameFile(): Unit = {
+    val dir = Files.createTempDirectory("FileSystemsTest")
+    try {
+      def keyOf(p: Path) =
+        Files.readAttributes(p, classOf[BasicFileAttributes]).fileKey()
+      val key = keyOf(dir)
+      assumeTrue("no file keys", key != null)
+      assertEquals(key, keyOf(dir))
+      assertNotEquals(key, Integer.valueOf(key.hashCode()))
+      assertNotEquals(key, keyOf(Files.createTempFile(dir, "a", ".txt")))
+    } finally {
+      val walk = Files.list(dir)
+      try walk.forEach(p => Files.delete(p))
+      finally walk.close()
+      Files.delete(dir)
+    }
   }
 
   @Test def defaultFileSystemPathsUseDefaultProvider(): Unit = {
