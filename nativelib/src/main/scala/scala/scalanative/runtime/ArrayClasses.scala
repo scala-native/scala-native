@@ -30,7 +30,12 @@ object ArrayClasses {
         val component = cls.asInstanceOf[Class[_]]
         val known = classes.get(component)
         if (known != null) known
-        else classes.computeIfAbsent(component, _ => create(cls))
+        else {
+          // null when the pool is full; computeIfAbsent then maps nothing
+          val created = classes.computeIfAbsent(component, _ => create(cls))
+          if (created == null) throw poolExhausted(cls)
+          created
+        }
       }
     // Release: readers load the class through this pointer (a dependent load,
     // ordered on every supported architecture), so they see it initialized
@@ -118,6 +123,29 @@ object ArrayClasses {
         "Cannot create an array of " + component.getName()
       )
 
+  /* Like the JVM out of space for class metadata. Lists the array types
+   * created at runtime so far: naming them in code, e.g. with
+   * `classOf[Array[T]]`, makes the linker define their classes.
+   */
+  private def poolExhausted(component: _Class[_]): OutOfMemoryError = {
+    val names = new java.util.ArrayList[String]
+    classes.values().forEach { cls =>
+      if (!StaticRoots.isStaticObject(castObjectToRawPtr(cls)))
+        names.add(cls.getName())
+    }
+    names.sort(null)
+    val created = new java.lang.StringBuilder
+    names.forEach(name => created.append("\n  ").append(name))
+    new OutOfMemoryError(
+      "Cannot create the class of arrays of " + component.getName() +
+        ": the pool of array classes created at runtime (" +
+        castRawSizeToLong(StaticRoots.runtimeClassPoolSize()) +
+        " bytes) is full. Array types created at runtime:" + created +
+        "\nMention these types in code, e.g. classOf[Array[T]], so that the " +
+        "linker defines their classes."
+    )
+  }
+
   private def create(component: _Class[_]): Class[_] = {
     val dims = dimensions(component) + 1
     if (dims > MaxDimensions)
@@ -128,8 +156,7 @@ object ArrayClasses {
     val template = classOf[ObjectArray].asInstanceOf[_Class[_]]
     val size = objectArrayClassSize
     val rawptr = StaticRoots.allocRuntimeClass(size)
-    if (castRawPtrToLong(rawptr) == 0L)
-      throw new OutOfMemoryError("Cannot allocate the class of an array")
+    if (castRawPtrToLong(rawptr) == 0L) return null
     ffi.memcpy(rawptr, castObjectToRawPtr(template), size)
     val cls = castRawPtrToObject(rawptr).asInstanceOf[_Class[_]]
     // The lock word is an Int; in a compact header it shares the class word

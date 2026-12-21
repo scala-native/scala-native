@@ -19,8 +19,13 @@ SN_SECTION_LOCAL void scalanative_register_static_roots(void);
  */
 SN_SECTION_LOCAL bool scalanative_is_static_object(void *object);
 
-/* Zeroed, never freed memory for a runtime class; NULL when out of memory. */
+/* Zeroed, never freed memory for a class created at runtime, within reach of
+ * compact class references; NULL when the pool is full.
+ */
 SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size);
+
+/* Size in bytes of the pool of classes created at runtime. */
+SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void);
 
 #ifdef __cplusplus
 }

@@ -1,7 +1,5 @@
 #include "staticRoots.h"
 #include "gc/shared/ScalaNativeGC.h"
-#include "gc/shared/GCHooks.h"
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -32,75 +30,53 @@ SN_SECTION_LOCAL bool scalanative_is_static_object(void *object) {
            containsObject(scalanative_static_globals_section(), object);
 }
 
-/* Array classes created at runtime, see runtime.ArrayClasses. Never freed;
- * their name is a root. Lock words hold no reference: the monitor table keeps
- * their monitors. The list only grows; collectors read the published count
- * without locking, so they never wait for a mutator stopped while holding it.
+/* Array classes created at runtime, see runtime.ArrayClasses. They live in
+ * static storage, so that compact class references reach them, and are never
+ * freed. The pool is a root range: their names are the only references they
+ * hold to the heap. Lock words hold none, the monitor table keeps monitors.
  */
-#define CLASSES_PER_CHUNK 64
+#define RUNTIME_CLASS_POOL_SIZE 4096
+#define RUNTIME_CLASS_ALIGNMENT 16
 
-typedef struct ClassChunk {
-    struct ClassChunk *next;
-    Rtti *classes[CLASSES_PER_CHUNK];
-} ClassChunk;
-
-static ClassChunk firstChunk;
-static ClassChunk *lastChunk = &firstChunk;
-static atomic_size_t publishedClasses;
+static _Alignas(
+    RUNTIME_CLASS_ALIGNMENT) char runtimeClassPool[RUNTIME_CLASS_POOL_SIZE];
+static size_t runtimeClassPoolUsed;
 
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) && defined(_WIN32)
-static SRWLOCK classesLock = SRWLOCK_INIT;
-static void lockClasses(void) { AcquireSRWLockExclusive(&classesLock); }
-static void unlockClasses(void) { ReleaseSRWLockExclusive(&classesLock); }
+static SRWLOCK poolLock = SRWLOCK_INIT;
+static void lockPool(void) { AcquireSRWLockExclusive(&poolLock); }
+static void unlockPool(void) { ReleaseSRWLockExclusive(&poolLock); }
 #elif defined(SCALANATIVE_MULTITHREADING_ENABLED)
-static pthread_mutex_t classesLock = PTHREAD_MUTEX_INITIALIZER;
-static void lockClasses(void) {
-    if (pthread_mutex_lock(&classesLock) != 0)
+static pthread_mutex_t poolLock = PTHREAD_MUTEX_INITIALIZER;
+static void lockPool(void) {
+    if (pthread_mutex_lock(&poolLock) != 0)
         abort();
 }
-static void unlockClasses(void) { pthread_mutex_unlock(&classesLock); }
+static void unlockPool(void) { pthread_mutex_unlock(&poolLock); }
 #else
-static void lockClasses(void) {}
-static void unlockClasses(void) {}
+static void lockPool(void) {}
+static void unlockPool(void) {}
 #endif
 
 SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size) {
-    Rtti *cls = calloc(1, size);
-    if (cls == NULL)
-        return NULL;
-    lockClasses();
-    size_t count =
-        atomic_load_explicit(&publishedClasses, memory_order_relaxed);
-    size_t index = count % CLASSES_PER_CHUNK;
-    if (count > 0 && index == 0) {
-        ClassChunk *chunk = calloc(1, sizeof(ClassChunk));
-        if (chunk == NULL)
-            abort();
-        lastChunk->next = chunk;
-        lastChunk = chunk;
+    size_t aligned = (size + RUNTIME_CLASS_ALIGNMENT - 1) &
+                     ~(size_t)(RUNTIME_CLASS_ALIGNMENT - 1);
+    void *cls = NULL;
+    lockPool();
+    if (aligned <= RUNTIME_CLASS_POOL_SIZE - runtimeClassPoolUsed) {
+        cls = runtimeClassPool + runtimeClassPoolUsed;
+        runtimeClassPoolUsed += aligned;
     }
-    lastChunk->classes[index] = cls;
-    atomic_store_explicit(&publishedClasses, count + 1, memory_order_release);
-    unlockClasses();
+    unlockPool();
     return cls;
 }
 
-// Root provider, see GCHooks.h
-static void scanRuntimeClasses(void *data, GC_ScanRangeFn *scan, void *ctx) {
-    (void)data;
-    size_t count =
-        atomic_load_explicit(&publishedClasses, memory_order_acquire);
-    ClassChunk *chunk = &firstChunk;
-    for (size_t i = 0; i < count; i++) {
-        if (i > 0 && i % CLASSES_PER_CHUNK == 0)
-            chunk = chunk->next;
-        Rtti *cls = chunk->classes[i % CLASSES_PER_CHUNK];
-        scan(ctx, &cls->rt.name, &cls->rt.name + 1);
-    }
+SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void) {
+    return RUNTIME_CLASS_POOL_SIZE;
 }
 
 SN_SECTION_LOCAL void scalanative_register_static_roots(void) {
     registerSection(scalanative_static_globals_section());
-    if (!scalanative_GC_add_root_provider(scanRuntimeClasses, NULL))
-        abort();
+    scalanative_GC_add_roots(runtimeClassPool,
+                             runtimeClassPool + RUNTIME_CLASS_POOL_SIZE);
 }

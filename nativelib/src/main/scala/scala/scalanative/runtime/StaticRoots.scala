@@ -8,10 +8,13 @@ private[runtime] object StaticRoots {
   @name("scalanative_is_static_object")
   def isStaticObject(obj: RawPtr): CBool = extern
 
-  // Never freed; name and lock word are GC roots
+  // From a fixed pool in static storage, never freed; null when it is full
   @blocking
   @name("scalanative_alloc_runtime_class")
   def allocRuntimeClass(size: RawSize): RawPtr = extern
+
+  @name("scalanative_runtime_class_pool_size")
+  def runtimeClassPoolSize(): RawSize = extern
 
   // {RTTI, RTTI size} of ObjectArray and the linker's classes of arrays of
   // references
