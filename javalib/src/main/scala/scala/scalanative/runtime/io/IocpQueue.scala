@@ -324,13 +324,15 @@ private[io] final class IocpQueue extends EventQueue {
       case _: IOException => handles(fd) = state.disarmed
     }
 
-  private def baseOf(fd: Int): Long = {
-    val p = stackalloc[Long]()
-    val err = WinIocp.socketBase(fd.toLong, p)
-    if (err == WinSocketApiExt.WSAENOTSOCK && waitables.contains(fd)) Waitable
-    else if (err != 0) throw winException("SIO_BASE_HANDLE", err)
-    else !p
-  }
+  // A waitable handle is checked first: the socket queries would all fail.
+  private def baseOf(fd: Int): Long =
+    if (waitables.contains(fd)) Waitable
+    else {
+      val p = stackalloc[Long]()
+      val err = WinIocp.socketBase(fd.toLong, p)
+      if (err != 0) throw winException("SIO_BASE_HANDLE", err)
+      else !p
+    }
 
   @inline private def addr(op: CVoidPtr): Long = op.toLong
   @inline private def ptr(op: Long): CVoidPtr = op.toPtr[Byte]
