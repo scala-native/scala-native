@@ -86,6 +86,28 @@ final class NetFd(val fd: Int, stream: Boolean = true)
 
   private def closing: Boolean = (state.get() & Closing) != 0
 
+  /** Takes `lock`; true if the thread was interrupted meanwhile (its status is
+   *  then clear). `lock.lock()` would re-assert such an interrupt while holding
+   *  `lock`, which runs the thread's `Interruptible`: the channel's close,
+   *  which waits for the interrupting thread, itself in [[wakeAll]] waiting for
+   *  `lock`. [[unlock]] re-asserts the interrupt after releasing.
+   */
+  private def lockQuietly(): Boolean = {
+    var interrupted = false
+    var held = false
+    while (!held)
+      try {
+        lock.lockInterruptibly()
+        held = true
+      } catch { case _: InterruptedException => interrupted = true }
+    interrupted
+  }
+
+  private def unlock(interrupted: Boolean): Unit = {
+    lock.unlock()
+    if (interrupted) Thread.currentThread().interrupt()
+  }
+
   /** Leases the fd; throws `ClosedChannelException` once closed. */
   def acquire(): Unit =
     if (!tryAcquire()) throw new ClosedChannelException()
@@ -137,7 +159,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   }
 
   private def wakeAll(): Unit = {
-    lock.lock()
+    val interrupted = lockQuietly()
     try {
       if (cancel != null) cancel.signal()
       wake(readerPoller)
@@ -150,7 +172,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         if (stream) socket.shutdown(fd, socket.SHUT_RDWR)
         else endCallsBySignal()
       }
-    } finally lock.unlock()
+    } finally unlock(interrupted)
   }
 
   /** True while the fd is in blocking mode: a call on it may block. */
@@ -169,14 +191,14 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   def enterBlockingMode(): Unit = if (!isWindows) {
     if ((stream || signalWakeAvailable) && tryAcquire()) {
       try {
-        lock.lock()
+        val interrupted = lockQuietly()
         try
           if (!nonBlockingForGood && !blockingMode) {
             blockingMode = true
             val alone = (state.get() & ~Closing) == 1
             if (!alone || !setNonBlocking(false)) blockingMode = false
           }
-        finally lock.unlock()
+        finally unlock(interrupted)
       } finally release()
     }
   }
@@ -187,7 +209,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  an error or `close` ends it.
    */
   def leaveBlockingMode(): Unit = {
-    lock.lock()
+    val interrupted = lockQuietly()
     try {
       nonBlockingForGood = true
       // Never set on Windows; the link-time branch keeps fcntl(2) out of it.
@@ -201,7 +223,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
           blockingMode = false
         }
       }
-    } finally lock.unlock()
+    } finally unlock(interrupted)
   }
 
   /** [[leaveBlockingMode]] without a lease (the channel went non-blocking);
@@ -229,7 +251,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  `ENOTSOCK`): check [[checkNotClosed]] before reading its result.
    */
   def beginDirect(events: Int): Unit = {
-    lock.lock()
+    val interrupted = lockQuietly()
     try {
       if (closing) throw new AsynchronousCloseException()
       if (events == IOPoller.Read) {
@@ -239,7 +261,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         writerInCall = true
         if (!stream) writerThread = currentThread()
       }
-    } finally lock.unlock()
+    } finally unlock(interrupted)
   }
 
   // Under `lock`. Never on Windows, where blocking mode stays off.
@@ -257,11 +279,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     else pthread_self()
 
   def endDirect(events: Int): Unit = {
-    lock.lock()
+    val interrupted = lockQuietly()
     try
       if (events == IOPoller.Read) readerInCall = false
       else writerInCall = false
-    finally lock.unlock()
+    finally unlock(interrupted)
   }
 
   private def wake(poller: IOPoller): Unit =
@@ -271,9 +293,9 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   private def closeFd(): Unit = {
     var c: Wakeup = null
     var pollers: List[IOPoller] = Nil
-    lock.lock()
+    val interrupted = lockQuietly()
     try { c = cancel; pollers = owners }
-    finally lock.unlock()
+    finally unlock(interrupted)
     pollers.foreach { p =>
       try p.release(fd.toLong)
       catch { case _: Throwable => () } // the fd is closed regardless
@@ -294,12 +316,12 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  closed.
    */
   def awaitAsync(events: Int, callback: ReadyCallback): Boolean = {
-    lock.lock()
+    val interrupted = lockQuietly()
     try {
       if (closing) throw new AsynchronousCloseException()
       addOwner(BuiltinIOPoller)
       BuiltinIOPoller.awaitAsync(fd, events, callback)
-    } finally lock.unlock()
+    } finally unlock(interrupted)
   }
 
   /** Drops a pending [[awaitAsync]] registration for `events`; its callback
@@ -320,7 +342,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   def await(events: Int, deadlineNanos: Long): Unit = {
     val poller = IOWait.currentPoller()
     var cancelFd = -1
-    lock.lock()
+    val interrupted = lockQuietly()
     try {
       if (closing) throw new AsynchronousCloseException()
       if (poller == null) {
@@ -334,18 +356,18 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         else writerPoller = poller
         addOwner(poller)
       }
-    } finally lock.unlock()
+    } finally unlock(interrupted)
     try {
       if (poller != null)
         poller.parkOwned(fd.toLong, events, deadlineNanos, this)
       else IOWait.blockingWait(fd, events, deadlineNanos, cancelFd)
     } finally {
       if (poller != null) {
-        lock.lock()
+        val interruptedAgain = lockQuietly()
         try {
           if (events == IOPoller.Read) readerPoller = null
           else writerPoller = null
-        } finally lock.unlock()
+        } finally unlock(interruptedAgain)
       }
     }
   }
