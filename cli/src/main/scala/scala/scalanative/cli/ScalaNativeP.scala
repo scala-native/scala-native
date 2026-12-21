@@ -3,6 +3,8 @@ package scala.scalanative.cli
 import java.io.File
 import java.nio.file.{Path, Paths}
 
+import scala.util.control.NonFatal
+
 import scala.scalanative.build.Config
 import scala.scalanative.cli.options._
 import scala.scalanative.io.VirtualDirectory
@@ -59,6 +61,9 @@ object ScalaNativeP {
     } catch {
       case Failed(msg) =>
         System.err.println(msg)
+        1
+      case NonFatal(e) =>
+        System.err.println(s"Failed to print NIR: ${e.getMessage()}")
         1
     }
 
@@ -124,7 +129,8 @@ object ScalaNativeP {
           .flatMap { dir =>
             dir.files.find(virtualDirPathMatches(_, path)).map(dir -> _)
           }
-          .toSeq
+          .take(1)
+          .toList
           .headOption
 
       def tryReadFromPath(path: Path): Option[(VirtualDirectory, Path)] = {

@@ -129,6 +129,16 @@ class LinkerTest {
     )
   }
 
+  @Test def printerFailsOnMalformedNIR(): Unit = withWorkdir { dir =>
+    Files.write(dir.resolve("Bad.nir"), Array[Byte](1, 2, 3, 4))
+    val notADir = dir.resolve("entry.txt")
+    Files.write(notADir, Array[Byte](0))
+    val bad = Array("--from-path", "--cp", dir.toString, "Bad.nir")
+    assertEquals(1, ScalaNativeP.run(bad))
+    val unsupported = Array("--from-path", "--cp", notADir.toString, "X.nir")
+    assertEquals(1, ScalaNativeP.run(unsupported))
+  }
+
   @Test def printNIRByName(): Unit = {
     val out = printer("--cp", classesDir.toString, "Main$")
     assertTrue(out, out.contains("Main$"))
