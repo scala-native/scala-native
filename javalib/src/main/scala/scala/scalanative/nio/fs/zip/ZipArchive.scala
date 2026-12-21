@@ -1,10 +1,10 @@
 package scala.scalanative.nio.fs.zip
 
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.{
   CharacterCodingException, CodingErrorAction, StandardCharsets
 }
-import java.nio.ByteBuffer
 import java.util.zip.ZipException
 
 /* Record layouts of the .ZIP File Format Specification (PKWARE APPNOTE.TXT,

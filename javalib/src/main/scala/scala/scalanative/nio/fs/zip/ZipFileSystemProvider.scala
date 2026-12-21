@@ -417,12 +417,12 @@ private final class CopyOptions(options: Array[CopyOption], move: Boolean) {
   var copyAttributes = false
   var atomic = false
   options.foreach {
-    case StandardCopyOption.REPLACE_EXISTING   => replace = true
-    case StandardCopyOption.COPY_ATTRIBUTES    => copyAttributes = true
+    case StandardCopyOption.REPLACE_EXISTING    => replace = true
+    case StandardCopyOption.COPY_ATTRIBUTES     => copyAttributes = true
     case StandardCopyOption.ATOMIC_MOVE if move => atomic = true
-    case LinkOption.NOFOLLOW_LINKS             => ()
-    case null                                  => throw new NullPointerException()
-    case option                                =>
+    case LinkOption.NOFOLLOW_LINKS              => ()
+    case null   => throw new NullPointerException()
+    case option =>
       throw new UnsupportedOperationException(
         "unsupported copy option: " + option
       )

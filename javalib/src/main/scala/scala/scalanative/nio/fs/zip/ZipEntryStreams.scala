@@ -96,7 +96,7 @@ private[zip] object ZipEntryStreams {
     /* Reads at least one byte into `buf`, -1 at the end of the data. */
     protected def readSome(buf: Array[Byte], off: Int, len: Int): Int
 
-    final override def read(buf: Array[Byte], off: Int, len: Int): Int = {
+    override final def read(buf: Array[Byte], off: Int, len: Int): Int = {
       checkNotClosed()
       if (off < 0 || len < 0 || len > buf.length - off)
         throw new IndexOutOfBoundsException()
