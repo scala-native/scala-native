@@ -114,6 +114,27 @@ class FilesOfOtherProviderTest {
     assertFalse(Files.exists(target))
   }
 
+  @Test def atomicMoveToOtherProviderIsNotSupported(): Unit = {
+    val source = Files.write(base.resolve("source.txt"), "abc".getBytes())
+    val target = path("/target.txt")
+    val atomic = StandardCopyOption.ATOMIC_MOVE
+    val unknown = new CopyOption {}
+    assertThrows(
+      classOf[AtomicMoveNotSupportedException],
+      Files.move(source, target, atomic)
+    )
+    assertThrows(
+      classOf[AtomicMoveNotSupportedException],
+      Files.move(source, target, unknown, atomic)
+    )
+    assertThrows(
+      classOf[AtomicMoveNotSupportedException],
+      Files.move(source, target, atomic, null)
+    )
+    assertTrue(Files.exists(source))
+    assertFalse(Files.exists(target))
+  }
+
   @Test def copyFromOtherProvider(): Unit = {
     val source = path("/source.txt")
     Files.write(source, "abc".getBytes())

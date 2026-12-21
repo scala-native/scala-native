@@ -162,6 +162,13 @@ object Files {
       target: Path,
       options: Array[CopyOption]
   ): Unit = {
+    // Reported first, whatever the other options are
+    if (options.contains(ATOMIC_MOVE))
+      throw new AtomicMoveNotSupportedException(
+        source.toString,
+        target.toString,
+        "Atomic move between providers is not supported"
+      )
     options.foreach {
       case REPLACE_EXISTING | ATOMIC_MOVE | COPY_ATTRIBUTES |
           LinkOption.NOFOLLOW_LINKS =>
@@ -172,12 +179,6 @@ object Files {
           s"'$option' is not a recognized move option"
         )
     }
-    if (options.contains(ATOMIC_MOVE))
-      throw new AtomicMoveNotSupportedException(
-        source.toString,
-        target.toString,
-        "Atomic move between providers is not supported"
-      )
     val copyOptions =
       Array[CopyOption](COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS) ++
         options.filter(_ == REPLACE_EXISTING)
