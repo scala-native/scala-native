@@ -15,8 +15,8 @@ import scala.scalanative.cli.utils.ConfigConverter
 
 /** Pins the `scala-native-ld` flags released up to 0.5.14.
  *
- *  scala-cli passes these flags to every Scala Native version it supports, so
- *  they can be added to but never renamed, removed or reinterpreted.
+ *  scala-cli passes these flags to every Scala Native version it supports, so they can be added to but never renamed,
+ *  removed or reinterpreted.
  */
 class LinkerInterfaceTest {
 

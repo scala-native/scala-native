@@ -24,9 +24,7 @@ object ScalaNativeLd extends CommandLineApp[LinkerOptions] {
 
   val settings: Settings[LinkerOptions] = {
     def native(section: Section[NativeConfig]) =
-      section.lift[LinkerOptions](_.nativeConfig)((o, c) =>
-        o.copy(config = o.config.withCompilerConfig(c))
-      )
+      section.lift[LinkerOptions](_.nativeConfig)((o, c) => o.copy(config = o.config.withCompilerConfig(c)))
     new Settings(
       "scala-native-ld",
       ScalaNativeBuildInfo.version,
@@ -35,29 +33,15 @@ object ScalaNativeLd extends CommandLineApp[LinkerOptions] {
       List(
         ConfigOptions.section,
         native(NativeConfigOptions.section),
+        native(OptimizerConfigOptions.lift[NativeConfig](_.optimizerConfig)(_.withOptimizerConfig(_))),
+        native(SemanticsConfigOptions.lift[NativeConfig](_.semanticsConfig)(_.withSemanticsConfig(_))),
         native(
-          OptimizerConfigOptions.lift[NativeConfig](_.optimizerConfig)(
-            _.withOptimizerConfig(_)
-          )
-        ),
-        native(
-          SemanticsConfigOptions.lift[NativeConfig](_.semanticsConfig)(
-            _.withSemanticsConfig(_)
-          )
-        ),
-        native(
-          SourceLevelDebuggingConfigOptions.lift[NativeConfig](
-            _.sourceLevelDebuggingConfig
-          )(
+          SourceLevelDebuggingConfigOptions.lift[NativeConfig](_.sourceLevelDebuggingConfig)(
             _.withSourceLevelDebuggingConfig(_)
           )
         ),
         native(
-          GarbageCollectorConfigOptions.lift[NativeConfig](
-            _.garbageCollectorConfig
-          )(
-            _.withGarbageCollectorConfig(_)
-          )
+          GarbageCollectorConfigOptions.lift[NativeConfig](_.garbageCollectorConfig)(_.withGarbageCollectorConfig(_))
         ),
         LoggerOptions.section,
         new HelpOptions[LinkerOptions].section

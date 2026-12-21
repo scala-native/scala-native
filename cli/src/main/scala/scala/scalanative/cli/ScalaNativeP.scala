@@ -73,7 +73,7 @@ object ScalaNativeP extends CommandLineApp[PrinterOptions] {
       } {
         classLoader.load(Global.Top(className)) match {
           case Some(defns) => printNIR(defns, options.verbose)
-          case None => fail(s"Not found class/object with name `${className}`")
+          case None        => fail(s"Not found class/object with name `${className}`")
         }
       }
     }
@@ -143,9 +143,7 @@ object ScalaNativeP extends CommandLineApp[PrinterOptions] {
         println()
       }
 
-  private case class Failed(msg: String)
-      extends Exception(msg)
-      with scala.util.control.NoStackTrace
+  private case class Failed(msg: String) extends Exception(msg) with scala.util.control.NoStackTrace
 
   private def fail(msg: String): Nothing = throw Failed(msg)
 

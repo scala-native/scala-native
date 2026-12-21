@@ -203,9 +203,8 @@ object LinkerTest {
            |}
            |""".stripMargin
       )
-    classpath =
-      ToolsBuildInfo.nativeRuntimeClasspath.split(File.pathSeparator).toSeq :+
-        classesDir.toString
+    classpath = ToolsBuildInfo.nativeRuntimeClasspath.split(File.pathSeparator).toSeq :+
+      classesDir.toString
   }
 
   @AfterClass def cleanup(): Unit =

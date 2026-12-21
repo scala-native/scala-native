@@ -3,8 +3,7 @@ package scala.scalanative.cli.options
 import scala.scalanative.build.OptimizerConfig
 import scala.scalanative.cli.settings.Options
 
-object OptimizerConfigOptions
-    extends Options[OptimizerConfig]("Optimizer options:") {
+object OptimizerConfigOptions extends Options[OptimizerConfig]("Optimizer options:") {
   val maxInlineDepth = value[Int]("--max-inline-depth")(
     "<value>",
     "Maximal number of allowed nested inlines."

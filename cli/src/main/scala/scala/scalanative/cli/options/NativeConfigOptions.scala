@@ -6,8 +6,7 @@ import scala.scalanative.build._
 import scala.scalanative.cli.settings.{Options, Read}
 import scala.scalanative.cli.utils.LinktimePropertyParser
 
-object NativeConfigOptions
-    extends Options[NativeConfig]("Native Config options:") {
+object NativeConfigOptions extends Options[NativeConfig]("Native Config options:") {
   implicit val modeRead: Read[Mode] =
     Read.choice(
       "debug" -> Mode.debug,
@@ -53,19 +52,11 @@ object NativeConfigOptions
     "Scala Native build target. [application]"
   )(_.withBuildTarget(_))
 
-  val lto = value[LTO]("--lto")(
-    "<mode> (none, thin or full)",
-    "Link-time optimisation mode. [none]"
-  )(_.withLTO(_))
+  val lto = value[LTO]("--lto")("<mode> (none, thin or full)", "Link-time optimisation mode. [none]")(_.withLTO(_))
 
-  val gc = value[GC]("--gc")(
-    "<gc> (immix. commix, boehm, or none)",
-    "Used garbage collector. [immix]"
-  )(_.withGC(_))
+  val gc = value[GC]("--gc")("<gc> (immix. commix, boehm, or none)", "Used garbage collector. [immix]")(_.withGC(_))
 
-  val linkStubs = flag("--link-stubs")(
-    "Should stubs be linked? [false]"
-  )(_.withLinkStubs(true))
+  val linkStubs = flag("--link-stubs")("Should stubs be linked? [false]")(_.withLinkStubs(true))
 
   val check = flag("--check")(
     "Shall linker check that NIR is well-formed after every phase? [false]"
@@ -80,9 +71,7 @@ object NativeConfigOptions
     "Shall build fail if it detects usage of unsupported feature on given platform? [true]"
   )(_.withCheckFeatures(_))
 
-  val dump = flag("--dump")(
-    "Shall linker dump intermediate NIR after every phase? [false]"
-  )(_.withDump(true))
+  val dump = flag("--dump")("Shall linker dump intermediate NIR after every phase? [false]")(_.withDump(true))
 
   val noOptimize = flag("--no-optimize")(
     "Should the resulting NIR code be not optimized? [false]"
