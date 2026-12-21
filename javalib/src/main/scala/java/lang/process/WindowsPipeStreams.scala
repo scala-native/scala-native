@@ -69,6 +69,8 @@ private[process] final class WindowsPipeInputStream(handle: Long)
   @volatile private var closed = false
   // As in UnixPipeInputStream: null while reads go to the pipe.
   @volatile private var rest: InputStream = null
+  // Set once drain starts taking the pipe's bytes; they show in `rest` after.
+  @volatile private var draining = false
 
   private def ensureOpen(): Unit = if (closed) throw streamClosed()
 
@@ -117,9 +119,20 @@ private[process] final class WindowsPipeInputStream(handle: Long)
     val r = rest
     if (r != null) r.available()
     else if (!pipe.acquire()) { ensureOpen(); rest.available() }
-    else
-      try WinOverlapped.available(pipe.handle)
-      finally pipe.release()
+    else {
+      val n =
+        try WinOverlapped.available(pipe.handle)
+        finally pipe.release()
+      if (!draining) n
+      else {
+        // drain may have emptied the pipe before the count: wait for `rest`.
+        lock.lock()
+        val drained =
+          try rest
+          finally lock.unlock()
+        if (drained != null) drained.available() else n
+      }
+    }
   }
 
   override def close(): Unit = {
@@ -133,9 +146,11 @@ private[process] final class WindowsPipeInputStream(handle: Long)
   override def drain(): Unit =
     if (lock.tryLock()) {
       try
-        if (!closed && rest == null)
+        if (!closed && rest == null) {
+          draining = true
           release(new ByteArrayInputStream(readAvailable()))
-      catch { case _: IOException => () }
+        }
+      catch { case _: IOException => draining = false }
       finally lock.unlock()
     }
 
