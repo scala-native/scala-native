@@ -496,8 +496,8 @@ casting references.
 
 Capture types are normalized: all reference types are passed as
 `java.lang.Object`. Lambdas of the same shape (interfaces, SAM and bridge
-signatures, and capture types) share a *shape class* synthesized by the linker; it is never
-emitted by the compiler. The static type of the result is the functional
+signatures, and capture types) share an abstract *shape class* holding the
+captures, synthesized by the linker; it is never emitted by the compiler. The static type of the result is the functional
 interface `$trait1`.
 
 How lambdas are materialized depends on the build mode:
@@ -510,9 +510,10 @@ How lambdas are materialized depends on the build mode:
 -   With source-level debugging enabled the other modes give every
     implementation a dedicated subclass as well, at the position of `@$impl`,
     so that stack traces and debuggers show and step through it.
--   Otherwise, in `debug` and `release-size` all lambdas of a shape share its
-    class, the SAM method calls `@$impl` through a function pointer stored in
-    the lambda, which reduces the number of classes and code size.
+-   Otherwise, in `debug` and `release-size` all lambdas of a shape share one
+    subclass of it (`Shape$Fn`), whose SAM method calls `@$impl` through a
+    function pointer stored in the lambda, which reduces the number of classes
+    and code size.
 
 Optimizer treats lambdas like any other allocation: when a lambda does not
 escape, calls to its SAM method are devirtualized and the allocation is

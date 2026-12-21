@@ -981,11 +981,18 @@ private[linker] class Reach(
         }
         classInfo(name).foreach { cls =>
           cls.lambdaDescriptor = Some(desc)
+          cls.lambdaImpl = Some(implName)
           reachAllocation(cls)
         }
         true
       case _ =>
-        classInfo(desc.className).foreach(reachAllocation)
+        val name = desc.genericClassName
+        loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
+        classInfo(name).foreach { cls =>
+          cls.lambdaDescriptor = Some(desc)
+          reachGlobal(desc.implField)
+          reachAllocation(cls)
+        }
         false
     }
   }
@@ -1020,7 +1027,6 @@ private[linker] class Reach(
         classInfo(name).foreach { cls =>
           cls.lambdaDescriptor = Some(desc)
           // Fields are always written when lowering Op.Lambda
-          reachGlobal(desc.implField)
           desc.captureFields.foreach(reachGlobal)
         }
     }

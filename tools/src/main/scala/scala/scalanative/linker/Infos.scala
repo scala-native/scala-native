@@ -122,6 +122,9 @@ final class Class(
   /** Set for classes implementing `nir.Op.Lambda` */
   var lambdaDescriptor: Option[nir.LambdaDescriptor] = None
 
+  /** Implementation called by a class specialized for it */
+  var lambdaImpl: Option[nir.Global.Member] = None
+
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]
     def add(info: Class): Unit = {

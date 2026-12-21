@@ -35,6 +35,9 @@ final case class LambdaDescriptor(
     )
   }
 
+  /** Subclass of [[className]] calling implementations through a pointer */
+  lazy val genericClassName: Global.Top = Global.Top(className.id + "$Fn")
+
   /** Static type of [[Op.Lambda]], synthesized classes never appear in NIR */
   def resultType: Type.Ref =
     Type.Ref(traits.head, exact = false, nullable = false)
@@ -58,7 +61,7 @@ final case class LambdaDescriptor(
     }
 
   lazy val implField: Global.Member =
-    className.member(LambdaDescriptor.ImplFieldSig)
+    genericClassName.member(LambdaDescriptor.ImplFieldSig)
   lazy val captureFields: IndexedSeq[Global.Member] =
     captureTypes.indices.map(i =>
       className.member(LambdaDescriptor.captureFieldSig(i))

@@ -17,9 +17,9 @@ private[scalanative] object LambdaClasses {
       case _                                               => false
     }
 
-  /** Only shape classes call the implementation through the `fn` field */
+  /** Only generic classes call the implementation through the `fn` field */
   def usesImplField(cls: Class): Boolean =
-    cls.lambdaDescriptor.exists(_.className == cls.name)
+    cls.lambdaDescriptor.exists(_.genericClassName == cls.name)
 
   /** Class instantiated by `Op.Lambda`, specialized for `impl` if available */
   def classOf(
@@ -33,7 +33,7 @@ private[scalanative] object LambdaClasses {
       case _ => None
     }
     specialized
-      .orElse(analysis.infos.get(desc.className))
+      .orElse(analysis.infos.get(desc.genericClassName))
       .collect { case cls: Class => cls }
       .getOrElse(
         throw new LinkingException(
@@ -42,24 +42,34 @@ private[scalanative] object LambdaClasses {
       )
   }
 
+  /** Abstract class of the shape holding the captures */
   def synthesize(desc: nir.LambdaDescriptor): Seq[nir.Defn] = {
     implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
-    val name = desc.className
-
     val cls = nir.Defn.Class(
-      attrs = nir.Attrs.None,
-      name = name,
+      attrs = nir.Attrs.None.withIsAbstract(true),
+      name = desc.className,
       parent = Some(nir.Rt.Object.name),
       traits = desc.traits
     )
-
-    val implField =
-      nir.Defn.Var(nir.Attrs.None, desc.implField, nir.Type.Ptr, nir.Val.Null)
     val captureFields = desc.captureTypes.zip(desc.captureFields).map {
       case (ty, fld) => nir.Defn.Var(nir.Attrs.None, fld, ty, nir.Val.Zero(ty))
     }
+    cls +: captureFields
+  }
 
+  /** Subclass of the shape class calling implementations through `fn` */
+  def synthesizeGeneric(desc: nir.LambdaDescriptor): Seq[nir.Defn] = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
     implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+    val name = desc.genericClassName
+    val cls = nir.Defn.Class(
+      attrs = nir.Attrs.None,
+      name = name,
+      parent = Some(desc.className),
+      traits = Nil
+    )
+    val implField =
+      nir.Defn.Var(nir.Attrs.None, desc.implField, nir.Type.Ptr, nir.Val.Null)
     val methods = (desc.sam +: desc.bridges).map { sig =>
       bridgeMethod(desc, name, sig) { (buf, self, args) =>
         val impl =
@@ -67,7 +77,7 @@ private[scalanative] object LambdaClasses {
         callImpl(buf, desc, impl, self, args)
       }
     }
-    cls +: implField +: (captureFields ++ methods)
+    cls +: implField +: methods
   }
 
   /** Subclass of the shape class calling (or embedding) `impl` directly */

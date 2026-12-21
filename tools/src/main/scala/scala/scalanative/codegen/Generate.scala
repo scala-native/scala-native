@@ -473,7 +473,7 @@ private[codegen] object Generate {
         case (impl, desc, cls) =>
           val layout = meta.layout(cls)
           val fields = layout.entries.map { fld =>
-            if (fld.name == desc.implField && linker.LambdaClasses.usesImplField(cls))
+            if (fld.name == desc.implField)
               nir.Val.Global(impl, nir.Type.Ptr)
             else nir.Val.Zero(fld.ty)
           }

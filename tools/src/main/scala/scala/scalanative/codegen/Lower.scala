@@ -1789,8 +1789,9 @@ private[scalanative] object Lower {
       def heapAlloc(result: nir.Local): Unit = {
         genClassallocOp(buf, result, nir.Op.Classalloc(cls.name, None))
         initFields(nir.Val.Local(result, cls.ty))
-        // Safe publication of the implementation pointer and captures
-        if (meta.platform.isMultithreadingEnabled)
+        // Publish the implementation pointer, captures follow final fields semantics
+        if (meta.platform.isMultithreadingEnabled &&
+            (linker.LambdaClasses.usesImplField(cls) || config.semanticsConfig.finalFields.isStrict))
           buf.fence(nir.MemoryOrder.Release)
       }
       // Header and fields are reinitialized, the previous lambda in the slot is dead

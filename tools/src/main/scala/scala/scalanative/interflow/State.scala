@@ -108,7 +108,8 @@ private[interflow] final class State(
   ): Addr = {
     val values =
       cls.fields.map(fld => nir.Val.Zero(fld.ty).canonicalize).toArray[nir.Val]
-    values(fieldIndex(desc.implField)) = impl
+    if (LambdaClasses.usesImplField(cls))
+      values(fieldIndex(desc.implField)) = impl
     desc.captureFields.zip(captures).foreach {
       case (fld, value) => values(fieldIndex(fld)) = value
     }
@@ -609,8 +610,7 @@ private[interflow] final class State(
       case VirtualInstance(LambdaKind, cls, values, _)
           if canMaterializeAsLambdaOp(cls, values) =>
         val desc = cls.lambdaDescriptor.get
-        val impl = values(fieldIndex(desc.implField))
-          .asInstanceOf[nir.Val.Global]
+        val impl = lambdaImplOf(cls, values).get
         val captures = desc.captureFields.map(f => values(fieldIndex(f)))
         captures.foreach(reachVal)
         if (lambdaOps == null) lambdaOps = mutable.Set.empty
@@ -637,11 +637,25 @@ private[interflow] final class State(
         escapedVal(value)
     }
 
+    def lambdaImplOf(
+        cls: Class,
+        values: Array[nir.Val]
+    ): Option[nir.Val.Global] =
+      cls.lambdaImpl match {
+        case Some(impl) => Some(nir.Val.Global(impl, nir.Type.Ptr))
+        case None       =>
+          cls.lambdaDescriptor.flatMap { desc =>
+            values(fieldIndex(desc.implField)) match {
+              case impl: nir.Val.Global => Some(impl)
+              case _                    => None
+            }
+          }
+      }
+
     // Atomic Op.Lambda only if no capture is an unmaterialized virtual
     // instance, which might reference the lambda itself
     def canMaterializeAsLambdaOp(cls: Class, values: Array[nir.Val]): Boolean =
-      cls.lambdaDescriptor.exists { desc =>
-        values(fieldIndex(desc.implField)).isInstanceOf[nir.Val.Global] &&
+      cls.lambdaDescriptor.isDefined && lambdaImplOf(cls, values).isDefined && {
         values.forall {
           case nir.Val.Virtual(addr) =>
             locals.contains(addr) || (heap(addr) match {
@@ -685,12 +699,9 @@ private[interflow] final class State(
           if !hasEscaped(values(analysis.StringValueField.index)) =>
         ()
       case VirtualInstance(_, cls, vals, zone) =>
-        val unusedField = cls.lambdaDescriptor.collect {
-          case desc if !LambdaClasses.usesImplField(cls) => desc.implField
-        }
         cls.fields.zip(vals).foreach {
           case (fld, value) =>
-            if (!value.isDefaultValue && !unusedField.contains(fld.name)) {
+            if (!value.isDefaultValue) {
               reachVal(value)
               zone.foreach(reachVal)
               emitVirtual(addr)(

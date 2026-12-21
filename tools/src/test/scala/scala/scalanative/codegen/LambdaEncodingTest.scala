@@ -108,7 +108,7 @@ class LambdaEncodingTest extends CodeGenSpec {
         desc.bridges.map(_.mangle)
       )
       val methods = result.defns.collect {
-        case defn: nir.Defn.Define if defn.name.top == desc.className =>
+        case defn: nir.Defn.Define if defn.name.top == desc.genericClassName =>
           defn.name.asInstanceOf[nir.Global.Member].sig
       }.toSet
       // Calls through `Base` use the bridge, others were inlined
