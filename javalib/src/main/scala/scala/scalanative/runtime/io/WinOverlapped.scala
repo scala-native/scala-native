@@ -68,19 +68,43 @@ object WinOverlapped {
   /** Reads up to `len` bytes into `op`'s buffer and waits: the count, -1 at end
    *  of stream (the writer closed), or throws `IOException`; aborted is
    *  reported as -2.
+   *
+   *  A closer sets `cancellation`, then calls [[cancel]]: the request is
+   *  aborted even when it was issued after that `cancel`.
    */
-  def read(handle: Long, op: CVoidPtr, len: Int): Int =
-    run(handle, op, Native.read(handle, op, len))
+  def read(
+      handle: Long,
+      op: CVoidPtr,
+      len: Int,
+      cancellation: Cancellation = null
+  ): Int =
+    run(handle, op, cancellation, Native.read(handle, op, len))
 
   /** Writes `len` bytes from `op`'s buffer and waits: the count written, -2 if
    *  aborted, or throws `IOException` (`Broken pipe` once the reader is gone).
+   *  `cancellation` as for [[read]].
    */
-  def write(handle: Long, op: CVoidPtr, len: Int): Int =
-    run(handle, op, Native.write(handle, op, len))
+  def write(
+      handle: Long,
+      op: CVoidPtr,
+      len: Int,
+      cancellation: Cancellation = null
+  ): Int =
+    run(handle, op, cancellation, Native.write(handle, op, len))
 
   final val Aborted = -2
 
-  private def run(handle: Long, op: CVoidPtr, start: => CInt): Int = {
+  /** Set by a closer before it calls [[cancel]]. */
+  abstract class Cancellation {
+    def isCancelled: Boolean
+  }
+
+  private def run(
+      handle: Long,
+      op: CVoidPtr,
+      cancellation: Cancellation,
+      start: => CInt
+  ): Int = {
     val key = java.lang.Long.valueOf(addr(op))
     val w = new Waiter(Thread.currentThread())
     waiters.put(key, w)
@@ -89,6 +113,9 @@ object WinOverlapped {
       waiters.remove(key)
       result(err, 0)
     } else {
+      // The closer's cancel may have run before the request existed.
+      if (cancellation != null && cancellation.isCancelled)
+        Native.cancel(handle)
       await(w)
       result(Native.error(handle, op), w.bytes)
     }
