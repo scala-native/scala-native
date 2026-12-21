@@ -678,7 +678,17 @@ class ZipArchiveLayoutTest {
     val w = new LEWriter
     val name = ascii("stored.txt")
     val data = ascii("hello")
-    localHeader(w, 20, 0, ZipEntry.STORED, crcOf(data), Max32, Max32, name, Array.emptyByteArray)
+    localHeader(
+      w,
+      20,
+      0,
+      ZipEntry.STORED,
+      crcOf(data),
+      Max32,
+      Max32,
+      name,
+      Array.emptyByteArray
+    )
     w.bytes(data)
     val zis = new ZipInputStream(new ByteArrayInputStream(w.toByteArray()))
     try {
