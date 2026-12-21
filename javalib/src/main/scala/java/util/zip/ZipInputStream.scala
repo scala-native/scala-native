@@ -281,7 +281,9 @@ class ZipInputStream(_in: InputStream, charset: Charset)
         if (zip64Extra != null) {
           cesize = zip64Extra.next()
           cecompressedSize = zip64Extra.next()
-        }
+        } else if (sizesAreZip64)
+          // Without the extra field, the end of the data is not known
+          throw new ZipException("Missing ZIP64 extra field")
         entry.setCrc(cecrc)
         entry.size = cesize
         entry.compressedSize = cecompressedSize

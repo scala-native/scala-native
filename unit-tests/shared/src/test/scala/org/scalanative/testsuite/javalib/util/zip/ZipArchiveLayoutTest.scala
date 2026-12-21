@@ -673,6 +673,21 @@ class ZipArchiveLayoutTest {
     assertTrue(source.closed)
   }
 
+  @Test def zipInputStreamRejectsZip64SizesWithoutTheExtraField(): Unit = {
+    assumeFalse("JDK 21 accepts the header", executingInJVM)
+    val w = new LEWriter
+    val name = ascii("stored.txt")
+    val data = ascii("hello")
+    localHeader(w, 20, 0, ZipEntry.STORED, crcOf(data), Max32, Max32, name, Array.emptyByteArray)
+    w.bytes(data)
+    val zis = new ZipInputStream(new ByteArrayInputStream(w.toByteArray()))
+    try {
+      zis.getNextEntry()
+      fail("expected ZipException")
+    } catch { case _: ZipException => () }
+    finally zis.close()
+  }
+
   @Test def zipInputStreamRejectsShortZip64Sizes(): Unit = {
     assumeFalse("JDK 21 accepts the header", executingInJVM)
     val w = new LEWriter
