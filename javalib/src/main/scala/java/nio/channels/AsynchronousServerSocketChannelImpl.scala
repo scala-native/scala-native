@@ -84,6 +84,10 @@ private[channels] final class AsynchronousServerSocketChannelImpl private (
         }
     }
     override protected def directFromInitiator: Boolean = false
+    // Nobody can close the accepted connection otherwise.
+    override protected def onLostResult(ch: AsynchronousSocketChannel): Unit =
+      try ch.close()
+      catch { case _: IOException => () }
   }
 
   override def toString(): String = {
