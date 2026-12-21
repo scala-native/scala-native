@@ -1,18 +1,23 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.{ByteArrayOutputStream, IOException, RandomAccessFile}
+import java.io.{
+  ByteArrayInputStream, ByteArrayOutputStream, IOException, RandomAccessFile
+}
 import java.net.URI
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file._
-import java.nio.file.attribute.BasicFileAttributes
-import java.util.zip.{CRC32, Deflater}
-import java.util.{ArrayList, Collections, List => JList}
+import java.util.zip.{CRC32, Deflater, ZipException, ZipFile, ZipInputStream}
+import java.util.{ArrayList, Collections, HashMap, List => JList}
+
+import org.junit.Assert.fail
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.executingInJVM
 
 /* Writes zip archives field by field, following the record layouts of the
- * PKWARE .ZIP File Format Specification (APPNOTE.TXT, section 4.3). The tests
- * of the zip file system use it to get archives with exactly the features
- * under test (prefixes, ZIP64 records, data descriptors, odd names), the same
- * on the JVM and on Scala Native.
+ * PKWARE .ZIP File Format Specification (APPNOTE.TXT, section 4.3), so that
+ * the tests get archives with exactly the features under test, the same on
+ * the JVM and on Scala Native. Also holds the helpers shared by the tests.
  */
 object ZipTestArchive {
   final val Stored = 0
@@ -30,10 +35,8 @@ object ZipTestArchive {
       data: Array[Byte] = Array.emptyByteArray,
       method: Int = Deflated,
       flags: Int = 0,
-      dosTime: Int = DefaultDosTime,
-      dosDate: Int = DefaultDosDate,
-      centralExtra: Array[Byte] = Array.emptyByteArray,
-      localExtra: Array[Byte] = Array.emptyByteArray,
+      // Extra fields of both the local and the central header
+      extra: Array[Byte] = Array.emptyByteArray,
       // Sizes and CRC only after the data (general purpose flag bit 3)
       dataDescriptor: Boolean = false,
       descriptorSignature: Boolean = true,
@@ -77,48 +80,32 @@ object ZipTestArchive {
       deflater.finish()
       val out = new ByteArrayOutputStream()
       val buf = new Array[Byte](8192)
-      while (!deflater.finished()) {
-        val n = deflater.deflate(buf)
-        out.write(buf, 0, n)
-      }
+      while (!deflater.finished()) out.write(buf, 0, deflater.deflate(buf))
       out.toByteArray()
     } finally deflater.end()
+  }
+
+  /** Little-endian output. */
+  final class Out extends ByteArrayOutputStream {
+    def u16(v: Int): Out = {
+      this.write(v & 0xff); this.write((v >>> 8) & 0xff); this
+    }
+    def u32(v: Long): Out =
+      u16((v & 0xffff).toInt).u16(((v >>> 16) & 0xffff).toInt)
+    def u64(v: Long): Out = u32(v & 0xffffffffL).u32(v >>> 32)
+    def raw(b: Array[Byte]): Out = { this.write(b, 0, b.length); this }
   }
 
   /* The extended timestamp extra field 0x5455 (Info-ZIP): flags, then the
    * present times in seconds since the epoch.
    */
-  def extendedTimestamp(
-      mtime: Long,
-      atime: Long = -1L,
-      ctime: Long = -1L
-  ): Array[Byte] = {
-    val out = new ByteArrayOutputStream()
-    val times = Seq(mtime, atime, ctime)
-    var flags = 0
-    times.zipWithIndex.foreach {
-      case (t, i) => if (t >= 0) flags |= 1 << i
-    }
-    le16(out, 0x5455)
-    le16(out, 1 + 4 * times.count(_ >= 0))
-    out.write(flags)
-    times.foreach(t => if (t >= 0) le32(out, t))
+  def extendedTimestamp(mtime: Long): Array[Byte] =
+    new Out().u16(0x5455).u16(5).raw(Array[Byte](1)).u32(mtime).toByteArray()
+
+  private def zip64Extra(values: Long*): Array[Byte] = {
+    val out = new Out().u16(0x0001).u16(8 * values.size)
+    values.foreach(out.u64(_))
     out.toByteArray()
-  }
-
-  def le16(out: ByteArrayOutputStream, v: Int): Unit = {
-    out.write(v & 0xff)
-    out.write((v >>> 8) & 0xff)
-  }
-
-  def le32(out: ByteArrayOutputStream, v: Long): Unit = {
-    le16(out, (v & 0xffff).toInt)
-    le16(out, ((v >>> 16) & 0xffff).toInt)
-  }
-
-  def le64(out: ByteArrayOutputStream, v: Long): Unit = {
-    le32(out, v & 0xffffffffL)
-    le32(out, v >>> 32)
   }
 
   /** The bytes of an archive.
@@ -136,55 +123,33 @@ object ZipTestArchive {
       // The extensible data sector of the ZIP64 end record
       zip64ExtensibleData: Array[Byte] = Array.emptyByteArray
   ): Array[Byte] = {
-    val out = new ByteArrayOutputStream()
+    val out = new Out()
     val offsets = new Array[Long](entries.size)
     val compressed = entries.map(_.storedData)
+    def version(e: Entry) = if (e.zip64) 45 else 20
+    def flags(e: Entry) =
+      e.flags | (if (e.dataDescriptor) DescriptorFlag else 0)
+    def size32(e: Entry, v: Long) = if (e.zip64) 0xffffffffL else v
+
     entries.zipWithIndex.foreach {
       case (e, i) =>
         val data = compressed(i)
         offsets(i) = recordedBase + out.size()
-        val name = e.nameBytes
-        val flags = e.flags | (if (e.dataDescriptor) DescriptorFlag else 0)
-        val localZip64 =
-          if (e.zip64) {
-            val x = new ByteArrayOutputStream()
-            le16(x, 0x0001)
-            le16(x, 16)
-            le64(x, if (e.dataDescriptor) 0L else e.size)
-            le64(x, if (e.dataDescriptor) 0L else data.length.toLong)
-            x.toByteArray()
-          } else Array.emptyByteArray
-        le32(out, 0x04034b50L)
-        le16(out, if (e.zip64) 45 else 20)
-        le16(out, flags)
-        le16(out, e.method)
-        le16(out, e.dosTime)
-        le16(out, e.dosDate)
+        val local =
+          if (!e.zip64) Array.emptyByteArray
+          else if (e.dataDescriptor) zip64Extra(0L, 0L)
+          else zip64Extra(e.size, data.length.toLong)
+        out.u32(0x04034b50L).u16(version(e)).u16(flags(e)).u16(e.method)
+        out.u16(DefaultDosTime).u16(DefaultDosDate)
+        if (e.dataDescriptor) out.u32(0).u32(size32(e, 0)).u32(size32(e, 0))
+        else out.u32(e.crc).u32(size32(e, data.length)).u32(size32(e, e.size))
+        out.u16(e.nameBytes.length).u16(local.length + e.extra.length)
+        out.raw(e.nameBytes).raw(local).raw(e.extra).raw(data)
         if (e.dataDescriptor) {
-          le32(out, 0)
-          le32(out, if (e.zip64) 0xffffffffL else 0)
-          le32(out, if (e.zip64) 0xffffffffL else 0)
-        } else {
-          le32(out, e.crc)
-          le32(out, if (e.zip64) 0xffffffffL else data.length.toLong)
-          le32(out, if (e.zip64) 0xffffffffL else e.size)
-        }
-        le16(out, name.length)
-        le16(out, localZip64.length + e.localExtra.length)
-        out.write(name)
-        out.write(localZip64)
-        out.write(e.localExtra)
-        out.write(data)
-        if (e.dataDescriptor) {
-          if (e.descriptorSignature) le32(out, 0x08074b50L)
-          le32(out, e.crc)
-          if (e.zip64) {
-            le64(out, data.length.toLong)
-            le64(out, e.size)
-          } else {
-            le32(out, data.length.toLong)
-            le32(out, e.size)
-          }
+          if (e.descriptorSignature) out.u32(0x08074b50L)
+          out.u32(e.crc)
+          if (e.zip64) out.u64(data.length.toLong).u64(e.size)
+          else out.u32(data.length.toLong).u32(e.size)
         }
     }
 
@@ -193,44 +158,21 @@ object ZipTestArchive {
       case (e, i) =>
         val data = compressed(i)
         val name = e.nameBytes
-        val flags = e.flags | (if (e.dataDescriptor) DescriptorFlag else 0)
-        val centralZip64 =
-          if (e.zip64) {
-            val x = new ByteArrayOutputStream()
-            le16(x, 0x0001)
-            le16(x, 24)
-            le64(x, e.size)
-            le64(x, data.length.toLong)
-            le64(x, offsets(i))
-            x.toByteArray()
-          } else Array.emptyByteArray
-        val offset32 = if (e.zip64) 0xffffffffL else offsets(i)
+        val central =
+          if (e.zip64) zip64Extra(e.size, data.length.toLong, offsets(i))
+          else Array.emptyByteArray
+        val offset32 = size32(e, offsets(i))
         if (offset32 > 0xffffffffL)
           throw new IllegalArgumentException("offset needs ZIP64: " + e.name)
-        le32(out, 0x02014b50L)
-        le16(out, (3 << 8) | (if (e.zip64) 45 else 20)) // made by: Unix
-        le16(out, if (e.zip64) 45 else 20)
-        le16(out, flags)
-        le16(out, e.method)
-        le16(out, e.dosTime)
-        le16(out, e.dosDate)
-        le32(out, e.crc)
-        le32(out, if (e.zip64) 0xffffffffL else data.length.toLong)
-        le32(out, if (e.zip64) 0xffffffffL else e.size)
-        le16(out, name.length)
-        le16(out, centralZip64.length + e.centralExtra.length)
-        le16(out, e.comment.length)
-        le16(out, 0) // disk number start
-        le16(out, 0) // internal attributes
-        le32(
-          out,
-          if (name.nonEmpty && name.last == '/') 0x41ed0010L else 0x81a40000L
-        )
-        le32(out, offset32)
-        out.write(name)
-        out.write(centralZip64)
-        out.write(e.centralExtra)
-        out.write(e.comment)
+        val isDir = name.nonEmpty && name.last == '/'
+        // made by: Unix
+        out.u32(0x02014b50L).u16((3 << 8) | version(e)).u16(version(e))
+        out.u16(flags(e)).u16(e.method).u16(DefaultDosTime).u16(DefaultDosDate)
+        out.u32(e.crc).u32(size32(e, data.length)).u32(size32(e, e.size))
+        out.u16(name.length).u16(central.length + e.extra.length)
+        out.u16(e.comment.length).u16(0).u16(0) // comment, disk, internal
+        out.u32(if (isDir) 0x41ed0010L else 0x81a40000L).u32(offset32)
+        out.raw(name).raw(central).raw(e.extra).raw(e.comment)
     }
     val cdSize = recordedBase + out.size() - cdStart
     val count = entries.size.toLong
@@ -239,39 +181,36 @@ object ZipTestArchive {
 
     if (needsZip64) {
       val zip64EocdOffset = recordedBase + out.size()
-      le32(out, 0x06064b50L)
-      // size of the remaining record
-      le64(out, 44L + zip64ExtensibleData.length)
-      le16(out, 45)
-      le16(out, 45)
-      le32(out, 0) // this disk
-      le32(out, 0) // disk with the central directory
-      le64(out, count)
-      le64(out, count)
-      le64(out, cdSize)
-      le64(out, cdStart)
-      out.write(zip64ExtensibleData)
-      le32(out, 0x07064b50L) // locator
-      le32(out, 0)
-      le64(out, zip64EocdOffset)
-      le32(out, 1)
+      out.u32(0x06064b50L).u64(44L + zip64ExtensibleData.length)
+      out.u16(45).u16(45).u32(0).u32(0) // versions, disks
+      out.u64(count).u64(count).u64(cdSize).u64(cdStart)
+      out.raw(zip64ExtensibleData)
+      out.u32(0x07064b50L).u32(0).u64(zip64EocdOffset).u32(1) // locator
     }
-    le32(out, 0x06054b50L)
-    le16(out, 0)
-    le16(out, 0)
-    le16(out, if (needsZip64) 0xffff else count.toInt)
-    le16(out, if (needsZip64) 0xffff else count.toInt)
-    le32(out, if (needsZip64) 0xffffffffL else cdSize)
-    le32(out, if (needsZip64) 0xffffffffL else cdStart)
-    le16(out, comment.length)
-    out.write(comment)
+    val count16 = if (needsZip64) 0xffff else count.toInt
+    out.u32(0x06054b50L).u16(0).u16(0).u16(count16).u16(count16)
+    out.u32(if (needsZip64) 0xffffffffL else cdSize)
+    out.u32(if (needsZip64) 0xffffffffL else cdStart)
+    out.u16(comment.length).raw(comment)
     out.toByteArray()
   }
 
-  // Helpers shared by the tests ----------------------------------------------
+  /* Writes `archive` at position `at` of a new file, leaving a hole before
+   * it: a cheap way to get offsets above 4 GiB with sparse files.
+   */
+  def writeAt(path: Path, at: Long, archive: Array[Byte]): Path = {
+    val raf = new RandomAccessFile(path.toFile(), "rw")
+    try {
+      raf.seek(at)
+      raf.write(archive)
+    } finally raf.close()
+    path
+  }
 
-  /* The archive the JDK probes of the task use: an entry in a directory
-   * which exists only implicitly, an explicit directory entry and a file.
+  // Archives and file systems ------------------------------------------------
+
+  /* An entry in a directory which exists only implicitly, an explicit
+   * directory entry and a file.
    */
   def standardEntries: Seq[Entry] = Seq(
     file("a/b/c.txt", "hello"),
@@ -288,35 +227,57 @@ object ZipTestArchive {
     finally deleteRecursively(dir)
   }
 
+  def withArchiveBytes[T](archive: Array[Byte])(body: Path => T): T =
+    withTempDir(dir => body(Files.write(dir.resolve("test.zip"), archive)))
+
   def withArchive[T](entries: Seq[Entry])(body: Path => T): T =
-    withTempDir { dir => body(write(dir.resolve("test.zip"), entries)) }
+    withArchiveBytes(bytes(entries))(body)
+
+  /** Opens `archive`, runs `body`, closes the file system. */
+  def withFs[T](archive: Path)(body: FileSystem => T): T = {
+    val fs = open(archive)
+    try body(fs)
+    finally fs.close()
+  }
 
   def withZipFs[T](entries: Seq[Entry])(body: FileSystem => T): T =
-    withArchive(entries) { archive =>
-      val fs = open(archive)
-      try body(fs)
-      finally fs.close()
-    }
+    withArchive(entries)(withFs(_)(body))
 
   def open(archive: Path): FileSystem =
     FileSystems.newFileSystem(archive, null: ClassLoader)
 
   def jarUri(archive: Path): URI = URI.create("jar:" + archive.toUri())
 
+  def env(pairs: (String, Any)*): java.util.Map[String, Any] = {
+    val m = new HashMap[String, Any]()
+    pairs.foreach { case (k, v) => m.put(k, v) }
+    m
+  }
+
+  /** A new archive, created by the zip file system. */
+  def create(archive: Path, more: (String, Any)*): FileSystem =
+    FileSystems.newFileSystem(
+      jarUri(archive),
+      env(("create" -> "true") +: more: _*)
+    )
+
+  def withNewArchive[T](body: (Path, FileSystem) => T): T =
+    withTempDir { dir =>
+      val archive = dir.resolve("new.zip")
+      val fs = create(archive)
+      try body(archive, fs)
+      finally fs.close()
+    }
+
+  // Contents ----------------------------------------------------------------
+
   def readString(path: Path): String =
     new String(Files.readAllBytes(path), UTF_8)
 
-  def sorted(paths: java.util.stream.Stream[Path]): JList[String] =
-    try {
-      val list = new ArrayList[String]()
-      paths.forEach(p => list.add(p.toString))
-      Collections.sort(list)
-      list
-    } finally paths.close()
+  def writeString(path: Path, s: String): Path =
+    Files.write(path, s.getBytes(UTF_8))
 
-  def list(dir: Path): JList[String] = sorted(Files.list(dir))
-
-  def walk(dir: Path): JList[String] = sorted(Files.walk(dir))
+  def stream(s: String) = new ByteArrayInputStream(s.getBytes(UTF_8))
 
   def javaList(elems: String*): JList[String] = {
     val list = new ArrayList[String]()
@@ -324,40 +285,148 @@ object ZipTestArchive {
     list
   }
 
-  def deleteRecursively(path: Path): Unit = {
-    if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return
-    Files.walkFileTree(
-      path,
-      new SimpleFileVisitor[Path] {
-        override def visitFile(
-            file: Path,
-            attrs: BasicFileAttributes
-        ): FileVisitResult = {
-          file.toFile().setWritable(true)
-          Files.delete(file)
-          FileVisitResult.CONTINUE
-        }
-        override def postVisitDirectory(
-            dir: Path,
-            exc: IOException
-        ): FileVisitResult = {
-          Files.delete(dir)
-          FileVisitResult.CONTINUE
-        }
-      }
-    )
+  /** The words of `s`, separated by spaces. */
+  def words(s: String): JList[String] = javaList(s.split(" ").toIndexedSeq: _*)
+
+  private def sortedList(add: (String => Unit) => Unit): JList[String] = {
+    val list = new ArrayList[String]()
+    add(list.add(_))
+    Collections.sort(list)
+    list
   }
 
-  /* Writes `archive` at position `at` of a new file, leaving a hole before
-   * it: a cheap way to get offsets above 4 GiB on file systems with sparse
-   * files.
-   */
-  def writeAt(path: Path, at: Long, archive: Array[Byte]): Path = {
-    val raf = new RandomAccessFile(path.toFile(), "rw")
-    try {
-      raf.seek(at)
-      raf.write(archive)
-    } finally raf.close()
-    path
+  def sorted(paths: java.util.stream.Stream[Path]): JList[String] =
+    try sortedList(add => paths.forEach(p => add(p.toString)))
+    finally paths.close()
+
+  def list(dir: Path): JList[String] = sorted(Files.list(dir))
+
+  def walk(dir: Path): JList[String] = sorted(Files.walk(dir))
+
+  def sorted(paths: DirectoryStream[Path]): JList[String] =
+    try sortedList(add => paths.forEach(p => add(p.toString)))
+    finally paths.close()
+
+  /** "name=content" of the entries, as `java.util.zip.ZipFile` reads them. */
+  def zipFileContents(archive: Path): JList[String] = {
+    val zf = new ZipFile(archive.toFile())
+    try
+      sortedList { add =>
+        val entries = zf.entries()
+        while (entries.hasMoreElements()) {
+          val e = entries.nextElement()
+          val in = zf.getInputStream(e)
+          try add(e.getName() + "=" + new String(in.readAllBytes(), UTF_8))
+          finally in.close()
+        }
+      }
+    finally zf.close()
   }
+
+  /** "name=content" of the entries, as `ZipInputStream` reads them. */
+  def zipInputStreamContents(archive: Path): JList[String] = {
+    val in = new ZipInputStream(Files.newInputStream(archive))
+    try
+      sortedList { add =>
+        var e = in.getNextEntry()
+        while (e != null) {
+          add(e.getName() + "=" + new String(in.readAllBytes(), UTF_8))
+          e = in.getNextEntry()
+        }
+      }
+    finally in.close()
+  }
+
+  def zipFileMethod(archive: Path, name: String): Int = {
+    val zf = new ZipFile(archive.toFile())
+    try zf.getEntry(name).getMethod()
+    finally zf.close()
+  }
+
+  /* An entry as it is stored: fields of its central directory header and
+   * its compressed data. Reads archives without ZIP64 records whose offsets
+   * count from the start of the file.
+   */
+  case class RawEntry(
+      name: List[Byte],
+      flags: Int,
+      method: Int,
+      dosTime: Long,
+      crc: Long,
+      size: Long,
+      extra: List[Byte],
+      comment: List[Byte],
+      data: List[Byte]
+  )
+
+  def rawEntries(archive: Path): Map[String, RawEntry] = {
+    val b = Files.readAllBytes(archive)
+    def u16(at: Int) = (b(at) & 0xff) | ((b(at + 1) & 0xff) << 8)
+    def u32(at: Int) = u16(at).toLong | (u16(at + 2).toLong << 16)
+    def slice(at: Int, len: Int) = b.slice(at, at + len).toList
+    var end = b.length - 22
+    while (end >= 0 && u32(end) != 0x06054b50L) end -= 1
+    var at = u32(end + 16).toInt
+    (0 until u16(end + 10)).map { _ =>
+      assert(u32(at) == 0x02014b50L, "central header")
+      val (nameLen, extraLen) = (u16(at + 28), u16(at + 30))
+      val local = u32(at + 42).toInt
+      val dataStart = local + 30 + u16(local + 26) + u16(local + 28)
+      val name = slice(at + 46, nameLen)
+      val e = RawEntry(
+        name,
+        flags = u16(at + 8),
+        method = u16(at + 10),
+        dosTime = u32(at + 12),
+        crc = u32(at + 16),
+        size = u32(at + 24),
+        extra = slice(at + 46 + nameLen, extraLen),
+        comment = slice(at + 46 + nameLen + extraLen, u16(at + 32)),
+        data = slice(dataStart, u32(at + 20).toInt)
+      )
+      at += 46 + nameLen + extraLen + u16(at + 32)
+      new String(name.toArray, UTF_8) -> e
+    }.toMap
+  }
+
+  def deleteRecursively(path: Path): Unit = {
+    val paths = Files.walk(path)
+    try
+      paths.sorted(Collections.reverseOrder[Path]()).forEach { p =>
+        p.toFile().setWritable(true)
+        Files.delete(p)
+      }
+    finally paths.close()
+  }
+
+  // Expected exceptions -----------------------------------------------------
+
+  private def throws(c: Class[_ <: Throwable], op: => Any) = assertThrows(c, op)
+  def noSuchFile(op: => Any) = throws(classOf[NoSuchFileException], op)
+  def alreadyExists(op: => Any) =
+    throws(classOf[FileAlreadyExistsException], op)
+  def unsupported(op: => Any) =
+    throws(classOf[UnsupportedOperationException], op)
+  def illegalArgument(op: => Any) =
+    throws(classOf[IllegalArgumentException], op)
+  def ioException(op: => Any) = throws(classOf[IOException], op)
+  def zipException(op: => Any) = throws(classOf[ZipException], op)
+  def providerNotFound(op: => Any) =
+    throws(classOf[ProviderNotFoundException], op)
+  def fsNotFound(op: => Any) = throws(classOf[FileSystemNotFoundException], op)
+  def closedFs(op: => Any) = throws(classOf[ClosedFileSystemException], op)
+
+  /** `op` throws one of `classes`: JDK 21 throws another one than we do. */
+  def throwsOneOf(classes: Class[_ <: Throwable]*)(op: => Any): Unit =
+    try {
+      op
+      fail("expected one of " + classes.mkString(", "))
+    } catch { case e: Throwable if classes.exists(_.isInstance(e)) => () }
+
+  /** `op` throws `cls`, or completes on the JVM: JDK 21 does not throw. */
+  def throwsUnlessJdk(cls: Class[_ <: Throwable])(op: => Any): Unit =
+    try {
+      op
+      if (!executingInJVM) fail("expected " + cls.getName())
+    } catch { case e: Throwable if cls.isInstance(e) => () }
 }

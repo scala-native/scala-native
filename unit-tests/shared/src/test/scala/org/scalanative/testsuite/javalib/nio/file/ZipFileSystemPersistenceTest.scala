@@ -1,11 +1,9 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file._
 import java.nio.file.attribute.{
-  BasicFileAttributeView, BasicFileAttributes, FileTime, PosixFilePermission,
-  PosixFilePermissions
+  BasicFileAttributeView, BasicFileAttributes, FileTime, PosixFilePermissions
 }
 import java.util.Arrays
 import java.util.zip.{ZipEntry, ZipFile, ZipInputStream}
@@ -18,9 +16,8 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.{executingInJVM, isWindows}
 
 import ZipTestArchive._
-import ZipTestWriting._
 
-/* W5: attributes, W6: persistence. */
+/* Changing attributes, and writing the changes to the archive. */
 class ZipFileSystemPersistenceTest {
   // Whole seconds: the extended timestamp keeps seconds only
   private val m = FileTime.fromMillis(1600000000000L)
@@ -28,131 +25,94 @@ class ZipFileSystemPersistenceTest {
   private val c = FileTime.fromMillis(1400000000000L)
   private val old = FileTime.fromMillis(1300000000000L)
 
-  // W5 -----------------------------------------------------------------------
+  private val perms = PosixFilePermissions.fromString("rwxr-x---")
 
-  @Test def timesSurviveReopening(): Unit = withArchive(standardEntries) {
+  private def checkAttributes(fs: FileSystem): Unit = {
+    val top = fs.getPath("/top.txt")
+    assertEquals(m, Files.getLastModifiedTime(top))
+    assertEquals(a, Files.getAttribute(top, "lastAccessTime"))
+    assertEquals(perms, Files.getAttribute(top, "zip:permissions"))
+    val attrs =
+      Files.readAttributes(fs.getPath("/new.txt"), classOf[BasicFileAttributes])
+    assertEquals(m, attrs.lastModifiedTime())
+    assertEquals(a, attrs.lastAccessTime())
+    assertEquals(c, attrs.creationTime())
+  }
+
+  @Test def attributesSurviveReopening(): Unit = withArchive(standardEntries) {
     archive =>
-      update(archive) { fs =>
-        Files.setLastModifiedTime(fs.getPath("/top.txt"), m)
+      withFs(archive) { fs =>
+        val top = fs.getPath("/top.txt")
+        Files.setLastModifiedTime(top, m)
+        Files.setAttribute(top, "lastAccessTime", a)
+        Files.setAttribute(top, "basic:creationTime", c)
+        Files.setAttribute(top, "zip:permissions", perms)
         Files.setAttribute(fs.getPath("/dir"), "basic:lastModifiedTime", old)
         Files.setAttribute(fs.getPath("/a/b/c.txt"), "zip:lastModifiedTime", m)
-        val created = writeString(fs.getPath("/new.txt"), "n")
-        Files
-          .getFileAttributeView(created, classOf[BasicFileAttributeView])
-          .setTimes(m, a, c)
+        val view = Files.getFileAttributeView(
+          writeString(fs.getPath("/new.txt"), "n"),
+          classOf[BasicFileAttributeView]
+        )
+        view.setTimes(m, a, c)
         // null leaves a time as it is
-        Files
-          .getFileAttributeView(created, classOf[BasicFileAttributeView])
-          .setTimes(null, null, null)
-        assertEquals(m, Files.getLastModifiedTime(fs.getPath("/top.txt")))
-        val attrs = Files.readAttributes(created, classOf[BasicFileAttributes])
-        assertEquals(m, attrs.lastModifiedTime())
-        assertEquals(a, attrs.lastAccessTime())
-        assertEquals(c, attrs.creationTime())
+        view.setTimes(null, null, null)
+        checkAttributes(fs)
+        assertEquals(c, Files.getAttribute(top, "creationTime"))
+
+        val badValue = java.lang.Long.valueOf(3)
+        assertThrows(
+          classOf[ClassCastException],
+          Files.setAttribute(top, "lastModifiedTime", badValue)
+        )
+        // JDK 21 throws UnsupportedOperationException
+        val unknown =
+          if (executingInJVM) classOf[UnsupportedOperationException]
+          else classOf[IllegalArgumentException]
+        throwsOneOf(classOf[IllegalArgumentException], unknown) {
+          Files.setAttribute(top, "basic:foo", m)
+        }
+        unsupported(Files.setAttribute(top, "posix:permissions", perms))
+        noSuchFile(Files.setLastModifiedTime(fs.getPath("/missing"), m))
       }
-      update(archive) { fs =>
-        assertEquals(m, Files.getLastModifiedTime(fs.getPath("/top.txt")))
+      withFs(archive) { fs =>
+        checkAttributes(fs)
         assertEquals(old, Files.getLastModifiedTime(fs.getPath("/dir")))
         assertEquals(m, Files.getLastModifiedTime(fs.getPath("/a/b/c.txt")))
-        val attrs = Files.readAttributes(
-          fs.getPath("/new.txt"),
-          classOf[BasicFileAttributes]
-        )
-        assertEquals(m, attrs.lastModifiedTime())
-        assertEquals(a, attrs.lastAccessTime())
-        assertEquals(c, attrs.creationTime())
         assertEquals("top", readString(fs.getPath("/top.txt")))
       }
       // Readers of the MS-DOS time see it too (to the 2 seconds it keeps)
       val zf = new ZipFile(archive.toFile())
-      try
-        assertTrue(
-          Math.abs(m.toMillis() - zf.getEntry("top.txt").getTime()) <= 2000L
-        )
-      finally zf.close()
-  }
-
-  @Test def setAttribute(): Unit = withArchive(standardEntries) { archive =>
-    update(archive) { fs =>
-      val top = fs.getPath("/top.txt")
-      Files.setAttribute(top, "lastAccessTime", a)
-      Files.setAttribute(top, "basic:creationTime", c)
-      assertEquals(a, Files.getAttribute(top, "lastAccessTime"))
-      assertEquals(c, Files.getAttribute(top, "creationTime"))
-      val perms = PosixFilePermissions.fromString("rwxr-x---")
-      Files.setAttribute(top, "zip:permissions", perms)
-      assertEquals(perms, Files.getAttribute(top, "zip:permissions"))
-      assertThrows(
-        classOf[ClassCastException],
-        Files.setAttribute(top, "lastModifiedTime", java.lang.Long.valueOf(3))
-      )
-      // JDK 21 throws UnsupportedOperationException
       try {
-        Files.setAttribute(top, "basic:foo", m)
-        fail("expected an exception")
-      } catch {
-        case _: IllegalArgumentException      => ()
-        case e: UnsupportedOperationException => if (!executingInJVM) throw e
-      }
-      assertThrows(
-        classOf[UnsupportedOperationException],
-        Files.setAttribute(top, "posix:permissions", perms)
-      )
-      assertThrows(
-        classOf[NoSuchFileException],
-        Files.setLastModifiedTime(fs.getPath("/missing"), m)
-      )
-    }
-    update(archive) { fs =>
-      assertEquals(
-        PosixFilePermissions.fromString("rwxr-x---"),
-        Files.getAttribute(fs.getPath("/top.txt"), "zip:permissions")
-      )
-      assertEquals(
-        a,
-        Files.getAttribute(fs.getPath("/top.txt"), "lastAccessTime")
-      )
-    }
+        val dosTime = zf.getEntry("top.txt").getTime()
+        assertTrue(Math.abs(m.toMillis() - dosTime) <= 2000L)
+      } finally zf.close()
   }
 
-  // W6 -----------------------------------------------------------------------
-
-  @Test def changesAppearWhenClosed(): Unit = withArchive(standardEntries) {
-    archive =>
-      val before = Files.readAllBytes(archive)
-      val fs = open(archive)
-      try {
-        writeString(fs.getPath("/new.txt"), "new")
-        Files.delete(fs.getPath("/top.txt"))
-        assertTrue(Arrays.equals(before, Files.readAllBytes(archive)))
-      } finally fs.close()
-      assertEquals(
-        javaList("a/b/c.txt=hello", "dir/=", "new.txt=new"),
-        zipFileContents(archive)
-      )
-      assertEquals(
-        javaList("a/b/c.txt=hello", "dir/=", "new.txt=new"),
-        zipInputStreamContents(archive)
-      )
-      assertEquals(ZipEntry.DEFLATED, zipFileMethod(archive, "new.txt"))
-  }
-
-  @Test def unchangedArchivesAreNotWritten(): Unit =
+  @Test def changesAreWrittenWhenClosed(): Unit =
     withArchive(standardEntries) { archive =>
       Files.setLastModifiedTime(archive, old)
       val before = Files.readAllBytes(archive)
-      update(archive) { fs =>
+      def unchanged() = {
+        assertTrue(Arrays.equals(before, Files.readAllBytes(archive)))
+        assertEquals(old, Files.getLastModifiedTime(archive))
+      }
+      withFs(archive) { fs =>
         assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
         Files.readAttributes(fs.getPath("/top.txt"), "zip:*")
         assertEquals(javaList("/a", "/dir", "/top.txt"), list(fs.getPath("/")))
         // Failed changes are no changes
-        assertThrows(
-          classOf[FileAlreadyExistsException],
-          Files.createDirectory(fs.getPath("/dir"))
-        )
+        alreadyExists(Files.createDirectory(fs.getPath("/dir")))
       }
-      assertTrue(Arrays.equals(before, Files.readAllBytes(archive)))
-      assertEquals(old, Files.getLastModifiedTime(archive))
+      unchanged()
+      withFs(archive) { fs =>
+        writeString(fs.getPath("/new.txt"), "new")
+        Files.delete(fs.getPath("/top.txt"))
+        unchanged()
+      }
+      val expected = javaList("a/b/c.txt=hello", "dir/=", "new.txt=new")
+      assertEquals(expected, zipFileContents(archive))
+      assertEquals(expected, zipInputStreamContents(archive))
+      assertEquals(ZipEntry.DEFLATED, zipFileMethod(archive, "new.txt"))
     }
 
   @Test def unchangedEntriesAreKept(): Unit = {
@@ -175,7 +135,7 @@ class ZipFileSystemPersistenceTest {
         )
     val entries = Seq(
       file("stored.txt", "stored data", method = Stored)
-        .copy(centralExtra = extra, localExtra = extra),
+        .copy(extra = extra),
       file("described.txt", "descriptor").copy(dataDescriptor = true),
       file("comment.txt", "c").copy(comment = "note".getBytes(UTF_8)),
       // UTF-8 without the language encoding flag
@@ -186,27 +146,17 @@ class ZipFileSystemPersistenceTest {
     ) ++ encrypted
     withArchive(entries) { archive =>
       val before = rawEntries(archive)
-      update(archive)(fs => writeString(fs.getPath("/changed.txt"), "new"))
+      withFs(archive)(fs => writeString(fs.getPath("/changed.txt"), "new"))
       val after = rawEntries(archive)
       assertEquals(before.keySet, after.keySet)
-      for (name <- before.keySet if name != "changed.txt") {
-        val (b, n) = (before(name), after(name))
-        assertEquals(name, b.name, n.name)
-        assertEquals(name, b.data, n.data)
-        assertEquals(name, b.method, n.method)
-        assertEquals(name, b.crc, n.crc)
-        assertEquals(name, b.size, n.size)
-        assertEquals(name, b.dosTime, n.dosTime)
-        assertEquals(name, b.comment, n.comment)
-        assertEquals(
-          name,
-          b.flags & (Utf8Flag | 0x1),
-          n.flags & (Utf8Flag | 0x1)
-        )
-        // JDK 21 rewrites the extra fields
-        if (!executingInJVM) assertEquals(name, b.extra, n.extra)
-      }
-      update(archive) { fs =>
+      // JDK 21 rewrites the extra fields
+      def kept(e: RawEntry) = e.copy(
+        flags = e.flags & (Utf8Flag | 0x1),
+        extra = if (executingInJVM) Nil else e.extra
+      )
+      for (name <- before.keySet if name != "changed.txt")
+        assertEquals(name, kept(before(name)), kept(after(name)))
+      withFs(archive) { fs =>
         assertEquals("new", readString(fs.getPath("/changed.txt")))
         assertEquals("cafe", readString(fs.getPath("/caf\u00e9.txt")))
         assertEquals("descriptor", readString(fs.getPath("/described.txt")))
@@ -214,29 +164,28 @@ class ZipFileSystemPersistenceTest {
     }
   }
 
-  private def checkPrefixKept(offsetsCountPrefix: Boolean): Unit =
-    withTempDir { dir =>
-      val prefix = "#!/bin/sh\necho self-extracting\nexit 0\n".getBytes(UTF_8)
-      val archive = dir.resolve("sfx.zip")
-      val base = if (offsetsCountPrefix) prefix.length.toLong else 0L
-      Files.write(
-        archive,
-        prefix ++ bytes(standardEntries, recordedBase = base)
-      )
-      update(archive)(fs => writeString(fs.getPath("/new.txt"), "new"))
-      val written = Files.readAllBytes(archive)
-      // JDK 21 drops the prefix
-      if (!executingInJVM)
-        assertTrue(Arrays.equals(prefix, Arrays.copyOf(written, prefix.length)))
-      assertEquals(
-        javaList("a/b/c.txt=hello", "dir/=", "new.txt=new", "top.txt=top"),
-        zipFileContents(archive)
-      )
-      update(archive) { fs =>
-        assertEquals("new", readString(fs.getPath("/new.txt")))
-        assertEquals("top", readString(fs.getPath("/top.txt")))
-      }
+  private def checkPrefixKept(offsetsCountPrefix: Boolean): Unit = {
+    val prefix = "#!/bin/sh\necho self-extracting\nexit 0\n".getBytes(UTF_8)
+    val base = if (offsetsCountPrefix) prefix.length.toLong else 0L
+    withArchiveBytes(prefix ++ bytes(standardEntries, recordedBase = base)) {
+      archive =>
+        withFs(archive)(fs => writeString(fs.getPath("/new.txt"), "new"))
+        val written = Files.readAllBytes(archive)
+        // JDK 21 drops the prefix
+        if (!executingInJVM)
+          assertTrue(
+            Arrays.equals(prefix, Arrays.copyOf(written, prefix.length))
+          )
+        assertEquals(
+          javaList("a/b/c.txt=hello", "dir/=", "new.txt=new", "top.txt=top"),
+          zipFileContents(archive)
+        )
+        withFs(archive) { fs =>
+          assertEquals("new", readString(fs.getPath("/new.txt")))
+          assertEquals("top", readString(fs.getPath("/top.txt")))
+        }
     }
+  }
 
   @Test def prefixIsKept(): Unit = checkPrefixKept(offsetsCountPrefix = true)
 
@@ -258,11 +207,7 @@ class ZipFileSystemPersistenceTest {
         i += 1
       }
     } finally fs.close()
-    update(archive) { fs =>
-      val s = Files.list(fs.getPath("/d"))
-      try assertEquals(count.toLong, s.count())
-      finally s.close()
-    }
+    withFs(archive)(fs => assertEquals(count, list(fs.getPath("/d")).size()))
     val in = new ZipInputStream(Files.newInputStream(archive))
     try {
       var n = 0
@@ -292,7 +237,7 @@ class ZipFileSystemPersistenceTest {
       } finally out.close()
       writeString(fs.getPath("/after"), "after")
     } finally fs.close()
-    update(archive) { fs =>
+    withFs(archive) { fs =>
       val big = fs.getPath("/big")
       assertEquals(size + 1, Files.size(big))
       assertEquals("after", readString(fs.getPath("/after")))
@@ -318,7 +263,7 @@ class ZipFileSystemPersistenceTest {
       assumeFalse("POSIX permissions", isWindows)
       val perms = PosixFilePermissions.fromString("rw-r-----")
       Files.setPosixFilePermissions(archive, perms)
-      update(archive)(fs => writeString(fs.getPath("/new.txt"), "n"))
+      withFs(archive)(fs => writeString(fs.getPath("/new.txt"), "n"))
       assertEquals(perms, Files.getPosixFilePermissions(archive))
   }
 
@@ -332,7 +277,7 @@ class ZipFileSystemPersistenceTest {
     sub.toFile().setWritable(false)
     try {
       assumeFalse("running as root?", Files.isWritable(sub))
-      assertThrows(classOf[IOException], fs.close())
+      ioException(fs.close())
       assertTrue(Arrays.equals(before, Files.readAllBytes(archive)))
       assertEquals(javaList(archive.toString), list(sub))
     } finally sub.toFile().setWritable(true)

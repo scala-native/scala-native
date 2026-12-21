@@ -1,20 +1,19 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.IOException
+import java.io.{FileOutputStream, IOException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file._
-import java.util.zip.ZipException
+import java.util.zip.{ZipEntry, ZipException, ZipFile, ZipOutputStream}
 
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
-import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.{executingInJVM, isWindows}
 
 import ZipTestArchive._
 
-/* R3: what the zip file system understands of the archive format. */
+/* What the zip file system understands of the archive format. */
 class ZipFileSystemFormatTest {
 
   private val entries = Seq(
@@ -26,119 +25,89 @@ class ZipFileSystemFormatTest {
 
   private def checkEntries(fs: FileSystem): Unit = {
     assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
+    assertEquals(5L, Files.size(fs.getPath("/a/b/c.txt")))
     assertEquals("stored content", readString(fs.getPath("/stored.txt")))
     assertEquals("in d", readString(fs.getPath("/d/e.txt")))
     assertTrue(Files.isDirectory(fs.getPath("/d")))
-    assertTrue(Files.isDirectory(fs.getPath("/a/b")))
-    assertEquals(
-      javaList(
-        "/",
-        "/a",
-        "/a/b",
-        "/a/b/c.txt",
-        "/d",
-        "/d/e.txt",
-        "/stored.txt"
-      ),
-      walk(fs.getPath("/"))
-    )
+    val all = "/ /a /a/b /a/b/c.txt /d /d/e.txt /stored.txt"
+    assertEquals(words(all), walk(fs.getPath("/")))
   }
 
   private def withBytes[T](archive: Array[Byte])(body: FileSystem => T): T =
-    withTempDir { dir =>
-      val path = Files.write(dir.resolve("test.zip"), archive)
-      val fs = open(path)
-      try body(fs)
-      finally fs.close()
-    }
+    withArchiveBytes(archive)(withFs(_)(body))
 
-  @Test def plainArchive(): Unit = withBytes(bytes(entries))(checkEntries)
+  private final val Zip64EndSize = 56
 
-  @Test def archiveWithComment(): Unit = {
-    val comment = ("an archive comment " * 20).getBytes(UTF_8)
-    withBytes(bytes(entries, comment = comment))(checkEntries)
+  private def locator(offset: Long): Array[Byte] =
+    new Out().u32(0x07064b50L).u32(0).u64(offset).u32(1).toByteArray()
+
+  // Something like a ZIP64 end record of no entries, of `size`
+  private def zip64EndLookalike(size: Long): Out = {
+    val out = new Out().u32(0x06064b50L).u64(size)
+    for (_ <- 0 until 11) out.u32(0)
+    out
   }
 
-  @Test def archiveWithCommentLookingLikeARecord(): Unit = {
-    // The comment contains the signature of an end of central directory record
-    val comment = Array[Byte]('P', 'K', 5, 6, 1, 2, 3, 4, 'P', 'K', 5, 6)
-    withBytes(bytes(entries, comment = comment))(checkEntries)
-  }
+  @Test def archiveLayouts(): Unit = {
+    // `jdkFailure`: what JDK 21 throws opening the archive, if anything
+    def check(
+        archive: Array[Byte],
+        jdkFailure: Class[_ <: IOException] = null
+    ): Unit =
+      try withBytes(archive)(checkEntries)
+      catch {
+        case e: IOException
+            if executingInJVM && jdkFailure != null &&
+              jdkFailure.isInstance(e) =>
+          ()
+      }
+    // JDK 21: "bad central directory size"
+    val badSize = classOf[ZipException]
+    // JDK 21 fails to read at the offset of the locator on Linux and Windows
+    val badRead = classOf[IOException]
+    val zip64 = entries.map(_.copy(zip64 = true))
+    val ext = Array.fill[Byte](16)(7)
+    val prefix = Array.fill[Byte](1001)(1)
+    def lastWithComment(comment: Array[Byte]) =
+      entries.init :+ entries.last.copy(comment = comment)
 
-  @Test def archiveWithEntryComments(): Unit = {
-    val commented =
-      entries.map(e => e.copy(comment = ("about " + e.name).getBytes(UTF_8)))
-    withBytes(bytes(commented))(checkEntries)
-  }
-
-  @Test def prefixedArchiveWithOffsetsRelativeToArchive(): Unit = {
-    val prefix = Array.fill[Byte](1000)('#')
-    withBytes(prefix ++ bytes(entries))(checkEntries)
-  }
-
-  @Test def prefixedArchiveWithOffsetsRelativeToFile(): Unit = {
-    val prefix = Array.fill[Byte](777)(0x7f)
-    withBytes(prefix ++ bytes(entries, recordedBase = prefix.length))(
-      checkEntries
+    check(bytes(entries))
+    check(bytes(entries, comment = ("comment " * 40).getBytes(UTF_8)))
+    // The comment contains the signature of an end record
+    val endLike = Array[Byte]('P', 'K', 5, 6, 1, 2, 3, 4, 'P', 'K', 5, 6)
+    check(bytes(entries, comment = endLike))
+    check(bytes(entries.map(e => e.copy(comment = e.name.getBytes(UTF_8)))))
+    // Offsets relative to the archive, then to the file
+    check(prefix ++ bytes(entries))
+    check(prefix ++ bytes(entries, recordedBase = prefix.length))
+    check(bytes(entries, zip64Records = true))
+    check(bytes(zip64, zip64Records = true))
+    check(bytes(zip64))
+    check(
+      prefix ++ bytes(zip64, zip64Records = true, recordedBase = prefix.length)
     )
-  }
-
-  @Test def zip64Records(): Unit =
-    withBytes(bytes(entries, zip64Records = true))(checkEntries)
-
-  @Test def zip64ExtraFields(): Unit =
-    withBytes(bytes(entries.map(_.copy(zip64 = true)), zip64Records = true)) {
-      fs =>
-        checkEntries(fs)
-        assertEquals(5L, Files.size(fs.getPath("/a/b/c.txt")))
-    }
-
-  @Test def zip64ExtraFieldsWithoutZip64Records(): Unit =
-    withBytes(bytes(entries.map(_.copy(zip64 = true))))(checkEntries)
-
-  @Test def prefixedZip64ArchiveWithOffsetsRelativeToFile(): Unit = {
-    val prefix = Array.fill[Byte](4321)(1)
-    val archive = bytes(
-      entries.map(_.copy(zip64 = true)),
-      zip64Records = true,
-      recordedBase = prefix.length
+    check(prefix ++ bytes(zip64, zip64Records = true), badSize)
+    check(bytes(entries, zip64Records = true, zip64ExtensibleData = ext))
+    check(
+      prefix ++ bytes(entries, zip64Records = true, zip64ExtensibleData = ext),
+      badSize
     )
-    withBytes(prefix ++ archive)(checkEntries)
-  }
-
-  @Test def prefixedZip64ArchiveWithOffsetsRelativeToArchive(): Unit = {
-    val prefix = Array.fill[Byte](4321)(1)
-    val archive =
-      prefix ++ bytes(entries.map(_.copy(zip64 = true)), zip64Records = true)
-    // JDK 21 rejects it ("bad central directory size")
-    try withBytes(archive)(checkEntries)
-    catch { case _: ZipException if executingInJVM => () }
-  }
-
-  @Test def zip64RecordWithExtensibleData(): Unit = {
-    val data = Array.fill[Byte](16)(7)
-    withBytes(
-      bytes(entries, zip64Records = true, zip64ExtensibleData = data)
-    )(checkEntries)
-  }
-
-  @Test def prefixedZip64ArchiveWithExtensibleData(): Unit = {
-    val prefix = Array.fill[Byte](1000)(1)
-    val data = Array.fill[Byte](16)(7)
-    val archive =
-      prefix ++ bytes(entries, zip64Records = true, zip64ExtensibleData = data)
-    // JDK 21 rejects it, like the one without extensible data
-    try withBytes(archive)(checkEntries)
-    catch { case _: ZipException if executingInJVM => () }
-  }
-
-  @Test def prefixedZip64ArchiveWithLargeExtensibleData(): Unit = {
-    val prefix = Array.fill[Byte](1000)(1)
-    val data = Array.fill[Byte](200000)(7)
-    val archive =
-      prefix ++ bytes(entries, zip64Records = true, zip64ExtensibleData = data)
-    try withBytes(archive)(checkEntries)
-    catch { case _: ZipException if executingInJVM => () }
+    val largeExt = Array.fill[Byte](200000)(7)
+    check(
+      prefix ++ bytes(
+        entries,
+        zip64Records = true,
+        zip64ExtensibleData = largeExt
+      ),
+      badSize
+    )
+    // The last comment looks like a locator whose offset overflows, after
+    // something like a ZIP64 end record or not
+    check(bytes(lastWithComment(locator(Long.MaxValue))), badRead)
+    val recordAndLocator = zip64EndLookalike(Zip64EndSize - 12)
+      .raw(locator(Long.MaxValue))
+      .toByteArray()
+    check(bytes(lastWithComment(recordAndLocator)), badRead)
   }
 
   @Test def prefixWithAZip64SignatureAtTheRecordedOffset(): Unit = {
@@ -147,11 +116,8 @@ class ZipFileSystemFormatTest {
     // The prefix has the size of the archive: at the offset recorded for
     // the ZIP64 end record, it has a signature but no matching size
     val prefix = new Array[Byte](archive.length)
-    val recorded = archive.length - 20 - 22 - 56
-    prefix(recorded) = 0x50
-    prefix(recorded + 1) = 0x4b
-    prefix(recorded + 2) = 0x06
-    prefix(recorded + 3) = 0x06
+    val recorded = archive.length - 20 - 22 - Zip64EndSize
+    Array[Byte](0x50, 0x4b, 0x06, 0x06).copyToArray(prefix, recorded)
     withBytes(prefix ++ archive)(checkEntries)
   }
 
@@ -161,95 +127,33 @@ class ZipFileSystemFormatTest {
     // in the comment of the last central header
     val payload = new Array[Byte](200000)
     def archive(size: Long): Array[Byte] = {
-      val data = new java.io.ByteArrayOutputStream()
-      le32(data, 0x06064b50L)
-      le64(data, size)
-      for (_ <- 0 until 11) le32(data, 0)
-      data.write(payload, 0, payload.length)
-      val locator = new java.io.ByteArrayOutputStream()
-      le32(locator, 0x07064b50L)
-      le32(locator, 0)
-      le64(locator, 0)
-      le32(locator, 1)
-      bytes(
-        Seq(
-          Entry(
-            "payload.bin",
-            data.toByteArray(),
-            method = Stored,
-            comment = locator.toByteArray()
-          )
-        )
-      )
+      val data = zip64EndLookalike(size).raw(payload).toByteArray()
+      bytes(Seq(Entry("p", data, method = Stored, comment = locator(0))))
     }
     val probe = archive(0)
-    val record = probe.indices
-      .find(i =>
-        probe(i) == 0x50 && probe(i + 1) == 0x4b && probe(i + 2) == 0x06 &&
-          probe(i + 3) == 0x06
-      )
-      .get
+    val record = probe.indexOfSlice(Seq[Byte](0x50, 0x4b, 0x06, 0x06))
     val locatorPosition = probe.length - 22 - 20
     withBytes(archive(locatorPosition - record - 12)) { fs =>
-      assertEquals(
-        56L + payload.length,
-        Files.size(fs.getPath("/payload.bin"))
-      )
+      val size = Zip64EndSize.toLong + payload.length
+      assertEquals(size, Files.size(fs.getPath("/p")))
     }
   }
-
-  @Test def classicArchiveEndingLikeALocator(): Unit = {
-    // The last central header's comment looks like a ZIP64 end of central
-    // directory locator, with an offset which overflows when added to
-    val locator = new java.io.ByteArrayOutputStream()
-    le32(locator, 0x07064b50L)
-    le32(locator, 0)
-    le64(locator, Long.MaxValue)
-    le32(locator, 1)
-    val last = entries.last.copy(comment = locator.toByteArray())
-    withJdkReadFailure(withBytes(bytes(entries.init :+ last))(checkEntries))
-  }
-
-  @Test def classicArchiveWithZip64RecordBeforeALocator(): Unit = {
-    // As above, after something like a ZIP64 end record of no entries,
-    // which the offset of the locator cannot point to
-    val comment = new java.io.ByteArrayOutputStream()
-    le32(comment, 0x06064b50L)
-    le64(comment, Zip64EndSize - 12)
-    for (_ <- 0 until (Zip64EndSize - 12) / 4) le32(comment, 0)
-    le32(comment, 0x07064b50L)
-    le32(comment, 0)
-    le64(comment, Long.MaxValue)
-    le32(comment, 1)
-    val last = entries.last.copy(comment = comment.toByteArray())
-    withJdkReadFailure(withBytes(bytes(entries.init :+ last))(checkEntries))
-  }
-
-  // JDK 21 fails to read at the offset of the locator on Linux and Windows
-  private def withJdkReadFailure(body: => Unit): Unit =
-    try body
-    catch { case _: IOException if executingInJVM => () }
-
-  private final val Zip64EndSize = 56
 
   @Test def moreThan65535Entries(): Unit = {
-    val count = 70000
-    val many = (0 until count).map(i =>
-      Entry("e/" + i, ("v" + i).getBytes(UTF_8), method = Stored)
-    )
+    val many = (0 until 70000).map(i => file("e/" + i, "v" + i, Stored))
     withBytes(bytes(many)) { fs =>
-      var n = 0
       val stream = Files.newDirectoryStream(fs.getPath("/e"))
+      var n = 0
       try stream.forEach(_ => n += 1)
       finally stream.close()
-      assertEquals(count, n)
-      assertEquals("v0", readString(fs.getPath("/e/0")))
-      assertEquals("v65535", readString(fs.getPath("/e/65535")))
-      assertEquals("v69999", readString(fs.getPath("/e/69999")))
+      assertEquals(70000, n)
+      Seq(0, 65535, 69999).foreach { i =>
+        assertEquals("v" + i, readString(fs.getPath("/e/" + i)))
+      }
     }
   }
 
-  @Test def offsetsAbove4GiB(): Unit = {
+  @Test def offsetsAbove4GiB(): Unit = withTempDir { dir =>
     // A sparse file: the hole costs no disk space on APFS, ext4 or tmpfs
     assumeFalse("no sparse files by default on NTFS", isWindows)
     val at = 5L << 30
@@ -257,22 +161,18 @@ class ZipFileSystemFormatTest {
       file("x.txt", "after the hole").copy(zip64 = true),
       file("y.txt", "second", method = Stored).copy(zip64 = true)
     )
-    withTempDir { dir =>
-      val path =
-        writeAt(dir.resolve("big.zip"), at, bytes(big, recordedBase = at))
-      val fs = open(path)
-      try {
-        assertEquals("after the hole", readString(fs.getPath("/x.txt")))
-        assertEquals("second", readString(fs.getPath("/y.txt")))
-        assertEquals(6L, Files.size(fs.getPath("/y.txt")))
-      } finally fs.close()
+    val path =
+      writeAt(dir.resolve("big.zip"), at, bytes(big, recordedBase = at))
+    withFs(path) { fs =>
+      assertEquals("after the hole", readString(fs.getPath("/x.txt")))
+      assertEquals("second", readString(fs.getPath("/y.txt")))
+      assertEquals(6L, Files.size(fs.getPath("/y.txt")))
     }
   }
 
   @Test def sizesAbove4GiBInZip64ExtraField(): Unit = {
-    /* Only the recorded sizes are large: reading the attributes must not
-     * need the data.
-     */
+    // Only the recorded sizes are large: reading the attributes must not
+    // need the data
     val size = (4L << 30) + 17
     val big = Entry(
       "big.bin",
@@ -281,160 +181,114 @@ class ZipFileSystemFormatTest {
       recordedSize = size,
       zip64 = true
     )
-    withBytes(
+    val archive =
       bytes(Seq(big, file("small.txt", "small")), zip64Records = true)
-    ) { fs =>
+    withBytes(archive) { fs =>
       assertEquals(size, Files.size(fs.getPath("/big.bin")))
       assertEquals(size, Files.getAttribute(fs.getPath("/big.bin"), "size"))
       assertEquals("small", readString(fs.getPath("/small.txt")))
     }
   }
 
-  @Test def storedAndDeflatedEntries(): Unit = {
-    val data = (0 until 100000).map(i => (i * 31 % 251).toByte).toArray
-    withBytes(
-      bytes(
-        Seq(
-          Entry("deflated.bin", data, method = Deflated),
-          Entry("stored.bin", data, method = Stored),
-          Entry("empty.bin", Array.emptyByteArray, method = Deflated),
-          Entry("emptyStored.bin", Array.emptyByteArray, method = Stored)
-        )
-      )
-    ) { fs =>
-      assertArrayEquals(data, Files.readAllBytes(fs.getPath("/deflated.bin")))
-      assertArrayEquals(data, Files.readAllBytes(fs.getPath("/stored.bin")))
-      assertEquals(0, Files.readAllBytes(fs.getPath("/empty.bin")).length)
-      assertEquals(0, Files.readAllBytes(fs.getPath("/emptyStored.bin")).length)
-    }
+  @Test def unsupportedCompressionMethod(): Unit = {
+    val bzip2 = Entry("bzip2.bin", "data".getBytes(UTF_8), method = 12)
+    // JDK 21 refuses to open the archive, reading the entry is enough
+    try
+      withBytes(bytes(Seq(bzip2, file("ok.txt", "ok")))) { fs =>
+        assertEquals("ok", readString(fs.getPath("/ok.txt")))
+        val p = fs.getPath("/bzip2.bin")
+        zipException(Files.readAllBytes(p))
+        zipException(Files.newInputStream(p).read())
+      }
+    catch { case _: ZipException if executingInJVM => () }
   }
 
-  @Test def unsupportedCompressionMethod(): Unit = {
+  @Test def names(): Unit = {
+    val flagged = "\u00fc\u00e9\u4e2d\ud83d\ude00.txt"
+    // Decoded as UTF-8 without the flag too, like JDK 21
+    val unflagged = "caf\u00e9/\u00e9t\u00e9.txt"
     val archive = bytes(
       Seq(
-        Entry("bzip2.bin", "data".getBytes(UTF_8), method = 12),
-        file("ok.txt", "ok")
+        file(flagged, "flagged").copy(flags = Utf8Flag),
+        file(unflagged, "unflagged"),
+        file("/abs.txt", "abs"),
+        file("p//q.txt", "pq")
       )
     )
-    // JDK 21 refuses to open the archive, reading the entry is enough
-    withTempDir { dir =>
-      val path = Files.write(dir.resolve("m.zip"), archive)
-      try {
-        val fs = open(path)
-        try {
-          assertEquals("ok", readString(fs.getPath("/ok.txt")))
-          assertThrows(
-            classOf[ZipException],
-            Files.readAllBytes(fs.getPath("/bzip2.bin"))
-          )
-          assertThrows(
-            classOf[ZipException],
-            Files.newInputStream(fs.getPath("/bzip2.bin")).read()
-          )
-        } finally fs.close()
-      } catch { case _: ZipException if executingInJVM => () }
+    withBytes(archive) { fs =>
+      val all = javaList(
+        "/",
+        "/abs.txt",
+        "/caf\u00e9",
+        "/" + unflagged,
+        "/p",
+        "/p/q.txt",
+        "/" + flagged
+      )
+      assertEquals(all, walk(fs.getPath("/")))
+      assertEquals("flagged", readString(fs.getPath(flagged)))
+      assertEquals("unflagged", readString(fs.getPath(unflagged)))
+      assertEquals("abs", readString(fs.getPath("/abs.txt")))
+      assertEquals("pq", readString(fs.getPath("/p/q.txt")))
     }
   }
 
-  @Test def utf8NamesWithFlag(): Unit = {
-    val name = "\u00fc\u00e9\u4e2d\ud83d\ude00.txt"
-    withBytes(bytes(Seq(file(name, "flagged").copy(flags = Utf8Flag)))) { fs =>
-      assertEquals(javaList("/" + name), list(fs.getPath("/")))
-      assertEquals("flagged", readString(fs.getPath(name)))
-    }
-  }
-
-  @Test def utf8NamesWithoutFlag(): Unit = {
-    // Decoded as UTF-8 by default, like JDK 21
-    val name = "caf\u00e9/\u00e9t\u00e9.txt"
-    withBytes(bytes(Seq(file(name, "unflagged")))) { fs =>
-      assertEquals(javaList("/caf\u00e9"), list(fs.getPath("/")))
-      assertEquals("unflagged", readString(fs.getPath(name)))
-    }
-  }
-
-  @Test def namesWhichAreNotUtf8(): Unit = {
+  @Test def rejectedArchives(): Unit = {
     val latin1 = Entry(
       "latin1",
       "x".getBytes(UTF_8),
       rawName = Array[Byte]('c', 'a', 'f', 0xe9.toByte)
     )
-    Seq(latin1, latin1.copy(flags = Utf8Flag)).foreach { e =>
-      withTempDir { dir =>
-        val path = Files.write(dir.resolve("names.zip"), bytes(Seq(e)))
-        assertThrows(classOf[ZipException], open(path))
-      }
+    val badNames = Seq(latin1, latin1.copy(flags = Utf8Flag)) ++
+      Seq("x/../y.txt", "./z.txt", "a/./b").map(file(_, "dots"))
+    val badCentralHeader = bytes(entries)
+    // The signature of the first central header
+    val at = badCentralHeader.indexOfSlice(Seq[Byte]('P', 'K', 1, 2))
+    badCentralHeader(at + 1) = 'X'
+    (badNames.map(e => bytes(Seq(e))) :+ badCentralHeader).foreach { a =>
+      withArchiveBytes(a)(path => zipException(open(path)))
     }
   }
-
-  @Test def namesWithDotElementsAreRejected(): Unit =
-    Seq("x/../y.txt", "./z.txt", "a/./b").foreach { name =>
-      withTempDir { dir =>
-        val path =
-          Files.write(dir.resolve("dots.zip"), bytes(Seq(file(name, "dots"))))
-        assertThrows(classOf[ZipException], open(path))
-      }
-    }
-
-  @Test def namesWithLeadingOrRepeatedSlashes(): Unit =
-    withBytes(bytes(Seq(file("/abs.txt", "abs"), file("p//q.txt", "pq")))) {
-      fs =>
-        assertEquals(
-          javaList("/", "/abs.txt", "/p", "/p/q.txt"),
-          walk(fs.getPath("/"))
-        )
-        assertEquals("abs", readString(fs.getPath("/abs.txt")))
-        assertEquals("pq", readString(fs.getPath("/p/q.txt")))
-    }
 
   @Test def dataDescriptors(): Unit = {
     val data = ("streamed " * 1000).getBytes(UTF_8)
     val streamed = Seq(
       Entry("signed.txt", data, dataDescriptor = true),
-      Entry(
-        "unsigned.txt",
-        data,
-        dataDescriptor = true,
-        descriptorSignature = false
-      ),
+      Entry("unsigned.txt", data, dataDescriptor = true)
+        .copy(descriptorSignature = false),
       Entry("stored.txt", data, method = Stored, dataDescriptor = true),
-      Entry("zip64.txt", data, dataDescriptor = true, zip64 = true),
-      file("plain.txt", "plain")
+      Entry("zip64.txt", data, dataDescriptor = true, zip64 = true)
     )
-    withBytes(bytes(streamed)) { fs =>
-      Seq("signed.txt", "unsigned.txt", "stored.txt", "zip64.txt").foreach {
-        name =>
-          assertArrayEquals(name, data, Files.readAllBytes(fs.getPath(name)))
-          assertEquals(name, data.length.toLong, Files.size(fs.getPath(name)))
+    withBytes(bytes(streamed :+ file("plain.txt", "plain"))) { fs =>
+      streamed.foreach { e =>
+        val p = fs.getPath(e.name)
+        assertArrayEquals(e.name, data, Files.readAllBytes(p))
+        assertEquals(e.name, data.length.toLong, Files.size(p))
       }
       assertEquals("plain", readString(fs.getPath("plain.txt")))
     }
   }
 
-  @Test def explicitAndImplicitDirectories(): Unit =
-    withBytes(
-      bytes(
-        Seq(dir("explicit/"), file("implicit/deep/f.txt", "f"), dir("e2/x/"))
-      )
-    ) { fs =>
-      Seq("/explicit", "/implicit", "/implicit/deep", "/e2", "/e2/x").foreach {
+  @Test def explicitAndImplicitDirectories(): Unit = {
+    val dirs =
+      Seq(dir("explicit/"), file("implicit/deep/f.txt", "f"), dir("e/x"))
+    withBytes(bytes(dirs)) { fs =>
+      Seq("/explicit", "/implicit", "/implicit/deep", "/e", "/e/x").foreach {
         d =>
           assertTrue(d, Files.isDirectory(fs.getPath(d)))
           assertFalse(d, Files.isRegularFile(fs.getPath(d)))
       }
       assertTrue(Files.isRegularFile(fs.getPath("/implicit/deep/f.txt")))
-      assertEquals(
-        javaList("/e2", "/explicit", "/implicit"),
-        list(fs.getPath("/"))
-      )
-      assertEquals(javaList("/e2/x"), list(fs.getPath("/e2")))
-      assertEquals(0, list(fs.getPath("/explicit")).size())
+      val top = javaList("/e", "/explicit", "/implicit")
+      assertEquals(top, list(fs.getPath("/")))
+      assertEquals(javaList("/e/x"), list(fs.getPath("/e")))
+      assertEquals(javaList(), list(fs.getPath("/explicit")))
     }
-
-  @Test def emptyArchive(): Unit = withBytes(bytes(Nil)) { fs =>
-    assertTrue(Files.isDirectory(fs.getPath("/")))
-    assertEquals(0, list(fs.getPath("/")).size())
-    assertFalse(Files.exists(fs.getPath("/x")))
+    withBytes(bytes(Nil)) { fs =>
+      assertTrue(Files.isDirectory(fs.getPath("/")))
+      assertEquals(javaList(), list(fs.getPath("/")))
+      assertFalse(Files.exists(fs.getPath("/x")))
+    }
   }
 
   @Test def truncatedArchivesThrow(): Unit = {
@@ -444,31 +298,54 @@ class ZipFileSystemFormatTest {
       good.take(10), // only part of a local header
       good.drop(good.length - 22) // end record pointing before the file
     ).foreach { archive =>
-      withTempDir { dir =>
-        val path = Files.write(dir.resolve("t.zip"), archive)
-        try {
-          val fs = open(path)
-          fs.close()
-          // JDK 21 opens the last one as an empty archive
-          if (!executingInJVM) fail("expected an exception")
-        } catch { case _: IOException => () }
+      // JDK 21 opens the last one as an empty archive
+      throwsUnlessJdk(classOf[IOException])(withBytes(archive)(_ => ()))
+    }
+  }
+
+  /* Archives written by java.util.zip.ZipOutputStream (deflated entries
+   * with data descriptors) read the same as through java.util.zip.ZipFile.
+   */
+  @Test def sameEntriesAsZipFile(): Unit = withTempDir { dir =>
+    val archive = dir.resolve("written.jar")
+    val out = new ZipOutputStream(new FileOutputStream(archive.toFile()))
+    try {
+      def put(e: ZipEntry, data: Array[Byte]) = {
+        out.putNextEntry(e)
+        out.write(data)
+        out.closeEntry()
       }
-    }
-  }
+      put(new ZipEntry("META-INF/"), Array.emptyByteArray)
+      for (i <- 0 until 50) {
+        val data = Array.tabulate[Byte](i * 997)(j => (j * i).toByte)
+        put(new ZipEntry(s"pkg/sub$i/Class$i.class"), data)
+      }
+      val stored = new ZipEntry("stored.bin")
+      val data = "stored bytes".getBytes(UTF_8)
+      stored.setMethod(ZipEntry.STORED)
+      stored.setSize(data.length)
+      stored.setCompressedSize(data.length)
+      stored.setCrc(crc32(data))
+      put(stored, data)
+    } finally out.close()
 
-  @Test def corruptedCentralDirectoryThrows(): Unit = {
-    val good = bytes(entries)
-    val cdStart = indexOf(good, Array[Byte]('P', 'K', 1, 2))
-    val broken = good.clone()
-    broken(cdStart + 1) = 'X' // signature of the first central header
-    withTempDir { dir =>
-      val path = Files.write(dir.resolve("c.zip"), broken)
-      assertThrows(classOf[ZipException], open(path))
-    }
+    val zf = new ZipFile(archive.toFile())
+    try
+      withFs(archive) { fs =>
+        val files =
+          sorted(Files.walk(fs.getPath("/")).filter(Files.isRegularFile(_)))
+        assertEquals(51, files.size())
+        assertTrue(Files.isDirectory(fs.getPath("/META-INF")))
+        files.forEach { name =>
+          val e = zf.getEntry(name.substring(1))
+          val p = fs.getPath(name)
+          val in = zf.getInputStream(e)
+          try assertArrayEquals(name, in.readAllBytes(), Files.readAllBytes(p))
+          finally in.close()
+          assertEquals(name, e.getSize(), Files.size(p))
+          assertEquals(name, e.getCrc(), Files.getAttribute(p, "zip:crc"))
+        }
+      }
+    finally zf.close()
   }
-
-  private def indexOf(haystack: Array[Byte], needle: Array[Byte]): Int =
-    haystack.indices
-      .find(i => haystack.slice(i, i + needle.length).sameElements(needle))
-      .get
 }

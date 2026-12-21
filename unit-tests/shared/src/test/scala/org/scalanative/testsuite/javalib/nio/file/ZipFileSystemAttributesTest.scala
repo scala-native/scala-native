@@ -8,11 +8,9 @@ import java.util.zip.ZipFile
 import org.junit.Assert._
 import org.junit.Test
 
-import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-
 import ZipTestArchive._
 
-/* R4: attributes of the entries of a zip file system. */
+/* Attributes of the entries of a zip file system. */
 class ZipFileSystemAttributesTest {
 
   private val content = "hello attributes"
@@ -23,8 +21,7 @@ class ZipFileSystemAttributesTest {
     file("stored.txt", content, method = Stored),
     dir("dir/"),
     file("stamped.txt", "ts").copy(
-      centralExtra = extendedTimestamp(stamped),
-      localExtra = extendedTimestamp(stamped)
+      extra = extendedTimestamp(stamped)
     )
   )
 
@@ -34,8 +31,7 @@ class ZipFileSystemAttributesTest {
       try zf.getEntry("a/b/c.txt").getTime()
       finally zf.close()
     }
-    val fs = open(archive)
-    try {
+    withFs(archive) { fs =>
       val p = fs.getPath("/a/b/c.txt")
       val attrs = Files.readAttributes(p, classOf[BasicFileAttributes])
       assertEquals(content.length.toLong, attrs.size())
@@ -54,19 +50,13 @@ class ZipFileSystemAttributesTest {
       assertTrue(Files.isRegularFile(p))
       assertFalse(Files.isDirectory(p))
       assertFalse(Files.isSymbolicLink(p))
-    } finally fs.close()
-  }
 
-  @Test def extendedTimestampWins(): Unit = withZipFs(entries) { fs =>
-    val p = fs.getPath("/stamped.txt")
-    assertEquals(stamped * 1000, Files.getLastModifiedTime(p).toMillis())
-    assertEquals(
-      stamped * 1000,
-      Files
-        .readAttributes(p, classOf[BasicFileAttributes])
-        .lastModifiedTime()
-        .toMillis()
-    )
+      // The extended timestamp wins over the MS-DOS time
+      val s = fs.getPath("/stamped.txt")
+      assertEquals(stamped * 1000, Files.getLastModifiedTime(s).toMillis())
+      val sAttrs = Files.readAttributes(s, classOf[BasicFileAttributes])
+      assertEquals(stamped * 1000, sAttrs.lastModifiedTime().toMillis())
+    }
   }
 
   @Test def attributesOfDirectories(): Unit = withZipFs(entries) { fs =>
@@ -88,17 +78,11 @@ class ZipFileSystemAttributesTest {
     val p = fs.getPath("/a/b/c.txt")
     Seq("*", "basic:*").foreach { spec =>
       val map = Files.readAttributes(p, spec)
-      Seq(
-        "size",
-        "creationTime",
-        "lastAccessTime",
-        "lastModifiedTime",
-        "isDirectory",
-        "isRegularFile",
-        "isSymbolicLink",
-        "isOther",
-        "fileKey"
-      ).foreach(key => assertTrue(spec + " " + key, map.containsKey(key)))
+      val keys = "size creationTime lastAccessTime lastModifiedTime " +
+        "isDirectory isRegularFile isSymbolicLink isOther fileKey"
+      keys.split(" ").foreach { key =>
+        assertTrue(spec + " " + key, map.containsKey(key))
+      }
       assertEquals(content.length.toLong, map.get("size"))
       assertEquals(java.lang.Boolean.TRUE, map.get("isRegularFile"))
       assertEquals(java.lang.Boolean.FALSE, map.get("isDirectory"))
@@ -145,58 +129,33 @@ class ZipFileSystemAttributesTest {
     )
   }
 
-  @Test def unknownViewsThrow(): Unit = withZipFs(entries) { fs =>
-    val p = fs.getPath("/a/b/c.txt")
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      Files.readAttributes(p, "posix:*")
-    )
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      Files.readAttributes(p, "nosuchview:size")
-    )
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      Files.readAttributes(p, classOf[PosixFileAttributes])
-    )
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      Files.readAttributes(p, classOf[DosFileAttributes])
-    )
-    assertNull(Files.getFileAttributeView(p, classOf[PosixFileAttributeView]))
-    assertNull(Files.getFileAttributeView(p, classOf[DosFileAttributeView]))
-  }
+  @Test def unknownViewsAndMissingEntriesThrow(): Unit = withZipFs(entries) {
+    fs =>
+      val p = fs.getPath("/a/b/c.txt")
+      unsupported(Files.readAttributes(p, "posix:*"))
+      unsupported(Files.readAttributes(p, "nosuchview:size"))
+      unsupported(Files.readAttributes(p, classOf[PosixFileAttributes]))
+      unsupported(Files.readAttributes(p, classOf[DosFileAttributes]))
+      assertNull(Files.getFileAttributeView(p, classOf[PosixFileAttributeView]))
+      assertNull(Files.getFileAttributeView(p, classOf[DosFileAttributeView]))
 
-  @Test def basicFileAttributeView(): Unit = withZipFs(entries) { fs =>
-    val view = Files.getFileAttributeView(
-      fs.getPath("/a/b/c.txt"),
-      classOf[BasicFileAttributeView]
-    )
-    assertNotNull(view)
-    assertEquals("basic", view.name())
-    assertEquals(content.length.toLong, view.readAttributes().size())
+      val view = Files.getFileAttributeView(p, classOf[BasicFileAttributeView])
+      assertEquals("basic", view.name())
+      assertEquals(content.length.toLong, view.readAttributes().size())
 
-    // A view of a missing entry fails only when it is used
-    val missing = Files.getFileAttributeView(
-      fs.getPath("/nope"),
-      classOf[BasicFileAttributeView]
-    )
-    assertNotNull(missing)
-    assertThrows(classOf[NoSuchFileException], missing.readAttributes())
-  }
-
-  @Test def missingEntriesThrow(): Unit = withZipFs(entries) { fs =>
-    val p = fs.getPath("/nope")
-    assertThrows(
-      classOf[NoSuchFileException],
-      Files.readAttributes(p, classOf[BasicFileAttributes])
-    )
-    assertThrows(classOf[NoSuchFileException], Files.readAttributes(p, "*"))
-    assertThrows(classOf[NoSuchFileException], Files.size(p))
-    assertThrows(classOf[NoSuchFileException], Files.getLastModifiedTime(p))
-    assertThrows(classOf[NoSuchFileException], Files.getAttribute(p, "size"))
-    assertFalse(Files.isRegularFile(p))
-    assertFalse(Files.isDirectory(p))
-    assertFalse(Files.isSymbolicLink(p))
+      val missing = fs.getPath("/nope")
+      // A view of a missing entry fails only when it is used
+      val missingView =
+        Files.getFileAttributeView(missing, classOf[BasicFileAttributeView])
+      assertNotNull(missingView)
+      noSuchFile(missingView.readAttributes())
+      noSuchFile(Files.readAttributes(missing, classOf[BasicFileAttributes]))
+      noSuchFile(Files.readAttributes(missing, "*"))
+      noSuchFile(Files.size(missing))
+      noSuchFile(Files.getLastModifiedTime(missing))
+      noSuchFile(Files.getAttribute(missing, "size"))
+      assertFalse(Files.isRegularFile(missing))
+      assertFalse(Files.isDirectory(missing))
+      assertFalse(Files.isSymbolicLink(missing))
   }
 }

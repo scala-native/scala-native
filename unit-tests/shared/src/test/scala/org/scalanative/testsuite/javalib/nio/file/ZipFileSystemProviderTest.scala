@@ -3,7 +3,6 @@ package org.scalanative.testsuite.javalib.nio.file
 import java.net.URI
 import java.nio.file._
 import java.nio.file.spi.FileSystemProvider
-import java.util.HashMap
 import java.util.zip.ZipException
 
 import org.junit.Assert._
@@ -15,12 +14,8 @@ import org.scalanative.testsuite.utils.Platform.{executingInJVM, isWindows}
 
 import ZipTestArchive._
 
-/* R1: the provider of the "jar" scheme and the life cycle of its file
- * systems.
- */
+/* The provider of the "jar" scheme and the life cycle of its file systems. */
 class ZipFileSystemProviderTest {
-
-  private def emptyEnv = new HashMap[String, Object]()
 
   private def jarProvider: FileSystemProvider = {
     val it = FileSystemProvider.installedProviders().iterator()
@@ -31,154 +26,117 @@ class ZipFileSystemProviderTest {
     null
   }
 
-  @Test def providerOfJarSchemeIsInstalled(): Unit = {
-    val provider = jarProvider
-    assertNotNull("no provider for the jar scheme", provider)
-    assertEquals("jar", provider.getScheme())
-  }
+  private def entryUri(archive: Path, entry: String) =
+    URI.create(jarUri(archive).toString + entry)
 
   @Test def newFileSystemOfPath(): Unit = withArchive(standardEntries) {
     archive =>
-      val fs = open(archive)
-      try {
+      val provider = jarProvider
+      assertNotNull("no provider for the jar scheme", provider)
+      assertEquals("jar", provider.getScheme())
+      withFs(archive) { fs =>
         assertTrue(fs.isOpen())
-        assertSame(jarProvider, fs.provider())
+        assertSame(provider, fs.provider())
         assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
         assertEquals("top", readString(fs.getPath("top.txt")))
-      } finally fs.close()
+        assertSame(fs, fs.getPath("a").getFileSystem())
+        assertSame(fs, fs.getPath("/").toAbsolutePath().getFileSystem())
+        // Not registered for the URI of the archive
+        fsNotFound(FileSystems.getFileSystem(jarUri(archive)))
+      }
+      val byProvider = provider.newFileSystem(archive, env())
+      try assertEquals("hello", readString(byProvider.getPath("/a/b/c.txt")))
+      finally byProvider.close()
   }
-
-  @Test def newFileSystemOfPathByProvider(): Unit =
-    withArchive(standardEntries) { archive =>
-      val fs = jarProvider.newFileSystem(archive, emptyEnv)
-      try assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
-      finally fs.close()
-    }
 
   @Test def newFileSystemOfUri(): Unit = withArchive(standardEntries) {
     archive =>
-      val uri = jarUri(archive)
-      val fs = FileSystems.newFileSystem(uri, emptyEnv)
+      def uri(entry: String) = entryUri(archive, entry)
+      fsNotFound(Paths.get(uri("!/a")))
+      val fs = FileSystems.newFileSystem(uri(""), env())
       try {
-        assertSame(fs, FileSystems.getFileSystem(uri))
-        assertSame(
-          fs,
-          FileSystems.getFileSystem(URI.create(uri.toString + "!/"))
-        )
-        assertSame(
-          fs,
-          FileSystems.getFileSystem(URI.create(uri.toString + "!/a"))
-        )
-
-        val path = Paths.get(URI.create(uri.toString + "!/a/b/c.txt"))
+        Seq("", "!/", "!/a").foreach { e =>
+          assertSame(e, fs, FileSystems.getFileSystem(uri(e)))
+        }
+        val path = Paths.get(uri("!/a/b/c.txt"))
         assertSame(fs, path.getFileSystem())
         assertEquals("/a/b/c.txt", path.toString)
         assertEquals("hello", readString(path))
-        assertSame(
-          fs,
-          jarProvider.getPath(URI.create(uri.toString + "!/x")).getFileSystem()
-        )
-
+        assertSame(fs, jarProvider.getPath(uri("!/x")).getFileSystem())
         // The archive as found by its real path is the same file system
-        val realUri = jarUri(archive.toRealPath())
-        assertSame(fs, FileSystems.getFileSystem(realUri))
-      } finally fs.close()
-  }
+        assertSame(fs, FileSystems.getFileSystem(jarUri(archive.toRealPath())))
+        // No entry in the URI
+        illegalArgument(Paths.get(uri("")))
+        illegalArgument(Paths.get(uri("!")))
 
-  @Test def newFileSystemOfUriTwiceThrows(): Unit =
-    withArchive(standardEntries) { archive =>
-      val uri = jarUri(archive)
-      val fs = FileSystems.newFileSystem(uri, emptyEnv)
-      try {
         assertThrows(
           classOf[FileSystemAlreadyExistsException],
-          FileSystems.newFileSystem(uri, emptyEnv)
+          FileSystems.newFileSystem(uri(""), env())
         )
         // Opened by path: an independent file system
-        val other = open(archive)
-        try {
+        withFs(archive) { other =>
           assertNotSame(fs, other)
-          assertSame(fs, FileSystems.getFileSystem(uri))
-        } finally other.close()
+          assertSame(fs, FileSystems.getFileSystem(uri("")))
+        }
         assertTrue(fs.isOpen())
         assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
       } finally fs.close()
-    }
+  }
 
-  @Test def fileSystemOpenedByPathIsNotRegistered(): Unit =
-    withArchive(standardEntries) { archive =>
-      val fs = open(archive)
-      try
-        assertThrows(
-          classOf[FileSystemNotFoundException],
-          FileSystems.getFileSystem(jarUri(archive))
-        )
-      finally fs.close()
-    }
+  @Test def filesWhichAreNotArchives(): Unit = withTempDir { dir =>
+    val missing = dir.resolve("missing.zip")
+    noSuchFile(open(missing))
+    noSuchFile(FileSystems.newFileSystem(jarUri(missing), env()))
+    noSuchFile(open(dir.resolve("missing.txt")))
+    assertFalse(Files.exists(missing))
 
-  @Test def getPathOfArchiveWhichIsNotOpenThrows(): Unit =
-    withArchive(standardEntries) { archive =>
-      assertThrows(
-        classOf[FileSystemNotFoundException],
-        Paths.get(URI.create(jarUri(archive).toString + "!/a"))
+    // Named like an archive (".zip", ".jar"): said to be a bad archive
+    val notZip = Files.write(dir.resolve("bad.jar"), "not a zip".getBytes())
+    val empty = Files.createFile(dir.resolve("empty.zip"))
+    zipException(open(notZip))
+    zipException(open(empty))
+    zipException(FileSystems.newFileSystem(jarUri(notZip), env()))
+    // The failed attempt did not register a file system
+    fsNotFound(FileSystems.getFileSystem(jarUri(notZip)))
+
+    // Otherwise not for this provider, like on JDK 21
+    val text = Files.write(dir.resolve("a.txt"), "not a zip".getBytes())
+    val upper = Files.write(dir.resolve("b.JAR"), "not a zip".getBytes())
+    val noExt = Files.createFile(dir.resolve("noext"))
+    Seq(text, upper, noExt).foreach { file =>
+      providerNotFound(open(file))
+      providerNotFound(FileSystems.newFileSystem(jarUri(file), env()))
+    }
+    val directory = Files.createDirectory(dir.resolve("d.zip"))
+    providerNotFound(open(directory))
+    // An archive by content is opened whatever its name
+    val archive = write(dir.resolve("archive.txt"), standardEntries)
+    withFs(archive) { fs =>
+      assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
+      // No archive inside an archive
+      providerNotFound(
+        FileSystems.newFileSystem(fs.getPath("/top.txt"), null: ClassLoader)
       )
     }
 
-  @Test def getPathOfUriWithoutEntryThrows(): Unit =
-    withArchive(standardEntries) { archive =>
-      val uri = jarUri(archive)
-      val fs = FileSystems.newFileSystem(uri, emptyEnv)
-      try {
-        assertThrows(classOf[IllegalArgumentException], Paths.get(uri))
-        assertThrows(
-          classOf[IllegalArgumentException],
-          Paths.get(URI.create(uri.toString + "!"))
-        )
-      } finally fs.close()
-    }
-
-  @Test def missingArchiveThrows(): Unit = withTempDir { dir =>
-    val missing = dir.resolve("missing.zip")
-    assertThrows(classOf[NoSuchFileException], open(missing))
-    assertThrows(
-      classOf[NoSuchFileException],
-      FileSystems.newFileSystem(jarUri(missing), emptyEnv)
-    )
-    assertThrows(
-      classOf[NoSuchFileException],
-      open(dir.resolve("missing.txt"))
-    )
-    assertFalse(Files.exists(missing))
-  }
-
-  @Test def fileWhichIsNotAnArchiveThrows(): Unit = withTempDir { dir =>
-    val notZip = Files.write(dir.resolve("bad.jar"), "not a zip".getBytes())
-    val empty = Files.createFile(dir.resolve("empty.zip"))
-    assertThrows(classOf[ZipException], open(notZip))
-    assertThrows(classOf[ZipException], open(empty))
-    assertThrows(
-      classOf[ZipException],
-      FileSystems.newFileSystem(jarUri(notZip), emptyEnv)
-    )
-    // The failed attempt did not register a file system
-    assertThrows(
+    // JDK 21: FileSystemNotFoundException, the "http" provider is missing
+    throwsOneOf(
+      classOf[IllegalArgumentException],
       classOf[FileSystemNotFoundException],
-      FileSystems.getFileSystem(jarUri(notZip))
-    )
+      classOf[ProviderNotFoundException]
+    )(FileSystems.newFileSystem(URI.create("jar:http://foo/x.zip"), env()))
   }
 
   @Test def openArchiveMovedAway(): Unit = withTempDir { dir =>
     assumeFalse("an open file cannot be moved on Windows", isWindows)
     assumeFalse("JDK 21 creates the archive", executingInJVM)
     val archive = dir.resolve("test.zip")
-    val env = new HashMap[String, Object]()
-    env.put("create", "true")
-    val fs = FileSystems.newFileSystem(jarUri(archive), env)
+    val fs = create(archive)
     try {
       Files.move(archive, dir.resolve("moved.zip"))
       assertThrows(
         classOf[FileSystemAlreadyExistsException],
-        FileSystems.newFileSystem(jarUri(archive), env)
+        create(archive)
       )
       // No archive was created where the open one was
       assertFalse(Files.exists(archive))
@@ -192,100 +150,53 @@ class ZipFileSystemProviderTest {
     val text = Files.write(dir.resolve("a.txt"), "not a zip".getBytes())
     val toNotZip = Files.createSymbolicLink(dir.resolve("link"), notZip)
     val toText = Files.createSymbolicLink(dir.resolve("link.zip"), text)
-    assertThrows(classOf[ProviderNotFoundException], open(toNotZip))
-    assertThrows(classOf[ZipException], open(toText))
+    providerNotFound(open(toNotZip))
+    zipException(open(toText))
   }
 
-  @Test def otherFilesAreNotForThisProvider(): Unit = withTempDir { dir =>
-    // Not an archive and not named like one (".zip", ".jar"): JDK 21 says so
-    val text = Files.write(dir.resolve("a.txt"), "not a zip".getBytes())
-    val upper = Files.write(dir.resolve("b.JAR"), "not a zip".getBytes())
-    val empty = Files.createFile(dir.resolve("noext"))
-    Seq(text, upper, empty).foreach { file =>
-      assertThrows(classOf[ProviderNotFoundException], open(file))
-      assertThrows(
-        classOf[ProviderNotFoundException],
-        FileSystems.newFileSystem(jarUri(file), emptyEnv)
-      )
-    }
-    val directory = Files.createDirectory(dir.resolve("d.zip"))
-    assertThrows(classOf[ProviderNotFoundException], open(directory))
-    // An archive by content is opened whatever its name
-    val archive = write(dir.resolve("archive.txt"), standardEntries)
-    val fs = open(archive)
-    try assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
-    finally fs.close()
-  }
+  @Test def closedFileSystem(): Unit = withArchive(standardEntries) { archive =>
+    val uri = jarUri(archive)
+    val fs = FileSystems.newFileSystem(uri, env())
+    val path = fs.getPath("/a/b/c.txt")
+    val dangling = Files.newOutputStream(fs.getPath("/dangling"))
+    fs.close()
+    assertFalse(fs.isOpen())
+    fs.close()
+    assertFalse(fs.isOpen())
 
-  @Test def jarUriWithoutFileUriThrows(): Unit = {
-    // JDK 21: FileSystemNotFoundException, the "http" provider is missing
-    try {
-      FileSystems.newFileSystem(URI.create("jar:http://foo/x.zip"), emptyEnv)
-      fail("expected an exception")
-    } catch {
-      case _: IllegalArgumentException    => ()
-      case _: FileSystemNotFoundException => ()
-      case _: ProviderNotFoundException   => ()
-    }
-  }
-
-  @Test def archiveInsideArchiveIsNotSupported(): Unit =
-    withZipFs(standardEntries) { fs =>
-      assertThrows(
-        classOf[ProviderNotFoundException],
-        FileSystems.newFileSystem(fs.getPath("/top.txt"), null: ClassLoader)
-      )
+    closedFs(Files.exists(path))
+    closedFs(Files.readAllBytes(path))
+    closedFs(Files.newInputStream(path))
+    closedFs(Files.readAttributes(path, "*"))
+    closedFs(Files.newOutputStream(path))
+    closedFs(Files.createDirectory(fs.getPath("/later")))
+    // JDK 21 throws a NullPointerException, also writing to `dangling`
+    if (!executingInJVM) closedFs(Files.delete(path))
+    val closedStream: Class[_ <: Exception] =
+      if (executingInJVM) classOf[RuntimeException]
+      else classOf[java.io.IOException]
+    assertThrows(closedStream, { dangling.write(1); dangling.close() })
+    // JDK 21 throws NullPointerException here, which is a bug
+    throwsOneOf(
+      classOf[ClosedFileSystemException],
+      classOf[NullPointerException]
+    ) {
+      Files.list(path.getParent())
     }
 
-  @Test def closeIsIdempotent(): Unit = withArchive(standardEntries) {
-    archive =>
-      val uri = jarUri(archive)
-      val fs = FileSystems.newFileSystem(uri, emptyEnv)
-      val path = fs.getPath("/a/b/c.txt")
-      fs.close()
-      assertFalse(fs.isOpen())
-      fs.close()
-      assertFalse(fs.isOpen())
+    // Pure path operations do not need an open file system
+    assertEquals("/a/b", path.getParent().toString)
+    assertEquals("x", fs.getPath("x").toString)
 
-      assertThrows(classOf[ClosedFileSystemException], Files.exists(path))
-      assertThrows(
-        classOf[ClosedFileSystemException],
-        Files.readAllBytes(path)
-      )
-      assertThrows(
-        classOf[ClosedFileSystemException],
-        Files.newInputStream(path)
-      )
-      assertThrows(
-        classOf[ClosedFileSystemException],
-        Files.readAttributes(path, "*")
-      )
-      // JDK 21 throws NullPointerException here, which is a bug
-      try {
-        Files.list(path.getParent())
-        fail("expected an exception")
-      } catch {
-        case _: ClosedFileSystemException => ()
-        case _: NullPointerException      => ()
-      }
+    fsNotFound(FileSystems.getFileSystem(uri))
+    fsNotFound(Paths.get(entryUri(archive, "!/a")))
 
-      // Pure path operations do not need an open file system
-      assertEquals("/a/b", path.getParent().toString)
-      assertEquals("x", fs.getPath("x").toString)
-
-      assertThrows(
-        classOf[FileSystemNotFoundException],
-        FileSystems.getFileSystem(uri)
-      )
-      assertThrows(
-        classOf[FileSystemNotFoundException],
-        Paths.get(URI.create(uri.toString + "!/a"))
-      )
-
-      // The archive can be opened again
-      val again = FileSystems.newFileSystem(uri, emptyEnv)
-      try assertEquals("hello", readString(again.getPath("/a/b/c.txt")))
-      finally again.close()
+    // The archive can be opened again, unchanged
+    val again = FileSystems.newFileSystem(uri, env())
+    try assertEquals("hello", readString(again.getPath("/a/b/c.txt")))
+    finally again.close()
+    val expected = javaList("a/b/c.txt=hello", "dir/=", "top.txt=top")
+    assertEquals(expected, zipFileContents(archive))
   }
 
   @Test def fileSystemProperties(): Unit = withZipFs(standardEntries) { fs =>
@@ -306,16 +217,7 @@ class ZipFileSystemProviderTest {
     assertTrue(views.contains("basic"))
     assertTrue(views.contains("zip"))
 
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      fs.getUserPrincipalLookupService()
-    )
-    assertThrows(classOf[UnsupportedOperationException], fs.newWatchService())
+    unsupported(fs.getUserPrincipalLookupService())
+    unsupported(fs.newWatchService())
   }
-
-  @Test def fileSystemOfPathIsTheOpenedOne(): Unit =
-    withZipFs(standardEntries) { fs =>
-      assertSame(fs, fs.getPath("a").getFileSystem())
-      assertSame(fs, fs.getPath("/").toAbsolutePath().getFileSystem())
-    }
 }
