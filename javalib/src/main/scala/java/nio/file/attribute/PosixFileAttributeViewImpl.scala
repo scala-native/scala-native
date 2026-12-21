@@ -98,12 +98,16 @@ final class PosixFileAttributeViewImpl(path: Path, options: Array[LinkOption])
 
   def readAttributes(): PosixFileAttributes = attributes
 
-  private class PosixFileKey(deviceId: stat.dev_t, inodeNumber: stat.ino_t) {
+  private class PosixFileKey(
+      val deviceId: stat.dev_t,
+      val inodeNumber: stat.ino_t
+  ) {
 
     override def equals(that: Any): Boolean = that match {
-      case n if that == null => false
-      case that: Object      => this.hashCode() == that.hashCode()
-      case _                 => false
+      case that: PosixFileAttributeViewImpl#PosixFileKey =>
+        deviceId.toLong == that.deviceId.toLong &&
+          inodeNumber.toLong == that.inodeNumber.toLong
+      case _ => false
     }
 
     // This hashCode is not intended or guaranteed to match Java.
