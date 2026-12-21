@@ -9,11 +9,12 @@ import scala.scalanative.build.{BuildTarget, GC, LTO, Mode}
 import scala.scalanative.cli.options.{
   ConfigOptions, LinkerOptions, NativeConfigOptions
 }
-import scala.scalanative.cli.utils.{
-  ConfigConverter, NativeConfigParserImplicits
-}
+import scala.scalanative.cli.utils.ConfigConverter
 
 class ConfigConverterTest {
+  private def parseArgs(args: String*): LinkerOptions =
+    ScalaNativeLd.parse(args).get
+
   val dummyConfigOptions = ConfigOptions(main = Some("Main"))
 
   val dummyArguments =
@@ -60,7 +61,7 @@ class ConfigConverterTest {
 
   @Test def handleNativeConfigGCCorrectly(): Unit = {
     def gcAssertion(gcString: String, expectedGC: GC) = {
-      val gc = NativeConfigParserImplicits.gcRead.reads(gcString)
+      val gc = parseArgs("--gc", gcString).nativeConfig.gc
       val options = LinkerOptions(
         classpath = dummyArguments.toList,
         config = dummyConfigOptions,
@@ -81,7 +82,7 @@ class ConfigConverterTest {
 
   @Test def handleNativeConfigModeCorrectly(): Unit = {
     def modeAssertion(modeString: String, expectedMode: Mode) = {
-      val mode = NativeConfigParserImplicits.modeRead.reads(modeString)
+      val mode = parseArgs("--mode", modeString).nativeConfig.mode
       val options = LinkerOptions(
         classpath = dummyArguments.toList,
         config = dummyConfigOptions,
@@ -101,7 +102,7 @@ class ConfigConverterTest {
 
   @Test def handleNativeConfigLTOCorrectly(): Unit = {
     def ltoAssertion(ltoString: String, expectedLto: LTO) = {
-      val lto = NativeConfigParserImplicits.ltoRead.reads(ltoString)
+      val lto = parseArgs("--lto", ltoString).nativeConfig.lto
       val options = LinkerOptions(
         classpath = dummyArguments.toList,
         config = dummyConfigOptions,
@@ -121,8 +122,8 @@ class ConfigConverterTest {
 
   @Test def handleNativeConfigBuildtargetCorrectly(): Unit = {
     def checkParser(stringValue: String, expected: BuildTarget) = {
-      import NativeConfigParserImplicits.buildTargetRead
-      val target = implicitly[scopt.Read[BuildTarget]].reads(stringValue)
+      val target =
+        parseArgs("--build-target", stringValue).nativeConfig.buildTarget
       val options = LinkerOptions(
         classpath = dummyArguments.toList,
         config = dummyConfigOptions,
@@ -293,11 +294,10 @@ class ConfigConverterTest {
     val options = dummyLinkerOptions.copy(
       gcConfig = GarbageCollectorConfigOptions(
         initialHeapSize =
-          Some(GarbageCollectorConfigOptions.memorySizeRead.reads("64m")),
+          parseArgs("--gc-initial-heap-size", "64m").gcConfig.initialHeapSize,
         maxHeapSize = Some(MemorySize.gb(2)),
         syncTimeoutMs = Some(1500),
-        logLevel =
-          Some(GarbageCollectorConfigOptions.logLevelRead.reads("warn")),
+        logLevel = parseArgs("--gc-log-level", "warn").gcConfig.logLevel,
         statsEnabled = Some(true),
         metricsEnabled = Some(false)
       )

@@ -381,6 +381,37 @@ class LinkerInterfaceTest {
     assertEquals(List("A.jar"), opts.classpath)
   }
 
+  @Test def doubleDashEndsOptions(): Unit = {
+    val opts = parse("--main", "Main", "--", "--gc", "A.jar")
+    assertEquals(GC.immix, opts.nativeConfig.gc)
+    assertEquals(List("--gc", "A.jar"), opts.classpath)
+  }
+
+  @Test def valuesMayStartWithDash(): Unit = {
+    val opts = parse("--linking-option", "-lm", "--main", "-Main")
+    assertEquals(List("-lm"), opts.nativeConfig.linkingOption)
+    assertEquals(Some("-Main"), opts.config.main)
+  }
+
+  // Released behaviour: the second occurrence is an unknown option
+  @Test def repeatedSingleOption(): Unit = {
+    val opts = parse("--main", "A", "--main", "B", "X.jar")
+    assertEquals(Some("A"), opts.config.main)
+    assertEquals(List("B", "X.jar"), opts.classpath)
+  }
+
+  @Test def hexadecimalNumbers(): Unit = {
+    val opts = parse("--max-inline-depth", "0x10", "--gc-sync-timeout", "0x20")
+    assertEquals(Some(16), opts.optimizerConifg.maxInlineDepth)
+    assertEquals(Some(32L), opts.gcConfig.syncTimeoutMs)
+  }
+
+  @Test def groupedShortFlags(): Unit = {
+    val opts = parse("-gv")
+    assertEquals(1, opts.verbose)
+    assertEquals(Some(true), opts.sourceLevelDebuggingConfig.enabled)
+  }
+
   @Test def verbosityIsCumulative(): Unit = {
     assertEquals(3, parse("-v", "--verbose", "-v").verbose)
     assertEquals(2, parse("-vv").verbose)

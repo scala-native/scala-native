@@ -31,6 +31,9 @@ object InterfaceCompatibilityTest {
   case object Exit extends Kind
   case class Values(values: Seq[String]) extends Kind
 
+  val BooleanValues =
+    Seq("true", "false", "yes", "no", "1", "0", "TRUE", "No")
+
   case class Entry(names: Seq[String], kind: Kind, line: String)
 
   def readBaseline(program: String): Seq[Entry] = {
@@ -64,7 +67,7 @@ object InterfaceCompatibilityTest {
     val kind = spec match {
       case List("flag")                          => Flag
       case List("exit")                          => Exit
-      case List("boolean")                       => Values(Seq("true", "false"))
+      case List("boolean")                       => Values(BooleanValues)
       case List("value", sample)                 => Values(Seq(sample))
       case "choice" :: values if values.nonEmpty => Values(values)
       case _                                     => invalid
@@ -101,11 +104,20 @@ object InterfaceCompatibilityTest {
           }
         case Values(values) =>
           // The value is consumed by the option, not taken as positional
-          for (value <- values) run(name, value) match {
+          for {
+            value <- values
+            args <- Seq(
+              Seq(name, value),
+              Seq(s"$name=$value"),
+              Seq(s"$name:$value")
+            )
+          } run(args: _*) match {
             case (Some(c), Nil) if !run(value)._1.contains(c) => ()
-            case (None, _)     => problem(s"rejects '$value'")
+            case (None, _)     => problem(s"rejects ${args.mkString(" ")}")
             case (_, warnings) =>
-              problem(s"does not take '$value' ${warnings.mkString(", ")}")
+              problem(
+                s"does not take ${args.mkString(" ")} ${warnings.mkString(", ")}"
+              )
           }
           // Released as a warning for unknown arguments, not an error
           run(name) match {
