@@ -40,6 +40,14 @@ object IOWait {
     case _ => if (isWindows) BuiltinIOPoller else null
   }
 
+  /** Whether the current thread may block in a system call: any thread but an
+   *  unpinned virtual thread whose scheduler has a poller.
+   */
+  def threadMayBlock(): Boolean = Thread.currentThread() match {
+    case vt: VirtualThread if !vt.isPinned => vt.scheduler.poller == null
+    case _                                 => true
+  }
+
   /** Blocks the current (carrier) thread in `poll(2)`. Same argument checks as
    *  [[await]].
    */
