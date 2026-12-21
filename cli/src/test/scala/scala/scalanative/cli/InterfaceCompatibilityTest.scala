@@ -99,10 +99,10 @@ object InterfaceCompatibilityTest {
         case (_, Some(kind)) => Some(s"$name is recorded as $kind")
       }
     } yield problem
-    val usage = settings.usage
+    val usage = settings.usage.split("[\\s,]+").toSet
     val undocumented =
       recorded.keys
-        .filterNot(usage.contains(_))
+        .filterNot(usage)
         .map(n => s"$n is not in --help")
     val all = problems ++ undocumented
     if (all.nonEmpty)
