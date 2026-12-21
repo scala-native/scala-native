@@ -3,13 +3,17 @@ package java.nio.channels
 import java.io.Closeable
 import java.nio.channels.spi.AsynchronousChannelProvider
 import java.util.concurrent._
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
 /* A group's threads run tasks from one ready queue: retries of operations
  * whose descriptor became ready, and completion handlers. Nothing waits for
  * readiness on them: the builtin IOPoller's thread only enqueues here, so a
  * handler that blocks never delays readiness for other channels.
+ *
+ * Only the group's own threads call a user's executor: from any other thread
+ * (the poller, the timer) a hand-off thread of the group does, so an executor
+ * that runs tasks on the caller or blocks holds up only that thread.
  *
  * The queue is drained by at most `maxDrainers` tasks submitted to the
  * executor. A drainer that takes a task while more are queued starts another
@@ -79,8 +83,39 @@ private[channels] final class AsynchronousChannelGroupImpl(
    */
   def execute(task: Runnable): Unit = {
     queue.add(task)
-    signal()
+    if (!ownsExecutor || onGroupThread) signal() // the default pool is ours
+    else handOff()
   }
+
+  private def onGroupThread: Boolean = {
+    val ctx = context.get()
+    ctx != null && (ctx.group eq this)
+  }
+
+  // The hand-off thread, started on first use; it exits once terminated.
+  private val handOffPending = new AtomicBoolean(false)
+  @volatile private var handOffThread: Thread = null
+
+  private def handOff(): Unit =
+    if (handOffPending.compareAndSet(false, true)) {
+      var t = handOffThread
+      if (t == null) t = startHandOff()
+      LockSupport.unpark(t)
+    }
+
+  private def startHandOff(): Thread = synchronized {
+    if (handOffThread == null) {
+      val t = handOffThreads.newThread(() => runHandOff())
+      handOffThread = t
+      t.start()
+    }
+    handOffThread
+  }
+
+  private def runHandOff(): Unit =
+    while (!isTerminating || handOffPending.get())
+      if (handOffPending.getAndSet(false)) signal()
+      else LockSupport.park(this)
 
   /** Whether a completion handler may run here, now: on one of the group's
    *  threads below the depth limit. If so, the caller runs it and then calls
@@ -188,6 +223,8 @@ private[channels] final class AsynchronousChannelGroupImpl(
         queue.isEmpty() && drainers.get() == 0 && !isTerminating) {
       if (ownsExecutor) executor.shutdown()
       terminationStarted.countDown()
+      val t = handOffThread
+      if (t != null) LockSupport.unpark(t)
     }
 }
 
@@ -214,6 +251,8 @@ private[channels] object AsynchronousChannelGroupImpl {
       try h.uncaughtException(thread, t)
       catch { case _: Throwable => () }
   }
+
+  private lazy val handOffThreads = daemonThreads("async-channel-handoff")
 
   /** A factory of daemon threads named `prefix-N`. */
   def daemonThreads(prefix: String): ThreadFactory =
