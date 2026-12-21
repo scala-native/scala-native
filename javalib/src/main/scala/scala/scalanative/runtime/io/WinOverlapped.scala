@@ -10,9 +10,11 @@ import scala.scalanative.windows.ErrorCodes._
 /** Overlapped IO on Windows handles that have no readiness (pipes): a request
  *  is started, and the calling thread parks until its completion arrives on a
  *  process-wide completion port, dequeued by one daemon thread that unparks it.
- *  A virtual thread therefore unmounts while it waits. The wait does not end on
- *  interrupt; cancelling the handle's IO ([[cancel]]) completes the request
- *  with `ERROR_OPERATION_ABORTED`.
+ *  A virtual thread therefore unmounts while it waits. A request that completes
+ *  at once queues no completion, and a thread that may block waits for its own
+ *  request in place. The wait does not end on interrupt; cancelling the
+ *  handle's IO ([[cancel]]) completes the request with
+ *  `ERROR_OPERATION_ABORTED`.
  */
 object WinOverlapped {
 
@@ -78,7 +80,7 @@ object WinOverlapped {
       len: Int,
       cancellation: Cancellation = null
   ): Int =
-    run(handle, op, cancellation, Native.read(handle, op, len))
+    run(handle, op, cancellation, len, isRead = true)
 
   /** Writes `len` bytes from `op`'s buffer and waits: the count written, -2 if
    *  aborted, or throws `IOException` (`Broken pipe` once the reader is gone).
@@ -90,7 +92,7 @@ object WinOverlapped {
       len: Int,
       cancellation: Cancellation = null
   ): Int =
-    run(handle, op, cancellation, Native.write(handle, op, len))
+    run(handle, op, cancellation, len, isRead = false)
 
   final val Aborted = -2
 
@@ -103,23 +105,41 @@ object WinOverlapped {
       handle: Long,
       op: CVoidPtr,
       cancellation: Cancellation,
-      start: => CInt
+      len: Int,
+      isRead: Boolean
   ): Int = {
-    val key = java.lang.Long.valueOf(addr(op))
-    val w = new Waiter(Thread.currentThread())
-    waiters.put(key, w)
-    val err = start
+    val bytes = stackalloc[CInt]()
+    // A thread that may block waits in place, with no hop through the
+    // completion thread.
+    val inPlace = IOWait.threadMayBlock()
+    var w: Waiter = null
+    var key: java.lang.Long = null
+    if (!inPlace) {
+      key = java.lang.Long.valueOf(addr(op))
+      w = new Waiter(Thread.currentThread())
+      waiters.put(key, w)
+    }
+    val flag = if (inPlace) 1 else 0
+    val err =
+      if (isRead) Native.read(handle, op, len, flag, bytes)
+      else Native.write(handle, op, len, flag, bytes)
     if (err != 0) {
-      waiters.remove(key)
-      result(err, 0)
+      // Failed or completed at once: no completion is queued.
+      if (w != null) waiters.remove(key)
+      if (err == Completed) !bytes else result(err, 0)
     } else {
       // The closer's cancel may have run before the request existed.
       if (cancellation != null && cancellation.isCancelled)
         Native.cancel(handle)
-      await(w)
-      result(Native.error(handle, op), w.bytes)
+      if (inPlace) result(Native.await(handle, op, bytes), !bytes)
+      else {
+        await(w)
+        result(Native.error(handle, op), w.bytes)
+      }
     }
   }
+
+  private final val Completed = -1
 
   private def result(err: Int, bytes: Int): Int =
     if (err == 0) bytes
@@ -186,10 +206,26 @@ object WinOverlapped {
     def associate(handle: Long, port: Long, key: Long): CInt = extern
     @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
     @name("scalanative_win_ov_read")
-    def read(handle: Long, op: CVoidPtr, len: CInt): CInt = extern
+    def read(
+        handle: Long,
+        op: CVoidPtr,
+        len: CInt,
+        inPlace: CInt,
+        bytes: Ptr[CInt]
+    ): CInt = extern
+    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+    @name("scalanative_win_ov_wait")
+    @blocking
+    def await(handle: Long, op: CVoidPtr, bytes: Ptr[CInt]): CInt = extern
     @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
     @name("scalanative_win_ov_write")
-    def write(handle: Long, op: CVoidPtr, len: CInt): CInt = extern
+    def write(
+        handle: Long,
+        op: CVoidPtr,
+        len: CInt,
+        inPlace: CInt,
+        bytes: Ptr[CInt]
+    ): CInt = extern
     @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
     @name("scalanative_win_ov_cancel")
     def cancel(handle: Long): Unit = extern
