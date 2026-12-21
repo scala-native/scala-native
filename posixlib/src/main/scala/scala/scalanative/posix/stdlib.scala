@@ -128,5 +128,7 @@ import scalanative.posix.sys.types.size_t
   /** XSI */
   def unlockpt(fd: CInt): CInt = extern
 
+  @name("scalanative_unsetenv")
+  @define("__SCALANATIVE_POSIX_STDLIB")
   def unsetenv(name: CString): CInt = extern
 }

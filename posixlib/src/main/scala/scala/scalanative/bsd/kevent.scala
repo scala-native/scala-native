@@ -48,6 +48,7 @@ object kevent {
   def kqueue(): CInt = extern
 
   @blocking
+  @name("scalanative_kevent")
   def kevent(
       kq: CInt,
       changelist: CVoidPtr,
