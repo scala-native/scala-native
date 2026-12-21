@@ -11,7 +11,7 @@ import org.junit.Test
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.{Net, NetFd}
 import scala.scalanative.runtime.io.{ReadyCallback, WaitableHandle}
-import scala.scalanative.windows.{HandleApi, SynchApi}
+import scala.scalanative.windows.{FALSE, HandleApi, SynchApi, TRUE}
 
 class WaitableHandleTest {
   import IOPollerTest._
@@ -28,7 +28,7 @@ class WaitableHandleTest {
   private def releasedHandleValueServesASocketOnWindows(): Unit = {
     val poller = builtinPoller()
     // A socket takes a few handles, so free several values for it to reuse.
-    val events = Seq.fill(16)(SynchApi.CreateEventW(null, true, false, null))
+    val events = Seq.fill(16)(SynchApi.CreateEventW(null, TRUE, FALSE, null))
     events.foreach(e => assertNotNull(e))
     val raws = events.map(_.toLong)
     val fired = new AtomicInteger()
