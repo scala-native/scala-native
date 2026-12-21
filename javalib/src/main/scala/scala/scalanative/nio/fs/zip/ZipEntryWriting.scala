@@ -50,24 +50,24 @@ private[zip] final class SpillBuffer {
       len: Int,
       position: Long
   ): Unit = {
-      val end = position + len
-      if (channel == null && end > Threshold) spill()
-      if (channel == null) {
-        if (end > memory.length) {
-          val grown = Math.min(
-            Math.max(end, memory.length.toLong * 2),
-            Threshold.toLong
-          )
-          memory = java.util.Arrays.copyOf(memory, grown.toInt)
-        }
-        // Writing past the end leaves zeros in between
-        System.arraycopy(buf, off, memory, position.toInt, len)
-      } else {
-        val bb = ByteBuffer.wrap(buf, off, len)
-        var at = position
-        while (bb.hasRemaining()) at += channel.write(bb, at)
+    val end = position + len
+    if (channel == null && end > Threshold) spill()
+    if (channel == null) {
+      if (end > memory.length) {
+        val grown = Math.min(
+          Math.max(end, memory.length.toLong * 2),
+          Threshold.toLong
+        )
+        memory = java.util.Arrays.copyOf(memory, grown.toInt)
       }
-      if (end > length) length = end
+      // Writing past the end leaves zeros in between
+      System.arraycopy(buf, off, memory, position.toInt, len)
+    } else {
+      val bb = ByteBuffer.wrap(buf, off, len)
+      var at = position
+      while (bb.hasRemaining()) at += channel.write(bb, at)
+    }
+    if (end > length) length = end
   }
 
   def read(buf: Array[Byte], off: Int, len: Int, position: Long): Int =

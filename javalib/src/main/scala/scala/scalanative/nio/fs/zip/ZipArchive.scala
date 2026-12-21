@@ -314,7 +314,7 @@ private[zip] object ZipDirectory {
   ): Boolean = {
     val head = readFully(ch, pos, 12)
     u32(head, 0) == Zip64EndSignature &&
-    u64(head, 4) == locatorPosition - pos - 12
+      u64(head, 4) == locatorPosition - pos - 12
   }
 
   /* The position of the ZIP64 end record before the locator, at or after

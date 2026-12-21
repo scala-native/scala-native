@@ -451,7 +451,10 @@ class ZipFileSystemWriteTest {
   @Test def writingAFileKeepsEntriesBelowIt(): Unit = withTempDir { dir =>
     val archive = fileBesideEntriesBelowIt(dir)
     update(archive)(fs => writeString(fs.getPath("/a"), "new"))
-    assertEquals(javaList("a/b=below", "a=new"), zipInputStreamContents(archive))
+    assertEquals(
+      javaList("a/b=below", "a=new"),
+      zipInputStreamContents(archive)
+    )
   }
 
   @Test def deletingAFileKeepsEntriesBelowIt(): Unit = withTempDir { dir =>
