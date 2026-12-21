@@ -85,15 +85,17 @@ final class ZipFileSystemProvider extends FileSystemProvider {
   private def open(
       archive: Path,
       key: Path,
-      options: ZipFileSystem.Options
+      options: ZipFileSystem.Options,
+      // The path given, whose name is checked: `archive` may be a link's target
+      named: Path
   ): ZipFileSystem =
     try new ZipFileSystem(this, archive, key, options)
     catch {
       case e: java.util.zip.ZipException =>
-        val name = String.valueOf(archive.getFileName())
+        val name = String.valueOf(named.getFileName())
         if (name.endsWith(".zip") || name.endsWith(".jar")) throw e
         val notFound = new ProviderNotFoundException(
-          archive.toString + " is not a zip archive"
+          named.toString + " is not a zip archive"
         )
         notFound.initCause(e)
         throw notFound
@@ -101,12 +103,13 @@ final class ZipFileSystemProvider extends FileSystemProvider {
 
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem = {
     val options = new ZipFileSystem.Options(env)
-    val archive = checkArchive(archiveOf(uri), options)
+    val named = archiveOf(uri)
+    val archive = checkArchive(named, options)
     fileSystems.synchronized {
       val key = keyOf(archive)
       if (fileSystems.containsKey(key))
         throw new FileSystemAlreadyExistsException(uri.toString)
-      val fs = open(archive, key, options)
+      val fs = open(archive, key, options, named)
       fileSystems.put(key, fs)
       fs
     }
@@ -117,7 +120,7 @@ final class ZipFileSystemProvider extends FileSystemProvider {
    */
   override def newFileSystem(path: Path, env: Map[String, _]): FileSystem = {
     val options = new ZipFileSystem.Options(env)
-    try open(checkArchive(path, options), null, options)
+    try open(checkArchive(path, options), null, options, path)
     catch {
       case e: ProviderNotFoundException =>
         val unsupported = new UnsupportedOperationException(e.getMessage())

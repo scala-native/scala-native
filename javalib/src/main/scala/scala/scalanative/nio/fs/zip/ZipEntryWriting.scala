@@ -61,6 +61,8 @@ private[zip] final class SpillBuffer {
         memory = java.util.Arrays.copyOf(memory, grown.toInt)
       }
       // Writing past the end leaves zeros in between
+      if (position > length)
+        java.util.Arrays.fill(memory, length.toInt, position.toInt, 0.toByte)
       System.arraycopy(buf, off, memory, position.toInt, len)
     } else {
       val bb = ByteBuffer.wrap(buf, off, len)

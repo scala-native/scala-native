@@ -7,9 +7,11 @@ import java.util.HashMap
 import java.util.zip.ZipException
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.isWindows
 
 import ZipTestArchive._
 
@@ -163,6 +165,17 @@ class ZipFileSystemProviderTest {
       classOf[FileSystemNotFoundException],
       FileSystems.getFileSystem(jarUri(notZip))
     )
+  }
+
+  @Test def nameOfALinkDecides(): Unit = withTempDir { dir =>
+    assumeFalse("symbolic links need privileges on Windows", isWindows)
+    // Whether a file which is not an archive is said to be a bad one
+    val notZip = Files.write(dir.resolve("bad.jar"), "not a zip".getBytes())
+    val text = Files.write(dir.resolve("a.txt"), "not a zip".getBytes())
+    val toNotZip = Files.createSymbolicLink(dir.resolve("link"), notZip)
+    val toText = Files.createSymbolicLink(dir.resolve("link.zip"), text)
+    assertThrows(classOf[ProviderNotFoundException], open(toNotZip))
+    assertThrows(classOf[ZipException], open(toText))
   }
 
   @Test def otherFilesAreNotForThisProvider(): Unit = withTempDir { dir =>

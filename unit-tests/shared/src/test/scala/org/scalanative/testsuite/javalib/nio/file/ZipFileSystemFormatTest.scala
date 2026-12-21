@@ -155,6 +155,47 @@ class ZipFileSystemFormatTest {
     withBytes(prefix ++ archive)(checkEntries)
   }
 
+  @Test def zip64RecordLookalikeInEntryData(): Unit = {
+    // A classic archive: a stored entry starts with something like a ZIP64
+    // end record of no entries, whose size ends it at a locator lookalike
+    // in the comment of the last central header
+    val payload = new Array[Byte](200000)
+    def archive(size: Long): Array[Byte] = {
+      val data = new java.io.ByteArrayOutputStream()
+      le32(data, 0x06064b50L)
+      le64(data, size)
+      for (_ <- 0 until 11) le32(data, 0)
+      data.write(payload, 0, payload.length)
+      val locator = new java.io.ByteArrayOutputStream()
+      le32(locator, 0x07064b50L)
+      le32(locator, 0)
+      le64(locator, 0)
+      le32(locator, 1)
+      bytes(
+        Seq(
+          Entry(
+            "payload.bin",
+            data.toByteArray(),
+            method = Stored,
+            comment = locator.toByteArray()
+          )
+        )
+      )
+    }
+    val probe = archive(0)
+    val record = probe.indices.find(i =>
+      probe(i) == 0x50 && probe(i + 1) == 0x4b && probe(i + 2) == 0x06 &&
+        probe(i + 3) == 0x06
+    ).get
+    val locatorPosition = probe.length - 22 - 20
+    withBytes(archive(locatorPosition - record - 12)) { fs =>
+      assertEquals(
+        56L + payload.length,
+        Files.size(fs.getPath("/payload.bin"))
+      )
+    }
+  }
+
   @Test def classicArchiveEndingLikeALocator(): Unit = {
     // The last central header's comment looks like a ZIP64 end of central
     // directory locator, with an offset which overflows when added to

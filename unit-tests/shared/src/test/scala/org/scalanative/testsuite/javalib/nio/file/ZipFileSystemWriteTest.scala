@@ -443,6 +443,21 @@ class ZipFileSystemWriteTest {
     )
   }
 
+  @Test def writingPastTheEndAfterTruncating(): Unit = withArchive(Nil) {
+    archive =>
+      assumeFalse("JDK 21 does not truncate entry channels", executingInJVM)
+      update(archive) { fs =>
+        val ch = Files.newByteChannel(fs.getPath("/gap.bin"), CREATE, WRITE)
+        try {
+          ch.write(ByteBuffer.wrap("ABCDEF".getBytes(UTF_8)))
+          ch.truncate(2)
+          ch.position(4)
+          ch.write(ByteBuffer.wrap("X".getBytes(UTF_8)))
+        } finally ch.close()
+      }
+      assertEquals(javaList("gap.bin=AB\u0000\u0000X"), zipInputStreamContents(archive))
+  }
+
   private def fileBesideEntriesBelowIt(dir: Path): Path = Files.write(
     dir.resolve("test.zip"),
     bytes(Seq(file("a", "file"), file("a/b", "below")))
