@@ -48,7 +48,8 @@ import scala.scalanative.unsafe._
  *  good ([[leaveBlockingMode]]), as no carrier may block in a syscall. A thread
  *  inside such a call is recorded ([[beginDirect]]), and `close` ends the call:
  *    - on a stream socket (`stream`) with `shutdown(2)`, which ends blocked
- *      reads and writes;
+ *      reads and writes, then a signal to each recorded thread: a call that was
+ *      just starting can miss the shutdown;
  *    - on any other fd (pipes, datagram sockets) by `dup2` of a placeholder
  *      over the fd, so a call that has not started yet fails at once, then a
  *      signal to each recorded thread, so a call that has started fails with
@@ -171,8 +172,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
        */
       if (readerInCall || writerInCall) {
         if (isWindows) WinSock.endBlockedCalls(fd)
-        else if (stream) socket.shutdown(fd, socket.SHUT_RDWR)
-        else endCallsBySignal()
+        else if (stream) {
+          socket.shutdown(fd, socket.SHUT_RDWR)
+          // A recv that was just starting can miss the shutdown (macOS).
+          if (signalWakeAvailable) signalCallers()
+        } else endCallsBySignal()
       }
     } finally unlock(interrupted)
   }
@@ -258,10 +262,10 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       if (closing) throw new AsynchronousCloseException()
       if (events == IOPoller.Read) {
         readerInCall = true
-        if (!stream) readerThread = currentThread()
+        readerThread = currentThread()
       } else {
         writerInCall = true
-        if (!stream) writerThread = currentThread()
+        writerThread = currentThread()
       }
     } finally unlock(interrupted)
   }
@@ -271,6 +275,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     // dup2 clears FD_CLOEXEC; the fd is closed soon, at the last lease.
     if (unistd.dup2(placeholderFd, fd) >= 0)
       fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+    signalCallers()
+  }
+
+  // Under `lock`: the threads recorded by beginDirect get `EINTR`.
+  private def signalCallers(): Unit = if (!isWindows) {
     if (readerInCall) NetFdWake.wake(readerThread)
     if (writerInCall) NetFdWake.wake(writerThread)
   }
