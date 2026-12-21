@@ -293,7 +293,10 @@ private[zip] object ZipDirectory {
     if (exact.isEmpty()) throw new ZipException("zip END header not found")
 
     var firstError: ZipException = null
-    val search = new Zip64EndSearch(ch, fileSize)
+    // Where the locator of each candidate would start
+    val locators = new java.util.HashSet[java.lang.Long]()
+    exact.forEach(at => locators.add(tailStart + at.intValue() - Zip64LocatorSize))
+    val search = new Zip64EndSearch(ch, fileSize, locators)
     val it = exact.iterator()
     while (it.hasNext()) {
       val at = it.next().intValue()
@@ -323,7 +326,12 @@ private[zip] object ZipDirectory {
    * kept for the next end record candidate, so the file is read once at
    * most, whatever the size of the extensible data of a record.
    */
-  private final class Zip64EndSearch(ch: FileChannel, fileSize: Long) {
+  private final class Zip64EndSearch(
+      ch: FileChannel,
+      fileSize: Long,
+      // Only records ending at one of these are kept
+      locators: java.util.Set[java.lang.Long]
+  ) {
     // The last record start, before a locator and an end record
     private var scannedFrom =
       fileSize - EndSize - Zip64LocatorSize - Zip64EndSize + 1
@@ -356,8 +364,9 @@ private[zip] object ZipDirectory {
       while (at >= 0) {
         if (u32(bytes, at) == Zip64EndSignature) {
           val size = u64(bytes, at + 4)
-          if (size >= Zip64EndSize - 12)
-            byEnd.putIfAbsent(lo + at + 12 + size, lo + at)
+          val end = lo + at + 12 + size
+          if (size >= Zip64EndSize - 12 && locators.contains(end))
+            byEnd.putIfAbsent(end, lo + at)
         }
         at -= 1
       }
@@ -412,6 +421,9 @@ private[zip] object ZipDirectory {
           count = u64(r, 32)
           cdSize = u64(r, 40)
           cdOffset = u64(r, 48)
+          // Values above Long.MaxValue are read as negative numbers
+          if (count < 0 || cdSize < 0 || cdOffset < 0)
+            throw new ZipException("invalid ZIP64 end of central directory")
           recordAfterDirectory = found.get
         case None =>
           // Bytes which only look like ZIP64 records, in a comment or data

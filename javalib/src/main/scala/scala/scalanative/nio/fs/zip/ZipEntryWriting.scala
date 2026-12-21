@@ -35,6 +35,8 @@ private[zip] final class SpillBuffer {
   def write(buf: Array[Byte], off: Int, len: Int, position: Long): Unit =
     synchronized {
       checkUsable()
+      if (position < 0 || position > Long.MaxValue - len)
+        throw new IOException("position is too large")
       try writeAt(buf, off, len, position)
       catch {
         // What the buffer holds is no longer known

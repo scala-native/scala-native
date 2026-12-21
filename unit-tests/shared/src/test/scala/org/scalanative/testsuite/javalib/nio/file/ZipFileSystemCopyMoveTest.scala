@@ -187,6 +187,25 @@ class ZipFileSystemCopyMoveTest {
     )
   }
 
+  @Test def nonEmptyDirectoryBetweenTwoArchives(): Unit = withTempDir { dir =>
+    assumeFalse("JDK 21 deletes the target first", executingInJVM)
+    val fs1 = create(dir.resolve("one.zip"))
+    val fs2 = create(dir.resolve("two.zip"))
+    try {
+      writeString(Files.createDirectory(fs1.getPath("/d")).resolve("x"), "x")
+      writeString(fs2.getPath("/d"), "old")
+      assertThrows(
+        classOf[DirectoryNotEmptyException],
+        Files.move(fs1.getPath("/d"), fs2.getPath("/d"), REPLACE_EXISTING)
+      )
+      // The target was left as it was
+      assertEquals("old", readString(fs2.getPath("/d")))
+    } finally {
+      fs1.close()
+      fs2.close()
+    }
+  }
+
   @Test def betweenTwoArchivesWithABadCrc(): Unit = withTempDir { dir =>
     assumeFalse("JDK 21 copies the data without an error", executingInJVM)
     val bad = file("bad.txt", "data").copy(recordedCrc = 1L)

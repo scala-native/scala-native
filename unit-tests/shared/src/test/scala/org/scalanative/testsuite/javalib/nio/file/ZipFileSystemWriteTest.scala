@@ -461,6 +461,20 @@ class ZipFileSystemWriteTest {
       )
   }
 
+  @Test def writingAtAPositionTooLarge(): Unit = withArchive(Nil) { archive =>
+    assumeFalse("JDK 21 throws IllegalArgumentException", executingInJVM)
+    update(archive) { fs =>
+      val ch = Files.newByteChannel(fs.getPath("/far.bin"), CREATE, WRITE)
+      try {
+        ch.position(Long.MaxValue - 1)
+        assertThrows(
+          classOf[IOException],
+          ch.write(ByteBuffer.wrap("XY".getBytes(UTF_8)))
+        )
+      } finally ch.close()
+    }
+  }
+
   private def fileBesideEntriesBelowIt(dir: Path): Path = Files.write(
     dir.resolve("test.zip"),
     bytes(Seq(file("a", "file"), file("a/b", "below")))

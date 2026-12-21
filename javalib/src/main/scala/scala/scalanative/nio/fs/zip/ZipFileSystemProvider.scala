@@ -101,11 +101,27 @@ final class ZipFileSystemProvider extends FileSystemProvider {
         throw notFound
     }
 
+  /* The key of an archive which may not exist yet: what keyOf would give
+   * once it is created.
+   */
+  private def keyBeforeCreation(archive: Path): Path = {
+    val absolute = archive.toAbsolutePath()
+    val parent = absolute.getParent()
+    if (Files.exists(absolute, Array.empty[LinkOption]) || parent == null)
+      keyOf(absolute)
+    else
+      try parent.toRealPath(Array.empty[LinkOption]).resolve(absolute.getFileName())
+      catch { case _: IOException => absolute.normalize() }
+  }
+
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem = {
     val options = new ZipFileSystem.Options(env)
     val named = archiveOf(uri)
-    val archive = checkArchive(named, options)
     fileSystems.synchronized {
+      // Before an archive is created where an open one was (moved away)
+      if (fileSystems.containsKey(keyBeforeCreation(named)))
+        throw new FileSystemAlreadyExistsException(uri.toString)
+      val archive = checkArchive(named, options)
       val key = keyOf(archive)
       if (fileSystems.containsKey(key))
         throw new FileSystemAlreadyExistsException(uri.toString)
@@ -288,6 +304,11 @@ final class ZipFileSystemProvider extends FileSystemProvider {
         "move between archives"
       )
     else {
+      // The source must be one which can be deleted, before the target changes
+      s.fs.checkReadOnly()
+      val node = s.fs.lookup(s)
+      if (node != null && node.isDirectory && node.hasChildren)
+        throw new DirectoryNotEmptyException(s.toString)
       copyBetween(s, t, o.replace, copyAttributes = true)
       s.fs.delete(s, ifExists = false)
     }

@@ -11,7 +11,7 @@ import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.isWindows
+import org.scalanative.testsuite.utils.Platform.{executingInJVM, isWindows}
 
 import ZipTestArchive._
 
@@ -165,6 +165,24 @@ class ZipFileSystemProviderTest {
       classOf[FileSystemNotFoundException],
       FileSystems.getFileSystem(jarUri(notZip))
     )
+  }
+
+  @Test def openArchiveMovedAway(): Unit = withTempDir { dir =>
+    assumeFalse("an open file cannot be moved on Windows", isWindows)
+    assumeFalse("JDK 21 creates the archive", executingInJVM)
+    val archive = dir.resolve("test.zip")
+    val env = new HashMap[String, Object]()
+    env.put("create", "true")
+    val fs = FileSystems.newFileSystem(jarUri(archive), env)
+    try {
+      Files.move(archive, dir.resolve("moved.zip"))
+      assertThrows(
+        classOf[FileSystemAlreadyExistsException],
+        FileSystems.newFileSystem(jarUri(archive), env)
+      )
+      // No archive was created where the open one was
+      assertFalse(Files.exists(archive))
+    } finally fs.close()
   }
 
   @Test def nameOfALinkDecides(): Unit = withTempDir { dir =>
