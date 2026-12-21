@@ -31,7 +31,9 @@ object SelectorWait {
   ): Int = {
     val poller = IOWait.currentPoller()
     val handle = queue.readinessHandle
-    if (poller != null && handle >= 0) {
+    // A thread that may block waits on its own queue (on Windows it has a
+    // poller too, which would add a hop through the poller thread).
+    if (poller != null && handle >= 0 && !IOWait.threadMayBlock()) {
       val deadline =
         if (timeoutNanos < 0) IOPoller.NoDeadline
         else System.nanoTime() + timeoutNanos
