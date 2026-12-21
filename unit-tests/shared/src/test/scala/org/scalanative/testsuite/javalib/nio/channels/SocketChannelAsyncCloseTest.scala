@@ -218,4 +218,53 @@ class SocketChannelAsyncCloseTest {
     assertNull(reader.failure)
     assertTrue(TimeUnit.MILLISECONDS.toSeconds(Bound) > 0)
   }
+
+  /* The interrupt lands while the reader and a writer of the same channel are
+   * busy: the close it causes must not wait for the interrupted thread.
+   */
+  @Test def interruptWhileReaderAndWriterAreBusy(): Unit = {
+    assumeMultithreadingIsEnabled()
+    var round = 0
+    while (round < 100) {
+      withPair { (a, b) =>
+        def quietly(body: => Unit): Unit =
+          try body
+          catch { case _: java.io.IOException => () }
+        // The peer keeps writing, so reads on `b` keep returning.
+        val pinger = daemon("pinger") {
+          quietly {
+            val buf = ByteBuffer.allocate(64)
+            while (true) { buf.clear(); a.write(buf) }
+          }
+        }
+        val drainer = daemon("drainer") {
+          quietly {
+            val buf = ByteBuffer.allocate(4096)
+            while (a.read(buf) >= 0) buf.clear()
+          }
+        }
+        val reader = daemon("reader") {
+          quietly {
+            val buf = ByteBuffer.allocate(64)
+            while (b.read(buf) >= 0) buf.clear()
+          }
+        }
+        val writer = daemon("writer") {
+          quietly {
+            val buf = ByteBuffer.allocate(64)
+            while (true) { buf.clear(); b.write(buf) }
+          }
+        }
+        Thread.sleep(round % 3)
+        reader.interrupt()
+        assertTrue(s"reader, round $round", joined(reader, Bound))
+        assertTrue(s"writer, round $round", joined(writer, Bound))
+        assertFalse(b.isOpen())
+        a.close()
+        assertTrue(joined(pinger, Bound))
+        assertTrue(joined(drainer, Bound))
+      }
+      round += 1
+    }
+  }
 }
