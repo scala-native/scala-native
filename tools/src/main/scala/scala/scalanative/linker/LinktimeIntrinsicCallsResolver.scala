@@ -252,6 +252,8 @@ private[linker] trait LinktimeIntrinsicCallsResolver { self: Reach =>
               name = cls.name.member(Sig.Generated(s"loadProvider_${providerCls.id}")),
               ty = Type.Function(Nil, providerClsRef),
               insts = {
+                // A new definition, the lexical scopes of the call site do not exist here
+                implicit val scopeId: ScopeId = ScopeId.TopLevel
                 val fresh = Fresh()
                 val buf = new InstructionBuilder()(fresh)
                 buf.label(fresh(), Nil)
