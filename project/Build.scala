@@ -866,6 +866,10 @@ object Build {
               "org.scalanative.testsuite.javalib.util.MyService" -> Seq(
                 "org.scalanative.testsuite.javalib.util.MyServiceImpl1",
                 "org.scalanative.testsuite.javalib.util.MyServiceImpl2"
+              ),
+              // The zip file system of javalib, for the "jar" URI scheme
+              "java.nio.file.spi.FileSystemProvider" -> Seq(
+                "scala.scalanative.nio.fs.zip.ZipFileSystemProvider"
               )
             )
           )

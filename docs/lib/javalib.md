@@ -233,6 +233,76 @@ network is first used.
 
         System.setProperty("java.net.preferIPv6Addresses", "true")
 
+(zip_file_system)=
+## Zip file system (`jar:` URIs)
+
+The Java standard library has a file system provider which presents the
+contents of a zip or jar archive as a file system: the provider of the
+`jar` URI scheme. Scala Native's javalib includes one,
+`scala.scalanative.nio.fs.zip.ZipFileSystemProvider`. Like any other
+service provider (see [below](service_providers)) it is linked only when
+enabled in the configuration:
+
+``` scala
+nativeConfig ~= { _.withServiceProviders(
+  Map(
+    "java.nio.file.spi.FileSystemProvider" -> Seq(
+      "scala.scalanative.nio.fs.zip.ZipFileSystemProvider")
+  )
+)}
+```
+
+Archives are then opened with the usual API:
+
+``` scala
+import java.net.URI
+import java.nio.file.{FileSystems, Files, Paths}
+
+val jar = Paths.get("lib/foo.jar")
+val fs = FileSystems.newFileSystem(jar, null: ClassLoader)
+try Files.walk(fs.getPath("/")).forEach(println)
+finally fs.close()
+
+// Or by URI: the file system can then be found again by its URI
+val uri = URI.create("jar:" + jar.toUri())
+val byUri = FileSystems.newFileSystem(uri, new java.util.HashMap[String, Any]())
+val manifest = Paths.get(URI.create(uri.toString + "!/META-INF/MANIFEST.MF"))
+```
+
+Supported:
+
+-   Archives with a comment, with data before the first entry
+    (self-extracting archives, offsets relative to the archive or to the
+    file) and ZIP64 archives (more than 65,535 entries, sizes and offsets
+    above 4 GiB).
+-   Entries stored or compressed with deflate; their CRC is checked when
+    an entry is read to its end. Entries written with a data descriptor.
+-   Entry names in UTF-8, with or without the language encoding flag.
+    Archives with names which are not valid UTF-8, or with `.` or `..` name
+    elements, are refused with a `ZipException`.
+-   Paths, directory streams, `Files.walk`/`find`/`walkFileTree`, path
+    matchers (`glob:` and `regex:`, case sensitive), the `basic` and `zip`
+    attribute views (`size`, times, `compressedSize`, `crc`, `method`,
+    `permissions` of entries made on Unix), a `FileStore` of type `zipfs`.
+    The modification time comes from the extended timestamp extra field
+    when present, else from the MS-DOS time in the default time zone.
+-   The `accessMode` property (`readOnly` or `readWrite`), as documented
+    for JDK 25.
+
+The archive is read only: every operation which would change it throws
+`ReadOnlyFileSystemException`.
+
+As on the JVM, `FileSystems.newFileSystem(path)` refuses a file which is
+not an archive with a `ZipException` only when its name ends with `.zip`
+or `.jar`; for other files and for directories it throws
+`ProviderNotFoundException`, so another provider may be tried.
+
+Not supported: encrypted entries, compression methods other than stored
+and deflated, the `releaseVersion` (multi-release jar) and
+`enablePosixFileAttributes` properties, the `encoding` property (names are
+UTF-8), `newFileChannel` on entries, `WatchService`, archives inside
+archives.
+
 (service_providers)=
 ## Support for discovering service providers
 

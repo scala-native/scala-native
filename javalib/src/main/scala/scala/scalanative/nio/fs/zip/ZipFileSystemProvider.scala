@@ -1,0 +1,324 @@
+package scala.scalanative.nio.fs.zip
+
+import java.io.{IOException, InputStream, OutputStream}
+import java.net.URI
+import java.nio.channels.SeekableByteChannel
+import java.nio.file._
+import java.nio.file.attribute._
+import java.nio.file.spi.FileSystemProvider
+import java.util.{HashMap, Map, Set}
+
+/** The provider of the "jar" URI scheme: zip and jar archives as file systems.
+ *
+ *  A file system opened with a "jar:<file URI>" URI is registered under the
+ *  real path of its archive until it is closed; one opened with a path is not.
+ *  Enable it with `NativeConfig.withServiceProviders` for the service
+ *  `java.nio.file.spi.FileSystemProvider`.
+ */
+final class ZipFileSystemProvider extends FileSystemProvider {
+  import ZipPath.checkPath
+
+  private val fileSystems = new HashMap[Path, ZipFileSystem]()
+
+  override def getScheme(): String = "jar"
+
+  // File systems -------------------------------------------------------------
+
+  /* The archive of a "jar:" URI: the URI before the first "!/", if any. */
+  private def archiveOf(uri: URI): Path = {
+    checkScheme(uri)
+    val ssp = uri.getRawSchemeSpecificPart()
+    val bang = ssp.indexOf("!/")
+    val archiveUri = if (bang < 0) ssp else ssp.substring(0, bang)
+    try Paths.get(new URI(archiveUri))
+    catch {
+      case e: java.net.URISyntaxException =>
+        throw new IllegalArgumentException(e.getMessage(), e)
+    }
+  }
+
+  private def checkScheme(uri: URI): Unit =
+    if (!getScheme().equalsIgnoreCase(uri.getScheme()))
+      throw new IllegalArgumentException(
+        "URI scheme is not '" + getScheme() + "': " + uri
+      )
+
+  private def keyOf(archive: Path): Path =
+    try archive.toRealPath(Array.empty[LinkOption])
+    catch {
+      case _: IOException => archive.toAbsolutePath().normalize()
+    }
+
+  private def checkArchive(archive: Path, env: Map[String, _]): Path = {
+    if (archive.getFileSystem() ne FileSystems.getDefault())
+      throw new UnsupportedOperationException(
+        "archives must be files of the default file system"
+      )
+    // Validate the properties before opening anything
+    val mode = ZipFileSystem.accessMode(env)
+    val create = ZipFileSystem.isTrue(env, "create")
+    if (create && mode == Some(ZipFileSystem.ReadOnly))
+      throw new IllegalArgumentException(
+        "a read-only zip file system can not create its archive"
+      )
+    val absolute = archive.toAbsolutePath()
+    if (!Files.exists(absolute, Array.empty[LinkOption])) {
+      if (create) throw new ReadOnlyFileSystemException()
+      throw new NoSuchFileException(archive.toString)
+    }
+    if (Files.isDirectory(absolute, Array.empty[LinkOption]))
+      throw new ProviderNotFoundException(archive.toString + " is a directory")
+    absolute
+  }
+
+  /* A file which is not an archive is refused as such only when its name
+   * says it should be one; for other files this provider is not the right
+   * one, like on the JVM.
+   */
+  private def open(
+      archive: Path,
+      key: Path,
+      env: Map[String, _]
+  ): ZipFileSystem =
+    try new ZipFileSystem(this, archive, key, env)
+    catch {
+      case e: java.util.zip.ZipException =>
+        val name = String.valueOf(archive.getFileName())
+        if (name.endsWith(".zip") || name.endsWith(".jar")) throw e
+        val notFound = new ProviderNotFoundException(
+          archive.toString + " is not a zip archive"
+        )
+        notFound.initCause(e)
+        throw notFound
+    }
+
+  override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem = {
+    val archive = checkArchive(archiveOf(uri), env)
+    fileSystems.synchronized {
+      val key = keyOf(archive)
+      if (fileSystems.containsKey(key))
+        throw new FileSystemAlreadyExistsException(uri.toString)
+      val fs = open(archive, key, env)
+      fileSystems.put(key, fs)
+      fs
+    }
+  }
+
+  override def newFileSystem(path: Path, env: Map[String, _]): FileSystem =
+    open(checkArchive(path, env), null, env)
+
+  override def getFileSystem(uri: URI): FileSystem = {
+    val archive = archiveOf(uri)
+    val fs = fileSystems.synchronized(fileSystems.get(keyOf(archive)))
+    if (fs == null) throw new FileSystemNotFoundException(uri.toString)
+    fs
+  }
+
+  private[zip] def removeFileSystem(fs: ZipFileSystem): Unit =
+    if (fs.registryKey != null) fileSystems.synchronized {
+      if (fileSystems.get(fs.registryKey) eq fs)
+        fileSystems.remove(fs.registryKey)
+    }
+
+  override def getPath(uri: URI): Path = {
+    checkScheme(uri)
+    val ssp = uri.getRawSchemeSpecificPart()
+    val bang = ssp.indexOf("!/")
+    if (bang < 0)
+      throw new IllegalArgumentException(
+        "URI has no entry part (jar:<file URI>!/<entry>): " + uri
+      )
+    getFileSystem(uri).getPath(
+      ZipUri.unquote(ssp.substring(bang + 1)),
+      Array.empty[String]
+    )
+  }
+
+  // Reading ------------------------------------------------------------------
+
+  private def checkReadOptions(options: Array[OpenOption]): Unit =
+    options.foreach {
+      case StandardOpenOption.READ | LinkOption.NOFOLLOW_LINKS => ()
+      case null => throw new NullPointerException()
+      case StandardOpenOption.WRITE | StandardOpenOption.APPEND |
+          StandardOpenOption.CREATE | StandardOpenOption.CREATE_NEW |
+          StandardOpenOption.TRUNCATE_EXISTING |
+          StandardOpenOption.DELETE_ON_CLOSE =>
+        throw new UnsupportedOperationException(
+          "'" + options.mkString(", ") + "' not allowed for reading"
+        )
+      case _ => ()
+    }
+
+  private def isWriteOption(o: OpenOption): Boolean =
+    o == StandardOpenOption.WRITE || o == StandardOpenOption.APPEND
+
+  override def newInputStream(
+      path: Path,
+      options: Array[OpenOption]
+  ): InputStream = {
+    val p = checkPath(path)
+    checkReadOptions(options)
+    p.fs.newInputStream(p)
+  }
+
+  override def newOutputStream(
+      path: Path,
+      options: Array[OpenOption]
+  ): OutputStream = {
+    val p = checkPath(path)
+    if (options.contains(StandardOpenOption.READ))
+      throw new IllegalArgumentException("READ not allowed")
+    p.fs.checkReadOnly()
+    throw new ReadOnlyFileSystemException()
+  }
+
+  override def newByteChannel(
+      path: Path,
+      options: Set[_ <: OpenOption],
+      attrs: Array[FileAttribute[_]]
+  ): SeekableByteChannel = {
+    val p = checkPath(path)
+    var writing = false
+    options.forEach(o => if (isWriteOption(o)) writing = true)
+    if (writing) {
+      p.fs.checkReadOnly()
+      throw new ReadOnlyFileSystemException()
+    }
+    p.fs.newByteChannel(p)
+  }
+
+  override def newDirectoryStream(
+      dir: Path,
+      filter: DirectoryStream.Filter[_ >: Path]
+  ): DirectoryStream[Path] = {
+    val d = checkPath(dir)
+    if (filter == null) throw new NullPointerException()
+    new ZipDirectoryStream(d.fs.directoryChildren(d), filter)
+  }
+
+  // Changes: none, this provider reads archives only --------------------------
+
+  override def createDirectory(
+      dir: Path,
+      attrs: Array[FileAttribute[_]]
+  ): Unit = checkPath(dir).fs.checkReadOnly()
+
+  override def delete(path: Path): Unit = checkPath(path).fs.checkReadOnly()
+
+  override def deleteIfExists(path: Path): Boolean = {
+    checkPath(path).fs.checkReadOnly()
+    false
+  }
+
+  override def copy(
+      source: Path,
+      target: Path,
+      options: Array[CopyOption]
+  ): Unit = {
+    checkPath(source).fs.checkOpen()
+    checkPath(target).fs.checkReadOnly()
+  }
+
+  override def move(
+      source: Path,
+      target: Path,
+      options: Array[CopyOption]
+  ): Unit = {
+    checkPath(source).fs.checkReadOnly()
+    checkPath(target).fs.checkReadOnly()
+  }
+
+  override def setAttribute(
+      path: Path,
+      attribute: String,
+      value: Object,
+      options: Array[LinkOption]
+  ): Unit = {
+    val p = checkPath(path)
+    ZipFileAttributes.parse(attribute)
+    p.fs.checkReadOnly()
+  }
+
+  // Queries ------------------------------------------------------------------
+
+  override def isSameFile(path: Path, path2: Path): Boolean = {
+    val p = checkPath(path)
+    if (p == path2) return true
+    path2 match {
+      case q: ZipPath if q.fs eq p.fs =>
+        p.fs.checkExists(p)
+        p.fs.checkExists(q)
+        p.entryName == q.entryName
+      case _ => false
+    }
+  }
+
+  override def isHidden(path: Path): Boolean = {
+    checkPath(path).fs.checkOpen()
+    false
+  }
+
+  override def checkAccess(path: Path, modes: Array[AccessMode]): Unit = {
+    val p = checkPath(path)
+    p.fs.checkExists(p)
+    modes.foreach {
+      case AccessMode.READ  => ()
+      case AccessMode.WRITE =>
+        if (p.fs.isReadOnly())
+          throw new AccessDeniedException(
+            p.toString,
+            null,
+            "read-only file system"
+          )
+      case AccessMode.EXECUTE =>
+        throw new AccessDeniedException(p.toString, null, "not executable")
+      case null => throw new NullPointerException()
+      case _    => ()
+    }
+  }
+
+  override def getFileStore(path: Path): FileStore = {
+    val p = checkPath(path)
+    p.fs.store(p)
+  }
+
+  // Attributes ---------------------------------------------------------------
+
+  override def getFileAttributeView[V <: FileAttributeView](
+      path: Path,
+      tpe: Class[V],
+      options: Array[LinkOption]
+  ): V = {
+    val p = checkPath(path)
+    if (tpe == null) throw new NullPointerException()
+    if (tpe == classOf[BasicFileAttributeView])
+      new ZipBasicFileAttributeView(p).asInstanceOf[V]
+    else null.asInstanceOf[V]
+  }
+
+  override def readAttributes[A <: BasicFileAttributes](
+      path: Path,
+      tpe: Class[A],
+      options: Array[LinkOption]
+  ): A = {
+    val p = checkPath(path)
+    if (tpe == null) throw new NullPointerException()
+    if (tpe == classOf[BasicFileAttributes])
+      p.fs.attributes(p).asInstanceOf[A]
+    else
+      throw new UnsupportedOperationException(
+        tpe.getName() + " is not supported"
+      )
+  }
+
+  override def readAttributes(
+      path: Path,
+      attributes: String,
+      options: Array[LinkOption]
+  ): Map[String, Object] = {
+    val p = checkPath(path)
+    val (view, names) = ZipFileAttributes.parse(attributes)
+    p.fs.attributes(p).toMap(view, names)
+  }
+}

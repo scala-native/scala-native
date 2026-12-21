@@ -1,0 +1,397 @@
+package scala.scalanative.nio.fs.zip
+
+import java.nio.channels.FileChannel
+import java.nio.charset.{
+  CharacterCodingException, CodingErrorAction, StandardCharsets
+}
+import java.nio.{ByteBuffer, ByteOrder}
+import java.util.zip.ZipException
+
+/* Record layouts of the .ZIP File Format Specification (PKWARE APPNOTE.TXT,
+ * sections 4.3 to 4.5). All numbers are little endian and unsigned.
+ */
+private[zip] object ZipFormat {
+  final val LocalHeaderSignature = 0x04034b50L
+  final val CentralHeaderSignature = 0x02014b50L
+  final val EndSignature = 0x06054b50L
+  final val Zip64EndSignature = 0x06064b50L
+  final val Zip64LocatorSignature = 0x07064b50L
+  final val DigitalSignatureSignature = 0x05054b50L
+  final val DataDescriptorSignature = 0x08074b50L
+
+  final val LocalHeaderSize = 30
+  final val CentralHeaderSize = 46
+  final val EndSize = 22
+  final val Zip64EndSize = 56
+  final val Zip64LocatorSize = 20
+  final val MaxCommentLength = 0xffff
+
+  final val Stored = 0
+  final val Deflated = 8
+
+  final val FlagEncrypted = 0x1
+  final val FlagDataDescriptor = 0x8
+  final val FlagUtf8 = 0x800
+
+  final val Zip64ExtraId = 0x0001
+  final val ExtendedTimestampId = 0x5455
+
+  final val Max16 = 0xffff
+  final val Max32 = 0xffffffffL
+
+  def u16(b: Array[Byte], at: Int): Int =
+    (b(at) & 0xff) | ((b(at + 1) & 0xff) << 8)
+
+  def u32(b: Array[Byte], at: Int): Long =
+    (u16(b, at) | (u16(b, at + 2).toLong << 16)) & Max32
+
+  def s32(b: Array[Byte], at: Int): Int =
+    u16(b, at) | (u16(b, at + 2) << 16)
+
+  def u64(b: Array[Byte], at: Int): Long =
+    u32(b, at) | (u32(b, at + 4) << 32)
+
+  /* Calls `f(id, offset, length)` for each well formed block of an extra
+   * field; a truncated last block is ignored.
+   */
+  def foreachExtra(extra: Array[Byte])(f: (Int, Int, Int) => Unit): Unit = {
+    var at = 0
+    while (at + 4 <= extra.length) {
+      val id = u16(extra, at)
+      val len = u16(extra, at + 2)
+      if (at + 4 + len > extra.length) return
+      f(id, at + 4, len)
+      at += 4 + len
+    }
+  }
+
+  def decodeName(bytes: Array[Byte]): String =
+    try
+      StandardCharsets.UTF_8
+        .newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes))
+        .toString
+    catch {
+      case _: CharacterCodingException =>
+        throw new ZipException("invalid entry name: not valid UTF-8")
+    }
+
+  def readFully(ch: FileChannel, position: Long, length: Int): Array[Byte] = {
+    val bytes = new Array[Byte](length)
+    val buf = ByteBuffer.wrap(bytes)
+    while (buf.hasRemaining()) {
+      val n = ch.read(buf, position + buf.position())
+      if (n < 0) throw new ZipException("unexpected end of archive")
+    }
+    bytes
+  }
+}
+
+/** An entry as described by its central directory header. */
+private[zip] final class ZipEntryRecord(
+    val name: String,
+    val rawName: Array[Byte],
+    val versionMadeBy: Int,
+    val versionNeeded: Int,
+    val flags: Int,
+    val method: Int,
+    val dosTime: Long, // date in the upper 16 bits, time in the lower
+    val crc: Long,
+    val compressedSize: Long,
+    val size: Long,
+    val internalAttributes: Int,
+    val externalAttributes: Long,
+    val localHeaderOffset: Long, // position in the archive file
+    val extra: Array[Byte],
+    val comment: Array[Byte]
+) {
+  import ZipFormat._
+
+  def isDirectoryEntry: Boolean = name.endsWith("/")
+
+  /* Times of the extended timestamp extra field (Info-ZIP 0x5455), in
+   * milliseconds, NoTime if absent. The central header usually holds only
+   * the modification time.
+   */
+  private val times: Array[Long] = {
+    val t =
+      Array(ZipEntryRecord.NoTime, ZipEntryRecord.NoTime, ZipEntryRecord.NoTime)
+    foreachExtra(extra) { (id, at, len) =>
+      if (id == ExtendedTimestampId && len >= 1) {
+        val present = extra(at)
+        var pos = at + 1
+        var i = 0
+        while (i < 3) {
+          if ((present & (1 << i)) != 0 && pos + 4 <= at + len) {
+            t(i) = s32(extra, pos).toLong * 1000L
+            pos += 4
+          }
+          i += 1
+        }
+      }
+    }
+    t
+  }
+  def mtime: Long = times(0)
+  def atime: Long = times(1)
+  def ctime: Long = times(2)
+
+  def lastModifiedMillis: Long =
+    if (mtime != ZipEntryRecord.NoTime) mtime
+    else DosTime.toEpochMillis(dosTime)
+
+  // Position of the data, read from the local header on first use
+  private[zip] var dataOffset: Long = -1L
+}
+
+private[zip] object ZipEntryRecord {
+  final val NoTime = Long.MinValue
+}
+
+/** What the central directory of an archive holds. */
+private[zip] final class ZipDirectory(
+    val entries: Array[ZipEntryRecord],
+    val comment: Array[Byte],
+    // Bytes before the archive which the recorded offsets do not count
+    val offsetShift: Long
+)
+
+private[zip] object ZipDirectory {
+  import ZipFormat._
+
+  def read(ch: FileChannel): ZipDirectory = {
+    val fileSize = ch.size()
+    if (fileSize < EndSize)
+      throw new ZipException("zip END header not found")
+    val tailLength = Math.min(fileSize, (EndSize + MaxCommentLength).toLong)
+    val tailStart = fileSize - tailLength
+    val tail = readFully(ch, tailStart, tailLength.toInt)
+
+    /* The end record is the last one whose comment reaches the end of the
+     * file; when there is none (bytes appended after the comment), one whose
+     * comment fits. A candidate whose central directory does not check out
+     * may be part of a comment, the next one is tried.
+     */
+    val exact = new java.util.ArrayList[Integer]()
+    val loose = new java.util.ArrayList[Integer]()
+    var i = tail.length - EndSize
+    while (i >= 0) {
+      if (u32(tail, i) == EndSignature) {
+        val end = i + EndSize + u16(tail, i + 20)
+        if (end == tail.length) exact.add(i)
+        else if (end < tail.length) loose.add(i)
+      }
+      i -= 1
+    }
+    exact.addAll(loose)
+    if (exact.isEmpty()) throw new ZipException("zip END header not found")
+
+    var firstError: ZipException = null
+    val it = exact.iterator()
+    while (it.hasNext()) {
+      val at = it.next().intValue()
+      try return readFrom(ch, fileSize, tailStart + at, tail, at)
+      catch {
+        case e: ZipException => if (firstError == null) firstError = e
+      }
+    }
+    throw firstError
+  }
+
+  private def readFrom(
+      ch: FileChannel,
+      fileSize: Long,
+      endPosition: Long,
+      tail: Array[Byte],
+      at: Int
+  ): ZipDirectory = {
+    val disk = u16(tail, at + 4)
+    val cdDisk = u16(tail, at + 6)
+    var count = u16(tail, at + 10).toLong
+    var cdSize = u32(tail, at + 12)
+    var cdOffset = u32(tail, at + 16)
+    val comment =
+      java.util.Arrays.copyOfRange(
+        tail,
+        at + EndSize,
+        at + EndSize + u16(tail, at + 20)
+      )
+
+    // A ZIP64 end record, found through its locator right before
+    var recordAfterDirectory = endPosition
+    val locatorPosition = endPosition - Zip64LocatorSize
+    val needsZip64 = count == Max16 || cdSize == Max32 || cdOffset == Max32
+    if (locatorPosition >= 0 &&
+        u32(readFully(ch, locatorPosition, 4), 0) == Zip64LocatorSignature) {
+      val locator = readFully(ch, locatorPosition, Zip64LocatorSize)
+      val recorded = u64(locator, 8)
+      // Recorded relative to the archive or to the file
+      val candidates = Seq(recorded, locatorPosition - Zip64EndSize)
+      val found = candidates.find { pos =>
+        pos >= 0 && pos + Zip64EndSize <= locatorPosition &&
+        u32(readFully(ch, pos, 4), 0) == Zip64EndSignature
+      }
+      found match {
+        case Some(pos) =>
+          val record = readFully(ch, pos, Zip64EndSize)
+          if (u32(record, 16) != 0 || u32(record, 20) != 0)
+            throw new ZipException("spanned archives are not supported")
+          count = u64(record, 32)
+          cdSize = u64(record, 40)
+          cdOffset = u64(record, 48)
+          recordAfterDirectory = pos
+        case None =>
+          if (needsZip64)
+            throw new ZipException("invalid ZIP64 end of central directory")
+      }
+    } else if ((disk != 0 && disk != Max16) || (cdDisk != 0 && cdDisk != Max16))
+      throw new ZipException("spanned archives are not supported")
+    else if (needsZip64 && count != Max16)
+      throw new ZipException("invalid END header (missing ZIP64 records)")
+
+    /* The central directory ends where the record after it starts. Its
+     * recorded offset may not count bytes before the archive (self
+     * extracting archives): the difference shifts every recorded offset.
+     */
+    var cdStart = recordAfterDirectory - cdSize
+    if (cdStart < 0 || cdSize < 0)
+      throw new ZipException("invalid END header (bad central directory size)")
+    var shift = cdStart - cdOffset
+    def startsDirectory(pos: Long): Boolean =
+      pos >= 0 && pos + 4 <= fileSize &&
+        u32(readFully(ch, pos, 4), 0) == CentralHeaderSignature
+    if (cdSize > 0 && !startsDirectory(cdStart)) {
+      if (cdOffset + cdSize <= recordAfterDirectory && startsDirectory(
+            cdOffset
+          )) {
+        cdStart = cdOffset
+        shift = 0
+      } else
+        throw new ZipException(
+          "invalid END header (bad central directory offset)"
+        )
+    }
+    if (cdSize > Int.MaxValue - 8)
+      throw new ZipException("central directory too large")
+
+    val cd = readFully(ch, cdStart, cdSize.toInt)
+    val entries = new java.util.ArrayList[ZipEntryRecord](
+      Math.min(count, 1 << 20).toInt
+    )
+    var pos = 0
+    while (pos < cd.length) {
+      if (pos + 4 <= cd.length && u32(cd, pos) == DigitalSignatureSignature)
+        pos = cd.length
+      else {
+        val (entry, next) = readCentralHeader(cd, pos, shift, cdStart)
+        entries.add(entry)
+        pos = next
+      }
+    }
+    new ZipDirectory(
+      entries.toArray(new Array[ZipEntryRecord](entries.size())),
+      comment,
+      shift
+    )
+  }
+
+  private def readCentralHeader(
+      cd: Array[Byte],
+      at: Int,
+      shift: Long,
+      cdStart: Long
+  ): (ZipEntryRecord, Int) = {
+    if (at + CentralHeaderSize > cd.length ||
+        u32(cd, at) != CentralHeaderSignature)
+      throw new ZipException("invalid CEN header (bad signature)")
+    val nameLength = u16(cd, at + 28)
+    val extraLength = u16(cd, at + 30)
+    val commentLength = u16(cd, at + 32)
+    val next = at + CentralHeaderSize + nameLength + extraLength + commentLength
+    if (next > cd.length)
+      throw new ZipException("invalid CEN header (bad header size)")
+
+    val flags = u16(cd, at + 8)
+    var compressedSize = u32(cd, at + 20)
+    var size = u32(cd, at + 24)
+    val diskStart = u16(cd, at + 34)
+    var offset = u32(cd, at + 42)
+
+    val nameStart = at + CentralHeaderSize
+    val rawName =
+      java.util.Arrays.copyOfRange(cd, nameStart, nameStart + nameLength)
+    val extraStart = nameStart + nameLength
+    val extra =
+      java.util.Arrays.copyOfRange(cd, extraStart, extraStart + extraLength)
+    val comment =
+      java.util.Arrays.copyOfRange(cd, extraStart + extraLength, next)
+
+    // Values too large for their field are in the ZIP64 extra field
+    if (size == Max32 || compressedSize == Max32 || offset == Max32 ||
+        diskStart == Max16) {
+      var found = false
+      foreachExtra(extra) { (id, start, len) =>
+        if (id == Zip64ExtraId && !found) {
+          found = true
+          var pos = start
+          def next64(): Long = {
+            if (pos + 8 > start + len)
+              throw new ZipException("invalid ZIP64 extra field")
+            val v = u64(extra, pos)
+            pos += 8
+            v
+          }
+          if (size == Max32) size = next64()
+          if (compressedSize == Max32) compressedSize = next64()
+          if (offset == Max32) offset = next64()
+        }
+      }
+      if (!found && (size == Max32 || compressedSize == Max32 || offset == Max32))
+        throw new ZipException("invalid CEN header (missing ZIP64 extra field)")
+    }
+    if (size < 0 || compressedSize < 0 || offset < 0)
+      throw new ZipException("invalid CEN header (bad size or offset)")
+
+    val localHeaderOffset = offset + shift
+    if (localHeaderOffset < 0 || localHeaderOffset >= cdStart)
+      throw new ZipException("invalid CEN header (bad local header offset)")
+
+    val entry = new ZipEntryRecord(
+      name = decodeName(rawName),
+      rawName = rawName,
+      versionMadeBy = u16(cd, at + 4),
+      versionNeeded = u16(cd, at + 6),
+      flags = flags,
+      method = u16(cd, at + 10),
+      dosTime = (u16(cd, at + 14).toLong << 16) | u16(cd, at + 12),
+      crc = u32(cd, at + 16),
+      compressedSize = compressedSize,
+      size = size,
+      internalAttributes = u16(cd, at + 36),
+      externalAttributes = u32(cd, at + 38),
+      localHeaderOffset = localHeaderOffset,
+      extra = extra,
+      comment = comment
+    )
+    (entry, next)
+  }
+
+  /* Where the data of an entry starts: after its local header, whose name
+   * and extra field may differ in length from the central header's.
+   */
+  def dataOffset(ch: FileChannel, entry: ZipEntryRecord): Long = {
+    if (entry.dataOffset < 0) {
+      val header = readFully(ch, entry.localHeaderOffset, LocalHeaderSize)
+      if (u32(header, 0) != LocalHeaderSignature)
+        throw new ZipException("invalid LOC header (bad signature)")
+      val start = entry.localHeaderOffset + LocalHeaderSize +
+        u16(header, 26) + u16(header, 28)
+      if (start + entry.compressedSize > ch.size())
+        throw new ZipException("invalid LOC header (data beyond the end)")
+      entry.dataOffset = start
+    }
+    entry.dataOffset
+  }
+}
