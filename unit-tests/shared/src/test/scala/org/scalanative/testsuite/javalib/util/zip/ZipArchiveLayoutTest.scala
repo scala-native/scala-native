@@ -1,0 +1,606 @@
+package org.scalanative.testsuite.javalib.util.zip
+
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream, File}
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.zip._
+
+import org.junit.Assert._
+import org.junit.Assume.assumeFalse
+import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform.{
+  executingInJVM, executingInJVMOnLowerThanJDK
+}
+
+/* Archives built byte by byte, following the PKWARE APPNOTE.TXT layouts of
+ * the local file header, the central directory file header, the end of
+ * central directory record and their ZIP64 counterparts (4.3.14 - 4.3.16,
+ * 4.5.3).
+ */
+object ZipArchiveLayoutTest {
+  final val LocalSig = 0x04034b50L
+  final val CentralSig = 0x02014b50L
+  final val EndSig = 0x06054b50L
+  final val Zip64EndSig = 0x06064b50L
+  final val Zip64LocatorSig = 0x07064b50L
+  final val DataDescriptorSig = 0x08074b50L
+  final val Zip64ExtraTag = 0x0001
+
+  final val Max16 = 0xffff
+  final val Max32 = 0xffffffffL
+
+  class LEWriter {
+    private val out = new ByteArrayOutputStream()
+
+    def u8(v: Int): LEWriter = { out.write(v & 0xff); this }
+    def u16(v: Int): LEWriter = u8(v).u8(v >>> 8)
+    def u32(v: Long): LEWriter =
+      u16((v & 0xffff).toInt).u16(((v >>> 16) & 0xffff).toInt)
+    def u64(v: Long): LEWriter = u32(v & Max32).u32(v >>> 32)
+    def bytes(b: Array[Byte]): LEWriter = { out.write(b, 0, b.length); this }
+
+    def position: Long = out.size().toLong
+    def toByteArray(): Array[Byte] = out.toByteArray()
+  }
+
+  def extraField(tag: Int)(body: LEWriter => Unit): Array[Byte] = {
+    val data = new LEWriter
+    body(data)
+    val bytes = data.toByteArray()
+    new LEWriter().u16(tag).u16(bytes.length).bytes(bytes).toByteArray()
+  }
+
+  def ascii(s: String): Array[Byte] = s.getBytes(StandardCharsets.US_ASCII)
+
+  def crcOf(data: Array[Byte]): Long = {
+    val crc = new CRC32()
+    crc.update(data, 0, data.length)
+    crc.getValue()
+  }
+
+  def deflate(data: Array[Byte]): Array[Byte] = {
+    val deflater = new Deflater(Deflater.DEFAULT_COMPRESSION, true)
+    try {
+      deflater.setInput(data)
+      deflater.finish()
+      val out = new ByteArrayOutputStream()
+      val buf = new Array[Byte](1024)
+      while (!deflater.finished()) {
+        val n = deflater.deflate(buf)
+        out.write(buf, 0, n)
+      }
+      out.toByteArray()
+    } finally deflater.end()
+  }
+
+  def localHeader(
+      w: LEWriter,
+      version: Int,
+      flags: Int,
+      method: Int,
+      crc: Long,
+      compressedSize: Long,
+      size: Long,
+      name: Array[Byte],
+      extra: Array[Byte]
+  ): Unit = {
+    w.u32(LocalSig)
+      .u16(version)
+      .u16(flags)
+      .u16(method)
+      .u16(0) // time
+      .u16(0x21) // date: 1980-01-01
+      .u32(crc)
+      .u32(compressedSize)
+      .u32(size)
+      .u16(name.length)
+      .u16(extra.length)
+      .bytes(name)
+      .bytes(extra)
+  }
+
+  def centralHeader(
+      w: LEWriter,
+      version: Int,
+      flags: Int,
+      method: Int,
+      crc: Long,
+      compressedSize: Long,
+      size: Long,
+      name: Array[Byte],
+      extra: Array[Byte],
+      localHeaderOffset: Long
+  ): Unit = {
+    w.u32(CentralSig)
+      .u16(version) // version made by
+      .u16(version) // version needed to extract
+      .u16(flags)
+      .u16(method)
+      .u16(0) // time
+      .u16(0x21) // date: 1980-01-01
+      .u32(crc)
+      .u32(compressedSize)
+      .u32(size)
+      .u16(name.length)
+      .u16(extra.length)
+      .u16(0) // comment length
+      .u16(0) // disk number start
+      .u16(0) // internal attributes
+      .u32(0) // external attributes
+      .u32(localHeaderOffset)
+      .bytes(name)
+      .bytes(extra)
+  }
+
+  def endRecord(
+      w: LEWriter,
+      entries: Int,
+      centralDirSize: Long,
+      centralDirOffset: Long,
+      comment: Array[Byte] = new Array[Byte](0)
+  ): Unit = {
+    w.u32(EndSig)
+      .u16(0) // number of this disk
+      .u16(0) // disk with the central directory
+      .u16(entries)
+      .u16(entries)
+      .u32(centralDirSize)
+      .u32(centralDirOffset)
+      .u16(comment.length)
+      .bytes(comment)
+  }
+
+  def zip64EndRecordAndLocator(
+      w: LEWriter,
+      entries: Long,
+      centralDirSize: Long,
+      centralDirOffset: Long
+  ): Unit = {
+    val recordOffset = w.position
+    w.u32(Zip64EndSig)
+      .u64(44) // size of the remaining record
+      .u16(45) // version made by
+      .u16(45) // version needed to extract
+      .u32(0) // number of this disk
+      .u32(0) // disk with the central directory
+      .u64(entries)
+      .u64(entries)
+      .u64(centralDirSize)
+      .u64(centralDirOffset)
+    w.u32(Zip64LocatorSig)
+      .u32(0) // disk with the zip64 end record
+      .u64(recordOffset)
+      .u32(1) // total number of disks
+  }
+
+  def withTempFile[T](bytes: Array[Byte])(body: File => T): T = {
+    val path = Files.createTempFile("scala-native-testsuite_zip-layout", ".zip")
+    try {
+      Files.write(path, bytes)
+      body(path.toFile())
+    } finally Files.deleteIfExists(path)
+  }
+
+  def withZipFile[T](bytes: Array[Byte])(body: ZipFile => T): T =
+    withTempFile(bytes) { file =>
+      val zip = new ZipFile(file)
+      try body(zip)
+      finally zip.close()
+    }
+
+  def readEntry(zip: ZipFile, name: String): Array[Byte] = {
+    val entry = zip.getEntry(name)
+    assertNotNull(s"entry $name", entry)
+    val in = zip.getInputStream(entry)
+    try in.readAllBytes()
+    finally in.close()
+  }
+
+  final val ManyEntries = 70000
+
+  /* ManyEntries empty stored entries. The end of central directory record
+   * says 0xFFFF entries; the real count is in the ZIP64 end record.
+   */
+  def manyEntriesArchive(maxAllEndFields: Boolean): Array[Byte] = {
+    val w = new LEWriter
+    val names = Array.tabulate(ManyEntries)(i => ascii(s"e$i"))
+    val offsets = new Array[Long](ManyEntries)
+    var i = 0
+    while (i < ManyEntries) {
+      offsets(i) = w.position
+      localHeader(w, 10, 0, ZipEntry.STORED, 0L, 0L, 0L, names(i), Array())
+      i += 1
+    }
+    val cdOffset = w.position
+    i = 0
+    while (i < ManyEntries) {
+      centralHeader(
+        w,
+        10,
+        0,
+        ZipEntry.STORED,
+        0L,
+        0L,
+        0L,
+        names(i),
+        Array(),
+        offsets(i)
+      )
+      i += 1
+    }
+    val cdSize = w.position - cdOffset
+    zip64EndRecordAndLocator(w, ManyEntries, cdSize, cdOffset)
+    if (maxAllEndFields) endRecord(w, Max16, Max32, Max32)
+    else endRecord(w, Max16, cdSize, cdOffset)
+    w.toByteArray()
+  }
+
+  final val allMaxedData = ascii("all three fields in the zip64 extra")
+  final val offsetOnlyData = ascii("only the offset is in the zip64 extra")
+  final val sizesData =
+    ascii("both sizes are in the zip64 extra; " * 20)
+  final val compressedOnlyData =
+    ascii("only the compressed size is in the zip64 extra; " * 20)
+
+  /* Three entries whose central directory fields are 0xFFFFFFFF, with the
+   * real (small) values in the ZIP64 extended information extra field.
+   * Only the maxed fields are present there, in APPNOTE order.
+   */
+  def zip64ExtraArchive(): Array[Byte] = {
+    val w = new LEWriter
+    val cen = new LEWriter
+
+    // 1. size, compressed size and offset maxed.
+    val name1 = ascii("all.txt")
+    val crc1 = crcOf(allMaxedData)
+    val len1 = allMaxedData.length.toLong
+    val offset1 = w.position
+    localHeader(
+      w,
+      45,
+      0,
+      ZipEntry.STORED,
+      crc1,
+      Max32,
+      Max32,
+      name1,
+      extraField(Zip64ExtraTag)(_.u64(len1).u64(len1))
+    )
+    w.bytes(allMaxedData)
+    centralHeader(
+      cen,
+      45,
+      0,
+      ZipEntry.STORED,
+      crc1,
+      Max32,
+      Max32,
+      name1,
+      extraField(Zip64ExtraTag)(_.u64(len1).u64(len1).u64(offset1)),
+      Max32
+    )
+
+    // 2. only the offset maxed, after an unrelated extra field.
+    val name2 = ascii("offset.txt")
+    val crc2 = crcOf(offsetOnlyData)
+    val len2 = offsetOnlyData.length.toLong
+    val offset2 = w.position
+    localHeader(w, 10, 0, ZipEntry.STORED, crc2, len2, len2, name2, Array())
+    w.bytes(offsetOnlyData)
+    centralHeader(
+      cen,
+      45,
+      0,
+      ZipEntry.STORED,
+      crc2,
+      len2,
+      len2,
+      name2,
+      extraField(0x7777)(_.u32(0x12345678L)) ++
+        extraField(Zip64ExtraTag)(_.u64(offset2)),
+      Max32
+    )
+
+    // 3. deflated, both sizes maxed.
+    val name4 = ascii("sizes.txt")
+    val crc4 = crcOf(sizesData)
+    val deflated4 = deflate(sizesData)
+    val len4 = sizesData.length.toLong
+    val clen4 = deflated4.length.toLong
+    val offset4 = w.position
+    localHeader(
+      w,
+      45,
+      0,
+      ZipEntry.DEFLATED,
+      crc4,
+      Max32,
+      Max32,
+      name4,
+      extraField(Zip64ExtraTag)(_.u64(len4).u64(clen4))
+    )
+    w.bytes(deflated4)
+    centralHeader(
+      cen,
+      45,
+      0,
+      ZipEntry.DEFLATED,
+      crc4,
+      Max32,
+      Max32,
+      name4,
+      extraField(Zip64ExtraTag)(_.u64(len4).u64(clen4)),
+      offset4
+    )
+
+    // 4. deflated, only the compressed size maxed.
+    val name3 = ascii("compressed.txt")
+    val crc3 = crcOf(compressedOnlyData)
+    val deflated3 = deflate(compressedOnlyData)
+    val len3 = compressedOnlyData.length.toLong
+    val clen3 = deflated3.length.toLong
+    val offset3 = w.position
+    localHeader(
+      w,
+      45,
+      0,
+      ZipEntry.DEFLATED,
+      crc3,
+      Max32,
+      Max32,
+      name3,
+      extraField(Zip64ExtraTag)(_.u64(len3).u64(clen3))
+    )
+    w.bytes(deflated3)
+    centralHeader(
+      cen,
+      45,
+      0,
+      ZipEntry.DEFLATED,
+      crc3,
+      Max32,
+      len3,
+      name3,
+      extraField(Zip64ExtraTag)(_.u64(clen3)),
+      offset3
+    )
+
+    val cdOffset = w.position
+    val cdBytes = cen.toByteArray()
+    w.bytes(cdBytes)
+    endRecord(w, 4, cdBytes.length, cdOffset)
+    w.toByteArray()
+  }
+
+  final val descriptorData = ascii(
+    "streamed with a zip64 data descriptor " * 10
+  )
+  final val trailingData = ascii("stored entry after the descriptor")
+
+  /* A deflated entry written in streaming mode (bit 3 set) with a ZIP64
+   * extra field (with zero sizes) in its local header, followed by an
+   * ordinary stored entry. With `zip64Sizes` the local header sizes are
+   * 0xFFFFFFFF and the data descriptor has 8-byte sizes; otherwise the
+   * local header sizes are zero and the data descriptor has 4-byte sizes.
+   */
+  def zip64DataDescriptorArchive(zip64Sizes: Boolean): Array[Byte] = {
+    val w = new LEWriter
+    val cen = new LEWriter
+
+    val name1 = ascii("streamed.txt")
+    val crc1 = crcOf(descriptorData)
+    val deflated1 = deflate(descriptorData)
+    val len1 = descriptorData.length.toLong
+    val clen1 = deflated1.length.toLong
+    val offset1 = w.position
+    localHeader(
+      w,
+      45,
+      8,
+      ZipEntry.DEFLATED,
+      0L,
+      if (zip64Sizes) Max32 else 0L,
+      if (zip64Sizes) Max32 else 0L,
+      name1,
+      extraField(Zip64ExtraTag)(_.u64(0L).u64(0L))
+    )
+    w.bytes(deflated1)
+    w.u32(DataDescriptorSig).u32(crc1)
+    if (zip64Sizes) w.u64(clen1).u64(len1)
+    else w.u32(clen1).u32(len1)
+    centralHeader(
+      cen,
+      45,
+      8,
+      ZipEntry.DEFLATED,
+      crc1,
+      Max32,
+      Max32,
+      name1,
+      extraField(Zip64ExtraTag)(_.u64(len1).u64(clen1)),
+      offset1
+    )
+
+    val name2 = ascii("after.txt")
+    val crc2 = crcOf(trailingData)
+    val len2 = trailingData.length.toLong
+    val offset2 = w.position
+    localHeader(w, 10, 0, ZipEntry.STORED, crc2, len2, len2, name2, Array())
+    w.bytes(trailingData)
+    centralHeader(
+      cen,
+      10,
+      0,
+      ZipEntry.STORED,
+      crc2,
+      len2,
+      len2,
+      name2,
+      Array(),
+      offset2
+    )
+
+    val cdOffset = w.position
+    val cdBytes = cen.toByteArray()
+    w.bytes(cdBytes)
+    endRecord(w, 2, cdBytes.length, cdOffset)
+    w.toByteArray()
+  }
+}
+
+class ZipArchiveLayoutTest {
+  import ZipArchiveLayoutTest._
+
+  @Test def zipFileOpensEmptyArchive(): Unit = {
+    val w = new LEWriter
+    endRecord(w, 0, 0L, 0L)
+    val bytes = w.toByteArray()
+    assertEquals(22, bytes.length)
+
+    withZipFile(bytes) { zip =>
+      assertEquals(0, zip.size())
+      assertFalse(zip.entries().hasMoreElements())
+      assertNull(zip.getEntry("missing"))
+      assertEquals(0L, zip.stream().count())
+    }
+  }
+
+  @Test def zipFileOpensEmptyArchiveWithComment(): Unit = {
+    val w = new LEWriter
+    endRecord(w, 0, 0L, 0L, ascii("nothing here"))
+
+    withZipFile(w.toByteArray()) { zip =>
+      assertEquals(0, zip.size())
+      assertFalse(zip.entries().hasMoreElements())
+      assertEquals("nothing here", zip.getComment())
+    }
+  }
+
+  @Test def zipInputStreamReadsEmptyArchive(): Unit = {
+    val w = new LEWriter
+    endRecord(w, 0, 0L, 0L)
+    val zis = new ZipInputStream(new ByteArrayInputStream(w.toByteArray()))
+    try assertNull(zis.getNextEntry())
+    finally zis.close()
+  }
+
+  private def checkManyEntries(bytes: Array[Byte]): Unit =
+    withZipFile(bytes) { zip =>
+      assertEquals(ManyEntries, zip.size())
+
+      val entries = zip.entries()
+      var count = 0
+      while (entries.hasMoreElements()) {
+        val e = entries.nextElement()
+        if (count == 0) assertEquals("e0", e.getName())
+        count += 1
+      }
+      assertEquals(ManyEntries, count)
+
+      for (name <- Seq("e0", "e65535", "e65536", s"e${ManyEntries - 1}")) {
+        val e = zip.getEntry(name)
+        assertNotNull(name, e)
+        assertEquals(name, 0L, e.getSize())
+        assertEquals(name, 0, readEntry(zip, name).length)
+      }
+      assertNull(zip.getEntry(s"e$ManyEntries"))
+    }
+
+  @Test def zipFileReadsZip64EntryCount(): Unit =
+    checkManyEntries(manyEntriesArchive(maxAllEndFields = false))
+
+  @Test def zipFileReadsZip64EndRecord(): Unit =
+    checkManyEntries(manyEntriesArchive(maxAllEndFields = true))
+
+  @Test def zipFileReadsZip64ExtraFields(): Unit =
+    withZipFile(zip64ExtraArchive()) { zip =>
+      assertEquals(4, zip.size())
+
+      val all = zip.getEntry("all.txt")
+      assertEquals(allMaxedData.length.toLong, all.getSize())
+      assertEquals(allMaxedData.length.toLong, all.getCompressedSize())
+      assertEquals(crcOf(allMaxedData), all.getCrc())
+      assertArrayEquals(allMaxedData, readEntry(zip, "all.txt"))
+
+      val offset = zip.getEntry("offset.txt")
+      assertEquals(offsetOnlyData.length.toLong, offset.getSize())
+      assertEquals(offsetOnlyData.length.toLong, offset.getCompressedSize())
+      assertArrayEquals(offsetOnlyData, readEntry(zip, "offset.txt"))
+
+      val sizes = zip.getEntry("sizes.txt")
+      assertEquals(ZipEntry.DEFLATED, sizes.getMethod())
+      assertEquals(sizesData.length.toLong, sizes.getSize())
+      assertEquals(deflate(sizesData).length.toLong, sizes.getCompressedSize())
+      assertArrayEquals(sizesData, readEntry(zip, "sizes.txt"))
+
+      val compressed = zip.getEntry("compressed.txt")
+      assertEquals(ZipEntry.DEFLATED, compressed.getMethod())
+      assertEquals(compressedOnlyData.length.toLong, compressed.getSize())
+      // JDK 21 and 27 report 0xFFFFFFFF here, the extra field is not applied
+      // when the size field is not maxed as well.
+      if (!executingInJVM)
+        assertEquals(
+          deflate(compressedOnlyData).length.toLong,
+          compressed.getCompressedSize()
+        )
+      assertArrayEquals(compressedOnlyData, readEntry(zip, "compressed.txt"))
+    }
+
+  @Test def zipInputStreamReadsZip64LocalHeaders(): Unit = {
+    val zis = new ZipInputStream(new ByteArrayInputStream(zip64ExtraArchive()))
+    try {
+      val expected = Seq(
+        "all.txt" -> allMaxedData,
+        "offset.txt" -> offsetOnlyData,
+        "sizes.txt" -> sizesData,
+        "compressed.txt" -> compressedOnlyData
+      )
+      for ((name, data) <- expected) {
+        val e = zis.getNextEntry()
+        assertNotNull(name, e)
+        assertEquals(name, e.getName())
+        assertEquals(name, data.length.toLong, e.getSize())
+        assertArrayEquals(name, data, zis.readAllBytes())
+      }
+      assertNull(zis.getNextEntry())
+    } finally zis.close()
+  }
+
+  @Test def zipInputStreamReadsZip64DataDescriptor(): Unit = {
+    // JDK 21 reads a 4-byte-size data descriptor here; JDK 27 follows
+    // APPNOTE 4.3.9.2. Versions in between were not checked.
+    assumeFalse(executingInJVMOnLowerThanJDK(27))
+    checkDataDescriptorArchive(zip64DataDescriptorArchive(zip64Sizes = true))
+  }
+
+  @Test def zipInputStreamReadsDataDescriptorAfterZip64Extra(): Unit =
+    checkDataDescriptorArchive(zip64DataDescriptorArchive(zip64Sizes = false))
+
+  private def checkDataDescriptorArchive(bytes: Array[Byte]): Unit = {
+    val zis = new ZipInputStream(new ByteArrayInputStream(bytes))
+    try {
+      val first = zis.getNextEntry()
+      assertEquals("streamed.txt", first.getName())
+      assertArrayEquals(descriptorData, zis.readAllBytes())
+      zis.closeEntry()
+      assertEquals(descriptorData.length.toLong, first.getSize())
+      assertEquals(
+        deflate(descriptorData).length.toLong,
+        first.getCompressedSize()
+      )
+      assertEquals(crcOf(descriptorData), first.getCrc())
+
+      val second = zis.getNextEntry()
+      assertNotNull(second)
+      assertEquals("after.txt", second.getName())
+      assertArrayEquals(trailingData, zis.readAllBytes())
+      assertNull(zis.getNextEntry())
+    } finally zis.close()
+
+    withZipFile(bytes) { zip =>
+      assertArrayEquals(descriptorData, readEntry(zip, "streamed.txt"))
+      assertArrayEquals(trailingData, readEntry(zip, "after.txt"))
+    }
+  }
+}

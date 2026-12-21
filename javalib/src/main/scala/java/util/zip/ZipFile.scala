@@ -196,7 +196,7 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
     var done: Boolean = false
     while (!done) {
       mRaf.seek(scanOffset)
-      if (ZipEntry.readIntLE(mRaf) == 101010256L) {
+      if (ZipEntry.readIntLE(mRaf) == ZipFile.ENDSIG) {
         done = true
       } else {
         scanOffset -= 1
@@ -206,34 +206,65 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
       }
     }
 
-    /*
-     * Found it, read the EOCD.
-     *
-     * For performance we want to use buffered I/O when reading the
-     * file.  We wrap a buffered stream around the random-access file
-     * object.  If we just read from the RandomAccessFile we'll be
-     * doing a read() system call every time.
-     */
-    var rafs = new ZipFile.RAFStream(mRaf, mRaf.getFilePointer())
-    var bin = new BufferedInputStream(rafs, ZipFile.ENDHDR)
+    val endOffset = scanOffset
+    val endRecord = new Array[Byte](ZipFile.ENDHDR)
+    mRaf.seek(endOffset)
+    mRaf.readFully(endRecord)
 
-    val diskNumber = ler.readShortLE(bin)
-    val diskWithCentralDir = ler.readShortLE(bin)
-    val numEntries = ler.readShortLE(bin)
-    val totalNumEntries = ler.readShortLE(bin)
-    /*centralDirSize =*/
-    ler.readIntLE(bin)
-    val centralDirOffset = ler.readIntLE(bin)
+    var diskNumber = ZipFile.getU16(endRecord, 4).toLong
+    var diskWithCentralDir = ZipFile.getU16(endRecord, 6).toLong
+    var numEntriesOnDisk = ZipFile.getU16(endRecord, ZipFile.ENDSUB).toLong
+    var numEntries = ZipFile.getU16(endRecord, ZipFile.ENDTOT).toLong
+    var centralDirOffset = ZipFile.getU32(endRecord, ZipFile.ENDOFF)
 
-    val archiveCommentLen = ler.readShortLE(bin)
+    val archiveCommentLen = ZipFile.getU16(endRecord, ZipFile.ENDCOM)
     val archiveCommentBytes = new Array[Byte](archiveCommentLen)
-
-    ZipEntry.myReadFully(bin, archiveCommentBytes)
+    mRaf.readFully(archiveCommentBytes)
     archiveComment = new String(archiveCommentBytes, charset)
 
-    if (numEntries != totalNumEntries || diskNumber != 0
+    /* A ZIP64 archive has a ZIP64 end of central directory locator right
+     * before the end of central directory record. It points to the ZIP64
+     * end of central directory record, whose 4- and 8-byte fields replace
+     * the end record fields that may be too small (APPNOTE 4.3.14, 4.3.15).
+     */
+    val locatorOffset = endOffset - ZipFile.ZIP64_LOCHDR
+    if (locatorOffset >= 0) {
+      val locator = new Array[Byte](ZipFile.ZIP64_LOCHDR)
+      mRaf.seek(locatorOffset)
+      mRaf.readFully(locator)
+      if (ZipFile.getU32(locator, 0) == ZipFile.ZIP64_LOCSIG) {
+        val zip64EndOffset = ZipFile.getU64(locator, 8)
+        if (zip64EndOffset < 0 ||
+            zip64EndOffset > locatorOffset - ZipFile.ZIP64_ENDHDR) {
+          throw new ZipException("invalid ZIP64 end of central directory")
+        }
+        val zip64End = new Array[Byte](ZipFile.ZIP64_ENDHDR)
+        mRaf.seek(zip64EndOffset)
+        mRaf.readFully(zip64End)
+        if (ZipFile.getU32(zip64End, 0) != ZipFile.ZIP64_ENDSIG) {
+          throw new ZipException("invalid ZIP64 end of central directory")
+        }
+        diskNumber = ZipFile.getU32(zip64End, 16)
+        diskWithCentralDir = ZipFile.getU32(zip64End, 20)
+        numEntriesOnDisk = ZipFile.getU64(zip64End, 24)
+        numEntries = ZipFile.getU64(zip64End, 32)
+        centralDirOffset = ZipFile.getU64(zip64End, 48)
+      }
+    }
+
+    if (numEntries != numEntriesOnDisk || diskNumber != 0
         || diskWithCentralDir != 0) {
       throw new ZipException("spanned archves not supported")
+    }
+
+    if (numEntries < 0 || numEntries > Int.MaxValue ||
+        centralDirOffset < 0 || centralDirOffset > endOffset) {
+      throw new ZipException("invalid END header")
+    }
+
+    // An archive without entries has no central directory to read.
+    if (numEntries == 0) {
+      return
     }
 
     /*
@@ -259,18 +290,9 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
       }
     }
 
-    rafs.close()
-    bin.close()
-
-// Also, should probably explicitly close both of the new ones here
-// after they are done.  Done reasonably right, that means some
-// try/finally blocks.  Does the rafs and/or bin need to hang around
-// for later I/O and _not_ be closed? Think a future "getEntry()" call.
-// Study this well, do not "just hack it".
-
     // If CDE is found then go and read all the entries
-    rafs = new ZipFile.RAFStream(mRaf, scanOffset)
-    bin = new BufferedInputStream(rafs, 4096)
+    val rafs = new ZipFile.RAFStream(mRaf, scanOffset)
+    val bin = new BufferedInputStream(rafs, 4096)
 
     try {
       var i = 0
@@ -289,6 +311,22 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
 object ZipFile extends ZipConstants {
   final val OPEN_READ = 1
   final val OPEN_DELETE = 4
+
+  // ZIP64 end of central directory record and its locator, APPNOTE 4.3.14-15
+  private final val ZIP64_ENDSIG = 0x06064b50L // "PK\6\6"
+  private final val ZIP64_ENDHDR = 56 // without the extensible data sector
+  private final val ZIP64_LOCSIG = 0x07064b50L // "PK\6\7"
+  private final val ZIP64_LOCHDR = 20
+
+  private[zip] def getU16(b: Array[Byte], off: Int): Int =
+    (b(off) & 0xff) | ((b(off + 1) & 0xff) << 8)
+
+  private[zip] def getU32(b: Array[Byte], off: Int): Long =
+    (getU16(b, off) | (getU16(b, off + 2) << 16)).toLong & 0xffffffffL
+
+  // Values above Long.MaxValue are returned as negative numbers.
+  private[zip] def getU64(b: Array[Byte], off: Int): Long =
+    getU32(b, off) | (getU32(b, off + 4) << 32)
 
   private class RAFStream(
       private var mSharedRaf: RandomAccessFile,
@@ -354,7 +392,7 @@ object ZipFile extends ZipConstants {
       if (super.available() == 0) {
         0
       } else {
-        (entry.getSize() - bytesRead).toInt
+        Math.min(Math.max(entry.getSize() - bytesRead, 0L), Int.MaxValue).toInt
       }
     }
   }
