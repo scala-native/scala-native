@@ -8,6 +8,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import scala.scalanative.cli.options.{LinkerOptions, PrinterOptions}
+import scala.scalanative.cli.settings.{Setting, Settings}
 
 /** Checks the command line interface against the released one.
  *
@@ -23,6 +24,12 @@ class InterfaceCompatibilityTest {
 
   @Test def printer(): Unit =
     check("scala-native-p", PrinterOptions())(ScalaNativeP.parse(_, _))
+
+  @Test def linkerOptionsAreRecorded(): Unit =
+    checkRecorded("scala-native-ld", ScalaNativeLd.settings)
+
+  @Test def printerOptionsAreRecorded(): Unit =
+    checkRecorded("scala-native-p", ScalaNativeP.settings)
 }
 
 object InterfaceCompatibilityTest {
@@ -73,6 +80,36 @@ object InterfaceCompatibilityTest {
       case _                                     => invalid
     }
     Entry(names, kind, line)
+  }
+
+  /** Every declared option has to be recorded in the baseline with the same
+   *  kind, so that it is checked once released.
+   */
+  def checkRecorded[C](program: String, settings: Settings[C]): Unit = {
+    val baseline = readBaseline(program)
+    val recorded = baseline.flatMap(e => e.names.map(_ -> e.kind)).toMap
+    val problems = for {
+      setting <- settings.settings
+      name <- setting.names
+      problem <- (setting, recorded.get(name)) match {
+        case (_, None)                        => Some(s"$name is not recorded")
+        case (_: Setting.Flag[_], Some(Flag)) => None
+        case (_: Setting.Exit[_], Some(Exit)) => None
+        case (_: Setting.Value[_], Some(Values(_))) => None
+        case (_, Some(kind)) => Some(s"$name is recorded as $kind")
+      }
+    } yield problem
+    val usage = settings.usage
+    val undocumented =
+      recorded.keys
+        .filterNot(usage.contains(_))
+        .map(n => s"$n is not in --help")
+    val all = problems ++ undocumented
+    if (all.nonEmpty)
+      fail(
+        s"cli/interface/$program.txt does not match the declared options:\n" +
+          all.mkString("  ", "\n  ", "")
+      )
   }
 
   /** Checks every baseline entry, reports all problems at once. */

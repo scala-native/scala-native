@@ -5,52 +5,35 @@ import java.nio.file.{Path, Paths}
 
 import scala.scalanative.build.Config
 import scala.scalanative.cli.options._
+import scala.scalanative.cli.settings.{CommandLineApp, Settings}
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.linker.ClassLoader
 import scala.scalanative.nir.serialization.deserializeBinary
 import scala.scalanative.nir.{Defn, Global}
 import scala.scalanative.util.Scope
 
-object ScalaNativeP {
+object ScalaNativeP
+    extends CommandLineApp[PrinterOptions](
+      "scala-native-p",
+      ScalaNativeBuildInfo.version
+    ) {
 
-  def main(args: Array[String]): Unit =
-    sys.exit(run(args))
+  protected def defaults: PrinterOptions = PrinterOptions()
 
-  /** Parses `args` and prints NIR, returns the process exit code. */
-  def run(args: Array[String]): Int =
-    parse(args) match {
-      case Some(options) => runPrinter(options)
-      // arguments are of bad format, scopt will have displayed errors automatically
-      case None => 1
-    }
+  protected def declare(s: Settings[PrinterOptions]): Unit = {
+    s.positional("class names")((x, c) =>
+      c.copy(classNames = c.classNames :+ x)
+    )
 
-  private[cli] def parse(
-      args: Seq[String],
-      warn: String => Unit = msg => System.err.println("Warning: " + msg)
-  ): Option[PrinterOptions] =
-    parser(warn).parse(args, PrinterOptions())
+    s.section("Help options:")
+    s.help("--help", "-h")("Print this usage text and exit.")
+    s.version("--version")("Print scala-native-cli version and exit.")
 
-  private def parser(warn: String => Unit): scopt.OptionParser[PrinterOptions] =
-    new scopt.OptionParser[PrinterOptions]("scala-native-p") {
-      override def errorOnUnknownArgument = false
-      override def reportWarning(msg: String): Unit = warn(msg)
+    s.section("Other options:")
+    PrinterOptions.declare(s)
+  }
 
-      head("scala-native-p", ScalaNativeBuildInfo.version)
-      arg[String]("Class names")
-        .hidden()
-        .optional()
-        .unbounded()
-        .action((x, c) => c.copy(classNames = c.classNames :+ x))
-
-      note("Help options:")
-      help('h', "help")
-        .text("Print this usage text and exit.")
-      version("version")
-        .text("Print scala-native-cli version and exit.")
-
-      note("Other options:")
-      PrinterOptions.set(this)
-    }
+  def run(options: PrinterOptions): Int = runPrinter(options)
 
   private def runPrinter(options: PrinterOptions): Int =
     try {

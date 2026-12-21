@@ -1,6 +1,6 @@
 package scala.scalanative.cli.options
 
-import scopt.OptionParser
+import scala.scalanative.cli.settings.{Read, Settings}
 
 case class PrinterOptions(
     classNames: List[String] = Nil,
@@ -11,31 +11,23 @@ case class PrinterOptions(
 )
 
 object PrinterOptions {
-  def set(parser: OptionParser[PrinterOptions]) = {
-    parser
-      .opt[String]("classpath")
-      .abbr("-cp")
-      .valueName("<path>")
-      .optional()
-      .unbounded()
-      .action((x, c) =>
-        if (c.usingDefaultClassPath)
-          c.copy(classpath = x :: Nil, usingDefaultClassPath = false)
-        else
-          c.copy(classpath = c.classpath :+ x)
-      )
-      .text("Specify where to find user class files.")
-    parser
-      .opt[Unit]("from-path")
-      .optional()
-      .action((x, c) => c.copy(fromPath = true))
-      .text("Instead of passing class/object names, pass NIR file paths.")
-    parser
-      .opt[Unit]("verbose")
-      .abbr("v")
-      .optional()
-      .action((_, c) => c.copy(verbose = true))
-      .text("Print all informations about NIR, including method definitions.")
+  def declare(s: Settings[PrinterOptions]): Unit = {
+    s.value[String]("--classpath", "--cp")(
+      "<path>",
+      "Specify where to find user class files.",
+      repeatable = true
+    )((x, c) =>
+      if (c.usingDefaultClassPath)
+        c.copy(classpath = x :: Nil, usingDefaultClassPath = false)
+      else
+        c.copy(classpath = c.classpath :+ x)
+    )
+    s.flag("--from-path")(
+      "Instead of passing class/object names, pass NIR file paths."
+    )(c => c.copy(fromPath = true))
+    s.flag("--verbose", "-v")(
+      "Print all informations about NIR, including method definitions."
+    )(c => c.copy(verbose = true))
 
   }
 }

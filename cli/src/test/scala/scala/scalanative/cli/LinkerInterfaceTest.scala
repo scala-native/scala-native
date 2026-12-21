@@ -8,6 +8,7 @@ import org.junit.Test
 import scala.scalanative.build.GarbageCollectorConfig.LogLevel
 import scala.scalanative.build.{BuildTarget, Config, GC, LTO, MemorySize, Mode}
 import scala.scalanative.cli.options._
+import scala.scalanative.cli.settings.Parsed
 import scala.scalanative.cli.utils.ConfigConverter
 
 /** Pins the `scala-native-ld` flags released up to 0.5.14.
@@ -379,6 +380,15 @@ class LinkerInterfaceTest {
     val opts = parse("--unspecified", "--main", "Main", "A.jar")
     assertEquals(Some("Main"), opts.config.main)
     assertEquals(List("A.jar"), opts.classpath)
+  }
+
+  @Test def helpAndVersionStopParsing(): Unit = {
+    def outcome(args: String*) =
+      ScalaNativeLd.settings.parse(args, LinkerOptions())
+    assertEquals(Parsed.Help, outcome("--gc", "fast", "-h", "--main"))
+    assertEquals(Parsed.Help, outcome("--help"))
+    assertEquals(Parsed.Version, outcome("--version", "--gc", "fast"))
+    assertTrue(ScalaNativeLd.settings.usage.contains("--gc <gc>"))
   }
 
   @Test def doubleDashEndsOptions(): Unit = {

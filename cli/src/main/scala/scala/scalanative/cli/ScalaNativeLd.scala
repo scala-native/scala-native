@@ -8,64 +8,40 @@ import scala.concurrent.duration.Duration
 
 import scala.scalanative.build._
 import scala.scalanative.cli.options._
+import scala.scalanative.cli.settings.{CommandLineApp, Settings}
 import scala.scalanative.cli.utils.ConfigConverter
 import scala.scalanative.util.Scope
 
-object ScalaNativeLd {
+object ScalaNativeLd
+    extends CommandLineApp[LinkerOptions](
+      "scala-native-ld",
+      ScalaNativeBuildInfo.version
+    ) {
 
-  def main(args: Array[String]): Unit =
-    sys.exit(run(args))
+  protected def defaults: LinkerOptions = LinkerOptions()
 
-  /** Parses `args` and links the program, returns the process exit code. */
-  def run(args: Array[String]): Int =
-    parse(args) match {
-      case Some(options) => runLd(options)
-      // arguments are of bad format, scopt will have displayed errors automatically
-      case None => 1
-    }
+  protected def declare(s: Settings[LinkerOptions]): Unit = {
+    s.positional("classpath")((x, c) => c.copy(classpath = c.classpath :+ x))
 
-  private[cli] def parse(
-      args: Seq[String],
-      warn: String => Unit = msg => System.err.println("Warning: " + msg)
-  ): Option[LinkerOptions] =
-    parser(warn).parse(args, LinkerOptions())
+    ConfigOptions.declare(s)
+    NativeConfigOptions.declare(s)
+    OptimizerConfigOptions.declare(s)
+    SemanticsConfigOptions.declare(s)
+    SourceLevelDebuggingConfigOptions.declare(s)
+    GarbageCollectorConfigOptions.declare(s)
 
-  private def parser(warn: String => Unit): scopt.OptionParser[LinkerOptions] =
-    new scopt.OptionParser[LinkerOptions]("scala-native-ld") {
-      override def errorOnUnknownArgument = false
-      override def reportWarning(msg: String): Unit = warn(msg)
-      head("scala-native-ld", ScalaNativeBuildInfo.version)
-      arg[String]("classpath")
-        .hidden()
-        .optional()
-        .unbounded()
-        .action((x, c) => c.copy(classpath = c.classpath :+ x))
+    s.section("Logger options:")
+    s.flag("--verbose", "-v")(
+      "Increase verbosity of internal logger. Can be specified multiple times.",
+      repeatable = true
+    )(c => c.copy(verbose = c.verbose + 1))
 
-      ConfigOptions.set(this)
-      NativeConfigOptions.set(this)
-      OptimizerConfigOptions.set(this)
-      SemanticsConfigOptions.set(this)
-      SourceLevelDebuggingConfigOptions.set(this)
-      GarbageCollectorConfigOptions.set(this)
+    s.section("Help options:")
+    s.help("--help", "-h")("Print this usage text and exit.")
+    s.version("--version")("Print scala-native-cli version and exit.")
+  }
 
-      note("Logger options:")
-      opt[Unit]("verbose")
-        .abbr("v")
-        .optional()
-        .unbounded()
-        .action((x, c) => c.copy(verbose = c.verbose + 1))
-        .text(
-          "Increase verbosity of internal logger. Can be specified multiple times."
-        )
-
-      note("Help options:")
-      help('h', "help")
-        .text("Print this usage text and exit.")
-      version("version")
-        .text("Print scala-native-cli version and exit.")
-    }
-
-  def runLd(options: LinkerOptions): Int = {
+  def run(options: LinkerOptions): Int = {
     val needsMain = options.nativeConfig.buildTarget match {
       case BuildTarget.Application => true
       case _: BuildTarget.Library  => false
