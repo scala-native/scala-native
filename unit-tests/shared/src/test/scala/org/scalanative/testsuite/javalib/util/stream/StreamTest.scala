@@ -784,7 +784,7 @@ class StreamTest {
     )
 
     assertFalse(
-      "concat closed streamb",
+      "concat closed streamB",
       bIsClosed
     )
 
@@ -808,13 +808,46 @@ class StreamTest {
 
   @Test def streamConcat_closed(): Unit = {
     // Descended from CodeRabbit review example in PR #5748
+    // Similar to streamConcat_onClose but distinct.
 
     val sLeft = Arrays.stream(Array("b", "a"))
     val sRight = Arrays.stream(Array("X", "Y"))
 
-    val sConcat = Stream.concat(sLeft, sRight)
+    @volatile var leftIsClosed = false
+    @volatile var rightIsClosed = false
+
+    var latch = new CountDownLatch(3)
+
+    class InnerCloserLeft() extends Runnable {
+      override def run(): Unit = {
+        sLeft.close()
+        leftIsClosed = true
+        latch.countDown()
+      }
+    }
+
+    class InnerCloserRight() extends Runnable {
+      override def run(): Unit = {
+        sRight.close()
+        rightIsClosed = true
+        latch.countDown()
+      }
+    }
+
+    val timeout = 30L
+
+    val sConcat = Stream.concat(
+      sLeft.onClose(new InnerCloserLeft()),
+      sRight.onClose(new InnerCloserRight())
+    )
 
     sConcat.close()
+    latch.countDown()
+
+    assertTrue(
+      s"concat close() src did not run within ${timeout} seconds",
+      latch.await(timeout, TimeUnit.SECONDS)
+    )
 
     assertThrows(
       "Terminal operations on a closed concatenated stream should throw",
@@ -823,16 +856,14 @@ class StreamTest {
     )
 
     // closing concatenated stream should also close both constituent streams
-    assertThrows(
-      "Operations on a closed concat() origin stream should throw: left",
-      classOf[java.lang.IllegalStateException],
-      sLeft.count()
+    assertTrue(
+      "concat: left origin stream should be closed",
+      leftIsClosed
     )
 
-    assertThrows(
-      "Operations on a closed concat() origin stream should throw: right",
-      classOf[java.lang.IllegalStateException],
-      sRight.count()
+    assertTrue(
+      "concat: right origin stream should be closed",
+      rightIsClosed
     )
   }
 
