@@ -123,13 +123,22 @@ final class Settings[C](
       }
     }
 
-    // Options without a value can be grouped, as in `-vv`
+    // As scopt, short options can be grouped, as in `-vv`. A value option is
+    // matched only in the inline form and given an empty value.
+    private def inGroup(s: Setting[C], arg: String): Boolean =
+      s.names.exists { name =>
+        !name.startsWith("--") &&
+        ((arg == name && !hasValue(s)) || isInline(arg, name))
+      }
+
     private def shortOptions(group: String): Unit =
       first(
         (group.length to 1 by -1).iterator
           .map(group.substring(0, _))
           .flatMap { g =>
-            find("-" + g).collect { case (s, None) if !hasValue(s) => (g, s) }
+            settings.iterator
+              .filter(s => available(s) && inGroup(s, "-" + g))
+              .map((g, _))
           }
       ) match {
         case Some((g, s)) =>
@@ -143,7 +152,8 @@ final class Settings[C](
       var options = true
       while (i < args.length && exit.isEmpty) {
         val arg = args(i)
-        if (options && arg == "--") options = false
+        // As scopt, every `--` is dropped
+        if (arg == "--") options = false
         else if (options && arg.startsWith("-") && arg.length > 1) {
           find(arg) match {
             case Some((s, inline @ Some(_)))    => apply(s, arg, inline)

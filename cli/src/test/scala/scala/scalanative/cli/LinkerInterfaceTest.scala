@@ -402,6 +402,17 @@ class LinkerInterfaceTest {
     assertTrue(opts.nativeConfig.sourceLevelDebuggingConfig.enabled)
   }
 
+  @Test def groupedInlineOptions(): Unit = {
+    // Released behaviour: a value option in a group gets an empty value
+    val opts = parse("-vo=app", "-gv:x")
+    assertEquals(2, opts.verbose)
+    assertEquals(Some(""), opts.outpath)
+    assertTrue(opts.nativeConfig.sourceLevelDebuggingConfig.enabled)
+  }
+
+  @Test def everyDoubleDashIsDropped(): Unit =
+    assertEquals(List("A.jar"), parse("--", "--", "A.jar", "--").classpath)
+
   @Test def verbosityIsCumulative(): Unit = {
     assertEquals(3, parse("-v", "--verbose", "-v").verbose)
     assertEquals(2, parse("-vv").verbose)

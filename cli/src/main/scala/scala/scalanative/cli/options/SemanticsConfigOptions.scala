@@ -16,6 +16,7 @@ object SemanticsConfigOptions
     "<final-fields-semantics> (none, relaxed, or stricts)",
     "JVM memory model compliance for final, either 'none' (no special handling), 'relaxed' (default, synchronization of annotated fiedls), `strict` (synchronization of all final fields)"
   )(_.withFinalFields(_))
+
   val strictExternCalls = value[Boolean]("--strict-extern-call-semantics")(
     "<value>",
     "Should runtime notify GC when entering unmanaged (foreign, native) code. When enabled every extern call would notify GC, otherwise (default) only annotated blocking methods notify GC."
