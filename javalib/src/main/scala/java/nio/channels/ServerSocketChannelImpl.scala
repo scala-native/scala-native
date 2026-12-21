@@ -99,18 +99,29 @@ private[channels] final class ServerSocketChannelImpl private (
     ensureOpen()
     if (localAddr == null) throw new NotYetBoundException()
     if (!isBlocking()) throw new IllegalBlockingModeException()
-    val a = blockingOp(acceptLock) {
-      Net.accept(nfd, blocking = true, Net.deadline(timeoutMillis))
-    }
-    SocketChannelImpl.accepted(selectorProvider, a.fd, family, a.peer)
+    acceptOp(blocking = true, Net.deadline(timeoutMillis))
   }
 
   def accept(): SocketChannel = {
     ensureOpen()
     if (localAddr == null) throw new NotYetBoundException()
-    val a = blockingOp(acceptLock)(Net.accept(nfd, isBlocking()))
-    if (a == null) null
-    else SocketChannelImpl.accepted(selectorProvider, a.fd, family, a.peer)
+    acceptOp(isBlocking(), Net.deadline(0))
+  }
+
+  /* An interrupt or a close can end the operation after accept(2) returned a
+   * connection: it is closed, not leaked.
+   */
+  private def acceptOp(blocking: Boolean, deadline: Long): SocketChannel = {
+    var a: Net.Accepted = null
+    try {
+      blockingOp(acceptLock) { a = Net.accept(nfd, blocking, deadline) }
+      if (a == null) null
+      else SocketChannelImpl.accepted(selectorProvider, a.fd, family, a.peer)
+    } catch {
+      case e: Throwable =>
+        if (a != null) new NetFd(a.fd).close()
+        throw e
+    }
   }
 
   protected def implCloseSelectableChannel(): Unit = {
