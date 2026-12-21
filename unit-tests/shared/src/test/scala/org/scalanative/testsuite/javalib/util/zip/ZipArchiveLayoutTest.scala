@@ -378,8 +378,12 @@ object ZipArchiveLayoutTest {
    * ordinary stored entry. With `zip64Sizes` the local header sizes are
    * 0xFFFFFFFF and the data descriptor has 8-byte sizes; otherwise the
    * local header sizes are zero and the data descriptor has 4-byte sizes.
+   * Without `signature` the data descriptor starts with the CRC.
    */
-  def zip64DataDescriptorArchive(zip64Sizes: Boolean): Array[Byte] = {
+  def zip64DataDescriptorArchive(
+      zip64Sizes: Boolean,
+      signature: Boolean = true
+  ): Array[Byte] = {
     val w = new LEWriter
     val cen = new LEWriter
 
@@ -401,7 +405,8 @@ object ZipArchiveLayoutTest {
       extraField(Zip64ExtraTag)(_.u64(0L).u64(0L))
     )
     w.bytes(deflated1)
-    w.u32(DataDescriptorSig).u32(crc1)
+    if (signature) w.u32(DataDescriptorSig)
+    w.u32(crc1)
     if (zip64Sizes) w.u64(clen1).u64(len1)
     else w.u32(clen1).u32(len1)
     centralHeader(
@@ -440,6 +445,40 @@ object ZipArchiveLayoutTest {
     val cdBytes = cen.toByteArray()
     w.bytes(cdBytes)
     endRecord(w, 2, cdBytes.length, cdOffset)
+    w.toByteArray()
+  }
+
+  final val lookalikeData = ascii("a classic archive")
+
+  /* A classic archive whose last central directory entry ends with bytes
+   * which look like a ZIP64 end of central directory locator: its
+   * signature, disk 0, offset 0 (a local header, not a ZIP64 end record)
+   * and 1 disk.
+   */
+  def locatorLookalikeArchive(): Array[Byte] = {
+    val w = new LEWriter
+    val cen = new LEWriter
+    val name = ascii("classic.txt")
+    val crc = crcOf(lookalikeData)
+    val len = lookalikeData.length.toLong
+    localHeader(w, 10, 0, ZipEntry.STORED, crc, len, len, name, Array())
+    w.bytes(lookalikeData)
+    centralHeader(
+      cen,
+      10,
+      0,
+      ZipEntry.STORED,
+      crc,
+      len,
+      len,
+      name,
+      extraField(0x7777)(_.u32(Zip64LocatorSig).u32(0).u64(0L).u32(1)),
+      0L
+    )
+    val cdOffset = w.position
+    val cdBytes = cen.toByteArray()
+    w.bytes(cdBytes)
+    endRecord(w, 1, cdBytes.length, cdOffset)
     w.toByteArray()
   }
 }
@@ -571,6 +610,30 @@ class ZipArchiveLayoutTest {
 
   @Test def zipInputStreamReadsDataDescriptorAfterZip64Extra(): Unit =
     checkDataDescriptorArchive(zip64DataDescriptorArchive(zip64Sizes = false))
+
+  @Test def zipInputStreamReadsDataDescriptorWithoutSignature(): Unit =
+    checkDataDescriptorArchive(
+      zip64DataDescriptorArchive(zip64Sizes = false, signature = false)
+    )
+
+  @Test def zipFileIgnoresLocatorLookalike(): Unit =
+    withZipFile(locatorLookalikeArchive()) { zip =>
+      assertEquals(1, zip.size())
+      assertArrayEquals(lookalikeData, readEntry(zip, "classic.txt"))
+    }
+
+  @Test def zipFileChecksLocalHeaderSignature(): Unit = {
+    val bytes = locatorLookalikeArchive()
+    // The central directory entry now points into the local header
+    val cdOffset = bytes.length - 22 - (46 + "classic.txt".length + 24)
+    bytes(cdOffset + 42) = 4
+    withZipFile(bytes) { zip =>
+      try {
+        readEntry(zip, "classic.txt")
+        fail("expected ZipException")
+      } catch { case _: ZipException => () }
+    }
+  }
 
   private def checkDataDescriptorArchive(bytes: Array[Byte]): Unit = {
     val zis = new ZipInputStream(new ByteArrayInputStream(bytes))

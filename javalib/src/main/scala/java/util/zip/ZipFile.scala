@@ -144,15 +144,20 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
         // byte lengths of the name and of the extra data. The extra data
         // length may differ from the one in the central header, and the
         // name's byte length differs from its char count for non-ASCII names.
-        val rafstrm =
-          new ZipFile.RAFStream(raf, entry.mLocalHeaderRelOffset + 26)
-        val localNameLen = ler.readShortLE(rafstrm)
-        val localExtraLen = ler.readShortLE(rafstrm)
-
-        // Skip the name and the extra data
-        rafstrm.skip(localNameLen + localExtraLen)
-
-        rafstrm.mLength = rafstrm.mOffset + entry.compressedSize
+        val header = new Array[Byte](ZipFile.LOCHDR)
+        raf.seek(entry.mLocalHeaderRelOffset)
+        raf.readFully(header)
+        if (ZipFile.getU32(header, 0) != ZipFile.LOCSIG) {
+          throw new ZipException("invalid LOC header (bad signature)")
+        }
+        val dataStart = entry.mLocalHeaderRelOffset + ZipFile.LOCHDR +
+          ZipFile.getU16(header, ZipFile.LOCNAM) +
+          ZipFile.getU16(header, ZipFile.LOCEXT)
+        if (entry.compressedSize > raf.length() - dataStart) {
+          throw new ZipException("invalid LOC header (data beyond the end)")
+        }
+        val rafstrm = new ZipFile.RAFStream(raf, dataStart)
+        rafstrm.mLength = dataStart + entry.compressedSize
         if (entry.compressionMethod == ZipEntry.DEFLATED) {
           val bufSize = Math.max(1024, Math.min(entry.getSize(), 65535L).toInt)
           new ZipFile.ZipInflaterInputStream(
@@ -227,29 +232,16 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
      * end of central directory record, whose 4- and 8-byte fields replace
      * the end record fields that may be too small (APPNOTE 4.3.14, 4.3.15).
      */
-    val locatorOffset = endOffset - ZipFile.ZIP64_LOCHDR
-    if (locatorOffset >= 0) {
-      val locator = new Array[Byte](ZipFile.ZIP64_LOCHDR)
-      mRaf.seek(locatorOffset)
-      mRaf.readFully(locator)
-      if (ZipFile.getU32(locator, 0) == ZipFile.ZIP64_LOCSIG) {
-        val zip64EndOffset = ZipFile.getU64(locator, 8)
-        if (zip64EndOffset < 0 ||
-            zip64EndOffset > locatorOffset - ZipFile.ZIP64_ENDHDR) {
-          throw new ZipException("invalid ZIP64 end of central directory")
-        }
-        val zip64End = new Array[Byte](ZipFile.ZIP64_ENDHDR)
-        mRaf.seek(zip64EndOffset)
-        mRaf.readFully(zip64End)
-        if (ZipFile.getU32(zip64End, 0) != ZipFile.ZIP64_ENDSIG) {
-          throw new ZipException("invalid ZIP64 end of central directory")
-        }
-        diskNumber = ZipFile.getU32(zip64End, 16)
-        diskWithCentralDir = ZipFile.getU32(zip64End, 20)
-        numEntriesOnDisk = ZipFile.getU64(zip64End, 24)
-        numEntries = ZipFile.getU64(zip64End, 32)
-        centralDirOffset = ZipFile.getU64(zip64End, 48)
-      }
+    val zip64End = ZipFile.readZip64End(mRaf, endOffset)
+    if (zip64End != null) {
+      diskNumber = ZipFile.getU32(zip64End, 16)
+      diskWithCentralDir = ZipFile.getU32(zip64End, 20)
+      numEntriesOnDisk = ZipFile.getU64(zip64End, 24)
+      numEntries = ZipFile.getU64(zip64End, 32)
+      centralDirOffset = ZipFile.getU64(zip64End, 48)
+    } else if (numEntries == 0xffff || numEntriesOnDisk == 0xffff ||
+        centralDirOffset == ZipEntry.ZIP64_MAGICVAL) {
+      throw new ZipException("invalid ZIP64 end of central directory")
     }
 
     if (numEntries != numEntriesOnDisk || diskNumber != 0
@@ -318,6 +310,31 @@ object ZipFile extends ZipConstants {
   private final val ZIP64_ENDHDR = 56 // without the extensible data sector
   private final val ZIP64_LOCSIG = 0x07064b50L // "PK\6\7"
   private final val ZIP64_LOCHDR = 20
+
+  /* The ZIP64 end of central directory record of the archive whose end
+   * record starts at `endOffset`, or null if there is no valid one. The
+   * locator before the end record leads to it; bytes which only look like a
+   * locator, at the end of the last central directory entry, are not one if
+   * they do not lead to a ZIP64 end record.
+   */
+  private def readZip64End(
+      raf: RandomAccessFile,
+      endOffset: Long
+  ): Array[Byte] = {
+    val locatorOffset = endOffset - ZIP64_LOCHDR
+    if (locatorOffset < 0) return null
+    val locator = new Array[Byte](ZIP64_LOCHDR)
+    raf.seek(locatorOffset)
+    raf.readFully(locator)
+    val zip64EndOffset = getU64(locator, 8)
+    if (getU32(locator, 0) != ZIP64_LOCSIG || getU32(locator, 16) > 1 ||
+        zip64EndOffset < 0 || zip64EndOffset > locatorOffset - ZIP64_ENDHDR)
+      return null
+    val zip64End = new Array[Byte](ZIP64_ENDHDR)
+    raf.seek(zip64EndOffset)
+    raf.readFully(zip64End)
+    if (getU32(zip64End, 0) == ZIP64_ENDSIG) zip64End else null
+  }
 
   private[zip] def getU16(b: Array[Byte], off: Int): Int =
     (b(off) & 0xff) | ((b(off + 1) & 0xff) << 8)

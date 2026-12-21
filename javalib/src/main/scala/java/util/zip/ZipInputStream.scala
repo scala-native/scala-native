@@ -25,6 +25,9 @@ class ZipInputStream(_in: InputStream, charset: Charset)
   private var hasZip64DD: Boolean = false
   private var entryIn: Long = 0L
   private var inRead: Long = 0L
+  // Bytes inflated from the current entry; the native totals of the
+  // Inflater are 32 bits wide on Windows
+  private var inflated: Long = 0L
   private var lastRead: Int = 0
   private[zip] var currentEntry: ZipEntry = null
   // Set once a read reports the end of the current entry, or by closeEntry()
@@ -73,8 +76,8 @@ class ZipInputStream(_in: InputStream, charset: Charset)
 
     var inB, out: Long = 0L
     if (currentEntry.compressionMethod == DEFLATED) {
-      inB = inf.getBytesRead()
-      out = inf.getBytesWritten()
+      inB = entryIn - inf.getRemaining()
+      out = inflated
     } else {
       inB = inRead
       out = inRead
@@ -98,6 +101,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     lastRead = 0
     inRead = 0L
     entryIn = 0L
+    inflated = 0L
     len = 0
     crc.reset()
     currentEntry = null
@@ -114,27 +118,34 @@ class ZipInputStream(_in: InputStream, charset: Charset)
 
   }
 
+  // Reads `n` bytes of the stream into `hdrBuf` at `off`
+  private def readHeaderBytes(off: Int, n: Int): Unit = {
+    var count = 0
+    while (count != n) {
+      val read = in.read(hdrBuf, off + count, n - count)
+      if (read == -1) {
+        throw new EOFException()
+      }
+      count += read
+    }
+  }
+
   private def readAndVerifyDataDescriptor(inB: Long, out: Long): Unit = {
     if (hasDD) {
-      val ddLen = if (hasZip64DD) EXTHDR + 8 else EXTHDR
-      var count = 0
-      while (count != ddLen) {
-        val read = in.read(hdrBuf, count, ddLen - count)
-        if (read == -1) {
-          throw new EOFException()
-        }
-        count += read
-      }
-      if (getLong(hdrBuf, 0) != EXTSIG) {
-        throw new ZipException("Unknown format")
-      }
-      currentEntry.crc = getLong(hdrBuf, EXTCRC)
+      /* The signature of a data descriptor is optional (APPNOTE 4.3.9.3):
+       * without it, the descriptor starts with the CRC.
+       */
+      readHeaderBytes(0, 4)
+      val crcAt = if (getLong(hdrBuf, 0) == EXTSIG) 4 else 0
+      val sizeLen = if (hasZip64DD) 8 else 4
+      readHeaderBytes(4, crcAt + 4 + 2 * sizeLen - 4)
+      currentEntry.crc = getLong(hdrBuf, crcAt)
       if (hasZip64DD) {
-        currentEntry.compressedSize = ZipFile.getU64(hdrBuf, EXTSIZ)
-        currentEntry.size = ZipFile.getU64(hdrBuf, EXTSIZ + 8)
+        currentEntry.compressedSize = ZipFile.getU64(hdrBuf, crcAt + 4)
+        currentEntry.size = ZipFile.getU64(hdrBuf, crcAt + 12)
       } else {
-        currentEntry.compressedSize = getLong(hdrBuf, EXTSIZ)
-        currentEntry.size = getLong(hdrBuf, EXTLEN)
+        currentEntry.compressedSize = getLong(hdrBuf, crcAt + 4)
+        currentEntry.size = getLong(hdrBuf, crcAt + 8)
       }
     }
     if (currentEntry.crc != crc.getValue()) {
@@ -327,6 +338,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
       -1
     } else {
       crc.update(buffer, start, read)
+      inflated += read
       read
     }
   }
