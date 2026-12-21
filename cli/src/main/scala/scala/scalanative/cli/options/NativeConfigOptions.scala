@@ -161,7 +161,7 @@ object NativeConfigOptions
 
   val compileOption = value[String]("--compile-option")(
     "<passed-option>",
-    "Compilation options passed to LLVM. Multiple can be defined.",
+    "Compilation options passed to LLVM for C, C++ and LLVM IR sources, use --c-compile-option for C only flags such as -std. Multiple can be defined.",
     repeatable = true
   )((c, x) => c.withCompileOptions(c.compileOptions :+ x))
 
