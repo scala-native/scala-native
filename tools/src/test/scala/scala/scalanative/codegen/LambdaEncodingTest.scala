@@ -9,6 +9,28 @@ import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 
 class LambdaEncodingTest extends CodeGenSpec {
 
+  /** Stack slots for structs matching `fields` in the lowered `Test$` */
+  private def testStackSlots(defns: Seq[nir.Defn])(
+      fields: Seq[nir.Type] => Boolean
+  ): Int = {
+    val defines = defns.flatMap {
+      case defn: nir.Defn.Define if defn.name.top.id == "Test$" => Some(defn)
+      case _                                                    => None
+    }
+    assertTrue(
+      "Test$.main was not lowered",
+      defines.exists(_.name.sig.toString.contains("main"))
+    )
+    defines
+      .map(_.insts.count {
+        case nir.Inst
+              .Let(_, nir.Op.Stackalloc(nir.Type.StructValue(tys), _), _) =>
+          fields(tys)
+        case _ => false
+      })
+      .sum
+  }
+
   private def isLambdaClass(name: nir.Global): Boolean =
     name.top.id.contains(nir.LambdaDescriptor.ClassNameInfix)
 
@@ -412,18 +434,7 @@ class LambdaEncodingTest extends CodeGenSpec {
     setupConfig = _.withMode(Mode.releaseFast)
       .withOptimizerConfig(_.withStackAllocateLambdas(true))
   ) { defns =>
-    val stackSlots = defns.collect {
-      case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
-        defn.insts.count {
-          case nir.Inst.Let(
-                _,
-                nir.Op.Stackalloc(nir.Type.StructValue(_), _),
-                _
-              ) =>
-            true
-          case _ => false
-        }
-    }.sum
+    val stackSlots = testStackSlots(defns)(_ => true)
     assertEquals("The lambda is stored by its SAM", 0, stackSlots)
   }
 
@@ -451,18 +462,7 @@ class LambdaEncodingTest extends CodeGenSpec {
     setupConfig = _.withMode(Mode.releaseFast)
       .withOptimizerConfig(_.withStackAllocateLambdas(true))
   ) { defns =>
-    val intSlots = defns.collect {
-      case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
-        defn.insts.count {
-          case nir.Inst.Let(
-                _,
-                nir.Op.Stackalloc(nir.Type.StructValue(tys), _),
-                _
-              ) =>
-            tys.contains(nir.Type.Int)
-          case _ => false
-        }
-    }.sum
+    val intSlots = testStackSlots(defns)(_.contains(nir.Type.Int))
     assertEquals("The lambda is stored through the other receiver", 0, intSlots)
   }
 
@@ -492,18 +492,7 @@ class LambdaEncodingTest extends CodeGenSpec {
     setupConfig = _.withMode(Mode.releaseFast)
       .withOptimizerConfig(_.withStackAllocateLambdas(true))
   ) { defns =>
-    val intSlots = defns.collect {
-      case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
-        defn.insts.count {
-          case nir.Inst.Let(
-                _,
-                nir.Op.Stackalloc(nir.Type.StructValue(tys), _),
-                _
-              ) =>
-            tys.contains(nir.Type.Int)
-          case _ => false
-        }
-    }.sum
+    val intSlots = testStackSlots(defns)(_.contains(nir.Type.Int))
     assertEquals("The lambda is stored through the other receiver", 0, intSlots)
   }
 }

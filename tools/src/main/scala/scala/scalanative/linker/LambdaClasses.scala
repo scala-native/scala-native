@@ -27,14 +27,24 @@ private[scalanative] object LambdaClasses {
       desc: nir.LambdaDescriptor,
       impl: nir.Global
   ): Class = {
+    // Only classes Reach synthesized for this descriptor and implementation
+    def synthesized(name: nir.Global.Top, implOf: Class => Boolean) =
+      analysis.infos.get(name) match {
+        case Some(cls: Class)
+            if cls.lambdaDescriptor.contains(desc) && implOf(cls) =>
+          Some(cls)
+        case _ => None
+      }
     val specialized = impl match {
       case impl: nir.Global.Member =>
-        analysis.infos.get(desc.specializedClassName(impl))
+        synthesized(
+          desc.specializedClassName(impl),
+          _.lambdaImpl.contains(impl)
+        )
       case _ => None
     }
     specialized
-      .orElse(analysis.infos.get(desc.genericClassName))
-      .collect { case cls: Class => cls }
+      .orElse(synthesized(desc.genericClassName, _.lambdaImpl.isEmpty))
       .getOrElse(
         throw new LinkingException(
           s"No class for lambda ${desc.className.show}"
