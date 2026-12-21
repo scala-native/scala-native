@@ -284,6 +284,10 @@ class ZipInputStream(_in: InputStream, charset: Charset)
         } else if (sizesAreZip64)
           // Without the extra field, the end of the data is not known
           throw new ZipException("Missing ZIP64 extra field")
+        // Stored data is read up to its size: it must be the compressed one
+        if (cecompressionMethod == ZipEntry.STORED && (flags & 1) == 0 &&
+            cesize != cecompressedSize)
+          throw new ZipException("Stored entry sizes differ")
         entry.setCrc(cecrc)
         entry.size = cesize
         entry.compressedSize = cecompressedSize

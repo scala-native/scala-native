@@ -237,7 +237,12 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
     // else bytes in entry data or a comment only look like a ZIP64 record
     val centralDirSize = ZipFile.getU32(endRecord, ZipFile.ENDSIZ)
     def agrees(r: Array[Byte]): Boolean =
-      (numEntries == 0xffffL || numEntries == ZipFile.getU64(r, 32)) &&
+      (diskNumber == 0xffffL || diskNumber == ZipFile.getU32(r, 16)) &&
+        (diskWithCentralDir == 0xffffL ||
+        diskWithCentralDir == ZipFile.getU32(r, 20)) &&
+        (numEntriesOnDisk == 0xffffL ||
+        numEntriesOnDisk == ZipFile.getU64(r, 24)) &&
+        (numEntries == 0xffffL || numEntries == ZipFile.getU64(r, 32)) &&
         (centralDirSize == ZipEntry.ZIP64_MAGICVAL ||
         centralDirSize == ZipFile.getU64(r, 40)) &&
         (centralDirOffset == ZipEntry.ZIP64_MAGICVAL ||
@@ -265,6 +270,8 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
 
     // An archive without entries has no central directory to read.
     if (numEntries == 0) {
+      if (centralDirSize != 0 && centralDirSize != ZipEntry.ZIP64_MAGICVAL)
+        throw new ZipException("invalid END header (entries without count)")
       return
     }
 
