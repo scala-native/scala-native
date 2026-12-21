@@ -239,8 +239,8 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
       numEntriesOnDisk = ZipFile.getU64(zip64End, 24)
       numEntries = ZipFile.getU64(zip64End, 32)
       centralDirOffset = ZipFile.getU64(zip64End, 48)
-    } else if (numEntries == 0xffff || numEntriesOnDisk == 0xffff ||
-        centralDirOffset == ZipEntry.ZIP64_MAGICVAL) {
+    } else if (centralDirOffset == ZipEntry.ZIP64_MAGICVAL) {
+      // 65,535 entries fit the end record; this offset needs ZIP64
       throw new ZipException("invalid ZIP64 end of central directory")
     }
 
@@ -327,7 +327,8 @@ object ZipFile extends ZipConstants {
     raf.seek(locatorOffset)
     raf.readFully(locator)
     val zip64EndOffset = getU64(locator, 8)
-    if (getU32(locator, 0) != ZIP64_LOCSIG || getU32(locator, 16) > 1 ||
+    if (getU32(locator, 0) != ZIP64_LOCSIG || getU32(locator, 4) != 0 ||
+        getU32(locator, 16) > 1 ||
         zip64EndOffset < 0 || zip64EndOffset > locatorOffset - ZIP64_ENDHDR)
       return null
     val zip64End = new Array[Byte](ZIP64_ENDHDR)

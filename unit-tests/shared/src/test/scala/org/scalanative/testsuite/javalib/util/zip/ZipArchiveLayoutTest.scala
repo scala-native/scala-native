@@ -1,6 +1,8 @@
 package org.scalanative.testsuite.javalib.util.zip
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+import java.io.{
+  ByteArrayInputStream, ByteArrayOutputStream, EOFException, IOException
+}
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.zip._
@@ -382,15 +384,16 @@ object ZipArchiveLayoutTest {
    */
   def zip64DataDescriptorArchive(
       zip64Sizes: Boolean,
-      signature: Boolean = true
+      signature: Boolean = true,
+      data: Array[Byte] = descriptorData
   ): Array[Byte] = {
     val w = new LEWriter
     val cen = new LEWriter
 
     val name1 = ascii("streamed.txt")
-    val crc1 = crcOf(descriptorData)
-    val deflated1 = deflate(descriptorData)
-    val len1 = descriptorData.length.toLong
+    val crc1 = crcOf(data)
+    val deflated1 = deflate(data)
+    val len1 = data.length.toLong
     val clen1 = deflated1.length.toLong
     val offset1 = w.position
     localHeader(
@@ -445,6 +448,18 @@ object ZipArchiveLayoutTest {
     val cdBytes = cen.toByteArray()
     w.bytes(cdBytes)
     endRecord(w, 2, cdBytes.length, cdOffset)
+    w.toByteArray()
+  }
+
+  // Its CRC is the signature of a data descriptor
+  final val crcLikeSignature = Array[Byte](0xac.toByte, 0x0a, 0x7a, 0xd5.toByte)
+
+  /* A deflated entry whose data ends before the deflated stream does. */
+  def truncatedDeflatedEntry(): Array[Byte] = {
+    val w = new LEWriter
+    val name = ascii("truncated.txt")
+    localHeader(w, 20, 0, ZipEntry.DEFLATED, 0L, 1L, 100L, name, Array())
+    w.u8(0x03)
     w.toByteArray()
   }
 
@@ -605,16 +620,72 @@ class ZipArchiveLayoutTest {
     // JDK 21 reads a 4-byte-size data descriptor here; JDK 27 follows
     // APPNOTE 4.3.9.2. Versions in between were not checked.
     assumeFalse(executingInJVMOnLowerThanJDK(27))
-    checkDataDescriptorArchive(zip64DataDescriptorArchive(zip64Sizes = true))
+    checkDataDescriptorArchive(
+      zip64DataDescriptorArchive(zip64Sizes = true),
+      descriptorData
+    )
   }
 
   @Test def zipInputStreamReadsDataDescriptorAfterZip64Extra(): Unit =
-    checkDataDescriptorArchive(zip64DataDescriptorArchive(zip64Sizes = false))
+    checkDataDescriptorArchive(
+      zip64DataDescriptorArchive(zip64Sizes = false),
+      descriptorData
+    )
 
   @Test def zipInputStreamReadsDataDescriptorWithoutSignature(): Unit =
     checkDataDescriptorArchive(
-      zip64DataDescriptorArchive(zip64Sizes = false, signature = false)
+      zip64DataDescriptorArchive(zip64Sizes = false, signature = false),
+      descriptorData
     )
+
+  @Test def zipInputStreamReadsDescriptorWithCrcLikeASignature(): Unit = {
+    assumeFalse("JDK 21 reads the CRC as a signature", executingInJVM)
+    assertEquals(DataDescriptorSig, crcOf(crcLikeSignature))
+    checkDataDescriptorArchive(
+      zip64DataDescriptorArchive(
+        zip64Sizes = false,
+        signature = false,
+        data = crcLikeSignature
+      ),
+      crcLikeSignature
+    )
+  }
+
+  @Test def zipInputStreamStopsAtTruncatedDeflatedData(): Unit = {
+    val zis =
+      new ZipInputStream(new ByteArrayInputStream(truncatedDeflatedEntry()))
+    try {
+      assertEquals("truncated.txt", zis.getNextEntry().getName())
+      try {
+        zis.readAllBytes()
+        fail("expected EOFException")
+      } catch { case _: EOFException => () }
+    } finally {
+      try zis.close()
+      catch { case _: IOException => () }
+    }
+  }
+
+  @Test def zipFileOpensClassicArchiveWith65535Entries(): Unit = {
+    val out = new ByteArrayOutputStream()
+    val zos = new ZipOutputStream(out)
+    try {
+      zos.setMethod(ZipEntry.STORED)
+      var i = 0
+      while (i < 65535) {
+        val e = new ZipEntry("e" + i)
+        e.setSize(0)
+        e.setCrc(0)
+        zos.putNextEntry(e)
+        zos.closeEntry()
+        i += 1
+      }
+    } finally zos.close()
+    withZipFile(out.toByteArray()) { zip =>
+      assertEquals(65535, zip.size())
+      assertNotNull(zip.getEntry("e65534"))
+    }
+  }
 
   @Test def zipFileIgnoresLocatorLookalike(): Unit =
     withZipFile(locatorLookalikeArchive()) { zip =>
@@ -635,7 +706,10 @@ class ZipArchiveLayoutTest {
     }
   }
 
-  private def checkDataDescriptorArchive(bytes: Array[Byte]): Unit = {
+  private def checkDataDescriptorArchive(
+      bytes: Array[Byte],
+      descriptorData: Array[Byte]
+  ): Unit = {
     val zis = new ZipInputStream(new ByteArrayInputStream(bytes))
     try {
       val first = zis.getNextEntry()
