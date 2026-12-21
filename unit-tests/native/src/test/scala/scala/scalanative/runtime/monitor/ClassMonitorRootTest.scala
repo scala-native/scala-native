@@ -53,6 +53,11 @@ class ClassMonitorRootTest {
     // This class must have no allocated instances that could keep its monitor.
     assertStaticMonitorSurvives(classOf[NeverInstantiated])
 
+  @Test def inflatedMonitorOfARuntimeArrayClassSurvivesCollections(): Unit =
+    assertStaticMonitorSurvives(
+      scala.scalanative.runtime.ArrayClasses.of(classOf[OnlyAsArrayClass])
+    )
+
   @Test def inflatedMonitorsOfManyStaticObjectsSurviveCollections(): Unit =
     assertStaticMonitorsSurvive(
       ManyStringLiterals :+ classOf[NeverInstantiated] :+ classOf[
@@ -215,6 +220,8 @@ object ClassMonitorRootTest {
 
   private class NeverInstantiated
   private class AlsoNeverInstantiated
+  // Its array class is created at runtime
+  private class OnlyAsArrayClass
   private object StaticSingleton
 
   private def currentMonitor(obj: AnyRef): ObjectMonitor = {

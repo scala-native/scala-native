@@ -423,6 +423,8 @@ private[interflow] trait Visit { self: Interflow =>
           case UnboxedArg(_, primty) if !shared(idx, addr) => primty
           case VirtualRef(LambdaKind, cls, _)              =>
             nir.Type.Ref(cls.name, exact = true, nullable = false)
+          case VirtualRef(_, cls, _) if cls.isSyntheticArray =>
+            nir.Type.Array(cls.arrayElement.get)
           case VirtualRef(_, cls, _) => cls.ty
           case DelayedRef(op)        => op.resty
           case _                     => value.ty
