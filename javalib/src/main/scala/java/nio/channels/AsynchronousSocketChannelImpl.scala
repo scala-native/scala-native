@@ -178,7 +178,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       extends AsyncOp[V](AsynchronousSocketChannelImpl.this, dir.events) {
     protected def claim(): Unit = dir.claim()
     protected def release(): Unit = dir.release()
-    override protected def onLostResult(): Unit = dir.broken = true
+    override protected def onLostResult(result: V): Unit = dir.broken = true
   }
 
   // Reading

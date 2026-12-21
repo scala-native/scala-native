@@ -75,8 +75,10 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   /** Whether the handler may run on the initiating thread (not for accept). */
   protected def directFromInitiator: Boolean = true
 
-  /** For a result that was taken although the future was cancelled. */
-  protected def onLostResult(): Unit = ()
+  /** For a result that was taken although the future was cancelled: nobody
+   *  receives it.
+   */
+  protected def onLostResult(result: V): Unit = ()
 
   // Starting
 
@@ -144,7 +146,6 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
 
   private def succeedOrFail(result: V, exc: Throwable): Unit = {
     state.set(Done)
-    if (cancelled && exc == null) onLostResult()
     deliver(result, exc)
   }
 
@@ -220,7 +221,8 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
     release()
     val f = future
     if (f != null) {
-      if (exc == null) f.complete(result) else f.completeExceptionally(exc)
+      if (exc != null) f.completeExceptionally(exc)
+      else if (!f.complete(result)) onLostResult(result) // cancelled
     } else if (!(initiator eq Thread.currentThread()) && group.enterDirect()) {
       try callHandler(result, exc)
       finally group.exitDirect()
