@@ -3,6 +3,8 @@ package scala.scalanative.cli
 import java.io.File
 import java.nio.file.{Path, Paths}
 
+import scala.util.control.NonFatal
+
 import scala.scalanative.build.Config
 import scala.scalanative.cli.options._
 import scala.scalanative.cli.settings.{CommandLineApp, Settings}
@@ -42,6 +44,9 @@ object ScalaNativeP
     } catch {
       case Failed(msg) =>
         System.err.println(msg)
+        1
+      case NonFatal(e) =>
+        System.err.println(s"Failed to print NIR: ${e.getMessage()}")
         1
     }
 
@@ -91,20 +96,25 @@ object ScalaNativeP
   ): Unit = {
 
     Scope { implicit scope =>
+      // Compared by name elements, jars always use '/' as the separator
+      def elements(path: Path): List[String] =
+        (0 until path.getNameCount()).map(path.getName(_).toString()).toList
       def virtualDirPathMatches(
           virtualPath: Path,
           regularPath: Path
-      ): Boolean = {
-        // Paths in jars are always using Unix path denotation
-        val relativeInJar = virtualPath.toString().stripPrefix("/")
-        relativeInJar == regularPath.toString()
-      }
+      ): Boolean = elements(virtualPath) == elements(regularPath)
       // Opened once, on the first lookup
       lazy val cp = classpath.map(VirtualDirectory.real(_))
       def findInClasspathAndRead(
           path: Path
       ): Option[(VirtualDirectory, Path)] =
-        cp.find(_.files.exists(virtualDirPathMatches(_, path))).map(_ -> path)
+        cp.iterator
+          .flatMap { dir =>
+            dir.files.find(virtualDirPathMatches(_, path)).map(dir -> _)
+          }
+          .take(1)
+          .toList
+          .headOption
 
       def tryReadFromPath(path: Path): Option[(VirtualDirectory, Path)] = {
         val file = path.toFile()

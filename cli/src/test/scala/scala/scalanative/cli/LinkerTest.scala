@@ -62,6 +62,16 @@ class LinkerTest {
     assertEquals(1, ld("--outpath", out, "--gc", "fast", "--main", "Main"))
   }
 
+  @Test def failsOnBuildError(): Unit = withWorkdir { dir =>
+    val out = dir.resolve("out").toString
+    val clang = dir.resolve("no-clang").toString
+    assertEquals(1, ld("--outpath", out, "--clang", clang, "--main", "Main"))
+  }
+
+  @Test def failsOnOutpathWithoutFileName(): Unit = withWorkdir { dir =>
+    assertEquals(1, ld("--outpath", "/", "--main", "Main"))
+  }
+
   @Test def failsWithoutClasspath(): Unit =
     assertEquals(1, ScalaNativeLd.run(Array("--main", "Main")))
 
@@ -119,6 +129,16 @@ class LinkerTest {
     )
   }
 
+  @Test def printerFailsOnMalformedNIR(): Unit = withWorkdir { dir =>
+    Files.write(dir.resolve("Bad.nir"), Array[Byte](1, 2, 3, 4))
+    val notADir = dir.resolve("entry.txt")
+    Files.write(notADir, Array[Byte](0))
+    val bad = Array("--from-path", "--cp", dir.toString, "Bad.nir")
+    assertEquals(1, ScalaNativeP.run(bad))
+    val unsupported = Array("--from-path", "--cp", notADir.toString, "X.nir")
+    assertEquals(1, ScalaNativeP.run(unsupported))
+  }
+
   @Test def printNIRByName(): Unit = {
     val out = printer("--cp", classesDir.toString, "Main$")
     assertTrue(out, out.contains("Main$"))
@@ -131,6 +151,18 @@ class LinkerTest {
     val out =
       printer("--from-path", "--cp", classesDir.toString, "Main$.nir")
     assertTrue(out, out.contains("Main$"))
+  }
+
+  @Test def printNIRFromPathInJar(): Unit = withWorkdir { dir =>
+    val jar = dir.resolve("classes.jar")
+    val out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))
+    try {
+      out.putNextEntry(new java.util.jar.JarEntry("pkg/Main$.nir"))
+      out.write(Files.readAllBytes(classesDir.resolve("Main$.nir")))
+      out.closeEntry()
+    } finally out.close()
+    val printed = printer("--from-path", "--cp", jar.toString, "pkg/Main$.nir")
+    assertTrue(printed, printed.contains("Main$"))
   }
 
   @Test def linkDynamicLibrary(): Unit = linkLibrary("library-dynamic")
