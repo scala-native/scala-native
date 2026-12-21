@@ -1,8 +1,9 @@
 package scala.scalanative.cli.options
 
-import scopt.OptionParser
-import scala.scalanative.build.MemorySize
 import scala.scalanative.build.GarbageCollectorConfig.LogLevel
+import scala.scalanative.build.MemorySize
+
+import scopt.OptionParser
 
 case class GarbageCollectorConfigOptions(
     initialHeapSize: Option[MemorySize] = None,

@@ -1,13 +1,15 @@
 package scala.scalanative.cli
 
 import java.nio.file._
-import scala.scalanative.build._
-import scala.scalanative.util.Scope
-import scala.scalanative.cli.utils.ConfigConverter
-import scala.scalanative.cli.options._
+
+import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration.Duration
-import scala.concurrent.ExecutionContext.Implicits.global
+
+import scala.scalanative.build._
+import scala.scalanative.cli.options._
+import scala.scalanative.cli.utils.ConfigConverter
+import scala.scalanative.util.Scope
 
 object ScalaNativeLd {
 

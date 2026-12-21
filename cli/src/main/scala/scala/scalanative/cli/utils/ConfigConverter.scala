@@ -1,13 +1,14 @@
 package scala.scalanative.cli.utils
 
-import scala.scalanative.build._
-import java.nio.file.Paths
-import java.nio.file.Path
-import scala.util.Try
-import scala.scalanative.cli.options._
 import java.io.File
+import java.nio.file.{Path, Paths}
 import java.util.concurrent.TimeUnit
+
 import scala.concurrent.duration.FiniteDuration
+import scala.util.Try
+
+import scala.scalanative.build._
+import scala.scalanative.cli.options._
 
 case class BuildOptions(
     config: Config,
@@ -55,7 +56,7 @@ object ConfigConverter {
     def resolveBaseName: Either[Throwable, String] =
       options.nativeConfig.baseName match {
         case Some(name) => Right(name)
-        case _ =>
+        case _          =>
           options.config.outpath
             .map(
               _.replace('/', File.separatorChar)
@@ -69,7 +70,7 @@ object ConfigConverter {
                 .split('.')
                 .headOption match {
                 case Some(name) => Right(name)
-                case None =>
+                case None       =>
                   Left(
                     new IllegalArgumentException(
                       s"Invalid output path, failed to resolve base name of output file for path '${options.config.outpath}'"

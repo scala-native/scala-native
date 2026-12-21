@@ -1,7 +1,8 @@
 package scala.scalanative.cli.options
 
-import scopt.OptionParser
 import scala.scalanative.build
+
+import scopt.OptionParser
 
 case class SemanticsConfigOptions(
     finalFields: Option[JVMMemoryModelCompliance] = None,

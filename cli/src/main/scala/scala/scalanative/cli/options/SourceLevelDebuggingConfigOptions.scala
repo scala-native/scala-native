@@ -1,6 +1,7 @@
 package scala.scalanative.cli.options
 
 import java.nio.file.{Path, Paths}
+
 import scopt.OptionParser
 
 case class SourceLevelDebuggingConfigOptions(

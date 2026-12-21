@@ -1,16 +1,16 @@
 package scala.scalanative.cli
 
-import org.scalatest.flatspec.AnyFlatSpec
 import java.nio.file.Paths
-import scala.scalanative.cli.utils.ConfigConverter
-import scala.scalanative.cli.options.LinkerOptions
-import scala.scalanative.cli.options.NativeConfigOptions
-import scala.scalanative.cli.options.ConfigOptions
-import scala.scalanative.build.GC
-import scala.scalanative.cli.utils.NativeConfigParserImplicits
-import scala.scalanative.build.Mode
-import scala.scalanative.build.LTO
-import scala.scalanative.build.BuildTarget
+
+import org.scalatest.flatspec.AnyFlatSpec
+
+import scala.scalanative.build.{BuildTarget, GC, LTO, Mode}
+import scala.scalanative.cli.options.{
+  ConfigOptions, LinkerOptions, NativeConfigOptions
+}
+import scala.scalanative.cli.utils.{
+  ConfigConverter, NativeConfigParserImplicits
+}
 
 class ConfigConverterTest extends AnyFlatSpec {
   val dummyConfigOptions = ConfigOptions(main = Some("Main"))
@@ -190,12 +190,13 @@ class ConfigConverterTest extends AnyFlatSpec {
 
     parsed.fold(
       fail(_),
-      { case (default, nonDefault) =>
-        assert(nonDefault.check != default.check)
-        assert(nonDefault.dump != default.dump)
-        assert(nonDefault.optimize != default.optimize)
-        assert(nonDefault.linkStubs != default.linkStubs)
-        assert(nonDefault.checkFatalWarnings != default.checkFatalWarnings)
+      {
+        case (default, nonDefault) =>
+          assert(nonDefault.check != default.check)
+          assert(nonDefault.dump != default.dump)
+          assert(nonDefault.optimize != default.optimize)
+          assert(nonDefault.linkStubs != default.linkStubs)
+          assert(nonDefault.checkFatalWarnings != default.checkFatalWarnings)
       }
     )
   }
@@ -230,27 +231,26 @@ class ConfigConverterTest extends AnyFlatSpec {
 
     parsed.fold(
       fail(_),
-      { case (positive, negative) =>
-        assert(positive.multithreading != negative.multithreading)
-        assert(
-          positive.useIncrementalCompilation != negative.useIncrementalCompilation
-        )
-        assert(positive.emitTextualIR != negative.emitTextualIR)
+      {
+        case (positive, negative) =>
+          assert(positive.multithreading != negative.multithreading)
+          assert(
+            positive.useIncrementalCompilation != negative.useIncrementalCompilation
+          )
+          assert(positive.emitTextualIR != negative.emitTextualIR)
       }
     )
   }
 
   it should "handles base name resolving from outpath" in {
-    for (
-      path <- Seq(
-        "foo/bar/baz.exe",
-        "foo\\bar\\baz.exe",
-        "baz",
-        "baz.exe",
-        "baz.so",
-        "baz.dll"
-      )
-    ) {
+    for (path <- Seq(
+          "foo/bar/baz.exe",
+          "foo\\bar\\baz.exe",
+          "baz",
+          "baz.exe",
+          "baz.so",
+          "baz.dll"
+        )) {
       val options = LinkerOptions(
         classpath = dummyArguments.toList,
         config = dummyConfigOptions.copy(outpath = Some(path)),

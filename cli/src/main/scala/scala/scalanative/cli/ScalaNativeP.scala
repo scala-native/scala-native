@@ -1,16 +1,17 @@
 package scala.scalanative.cli
 
-import java.nio.file.Paths
 import java.io.File
-import scala.scalanative.util.Scope
-import scala.scalanative.cli.options._
-import scala.scalanative.nir._
-import scala.scalanative.build.Config
-import scala.scalanative.linker.ClassLoader
-import java.nio.file.Path
-import scala.scalanative.io.VirtualDirectory
-import scala.scalanative.nir.serialization.deserializeBinary
+import java.nio.file.{Path, Paths}
+
 import scala.annotation.tailrec
+
+import scala.scalanative.build.Config
+import scala.scalanative.cli.options._
+import scala.scalanative.io.VirtualDirectory
+import scala.scalanative.linker.ClassLoader
+import scala.scalanative.nir._
+import scala.scalanative.nir.serialization.deserializeBinary
+import scala.scalanative.util.Scope
 
 object ScalaNativeP {
 

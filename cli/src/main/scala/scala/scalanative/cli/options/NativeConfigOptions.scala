@@ -1,9 +1,9 @@
 package scala.scalanative.cli.options
 
-import scopt.OptionParser
-
 import scala.scalanative.build._
 import scala.scalanative.cli.utils.NativeConfigParserImplicits._
+
+import scopt.OptionParser
 
 case class NativeConfigOptions(
     mode: Mode = Mode.debug,
@@ -210,7 +210,10 @@ object NativeConfigOptions {
           case Array(serviceName, serviceImplementation) =>
             c.copy(nativeConfig =
               c.nativeConfig.copy(serviceProviders =
-                c.nativeConfig.serviceProviders :+ (serviceName, serviceImplementation)
+                c.nativeConfig.serviceProviders :+ (
+                  serviceName,
+                  serviceImplementation
+                )
               )
             )
           case _ =>
