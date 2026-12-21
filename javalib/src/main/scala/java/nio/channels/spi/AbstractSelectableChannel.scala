@@ -16,11 +16,9 @@ abstract class AbstractSelectableChannel protected (
   private var keyCount = 0
   @volatile private var blocking = true
 
-  @inline private def withKeys[T](body: => T): T = {
-    keyLock.lock()
-    try body
-    finally keyLock.unlock()
-  }
+  // Close takes keyLock: see QuietLock.
+  @inline private def withKeys[T](body: => T): T =
+    QuietLock.locked(keyLock)(body)
 
   final def provider(): SelectorProvider = _provider
 
