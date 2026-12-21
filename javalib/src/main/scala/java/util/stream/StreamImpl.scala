@@ -1509,47 +1509,8 @@ object StreamImpl {
 
     val downstreamIsParallel = a.isParallel() | b.isParallel()
 
-    def getSpliterOrCloseStreams(
-        primary: Stream[_ <: T],
-        secondary: Stream[_ <: T]
-    ): Spliterator[_ <: T] = {
-
-      var failureThrowable: Throwable = null
-
-      def updateFailureThrowable(cause: Throwable): Unit = {
-        if (failureThrowable == null)
-          failureThrowable = cause
-        else if (cause != failureThrowable)
-          failureThrowable.addSuppressed(cause)
-      }
-
-      try {
-        primary.spliterator()
-      } catch {
-        case cause_1: Throwable => {
-          updateFailureThrowable(cause_1)
-
-          try {
-            primary.close()
-          } catch {
-            case cause_2: Throwable =>
-              updateFailureThrowable(cause_2)
-          }
-
-          try {
-            secondary.close()
-          } catch {
-            case cause_3: Throwable =>
-              updateFailureThrowable(cause_3)
-          }
-
-          throw failureThrowable
-        }
-      }
-    }
-
-    val aSpliter = getSpliterOrCloseStreams(a, b)
-    val bSpliter = getSpliterOrCloseStreams(b, a)
+    val aSpliter = a.spliterator()
+    val bSpliter = b.spliterator()
 
     val aExactSize = aSpliter.getExactSizeIfKnown()
     val bExactSize = bSpliter.getExactSizeIfKnown()
