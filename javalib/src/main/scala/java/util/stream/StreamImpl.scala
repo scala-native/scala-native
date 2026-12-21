@@ -850,12 +850,18 @@ private[stream] class StreamImpl[T](
     ) extends Supplier[Spliterator[T]] {
 
       def downstreamCharacteristics(): Int = {
+        val upstreamSize = srcSpliter.getExactSizeIfKnown()
+
         val startingBits = srcSpliter.characteristics()
         val alwaysSetBits =
           Spliterator.SORTED | Spliterator.ORDERED
 
+        val clearSizedBits =
+          if ((upstreamSize >= 0) && (upstreamSize <= jl.Integer.MAX_VALUE)) 0
+          else (Spliterator.SIZED | Spliterator.SUBSIZED)
+
         // Time & experience may show that additional bits need to be cleared
-        val alwaysClearedBits = Spliterator.IMMUTABLE
+        val alwaysClearedBits = Spliterator.IMMUTABLE | clearSizedBits
 
         (startingBits | alwaysSetBits) & ~alwaysClearedBits
       }
