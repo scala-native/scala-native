@@ -451,8 +451,7 @@ object ZipArchiveLayoutTest {
     w.toByteArray()
   }
 
-  class ClosingSource(bytes: Array[Byte])
-      extends ByteArrayInputStream(bytes) {
+  class ClosingSource(bytes: Array[Byte]) extends ByteArrayInputStream(bytes) {
     var closed = false
     override def close(): Unit = closed = true
   }
