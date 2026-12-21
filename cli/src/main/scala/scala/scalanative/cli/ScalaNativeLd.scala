@@ -13,10 +13,24 @@ import scala.scalanative.util.Scope
 
 object ScalaNativeLd {
 
-  def main(args: Array[String]): Unit = {
-    val parser = new scopt.OptionParser[LinkerOptions]("scala-native-ld") {
+  def main(args: Array[String]): Unit =
+    sys.exit(run(args))
+
+  /** Parses `args` and links the program, returns the process exit code. */
+  def run(args: Array[String]): Int =
+    parse(args) match {
+      case Some(options) => runLd(options)
+      // arguments are of bad format, scopt will have displayed errors automatically
+      case None => 1
+    }
+
+  private[cli] def parse(args: Seq[String]): Option[LinkerOptions] =
+    parser.parse(args, LinkerOptions())
+
+  private[cli] def parser: scopt.OptionParser[LinkerOptions] =
+    new scopt.OptionParser[LinkerOptions]("scala-native-ld") {
       override def errorOnUnknownArgument = false
-      head("scala-native-ld", BuildInfo.nativeVersion)
+      head("scala-native-ld", ScalaNativeBuildInfo.version)
       arg[String]("classpath")
         .hidden()
         .optional()
@@ -46,24 +60,15 @@ object ScalaNativeLd {
       version("version")
         .text("Print scala-native-cli version and exit.")
     }
-    parser.parse(args, LinkerOptions()) match {
-      case Some(config) =>
-        runLd(config)
-        sys.exit(0)
-      case _ =>
-        // arguments are of bad format, scopt will have displayed errors automatically
-        sys.exit(1)
-    }
-  }
 
-  def runLd(options: LinkerOptions) = {
+  def runLd(options: LinkerOptions): Int = {
     val needsMain = options.nativeConfig.buildTarget match {
       case BuildTarget.Application => true
       case _: BuildTarget.Library  => false
     }
     if (needsMain && options.config.main.isEmpty) {
       System.err.println("Required option not specified: --main")
-      sys.exit(1)
+      1
     } else {
       val (ignoredArgs, classpath) =
         options.classpath.partition(_.startsWith("-"))
@@ -71,15 +76,14 @@ object ScalaNativeLd {
         System.err.println(s"Unrecognised argument: ${arg}")
       }
       val main = options.config.main
-      val buildOptionsMaybe = ConfigConverter.convert(options, main, classpath)
-
-      buildOptionsMaybe match {
+      ConfigConverter.convert(options, main, classpath) match {
         case Left(thrown) =>
           System.err.println(thrown.getMessage())
-          sys.exit(1)
+          1
         case Right(buildOptions) =>
-          val build = Scope { implicit scope =>
-            Build
+          // The scope owns the classpath jars, the build must finish within it
+          Scope { implicit scope =>
+            val build = Build
               .build(buildOptions.config)
               .map { outputFile =>
                 options.config.outpath.map(Paths.get(_)).foreach { outpath =>
@@ -91,9 +95,9 @@ object ScalaNativeLd {
                   )
                 }
               }
+            Await.result(build, Duration.Inf)
           }
-          Await.result(build, Duration.Inf)
-
+          0
       }
     }
   }

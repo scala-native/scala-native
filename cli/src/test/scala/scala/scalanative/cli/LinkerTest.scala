@@ -1,0 +1,111 @@
+package scala.scalanative.cli
+
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.{Files, Path}
+
+import org.junit.Assert._
+import org.junit.{AfterClass, BeforeClass, Test}
+
+import scala.scalanative.NIRCompiler
+import scala.scalanative.build.IO
+import scala.scalanative.buildinfo.{ScalaNativeBuildInfo => ToolsBuildInfo}
+
+/** Links programs through `scala-native-ld` the same way scala-cli does. */
+class LinkerTest {
+  import LinkerTest._
+
+  private def isWindows =
+    System.getProperty("os.name").toLowerCase.startsWith("windows")
+
+  private def ld(args: String*): Int =
+    ScalaNativeLd.run((args ++ classpath).toArray)
+
+  private def withWorkdir(body: Path => Unit): Unit = {
+    val dir = Files.createTempDirectory("scala-native-cli-test")
+    try body(dir)
+    finally IO.deleteRecursive(dir)
+  }
+
+  @Test def linkAndRunApplication(): Unit = withWorkdir { dir =>
+    val out = dir.resolve(if (isWindows) "app.exe" else "app")
+    val code = ld(
+      "--outpath",
+      out.toString,
+      "--workdir",
+      dir.toString,
+      "--dump",
+      "--unspecified",
+      "--main",
+      "Main"
+    )
+    assertEquals(0, code)
+    assertTrue(Files.exists(out))
+    assertTrue(Files.exists(dir.resolve("native").resolve("optimized.hnir")))
+
+    val log = dir.resolve("run.log")
+    val proc = new ProcessBuilder(out.toString)
+      .redirectErrorStream(true)
+      .redirectOutput(log.toFile)
+      .start()
+    assertEquals(0, proc.waitFor())
+    val output = new String(Files.readAllBytes(log), StandardCharsets.UTF_8)
+    assertEquals("Hello, World!", output.trim)
+  }
+
+  @Test def failsWithoutMain(): Unit = withWorkdir { dir =>
+    assertEquals(1, ld("--outpath", dir.resolve("out").toString))
+  }
+
+  @Test def failsWithInvalidOption(): Unit = withWorkdir { dir =>
+    val out = dir.resolve("out").toString
+    assertEquals(1, ld("--outpath", out, "--gc", "fast", "--main", "Main"))
+  }
+
+  @Test def failsWithoutClasspath(): Unit =
+    assertEquals(1, ScalaNativeLd.run(Array("--main", "Main")))
+
+  @Test def linkDynamicLibrary(): Unit = linkLibrary("library-dynamic")
+
+  @Test def linkStaticLibrary(): Unit = linkLibrary("library-static")
+
+  private def linkLibrary(target: String): Unit = withWorkdir { dir =>
+    val out = dir.resolve("lib.out")
+    val code = ld(
+      "--outpath",
+      out.toString,
+      "--workdir",
+      dir.toString,
+      s"--build-target=$target"
+    )
+    assertEquals(0, code)
+    assertTrue(Files.exists(out))
+  }
+}
+
+object LinkerTest {
+  private var classesDir: Path = _
+  private var classpath: Seq[String] = _
+
+  @BeforeClass def compileSources(): Unit = {
+    classesDir = Files.createTempDirectory("scala-native-cli-classes")
+    NIRCompiler
+      .getCompiler(classesDir)
+      .compile(
+        """|object Main {
+           |  def main(args: Array[String]): Unit = println("Hello, World!")
+           |}
+           |object Lib {
+           |  @scala.scalanative.unsafe.exported
+           |  def answer(): Int = 42
+           |}
+           |""".stripMargin
+      )
+    classpath =
+      ToolsBuildInfo.nativeRuntimeClasspath.split(File.pathSeparator).toSeq :+
+        classesDir.toString
+  }
+
+  @AfterClass def cleanup(): Unit =
+    if (classesDir != null) IO.deleteRecursive(classesDir)
+}

@@ -3,24 +3,34 @@ package scala.scalanative.cli
 import java.io.File
 import java.nio.file.{Path, Paths}
 
-import scala.annotation.tailrec
-
 import scala.scalanative.build.Config
 import scala.scalanative.cli.options._
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.linker.ClassLoader
-import scala.scalanative.nir._
 import scala.scalanative.nir.serialization.deserializeBinary
+import scala.scalanative.nir.{Defn, Global}
 import scala.scalanative.util.Scope
 
 object ScalaNativeP {
 
-  def main(args: Array[String]): Unit = {
+  def main(args: Array[String]): Unit =
+    parse(args) match {
+      case Some(config) =>
+        runPrinter(config)
+        sys.exit(0)
+      case _ =>
+        // arguments are of bad format, scopt will have displayed errors automatically
+        sys.exit(1)
+    }
 
-    val parser = new scopt.OptionParser[PrinterOptions]("scala-native-p") {
+  private[cli] def parse(args: Seq[String]): Option[PrinterOptions] =
+    parser.parse(args, PrinterOptions())
+
+  private[cli] def parser: scopt.OptionParser[PrinterOptions] =
+    new scopt.OptionParser[PrinterOptions]("scala-native-p") {
       override def errorOnUnknownArgument = false
 
-      head("scala-native-p", BuildInfo.nativeVersion)
+      head("scala-native-p", ScalaNativeBuildInfo.version)
       arg[String]("Class names")
         .hidden()
         .optional()
@@ -36,16 +46,6 @@ object ScalaNativeP {
       note("Other options:")
       PrinterOptions.set(this)
     }
-
-    parser.parse(args, PrinterOptions()) match {
-      case Some(config) =>
-        runPrinter(config)
-        sys.exit(0)
-      case _ =>
-        // arguments are of bad format, scopt will have displayed errors automatically
-        sys.exit(1)
-    }
-  }
 
   private def runPrinter(options: PrinterOptions): Unit = {
     if (options.classNames.isEmpty) {
@@ -96,7 +96,6 @@ object ScalaNativeP {
   ): Unit = {
 
     Scope { implicit scope =>
-      val cp = classpath.toStream.map(VirtualDirectory.real(_))
       def virtualDirPathMatches(
           virtualPath: Path,
           regularPath: Path
@@ -105,20 +104,13 @@ object ScalaNativeP {
         val relativeInJar = virtualPath.toString().stripPrefix("/")
         relativeInJar == regularPath.toString()
       }
-      @tailrec
       def findInClasspathAndRead(
-          classpath: Stream[VirtualDirectory],
           path: Path
-      ): Option[(VirtualDirectory, Path)] = {
-        classpath match {
-          case dir #:: tail =>
-            val found = dir.files
-              .find(virtualDirPathMatches(_, path))
-            if (found.isEmpty) findInClasspathAndRead(tail, path)
-            else Some(dir -> path)
-          case _ => None
-        }
-      }
+      ): Option[(VirtualDirectory, Path)] =
+        classpath.iterator
+          .map(VirtualDirectory.real(_))
+          .find(_.files.exists(virtualDirPathMatches(_, path)))
+          .map(_ -> path)
 
       def tryReadFromPath(path: Path): Option[(VirtualDirectory, Path)] = {
         val file = path.toFile()
@@ -136,7 +128,7 @@ object ScalaNativeP {
         path = Paths.get(fileName).normalize()
         (directory, dirPath) <-
           tryReadFromPath(path)
-            .orElse(findInClasspathAndRead(cp, path))
+            .orElse(findInClasspathAndRead(path))
             .orElse(fail(s"Not found file with name `${fileName}`"))
       } {
         val defns = deserializeBinary(directory, dirPath)

@@ -2,7 +2,8 @@ package scala.scalanative.cli
 
 import java.nio.file.Paths
 
-import org.scalatest.flatspec.AnyFlatSpec
+import org.junit.Assert._
+import org.junit.Test
 
 import scala.scalanative.build.{BuildTarget, GC, LTO, Mode}
 import scala.scalanative.cli.options.{
@@ -12,7 +13,7 @@ import scala.scalanative.cli.utils.{
   ConfigConverter, NativeConfigParserImplicits
 }
 
-class ConfigConverterTest extends AnyFlatSpec {
+class ConfigConverterTest {
   val dummyConfigOptions = ConfigOptions(main = Some("Main"))
 
   val dummyArguments =
@@ -24,20 +25,22 @@ class ConfigConverterTest extends AnyFlatSpec {
     config = dummyConfigOptions
   )
 
-  "ArgParser" should "parse default options" in {
+  @Test def parseDefaultOptions(): Unit = {
     val config =
       ConfigConverter.convert(dummyLinkerOptions, dummyMain, dummyArguments)
-    assert(config.isRight)
+    assertTrue(config.isRight)
   }
 
-  it should "report incomplete arguments" in {
+  @Test def reportIncompleteArguments(): Unit = {
     val noArgs = Seq()
     val mainOnlyResult =
       ConfigConverter.convert(dummyLinkerOptions, dummyMain, noArgs)
-    assert(mainOnlyResult.left.exists(_.isInstanceOf[IllegalArgumentException]))
+    assertTrue(
+      mainOnlyResult.left.exists(_.isInstanceOf[IllegalArgumentException])
+    )
   }
 
-  it should "parse classpath strings correctly" in {
+  @Test def parseClasspathStringsCorrectly(): Unit = {
     val classPathStrings = Seq(
       "/home/dir/file",
       "/home/dirfile2",
@@ -52,10 +55,10 @@ class ConfigConverterTest extends AnyFlatSpec {
     val config =
       ConfigConverter.convert(dummyLinkerOptions, dummyMain, classPathStrings)
 
-    assert(config.exists(_.config.classPath.sameElements(expected)))
+    assertTrue(config.exists(_.config.classPath.sameElements(expected)))
   }
 
-  it should "handle NativeConfig GC correctly" in {
+  @Test def handleNativeConfigGCCorrectly(): Unit = {
     def gcAssertion(gcString: String, expectedGC: GC) = {
       val gc = NativeConfigParserImplicits.gcRead.reads(gcString)
       val options = LinkerOptions(
@@ -68,7 +71,7 @@ class ConfigConverterTest extends AnyFlatSpec {
           .convert(options, dummyMain, dummyArguments)
           .map(_.config.gc)
 
-      assert(parsed.contains(expectedGC))
+      assertTrue(parsed.contains(expectedGC))
     }
     gcAssertion("immix", GC.immix)
     gcAssertion("commix", GC.commix)
@@ -76,7 +79,7 @@ class ConfigConverterTest extends AnyFlatSpec {
     gcAssertion("boehm", GC.boehm)
   }
 
-  it should "handle NativeConfig Mode correctly" in {
+  @Test def handleNativeConfigModeCorrectly(): Unit = {
     def modeAssertion(modeString: String, expectedMode: Mode) = {
       val mode = NativeConfigParserImplicits.modeRead.reads(modeString)
       val options = LinkerOptions(
@@ -88,7 +91,7 @@ class ConfigConverterTest extends AnyFlatSpec {
         ConfigConverter
           .convert(options, dummyMain, dummyArguments)
           .map(_.config.compilerConfig.mode)
-      assert(parsed.contains(expectedMode))
+      assertTrue(parsed.contains(expectedMode))
     }
     modeAssertion("debug", Mode.debug)
     modeAssertion("release-fast", Mode.releaseFast)
@@ -96,7 +99,7 @@ class ConfigConverterTest extends AnyFlatSpec {
     modeAssertion("release-size", Mode.releaseSize)
   }
 
-  it should "handle NativeConfig LTO correctly" in {
+  @Test def handleNativeConfigLTOCorrectly(): Unit = {
     def ltoAssertion(ltoString: String, expectedLto: LTO) = {
       val lto = NativeConfigParserImplicits.ltoRead.reads(ltoString)
       val options = LinkerOptions(
@@ -109,14 +112,14 @@ class ConfigConverterTest extends AnyFlatSpec {
           .convert(options, dummyMain, dummyArguments)
           .map(_.config.compilerConfig.lto)
 
-      assert(parsed.contains(expectedLto))
+      assertTrue(parsed.contains(expectedLto))
     }
     ltoAssertion("none", LTO.none)
     ltoAssertion("thin", LTO.thin)
     ltoAssertion("full", LTO.full)
   }
 
-  it should "handle NativeConfig Buildtarget correctly" in {
+  @Test def handleNativeConfigBuildtargetCorrectly(): Unit = {
     def checkParser(stringValue: String, expected: BuildTarget) = {
       import NativeConfigParserImplicits.buildTargetRead
       val target = implicitly[scopt.Read[BuildTarget]].reads(stringValue)
@@ -130,7 +133,7 @@ class ConfigConverterTest extends AnyFlatSpec {
           .convert(options, dummyMain, dummyArguments)
           .map(_.config.compilerConfig.buildTarget)
 
-      assert(parsed.contains(expected))
+      assertTrue(parsed.contains(expected))
     }
     checkParser("application", BuildTarget.application)
     checkParser("app", BuildTarget.application)
@@ -138,7 +141,7 @@ class ConfigConverterTest extends AnyFlatSpec {
     checkParser("library-static", BuildTarget.libraryStatic)
   }
 
-  it should "set clang and clang++ correctly" in {
+  @Test def setClangAndClangCorrectly(): Unit = {
     val clangString = "/tmp/clang"
     val clangPPString = "tmp/clang++"
 
@@ -158,16 +161,16 @@ class ConfigConverterTest extends AnyFlatSpec {
       .convert(options, dummyMain, dummyArguments)
       .map(_.config.compilerConfig)
       .fold(
-        fail(_),
+        e => throw e,
         { config =>
-          assert(config.clang == expectedClangPath)
-          assert(config.clangPP == expectedClangPPPath)
+          assertEquals(expectedClangPath, config.clang)
+          assertEquals(expectedClangPPPath, config.clangPP)
         }
       )
 
   }
 
-  it should "parse boolean options as opposite of default" in {
+  @Test def parseBooleanOptionsAsOppositeOfDefault(): Unit = {
     val options = LinkerOptions(
       classpath = dummyArguments.toList,
       config = dummyConfigOptions,
@@ -189,19 +192,21 @@ class ConfigConverterTest extends AnyFlatSpec {
     } yield (default, nonDefault)
 
     parsed.fold(
-      fail(_),
+      e => throw e,
       {
         case (default, nonDefault) =>
-          assert(nonDefault.check != default.check)
-          assert(nonDefault.dump != default.dump)
-          assert(nonDefault.optimize != default.optimize)
-          assert(nonDefault.linkStubs != default.linkStubs)
-          assert(nonDefault.checkFatalWarnings != default.checkFatalWarnings)
+          assertTrue(nonDefault.check != default.check)
+          assertTrue(nonDefault.dump != default.dump)
+          assertTrue(nonDefault.optimize != default.optimize)
+          assertTrue(nonDefault.linkStubs != default.linkStubs)
+          assertTrue(
+            nonDefault.checkFatalWarnings != default.checkFatalWarnings
+          )
       }
     )
   }
 
-  it should "sets boolean options" in {
+  @Test def setsBooleanOptions(): Unit = {
     val optionsPositive = LinkerOptions(
       classpath = dummyArguments.toList,
       config = dummyConfigOptions,
@@ -230,19 +235,19 @@ class ConfigConverterTest extends AnyFlatSpec {
     } yield (positive, negative)
 
     parsed.fold(
-      fail(_),
+      e => throw e,
       {
         case (positive, negative) =>
-          assert(positive.multithreading != negative.multithreading)
-          assert(
+          assertTrue(positive.multithreading != negative.multithreading)
+          assertTrue(
             positive.useIncrementalCompilation != negative.useIncrementalCompilation
           )
-          assert(positive.emitTextualIR != negative.emitTextualIR)
+          assertTrue(positive.emitTextualIR != negative.emitTextualIR)
       }
     )
   }
 
-  it should "handles base name resolving from outpath" in {
+  @Test def handlesBaseNameResolvingFromOutpath(): Unit = {
     for (path <- Seq(
           "foo/bar/baz.exe",
           "foo\\bar\\baz.exe",
@@ -259,11 +264,14 @@ class ConfigConverterTest extends AnyFlatSpec {
       val resolved = ConfigConverter
         .convert(options, dummyMain, dummyArguments)
         .map(_.config.compilerConfig)
-        .getOrElse(fail(s"failed to convert path=$path"))
-      assert(resolved.baseName == "baz")
+        .fold(
+          e => throw new AssertionError(s"failed to convert path=$path", e),
+          identity
+        )
+      assertEquals("baz", resolved.baseName)
     }
   }
-  it should "prioritize baseName over outpath" in {
+  @Test def prioritizeBaseNameOverOutpath(): Unit = {
     val options = LinkerOptions(
       classpath = dummyArguments.toList,
       config = dummyConfigOptions.copy(outpath = Some("my-bin.exe")),
@@ -272,11 +280,11 @@ class ConfigConverterTest extends AnyFlatSpec {
     val resolved = ConfigConverter
       .convert(options, dummyMain, dummyArguments)
       .map(_.config)
-      .getOrElse(fail(s"failed to convert"))
-    assert(resolved.baseName == "my-app")
+      .fold(e => throw new AssertionError("failed to convert", e), identity)
+    assertEquals("my-app", resolved.baseName)
   }
 
-  it should "set garbage collector config" in {
+  @Test def setGarbageCollectorConfig(): Unit = {
     import scala.scalanative.build.MemorySize
     import scala.scalanative.build.GarbageCollectorConfig.LogLevel
     import scala.scalanative.cli.options.GarbageCollectorConfigOptions
@@ -299,12 +307,12 @@ class ConfigConverterTest extends AnyFlatSpec {
       .map(_.config.compilerConfig.garbageCollectorConfig)
       .fold(throw _, identity)
 
-    assert(parsed.initialHeapSize.contains(MemorySize.mb(64)))
-    assert(parsed.maxHeapSize.contains(MemorySize.gb(2)))
-    assert(parsed.syncTimeout.contains(1500.millis))
-    assert(parsed.logLevel.contains(LogLevel.Warn))
-    assert(parsed.statsEnabled.contains(true))
-    assert(parsed.metricsEnabled.contains(false))
-    assert(parsed.threads.isEmpty)
+    assertTrue(parsed.initialHeapSize.contains(MemorySize.mb(64)))
+    assertTrue(parsed.maxHeapSize.contains(MemorySize.gb(2)))
+    assertTrue(parsed.syncTimeout.contains(1500.millis))
+    assertTrue(parsed.logLevel.contains(LogLevel.Warn))
+    assertTrue(parsed.statsEnabled.contains(true))
+    assertTrue(parsed.metricsEnabled.contains(false))
+    assertTrue(parsed.threads.isEmpty)
   }
 }

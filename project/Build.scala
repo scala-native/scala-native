@@ -43,6 +43,7 @@ object Build {
     compilerPlugins ++ sbtPlugins ++ runtimeMultiScalaProjects ++ List(
       nir, util, tools,
       nirJVM, utilJVM, toolsJVM,
+      cliJVM,
       testRunner
     )
   lazy val testMultiScalaProjects = List(
@@ -337,6 +338,21 @@ object Build {
         }
       )
       .dependsOn(nirJVM, utilJVM)
+
+  // Command line interface of the linker, used by scala-cli
+  lazy val cliJVM =
+    MultiScalaProject("cli", platform = MultiScalaProject.JVM)
+      .settings(
+        toolSettings,
+        disableMimaSettings,
+        name := "scala-native-cli",
+        Compile / run / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
+        libraryDependencies ++= Deps.Scopt :: Deps.JUnitJvm,
+        forkedJUnitSettings,
+        Test / parallelExecution := false
+      )
+      .withBuildInfo(Compile, Some("scala.scalanative.cli"))
+      .dependsOn(toolsJVM, toolsJVM % "test->test")
 
   private def toolsBuildInfoSettings(
       nscPlugin: LocalProject,
