@@ -233,7 +233,16 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
      * the end record fields that may be too small (APPNOTE 4.3.14, 4.3.15).
      */
     val zip64End = ZipFile.readZip64End(mRaf, endOffset)
-    if (zip64End != null) {
+    // Fields of the end record which are not 0xFFFF... must agree with it,
+    // else bytes in entry data or a comment only look like a ZIP64 record
+    val centralDirSize = ZipFile.getU32(endRecord, ZipFile.ENDSIZ)
+    def agrees(r: Array[Byte]): Boolean =
+      (numEntries == 0xffffL || numEntries == ZipFile.getU64(r, 32)) &&
+        (centralDirSize == ZipEntry.ZIP64_MAGICVAL ||
+        centralDirSize == ZipFile.getU64(r, 40)) &&
+        (centralDirOffset == ZipEntry.ZIP64_MAGICVAL ||
+        centralDirOffset == ZipFile.getU64(r, 48))
+    if (zip64End != null && agrees(zip64End)) {
       diskNumber = ZipFile.getU32(zip64End, 16)
       diskWithCentralDir = ZipFile.getU32(zip64End, 20)
       numEntriesOnDisk = ZipFile.getU64(zip64End, 24)
