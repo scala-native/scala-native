@@ -475,14 +475,17 @@ object ZipArchiveLayoutTest {
    * signature, disk 0, offset 0 (a local header, not a ZIP64 end record)
    * and 1 disk.
    */
-  def locatorLookalikeArchive(): Array[Byte] = {
+  def locatorLookalikeArchive(
+      data: Array[Byte] = lookalikeData,
+      recorded: Long = 0L
+  ): Array[Byte] = {
     val w = new LEWriter
     val cen = new LEWriter
     val name = ascii("classic.txt")
-    val crc = crcOf(lookalikeData)
-    val len = lookalikeData.length.toLong
+    val crc = crcOf(data)
+    val len = data.length.toLong
     localHeader(w, 10, 0, ZipEntry.STORED, crc, len, len, name, Array())
-    w.bytes(lookalikeData)
+    w.bytes(data)
     centralHeader(
       cen,
       10,
@@ -492,7 +495,7 @@ object ZipArchiveLayoutTest {
       len,
       len,
       name,
-      extraField(0x7777)(_.u32(Zip64LocatorSig).u32(0).u64(0L).u32(1)),
+      extraField(0x7777)(_.u32(Zip64LocatorSig).u32(0).u64(recorded).u32(1)),
       0L
     )
     val cdOffset = w.position
@@ -743,6 +746,20 @@ class ZipArchiveLayoutTest {
       assertEquals(1, zip.size())
       assertArrayEquals(lookalikeData, readEntry(zip, "classic.txt"))
     }
+
+  @Test def zipFileIgnoresZip64RecordLookalike(): Unit = {
+    // The locator lookalike points to the data, which starts like a ZIP64
+    // end record of no entries but whose size does not end it there
+    val w = new LEWriter
+    w.u32(0x06064b50L).u64(0L)
+    for (_ <- 0 until 11) w.u32(0)
+    val data = w.toByteArray()
+    withZipFile(locatorLookalikeArchive(data, 30L + "classic.txt".length)) {
+      zip =>
+        assertEquals(1, zip.size())
+        assertArrayEquals(data, readEntry(zip, "classic.txt"))
+    }
+  }
 
   @Test def zipFileChecksLocalHeaderSignature(): Unit = {
     val bytes = locatorLookalikeArchive()
