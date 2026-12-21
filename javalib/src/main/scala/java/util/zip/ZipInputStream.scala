@@ -135,7 +135,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     def sizeAt(at: Int) =
       if (sizeLen == 8) ZipFile.getU64(hdrBuf, at) else getLong(hdrBuf, at)
     getLong(hdrBuf, 0) == crc.getValue() && sizeAt(4) == inB &&
-    sizeAt(4 + sizeLen) == out
+      sizeAt(4 + sizeLen) == out
   }
 
   private def readAndVerifyDataDescriptor(inB: Long, out: Long): Unit = {
