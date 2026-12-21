@@ -51,11 +51,9 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   private val publicSelected = new UngrowableSet(selected)
 
   private val regLock = new ReentrantLock()
-  @inline private def registration[T](body: => T): T = {
-    regLock.lock()
-    try body
-    finally regLock.unlock()
-  }
+  // A channel's close takes regLock: see QuietLock.
+  @inline private def registration[T](body: => T): T =
+    QuietLock.locked(regLock)(body)
   // Guarded by regLock.
   private var byFd = new Array[SelectionKeyImpl](64)
   private val updates = new java.util.ArrayDeque[SelectionKeyImpl]()
