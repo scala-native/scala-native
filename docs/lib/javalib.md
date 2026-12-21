@@ -289,8 +289,28 @@ Supported:
 -   The `accessMode` property (`readOnly` or `readWrite`), as documented
     for JDK 25.
 
-The archive is read only: every operation which would change it throws
-`ReadOnlyFileSystemException`.
+Writing archives:
+
+-   The `create` property (`"true"` or `true`) creates a missing archive.
+    New entries are compressed with deflate, unless `noCompression` is true
+    or `compressionMethod` is `STORED`.
+-   Output streams, writable byte channels (`WRITE`, `APPEND`, `CREATE`,
+    `CREATE_NEW`, `TRUNCATE_EXISTING`), `createFile`, `createDirectory`,
+    `createDirectories`, `delete`, `copy` and `move` (inside an archive,
+    between archives and with the default file system), setting times and
+    `zip:permissions`. An entry written through a stream or a channel
+    appears when the stream or the channel is closed. A directory which is
+    not empty can not be moved or replaced.
+-   Changes are written when the file system is closed: the archive is
+    written anew to a temporary file next to it, which then replaces it, so
+    a failure leaves the old archive as it was. An archive without changes
+    is not written. Entries which were not changed keep their data, names,
+    times and extra fields; data before the archive and the archive's
+    comment are kept, ZIP64 records are written where needed, and the
+    archive keeps its file permissions.
+
+The file system is read only (`ReadOnlyFileSystemException`) when the
+archive is not writable or the `accessMode` property is `readOnly`.
 
 As on the JVM, `FileSystems.newFileSystem(path)` refuses a file which is
 not an archive with a `ZipException` only when its name ends with `.zip`

@@ -61,10 +61,21 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       throw new IllegalArgumentException(
         "a read-only zip file system can not create its archive"
       )
+    ZipFileSystem.compressionMethod(env)
     val absolute = archive.toAbsolutePath()
     if (!Files.exists(absolute, Array.empty[LinkOption])) {
-      if (create) throw new ReadOnlyFileSystemException()
-      throw new NoSuchFileException(archive.toString)
+      if (!create) throw new NoSuchFileException(archive.toString)
+      // An empty archive, like the JVM creates
+      try
+        Files.write(
+          absolute,
+          ZipWriter.emptyArchive,
+          Array[OpenOption](
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE
+          )
+        )
+      catch { case _: FileAlreadyExistsException => () }
     }
     if (Files.isDirectory(absolute, Array.empty[LinkOption]))
       throw new ProviderNotFoundException(archive.toString + " is a directory")
@@ -167,10 +178,7 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       options: Array[OpenOption]
   ): OutputStream = {
     val p = checkPath(path)
-    if (options.contains(StandardOpenOption.READ))
-      throw new IllegalArgumentException("READ not allowed")
-    p.fs.checkReadOnly()
-    throw new ReadOnlyFileSystemException()
+    p.fs.newOutputStream(p, options)
   }
 
   override def newByteChannel(
@@ -181,11 +189,8 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     val p = checkPath(path)
     var writing = false
     options.forEach(o => if (isWriteOption(o)) writing = true)
-    if (writing) {
-      p.fs.checkReadOnly()
-      throw new ReadOnlyFileSystemException()
-    }
-    p.fs.newByteChannel(p)
+    if (writing) p.fs.newWriteChannel(p, options)
+    else p.fs.newByteChannel(p)
   }
 
   override def newDirectoryStream(
@@ -197,18 +202,28 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     new ZipDirectoryStream(d.fs.directoryChildren(d), filter)
   }
 
-  // Changes: none, this provider reads archives only --------------------------
+  // Changes ------------------------------------------------------------------
 
   override def createDirectory(
       dir: Path,
       attrs: Array[FileAttribute[_]]
-  ): Unit = checkPath(dir).fs.checkReadOnly()
+  ): Unit = {
+    val d = checkPath(dir)
+    if (attrs.nonEmpty)
+      throw new UnsupportedOperationException(
+        "initial attributes are not supported"
+      )
+    d.fs.createDirectory(d)
+  }
 
-  override def delete(path: Path): Unit = checkPath(path).fs.checkReadOnly()
+  override def delete(path: Path): Unit = {
+    val p = checkPath(path)
+    p.fs.delete(p, ifExists = false)
+  }
 
   override def deleteIfExists(path: Path): Boolean = {
-    checkPath(path).fs.checkReadOnly()
-    false
+    val p = checkPath(path)
+    p.fs.delete(p, ifExists = true)
   }
 
   override def copy(
@@ -216,8 +231,22 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       target: Path,
       options: Array[CopyOption]
   ): Unit = {
-    checkPath(source).fs.checkOpen()
-    checkPath(target).fs.checkReadOnly()
+    val s = checkPath(source)
+    val t = checkPath(target)
+    var replace = false
+    var copyAttributes = false
+    options.foreach {
+      case StandardCopyOption.REPLACE_EXISTING => replace = true
+      case StandardCopyOption.COPY_ATTRIBUTES  => copyAttributes = true
+      case LinkOption.NOFOLLOW_LINKS           => ()
+      case null   => throw new NullPointerException()
+      case option =>
+        throw new UnsupportedOperationException(
+          "unsupported copy option: " + option
+        )
+    }
+    if (s.fs eq t.fs) s.fs.copy(s, t, replace, copyAttributes)
+    else copyBetween(s, t, replace, copyAttributes)
   }
 
   override def move(
@@ -225,8 +254,69 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       target: Path,
       options: Array[CopyOption]
   ): Unit = {
-    checkPath(source).fs.checkReadOnly()
-    checkPath(target).fs.checkReadOnly()
+    val s = checkPath(source)
+    val t = checkPath(target)
+    var replace = false
+    var atomic = false
+    options.foreach {
+      case StandardCopyOption.REPLACE_EXISTING => replace = true
+      case StandardCopyOption.ATOMIC_MOVE      => atomic = true
+      case StandardCopyOption.COPY_ATTRIBUTES | LinkOption.NOFOLLOW_LINKS =>
+        ()
+      case null   => throw new NullPointerException()
+      case option =>
+        throw new UnsupportedOperationException(
+          "unsupported copy option: " + option
+        )
+    }
+    if (s.fs eq t.fs) s.fs.move(s, t, replace)
+    else if (atomic)
+      throw new AtomicMoveNotSupportedException(
+        s.toString,
+        t.toString,
+        "move between archives"
+      )
+    else {
+      copyBetween(s, t, replace, copyAttributes = true)
+      s.fs.delete(s, ifExists = false)
+    }
+  }
+
+  /* Copies an entry to another archive, through the public API. */
+  private def copyBetween(
+      source: ZipPath,
+      target: ZipPath,
+      replace: Boolean,
+      copyAttributes: Boolean
+  ): Unit = {
+    val attrs = source.fs.attributes(source)
+    target.fs.checkReadOnly()
+    if (target.fs.lookup(target) != null) {
+      if (!replace) throw new FileAlreadyExistsException(target.toString)
+      target.fs.delete(target, ifExists = true)
+    }
+    if (attrs.isDirectory()) target.fs.createDirectory(target)
+    else {
+      val in = source.fs.newInputStream(source)
+      try {
+        val out = target.fs.newOutputStream(
+          target,
+          Array[OpenOption](
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE
+          )
+        )
+        try in.transferTo(out)
+        finally out.close()
+      } finally in.close()
+    }
+    if (copyAttributes)
+      target.fs.setTimes(
+        target,
+        attrs.lastModifiedTime(),
+        attrs.lastAccessTime(),
+        attrs.creationTime()
+      )
   }
 
   override def setAttribute(
@@ -236,8 +326,22 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       options: Array[LinkOption]
   ): Unit = {
     val p = checkPath(path)
-    ZipFileAttributes.parse(attribute)
+    val (view, name) = ZipFileAttributes.parse(attribute)
     p.fs.checkReadOnly()
+    name match {
+      case "lastModifiedTime" =>
+        p.fs.setTimes(p, value.asInstanceOf[FileTime], null, null)
+      case "lastAccessTime" =>
+        p.fs.setTimes(p, null, value.asInstanceOf[FileTime], null)
+      case "creationTime" =>
+        p.fs.setTimes(p, null, null, value.asInstanceOf[FileTime])
+      case "permissions" if view == "zip" =>
+        p.fs.setPermissions(p, value.asInstanceOf[Set[PosixFilePermission]])
+      case _ =>
+        throw new IllegalArgumentException(
+          "'" + attribute + "' can not be set"
+        )
+    }
   }
 
   // Queries ------------------------------------------------------------------

@@ -122,10 +122,7 @@ private[zip] final class ZipBasicFileAttributeView(path: ZipPath)
       lastModifiedTime: FileTime,
       lastAccessTime: FileTime,
       createTime: FileTime
-  ): Unit = {
-    path.fs.checkExists(path)
-    path.fs.checkReadOnly()
-  }
+  ): Unit = path.fs.setTimes(path, lastModifiedTime, lastAccessTime, createTime)
 }
 
 private[zip] final class ZipFileStore(fs: ZipFileSystem) extends FileStore {

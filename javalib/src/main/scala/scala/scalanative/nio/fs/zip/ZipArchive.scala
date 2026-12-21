@@ -34,7 +34,11 @@ private[zip] object ZipFormat {
   final val FlagUtf8 = 0x800
 
   final val Zip64ExtraId = 0x0001
+  final val NtfsExtraId = 0x000a
   final val ExtendedTimestampId = 0x5455
+
+  // 100 ns intervals from 1601-01-01 to 1970-01-01 (Windows FILETIME)
+  final val FileTimeEpoch = 116444736000000000L
 
   final val Max16 = 0xffff
   final val Max32 = 0xffffffffL
@@ -78,6 +82,34 @@ private[zip] object ZipFormat {
         throw new ZipException("invalid entry name: not valid UTF-8")
     }
 
+  def putU16(out: java.io.ByteArrayOutputStream, v: Int): Unit = {
+    out.write(v & 0xff)
+    out.write((v >>> 8) & 0xff)
+  }
+
+  def putU32(out: java.io.ByteArrayOutputStream, v: Long): Unit = {
+    putU16(out, (v & 0xffff).toInt)
+    putU16(out, ((v >>> 16) & 0xffff).toInt)
+  }
+
+  def putU64(out: java.io.ByteArrayOutputStream, v: Long): Unit = {
+    putU32(out, v & Max32)
+    putU32(out, v >>> 32)
+  }
+
+  /** `extra` without the blocks with one of the `ids`. */
+  def withoutExtra(extra: Array[Byte], ids: Array[Int]): Array[Byte] = {
+    val out = new java.io.ByteArrayOutputStream(extra.length)
+    var end = 0
+    foreachExtra(extra) { (id, at, len) =>
+      if (!ids.contains(id)) out.write(extra, at - 4, len + 4)
+      end = at + len
+    }
+    // A truncated last block stays as it is
+    out.write(extra, end, extra.length - end)
+    out.toByteArray()
+  }
+
   def readFully(ch: FileChannel, position: Long, length: Int): Array[Byte] = {
     val bytes = new Array[Byte](length)
     val buf = ByteBuffer.wrap(bytes)
@@ -105,19 +137,79 @@ private[zip] final class ZipEntryRecord(
     val externalAttributes: Long,
     val localHeaderOffset: Long, // position in the archive file
     val extra: Array[Byte],
-    val comment: Array[Byte]
+    val comment: Array[Byte],
+    // Times set through the file system (NoTime where not set), or null
+    val explicitTimes: Array[Long] = null,
+    // The compressed data, when it is not in the archive
+    val data: SpillBuffer = null
 ) {
-  import ZipFormat._
-
   def isDirectoryEntry: Boolean = name.endsWith("/")
 
-  /* Times of the extended timestamp extra field (Info-ZIP 0x5455), in
-   * milliseconds, NoTime if absent. The central header usually holds only
-   * the modification time.
+  /** This entry with other metadata; the data stays the same. */
+  def copy(
+      name: String = name,
+      rawName: Array[Byte] = rawName,
+      versionMadeBy: Int = versionMadeBy,
+      flags: Int = flags,
+      dosTime: Long = dosTime,
+      externalAttributes: Long = externalAttributes,
+      explicitTimes: Array[Long] = explicitTimes
+  ): ZipEntryRecord = {
+    val e = new ZipEntryRecord(
+      name,
+      rawName,
+      versionMadeBy,
+      versionNeeded,
+      flags,
+      method,
+      dosTime,
+      crc,
+      compressedSize,
+      this.size,
+      internalAttributes,
+      externalAttributes,
+      localHeaderOffset,
+      extra,
+      comment,
+      explicitTimes,
+      data
+    )
+    e.dataOffset = dataOffset
+    e.localExtra = localExtra
+    e
+  }
+
+  /* Times in milliseconds, NoTime if absent: the ones set through the file
+   * system, else those of the extra field.
    */
-  private val times: Array[Long] = {
-    val t =
-      Array(ZipEntryRecord.NoTime, ZipEntryRecord.NoTime, ZipEntryRecord.NoTime)
+  private val times: Array[Long] =
+    if (explicitTimes != null) explicitTimes
+    else ZipEntryRecord.timesOf(extra)
+  def mtime: Long = times(0)
+  def atime: Long = times(1)
+  def ctime: Long = times(2)
+
+  def lastModifiedMillis: Long =
+    if (mtime != ZipEntryRecord.NoTime) mtime
+    else DosTime.toEpochMillis(dosTime)
+
+  // Position of the data, read from the local header on first use
+  private[zip] var dataOffset: Long = if (data != null) 0L else -1L
+  // The extra field of the local header, read with the data position
+  private[zip] var localExtra: Array[Byte] = null
+}
+
+private[zip] object ZipEntryRecord {
+  import ZipFormat._
+
+  final val NoTime = Long.MinValue
+
+  /* The times of an extra field: those of the extended timestamp field
+   * (Info-ZIP 0x5455, whose central header version usually holds only the
+   * modification time), else those of the NTFS field (APPNOTE 4.5.5).
+   */
+  def timesOf(extra: Array[Byte]): Array[Long] = {
+    val t = Array(NoTime, NoTime, NoTime)
     foreachExtra(extra) { (id, at, len) =>
       if (id == ExtendedTimestampId && len >= 1) {
         val present = extra(at)
@@ -132,22 +224,27 @@ private[zip] final class ZipEntryRecord(
         }
       }
     }
+    foreachExtra(extra) { (id, at, len) =>
+      if (id == NtfsExtraId && len >= 4) {
+        var pos = at + 4 // after the reserved bytes
+        while (pos + 4 <= at + len) {
+          val tag = u16(extra, pos)
+          val size = u16(extra, pos + 2)
+          if (tag == 1 && size >= 24 && pos + 4 + 24 <= at + len) {
+            var i = 0
+            while (i < 3) {
+              val ticks = u64(extra, pos + 4 + 8 * i)
+              if (t(i) == NoTime && ticks != 0)
+                t(i) = Math.floorDiv(ticks - FileTimeEpoch, 10000L)
+              i += 1
+            }
+          }
+          pos += 4 + size
+        }
+      }
+    }
     t
   }
-  def mtime: Long = times(0)
-  def atime: Long = times(1)
-  def ctime: Long = times(2)
-
-  def lastModifiedMillis: Long =
-    if (mtime != ZipEntryRecord.NoTime) mtime
-    else DosTime.toEpochMillis(dosTime)
-
-  // Position of the data, read from the local header on first use
-  private[zip] var dataOffset: Long = -1L
-}
-
-private[zip] object ZipEntryRecord {
-  final val NoTime = Long.MinValue
 }
 
 /** What the central directory of an archive holds. */
@@ -155,7 +252,9 @@ private[zip] final class ZipDirectory(
     val entries: Array[ZipEntryRecord],
     val comment: Array[Byte],
     // Bytes before the archive which the recorded offsets do not count
-    val offsetShift: Long
+    val offsetShift: Long,
+    // Where the central directory starts in the file
+    val directoryStart: Long
 )
 
 private[zip] object ZipDirectory {
@@ -293,7 +392,8 @@ private[zip] object ZipDirectory {
     new ZipDirectory(
       entries.toArray(new Array[ZipEntryRecord](entries.size())),
       comment,
-      shift
+      shift,
+      cdStart
     )
   }
 
@@ -390,6 +490,11 @@ private[zip] object ZipDirectory {
         u16(header, 26) + u16(header, 28)
       if (start + entry.compressedSize > ch.size())
         throw new ZipException("invalid LOC header (data beyond the end)")
+      entry.localExtra = readFully(
+        ch,
+        entry.localHeaderOffset + LocalHeaderSize + u16(header, 26),
+        u16(header, 28)
+      )
       entry.dataOffset = start
     }
     entry.dataOffset

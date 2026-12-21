@@ -10,7 +10,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.executingInJVM
 
 import ZipTestArchive._
 
@@ -49,22 +48,6 @@ class ZipFileSystemReadOnlyTest {
       assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
       assertEquals(javaList("/a", "/dir", "/top.txt"), list(fs.getPath("/")))
     } finally fs.close()
-  }
-
-  /* This branch of Scala Native reads archives only: writable archives are
-   * read-only too. The JVM writes them.
-   */
-  @Test def writableArchivesAreReadOnlyOnNative(): Unit = {
-    assumeFalse("the JVM writes archives", executingInJVM)
-    withArchive(standardEntries) { archive =>
-      val before = Files.readAllBytes(archive)
-      val fs = open(archive)
-      try {
-        assertTrue(fs.isReadOnly())
-        assertReadOnly(fs)
-      } finally fs.close()
-      assertTrue(Arrays.equals(before, Files.readAllBytes(archive)))
-    }
   }
 
   def assertReadOnly(fs: FileSystem): Unit = {

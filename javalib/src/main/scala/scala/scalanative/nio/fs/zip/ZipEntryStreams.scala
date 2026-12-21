@@ -27,6 +27,7 @@ private[zip] object ZipEntryStreams {
   /* The compressed bytes of an entry, read from the archive in chunks. */
   private final class Window(
       fs: ZipFileSystem,
+      entry: ZipEntryRecord,
       start: Long,
       val length: Long
   ) {
@@ -39,7 +40,8 @@ private[zip] object ZipEntryStreams {
       if (n == 0) return if (len == 0) 0 else -1
       var total = 0
       while (total < n) {
-        val r = fs.readArchive(buf, off + total, n - total, start + consumed)
+        val r =
+          fs.readData(entry, buf, off + total, n - total, start + consumed)
         if (r <= 0) throw new ZipException("unexpected end of archive")
         consumed += r
         total += r
@@ -104,7 +106,7 @@ private[zip] object ZipEntryStreams {
       entry: ZipEntryRecord,
       start: Long
   ) extends EntryStream(entry) {
-    private val window = new Window(fs, start, entry.compressedSize)
+    private val window = new Window(fs, entry, start, entry.compressedSize)
 
     override def read(buf: Array[Byte], off: Int, len: Int): Int = {
       checkNotClosed()
@@ -135,7 +137,7 @@ private[zip] object ZipEntryStreams {
       entry: ZipEntryRecord,
       start: Long
   ) extends EntryStream(entry) {
-    private val window = new Window(fs, start, entry.compressedSize)
+    private val window = new Window(fs, entry, start, entry.compressedSize)
     private val inflater = new Inflater(true)
     private val input = new Array[Byte](
       Math.max(64L, Math.min(8192L, entry.compressedSize)).toInt
@@ -264,7 +266,8 @@ private[zip] final class ZipEntryChannel(
     val bytes = new Array[Byte](len)
     var total = 0
     while (total < len) {
-      val n = fs.readArchive(bytes, total, len - total, dataStart + pos + total)
+      val n =
+        fs.readData(entry, bytes, total, len - total, dataStart + pos + total)
       if (n <= 0) throw new ZipException("unexpected end of archive")
       total += n
     }

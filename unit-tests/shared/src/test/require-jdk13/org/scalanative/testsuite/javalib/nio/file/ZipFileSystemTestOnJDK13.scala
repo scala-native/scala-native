@@ -78,4 +78,41 @@ class ZipFileSystemTestOnJDK13 {
       )
     }
   }
+
+  @Test def createByPath(): Unit = withTempDir { dir =>
+    val archive = dir.resolve("new.zip")
+    val env = new HashMap[String, Object]()
+    env.put("create", "true")
+    val fs = FileSystems.newFileSystem(archive, env)
+    try Files.writeString(fs.getPath("/a.txt"), "a")
+    finally fs.close()
+    val reopened = FileSystems.newFileSystem(archive)
+    try assertEquals("a", Files.readString(reopened.getPath("/a.txt")))
+    finally reopened.close()
+  }
+
+  @Test def accessModeReadWrite(): Unit = {
+    assumeFalse(executingInJVMOnLowerThanJDK(25))
+    withArchive(standardEntries) { archive =>
+      val env = new HashMap[String, Object]()
+      env.put("accessMode", "readWrite")
+      val fs = FileSystems.newFileSystem(archive, env)
+      try {
+        assertFalse(fs.isReadOnly())
+        Files.writeString(fs.getPath("/new.txt"), "new")
+      } finally fs.close()
+      val reopened = FileSystems.newFileSystem(archive)
+      try assertEquals("new", Files.readString(reopened.getPath("/new.txt")))
+      finally reopened.close()
+
+      archive.toFile().setWritable(false)
+      try {
+        assumeFalse("running as root?", Files.isWritable(archive))
+        assertThrows(
+          classOf[java.io.IOException],
+          FileSystems.newFileSystem(archive, env)
+        )
+      } finally archive.toFile().setWritable(true)
+    }
+  }
 }
