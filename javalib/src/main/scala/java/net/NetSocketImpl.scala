@@ -220,13 +220,10 @@ private[net] final class NetSocketImpl(server: Boolean)
   /* A socket connected or accepted by a platform thread is likely used by
    * one: its fd goes to blocking mode (see NetFd), so a read or write is one
    * blocking call. A timed read polls instead, and the first virtual thread
-   * to use the fd switches it back to non-blocking for good. Not on Windows,
-   * checked at link time so the POSIX-only mode is never linked there.
+   * to use the fd switches it back to non-blocking for good.
    */
   private def useBlockingModeIfPlatform(n: NetFd): Unit =
-    if (!isWindows) {
-      if (IOWait.currentPoller() == null) n.enterBlockingMode()
-    }
+    if (IOWait.threadMayBlock()) n.enterBlockingMode()
 
   // ---------------------------------------------------------------------------
   // IO
