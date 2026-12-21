@@ -10,6 +10,7 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.isWindows
 
 import ZipTestArchive._
 
@@ -18,7 +19,10 @@ import ZipTestArchive._
  */
 class ZipFileSystemReadOnlyTest {
 
-  private def withReadOnlyArchive[T](body: Path => T): T =
+  private def withReadOnlyArchive[T](body: Path => T): T = {
+    // Deleting the temporary directory fails with AccessDeniedException on
+    // Windows after File.setWritable(false) and setWritable(true)
+    assumeFalse("read-only files are not cleaned up on Windows", isWindows)
     withArchive(standardEntries) { archive =>
       archive.toFile().setWritable(false)
       try {
@@ -29,6 +33,7 @@ class ZipFileSystemReadOnlyTest {
         body(archive)
       } finally archive.toFile().setWritable(true)
     }
+  }
 
   @Test def modifyingOperationsThrow(): Unit = withReadOnlyArchive { archive =>
     val before = Files.readAllBytes(archive)

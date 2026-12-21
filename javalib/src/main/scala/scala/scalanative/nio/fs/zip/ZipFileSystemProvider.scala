@@ -322,7 +322,7 @@ final class ZipFileSystemProvider extends FileSystemProvider {
         } finally
           out match {
             case z: ZipEntryOutputStream if !copied => z.discard()
-            case _                                   => out.close()
+            case _                                  => out.close()
           }
       } finally in.close()
     }

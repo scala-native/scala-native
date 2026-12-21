@@ -775,14 +775,16 @@ private[zip] final class ZipFileSystem(
         writer.finish(directory.comment)
         out.force(true)
       } finally out.close()
-      try
-        Files.setPosixFilePermissions(
-          temp,
-          Files.getPosixFilePermissions(archive, Array.empty[LinkOption])
-        )
-      catch {
-        case _: UnsupportedOperationException | _: IOException => ()
-      }
+      // Windows has no posix attribute view
+      if (archive.getFileSystem().supportedFileAttributeViews().contains("posix"))
+        try
+          Files.setPosixFilePermissions(
+            temp,
+            Files.getPosixFilePermissions(archive, Array.empty[LinkOption])
+          )
+        catch {
+          case _: UnsupportedOperationException | _: IOException => ()
+        }
       // Windows does not replace a file which is open
       channel.close()
       try

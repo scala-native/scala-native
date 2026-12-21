@@ -358,24 +358,23 @@ class ZipFileSystemWriteTest {
     assertEquals(javaList(), zipFileContents(archive))
   }
 
-  @Test def closingTheFileSystemClosesWhatIsOpen(): Unit = withTempDir {
-    dir =>
-      assumeFalse("JDK 21 leaves the channels open", executingInJVM)
-      val archive = write(dir.resolve("test.zip"), standardEntries)
-      val fs = open(archive)
-      val file = fs.getPath("/a/b/c.txt")
-      val writer = Files.newByteChannel(fs.getPath("/new"), CREATE, WRITE)
-      writer.write(ByteBuffer.wrap("new".getBytes(UTF_8)))
-      val reader = Files.newByteChannel(file)
-      val in = Files.newInputStream(file)
-      val dirs = Files.newDirectoryStream(fs.getPath("/"))
-      fs.close()
-      assertFalse(writer.isOpen())
-      assertFalse(reader.isOpen())
-      assertThrows(classOf[IOException], in.read())
-      assertThrows(classOf[ClosedDirectoryStreamException], dirs.iterator())
-      // The entry being written is given up
-      assertFalse(zipFileContents(archive).contains("new=new"))
+  @Test def closingTheFileSystemClosesWhatIsOpen(): Unit = withTempDir { dir =>
+    assumeFalse("JDK 21 leaves the channels open", executingInJVM)
+    val archive = write(dir.resolve("test.zip"), standardEntries)
+    val fs = open(archive)
+    val file = fs.getPath("/a/b/c.txt")
+    val writer = Files.newByteChannel(fs.getPath("/new"), CREATE, WRITE)
+    writer.write(ByteBuffer.wrap("new".getBytes(UTF_8)))
+    val reader = Files.newByteChannel(file)
+    val in = Files.newInputStream(file)
+    val dirs = Files.newDirectoryStream(fs.getPath("/"))
+    fs.close()
+    assertFalse(writer.isOpen())
+    assertFalse(reader.isOpen())
+    assertThrows(classOf[IOException], in.read())
+    assertThrows(classOf[ClosedDirectoryStreamException], dirs.iterator())
+    // The entry being written is given up
+    assertFalse(zipFileContents(archive).contains("new=new"))
   }
 
   @Test def createNewReservesTheName(): Unit = withNewArchive { (_, fs) =>
@@ -404,15 +403,14 @@ class ZipFileSystemWriteTest {
     assertFalse(Files.exists(path))
   }
 
-  @Test def readChannelWithDeleteOnClose(): Unit = withNewArchive {
-    (_, fs) =>
-      assumeFalse("JDK 21 accepts DELETE_ON_CLOSE", executingInJVM)
-      val path = writeString(fs.getPath("/kept.txt"), "kept")
-      assertThrows(
-        classOf[UnsupportedOperationException],
-        Files.newByteChannel(path, READ, DELETE_ON_CLOSE)
-      )
-      assertEquals("kept", readString(path))
+  @Test def readChannelWithDeleteOnClose(): Unit = withNewArchive { (_, fs) =>
+    assumeFalse("JDK 21 accepts DELETE_ON_CLOSE", executingInJVM)
+    val path = writeString(fs.getPath("/kept.txt"), "kept")
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      Files.newByteChannel(path, READ, DELETE_ON_CLOSE)
+    )
+    assertEquals("kept", readString(path))
   }
 
   @Test def entriesOfRepeatedNamesAreKept(): Unit = withTempDir { dir =>
