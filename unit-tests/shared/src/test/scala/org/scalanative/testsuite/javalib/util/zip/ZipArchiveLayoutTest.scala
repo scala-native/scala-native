@@ -761,6 +761,24 @@ class ZipArchiveLayoutTest {
     }
   }
 
+  @Test def zipFileIgnoresZip64RecordLookalikeEndingAtTheLocator(): Unit = {
+    // As above, with a size which ends it at the locator lookalike
+    def record(size: Long): Array[Byte] = {
+      val w = new LEWriter
+      w.u32(0x06064b50L).u64(size)
+      for (_ <- 0 until 11) w.u32(0)
+      w.toByteArray()
+    }
+    val at = 30L + "classic.txt".length
+    val probe = locatorLookalikeArchive(record(0L), at)
+    val locatorOffset = probe.length - 22 - 20
+    val data = record(locatorOffset - at - 12)
+    withZipFile(locatorLookalikeArchive(data, at)) { zip =>
+      assertEquals(1, zip.size())
+      assertArrayEquals(data, readEntry(zip, "classic.txt"))
+    }
+  }
+
   @Test def zipFileChecksLocalHeaderSignature(): Unit = {
     val bytes = locatorLookalikeArchive()
     // The central directory entry now points into the local header
