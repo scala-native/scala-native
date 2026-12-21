@@ -73,7 +73,7 @@ abstract class FileSystemProvider protected () {
       options: Set[_ <: OpenOption],
       attrs: Array[FileAttribute[_]]
   ): SeekableByteChannel =
-    FileChannel.open(path, options, attrs)
+    newFileChannel(path, options, attrs)
 
   def newDirectoryStream(
       dir: Path,

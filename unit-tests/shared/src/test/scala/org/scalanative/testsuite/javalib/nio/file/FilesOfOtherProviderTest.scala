@@ -1,13 +1,16 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.UncheckedIOException
+import java.io.{IOException, UncheckedIOException}
+import java.nio.channels.FileChannel
 import java.nio.file._
 import java.nio.file.attribute.BasicFileAttributes
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.{After, Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.executingInJVM
 
 /** `Files` on paths of a provider other than the default one. */
 class FilesOfOtherProviderTest {
@@ -133,6 +136,43 @@ class FilesOfOtherProviderTest {
     )
     assertTrue(Files.exists(source))
     assertFalse(Files.exists(target))
+  }
+
+  @Test def replacingTheSameFileOfAnotherProviderKeepsItsContent(): Unit = {
+    // Both paths name base/a.txt, which isSameFile cannot tell
+    assumeFalse(
+      "JDK 21 deletes the target before opening the source",
+      executingInJVM
+    )
+    val local = Files.write(base.resolve("a.txt"), "abc".getBytes())
+    val other = path("/a.txt")
+    try Files.copy(local, other, StandardCopyOption.REPLACE_EXISTING)
+    catch { case _: IOException => () } // the file is in use, e.g. on Windows
+    assertEquals("abc", new String(Files.readAllBytes(local)))
+  }
+
+  @Test def createLinkToPathOfOtherProviderIsRejected(): Unit = {
+    val existing = path("/a.txt")
+    Files.write(existing, "abc".getBytes())
+    assertThrows(
+      classOf[ProviderMismatchException],
+      Files.createLink(base.resolve("link"), existing)
+    )
+    assertFalse(Files.exists(base.resolve("link")))
+  }
+
+  @Test def fileChannelOpenAsksTheProvider(): Unit = {
+    val file = path("/a.txt")
+    // The test provider has no file channels; a local "/a.txt" is not opened
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      FileChannel.open(
+        file,
+        StandardOpenOption.CREATE,
+        StandardOpenOption.WRITE
+      )
+    )
+    assertFalse(Files.exists(base.resolve("a.txt")))
   }
 
   @Test def copyFromOtherProvider(): Unit = {

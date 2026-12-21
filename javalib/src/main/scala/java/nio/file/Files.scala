@@ -125,15 +125,24 @@ object Files {
     if (attrs.isSymbolicLink())
       throw new IOException("Copying of symbolic links not supported")
 
-    if (replaceExisting) deleteIfExists(target)
-    else if (exists(target, Array.empty))
-      throw new FileAlreadyExistsException(target.toString)
+    /* Paths of two providers may name the same file, which isSameFile cannot
+     * tell. The source is opened before the target is replaced, so deleting
+     * the target either fails or leaves the open source readable.
+     */
+    def replaceTarget(): Unit =
+      if (replaceExisting) deleteIfExists(target)
+      else if (exists(target, Array.empty))
+        throw new FileAlreadyExistsException(target.toString)
 
-    if (attrs.isDirectory()) createDirectory(target, Array.empty)
-    else {
+    if (attrs.isDirectory()) {
+      replaceTarget()
+      createDirectory(target, Array.empty)
+    } else {
       val in = newInputStream(source, Array.empty)
-      try copy(in, target, Array.empty[CopyOption])
-      finally in.close()
+      try {
+        replaceTarget()
+        copy(in, target, Array.empty[CopyOption])
+      } finally in.close()
     }
 
     if (copyAttributes) {
@@ -742,7 +751,8 @@ object Files {
     if (isForeign(link)) {
       providerOf(link).createLink(link, existing)
       link
-    } else defaultCreateLink(link, existing)
+    } else if (isForeign(existing)) throw new ProviderMismatchException()
+    else defaultCreateLink(link, existing)
 
   private def defaultCreateLink(link: Path, existing: Path): Path =
     Zone.acquire { implicit z =>
