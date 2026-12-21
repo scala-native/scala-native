@@ -295,8 +295,9 @@ class ZipFile(file: File, mode: Int, charset: Charset) extends Closeable {
     val bin = new BufferedInputStream(rafs, 4096)
 
     try {
+      val count = numEntries.toInt
       var i = 0
-      while (i < numEntries) {
+      while (i < count) {
         val newEntry = ZipEntry.fromInputStream(ler, bin, charset)
         mEntries.put(newEntry.getName(), newEntry)
         i += 1

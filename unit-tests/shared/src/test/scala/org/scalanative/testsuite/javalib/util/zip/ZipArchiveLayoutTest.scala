@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.util.zip
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream, File}
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.zip._
@@ -174,20 +174,15 @@ object ZipArchiveLayoutTest {
       .u32(1) // total number of disks
   }
 
-  def withTempFile[T](bytes: Array[Byte])(body: File => T): T = {
+  def withZipFile[T](bytes: Array[Byte])(body: ZipFile => T): T = {
     val path = Files.createTempFile("scala-native-testsuite_zip-layout", ".zip")
     try {
       Files.write(path, bytes)
-      body(path.toFile())
-    } finally Files.deleteIfExists(path)
-  }
-
-  def withZipFile[T](bytes: Array[Byte])(body: ZipFile => T): T =
-    withTempFile(bytes) { file =>
-      val zip = new ZipFile(file)
+      val zip = new ZipFile(path.toFile())
       try body(zip)
       finally zip.close()
-    }
+    } finally Files.deleteIfExists(path)
+  }
 
   def readEntry(zip: ZipFile, name: String): Array[Byte] = {
     val entry = zip.getEntry(name)
@@ -243,7 +238,7 @@ object ZipArchiveLayoutTest {
   final val compressedOnlyData =
     ascii("only the compressed size is in the zip64 extra; " * 20)
 
-  /* Three entries whose central directory fields are 0xFFFFFFFF, with the
+  /* Four entries whose central directory fields are 0xFFFFFFFF, with the
    * real (small) values in the ZIP64 extended information extra field.
    * Only the maxed fields are present there, in APPNOTE order.
    */
@@ -303,42 +298,10 @@ object ZipArchiveLayoutTest {
     )
 
     // 3. deflated, both sizes maxed.
-    val name4 = ascii("sizes.txt")
-    val crc4 = crcOf(sizesData)
-    val deflated4 = deflate(sizesData)
-    val len4 = sizesData.length.toLong
-    val clen4 = deflated4.length.toLong
-    val offset4 = w.position
-    localHeader(
-      w,
-      45,
-      0,
-      ZipEntry.DEFLATED,
-      crc4,
-      Max32,
-      Max32,
-      name4,
-      extraField(Zip64ExtraTag)(_.u64(len4).u64(clen4))
-    )
-    w.bytes(deflated4)
-    centralHeader(
-      cen,
-      45,
-      0,
-      ZipEntry.DEFLATED,
-      crc4,
-      Max32,
-      Max32,
-      name4,
-      extraField(Zip64ExtraTag)(_.u64(len4).u64(clen4)),
-      offset4
-    )
-
-    // 4. deflated, only the compressed size maxed.
-    val name3 = ascii("compressed.txt")
-    val crc3 = crcOf(compressedOnlyData)
-    val deflated3 = deflate(compressedOnlyData)
-    val len3 = compressedOnlyData.length.toLong
+    val name3 = ascii("sizes.txt")
+    val crc3 = crcOf(sizesData)
+    val deflated3 = deflate(sizesData)
+    val len3 = sizesData.length.toLong
     val clen3 = deflated3.length.toLong
     val offset3 = w.position
     localHeader(
@@ -360,10 +323,42 @@ object ZipArchiveLayoutTest {
       ZipEntry.DEFLATED,
       crc3,
       Max32,
-      len3,
+      Max32,
       name3,
-      extraField(Zip64ExtraTag)(_.u64(clen3)),
+      extraField(Zip64ExtraTag)(_.u64(len3).u64(clen3)),
       offset3
+    )
+
+    // 4. deflated, only the compressed size maxed.
+    val name4 = ascii("compressed.txt")
+    val crc4 = crcOf(compressedOnlyData)
+    val deflated4 = deflate(compressedOnlyData)
+    val len4 = compressedOnlyData.length.toLong
+    val clen4 = deflated4.length.toLong
+    val offset4 = w.position
+    localHeader(
+      w,
+      45,
+      0,
+      ZipEntry.DEFLATED,
+      crc4,
+      Max32,
+      Max32,
+      name4,
+      extraField(Zip64ExtraTag)(_.u64(len4).u64(clen4))
+    )
+    w.bytes(deflated4)
+    centralHeader(
+      cen,
+      45,
+      0,
+      ZipEntry.DEFLATED,
+      crc4,
+      Max32,
+      len4,
+      name4,
+      extraField(Zip64ExtraTag)(_.u64(clen4)),
+      offset4
     )
 
     val cdOffset = w.position

@@ -249,12 +249,11 @@ class ZipInputStream(_in: InputStream, charset: Charset)
        * there is a ZIP64 extra field, as JDK 21 and 27 read it.
        */
       val zip64Extra =
-        if (sizesAreZip64) new ZipEntry.Zip64ExtraReader(currentEntry.extra)
+        if (sizesAreZip64) ZipEntry.zip64Extra(currentEntry.extra)
         else null
-      val isZip64 = zip64Extra != null && zip64Extra.found
-      hasZip64DD = hasDD && isZip64
+      hasZip64DD = hasDD && zip64Extra != null
       if (!hasDD) {
-        if (isZip64) {
+        if (zip64Extra != null) {
           cesize = zip64Extra.next()
           cecompressedSize = zip64Extra.next()
         }
@@ -366,16 +365,10 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     new ZipEntry(name)
 
   private def getShort(buffer: Array[Byte], off: Int): Int =
-    (buffer(off) & 0xff) | ((buffer(off + 1) & 0xff) << 8)
+    ZipFile.getU16(buffer, off)
 
-  private def getLong(buffer: Array[Byte], off: Int): Long = {
-    var l = 0L
-    l |= (buffer(off) & 0xff)
-    l |= (buffer(off + 1) & 0xff) << 8
-    l |= (buffer(off + 2) & 0xff) << 16
-    l |= (buffer(off + 3) & 0xff).toLong << 24
-    l
-  }
+  private def getLong(buffer: Array[Byte], off: Int): Long =
+    ZipFile.getU32(buffer, off)
 }
 
 object ZipInputStream {

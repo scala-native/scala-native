@@ -198,31 +198,34 @@ object ZipEntry extends ZipConstants {
   private[zip] final val ZIP64_MAGICVAL = 0xffffffffL
   private[zip] final val ZIP64_EXTID = 0x0001
 
-  /* Reads the 8-byte values of the ZIP64 extended information extra field
-   * (APPNOTE 4.5.3) in `extra`, one by one. `found` is false if `extra`
-   * has no such field.
+  /* The ZIP64 extended information extra field (APPNOTE 4.5.3) of `extra`,
+   * null if it has none.
    */
-  private[zip] final class Zip64ExtraReader(extra: Array[Byte]) {
-    private var pos = -1
-    private var end = -1
-
-    locally {
-      var off = 0
-      while (pos < 0 && extra != null && off + 4 <= extra.length) {
-        val tag = ZipFile.getU16(extra, off)
-        val dataLen = ZipFile.getU16(extra, off + 2)
-        if (tag == ZIP64_EXTID) {
-          pos = off + 4
-          end = Math.min(pos + dataLen, extra.length)
-        }
-        off += 4 + dataLen
-      }
+  private[zip] def zip64Extra(extra: Array[Byte]): Zip64ExtraReader = {
+    var off = 0
+    while (extra != null && off + 4 <= extra.length) {
+      val dataLen = ZipFile.getU16(extra, off + 2)
+      if (ZipFile.getU16(extra, off) == ZIP64_EXTID)
+        return new Zip64ExtraReader(
+          extra,
+          off + 4,
+          Math.min(off + 4 + dataLen, extra.length)
+        )
+      off += 4 + dataLen
     }
+    null
+  }
 
-    def found: Boolean = pos >= 0
-
+  /* Reads the 8-byte values of a ZIP64 extra field, which starts at `pos`
+   * and ends at `end` of `extra`, one by one.
+   */
+  private[zip] final class Zip64ExtraReader(
+      extra: Array[Byte],
+      private var pos: Int,
+      end: Int
+  ) {
     def next(): Long = {
-      if (pos < 0 || pos + 8 > end) {
+      if (pos + 8 > end) {
         throw new ZipException("invalid zip64 extra data field size")
       }
       val value = ZipFile.getU64(extra, pos)
@@ -278,10 +281,10 @@ object ZipEntry extends ZipConstants {
       throw new ZipException("Central Directory Entry not found")
     }
 
-    val gpBitFlag = ((hdrBuf(8) & 0xff) | ((hdrBuf(9) & 0xff) << 8)).toShort
-    val compressionMethod = (hdrBuf(10) & 0xff) | ((hdrBuf(11) & 0xff) << 8)
-    val time = (hdrBuf(12) & 0xff) | ((hdrBuf(13) & 0xff) << 8)
-    val modDate = (hdrBuf(14) & 0xff) | ((hdrBuf(15) & 0xff) << 8)
+    val gpBitFlag = ZipFile.getU16(hdrBuf, CENFLG).toShort
+    val compressionMethod = ZipFile.getU16(hdrBuf, CENHOW)
+    val time = ZipFile.getU16(hdrBuf, CENTIM)
+    val modDate = ZipFile.getU16(hdrBuf, CENTIM + 2)
     val crc = ZipFile.getU32(hdrBuf, CENCRC)
     var compressedSize = ZipFile.getU32(hdrBuf, CENSIZ)
     var size = ZipFile.getU32(hdrBuf, CENLEN)
@@ -307,15 +310,14 @@ object ZipEntry extends ZipConstants {
      * the ZIP64 extended information extra field. Only the maxed fields are
      * present there, in this fixed order (APPNOTE 4.5.3).
      */
-    val sizeIsZip64 = size == ZIP64_MAGICVAL
-    val compressedSizeIsZip64 = compressedSize == ZIP64_MAGICVAL
-    val offsetIsZip64 = mLocalHeaderRelOffset == ZIP64_MAGICVAL
-    if (sizeIsZip64 || compressedSizeIsZip64 || offsetIsZip64) {
-      val reader = new Zip64ExtraReader(extra)
-      if (reader.found) {
-        if (sizeIsZip64) size = reader.next()
-        if (compressedSizeIsZip64) compressedSize = reader.next()
-        if (offsetIsZip64) mLocalHeaderRelOffset = reader.next()
+    if (size == ZIP64_MAGICVAL || compressedSize == ZIP64_MAGICVAL ||
+        mLocalHeaderRelOffset == ZIP64_MAGICVAL) {
+      val reader = zip64Extra(extra)
+      if (reader != null) {
+        if (size == ZIP64_MAGICVAL) size = reader.next()
+        if (compressedSize == ZIP64_MAGICVAL) compressedSize = reader.next()
+        if (mLocalHeaderRelOffset == ZIP64_MAGICVAL)
+          mLocalHeaderRelOffset = reader.next()
       }
     }
 
