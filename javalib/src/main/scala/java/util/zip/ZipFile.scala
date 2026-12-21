@@ -334,7 +334,10 @@ object ZipFile extends ZipConstants {
     val zip64End = new Array[Byte](ZIP64_ENDHDR)
     raf.seek(zip64EndOffset)
     raf.readFully(zip64End)
-    if (getU32(zip64End, 0) == ZIP64_ENDSIG) zip64End else null
+    // Its size ends it where the locator starts
+    if (getU32(zip64End, 0) == ZIP64_ENDSIG &&
+        getU64(zip64End, 4) == locatorOffset - zip64EndOffset - 12) zip64End
+    else null
   }
 
   private[zip] def getU16(b: Array[Byte], off: Int): Int =
