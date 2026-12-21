@@ -315,8 +315,8 @@ archive is not writable or the `accessMode` property is `readOnly`.
 
 As on the JVM, `FileSystems.newFileSystem(path)` refuses a file which is
 not an archive with a `ZipException` only when its name ends with `.zip`
-or `.jar`; for other files and for directories it throws
-`ProviderNotFoundException`, so another provider may be tried.
+or `.jar`. Other files and directories are left to the next installed
+provider, and `ProviderNotFoundException` is thrown when none takes them.
 
 Not supported: encrypted entries, compression methods other than stored
 and deflated, the `releaseVersion` (multi-release jar) and
