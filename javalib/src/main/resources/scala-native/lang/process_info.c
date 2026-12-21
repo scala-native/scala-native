@@ -114,15 +114,30 @@ static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
 
 static int fill_kinfo(const sn_kinfo *kp, sn_process_stat *out, int details) {
     (void)details;
+#if defined(__NetBSD__)
+    // p_stat can describe an LWP rather than the process itself.
+    if (kp->p_realstat != SACTIVE && kp->p_realstat != SSTOP)
+        return -1;
+#else
     if (kp->p_stat == SZOMB)
         return -1;
+#endif
     out->pid = kp->p_pid;
     out->ppid = kp->p_ppid;
+    out->uid = kp->p_uid;
+#if defined(__NetBSD__)
+    // During exec, sysctl can report a live process without its accounting
+    // data. Treat its start time as unknown rather than the Unix epoch.
+    if (!kp->p_uvalid) {
+        out->startMillis = -1;
+        out->cpuNanos = -1;
+        return 0;
+    }
+#endif
     out->startMillis =
         (int64_t)kp->p_ustart_sec * 1000 + kp->p_ustart_usec / 1000;
     out->cpuNanos = (int64_t)kp->p_rtime_sec * 1000000000 +
                     (int64_t)kp->p_rtime_usec * 1000;
-    out->uid = kp->p_uid;
     return 0;
 }
 
