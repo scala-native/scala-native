@@ -157,4 +157,48 @@ class ServiceLoaderReachabilityTest extends LinkerSpec {
         case _                 => ()
       }
   }
+
+  // The provider factory is a new definition, it has only the top level scope
+  @Test def loadedProviderFactoryUsesOwnScopes(): Unit = link(
+    "Test",
+    simpleServicesSources ++ Map(
+      "Test.scala" ->
+        """|
+           |trait Service
+           |class Foo extends Service
+           |class Bar extends Service
+           |class Baz extends Bar
+           |
+           |object Test{
+           |  def main(args: Array[String]): Unit = {
+           |    val outer = args.length
+           |    if (outer >= 0) {
+           |      val inner = outer + 1
+           |      val loader = java.util.ServiceLoader.load(classOf[Service])
+           |      println(loader.toString() + inner)
+           |    }
+           |  }
+           |}
+           |""".stripMargin
+    ),
+    _.withServiceProviders(Map("Service" -> Seq("Foo")))
+  ) {
+    case (_, result) =>
+      val factories = result.defns.collect {
+        case defn: Defn.Define if defn.name.show.contains("loadProvider_") =>
+          defn
+      }
+      assertEquals(1, factories.size)
+      factories.foreach { defn =>
+        val scopes = defn.debugInfo.lexicalScopes.map(_.id).toSet
+        defn.insts.foreach {
+          case let: scalanative.nir.Inst.Let =>
+            assertTrue(
+              s"unknown scope ${let.scopeId} in ${defn.name.show}",
+              scopes.contains(let.scopeId)
+            )
+          case _ => ()
+        }
+      }
+  }
 }
