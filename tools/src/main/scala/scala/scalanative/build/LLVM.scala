@@ -142,10 +142,11 @@ private[scalanative] object LLVM {
 
     val flags: Seq[String] =
       buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
-        target ++ langOptions ++ platformFlags ++ debugFlags ++
+        target ++ platformFlags ++ debugFlags ++
         configFlags ++ Seq("-fvisibility=hidden", opt) ++
         framePointerFlags ++
-        config.compileOptions ++ fileOptions
+        // C and C++ options come after the general ones, so they win
+        config.compileOptions ++ langOptions ++ fileOptions
     val compilec: Seq[String] =
       Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
 
@@ -556,14 +557,14 @@ private[scalanative] object LLVM {
   private def isStdFlag(option: String): Boolean =
     option.startsWith("-std=") || option.startsWith("--std=")
 
-  private def cppOptions(
+  private[build] def cppOptions(
       analysis: ReachabilityAnalysis.Result
   )(implicit config: Config): Seq[String] = {
     val options = config.compilerConfig.cppOptions
     val defaultStd =
       if (config.targetsWindows) defaultWinCppStd else defaultCppStd
     val languageStandard = {
-      val hasStdFlag = options.exists(isStdFlag)
+      val hasStdFlag = (config.compileOptions ++ options).exists(isStdFlag)
       if (!hasStdFlag) List(defaultStd)
       else Nil
     }
@@ -577,12 +578,12 @@ private[scalanative] object LLVM {
     languageStandard ++ options ++ exceptionsHandling
   }
 
-  private def cOptions(implicit config: Config): Seq[String] = {
+  private[build] def cOptions(implicit config: Config): Seq[String] = {
 
     val options = config.compilerConfig.cOptions
 
     val languageStandard = {
-      val hasStdFlag = options.exists(isStdFlag)
+      val hasStdFlag = (config.compileOptions ++ options).exists(isStdFlag)
       if (!hasStdFlag) List(defaultCStd)
       else Nil
     }
