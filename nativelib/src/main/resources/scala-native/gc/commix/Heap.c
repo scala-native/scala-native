@@ -347,12 +347,13 @@ void Heap_GrowIfNeeded(Heap *heap) {
         uint32_t blockCount =
             __atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED);
         uint32_t blocks = blockCount * (growth - 1);
+        // Mutators may grow the heap meanwhile: a failed attempt is harmless
         if (blockCount + blocks <= heap->maxBlockCount) {
-            Heap_Grow(heap, blocks);
+            Heap_TryGrow(heap, blocks);
         } else {
             uint32_t remainingGrowth = heap->maxBlockCount - blockCount;
             if (remainingGrowth > 0) {
-                Heap_Grow(heap, remainingGrowth);
+                Heap_TryGrow(heap, remainingGrowth);
             }
         }
     }
