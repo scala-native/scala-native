@@ -48,6 +48,33 @@ class ZipFileSystemFormatTest {
     out
   }
 
+  // A ZIP64 end record of no entries, its directory recorded at `cdOffset`
+  private def emptyZip64End(size: Long, cdOffset: Long): Array[Byte] =
+    new Out()
+      .u32(0x06064b50L)
+      .u64(size)
+      .u16(45)
+      .u16(45)
+      .u32(0)
+      .u32(0)
+      .u64(0)
+      .u64(0)
+      .u64(0)
+      .u64(cdOffset)
+      .toByteArray()
+
+  // Opens the archive, writes to it and checks its entries are kept
+  private def checkRewrite(archive: Array[Byte]): Unit =
+    withArchiveBytes(archive) { path =>
+      withFs(path)(checkEntries)
+      withFs(path)(fs => Files.createDirectory(fs.getPath("/new")))
+      withFs(path) { fs =>
+        assertTrue(Files.isDirectory(fs.getPath("/new")))
+        assertEquals("in d", readString(fs.getPath("/d/e.txt")))
+        assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
+      }
+    }
+
   @Test def archiveLayouts(): Unit = {
     // `jdkFailure`: what JDK 21 throws opening the archive, if anything
     def check(
@@ -129,29 +156,28 @@ class ZipFileSystemFormatTest {
     val recorded = archive(new Array(Zip64EndSize)).length - 22 - 20 -
       2L * Zip64EndSize
     // No entries, a directory which ends where the locator says
-    val lookalike = new Out()
-      .u32(0x06064b50L)
-      .u64(Zip64EndSize - 12L)
-      .u16(45)
-      .u16(45)
-      .u32(0)
-      .u32(0)
-      .u64(0)
-      .u64(0)
-      .u64(0)
-      .u64(recorded)
-      .toByteArray()
-    val prefix = Array.fill[Byte](1001)(1)
-    withArchiveBytes(prefix ++ archive(lookalike)) { path =>
-      withFs(path)(checkEntries)
-      // Written anew, the archive keeps its entries
-      withFs(path)(fs => Files.createDirectory(fs.getPath("/new")))
-      withFs(path) { fs =>
-        assertTrue(Files.isDirectory(fs.getPath("/new")))
-        assertEquals("in d", readString(fs.getPath("/d/e.txt")))
-        assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
-      }
-    }
+    val lookalike = emptyZip64End(Zip64EndSize - 12L, recorded)
+    checkRewrite(Array.fill[Byte](1001)(1) ++ archive(lookalike))
+  }
+
+  @Test def zip64RecordAfterAGapWithAnEmptyLookalike(): Unit = {
+    assumeFalse("JDK 21: invalid CEN header", executingInJVM)
+    val zip64 = entries.map(_.copy(zip64 = true))
+    def archive(ext: Array[Byte]) =
+      bytes(zip64, zip64Records = true, zip64ExtensibleData = ext)
+    val before = archive(new Array(Zip64EndSize)).length - 22 - 20 -
+      2 * Zip64EndSize
+    // Bytes between the directory and the ZIP64 end record, which the
+    // locator records where it is: its directory does not end there
+    val gap = 16
+    val recorded = before + gap.toLong
+    val b = archive(emptyZip64End(Zip64EndSize - 12L, recorded))
+    val withGap = b.take(before) ++ new Array[Byte](gap) ++ b.drop(before)
+    java.nio.ByteBuffer
+      .wrap(withGap)
+      .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      .putLong(withGap.length - 22 - 20 + 8, recorded)
+    checkRewrite(withGap)
   }
 
   @Test def classicArchiveWithAZip64RecordOfAnotherDisk(): Unit = {
@@ -186,6 +212,10 @@ class ZipFileSystemFormatTest {
       .u16(45)
       .u32(1)
       .toByteArray()
+      .copyToArray(prefix, recorded)
+    withBytes(prefix ++ archive)(checkEntries)
+    // A record which agrees, of no entries, its directory recorded elsewhere
+    emptyZip64End(prefix.length + Zip64EndSize - 12L, 0)
       .copyToArray(prefix, recorded)
     withBytes(prefix ++ archive)(checkEntries)
   }

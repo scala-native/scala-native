@@ -475,18 +475,24 @@ private[zip] object ZipDirectory {
     if (w != null) {
       val recorded = w.recorded
       // Recorded relative to the file, else to the archive after a prefix
-      val directRank =
+      val direct =
         if (recorded >= 0 && recorded <= locatorPosition - Zip64EndSize &&
             isZip64EndAt(ch, recorded, locatorPosition))
-          w.rank(ch, readFully(ch, recorded, Zip64EndSize), 0, recorded)
-        else 0
-      // The record at the recorded offset, unless one found searching fits
-      // better
+          readFully(ch, recorded, Zip64EndSize)
+        else null
+      val directRank = if (direct == null) 0 else w.rank(ch, direct, 0, recorded)
+      /* The record at the recorded offset, unless one found searching fits
+       * better: one with entries is only replaced by one whose directory
+       * checks out, not by one claiming an empty directory.
+       */
       val found =
         if (directRank == 3) Some(recorded)
         else
           search.find(w) match {
-            case Some((pos, rank)) if rank > directRank => Some(pos)
+            case Some((pos, rank))
+                if rank > directRank &&
+                  (rank == 3 || directRank == 0 || u64(direct, 32) == 0) =>
+              Some(pos)
             case _ if directRank > 0                    => Some(recorded)
             case other                                  => other.map(_._1)
           }

@@ -113,7 +113,8 @@ object ClassPath {
             try
               reader
                 .lines()
-                .map[String](_.trim())
+                // What follows # is a comment
+                .map[String](_.replaceFirst("#.*$", "").trim())
                 .filter(_.nonEmpty)
                 .forEach(b += nir.Global.Top(_))
             finally reader.close()

@@ -69,7 +69,7 @@ class ServiceLoaderReachabilityTest extends LinkerSpec {
     "Test",
     // Both files of the service count
     simpleServicesSources ++ Map(
-      "META-INF/services/Service" -> "Foo\nBar\n",
+      "META-INF/services/Service" -> "# Comments are left out\nFoo # first\nBar\n",
       "META-INF/services/scala-native/Service" -> "Bar\nBaz\n"
     ),
     _.withServiceProviders(Map("Service" -> Seq("Foo", "Baz")))
