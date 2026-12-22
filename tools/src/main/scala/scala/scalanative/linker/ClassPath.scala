@@ -114,7 +114,10 @@ object ClassPath {
               reader
                 .lines()
                 // What follows # is a comment
-                .map[String](_.replaceFirst("#.*$", "").trim())
+                .map[String] { line =>
+                  val hash = line.indexOf('#')
+                  (if (hash < 0) line else line.substring(0, hash)).trim()
+                }
                 .filter(_.nonEmpty)
                 .forEach(b += nir.Global.Top(_))
             finally reader.close()

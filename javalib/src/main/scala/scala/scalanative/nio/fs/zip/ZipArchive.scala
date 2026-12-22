@@ -364,6 +364,10 @@ private[zip] object ZipDirectory {
             u32(readFully(ch, start, 4), 0) == CentralHeaderSignature) 3
         else 2
       }
+
+    // Its rank times 2, plus 1 when it lists entries
+    def classOf(ch: FileChannel, r: Array[Byte], at: Int, pos: Long): Int =
+      rank(ch, r, at, pos) * 2 + (if (u64(r, at + 32) != 0) 1 else 0)
   }
 
   private object Zip64Wanted {
@@ -406,20 +410,23 @@ private[zip] object ZipDirectory {
     // The last record start, before a locator and an end record
     private var scannedFrom =
       fileSize - EndSize - Zip64LocatorSize - Zip64EndSize + 1
-    // By locator position, the first record of each rank
-    private val byRank = Array.fill(4)(
+    /* By locator position, the first record of each class: its rank
+     * times 2, plus 1 when it lists entries.
+     */
+    private val byClass = Array.fill(8)(
       new java.util.HashMap[java.lang.Long, java.lang.Long]()
     )
+    private final val Best = 7
 
-    // The record which fits best the locator at `w`, and its rank
-    def find(w: Zip64Wanted): Option[(Long, Int)] = {
+    // The records found for the locator at `w`, by class, best first
+    def find(w: Zip64Wanted): Seq[(Long, Int)] = {
       val key = java.lang.Long.valueOf(w.locatorPosition)
-      while (w.recorded >= 0 && !byRank(3).containsKey(key) &&
+      while (w.recorded >= 0 && !byClass(Best).containsKey(key) &&
           scannedFrom > w.recorded)
         scanChunk()
-      (3 to 1 by -1).collectFirst {
-        case rank if byRank(rank).containsKey(key) =>
-          (byRank(rank).get(key).longValue(), rank)
+      (Best to 2 by -1).collect {
+        case c if byClass(c).containsKey(key) =>
+          (byClass(c).get(key).longValue(), c)
       }
     }
 
@@ -435,9 +442,9 @@ private[zip] object ZipDirectory {
           val end = java.lang.Long.valueOf(lo + at + 12 + size)
           val w = if (size >= Zip64EndSize - 12) wanted.get(end) else null
           if (w != null && lo + at >= w.recorded &&
-              !byRank(3).containsKey(end)) {
-            val rank = w.rank(ch, bytes, at, lo + at)
-            if (rank > 0) byRank(rank).putIfAbsent(end, lo + at)
+              !byClass(Best).containsKey(end)) {
+            val c = w.classOf(ch, bytes, at, lo + at)
+            if (c >= 2) byClass(c).putIfAbsent(end, lo + at)
           }
         }
         at -= 1
@@ -457,9 +464,9 @@ private[zip] object ZipDirectory {
   ): ZipDirectory = {
     val disk = u16(tail, at + 4)
     val cdDisk = u16(tail, at + 6)
-    var count = u16(tail, at + 10).toLong
-    var cdSize = u32(tail, at + 12)
-    var cdOffset = u32(tail, at + 16)
+    val count = u16(tail, at + 10).toLong
+    val cdSize = u32(tail, at + 12)
+    val cdOffset = u32(tail, at + 16)
     val comment =
       java.util.Arrays.copyOfRange(
         tail,
@@ -468,7 +475,6 @@ private[zip] object ZipDirectory {
       )
 
     // A ZIP64 end record, found through its locator right before
-    var recordAfterDirectory = endPosition
     val locatorPosition = endPosition - Zip64LocatorSize
     val needsZip64 = count == Max16 || cdSize == Max32 || cdOffset == Max32
     val w = wanted.get(locatorPosition)
@@ -478,47 +484,66 @@ private[zip] object ZipDirectory {
       val direct =
         if (recorded >= 0 && recorded <= locatorPosition - Zip64EndSize &&
             isZip64EndAt(ch, recorded, locatorPosition))
-          readFully(ch, recorded, Zip64EndSize)
-        else null
-      val directRank =
-        if (direct == null) 0 else w.rank(ch, direct, 0, recorded)
-      /* The record at the recorded offset, unless one found searching fits
-       * better: one with entries is only replaced by one whose directory
-       * checks out, not by one claiming an empty directory.
+          List(
+            (recorded, w.classOf(ch, readFully(ch, recorded, Zip64EndSize), 0, recorded))
+          ).filter(_._2 >= 2)
+        else Nil
+      /* The records which agree, those listing entries first, then by how
+       * well their directory fits, the one at the recorded offset first:
+       * the first whose directory reads is the one. One in the extensible
+       * data of another, or in entry data, can claim an empty directory.
        */
-      val found =
-        if (directRank == 3) Some(recorded)
-        else
-          search.find(w) match {
-            case Some((pos, rank))
-                if rank > directRank &&
-                  (rank == 3 || directRank == 0 || u64(direct, 32) == 0) =>
-              Some(pos)
-            case _ if directRank > 0 => Some(recorded)
-            case other               => other.map(_._1)
-          }
-      val record = found.map(readFully(ch, _, Zip64EndSize))
-      record match {
-        case Some(r) =>
+      val candidates =
+        (direct ++ (if (direct.exists(_._2 == 7)) Nil else search.find(w)))
+          .sortBy { case (_, c) => (-(c & 1), -c) }
+          .map(_._1)
+          .distinct
+      var firstError: ZipException = null
+      val it = candidates.iterator
+      while (it.hasNext) {
+        val pos = it.next()
+        val r = readFully(ch, pos, Zip64EndSize)
+        try {
           if (u32(r, 16) != 0 || u32(r, 20) != 0)
             throw new ZipException("spanned archives are not supported")
-          count = u64(r, 32)
-          cdSize = u64(r, 40)
-          cdOffset = u64(r, 48)
           // Values above Long.MaxValue are read as negative numbers
-          if (count < 0 || cdSize < 0 || cdOffset < 0)
+          if (u64(r, 32) < 0 || u64(r, 40) < 0 || u64(r, 48) < 0)
             throw new ZipException("invalid ZIP64 end of central directory")
-          recordAfterDirectory = found.get
-        case None =>
-          // Bytes which only look like ZIP64 records, in a comment or data
-          if (needsZip64)
-            throw new ZipException("invalid ZIP64 end of central directory")
+          return readDirectory(
+            ch,
+            fileSize,
+            pos,
+            u64(r, 32),
+            u64(r, 40),
+            u64(r, 48),
+            comment
+          )
+        } catch {
+          case e: ZipException => if (firstError == null) firstError = e
+        }
       }
+      // Bytes which only look like ZIP64 records, in a comment or data
+      if (needsZip64)
+        throw (if (firstError != null) firstError
+               else new ZipException("invalid ZIP64 end of central directory"))
     } else if ((disk != 0 && disk != Max16) || (cdDisk != 0 && cdDisk != Max16))
       throw new ZipException("spanned archives are not supported")
     else if (needsZip64 && count != Max16)
       throw new ZipException("invalid END header (missing ZIP64 records)")
+    readDirectory(ch, fileSize, endPosition, count, cdSize, cdOffset, comment)
+  }
 
+  // The directory which ends where the record at `recordAfterDirectory`
+  // starts
+  private def readDirectory(
+      ch: FileChannel,
+      fileSize: Long,
+      recordAfterDirectory: Long,
+      count: Long,
+      cdSize: Long,
+      cdOffset: Long,
+      comment: Array[Byte]
+  ): ZipDirectory = {
     /* The central directory ends where the record after it starts. Its
      * recorded offset may not count bytes before the archive (self
      * extracting archives): the difference shifts every recorded offset.

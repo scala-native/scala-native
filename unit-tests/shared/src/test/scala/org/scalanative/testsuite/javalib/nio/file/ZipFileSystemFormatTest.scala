@@ -160,6 +160,27 @@ class ZipFileSystemFormatTest {
     checkRewrite(Array.fill[Byte](1001)(1) ++ archive(lookalike))
   }
 
+  @Test def prefixedEmptyZip64ArchiveAfterARecordLookalike(): Unit = {
+    // A ZIP64 archive of no entries, after a prefix like a ZIP64 end
+    // record at the recorded offset 0, of entries in no directory
+    val empty = bytes(Nil, zip64Records = true)
+    val prefix = new Out()
+      .u32(0x06064b50L)
+      .u64(Zip64EndSize - 12L + empty.length - 22 - 20)
+      .u16(45)
+      .u16(45)
+      .u32(0)
+      .u32(0)
+      .u64(1)
+      .u64(1)
+      .u64(46)
+      .u64(0)
+      .toByteArray()
+    withBytes(prefix ++ empty) { fs =>
+      assertEquals(words("/"), walk(fs.getPath("/")))
+    }
+  }
+
   @Test def zip64RecordAfterAGapWithAnEmptyLookalike(): Unit = {
     assumeFalse("JDK 21: invalid CEN header", executingInJVM)
     val zip64 = entries.map(_.copy(zip64 = true))
