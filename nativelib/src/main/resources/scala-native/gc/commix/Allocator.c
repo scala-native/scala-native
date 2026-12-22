@@ -397,7 +397,9 @@ static bool Allocator_collectionFreedSpace(Allocator *allocator, Heap *heap,
     if (size <= LINE_SIZE)
         freeLines += atomic_load_explicit(
             &blockAllocator->recycledFreeLineCount, memory_order_relaxed);
-    uint64_t totalLines = (uint64_t)heap->blockCount * LINE_COUNT;
+    uint64_t totalLines =
+        (uint64_t)__atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED) *
+        LINE_COUNT;
     return freeLines * 100 >= totalLines * OOM_MIN_FREE_PERCENT;
 }
 
