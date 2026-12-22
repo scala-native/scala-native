@@ -10,9 +10,9 @@ import scala.scalanative.javalib.io.Terminal
 import scala.scalanative.libc.string
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.pwdOps._
-import scala.scalanative.posix.{pwd, unistd}
+import scala.scalanative.posix.{pwd, stdlib => posixStdlib, unistd}
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{ByteArray, Intrinsics, Platform, toRawPtr}
+import scala.scalanative.runtime.{Intrinsics, Platform}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.FileApi._
@@ -25,8 +25,6 @@ import scala.scalanative.windows.winnt.AccessToken
 final class System private ()
 
 object System {
-  import EnvVars.{envVars, envVarsByFoldedName}
-
   def arraycopy(
       src: Object,
       srcPos: scala.Int,
@@ -78,12 +76,9 @@ object System {
   def nanoTime(): scala.Long = time.scalanative_nano_time()
   def currentTimeMillis(): scala.Long = time.scalanative_current_time_millis()
 
-  def getenv(): ju.Map[String, String] = envVars
-  def getenv(key: String): String = {
-    ju.Objects.requireNonNull(key)
-    if (isWindows) envVarsByFoldedName.get(key)
-    else EnvVars.getUnix(key)
-  }
+  def getenv(): ju.Map[String, String] = EnvVars.getenv()
+  def getenv(key: String): String =
+    EnvVars.getenv(ju.Objects.requireNonNull(key))
 
   /** The console attached to the process, or null if standard input or standard
    *  output is not a terminal.
@@ -561,135 +556,262 @@ private[java] object SystemProperties {
   }
 }
 
-private object EnvVars {
-  // Capture an immutable snapshot of environ's raw bytes once on first access
-  // (skipping entries without '='). Both getenv(key) and getenv() read from
-  // this snapshot so they stay consistent with each other and immune to later
-  // setenv/unsetenv calls without eagerly decoding unrelated entries.
-  private lazy val rawUnixEntries: Array[Array[scala.Byte]] = {
-    val ptr: Ptr[CString] = unistd.environ
-    var count = 0
+// Not private: scala.scalanative.javalibintf.testkit.System edits it
+object EnvVars {
+  // getenv() and getenv(key) read the same map, as on the JDK (on Windows
+  // getenv(key) reads `byName`, which ignores case). The environment is
+  // captured once on first access, immune to later setenv/unsetenv.
+  // getenv(key) searches the raw snapshot and decodes only the entry found,
+  // which it adds to the map; getenv() decodes all entries.
+  // set/unset change both these maps and the process environment.
+  private val decoded = new ju.HashMap[String, String]()
+  private val byName: ju.Map[String, String] =
+    if (isWindows) new ju.TreeMap[String, String](WindowsEnvNameOrder)
+    else decoded
+  private val unmodifiable =
+    ju.Collections.unmodifiableMap[String, String](decoded)
+
+  // "NAME=VALUE" entries, each NUL-terminated: UTF-8 on Unix, UTF-16LE on
+  // Windows. Dropped once fully decoded.
+  private var snapshot: scala.Array[scala.Byte] = null
+  // Offset of each entry in `snapshot`, then snapshot.length
+  private var entryStarts: scala.Array[Int] = null
+  private var complete = false
+  // Fully decoded and never edited: the maps no longer change
+  @volatile private var lockFreeReads = false
+
+  def getenv(): ju.Map[String, String] = {
+    if (!lockFreeReads) synchronized { if (!complete) decodeAll() }
+    unmodifiable
+  }
+
+  def getenv(key: String): String =
+    if (lockFreeReads) byName.get(key)
+    else
+      synchronized {
+        val value = byName.get(key)
+        if (value != null || complete) value
+        else find(key)
+      }
+
+  private def takeSnapshot(): Unit =
+    if (snapshot == null) {
+      if (isWindows) copyWindowsBlock() else copyEnviron()
+    }
+
+  // NUL bytes ending each entry: 2 for UTF-16LE on Windows
+  private def nulSize: Int = if (isWindows) 2 else 1
+
+  // Decodes every entry into the maps and drops the snapshot; call with the
+  // lock held and `complete` false. The first of duplicate names wins, as in
+  // libc getenv, also over entries cached by `find`.
+  private def decodeAll(): Unit = {
+    takeSnapshot()
+    val charset =
+      if (isWindows) StandardCharsets.UTF_16LE
+      else StandardCharsets.UTF_8
     var i = 0
-    while (ptr(i) != null) {
-      val cstr = ptr(i)
-      val len = string.strlen(cstr).toInt
-      if (string.memchr(cstr, '=', len.toCSize) != null) {
-        count += 1
+    while (i < entryStarts.length - 1) {
+      val start = entryStarts(i)
+      val end = entryStarts(i + 1) - nulSize
+      val entry = new String(snapshot, start, end - start, charset)
+      // Some Windows internal variables start with '='
+      val eq = entry.indexOf('=', if (isWindows) 1 else 0)
+      if (eq >= 0) {
+        val name = entry.substring(0, eq)
+        val value = entry.substring(eq + 1)
+        decoded.putIfAbsent(name, value)
+        if (isWindows) byName.putIfAbsent(name, value)
       }
       i += 1
     }
-    val entries = new Array[Array[scala.Byte]](count)
-    var out = 0
-    i = 0
-    while (ptr(i) != null && out < count) {
-      val cstr = ptr(i)
-      val len = string.strlen(cstr).toInt
-      if (string.memchr(cstr, '=', len.toCSize) != null) {
-        entries(out) = ByteArray
-          .snapshot(len, toRawPtr(cstr))
-          .asInstanceOf[Array[scala.Byte]]
-        out += 1
-      }
-      i += 1
-    }
-    if (out == count) entries else ju.Arrays.copyOf(entries, out)
+    snapshot = null
+    entryStarts = null
+    complete = true
+    lockFreeReads = true
   }
 
-  private def hasUnpairedSurrogate(s: String): Boolean = {
-    val len = s.length()
-    var i = 0
-    while (i < len) {
-      val c = s.charAt(i)
-      if (Character.isHighSurrogate(c)) {
-        if (i + 1 >= len || !Character.isLowSurrogate(s.charAt(i + 1)))
-          return true
-        i += 2
-      } else if (Character.isLowSurrogate(c)) {
-        return true
-      } else {
-        i += 1
-      }
-    }
-    false
+  // Finds the first entry named `key` without decoding the others, adds it to
+  // the maps and returns its value; call with the lock held and `complete`
+  // false
+  private def find(key: String): String = {
+    // A name never contains '=' (on Windows, after its first character)
+    if (key.isEmpty() || key.indexOf('=', if (isWindows) 1 else 0) >= 0)
+      return null
+    takeSnapshot()
+    if (isWindows) findWindows(key) else findUnix(key)
   }
 
-  private def indexOfEq(bytes: Array[scala.Byte]): Int = {
-    val len = bytes.length
+  private def findUnix(key: String): String = {
+    val k = key.getBytes(StandardCharsets.UTF_8)
+    val n = k.length
     var i = 0
-    while (i < len) {
-      if (bytes(i) == '='.toByte) return i
-      i += 1
-    }
-    -1
-  }
-
-  private def decodeValue(entry: Array[scala.Byte], eq: Int): String =
-    new String(entry, eq + 1, entry.length - eq - 1, StandardCharsets.UTF_8)
-
-  def getUnix(key: String): String = {
-    if (key.indexOf('=') >= 0 || key.indexOf('\u0000') >= 0) return null
-    if (hasUnpairedSurrogate(key)) return null
-    val keyBytes = key.getBytes(StandardCharsets.UTF_8)
-    val keyLen = keyBytes.length
-    val entries = rawUnixEntries
-    var i = 0
-    while (i < entries.length) {
-      val entry = entries(i)
-      if (entry.length > keyLen && entry(keyLen) == '='.toByte &&
-          ju.Arrays.equals(entry, 0, keyLen, keyBytes, 0, keyLen)) {
-        return decodeValue(entry, keyLen)
+    while (i < entryStarts.length - 1) {
+      val start = entryStarts(i)
+      val end = entryStarts(i + 1) - 1
+      if (end - start > n && snapshot(start + n) == '=' &&
+          ju.Arrays.equals(snapshot, start, start + n, k, 0, n) &&
+          // getBytes replaces unpaired surrogates: check the decoded name
+          new String(snapshot, start, n, StandardCharsets.UTF_8) == key) {
+        val value = new String(
+          snapshot,
+          start + n + 1,
+          end - start - n - 1,
+          StandardCharsets.UTF_8
+        )
+        decoded.put(key, value)
+        return value
       }
       i += 1
     }
     null
   }
 
-  lazy val envVars: ju.Map[String, String] = {
-    def getEnvsUnix() = {
-      val map = new ju.HashMap[String, String]()
-      val entries = rawUnixEntries
-      var i = 0
-      while (i < entries.length) {
-        val entry = entries(i)
-        val eq = indexOfEq(entry)
-        val name = new String(entry, 0, eq, StandardCharsets.UTF_8)
-        map.putIfAbsent(name, decodeValue(entry, eq))
-        i += 1
-      }
-      map
+  private def findWindows(key: String): String = {
+    val n = key.length()
+    def unitAt(i: Int): Char =
+      ((snapshot(i) & 0xff) | ((snapshot(i + 1) & 0xff) << 8)).toChar
+    def nameMatches(start: Int): Boolean = {
+      var j = 0
+      while (j < n &&
+          Character.toUpperCase(unitAt(start + 2 * j)) ==
+            Character.toUpperCase(key.charAt(j))) j += 1
+      j == n
     }
-
-    def getEnvsWindows(): ju.Map[String, String] = {
-      val envsMap = new ju.HashMap[String, String]()
-      val envBlockHead = GetEnvironmentStringsW()
-
-      var blockPtr = envBlockHead
-      var env: String = null
-
-      while ({
-        env = fromCWideString(blockPtr, StandardCharsets.UTF_16LE)
-        env != null && env.nonEmpty
-      }) {
-        blockPtr += env.size + 1
-        /// Some Windows internal variables start with =
-        val eqIdx = env.indexOf('=', 1)
-        val name = env.substring(0, eqIdx)
-        val value = env.substring(eqIdx + 1)
-        envsMap.put(name, value)
+    var i = 0
+    while (i < entryStarts.length - 1) {
+      val start = entryStarts(i)
+      val end = entryStarts(i + 1) - 2
+      if (end - start > 2 * n && unitAt(start + 2 * n) == '=' &&
+          nameMatches(start)) {
+        val utf16 = StandardCharsets.UTF_16LE
+        val name = new String(snapshot, start, 2 * n, utf16)
+        val value =
+          new String(
+            snapshot,
+            start + 2 * n + 2,
+            end - start - 2 * n - 2,
+            utf16
+          )
+        decoded.putIfAbsent(name, value)
+        byName.put(name, value)
+        return value
       }
-      FreeEnvironmentStringsW(envBlockHead)
-      envsMap
+      i += 1
     }
+    null
+  }
 
-    ju.Collections.unmodifiableMap {
-      if (isWindows) getEnvsWindows()
-      else getEnvsUnix()
+  /** Sets `name` to `value` in the process environment and in getenv. */
+  def set(name: String, value: String): Unit = {
+    checkName(name)
+    ju.Objects.requireNonNull(value, "value")
+    if (value.indexOf('\u0000') >= 0)
+      throw new IllegalArgumentException("Invalid value: contains NUL")
+    edit(name, value)
+  }
+
+  /** Removes `name` from the process environment and from getenv. */
+  def unset(name: String): Unit = {
+    checkName(name)
+    edit(name, null)
+  }
+
+  private def checkName(name: String): Unit = {
+    ju.Objects.requireNonNull(name, "name")
+    if (name.isEmpty() || name.indexOf('=') >= 0 || name.indexOf('\u0000') >= 0)
+      throw new IllegalArgumentException(s"Invalid name: '$name'")
+  }
+
+  private def edit(name: String, value: String): Unit = synchronized {
+    if (!complete) decodeAll()
+    val done = Zone.acquire { implicit z =>
+      if (isWindows)
+        SetEnvironmentVariableW(
+          toCWideStringUTF16LE(name),
+          if (value == null) null else toCWideStringUTF16LE(value)
+        )
+      else {
+        val cName = toCString(name, StandardCharsets.UTF_8)
+        if (value == null) posixStdlib.unsetenv(cName) == 0
+        else
+          posixStdlib.setenv(
+            cName,
+            toCString(value, StandardCharsets.UTF_8),
+            1
+          ) == 0
+      }
+    }
+    if (!done)
+      throw new IllegalStateException(
+        s"Cannot change environment variable '$name'"
+      )
+    // Readers now take the lock, so they never see a map being changed
+    lockFreeReads = false
+    if (isWindows) {
+      // Names ignore case: drop every spelling of `name`
+      byName.remove(name)
+      decoded.keySet().removeIf(WindowsEnvNameOrder.compare(_, name) == 0)
+    } else decoded.remove(name)
+    if (value != null) {
+      decoded.put(name, value)
+      if (isWindows) byName.put(name, value)
     }
   }
 
-  lazy val envVarsByFoldedName: ju.Map[String, String] = {
-    val map = new ju.TreeMap[String, String](WindowsEnvNameOrder)
-    envVars.forEach((k, v) => map.putIfAbsent(k, v))
-    map
+  private def copyEnviron(): Unit = {
+    val env: Ptr[CString] = unistd.environ
+    var count = 0
+    while (env(count) != null) count += 1
+    val starts = new scala.Array[Int](count + 1)
+    var size = 0
+    var i = 0
+    while (i < count) {
+      starts(i) = size
+      size += string.strlen(env(i)).toInt + 1
+      i += 1
+    }
+    starts(count) = size
+    // Zero-filled: if environ changes meanwhile, copy at most the measured
+    // length, every entry stays NUL-terminated
+    val bytes = new scala.Array[scala.Byte](size)
+    i = 0
+    while (i < count && env(i) != null) {
+      val len = Math.min(
+        string.strlen(env(i)).toInt,
+        starts(i + 1) - starts(i) - 1
+      )
+      if (len > 0) string.memcpy(bytes.at(starts(i)), env(i), len.toCSize)
+      i += 1
+    }
+    snapshot = bytes
+    entryStarts = starts
+  }
+
+  private def copyWindowsBlock(): Unit = {
+    val block = GetEnvironmentStringsW()
+    // Entries end at an empty one
+    var count = 0
+    var units = 0
+    if (block != null) while (block(units) != 0.toUShort) {
+      while (block(units) != 0.toUShort) units += 1
+      units += 1
+      count += 1
+    }
+    val starts = new scala.Array[Int](count + 1)
+    var unit = 0
+    var i = 0
+    while (i < count) {
+      starts(i) = 2 * unit
+      while (block(unit) != 0.toUShort) unit += 1
+      unit += 1
+      i += 1
+    }
+    starts(count) = 2 * units
+    val bytes = new scala.Array[scala.Byte](2 * units)
+    if (units > 0) string.memcpy(bytes.at(0), block, (2 * units).toCSize)
+    if (block != null) FreeEnvironmentStringsW(block)
+    snapshot = bytes
+    entryStarts = starts
   }
 }
