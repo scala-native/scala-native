@@ -228,6 +228,7 @@ object Short {
   @inline def toUnsignedLong(x: scala.Short): scala.Long =
     shortToULong(x)
 
+  // Values -128..127 are boxed from a static cache, see Lower.BoxCaches
   @inline def valueOf(shortValue: scala.Short): Short =
     scala.Short.box(shortValue)
 

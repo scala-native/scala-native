@@ -490,7 +490,7 @@ object Integer {
   @inline def toUnsignedLong(x: scala.Int): scala.Long =
     intToULong(x)
 
-  // A box conversion: the boxes of cached values are allocated statically, see Lower.BoxCaches
+  // Values -128..127 are boxed from a static cache, see Lower.BoxCaches
   @inline def valueOf(intValue: scala.Int): Integer =
     scala.Int.box(intValue)
 

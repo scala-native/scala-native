@@ -443,6 +443,7 @@ object Character {
 
   def hashCode(value: scala.Char): scala.Int = value
 
+  // Values 0..127 are boxed from a static cache, see Lower.BoxCaches
   @inline def valueOf(charValue: scala.Char): Character =
     scala.Char.box(charValue)
 

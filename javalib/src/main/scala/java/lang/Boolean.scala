@@ -77,6 +77,7 @@ object Boolean {
   @inline def toString(b: scala.Boolean): String =
     if (b) "true" else "false"
 
+  // Returns one of two statically allocated boxes, see Lower.BoxCaches
   @inline def valueOf(booleanValue: scala.Boolean): Boolean =
     scala.Boolean.box(booleanValue)
 

@@ -489,6 +489,7 @@ object Long {
     }
   }
 
+  // Values -128..127 are boxed from a static cache, see Lower.BoxCaches
   @inline def valueOf(longValue: scala.Long): Long =
     scala.Long.box(longValue)
 
