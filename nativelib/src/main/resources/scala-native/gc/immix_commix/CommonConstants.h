@@ -20,6 +20,9 @@
 #ifndef BLOCK_BATCH_MAX
 #define BLOCK_BATCH_MAX 16
 #endif
+#if BLOCK_BATCH_MAX < 1
+#error "BLOCK_BATCH_MAX must be at least 1"
+#endif
 
 #define BLOCK_TOTAL_SIZE (1 << BLOCK_SIZE_BITS)
 #define LINE_SIZE (1ULL << LINE_SIZE_BITS)

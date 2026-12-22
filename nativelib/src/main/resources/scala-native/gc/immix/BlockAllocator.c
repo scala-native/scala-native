@@ -119,6 +119,7 @@ BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
             reserve = 128;
         if (free <= reserve) {
             BlockAllocator_Release(blockAllocator);
+            *count = 0;
             return NULL;
         }
         // At most 1/64 of what is left above the reserve: little sits unused
