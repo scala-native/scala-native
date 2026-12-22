@@ -2,6 +2,7 @@ package scala.scalanative
 package linker
 
 import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
+import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 
 import scala.collection.mutable
@@ -107,7 +108,8 @@ object ClassPath {
           paths.foreach { path =>
             val reader = new BufferedReader(
               new InputStreamReader(
-                new ByteArrayInputStream(directory.read(path).array())
+                new ByteArrayInputStream(directory.read(path).array()),
+                StandardCharsets.UTF_8
               )
             )
             try

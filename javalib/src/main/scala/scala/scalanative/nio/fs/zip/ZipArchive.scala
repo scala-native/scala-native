@@ -512,7 +512,7 @@ private[zip] object ZipDirectory {
           // Values above Long.MaxValue are read as negative numbers
           if (u64(r, 32) < 0 || u64(r, 40) < 0 || u64(r, 48) < 0)
             throw new ZipException("invalid ZIP64 end of central directory")
-          return readDirectory(
+          val read = readDirectory(
             ch,
             fileSize,
             pos,
@@ -521,6 +521,10 @@ private[zip] object ZipDirectory {
             u64(r, 48),
             comment
           )
+          // A record claiming entries in an empty directory is a lookalike
+          if (u64(r, 32) != 0 && read.entries.isEmpty)
+            throw new ZipException("invalid ZIP64 end of central directory")
+          return read
         } catch {
           case e: ZipException => if (firstError == null) firstError = e
         }

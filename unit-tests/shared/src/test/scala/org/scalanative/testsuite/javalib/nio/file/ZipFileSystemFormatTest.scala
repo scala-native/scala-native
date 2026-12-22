@@ -181,6 +181,36 @@ class ZipFileSystemFormatTest {
     }
   }
 
+  @Test def prefixWithARecordLookalikeOfEntriesInNoDirectory(): Unit = {
+    assumeFalse("JDK 21: bad central directory size", executingInJVM)
+    // A ZIP64 archive of no entries after a 100 byte prefix; at 16 in the
+    // prefix something like a ZIP64 end record of 1 entry, in 0 bytes
+    val empty = bytes(Nil, zip64Records = true)
+    val prefix = Array.fill[Byte](100)(1)
+    val locator = prefix.length + empty.length - 22 - 20
+    new Out()
+      .u32(0x06064b50L)
+      .u64(locator - 16 - 12L)
+      .u16(45)
+      .u16(45)
+      .u32(0)
+      .u32(0)
+      .u64(1)
+      .u64(1)
+      .u64(0)
+      .u64(1)
+      .toByteArray()
+      .copyToArray(prefix, 16)
+    withArchiveBytes(prefix ++ empty) { path =>
+      withFs(path)(fs => Files.write(fs.getPath("/new.txt"), "new".getBytes(UTF_8)))
+      // Written anew, the archive keeps the whole prefix
+      assertArrayEquals(prefix, Files.readAllBytes(path).take(prefix.length))
+      withFs(path) { fs =>
+        assertEquals("new", readString(fs.getPath("/new.txt")))
+      }
+    }
+  }
+
   @Test def zip64RecordAfterAGapWithAnEmptyLookalike(): Unit = {
     assumeFalse("JDK 21: invalid CEN header", executingInJVM)
     val zip64 = entries.map(_.copy(zip64 = true))
