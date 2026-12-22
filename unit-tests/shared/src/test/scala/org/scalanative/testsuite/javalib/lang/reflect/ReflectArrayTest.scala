@@ -47,6 +47,8 @@ class ReflectArrayTest {
   }
 
   @Test def newInstanceMultipleDimension(): Unit = {
+    // Its classes are defined by the linker, not created at runtime
+    assertEquals(9, MaxDimensionArrays.all.size)
     testNewInstanceMultipleDims(classOf[Int], classOf[Array[Int]], 0)
     testNewInstanceMultipleDims(classOf[Char], classOf[Array[Char]], '\u0000')
     testNewInstanceMultipleDims(classOf[Long], classOf[Array[Long]], 0L)
