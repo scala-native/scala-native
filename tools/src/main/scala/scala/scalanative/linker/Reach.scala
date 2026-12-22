@@ -1008,15 +1008,23 @@ private[linker] class Reach(
     false
   }
 
-  /** When re-linking after optimization the (optimized) definitions of a
-   *  synthesized class are already available
+  /** Re-linking after optimization reuses the (optimized) definitions of a
+   *  synthesized class, a classpath class must not take its name
    */
   private def loadSynthesized(
       name: nir.Global.Top
   )(synthesize: => Seq[nir.Defn]): Unit =
     if (!loaded.contains(name)) {
       val scope = mutable.Map.empty[nir.Global, nir.Defn]
-      loader.load(name).getOrElse(synthesize).foreach { defn =>
+      val defns = loader match {
+        case _: ClassLoader.FromMemory =>
+          loader.load(name).getOrElse(synthesize)
+        case _ =>
+          if (loader.load(name).isDefined)
+            fail(s"${name.show} conflicts with a class synthesized for lambdas")
+          synthesize
+      }
+      defns.foreach { defn =>
         scope(defn.name) = defn
       }
       loaded(name) = scope

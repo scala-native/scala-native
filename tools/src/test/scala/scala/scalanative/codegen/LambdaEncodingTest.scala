@@ -443,6 +443,39 @@ class LambdaEncodingTest extends CodeGenSpec {
     )
   }
 
+  @Test def classpathClassTakingSynthesizedNameIsRejected(): Unit = {
+    val error =
+      try
+        link(
+          entry = "Test",
+          sources = Map(
+            "Test.scala" ->
+              """
+                |class `Test$$$Lambda$$1`
+                |object Test {
+                |  @noinline def run(f: Int => Int): Int = f(42)
+                |  def main(args: Array[String]): Unit = {
+                |    val k = args.length
+                |    println(run(x => x + k))
+                |  }
+                |}
+                |""".stripMargin
+          ),
+          setupConfig = _.withMode(Mode.releaseFast)
+        ) {
+          case (_, result) =>
+            val names = result.defns.collect {
+              case defn: nir.Defn.Class => defn.name.show
+            }
+            names.filter(_.contains("Lambda")).mkString(", ")
+        }
+      catch { case ex: linker.LinkingException => ex.getMessage }
+    assertTrue(
+      error,
+      error.contains("conflicts with a class synthesized for lambdas")
+    )
+  }
+
   @Test def escapingLambdaUsesSpecializedClassWithDirectCall(): Unit = optimize(
     entry = "Test",
     sources = Map(
