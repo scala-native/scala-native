@@ -134,10 +134,12 @@ private[interflow] trait Inline { self: Interflow =>
   private def lambdaClasses(args: Seq[nir.Val])(implicit
       state: State
   ): Seq[nir.Global] =
-    args.flatMap {
-      case VirtualRef(LambdaKind, cls, _) => cls.name :: Nil
-      case _                              => Nil
-    }
+    if (!args.exists(_.isInstanceOf[nir.Val.Virtual])) Nil
+    else
+      args.flatMap {
+        case VirtualRef(LambdaKind, cls, _) => cls.name :: Nil
+        case _                              => Nil
+      }
 
   /** Instructions a call takes in the caller, virtual arguments allocated. */
   private def callWeight(args: Seq[nir.Val])(implicit state: State): Int =

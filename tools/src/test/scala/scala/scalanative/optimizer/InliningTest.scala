@@ -190,10 +190,11 @@ class InliningTest extends OptimizerSpec {
         assertEquals(caller.show, Attr.DidOpt, caller.attrs.opt)
     }
   }
+
   private def calls(defn: nir.Defn.Define, method: String): Int =
     defn.insts.count {
       case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(name, _), _), _) =>
-        name.show.contains(method)
+        name.show.contains(s"D${method.length}$method")
       case _ => false
     }
 
@@ -216,7 +217,7 @@ class InliningTest extends OptimizerSpec {
     ) {
       case (_, result) =>
         val nested = optimizedMethod(result.defns, "Test$", "nested")
-        assertEquals(nested.show, 0, calls(nested, "D7foreach"))
+        assertEquals(nested.show, 0, calls(nested, "foreach"))
     }
   }
 
@@ -241,7 +242,7 @@ class InliningTest extends OptimizerSpec {
         // The iterator of the filter holds the predicate
         result.defns.foreach {
           case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
-            assertEquals(defn.show, 0, calls(defn, "D7hasNext"))
+            assertEquals(defn.show, 0, calls(defn, "hasNext"))
           case _ => ()
         }
     }
@@ -270,7 +271,7 @@ class InliningTest extends OptimizerSpec {
     ) {
       case (_, result) =>
         val sum = optimizedMethod(result.defns, "Test$", "sum")
-        assertTrue(sum.show, calls(sum, "D4walk") > 0)
+        assertTrue(sum.show, calls(sum, "walk") > 0)
     }
   }
 }
