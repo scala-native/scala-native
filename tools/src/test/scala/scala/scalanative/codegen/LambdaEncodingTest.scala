@@ -402,9 +402,13 @@ class LambdaEncodingTest extends CodeGenSpec {
         n
     }
     assertTrue(s"Expected the guard:\n${main.show}", guard.isDefined)
+    // Nonzero when called inside of a continuation boundary
     val inBoundary = insts.collectFirst {
-      case nir.Inst.Let(n, nir.Op.Comp(_, _, nir.Val.Local(g, _), _), _)
-          if guard.contains(g) =>
+      case nir.Inst.Let(
+            n,
+            nir.Op.Comp(nir.Comp.Ine, _, nir.Val.Local(g, _), nir.Val.Int(0)),
+            _
+          ) if guard.contains(g) =>
         n
     }
     val targets = insts.collectFirst {
@@ -424,6 +428,14 @@ class LambdaEncodingTest extends CodeGenSpec {
     assertFalse(
       s"Heap path uses the stack slot:\n${main.show}",
       block(heapL).exists(locals(_).contains(slot.get))
+    )
+    assertTrue(
+      s"Heap path does not allocate:\n${main.show}",
+      block(heapL).exists {
+        case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(name, _), _), _) =>
+          name == Lower.allocSmallName || name == Lower.largeAllocName
+        case _ => false
+      }
     )
     assertTrue(
       s"Stack path does not use the stack slot:\n${main.show}",
