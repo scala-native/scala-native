@@ -278,13 +278,14 @@ final class ${T}Array private () extends Array[${Repr}] {
   @inline def update(i: Int, value: ${Repr}): Unit = store${Repr}(atRaw(i), value)
 
   @inline override def clone(): ${T}Array = {
+    val src     = castObjectToRawPtr(this)
   % if T == 'Object':
-    val arrcls  = getClass().asInstanceOf[Class[ObjectArray]]
+    // The class of this array, with no call to getClass
+    val arrcls  = ObjectHeader.rtti(src)
   % else:
-    val arrcls  = classOf[${T}Array]
+    val arrcls  = castObjectToRawPtr(classOf[${T}Array])
   % end
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
-    val src     = castObjectToRawPtr(this)
     ffi.memcpy(
       elemRawPtr(arr, MemoryLayout.Array.ValuesOffset),
       elemRawPtr(src, MemoryLayout.Array.ValuesOffset),
@@ -304,8 +305,8 @@ object ${T}Array {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[${T}Array]
-    val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT})) 
+    val arrcls  = castObjectToRawPtr(classOf[${T}Array])
+    val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
     val array = castRawPtrToObject(arr).asInstanceOf[${T}Array]
   % if T == 'Blob':
     array.setScannableLimitUnsafe(length)
@@ -342,13 +343,16 @@ object ${T}Array {
   }
 % if T == 'Object':
 
+  // An array of the class of `array`, which must not be null
+  @inline def allocLike(array: ObjectArray, length: Int): ObjectArray =
+    alloc(length, ObjectHeader.rtti(castObjectToRawPtr(array)))
+
   // Allocation with the class of the array type, see ArrayClasses
   @inline def alloc(length: Int, arrayClass: RawPtr): ObjectArray = {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls = castRawPtrToObject(arrayClass).asInstanceOf[Class[ObjectArray]]
-    val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
+    val arr = GC.alloc_array(arrayClass, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
     castRawPtrToObject(arr).asInstanceOf[ObjectArray]
   }
 

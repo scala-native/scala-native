@@ -1741,7 +1741,7 @@ private[scalanative] object Lower {
         branch(isRuntimeClass, nir.Next(callL), nir.Next.Label(resultL, Seq(nir.Val.False)))
 
         label(callL)
-        val module = genModuleOp(buf, fresh(), nir.Op.Module(ArrayClassesModule))
+        val module = genModuleOp(buf, fresh(), nir.Op.Module(ArrayTypeTestsModule))
         val isSubclass = call(arrayIsSubclassSig, nir.Val.Global(arrayIsSubclass, nir.Type.Ptr), Seq(module, typeptr, target), unwind)
         jump(resultL, Seq(isSubclass))
 
@@ -2761,11 +2761,12 @@ private[scalanative] object Lower {
     ObjectArrayModule.member(nir.Sig.Method("snapshot", Seq(nir.Type.Int, nir.Type.Ptr, nir.Type.Ptr, nir.Rt.ObjectArray)))
   val typedArraySnapshotSig =
     nir.Type.Function(Seq(ObjectArrayModuleRef, nir.Type.Int, nir.Type.Ptr, nir.Type.Ptr), nir.Rt.ObjectArray)
-  val ArrayClassesModule = nir.Global.Top("scala.scalanative.runtime.ArrayClasses$")
+  // A module with no fields: loading it is a constant
+  val ArrayTypeTestsModule = nir.Global.Top("scala.scalanative.runtime.ArrayTypeTests$")
   val arrayIsSubclass =
-    ArrayClassesModule.member(nir.Sig.Method("isSubclass", Seq(nir.Rt.Class, nir.Rt.Class, nir.Type.Bool)))
+    ArrayTypeTestsModule.member(nir.Sig.Method("isSubclass", Seq(nir.Rt.Class, nir.Rt.Class, nir.Type.Bool)))
   val arrayIsSubclassSig =
-    nir.Type.Function(Seq(nir.Type.Ref(ArrayClassesModule), nir.Rt.Class, nir.Rt.Class), nir.Type.Bool)
+    nir.Type.Function(Seq(nir.Type.Ref(ArrayTypeTestsModule), nir.Rt.Class, nir.Rt.Class), nir.Type.Bool)
 
   def arrayHeapAllocOf(ty: nir.Type, arrayClassName: nir.Global.Top) = {
     val arrcls = nir.Type.Ref(arrayClassName)

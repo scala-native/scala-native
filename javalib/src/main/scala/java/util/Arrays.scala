@@ -10,6 +10,7 @@ import java.util.function._
 import java.util.stream.StreamSupport
 import java.{util => ju}
 
+import scala.scalanative.runtime.ObjectArray
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -395,8 +396,13 @@ object Arrays
   }
 
   @noinline
-  def copyOf[T <: AnyRef](original: Array[T], newLength: Int): Array[T] =
-    copyOf[T, T](original, newLength, arrayClassOf(original))
+  def copyOf[T <: AnyRef](original: Array[T], newLength: Int): Array[T] = {
+    checkArrayLength(newLength)
+    val copyLength = Math.min(newLength, original.length)
+    val ret = allocLike(original, newLength)
+    System.arraycopy(original, 0, ret, 0, copyLength)
+    ret
+  }
 
   @noinline
   def copyOf[T <: AnyRef, U <: AnyRef](
@@ -442,8 +448,15 @@ object Arrays
       original: Array[T],
       from: Int,
       to: Int
-  ): Array[T] =
-    copyOfRange[T, T](original, from, to, arrayClassOf(original))
+  ): Array[T] = {
+    if (from > to)
+      throw new IllegalArgumentException("" + from + " > " + to)
+    val retLength = to - from
+    val copyLength = Math.min(retLength, original.length - from)
+    val ret = allocLike(original, retLength)
+    System.arraycopy(original, from, ret, 0, copyLength)
+    ret
+  }
 
   @noinline
   def copyOfRange[T <: AnyRef, U <: AnyRef](
@@ -461,11 +474,14 @@ object Arrays
     ret
   }
 
-  // The copy has the type of the original
-  @inline private def arrayClassOf[T <: AnyRef](
-      original: Array[T]
-  ): Class[_ <: Array[T]] =
-    original.getClass().asInstanceOf[Class[_ <: Array[T]]]
+  // A copy has the class of the original, read with no call to getClass
+  @inline private def allocLike[T <: AnyRef](
+      original: Array[T],
+      length: Int
+  ): Array[T] =
+    ObjectArray
+      .allocLike(original.asInstanceOf[ObjectArray], length)
+      .asInstanceOf[Array[T]]
 
   @inline
   private def newArray[T <: AnyRef](

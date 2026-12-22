@@ -51,13 +51,6 @@ object ArrayClasses {
   @alwaysinline private def componentOf(arrayClass: Class[_]): AnyRef =
     castRawPtrToObject(arrayClass.asInstanceOf[_Class[_]].refFieldOffsets)
 
-  /** Called by compiled type tests against arrays with trait components. */
-  def isSubclass(cls: Class[_], arrayClass: Class[_]): Boolean =
-    _Class.arrayIs(
-      cls.asInstanceOf[_Class[_]],
-      arrayClass.asInstanceOf[_Class[_]]
-    )
-
   @alwaysinline private[runtime] def dimensions(cls: _Class[_]): Int =
     if (cls.isArray())
       (cls.flags & _Class.Flags.ArrayDimensionsMask) >>>
@@ -171,4 +164,15 @@ object ArrayClasses {
       else "[L" + component.getName() + ";"
     cls.asInstanceOf[Class[_]]
   }
+}
+
+/** Called by compiled type tests against arrays, for classes created at
+ *  runtime. Has no fields, so calls need no module load.
+ */
+object ArrayTypeTests {
+  def isSubclass(cls: Class[_], arrayClass: Class[_]): Boolean =
+    _Class.arrayIs(
+      cls.asInstanceOf[_Class[_]],
+      arrayClass.asInstanceOf[_Class[_]]
+    )
 }

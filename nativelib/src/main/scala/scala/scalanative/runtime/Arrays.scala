@@ -242,7 +242,7 @@ final class BooleanArray private () extends Array[Boolean] {
   @inline def update(i: Int, value: Boolean): Unit = storeBoolean(atRaw(i), value)
 
   @inline override def clone(): BooleanArray = {
-    val arrcls  = classOf[BooleanArray]
+    val arrcls  = castObjectToRawPtr(classOf[BooleanArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -261,7 +261,7 @@ object BooleanArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[BooleanArray]
+    val arrcls  = castObjectToRawPtr(classOf[BooleanArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
     val array = castRawPtrToObject(arr).asInstanceOf[BooleanArray]
     array
@@ -313,7 +313,7 @@ final class CharArray private () extends Array[Char] {
   @inline def update(i: Int, value: Char): Unit = storeChar(atRaw(i), value)
 
   @inline override def clone(): CharArray = {
-    val arrcls  = classOf[CharArray]
+    val arrcls  = castObjectToRawPtr(classOf[CharArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(2))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -332,7 +332,7 @@ object CharArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[CharArray]
+    val arrcls  = castObjectToRawPtr(classOf[CharArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(2))
     val array = castRawPtrToObject(arr).asInstanceOf[CharArray]
     array
@@ -384,7 +384,7 @@ final class ByteArray private () extends Array[Byte] {
   @inline def update(i: Int, value: Byte): Unit = storeByte(atRaw(i), value)
 
   @inline override def clone(): ByteArray = {
-    val arrcls  = classOf[ByteArray]
+    val arrcls  = castObjectToRawPtr(classOf[ByteArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -403,7 +403,7 @@ object ByteArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[ByteArray]
+    val arrcls  = castObjectToRawPtr(classOf[ByteArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
     val array = castRawPtrToObject(arr).asInstanceOf[ByteArray]
     array
@@ -455,7 +455,7 @@ final class ShortArray private () extends Array[Short] {
   @inline def update(i: Int, value: Short): Unit = storeShort(atRaw(i), value)
 
   @inline override def clone(): ShortArray = {
-    val arrcls  = classOf[ShortArray]
+    val arrcls  = castObjectToRawPtr(classOf[ShortArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(2))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -474,7 +474,7 @@ object ShortArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[ShortArray]
+    val arrcls  = castObjectToRawPtr(classOf[ShortArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(2))
     val array = castRawPtrToObject(arr).asInstanceOf[ShortArray]
     array
@@ -526,7 +526,7 @@ final class IntArray private () extends Array[Int] {
   @inline def update(i: Int, value: Int): Unit = storeInt(atRaw(i), value)
 
   @inline override def clone(): IntArray = {
-    val arrcls  = classOf[IntArray]
+    val arrcls  = castObjectToRawPtr(classOf[IntArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(4))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -545,7 +545,7 @@ object IntArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[IntArray]
+    val arrcls  = castObjectToRawPtr(classOf[IntArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(4))
     val array = castRawPtrToObject(arr).asInstanceOf[IntArray]
     array
@@ -597,7 +597,7 @@ final class LongArray private () extends Array[Long] {
   @inline def update(i: Int, value: Long): Unit = storeLong(atRaw(i), value)
 
   @inline override def clone(): LongArray = {
-    val arrcls  = classOf[LongArray]
+    val arrcls  = castObjectToRawPtr(classOf[LongArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(8))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -616,7 +616,7 @@ object LongArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[LongArray]
+    val arrcls  = castObjectToRawPtr(classOf[LongArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(8))
     val array = castRawPtrToObject(arr).asInstanceOf[LongArray]
     array
@@ -668,7 +668,7 @@ final class FloatArray private () extends Array[Float] {
   @inline def update(i: Int, value: Float): Unit = storeFloat(atRaw(i), value)
 
   @inline override def clone(): FloatArray = {
-    val arrcls  = classOf[FloatArray]
+    val arrcls  = castObjectToRawPtr(classOf[FloatArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(4))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -687,7 +687,7 @@ object FloatArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[FloatArray]
+    val arrcls  = castObjectToRawPtr(classOf[FloatArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(4))
     val array = castRawPtrToObject(arr).asInstanceOf[FloatArray]
     array
@@ -739,7 +739,7 @@ final class DoubleArray private () extends Array[Double] {
   @inline def update(i: Int, value: Double): Unit = storeDouble(atRaw(i), value)
 
   @inline override def clone(): DoubleArray = {
-    val arrcls  = classOf[DoubleArray]
+    val arrcls  = castObjectToRawPtr(classOf[DoubleArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(8))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -758,7 +758,7 @@ object DoubleArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[DoubleArray]
+    val arrcls  = castObjectToRawPtr(classOf[DoubleArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(8))
     val array = castRawPtrToObject(arr).asInstanceOf[DoubleArray]
     array
@@ -810,9 +810,10 @@ final class ObjectArray private () extends Array[Object] {
   @inline def update(i: Int, value: Object): Unit = storeObject(atRaw(i), value)
 
   @inline override def clone(): ObjectArray = {
-    val arrcls  = getClass().asInstanceOf[Class[ObjectArray]]
-    val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(castRawSizeToInt(Intrinsics.sizeOf[RawPtr])))
     val src     = castObjectToRawPtr(this)
+    // The class of this array, with no call to getClass
+    val arrcls  = ObjectHeader.rtti(src)
+    val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(castRawSizeToInt(Intrinsics.sizeOf[RawPtr])))
     ffi.memcpy(
       elemRawPtr(arr, MemoryLayout.Array.ValuesOffset),
       elemRawPtr(src, MemoryLayout.Array.ValuesOffset),
@@ -829,7 +830,7 @@ object ObjectArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[ObjectArray]
+    val arrcls  = castObjectToRawPtr(classOf[ObjectArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(castRawSizeToInt(Intrinsics.sizeOf[RawPtr])))
     val array = castRawPtrToObject(arr).asInstanceOf[ObjectArray]
     array
@@ -859,13 +860,16 @@ object ObjectArray {
     arr
   }
 
+  // An array of the class of `array`, which must not be null
+  @inline def allocLike(array: ObjectArray, length: Int): ObjectArray =
+    alloc(length, ObjectHeader.rtti(castObjectToRawPtr(array)))
+
   // Allocation with the class of the array type, see ArrayClasses
   @inline def alloc(length: Int, arrayClass: RawPtr): ObjectArray = {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls = castRawPtrToObject(arrayClass).asInstanceOf[Class[ObjectArray]]
-    val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(castRawSizeToInt(Intrinsics.sizeOf[RawPtr])))
+    val arr = GC.alloc_array(arrayClass, castIntToRawSizeUnsigned(length), castIntToRawSize(castRawSizeToInt(Intrinsics.sizeOf[RawPtr])))
     castRawPtrToObject(arr).asInstanceOf[ObjectArray]
   }
 
@@ -932,7 +936,7 @@ final class BlobArray private () extends Array[Byte] {
   @inline def update(i: Int, value: Byte): Unit = storeByte(atRaw(i), value)
 
   @inline override def clone(): BlobArray = {
-    val arrcls  = classOf[BlobArray]
+    val arrcls  = castObjectToRawPtr(classOf[BlobArray])
     val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
     val src     = castObjectToRawPtr(this)
     ffi.memcpy(
@@ -952,7 +956,7 @@ object BlobArray {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[BlobArray]
+    val arrcls  = castObjectToRawPtr(classOf[BlobArray])
     val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(1))
     val array = castRawPtrToObject(arr).asInstanceOf[BlobArray]
     array.setScannableLimitUnsafe(length)

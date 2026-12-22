@@ -133,7 +133,7 @@ An array type the linker never saw gets a class on first use:
 - Against other arrays of references it is a class test: a lineage test
   against the class of `C[]` for a class `C`, or an itable test for the marker
   of `T[]` for a trait `T`.
-- When that fails on a class created at runtime, `ArrayClasses.isSubclass`
+- When that fails on a class created at runtime, `ArrayTypeTests.isSubclass`
   compares the components. Such classes are recognized by their lineage,
   which stops at `ObjectArray`.
 - Poly-inlined calls test the classes of arrays last: classes created at
