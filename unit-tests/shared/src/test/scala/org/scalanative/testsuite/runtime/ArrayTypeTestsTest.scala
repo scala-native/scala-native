@@ -8,7 +8,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-// Values go through opaque helpers and directly: covers checks and folding
+// `opaque` hides types from the optimizer; tests without it cover folding
 object ArrayTypeTestsTest {
   import TypeTestsTest._
 
@@ -32,7 +32,7 @@ object ArrayTypeTestsTest {
 
   def deepChain: Array[D17] = Array(new D17)
 
-  // Arrays of these are never mentioned statically: their classes are
+  // Arrays of these are created only by reflection, so their classes are
   // created at runtime
   trait RuntimeOnlyMarker extends Marker
   class RuntimeOnlyElem extends SubElem with RuntimeOnlyMarker
@@ -107,7 +107,7 @@ class ArrayTypeTestsTest {
   }
 
   @Test def isInstanceOfWithDeepElementHierarchies(): Unit = {
-    // Element classes deeper than the lineage stored inline in RTTI
+    // Hierarchies too deep for the part of the lineage stored in the class
     val deep = opaque(deepChain)
     assertTrue(deep.isInstanceOf[Array[D17]])
     assertTrue(deep.isInstanceOf[Array[D8]])

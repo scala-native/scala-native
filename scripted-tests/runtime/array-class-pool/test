@@ -1,5 +1,4 @@
-# Array classes the linker did not define are created at runtime in a space of
-# bounded size. A full space is reported as OutOfRuntimeClassSpaceError listing
-# the array types created at runtime, while classes created before and the
-# classes the linker defined keep working.
+# Fills the space for array classes created at runtime. Expects an
+# OutOfRuntimeClassSpaceError that lists them, while existing classes keep
+# working.
 > run

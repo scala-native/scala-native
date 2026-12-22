@@ -51,13 +51,14 @@ private[codegen] object Generate {
       buf ++= Lower.injects
     }
 
-    // RTTI of every class and trait, its class list and array class entries
+    // RTTI of every class and trait, with its entries in the class list and in
+    // the list of array classes
     def genTypeMetadata(): Unit = {
       buf += ITable.emptyDefn
       var totalRttiSize = 0L
       (meta.classes ++ meta.traits).foreach { info =>
         val rtti = meta.rtti(info)
-        totalRttiSize += MemoryLayout.sizeOf(rtti.struct)(meta.platform)
+        totalRttiSize += rtti.size
         val pos = info.position
         if (meta.classBase.offsetOf(rtti.name).isDefined)
           // The class base holds the value. This name becomes an alias, see
@@ -94,7 +95,7 @@ private[codegen] object Generate {
         )
       )
 
-    // Read by runtime.ArrayClasses: classes to reuse, the size to copy
+    // Lists the RTTI and its size in the section read by runtime.ArrayClasses
     private def arrayClassEntry(rtti: RuntimeTypeInformation)(implicit pos: nir.SourcePosition): nir.Defn.Var =
       meta.globalSections.define(
         GlobalSections.ArrayClasses,

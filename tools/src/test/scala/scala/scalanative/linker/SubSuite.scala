@@ -165,8 +165,7 @@ class SubSuite extends ReachabilitySuite {
     import nir.Type.{Array => Arr}
     val Obj = nir.Rt.Object
     val Str = nir.Rt.String
-    val ObjectArray =
-      nir.Type.Ref(nir.Global.Top("scala.scalanative.runtime.ObjectArray"))
+    val ObjectArray = nir.Rt.ObjectArray
     val IntArray =
       nir.Type.Ref(nir.Global.Top("scala.scalanative.runtime.IntArray"))
 

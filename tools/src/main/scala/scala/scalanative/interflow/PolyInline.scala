@@ -64,25 +64,15 @@ private[interflow] trait PolyInline { self: Interflow =>
         obj.ty
     }
 
-    val res = objty match {
+    objty match {
       case ExactClassRef(cls, _) =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ClassRef(cls) if !sig.isVirtual =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ScopeRef(scope) =>
-        // Arrays of references share ObjectArray's methods
-        analysis.implementations(scope, sig).filterNot(_._1.isSyntheticArray)
+        analysis.implementations(scope, sig)
       case _ =>
         IndexedSeq.empty
-    }
-
-    // the only case when result won't be empty or one element seq is reading from `scop.implementors`
-    // scop.implementors are prestorted by the same way => I don't need sort here.
-    // The last target is unguarded, the only one any array of references
-    // reaches: ObjectArray
-    res.indexWhere(_._1.hasRuntimeSubclasses) match {
-      case -1  => res
-      case idx => res.patch(idx, Nil, 1) :+ res(idx)
     }
   }
 

@@ -17,7 +17,7 @@ object ArrayClassTest {
   // Arrays of these appear only through reflection
   class OnlyReflective
   class OnlyForName
-  // Only in requests rejected before their classes are created
+  // Used only in requests that fail before creating a class
   class OnlyInRejectedRequests
 }
 
@@ -272,8 +272,8 @@ class ArrayClassTest {
   }
 
   @Test def rejectedNewInstanceCreatesNoClasses(): Unit = {
-    // Rejected before creating any of the 256 classes, which would not fit in
-    // the pool of classes created at runtime
+    // 256 classes would not fit in the pool: a late check would throw
+    // OutOfRuntimeClassSpaceError
     assertThrows(
       classOf[IllegalArgumentException],
       JArray.newInstance(
@@ -396,7 +396,7 @@ class ArrayClassTest {
   }
 
   @Test def multiDimensionalArraysAreArraysOfObjects(): Unit = {
-    // int[][] is an Object[], its elements being int[]
+    // int[] is an Object, so int[][] is an Object[]
     assertAssignable(classOf[Array[Object]], classOf[Array[Array[Int]]])
     assertAssignable(
       classOf[Array[java.lang.Cloneable]],

@@ -6,9 +6,7 @@ import org.junit.Test
 
 import scala.scalanative.linker.{Class, Trait}
 
-/* Linker-defined array classes mirror covariance: classes of element
- * superclasses as parents, marker traits for element traits.
- */
+/* Checks the parents and marker traits of linker-defined array classes. */
 class ArrayClassHierarchyTest extends CodeGenSpec {
 
   private val sources = Map(
@@ -63,12 +61,12 @@ class ArrayClassHierarchyTest extends CodeGenSpec {
           names(meta.itableTraits(cls("[[Ljava.lang.String;")))
             .contains("#[[Ljava.lang.CharSequence;")
         )
-        // No test targets U[]: its marker is in no itable
+        // No type test uses U[], so its marker is not emitted
         assertTrue(info("#[LU;").isInstanceOf[Trait])
         assertFalse(names(meta.traits).contains("#[LU;"))
         assertFalse(names(meta.itableTraits(cls("[LB;"))).contains("#[LU;"))
 
-        // Reflection sees the interfaces of arrays only
+        // Markers are not visible to reflection
         for (name <- Seq("[LB;", "[[Ljava.lang.String;"))
           assertEquals(
             Seq("java.io.Serializable", "java.lang.Cloneable").sorted,

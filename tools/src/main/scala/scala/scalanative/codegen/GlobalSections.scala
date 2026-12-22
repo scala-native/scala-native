@@ -56,8 +56,8 @@ private[codegen] object GlobalSections {
     used = true,
     anonymous = true
   )
-  // {RTTI, RTTI size} of ObjectArray and every linker class of an array of
-  // references
+  // {RTTI, RTTI size} of ObjectArray and of each array class defined by the
+  // linker
   val ArrayClasses = Section(
     name = "sn_arrayclasses",
     machOName = "__sn_arrclasses",

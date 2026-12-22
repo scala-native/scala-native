@@ -125,16 +125,19 @@ final class Class(
   /** Implementation called by a class specialized for it */
   var lambdaImpl: Option[nir.Global.Member] = None
 
-  /** Element type of an array class. */
+  /** Element type, for array classes only. */
   lazy val arrayElement: Option[nir.Type] = nir.Type.fromArrayClass(name)
 
   /** Linker-defined class of an array type, a subclass of `ObjectArray`. */
   def isSyntheticArray: Boolean = nir.Type.isSyntheticArrayClass(name)
 
-  /** `ObjectArray`: instances may have classes created at runtime, which share
-   *  its methods (see `runtime.ArrayClasses`), so it is never exact.
+  /** Whether classes created at runtime can extend this class, see
+   *  `runtime.ArrayClasses`. True only for `ObjectArray`.
    */
   def hasRuntimeSubclasses: Boolean = name == nir.Rt.ObjectArray.name
+
+  /** Whether every instance of this class has exactly this class. */
+  def isLeaf: Boolean = subclasses.isEmpty && !hasRuntimeSubclasses
 
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]
@@ -294,18 +297,24 @@ object ReachabilityAnalysis {
       targetsOf.getOrElseUpdate((scope, sig), scope.targets(sig))
 
     /** The allocated implementors of a `scope` with the method each of them has
-     *  for `sig`, in the order of the implementors.
+     *  for `sig`, in the order of the implementors. `ObjectArray` stands for
+     *  all arrays of references and comes last: a call that tests the classes
+     *  in order reaches it without a test, as classes created at runtime match
+     *  none.
      */
     def implementations(
         scope: ScopeInfo,
         sig: nir.Sig
     ): IndexedSeq[(Class, nir.Global.Member)] =
       implsOf.getOrElseUpdate(
-        (scope, sig),
-        scope.implementors.iterator
-          .filter(_.allocated)
-          .flatMap(cls => cls.resolve(sig).map(impl => (cls, impl)))
-          .toIndexedSeq
+        (scope, sig), {
+          val (last, others) = scope.implementors.iterator
+            .filter(cls => cls.allocated && !cls.isSyntheticArray)
+            .flatMap(cls => cls.resolve(sig).map(impl => (cls, impl)))
+            .toIndexedSeq
+            .partition(_._1.hasRuntimeSubclasses)
+          others ++ last
+        }
       )
 
     lazy val ObjectClass = infos(nir.Rt.Object.name).asInstanceOf[Class]

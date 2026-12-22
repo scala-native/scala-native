@@ -42,6 +42,8 @@ private[linker] class Reach(
   private val lambdaDescriptors =
     mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
   private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
+  // Reached classes of arrays by element type
+  private val arrayClasses = mutable.Map.empty[nir.Type, nir.Global.Top]
 
   // See LinkedEnums
   private val enumClasses = mutable.Set.empty[nir.Global.Top]
@@ -207,11 +209,8 @@ private[linker] class Reach(
       }
   }
 
-  /* Array classes other than XArray and ObjectArray have no NIR definition.
-   * They mirror covariance: the class of X[] extends the class of P[] for the
-   * superclass P of X (ObjectArray when P is Object or runtime.Array), and
-   * implements a marker trait for T[] for each trait T of X. Markers extend
-   * the markers of the super-traits.
+  /* Definitions of array classes and marker traits, which have no NIR. See
+   * "Array classes" in docs/contrib/runtime-type-information.md.
    */
   private def syntheticArrayClass(
       name: nir.Global.Top
@@ -271,11 +270,14 @@ private[linker] class Reach(
 
   def reachArrayClass(
       elem: nir.Type
-  )(implicit srcPosition: nir.SourcePosition): nir.Global.Top = {
-    val name = nir.Type.arrayClassName(elem)
-    reachGlobal(name)
-    name
-  }
+  )(implicit srcPosition: nir.SourcePosition): nir.Global.Top =
+    arrayClasses.getOrElseUpdate(
+      elem, {
+        val name = nir.Type.arrayClassName(elem)
+        reachGlobal(name)
+        name
+      }
+    )
 
   def process(): Unit =
     while (todo.nonEmpty || pendingEnumClasses.nonEmpty) {
@@ -576,7 +578,8 @@ private[linker] class Reach(
     if (info.allocated) info.allocations += 1
     else {
       info.allocations += 1
-      // Calls on arrays of references dispatch to ObjectArray's methods
+      // Array classes inherit the methods of ObjectArray, so these must be
+      // reachable
       if (info.isSyntheticArray)
         classInfo(nir.Rt.ObjectArray.name).foreach(reachAllocation)
 

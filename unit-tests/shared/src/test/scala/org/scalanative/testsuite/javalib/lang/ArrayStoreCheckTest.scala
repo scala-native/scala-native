@@ -8,7 +8,8 @@ import org.junit.{Ignore, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-// Library stores into arrays typed at runtime, see #209, #1694, #1695, #4845
+// Library methods that store into arrays check the element type, see #209,
+// #1694, #1695, #4845
 object ArrayStoreCheckTest {
   class Item(val id: Int)
 }
@@ -141,26 +142,35 @@ class ArrayStoreCheckTest {
     assertEquals("a", prefix(0))
   }
 
-  private def collectionsOfItems(): Seq[ju.Collection[Object]] = Seq(
+  // toArray(T[]) copies all elements at once
+  private def bulkCopied(): Seq[ju.Collection[Object]] = withItems(
     new ju.ArrayList[Object](),
-    new ju.LinkedList[Object](),
     new ju.ArrayDeque[Object](),
-    new ju.HashSet[Object](),
     new ju.Vector[Object](),
     new ju.concurrent.CopyOnWriteArrayList[Object](),
     new ju.concurrent.CopyOnWriteArraySet[Object](),
+    new ju.concurrent.ArrayBlockingQueue[Object](4)
+  )
+
+  // toArray(T[]) stores elements one by one
+  private def storedOneByOne(): Seq[ju.Collection[Object]] = withItems(
+    new ju.LinkedList[Object](),
+    new ju.HashSet[Object](),
     new ju.concurrent.ConcurrentLinkedQueue[Object](),
     new ju.concurrent.ConcurrentLinkedDeque[Object](),
-    new ju.concurrent.LinkedBlockingQueue[Object](),
-    new ju.concurrent.ArrayBlockingQueue[Object](4)
-  ).map { coll =>
+    new ju.concurrent.LinkedBlockingQueue[Object]()
+  )
+
+  private def withItems(
+      collections: ju.Collection[Object]*
+  ): Seq[ju.Collection[Object]] = collections.map { coll =>
     coll.add(new Item(1))
     coll.add(new Item(2))
     coll
   }
 
   @Test def collectionToArrayHasTheTypeOfItsArgument(): Unit =
-    collectionsOfItems().foreach { coll =>
+    (bulkCopied() ++ storedOneByOne()).foreach { coll =>
       val name = coll.getClass.getName
       val items = coll.toArray(new Array[Item](0))
       assertSame(name, classOf[Array[Item]], items.getClass)
@@ -186,27 +196,9 @@ class ArrayStoreCheckTest {
   }
 
   @Test def collectionToArrayOfIncompatibleType(): Unit =
-    collectionsOfItems()
-      .filter {
-        case _: ju.LinkedList[_] | _: ju.HashSet[_] |
-            _: ju.concurrent.ConcurrentLinkedQueue[_] |
-            _: ju.concurrent.ConcurrentLinkedDeque[_] |
-            _: ju.concurrent.LinkedBlockingQueue[_] =>
-          false
-        case _ => true
-      }
-      .foreach(assertToArrayOfIncompatibleTypeThrows)
+    bulkCopied().foreach(assertToArrayOfIncompatibleTypeThrows)
 
   @Ignore("Stores into arrays of references are not type checked")
   @Test def collectionToArrayOfIncompatibleTypeStoredOneByOne(): Unit =
-    Seq(
-      new ju.LinkedList[Object](),
-      new ju.HashSet[Object](),
-      new ju.concurrent.ConcurrentLinkedQueue[Object](),
-      new ju.concurrent.ConcurrentLinkedDeque[Object](),
-      new ju.concurrent.LinkedBlockingQueue[Object]()
-    ).foreach { coll =>
-      coll.add(new Item(1))
-      assertToArrayOfIncompatibleTypeThrows(coll)
-    }
+    storedOneByOne().foreach(assertToArrayOfIncompatibleTypeThrows)
 }

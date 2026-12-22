@@ -36,8 +36,8 @@
 
 /* Each accessor keeps its own empty section alive under dead stripping, without
  * requiring newer compilers' retain attribute or retaining unrelated sections.
- * The anchor is one zero record of `words` pointers, so that records stay
- * aligned wherever the linker places it.
+ * The anchor is a zero record of `words` pointers, the size of one entry, so it
+ * does not misalign the entries around it.
  */
 #define SN_DEFINE_SECTION(id, elf, mach, coff, words)                          \
     SN_DECLARE_SECTION(id, elf, mach, coff, words)                             \

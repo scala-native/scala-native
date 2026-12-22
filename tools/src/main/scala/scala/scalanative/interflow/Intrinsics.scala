@@ -309,4 +309,29 @@ private[interflow] trait Intrinsics { self: Interflow =>
         }
     }
   }
+
+  /* Methods that return a copy of an array, with the same class. Extracts the
+   * index of the array argument.
+   */
+  object ArrayCopy {
+    private val ArraysModule = nir.Global.Top("java.util.Arrays$")
+    private val Refs = nir.Type.Array(nir.Rt.Object)
+    private val CopyOf =
+      nir.Sig.Method("copyOf", Seq(Refs, nir.Type.Int, Refs))
+    private val CopyOfRange =
+      nir.Sig.Method("copyOfRange", Seq(Refs, nir.Type.Int, nir.Type.Int, Refs))
+
+    def unapply(name: nir.Global): Option[Int] = name match {
+      case nir.Global.Member(owner, sig) if owner == nir.Rt.ObjectArray.name =>
+        sig.unmangled match {
+          case nir.Sig.Method("clone", _, _) => Some(0)
+          case _                             => None
+        }
+      case nir.Global.Member(ArraysModule, sig) =>
+        val unmangled = sig.unmangled
+        if (unmangled == CopyOf || unmangled == CopyOfRange) Some(1)
+        else None
+      case _ => None
+    }
+  }
 }

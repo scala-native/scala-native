@@ -6,7 +6,7 @@ import org.junit._
 
 import scala.scalanative.OptimizerSpec
 
-// Folding of array type tests must take the element type into account
+// The optimizer has to respect element types when it folds array type tests
 class ArrayTypeTestFoldingTest extends OptimizerSpec {
 
   private def sinkArgs(entry: nir.Defn.Define): Seq[nir.Val] =
@@ -22,7 +22,8 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
   private def releaseFast(c: build.NativeConfig) =
     c.withMode(build.Mode.releaseFast)
 
-  // False tests may fold to false or stay, never to true or a null check
+  // The tests are false: they can fold to false or stay, but must not become
+  // true or a null check
   private def assertNotFoldedToTrue(entry: nir.Defn.Define): Unit = {
     val arrayTests = entry.insts.collect {
       case nir.Inst.Let(n, nir.Op.Is(_: nir.Type.Array, _), _) => n
@@ -147,7 +148,7 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
       assertNotFoldedToTrue(entry)
   }
 
-  // A declared array type proves nothing when casts are lenient
+  // With lenient casts the declared type of an array can be wrong
   @Test def typeTestOfMistypedReturnStaysWithLenientCasts(): Unit = optimize(
     entry = "Test",
     sources = Map(
@@ -198,8 +199,9 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
       assertFalse(entry.show, keepsCast)
       assertEquals(entry.show, Seq(nir.Val.True), sinkArgs(entry))
   }
-  // A clone or a copy has the class of the array it copies: the cast scalac
-  // adds after the call folds
+
+  // Copies have the type of the original array, so the cast scalac adds is
+  // removed
   @Test def castOfArrayCopyFolds(): Unit = optimize(
     entry = "Test",
     sources = Map(

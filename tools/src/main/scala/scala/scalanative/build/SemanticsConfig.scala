@@ -34,15 +34,13 @@ sealed trait SemanticsConfig {
   def withStrictExternCallSemantics(value: Boolean): SemanticsConfig
 
   /**
-    * Controls casts to arrays of references. Type tests and pattern matches always check the element type as on the JVM.
-    * When enabled (default) casts check the element type too, e.g. an `Object[]` cannot be cast to `String[]`.
-    * When disabled any array of references can be cast to another one, as before 0.5.14 - use it for libraries that create arrays with wrong element types, e.g. compiled with older Scala Native.
+    * Controls casts to arrays of references. When enabled (default) casts check the element type, e.g. an `Object[]` cannot be cast to `String[]`.
+    * When disabled they accept any array of references, as before 0.5.15. Disable it for libraries that create arrays with wrong element types.
+    * Type tests and pattern matches always check the element type.
     */
   def strictArrayCasts: Boolean
   /**
-    * Sets behaviour of casts to arrays of references. Type tests and pattern matches always check the element type as on the JVM.
-    * When enabled (default) casts check the element type too, e.g. an `Object[]` cannot be cast to `String[]`.
-    * When disabled any array of references can be cast to another one, as before 0.5.14 - use it for libraries that create arrays with wrong element types, e.g. compiled with older Scala Native.
+    * Sets behaviour of casts to arrays of references, see `strictArrayCasts`.
     */
   def withStrictArrayCasts(value: Boolean): SemanticsConfig
 // format: on

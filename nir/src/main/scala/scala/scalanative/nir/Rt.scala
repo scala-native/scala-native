@@ -83,7 +83,7 @@ private[scalanative] object Rt {
   val BlobArray = Ref(Global.Top("scala.scalanative.runtime.BlobArray"))
   val ObjectArray = Ref(Global.Top("scala.scalanative.runtime.ObjectArray"))
   val SafeZone = Ref(Global.Top("scala.scalanative.memory.SafeZone"))
-  // ObjectArray.alloc of arrays of references with their own class
+  // ObjectArray.alloc overloads that take the class of the array
   val TypedArrayAllocSig = Sig.Method("alloc", Seq(Int, Ptr, ObjectArray))
   val TypedArrayZoneAllocSig =
     Sig.Method("alloc", Seq(Int, Ptr, SafeZone, ObjectArray))

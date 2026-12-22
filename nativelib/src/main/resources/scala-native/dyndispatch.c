@@ -25,8 +25,8 @@ void scalanative_register_reflective_proxies(
     reflectiveProxies = table;
 }
 
-/* Lineage index of ObjectArray: Object, runtime.Array, ObjectArray. Keep in
- * sync with codegen.ReflectiveProxyTable. */
+/* Index of ObjectArray in the lineage of every array of references. Checked by
+ * codegen.ReflectiveProxyTable. */
 #define OBJECT_ARRAY_LINEAGE_INDEX 2
 
 /* Proxy for the reflectively called signature `key` on an instance of
@@ -36,9 +36,8 @@ void *scalanative_dynmethod(Rtti *rtti, int32_t key) {
     if (table == NULL)
         return NULL;
     // Arrays of references share ObjectArray's proxies
-    const int32_t arrayBits = RTTI_FLAG_IS_ARRAY | RTTI_ARRAY_SCAN_MASK;
-    if ((rtti->rt.flags & arrayBits) ==
-        (RTTI_FLAG_IS_ARRAY | RTTI_ARRAY_SCAN_REFERENCES))
+    if (Rtti_HasFlag(rtti, RTTI_FLAG_IS_ARRAY) &&
+        Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES)
         rtti = rtti->lineage[OBJECT_ARRAY_LINEAGE_INDEX];
     uint32_t classKey = (uint32_t)rtti->rt.flags >> RTTI_CLASS_KEY_SHIFT;
     uint32_t mask = (uint32_t)table->mask;

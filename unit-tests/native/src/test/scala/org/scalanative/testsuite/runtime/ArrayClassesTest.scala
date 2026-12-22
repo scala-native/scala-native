@@ -12,7 +12,7 @@ import scala.scalanative.runtime.{
 class ArrayClassesTest {
   import ArrayClassesTest._
 
-  // No code mentions arrays of OnlyReflective
+  // Arrays of OnlyReflective are created only by reflection
   @Test def classesOfArrayTypesUnknownToTheLinker(): Unit = {
     val component: Class[_] = (new OnlyReflective: AnyRef).getClass
     val array = java.lang.reflect.Array
@@ -29,10 +29,7 @@ class ArrayClassesTest {
 
     for (i <- 0 until array.length) array(i) = new OnlyReflective
     val refs = array.map(new WeakReference(_))
-    for (_ <- 0 until 5) {
-      Seq.fill(1000)(new Array[Byte](64))
-      System.gc()
-    }
+    collectGarbage()
     refs.foreach(ref => assertNotNull(ref.get()))
     // Keeps the array alive until here
     assertTrue(array.forall(_.isInstanceOf[OnlyReflective]))
@@ -60,7 +57,7 @@ class ArrayClassesTest {
     assertEquals(System.identityHashCode(array), structural.hashCode())
   }
 
-  @Test def classesAreCreatedOnceAndCached(): Unit = {
+  @Test def linkerClassesAreReused(): Unit = {
     val cls = ArrayClasses.of(classOf[Component])
     assertSame(cls, ArrayClasses.of(classOf[Component]))
     assertSame(cls, new Array[Component](0).getClass)
@@ -75,7 +72,7 @@ class ArrayClassesTest {
     assertSame(classOf[ObjectArray], ArrayClasses.of(classOf[Object]))
   }
 
-  // runtime.Array has the array flag, but it is no array type
+  // runtime.Array has the array flag, but no component type
   @Test def classOfArraysOfTheAbstractArrayClass(): Unit = {
     val component = classOf[scala.scalanative.runtime.Array[_]]
     val cls = ArrayClasses.of(component)
@@ -84,17 +81,18 @@ class ArrayClassesTest {
     assertTrue(cls.isInstance(new Array[Array[Int]](1)))
     assertTrue(cls.isInstance(new Array[Array[String]](1)))
     assertFalse(cls.isInstance(new Array[String](1)))
+    assertSame(
+      ArrayClasses.of(cls),
+      java.lang.reflect.Array.newInstance(component, 1, 1).getClass
+    )
   }
 
-  // The name is referenced only from outside the heap
+  // Only the class, which is not on the heap, references its name
   @Test def nameOfARuntimeClassSurvivesCollections(): Unit = {
     val name = new WeakReference(
       ArrayClasses.of(classOf[NamedAtRuntime]).getName()
     )
-    for (_ <- 0 until 5) {
-      Seq.fill(1000)(new Array[Byte](64))
-      System.gc()
-    }
+    collectGarbage()
     assertNotNull("the name of the class was collected", name.get())
     assertEquals(
       "[L" + classOf[NamedAtRuntime].getName() + ";",
@@ -102,13 +100,10 @@ class ArrayClassesTest {
     )
   }
 
-  @Test def elementsOfArraysWithRuntimeClassesAreScanned(): Unit = {
+  @Test def elementsOfArraysOfReferencesAreScanned(): Unit = {
     val arrays = Array.fill(16)(Array.fill(64)(new Component))
     val refs = arrays.map(a => new WeakReference(a(0)))
-    for (_ <- 0 until 5) {
-      Seq.fill(1000)(new Array[Byte](64))
-      System.gc()
-    }
+    collectGarbage()
     refs.foreach(ref => assertNotNull(ref.get()))
     arrays.foreach(a => assertSame(classOf[Array[Component]], a.getClass))
   }
@@ -118,4 +113,10 @@ object ArrayClassesTest {
   private class Component
   private class NamedAtRuntime
   private class OnlyReflective
+
+  private def collectGarbage(): Unit =
+    for (_ <- 0 until 5) {
+      Seq.fill(1000)(new Array[Byte](64))
+      System.gc()
+    }
 }

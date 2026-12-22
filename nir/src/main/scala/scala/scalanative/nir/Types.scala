@@ -137,7 +137,7 @@ object Type {
     final def isExact: Boolean = this match {
       case Type.Null => true
       case Type.Unit => true
-      // Arrays of references are covariant
+      // An array of references can hold an array of a subtype
       case a: Type.Array => typeToArray.contains(a.ty) && a.ty != Rt.Object
       case r: Type.Ref   => r.exact
     }
@@ -277,11 +277,10 @@ object Type {
     Type.Double -> Global.Top("scala.scalanative.runtime.DoubleArray"),
     Rt.Object -> Global.Top("scala.scalanative.runtime.ObjectArray")
   )
-  private val arrayClassToElement: Map[Global.Top, Type] =
-    typeToArray.map { case (k, v) => (v, k) }
-  val arrayToType: Map[Global.Top, Type] = arrayClassToElement + (
-    Global.Top("scala.scalanative.runtime.BlobArray") -> Type.Byte
-  )
+  val arrayToType: Map[Global.Top, Type] =
+    typeToArray.map { case (k, v) => (v, k) } + (
+      Global.Top("scala.scalanative.runtime.BlobArray") -> Type.Byte
+    )
   def toArrayClass(ty: Type): Global.Top = ty match {
     case _ if typeToArray.contains(ty) =>
       typeToArray(ty)
@@ -295,29 +294,32 @@ object Type {
       else None
     }
 
-  /** Primitives, flagless references and arrays of those; anything else is
-   *  `Object`.
+  /** Canonical element type: a primitive, a reference without flags, or an
+   *  array of those. Any other type becomes `Object`.
    */
   def canonicalArrayElement(ty: Type): Type = ty match {
     case Array(elem, _)  => Array(canonicalArrayElement(elem))
     case Ref(name, _, _) =>
-      arrayClassToElement.get(name) match {
-        case Some(elem)                          => Array(elem)
-        case None if isSyntheticArrayClass(name) =>
-          Array(canonicalArrayElement(fromDescriptor(name.id.substring(1))))
-        case None => Ref(name)
+      fromArrayClass(name) match {
+        case Some(elem) if name != Rt.BlobArray.name =>
+          Array(canonicalArrayElement(elem))
+        case _ => Ref(name)
       }
     case _ if typeToArray.contains(ty) => ty
     case _                             => Rt.Object
   }
 
-  /** Canonical `classOf` type: arrays as `Array`, never as `Ref(XArray)`. */
+  /** Canonical type of a `classOf`. Arrays are always `Array`, never
+   *  `Ref(XArray)`.
+   */
   def classOfType(ty: Type): Type = ty match {
     case _: Array | _: Ref => canonicalArrayElement(ty)
     case _                 => Ref(typeToName(ty))
   }
 
-  /** Class of a parameter type recorded for reflective instantiation. */
+  /** Type of a constructor parameter in reflective instantiation data. Unlike
+   *  in `classOfType`, `BoxedUnit` becomes the primitive `void`.
+   */
   def parameterClassType(ty: Type): Type = ty match {
     case _: Array => ty
     case _        => Ref(typeToName(ty))
@@ -327,15 +329,19 @@ object Type {
   def isArray(clsName: Global.Top): Boolean =
     arrayToType.contains(clsName) || isSyntheticArrayClass(clsName)
 
-  /** `XArray` and `ObjectArray`, otherwise a linker-defined subclass of
-   *  `ObjectArray` named as on the JVM, e.g. `[Ljava.lang.String;`.
+  /** Name of the class of arrays of `elem`: `XArray` for primitives,
+   *  `ObjectArray` for `Object`, otherwise a linker-defined class named as on
+   *  the JVM, e.g. `[Ljava.lang.String;`.
    */
   def arrayClassName(elem: Type): Global.Top = {
     val canonical = canonicalArrayElement(elem)
-    typeToArray.getOrElse(canonical, Global.Top("[" + descriptor(canonical)))
+    typeToArray.getOrElse(canonical, Global.Top(arrayDescriptor(canonical)))
   }
 
-  /** Arrays of `elem` have a class of their own, see `arrayClassName`. */
+  /** Name of arrays of `elem` on the JVM, e.g. `[I`. */
+  def arrayDescriptor(elem: Type): java.lang.String = "[" + descriptor(elem)
+
+  /** Whether the linker defines the class of arrays of `elem`. */
   def hasSyntheticArrayClass(elem: Type): Boolean =
     !typeToArray.contains(canonicalArrayElement(elem))
 
@@ -343,17 +349,17 @@ object Type {
     name == Rt.ObjectArray.name || isSyntheticArrayClass(name)
 
   def classOfClassName(ty: Type): Global.Top = ty match {
-    case Array(elem, _)  => arrayClassName(elem)
-    case Ref(name, _, _) => name
-    case _               => typeToName(ty)
+    case Array(elem, _) => arrayClassName(elem)
+    case ref: RefKind   => ref.className
+    case _              => typeToName(ty)
   }
 
   def isSyntheticArrayClass(name: Global.Top): Boolean =
     name.id.startsWith("[")
 
-  /** Linker-defined trait implemented by arrays whose elements implement
-   *  `elem`, a trait or another marker: `#[LT;` for `T[]`, `#[[LT;` for
-   *  `T[][]`. Never visible to reflection.
+  /** Name of the marker trait that stands for arrays of the trait or marker
+   *  `elem`: `#[LT;` for `T[]`, `#[[LT;` for `T[][]`. Not visible to
+   *  reflection.
    */
   def arrayMarkerName(elem: Global.Top): Global.Top =
     if (isArrayMarker(elem)) Global.Top("#[" + elem.id.substring(1))
@@ -361,7 +367,17 @@ object Type {
 
   def isArrayMarker(name: Global.Top): Boolean = name.id.startsWith("#")
 
-  /** The trait or marker whose arrays the marker stands for. */
+  /** Name of the marker that stands for the arrays of class `arrayClass`. */
+  def markerOfArrayClass(arrayClass: Global.Top): Global.Top =
+    Global.Top("#" + arrayClass.id)
+
+  /** The inverse of `markerOfArrayClass`. */
+  def arrayClassOfMarker(marker: Global.Top): Global.Top =
+    Global.Top(marker.id.substring(1))
+
+  /** The trait or marker that `name` was made from, the inverse of
+   *  `arrayMarkerName`.
+   */
   def arrayMarkerElement(name: Global.Top): Global.Top = {
     val desc = name.id.substring(2)
     if (desc.startsWith("[")) Global.Top("#" + desc)

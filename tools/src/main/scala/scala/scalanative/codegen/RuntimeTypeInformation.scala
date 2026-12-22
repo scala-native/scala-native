@@ -136,8 +136,8 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
 
 private[scalanative] object RuntimeTypeInformation {
 
-  /** Name returned by `Class.getName` for a class with this symbol. */
-  private[scalanative] def javaName(name: nir.Global.Top): String = {
+  /** Result of `Class.getName` for the class `name`. */
+  def javaName(name: nir.Global.Top): String = {
     if (name.id.startsWith("scala.scalanative.runtime.")) name.id match {
       case "scala.scalanative.runtime.PrimitiveByte"    => "byte"
       case "scala.scalanative.runtime.PrimitiveShort"   => "short"
@@ -150,17 +150,10 @@ private[scalanative] object RuntimeTypeInformation {
       case "scala.scalanative.runtime.PrimitiveUnit"    => "void"
       case "scala.scalanative.runtime.RawSize"          => "size"
       case "scala.scalanative.runtime.RawPtr"           => "pointer"
-      case "scala.scalanative.runtime.BoxedUnit$"   => "scala.runtime.BoxedUnit"
-      case "scala.scalanative.runtime.BooleanArray" => "[Z"
-      case "scala.scalanative.runtime.CharArray"    => "[C"
-      case "scala.scalanative.runtime.ByteArray"    => "[B"
-      case "scala.scalanative.runtime.ShortArray"   => "[S"
-      case "scala.scalanative.runtime.IntArray"     => "[I"
-      case "scala.scalanative.runtime.LongArray"    => "[J"
-      case "scala.scalanative.runtime.FloatArray"   => "[F"
-      case "scala.scalanative.runtime.DoubleArray"  => "[D"
-      case "scala.scalanative.runtime.ObjectArray"  => "[Ljava.lang.Object;"
-      case name                                     => name
+      case "scala.scalanative.runtime.BoxedUnit$" => "scala.runtime.BoxedUnit"
+      case _ if name == nir.Rt.BlobArray.name     => name.id
+      case _                                      =>
+        nir.Type.fromArrayClass(name).fold(name.id)(nir.Type.arrayDescriptor)
     }
     else name.id
   }

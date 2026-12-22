@@ -31,9 +31,6 @@ object Array {
     }
   }
 
-  // Of array types, as in the JVM
-  private final val MaxDimensions = 255
-
   def newInstance(
       componentType: Class[_],
       dimensions: scala.Array[scala.Int]
@@ -43,18 +40,8 @@ object Array {
     if (dimensions.length == 0)
       throw new IllegalArgumentException("Empty dimensions array")
 
-    // Checked before creating any class, which stays in the runtime class pool
-    var rank = dimensions.length
-    var inner: Class[_] = componentType
-    while (inner.isArray()) {
-      rank += 1
-      inner = inner.getComponentType()
-    }
-    if (rank > MaxDimensions)
-      throw new IllegalArgumentException(
-        "Cannot create an array type with more than " + MaxDimensions +
-          " dimensions"
-      )
+    // Validate first: classes created at runtime are never freed
+    ArrayClasses.checkDimensions(componentType, dimensions.length)
     var idx = 0
     while (idx < dimensions.length) {
       if (dimensions(idx) < 0)
@@ -62,19 +49,9 @@ object Array {
       idx += 1
     }
 
-    // Class of the outermost array
-    var cls: Class[_] = componentType
-    var level = 0
-    while (level < dimensions.length) {
-      cls = ArrayClasses.of(cls)
-      level += 1
-    }
-
-    // The class of each nested array is the component of its parent's class
+    // Allocates the array of dimension `idx`, whose class is `arrayClass`
     def fill(idx: Int, arrayClass: Class[_]): AnyRef = {
       val length = dimensions(idx)
-      if (length < 0) throw new NegativeArraySizeException(length.toString)
-
       if (idx == dimensions.length - 1 && componentType.isPrimitive()) {
         newInstance(componentType, length)
       } else {
@@ -94,7 +71,7 @@ object Array {
       }
     }
 
-    fill(0, cls)
+    fill(0, ArrayClasses.of(componentType, dimensions.length))
   }
 
   def getLength(array: AnyRef): Int = array match {

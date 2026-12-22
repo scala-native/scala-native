@@ -64,7 +64,7 @@ private[scalanative] class Metadata(
   val classes: Seq[Class] = initClasses()
   val traits: Seq[Trait] = analysis.infos.valuesIterator
     .collect {
-      case info: Trait if !isArrayMarker(info) || isTested(info) => info
+      case info: Trait if isEmitted(info) => info
     }
     .toIndexedSeq
     .sortBy(_.name.mangle)
@@ -200,29 +200,33 @@ private[scalanative] class Metadata(
   /** Key of a trait in itables, see StableHash.traitKey */
   def traitKey(trt: Trait): Int = traitKeys(trt)
 
-  /** Traits implemented by the class or trait, ordered by name, without array
-   *  markers: as seen by reflection
+  /** Traits implemented by the class or trait, ordered by name, as seen by
+   *  reflection: without array markers.
    */
   def interfaces(info: ScopeInfo): Seq[Trait] =
-    allInterfaces(info).filterNot(isArrayMarker)
+    implementedTraits(info)(!isArrayMarker(_))
 
-  /** Traits in the itable of the class: also array markers that some type test
-   *  can target
+  /** Traits in the itable of the class: its interfaces and the array markers
+   *  used by type tests.
    */
   def itableTraits(cls: Class): Seq[Trait] =
-    allInterfaces(cls).filter(trt => !isArrayMarker(trt) || isTested(trt))
+    implementedTraits(cls)(traitKeys.contains)
 
-  private def allInterfaces(info: ScopeInfo): Seq[Trait] =
+  private def implementedTraits(
+      info: ScopeInfo
+  )(isIncluded: Trait => Boolean): Seq[Trait] =
     info.linearized
-      .collect { case trt: Trait if trt != info => trt }
+      .collect { case trt: Trait if trt != info && isIncluded(trt) => trt }
       .distinct
       .sortBy(_.name.mangle)
 
-  def isArrayMarker(trt: Trait): Boolean = nir.Type.isArrayMarker(trt.name)
+  private def isArrayMarker(trt: Trait): Boolean =
+    nir.Type.isArrayMarker(trt.name)
 
-  // Tests against T[] target the marker of T, they reach the class of T[]
-  private def isTested(marker: Trait): Boolean =
-    analysis.infos.contains(nir.Global.Top(marker.name.id.substring(1)))
+  // A type test against T[] makes the class of T[] reachable
+  private def isEmitted(trt: Trait): Boolean =
+    !isArrayMarker(trt) ||
+      analysis.infos.contains(nir.Type.arrayClassOfMarker(trt.name))
 
   // Classes in pre-order of the class hierarchy, primitive types first
   private def initClasses(): Seq[Class] = {

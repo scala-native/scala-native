@@ -373,9 +373,9 @@ object Val {
    */
   final case class Virtual(key: scala.Long) extends Val
 
-  /** A reference to `java.lang.Class[_]` of the class `name`. Since NIR
-   *  revision 12 every array type has its own class (`Type.arrayClassName`);
-   *  before, arrays of references were erased to `ObjectArray`.
+  /** A reference to the `java.lang.Class[_]` of the class `name`. In NIR older
+   *  than `Versions.arrayTypesRevision` all arrays of references use
+   *  `ObjectArray`.
    *
    *  Instances are emitted as global variables during code feneration. They are
    *  used to deduplicate `Class` instances. There should be only 1 instance per
@@ -386,18 +386,14 @@ object Val {
    *  multithreading and object monitors, we needed to edit one of its fields
    *  (specifically, `lockWord`), which contains the state of its lock.
    */
-  sealed case class ClassOf(name: nir.Global.Top) extends Val {
+  final case class ClassOf(name: nir.Global.Top) extends Val {
 
-    /** Canonical type of instances, see `Type.classOfType`. */
+    /** The type this is the class of, with arrays as `Type.Array`. */
     def tpe: nir.Type = nir.Type.classOfType(nir.Type.Ref(name))
   }
   object ClassOf {
-    def apply(name: nir.Global.Top): ClassOf = new ClassOf(name)
-    def apply(tpe: nir.Type): ClassOf = new OfType(nir.Type.classOfType(tpe))
-
-    // Keeps the type it was created from; to be merged into ClassOf in 1.0
-    private final class OfType(override val tpe: nir.Type)
-        extends ClassOf(nir.Type.classOfClassName(tpe))
+    def apply(tpe: nir.Type): ClassOf =
+      ClassOf(nir.Type.classOfClassName(nir.Type.classOfType(tpe)))
   }
 
 }

@@ -6,16 +6,35 @@ import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 import scala.scalanative.runtime.Intrinsics._
 
-/** Classes of arrays by component type.
- *
- *  The linker defines a class for each array type the program uses. Other array
- *  types get a copy of `ObjectArray`'s RTTI on first use, keeping its lineage
- *  and methods.
+/** Finds the class of arrays of a component type. Array types without a class
+ *  from the linker get one on first use: a copy of `ObjectArray`'s RTTI. See
+ *  docs/contrib/runtime-type-information.md.
  */
 object ArrayClasses {
 
   @inline def of(component: Class[_]): Class[_] =
     castRawPtrToObject(ArrayClassCache.of(component)).asInstanceOf[Class[_]]
+
+  /** The class of arrays with `dims` more dimensions than `component`. */
+  def of(component: Class[_], dims: Int): Class[_] = {
+    var cls = component
+    var level = 0
+    while (level < dims) {
+      cls = of(cls)
+      level += 1
+    }
+    cls
+  }
+
+  /** Throws if arrays with `added` more dimensions than `component` cannot
+   *  exist.
+   */
+  def checkDimensions(component: Class[_], added: Int): Unit =
+    if (dimensions(component.asInstanceOf[_Class[_]]) + added > MaxDimensions)
+      throw new IllegalArgumentException(
+        "Cannot create an array type with more than " + MaxDimensions +
+          " dimensions"
+      )
 
   @noinline private[runtime] def lookup(
       component: Class[_],
@@ -29,14 +48,14 @@ object ArrayClasses {
         val known = classes.get(component)
         if (known != null) known
         else {
-          // null when the pool is full; computeIfAbsent then maps nothing
+          // create returns null when the pool is full, then nothing is stored
           val created = classes.computeIfAbsent(component, _ => create(cls))
           if (created == null) throw poolExhausted(cls)
           created
         }
       }
-    // Release: readers load the class through this pointer (a dependent load,
-    // ordered on every supported architecture), so they see it initialized
+    // Release store: threads that read the class from the cache see it
+    // initialized
     val classPtr = castObjectToRawPtr(arrayClass)
     ffi.stdatomic.atomic_store_intptr(
       ArrayClassCache.entry(slot),
@@ -46,18 +65,19 @@ object ArrayClasses {
     classPtr
   }
 
-  @alwaysinline private[runtime] def dimensions(cls: _Class[_]): Int =
-    if (cls.isArray())
+  // 0 also for runtime.Array, which has the array flag but no component type
+  private def dimensions(cls: _Class[_]): Int =
+    if (cls.getComponentType() == null) 0
+    else
       (cls.flags & _Class.Flags.ArrayDimensionsMask) >>>
         _Class.Flags.ArrayDimensionsShift
-    else 0
 
   private[runtime] final val MaxDimensions = 255
 
-  // RTTI size of ObjectArray, set with `classes`
+  // RTTI size of ObjectArray, set when `classes` is initialized
   private var objectArrayClassSize: RawSize = _
 
-  // Seeded with the linker's classes, from their sn_arrayclasses entries
+  // Starts with the classes defined by the linker
   private lazy val classes: ConcurrentHashMap[Class[_], Class[_]] = {
     val map = new ConcurrentHashMap[Class[_], Class[_]]
     val ptrSize = _Class.PtrSize
@@ -100,7 +120,7 @@ object ArrayClasses {
         "Cannot create an array of " + component.getName()
       )
 
-  // Lists the array types created at runtime, to name in code instead
+  // The message lists the array types created at runtime
   @noinline private def poolExhausted(
       component: _Class[_]
   ): scala.scalanative.reflect.OutOfRuntimeClassSpaceError = {
@@ -130,7 +150,7 @@ object ArrayClasses {
     new scala.scalanative.reflect.OutOfRuntimeClassSpaceError(message.toString)
   }
 
-  // Out of line: inlined, each would add to the cold message code
+  // Not inlined, to keep the code of the error message small
   @noinline private def append(sb: java.lang.StringBuilder, s: String): Unit =
     sb.append(s)
 
@@ -138,48 +158,31 @@ object ArrayClasses {
     cls.asInstanceOf[Class[_]].getName()
 
   private def create(component: _Class[_]): Class[_] = {
-    // The abstract runtime.Array has the array flag but no component type
-    val ofArrays = component.getComponentType() != null
-    val dims = if (ofArrays) dimensions(component) + 1 else 1
-    if (dims > MaxDimensions)
-      throw new IllegalArgumentException(
-        "Cannot create an array type with more than " + MaxDimensions +
-          " dimensions"
-      )
+    checkDimensions(component, 1)
+    val dims = dimensions(component) + 1
     val template = classOf[ObjectArray].asInstanceOf[_Class[_]]
     val size = objectArrayClassSize
     val rawptr = StaticRoots.allocRuntimeClass(size)
     if (castRawPtrToLong(rawptr) == 0L) return null
     ffi.memcpy(rawptr, castObjectToRawPtr(template), size)
     val cls = castRawPtrToObject(rawptr).asInstanceOf[_Class[_]]
-    // The lock word is an Int; in a compact header it shares the class word
+    // The copy starts unlocked. Only the Int lock word is cleared: in a
+    // compact header it shares a word with the class.
     if (isMultithreadingEnabled)
       storeInt(elemRawPtr(rawptr, MemoryLayout.Rtti.LockWordOffset), 0)
     cls.flags = (template.flags & ~_Class.Flags.ArrayDimensionsMask) |
       (dims << _Class.Flags.ArrayDimensionsShift)
     cls.refFieldOffsets = castObjectToRawPtr(component)
     cls.name =
-      if (ofArrays) "[" + component.getName()
+      if (dims > 1) "[" + component.getName()
       else "[L" + component.getName() + ";"
     cls.asInstanceOf[Class[_]]
   }
 }
 
-/** Called by compiled type tests against arrays, for classes created at
- *  runtime. Has no fields, so calls need no module load.
- */
-object ArrayTypeTests {
-  def isSubclass(cls: Class[_], arrayClass: Class[_]): Boolean =
-    _Class.arrayIs(
-      cls.asInstanceOf[_Class[_]],
-      arrayClass.asInstanceOf[_Class[_]]
-    )
-}
-
-/** Fast path of `ArrayClasses.of`: a racy direct-mapped cache in static
- *  storage, entries validated by their component and published with a release
- *  store. Has no fields, so calls need no module load; classes stay raw
- *  pointers, with no casts.
+/** Direct-mapped cache in front of `ArrayClasses.lookup`. Races are harmless:
+ *  an entry is used only if its component matches. Has no fields, so calls do
+ *  not load the module.
  */
 object ArrayClassCache {
   // Keep in sync with ARRAY_CLASS_CACHE_SIZE in staticRoots.c

@@ -266,7 +266,7 @@ private[runtime] object _Class {
     final val ArrayDimensionsMask = 0xff00 // 0xff << 8
   }
 
-  // Excludes BlobArray
+  // Arrays of references, without BlobArray, which is scanned conservatively
   @alwaysinline private[runtime] def isReferenceArray(cls: _Class[_]) =
     (cls.flags & (Flags.IsArray | Flags.ArrayScanMask)) ==
       (Flags.IsArray | Flags.ArrayScanReferences)
@@ -301,7 +301,7 @@ private[runtime] object _Class {
       )
     )
 
-  // The component of the array class `cls`, kept raw
+  // Component type of the array class `cls`, as a raw pointer
   @alwaysinline private[runtime] def rawComponentType(cls: RawPtr): RawPtr = {
     val like = classOf[ObjectArray].asInstanceOf[_Class[_]]
     Intrinsics.loadRawPtr(
@@ -489,7 +489,7 @@ private[runtime] object LinkedClasses {
         case _             => throw new ClassNotFoundException(className)
       }
 
-  // `[` per dimension, then a primitive code or `L<class name>;`
+  // Parses `[` for each dimension, then a primitive code or `L<class name>;`
   private def arrayForName(className: String): Class[_] = {
     def notFound() = throw new ClassNotFoundException(className)
     var dims = 0
@@ -511,18 +511,13 @@ private[runtime] object LinkedClasses {
       else if (element.length() > 2 && element.charAt(0) == 'L' &&
           element.charAt(element.length() - 1) == ';' &&
           element.charAt(1) != '[') {
-        // `L...;` names a class, never a primitive type
+        // `L...;` cannot name a primitive type
         val cls = forName(element.substring(1, element.length() - 1))
         if (cls.isPrimitive()) notFound()
         cls
       } else notFound()
     if (dims > ArrayClasses.MaxDimensions) notFound()
-    var cls = component
-    while (dims > 0) {
-      cls = ArrayClasses.of(cls)
-      dims -= 1
-    }
-    cls
+    ArrayClasses.of(component, dims)
   }
 
   // The class list section holds a pointer to the RTTI of every class and

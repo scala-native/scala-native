@@ -7,7 +7,7 @@ import org.junit.{Before, Test}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
-// Plain stores through a covariant array type (JLS 10.5)
+// Array assignment through a supertype checks the element type (JLS 10.5)
 class ArrayCovariantStoreTest {
 
   @Before def storesAreChecked(): Unit =

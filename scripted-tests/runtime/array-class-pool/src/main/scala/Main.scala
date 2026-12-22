@@ -2,7 +2,7 @@ import java.lang.reflect.{Array => JArray}
 
 import scala.scalanative.reflect.OutOfRuntimeClassSpaceError
 
-// No code names arrays of these classes
+// Arrays of these classes are only created by reflection
 class ProbeA
 class ProbeB
 
@@ -29,7 +29,7 @@ object Main {
       }
     }
     check(error != null, s"pool not exhausted after ${created.size()} classes")
-    // 4 KiB at least, about 200 bytes per class
+    // The pool has at least 4 KiB and a class takes about 200 bytes
     check(created.size() >= 16, s"only ${created.size()} classes fit")
 
     val lines = error.getMessage().linesIterator.toList

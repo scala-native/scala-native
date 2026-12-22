@@ -7,7 +7,8 @@ Each object starts with a pointer to the RTTI of its class.
 
 The contents of an RTTI structure depend only on the type and its ancestors,
 never on other classes of the program. Adding a class or a trait does not
-change the RTTI of unrelated types, nor the code that tests against them.
+change the RTTI of unrelated types, nor the code that tests against them. The
+one exception are the itables of array classes, see [Array classes](#array-classes).
 
 ## Layout
 
@@ -110,14 +111,15 @@ Array classes mirror covariance:
 
 `runtime.ArrayClasses` finds the class of arrays of a component for
 reflection: `java.lang.reflect.Array.newInstance`, `Class.arrayType` and
-`Class.forName`. It looks among the classes of the class list first.
+`Class.forName`. It looks first among the classes defined by the linker, listed
+with their RTTI size in the `sn_arrayclasses` section.
 
 An array type the linker never saw gets a class on first use:
 
 - It is a copy of `ObjectArray`'s RTTI with its own name, component and
-  dimensions. It shares `ObjectArray`'s lineage, itables and class key, so type
-  tests against `ObjectArray`, virtual calls and reflective calls work as for
-  any array of references.
+  dimensions. It shares `ObjectArray`'s lineage and itables, so type tests
+  against `ObjectArray` and virtual calls work as for any array of references.
+  Reflective calls on arrays of references always use `ObjectArray`'s proxies.
 - It lives in a fixed space in static storage, within reach of compact class
   references, and is never freed. Its name is a GC root.
 - The space holds 8 bytes per class of the program, from 4 KiB to 64 KiB, about
@@ -133,19 +135,19 @@ An array type the linker never saw gets a class on first use:
 - Against other arrays of references it is a class test: a lineage test
   against the class of `C[]` for a class `C`, or an itable test for the marker
   of `T[]` for a trait `T`.
-- When that fails on a class created at runtime, `ArrayTypeTests.isSubclass`
+- When that fails on a class created at runtime, `Class.isAssignableFrom`
   compares the components. Such classes are recognized by their lineage,
   which stops at `ObjectArray`. Casts, which rarely fail, call it on any
   failure instead, to keep the inline code short.
-- Poly-inlined calls test the classes of arrays last: classes created at
-  runtime match no test, and they share `ObjectArray`'s methods.
+- Poly-inlined calls reach `ObjectArray` last, without a test: it stands for all
+  arrays of references, including those with classes created at runtime.
 - With `SemanticsConfig.strictArrayCasts` disabled, casts only check that the
   value is an array of references, as in earlier releases. Type tests and
   reflection check element types either way.
 
 ## Class list
 
-Every class and trait also has `<Name>$G9classlist`, a pointer to its RTTI in
+Every class and trait, except array markers, also has `<Name>$G9classlist`, a pointer to its RTTI in
 the `sn_classlist` section. `Class.forName` iterates that section.
 
 ## Class instance tests
