@@ -578,27 +578,18 @@ object EnvVars {
   private var snapshot: scala.Array[scala.Byte] = null
   // Offset of each entry in `snapshot`, then snapshot.length
   private var entryStarts: scala.Array[Int] = null
-  private var complete = false
-  // Fully decoded and never edited: the maps no longer change
-  @volatile private var lockFreeReads = false
+  @volatile private var complete = false
 
   def getenv(): ju.Map[String, String] = {
-    if (!lockFreeReads) synchronized { if (!complete) decodeAll() }
+    if (!complete) synchronized { if (!complete) decodeAll() }
     unmodifiable
   }
 
-  def getenv(key: String): String = {
-    if (lockFreeReads) {
-      val value = byName.get(key)
-      // Once cleared by an edit the flag stays false: if it is still set, no
-      // edit overlapped the read
-      if (lockFreeReads) return value
-    }
-    synchronized {
-      val value = byName.get(key)
-      if (value != null || complete) value
-      else find(key)
-    }
+  // Always under the lock: set/unset may change the maps at any time
+  def getenv(key: String): String = synchronized {
+    val value = byName.get(key)
+    if (value != null || complete) value
+    else find(key)
   }
 
   private def takeSnapshot(): Unit =
@@ -640,7 +631,6 @@ object EnvVars {
     snapshot = null
     entryStarts = null
     complete = true
-    lockFreeReads = true
   }
 
   // Finds the first entry named `key` without decoding the others, adds it to
@@ -740,8 +730,6 @@ object EnvVars {
       throw new IllegalStateException(
         s"Cannot change environment variable '$name'"
       )
-    // Readers now take the lock, so they never see a map being changed
-    lockFreeReads = false
     // A replaced variable is put over the old entry, never removed first, so
     // readers of the getenv() map do not see it missing meanwhile
     if (isWindows) {
