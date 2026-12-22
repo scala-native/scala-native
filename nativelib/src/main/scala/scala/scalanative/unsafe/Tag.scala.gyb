@@ -254,9 +254,9 @@ object Tag {
   % end
 
   @alwaysinline implicit def materializePtrTag[T](implicit tag: Tag[T]): Tag[unsafe.Ptr[T]] =
-    Tag.Ptr(tag)
+    new Tag.Ptr(tag)
   @alwaysinline implicit def materializeClassTag[T <: AnyRef: ClassTag]: Tag[T] =
-    Tag.Class(implicitly[ClassTag[T]].runtimeClass.asInstanceOf[java.lang.Class[T]])
+    new Tag.Class(implicitly[ClassTag[T]].runtimeClass.asInstanceOf[java.lang.Class[T]])
   @alwaysinline implicit def materializeSizeTag: Tag[unsafe.Size] =
     Tag.Size
   @alwaysinline implicit def materializeUSizeTag: Tag[unsigned.USize] =
@@ -275,7 +275,7 @@ object Tag {
   %   JustNs  = "[" + ", ".join(Ns) + "]"
   %   tags    = ", ".join("implicitly[Tag[{}]]".format(N) for N in Ns)
   @alwaysinline implicit def materializeNatDigit${N}Tag${BoundNs}: Tag.Digit${N}${JustNs} =
-    Tag.Digit${N}(${tags})
+    new Tag.Digit${N}(${tags})
   % end
   % for N in range(0, 23):
   %   Ts      = ["T" + str(i) for i in range(1, N + 1)]
@@ -283,10 +283,10 @@ object Tag {
   %   JustTs  = "" if N == 0 else "[" + ", ".join(Ts) + "]"
   %   tags    = ", ".join("implicitly[Tag[{}]]".format(T) for T in Ts)
   @alwaysinline implicit def materializeCStruct${N}Tag${BoundTs}: Tag.CStruct${N}${JustTs} =
-    Tag.CStruct${N}(${tags})
+    new Tag.CStruct${N}(${tags})
   % end
   @alwaysinline implicit def materializeCArrayTag[T: Tag, N <: unsafe.Nat: Tag]: Tag.CArray[T, N] =
-    Tag.CArray(implicitly[Tag[T]], implicitly[Tag[N]])
+    new Tag.CArray(implicitly[Tag[T]], implicitly[Tag[N]])
   % for N in range(0, 23):
   %   tps     = ", ".join(["T" + str(i)                for i in range(1, N+1)] + ["R"])
   %   tpsDecl = ", ".join(["T" + str(i) + ": Tag"      for i in range(1, N+1)] + ["R: Tag"])

@@ -2405,9 +2405,9 @@ object Tag {
       extends CFuncPtrTag[unsafe.CFuncPtr22[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21, T22, R]]
 
   @alwaysinline implicit def materializePtrTag[T](implicit tag: Tag[T]): Tag[unsafe.Ptr[T]] =
-    Tag.Ptr(tag)
+    new Tag.Ptr(tag)
   @alwaysinline implicit def materializeClassTag[T <: AnyRef: ClassTag]: Tag[T] =
-    Tag.Class(implicitly[ClassTag[T]].runtimeClass.asInstanceOf[java.lang.Class[T]])
+    new Tag.Class(implicitly[ClassTag[T]].runtimeClass.asInstanceOf[java.lang.Class[T]])
   @alwaysinline implicit def materializeSizeTag: Tag[unsafe.Size] =
     Tag.Size
   @alwaysinline implicit def materializeUSizeTag: Tag[unsigned.USize] =
@@ -2459,69 +2459,69 @@ object Tag {
   @alwaysinline implicit def materializeNat9Tag: Tag[unsafe.Nat._9] =
     Nat9
   @alwaysinline implicit def materializeNatDigit2Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag]: Tag.Digit2[N1, N2] =
-    Tag.Digit2(implicitly[Tag[N1]], implicitly[Tag[N2]])
+    new Tag.Digit2(implicitly[Tag[N1]], implicitly[Tag[N2]])
   @alwaysinline implicit def materializeNatDigit3Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag, N3 <: Nat.Base : Tag]: Tag.Digit3[N1, N2, N3] =
-    Tag.Digit3(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]])
+    new Tag.Digit3(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]])
   @alwaysinline implicit def materializeNatDigit4Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag, N3 <: Nat.Base : Tag, N4 <: Nat.Base : Tag]: Tag.Digit4[N1, N2, N3, N4] =
-    Tag.Digit4(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]])
+    new Tag.Digit4(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]])
   @alwaysinline implicit def materializeNatDigit5Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag, N3 <: Nat.Base : Tag, N4 <: Nat.Base : Tag, N5 <: Nat.Base : Tag]: Tag.Digit5[N1, N2, N3, N4, N5] =
-    Tag.Digit5(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]])
+    new Tag.Digit5(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]])
   @alwaysinline implicit def materializeNatDigit6Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag, N3 <: Nat.Base : Tag, N4 <: Nat.Base : Tag, N5 <: Nat.Base : Tag, N6 <: Nat.Base : Tag]: Tag.Digit6[N1, N2, N3, N4, N5, N6] =
-    Tag.Digit6(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]])
+    new Tag.Digit6(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]])
   @alwaysinline implicit def materializeNatDigit7Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag, N3 <: Nat.Base : Tag, N4 <: Nat.Base : Tag, N5 <: Nat.Base : Tag, N6 <: Nat.Base : Tag, N7 <: Nat.Base : Tag]: Tag.Digit7[N1, N2, N3, N4, N5, N6, N7] =
-    Tag.Digit7(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]], implicitly[Tag[N7]])
+    new Tag.Digit7(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]], implicitly[Tag[N7]])
   @alwaysinline implicit def materializeNatDigit8Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag, N3 <: Nat.Base : Tag, N4 <: Nat.Base : Tag, N5 <: Nat.Base : Tag, N6 <: Nat.Base : Tag, N7 <: Nat.Base : Tag, N8 <: Nat.Base : Tag]: Tag.Digit8[N1, N2, N3, N4, N5, N6, N7, N8] =
-    Tag.Digit8(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]], implicitly[Tag[N7]], implicitly[Tag[N8]])
+    new Tag.Digit8(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]], implicitly[Tag[N7]], implicitly[Tag[N8]])
   @alwaysinline implicit def materializeNatDigit9Tag[N1 <: Nat.Base : Tag, N2 <: Nat.Base : Tag, N3 <: Nat.Base : Tag, N4 <: Nat.Base : Tag, N5 <: Nat.Base : Tag, N6 <: Nat.Base : Tag, N7 <: Nat.Base : Tag, N8 <: Nat.Base : Tag, N9 <: Nat.Base : Tag]: Tag.Digit9[N1, N2, N3, N4, N5, N6, N7, N8, N9] =
-    Tag.Digit9(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]], implicitly[Tag[N7]], implicitly[Tag[N8]], implicitly[Tag[N9]])
+    new Tag.Digit9(implicitly[Tag[N1]], implicitly[Tag[N2]], implicitly[Tag[N3]], implicitly[Tag[N4]], implicitly[Tag[N5]], implicitly[Tag[N6]], implicitly[Tag[N7]], implicitly[Tag[N8]], implicitly[Tag[N9]])
   @alwaysinline implicit def materializeCStruct0Tag: Tag.CStruct0 =
-    Tag.CStruct0()
+    new Tag.CStruct0()
   @alwaysinline implicit def materializeCStruct1Tag[T1: Tag]: Tag.CStruct1[T1] =
-    Tag.CStruct1(implicitly[Tag[T1]])
+    new Tag.CStruct1(implicitly[Tag[T1]])
   @alwaysinline implicit def materializeCStruct2Tag[T1: Tag, T2: Tag]: Tag.CStruct2[T1, T2] =
-    Tag.CStruct2(implicitly[Tag[T1]], implicitly[Tag[T2]])
+    new Tag.CStruct2(implicitly[Tag[T1]], implicitly[Tag[T2]])
   @alwaysinline implicit def materializeCStruct3Tag[T1: Tag, T2: Tag, T3: Tag]: Tag.CStruct3[T1, T2, T3] =
-    Tag.CStruct3(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]])
+    new Tag.CStruct3(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]])
   @alwaysinline implicit def materializeCStruct4Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag]: Tag.CStruct4[T1, T2, T3, T4] =
-    Tag.CStruct4(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]])
+    new Tag.CStruct4(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]])
   @alwaysinline implicit def materializeCStruct5Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag]: Tag.CStruct5[T1, T2, T3, T4, T5] =
-    Tag.CStruct5(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]])
+    new Tag.CStruct5(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]])
   @alwaysinline implicit def materializeCStruct6Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag]: Tag.CStruct6[T1, T2, T3, T4, T5, T6] =
-    Tag.CStruct6(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]])
+    new Tag.CStruct6(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]])
   @alwaysinline implicit def materializeCStruct7Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag]: Tag.CStruct7[T1, T2, T3, T4, T5, T6, T7] =
-    Tag.CStruct7(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]])
+    new Tag.CStruct7(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]])
   @alwaysinline implicit def materializeCStruct8Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag]: Tag.CStruct8[T1, T2, T3, T4, T5, T6, T7, T8] =
-    Tag.CStruct8(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]])
+    new Tag.CStruct8(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]])
   @alwaysinline implicit def materializeCStruct9Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag]: Tag.CStruct9[T1, T2, T3, T4, T5, T6, T7, T8, T9] =
-    Tag.CStruct9(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]])
+    new Tag.CStruct9(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]])
   @alwaysinline implicit def materializeCStruct10Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag]: Tag.CStruct10[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10] =
-    Tag.CStruct10(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]])
+    new Tag.CStruct10(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]])
   @alwaysinline implicit def materializeCStruct11Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag]: Tag.CStruct11[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11] =
-    Tag.CStruct11(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]])
+    new Tag.CStruct11(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]])
   @alwaysinline implicit def materializeCStruct12Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag]: Tag.CStruct12[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12] =
-    Tag.CStruct12(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]])
+    new Tag.CStruct12(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]])
   @alwaysinline implicit def materializeCStruct13Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag]: Tag.CStruct13[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13] =
-    Tag.CStruct13(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]])
+    new Tag.CStruct13(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]])
   @alwaysinline implicit def materializeCStruct14Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag]: Tag.CStruct14[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14] =
-    Tag.CStruct14(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]])
+    new Tag.CStruct14(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]])
   @alwaysinline implicit def materializeCStruct15Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag]: Tag.CStruct15[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15] =
-    Tag.CStruct15(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]])
+    new Tag.CStruct15(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]])
   @alwaysinline implicit def materializeCStruct16Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag, T16: Tag]: Tag.CStruct16[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16] =
-    Tag.CStruct16(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]])
+    new Tag.CStruct16(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]])
   @alwaysinline implicit def materializeCStruct17Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag, T16: Tag, T17: Tag]: Tag.CStruct17[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17] =
-    Tag.CStruct17(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]])
+    new Tag.CStruct17(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]])
   @alwaysinline implicit def materializeCStruct18Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag, T16: Tag, T17: Tag, T18: Tag]: Tag.CStruct18[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18] =
-    Tag.CStruct18(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]])
+    new Tag.CStruct18(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]])
   @alwaysinline implicit def materializeCStruct19Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag, T16: Tag, T17: Tag, T18: Tag, T19: Tag]: Tag.CStruct19[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19] =
-    Tag.CStruct19(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]])
+    new Tag.CStruct19(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]])
   @alwaysinline implicit def materializeCStruct20Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag, T16: Tag, T17: Tag, T18: Tag, T19: Tag, T20: Tag]: Tag.CStruct20[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20] =
-    Tag.CStruct20(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]], implicitly[Tag[T20]])
+    new Tag.CStruct20(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]], implicitly[Tag[T20]])
   @alwaysinline implicit def materializeCStruct21Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag, T16: Tag, T17: Tag, T18: Tag, T19: Tag, T20: Tag, T21: Tag]: Tag.CStruct21[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21] =
-    Tag.CStruct21(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]], implicitly[Tag[T20]], implicitly[Tag[T21]])
+    new Tag.CStruct21(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]], implicitly[Tag[T20]], implicitly[Tag[T21]])
   @alwaysinline implicit def materializeCStruct22Tag[T1: Tag, T2: Tag, T3: Tag, T4: Tag, T5: Tag, T6: Tag, T7: Tag, T8: Tag, T9: Tag, T10: Tag, T11: Tag, T12: Tag, T13: Tag, T14: Tag, T15: Tag, T16: Tag, T17: Tag, T18: Tag, T19: Tag, T20: Tag, T21: Tag, T22: Tag]: Tag.CStruct22[T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T21, T22] =
-    Tag.CStruct22(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]], implicitly[Tag[T20]], implicitly[Tag[T21]], implicitly[Tag[T22]])
+    new Tag.CStruct22(implicitly[Tag[T1]], implicitly[Tag[T2]], implicitly[Tag[T3]], implicitly[Tag[T4]], implicitly[Tag[T5]], implicitly[Tag[T6]], implicitly[Tag[T7]], implicitly[Tag[T8]], implicitly[Tag[T9]], implicitly[Tag[T10]], implicitly[Tag[T11]], implicitly[Tag[T12]], implicitly[Tag[T13]], implicitly[Tag[T14]], implicitly[Tag[T15]], implicitly[Tag[T16]], implicitly[Tag[T17]], implicitly[Tag[T18]], implicitly[Tag[T19]], implicitly[Tag[T20]], implicitly[Tag[T21]], implicitly[Tag[T22]])
   @alwaysinline implicit def materializeCArrayTag[T: Tag, N <: unsafe.Nat: Tag]: Tag.CArray[T, N] =
-    Tag.CArray(implicitly[Tag[T]], implicitly[Tag[N]])
+    new Tag.CArray(implicitly[Tag[T]], implicitly[Tag[N]])
 
   @alwaysinline implicit def materializeCFuncPtr0[R: Tag]: CFuncPtrTag[unsafe.CFuncPtr0[R]] = {
     new CFuncPtrTag[unsafe.CFuncPtr0[R]] {
