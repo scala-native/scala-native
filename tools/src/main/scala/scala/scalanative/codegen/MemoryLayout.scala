@@ -102,10 +102,7 @@ private[scalanative] object MemoryLayout {
     }
 
   def align(offset: Long, alignment: Long): Long = {
-    val alignmentMask = alignment - 1L
-    val padding =
-      if ((offset & alignmentMask) == 0L) 0L
-      else alignment - (offset & alignmentMask)
+    val padding = (alignment - offset % alignment) % alignment
     offset + padding
   }
 
@@ -172,7 +169,20 @@ private[scalanative] object MemoryLayout {
         "scala.scalanative.meta.linktimeinfo.contendedPaddingWidth"
       meta.analysis.resolvedVals
         .get(propName)
-        .collectFirst { case nir.Val.Int(value) => value }
+        .collectFirst {
+          case nir.Val.Int(value)                      => value
+          case nir.Val.Short(value)                    => value.toInt
+          case nir.Val.Byte(value)                     => value.toInt
+          case nir.Val.Long(value) if value.isValidInt => value.toInt
+        }
+        .map { value =>
+          // power of 2 so that it divides the other alignments of its group
+          if (value < 8 || value > 8192 || (value & (value - 1)) != 0)
+            throw new BuildException(
+              s"Link-time property $propName must be a power of 2 between 8 and 8192, got $value"
+            )
+          value
+        }
         .getOrElse(
           throw new BuildException(
             s"Unable to resolve size of dynamic field alignment, linktime property not found: $propName"
