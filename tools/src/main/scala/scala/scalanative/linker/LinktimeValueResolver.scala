@@ -56,6 +56,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
   }
 
   private val resolvedValues = mutable.Map.empty[String, LinktimeValue]
+  // Values as provided or calculated, before conversion to a declared type
+  private val propertyValues = mutable.Map.empty[String, LinktimeValue]
 
   // required for @scala.scalanative.annotation.align(), always resolve
   resolveLinktimeProperty(contendedPaddingWidth, Some(nir.Type.Int))(
@@ -160,12 +162,14 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
       declaredType: Option[nir.Type] = None
   )(implicit pos: nir.SourcePosition): LinktimeValue = {
     val value =
-      resolvedValues.getOrElseUpdate(name, lookupLinktimeProperty(name))
-    declaredType.fold(value) { ty =>
-      val converted = convertToDeclaredType(name, value, ty)
-      if (converted ne value) resolvedValues(name) = converted
-      converted
+      propertyValues.getOrElseUpdate(name, lookupLinktimeProperty(name))
+    val converted =
+      declaredType.fold(value)(convertToDeclaredType(name, value, _))
+    declaredType match {
+      case Some(_) => resolvedValues(name) = converted
+      case None    => resolvedValues.getOrElseUpdate(name, converted)
     }
+    converted
   }
 
   /** Converts String values, e.g. passed from the command line, to the type of
@@ -190,8 +194,10 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
           }
         case nir.Type.Char =>
           if (str.length == 1) Some(str.charAt(0)) else None
-        // Literal type in a condition can be wider or narrower than the declared one
-        case _: nir.Type.I | _: nir.Type.F if inCondition =>
+        // Literal type in a condition can differ from the declared one
+        case nir.Type.Float if inCondition =>
+          parse(_.toFloat)
+        case _: nir.Type.I | nir.Type.Double if inCondition =>
           parse(_.toLong).orElse(parse(_.toDouble))
         case nir.Type.Byte   => parse(_.toByte)
         case nir.Type.Short  => parse(_.toShort)
@@ -226,7 +232,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
           case defn: nir.Defn.Define if defn.attrs.isLinktimeResolved =>
             try interpretLinktimeDefn(defn)
             catch {
-              case ex: Exception =>
+              case ex: LinkingException => throw ex
+              case ex: Exception        =>
                 throw new LinkingException(
                   s"Link-time method `$propertyName` cannot be interpreted at linktime"
                 )
