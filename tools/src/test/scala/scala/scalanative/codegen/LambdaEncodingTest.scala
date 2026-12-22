@@ -506,7 +506,11 @@ class LambdaEncodingTest extends CodeGenSpec {
       extraEntries = Seq(make)
     ) {
       case (_, result) =>
-        assertTrue(result.defns.exists(_.name == make))
+        val defn = result.defns.collectFirst {
+          case defn: nir.Defn.Define if defn.name == make => defn
+        }
+        assertTrue("make was not linked", defn.isDefined)
+        assertTrue(defn.get.show, lambdaOps(defn.get).nonEmpty)
     }
   }
 
