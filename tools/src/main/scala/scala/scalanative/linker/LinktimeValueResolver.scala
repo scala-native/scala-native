@@ -58,11 +58,21 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
   private val resolvedValues = mutable.Map.empty[String, LinktimeValue]
   // Values as provided or calculated, before conversion to a declared type
   private val propertyValues = mutable.Map.empty[String, LinktimeValue]
+  // Properties whose value in resolvedValues has the type of its first use
+  private val typedProperties = mutable.Set.empty[String]
 
-  // required for @scala.scalanative.annotation.align(), always resolve
-  resolveLinktimeProperty(contendedPaddingWidth, Some(nir.Type.Int))(
-    nir.SourcePosition.NoPosition
-  )
+  // required for @scala.scalanative.annotation.align(), always resolve;
+  // an invalid width is reported by codegen only when it is used
+  try
+    resolveLinktimeProperty(contendedPaddingWidth, Some(nir.Type.Int))(
+      nir.SourcePosition.NoPosition
+    )
+  catch {
+    case _: LinkingException =>
+      resolveLinktimeProperty(contendedPaddingWidth)(
+        nir.SourcePosition.NoPosition
+      )
+  }
 
   // For compat with 2.13 where mapValues is deprecated
   def resolvedNirValues: mutable.Map[String, nir.Val] = resolvedValues.map {
@@ -165,10 +175,9 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
       propertyValues.getOrElseUpdate(name, lookupLinktimeProperty(name))
     val converted =
       declaredType.fold(value)(convertToDeclaredType(name, value, _))
-    declaredType match {
-      case Some(_) => resolvedValues(name) = converted
-      case None    => resolvedValues.getOrElseUpdate(name, converted)
-    }
+    if (declaredType.isDefined && typedProperties.add(name))
+      resolvedValues(name) = converted
+    else resolvedValues.getOrElseUpdate(name, converted)
     converted
   }
 

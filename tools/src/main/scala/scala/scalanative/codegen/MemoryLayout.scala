@@ -173,6 +173,13 @@ private[scalanative] object MemoryLayout {
       meta.analysis.resolvedVals
         .get(propName)
         .collectFirst { case nir.Val.Int(value) => value }
+        .map { value =>
+          if (value % 8 != 0 || value <= 0 || value > 8192)
+            throw new BuildException(
+              s"Link-time property $propName must be a positive multiple of 8, at most 8192, got $value"
+            )
+          value
+        }
         .getOrElse(
           throw new BuildException(
             s"Unable to resolve size of dynamic field alignment, linktime property not found: $propName"

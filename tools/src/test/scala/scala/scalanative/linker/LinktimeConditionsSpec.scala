@@ -477,6 +477,26 @@ class LinktimeConditionsSpec extends OptimizerSpec {
     }
   }
 
+  @Test def keepsFirstTypedValueOfStringProperty(): Unit = {
+    val width = "scala.scalanative.meta.linktimeinfo.contendedPaddingWidth"
+    linkWithProps(
+      "props.scala" ->
+        s"""|package scala.scalanative
+            |object props {
+            |  @scalanative.unsafe.resolvedAtLinktime("$width")
+            |  def width: String = scala.scalanative.unsafe.resolved
+            |}
+            |""".stripMargin,
+      "main.scala" ->
+        """|import scala.scalanative.props._
+           |object Main {
+           |  def main(args: Array[String]): Unit = println(width)
+           |}""".stripMargin
+    )(width -> "128") { (_, result) =>
+      assertEquals(nir.Val.Int(128), result.resolvedVals(width))
+    }
+  }
+
   @Test def reportsInvalidPropertyUsedByCalculatedValue(): Unit = {
     val ex = assertThrows(
       classOf[LinkingException],
