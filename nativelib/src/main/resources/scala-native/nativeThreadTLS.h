@@ -40,6 +40,9 @@ typedef struct ThreadInfo {
     /* The guard was made accessible by a stack overflow and not yet
      * protected again. Outlives pendingStackOverflowException. */
     bool stackGuardOpen;
+    /* The guard of stackGuardLow is a Linux guard region (MADV_GUARD_INSTALL),
+     * not a protection: closing it discards the pages it covers. */
+    bool stackGuardAdvised;
 #ifdef _WIN32
     /* Page armed below a pending stack overflow, see stackOverflowGuards.c. */
     void *lastResortGuard;

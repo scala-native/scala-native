@@ -117,7 +117,7 @@ object Continuations {
       if result == null then throw new OutOfMemoryError(stackAllocationFailure)
       result.get
 
-    // On Linux every stack takes two of the process's memory mappings.
+    // On Linux before 6.13 every stack takes two of the process's mappings.
     private def stackAllocationFailure: String =
       val message = "Cannot allocate a continuation stack"
       if isLinux then

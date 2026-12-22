@@ -21,6 +21,15 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread);
 void scalanative_StackOverflowGuards_reset();
 void scalanative_StackOverflowGuards_close();
 void scalanative_StackOverflowGuards_check();
+#ifndef _WIN32
+/* Makes [low, low + size) inaccessible, with a guard region where the system
+ * has them (Linux 6.13+), else with mprotect. Returns whether it is a guard
+ * region, or -1 on failure. */
+int scalanative_StackOverflowGuards_installRegion(void *low, size_t size);
+/* Opens or closes a region made by installRegion; 0 on success. */
+int scalanative_StackOverflowGuards_protectRegion(void *low, size_t size,
+                                                  bool advised, bool closed);
+#endif
 
 /* Number of flags raised among the running stacks: one for each
  * ThreadInfo.pendingStackOverflowException and one for each

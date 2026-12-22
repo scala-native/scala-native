@@ -112,6 +112,7 @@ typedef struct StackBounds {
     void *guardLow;
     size_t size;
     size_t maxSize;
+    bool guardAdvised; // ThreadInfo.stackGuardAdvised
 } StackBounds;
 
 typedef enum {
@@ -447,9 +448,10 @@ static void reusePages(Coroutine *coroutine) { (void)coroutine; }
 #else
 // Low to high: an inaccessible page, room to handle a stack overflow, the
 // guard page that detects one (stackOverflowGuards.c), then the stack and
-// the coroutine itself. The room stays inaccessible until an overflow, so a
-// stack is two mappings to the system: Linux limits their number. Returns
-// NULL when the system refuses the mapping.
+// the coroutine itself. The room stays inaccessible until an overflow. With
+// mprotect a stack is two mappings to the system, and Linux limits their
+// number; a guard region (Linux 6.13+) keeps it one mapping, shared with its
+// neighbours. Returns NULL when the system refuses the mapping.
 static Coroutine *mapCoroutine(void) {
     size_t page = resolvePageSize();
     size_t size = STACK_SIZE + page;
@@ -464,7 +466,9 @@ static Coroutine *mapCoroutine(void) {
         return NULL;
     char *top = low + page;
     char *guardPage = top + scalanative_StackOverflowGuards_size();
-    if (mprotect(low, (size_t)(guardPage + page - low), PROT_NONE) != 0) {
+    int advised = scalanative_StackOverflowGuards_installRegion(
+        low, (size_t)(guardPage + page - low));
+    if (advised < 0) {
         munmap(low, size);
         return NULL;
     }
@@ -478,7 +482,8 @@ static Coroutine *mapCoroutine(void) {
                                       .guardPage = guardPage,
                                       .guardLow = top,
                                       .size = usable,
-                                      .maxSize = usable};
+                                      .maxSize = usable,
+                                      .guardAdvised = advised == 1};
     coroutine->slot = acquireSlot();
     return coroutine;
 }
@@ -600,7 +605,9 @@ static void destroy(ThreadState *thread, Coroutine *coroutine) {
         char *guardLow = coroutine->bounds.guardLow;
         char *guardEnd =
             (char *)coroutine->bounds.guardPage + resolvePageSize();
-        mprotect(guardLow, (size_t)(guardEnd - guardLow), PROT_NONE);
+        scalanative_StackOverflowGuards_protectRegion(
+            guardLow, (size_t)(guardEnd - guardLow),
+            coroutine->bounds.guardAdvised, true);
         coroutine->guardOpen = false;
     }
 #endif
@@ -1073,7 +1080,8 @@ static void captureBounds(ThreadState *thread, Coroutine *coroutine) {
                                       .guardPage = info->stackGuardPage,
                                       .guardLow = info->stackGuardLow,
                                       .size = info->stackSize,
-                                      .maxSize = info->maxStackSize};
+                                      .maxSize = info->maxStackSize,
+                                      .guardAdvised = info->stackGuardAdvised};
 }
 
 static void applyBounds(ThreadState *thread, Coroutine *coroutine) {
@@ -1084,6 +1092,7 @@ static void applyBounds(ThreadState *thread, Coroutine *coroutine) {
     info->stackGuardLow = coroutine->bounds.guardLow;
     info->stackSize = coroutine->bounds.size;
     info->maxStackSize = coroutine->bounds.maxSize;
+    info->stackGuardAdvised = coroutine->bounds.guardAdvised;
 }
 
 // The page a scan of the parked stack has to skip. The guard region of a
