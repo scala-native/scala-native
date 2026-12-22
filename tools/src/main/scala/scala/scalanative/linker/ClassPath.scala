@@ -42,7 +42,9 @@ object ClassPath {
   private final class Impl(directory: VirtualDirectory, log: Logger)
       extends ClassPath {
     val nirFiles = mutable.Map.empty[nir.Global.Top, Path]
-    val serviceProviders = mutable.Map.empty[nir.Global.Top, Path]
+    // A service may have files in several directories of META-INF/services
+    val serviceProviders =
+      mutable.Map.empty[nir.Global.Top, mutable.ArrayBuffer[Path]]
 
     directory.files
       .foreach {
@@ -58,7 +60,10 @@ object ClassPath {
             if (path.startsWith("/META-INF/services/") ||
               path.startsWith("META-INF/services/")) =>
           val serviceName = nir.Global.Top(path.getFileName().toString())
-          serviceProviders.update(serviceName, path)
+          serviceProviders.getOrElseUpdate(
+            serviceName,
+            mutable.ArrayBuffer.empty[Path]
+          ) += path
 
         case _ => ()
       }
@@ -97,8 +102,9 @@ object ClassPath {
     lazy val definedServicesProviders
         : Map[nir.Global.Top, Seq[nir.Global.Top]] = {
       serviceProviders.map {
-        case (name, path) =>
+        case (name, paths) =>
           val b = Seq.newBuilder[nir.Global.Top]
+          paths.foreach { path =>
           val reader = new BufferedReader(
             new InputStreamReader(
               new ByteArrayInputStream(directory.read(path).array())
@@ -111,7 +117,8 @@ object ClassPath {
               .filter(_.nonEmpty)
               .forEach(b += nir.Global.Top(_))
           finally reader.close()
-          name -> b.result()
+          }
+          name -> b.result().distinct
       }.toMap
     }
   }

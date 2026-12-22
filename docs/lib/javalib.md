@@ -318,9 +318,10 @@ Writing archives:
     archive without changes is not written. Entries which were not changed
     keep their data, names, times and extra fields, entries of a repeated
     name included; data before the archive and the archive's comment are
-    kept, ZIP64 records are written where needed, and the archive keeps its
-    file permissions. An archive opened through a symbolic link is written
-    where the link points.
+    kept, ZIP64 records are written where needed, and on Unix the archive
+    keeps its file permissions when they can be copied (else it gets those
+    of a new temporary file, readable by its owner only). An archive opened
+    through a symbolic link is written where the link points.
 
 The file system is read only (`ReadOnlyFileSystemException`) when the
 archive is not writable or the `accessMode` property is `readOnly`.

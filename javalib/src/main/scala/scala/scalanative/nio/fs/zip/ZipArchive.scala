@@ -293,16 +293,17 @@ private[zip] object ZipDirectory {
     if (exact.isEmpty()) throw new ZipException("zip END header not found")
 
     var firstError: ZipException = null
-    // Where the locator of each candidate would start
-    val locators = new java.util.HashSet[java.lang.Long]()
-    exact.forEach(at =>
-      locators.add(tailStart + at.intValue() - Zip64LocatorSize)
-    )
-    val search = new Zip64EndSearch(ch, fileSize, locators)
+    // What each candidate with a locator right before it needs of a record
+    val wanted = new java.util.HashMap[java.lang.Long, Zip64Wanted]()
+    exact.forEach { at =>
+      val w = Zip64Wanted(ch, tailStart + at.intValue(), tail, at.intValue())
+      if (w != null) wanted.put(w.locatorPosition, w)
+    }
+    val search = new Zip64EndSearch(ch, fileSize, wanted)
     val it = exact.iterator()
     while (it.hasNext()) {
       val at = it.next().intValue()
-      try return readFrom(ch, fileSize, tailStart + at, tail, at, search)
+      try return readFrom(ch, fileSize, tailStart + at, tail, at, wanted, search)
       catch {
         case e: ZipException => if (firstError == null) firstError = e
       }
@@ -323,66 +324,119 @@ private[zip] object ZipDirectory {
       u64(head, 4) == locatorPosition - pos - 12
   }
 
+  /* What the end record at `endPosition` needs of a ZIP64 end record,
+   * when a locator is right before it.
+   */
+  private final class Zip64Wanted(
+      val locatorPosition: Long,
+      // Its offset recorded in the locator, which may not count a prefix
+      val recorded: Long,
+      disk: Int,
+      cdDisk: Int,
+      countOnDisk: Long,
+      count: Long,
+      cdSize: Long,
+      cdOffset: Long
+  ) {
+    // Fields of the end record which are not 0xFFFF... agree
+    def agrees(r: Array[Byte], at: Int): Boolean =
+      (disk == Max16 || disk == u32(r, at + 16)) &&
+        (cdDisk == Max16 || cdDisk == u32(r, at + 20)) &&
+        (countOnDisk == Max16 || countOnDisk == u64(r, at + 24)) &&
+        (count == Max16 || count == u64(r, at + 32)) &&
+        (cdSize == Max32 || cdSize == u64(r, at + 40)) &&
+        (cdOffset == Max32 || cdOffset == u64(r, at + 48))
+    /* How well a record at `pos` fits, 0 when it does not agree; then 1,
+     * 2 when its directory ends where the locator says the record starts,
+     * 3 when moreover it has entries and the first is right there. A
+     * record in the extensible data of another, or in entry data, can only
+     * claim an empty directory or one recorded elsewhere, unless crafted
+     * whole.
+     */
+    def rank(ch: FileChannel, r: Array[Byte], at: Int, pos: Long): Int =
+      if (!agrees(r, at)) 0
+      else if (u64(r, at + 48) + u64(r, at + 40) != recorded) 1
+      else {
+        val size = u64(r, at + 40)
+        val start = pos - size
+        if (u64(r, at + 32) > 0 && size > 0 && start >= 0 &&
+            u32(readFully(ch, start, 4), 0) == CentralHeaderSignature) 3
+        else 2
+      }
+  }
+
+  private object Zip64Wanted {
+    def apply(
+        ch: FileChannel,
+        endPosition: Long,
+        tail: Array[Byte],
+        at: Int
+    ): Zip64Wanted = {
+      val locatorPosition = endPosition - Zip64LocatorSize
+      if (locatorPosition < 0) return null
+      val locator = readFully(ch, locatorPosition, Zip64LocatorSize)
+      if (u32(locator, 0) != Zip64LocatorSignature) return null
+      new Zip64Wanted(
+        locatorPosition,
+        u64(locator, 8),
+        u16(tail, at + 4),
+        u16(tail, at + 6),
+        u16(tail, at + 8).toLong,
+        u16(tail, at + 10).toLong,
+        u32(tail, at + 12),
+        u32(tail, at + 16)
+      )
+    }
+  }
+
   /* Finds ZIP64 end records by their signature and by where their size
    * ends them, reading the file backwards from its end. What was read is
    * kept for the next end record candidate, so the file is read once at
-   * most, whatever the size of the extensible data of a record.
+   * most, whatever the size of the extensible data of a record. Of the
+   * records ending at a locator, at or after its recorded offset, only the
+   * first which is exact and the first which agrees are kept: one record
+   * may be in the extensible data of another.
    */
   private final class Zip64EndSearch(
       ch: FileChannel,
       fileSize: Long,
-      // Only records ending at one of these are kept
-      locators: java.util.Set[java.lang.Long]
+      wanted: java.util.Map[java.lang.Long, Zip64Wanted]
   ) {
     // The last record start, before a locator and an end record
     private var scannedFrom =
       fileSize - EndSize - Zip64LocatorSize - Zip64EndSize + 1
-    // By where records end, the positions of records ending there, highest
-    // first: one may be in the extensible data of another
-    private val byEnd =
-      new java.util.HashMap[java.lang.Long, java.util.ArrayList[
-        java.lang.Long
-      ]]()
+    // By locator position, the first record of each rank
+    private val byRank = Array.fill(4)(
+      new java.util.HashMap[java.lang.Long, java.lang.Long]()
+    )
 
-    /* The records ending where the locator starts, at or after `recorded`,
-     * their offset in the archive without a prefix, highest first. The file
-     * is read further only when the next one is asked for.
-     */
-    def before(locatorPosition: Long, recorded: Long): Iterator[Long] =
-      new Iterator[Long] {
-        private var index = 0
-        private def found = byEnd.get(locatorPosition)
-        def hasNext: Boolean = recorded >= 0 && {
-          while ((found == null || index >= found.size()) &&
-              scannedFrom > recorded)
-            scanChunk()
-          found != null && index < found.size() &&
-            found.get(index).longValue() >= recorded
-        }
-        def next(): Long = {
-          if (!hasNext) throw new NoSuchElementException()
-          index += 1
-          found.get(index - 1).longValue()
-        }
+    // The record which fits best the locator at `w`, and its rank
+    def find(w: Zip64Wanted): Option[(Long, Int)] = {
+      val key = java.lang.Long.valueOf(w.locatorPosition)
+      while (w.recorded >= 0 && !byRank(3).containsKey(key) &&
+          scannedFrom > w.recorded)
+        scanChunk()
+      (3 to 1 by -1).collectFirst {
+        case rank if byRank(rank).containsKey(key) =>
+          (byRank(rank).get(key).longValue(), rank)
       }
+    }
 
     private def scanChunk(): Unit = {
       val hi = scannedFrom - 1
       val lo = Math.max(0L, hi - ScanChunk + 1)
-      // The head of a record at `hi` is 12 bytes long
-      val bytes = readFully(ch, lo, (hi - lo + 12).toInt)
+      // A record at `hi` is read whole
+      val bytes = readFully(ch, lo, (hi - lo + Zip64EndSize).toInt)
       var at = (hi - lo).toInt
       while (at >= 0) {
         if (u32(bytes, at) == Zip64EndSignature) {
           val size = u64(bytes, at + 4)
-          val end = lo + at + 12 + size
-          if (size >= Zip64EndSize - 12 && locators.contains(end)) {
-            var list = byEnd.get(end)
-            if (list == null) {
-              list = new java.util.ArrayList[java.lang.Long]()
-              byEnd.put(end, list)
-            }
-            list.add(lo + at)
+          val end = java.lang.Long.valueOf(lo + at + 12 + size)
+          val w = if (size >= Zip64EndSize - 12) wanted.get(end) else null
+          if (w != null && lo + at >= w.recorded &&
+              !byRank(3).containsKey(end)) {
+            val rank = w.rank(ch, bytes, at, lo + at)
+            if (rank > 0) byRank(rank).putIfAbsent(end, lo + at)
           }
         }
         at -= 1
@@ -397,11 +451,11 @@ private[zip] object ZipDirectory {
       endPosition: Long,
       tail: Array[Byte],
       at: Int,
+      wanted: java.util.Map[java.lang.Long, Zip64Wanted],
       search: Zip64EndSearch
   ): ZipDirectory = {
     val disk = u16(tail, at + 4)
     val cdDisk = u16(tail, at + 6)
-    val countOnDisk = u16(tail, at + 8).toLong
     var count = u16(tail, at + 10).toLong
     var cdSize = u32(tail, at + 12)
     var cdOffset = u32(tail, at + 16)
@@ -416,43 +470,26 @@ private[zip] object ZipDirectory {
     var recordAfterDirectory = endPosition
     val locatorPosition = endPosition - Zip64LocatorSize
     val needsZip64 = count == Max16 || cdSize == Max32 || cdOffset == Max32
-    if (locatorPosition >= 0 &&
-        u32(readFully(ch, locatorPosition, 4), 0) == Zip64LocatorSignature) {
-      val locator = readFully(ch, locatorPosition, Zip64LocatorSize)
-      val recorded = u64(locator, 8)
+    val w = wanted.get(locatorPosition)
+    if (w != null) {
+      val recorded = w.recorded
       // Recorded relative to the file, else to the archive after a prefix
-      val candidates =
+      val directRank =
         if (recorded >= 0 && recorded <= locatorPosition - Zip64EndSize &&
             isZip64EndAt(ch, recorded, locatorPosition))
-          Iterator.single(recorded)
-        else search.before(locatorPosition, recorded)
-      // Fields of the end record which are not 0xFFFF... must agree
-      def agrees(r: Array[Byte]): Boolean =
-        (disk == Max16 || disk == u32(r, 16)) &&
-          (cdDisk == Max16 || cdDisk == u32(r, 20)) &&
-          (countOnDisk == Max16 || countOnDisk == u64(r, 24)) &&
-          (count == Max16 || count == u64(r, 32)) &&
-          (cdSize == Max32 || cdSize == u64(r, 40)) &&
-          (cdOffset == Max32 || cdOffset == u64(r, 48))
-      /* The first record which agrees and whose directory ends where the
-       * locator says the record starts; else the first which agrees (a
-       * directory recorded elsewhere). A record found only in the
-       * extensible data of another does not hide it.
-       */
-      var found: Option[Long] = None
-      var record: Option[Array[Byte]] = None
-      var exact = false
-      while (!exact && candidates.hasNext) {
-        val pos = candidates.next()
-        val r = readFully(ch, pos, Zip64EndSize)
-        if (agrees(r)) {
-          exact = u64(r, 48) + u64(r, 40) == recorded
-          if (exact || record.isEmpty) {
-            found = Some(pos)
-            record = Some(r)
+          w.rank(ch, readFully(ch, recorded, Zip64EndSize), 0, recorded)
+        else 0
+      // The record at the recorded offset, unless one found searching fits
+      // better
+      val found =
+        if (directRank == 3) Some(recorded)
+        else
+          search.find(w) match {
+            case Some((pos, rank)) if rank > directRank => Some(pos)
+            case _ if directRank > 0                   => Some(recorded)
+            case other                                 => other.map(_._1)
           }
-        }
-      }
+      val record = found.map(readFully(ch, _, Zip64EndSize))
       record match {
         case Some(r) =>
           if (u32(r, 16) != 0 || u32(r, 20) != 0)

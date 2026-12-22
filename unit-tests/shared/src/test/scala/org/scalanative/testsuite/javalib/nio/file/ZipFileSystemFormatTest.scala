@@ -120,6 +120,40 @@ class ZipFileSystemFormatTest {
     check(bytes(lastWithComment(recordAndLocator)), badRead)
   }
 
+  @Test def zip64RecordLookalikeOfAnEmptyDirectoryInExtensibleData(): Unit = {
+    assumeFalse("JDK 21: bad central directory size", executingInJVM)
+    val zip64 = entries.map(_.copy(zip64 = true))
+    def archive(ext: Array[Byte]) =
+      bytes(zip64, zip64Records = true, zip64ExtensibleData = ext)
+    // Where the ZIP64 end record is, in the archive
+    val recorded = archive(new Array(Zip64EndSize)).length - 22 - 20 -
+      2L * Zip64EndSize
+    // No entries, a directory which ends where the locator says
+    val lookalike = new Out()
+      .u32(0x06064b50L)
+      .u64(Zip64EndSize - 12L)
+      .u16(45)
+      .u16(45)
+      .u32(0)
+      .u32(0)
+      .u64(0)
+      .u64(0)
+      .u64(0)
+      .u64(recorded)
+      .toByteArray()
+    val prefix = Array.fill[Byte](1001)(1)
+    withArchiveBytes(prefix ++ archive(lookalike)) { path =>
+      withFs(path)(checkEntries)
+      // Written anew, the archive keeps its entries
+      withFs(path)(fs => Files.createDirectory(fs.getPath("/new")))
+      withFs(path) { fs =>
+        assertTrue(Files.isDirectory(fs.getPath("/new")))
+        assertEquals("in d", readString(fs.getPath("/d/e.txt")))
+        assertEquals("hello", readString(fs.getPath("/a/b/c.txt")))
+      }
+    }
+  }
+
   @Test def classicArchiveWithAZip64RecordOfAnotherDisk(): Unit = {
     // The classic end record gives every field, the ZIP64 one says disk 1
     val b = bytes(entries, zip64Records = true)
@@ -143,6 +177,16 @@ class ZipFileSystemFormatTest {
     val prefix = new Array[Byte](archive.length)
     val recorded = archive.length - 20 - 22 - Zip64EndSize
     Array[Byte](0x50, 0x4b, 0x06, 0x06).copyToArray(prefix, recorded)
+    withBytes(prefix ++ archive)(checkEntries)
+    // A whole record ending at the locator, of disk 1 so it does not agree
+    new Out()
+      .u32(0x06064b50L)
+      .u64(prefix.length + Zip64EndSize - 12L)
+      .u16(45)
+      .u16(45)
+      .u32(1)
+      .toByteArray()
+      .copyToArray(prefix, recorded)
     withBytes(prefix ++ archive)(checkEntries)
   }
 
