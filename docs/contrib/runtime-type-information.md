@@ -79,48 +79,68 @@ by `Class.getComponentType`.
 
 ## Array classes
 
-Every array type has one class, named as on the JVM: `[I`, `[Ljava.lang.Object;`,
-`[[Ljava.lang.String;`.
+Every array type has its own class, named as on the JVM: `[I`,
+`[Ljava.lang.Object;`, `[[Ljava.lang.String;`.
 
-- Arrays of primitives are instances of `IntArray` and the like, arrays of
-  `Object` of `ObjectArray`.
-- Any other array type used by the program, through the type of a value, an
-  allocation, a `classOf` or a type test, gets a class from the linker with no
-  members, named by the JVM binary name of the array type. Its RTTI holds the
-  component class and the number of dimensions, and it inherits `ObjectArray`'s
-  methods, so the code of arrays of references is shared.
-- These classes mirror covariance. The class of `X[]` extends the class of
-  `P[]`, where `P` is the superclass of `X`, and `ObjectArray` when `P` is
-  `Object` (also for array components, whose superclass is `Object`):
+- Arrays of primitives use `IntArray` and the like.
+- Arrays of `Object` use `ObjectArray`.
+- Every other array type the program uses gets a class from the linker: in the
+  type of a value, an allocation, a `classOf` or a type test. The class has no
+  members of its own and inherits `ObjectArray`'s methods, so arrays of
+  references share code. Its RTTI holds the component class and the number of
+  dimensions.
+
+### Hierarchy
+
+Array classes mirror covariance:
+
+- The class of `X[]` extends the class of `P[]`, where `P` is the superclass
+  of `X`. When `P` is `Object` it extends `ObjectArray`. For example,
   `[[Ljava.lang.String;` extends `[[Ljava.lang.Object;`, which extends
-  `ObjectArray`. Superclasses missing from the program get a class too. For
-  each trait `T` of `X` (for array components: `Cloneable`, `Serializable`) it
-  implements a marker trait `#[LT;` standing for `T[]`; the class `[LT;` of a
-  trait implements `#[LT;`, and markers extend the markers of the super-traits.
-  Markers of markers stand for nested arrays: `#[[LT;` for `T[][]`. Markers are
-  invisible to reflection: they are left out of the interfaces of RTTI and of
-  the class list, and kept in itables only when the class of `T[]` is in the
-  program, as every type test against `T[]` reaches it.
-- `runtime.ArrayClasses` finds the class of arrays of a component for
-  reflection (`java.lang.reflect.Array.newInstance`, `Class.arrayType`,
-  `Class.forName`) among the classes of the class list. Array types the linker
-  never saw get a class on first use: a copy of `ObjectArray`'s RTTI, with its
-  own name, component and dimensions, allocated outside the heap and never
-  freed. Its lineage, itables and class key are `ObjectArray`'s, so type tests
-  against `ObjectArray`, virtual and reflective calls work as for any array of
-  references. Its name and lock word are GC roots.
+  `ObjectArray`. Superclasses missing from the program get a class too.
+- For each trait `T` of `X`, the class of `X[]` implements a marker trait
+  `#[LT;` that stands for `T[]`. Markers extend the markers of the
+  super-traits, and `#[[LT;` stands for `T[][]`. Array components have the
+  traits `Cloneable` and `Serializable`.
+- Markers are invisible to reflection: they are not in the interfaces of RTTI
+  or in the class list. Itables keep a marker only when the class of `T[]` is
+  in the program, which every type test against `T[]` ensures.
 
-Type tests against an array type whose element has no subtypes (`String[]`,
-`int[][]`) compare the class. Against other arrays of references they are
-class tests: a lineage test against the class of `C[]` for a class `C`, an
-itable test for the marker of `T[]` for a trait `T`. When that fails, a class
-created at runtime (lineage `Object`, `runtime.Array`, `ObjectArray` and no
-more, other than `ObjectArray` itself) goes to `ArrayClasses.isSubclass`,
-which tests the components. Poly-inlined calls test classes of arrays last:
-classes created at runtime match no test and share `ObjectArray`'s methods.
-With `SemanticsConfig.strictArrayCasts` disabled casts only check that the
-value is an array of references, as before 0.5.14; type tests and reflection
-check element types either way.
+### Classes created at runtime
+
+`runtime.ArrayClasses` finds the class of arrays of a component for
+reflection: `java.lang.reflect.Array.newInstance`, `Class.arrayType` and
+`Class.forName`. It looks among the classes of the class list first.
+
+An array type the linker never saw gets a class on first use:
+
+- It is a copy of `ObjectArray`'s RTTI with its own name, component and
+  dimensions. It shares `ObjectArray`'s lineage, itables and class key, so type
+  tests against `ObjectArray`, virtual calls and reflective calls work as for
+  any array of references.
+- It lives in a fixed space in static storage, within reach of compact class
+  references, and is never freed. Its name is a GC root.
+- The space holds 8 bytes per class of the program, from 4 KiB to 64 KiB, about
+  200 bytes per array class. When it is full, `OutOfRuntimeClassSpaceError`
+  lists the array types created at runtime. Naming such a type in code, for
+  example with `classOf[Array[T]]` or an allocation, makes the linker define
+  its class instead.
+
+### Type tests and casts
+
+- Against an array type whose element has no subtypes (`String[]`,
+  `int[][]`), a type test compares the class.
+- Against other arrays of references it is a class test: a lineage test
+  against the class of `C[]` for a class `C`, or an itable test for the marker
+  of `T[]` for a trait `T`.
+- When that fails on a class created at runtime, `ArrayClasses.isSubclass`
+  compares the components. Such classes are recognized by their lineage,
+  which stops at `ObjectArray`.
+- Poly-inlined calls test the classes of arrays last: classes created at
+  runtime match no test, and they share `ObjectArray`'s methods.
+- With `SemanticsConfig.strictArrayCasts` disabled, casts only check that the
+  value is an array of references, as in earlier releases. Type tests and
+  reflection check element types either way.
 
 ## Class list
 
