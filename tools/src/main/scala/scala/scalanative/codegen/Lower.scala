@@ -1585,7 +1585,8 @@ private[scalanative] object Lower {
         buf: nir.InstructionBuilder,
         ty: nir.Type,
         v: nir.Val,
-        strictArray: Boolean = true
+        strictArray: Boolean = true,
+        coldMiss: Boolean = false
     )(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
@@ -1594,7 +1595,7 @@ private[scalanative] object Lower {
       val obj = genVal(buf, v)
       ty match {
         case nir.Type.Array(elem, _) if strictArray && Sub.isStrictArrayTest(ty) =>
-          genArrayIsOp(buf, nir.Type.canonicalArrayElement(elem), genLoadRtti(buf, obj))
+          genArrayIsOp(buf, nir.Type.canonicalArrayElement(elem), genLoadRtti(buf, obj), coldMiss)
         case ClassRef(cls) if cls.subclasses.isEmpty && !cls.hasRuntimeSubclasses =>
           genIsExactClass(buf, obj, rtti(cls).const)
         case _ =>
@@ -1705,7 +1706,10 @@ private[scalanative] object Lower {
       case _                        => util.unreachable
     }
 
-    private def genArrayIsOp(buf: nir.InstructionBuilder, elemTy: nir.Type, typeptr: nir.Val)(implicit
+    /* `coldMiss`: a miss is rare (a failing cast), it goes to the runtime with
+     * no inline test for classes created at runtime
+     */
+    private def genArrayIsOp(buf: nir.InstructionBuilder, elemTy: nir.Type, typeptr: nir.Val, coldMiss: Boolean)(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
     ): nir.Val = {
@@ -1722,23 +1726,25 @@ private[scalanative] object Lower {
           else nir.Type.Ref(targetName)
         val slowL, runtimeL, callL, resultL = fresh()
         val isSubtype = genClassIs(buf, testTy, typeptr)
-        branch(isSubtype, nir.Next.Label(resultL, Seq(nir.Val.True)), nir.Next(slowL))
+        branch(isSubtype, nir.Next.Label(resultL, Seq(nir.Val.True)), nir.Next(if (coldMiss) callL else slowL))
 
         // Classes created at runtime keep ObjectArray's lineage: Object,
         // runtime.Array, ObjectArray, then nothing; test their components
-        label(slowL)
-        val isArray = genClassIs(buf, nir.Rt.ObjectArray, typeptr)
-        branch(isArray, nir.Next(runtimeL), nir.Next.Label(resultL, Seq(nir.Val.False)))
+        if (!coldMiss) {
+          label(slowL)
+          val isArray = genClassIs(buf, nir.Rt.ObjectArray, typeptr)
+          branch(isArray, nir.Next(runtimeL), nir.Next.Label(resultL, Seq(nir.Val.False)))
 
-        label(runtimeL)
-        val nextPtr =
-          elem(ClassRtti.layout, typeptr, Seq(zero, nir.Val.Int(ClassRtti.LineageIdx), nir.Val.Int(3)), unwind)
-        val next = let(nir.Op.Load(nir.Type.Ptr, nextPtr), unwind)
-        val isLast = let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, next, nir.Val.Null), unwind)
-        val objectArray = rtti(analysis.infos(nir.Rt.ObjectArray.name)).const
-        val isCopy = let(nir.Op.Comp(nir.Comp.Ine, nir.Type.Ptr, typeptr, objectArray), unwind)
-        val isRuntimeClass = let(nir.Op.Bin(nir.Bin.And, nir.Type.Bool, isLast, isCopy), unwind)
-        branch(isRuntimeClass, nir.Next(callL), nir.Next.Label(resultL, Seq(nir.Val.False)))
+          label(runtimeL)
+          val nextPtr =
+            elem(ClassRtti.layout, typeptr, Seq(zero, nir.Val.Int(ClassRtti.LineageIdx), nir.Val.Int(3)), unwind)
+          val next = let(nir.Op.Load(nir.Type.Ptr, nextPtr), unwind)
+          val isLast = let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, next, nir.Val.Null), unwind)
+          val objectArray = rtti(analysis.infos(nir.Rt.ObjectArray.name)).const
+          val isCopy = let(nir.Op.Comp(nir.Comp.Ine, nir.Type.Ptr, typeptr, objectArray), unwind)
+          val isRuntimeClass = let(nir.Op.Bin(nir.Bin.And, nir.Type.Bool, isLast, isCopy), unwind)
+          branch(isRuntimeClass, nir.Next(callL), nir.Next.Label(resultL, Seq(nir.Val.False)))
+        }
 
         label(callL)
         val module = genModuleOp(buf, fresh(), nir.Op.Module(ArrayTypeTestsModule))
@@ -1772,7 +1778,7 @@ private[scalanative] object Lower {
 
           label(checkIfIsInstanceOfL)
           val isInstanceOf =
-            genIsOp(buf, ty, v, config.semanticsConfig.strictArrayCasts)
+            genIsOp(buf, ty, v, config.semanticsConfig.strictArrayCasts, coldMiss = true)
           val toCls = ty match {
             case _: nir.Type.Array => nir.Type.classOfClassName(ty)
             case _                 => ty.className

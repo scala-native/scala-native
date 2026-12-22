@@ -101,17 +101,19 @@ object ArrayClasses {
       )
 
   // Lists the array types created at runtime, to name in code instead
-  private def poolExhausted(
+  @noinline private def poolExhausted(
       component: _Class[_]
   ): scala.scalanative.reflect.OutOfRuntimeClassSpaceError = {
-    val names = new java.util.ArrayList[String]
-    classes.values().forEach { cls =>
-      if (!StaticRoots.isStaticObject(castObjectToRawPtr(cls)))
-        names.add(cls.getName())
-    }
-    names.sort(null)
+    val pool = StaticRoots.runtimeClassPool()
+    val used = castRawSizeToLong(StaticRoots.runtimeClassPoolUsed())
+    val stride = (castRawSizeToLong(objectArrayClassSize) + 15L) & ~15L
     val created = new java.lang.StringBuilder
-    names.forEach(name => created.append("\n  ").append(name))
+    var offset = 0L
+    while (offset < used) {
+      val cls = castRawPtrToObject(elemRawPtr(pool, castLongToRawSize(offset)))
+      created.append("\n  ").append(cls.asInstanceOf[Class[_]].getName())
+      offset += stride
+    }
     new scala.scalanative.reflect.OutOfRuntimeClassSpaceError(
       "Cannot create the class of arrays of " + component.getName() +
         ": the pool of array classes created at runtime (" +

@@ -34,13 +34,11 @@ object Main {
 
     val lines = error.getMessage().linesIterator.toList
     val listed = lines.filter(_.startsWith("  ")).map(_.trim)
+    // Listed in the order of their creation
     check(
-      listed.toSet == created.toArray
-        .map(_.asInstanceOf[Class[_]].getName)
-        .toSet,
+      listed == created.toArray.map(_.asInstanceOf[Class[_]].getName).toList,
       s"listed types differ from the created ones:\n${error.getMessage()}"
     )
-    check(listed == listed.sorted, "listed types are not sorted")
     check(lines.head.contains(failedOn.getName), lines.head)
 
     // Classes created before the pool was full keep working

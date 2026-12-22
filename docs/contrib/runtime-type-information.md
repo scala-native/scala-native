@@ -135,7 +135,8 @@ An array type the linker never saw gets a class on first use:
   of `T[]` for a trait `T`.
 - When that fails on a class created at runtime, `ArrayTypeTests.isSubclass`
   compares the components. Such classes are recognized by their lineage,
-  which stops at `ObjectArray`.
+  which stops at `ObjectArray`. Casts, which rarely fail, call it on any
+  failure instead, to keep the inline code short.
 - Poly-inlined calls test the classes of arrays last: classes created at
   runtime match no test, and they share `ObjectArray`'s methods.
 - With `SemanticsConfig.strictArrayCasts` disabled, casts only check that the

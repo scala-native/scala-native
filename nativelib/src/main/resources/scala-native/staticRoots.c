@@ -96,6 +96,17 @@ SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size) {
     return cls;
 }
 
+SN_SECTION_LOCAL void *scalanative_runtime_class_pool(void) {
+    return runtimeClassPool;
+}
+
+SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_used(void) {
+    lockPool();
+    size_t used = runtimeClassPoolUsed;
+    unlockPool();
+    return used;
+}
+
 SN_SECTION_LOCAL void scalanative_register_static_roots(void) {
     registerSection(scalanative_static_globals_section());
     scalanative_GC_add_roots(runtimeClassPool,

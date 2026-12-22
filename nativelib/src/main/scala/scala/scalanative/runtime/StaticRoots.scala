@@ -20,6 +20,14 @@ private[runtime] object StaticRoots {
   @name("scalanative_runtime_class_pool_size")
   def runtimeClassPoolSize(): RawSize = extern
 
+  // Start of the pool and bytes taken; classes in order of creation, each
+  // aligned to 16 bytes
+  @name("scalanative_runtime_class_pool")
+  def runtimeClassPool(): RawPtr = extern
+
+  @name("scalanative_runtime_class_pool_used")
+  def runtimeClassPoolUsed(): RawSize = extern
+
   // {RTTI, RTTI size} of ObjectArray and the linker's classes of arrays of
   // references
   @name("scalanative_static_arrayclasses_section")

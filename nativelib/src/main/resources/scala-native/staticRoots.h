@@ -31,6 +31,11 @@ SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size);
  * per class of the program, from 4 KiB to 64 KiB. */
 SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void);
 
+/* Start of the pool and the bytes taken in it: classes follow one another in
+ * the order of their creation, each aligned to 16 bytes. */
+SN_SECTION_LOCAL void *scalanative_runtime_class_pool(void);
+SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_used(void);
+
 #ifdef __cplusplus
 }
 #endif
