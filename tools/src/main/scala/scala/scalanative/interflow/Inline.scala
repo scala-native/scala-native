@@ -28,6 +28,13 @@ private[interflow] trait Inline { self: Interflow =>
         def isSmall = defn.insts.size <= smallFunctionSize
         def isExtern = defn.attrs.isExtern
         def hasVirtualArgs = args.exists(_.isInstanceOf[nir.Val.Virtual])
+        // Inlining a higher-order function receiving a not yet materialized
+        // lambda allows to call the lambda implementation directly and to
+        // avoid its allocation
+        def hasVirtualLambdaArgs = args.exists {
+          case VirtualRef(LambdaKind, _, _) => true
+          case _                            => false
+        }
         def noOpt = defn.attrs.opt == nir.Attr.NoOpt
         def noInline = defn.attrs.inlineHint == nir.Attr.NoInline
         def alwaysInline = defn.attrs.inlineHint == nir.Attr.AlwaysInline
@@ -61,7 +68,8 @@ private[interflow] trait Inline { self: Interflow =>
           case build.Mode.Debug =>
             alwaysInline || isCtor
           case build.Mode.ReleaseFast =>
-            alwaysInline || hintInline || isSmall || isCtor
+            alwaysInline || hintInline || isSmall || isCtor ||
+              hasVirtualLambdaArgs
           case build.Mode.ReleaseSize =>
             alwaysInline || isSmall || isCtor
           case build.Mode.ReleaseFull =>

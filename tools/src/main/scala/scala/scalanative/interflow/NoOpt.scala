@@ -128,6 +128,13 @@ private[interflow] trait NoOpt { self: Interflow =>
     case nir.Op.Arrayalloc(_, init, zone) =>
       noOptVal(init)
       zone.foreach(noOptVal)
+    case nir.Op.Lambda(desc, impl, captures) =>
+      noOptGlobal(desc.className)
+      if (LambdaClasses.usesImplField(
+            LambdaClasses.classOf(analysis, desc, impl.name)
+          ))
+        noOptVal(impl)
+      captures.foreach(noOptVal)
     case nir.Op.Arrayload(_, arr, idx) =>
       noOptVal(arr)
       noOptVal(idx)
