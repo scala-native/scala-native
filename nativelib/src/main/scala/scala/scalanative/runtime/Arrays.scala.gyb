@@ -95,8 +95,10 @@ object Array {
            len: Int): Unit = {
     if (from == null || to == null) {
       throw new NullPointerException()
-    } else if (!from.isInstanceOf[Array[_]] || !to.isInstanceOf[Array[_]]) {
-      throwNotAnArray(from, to)
+    } else if (!from.isInstanceOf[Array[_]]) {
+      throwNotAnArray("from", from)
+    } else if (!to.isInstanceOf[Array[_]]) {
+      throwNotAnArray("to", to)
     } else {
       copy(from.asInstanceOf[Array[_]],
            fromPos,
@@ -113,9 +115,13 @@ object Array {
            len: Int): Unit = {
     if (from == null || to == null) {
       throw new NullPointerException()
-    } else if (ObjectHeader.rtti(castObjectToRawPtr(from)) !=
-                 ObjectHeader.rtti(castObjectToRawPtr(to))) {
-      copyToOtherClass(from, fromPos, to, toPos, len)
+    }
+    val sameClass = ObjectHeader.rtti(castObjectToRawPtr(from)) ==
+      ObjectHeader.rtti(castObjectToRawPtr(to))
+    if (!sameClass &&
+        !(from.isInstanceOf[ObjectArray] && to.isInstanceOf[ObjectArray])) {
+      // Arrays of different primitives, or of primitives and references
+      throwIncompatible(from, to)
     } else if (len < 0) {
       throw new ArrayIndexOutOfBoundsException("length is negative")
     } else if (len == 0) {
@@ -124,49 +130,29 @@ object Array {
       throwOutOfBounds(fromPos, from.length)
     } else if (toPos < 0 || len > to.length - toPos) {
       throwOutOfBounds(toPos, to.length)
-    } else {
+    } else if (sameClass || isAssignable(from, to)) {
       val fromPtr = from.atRawUnsafe(fromPos)
       val toPtr   = to.atRawUnsafe(toPos)
       val size    = to.stride * len
       ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
-    }
-  }
-
-  @noinline private def throwNotAnArray(from: AnyRef, to: AnyRef): Nothing = {
-    val (what, value) =
-      if (!from.isInstanceOf[Array[_]]) ("from", from) else ("to", to)
-    throw new ArrayStoreException(
-      "Cannot copy " + what + " " + value.getClass.getName + ", not an array")
-  }
-
-  // Copies between arrays of different classes, of references only
-  @noinline private def copyToOtherClass(from: Array[_],
-                                         fromPos: Int,
-                                         to: Array[_],
-                                         toPos: Int,
-                                         len: Int): Unit = {
-    if (!(from.isInstanceOf[ObjectArray] && to.isInstanceOf[ObjectArray])) {
-      // Arrays of different primitives, or of primitives and references
-      throw new ArrayStoreException(
-        "Cannot copy from an array of class " + from.getClass.getName +
-          " to an array of class " + to.getClass.getName)
-    } else if (len < 0) {
-      throw new ArrayIndexOutOfBoundsException("length is negative")
-    } else if (len == 0) {
-      ()
-    } else if (fromPos < 0 || len > from.length - fromPos) {
-      throwOutOfBounds(fromPos, from.length)
-    } else if (toPos < 0 || len > to.length - toPos) {
-      throwOutOfBounds(toPos, to.length)
-    } else if (to.getClass.isAssignableFrom(from.getClass)) {
-      val fromPtr = from.atRawUnsafe(fromPos)
-      val toPtr   = to.atRawUnsafe(toPos)
-      ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(to.stride * len))
     } else {
       checkedCopy(from.asInstanceOf[ObjectArray], fromPos,
                   to.asInstanceOf[ObjectArray], toPos, len)
     }
   }
+
+  @noinline private def throwNotAnArray(what: String, value: AnyRef): Nothing =
+    throw new ArrayStoreException(
+      "Cannot copy " + what + " " + value.getClass.getName + ", not an array")
+
+  @noinline private def throwIncompatible(from: Array[_], to: Array[_]): Nothing =
+    throw new ArrayStoreException(
+      "Cannot copy from an array of class " + from.getClass.getName +
+        " to an array of class " + to.getClass.getName)
+
+  // Every element of `from` can be stored in `to`
+  @noinline private def isAssignable(from: Array[_], to: Array[_]): Boolean =
+    to.getClass.isAssignableFrom(from.getClass)
 
   // Copies until the first element not assignable to `to`'s component
   @noinline private def checkedCopy(from: ObjectArray,
