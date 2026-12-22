@@ -99,6 +99,12 @@ void MutatorThread_returnToHost(MutatorThread *self);
 // Thread State Checks
 // =============================================================================
 
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+// Becomes Managed without the thread list lock unless a collection is
+// stopping threads; returns false then, and the caller takes the lock.
+bool MutatorThread_admitWithoutLock(MutatorThread *self);
+#endif
+
 // Stack bounds accessors
 // allowEstimated: if true, may return estimated stack top from threadInfo when
 // not at safepoint May return NULL if not at safepoint and allowEstimated is
