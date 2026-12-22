@@ -158,9 +158,33 @@ static bool Allocator_claimRecycled(Allocator *allocator, size_t size) {
                                    size);
 }
 
-static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
-    if (!Allocator_claimRecycled(allocator, size))
-        return NULL;
+// Last resort before OutOfMemoryError: holes in blocks that larger medium
+// requests rejected. Each block is tried once, the rest go back.
+static bool Allocator_claimRejectedMedium(Allocator *allocator, size_t size) {
+    BlockList *rejected = &allocator->blockAllocator->rejectedBlocks;
+    LocalBlockList tried;
+    LocalBlockList_Clear(&tried);
+    BlockMeta *block;
+    bool found = false;
+    while (!found && (block = BlockList_Pop(
+                          rejected, allocator->blockMetaStart)) != NULL) {
+        atomic_thread_fence(memory_order_acquire);
+        word_t *blockStart = BlockMeta_GetBlockStart(
+            allocator->blockMetaStart, allocator->heapStart, block);
+        found = Allocator_takeMediumHole(allocator, block, blockStart, size);
+        if (!found)
+            LocalBlockList_Push(&tried, allocator->blockMetaStart, block);
+        else if (BlockMeta_FirstFreeLine(block) != LAST_HOLE)
+            LocalBlockList_Push(&allocator->parkedBlocks,
+                                allocator->blockMetaStart, block);
+    }
+    if (tried.first != NULL)
+        BlockList_PushAll(rejected, allocator->blockMetaStart, tried.first,
+                          tried.last);
+    return found;
+}
+
+static word_t *Allocator_allocClaimed(Allocator *allocator, size_t size) {
     word_t **cursor =
         size > LINE_SIZE ? &allocator->largeCursor : &allocator->cursor;
     word_t *start = *cursor;
@@ -171,6 +195,12 @@ static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
     if (size > LINE_SIZE)
         Allocator_addAllocatedBytes(allocator, size);
     return start;
+}
+
+static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
+    return Allocator_claimRecycled(allocator, size)
+               ? Allocator_allocClaimed(allocator, size)
+               : NULL;
 }
 
 bool Allocator_newOverflowBlock(Allocator *allocator) {
@@ -463,9 +493,15 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
         // A small object can always fit in a single free block
         // because it is no larger than 8K while the block is 32K.
         if (!Heap_TryGrow(heap, 1) &&
-            !Allocator_collectionFreedSpace(allocator, heap, size) &&
-            !References_RetryClearingSoft(&clearSoft))
-            Heap_ThrowOutOfMemory(heap);
+            !Allocator_collectionFreedSpace(allocator, heap, size)) {
+            if (size > LINE_SIZE &&
+                Allocator_claimRejectedMedium(allocator, size)) {
+                object = Allocator_allocClaimed(allocator, size);
+                goto done;
+            }
+            if (!References_RetryClearingSoft(&clearSoft))
+                Heap_ThrowOutOfMemory(heap);
+        }
     } while (true);
     return NULL; // unreachable
 }
