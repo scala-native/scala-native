@@ -144,12 +144,16 @@ object Array {
 
   @noinline private def throwNotAnArray(what: String, value: AnyRef): Nothing =
     throw new ArrayStoreException(
-      "Cannot copy " + what + " " + value.getClass.getName + ", not an array")
+      "Cannot copy " + what + " " + className(value) + ", not an array")
 
   @noinline private def throwIncompatible(from: Array[_], to: Array[_]): Nothing =
     throw new ArrayStoreException(
-      "Cannot copy from an array of class " + from.getClass.getName +
-        " to an array of class " + to.getClass.getName)
+      "Cannot copy from an array of class " + className(from) +
+        " to an array of class " + className(to))
+
+  // Shared by error messages, getName is large once inlined
+  @noinline private def className(value: AnyRef): String =
+    value.getClass.getName
 
   // Every element of `from` can be stored in `to`
   @noinline private def isAssignable(from: Array[_], to: Array[_]): Boolean =
@@ -170,8 +174,8 @@ object Array {
       if (elem != null && (elem.getClass ne checked)) {
         if (!component.isInstance(elem))
           throw new ArrayStoreException(
-            "Cannot store an instance of " + elem.getClass.getName +
-              " in an array of class " + to.getClass.getName)
+            "Cannot store an instance of " + className(elem) +
+              " in an array of class " + className(to))
         checked = elem.getClass
       }
       storeObject(to.atRawUnsafe(toPos + i), elem)
