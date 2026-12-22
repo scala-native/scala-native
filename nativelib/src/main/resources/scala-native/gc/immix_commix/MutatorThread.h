@@ -24,7 +24,7 @@
 #define GC_WAKEUP_CONDVAR
 #endif
 
-// Set in stackTop while becoming Managed without the thread list lock (Immix)
+// Set in stackTop while becoming Managed without the thread list lock
 #define MutatorThread_admittingTag ((intptr_t)1)
 
 typedef struct {

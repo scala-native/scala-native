@@ -221,27 +221,36 @@ INLINE void MutatorThread_switchState(MutatorThread *self,
 
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
 bool MutatorThread_admitWithoutLock(MutatorThread *self) {
-    // Skip the lock unless a collection is stopping threads. The fence pairs
-    // with the collector's: it sees the tag or we see the stop request.
-    intptr_t top = atomic_load_explicit(&self->stackTop, memory_order_relaxed) &
-                   ~MutatorThread_admittingTag;
+    /* Skip the lock unless a collection is stopping threads. The tag marks
+     * the thread as about to run managed code, so not at a safepoint; a
+     * signal handler that blocks here stalls a collection as it would in
+     * managed code. The CAS and the load are seq_cst and the collector
+     * fences: it sees the tag or we see the stop request. The load acquires
+     * like the lock, a collection that ended rewrote our allocator. A signal
+     * handler may admit and return in any gap and leave its own snapshot,
+     * which we keep and take the lock. */
+    intptr_t seen = atomic_load_explicit(&self->stackTop, memory_order_relaxed);
+    intptr_t top = seen & ~MutatorThread_admittingTag;
     intptr_t tagged = top | MutatorThread_admittingTag;
-    if (top == 0) {
-        // A signal handler interrupted an admission that already committed
-        MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
-        return true;
+    if (top == 0 ||
+        !atomic_compare_exchange_strong(&self->stackTop, &seen, tagged))
+        return false;
+    if (atomic_load(&Synchronizer_stopThreads)) {
+        atomic_compare_exchange_strong(&self->stackTop, &tagged, top);
+        return false;
     }
-    atomic_store_explicit(&self->stackTop, tagged, memory_order_relaxed);
-    atomic_thread_fence(memory_order_seq_cst);
-    // Acquire, like the lock: a collection that ended rewrote our allocator.
-    // The CAS fails if a signal handler published its own stack top.
-    if (!atomic_load_explicit(&Synchronizer_stopThreads,
-                              memory_order_acquire) &&
-        atomic_compare_exchange_strong(&self->stackTop, &tagged, 0)) {
-        MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
+    // Managed before the tag is cleared: a handler arriving now runs as
+    // managed code and replaces the tag with its snapshot at a safepoint
+    atomic_store_explicit(&self->inHost, false, memory_order_relaxed);
+    atomic_store_explicit(&self->state, GC_MutatorThreadState_Managed,
+                          memory_order_relaxed);
+    intptr_t expected = tagged;
+    // 0: such a handler passed a safepoint and became Managed again
+    if (atomic_compare_exchange_strong(&self->stackTop, &expected, 0) ||
+        expected == 0)
         return true;
-    }
-    atomic_compare_exchange_strong(&self->stackTop, &tagged, top);
+    atomic_store_explicit(&self->state, GC_MutatorThreadState_Unmanaged,
+                          memory_order_relaxed);
     return false;
 }
 #endif
