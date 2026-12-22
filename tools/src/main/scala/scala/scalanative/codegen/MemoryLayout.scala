@@ -174,10 +174,10 @@ private[scalanative] object MemoryLayout {
         .get(propName)
         .collectFirst { case nir.Val.Int(value) => value }
         .map { value =>
-          // align() rounds with a bit mask
-          if (value <= 0 || (value & (value - 1)) != 0)
+          // align() rounds with a bit mask; bounds match fixed @align widths
+          if (value < 8 || value > 8192 || (value & (value - 1)) != 0)
             throw new BuildException(
-              s"Link-time property $propName must be a positive power of 2, got $value"
+              s"Link-time property $propName must be a power of 2 between 8 and 8192, got $value"
             )
           value
         }
