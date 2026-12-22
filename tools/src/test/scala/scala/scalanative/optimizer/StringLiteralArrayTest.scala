@@ -16,7 +16,7 @@ class StringLiteralArrayTest extends OptimizerSpec {
     "Test.scala" ->
       """|object Test {
          |  @noinline def charAt(i: Int): Char = "0123456789abcdef".charAt(i & 15)
-         |  @noinline def charAtUtf16(i: Int): Char = "\u0105\u0107\u0119".charAt(i % 3)
+         |  @noinline def charAtUtf16(i: Int): Char = "ąćę".charAt(i % 3)
          |  @noinline def append(sb: java.lang.StringBuilder, n: Int): String =
          |    sb.append(n).append("-").append(n).append("ab").toString
          |  @noinline def interpolate(x: Int, y: Int): String = s"x=$x, y=$y"
