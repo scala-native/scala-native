@@ -361,12 +361,16 @@ private[scalanative] object Lower {
       }
 
       // Stack slots for lambdas which do not escape this method, see LambdaEscapeAnalysis
-      lambdaStackSlots.clear()
+      lambdaStackSlots = nir.LocalMap.unallocated
       meta.stackAllocatedLambdas.get(defn.name).foreach { stackAllocated =>
+        lambdaStackSlots = nir.LocalMap.empty
         insts.foreach {
-          case inst @ nir.Inst.Let(n, _: nir.Op.Lambda, _) if stackAllocated.contains(n) =>
-            val struct = meta.layout(stackAllocated(n)).struct
-            lambdaStackSlots(n) = buf.let(fresh(), nir.Op.Stackalloc(struct, one), nir.Next.None)(inst.pos, nir.ScopeId.TopLevel)
+          case inst @ nir.Inst.Let(n, _: nir.Op.Lambda, _) =>
+            val cls = stackAllocated.getOrNull(n)
+            if (cls != null) {
+              val struct = meta.layout(cls).struct
+              lambdaStackSlots(n) = buf.let(fresh(), nir.Op.Stackalloc(struct, one), nir.Next.None)(inst.pos, nir.ScopeId.TopLevel)
+            }
           case _ => ()
         }
       }
@@ -1770,7 +1774,7 @@ private[scalanative] object Lower {
       }
     }
 
-    private val lambdaStackSlots = mutable.Map.empty[nir.Local, nir.Val.Local]
+    private var lambdaStackSlots = nir.LocalMap.unallocated[nir.Val.Local]
 
     def genLambdaOp(
         buf: nir.InstructionBuilder,
@@ -1782,9 +1786,11 @@ private[scalanative] object Lower {
       def initFields(obj: nir.Val.Local): Unit = {
         if (linker.LambdaClasses.usesImplField(cls))
           genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(nir.Type.Ptr, obj, desc.implField, impl))
-        desc.captureTypes.zip(desc.captureFields).zip(captures).foreach {
-          case ((ty, fld), value) => genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(ty, obj, fld, value))
-        }
+        val tys = desc.captureTypes.iterator
+        val flds = desc.captureFields.iterator
+        val values = captures.iterator
+        while (values.hasNext)
+          genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(tys.next(), obj, flds.next(), values.next()))
       }
       def heapAlloc(result: nir.Local): Unit = {
         genClassallocOp(buf, result, nir.Op.Classalloc(cls.name, None))
@@ -1805,9 +1811,10 @@ private[scalanative] object Lower {
         genConvOp(buf, result, nir.Op.Conv(nir.Conv.Bitcast, cls.ty, slot))
         initFields(nir.Val.Local(result, cls.ty))
       }
-      (lambdaStackSlots.get(n), impl.name) match {
-        case (Some(slot), _) if !meta.usesMultiShotContinuations => stackAlloc(slot, n)
-        case (Some(slot), _)                                     =>
+      val slot = if (lambdaStackSlots.isAllocated) lambdaStackSlots.getOrNull(n) else null
+      if (slot != null) {
+        if (!meta.usesMultiShotContinuations) stackAlloc(slot, n)
+        else {
           // Multi-shot continuations relocate frames, allocate on the heap there
           val inBoundary = buf.call(ContinuationInBoundarySig, ContinuationInBoundary, Nil, unwind)
           val isInBoundary = buf.comp(nir.Comp.Ine, nir.Type.Int, inBoundary, zero, unwind)
@@ -1820,13 +1827,16 @@ private[scalanative] object Lower {
           stackAlloc(slot, stackObj)
           buf.jump(nir.Next.Label(mergeL, Seq(nir.Val.Local(stackObj, cls.ty))))
           buf.label(mergeL, Seq(nir.Val.Local(n, cls.ty)))
-        case (None, implName: nir.Global.Member) if captures.isEmpty =>
-          // Statically allocated instance, see Generate.genLambdaInstances
-          val instance = nir.LambdaDescriptor.constantInstance(implName)
-          val value = nir.Val.Global(instance, nir.Type.Ptr)
-          buf.let(n, copyOrNamedValue(n, cls.ty, value), unwind)
-        case _ => heapAlloc(n)
-      }
+        }
+      } else
+        impl.name match {
+          case implName: nir.Global.Member if captures.isEmpty =>
+            // Statically allocated instance, see Generate.genLambdaInstances
+            val instance = nir.LambdaDescriptor.constantInstance(implName)
+            val value = nir.Val.Global(instance, nir.Type.Ptr)
+            buf.let(n, copyOrNamedValue(n, cls.ty, value), unwind)
+          case _ => heapAlloc(n)
+        }
     }
 
     def genConvOp(

@@ -99,17 +99,9 @@ private[scalanative] class Metadata(
   lazy val linkedEnums: Seq[(nir.Global.Top, nir.Global.Member)] =
     linker.LinkedEnums.linked(analysis)
 
-  // Lazy: the class base asks for lambda classes while Metadata initializes
-  private lazy val lambdaClasses =
-    scala.collection.concurrent.TrieMap
-      .empty[(nir.Global, nir.Global.Top), Class]
-
   /** Class instantiated by given nir.Op.Lambda */
   def lambdaClass(desc: nir.LambdaDescriptor, impl: nir.Global): Class =
-    lambdaClasses.getOrElseUpdate(
-      (impl, desc.className),
-      linker.LambdaClasses.classOf(analysis, desc, impl)
-    )
+    linker.LambdaClasses.classOf(analysis, desc, impl)
 
   /** Non-capturing lambdas, each has a static instance */
   lazy val constantLambdas
@@ -139,7 +131,7 @@ private[scalanative] class Metadata(
   }
 
   /** Lambda allocations (per method) that can be placed on the stack */
-  lazy val stackAllocatedLambdas: Map[nir.Global, Map[nir.Local, Class]] =
+  lazy val stackAllocatedLambdas: Map[nir.Global, nir.LocalMap[Class]] =
     if (config.optimizerConfig.stackAllocateLambdas && config.mode != build.Mode.Debug && config.optimize)
       LambdaEscapeAnalysis(analysis)
     else Map.empty

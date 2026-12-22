@@ -271,6 +271,10 @@ object ReachabilityAnalysis {
     private val implsOf = scala.collection.concurrent.TrieMap
       .empty[(ScopeInfo, nir.Sig), IndexedSeq[(Class, nir.Global.Member)]]
 
+    /** Classes of `nir.Op.Lambda`, by implementation, see LambdaClasses */
+    private[scalanative] val lambdaClasses =
+      scala.collection.concurrent.TrieMap.empty[nir.Global, Class]
+
     /** The methods a call of `sig` on a `scope` may dispatch to. */
     def targets(
         scope: ScopeInfo,

@@ -128,7 +128,7 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
         .sortBy(_.name.mangle)
       val lambdas = (meta.constantLambdas.iterator.map(_._3) ++
         meta.stackAllocatedLambdas.valuesIterator.flatMap(
-          _.valuesIterator
+          _.underlying.valuesIterator
         )).toSeq.distinct
         .map(cls => cls.name.mangle -> cls)
         .sortBy(_._1)

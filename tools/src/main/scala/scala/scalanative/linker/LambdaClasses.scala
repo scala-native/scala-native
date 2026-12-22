@@ -27,6 +27,21 @@ private[scalanative] object LambdaClasses {
       desc: nir.LambdaDescriptor,
       impl: nir.Global
   ): Class = {
+    // Interflow evaluates a lambda many times, its class name is built once
+    val cached = analysis.lambdaClasses.lookup(impl)
+    if (cached != null && cached.lambdaDescriptor.contains(desc)) cached
+    else {
+      val cls = resolveClass(analysis, desc, impl)
+      analysis.lambdaClasses.update(impl, cls)
+      cls
+    }
+  }
+
+  private def resolveClass(
+      analysis: ReachabilityAnalysis.Result,
+      desc: nir.LambdaDescriptor,
+      impl: nir.Global
+  ): Class = {
     // Only classes Reach synthesized for this descriptor and implementation
     def synthesized(name: nir.Global.Top, implOf: Class => Boolean) =
       analysis.infos.get(name) match {
@@ -132,14 +147,15 @@ private[scalanative] object LambdaClasses {
           buf.jump(
             nir.Next.Label(nir.Local(implEntry.id + offset), captures ++ params)
           )
-          buf ++= shiftLocals(defn.insts, offset, Map.empty)
+          buf ++= shiftLocals(defn.insts, offset, nir.LocalMap.empty)
         } else {
           // Merge entry block of the implementation into the SAM entry block,
           // avoids jumps which might be treated as potential loops
-          val subst = implParams
-            .map(p => nir.Local(p.id.id + offset))
-            .zip(captures ++ params)
-            .toMap
+          val subst = nir.LocalMap.empty[nir.Val]
+          val values = (captures ++ params).iterator
+          implParams.foreach { p =>
+            subst(nir.Local(p.id.id + offset)) = values.next()
+          }
           buf ++= shiftLocals(defn.insts.tail, offset, subst)
         }
         defn.debugInfo.copy(localNames = defn.debugInfo.localNames.map {
@@ -235,14 +251,16 @@ private[scalanative] object LambdaClasses {
   private def shiftLocals(
       insts: Seq[nir.Inst],
       offset: Long,
-      subst: Map[nir.Local, nir.Val]
+      subst: nir.LocalMap[nir.Val]
   ): Seq[nir.Inst] = {
     def shift(local: nir.Local) = nir.Local(local.id + offset)
     def shiftVal(v: nir.Val.Local) = nir.Val.Local(shift(v.id), v.ty)
     val transform = new nir.Transform {
       override def onVal(value: nir.Val): nir.Val = value match {
         case v: nir.Val.Local =>
-          subst.getOrElse(shift(v.id), shiftVal(v))
+          val shifted = shift(v.id)
+          val replaced = subst.getOrNull(shifted)
+          if (replaced != null) replaced else nir.Val.Local(shifted, v.ty)
         case _ => super.onVal(value)
       }
       override def onNext(next: nir.Next): nir.Next = next match {
