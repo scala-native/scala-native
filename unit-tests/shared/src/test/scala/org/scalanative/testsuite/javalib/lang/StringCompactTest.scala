@@ -126,6 +126,51 @@ class StringCompactTest {
     assertSame(upper, upper.toUpperCase)
   }
 
+  @Test def latin1CaseConversionOfEveryChar(): Unit = {
+    def upper(c: Char): String =
+      if (c == 'ß') "SS" else Character.toUpperCase(c).toString
+    val all = (0 until 256).map(_.toChar).mkString
+    for (s <- Seq(all, asUtf16(all))) {
+      assertEquals(s.flatMap(upper), s.toUpperCase)
+      assertEquals(s.map(Character.toLowerCase(_)), s.toLowerCase)
+    }
+    for (c <- all) {
+      assertEquals(upper(c), c.toString.toUpperCase)
+      assertEquals(Character.toLowerCase(c).toString, c.toString.toLowerCase)
+    }
+  }
+
+  @Test def latin1CompareIgnoreCaseOfEveryPair(): Unit = {
+    def fold(c: Int): Int = Character.toLowerCase(Character.toUpperCase(c))
+    for (c1 <- 0 until 256; c2 <- 0 until 256) {
+      val s1 = "x" + c1.toChar
+      val s2 = "x" + c2.toChar
+      val expected = fold(c1) - fold(c2)
+      assertEquals(expected, s1.compareToIgnoreCase(s2))
+      assertEquals(expected, asUtf16(s1).compareToIgnoreCase(s2))
+      assertEquals(expected == 0, s1.equalsIgnoreCase(s2))
+      assertEquals(expected == 0, s1.regionMatches(true, 1, s2, 1, 1))
+    }
+  }
+
+  @Test def utf16CaseConversion(): Unit = {
+    assertEquals("ŻÓŁW", "żółw".toUpperCase)
+    assertEquals("żółw", "ŻÓŁW".toLowerCase)
+    val unchanged = "żółw 123"
+    assertSame(unchanged, unchanged.toLowerCase)
+    assertEquals("ÿabc", "ŸABC".toLowerCase) // Latin1 result
+    assertEquals("ABC", asUtf16("abc").toUpperCase)
+    // special casing
+    assertEquals("ŻSS", "żß".toUpperCase)
+    assertEquals("ż\u0069\u0307", "Ż\u0130".toLowerCase)
+    assertEquals("żς", "ŻΣ".toLowerCase)
+    // U+10400 and U+10428, lone surrogates are kept
+    assertEquals("A\uD801\uDC00B", "a\uD801\uDC28b".toUpperCase)
+    assertEquals("a\uD801\uDC28b", "A\uD801\uDC00B".toLowerCase)
+    assertEquals("\uDC28A\uD801", "\uDC28a\uD801".toUpperCase)
+    assertEquals("\uD801\uD801\uDC00", "\uD801\uD801\uDC28".toUpperCase)
+  }
+
   @Test def bytesRoundTrip(): Unit = {
     val ascii = "plain ascii text"
     val latin1 = "café ÿ"
