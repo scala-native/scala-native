@@ -163,6 +163,34 @@ class LoweringTest extends CodeGenSpec {
     )
   }
 
+  @Test def unboxErasedJavaBoxesInline(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|object Main {
+           |  @noinline def invoke(a: Any, b: Any): Long = a.asInstanceOf[Int] + b.asInstanceOf[Long]
+           |  def main(args: Array[String]): Unit = println(invoke(args.length, 1L))
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  ) { defns =>
+    val insts = mainMethod(
+      defns,
+      "invoke",
+      Seq(nir.Rt.Object, nir.Rt.Object, nir.Type.Long)
+    )
+    assertFalse(
+      "erased Java boxes are unboxed inline",
+      insts.exists(inst =>
+        Lower.UnboxTo.valuesIterator.exists(isCallTo(inst, _))
+      )
+    )
+    assertTrue(
+      "a value of another class throws ClassCastException",
+      insts.exists(isCallTo(_, Lower.throwClassCast))
+    )
+  }
+
   @Test def unboxTypedPtrPreservesLoopPoll(): Unit = lowered(
     entry = "Main",
     sources = Map(

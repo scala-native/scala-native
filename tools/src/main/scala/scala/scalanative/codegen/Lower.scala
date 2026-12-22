@@ -2041,6 +2041,14 @@ private[scalanative] object Lower {
         }
       }.toMap
 
+    private def isBox(ty: nir.Type.RefKind, boxed: nir.Type.Ref): Boolean = ty match {
+      case ty: nir.Type.Ref => ty.name == boxed.name
+      case _                => false
+    }
+
+    // Boxes of the Java primitive types, other boxes (Ptr, unsigned) are unboxed by their helper unless statically typed
+    private def isJavaBox(boxed: nir.Type.Ref): Boolean = boxed.name.id.startsWith("java.lang.")
+
     def genUnboxOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
@@ -2051,15 +2059,28 @@ private[scalanative] object Lower {
       val rt = op.resty
 
       (ty, from.ty, unboxFields.get(ty)) match {
-        case (boxed: nir.Type.Ref, ref: nir.Type.Ref, Some(field)) if ref.name == boxed.name =>
-          def load(id: nir.Local, obj: nir.Val): Unit =
+        case (boxed: nir.Type.Ref, ref: nir.Type.RefKind, Some(field)) if isBox(ref, boxed) || isJavaBox(boxed) =>
+          def load(id: nir.Local, obj: nir.Val): Unit = {
+            // As in BoxesRunTime.unboxToX: any other object is a ClassCastException
+            if (!isBox(ref, boxed)) {
+              val castL = fresh()
+              val failL = classCastSlowPath.getOrElseUpdate(unwindHandler, fresh())
+              val isInstance = genIsOp(buf, boxed, obj)
+              buf.branch(isInstance, nir.Next(castL), nir.Next.Label(failL, Seq(obj, rtti(analysis.infos(boxed.name)).const)))
+              buf.label(castL)
+            }
             genFieldloadOp(buf, id, nir.Op.Fieldload(rt, obj, field))
+          }
 
-          if (!ref.nullable) load(n, from)
+          if (!ref.isNullable) load(n, from)
           else {
             // Only the field-load edge proves the box non-null. A later use of `from` can still throw.
             val loadL, doneL = fresh()
-            val nonNull = nir.Val.Local(fresh(), ref.copy(nullable = false))
+            val nonNullTy = ref match {
+              case ref: nir.Type.Ref => ref.copy(nullable = false)
+              case _                 => ref
+            }
+            val nonNull = nir.Val.Local(fresh(), nonNullTy)
             val raw = nir.Val.Local(fresh(), rt)
             val isNull = buf.comp(nir.Comp.Ieq, ref, from, nir.Val.Null, unwind)
             val zero = nir.Val.Zero(rt).canonicalize
