@@ -1013,22 +1013,27 @@ private[linker] class Reach(
    */
   private def loadSynthesized(
       name: nir.Global.Top
-  )(synthesize: => Seq[nir.Defn]): Unit =
-    if (!loaded.contains(name)) {
-      val scope = mutable.Map.empty[nir.Global, nir.Defn]
-      val defns = loader match {
-        case _: ClassLoader.FromMemory =>
-          loader.load(name).getOrElse(synthesize)
-        case _ =>
-          if (loader.load(name).isDefined)
-            fail(s"${name.show} conflicts with a class synthesized for lambdas")
-          synthesize
+  )(synthesize: => Seq[nir.Defn]): Unit = loader match {
+    case _: ClassLoader.FromMemory =>
+      if (!loaded.contains(name))
+        storeSynthesized(name, loader.load(name).getOrElse(synthesize))
+    case _ =>
+      if (synthesizedNames.add(name)) {
+        // Also a class already reached through the classpath
+        if (loaded.contains(name) || loader.load(name).isDefined)
+          fail(s"${name.show} conflicts with a class synthesized for lambdas")
+        storeSynthesized(name, synthesize)
       }
-      defns.foreach { defn =>
-        scope(defn.name) = defn
-      }
-      loaded(name) = scope
-    }
+  }
+  private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
+  private def storeSynthesized(
+      name: nir.Global.Top,
+      defns: Seq[nir.Defn]
+  ): Unit = {
+    val scope = mutable.Map.empty[nir.Global, nir.Defn]
+    defns.foreach(defn => scope(defn.name) = defn)
+    loaded(name) = scope
+  }
 
   private def reachLambdaShape(
       desc: nir.LambdaDescriptor

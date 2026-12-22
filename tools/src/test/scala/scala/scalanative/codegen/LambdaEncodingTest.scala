@@ -443,23 +443,22 @@ class LambdaEncodingTest extends CodeGenSpec {
     )
   }
 
-  @Test def classpathClassTakingSynthesizedNameIsRejected(): Unit = {
+  private def assertSynthesizedNameConflict(main: String): Unit = {
     val error =
       try
         link(
           entry = "Test",
           sources = Map(
             "Test.scala" ->
-              """
-                |class `Test$$$Lambda$$1`
-                |object Test {
-                |  @noinline def run(f: Int => Int): Int = f(42)
-                |  def main(args: Array[String]): Unit = {
-                |    val k = args.length
-                |    println(run(x => x + k))
-                |  }
-                |}
-                |""".stripMargin
+              s"""
+                 |class `Test$$$$$$Lambda$$$$1`
+                 |object Test {
+                 |  @noinline def run(f: Int => Int): Int = f(42)
+                 |  def main(args: Array[String]): Unit = {
+                 |    $main
+                 |  }
+                 |}
+                 |""".stripMargin
           ),
           setupConfig = _.withMode(Mode.releaseFast)
         ) {
@@ -475,6 +474,16 @@ class LambdaEncodingTest extends CodeGenSpec {
       error.contains("conflicts with a class synthesized for lambdas")
     )
   }
+
+  @Test def classpathClassTakingSynthesizedNameIsRejected(): Unit =
+    assertSynthesizedNameConflict(
+      "val k = args.length; println(run(x => x + k))"
+    )
+
+  @Test def reachedClassTakingSynthesizedNameIsRejected(): Unit =
+    assertSynthesizedNameConflict(
+      "println(new `Test$$$Lambda$$1`); val k = args.length; println(run(x => x + k))"
+    )
 
   @Test def escapingLambdaUsesSpecializedClassWithDirectCall(): Unit = optimize(
     entry = "Test",
