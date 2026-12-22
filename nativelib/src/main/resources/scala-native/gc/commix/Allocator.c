@@ -212,6 +212,18 @@ word_t *Allocator_overflowAllocation(Allocator *allocator, size_t size) {
     return start;
 }
 
+// Whether medium objects should fill holes of recycled blocks rather than
+// collect: the last collection freed too few blocks. While collecting still
+// frees whole blocks, it is cheaper than placing objects hole by hole.
+static inline bool Allocator_fewFreeBlocks(Allocator *allocator) {
+    if (!Sweeper_IsSweepDone(&heap))
+        return false;
+    uint64_t freeBlocks = atomic_load_explicit(
+        &allocator->blockAllocator->sweptFreeBlockCount, memory_order_relaxed);
+    return freeBlocks * 100 <
+           (uint64_t)heap.blockCount * MEDIUM_HOLES_FREE_PERCENT;
+}
+
 /**
  * Allocation fast path, uses the cursor and limit.
  */
@@ -227,9 +239,13 @@ INLINE word_t *Allocator_tryAlloc(Allocator *allocator, size_t size) {
     assert(allocator->limit != NULL || end > allocator->limit);
     if (end > allocator->limit) {
         // If it overlaps but the block to allocate is a `medium` sized block,
-        // use overflow allocation
+        // use overflow allocation, or a hole of a partly used block when the
+        // last collection freed few blocks
         if (size > LINE_SIZE) {
-            return Allocator_overflowAllocation(allocator, size);
+            word_t *object = Allocator_overflowAllocation(allocator, size);
+            if (object == NULL && Allocator_fewFreeBlocks(allocator))
+                object = Allocator_allocRecycled(allocator, size);
+            return object;
         } else {
             // Otherwise try to get a new line.
             if (Allocator_getNextLine(allocator)) {
