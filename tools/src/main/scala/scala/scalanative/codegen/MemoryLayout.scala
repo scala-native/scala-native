@@ -174,9 +174,10 @@ private[scalanative] object MemoryLayout {
         .get(propName)
         .collectFirst { case nir.Val.Int(value) => value }
         .map { value =>
-          if (value % 8 != 0 || value <= 0 || value > 8192)
+          // align() rounds with a bit mask
+          if (value <= 0 || (value & (value - 1)) != 0)
             throw new BuildException(
-              s"Link-time property $propName must be a positive multiple of 8, at most 8192, got $value"
+              s"Link-time property $propName must be a positive power of 2, got $value"
             )
           value
         }
