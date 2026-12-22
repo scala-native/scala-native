@@ -329,7 +329,7 @@ object Tag {
     }
   }
 
-  private def TagOfPtrAnyClass = Tag.Ptr(Tag.Class(classOf[AnyRef]))
+  private def TagOfPtrAnyClass = new Tag.Ptr(new Tag.Class(classOf[AnyRef]))
   implicit def materializePtrWildcard: Tag[unsafe.Ptr[_]] = TagOfPtrAnyClass.asInstanceOf[Tag[unsafe.Ptr[_]]]
   implicit def materializePtrClassNotGivenClassTag[T](implicit ev: NotGivenCompat[ClassTag[T]]): Tag[unsafe.Ptr[T]] = TagOfPtrAnyClass.asInstanceOf[Tag[unsafe.Ptr[T]]]
 }
