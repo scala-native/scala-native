@@ -599,29 +599,31 @@ object EnvVars {
       if (isWindows) copyWindowsBlock() else copyEnviron()
     }
 
-  // NUL bytes ending each entry: 2 for UTF-16LE on Windows
-  private def nulSize: Int = if (isWindows) 2 else 1
+  // Encoding of the snapshot, and bytes per code unit: an entry ends with
+  // one NUL unit, and '=' is one unit
+  private def charset =
+    if (isWindows) StandardCharsets.UTF_16LE else StandardCharsets.UTF_8
+  private def unitSize: Int = if (isWindows) 2 else 1
+  // Where the '=' ending a name may start: some Windows internal variables
+  // start with '='
+  private def nameStart: Int = if (isWindows) 1 else 0
 
   // Decodes every entry into the maps and drops the snapshot; call with the
   // lock held and `complete` false. The first of duplicate names wins, as in
   // libc getenv, also over entries cached by `find`.
   private def decodeAll(): Unit = {
     takeSnapshot()
-    val charset =
-      if (isWindows) StandardCharsets.UTF_16LE
-      else StandardCharsets.UTF_8
     var i = 0
     while (i < entryStarts.length - 1) {
       val start = entryStarts(i)
-      val end = entryStarts(i + 1) - nulSize
+      val end = entryStarts(i + 1) - unitSize
       val entry = new String(snapshot, start, end - start, charset)
-      // Some Windows internal variables start with '='
-      val eq = entry.indexOf('=', if (isWindows) 1 else 0)
+      val eq = entry.indexOf('=', nameStart)
       if (eq >= 0) {
         val name = entry.substring(0, eq)
         val value = entry.substring(eq + 1)
         decoded.putIfAbsent(name, value)
-        if (isWindows) byName.putIfAbsent(name, value)
+        byName.putIfAbsent(name, value) // no-op on Unix: the same map
       }
       i += 1
     }
@@ -635,67 +637,29 @@ object EnvVars {
   // the maps and returns its value; call with the lock held and `complete`
   // false
   private def find(key: String): String = {
-    // A name never contains '=' (on Windows, after its first character)
-    if (key.isEmpty() || key.indexOf('=', if (isWindows) 1 else 0) >= 0)
-      return null
+    if (key.isEmpty() || key.indexOf('=', nameStart) >= 0) return null
     takeSnapshot()
-    if (isWindows) findWindows(key) else findUnix(key)
-  }
-
-  private def findUnix(key: String): String = {
-    val k = key.getBytes(StandardCharsets.UTF_8)
-    val n = k.length
+    // Raw bytes compared on Unix; Windows compares names ignoring case
+    val keyBytes = if (isWindows) null else key.getBytes(charset)
+    val n = if (isWindows) 2 * key.length() else keyBytes.length
     var i = 0
     while (i < entryStarts.length - 1) {
       val start = entryStarts(i)
-      val end = entryStarts(i + 1) - 1
+      val end = entryStarts(i + 1) - unitSize
       if (end - start > n && snapshot(start + n) == '=' &&
-          ju.Arrays.equals(snapshot, start, start + n, k, 0, n) &&
-          // getBytes replaces unpaired surrogates: check the decoded name
-          new String(snapshot, start, n, StandardCharsets.UTF_8) == key) {
-        val value = new String(
-          snapshot,
-          start + n + 1,
-          end - start - n - 1,
-          StandardCharsets.UTF_8
-        )
-        decoded.put(key, value)
-        return value
-      }
-      i += 1
-    }
-    null
-  }
-
-  private def findWindows(key: String): String = {
-    val n = key.length()
-    def unitAt(i: Int): Char =
-      ((snapshot(i) & 0xff) | ((snapshot(i + 1) & 0xff) << 8)).toChar
-    def nameMatches(start: Int): Boolean = {
-      var j = 0
-      while (j < n &&
-          Character.toUpperCase(unitAt(start + 2 * j)) ==
-            Character.toUpperCase(key.charAt(j))) j += 1
-      j == n
-    }
-    var i = 0
-    while (i < entryStarts.length - 1) {
-      val start = entryStarts(i)
-      val end = entryStarts(i + 1) - 2
-      if (end - start > 2 * n && unitAt(start + 2 * n) == '=' &&
-          nameMatches(start)) {
-        val utf16 = StandardCharsets.UTF_16LE
-        val name = new String(snapshot, start, 2 * n, utf16)
-        val value =
-          new String(
-            snapshot,
-            start + 2 * n + 2,
-            end - start - 2 * n - 2,
-            utf16
-          )
-        decoded.putIfAbsent(name, value)
-        byName.put(name, value)
-        return value
+          (if (isWindows) snapshot(start + n + 1) == 0
+           else ju.Arrays.equals(snapshot, start, start + n, keyBytes, 0, n))) {
+        val name = new String(snapshot, start, n, charset)
+        // getBytes replaces unpaired surrogates: compare the decoded name
+        if (if (isWindows) WindowsEnvNameOrder.compare(name, key) == 0
+            else name == key) {
+          val valueStart = start + n + unitSize
+          val value =
+            new String(snapshot, valueStart, end - valueStart, charset)
+          decoded.putIfAbsent(name, value)
+          byName.putIfAbsent(name, value) // no-op on Unix: the same map
+          return value
+        }
       }
       i += 1
     }
@@ -719,7 +683,9 @@ object EnvVars {
 
   private def checkName(name: String): Unit = {
     ju.Objects.requireNonNull(name, "name")
-    if (name.isEmpty() || name.indexOf('=') >= 0 || name.indexOf('\u0000') >= 0)
+    // As in ProcessBuilder.environment(), a leading '=' is allowed on Windows
+    if (name.isEmpty() || name.indexOf('=', nameStart) >= 0 ||
+        name.indexOf('\u0000') >= 0)
       throw new IllegalArgumentException(s"Invalid name: '$name'")
   }
 
@@ -755,7 +721,7 @@ object EnvVars {
     } else decoded.remove(name)
     if (value != null) {
       decoded.put(name, value)
-      if (isWindows) byName.put(name, value)
+      byName.put(name, value) // no-op on Unix: the same map
     }
   }
 

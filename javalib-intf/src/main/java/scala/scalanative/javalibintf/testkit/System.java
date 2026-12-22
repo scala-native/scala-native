@@ -25,8 +25,8 @@ public final class System {
    * @param name the name of the variable
    * @param value the new value of the variable
    * @throws NullPointerException if {@code name} or {@code value} is null
-   * @throws IllegalArgumentException if {@code name} is empty or contains {@code '='} or
-   *     {@code '\0'}, or if {@code value} contains {@code '\0'}
+   * @throws IllegalArgumentException if {@code name} is empty or contains {@code '='} (on
+   *     Windows, after its first character) or {@code '\0'}, or if {@code value} contains {@code '\0'}
    * @throws IllegalStateException if the process environment could not be changed
    */
   public static final void setEnv(java.lang.String name, java.lang.String value) {
@@ -38,8 +38,8 @@ public final class System {
    *
    * @param name the name of the variable
    * @throws NullPointerException if {@code name} is null
-   * @throws IllegalArgumentException if {@code name} is empty or contains {@code '='} or
-   *     {@code '\0'}
+   * @throws IllegalArgumentException if {@code name} is empty or contains {@code '='} (on
+   *     Windows, after its first character) or {@code '\0'}
    * @throws IllegalStateException if the process environment could not be changed
    */
   public static final void unsetEnv(java.lang.String name) {
