@@ -123,22 +123,41 @@ static void scanPooledWrappers(void *data, GC_ScanRangeFn *scan, void *ctx) {
         }
 }
 
-// Adds a block and returns its first slot, taken
+// Takes a free slot of `block` or of the blocks after it, NULL if none
+static ExceptionWrapper *claimInBlocks(WrapperBlock *block) {
+    for (; block != NULL;
+         block = atomic_load_explicit(&block->next, memory_order_acquire))
+        for (unsigned i = 0; i < POOLED_WRAPPERS; i++)
+            if (tryClaimWrapper(&block->slots[i].wrapper))
+                return &block->slots[i].wrapper;
+    return NULL;
+}
+
+/* Takes a slot freed or added since the caller found none, else adds a block
+ * and takes its first slot. */
 static ExceptionWrapper *addWrapperBlock(void) {
     pthread_mutex_lock(&wrapperBlocksLock);
-    WrapperBlock *block = calloc(1, sizeof(WrapperBlock));
-    if (block == NULL ||
+    ExceptionWrapper *taken = claimInBlocks(
+        atomic_load_explicit(&firstWrapperBlock, memory_order_acquire));
+    if (taken != NULL) {
+        pthread_mutex_unlock(&wrapperBlocksLock);
+        return taken;
+    }
+    WrapperBlock *block = NULL;
+    if (posix_memalign((void **)&block, _Alignof(WrapperBlock),
+                       sizeof(WrapperBlock)) != 0 ||
         (lastWrapperBlock == NULL &&
          !scalanative_GC_add_root_provider(scanPooledWrappers, NULL))) {
         fprintf(stderr, "%s Failed to allocate exception wrappers\n",
                 SN_FATAL_ERROR_PREFIX);
         abort();
     }
+    memset(block, 0, sizeof(WrapperBlock));
     for (unsigned i = 0; i < POOLED_WRAPPERS; i++) {
         block->slots[i].wrapper.nativeAllocated = true;
         block->slots[i].wrapper.pooled = true;
     }
-    ExceptionWrapper *taken = &block->slots[0].wrapper;
+    taken = &block->slots[0].wrapper;
     atomic_store_explicit(&taken->inFlight, true, memory_order_relaxed);
     if (lastWrapperBlock == NULL)
         atomic_store(&firstWrapperBlock, block);
@@ -167,12 +186,9 @@ static ExceptionWrapper *acquirePooledWrapper(void) {
             return wrapper;
         }
     }
-    while ((block = atomic_load_explicit(&block->next, memory_order_acquire)) !=
-           NULL)
-        for (unsigned i = 0; i < POOLED_WRAPPERS; i++)
-            if (tryClaimWrapper(&block->slots[i].wrapper))
-                return &block->slots[i].wrapper;
-    return addWrapperBlock();
+    ExceptionWrapper *wrapper =
+        claimInBlocks(atomic_load_explicit(&block->next, memory_order_acquire));
+    return wrapper != NULL ? wrapper : addWrapperBlock();
 }
 
 /* An exception thrown into host code by scalanative_leave_managed_and_throw.
@@ -555,8 +571,8 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
 
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
 /* Escapes to the resumer of a continuation or to its boundary. Returns only if
- * there is no escape target. */
-static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
+ * there is no escape target, true if it released the wrapper. */
+static bool escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
     Exception obj = exceptionWrapper->obj;
     /* Inside a resumed continuation: hand the exception to the resumer. */
     ContinuationExceptionHandler ceh =
@@ -570,11 +586,15 @@ static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
         SN_CONTINUATION_LONGJMP(*env, 1);
         __builtin_unreachable();
     }
-    if (!exceptionWrapper->nativeAllocated)
+    // The escape does not return. A host exception keeps its wrapper.
+    bool release =
+        !exceptionWrapper->nativeAllocated || exceptionWrapper->pooled;
+    if (release)
         releaseExceptionWrapper(exceptionWrapper);
     if (scalanative_continuation_exception_escape(obj)) {
         __builtin_unreachable();
     }
+    return release;
 }
 #endif
 
@@ -582,11 +602,16 @@ static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
 __attribute__((noreturn)) static void
 unhandledException(ExceptionWrapper *exceptionWrapper) {
     Exception obj = exceptionWrapper->obj;
+    bool released = false;
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
-    escapeToContinuation(exceptionWrapper);
+    released = escapeToContinuation(exceptionWrapper);
 #endif
-    generic_exception_cleanup(_URC_END_OF_STACK,
-                              &exceptionWrapper->unwindException);
+    // A released wrapper may already be another throw's
+    if (!released)
+        generic_exception_cleanup(_URC_END_OF_STACK,
+                                  &exceptionWrapper->unwindException);
+    else if (!exceptionWrapper->nativeAllocated)
+        Exception_cleanup(obj);
     // Thrown from Scala code, still in managed state
     reportUnhandledException(obj, false, _URC_END_OF_STACK);
     abort();
