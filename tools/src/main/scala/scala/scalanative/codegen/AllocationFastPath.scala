@@ -12,6 +12,11 @@ private[codegen] object AllocationFastPath {
   val CurrentMutatorThread =
     nir.Val.Global(CurrentMutatorThreadName, nir.Type.Ptr)
 
+  // The address of a thread-local, LLVM hoists it like a load of a constant
+  val ThreadLocalAddressName = Extern("llvm.threadlocal.address.p0")
+  val ThreadLocalAddress = nir.Val.Global(ThreadLocalAddressName, nir.Type.Ptr)
+  val ThreadLocalAddressSig = nir.Type.Function(Seq(nir.Type.Ptr), nir.Type.Ptr)
+
   // Prefetch for reading with high locality, as the C fast path
   val PrefetchName = Extern("llvm.prefetch.p0")
   val Prefetch = nir.Val.Global(PrefetchName, nir.Type.Ptr)
@@ -30,6 +35,20 @@ private[codegen] object AllocationFastPath {
   final val PrefetchDistance = 36 * 8
   final val MaxSize = Lower.LARGE_OBJECT_MIN_SIZE
 
+  /** Declarations of what the fast path uses, LLVM 15 has no
+   *  `llvm.threadlocal.address`
+   */
+  def injects: Seq[nir.Defn] = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    val extern = nir.Attrs.None.withIsExtern(true)
+    Seq(
+      nir.Defn
+        .Var(extern, CurrentMutatorThreadName, nir.Type.Ptr, nir.Val.Null),
+      nir.Defn.Declare(extern, ThreadLocalAddressName, ThreadLocalAddressSig),
+      nir.Defn.Declare(extern, PrefetchName, PrefetchSig)
+    )
+  }
+
   def alignedSize(size: Long): Long = (size + Alignment - 1) & -Alignment
 
   /** Programs that suspend continuations with multithreading keep the call: a
@@ -43,7 +62,8 @@ private[codegen] object AllocationFastPath {
     (config.gc == GC.Immix || config.gc == GC.Commix) &&
       !meta.platform.is32Bit &&
       config.mode != Mode.Debug &&
-      !(meta.platform.isMultithreadingEnabled && usesContinuations) &&
+      (!meta.platform.isMultithreadingEnabled ||
+      !usesContinuations && build.Discover.hasThreadLocalAddress(config)) &&
       !config.compileOptions.contains("-DGC_ASSERTIONS")
   }
 }

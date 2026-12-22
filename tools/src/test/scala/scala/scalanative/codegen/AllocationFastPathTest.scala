@@ -54,14 +54,15 @@ class AllocationFastPathTest extends CodeGenSpec {
 
   private val threadLocal =
     "@\"currentMutatorThread\" = external thread_local global ptr"
-  private val mutatorLoad = "load ptr, ptr @\"currentMutatorThread\""
+  private val mutatorThreadAddress =
+    "@\"llvm.threadlocal.address.p0\"(ptr @\"currentMutatorThread\")"
 
   @Test def allocatesInline(): Unit = {
     val module = ir(identity)
     assertTrue(module.contains(threadLocal))
     for (name <- Seq("Main$D3obj", "Main$D4ints", "Main$D4refs")) {
       val body = function(module, name)
-      assertTrue(name, body.contains(mutatorLoad))
+      assertTrue(name, body.contains(mutatorThreadAddress))
       assertTrue(name, body.contains("@\"llvm.prefetch.p0\""))
     }
     val obj = function(module, "Main$D3obj")
@@ -81,7 +82,10 @@ class AllocationFastPathTest extends CodeGenSpec {
     assertTrue(
       module.contains("@\"currentMutatorThread\" = external global ptr")
     )
-    assertTrue(function(module, "Main$D3obj").contains(mutatorLoad))
+    assertTrue(
+      function(module, "Main$D3obj")
+        .contains("load ptr, ptr @\"currentMutatorThread\"")
+    )
   }
 
   private def callsOnly(

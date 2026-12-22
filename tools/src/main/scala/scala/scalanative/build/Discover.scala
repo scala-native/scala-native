@@ -151,7 +151,8 @@ object Discover {
   private case class ClangInfo(
       majorVersion: Int,
       fullVersion: String,
-      targetTriple: String
+      targetTriple: String,
+      isApple: Boolean
   )
   private def clangInfo(implicit config: NativeConfig): ClangInfo =
     cache("clang-info") { config =>
@@ -190,7 +191,8 @@ object Discover {
       ClangInfo(
         majorVersion = version.takeWhile(_.isDigit).toInt,
         fullVersion = version,
-        targetTriple = targetString.drop("Target: ".size)
+        targetTriple = targetString.drop("Target: ".size),
+        isApple = versionString.startsWith("Apple")
       )
     } catch {
       case t: Throwable =>
@@ -210,7 +212,7 @@ object Discover {
       pathToClangBinary: Path,
       logger: Logger
   ): Unit = {
-    val ClangInfo(majorVersion, version, _) = clangInfo(pathToClangBinary)
+    val ClangInfo(majorVersion, version, _, _) = clangInfo(pathToClangBinary)
     resetWarningOnClangChange(pathToClangBinary)
     checkClangVersion(
       majorVersion,
@@ -331,6 +333,14 @@ object Discover {
 
   def targetTriple(implicit config: NativeConfig) = cache("target-triple") {
     _ => clangInfo.targetTriple
+  }
+
+  /** Whether clang has the `llvm.threadlocal.address` intrinsic of LLVM 16 */
+  private[scalanative] def hasThreadLocalAddress(implicit
+      config: NativeConfig
+  ): Boolean = {
+    val info = clangInfo
+    info.majorVersion >= (if (info.isApple) 15 else 16)
   }
 
   private def silentLogger(): ProcessLogger =

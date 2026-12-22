@@ -1819,7 +1819,10 @@ private[scalanative] object Lower {
         buf.elem(nir.Type.Byte, base, Seq(nir.Val.Long(offset)), none)
       def address(ptr: nir.Val) = buf.conv(nir.Conv.Ptrtoint, nir.Type.Long, ptr, none)
 
-      val allocator = buf.load(nir.Type.Ptr, CurrentMutatorThread, none)
+      val mutatorThread =
+        if (!platform.isMultithreadingEnabled) CurrentMutatorThread
+        else buf.call(ThreadLocalAddressSig, ThreadLocalAddress, Seq(CurrentMutatorThread), none)
+      val allocator = buf.load(nir.Type.Ptr, mutatorThread, none)
       val cursorField = field(allocator, CursorOffset)
       val start = buf.load(nir.Type.Ptr, cursorField, none)
       val end = buf.elem(nir.Type.Byte, start, Seq(size), none)
@@ -3103,8 +3106,6 @@ private[scalanative] object Lower {
     buf += externDecl(allocSmallName, allocSig)
     buf += externDecl(largeAllocName, allocSig)
     buf += externDecl(allocArrayName, allocArraySig(nir.Rt.Object))
-    buf += externDecl(AllocationFastPath.PrefetchName, AllocationFastPath.PrefetchSig)
-    buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), AllocationFastPath.CurrentMutatorThreadName, nir.Type.Ptr, nir.Val.Null)
     buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
     buf += externDecl(ItableFindName, ItableFindSig)
