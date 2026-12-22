@@ -8,7 +8,7 @@ import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
 
 import scala.scalanative.meta.LinktimeInfo.{
-  isContinuationsSupported, isMultiShotContinuationsSupported
+  isContinuationsSupported, isLinux, isMultiShotContinuationsSupported
 }
 import scala.scalanative.unsafe.*
 
@@ -114,9 +114,15 @@ object Continuations {
     def enter[T](body: this.BoundaryLabel[T] => T): T =
       support.require()
       val result = FFI.boundary[T](runBody, body.asInstanceOf[Body])
-      if result == null then
-        throw new OutOfMemoryError("Cannot allocate a continuation stack")
+      if result == null then throw new OutOfMemoryError(stackAllocationFailure)
       result.get
+
+    // On Linux every stack takes two of the process's memory mappings.
+    private def stackAllocationFailure: String =
+      val message = "Cannot allocate a continuation stack"
+      if isLinux then
+        s"$message: out of memory or of memory mappings (vm.max_map_count)"
+      else message
 
     /** What `suspend` runs; use `suspend`. */
     def capture[R, T](
