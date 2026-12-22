@@ -848,6 +848,14 @@ private[scalanative] object Lower {
         case _ => ()
       }
 
+    // Interflow passes the object of the RTTI intrinsics as a reference, which
+    // may be null, nativelib as a raw pointer
+    private def genGuardRefNotNull(
+        buf: nir.InstructionBuilder,
+        obj: nir.Val
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit =
+      if (obj.ty.isInstanceOf[nir.Type.RefKind]) genGuardNotNull(buf, obj)
+
     def genGuardInBounds(
         buf: nir.InstructionBuilder,
         idx: nir.Val,
@@ -1312,9 +1320,11 @@ private[scalanative] object Lower {
 
       ptr match {
         case nir.Val.Global(nir.Global.Member(_, Lower.ObjectRttiName.sig), _) =>
+          genGuardRefNotNull(buf, args.head)
           buf.let(n, nir.Op.Copy(genLoadRtti(buf, genVal(buf, args.head))), unwind)
 
         case nir.Val.Global(nir.Global.Member(_, Lower.ObjectHasRttiName.sig), _) =>
+          genGuardRefNotNull(buf, args.head)
           val Seq(obj, clsRtti: nir.Val.Global) = args.map(genVal(buf, _)): @unchecked
           buf.let(n, nir.Op.Copy(genIsExactClass(buf, obj, clsRtti)), unwind)
 
@@ -2444,15 +2454,24 @@ private[scalanative] object Lower {
   def allocSig(clsType: nir.Type.RefKind): nir.Type.Function =
     allocSig.copy(ret = clsType)
 
-  // runtime.ObjectHeader.rtti. Lowered to a load from the object header.
-  val ObjectRttiName: nir.Global.Member = Extern("scalanative_object_rtti")
+  private val ObjectHeader = nir.Global.Top("scala.scalanative.runtime.ObjectHeader$")
 
-  // `(object, rtti constant) => Boolean`, see genIsExactClass. Has no
-  // definition: always lowered.
-  val ObjectHasRttiName: nir.Global.Member = Extern("scalanative_object_has_rtti")
+  // runtime.ObjectHeader.rtti. Lowered to a load from the object header.
+  val ObjectRttiName: nir.Global.Member = ObjectHeader.member(nir.Sig.Extern("scalanative_object_rtti"))
+  val ObjectRtti: nir.Val.Global = nir.Val.Global(ObjectRttiName, nir.Type.Ptr)
+
+  // runtime.ObjectHeader.hasRtti, `(object, rtti constant) => Boolean`, see genIsExactClass.
+  val ObjectHasRttiName: nir.Global.Member = ObjectHeader.member(nir.Sig.Extern("scalanative_object_has_rtti"))
   val ObjectHasRttiSig: nir.Type.Function =
     nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Ptr), nir.Type.Bool)
+  // The same with a reference, which may be null
+  val ObjectHasRttiRefSig: nir.Type.Function =
+    nir.Type.Function(Seq(nir.Rt.Object, nir.Rt.Class), nir.Type.Bool)
   val ObjectHasRtti: nir.Val.Global = nir.Val.Global(ObjectHasRttiName, nir.Type.Ptr)
+
+  /** Whether `sig` is the one of ObjectHeader.rtti or hasRtti: they throw only the NullPointerException of a null guard */
+  def isObjectHeaderIntrinsic(sig: nir.Sig): Boolean =
+    sig == ObjectRttiName.sig || sig == ObjectHasRttiName.sig
 
   val allocSmallName = Extern("scalanative_GC_alloc_small")
   val alloc = nir.Val.Global(allocSmallName, allocSig)
@@ -2817,6 +2836,8 @@ private[scalanative] object Lower {
     buf ++= allArrayApply
     buf ++= allArrayUpdateGeneric
     buf ++= allArrayUpdate
+    buf += ObjectRttiName
+    buf += ObjectHasRttiName
     buf += throwDivisionByZero
     buf += throwClassCast
     buf += throwNullPointer

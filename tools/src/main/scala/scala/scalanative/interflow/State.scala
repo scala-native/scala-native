@@ -50,11 +50,10 @@ private[interflow] final class State(
   var delayed: HashMap[nir.Op, nir.Val] = HashMap.empty
   var emitted: HashMap[nir.Op, nir.Val.Local] = HashMap.empty
   var emit = new nir.InstructionBuilder()(fresh)
-  // Cache of `obj.getClass` materialized values, keyed by the SSA value of
-  // `obj`. Reused across polymorphic-inline type switches emitted into this
-  // state so that back-to-back virtual calls on the same receiver don't each
-  // re-emit a getClass call (and subsequent icmp eq's can be CSE'd by LLVM).
-  var getClassCache: HashMap[nir.Val, nir.Val] = HashMap.empty
+  // The first class test of the polymorphic-inline type switches emitted into
+  // this state, by receiver and class: back-to-back virtual calls on the same
+  // receiver share it.
+  var classTests: HashMap[(nir.Val, nir.Global), nir.Val] = HashMap.empty
 
   /* Exception handling context, see [[UnwindSite]].
    *
@@ -436,7 +435,7 @@ private[interflow] final class State(
     )(preserveDebugInfo)
     newstate.delayed = delayed
     newstate.emitted = emittedOps
-    newstate.getClassCache = getClassCache
+    newstate.classTests = classTests
     newstate
   }
 
