@@ -1,6 +1,7 @@
 package java.io
 
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import java.{lang => jl}
 
 import scala.annotation.tailrec
@@ -160,69 +161,53 @@ class DataInputStream(in: InputStream)
 }
 
 object DataInputStream {
-  // Retain Scala.js formatting for readUTF().
-  // The Scala.js original uses  long (> 80 char) lines as the
-  // argument for badFormat(). scalafmt inserts line breaks at odd places,
-  // and makes the code unreadable.
-  //
-  // format: off
-
   def readUTF(in: DataInput): String = {
-    // Ported from Scala.js commit: 1337656 dated: 2020-06-04
-    // Then modified to operate as a static, not class, method.
-
+    // Decoding ported from Scala.js commit: 1337656 dated: 2020-06-04, then
+    // modified to read the whole encoded string at once.
     val length = in.readUnsignedShort()
-    var res    = ""
-    var i      = 0
+    val bytes = new Array[Byte](length)
+    in.readFully(bytes)
 
+    var i = 0
+    while (i < length && bytes(i) >= 0) i += 1
+    if (i == length) new String(bytes, 0, length, StandardCharsets.ISO_8859_1)
+    else decodeUTF(bytes)
+  }
+
+  // Retain Scala.js formatting for the error messages.
+  // format: off
+  private def decodeUTF(bytes: Array[Byte]): String = {
+    val length = bytes.length
     def hex(x: Int): String =
       (if (x < 0x10) "0" else "") + Integer.toHexString(x)
 
     def badFormat(msg: String) = throw new UTFDataFormatException(msg)
 
-    // Minimize changes to ported code by using "EOF returns -1" contract of
-    // InputStream not the "EOFException" of provided DataInput 'in' argument.
-    def read(): Int =
-      try {
-        in.readUnsignedByte()
-      } catch {
-        case _: EOFException => -1
-      }
-
+    val chars = new Array[Char](length)
+    var n = 0
+    var i = 0
     while (i < length) {
-      val a = read()
-
-      if (a == -1)
-        badFormat("Unexpected EOF: " + (length - i) + " bytes to go")
-
+      val a = bytes(i) & 0xff
       i += 1
 
-      val char = {
+      chars(n) = {
         if ((a & 0x80) == 0x00) { // 0xxxxxxx
           a.toChar
         } else if ((a & 0xE0) == 0xC0 && i < length) { // 110xxxxx
-          val b = read()
+          val b = bytes(i) & 0xff
           i += 1
 
-          if (b == -1)
-            badFormat("Expected 2 bytes, found: EOF (init: " + hex(a) + ")")
           if ((b & 0xC0) != 0x80) // 10xxxxxx
             badFormat("Expected 2 bytes, found: " + hex(b) + " (init: " + hex(a) + ")")
 
           (((a & 0x1F) << 6) | (b & 0x3F)).toChar
         } else if ((a & 0xF0) == 0xE0 && i < length - 1) { // 1110xxxx
-          val b = read()
-          val c = read()
+          val b = bytes(i) & 0xff
+          val c = bytes(i + 1) & 0xff
           i += 2
-
-          if (b == -1)
-            badFormat("Expected 3 bytes, found: EOF (init: " + hex(a) + ")")
 
           if ((b & 0xC0) != 0x80)   // 10xxxxxx
             badFormat("Expected 3 bytes, found: " + hex(b) + " (init: " + hex(a) + ")")
-
-          if (c == -1)
-            badFormat("Expected 3 bytes, found: " + hex(b) + ", EOF (init: " + hex(a) + ")")
 
           if ((c & 0xC0) != 0x80)   // 10xxxxxx
             badFormat("Expected 3 bytes, found: " + hex(b) + ", " + hex(c) + " (init: " + hex(a) + ")")
@@ -233,11 +218,10 @@ object DataInputStream {
           badFormat("Unexpected start of char: " + hex(a) + " (" + rem + " bytes to go)")
         }
       }
-
-      res += char
+      n += 1
     }
 
-    res
+    new String(chars, 0, n)
   }
   // format: on
 }
