@@ -778,4 +778,6 @@ private[interflow] object Combine {
         case nir.Type.Ref(name, _, _) => name
       }
       .toSet
+
+  def boxAllocates(cls: nir.Global): Boolean = uncachedBoxes.contains(cls)
 }
