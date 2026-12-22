@@ -480,7 +480,8 @@ private[zip] object ZipDirectory {
             isZip64EndAt(ch, recorded, locatorPosition))
           readFully(ch, recorded, Zip64EndSize)
         else null
-      val directRank = if (direct == null) 0 else w.rank(ch, direct, 0, recorded)
+      val directRank =
+        if (direct == null) 0 else w.rank(ch, direct, 0, recorded)
       /* The record at the recorded offset, unless one found searching fits
        * better: one with entries is only replaced by one whose directory
        * checks out, not by one claiming an empty directory.
@@ -493,8 +494,8 @@ private[zip] object ZipDirectory {
                 if rank > directRank &&
                   (rank == 3 || directRank == 0 || u64(direct, 32) == 0) =>
               Some(pos)
-            case _ if directRank > 0                    => Some(recorded)
-            case other                                  => other.map(_._1)
+            case _ if directRank > 0 => Some(recorded)
+            case other               => other.map(_._1)
           }
       val record = found.map(readFully(ch, _, Zip64EndSize))
       record match {
