@@ -979,22 +979,33 @@ private[linker] class Reach(
             embed = LambdaClasses.embedsImplementation(config)
           )(implDefn.fold(srcPosition)(_.pos))
         }
-        classInfo(name).foreach { cls =>
-          cls.lambdaDescriptor = Some(desc)
-          cls.lambdaImpl = Some(implName)
-          reachAllocation(cls)
+        classInfo(name) match {
+          // The name depends only on `impl`, another descriptor may own it
+          case Some(cls) if !cls.parent.exists(_.name == desc.className) =>
+            reachGenericLambda(desc)
+          case info =>
+            info.foreach { cls =>
+              cls.lambdaDescriptor = Some(desc)
+              cls.lambdaImpl = Some(implName)
+              reachAllocation(cls)
+            }
+            true
         }
-        true
-      case _ =>
-        val name = desc.genericClassName
-        loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
-        classInfo(name).foreach { cls =>
-          cls.lambdaDescriptor = Some(desc)
-          reachGlobal(desc.implField)
-          reachAllocation(cls)
-        }
-        false
+      case _ => reachGenericLambda(desc)
     }
+  }
+
+  private def reachGenericLambda(
+      desc: nir.LambdaDescriptor
+  )(implicit srcPosition: nir.SourcePosition): Boolean = {
+    val name = desc.genericClassName
+    loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
+    classInfo(name).foreach { cls =>
+      cls.lambdaDescriptor = Some(desc)
+      reachGlobal(desc.implField)
+      reachAllocation(cls)
+    }
+    false
   }
 
   /** When re-linking after optimization the (optimized) definitions of a
