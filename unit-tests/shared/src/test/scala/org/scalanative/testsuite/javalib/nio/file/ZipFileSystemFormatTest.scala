@@ -202,7 +202,9 @@ class ZipFileSystemFormatTest {
       .toByteArray()
       .copyToArray(prefix, 16)
     withArchiveBytes(prefix ++ empty) { path =>
-      withFs(path)(fs => Files.write(fs.getPath("/new.txt"), "new".getBytes(UTF_8)))
+      withFs(path)(fs =>
+        Files.write(fs.getPath("/new.txt"), "new".getBytes(UTF_8))
+      )
       // Written anew, the archive keeps the whole prefix
       assertArrayEquals(prefix, Files.readAllBytes(path).take(prefix.length))
       withFs(path) { fs =>
