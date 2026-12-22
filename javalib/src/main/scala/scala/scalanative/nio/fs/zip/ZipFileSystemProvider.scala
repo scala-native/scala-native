@@ -19,6 +19,8 @@ final class ZipFileSystemProvider extends FileSystemProvider {
   import ZipPath.checkPath
 
   private val fileSystems = new HashMap[Path, ZipFileSystem]()
+  // Keys of archives being opened by URI, guarded by `fileSystems`
+  private val opening = new java.util.HashSet[Path]()
 
   override def getScheme(): String = "jar"
 
@@ -120,18 +122,28 @@ final class ZipFileSystemProvider extends FileSystemProvider {
   override def newFileSystem(uri: URI, env: Map[String, _]): FileSystem = {
     val options = new ZipFileSystem.Options(env)
     val named = archiveOf(uri)
-    fileSystems.synchronized {
+    // The key is reserved while the archive is read outside the lock, so
+    // that a large archive does not hold up the other file systems
+    val (archive, key) = fileSystems.synchronized {
       // Before an archive is created where an open one was (moved away)
-      if (fileSystems.containsKey(keyBeforeCreation(named)))
+      val before = keyBeforeCreation(named)
+      if (fileSystems.containsKey(before) || opening.contains(before))
         throw new FileSystemAlreadyExistsException(uri.toString)
       val archive = checkArchive(named, options)
       val key = keyOf(archive)
-      if (fileSystems.containsKey(key))
+      if (fileSystems.containsKey(key) || !opening.add(key))
         throw new FileSystemAlreadyExistsException(uri.toString)
-      val fs = open(archive, key, options, named)
-      fileSystems.put(key, fs)
-      fs
+      (archive, key)
     }
+    var fs: ZipFileSystem = null
+    try {
+      fs = open(archive, key, options, named)
+      fs
+    } finally
+      fileSystems.synchronized {
+        opening.remove(key)
+        if (fs != null) fileSystems.put(key, fs)
+      }
   }
 
   /* FileSystems.newFileSystem(path) tries the next provider when this one
@@ -312,28 +324,39 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       val node = s.fs.lookup(s)
       if (node != null && node.isDirectory && node.hasChildren)
         throw new DirectoryNotEmptyException(s.toString)
-      copyBetween(s, t, o.replace, copyAttributes = true)
-      s.fs.delete(s, ifExists = false)
+      val (moved, entry) = copyBetween(s, t, o.replace, copyAttributes = true)
+      s.fs.deleteTransferred(s, moved, entry)
     }
   }
 
-  /* Copies an entry to another archive, through the public API. */
+  /* Copies an entry to another archive. Its data and its times are those
+   * of one version of the source, read before the target changes; the
+   * target gets its times when it appears, not afterwards. Returns what
+   * was copied.
+   */
   private def copyBetween(
       source: ZipPath,
       target: ZipPath,
       replace: Boolean,
       copyAttributes: Boolean
-  ): Unit = {
-    val attrs = source.fs.attributes(source)
-    target.fs.checkReadOnly()
-    if (target.fs.lookup(target) != null) {
-      if (!replace) throw new FileAlreadyExistsException(target.toString)
-      target.fs.delete(target, ifExists = true)
-    }
-    if (attrs.isDirectory()) target.fs.createDirectory(target)
-    else {
-      val in = source.fs.newInputStream(source)
-      try {
+  ): (ZipNode, ZipEntryRecord) = {
+    val (node, entry, attrs, in) = source.fs.openForTransfer(source)
+    try {
+      val times =
+        if (!copyAttributes) null
+        else
+          Array(
+            attrs.lastModifiedTime().toMillis(),
+            attrs.lastAccessTime().toMillis(),
+            attrs.creationTime().toMillis()
+          )
+      target.fs.checkReadOnly()
+      if (target.fs.lookup(target) != null) {
+        if (!replace) throw new FileAlreadyExistsException(target.toString)
+        target.fs.delete(target, ifExists = true)
+      }
+      if (in == null) target.fs.createDirectory(target, times)
+      else {
         val out = target.fs.newOutputStream(
           target,
           Array[OpenOption](
@@ -348,18 +371,14 @@ final class ZipFileSystemProvider extends FileSystemProvider {
           copied = true
         } finally
           out match {
-            case z: ZipEntryOutputStream if !copied => z.discard()
-            case _                                  => out.close()
+            case z: ZipEntryOutputStream =>
+              if (copied) { z.times = times; z.close() }
+              else z.discard()
+            case _ => out.close()
           }
-      } finally in.close()
-    }
-    if (copyAttributes)
-      target.fs.setTimes(
-        target,
-        attrs.lastModifiedTime(),
-        attrs.lastAccessTime(),
-        attrs.creationTime()
-      )
+      }
+    } finally if (in != null) in.close()
+    (node, entry)
   }
 
   override def setAttribute(

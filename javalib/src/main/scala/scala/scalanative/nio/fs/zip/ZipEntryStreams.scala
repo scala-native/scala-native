@@ -17,6 +17,9 @@ private[zip] object ZipEntryStreams {
       throw new ZipException(
         "unsupported compression method " + entry.method
       )
+    // A channel reads stored data where it is, by the size of the entry
+    if (entry.method == Stored && entry.compressedSize != entry.size)
+      throw new ZipException("invalid stored entry (sizes differ)")
   }
 
   /** The uncompressed data of `entry`, whose data starts at `start`. */
@@ -214,6 +217,10 @@ private[zip] final class ZipEntryChannel(
   private var stream: InputStream = null
   private var streamPos = 0L
   private val buffer = new Array[Byte](8192)
+  // The CRC of the data read so far, while it is read in order from its
+  // start: checked at its end, as streams do
+  private val crc = new CRC32()
+  private var crcPos = 0L
 
   private def checkOpen(): Unit =
     if (!open) throw new ClosedChannelException()
@@ -263,15 +270,34 @@ private[zip] final class ZipEntryChannel(
     if (n > 0) {
       pos += n
       streamPos += n
+      // The stream checks size and CRC when it is read past its end
+      if (pos == entry.size && stream.read(buffer, 0, 1) >= 0)
+        throw new ZipException("invalid entry size (longer than recorded)")
     }
     n
   }
 
   private def readStored(dst: ByteBuffer): Int = {
     val start = fs.dataOffset(entry)
-    val n = readInto(dst)(fs.readData(entry, _, _, _, start + pos))
+    val n = readInto(dst) { (buf, off, len) =>
+      val read = fs.readData(entry, buf, off, len, start + pos)
+      if (read > 0 && pos == crcPos) {
+        crc.update(buf, off, read)
+        crcPos += read
+      }
+      read
+    }
     if (n <= 0) throw new ZipException("unexpected end of archive")
     pos += n
+    if (pos == entry.size && crcPos == entry.size) {
+      crcPos = -1 // checked once
+      if (crc.getValue() != entry.crc)
+        throw new ZipException(
+          "invalid entry CRC (expected 0x" + java.lang.Long.toHexString(
+            entry.crc
+          ) + " but got 0x" + java.lang.Long.toHexString(crc.getValue()) + ")"
+        )
+    }
     n
   }
 

@@ -283,7 +283,9 @@ Supported:
     file) and ZIP64 archives (more than 65,535 entries, sizes and offsets
     above 4 GiB).
 -   Entries stored or compressed with deflate; their CRC is checked when
-    an entry is read to its end. Entries written with a data descriptor.
+    an entry is read to its end, through a stream or through a channel
+    which reads it in order from its start. Entries written with a data
+    descriptor.
 -   Entry names in UTF-8, with or without the language encoding flag.
     Archives with names which are not valid UTF-8, or with `.` or `..` name
     elements, are refused with a `ZipException`.
@@ -308,8 +310,15 @@ Writing archives:
     `zip:permissions`. An entry written through a stream or a channel
     appears when the stream or the channel is closed; closing the file
     system closes the streams and channels still open, and the entries they
-    were writing are not written. A directory which is not empty can not be
-    moved or replaced.
+    were writing are not written. Of two streams or channels writing one
+    entry, the one closed last wins. A directory which is not empty can not
+    be moved or replaced.
+-   A copy or a move which fails leaves no entry and no file of what it
+    had read, and a move whose source can not be deleted (a read-only
+    archive, a directory with entries) fails before its target changes. A
+    move between two archives, or between an archive and a file, is
+    complete only once the archives are closed: close the one moved to
+    first, since a failure to write it does not bring back the source.
 -   Changes are written when the file system is closed: the archive is
     written anew to a temporary file next to it, which then replaces it, so
     a failure while writing it leaves the old archive as it was. `close`
@@ -319,9 +328,12 @@ Writing archives:
     keep their data, names, times and extra fields, entries of a repeated
     name included; data before the archive and the archive's comment are
     kept, ZIP64 records are written where needed, and on Unix the archive
-    keeps its file permissions when they can be copied (else it gets those
-    of a new temporary file, readable by its owner only). An archive opened
-    through a symbolic link is written where the link points.
+    keeps its file permissions, and its owner and group where the process
+    may set them (else it gets those of a new temporary file, readable by
+    its owner only); access control lists are not copied. An archive opened
+    through a symbolic link is written where the link points. Only one
+    file system should have an archive open for writing: what another one,
+    or another program, writes to the file meanwhile is replaced.
 
 The file system is read only (`ReadOnlyFileSystemException`) when the
 archive is not writable or the `accessMode` property is `readOnly`.

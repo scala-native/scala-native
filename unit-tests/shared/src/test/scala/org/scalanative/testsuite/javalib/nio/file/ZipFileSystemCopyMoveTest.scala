@@ -198,6 +198,68 @@ class ZipFileSystemCopyMoveTest {
     } { dir =>
       assertEquals(javaList(), zipFileContents(dir.resolve("two.zip")))
     }
+
+    // A source which cannot be read does not replace the target
+    val bzip2 = Entry("x.bin", "data".getBytes(UTF_8), method = 12)
+    withTwoArchives(p => open(write(p, Seq(bzip2)))) { (fs1, fs2) =>
+      val target = writeString(fs2.getPath("/x.bin"), "old")
+      ioException(Files.copy(fs1.getPath("/x.bin"), target, REPLACE_EXISTING))
+      ioException(Files.move(fs1.getPath("/x.bin"), target, REPLACE_EXISTING))
+      assertEquals("old", readString(target))
+    }(_ => ())
+  }
+
+  @Test def failuresWithTheDefaultFileSystem(): Unit = {
+    assumeFalse(
+      "JDK 21 replaces the target first and keeps what a failed copy wrote",
+      executingInJVM
+    )
+    withNewArchive { (archive, fs) =>
+      val host = writeString(archive.resolveSibling("host.txt"), "old")
+      // A directory with entries cannot be moved: the target stays
+      writeString(Files.createDirectory(fs.getPath("/d")).resolve("x"), "x")
+      assertThrows(
+        classOf[DirectoryNotEmptyException],
+        Files.move(fs.getPath("/d"), host, REPLACE_EXISTING)
+      )
+      assertEquals("old", readString(host))
+
+      // A read which fails leaves no entry of what was read before
+      val failing = new java.io.InputStream {
+        private var left = 3
+        def read(): Int =
+          if (left == 0) throw new java.io.IOException("read failed")
+          else { left -= 1; 'x'.toInt }
+      }
+      ioException(Files.copy(failing, fs.getPath("/part.txt")))
+      assertFalse(Files.exists(fs.getPath("/part.txt")))
+    }
+
+    // Data which fails its CRC check is not left in a file
+    val bad = file("bad.txt", "data").copy(recordedCrc = 1L)
+    withArchive(Seq(bad)) { archive =>
+      withFs(archive) { fs =>
+        val host = archive.resolveSibling("bad.txt")
+        ioException(Files.copy(fs.getPath("/bad.txt"), host))
+        assertFalse(Files.exists(host))
+      }
+    }
+
+    // A read-only archive cannot lose an entry: the target stays
+    withArchive(Seq(file("a.txt", "a"))) { archive =>
+      val host = writeString(archive.resolveSibling("host.txt"), "old")
+      val fs = FileSystems.newFileSystem(
+        jarUri(archive),
+        env("accessMode" -> "readOnly")
+      )
+      try
+        assertThrows(
+          classOf[ReadOnlyFileSystemException],
+          Files.move(fs.getPath("/a.txt"), host, REPLACE_EXISTING)
+        )
+      finally fs.close()
+      assertEquals("old", readString(host))
+    }
   }
 
   @Test def streams(): Unit = withNewArchive { (_, fs) =>

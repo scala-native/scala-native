@@ -218,6 +218,36 @@ class ZipFileSystemReadTest {
     }
   }
 
+  @Test def corruptedDataThrowsOnChannels(): Unit = {
+    def readAll(p: Path): Unit = {
+      val ch = Files.newByteChannel(p)
+      try {
+        val buf = ByteBuffer.allocate(64)
+        while (ch.read(buf) >= 0) buf.clear()
+      } finally ch.close()
+    }
+    val archive = Seq(
+      file("crc.txt", "content").copy(recordedCrc = 12345L),
+      file("stored.txt", "content", Stored).copy(recordedCrc = 12345L),
+      // More bytes stored than the size of the entry
+      file("sizes.txt", "content", Stored).copy(recordedSize = 3L),
+      file("ok.txt", "ok", Stored)
+    )
+    // JDK 21 does not check the CRC when reading; the sizes it may refuse
+    try
+      withZipFs(archive) { fs =>
+        Seq("/crc.txt", "/stored.txt").foreach { name =>
+          throwsUnlessJdk(classOf[ZipException])(readAll(fs.getPath(name)))
+        }
+        if (!executingInJVM) {
+          zipException(readAll(fs.getPath("/sizes.txt")))
+          zipException(Files.readAllBytes(fs.getPath("/sizes.txt")))
+        }
+        readAll(fs.getPath("/ok.txt"))
+      }
+    catch { case _: ZipException if executingInJVM => () }
+  }
+
   // Directories -------------------------------------------------------------
 
   @Test def directoryStreams(): Unit = withZipFs(entries) { fs =>

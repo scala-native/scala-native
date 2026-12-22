@@ -205,6 +205,8 @@ private[zip] final class ZipEntryOutputStream(
 ) extends OutputStream {
   private var closed = false
   private val one = new Array[Byte](1)
+  // The times the entry gets when it is created, null for the current time
+  var times: Array[Long] = null
 
   private def checkNotClosed(): Unit =
     if (closed) throw new IOException("Stream closed")
@@ -224,7 +226,7 @@ private[zip] final class ZipEntryOutputStream(
 
   override def close(): Unit = if (!closed) {
     closed = true
-    try fs.commitEntry(path, encoder, createNew)
+    try fs.commitEntry(path, encoder, createNew, times)
     catch {
       case e: Throwable =>
         encoder.discard()

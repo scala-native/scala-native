@@ -7,7 +7,8 @@ import java.nio.channels.{Channels, FileChannel, SeekableByteChannel}
 import java.nio.charset.StandardCharsets
 import java.nio.file._
 import java.nio.file.attribute.{
-  FileAttribute, FileTime, PosixFilePermission, UserPrincipalLookupService
+  FileAttribute, FileTime, PosixFileAttributeView, PosixFileAttributes,
+  PosixFilePermission, UserPrincipalLookupService
 }
 import java.nio.file.spi.FileSystemProvider
 import java.util.zip.ZipException
@@ -297,6 +298,37 @@ private[zip] final class ZipFileSystem(
       handOut(new ZipEntryChannel(this, entry))
     }
 
+  /* For a copy or a move to another file system: the node at `path`, its
+   * entry, its times and, for a file, a stream of its data, all of one
+   * version of the entry.
+   */
+  private[zip] def openForTransfer(
+      path: ZipPath
+  ): (ZipNode, ZipEntryRecord, ZipFileAttributes, InputStream) =
+    lock.synchronized {
+      val node = checkExists(path)
+      val in =
+        if (node.isDirectory) null else handOut(newEntryStream(node.entry))
+      (node, node.entry, new ZipFileAttributes(node, archiveTime), in)
+    }
+
+  /* Deletes the entry at `path` once it was moved elsewhere, unless it is
+   * no longer the one which was read: another entry written there stays.
+   */
+  private[zip] def deleteTransferred(
+      path: ZipPath,
+      node: ZipNode,
+      entry: ZipEntryRecord
+  ): Unit = lock.synchronized {
+    val current = lookup(path)
+    def sameData(e: ZipEntryRecord) =
+      (e eq entry) || (e != null && entry != null && (e.data eq entry.data) &&
+        e.localHeaderOffset == entry.localHeaderOffset && e.crc == entry.crc &&
+        e.size == entry.size)
+    if ((current eq node) && sameData(current.entry))
+      delete(path, ifExists = true)
+  }
+
   private[zip] def newEntryStream(entry: ZipEntryRecord): InputStream = {
     ZipEntryStreams.checkReadable(entry)
     ZipEntryStreams.open(this, entry, dataOffset(entry))
@@ -529,7 +561,9 @@ private[zip] final class ZipFileSystem(
   private[zip] def commitEntry(
       path: ZipPath,
       encoder: EntryEncoder,
-      createNew: Boolean
+      createNew: Boolean,
+      // The times of the entry, null for the current time
+      times: Array[Long] = null
   ): Unit =
     lock.synchronized {
       checkOpen()
@@ -550,19 +584,25 @@ private[zip] final class ZipFileSystem(
           encoder.size,
           data,
           base,
-          currentTimes()
+          if (times != null) times else currentTimes()
         )
       )
     }
 
-  private[zip] def createDirectory(dir: ZipPath): Unit = {
+  private[zip] def createDirectory(
+      dir: ZipPath,
+      times: Array[Long] = null
+  ): Unit = {
     checkReadOnly()
     lock.synchronized {
       if (dir.entryName.isEmpty)
         throw new FileAlreadyExistsException(dir.toString)
       if (siblingsOf(dir).containsKey(baseName(dir)))
         throw new FileAlreadyExistsException(dir.toString)
-      put(dir, newDirectoryRecord(dir, currentTimes()))
+      put(
+        dir,
+        newDirectoryRecord(dir, if (times != null) times else currentTimes())
+      )
     }
   }
 
@@ -792,12 +832,24 @@ private[zip] final class ZipFileSystem(
             .getFileSystem()
             .supportedFileAttributeViews()
             .contains("posix"))
-        try
-          Files.setPosixFilePermissions(
-            temp,
-            Files.getPosixFilePermissions(archive, Array.empty[LinkOption])
+        try {
+          val old = Files.readAttributes(
+            archive,
+            classOf[PosixFileAttributes],
+            Array.empty[LinkOption]
           )
-        catch {
+          val view = Files.getFileAttributeView(
+            temp,
+            classOf[PosixFileAttributeView],
+            Array.empty[LinkOption]
+          )
+          // The group and the owner where the process may set them
+          try view.setGroup(old.group())
+          catch { case _: UnsupportedOperationException | _: IOException => () }
+          try view.setOwner(old.owner())
+          catch { case _: UnsupportedOperationException | _: IOException => () }
+          view.setPermissions(old.permissions())
+        } catch {
           case _: UnsupportedOperationException | _: IOException => ()
         }
       // Windows does not replace a file which is open
