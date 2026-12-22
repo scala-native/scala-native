@@ -14,20 +14,18 @@ import scala.scalanative.runtime.Intrinsics._
  */
 object ArrayClasses {
 
-  @inline def of(component: Class[_]): Class[_] = {
-    val cls = component.asInstanceOf[_Class[_]]
-    val slot = cacheSlot(cls)
-    val cached = cache(slot)
-    if (cached != null && (componentOf(cached) eq cls)) cached
-    else lookup(cls, slot)
-  }
+  @inline def of(component: Class[_]): Class[_] =
+    castRawPtrToObject(ArrayClassCache.of(component)).asInstanceOf[Class[_]]
 
-  @noinline private def lookup(cls: _Class[_], slot: Int): Class[_] = {
+  @noinline private[runtime] def lookup(
+      component: Class[_],
+      slot: Int
+  ): RawPtr = {
+    val cls = component.asInstanceOf[_Class[_]]
     val arrayClass: Class[_] =
       if (cls.isPrimitive()) primitiveArrayClass(cls)
       else if (is(cls, classOf[Object])) classOf[ObjectArray]
       else {
-        val component = cls.asInstanceOf[Class[_]]
         val known = classes.get(component)
         if (known != null) known
         else {
@@ -39,17 +37,14 @@ object ArrayClasses {
       }
     // Release: readers load the class through this pointer (a dependent load,
     // ordered on every supported architecture), so they see it initialized
+    val classPtr = castObjectToRawPtr(arrayClass)
     ffi.stdatomic.atomic_store_intptr(
-      cache.asInstanceOf[ObjectArray].atRawUnsafe(slot),
-      castObjectToRawPtr(arrayClass),
+      ArrayClassCache.entry(slot),
+      classPtr,
       ffi.stdatomic.memory_order.memory_order_release
     )
-    arrayClass
+    classPtr
   }
-
-  // Array RTTI stores the component class in place of the reference map
-  @alwaysinline private def componentOf(arrayClass: Class[_]): AnyRef =
-    castRawPtrToObject(arrayClass.asInstanceOf[_Class[_]].refFieldOffsets)
 
   @alwaysinline private[runtime] def dimensions(cls: _Class[_]): Int =
     if (cls.isArray())
@@ -86,17 +81,6 @@ object ArrayClasses {
       offset += entrySize
     }
     map
-  }
-
-  /* Racy direct-mapped cache of all lookups, entries validated by their
-   * component and published with a release store.
-   */
-  private final val CacheSize = 256
-  private val cache = new scala.Array[Class[_]](CacheSize)
-
-  @alwaysinline private def cacheSlot(cls: _Class[_]): Int = {
-    val address = castRawPtrToLong(castObjectToRawPtr(cls))
-    ((address ^ (address >>> 12)) >>> 4).toInt & (CacheSize - 1)
   }
 
   @alwaysinline private def is(cls: _Class[_], other: Class[_]): Boolean =
@@ -174,5 +158,32 @@ object ArrayTypeTests {
     _Class.arrayIs(
       cls.asInstanceOf[_Class[_]],
       arrayClass.asInstanceOf[_Class[_]]
+    )
+}
+
+/** Fast path of `ArrayClasses.of`: a racy direct-mapped cache in static
+ *  storage, entries validated by their component and published with a release
+ *  store. Has no fields, so calls need no module load; classes stay raw
+ *  pointers, with no casts.
+ */
+object ArrayClassCache {
+  // Keep in sync with ARRAY_CLASS_CACHE_SIZE in staticRoots.c
+  private final val Size = 256
+
+  /** The RTTI of the class of arrays of `component`. */
+  @alwaysinline def of(component: Class[_]): RawPtr = {
+    val cls = castObjectToRawPtr(component)
+    val address = castRawPtrToLong(cls)
+    val slot = ((address ^ (address >>> 12)) >>> 4).toInt & (Size - 1)
+    val cached = loadRawPtr(entry(slot))
+    if (castRawPtrToLong(cached) != 0L &&
+        castRawPtrToLong(_Class.rawComponentType(cached)) == address) cached
+    else ArrayClasses.lookup(component, slot)
+  }
+
+  @alwaysinline private[runtime] def entry(slot: Int): RawPtr =
+    elemRawPtr(
+      StaticRoots.arrayClassCache,
+      castIntToRawSize(slot * _Class.PtrSize)
     )
 }

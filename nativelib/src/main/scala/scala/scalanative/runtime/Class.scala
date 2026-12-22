@@ -301,6 +301,14 @@ private[runtime] object _Class {
       )
     )
 
+  // The component of the array class `cls`, kept raw
+  @alwaysinline private[runtime] def rawComponentType(cls: RawPtr): RawPtr = {
+    val like = classOf[ObjectArray].asInstanceOf[_Class[_]]
+    Intrinsics.loadRawPtr(
+      fieldOf(cls, like, Intrinsics.classFieldRawPtr(like, "refFieldOffsets"))
+    )
+  }
+
   @alwaysinline private def same(ptr: RawPtr, cls: _Class[_]): Boolean =
     Intrinsics.castRawPtrToLong(ptr) ==
       Intrinsics.castRawPtrToLong(Intrinsics.castObjectToRawPtr(cls))

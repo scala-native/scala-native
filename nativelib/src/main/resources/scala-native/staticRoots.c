@@ -30,6 +30,14 @@ SN_SECTION_LOCAL bool scalanative_is_static_object(void *object) {
            containsObject(scalanative_static_globals_section(), object);
 }
 
+/* Direct-mapped cache of runtime.ArrayClasses, read through this global with
+ * no call. Entries are classes in static storage or in the pool below: the
+ * cache is no root.
+ */
+#define ARRAY_CLASS_CACHE_SIZE 256
+static void *arrayClassCache[ARRAY_CLASS_CACHE_SIZE];
+SN_SECTION_LOCAL void **scalanative_array_class_cache = arrayClassCache;
+
 /* Array classes created at runtime, see runtime.ArrayClasses. They live in
  * static storage, so that compact class references reach them, and are never
  * freed. The pool is a root range: their names are the only references they

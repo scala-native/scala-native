@@ -27,8 +27,7 @@ object Array {
     } else if (ty eq classOf[Object]) {
       new scala.Array[Object](length)
     } else {
-      val arrayClass = ArrayClasses.of(ty)
-      ObjectArray.alloc(length, Intrinsics.castObjectToRawPtr(arrayClass))
+      ObjectArray.alloc(length, ArrayClassCache.of(ty))
     }
   }
 

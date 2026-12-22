@@ -19,6 +19,9 @@ SN_SECTION_LOCAL void scalanative_register_static_roots(void);
  */
 SN_SECTION_LOCAL bool scalanative_is_static_object(void *object);
 
+/* The 256 entries of the cache of array classes by component. */
+SN_SECTION_LOCAL extern void **scalanative_array_class_cache;
+
 /* Zeroed, never freed memory for a class created at runtime, within reach of
  * compact class references; NULL when the pool is full.
  */
