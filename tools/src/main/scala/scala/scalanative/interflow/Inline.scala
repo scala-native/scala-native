@@ -30,10 +30,17 @@ private[interflow] trait Inline { self: Interflow =>
         def hasVirtualArgs = args.exists(_.isInstanceOf[nir.Val.Virtual])
         // Inlining a higher-order function receiving a not yet materialized
         // lambda allows to call the lambda implementation directly and to
-        // avoid its allocation
-        def hasVirtualLambdaArgs = args.exists {
+        // avoid its allocation. The same holds for an object holding one,
+        // such as the iterator of a filter.
+        def isVirtualLambda(v: nir.Val) = v match {
           case VirtualRef(LambdaKind, _, _) => true
           case _                            => false
+        }
+        def hasVirtualLambdaArgs = args.exists {
+          case VirtualRef(LambdaKind, _, _)     => true
+          case VirtualRef(ClassKind, _, values) =>
+            values.exists(isVirtualLambda)
+          case _ => false
         }
         def noOpt = defn.attrs.opt == nir.Attr.NoOpt
         def noInline = defn.attrs.inlineHint == nir.Attr.NoInline

@@ -220,6 +220,33 @@ class InliningTest extends OptimizerSpec {
     }
   }
 
+  @Test def filteredNestedLoopIsInlined(): Unit = {
+    optimize(
+      entry = "Test",
+      setupConfig = _.withMode(scalanative.build.Mode.releaseFast),
+      sources = Map(
+        "Test.scala" ->
+          """|object Test {
+             |  @noinline def guarded(n: Int): Long = {
+             |    var s = 0L
+             |    for (i <- 0 until n; j <- 0 until n if (i + j) % 3 == 0) s += i ^ j
+             |    s
+             |  }
+             |  def main(args: Array[String]): Unit = println(guarded(args.length))
+             |}
+             |""".stripMargin
+      )
+    ) {
+      case (_, result) =>
+        // The iterator of the filter holds the predicate
+        result.defns.foreach {
+          case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
+            assertEquals(defn.show, 0, calls(defn, "D7hasNext"))
+          case _ => ()
+        }
+    }
+  }
+
   @Test def recursiveHigherOrderFunctionIsNotInlinedIntoItself(): Unit = {
     optimize(
       entry = "Test",
