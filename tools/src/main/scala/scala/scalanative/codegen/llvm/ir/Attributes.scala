@@ -113,9 +113,32 @@ private[scalanative] final class AttributeList(
 /** The attribute sets and lists of a module, each stored once: attribute groups in bitcode. */
 private[scalanative] final class AttributeTable {
   private val sets = mutable.ArrayBuffer[Array[Attribute]](Array.empty)
-  private val setIds =
-    new java.util.HashMap[java.util.List[Attribute], Integer]()
-  setIds.put(java.util.Collections.emptyList(), 0)
+  private var probeAttrs: Seq[Attribute] = null
+  private val setHashSet = new IdHashSet(64) {
+    protected def hashOf(id: Int): Int = hashAttrs(sets(id))
+    protected def matchesProbe(id: Int): Boolean = {
+      val existing = sets(id)
+      val n = probeAttrs.length
+      if (existing.length != n) false
+      else {
+        var i = 0
+        while (i < n && existing(i) == probeAttrs(i)) i += 1
+        i == n
+      }
+    }
+  }
+  setHashSet.add(hashAttrs(Array.empty[Attribute]), 0)
+
+  private def hashAttrs(attrs: Seq[Attribute]): Int = {
+    var h = Hash.Seed
+    var i = 0
+    val n = attrs.length
+    while (i < n) {
+      h = Hash.mix(h, attrs(i).hashCode())
+      i += 1
+    }
+    h
+  }
 
   private val lists =
     mutable.ArrayBuffer[AttributeList](new AttributeList(AttributeSetId.Empty, AttributeSetId.Empty, Array.empty))
@@ -146,13 +169,15 @@ private[scalanative] final class AttributeTable {
   def set(attrs: Attribute*): AttributeSetId =
     if (attrs.isEmpty) AttributeSetId.Empty
     else {
-      val key = java.util.Arrays.asList(attrs: _*)
-      val known = setIds.get(key)
-      if (known != null) AttributeSetId(known.intValue())
+      probeAttrs = attrs
+      val h = hashAttrs(attrs)
+      val found = setHashSet.find(h)
+      probeAttrs = null
+      if (found >= 0) AttributeSetId(found)
       else {
         val id = sets.size
         sets += attrs.toArray
-        setIds.put(key, id)
+        setHashSet.add(h, id)
         AttributeSetId(id)
       }
     }
