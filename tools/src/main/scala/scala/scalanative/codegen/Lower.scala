@@ -1767,16 +1767,88 @@ private[scalanative] object Lower {
         case None =>
           val allocMethod =
             if (size < LARGE_OBJECT_MIN_SIZE) alloc else largeAlloc
-          buf.let(
-            n,
-            nir.Op.Call(
-              allocSig(cls.ty),
-              allocMethod,
-              Seq(rtti(cls).const, nir.Val.Size(size.toInt))
-            ),
-            unwind
+          val call = nir.Op.Call(
+            allocSig(cls.ty),
+            allocMethod,
+            Seq(rtti(cls).const, nir.Val.Size(size.toInt))
           )
+          if (meta.inlinesAllocation && size < LARGE_OBJECT_MIN_SIZE) {
+            val alignedSize = AllocationFastPath.alignedSize(size)
+            genBumpAlloc(buf, n, cls.ty, nir.Val.Size(alignedSize), nir.Val.True)(
+              genStoreHeader(buf, _, cls)
+            )(buf.let(call, unwind))
+          } else buf.let(n, call, unwind)
       }
+    }
+
+    /** Writes the class of a zeroed object, the lock word stays zero. */
+    private def genStoreHeader(buf: nir.InstructionBuilder, obj: nir.Val, cls: Class)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): Unit = {
+      val none = nir.Next.None
+      val clsRtti = rtti(cls).const
+      if (!meta.usesCompactClassRefs) buf.store(nir.Type.Ptr, obj, clsRtti, none)
+      else if (meta.classBase.offsetOf(clsRtti.name).isDefined)
+        buf.store(meta.headerWordType, obj, meta.staticHeaderWord(cls), none)
+      else {
+        def address(ptr: nir.Val) = buf.conv(nir.Conv.Ptrtoint, nir.Type.Long, ptr, none)
+        val offset = buf.bin(nir.Bin.Isub, nir.Type.Long, address(clsRtti), address(ClassReference.Base), none)
+        val reference = buf.elem(nir.Type.Byte, obj, Seq(nir.Val.Long(ClassReference.ReferenceOffset)), none)
+        buf.store(nir.Type.Int, reference, buf.conv(nir.Conv.Trunc, nir.Type.Int, offset, none), none)
+      }
+    }
+
+    /** Allocates `size` bytes from the allocator of the current mutator thread if they fit and `small` holds, see AllocationFastPath. The memory is zeroed,
+     *  `init` writes the header. Otherwise `slowPath` allocates.
+     */
+    private def genBumpAlloc(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        ty: nir.Type.RefKind,
+        size: nir.Val,
+        small: nir.Val
+    )(init: nir.Val => Unit)(slowPath: => nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): Unit = {
+      import AllocationFastPath._
+      val none = nir.Next.None
+      val fastL, slowL, joinL = fresh()
+      def field(base: nir.Val, offset: Long) =
+        buf.elem(nir.Type.Byte, base, Seq(nir.Val.Long(offset)), none)
+      def address(ptr: nir.Val) = buf.conv(nir.Conv.Ptrtoint, nir.Type.Long, ptr, none)
+
+      val allocator = buf.load(nir.Type.Ptr, CurrentMutatorThread, none)
+      val cursorField = field(allocator, CursorOffset)
+      val start = buf.load(nir.Type.Ptr, cursorField, none)
+      val end = buf.elem(nir.Type.Byte, start, Seq(size), none)
+      val limit = buf.load(nir.Type.Ptr, field(allocator, LimitOffset), none)
+      val fits = buf.bin(
+        nir.Bin.And,
+        nir.Type.Bool,
+        buf.comp(nir.Comp.Ine, nir.Type.Ptr, start, nir.Val.Null, none),
+        buf.comp(nir.Comp.Ule, nir.Type.Ptr, end, limit, none),
+        none
+      )
+      buf.branch(buf.bin(nir.Bin.And, nir.Type.Bool, small, fits, none), nir.Next(fastL), nir.Next(slowL))
+
+      buf.label(fastL)
+      buf.store(nir.Type.Ptr, cursorField, end, none)
+      val bytemap = buf.load(nir.Type.Ptr, field(allocator, BytemapOffset), none)
+      val heapStart = buf.load(nir.Type.Ptr, bytemap, none)
+      val offset = buf.bin(nir.Bin.Isub, nir.Type.Long, address(start), address(heapStart), none)
+      val index = buf.bin(nir.Bin.Lshr, nir.Type.Long, offset, nir.Val.Long(AlignmentShift), none)
+      val objectMeta = buf.elem(nir.Type.Byte, field(bytemap, BytemapDataOffset), Seq(index), none)
+      buf.store(nir.Type.Byte, objectMeta, nir.Val.Byte(Allocated), none)
+      val prefetched = field(start, PrefetchDistance)
+      buf.call(PrefetchSig, Prefetch, Seq(prefetched, nir.Val.Int(0), nir.Val.Int(3), nir.Val.Int(1)), none)
+      init(start)
+      buf.jump(joinL, Seq(buf.conv(nir.Conv.Bitcast, ty, start, none)))
+
+      buf.label(slowL)
+      buf.jump(joinL, Seq(slowPath))
+      buf.label(joinL, Seq(nir.Val.Local(n, ty)))
     }
 
     private var lambdaStackSlots = nir.LocalMap.unallocated[nir.Val.Local]
@@ -2243,6 +2315,66 @@ private[scalanative] object Lower {
       }
     }
 
+    /** Calls the GC directly, the wrapper in the array class only for a negative length, which it throws for.
+     */
+    private def genHeapArrayalloc(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        ty: nir.Type,
+        len: nir.Val
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
+      val none = nir.Next.None
+      val arrayName = nir.Type.toArrayClass(ty)
+      val ClassRef(cls) = arrayName: @unchecked
+      val arrayTy = nir.Type.Ref(arrayName)
+      val stride =
+        if (ty != nir.Rt.Object && nir.Type.typeToArray.contains(ty)) MemoryLayout.sizeOf(ty)
+        else platform.sizeOfPtr.toLong
+      val constLength = len match {
+        case nir.Val.Int(length) if length >= 0 => Some(length)
+        case _                                  => None
+      }
+      if (constLength.isEmpty) {
+        val negativeL, lengthL = fresh()
+        buf.branch(buf.comp(nir.Comp.Slt, nir.Type.Int, len, zero, none), nir.Next(negativeL), nir.Next(lengthL))
+        buf.label(negativeL)
+        val func = arrayHeapAlloc.getOrElse(ty, arrayHeapAlloc(nir.Rt.Object))
+        val module = genModuleOp(buf, fresh(), nir.Op.Module(func.owner))
+        val sig = arrayHeapAllocSig.getOrElse(ty, arrayHeapAllocSig(nir.Rt.Object))
+        buf.call(sig, nir.Val.Global(func, nir.Type.Ptr), Seq(module, len), unwind)
+        buf.unreachable(none)
+        buf.label(lengthL)
+      }
+      val length = constLength.fold[nir.Val](buf.conv(nir.Conv.Zext, nir.Type.Size, len, none))(nir.Val.Size(_))
+      val gcCall = nir.Op.Call(allocArraySig(arrayTy), allocArray, Seq(rtti(cls).const, length, nir.Val.Size(stride)))
+      val headerSize = ArrayHeader.size
+      val sizeAndSmall: Option[(nir.Val, nir.Val)] =
+        if (!meta.inlinesAllocation) None
+        else
+          constLength match {
+            case Some(length) =>
+              val size = AllocationFastPath.alignedSize(headerSize + length * stride)
+              if (size < AllocationFastPath.MaxSize) Some((nir.Val.Size(size), nir.Val.True))
+              else None
+            case None =>
+              val bytes = buf.bin(nir.Bin.Imul, nir.Type.Size, length, nir.Val.Size(stride), none)
+              val unaligned =
+                buf.bin(nir.Bin.Iadd, nir.Type.Size, bytes, nir.Val.Size(headerSize + AllocationFastPath.Alignment - 1), none)
+              val size = buf.bin(nir.Bin.And, nir.Type.Size, unaligned, nir.Val.Size(-AllocationFastPath.Alignment), none)
+              Some((size, buf.comp(nir.Comp.Ult, nir.Type.Size, size, nir.Val.Size(AllocationFastPath.MaxSize), none)))
+          }
+      sizeAndSmall match {
+        case Some((size, small)) =>
+          genBumpAlloc(buf, n, arrayTy, size, small) { obj =>
+            genStoreHeader(buf, obj, cls)
+            def header(idx: Int) = buf.elem(ArrayHeader.layout, obj, Seq(zero, nir.Val.Int(idx)), none)
+            buf.store(nir.Type.Int, header(ArrayHeader.LengthIdx), len, none)
+            buf.store(nir.Type.Int, header(ArrayHeader.StrideIdx), nir.Val.Int(stride.toInt), none)
+          }(buf.let(gcCall, unwind))
+        case None => buf.let(n, gcCall, unwind)
+      }
+    }
+
     def genArrayallocOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
@@ -2252,24 +2384,15 @@ private[scalanative] object Lower {
       val init = genVal(buf, v1)
       val zone = v2.map(genVal(buf, _))
       init match {
+        case len if len.ty == nir.Type.Int && zone.isEmpty =>
+          genHeapArrayalloc(buf, n, ty, len)
         case len if len.ty == nir.Type.Int =>
-          val (arrayAlloc, arrayAllocSig) = zone match {
-            case Some(_) => (arrayZoneAlloc, arrayZoneAllocSig)
-            case None    => (arrayHeapAlloc, arrayHeapAllocSig)
-          }
-          val sig = arrayAllocSig.getOrElse(ty, arrayAllocSig(nir.Rt.Object))
-          val func = arrayAlloc.getOrElse(ty, arrayAlloc(nir.Rt.Object))
+          val sig = arrayZoneAllocSig.getOrElse(ty, arrayZoneAllocSig(nir.Rt.Object))
+          val func = arrayZoneAlloc.getOrElse(ty, arrayZoneAlloc(nir.Rt.Object))
           val module = genModuleOp(buf, fresh(), nir.Op.Module(func.owner))
           buf.let(
             n,
-            nir.Op.Call(
-              sig,
-              nir.Val.Global(func, nir.Type.Ptr),
-              zone match {
-                case Some(zone) => Seq(module, len, zone)
-                case None       => Seq(module, len)
-              }
-            ),
+            nir.Op.Call(sig, nir.Val.Global(func, nir.Type.Ptr), Seq(module, len, zone.get)),
             unwind
           )
         case arrval: nir.Val.ArrayValue =>
@@ -2614,6 +2737,11 @@ private[scalanative] object Lower {
 
   val largeAllocName = Extern("scalanative_GC_alloc_large")
   val largeAlloc = nir.Val.Global(largeAllocName, allocSig)
+
+  val allocArrayName = Extern("scalanative_GC_alloc_array")
+  val allocArray = nir.Val.Global(allocArrayName, nir.Type.Ptr)
+  def allocArraySig(arrayTy: nir.Type.RefKind): nir.Type.Function =
+    nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Size, nir.Type.Size), arrayTy)
 
   val SafeZone =
     nir.Type.Ref(nir.Global.Top("scala.scalanative.memory.SafeZone"))
@@ -2974,6 +3102,9 @@ private[scalanative] object Lower {
     def externDecl(name: nir.Global.Member, signature: nir.Type.Function) = nir.Defn.Declare(nir.Attrs.None.withIsExtern(true), name, signature)
     buf += externDecl(allocSmallName, allocSig)
     buf += externDecl(largeAllocName, allocSig)
+    buf += externDecl(allocArrayName, allocArraySig(nir.Rt.Object))
+    buf += externDecl(AllocationFastPath.PrefetchName, AllocationFastPath.PrefetchSig)
+    buf += nir.Defn.Var(nir.Attrs.None.withIsExtern(true), AllocationFastPath.CurrentMutatorThreadName, nir.Type.Ptr, nir.Val.Null)
     buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
     buf += externDecl(ItableFindName, ItableFindSig)

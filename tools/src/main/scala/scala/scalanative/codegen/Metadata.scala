@@ -30,8 +30,12 @@ private[scalanative] class Metadata(
       keepFramePointers,
       usesCompactClassRefs,
       usesCompactHeaders,
-      listsStringLiterals
+      listsStringLiterals,
+      inlinesAllocation
     )
+
+  /** See AllocationFastPath */
+  final lazy val inlinesAllocation: Boolean = AllocationFastPath.isUsed(this)
 
   /** String.intern is reachable: literals are listed in the StringList section
    */
