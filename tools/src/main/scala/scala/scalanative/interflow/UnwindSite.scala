@@ -3,6 +3,8 @@ package interflow
 
 import scala.collection.mutable
 
+import scalanative.codegen.Lower
+
 /** An exceptional edge from an emitted instruction to a handler.
  *
  *  Interflow evaluates a basic block as a whole, but the state seen by an
@@ -120,6 +122,9 @@ private[interflow] object UnwindSite {
     case nir.Op.Field(obj, _)            => isNullable(obj)
     case nir.Op.Arraylength(arr)         => isNullable(arr)
     case nir.Op.Method(obj, _)           => isNullable(obj)
+    case nir.Op.Call(_, nir.Val.Global(nir.Global.Member(_, sig), _), obj +: _)
+        if Lower.isObjectHeaderIntrinsic(sig) =>
+      isNullable(obj)
     // An LLVM intrinsic cannot be invoked with an unwind destination
     case nir.Op.Call(_, nir.Val.Global(nir.Global.Member(_, sig), _), _)
         if isLLVMIntrinsic(sig) =>

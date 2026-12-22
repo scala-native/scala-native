@@ -5,8 +5,24 @@ import org.junit.Assert._
 import org.junit._
 
 import scala.scalanative.OptimizerSpec
+import scala.scalanative.codegen.Lower
 
 class PolyInlineGetClassTest extends OptimizerSpec {
+
+  /** The receivers of the class tests of the poly-inline type switches */
+  private def classTests(defn: nir.Defn.Define): Seq[nir.Val] =
+    defn.insts.collect {
+      case nir.Inst.Let(
+            _,
+            nir.Op.Call(
+              _,
+              nir.Val.Global(Lower.ObjectHasRttiName, _),
+              Seq(obj, _)
+            ),
+            _
+          ) =>
+        obj
+    }
 
   @Test def alwaysInlineTargetsAreInlinedIntoTheirBranches(): Unit = {
     optimize(
@@ -37,11 +53,7 @@ class PolyInlineGetClassTest extends OptimizerSpec {
         val entry = findEntry(result.defns).get
         assertTrue(
           "the fixture must retain polymorphic dispatch",
-          entry.insts.exists {
-            case nir.Inst.Let(_, nir.Op.Method(_, sig), _) =>
-              sig == nir.Rt.GetClassSig
-            case _ => false
-          }
+          classTests(entry).nonEmpty
         )
         assertFalse(
           "alwaysinline targets must not remain out-of-line:\n" + entry.show + "\n" + result.defns
@@ -140,11 +152,8 @@ class PolyInlineGetClassTest extends OptimizerSpec {
     }
   }
 
-  /** Verifies that the poly-inline type-switch emits at most one
-   *  `Op.Method(receiver, GetClassSig)` per receiver SSA value. Back-to-back
-   *  virtual calls on the same receiver must share a single `getClass` load.
-   */
-  @Test def singleGetClassPerReceiver(): Unit = {
+  /** Back-to-back virtual calls on the same receiver share their class test. */
+  @Test def singleClassTestPerReceiver(): Unit = {
     optimize(
       entry = "Test",
       sources = Map(
@@ -183,12 +192,7 @@ class PolyInlineGetClassTest extends OptimizerSpec {
     ) {
       case (_, result) =>
         findEntry(result.defns).foreach { defn =>
-          val getClassByReceiver = defn.insts
-            .collect {
-              case nir.Inst.Let(_, nir.Op.Method(obj, sig), _)
-                  if sig == nir.Rt.GetClassSig =>
-                obj
-            }
+          val testsByReceiver = classTests(defn)
             .groupBy(identity)
             .map { case (obj, occurrences) => obj -> occurrences.size }
 
@@ -196,16 +200,16 @@ class PolyInlineGetClassTest extends OptimizerSpec {
           // least one receiver; otherwise the assertion below is vacuous and
           // the regression we care about can't be caught.
           assertTrue(
-            "Expected at least one Op.Method(_, GetClassSig) in the " +
+            "Expected at least one class test in the " +
               "optimized entry - polyInline did not fire; adjust the fixture " +
               "so that a polymorphic call survives interflow.",
-            getClassByReceiver.nonEmpty
+            testsByReceiver.nonEmpty
           )
 
-          getClassByReceiver.foreach {
+          testsByReceiver.foreach {
             case (obj, count) =>
               assertEquals(
-                s"Op.Method(_, GetClassSig) must appear at most once per " +
+                s"A class test must appear at most once per " +
                   s"receiver, got $count occurrences for receiver $obj",
                 1,
                 count
@@ -215,7 +219,7 @@ class PolyInlineGetClassTest extends OptimizerSpec {
     }
   }
 
-  @Test def distinctReceiversGetDistinctGetClass(): Unit = {
+  @Test def distinctReceiversGetDistinctClassTests(): Unit = {
     optimize(
       entry = "Test",
       sources = Map(
@@ -252,29 +256,108 @@ class PolyInlineGetClassTest extends OptimizerSpec {
     ) {
       case (_, result) =>
         findEntry(result.defns).foreach { defn =>
-          val receivers = defn.insts.collect {
-            case nir.Inst.Let(_, nir.Op.Method(obj, sig), _)
-                if sig == nir.Rt.GetClassSig =>
-              obj
-          }
+          val receivers = classTests(defn)
 
           // Sanity: polyInline actually fired for both receivers.
           assertTrue(
-            "Expected at least two Op.Method(_, GetClassSig) occurrences " +
+            "Expected at least two class tests " +
               s"(one per independent receiver); got: $receivers",
             receivers.size >= 2
           )
 
-          // Different receivers must NOT be collapsed into a single
-          // getClass - the cache is keyed per SSA receiver value, not
-          // per call site.
+          // Different receivers must not share a class test
           val distinctReceivers = receivers.distinct
           assertTrue(
-            "Distinct receivers must each have their own " +
-              s"Op.Method(_, GetClassSig); got receivers: $receivers",
+            s"Distinct receivers must each have their own class test; got receivers: $receivers",
             distinctReceivers.size >= 2
           )
         }
+    }
+  }
+
+  @Test def getClassOfNullableReceiverReadsTheHeader(): Unit = {
+    optimize(
+      entry = "Test",
+      sources = Map(
+        "Test.scala" ->
+          """|import scala.scalanative.annotation.nooptimize
+             |final class Box
+             |object Test {
+             |  @nooptimize def pick(i: Int): AnyRef = if (i == 0) new Box else null
+             |  @nooptimize def box(i: Int): Box = if (i == 0) new Box else null
+             |  def main(args: Array[String]): Unit = {
+             |    println(pick(args.length).getClass)
+             |    println(box(args.length).getClass)
+             |  }
+             |}
+             |""".stripMargin
+      ),
+      setupConfig = _.withMode(scala.scalanative.build.Mode.releaseFast)
+    ) {
+      case (_, result) =>
+        val entry = findEntry(result.defns).get
+        val headerLoads = entry.insts.collect {
+          case nir.Inst.Let(
+                _,
+                nir.Op.Call(_, nir.Val.Global(Lower.ObjectRttiName, _), _),
+                _
+              ) =>
+            ()
+        }
+        assertEquals(entry.show, 2, headerLoads.size)
+        assertFalse(
+          entry.show,
+          entry.insts.exists {
+            case nir.Inst.Let(_, nir.Op.Method(_, sig), _) =>
+              sig == nir.Rt.GetClassSig
+            case _ => false
+          }
+        )
+    }
+  }
+
+  /** Inlining a body with a type switch must not materialize an argument of
+   *  known class: the specialization of the callee for that class still has the
+   *  switch when the class has subclasses
+   */
+  @Test def classTestOfVirtualArgumentIsFolded(): Unit = {
+    optimize(
+      entry = "Test",
+      sources = Map(
+        "Test.scala" ->
+          """|import scala.scalanative.annotation.nooptimize
+             |class Pair(val a: Int) { def first: Int = a }
+             |final class Swapped(a: Int) extends Pair(a) { override def first = -a }
+             |object Test {
+             |  @noinline @nooptimize def pick(i: Int): Pair =
+             |    if (i == 0) new Pair(i) else new Swapped(i)
+             |  def first(pair: Pair): Int = pair.first
+             |  def main(args: Array[String]): Unit = {
+             |    println(first(pick(args.length)))
+             |    println(first(new Pair(args.length)))
+             |  }
+             |}
+             |""".stripMargin
+      ),
+      setupConfig = _.withMode(scala.scalanative.build.Mode.releaseFull)
+    ) {
+      case (_, result) =>
+        val entry = findEntry(result.defns).get
+        assertTrue(
+          "the fixture must keep a type switch",
+          result.defns.exists {
+            case defn: nir.Defn.Define => classTests(defn).nonEmpty
+            case _                     => false
+          }
+        )
+        assertFalse(
+          entry.show,
+          entry.insts.exists {
+            case nir.Inst.Let(_, nir.Op.Classalloc(cls, _), _) =>
+              cls.id == "Pair"
+            case _ => false
+          }
+        )
     }
   }
 }

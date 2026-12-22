@@ -50,11 +50,10 @@ private[interflow] final class State(
   var delayed: HashMap[nir.Op, nir.Val] = HashMap.empty
   var emitted: HashMap[nir.Op, nir.Val.Local] = HashMap.empty
   var emit = new nir.InstructionBuilder()(fresh)
-  // Cache of `obj.getClass` materialized values, keyed by the SSA value of
-  // `obj`. Reused across polymorphic-inline type switches emitted into this
-  // state so that back-to-back virtual calls on the same receiver don't each
-  // re-emit a getClass call (and subsequent icmp eq's can be CSE'd by LLVM).
-  var getClassCache: HashMap[nir.Val, nir.Val] = HashMap.empty
+  // The first class test of the polymorphic-inline type switches emitted into
+  // this state, by receiver and class: back-to-back virtual calls on the same
+  // receiver share it.
+  var classTests: HashMap[(nir.Val, nir.Global), nir.Val] = HashMap.empty
 
   /* Exception handling context, see [[UnwindSite]].
    *
@@ -176,7 +175,8 @@ private[interflow] final class State(
   def emit(
       op: nir.Op,
       idempotent: Boolean = false,
-      mayThrow: Boolean = true
+      mayThrow: Boolean = true,
+      reuse: Boolean = true
   )(implicit
       srcPosition: nir.SourcePosition,
       scopeId: nir.ScopeId
@@ -186,7 +186,7 @@ private[interflow] final class State(
         emit.let(op, newUnwindSite().unwind)
       } else emit.let(op, nir.Next.None)
 
-    if (op.isIdempotent || idempotent) {
+    if (reuse && (op.isIdempotent || idempotent)) {
       val known = emitted.getOrElse[nir.Val.Local](op, null)
       if (known != null) known
       else {
@@ -241,11 +241,15 @@ private[interflow] final class State(
    */
   def emitVirtual(
       addr: Addr
-  )(op: nir.Op, idempotent: Boolean = false): nir.Val.Local = {
+  )(
+      op: nir.Op,
+      idempotent: Boolean = false,
+      reuse: Boolean = true
+  ): nir.Val.Local = {
     val instance = heap(addr)
     import instance.{srcPosition, scopeId}
 
-    val value = emit(op, idempotent, mayThrow = false)
+    val value = emit(op, idempotent, mayThrow = false, reuse = reuse)
     // there might be cases when virtualName for given address might be assigned to two different instances
     // It can happen when we deal with partially-evaluated instances, e.g. arrayalloc + arraystore
     // Don't emit local names for ops returning unit value
@@ -460,7 +464,7 @@ private[interflow] final class State(
     )(preserveDebugInfo)
     newstate.delayed = delayed
     newstate.emitted = emittedOps
-    newstate.getClassCache = getClassCache
+    newstate.classTests = classTests
     newstate
   }
 
@@ -591,8 +595,10 @@ private[interflow] final class State(
       case VirtualInstance(BoxKind, cls, Array(value), zone) =>
         reachVal(value)
         zone.foreach(reachVal)
+        // A box that always allocates is another object than an equal one
         emitVirtual(addr)(
-          nir.Op.Box(nir.Type.Ref(cls.name), escapedVal(value))
+          nir.Op.Box(nir.Type.Ref(cls.name), escapedVal(value)),
+          reuse = !Combine.boxAllocates(cls.name)
         )
       case VirtualInstance(StringKind, _, values, zone)
           if !hasEscaped(values(analysis.StringValueField.index)) =>
