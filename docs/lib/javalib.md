@@ -312,13 +312,15 @@ Writing archives:
     moved or replaced.
 -   Changes are written when the file system is closed: the archive is
     written anew to a temporary file next to it, which then replaces it, so
-    a failure leaves the old archive as it was. An archive without changes
-    is not written. Entries which were not changed keep their data, names,
-    times and extra fields, entries of a repeated name included; data
-    before the archive and the archive's comment are kept, ZIP64 records
-    are written where needed, and the archive keeps its file permissions.
-    An archive opened through a symbolic link is written where the link
-    points.
+    a failure while writing it leaves the old archive as it was. `close`
+    can still throw after the replacement, when it fails to delete the
+    temporary files of entries: the new archive is then in place. An
+    archive without changes is not written. Entries which were not changed
+    keep their data, names, times and extra fields, entries of a repeated
+    name included; data before the archive and the archive's comment are
+    kept, ZIP64 records are written where needed, and the archive keeps its
+    file permissions. An archive opened through a symbolic link is written
+    where the link points.
 
 The file system is read only (`ReadOnlyFileSystemException`) when the
 archive is not writable or the `accessMode` property is `readOnly`.
