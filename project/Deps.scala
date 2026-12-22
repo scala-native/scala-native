@@ -21,6 +21,7 @@ object Deps {
   lazy val SbtTestInterface = "org.scala-sbt"      % "test-interface"    % "1.0"
   lazy val JUnitInterface   = "com.github.sbt"     % "junit-interface"   % "0.13.3"
   lazy val JUnit            = "junit"              % "junit"             % "4.13.2"
+  lazy val Scopt            = "com.github.scopt"  %% "scopt"             % "4.1.0"
 
   def NativeLib(scalaVersion: String) = scalaVersionsDependendent(scalaVersion) {
     case (2, _) => ScalaReflect(scalaVersion) :: Nil
