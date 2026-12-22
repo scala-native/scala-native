@@ -180,6 +180,18 @@ private[interflow] trait Eval { self: Interflow =>
     unreachable
   }
 
+  // ObjectArray.clone, the clone of every array of references
+  private object ArrayClone {
+    def unapply(name: nir.Global): Boolean = name match {
+      case nir.Global.Member(owner, sig) =>
+        owner == nir.Rt.ObjectArray.name && (sig.unmangled match {
+          case nir.Sig.Method("clone", _, _) => true
+          case _                             => false
+        })
+      case _ => false
+    }
+  }
+
   def eval(
       op: nir.Op
   )(implicit
@@ -245,13 +257,30 @@ private[interflow] trait Eval { self: Interflow =>
           }
         }
 
-        emeth match {
+        val result = emeth match {
           case nir.Val.Global(name: nir.Global.Member, _) =>
             intrinsic(sig, name, args).getOrElse {
               nonIntrinsic
             }
           case _ =>
             nonIntrinsic
+        }
+        // A clone of an array has the class of the array: typed as such, the
+        // cast that follows the call folds
+        (emeth, result) match {
+          case (nir.Val.Global(ArrayClone(), _), nir.Val.Local(id, _)) =>
+            val receiver = eval(args.head)
+            val receiverTy = receiver match {
+              case InstanceRef(ty) => ty
+              case _               => receiver.ty
+            }
+            receiverTy match {
+              case ty: nir.Type.Array =>
+                nir.Val.Local(id, ty.copy(nullable = false))
+              case _ => result
+            }
+          case _ =>
+            result
         }
       case op @ nir.Op.Load(ty, ptr, _) =>
         emit(

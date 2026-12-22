@@ -173,4 +173,39 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
       assertFalse(entry.show, keepsCast)
       assertEquals(entry.show, Seq(nir.Val.True), sinkArgs(entry))
   }
+  // A clone has the class of the array it copies: the cast scalac adds after
+  // the call folds
+  @Test def castOfArrayCloneFolds(): Unit = optimize(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """|object Test {
+           |  @noinline def make(n: Int): Array[Array[AnyRef]] =
+           |    Array.fill(n)(new Array[AnyRef](n))
+           |  @noinline def cloned(a: Array[Array[AnyRef]]): Array[Array[AnyRef]] =
+           |    a.clone()
+           |  @noinline def clonedTraits(a: Array[CharSequence]): Array[CharSequence] =
+           |    a.clone()
+           |  def main(args: Array[String]): Unit = {
+           |    println(cloned(make(args.length)).length)
+           |    println(clonedTraits(new Array[CharSequence](args.length)).length)
+           |  }
+           |}
+           |""".stripMargin
+    ),
+    setupConfig = releaseFast
+  ) {
+    case (_, result) =>
+      val methods = result.defns.collect {
+        case defn: nir.Defn.Define if defn.name.show.contains("cloned") => defn
+      }
+      assertEquals(methods.map(_.name.show).mkString(", "), 2, methods.size)
+      methods.foreach { defn =>
+        val casts = defn.insts.collect {
+          case inst @ nir.Inst.Let(_, nir.Op.As(_: nir.Type.Array, _), _) =>
+            inst
+        }
+        assertTrue(defn.show, casts.isEmpty)
+      }
+  }
 }
