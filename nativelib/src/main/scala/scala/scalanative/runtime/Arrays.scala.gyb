@@ -142,17 +142,23 @@ object Array {
   }
 
   @noinline private def throwNotAnArray(what: String, value: AnyRef): Nothing =
-    throw new ArrayStoreException(
-      "Cannot copy " + what + " " + className(value) + ", not an array")
+    throw storeError("Cannot copy " + what + " ", value, ", not an array", null)
 
   @noinline private def throwIncompatible(from: Array[_], to: Array[_]): Nothing =
-    throw new ArrayStoreException(
-      "Cannot copy from an array of class " + className(from) +
-        " to an array of class " + className(to))
+    throw storeError("Cannot copy from an array of class ", from,
+                     " to an array of class ", to)
 
-  // Shared by error messages, getName is large once inlined
-  @noinline private def className(value: AnyRef): String =
-    value.getClass.getName
+  // `prefix`, the class of `first`, `middle`, the class of `second` if any;
+  // shared, as messages inlined at each site add up
+  @noinline private def storeError(prefix: String,
+                                   first: AnyRef,
+                                   middle: String,
+                                   second: AnyRef): ArrayStoreException = {
+    val message = new java.lang.StringBuilder(prefix)
+    message.append(first.getClass.getName).append(middle)
+    if (second != null) message.append(second.getClass.getName)
+    new ArrayStoreException(message.toString)
+  }
 
   // Every element of `from` can be stored in `to`
   @noinline private def isAssignable(from: Array[_], to: Array[_]): Boolean =
@@ -172,9 +178,8 @@ object Array {
       val elem = loadObject(from.atRawUnsafe(fromPos + i))
       if (elem != null && (elem.getClass ne checked)) {
         if (!component.isInstance(elem))
-          throw new ArrayStoreException(
-            "Cannot store an instance of " + className(elem) +
-              " in an array of class " + className(to))
+          throw storeError("Cannot store an instance of ", elem,
+                           " in an array of class ", to)
         checked = elem.getClass
       }
       storeObject(to.atRawUnsafe(toPos + i), elem)

@@ -107,22 +107,35 @@ object ArrayClasses {
     val pool = StaticRoots.runtimeClassPool()
     val used = castRawSizeToLong(StaticRoots.runtimeClassPoolUsed())
     val stride = (castRawSizeToLong(objectArrayClassSize) + 15L) & ~15L
-    val created = new java.lang.StringBuilder
+    val message = new java.lang.StringBuilder
+    append(message, "Cannot create the class of arrays of ")
+    append(message, nameOf(component))
+    append(message, ": the pool of array classes created at runtime (")
+    message.append(castRawSizeToLong(StaticRoots.runtimeClassPoolSize()))
+    append(message, " bytes) is full. Array types created at runtime:")
     var offset = 0L
     while (offset < used) {
-      val cls = castRawPtrToObject(elemRawPtr(pool, castLongToRawSize(offset)))
-      created.append("\n  ").append(cls.asInstanceOf[Class[_]].getName())
+      append(message, "\n  ")
+      append(
+        message,
+        nameOf(castRawPtrToObject(elemRawPtr(pool, castLongToRawSize(offset))))
+      )
       offset += stride
     }
-    new scala.scalanative.reflect.OutOfRuntimeClassSpaceError(
-      "Cannot create the class of arrays of " + component.getName() +
-        ": the pool of array classes created at runtime (" +
-        castRawSizeToLong(StaticRoots.runtimeClassPoolSize()) +
-        " bytes) is full. Array types created at runtime:" + created +
-        "\nMention these types in code, e.g. classOf[Array[T]], so that the " +
+    append(
+      message,
+      "\nMention these types in code, e.g. classOf[Array[T]], so that the " +
         "linker defines their classes."
     )
+    new scala.scalanative.reflect.OutOfRuntimeClassSpaceError(message.toString)
   }
+
+  // Out of line: inlined, each would add to the cold message code
+  @noinline private def append(sb: java.lang.StringBuilder, s: String): Unit =
+    sb.append(s)
+
+  @noinline private def nameOf(cls: AnyRef): String =
+    cls.asInstanceOf[Class[_]].getName()
 
   private def create(component: _Class[_]): Class[_] = {
     // The abstract runtime.Array has the array flag but no component type
