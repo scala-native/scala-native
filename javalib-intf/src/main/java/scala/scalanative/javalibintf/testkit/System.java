@@ -12,7 +12,7 @@ package scala.scalanative.javalibintf.testkit;
  * {@code SetEnvironmentVariableW}: the C runtime's own copy, read by its {@code getenv},
  * keeps the old values.
  *
- * <p>Changes are not synchronized with code iterating over the map returned by
+ * <p>Changes are not synchronized with code reading the map returned by
  * {@link java.lang.System#getenv()} in another thread.
  */
 public final class System {

@@ -681,7 +681,10 @@ object EnvVars {
     checkName(name)
     ju.Objects.requireNonNull(value, "value")
     if (value.indexOf('\u0000') >= 0 || hasUnpairedSurrogate(value))
-      throw new IllegalArgumentException(s"Invalid value: '$value'")
+      // The value may be a secret: keep it out of the message
+      throw new IllegalArgumentException(
+        s"Invalid value for '$name': contains NUL or an unpaired surrogate"
+      )
     edit(name, value)
   }
 
@@ -739,15 +742,22 @@ object EnvVars {
       )
     // Readers now take the lock, so they never see a map being changed
     lockFreeReads = false
+    // A replaced variable is put over the old entry, never removed first, so
+    // readers of the getenv() map do not see it missing meanwhile
     if (isWindows) {
-      // Names ignore case: drop every spelling of `name`
-      byName.remove(name)
-      decoded.keySet().removeIf(WindowsEnvNameOrder.compare(_, name) == 0)
-    } else decoded.remove(name)
-    if (value != null) {
-      decoded.put(name, value)
-      byName.put(name, value) // no-op on Unix: the same map
-    }
+      // Names ignore case: drop the other spellings of `name`
+      decoded
+        .keySet()
+        .removeIf(k => k != name && WindowsEnvNameOrder.compare(k, name) == 0)
+      if (value == null) {
+        decoded.remove(name)
+        byName.remove(name)
+      } else {
+        decoded.put(name, value)
+        byName.put(name, value)
+      }
+    } else if (value == null) decoded.remove(name)
+    else decoded.put(name, value)
   }
 
   private def copyEnviron(): Unit = {
