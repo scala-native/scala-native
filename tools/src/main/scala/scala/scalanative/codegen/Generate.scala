@@ -33,6 +33,7 @@ private[codegen] object Generate {
       entry.fold(genLibraryInit())(genMain(_))
       genTypeMetadata()
       genModuleAccessors()
+      genBoxCaches()
 
       buf.toSeq
     }
@@ -256,6 +257,24 @@ private[codegen] object Generate {
         }
       )
     }
+
+    def genBoxCaches(): Unit =
+      Lower.BoxCaches.foreach {
+        case (name, cache) =>
+          meta.analysis.infos.get(name) match {
+            case Some(cls: Class) if cls.allocated =>
+              val boxes = (0 until cache.size).map(i => Lower.cachedBox(cls, cache.min + i))
+              val value = nir.Val.ArrayValue(boxes.head.ty, boxes)
+              // Defined as a var, a const does not allow to modify the lock-word field
+              val defn = nir.Defn.Var(nir.Attrs.None, cache.name, value.ty, value)(
+                // Keep the boxes in the compilation unit of the class base
+                if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition
+                else cls.position
+              )
+              buf += meta.globalSections.define(GlobalSections.GlobalObjects, defn)
+            case _ => ()
+          }
+      }
 
     def genModuleAccessors(): Unit = {
       val LoadModuleSig = nir.Type.Function(

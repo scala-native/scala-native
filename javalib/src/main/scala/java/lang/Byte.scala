@@ -225,27 +225,13 @@ object Byte {
   @inline def toUnsignedLong(x: scala.Byte): scala.Long =
     byteToULong(x)
 
-  import ByteCache.cache
-
-  @inline def valueOf(byteValue: scala.Byte): Byte = {
-    val idx = byteValue - MIN_VALUE
-    val cached = cache(idx)
-    if (cached != null) {
-      cached
-    } else {
-      val newbyte = new Byte(byteValue)
-      cache(idx) = newbyte
-      newbyte
-    }
-  }
+  // A box conversion: the boxes of cached values are allocated statically, see Lower.BoxCaches
+  @inline def valueOf(byteValue: scala.Byte): Byte =
+    scala.Byte.box(byteValue)
 
   @inline def valueOf(s: String): Byte =
     valueOf(parseByte(s))
 
   @inline def valueOf(s: String, radix: scala.Int): Byte =
     valueOf(parseByte(s, radix))
-}
-
-private[lang] object ByteCache {
-  private[lang] val cache = new Array[java.lang.Byte](256)
 }

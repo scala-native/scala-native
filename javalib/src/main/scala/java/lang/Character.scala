@@ -443,23 +443,9 @@ object Character {
 
   def hashCode(value: scala.Char): scala.Int = value
 
-  import CharacterCache.cache
-
-  def valueOf(charValue: scala.Char): Character = {
-    if (charValue > 127) {
-      new Character(charValue)
-    } else {
-      val idx = charValue.toInt
-      val cached = cache(idx)
-      if (cached != null) {
-        cached
-      } else {
-        val newchar = new Character(charValue)
-        cache(idx) = newchar
-        newchar
-      }
-    }
-  }
+  // A box conversion: the boxes of cached values are allocated statically, see Lower.BoxCaches
+  @inline def valueOf(charValue: scala.Char): Character =
+    scala.Char.box(charValue)
 
   def getType(ch: scala.Char): Int = getType(ch.toInt)
 
@@ -2823,8 +2809,4 @@ object Character {
   // def toTitleCase(c: scala.Char): scala.Char
   // def getNumericValue(c: scala.Char): Int
   // ...
-}
-
-private[lang] object CharacterCache {
-  private[lang] val cache = new Array[java.lang.Character](128)
 }

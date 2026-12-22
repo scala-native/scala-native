@@ -921,6 +921,12 @@ private[linker] class Reach(
     case nir.Op.SizeOf(ty)      => reachType(ty)
     case nir.Op.AlignmentOf(ty) => reachType(ty)
     case nir.Op.Box(code, obj)  =>
+      // Lowered to an allocation, see Lower.genBoxOp
+      code match {
+        case ref: nir.Type.RefKind =>
+          classInfo(ref.className).foreach(reachAllocation)
+        case _ => ()
+      }
       reachVal(obj)
     case nir.Op.Unbox(code, obj) =>
       reachVal(obj)

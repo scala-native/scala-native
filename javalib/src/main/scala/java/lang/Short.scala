@@ -228,31 +228,13 @@ object Short {
   @inline def toUnsignedLong(x: scala.Short): scala.Long =
     shortToULong(x)
 
-  private val cache = new Array[java.lang.Short](256)
-
-  @inline def valueOf(shortValue: scala.Short): Short = {
-    if (shortValue.toByte.toShort != shortValue) {
-      new Short(shortValue)
-    } else {
-      val idx = shortValue + 128
-      val cached = cache(idx)
-      if (cached != null) {
-        cached
-      } else {
-        val newshort = new Short(shortValue)
-        cache(idx) = newshort
-        newshort
-      }
-    }
-  }
+  // A box conversion: the boxes of cached values are allocated statically, see Lower.BoxCaches
+  @inline def valueOf(shortValue: scala.Short): Short =
+    scala.Short.box(shortValue)
 
   @inline def valueOf(s: String): Short =
     valueOf(parseShort(s))
 
   @inline def valueOf(s: String, radix: scala.Int): Short =
     valueOf(parseShort(s, radix))
-}
-
-private[lang] object ShortCache {
-  private[lang] val cache = new Array[java.lang.Short](256)
 }

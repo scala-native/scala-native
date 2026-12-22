@@ -101,7 +101,8 @@ private[scalanative] object ClassReference {
  *
  *  The block starts with a zero word, so that a zeroed header is not a class
  *  reference. Then it holds the RTTI of java.lang.Class, CharArray, ByteArray
- *  and java.lang.String, and then the RTTI of constant modules.
+ *  and java.lang.String, of the classes of cached boxes, and then the RTTI of
+ *  constant modules.
  */
 private[codegen] final class ClassBase(implicit meta: Metadata) {
   import meta.platform
@@ -121,11 +122,16 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
         cls(Lower.ByteArrayName),
         cls(nir.Rt.StringName)
       )
+      // Classes of the statically allocated boxes, see Lower.BoxCaches
+      val boxes = Lower.BoxCaches.keys.toSeq
+        .sortBy(_.mangle)
+        .flatMap(meta.analysis.infos.get)
+        .collect { case cls: Class if cls.allocated => cls }
       val constantModules = meta.classes
         .filter(cls => cls.isModule && cls.allocated && cls.isConstantModule)
         .filterNot(wellKnown.contains)
         .sortBy(_.name.mangle)
-      wellKnown ++ constantModules
+      wellKnown ++ boxes ++ constantModules
     }
 
   lazy val layout: nir.Type.StructValue =

@@ -216,14 +216,23 @@ class LoweringTest extends CodeGenSpec {
         nir.Type.Unit
       )
     )
-    def box(name: String) = nir.Type.Ref(nir.Global.Top("java.lang." + name))
-    def boxCalls(ty: nir.Type) = insts.count(isCallTo(_, Lower.BoxTo(ty)))
-    assertEquals("a Double is always allocated", 0, boxCalls(box("Double")))
-    assertEquals("cached Integers", 1, boxCalls(box("Integer")))
+    val boxCalls =
+      insts.count(inst => Lower.BoxTo.valuesIterator.exists(isCallTo(inst, _)))
+    assertEquals("boxes are allocated inline", 0, boxCalls)
     assertEquals(
       "allocations",
       2,
       insts.count(isCallTo(_, Lower.allocSmallName))
+    )
+    val cache = Lower.BoxCaches(nir.Global.Top("java.lang.Integer")).name
+    assertTrue(
+      "small Integers come from the static cache",
+      insts.exists {
+        case nir.Inst
+              .Let(_, nir.Op.Elem(_, nir.Val.Global(`cache`, _), _), _) =>
+          true
+        case _ => false
+      }
     )
   }
 
