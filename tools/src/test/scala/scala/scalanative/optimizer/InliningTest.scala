@@ -190,4 +190,60 @@ class InliningTest extends OptimizerSpec {
         assertEquals(caller.show, Attr.DidOpt, caller.attrs.opt)
     }
   }
+  private def calls(defn: nir.Defn.Define, method: String): Int =
+    defn.insts.count {
+      case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(name, _), _), _) =>
+        name.show.contains(method)
+      case _ => false
+    }
+
+  @Test def nestedLoopsOverRangesAreInlined(): Unit = {
+    optimize(
+      entry = "Test",
+      setupConfig = _.withMode(scalanative.build.Mode.releaseFast),
+      sources = Map(
+        "Test.scala" ->
+          """|object Test {
+             |  @noinline def nested(n: Int): Long = {
+             |    var s = 0L
+             |    for (i <- 0 until n; j <- 0 until 8) s += i ^ j
+             |    s
+             |  }
+             |  def main(args: Array[String]): Unit = println(nested(args.length))
+             |}
+             |""".stripMargin
+      )
+    ) {
+      case (_, result) =>
+        val nested = optimizedMethod(result.defns, "Test$", "nested")
+        assertEquals(nested.show, 0, calls(nested, "D7foreach"))
+    }
+  }
+
+  @Test def recursiveHigherOrderFunctionIsNotInlinedIntoItself(): Unit = {
+    optimize(
+      entry = "Test",
+      setupConfig = _.withMode(scalanative.build.Mode.releaseFast),
+      sources = Map(
+        "Test.scala" ->
+          """|final class Tree(val l: Tree, val v: Int, val r: Tree)
+             |object Test {
+             |  def walk(t: Tree, f: Int => Unit): Unit =
+             |    if (t != null) { walk(t.l, f); f(t.v); walk(t.r, f) }
+             |  @noinline def sum(t: Tree): Long = {
+             |    var s = 0L
+             |    walk(t, s += _)
+             |    s
+             |  }
+             |  def main(args: Array[String]): Unit =
+             |    println(sum(new Tree(null, args.length, null)))
+             |}
+             |""".stripMargin
+      )
+    ) {
+      case (_, result) =>
+        val sum = optimizedMethod(result.defns, "Test$", "sum")
+        assertTrue(sum.show, calls(sum, "D4walk") > 0)
+    }
+  }
 }
