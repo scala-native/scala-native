@@ -75,6 +75,12 @@ class LocalsMapTest {
       map.foreach { (local, value) =>
         assertSame(value, copy.getOrNull(local))
       }
+
+      val size = map.size
+      val taken = map.cloneInPlace()
+      assertEquals(s"$count locals, in place", entries(added), entries(taken))
+      (10000L until 10100L).foreach(id => taken(nir.Local(id)) = value(id))
+      assertEquals(size + 100, taken.size)
     }
 
   @Test def iteratesInTheOrderOfOpenHashMap(): Unit =

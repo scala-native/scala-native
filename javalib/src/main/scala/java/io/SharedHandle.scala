@@ -132,8 +132,9 @@ private[java] object SharedHandle {
   private final val Closing = 1 << 30
   private final val CancelTimeoutNanos = 2L * 1000 * 1000 * 1000
 
-  // Unix: channel operations poll the read end with their fd.
-  private final class WakePipe(val readFd: Int, writeFd: Int) {
+  // Unix: channel operations poll the read end with their fd. Also used by
+  // the signal dispatcher of java.lang.Runtime.
+  private[java] final class WakePipe(val readFd: Int, val writeFd: Int) {
     def signal(): Unit = {
       val b = stackalloc[Byte]()
       unistd.write(writeFd, b, 1.toUInt)
@@ -144,13 +145,29 @@ private[java] object SharedHandle {
     }
   }
 
-  private object WakePipe {
-    def apply(): WakePipe = {
+  private[java] object WakePipe {
+    @resolvedAtLinktime
+    private def hasPipe2: Boolean =
+      isLinux || isFreeBSD || isOpenBSD || isNetBSD
+
+    def apply(): WakePipe = create(nonBlockingRead = false)
+
+    // On systems without pipe2, serialize creation with ProcessBuilder starts
+    // until both descriptors are close-on-exec.
+    def forSignalDispatcher(): WakePipe = {
+      if (!hasPipe2 && isMultithreadingEnabled) {
+        val lock = java.lang.process.GenericProcessWatcher.startLock
+        lock.lock()
+        try create(nonBlockingRead = true)
+        finally lock.unlock()
+      } else create(nonBlockingRead = true)
+    }
+
+    private def create(nonBlockingRead: Boolean): WakePipe = {
       val fds = stackalloc[CInt](2)
       // pipe2 sets close-on-exec atomically; Apple has no pipe2.
       val created =
-        if (isLinux || isFreeBSD || isOpenBSD || isNetBSD)
-          unistd.pipe2(fds, fcntl.O_CLOEXEC) == 0
+        if (hasPipe2) unistd.pipe2(fds, fcntl.O_CLOEXEC) == 0
         else
           unistd.pipe(fds) == 0 && {
             val ok =
@@ -160,13 +177,36 @@ private[java] object SharedHandle {
             ok
           }
       if (!created) throw new IOException("Cannot create a wake-up pipe")
-      val flags = fcntl.fcntl(fds(1), fcntl.F_GETFL, 0)
-      if (flags == -1 ||
-          fcntl.fcntl(fds(1), fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1) {
-        closeBoth(fds)
-        throw new IOException("Cannot create a wake-up pipe")
+      try {
+        // Keep both ends separate from the standard streams even if those
+        // descriptors were closed before pipe creation.
+        var i = 0
+        while (i < 2) {
+          val fd = fds(i)
+          if (fd <= 2) {
+            val replacement = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+            if (replacement == -1)
+              throw new IOException("Cannot create a wake-up pipe")
+            fds(i) = replacement
+            unistd.close(fd)
+          }
+          i += 1
+        }
+        setNonBlocking(fds(1))
+        if (nonBlockingRead) setNonBlocking(fds(0))
+        new WakePipe(fds(0), fds(1))
+      } catch {
+        case e: Throwable =>
+          closeBoth(fds)
+          throw e
       }
-      new WakePipe(fds(0), fds(1))
+    }
+
+    private def setNonBlocking(fd: CInt): Unit = {
+      val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
+      if (flags == -1 ||
+          fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
+        throw new IOException("Cannot create a wake-up pipe")
     }
 
     private def closeBoth(fds: Ptr[CInt]): Unit = {

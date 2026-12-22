@@ -267,13 +267,15 @@ class PatternTest {
     fail("\\V", "\r")
   }
 
-  @Ignore("not supported")
   @Test def javaCharacterFunctionClasses(): Unit = {
     pass("\\p{javaLowerCase}", "a")
     pass("\\p{javaUpperCase}", "A")
     pass("\\p{javaWhitespace}", " ")
     pass("\\p{javaMirrored}", "{") // mirrored with }
     fail("\\p{javaMirrored}", "c")
+    // RE2 syntax for a negated class
+    fail("\\p{^javaLowerCase}", "a")
+    pass("\\P{^javaLowerCase}", "a")
   }
 
   /*

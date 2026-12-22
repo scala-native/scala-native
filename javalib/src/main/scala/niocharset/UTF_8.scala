@@ -32,6 +32,37 @@ private[niocharset] object UTF_8
         limit: Int
     ): Int = {
       var i = 0
+      if (ByteOrder.nativeOrder() eq ByteOrder.LITTLE_ENDIAN) {
+        // Align input pointer to an 8-byte boundary for strictly-aligned Ptr[Long] loads.
+        while (i < limit && ((input + i).toLong & 7L) != 0L) {
+          val byte = input(i)
+          if (byte < 0) return i
+          output(i) = byte.toChar
+          i += 1
+        }
+        val wordLimit = limit - 7
+        while (i < wordLimit) {
+          val word = !(input + i).asInstanceOf[Ptr[Long]]
+          if ((word & 0x8080808080808080L) != 0L) {
+            while (i < limit) {
+              val byte = input(i)
+              if (byte < 0) return i
+              output(i) = byte.toChar
+              i += 1
+            }
+            return i
+          }
+          output(i) = (word & 0xffL).toChar
+          output(i + 1) = ((word >>> 8) & 0xffL).toChar
+          output(i + 2) = ((word >>> 16) & 0xffL).toChar
+          output(i + 3) = ((word >>> 24) & 0xffL).toChar
+          output(i + 4) = ((word >>> 32) & 0xffL).toChar
+          output(i + 5) = ((word >>> 40) & 0xffL).toChar
+          output(i + 6) = ((word >>> 48) & 0xffL).toChar
+          output(i + 7) = ((word >>> 56) & 0xffL).toChar
+          i += 8
+        }
+      }
       while (i < limit) {
         val byte = input(i)
         if (byte < 0) return i

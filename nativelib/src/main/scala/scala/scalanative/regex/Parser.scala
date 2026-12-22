@@ -1276,9 +1276,9 @@ class Parser(wholeRegexp: String, _flags: Int) {
         name = name.substring(1)
       }
 
-      CharGroup.POSIX_GROUPS.get(name) match {
+      CharGroup.namedClass(name, (flags & RE2.FOLD_CASE) != 0) match {
 
-        case Some(v) => cc.appendGroup(v, (flags & RE2.FOLD_CASE) != 0)
+        case Some(cls) => cc.appendClassWithSign(cls, sign)
 
         case None =>
           val (isBlock, isScriptOrBinaryProperty) =

@@ -329,6 +329,13 @@ object Val {
    */
   final case class ByteString(bytes: Array[scala.Byte]) extends Val {
     def byteCount: scala.Int = bytes.length + 1
+
+    // By content, so that equal literals share one constant
+    override def equals(that: Any): scala.Boolean = that match {
+      case that: ByteString => java.util.Arrays.equals(bytes, that.bytes)
+      case _                => false
+    }
+    override def hashCode(): scala.Int = java.util.Arrays.hashCode(bytes)
   }
 
   /** A local SSA variable. */

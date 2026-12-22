@@ -315,10 +315,11 @@ object Float {
     }
 
   def toString(f: scala.Float): String = {
-    val result = new scala.Array[Char](RyuFloat.RESULT_STRING_MAX_LENGTH)
+    // ASCII: a Latin1 copy of the length it needs
+    val result = new scala.Array[scala.Byte](RyuFloat.RESULT_STRING_MAX_LENGTH)
     val strLen =
-      RyuFloat.floatToChars(f, RyuRoundingMode.Conservative, result, 0)
-    new _String(0, strLen, result).asInstanceOf[String]
+      RyuFloat.floatToBytes(f, RyuRoundingMode.Conservative, result, 0)
+    _String.latin1Copy(result, 0, strLen).asInstanceOf[String]
   }
 
   @inline def valueOf(s: String): Float =

@@ -475,6 +475,62 @@ classalloc @$name
 Roughly corresponds to `new $name` in Scala. Performs allocation without
 calling the constructor.
 
+### lambda
+
+``` text
+lambda[@$trait1, ..., @$traitN; "$samSig"; $captureTy1, ..., $captureTyK; "$bridgeSig1"; ...] @$impl($capture1, ..., $captureK)
+```
+
+Creates an instance of a lambda (closure) implementing the single abstract
+method `$samSig` of the functional interface `$trait1`. Calling the SAM
+method calls the static method `@$impl` with captured values passed as
+leading arguments, followed by arguments of the SAM method. The type of
+`@$impl` is `($captureTy1, ..., $captureTyK, $samParams...) => $samResult`.
+
+The optional bridge signatures are other methods the lambda implements, such
+as the erased methods its SAM overrides or the specialized
+`apply$mc..$sp` of `scala.FunctionN`. Each has the arity of `$samSig`; its
+arguments are adapted to the SAM parameters and the SAM result to its result
+type, by boxing or unboxing primitives to their `java.lang` boxes or by
+casting references.
+
+Capture types are normalized: all reference types are passed as
+`java.lang.Object`. Lambdas of the same shape (interfaces, SAM and bridge
+signatures, and capture types) share an abstract *shape class* holding the
+captures, synthesized by the linker; it is never emitted by the compiler. The static type of the result is the functional
+interface `$trait1`.
+
+How lambdas are materialized depends on the build mode:
+
+-   In `release-fast` and `release-full` every implementation gets a
+    dedicated subclass of the shape class, named after the enclosing class
+    (`Enclosing$$Lambda$$N`), whose SAM method calls `@$impl` directly. It
+    allows the optimizer to devirtualize and inline calls through
+    higher-order functions, the same way it did for anonymous classes.
+-   With source-level debugging enabled the other modes give every
+    implementation a dedicated subclass as well, at the position of `@$impl`,
+    so that stack traces and debuggers show and step through it.
+-   Otherwise, in `debug` and `release-size` all lambdas of a shape share one
+    subclass of it (`Shape$Fn`), whose SAM method calls `@$impl` through a
+    function pointer stored in the lambda, which reduces the number of classes
+    and code size.
+
+Optimizer treats lambdas like any other allocation: when a lambda does not
+escape, calls to its SAM method are devirtualized and the allocation is
+removed. Non-capturing lambdas are never allocated at runtime, each
+`@$impl` gets a statically allocated instance. Identity of lambdas is not
+specified, as on the JVM.
+
+In release modes a whole-program escape analysis (`LambdaEscapeAnalysis`)
+finds capturing lambdas which provably do not escape the method creating
+them; these are allocated in a stack slot of that method. It is enabled by
+default and can be turned off with `OptimizerConfig.stackAllocateLambdas`.
+One-shot continuations (virtual threads) run on their own stacks, which
+never move. Multi-shot continuations resume suspended stack fragments at a
+different address, so when they are linked such lambdas use the stack only
+when created outside of a multi-shot continuation boundary (checked at
+runtime).
+
 ### field
 
 ``` text

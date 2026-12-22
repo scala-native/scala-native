@@ -100,8 +100,9 @@ private[scalanative] object ClassReference {
  *  block, and the class reference is the offset in the block.
  *
  *  The block starts with a zero word, so that a zeroed header is not a class
- *  reference. Then it holds the RTTI of java.lang.Class, CharArray and
- *  java.lang.String, and then the RTTI of constant modules.
+ *  reference. Then it holds the RTTI of java.lang.Class, CharArray, ByteArray
+ *  and java.lang.String, then the RTTI of constant modules and of lambdas
+ *  allocated statically or on the stack.
  */
 private[codegen] final class ClassBase(implicit meta: Metadata) {
   import meta.platform
@@ -118,13 +119,21 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
       val wellKnown = Seq(
         cls(nir.Rt.Class.name),
         cls(Lower.CharArrayName),
+        cls(Lower.ByteArrayName),
         cls(nir.Rt.StringName)
       )
       val constantModules = meta.classes
         .filter(cls => cls.isModule && cls.allocated && cls.isConstantModule)
         .filterNot(wellKnown.contains)
         .sortBy(_.name.mangle)
-      wellKnown ++ constantModules
+      val lambdas = (meta.constantLambdas.iterator.map(_._3) ++
+        meta.stackAllocatedLambdas.valuesIterator.flatMap(
+          _.underlying.valuesIterator
+        )).toSeq.distinct
+        .map(cls => cls.name.mangle -> cls)
+        .sortBy(_._1)
+        .map(_._2)
+      wellKnown ++ constantModules ++ lambdas
     }
 
   lazy val layout: nir.Type.StructValue =

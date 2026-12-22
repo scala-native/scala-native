@@ -5,6 +5,7 @@ import java.util._
 import java.util.regex._
 import java.util.stream.{Stream => jStream}
 
+import scala.collection.immutable
 import scala.collection.immutable.List
 
 import org.junit.Assert._
@@ -296,6 +297,19 @@ class PatternTest {
     pass("\\p{Space}", " ")
     pass("\\p{Upper}", "A")
     pass("\\p{XDigit}", "a")
+  }
+
+  @Test def negatedPosixCharacterClasses(): Unit = {
+    passAndFail("\\P{Lower}", "A", "a")
+    passAndFail("\\P{Alnum}", "-", "a")
+    passAndFail("\\P{ASCII}", "\u00e9", "a")
+    passAndFail("\\P{Digit}+", "ab", "a1")
+    passAndFail("[\\P{Upper}]+", "ab", "aB")
+    passAndFail("[^\\P{Upper}]+", "AB", "Ab")
+    assertEquals(
+      bmpCharsExcept(matchingBmpChars("\\p{Punct}")),
+      matchingBmpChars("\\P{Punct}")
+    )
   }
 
   @Test def unicodeClasses(): Unit = {
@@ -868,13 +882,113 @@ class PatternTest {
     assertEquals("\u000b-", matchingBmpChars("[\\v-]"))
   }
 
-  @Ignore("#620")
-  @Test def notSupportedJavaCharacterFunctionClasses(): Unit = {
+  // java.util.Map shadows the Scala one in this file.
+  private val javaCharacterClasses = immutable.Map[String, Int => Boolean](
+    ("javaAlphabetic", Character.isAlphabetic(_)),
+    ("javaDefined", Character.isDefined(_)),
+    ("javaDigit", Character.isDigit(_)),
+    ("javaIdentifierIgnorable", Character.isIdentifierIgnorable(_)),
+    ("javaIdeographic", Character.isIdeographic(_)),
+    ("javaISOControl", Character.isISOControl(_)),
+    ("javaJavaIdentifierPart", Character.isJavaIdentifierPart(_)),
+    ("javaJavaIdentifierStart", Character.isJavaIdentifierStart(_)),
+    ("javaLetter", Character.isLetter(_)),
+    ("javaLetterOrDigit", Character.isLetterOrDigit(_)),
+    ("javaLowerCase", Character.isLowerCase(_)),
+    ("javaMirrored", Character.isMirrored(_)),
+    ("javaSpaceChar", Character.isSpaceChar(_)),
+    ("javaTitleCase", Character.isTitleCase(_)),
+    ("javaUnicodeIdentifierPart", Character.isUnicodeIdentifierPart(_)),
+    ("javaUnicodeIdentifierStart", Character.isUnicodeIdentifierStart(_)),
+    ("javaUpperCase", Character.isUpperCase(_)),
+    ("javaWhitespace", Character.isWhitespace(_))
+  )
+
+  // The code points for which the predicate holds and the ones for which it
+  // does not: all of the BMP, but the surrogates, and a sample of the others.
+  private def partitionCodePoints(
+      predicate: Int => Boolean
+  ): (String, String) = {
+    val matching, other = new java.lang.StringBuilder
+    var c = 0
+    while (c <= Character.MAX_CODE_POINT) {
+      if (c == Character.MIN_SURROGATE) c = Character.MAX_SURROGATE + 1
+      (if (predicate(c)) matching else other).appendCodePoint(c)
+      c += (if (c < Character.MIN_SUPPLEMENTARY_CODE_POINT) 1 else 17)
+    }
+    (matching.toString, other.toString)
+  }
+
+  private lazy val sampledCodePoints = partitionCodePoints(_ => true)._1
+
+  // The sampled code points left after removing the matches of the regex.
+  private def unmatched(regex: String, flags: Int = 0): String =
+    Pattern.compile(regex, flags).matcher(sampledCodePoints).replaceAll("")
+
+  @Test def javaCharacterFunctionClasses(): Unit = {
     pass("\\p{javaLowerCase}", "a")
     pass("\\p{javaUpperCase}", "A")
     pass("\\p{javaWhitespace}", " ")
     pass("\\p{javaMirrored}", "{") // mirrored with }
     fail("\\p{javaMirrored}", "c")
+
+    fail("\\P{javaLowerCase}", "a")
+    pass("\\P{javaLowerCase}", "A")
+    passAndFail("[\\p{javaDigit}x]+", "1x\u0663", "1y")
+    passAndFail("[^\\p{javaDigit}x]+", "ay", "a1")
+    passAndFail("[\\P{javaDigit}]+", "ax", "a1")
+    passAndFail(
+      "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*",
+      "$fo\u00f3_1",
+      "1foo"
+    )
+    // U+1D400 MATHEMATICAL BOLD CAPITAL A, U+1D7CE MATHEMATICAL BOLD DIGIT ZERO
+    pass("\\p{javaUpperCase}\\p{javaDigit}", "\ud835\udc00\ud835\udfce")
+
+    // Not assertEquals, its message would hold the two strings.
+    for ((name, predicate) <- javaCharacterClasses)
+      assertTrue(
+        s"\\p{$name}",
+        partitionCodePoints(predicate)._1 == unmatched(s"\\P{$name}+")
+      )
+    assertTrue(
+      "\\P{javaLetter}",
+      partitionCodePoints(Character.isLetter(_))._2 ==
+        unmatched("\\p{javaLetter}+")
+    )
+
+    for (name <- Seq("javaFoo", "javalowercase", "JavaLowerCase", "java"))
+      assertThrows(
+        classOf[PatternSyntaxException],
+        Pattern.compile(s"\\p{$name}")
+      )
+  }
+
+  @Test def javaCharacterFunctionClassesCaseInsensitive(): Unit = {
+    assumeFalse(
+      "Older JDKs do not ignore the case in these classes",
+      executingInJVMOnLowerThanJDK(13)
+    )
+    passAndFail("(?i)\\p{javaLowerCase}+", "aA\u01c5", "a1")
+    passAndFail("(?i)\\P{javaUpperCase}+", "1 ", "1a")
+
+    def matching(name: String): String =
+      unmatched(s"\\P{$name}+", Pattern.CASE_INSENSITIVE)
+
+    // The case classes match the letters of any case.
+    val (anyCase, _) = partitionCodePoints(c =>
+      Character.isLowerCase(c) || Character.isUpperCase(c) ||
+        Character.isTitleCase(c)
+    )
+    for (name <- Seq("javaLowerCase", "javaUpperCase", "javaTitleCase"))
+      assertTrue(s"(?i)\\p{$name}", matching(name) == anyCase)
+
+    // The other classes match the same as when not ignoring the case.
+    for (name <- Seq("javaLetter", "javaMirrored"))
+      assertTrue(
+        s"(?i)\\p{$name}",
+        matching(name) == partitionCodePoints(javaCharacterClasses(name))._1
+      )
   }
 
   /*

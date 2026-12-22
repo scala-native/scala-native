@@ -1,9 +1,11 @@
 package scala.scalanative
 package testinterface
 
-import java.net.Socket
+import java.io.IOException
+import java.net.{InetAddress, Socket}
 
 import scala.concurrent.ExecutionContext
+import scala.util.control.NonFatal
 
 import scalanative.meta.LinktimeInfo
 import scalanative.posix.netinet.in
@@ -27,6 +29,29 @@ object TestMain {
        |""".stripMargin
   }
 
+  /* Sandboxes that allow only "localhost" may refuse 127.0.0.1 sent as
+   * ::ffff:127.0.0.1 over a dual-stack socket; retry on ::1.
+   */
+  private def connectToServer(port: Int): Socket = {
+    def loopback(bytes: Int*) =
+      InetAddress.getByAddress(bytes.map(_.toByte).toArray)
+    try new Socket(loopback(127, 0, 0, 1), port)
+    catch {
+      case e: IOException =>
+        try
+          new Socket(
+            loopback(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            port
+          )
+        catch {
+          // IllegalArgumentException on IPv4-only stacks
+          case NonFatal(e6) =>
+            e.addSuppressed(e6)
+            throw e
+        }
+    }
+  }
+
   /** Main method of the test runner. */
   def main(args: Array[String]): Unit = {
     if (args.length != 1) {
@@ -35,7 +60,7 @@ object TestMain {
     }
 
     val serverPort = args(0).toInt
-    val clientSocket = new Socket("127.0.0.1", serverPort)
+    val clientSocket = connectToServer(serverPort)
     val nativeRPC = new NativeRPC(clientSocket)(ExecutionContext.global)
     val bridge = new TestAdapterBridge(nativeRPC)
 

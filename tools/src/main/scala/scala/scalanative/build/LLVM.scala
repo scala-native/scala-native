@@ -94,11 +94,32 @@ private[scalanative] object LLVM {
     val inpath = srcPath.abs
     val outpath = objPath.abs
     val isCpp = inpath.endsWith(cppExt)
+    val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
+    val compilec: Seq[String] =
+      Seq(compiler, "-c", inpath, "-o", outpath) ++
+        compileFlags(inpath, fileOptions)
+
+    // compile
+    config.logger.running(compilec)
+    val result = Process(compilec, config.workDir.toFile) !
+      Logger.toCompilerProcessLogger(config.logger)
+    if (result != 0) {
+      throw new BuildException(s"Failed to compile ${inpath}")
+    }
+
+    objPath
+  }
+
+  /** Flags passed to clang when compiling `inpath`. */
+  private[build] def compileFlags(inpath: String, fileOptions: Seq[String])(
+      implicit
+      config: Config,
+      analysis: ReachabilityAnalysis.Result
+  ): Seq[String] = {
+    val isCpp = inpath.endsWith(cppExt)
     val isIR = isLlvmIR(inpath)
-    val workDir = config.workDir
     val keepsFramePointers = config.keepsFramePointers
 
-    val compiler = if (isCpp) config.clangPP.abs else config.clang.abs
     val langOptions = {
       if (isIR) Nil
       else if (isCpp) cppOptions(analysis)
@@ -144,24 +165,12 @@ private[scalanative] object LLVM {
         Seq("-fno-omit-frame-pointer")
       else Seq("-fomit-frame-pointer")
 
-    val flags: Seq[String] =
-      buildTargetCompileOpts ++ flto ++ sanitizer ++
-        target ++ langOptions ++ platformFlags ++ debugFlags ++
-        configFlags ++ Seq("-fvisibility=hidden", opt) ++
-        framePointerFlags ++
-        config.compileOptions ++ fileOptions
-    val compilec: Seq[String] =
-      Seq(compiler, "-c", inpath, "-o", outpath) ++ flags
-
-    // compile
-    config.logger.running(compilec)
-    val result = Process(compilec, workDir.toFile) !
-      Logger.toCompilerProcessLogger(config.logger)
-    if (result != 0) {
-      throw new BuildException(s"Failed to compile ${inpath}")
-    }
-
-    objPath
+    buildTargetCompileOpts ++ flto ++ sanitizer ++
+      target ++ platformFlags ++ debugFlags ++
+      configFlags ++ Seq("-fvisibility=hidden", opt) ++
+      framePointerFlags ++
+      // C and C++ options come after the general ones, so they win
+      config.compileOptions ++ langOptions ++ fileOptions
   }
 
   /** Links a collection of `.ll.o` files and the `.o` files from the
@@ -547,14 +556,14 @@ private[scalanative] object LLVM {
   private def isStdFlag(option: String): Boolean =
     option.startsWith("-std=") || option.startsWith("--std=")
 
-  private def cppOptions(
+  private[build] def cppOptions(
       analysis: ReachabilityAnalysis.Result
   )(implicit config: Config): Seq[String] = {
     val options = config.compilerConfig.cppOptions
     val defaultStd =
       if (config.targetsWindows) defaultWinCppStd else defaultCppStd
     val languageStandard = {
-      val hasStdFlag = options.exists(isStdFlag)
+      val hasStdFlag = (config.compileOptions ++ options).exists(isStdFlag)
       if (!hasStdFlag) List(defaultStd)
       else Nil
     }
@@ -568,12 +577,12 @@ private[scalanative] object LLVM {
     languageStandard ++ options ++ exceptionsHandling
   }
 
-  private def cOptions(implicit config: Config): Seq[String] = {
+  private[build] def cOptions(implicit config: Config): Seq[String] = {
 
     val options = config.compilerConfig.cOptions
 
     val languageStandard = {
-      val hasStdFlag = options.exists(isStdFlag)
+      val hasStdFlag = (config.compileOptions ++ options).exists(isStdFlag)
       if (!hasStdFlag) List(defaultCStd)
       else Nil
     }

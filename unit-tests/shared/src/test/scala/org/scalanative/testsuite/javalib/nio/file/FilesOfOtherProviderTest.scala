@@ -1,0 +1,210 @@
+package org.scalanative.testsuite.javalib.nio.file
+
+import java.io.{IOException, UncheckedIOException}
+import java.nio.channels.FileChannel
+import java.nio.file._
+import java.nio.file.attribute.BasicFileAttributes
+
+import org.junit.Assert._
+import org.junit.Assume.assumeFalse
+import org.junit.{After, Before, Test}
+
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.executingInJVM
+
+/** `Files` on paths of a provider other than the default one. */
+class FilesOfOtherProviderTest {
+  private var base: Path = _
+  private var provider: ForwardingFileSystemProvider = _
+  private def path(p: String): Path = provider.fileSystem.getPath(p)
+
+  @Before def setUp(): Unit = {
+    base = Files.createTempDirectory("FilesOfOtherProviderTest")
+    provider = new ForwardingFileSystemProvider(base)
+  }
+
+  @After def tearDown(): Unit = {
+    val walk = Files.walk(base)
+    try walk.toArray().reverse.foreach(p => Files.delete(p.asInstanceOf[Path]))
+    finally walk.close()
+  }
+
+  @Test def readsAndWritesThroughProvider(): Unit = {
+    val file = path("/a.txt")
+    assertFalse(Files.exists(file))
+    assertTrue(Files.notExists(file))
+    Files.write(file, "abc".getBytes())
+    assertTrue(Files.exists(base.resolve("a.txt")))
+    assertTrue(Files.exists(file))
+    assertFalse(Files.notExists(file))
+    assertEquals(3L, Files.size(file))
+    assertEquals("abc", new String(Files.readAllBytes(file)))
+    assertTrue(Files.isRegularFile(file))
+    Files.delete(file)
+    assertFalse(Files.exists(base.resolve("a.txt")))
+  }
+
+  @Test def existenceThatCannotBeDeterminedIsNeitherTrueNorFalse(): Unit = {
+    val file = path("/denied.txt")
+    Files.write(file, "abc".getBytes())
+    provider.accessDenied = file
+    assertFalse(Files.exists(file))
+    assertFalse(Files.notExists(file))
+    assertFalse(Files.exists(file, LinkOption.NOFOLLOW_LINKS))
+    assertFalse(Files.notExists(file, LinkOption.NOFOLLOW_LINKS))
+  }
+
+  @Test def getAttributeReadsOneAttribute(): Unit = {
+    val file = path("/a.txt")
+    Files.write(file, "abc".getBytes())
+    assertEquals(3L, Files.getAttribute(file, "size"))
+    assertEquals(3L, Files.getAttribute(file, "basic:size"))
+    assertThrows(
+      classOf[IllegalArgumentException],
+      Files.getAttribute(file, "*")
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      Files.getAttribute(file, "basic:*")
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      Files.getAttribute(file, "size,isDirectory")
+    )
+  }
+
+  @Test def listOfDirectory(): Unit = {
+    Files.createDirectory(path("/dir"))
+    Files.write(path("/dir/a"), Array[Byte](1))
+    Files.write(path("/dir/b"), Array[Byte](2))
+    val listed = Files.list(path("/dir"))
+    try assertEquals(2L, listed.count())
+    finally listed.close()
+  }
+
+  @Test def listWrapsIterationFailures(): Unit = {
+    Files.createDirectory(path("/dir"))
+    Files.write(path("/dir/a"), Array[Byte](1))
+    Files.write(path("/dir/b"), Array[Byte](2))
+    provider.failListingAfterFirstEntry = path("/dir")
+    val listed = Files.list(path("/dir"))
+    try assertThrows(classOf[UncheckedIOException], listed.count())
+    finally listed.close()
+  }
+
+  @Test def moveToOtherProvider(): Unit = {
+    val source = Files.write(base.resolve("source.txt"), "abc".getBytes())
+    val target = path("/target.txt")
+    Files.write(target, "old".getBytes())
+    Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+    assertFalse(Files.exists(source))
+    assertEquals("abc", new String(Files.readAllBytes(target)))
+  }
+
+  @Test def moveToOtherProviderRejectsUnknownOptions(): Unit = {
+    val source = Files.write(base.resolve("source.txt"), "abc".getBytes())
+    val target = path("/target.txt")
+    val unknown = new CopyOption {}
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      Files.move(source, target, unknown)
+    )
+    assertThrows(
+      classOf[NullPointerException],
+      Files.move(source, target, null: CopyOption)
+    )
+    assertTrue(Files.exists(source))
+    assertFalse(Files.exists(target))
+  }
+
+  @Test def atomicMoveToOtherProviderIsNotSupported(): Unit = {
+    val source = Files.write(base.resolve("source.txt"), "abc".getBytes())
+    val target = path("/target.txt")
+    val atomic = StandardCopyOption.ATOMIC_MOVE
+    val unknown = new CopyOption {}
+    assertThrows(
+      classOf[AtomicMoveNotSupportedException],
+      Files.move(source, target, atomic)
+    )
+    assertThrows(
+      classOf[AtomicMoveNotSupportedException],
+      Files.move(source, target, unknown, atomic)
+    )
+    assertThrows(
+      classOf[AtomicMoveNotSupportedException],
+      Files.move(source, target, atomic, null)
+    )
+    assertTrue(Files.exists(source))
+    assertFalse(Files.exists(target))
+  }
+
+  @Test def replacingTheSameFileOfAnotherProviderKeepsItsContent(): Unit = {
+    // Both paths name base/a.txt, which isSameFile cannot tell
+    assumeFalse(
+      "JDK 21 deletes the target before opening the source",
+      executingInJVM
+    )
+    val local = Files.write(base.resolve("a.txt"), "abc".getBytes())
+    val other = path("/a.txt")
+    try Files.copy(local, other, StandardCopyOption.REPLACE_EXISTING)
+    catch { case _: IOException => () } // the file is in use, e.g. on Windows
+    assertEquals("abc", new String(Files.readAllBytes(local)))
+  }
+
+  @Test def movingOntoTheSameFileOfAnotherProviderKeepsIt(): Unit = {
+    assumeFalse(
+      "JDK 21 deletes the target before opening the source",
+      executingInJVM
+    )
+    val local = Files.write(base.resolve("a.txt"), "abc".getBytes())
+    val other = path("/a.txt")
+    try Files.move(local, other, StandardCopyOption.REPLACE_EXISTING)
+    catch { case _: IOException => () } // the file is in use, e.g. on Windows
+    assertEquals("abc", new String(Files.readAllBytes(local)))
+  }
+
+  @Test def symbolicLinkToPathOfOtherProviderIsRejected(): Unit = {
+    assertThrows(
+      classOf[ProviderMismatchException],
+      Files.createSymbolicLink(base.resolve("link"), path("/a.txt"))
+    )
+    assertFalse(
+      Files.exists(base.resolve("link"), LinkOption.NOFOLLOW_LINKS)
+    )
+  }
+
+  @Test def createLinkToPathOfOtherProviderIsRejected(): Unit = {
+    val existing = path("/a.txt")
+    Files.write(existing, "abc".getBytes())
+    assertThrows(
+      classOf[ProviderMismatchException],
+      Files.createLink(base.resolve("link"), existing)
+    )
+    assertFalse(Files.exists(base.resolve("link")))
+  }
+
+  @Test def fileChannelOpenAsksTheProvider(): Unit = {
+    val file = path("/a.txt")
+    // The test provider has no file channels; a local "/a.txt" is not opened
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      FileChannel.open(
+        file,
+        StandardOpenOption.CREATE,
+        StandardOpenOption.WRITE
+      )
+    )
+    assertFalse(Files.exists(base.resolve("a.txt")))
+  }
+
+  @Test def copyFromOtherProvider(): Unit = {
+    val source = path("/source.txt")
+    Files.write(source, "abc".getBytes())
+    val target = base.resolve("copy.txt")
+    Files.copy(source, target)
+    assertEquals("abc", new String(Files.readAllBytes(target)))
+    assertTrue(
+      Files.readAttributes(source, classOf[BasicFileAttributes]).isRegularFile
+    )
+  }
+}

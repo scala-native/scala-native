@@ -1438,6 +1438,20 @@ private[codegen] abstract class AbstractCodeGen(
       )
     )
 
+  // Lets LLVM hoist loads past the poll, which reads only the trap page.
+  // Safe as the collectors don't move objects. See InaccessibleMemOnly.
+  private lazy val gcPollAttrs: ir.AttributeListId =
+    if (meta.config.emitTextualIR) ir.AttributeListId.Empty
+    else {
+      val attrs = moduleBuilder.attributes
+      attrs.list(fn =
+        attrs.set(
+          ir.Attribute.Enum(ir.AttributeKind.InaccessibleMemOnly),
+          ir.Attribute.Enum(ir.AttributeKind.NoUnwind)
+        )
+      )
+    }
+
   private def genCall(
       result: () => ir.LocalId,
       call: nir.Op.Call,
@@ -1524,7 +1538,8 @@ private[codegen] abstract class AbstractCodeGen(
           functionBuilder.call(
             gcPollType,
             gcPollAsm,
-            ir.Values(ir.Value.local(gcYieldTrap))
+            ir.Values(ir.Value.local(gcYieldTrap)),
+            attrs = gcPollAttrs
           )
         else
           functionBuilder.load(

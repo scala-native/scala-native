@@ -305,6 +305,11 @@ static ContinuationAllocFn *continuation_alloc_fn;
 extern void scalanative_terminate_handler_install(void);
 #endif
 
+/* Non-zero inside a multi-shot boundary, whose frames might be relocated */
+int scalanative_continuation_in_boundary(void) {
+    return handlers_load() != NULL;
+}
+
 void scalanative_continuation_multishot_init(ContinuationAllocFn *alloc_f) {
     if (alloc_f == NULL)
         DELIMCC_ERROR_ABORT(

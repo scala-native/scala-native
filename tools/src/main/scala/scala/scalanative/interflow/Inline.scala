@@ -28,6 +28,13 @@ private[interflow] trait Inline { self: Interflow =>
         def isSmall = defn.insts.size <= smallFunctionSize
         def isExtern = defn.attrs.isExtern
         def hasVirtualArgs = args.exists(_.isInstanceOf[nir.Val.Virtual])
+        // Inlining a higher-order function receiving a not yet materialized
+        // lambda allows to call the lambda implementation directly and to
+        // avoid its allocation
+        def hasVirtualLambdaArgs = args.exists {
+          case VirtualRef(LambdaKind, _, _) => true
+          case _                            => false
+        }
         def noOpt = defn.attrs.opt == nir.Attr.NoOpt
         def noInline = defn.attrs.inlineHint == nir.Attr.NoInline
         def alwaysInline = defn.attrs.inlineHint == nir.Attr.AlwaysInline
@@ -35,7 +42,17 @@ private[interflow] trait Inline { self: Interflow =>
         def isRecursive = inliningBacktrace.contains(name)
         def isDenylisted = this.isDenylisted(name)
         def calleeTooBig = defn.insts.size > maxCalleeSize
-        def callerTooBig = mergeProcessor.currentSize() > maxCallerSize
+        def callerTooBig =
+          mergeProcessor.currentSize() > maxCallerSize && !mayExceedCallerSize
+        // A callee no bigger than its call does not grow the caller. Not if
+        // it has calls: these would be inlined in turn
+        def mayExceedCallerSize = mode != build.Mode.Debug && {
+          val bodySize = defn.insts.size - 2 // without the label and the ret
+          bodySize <= callWeight(args) && !defn.insts.exists {
+            case nir.Inst.Let(_, _: nir.Op.Call, _) => true
+            case _                                  => false
+          }
+        }
         def inlineDepthLimitExceeded = inliningBacktrace.size > maxInlineDepth
         // Debug builds do not evaluate exception handlers
         def hasHandlers = defn.hasUnwind && mode == build.Mode.Debug
@@ -51,7 +68,8 @@ private[interflow] trait Inline { self: Interflow =>
           case build.Mode.Debug =>
             alwaysInline || isCtor
           case build.Mode.ReleaseFast =>
-            alwaysInline || hintInline || isSmall || isCtor
+            alwaysInline || hintInline || isSmall || isCtor ||
+              hasVirtualLambdaArgs
           case build.Mode.ReleaseSize =>
             alwaysInline || isSmall || isCtor
           case build.Mode.ReleaseFull =>
@@ -103,6 +121,16 @@ private[interflow] trait Inline { self: Interflow =>
         shall && !shallNot
       }
   }
+
+  /** Instructions a call takes in the caller, virtual arguments allocated. */
+  private def callWeight(args: Seq[nir.Val])(implicit state: State): Int =
+    // A repeated virtual argument is allocated once, a default value of
+    // a field is not stored
+    1 + args.size + args.distinct.iterator.map {
+      case VirtualRef(ClassKind, _, vs) => 1 + vs.count(!_.isDefaultValue)
+      case VirtualRef(_, _, _) | DelayedRef(_) => 1
+      case _                                   => 0
+    }.sum
 
   def adapt(value: nir.Val, ty: nir.Type)(implicit
       state: State,

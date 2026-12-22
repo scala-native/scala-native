@@ -85,6 +85,12 @@ object ProcessThreadsApi {
       size: Ptr[CSize]
   ): Boolean = extern
 
+  def OpenProcess(
+      desiredAccess: DWord,
+      inheritHandle: BOOL,
+      processId: DWord
+  ): Handle = extern
+
   def OpenThread(
       desiredAccess: DWord,
       inheritHandle: BOOL,
@@ -128,6 +134,10 @@ object ProcessThreadsApiExt {
   // Exit codes
   final val SUCCESSFUL = 0.toUInt
   final val STILL_ACTIVE = 259.toUInt
+
+  // Process access rights
+  final val PROCESS_TERMINATE = 0x0001.toUInt
+  final val PROCESS_QUERY_LIMITED_INFORMATION = 0x1000.toUInt
 
   // StartupInfo flags
   final val STARTF_FORCEONFEEDBACK = 0x00000040.toUInt

@@ -9,6 +9,7 @@ import java.nio.file.StandardCopyOption.{
 }
 import java.nio.file.attribute.PosixFilePermission._
 import java.nio.file.attribute._
+import java.nio.file.spi.FileSystemProvider
 import java.util.WindowsHelperMethods._
 import java.util._
 import java.util.concurrent.ThreadLocalRandom
@@ -18,8 +19,8 @@ import java.{lang => jl}
 
 import scalanative.libc.{errno => _, _}
 import scalanative.meta.LinktimeInfo.isWindows
-import scalanative.nio.fs.FileHelpers
 import scalanative.nio.fs.unix.UnixException
+import scalanative.nio.fs.{FileHelpers, GenericFileSystemProvider}
 import scalanative.posix.dirent._
 import scalanative.posix.direntOps._
 import scalanative.posix.errno._
@@ -36,6 +37,220 @@ import scalanative.windows.winnt.AccessRights._
 
 object Files {
   private final val emptyPath = Paths.get("", Array.empty)
+  private final val defaultFs = FileSystems.getDefault()
+
+  /* Paths of the built-in providers are served by the system call based
+   * code of this file, any other path by the provider of its file system.
+   * The built-in providers implement their operations with this code, so
+   * delegating paths of a separately constructed instance would recurse.
+   */
+  @inline private def isForeign(path: Path): Boolean =
+    (path.getFileSystem() ne defaultFs) &&
+      !path.getFileSystem().provider().isInstanceOf[GenericFileSystemProvider]
+
+  @inline private def providerOf(path: Path): FileSystemProvider =
+    path.getFileSystem().provider()
+
+  private def foreignExists(path: Path, options: Array[LinkOption]): Boolean =
+    try {
+      if (options.contains(LinkOption.NOFOLLOW_LINKS))
+        providerOf(path)
+          .readAttributes(path, classOf[BasicFileAttributes], options)
+      else providerOf(path).checkAccess(path, Array.empty)
+      true
+    } catch { case _: IOException => false }
+
+  // Only a confirmed absence, false when existence cannot be determined
+  private def foreignNotExists(
+      path: Path,
+      options: Array[LinkOption]
+  ): Boolean =
+    try {
+      if (options.contains(LinkOption.NOFOLLOW_LINKS))
+        providerOf(path)
+          .readAttributes(path, classOf[BasicFileAttributes], options)
+      else providerOf(path).checkAccess(path, Array.empty)
+      false
+    } catch {
+      case _: NoSuchFileException => true
+      case _: IOException         => false
+    }
+
+  private def foreignAccessible(path: Path, mode: AccessMode): Boolean =
+    try {
+      providerOf(path).checkAccess(path, Array(mode))
+      true
+    } catch { case _: IOException => false }
+
+  private def foreignCopy(
+      in: InputStream,
+      target: Path,
+      replaceExisting: Boolean
+  ): Long = {
+    if (replaceExisting) providerOf(target).deleteIfExists(target)
+    val out = newOutputStream(
+      target,
+      Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    )
+    try in.transferTo(out)
+    finally out.close()
+  }
+
+  /* Copy between file systems of two providers: neither of them knows the
+   * other, so only what the public API offers can be used.
+   */
+  private def copyAcrossProviders(
+      source: Path,
+      target: Path,
+      options: Array[CopyOption]
+  ): Unit = {
+    var replaceExisting = false
+    var copyAttributes = false
+    var followLinks = true
+    options.foreach {
+      case REPLACE_EXISTING          => replaceExisting = true
+      case COPY_ATTRIBUTES           => copyAttributes = true
+      case LinkOption.NOFOLLOW_LINKS => followLinks = false
+      case null                      => throw new NullPointerException()
+      case option                    =>
+        throw new UnsupportedOperationException(
+          s"'$option' is not a recognized copy option"
+        )
+    }
+    val linkOptions =
+      if (followLinks) Array.empty[LinkOption]
+      else Array(LinkOption.NOFOLLOW_LINKS)
+    val attrs =
+      readAttributes(source, classOf[BasicFileAttributes], linkOptions)
+    if (attrs.isSymbolicLink())
+      throw new IOException("Copying of symbolic links not supported")
+
+    /* Paths of two providers may name the same file, which isSameFile cannot
+     * tell. The source is opened before the target is replaced, so deleting
+     * the target either fails or leaves the open source readable.
+     */
+    def replaceTarget(): Unit =
+      if (replaceExisting) deleteIfExists(target)
+      else if (exists(target, Array.empty))
+        throw new FileAlreadyExistsException(target.toString)
+
+    if (attrs.isDirectory()) {
+      replaceTarget()
+      createDirectory(target, Array.empty)
+    } else {
+      val in = newInputStream(source, Array.empty)
+      try {
+        replaceTarget()
+        // CREATE_NEW: a file that appeared after the check is not replaced
+        val out = newOutputStream(
+          target,
+          Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+        )
+        try in.transferTo(out)
+        finally out.close()
+      } finally in.close()
+    }
+
+    if (copyAttributes) {
+      val view = getFileAttributeView(
+        target,
+        classOf[BasicFileAttributeView],
+        Array.empty
+      )
+      try
+        view.setTimes(
+          attrs.lastModifiedTime(),
+          attrs.lastAccessTime(),
+          attrs.creationTime()
+        )
+      catch {
+        case ex: Throwable =>
+          try delete(target)
+          catch { case suppressed: Throwable => ex.addSuppressed(suppressed) }
+          throw ex
+      }
+    }
+  }
+
+  private def moveAcrossProviders(
+      source: Path,
+      target: Path,
+      options: Array[CopyOption]
+  ): Unit = {
+    // Reported first, whatever the other options are
+    if (options.contains(ATOMIC_MOVE))
+      throw new AtomicMoveNotSupportedException(
+        source.toString,
+        target.toString,
+        "Atomic move between providers is not supported"
+      )
+    options.foreach {
+      case REPLACE_EXISTING | ATOMIC_MOVE | COPY_ATTRIBUTES |
+          LinkOption.NOFOLLOW_LINKS =>
+        ()
+      case null   => throw new NullPointerException()
+      case option =>
+        throw new UnsupportedOperationException(
+          s"'$option' is not a recognized move option"
+        )
+    }
+    val copyOptions =
+      Array[CopyOption](COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS) ++
+        options.filter(_ == REPLACE_EXISTING)
+    copyAcrossProviders(source, target, copyOptions)
+    // Paths of two providers may name the same file, now the moved one
+    if (!sameFileKey(source, target)) delete(source)
+  }
+
+  private def sameFileKey(path: Path, path2: Path): Boolean = {
+    def keyOf(p: Path): Object =
+      readAttributes(
+        p,
+        classOf[BasicFileAttributes],
+        Array(LinkOption.NOFOLLOW_LINKS)
+      ).fileKey()
+    val key = keyOf(path)
+    key != null && key == keyOf(path2)
+  }
+
+  private def foreignList(dir: Path): Stream[Path] = {
+    val dirStream = newDirectoryStream(dir)
+    try {
+      val it = dirStream.iterator()
+      // Errors after the stream is returned are unchecked, as for posixList
+      val unchecked = new Iterator[Path] {
+        def hasNext(): Boolean =
+          try it.hasNext()
+          catch {
+            case ex: DirectoryIteratorException =>
+              throw new UncheckedIOException(ex.getCause())
+          }
+        def next(): Path =
+          try it.next()
+          catch {
+            case ex: DirectoryIteratorException =>
+              throw new UncheckedIOException(ex.getCause())
+          }
+      }
+      val spliterator = Spliterators.spliteratorUnknownSize[Path](
+        unchecked,
+        Spliterator.DISTINCT
+      )
+      StreamSupport
+        .stream(spliterator, false)
+        .onClose(() => dirStream.close())
+    } catch {
+      case ex: Throwable =>
+        dirStream.close()
+        throw ex
+    }
+  }
+
+  private def foreignReadAllBytes(path: Path): Array[Byte] = {
+    val in = newInputStream(path, Array.empty)
+    try in.readAllBytes()
+    finally in.close()
+  }
 
   def getFileStore(path: Path): FileStore =
     path.getFileSystem().provider().getFileStore(path)
@@ -48,6 +263,8 @@ object Files {
       else if (options.length == 1 && options(0) == REPLACE_EXISTING)
         true
       else throw new UnsupportedOperationException()
+
+    if (isForeign(target)) return foreignCopy(in, target, replaceExisting)
 
     val noFollowOpts = Array(LinkOption.NOFOLLOW_LINKS)
 
@@ -344,6 +561,13 @@ object Files {
   }
 
   def copy(source: Path, target: Path, options: Array[CopyOption]): Path = {
+    if (isForeign(source) || isForeign(target)) {
+      val provider = providerOf(source)
+      if (provider eq providerOf(target)) provider.copy(source, target, options)
+      else copyAcrossProviders(source, target, options)
+      return target
+    }
+
     val linkOpts = Array(LinkOption.NOFOLLOW_LINKS)
     val attrsCls =
       if (isWindows) classOf[DosFileAttributes]
@@ -444,6 +668,11 @@ object Files {
     }
 
   def createDirectory(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
+    if (isForeign(dir)) {
+      providerOf(dir).createDirectory(dir, attrs)
+      return dir
+    }
+
     val mode = creationMode(attrs, default = 0x1ff) // 0777
     if (exists(dir, Array.empty))
       throw new FileAlreadyExistsException(dir.toString)
@@ -484,6 +713,14 @@ object Files {
     }
 
   def createFile(path: Path, attrs: Array[FileAttribute[_]]): Path = {
+    if (isForeign(path)) {
+      val options = new HashSet[OpenOption]()
+      options.add(StandardOpenOption.CREATE_NEW)
+      options.add(StandardOpenOption.WRITE)
+      newByteChannel(path, options, attrs).close()
+      return path
+    }
+
     val mode = creationMode(attrs, default = 0x1b6) // 0666
     if (!FileHelpers.createNewFileExclusive(path.toString, mode))
       throw new FileAlreadyExistsException(path.toString)
@@ -528,8 +765,15 @@ object Files {
     mode
   }
 
-  def createLink(link: Path, existing: Path): Path = Zone.acquire {
-    implicit z =>
+  def createLink(link: Path, existing: Path): Path =
+    if (isForeign(link)) {
+      providerOf(link).createLink(link, existing)
+      link
+    } else if (isForeign(existing)) throw new ProviderMismatchException()
+    else defaultCreateLink(link, existing)
+
+  private def defaultCreateLink(link: Path, existing: Path): Path =
+    Zone.acquire { implicit z =>
       if (isWindows) {
         val created = CreateHardLinkW(
           toWindowsPath(link.toString),
@@ -567,13 +811,17 @@ object Files {
         }
 
       }
-  }
+    }
 
   def createSymbolicLink(
       link: Path,
       target: Path,
       attrs: Array[FileAttribute[_]]
   ): Path = {
+    if (isForeign(link)) {
+      providerOf(link).createSymbolicLink(link, target, attrs)
+      return link
+    } else if (isForeign(target)) throw new ProviderMismatchException()
 
     def tryCreateLink() = Zone.acquire { implicit z =>
       if (isWindows) {
@@ -734,7 +982,9 @@ object Files {
   }
 
   def delete(path: Path): Unit = {
-    if (!exists(path, Array(LinkOption.NOFOLLOW_LINKS))) {
+    if (isForeign(path)) {
+      providerOf(path).delete(path)
+    } else if (!exists(path, Array(LinkOption.NOFOLLOW_LINKS))) {
       throw new NoSuchFileException(path.toString)
     } else if (isWindows) {
       windowsDeletePath(path)
@@ -744,11 +994,15 @@ object Files {
   }
 
   def deleteIfExists(path: Path): Boolean =
-    try {
-      delete(path); true
-    } catch { case _: NoSuchFileException => false }
+    if (isForeign(path)) providerOf(path).deleteIfExists(path)
+    else
+      try {
+        delete(path); true
+      } catch { case _: NoSuchFileException => false }
 
   def exists(path: Path, options: Array[LinkOption]): Boolean = {
+    if (isForeign(path)) return foreignExists(path, options)
+
     def fileExists = path.toFile().exists()
     def noFollowLinks = options.contains(LinkOption.NOFOLLOW_LINKS)
 
@@ -784,11 +1038,21 @@ object Files {
           attribute.substring(0, sepIndex),
           attribute.substring(sepIndex + 1, attribute.length)
         )
+    if (attrName == "*" || attrName.indexOf(',') >= 0)
+      throw new IllegalArgumentException(
+        s"'$attribute' does not name a single attribute"
+      )
+    // The provider knows its own views, e.g. "zip"
+    if (isForeign(path))
+      return providerOf(path)
+        .readAttributes(path, attribute, options)
+        .get(attrName)
     val viewClass = {
       if (!viewNamesToClasses.containsKey(viewName))
         throw new UnsupportedOperationException()
       viewNamesToClasses.get(viewName)
     }
+
     val view = getFileAttributeView(path, viewClass, options)
     view.getAttribute(attrName)
   }
@@ -801,6 +1065,10 @@ object Files {
     path.getFileSystem().provider().getFileAttributeView(path, tpe, options)
 
   def getLastModifiedTime(path: Path, options: Array[LinkOption]): FileTime = {
+    if (isForeign(path))
+      return readAttributes(path, classOf[BasicFileAttributes], options)
+        .lastModifiedTime()
+
     val attributes =
       getFileAttributeView(path, classOf[BasicFileAttributeView], options)
         .readAttributes()
@@ -810,6 +1078,7 @@ object Files {
   def getOwner(path: Path, options: Array[LinkOption]): UserPrincipal = {
     val view =
       getFileAttributeView(path, classOf[FileOwnerAttributeView], options)
+    if (view == null) throw new UnsupportedOperationException()
     view.getOwner()
   }
 
@@ -830,7 +1099,7 @@ object Files {
       fileType: Int
   )(fallback: => Boolean): Boolean = {
     if (isWindows) fallback
-    else if (path.getFileSystem().provider().getScheme() != "file") fallback
+    else if (isForeign(path)) fallback
     else
       Zone.acquire { implicit z =>
         import scala.scalanative.posix.sys.statOps.statOps
@@ -860,13 +1129,16 @@ object Files {
     }
 
   def isExecutable(path: Path): Boolean =
-    path.toFile().canExecute()
+    if (isForeign(path)) foreignAccessible(path, AccessMode.EXECUTE)
+    else path.toFile().canExecute()
 
   def isHidden(path: Path): Boolean =
-    path.toFile().isHidden()
+    if (isForeign(path)) providerOf(path).isHidden(path)
+    else path.toFile().isHidden()
 
   def isReadable(path: Path): Boolean =
-    path.toFile().canRead()
+    if (isForeign(path)) foreignAccessible(path, AccessMode.READ)
+    else path.toFile().canRead()
 
   def isRegularFile(path: Path, options: Array[LinkOption]): Boolean =
     probeFileType(path, options, ProbeRegular) {
@@ -877,7 +1149,9 @@ object Files {
     }
 
   def isSameFile(path: Path, path2: Path): Boolean =
-    path.toFile().getCanonicalPath() == path2.toFile().getCanonicalPath()
+    if (isForeign(path)) providerOf(path).isSameFile(path, path2)
+    else if (isForeign(path2)) false
+    else path.toFile().getCanonicalPath() == path2.toFile().getCanonicalPath()
 
   def isSymbolicLink(path: Path): Boolean = {
     val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
@@ -891,7 +1165,8 @@ object Files {
   }
 
   def isWritable(path: Path): Boolean =
-    path.toFile().canWrite()
+    if (isForeign(path)) foreignAccessible(path, AccessMode.WRITE)
+    else path.toFile().canWrite()
 
   def lines(path: Path): Stream[String] =
     lines(path, StandardCharsets.UTF_8)
@@ -1094,6 +1369,8 @@ object Files {
   }
 
   def list(dir: Path): Stream[Path] = {
+    if (isForeign(dir)) return foreignList(dir)
+
     /* Fix Issue 3165 - From Java "Path" documentation URL:
      * https://docs.oracle.com/javase/8/docs/api/java/nio/file/Path.html
      *
@@ -1161,6 +1438,13 @@ object Files {
   }
 
   def move(source: Path, target: Path, options: Array[CopyOption]): Path = {
+    if (isForeign(source) || isForeign(target)) {
+      val provider = providerOf(source)
+      if (provider eq providerOf(target)) provider.move(source, target, options)
+      else moveAcrossProviders(source, target, options)
+      return target
+    }
+
     lazy val replaceExisting = options.contains(REPLACE_EXISTING)
     val atomicMove = options.contains(ATOMIC_MOVE)
 
@@ -1320,6 +1604,14 @@ object Files {
     dir.getFileSystem().provider().newDirectoryStream(dir, filter)
 
   def newDirectoryStream(dir: Path, glob: String): DirectoryStream[Path] = {
+    if (isForeign(dir)) {
+      val matcher = dir.getFileSystem().getPathMatcher("glob:" + glob)
+      val filter = new DirectoryStream.Filter[Path] {
+        override def accept(p: Path): Boolean = matcher.matches(p.getFileName())
+      }
+      return newDirectoryStream(dir, filter)
+    }
+
     val filter = new DirectoryStream.Filter[Path] {
       private val matcher =
         FileSystems.getDefault().getPathMatcher("glob:" + glob)
@@ -1341,49 +1633,55 @@ object Files {
     path.getFileSystem().provider().newOutputStream(path, options)
 
   def notExists(path: Path, options: Array[LinkOption]): Boolean =
-    !exists(path, options)
+    if (isForeign(path)) foreignNotExists(path, options)
+    else !exists(path, options)
 
-  def readAllBytes(path: Path): Array[Byte] = Zone.acquire { implicit z =>
-    /* if 'path' does not exist at all, should get
-     * java.nio.file.NoSuchFileException here.
-     */
-    val pathSize: Long = size(path)
-    if (!pathSize.isValidInt) {
-      throw new OutOfMemoryError("Required array size too large")
-    }
+  def readAllBytes(path: Path): Array[Byte] =
+    if (isForeign(path)) foreignReadAllBytes(path)
+    else defaultReadAllBytes(path)
 
-    if (!isWindows) {
-      errno = 0
-      val pathCString = toCString(path.toString)
-      val fd = fcntl.open(pathCString, fcntl.O_RDONLY, 0.toUInt)
-
-      if (fd == -1) {
-        val msg = LibcExt.strError()
-        throw new IOException(s"error opening path '${path}': ${msg}")
+  private def defaultReadAllBytes(path: Path): Array[Byte] = Zone.acquire {
+    implicit z =>
+      /* if 'path' does not exist at all, should get
+       * java.nio.file.NoSuchFileException here.
+       */
+      val pathSize: Long = size(path)
+      if (!pathSize.isValidInt) {
+        throw new OutOfMemoryError("Required array size too large")
       }
 
-      try
-        readFully(pathSize.toInt) { (ptr, count) =>
-          var read = -1
-          while ({
-            errno = 0
-            read = unistd.read(fd, ptr, count.toUInt).toInt
-            read == -1 && errno == EINTR
-          }) ()
-          if (read == -1) throw UnixException(path.toString, errno)
-          read
+      if (!isWindows) {
+        errno = 0
+        val pathCString = toCString(path.toString)
+        val fd = fcntl.open(pathCString, fcntl.O_RDONLY, 0.toUInt)
+
+        if (fd == -1) {
+          val msg = LibcExt.strError()
+          throw new IOException(s"error opening path '${path}': ${msg}")
         }
-      finally unistd.close(fd)
-    } else {
-      withFileOpen(path.toString, access = FILE_GENERIC_READ) { handle =>
-        val bytesRead = stackalloc[DWord]()
-        readFully(pathSize.toInt) { (ptr, count) =>
-          if (!FileApi.ReadFile(handle, ptr, count.toUInt, bytesRead, null))
-            throw WindowsException.onPath(path.toString())
-          (!bytesRead).toInt
+
+        try
+          readFully(pathSize.toInt) { (ptr, count) =>
+            var read = -1
+            while ({
+              errno = 0
+              read = unistd.read(fd, ptr, count.toUInt).toInt
+              read == -1 && errno == EINTR
+            }) ()
+            if (read == -1) throw UnixException(path.toString, errno)
+            read
+          }
+        finally unistd.close(fd)
+      } else {
+        withFileOpen(path.toString, access = FILE_GENERIC_READ) { handle =>
+          val bytesRead = stackalloc[DWord]()
+          readFully(pathSize.toInt) { (ptr, count) =>
+            if (!FileApi.ReadFile(handle, ptr, count.toUInt, bytesRead, null))
+              throw WindowsException.onPath(path.toString())
+            (!bytesRead).toInt
+          }
         }
       }
-    }
   }
 
   /* The reported size is only a hint: files in /proc report 0, files in
@@ -1452,6 +1750,9 @@ object Files {
       tpe: Class[A],
       options: Array[LinkOption]
   ): A = {
+    if (isForeign(path))
+      return providerOf(path).readAttributes(path, tpe, options)
+
     val viewClass = {
       if (!attributesClassesToViews.containsKey(tpe))
         throw new UnsupportedOperationException()
@@ -1466,6 +1767,9 @@ object Files {
       attributes: String,
       options: Array[LinkOption]
   ): Map[String, Object] = {
+    if (isForeign(path))
+      return providerOf(path).readAttributes(path, attributes, options)
+
     val parts = attributes.split(":")
     val (viewName, atts) =
       if (parts.length == 1) ("basic", parts(0))
@@ -1520,7 +1824,8 @@ object Files {
   }
 
   def readSymbolicLink(link: Path): Path =
-    if (!isSymbolicLink(link)) throw notALink(link)
+    if (isForeign(link)) providerOf(link).readSymbolicLink(link)
+    else if (!isSymbolicLink(link)) throw notALink(link)
     else
       Zone.acquire { implicit z =>
         val name = if (isWindows) {
@@ -1557,6 +1862,11 @@ object Files {
       value: AnyRef,
       options: Array[LinkOption]
   ): Path = {
+    if (isForeign(path)) {
+      providerOf(path).setAttribute(path, attribute, value, options)
+      return path
+    }
+
     val sepIndex = attribute.indexOf(":")
     val (viewName, attrName) =
       if (sepIndex == -1) ("basic", attribute)
@@ -1585,6 +1895,7 @@ object Files {
   def setOwner(path: Path, owner: UserPrincipal): Path = {
     val view =
       getFileAttributeView(path, classOf[FileOwnerAttributeView], Array.empty)
+    if (view == null) throw new UnsupportedOperationException()
     view.setOwner(owner)
     path
   }
@@ -1600,7 +1911,13 @@ object Files {
   }
 
   def size(path: Path): Long =
-    getAttribute(path, "basic:size", Array.empty).asInstanceOf[Long]
+    if (isForeign(path))
+      readAttributes(
+        path,
+        classOf[BasicFileAttributes],
+        Array.empty[LinkOption]
+      ).size()
+    else getAttribute(path, "basic:size", Array.empty).asInstanceOf[Long]
 
   def walk(start: Path, options: Array[FileVisitOption]): Stream[Path] =
     walk(start, Int.MaxValue, options)

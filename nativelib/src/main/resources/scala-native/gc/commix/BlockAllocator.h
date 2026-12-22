@@ -33,6 +33,9 @@ typedef struct {
     atomic_uint_fast32_t recycledBlockCount;
     atomic_uint_fast64_t recycledFreeLineCount;
     atomic_uintptr_t reservedSuperblock;
+    // High-water mark of blocks ever handed out for allocation; blocks at or
+    // above this pointer are guaranteed OS demand-zeroed (never written to).
+    BlockMeta *everAllocatedLimit;
     mutex_t allocationLock;
 } BlockAllocator;
 
@@ -41,6 +44,9 @@ void BlockAllocator_Init(BlockAllocator *blockAllocator, word_t *blockMetaStart,
 BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator);
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
                                             uint32_t size);
+BlockMeta *
+BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
+                                        uint32_t size, bool *isFresh);
 void BlockAllocator_AddFreeBlocks(BlockAllocator *blockAllocator,
                                   BlockMeta *block, uint32_t count);
 void BlockAllocator_AddFreeSuperblock(BlockAllocator *blockAllocator,

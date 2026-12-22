@@ -4,7 +4,8 @@
 #define KQUEUE_FREEBSD 1
 // also OpenBSD etc.
 
-#if defined(__FreeBSD__) || defined(__APPLE__) && defined(__MACH__)
+#if defined(__FreeBSD__) || defined(__NetBSD__) ||                             \
+    defined(__APPLE__) && defined(__MACH__)
 #define HAVE_KQUEUE KQUEUE_FREEBSD
 #endif
 
@@ -54,6 +55,14 @@ int scalanative_kevent_note_exitstatus() {
 }
 
 size_t scalanative_kevent_size() { return sizeof(struct kevent); }
+
+// NetBSD renames kevent in <sys/event.h>: the plain symbol is a compatibility
+// version using an older struct kevent.
+int scalanative_kevent(int kq, const struct kevent *changelist, int nchanges,
+                       struct kevent *eventlist, int nevents,
+                       const struct timespec *timeout) {
+    return kevent(kq, changelist, nchanges, eventlist, nevents, timeout);
+}
 
 void scalanative_kevent_set(struct kevent *ev, int idx, uintptr_t ident,
                             int16_t filter, uint16_t flags, uint32_t fflags,

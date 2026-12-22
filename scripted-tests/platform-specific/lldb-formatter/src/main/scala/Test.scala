@@ -51,6 +51,7 @@ object Test {
     objects(args.length)
     collections(args.length)
     handlers(args.length)
+    lambdas(args.length)
     outer(args.length)
     breakTarget(args.length)
     stepping(args.length)
@@ -166,6 +167,24 @@ object Test {
     allocated.get()
   }
 
+  // Lambdas as values, and the frame of a lambda's body
+  @noinline def lambdas(n: Int): Int = {
+    val offset = 40 + n
+    val label = "sum"
+    val nonCapturing: Int => Int = x => x + 1
+    val capturing: Int => Int = x => x + offset
+    val inBody: Int => String = { x =>
+      val sum = x + offset
+      pause() // break: lambda body
+      label + sum
+    }
+    sink(nonCapturing, capturing, inBody)
+    pause() // break: lambdas
+    val result = inBody(2) // break: lambda call
+    val specialized = capturing(1) // break: specialized lambda call
+    result.length + specialized + nonCapturing(1)
+  }
+
   @noinline def outer(n: Int): Int = inner(n + 1, "deep")
   @noinline def inner(n: Int, label: String): Int = {
     val result = n * label.length
@@ -261,6 +280,7 @@ object Test {
     val either: Either[String, Int] = Right(1 + n)
     val left: Either[String, Int] = Left("nope")
     val builder = new java.lang.StringBuilder("abc")
+    val wideBuilder = new java.lang.StringBuilder("a\u0105c")
     sink(
       boxedInt,
       boxedLong,
@@ -283,7 +303,8 @@ object Test {
       ex,
       either,
       left,
-      builder
+      builder,
+      wideBuilder
     )
     pause() // break: objects
   }

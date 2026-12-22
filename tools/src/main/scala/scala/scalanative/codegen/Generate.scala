@@ -33,6 +33,7 @@ private[codegen] object Generate {
       entry.fold(genLibraryInit())(genMain(_))
       genTypeMetadata()
       genModuleAccessors()
+      genLambdaInstances()
 
       buf.toSeq
     }
@@ -91,7 +92,7 @@ private[codegen] object Generate {
 
     /* Generate set of instructions using common exception handling, generate method
      * would return 0 if would execute successfully exception and 1 in otherwise */
-    private def withExceptionHandler(
+    private def withExceptionHandler(isMain: Boolean)(
         body: (() => nir.Next.Unwind) => Seq[nir.Inst]
     )(implicit fresh: nir.Fresh): Seq[nir.Inst] = {
       val exc = nir.Val.Local(fresh(), nir.Rt.Throwable)
@@ -126,7 +127,12 @@ private[codegen] object Generate {
             Seq(nir.Val.Null, nir.Val.Local(ueh, JavaThreadUEHRef), nir.Val.Local(thread, JavaThreadRef), exc)
           ),
           nir.Next.None
-        ),
+        )
+      ) ++ (if (isMain)
+              Seq(
+                nir.Inst.Let(nir.Op.Call(RuntimeOnMainExitSig, RuntimeOnMainExit, Seq(nir.Val.Null)), nir.Next.None)
+              )
+            else Nil) ++ Seq(
         nir.Inst.Let(nir.Op.Call(ThreadBootstrapFailedSig, ThreadBootstrapFailed, Seq.empty), nir.Next.None),
         nir.Inst.Ret(nir.Val.Int(1))
       )
@@ -196,7 +202,7 @@ private[codegen] object Generate {
         nir.Attrs.None.withIsExtern(true),
         LibraryInitName,
         LibraryInitSig,
-        withExceptionHandler { unwindProvider =>
+        withExceptionHandler(isMain = false) { unwindProvider =>
           val rt = nir.Val.Local(fresh(), Runtime)
           Seq(nir.Inst.Label(fresh(), Nil)) ++
             genThreadBootstrap(library = true, complete = false) ++
@@ -219,7 +225,7 @@ private[codegen] object Generate {
         nir.Attrs.None,
         MainName,
         MainSig,
-        withExceptionHandler { unwindProvider =>
+        withExceptionHandler(isMain = true) { unwindProvider =>
           val entryMainTy = nir.Type.Function(Seq(ObjectArray), nir.Type.Unit)
           val entryMainMethod =
             nir.Val.Global(entry.member(nir.Rt.ScalaMainSig), nir.Type.Ptr)
@@ -287,20 +293,7 @@ private[codegen] object Generate {
 
           if (cls.isConstantModule) {
             val instanceName = name.member(nir.Sig.Generated("instance"))
-            val instanceVal = nir.Val.StructValue(meta.staticHeaderWord(cls) :: meta.lockWordVals)
-            // Needs to be defined as var, const does not allow to modify lock-word field
-            val instanceDefn = nir.Defn.Var(
-              nir.Attrs.None,
-              instanceName,
-              meta.layouts.ObjectHeader.layout,
-              instanceVal
-            )(
-              // Keep the instance in the compilation unit of the class base
-              if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition
-              else pos
-            )
-
-            buf += meta.globalSections.define(GlobalSections.GlobalObjects, instanceDefn)
+            buf += genStaticInstance(instanceName, meta.layouts.ObjectHeader.layout, staticHeader(cls))
           } else {
             val initSig = nir.Type.Function(Seq(clsTy), nir.Type.Unit)
             val init = nir.Val.Global(name.member(nir.Sig.Ctor(Seq.empty)), nir.Type.Ptr)
@@ -459,6 +452,39 @@ private[codegen] object Generate {
       }
     }
 
+    private def staticHeader(cls: Class): nir.Val.StructValue =
+      nir.Val.StructValue(meta.staticHeaderWord(cls) :: meta.lockWordVals)
+
+    /** A var: const does not allow to modify the lock word */
+    private def genStaticInstance(name: nir.Global.Member, ty: nir.Type, value: nir.Val)(implicit
+        pos: nir.SourcePosition
+    ): nir.Defn =
+      meta.globalSections.define(
+        GlobalSections.GlobalObjects,
+        nir.Defn.Var(nir.Attrs.None, name, ty, value)(
+          // Keep the instance in the compilation unit of the class base
+          if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition else pos
+        )
+      )
+
+    /** Static instances of non-capturing lambdas, see Lower.genLambdaOp */
+    def genLambdaInstances(): Unit = {
+      meta.constantLambdas.foreach {
+        case (impl, desc, cls) =>
+          val layout = meta.layout(cls)
+          val fields = layout.entries.map { fld =>
+            if (fld.name == desc.implField)
+              nir.Val.Global(impl, nir.Type.Ptr)
+            else nir.Val.Zero(fld.ty)
+          }
+          buf += genStaticInstance(
+            nir.LambdaDescriptor.constantInstance(impl),
+            layout.struct,
+            nir.Val.StructValue(staticHeader(cls) +: fields)
+          )(cls.position)
+      }
+    }
+
     private def validateMainEntry(entry: nir.Global.Top): Unit = {
       def fail(reason: String): Nothing =
         util.unsupported(s"Entry ${entry.id} $reason")
@@ -493,6 +519,10 @@ private[codegen] object Generate {
     val RuntimeOnShutdownName = Runtime.name
       .member(nir.Sig.Method("onShutdown", Seq(nir.Type.Unit)))
     val RuntimeOnShutdown = nir.Val.Global(RuntimeOnShutdownName, nir.Type.Ptr)
+    val RuntimeOnMainExitSig = nir.Type.Function(Seq(Runtime), nir.Type.Unit)
+    val RuntimeOnMainExitName = Runtime.name
+      .member(nir.Sig.Method("onMainExit", Seq(nir.Type.Unit)))
+    val RuntimeOnMainExit = nir.Val.Global(RuntimeOnMainExitName, nir.Type.Ptr)
 
     val LibraryInitName = Extern("ScalaNativeInit")
     val LibraryInitSig = nir.Type.Function(Seq.empty, nir.Type.Int)
@@ -550,6 +580,7 @@ private[codegen] object Generate {
       RuntimeInit.name,
       RuntimeInitLibrary.name,
       RuntimeOnShutdown.name,
+      RuntimeOnMainExit.name,
       RuntimeExecuteUEH,
       JavaThread,
       JavaThreadCurrentThread,

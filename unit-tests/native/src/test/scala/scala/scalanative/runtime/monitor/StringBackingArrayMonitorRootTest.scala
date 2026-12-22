@@ -25,15 +25,16 @@ class StringBackingArrayMonitorRootTest {
 }
 
 private[monitor] object StringBackingArrayMonitorRootTest {
-  // The first String field is its backing array. Keep this unsafe access in
-  // test code: public encoding APIs must not expose String-owned storage.
+  // The first String field is its backing array, a byte or char array. Keep
+  // this unsafe access in test code: public encoding APIs must not expose
+  // String-owned storage.
   @scala.noinline
-  def backingArray(string: String): Array[Char] =
+  def backingArray(string: String): AnyRef =
     castRawPtrToObject(
       loadRawPtr(
         elemRawPtr(castObjectToRawPtr(string), MemoryLayout.Object.FieldsOffset)
       )
-    ).asInstanceOf[Array[Char]]
+    )
 }
 
 @extern

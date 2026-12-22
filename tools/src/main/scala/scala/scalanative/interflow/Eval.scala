@@ -296,6 +296,9 @@ private[interflow] trait Eval { self: Interflow =>
         }
       case nir.Op.Conv(conv, ty, value) =>
         eval(value) match {
+          // Must not materialize virtual instances, e.g. captures cast back
+          case value if conv == nir.Conv.Bitcast && isNoOpUpcast(value, ty) =>
+            value
           case value if value.isCanonical =>
             eval(conv, ty, value)
           case value =>
@@ -308,6 +311,16 @@ private[interflow] trait Eval { self: Interflow =>
         if (zonePtr.isDefined && state.inTryRegion)
           emit(nir.Op.Classalloc(cls.name, zonePtr))
         else nir.Val.Virtual(state.allocClass(cls, zonePtr))
+      case nir.Op.Lambda(desc, impl, captures) =>
+        val cls = LambdaClasses.classOf(analysis, desc, impl.name)
+        impl.name match {
+          case name: nir.Global.Member if LambdaClasses.usesImplField(cls) =>
+            visitRoot(name)
+          case _ => ()
+        }
+        nir.Val.Virtual(
+          state.allocLambda(cls, desc, impl, captures.map(eval))
+        )
       case nir.Op.Fieldload(ty, rawObj, name @ FieldRef(cls, fld)) =>
         eval(rawObj) match {
           case VirtualRef(_, _, values)   => values(fld.index)
@@ -381,7 +394,7 @@ private[interflow] trait Eval { self: Interflow =>
           case ClassRef(cls) if !sig.isVirtual =>
             cls.resolve(sig).toSeq
           case ScopeRef(scope) =>
-            scope.targets(sig)
+            analysis.targets(scope, sig)
           case _ =>
             bailOut
         }
@@ -1076,6 +1089,22 @@ private[interflow] trait Eval { self: Interflow =>
     }
   }
 
+  /** Bitcast of a reference to its supertype does not change the value, but
+   *  would lose precise (exact) type information. Not applied to virtual
+   *  strings and boxes, their identity depends on their materialization.
+   */
+  private def isNoOpUpcast(value: nir.Val, ty: nir.Type)(implicit
+      state: State,
+      analysis: ReachabilityAnalysis.Result
+  ): Boolean = ty.isInstanceOf[nir.Type.RefKind] && (value match {
+    case VirtualRef(ClassKind | LambdaKind | ArrayKind, cls, _) =>
+      Sub.is(cls.ty, ty)
+    case VirtualRef(_, _, _) => false
+    case InstanceRef(instTy) => Sub.is(instTy, ty)
+    case value               =>
+      value.ty.isInstanceOf[nir.Type.RefKind] && Sub.is(value.ty, ty)
+  })
+
   def eval(value: nir.Val)(implicit
       state: State,
       srcPosition: nir.SourcePosition,
@@ -1180,9 +1209,17 @@ private[interflow] trait Eval { self: Interflow =>
           }
         case nir.Inst.Let(
               n,
-              _: nir.Op.Classalloc | _: nir.Op.Box | _: nir.Op.Module,
+              _: nir.Op.Classalloc | _: nir.Op.Box | _: nir.Op.Module |
+              _: nir.Op.Lambda,
               _
             ) =>
+          canStoreTo += n
+        // Materialized lambdas are followed by a bitcast to their exact class
+        case nir.Inst.Let(
+              n,
+              nir.Op.Conv(nir.Conv.Bitcast, _, nir.Val.Local(from, _)),
+              _
+            ) if canStoreTo.contains(from) =>
           canStoreTo += n
         case _ =>
           ()
@@ -1215,6 +1252,8 @@ private[interflow] trait Eval { self: Interflow =>
           } else {
             false
           }
+        case nir.Inst.Let(_, nir.Op.Lambda(_, _, captures), _) =>
+          captures.forall(canStoreValue)
         case nir.Inst.Let(_, nir.Op.Fieldload(_, nir.Val.Local(to, _), _), _)
             if canStoreTo.contains(to) =>
           true

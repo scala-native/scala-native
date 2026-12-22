@@ -11,3 +11,10 @@ $ copy-file variants/ThrowInMain.scala src/main/scala/Main.scala
 $ copy-file variants/ConsoleCtrl.scala src/main/scala/Main.scala
 > set nativeConfig ~= (_.withMultithreading(true))
 > runTestConsoleCtrl
+
+$ copy-file variants/SignalShutdown.scala src/main/scala/Main.scala
+> runTestSignalShutdown
+
+$ copy-file variants/SignalShutdownSingle.scala src/main/scala/Main.scala
+> set nativeConfig ~= (_.withMultithreading(false))
+> runTestSignalShutdown

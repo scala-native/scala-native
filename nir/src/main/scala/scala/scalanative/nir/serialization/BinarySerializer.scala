@@ -503,6 +503,15 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putType(ty)
         putVal(n)
 
+      case Op.Lambda(desc, impl, captures) =>
+        putTag(T.LambdaOp)
+        putGlobals(desc.traits)
+        putSig(desc.sam)
+        putTypes(desc.captureTypes)
+        putSeq(desc.bridges)(putSig)
+        putVal(impl)
+        putVals(captures)
+
       case Op.Arrayalloc(ty, init, None) =>
         putTag(T.ArrayallocOp)
         putType(ty)
