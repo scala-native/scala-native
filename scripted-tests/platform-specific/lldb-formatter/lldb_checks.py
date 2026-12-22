@@ -358,6 +358,36 @@ def breakpoint_id(output):
     return None
 
 
+def check_lambdas(c):
+    # Named after the enclosing class, like the classes of older compilers
+    for name in ('nonCapturing', 'capturing', 'inBody'):
+        c.expect_contains(name, 'Test$$$Lambda$')
+    c.expect_contains('capturing', '40')
+    c.expect_contains('inBody', '"sum"')
+
+
+def check_lambda_body(c):
+    c.expect('x', '2')
+    c.expect('sum', '42')
+    # The captured values are parameters of the body
+    c.expect_command('frame variable', '= 40', '"sum"')
+    c.expect_command('sn bt', 'Test$.lambdas(n=0) at Test.scala')
+
+
+def check_lambda_call(c):
+    # Through the method of the lambda's class, at the lambda's position, into its body
+    c.thread.StepInto()
+    c.frame = c.thread.GetFrameAtIndex(0)
+    c.expect_command('frame info', 'Test$$$Lambda$', 'at Test.scala:')
+    # Into the `$anonfun` method of the body, through forwarders
+    for _ in range(4):
+        if '$anonfun' in (c.command('frame info') or ''):
+            break
+        c.thread.StepInto()
+        c.frame = c.thread.GetFrameAtIndex(0)
+    c.expect_command('frame info', 'anonfun', 'at Test.scala:')
+
+
 def check_frames(c):
     # Scala names instead of mangled symbols, arguments by their summary
     c.expect_command('bt',
@@ -563,6 +593,10 @@ CHECKS = [
     ('collections', check_collections),
     ('collections', check_print_collections),
     ('handlers', check_handlers),
+    ('lambdas', check_lambdas),
+    ('lambda body', check_lambda_body),
+    ('lambda call', check_lambda_call),
+    ('specialized lambda call', check_lambda_call),
     ('frames', check_frames),
     ('stepping', check_stepping),
     ('exceptions', check_exceptions),

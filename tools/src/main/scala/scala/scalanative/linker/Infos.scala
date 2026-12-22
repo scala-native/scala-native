@@ -119,6 +119,12 @@ final class Class(
   var allocations = 0
   def allocated = allocations > 0
 
+  /** Set for classes implementing `nir.Op.Lambda` */
+  var lambdaDescriptor: Option[nir.LambdaDescriptor] = None
+
+  /** Implementation called by a class specialized for it */
+  var lambdaImpl: Option[nir.Global.Member] = None
+
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]
     def add(info: Class): Unit = {
@@ -264,6 +270,10 @@ object ReachabilityAnalysis {
       .empty[(ScopeInfo, nir.Sig), collection.Set[nir.Global.Member]]
     private val implsOf = scala.collection.concurrent.TrieMap
       .empty[(ScopeInfo, nir.Sig), IndexedSeq[(Class, nir.Global.Member)]]
+
+    /** Classes of `nir.Op.Lambda`, by implementation, see LambdaClasses */
+    private[scalanative] val lambdaClasses =
+      scala.collection.concurrent.TrieMap.empty[nir.Global, Class]
 
     /** The methods a call of `sig` on a `scope` may dispatch to. */
     def targets(

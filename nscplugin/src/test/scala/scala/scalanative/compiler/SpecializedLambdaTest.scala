@@ -4,7 +4,7 @@ package compiler
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.linker.{compileAndLoad, methodName}
+import scala.scalanative.linker.{compileAndLoad, lambdaMethodNames, lambdaOps}
 import scala.scalanative.nir._
 
 /** Lambdas of primitive function types implement the `apply$mc..$sp` that
@@ -12,16 +12,13 @@ import scala.scalanative.nir._
  */
 class SpecializedLambdaTest {
 
-  /** Names of the methods defined by each lambda class of `Test`. */
+  /** Names of the methods implemented by each lambda of `Test`. */
   private def lambdaMethods(defns: Seq[Defn]): Seq[Set[String]] = {
-    val methods = defns.collect {
-      case d: Defn.Define if d.name.top.id.startsWith("Test$$$Lambda") =>
-        val nir.Global.Member(owner, sig) = d.name
-        (owner.id, methodName(sig).getOrElse(""))
-    }
-    methods.map(_._1).distinct.map { owner =>
-      methods.filter(_._1 == owner).map(_._2).toSet
-    }
+    assertFalse(
+      "lambdas use nir.Op.Lambda",
+      defns.exists(_.name.top.id.startsWith("Test$$$Lambda"))
+    )
+    lambdaOps(defns).map(lambdaMethodNames(_).toSet)
   }
 
   private def assertLambdaImplements(
@@ -31,7 +28,7 @@ class SpecializedLambdaTest {
   ): Unit =
     compileAndLoad("Test.scala" -> s"object Test { $source }") { defns =>
       val lambdas = lambdaMethods(defns)
-      assertEquals(s"lambda classes: $lambdas", 1, lambdas.size)
+      assertEquals(s"lambdas: $lambdas", 1, lambdas.size)
       assertEquals(
         s"$method in ${lambdas.head}",
         expected,

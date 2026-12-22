@@ -443,6 +443,12 @@ private[interflow] trait Combine { self: Interflow =>
             !differentConstants
         case (VirtualRef(StringKind, _, _), VirtualRef(StringKind, _, _)) =>
           true
+        // Non-capturing lambdas share a static instance
+        case (
+              VirtualRef(LambdaKind, lcls, _),
+              VirtualRef(LambdaKind, rcls, _)
+            ) =>
+          lcls == rcls && lcls.lambdaDescriptor.exists(_.captureTypes.isEmpty)
         case _ =>
           false
       })

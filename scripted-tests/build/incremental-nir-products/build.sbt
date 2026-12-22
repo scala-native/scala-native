@@ -8,7 +8,7 @@ lazy val app = project
     checkGenerated := {
       val classes = (Compile / classDirectory).value
       val files = (classes / "shared" ** "Greeting*.nir").get()
-      assert(files.exists(_.getName.contains("$$Lambda$")))
+      // Lambdas no longer produce dedicated NIR files, see nir.Op.Lambda
       assert(files.exists(_.getName.contains("ReflectivelyInstantiate")))
     },
     checkRecompiled := {

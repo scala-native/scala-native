@@ -265,6 +265,14 @@ class InstructionBuilder(implicit fresh: Fresh) {
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
     let(Op.Arrayalloc(ty, init, zone), unwind)
 
+  def lambda(
+      desc: LambdaDescriptor,
+      impl: Val.Global,
+      captures: Seq[Val],
+      unwind: Next
+  )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
+    let(Op.Lambda(desc, impl, captures), unwind)
+
   def arrayload(ty: Type, arr: Val, idx: Val, unwind: Next)(implicit
       pos: SourcePosition,
       scope: ScopeId
