@@ -122,9 +122,12 @@ private[interflow] final class State(
   ): Addr = {
     val zero = nir.Val.Zero(elemty).canonicalize
     val values = Array.fill[nir.Val](count)(zero)
-    val cls = analysis.infos(nir.Type.toArrayClass(elemty)).asInstanceOf[Class]
-    alloc(ArrayKind, cls, values, zone)
+    alloc(ArrayKind, arrayClass(elemty), values, zone)
   }
+  private def arrayClass(elemty: nir.Type)(implicit
+      analysis: ReachabilityAnalysis.Result
+  ): Class =
+    analysis.infos(nir.Type.toArrayClass(elemty)).asInstanceOf[Class]
   def allocBox(boxname: nir.Global, value: nir.Val)(implicit
       analysis: ReachabilityAnalysis.Result,
       srcPosition: nir.SourcePosition,
@@ -153,9 +156,12 @@ private[interflow] final class State(
       val c = value.charAt(i)
       if (latin1) nir.Val.Byte(c.toByte) else nir.Val.Char(c)
     }
-    val cls = analysis.infos(nir.Type.toArrayClass(elemty)).asInstanceOf[Class]
-    val charsAddr =
-      alloc(LiteralArrayKind(value, stringAddr), cls, chars, zone = None)
+    val charsAddr = alloc(
+      LiteralArrayKind(value, stringAddr),
+      arrayClass(elemty),
+      chars,
+      zone = None
+    )
     values(analysis.StringValueField.index) = nir.Val.Virtual(charsAddr)
     stringAddr
   }
@@ -573,19 +579,16 @@ private[interflow] final class State(
     }
 
     def holdsLiteral(values: Array[nir.Val], literal: String): Boolean =
-      values.length == literal.length && {
-        var i = 0
-        while (i < values.length && (values(i) match {
-              case nir.Val.Byte(v) => (v & 0xff) == literal.charAt(i)
-              case nir.Val.Char(v) => v == literal.charAt(i)
-              case _               => false
-            })) i += 1
-        i == values.length
+      values.length == literal.length && values.indices.forall { i =>
+        values(i) match {
+          case nir.Val.Byte(v) => (v & 0xff) == literal.charAt(i)
+          case nir.Val.Char(v) => v == literal.charAt(i)
+          case _               => false
+        }
       }
 
     def reachAlloc(addr: Addr): nir.Val = heap(addr) match {
-      // Unchanged, the array of a literal is the one of its constant. The
-      // literal is reached first to remain that constant.
+      // Unchanged, it is the array of the literal, reached first to stay a constant
       case VirtualInstance(LiteralArrayKind(literal, owner), cls, values, _)
           if holdsLiteral(values, literal) =>
         heap.get(owner) match {
@@ -707,8 +710,7 @@ private[interflow] final class State(
       case VirtualInstance(LambdaKind, _, _, _)
           if lambdaOps != null && lambdaOps.contains(addr) =>
         ()
-      // An unchanged literal array has only constant or default values: none
-      // is stored
+      // Unchanged literal arrays store nothing: their values are constants
       case VirtualInstance(
             ArrayKind | _: LiteralArrayKind,
             cls,
