@@ -485,6 +485,31 @@ class LambdaEncodingTest extends CodeGenSpec {
       "println(new `Test$$$Lambda$$1`); val k = args.length; println(run(x => x + k))"
     )
 
+  @Test def lambdaInDirectEntryLinks(): Unit = {
+    val make = nir.Global
+      .Top("Test$")
+      .member(
+        nir.Sig
+          .Method("make", Seq(nir.Type.Ref(nir.Global.Top("scala.Function1"))))
+      )
+    link(
+      entry = "Test",
+      sources = Map(
+        "Test.scala" ->
+          """
+            |object Test {
+            |  def make(): Int => Int = x => x + 1
+            |  def main(args: Array[String]): Unit = ()
+            |}
+            |""".stripMargin
+      ),
+      extraEntries = Seq(make)
+    ) {
+      case (_, result) =>
+        assertTrue(result.defns.exists(_.name == make))
+    }
+  }
+
   @Test def escapingLambdaUsesSpecializedClassWithDirectCall(): Unit = optimize(
     entry = "Test",
     sources = Map(

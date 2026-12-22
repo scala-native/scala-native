@@ -41,6 +41,7 @@ private[linker] class Reach(
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
   private val lambdaDescriptors =
     mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
+  private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
 
   // See LinkedEnums
   private val enumClasses = mutable.Set.empty[nir.Global.Top]
@@ -1025,7 +1026,6 @@ private[linker] class Reach(
         storeSynthesized(name, synthesize)
       }
   }
-  private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
   private def storeSynthesized(
       name: nir.Global.Top,
       defns: Seq[nir.Defn]
