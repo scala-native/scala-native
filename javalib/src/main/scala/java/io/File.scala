@@ -39,10 +39,7 @@ import windows.SecurityBaseApiOps._
 import windows.WinBaseApi._
 import windows.WinBaseApiExt._
 import windows._
-import windows.accctrl._
 import windows.winnt.AccessRights._
-import windows.winnt.AccessToken._
-import windows.winnt.{HelperMethods => WinNtHelperMethods, _}
 
 class File(_path: String) extends Serializable with Comparable[File] {
   import File._
@@ -82,8 +79,12 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def canWrite(): Boolean =
     Zone.acquire { implicit z =>
       if (isWindows)
-        checkWindowsAccess(FILE_GENERIC_WRITE) &&
-          fileAttributeIsSet(FILE_ATTRIBUTE_READONLY, checkIsNotSet = true)
+        checkWindowsAccess(FILE_GENERIC_WRITE) && {
+          val attrs = GetFileAttributesW(toWindowsPath(properPath))
+          attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) !=
+            FILE_ATTRIBUTE_READONLY
+        }
       else access(toCString(path), unistd.W_OK) == 0
     }
 
@@ -91,14 +92,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
     setExecutable(executable, ownerOnly = true)
 
   def setExecutable(executable: Boolean, ownerOnly: Boolean): Boolean = {
-    if (isWindows) {
-      // Windows (JVM) does not allow for setting a file as not executable
-      if (!executable) false
-      else {
-        val accessRights = FILE_GENERIC_EXECUTE
-        updatePermissionsWindows(accessRights, executable, ownerOnly)
-      }
-    } else {
+    if (isWindows) executable && !hasNulChar
+    else {
       import stat._
       val mask = if (!ownerOnly) S_IXUSR | S_IXGRP | S_IXOTH else S_IXUSR
       updatePermissionsUnix(mask, executable)
@@ -109,10 +104,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
     setReadable(readable, ownerOnly = true)
 
   def setReadable(readable: Boolean, ownerOnly: Boolean): Boolean = {
-    if (isWindows) {
-      val accessRights = FILE_GENERIC_READ
-      updatePermissionsWindows(accessRights, readable, ownerOnly)
-    } else {
+    if (isWindows) readable && !hasNulChar
+    else {
       import stat._
       val mask = if (!ownerOnly) S_IRUSR | S_IRGRP | S_IROTH else S_IRUSR
       updatePermissionsUnix(mask, readable)
@@ -123,15 +116,16 @@ class File(_path: String) extends Serializable with Comparable[File] {
     setWritable(writable, ownerOnly = true)
 
   def setWritable(writable: Boolean, ownerOnly: Boolean = true): Boolean = {
-    if (isWindows) {
-      val accessRights = FILE_GENERIC_WRITE
-      updatePermissionsWindows(accessRights, writable, ownerOnly)
-    } else {
+    if (isWindows)
+      Zone.acquire { implicit z => setReadOnlyWindows(enabled = !writable) }
+    else {
       import stat._
       val mask = if (!ownerOnly) S_IWUSR | S_IWGRP | S_IWOTH else S_IWUSR
       updatePermissionsUnix(mask, writable)
     }
   }
+
+  private def hasNulChar: Boolean = path.indexOf(0) >= 0
 
   private def updatePermissionsUnix(
       mask: stat.mode_t,
@@ -142,77 +136,6 @@ class File(_path: String) extends Serializable with Comparable[File] {
         stat.chmod(toCString(path), accessMode() | mask) == 0
       } else {
         stat.chmod(toCString(path), accessMode() & (~mask)) == 0
-      }
-    }
-
-  private def updatePermissionsWindows(
-      accessRights: windows.DWord,
-      grant: Boolean,
-      ownerOnly: Boolean
-  ): Boolean =
-    Zone.acquire { implicit z =>
-      val filename = toWindowsPath(properPath)
-      val securityDescriptorPtr = alloc[Ptr[SecurityDescriptor]]()
-      val previousDacl, newDacl = alloc[ACLPtr]()
-      val usersGroupSid = alloc[SIDPtr]()
-
-      val accessMode: AccessMode =
-        if (grant) AccessMode.GRANT_ACCESS
-        else AccessMode.DENY_ACCESS
-
-      def getSecurityDescriptor() =
-        GetNamedSecurityInfoW(
-          objectName = filename,
-          objectType = SE_FILE_OBJECT,
-          securityInfo = DACL_SECURITY_INFORMATION,
-          sidOwner = null,
-          sidGroup = null,
-          dacl = previousDacl,
-          sacl = null,
-          securityDescriptor = securityDescriptorPtr
-        ) == 0
-
-      def setupNewAclEntry() = {
-        import accctrl.ops._
-        val ea = alloc[ExplicitAccessW]()
-        ea.accessPermisions = accessRights
-        ea.accessMode = accessMode
-        ea.inheritence = NO_PROPAGATE_INHERIT_ACE
-        ea.trustee.trusteeForm = TrusteeForm.TRUSTEE_IS_SID
-
-        if (ownerOnly) {
-          withUserToken(TOKEN_QUERY) { userToken =>
-            withTokenInformation(userToken, TokenInformationClass.TokenUser) {
-              (data: Ptr[SidAndAttributes]) =>
-                ea.trustee.trusteeType = TrusteeType.TRUSTEE_IS_USER
-                ea.trustee.sid = data.sid
-            }
-          }
-        } else {
-          WinNtHelperMethods.setupUserGroupSid(usersGroupSid)
-          ea.trustee.trusteeType = TrusteeType.TRUSTEE_IS_WELL_KNOWN_GROUP
-          ea.trustee.sid = !usersGroupSid
-        }
-        SetEntriesInAclW(1.toUInt, ea, !previousDacl, newDacl) == 0
-      }
-
-      def assignNewSecurityInfo() =
-        SetNamedSecurityInfoW(
-          objectName = filename,
-          objectType = SE_FILE_OBJECT,
-          securityInfo = DACL_SECURITY_INFORMATION,
-          sidOwner = null,
-          sidGroup = null,
-          dacl = !newDacl,
-          sacl = null
-        ) == 0
-
-      try {
-        getSecurityDescriptor() &&
-        setupNewAclEntry() &&
-        assignNewSecurityInfo()
-      } finally {
-        FreeSid(!usersGroupSid)
       }
     }
 
@@ -530,7 +453,9 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
     def setNewAttributes() = SetFileAttributesW(filename, newAttributes)
 
-    currentAttributes != INVALID_FILE_ATTRIBUTES && setNewAttributes()
+    !hasNulChar && currentAttributes != INVALID_FILE_ATTRIBUTES &&
+      (currentAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0.toUInt &&
+      setNewAttributes()
   }
 
   def length(): Long = Zone.acquire { implicit z =>

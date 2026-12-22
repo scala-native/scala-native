@@ -1,5 +1,7 @@
 object SetReadOnlyTest {
   import Files._
+  import Utils._
+
   def run(): Unit = {
     assert(willBeSetReadOnlyFile.exists())
     assert(willBeSetReadOnlyFile.canRead())
@@ -16,9 +18,15 @@ object SetReadOnlyTest {
     assert(willBeSetReadOnlyDirectory.canWrite())
     assert(willBeSetReadOnlyDirectory.canExecute())
 
-    assert(willBeSetReadOnlyDirectory.setReadOnly())
+    assertOsSpecific(
+      willBeSetReadOnlyDirectory.setReadOnly(),
+      "willBeSetReadOnlyDirectory.setReadOnly()"
+    )(onUnix = true, onWindows = false)
     assert(willBeSetReadOnlyDirectory.canRead())
-    assert(!willBeSetReadOnlyDirectory.canWrite())
+    assertOsSpecific(
+      willBeSetReadOnlyDirectory.canWrite(),
+      "!willBeSetReadOnlyDirectory.canWrite()"
+    )(onUnix = false, onWindows = true)
     assert(willBeSetReadOnlyDirectory.canExecute())
 
     assert(!nonexistentFile.exists)

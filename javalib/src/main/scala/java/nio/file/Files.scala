@@ -643,7 +643,9 @@ object Files {
     target
   }
 
-  def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path =
+  def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
+    // An existing directory does not excuse unsupported attributes
+    if (!isForeign(dir)) creationMode(attrs, default = 0): Unit
     if (exists(dir, Array.empty) && !isDirectory(dir, Array.empty))
       throw new FileAlreadyExistsException(dir.toString)
     else if (exists(dir, Array.empty)) dir
@@ -666,6 +668,7 @@ object Files {
       }
       dir
     }
+  }
 
   def createDirectory(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
     if (isForeign(dir)) {
@@ -1047,14 +1050,27 @@ object Files {
       return providerOf(path)
         .readAttributes(path, attribute, options)
         .get(attrName)
-    val viewClass = {
-      if (!viewNamesToClasses.containsKey(viewName))
-        throw new UnsupportedOperationException()
-      viewNamesToClasses.get(viewName)
-    }
+    viewByName(path, viewName, options).getAttribute(attrName)
+  }
 
-    val view = getFileAttributeView(path, viewClass, options)
-    view.getAttribute(attrName)
+  private def viewByName(
+      path: Path,
+      name: String,
+      options: Array[LinkOption]
+  ): FileAttributeView = {
+    if (!viewNamesToClasses.containsKey(name))
+      throw new UnsupportedOperationException(s"View '$name' not available")
+    requireView(path, viewNamesToClasses.get(name), options)
+  }
+
+  private def requireView[V <: FileAttributeView](
+      path: Path,
+      tpe: Class[V],
+      options: Array[LinkOption]
+  ): V = {
+    val view = getFileAttributeView(path, tpe, options)
+    if (view == null) throw new UnsupportedOperationException()
+    view
   }
 
   def getFileAttributeView[V <: FileAttributeView](
@@ -1076,10 +1092,7 @@ object Files {
   }
 
   def getOwner(path: Path, options: Array[LinkOption]): UserPrincipal = {
-    val view =
-      getFileAttributeView(path, classOf[FileOwnerAttributeView], options)
-    if (view == null) throw new UnsupportedOperationException()
-    view.getOwner()
+    requireView(path, classOf[FileOwnerAttributeView], options).getOwner()
   }
 
   def getPosixFilePermissions(
@@ -1758,8 +1771,7 @@ object Files {
         throw new UnsupportedOperationException()
       attributesClassesToViews.get(tpe)
     }
-    val view = getFileAttributeView(path, viewClass, options)
-    view.readAttributes().asInstanceOf[A]
+    requireView(path, viewClass, options).readAttributes().asInstanceOf[A]
   }
 
   def readAttributes(
@@ -1775,14 +1787,8 @@ object Files {
       if (parts.length == 1) ("basic", parts(0))
       else (parts(0), parts(1))
 
-    if (atts == "*") {
-      val viewClass = {
-        if (!viewNamesToClasses.containsKey(viewName))
-          throw new UnsupportedOperationException()
-        viewNamesToClasses.get(viewName)
-      }
-      getFileAttributeView(path, viewClass, options).asMap
-    } else {
+    if (atts == "*") viewByName(path, viewName, options).asMap
+    else {
       val attrs = atts.split(",")
       val map = new HashMap[String, Object]()
       attrs.foreach { att =>
@@ -1875,13 +1881,7 @@ object Files {
           attribute.substring(0, sepIndex),
           attribute.substring(sepIndex + 1, attribute.length)
         )
-    val viewClass = {
-      if (!viewNamesToClasses.containsKey(viewName))
-        throw new UnsupportedOperationException()
-      viewNamesToClasses.get(viewName)
-    }
-    val view = getFileAttributeView(path, viewClass, options)
-    view.setAttribute(attrName, value)
+    viewByName(path, viewName, options).setAttribute(attrName, value)
     path
   }
 
@@ -1893,10 +1893,8 @@ object Files {
   }
 
   def setOwner(path: Path, owner: UserPrincipal): Path = {
-    val view =
-      getFileAttributeView(path, classOf[FileOwnerAttributeView], Array.empty)
-    if (view == null) throw new UnsupportedOperationException()
-    view.setOwner(owner)
+    requireView(path, classOf[FileOwnerAttributeView], Array.empty)
+      .setOwner(owner)
     path
   }
 
@@ -1904,9 +1902,8 @@ object Files {
       path: Path,
       perms: Set[PosixFilePermission]
   ): Path = {
-    val view =
-      getFileAttributeView(path, classOf[PosixFileAttributeView], Array.empty)
-    view.setPermissions(perms)
+    requireView(path, classOf[PosixFileAttributeView], Array.empty)
+      .setPermissions(perms)
     path
   }
 

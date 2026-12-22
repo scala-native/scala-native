@@ -86,7 +86,10 @@ object SetExecutableTest {
     )(onUnix = false, onWindows = true)
 
     assert(!nonexistentFile.exists)
-    assert(!nonexistentFile.setExecutable(true))
+    assertOsSpecific(
+      nonexistentFile.setExecutable(true),
+      "!nonexistentFile.setExecutable(true)"
+    )(onUnix = false, onWindows = true)
 
   }
 }
