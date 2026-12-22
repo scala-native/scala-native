@@ -1666,19 +1666,12 @@ private[scalanative] object Lower {
         case nir.Op.As(ty: nir.Type.RefKind, obj) if obj.ty.isInstanceOf[nir.Type.RefKind] =>
           val v = genVal(buf, obj)
           val checkIfIsInstanceOfL, castL = fresh()
-          val failL = classCastSlowPath.getOrElseUpdate(unwindHandler, fresh())
 
           val isNull = comp(nir.Comp.Ieq, v.ty, v, nir.Val.Null, unwind)
           branch(isNull, nir.Next(castL), nir.Next(checkIfIsInstanceOfL))
 
           label(checkIfIsInstanceOfL)
-          val isInstanceOf = genIsOp(buf, ty, v)
-          val toTy = rtti(analysis.infos(ty.className)).const
-          branch(
-            isInstanceOf,
-            nir.Next(castL),
-            nir.Next.Label(failL, Seq(v, toTy))
-          )
+          genCastCheck(buf, ty, v, castL)
 
           label(castL)
           let(n, copyOrNamedValue(n, ty, v), unwind)
@@ -2076,13 +2069,15 @@ private[scalanative] object Lower {
         }
       }.toMap
 
-    private def isBox(ty: nir.Type.RefKind, boxed: nir.Type.Ref): Boolean = ty match {
-      case ty: nir.Type.Ref => ty.name == boxed.name
-      case _                => false
+    // Jumps to `castL` if `v` is an instance of `ty`, throws a ClassCastException otherwise
+    private def genCastCheck(buf: nir.InstructionBuilder, ty: nir.Type.RefKind, v: nir.Val, castL: nir.Local)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): Unit = {
+      val failL = classCastSlowPath.getOrElseUpdate(unwindHandler, fresh())
+      val toTy = rtti(analysis.infos(ty.className)).const
+      buf.branch(genIsOp(buf, ty, v), nir.Next(castL), nir.Next.Label(failL, Seq(v, toTy)))
     }
-
-    // Boxes of the Java primitive types. Other boxes (Ptr, unsigned) are boxed by their helper, and unboxed by it unless statically typed.
-    private def isJavaBox(name: nir.Global): Boolean = name.top.id.startsWith("java.lang.")
 
     def genUnboxOp(
         buf: nir.InstructionBuilder,
@@ -2094,14 +2089,12 @@ private[scalanative] object Lower {
       val rt = op.resty
 
       (ty, from.ty, unboxFields.get(ty)) match {
-        case (boxed: nir.Type.Ref, ref: nir.Type.RefKind, Some(field)) if isBox(ref, boxed) || isJavaBox(boxed.name) =>
+        case (boxed: nir.Type.Ref, ref: nir.Type.RefKind, Some(field)) if ref.className == boxed.name || isJavaBox(boxed.name) =>
           def load(id: nir.Local, obj: nir.Val): Unit = {
             // As in BoxesRunTime.unboxToX: any other object is a ClassCastException
-            if (!isBox(ref, boxed)) {
+            if (ref.className != boxed.name) {
               val castL = fresh()
-              val failL = classCastSlowPath.getOrElseUpdate(unwindHandler, fresh())
-              val isInstance = genIsOp(buf, boxed, obj)
-              buf.branch(isInstance, nir.Next(castL), nir.Next.Label(failL, Seq(obj, rtti(analysis.infos(boxed.name)).const)))
+              genCastCheck(buf, boxed, obj, castL)
               buf.label(castL)
             }
             genFieldloadOp(buf, id, nir.Op.Fieldload(rt, obj, field))
@@ -2554,10 +2547,15 @@ private[scalanative] object Lower {
   val BoxesRunTime = nir.Global.Top("scala.runtime.BoxesRunTime$")
   val RuntimeBoxes = nir.Global.Top("scala.scalanative.runtime.Boxes$")
 
+  /** Boxes of the Java primitive types. The other boxes (Ptr, unsigned) are boxed by their helper, and unboxed by it unless statically typed.
+   */
+  private[codegen] def isJavaBox(name: nir.Global): Boolean =
+    name.top.id.startsWith("java.")
+
   val BoxTo: Map[nir.Type, nir.Global] = nir.Type.boxClasses.map { cls =>
     val name = cls.asInstanceOf[nir.Global.Top].id
     val boxty = nir.Type.Ref(nir.Global.Top(name))
-    val module = if (name.startsWith("java.")) BoxesRunTime else RuntimeBoxes
+    val module = if (isJavaBox(cls)) BoxesRunTime else RuntimeBoxes
     val id = "boxTo" + name.split("\\.").last
     val tys = Seq(nir.Type.unbox(boxty), boxty)
     val meth = module.member(nir.Sig.Method(id, tys))
@@ -2585,7 +2583,7 @@ private[scalanative] object Lower {
 
   /** The statically allocated box of `value` */
   private[codegen] def cachedBox(cls: Class, value: Long)(implicit meta: Metadata): nir.Val.StructValue = {
-    val boxed = nir.Type.unbox(nir.Type.Ref(cls.name)) match {
+    val boxed = nir.Type.unbox(cls.ty) match {
       case nir.Type.Bool  => nir.Val.Bool(value != 0)
       case nir.Type.Byte  => nir.Val.Byte(value.toByte)
       case nir.Type.Char  => nir.Val.Char(value.toChar)
@@ -2600,7 +2598,7 @@ private[scalanative] object Lower {
   val UnboxTo: Map[nir.Type, nir.Global] = nir.Type.boxClasses.map { cls =>
     val name = cls.asInstanceOf[nir.Global.Top].id
     val boxty = nir.Type.Ref(nir.Global.Top(name))
-    val module = if (name.startsWith("java.")) BoxesRunTime else RuntimeBoxes
+    val module = if (isJavaBox(cls)) BoxesRunTime else RuntimeBoxes
     val id = {
       val last = name.split("\\.").last
       val suffix =

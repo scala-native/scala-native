@@ -122,11 +122,7 @@ private[codegen] final class ClassBase(implicit meta: Metadata) {
         cls(Lower.ByteArrayName),
         cls(nir.Rt.StringName)
       )
-      // Classes of the statically allocated boxes, see Lower.BoxCaches
-      val boxes = Lower.BoxCaches.keys.toSeq
-        .sortBy(_.mangle)
-        .flatMap(meta.analysis.infos.get)
-        .collect { case cls: Class if cls.allocated => cls }
+      val boxes = meta.boxCaches.map(_._1)
       val constantModules = meta.classes
         .filter(cls => cls.isModule && cls.allocated && cls.isConstantModule)
         .filterNot(wellKnown.contains)

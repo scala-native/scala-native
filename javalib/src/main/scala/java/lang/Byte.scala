@@ -225,7 +225,6 @@ object Byte {
   @inline def toUnsignedLong(x: scala.Byte): scala.Long =
     byteToULong(x)
 
-  // A box conversion: the boxes of cached values are allocated statically, see Lower.BoxCaches
   @inline def valueOf(byteValue: scala.Byte): Byte =
     scala.Byte.box(byteValue)
 

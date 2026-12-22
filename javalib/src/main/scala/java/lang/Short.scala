@@ -228,7 +228,6 @@ object Short {
   @inline def toUnsignedLong(x: scala.Short): scala.Long =
     shortToULong(x)
 
-  // A box conversion: the boxes of cached values are allocated statically, see Lower.BoxCaches
   @inline def valueOf(shortValue: scala.Short): Short =
     scala.Short.box(shortValue)
 

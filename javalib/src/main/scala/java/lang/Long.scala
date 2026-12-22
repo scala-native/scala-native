@@ -489,7 +489,6 @@ object Long {
     }
   }
 
-  // A box conversion: the boxes of cached values are allocated statically, see Lower.BoxCaches
   @inline def valueOf(longValue: scala.Long): Long =
     scala.Long.box(longValue)
 

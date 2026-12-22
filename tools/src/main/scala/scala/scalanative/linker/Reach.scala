@@ -496,6 +496,15 @@ private[linker] class Reach(
     }
   }
 
+  // An instance of `ty`, if it is a class, is allocated
+  private def reachAllocationOf(
+      ty: nir.Type
+  )(implicit srcPosition: nir.SourcePosition): Unit = ty match {
+    case ref: nir.Type.RefKind =>
+      classInfo(ref.className).foreach(reachAllocation)
+    case _ => ()
+  }
+
   def reachAllocation(
       info: Class
   )(implicit srcPosition: nir.SourcePosition): Unit =
@@ -857,11 +866,7 @@ private[linker] class Reach(
     case nir.Op.Stackalloc(ty, v) =>
       reachType(ty)
       reachVal(v)
-      ty match {
-        case ref: nir.Type.RefKind =>
-          classInfo(ref.className).foreach(reachAllocation)
-        case _ => ()
-      }
+      reachAllocationOf(ty)
     case nir.Op.Bin(bin, ty, lv, rv) =>
       reachType(ty)
       reachVal(lv)
@@ -922,11 +927,7 @@ private[linker] class Reach(
     case nir.Op.AlignmentOf(ty) => reachType(ty)
     case nir.Op.Box(code, obj)  =>
       // Lowered to an allocation, see Lower.genBoxOp
-      code match {
-        case ref: nir.Type.RefKind =>
-          classInfo(ref.className).foreach(reachAllocation)
-        case _ => ()
-      }
+      reachAllocationOf(code)
       reachVal(obj)
     case nir.Op.Unbox(code, obj) =>
       reachVal(obj)

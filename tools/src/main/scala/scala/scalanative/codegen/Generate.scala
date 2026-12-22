@@ -259,22 +259,23 @@ private[codegen] object Generate {
     }
 
     def genBoxCaches(): Unit =
-      Lower.BoxCaches.foreach {
-        case (name, cache) =>
-          meta.analysis.infos.get(name) match {
-            case Some(cls: Class) if cls.allocated =>
-              val boxes = (0 until cache.size).map(i => Lower.cachedBox(cls, cache.min + i))
-              val value = nir.Val.ArrayValue(boxes.head.ty, boxes)
-              // Defined as a var, a const does not allow to modify the lock-word field
-              val defn = nir.Defn.Var(nir.Attrs.None, cache.name, value.ty, value)(
-                // Keep the boxes in the compilation unit of the class base
-                if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition
-                else cls.position
-              )
-              buf += meta.globalSections.define(GlobalSections.GlobalObjects, defn)
-            case _ => ()
-          }
+      meta.boxCaches.foreach {
+        case (cls, cache) =>
+          val boxes = (0 until cache.size).map(i => Lower.cachedBox(cls, cache.min + i))
+          val value = nir.Val.ArrayValue(boxes.head.ty, boxes)
+          genStaticObject(cache.name, value.ty, value, cls.position)
       }
+
+    // Instances with a static header, see Metadata.staticHeaderWord
+    def genStaticObject(name: nir.Global.Member, ty: nir.Type, value: nir.Val, pos: nir.SourcePosition): Unit = {
+      // Needs to be defined as var, const does not allow to modify lock-word field
+      val defn = nir.Defn.Var(nir.Attrs.None, name, ty, value)(
+        // Keep the instance in the compilation unit of the class base
+        if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition
+        else pos
+      )
+      buf += meta.globalSections.define(GlobalSections.GlobalObjects, defn)
+    }
 
     def genModuleAccessors(): Unit = {
       val LoadModuleSig = nir.Type.Function(
@@ -312,19 +313,7 @@ private[codegen] object Generate {
           if (cls.isConstantModule) {
             val instanceName = name.member(nir.Sig.Generated("instance"))
             val instanceVal = nir.Val.StructValue(meta.staticHeaderWord(cls) :: meta.lockWordVals)
-            // Needs to be defined as var, const does not allow to modify lock-word field
-            val instanceDefn = nir.Defn.Var(
-              nir.Attrs.None,
-              instanceName,
-              meta.layouts.ObjectHeader.layout,
-              instanceVal
-            )(
-              // Keep the instance in the compilation unit of the class base
-              if (meta.usesCompactClassRefs) nir.SourcePosition.NoPosition
-              else pos
-            )
-
-            buf += meta.globalSections.define(GlobalSections.GlobalObjects, instanceDefn)
+            genStaticObject(instanceName, meta.layouts.ObjectHeader.layout, instanceVal, pos)
           } else {
             val initSig = nir.Type.Function(Seq(clsTy), nir.Type.Unit)
             val init = nir.Val.Global(name.member(nir.Sig.Ctor(Seq.empty)), nir.Type.Ptr)
