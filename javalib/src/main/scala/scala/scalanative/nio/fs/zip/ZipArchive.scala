@@ -485,7 +485,10 @@ private[zip] object ZipDirectory {
         if (recorded >= 0 && recorded <= locatorPosition - Zip64EndSize &&
             isZip64EndAt(ch, recorded, locatorPosition))
           List(
-            (recorded, w.classOf(ch, readFully(ch, recorded, Zip64EndSize), 0, recorded))
+            (
+              recorded,
+              w.classOf(ch, readFully(ch, recorded, Zip64EndSize), 0, recorded)
+            )
           ).filter(_._2 >= 2)
         else Nil
       /* The records which agree, those listing entries first, then by how
