@@ -409,10 +409,7 @@ private[scalanative] object Lower {
           if (config.semanticsConfig.finalFields.isNone) () // no-op
           else
             currentDefn.get.name match {
-              case nir.Global.Member(ClassRef(cls), sig) if sig.isCtor && {
-                    (config.semanticsConfig.finalFields.isStrict && cls.hasFinalFields) ||
-                    (config.semanticsConfig.finalFields.isRelaxed && cls.hasFinalSafePublishFields)
-                  } =>
+              case nir.Global.Member(ClassRef(cls), sig) if sig.isCtor && publishesFinalFields(cls) =>
                 // Release memory fence after initialization of constructor with final fields
                 buf.fence(nir.MemoryOrder.Release)
               case _ => () // no-op
@@ -491,6 +488,11 @@ private[scalanative] object Lower {
           throw error
       }
     }
+
+    // A constructor of `cls` ends with a release fence
+    private def publishesFinalFields(cls: Class): Boolean =
+      (config.semanticsConfig.finalFields.isStrict && cls.hasFinalFields) ||
+        (config.semanticsConfig.finalFields.isRelaxed && cls.hasFinalSafePublishFields)
 
     override def onInst(inst: nir.Inst): nir.Inst = {
       implicit def pos: nir.SourcePosition = inst.pos
@@ -2015,21 +2017,61 @@ private[scalanative] object Lower {
       val nir.Op.Box(ty, v) = op
       val from = genVal(buf, v)
 
-      val methodName = BoxTo(ty)
-      val moduleName = methodName.top
+      def callBoxTo(id: nir.Local): Unit = {
+        val methodName = BoxTo(ty)
+        val boxTy = nir.Type.Function(Seq(nir.Type.Ref(methodName.top), nir.Type.unbox(ty)), ty)
+        buf.let(id, nir.Op.Call(boxTy, nir.Val.Global(methodName, nir.Type.Ptr), Seq(nir.Val.Null, from)), unwind)
+      }
 
-      val boxTy =
-        nir.Type.Function(Seq(nir.Type.Ref(moduleName), nir.Type.unbox(ty)), ty)
+      // `new Box(from)` with the constructor inlined
+      def allocate(id: nir.Local, cls: Class, field: nir.Global.Member): Unit = {
+        genClassallocOp(buf, id, nir.Op.Classalloc(cls.name, None))
+        val obj = nir.Val.Local(id, nir.Type.Ref(cls.name, exact = true, nullable = false))
+        genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(from.ty, obj, field, from))
+        if (publishesFinalFields(cls)) buf.fence(nir.MemoryOrder.Release)
+      }
 
-      buf.let(
-        n,
-        nir.Op.Call(
-          boxTy,
-          nir.Val.Global(methodName, nir.Type.Ptr),
-          Seq(nir.Val.Null, from)
-        ),
-        unwind
-      )
+      (ty, unboxFields.get(ty)) match {
+        case (ClassRef(cls), Some(field)) if cls.allocated && allocatingBoxes.contains(cls.name) =>
+          isCachedBox(buf, from) match {
+            case None           => allocate(n, cls, field)
+            case Some(isCached) =>
+              val cachedL, allocL, doneL = fresh()
+              val cached, allocated = fresh()
+              buf.branch(isCached, nir.Next(cachedL), nir.Next(allocL))
+              buf.label(cachedL)
+              callBoxTo(cached)
+              buf.jump(doneL, Seq(nir.Val.Local(cached, ty)))
+              buf.label(allocL)
+              allocate(allocated, cls, field)
+              buf.jump(doneL, Seq(nir.Val.Local(allocated, ty)))
+              buf.label(doneL, Seq(nir.Val.Local(n, ty)))
+          }
+        case _ =>
+          callBoxTo(n)
+      }
+    }
+
+    // Boxes whose `valueOf` allocates for values outside of its cache. Every Byte and Boolean is cached.
+    private val allocatingBoxes: Set[nir.Global] =
+      Set("Integer", "Long", "Short", "Character", "Float", "Double").map(name => nir.Global.Top("java.lang." + name))
+
+    /** Tests if `valueOf` takes the box of `v` from its cache: the range of a Byte, or of an ASCII Char. None if it never does. */
+    private def isCachedBox(buf: nir.InstructionBuilder, v: nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): Option[nir.Val] = v.ty match {
+      case nir.Type.Char =>
+        Some(buf.comp(nir.Comp.Ult, nir.Type.Char, v, nir.Val.Char(128), unwind))
+      case nir.Type.Short =>
+        isCachedBox(buf, buf.conv(nir.Conv.Sext, nir.Type.Int, v, unwind))
+      case nir.Type.Int =>
+        val shifted = buf.bin(nir.Bin.Iadd, nir.Type.Int, v, nir.Val.Int(128), unwind)
+        Some(buf.comp(nir.Comp.Ult, nir.Type.Int, shifted, nir.Val.Int(256), unwind))
+      case nir.Type.Long =>
+        val shifted = buf.bin(nir.Bin.Iadd, nir.Type.Long, v, nir.Val.Long(128), unwind)
+        Some(buf.comp(nir.Comp.Ult, nir.Type.Long, shifted, nir.Val.Long(256), unwind))
+      case _ => None
     }
 
     private lazy val unboxFields: Map[nir.Type, nir.Global.Member] =

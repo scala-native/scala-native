@@ -191,6 +191,42 @@ class LoweringTest extends CodeGenSpec {
     )
   }
 
+  @Test def boxAllocatesInline(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|object Main {
+           |  @noinline def invoke(i: Int, d: Double, a: Array[Any]): Unit = { a(0) = i; a(1) = d }
+           |  def main(args: Array[String]): Unit = {
+           |    val a = new Array[Any](2)
+           |    invoke(args.length, 1.0, a)
+           |    println(a.toList)
+           |  }
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  ) { defns =>
+    val insts = mainMethod(
+      defns,
+      "invoke",
+      Seq(
+        nir.Type.Int,
+        nir.Type.Double,
+        nir.Type.Array(nir.Rt.Object),
+        nir.Type.Unit
+      )
+    )
+    def box(name: String) = nir.Type.Ref(nir.Global.Top("java.lang." + name))
+    def boxCalls(ty: nir.Type) = insts.count(isCallTo(_, Lower.BoxTo(ty)))
+    assertEquals("a Double is always allocated", 0, boxCalls(box("Double")))
+    assertEquals("cached Integers", 1, boxCalls(box("Integer")))
+    assertEquals(
+      "allocations",
+      2,
+      insts.count(isCallTo(_, Lower.allocSmallName))
+    )
+  }
+
   @Test def unboxTypedPtrPreservesLoopPoll(): Unit = lowered(
     entry = "Main",
     sources = Map(
