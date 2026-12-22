@@ -303,7 +303,8 @@ private[zip] object ZipDirectory {
     val it = exact.iterator()
     while (it.hasNext()) {
       val at = it.next().intValue()
-      try return readFrom(ch, fileSize, tailStart + at, tail, at, wanted, search)
+      try
+        return readFrom(ch, fileSize, tailStart + at, tail, at, wanted, search)
       catch {
         case e: ZipException => if (firstError == null) firstError = e
       }
@@ -486,8 +487,8 @@ private[zip] object ZipDirectory {
         else
           search.find(w) match {
             case Some((pos, rank)) if rank > directRank => Some(pos)
-            case _ if directRank > 0                   => Some(recorded)
-            case other                                 => other.map(_._1)
+            case _ if directRank > 0                    => Some(recorded)
+            case other                                  => other.map(_._1)
           }
       val record = found.map(readFully(ch, _, Zip64EndSize))
       record match {

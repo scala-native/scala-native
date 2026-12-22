@@ -105,18 +105,18 @@ object ClassPath {
         case (name, paths) =>
           val b = Seq.newBuilder[nir.Global.Top]
           paths.foreach { path =>
-          val reader = new BufferedReader(
-            new InputStreamReader(
-              new ByteArrayInputStream(directory.read(path).array())
+            val reader = new BufferedReader(
+              new InputStreamReader(
+                new ByteArrayInputStream(directory.read(path).array())
+              )
             )
-          )
-          try
-            reader
-              .lines()
-              .map[String](_.trim())
-              .filter(_.nonEmpty)
-              .forEach(b += nir.Global.Top(_))
-          finally reader.close()
+            try
+              reader
+                .lines()
+                .map[String](_.trim())
+                .filter(_.nonEmpty)
+                .forEach(b += nir.Global.Top(_))
+            finally reader.close()
           }
           name -> b.result().distinct
       }.toMap
