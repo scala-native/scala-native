@@ -8,7 +8,9 @@ package scala.scalanative.javalibintf.testkit;
  * called: later changes made with the C library {@code setenv} or {@code unsetenv} do not
  * reach it. The methods of this class change both the values returned by
  * {@code System.getenv} and the process environment, seen by native code and by child
- * processes.
+ * processes. On Windows the process environment is changed with
+ * {@code SetEnvironmentVariableW}: the C runtime's own copy, read by its {@code getenv},
+ * keeps the old values.
  *
  * <p>Changes are not synchronized with code iterating over the map returned by
  * {@link java.lang.System#getenv()} in another thread.
@@ -26,7 +28,8 @@ public final class System {
    * @param value the new value of the variable
    * @throws NullPointerException if {@code name} or {@code value} is null
    * @throws IllegalArgumentException if {@code name} is empty or contains {@code '='} (on
-   *     Windows, after its first character) or {@code '\0'}, or if {@code value} contains {@code '\0'}
+   *     Windows, after its first character) or {@code '\0'}, or if {@code value} contains {@code '\0'}, or if either contains an
+   *     unpaired surrogate
    * @throws IllegalStateException if the process environment could not be changed
    */
   public static final void setEnv(java.lang.String name, java.lang.String value) {
@@ -39,7 +42,7 @@ public final class System {
    * @param name the name of the variable
    * @throws NullPointerException if {@code name} is null
    * @throws IllegalArgumentException if {@code name} is empty or contains {@code '='} (on
-   *     Windows, after its first character) or {@code '\0'}
+   *     Windows, after its first character) or {@code '\0'} or an unpaired surrogate
    * @throws IllegalStateException if the process environment could not be changed
    */
   public static final void unsetEnv(java.lang.String name) {

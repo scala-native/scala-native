@@ -15,6 +15,8 @@ import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.runtime.{Intrinsics, Platform}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
+import scala.scalanative.windows.ErrorCodes.ERROR_ENVVAR_NOT_FOUND
+import scala.scalanative.windows.ErrorHandlingApi.GetLastError
 import scala.scalanative.windows.FileApi._
 import scala.scalanative.windows.ProcessEnvApi._
 import scala.scalanative.windows.UserEnvApi._
@@ -585,14 +587,19 @@ object EnvVars {
     unmodifiable
   }
 
-  def getenv(key: String): String =
-    if (lockFreeReads) byName.get(key)
-    else
-      synchronized {
-        val value = byName.get(key)
-        if (value != null || complete) value
-        else find(key)
-      }
+  def getenv(key: String): String = {
+    if (lockFreeReads) {
+      val value = byName.get(key)
+      // Once cleared by an edit the flag stays false: if it is still set, no
+      // edit overlapped the read
+      if (lockFreeReads) return value
+    }
+    synchronized {
+      val value = byName.get(key)
+      if (value != null || complete) value
+      else find(key)
+    }
+  }
 
   private def takeSnapshot(): Unit =
     if (snapshot == null) {
@@ -610,9 +617,12 @@ object EnvVars {
 
   // Decodes every entry into the maps and drops the snapshot; call with the
   // lock held and `complete` false. The first of duplicate names wins, as in
-  // libc getenv, also over entries cached by `find`.
+  // libc getenv. Entries cached by `find` are decoded again, so that names
+  // decoding alike (malformed UTF-8) resolve in snapshot order.
   private def decodeAll(): Unit = {
     takeSnapshot()
+    decoded.clear()
+    byName.clear()
     var i = 0
     while (i < entryStarts.length - 1) {
       val start = entryStarts(i)
@@ -670,8 +680,8 @@ object EnvVars {
   def set(name: String, value: String): Unit = {
     checkName(name)
     ju.Objects.requireNonNull(value, "value")
-    if (value.indexOf('\u0000') >= 0)
-      throw new IllegalArgumentException("Invalid value: contains NUL")
+    if (value.indexOf('\u0000') >= 0 || hasUnpairedSurrogate(value))
+      throw new IllegalArgumentException(s"Invalid value: '$value'")
     edit(name, value)
   }
 
@@ -685,8 +695,21 @@ object EnvVars {
     ju.Objects.requireNonNull(name, "name")
     // As in ProcessBuilder.environment(), a leading '=' is allowed on Windows
     if (name.isEmpty() || name.indexOf('=', nameStart) >= 0 ||
-        name.indexOf('\u0000') >= 0)
+        name.indexOf('\u0000') >= 0 || hasUnpairedSurrogate(name))
       throw new IllegalArgumentException(s"Invalid name: '$name'")
+  }
+
+  // Not encodable: the native environment would get a replacement character
+  private def hasUnpairedSurrogate(s: String): Boolean = {
+    var i = 0
+    while (i < s.length()) {
+      val c = s.charAt(i)
+      if (Character.isHighSurrogate(c) && i + 1 < s.length() &&
+          Character.isLowSurrogate(s.charAt(i + 1))) i += 2
+      else if (Character.isSurrogate(c)) return true
+      else i += 1
+    }
+    false
   }
 
   private def edit(name: String, value: String): Unit = synchronized {
@@ -696,7 +719,9 @@ object EnvVars {
         SetEnvironmentVariableW(
           toCWideStringUTF16LE(name),
           if (value == null) null else toCWideStringUTF16LE(value)
-        )
+        ) ||
+          // Removing a missing variable does nothing, as with unsetenv
+          (value == null && GetLastError() == ERROR_ENVVAR_NOT_FOUND)
       else {
         val cName = toCString(name, StandardCharsets.UTF_8)
         if (value == null) posixStdlib.unsetenv(cName) == 0
@@ -734,12 +759,15 @@ object EnvVars {
     var i = 0
     while (i < count) {
       starts(i) = size
-      size += string.strlen(env(i)).toInt + 1
+      // environ may shrink meanwhile: a missing entry stays empty
+      val entry = env(i)
+      if (entry != null) size += string.strlen(entry).toInt
+      size += 1
       i += 1
     }
     starts(count) = size
-    // Zero-filled: if environ changes meanwhile, copy at most the measured
-    // length, every entry stays NUL-terminated
+    // Zero-filled: copy at most the measured length, every entry stays
+    // NUL-terminated
     val bytes = new scala.Array[scala.Byte](size)
     i = 0
     while (i < count && env(i) != null) {
