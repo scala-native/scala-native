@@ -104,7 +104,11 @@ class ZipFileSystemFormatTest {
     // The extensible data is itself like a ZIP64 end record of no entries
     val recordLike = zip64EndLookalike(Zip64EndSize - 12).toByteArray()
     check(
-      prefix ++ bytes(zip64, zip64Records = true, zip64ExtensibleData = recordLike),
+      prefix ++ bytes(
+        zip64,
+        zip64Records = true,
+        zip64ExtensibleData = recordLike
+      ),
       badSize
     )
     // The last comment looks like a locator whose offset overflows, after
@@ -119,7 +123,8 @@ class ZipFileSystemFormatTest {
   @Test def classicArchiveWithAZip64RecordOfAnotherDisk(): Unit = {
     // The classic end record gives every field, the ZIP64 one says disk 1
     val b = bytes(entries, zip64Records = true)
-    val buf = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    val buf =
+      java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN)
     val end = b.length - 22
     val record = end - 20 - Zip64EndSize
     buf.putInt(record + 16, 1)

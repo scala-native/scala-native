@@ -340,7 +340,9 @@ private[zip] object ZipDirectory {
     // By where records end, the positions of records ending there, highest
     // first: one may be in the extensible data of another
     private val byEnd =
-      new java.util.HashMap[java.lang.Long, java.util.ArrayList[java.lang.Long]]()
+      new java.util.HashMap[java.lang.Long, java.util.ArrayList[
+        java.lang.Long
+      ]]()
 
     /* The records ending where the locator starts, at or after `recorded`,
      * their offset in the archive without a prefix, highest first. The file
