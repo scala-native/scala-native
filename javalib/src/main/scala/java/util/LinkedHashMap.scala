@@ -74,6 +74,11 @@ class LinkedHashMap[K, V](
    */
   private var nodeWasAddedAppends = true
 
+  /* Cleared while clone() copies the nodes: it must neither evict entries nor
+   * call `removeEldestEntry`.
+   */
+  private var evictsEldest = true
+
   override private[util] def nodeWasAdded(node: HashMap.Node[K, V]): Unit = {
     val lhmNode = asMyNode(node)
 
@@ -82,7 +87,7 @@ class LinkedHashMap[K, V](
     else
       prependToOrderedList(lhmNode)
 
-    if (removeEldestEntry(eldest))
+    if (evictsEldest && removeEldestEntry(eldest))
       removeNode(eldest)
   }
 
@@ -217,10 +222,13 @@ class LinkedHashMap[K, V](
     }
   }
 
-  override def clone(): AnyRef = {
-    val result = new LinkedHashMap[K, V](size(), loadFactor, accessOrder)
-    result.putAll(this)
-    result
+  override private[util] def copyNodesOf(original: HashMap[K, V]): Unit = {
+    eldest = null
+    youngest = null
+    nodeWasAddedAppends = true
+    evictsEldest = false
+    super.copyNodesOf(original)
+    evictsEldest = true
   }
 
   // JEP 431 SequencedMap methods. Since: Java 21
