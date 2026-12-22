@@ -147,13 +147,12 @@ object NativeConfigOptions extends Options[NativeConfig]("Native Config options:
     "Linking options passed to LLVM. Multiple can be defined.",
     repeatable = true
   )((c, x) => c.withLinkingOptions(c.linkingOptions :+ x))
-  // As released, --compile-option and --cpp-compile-option update C options
 
   val compileOption = value[String]("--compile-option")(
     "<passed-option>",
-    "Compilation options passed to LLVM. Multiple can be defined.",
+    "Compilation options passed to LLVM for C, C++ and LLVM IR sources, use --c-compile-option for C only flags such as -std. Multiple can be defined.",
     repeatable = true
-  )((c, x) => c.withCOptions(c.cOptions :+ x))
+  )((c, x) => c.withCompileOptions(c.compileOptions :+ x))
 
   val cCompileOption = value[String]("--c-compile-option", "--copt")(
     "<option>",
@@ -165,7 +164,7 @@ object NativeConfigOptions extends Options[NativeConfig]("Native Config options:
     "<option>",
     "Compilation options used when compiling C++ files only. Multiple can be defined.",
     repeatable = true
-  )((c, x) => c.withCOptions(c.cppOptions :+ x))
+  )((c, x) => c.withCppOptions(c.cppOptions :+ x))
 
   val targetTriple = value[String]("--target-triple")(
     "<config-string>",

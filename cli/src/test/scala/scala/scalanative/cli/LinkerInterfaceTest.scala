@@ -98,11 +98,9 @@ class LinkerInterfaceTest {
       Seq("-lpython3", "-lm", "-Wl,-soname,libfoo.so"),
       nc.linkingOptions
     )
-    // Released behaviour: --compile-option is collected as a C option, and
-    // --cpp-compile-option replaces the C options
-    assertEquals(Nil, nc.compileOptions)
-    assertEquals(Seq("-DCPP"), nc.cOptions)
-    assertEquals(Nil, nc.cppOptions)
+    assertEquals(Seq("-O2"), nc.compileOptions)
+    assertEquals(Seq("-DC"), nc.cOptions)
+    assertEquals(Seq("-DCPP"), nc.cppOptions)
     assertTrue(nc.embedResources)
     assertEquals(Some(false), nc.multithreading)
     assertEquals(2, parse(scalaCliArgs: _*).verbose)
@@ -238,8 +236,8 @@ class LinkerInterfaceTest {
       "/bin/clang++"
     ).nativeConfig
     assertEquals(Some(true), nc.multithreading)
-    assertEquals(Seq("-DCPP"), nc.cOptions)
-    assertEquals(Nil, nc.cppOptions)
+    assertEquals(Seq("-DC"), nc.cOptions)
+    assertEquals(Seq("-DCPP"), nc.cppOptions)
     assertEquals(Paths.get("/bin/clang++"), nc.clangPP)
   }
 
