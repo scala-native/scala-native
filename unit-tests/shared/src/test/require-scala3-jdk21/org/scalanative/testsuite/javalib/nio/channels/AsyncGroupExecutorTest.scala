@@ -37,7 +37,9 @@ class AsyncGroupExecutorTest {
       val listener = AsynchronousServerSocketChannel
         .open(group)
         .bind(new InetSocketAddress(loopback, 0))
-      val client = AsynchronousSocketChannel.open(group)
+      // In the default group: the JDK on Windows completes the write on the
+      // blocked group's thread.
+      val client = AsynchronousSocketChannel.open()
       client.connect(listener.getLocalAddress()).get(5, TimeUnit.SECONDS)
       val server = listener.accept().get(5, TimeUnit.SECONDS)
       try {
@@ -57,26 +59,27 @@ class AsyncGroupExecutorTest {
           .get(5, TimeUnit.SECONDS)
         assertTrue(entered.await(5, TimeUnit.SECONDS))
 
-        // Socket IO on a virtual thread, unrelated to the group.
+        // A virtual thread parked in a socket read, unrelated to the group:
+        // only the poller can wake it.
         val ss = ServerSocketChannel.open()
         ss.bind(new InetSocketAddress(loopback, 0))
+        val c = SocketChannel.open(ss.getLocalAddress())
+        val s = ss.accept()
         val echoed = new CompletableFuture[String]()
         val vt = Thread.ofVirtual().start { () =>
           try {
-            val c = SocketChannel.open(ss.getLocalAddress())
-            val s = ss.accept()
-            c.write(ByteBuffer.wrap("pong".getBytes()))
             val buf = ByteBuffer.allocate(4)
             while (buf.hasRemaining() && s.read(buf) >= 0) ()
             echoed.complete(new String(buf.array()))
-            c.close(); s.close()
           } catch { case t: Throwable => echoed.completeExceptionally(t) }
         }
+        Thread.sleep(100) // the reader parks
+        c.write(ByteBuffer.wrap("pong".getBytes()))
         try assertEquals("pong", echoed.get(10, TimeUnit.SECONDS))
         finally {
           release.countDown()
           vt.join(10000)
-          ss.close()
+          c.close(); s.close(); ss.close()
         }
       } finally { client.close(); server.close(); listener.close() }
     } finally {
