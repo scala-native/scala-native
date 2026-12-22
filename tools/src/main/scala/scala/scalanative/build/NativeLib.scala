@@ -113,8 +113,12 @@ private[scalanative] object NativeLib {
       // The C runtime and generated code must use the same object header
       val classReference =
         codegen.ClassReference.compileOptions(config.compilerConfig)
+      val allocation = codegen.AllocationFastPath
+        .compileOptions(config.compilerConfig, analysis)
       config.withCompilerConfig(
-        _.withCompileOptions(_ ++ preprocessorFlags ++ classReference)
+        _.withCompileOptions(
+          _ ++ preprocessorFlags ++ classReference ++ allocation
+        )
       )
     }
 

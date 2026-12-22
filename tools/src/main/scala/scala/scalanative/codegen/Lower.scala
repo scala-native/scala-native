@@ -1772,12 +1772,11 @@ private[scalanative] object Lower {
             allocMethod,
             Seq(rtti(cls).const, nir.Val.Size(size.toInt))
           )
-          if (meta.inlinesAllocation && size < LARGE_OBJECT_MIN_SIZE) {
-            val alignedSize = AllocationFastPath.alignedSize(size)
-            genBumpAlloc(buf, n, cls.ty, nir.Val.Size(alignedSize), nir.Val.True)(
+          if (!meta.inlinesAllocation) buf.let(n, call, unwind)
+          else
+            AllocationFastPath.genAlloc(buf, fresh, n, cls.ty, nir.Val.Size(size), call, unwind)(
               genStoreHeader(buf, _, cls)
-            )(buf.let(call, unwind))
-          } else buf.let(n, call, unwind)
+            )
       }
     }
 
@@ -1797,61 +1796,6 @@ private[scalanative] object Lower {
         val reference = buf.elem(nir.Type.Byte, obj, Seq(nir.Val.Long(ClassReference.ReferenceOffset)), none)
         buf.store(nir.Type.Int, reference, buf.conv(nir.Conv.Trunc, nir.Type.Int, offset, none), none)
       }
-    }
-
-    /** Allocates `size` bytes from the allocator of the current mutator thread if they fit and `small` holds, see AllocationFastPath. The memory is zeroed,
-     *  `init` writes the header. Otherwise `slowPath` allocates.
-     */
-    private def genBumpAlloc(
-        buf: nir.InstructionBuilder,
-        n: nir.Local,
-        ty: nir.Type.RefKind,
-        size: nir.Val,
-        small: nir.Val
-    )(init: nir.Val => Unit)(slowPath: => nir.Val)(implicit
-        srcPosition: nir.SourcePosition,
-        scopeId: nir.ScopeId
-    ): Unit = {
-      import AllocationFastPath._
-      val none = nir.Next.None
-      val fastL, slowL, joinL = fresh()
-      def field(base: nir.Val, offset: Long) =
-        buf.elem(nir.Type.Byte, base, Seq(nir.Val.Long(offset)), none)
-      def address(ptr: nir.Val) = buf.conv(nir.Conv.Ptrtoint, nir.Type.Long, ptr, none)
-
-      val mutatorThread =
-        if (!platform.isMultithreadingEnabled) CurrentMutatorThread
-        else buf.call(ThreadLocalAddressSig, ThreadLocalAddress, Seq(CurrentMutatorThread), none)
-      val allocator = buf.load(nir.Type.Ptr, mutatorThread, none)
-      val cursorField = field(allocator, CursorOffset)
-      val start = buf.load(nir.Type.Ptr, cursorField, none)
-      val end = buf.elem(nir.Type.Byte, start, Seq(size), none)
-      val limit = buf.load(nir.Type.Ptr, field(allocator, LimitOffset), none)
-      val fits = buf.bin(
-        nir.Bin.And,
-        nir.Type.Bool,
-        buf.comp(nir.Comp.Ine, nir.Type.Ptr, start, nir.Val.Null, none),
-        buf.comp(nir.Comp.Ule, nir.Type.Ptr, end, limit, none),
-        none
-      )
-      buf.branch(buf.bin(nir.Bin.And, nir.Type.Bool, small, fits, none), nir.Next(fastL), nir.Next(slowL))
-
-      buf.label(fastL)
-      buf.store(nir.Type.Ptr, cursorField, end, none)
-      val bytemap = buf.load(nir.Type.Ptr, field(allocator, BytemapOffset), none)
-      val heapStart = buf.load(nir.Type.Ptr, bytemap, none)
-      val offset = buf.bin(nir.Bin.Isub, nir.Type.Long, address(start), address(heapStart), none)
-      val index = buf.bin(nir.Bin.Lshr, nir.Type.Long, offset, nir.Val.Long(AlignmentShift), none)
-      val objectMeta = buf.elem(nir.Type.Byte, field(bytemap, BytemapDataOffset), Seq(index), none)
-      buf.store(nir.Type.Byte, objectMeta, nir.Val.Byte(Allocated), none)
-      val prefetched = field(start, PrefetchDistance)
-      buf.call(PrefetchSig, Prefetch, Seq(prefetched, nir.Val.Int(0), nir.Val.Int(3), nir.Val.Int(1)), none)
-      init(start)
-      buf.jump(joinL, Seq(buf.conv(nir.Conv.Bitcast, ty, start, none)))
-
-      buf.label(slowL)
-      buf.jump(joinL, Seq(slowPath))
-      buf.label(joinL, Seq(nir.Val.Local(n, ty)))
     }
 
     private var lambdaStackSlots = nir.LocalMap.unallocated[nir.Val.Local]
@@ -1893,7 +1837,7 @@ private[scalanative] object Lower {
       }
       val slot = if (lambdaStackSlots.isAllocated) lambdaStackSlots.getOrNull(n) else null
       if (slot != null) {
-        if (!meta.usesMultiShotContinuations) stackAlloc(slot, n)
+        if (!meta.analysis.usesMultiShotContinuations) stackAlloc(slot, n)
         else {
           // Multi-shot continuations relocate frames, allocate on the heap there
           val inBoundary = buf.call(ContinuationInBoundarySig, ContinuationInBoundary, Nil, unwind)
@@ -2350,31 +2294,20 @@ private[scalanative] object Lower {
       }
       val length = constLength.fold[nir.Val](buf.conv(nir.Conv.Zext, nir.Type.Size, len, none))(nir.Val.Size(_))
       val gcCall = nir.Op.Call(allocArraySig(arrayTy), allocArray, Seq(rtti(cls).const, length, nir.Val.Size(stride)))
-      val headerSize = ArrayHeader.size
-      val sizeAndSmall: Option[(nir.Val, nir.Val)] =
-        if (!meta.inlinesAllocation) None
-        else
-          constLength match {
-            case Some(length) =>
-              val size = AllocationFastPath.alignedSize(headerSize + length * stride)
-              if (size < AllocationFastPath.MaxSize) Some((nir.Val.Size(size), nir.Val.True))
-              else None
-            case None =>
-              val bytes = buf.bin(nir.Bin.Imul, nir.Type.Size, length, nir.Val.Size(stride), none)
-              val unaligned =
-                buf.bin(nir.Bin.Iadd, nir.Type.Size, bytes, nir.Val.Size(headerSize + AllocationFastPath.Alignment - 1), none)
-              val size = buf.bin(nir.Bin.And, nir.Type.Size, unaligned, nir.Val.Size(-AllocationFastPath.Alignment), none)
-              Some((size, buf.comp(nir.Comp.Ult, nir.Type.Size, size, nir.Val.Size(AllocationFastPath.MaxSize), none)))
-          }
-      sizeAndSmall match {
-        case Some((size, small)) =>
-          genBumpAlloc(buf, n, arrayTy, size, small) { obj =>
-            genStoreHeader(buf, obj, cls)
-            def header(idx: Int) = buf.elem(ArrayHeader.layout, obj, Seq(zero, nir.Val.Int(idx)), none)
-            buf.store(nir.Type.Int, header(ArrayHeader.LengthIdx), len, none)
-            buf.store(nir.Type.Int, header(ArrayHeader.StrideIdx), nir.Val.Int(stride.toInt), none)
-          }(buf.let(gcCall, unwind))
-        case None => buf.let(n, gcCall, unwind)
+      if (!meta.inlinesAllocation) buf.let(n, gcCall, unwind)
+      else {
+        val bytes = length match {
+          case nir.Val.Size(length) => nir.Val.Size(ArrayHeader.size + length * stride)
+          case _                    =>
+            val data = buf.bin(nir.Bin.Imul, nir.Type.Size, length, nir.Val.Size(stride), none)
+            buf.bin(nir.Bin.Iadd, nir.Type.Size, data, nir.Val.Size(ArrayHeader.size), none)
+        }
+        AllocationFastPath.genAlloc(buf, fresh, n, arrayTy, bytes, gcCall, unwind) { obj =>
+          genStoreHeader(buf, obj, cls)
+          def header(idx: Int) = buf.elem(ArrayHeader.layout, obj, Seq(zero, nir.Val.Int(idx)), none)
+          buf.store(nir.Type.Int, header(ArrayHeader.LengthIdx), len, none)
+          buf.store(nir.Type.Int, header(ArrayHeader.StrideIdx), nir.Val.Int(stride.toInt), none)
+        }
       }
     }
 

@@ -39,11 +39,16 @@ class AllocationFastPathTest extends CodeGenSpec {
             .withTargetTriple("arm64-apple-macosx11.0.0")
         )
     ) {
-      case (_, _, outfiles) =>
+      case (config, analysis, outfiles) =>
+        compileOptions = AllocationFastPath
+          .compileOptions(config.compilerConfig, analysis)
         outfiles
           .map(p => new String(Files.readAllBytes(p), UTF_8))
           .mkString("\n")
     }
+
+  // Of the last `ir`, the layout the C runtime checks
+  private var compileOptions: Seq[String] = Nil
 
   private def function(ir: String, name: String): String = {
     val lines = ir.linesIterator.dropWhile(l =>
@@ -74,6 +79,10 @@ class AllocationFastPathTest extends CodeGenSpec {
     val refs = function(module, "Main$D4refs")
     assertTrue(refs, refs.contains("@\"scalanative_GC_alloc_array\"("))
     assertFalse(refs, refs.contains("ObjectArray$"))
+    assertTrue(compileOptions.contains("-DSCALANATIVE_INLINE_ALLOC"))
+    assertTrue(
+      compileOptions.contains("-DSCALANATIVE_INLINE_ALLOC_ALLOCATOR_CURSOR=8")
+    )
   }
 
   @Test def singleThreadedUsesAGlobal(): Unit = {
@@ -93,6 +102,7 @@ class AllocationFastPathTest extends CodeGenSpec {
       extra: String = ""
   ) = {
     val module = ir(setup, extra)
+    assertEquals(Nil, compileOptions)
     for (name <- Seq("Main$D3obj", "Main$D4ints", "Main$D4refs")) {
       val body = function(module, name)
       assertFalse(name, body.contains("@\"currentMutatorThread\""))

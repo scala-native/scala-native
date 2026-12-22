@@ -263,6 +263,19 @@ object ReachabilityAnalysis {
       val resolvedVals: mutable.Map[String, nir.Val],
       val foundServiceProviders: FoundServiceProviders
   ) extends ReachabilityAnalysis {
+
+    /** The program suspends continuations, see `nir.Attr.Define` */
+    lazy val usesContinuations: Boolean =
+      preprocessorDefinitions.exists(
+        _.name.startsWith("__SCALANATIVE_DELIMCC_")
+      )
+
+    /** Multi-shot continuations relocate frames, see docs/contrib/nir.md */
+    lazy val usesMultiShotContinuations: Boolean =
+      preprocessorDefinitions.exists(
+        _.name == "__SCALANATIVE_DELIMCC_MULTISHOT"
+      )
+
     /* Each search walks every implementor of a scope; caching is safe as no
      * class is added or allocated after the analysis.
      */

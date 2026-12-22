@@ -528,14 +528,12 @@ private[scalanative] object LLVM {
       analysis: ReachabilityAnalysis.Result
   ): Seq[String] = {
     def isNativeSource = compiledFile.exists(!isLlvmIR(_))
-    def usesContinuations = analysis.preprocessorDefinitions
-      .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
       // Inlined C/C++ could reuse a TLS address across a continuation suspend,
       // reading the old carrier's state after a virtual thread migrates.
       case _
-          if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
+          if isNativeSource && config.compilerConfig.multithreadingSupport && analysis.usesContinuations =>
         Seq("-fno-lto")
       case lto => Seq(s"-flto=${lto.name}")
     }
