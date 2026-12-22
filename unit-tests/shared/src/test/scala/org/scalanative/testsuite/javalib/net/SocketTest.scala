@@ -121,6 +121,53 @@ class SocketTest {
     }
   }
 
+  // Scala Native Issue #5826
+  @Test def receiveBufferSize_verify(): Unit = {
+    /* receiveBufferSize handling is likely to vary widely across operating
+     * systems. Test only Linux, the subject of SN Issue #5826, and
+     * macOS as known 'normal' case. This makes it easier to pick
+     * 'magic number' constants which are known to be valid for those
+     * operating systems without introducing the complexity of determining
+     * values other 'normal' operating systems.
+     *
+     * On Linux, read and study "man 7 socket", particularly the SO_RCVBUF
+     * option and its description of /proc/sys/net/core/rmem_default and
+     * /proc/sys/net/core/rmem_max.
+     *
+     * The constant is chosen to be a good guess for being large enough
+     * to be valid but highly likely to be smaller than the default,
+     * even with rounding to various boundaries. This means that the
+     * setReceiveBufferSize() call is highly likely to actually change
+     * that buffer. The following getReceiveBuffer() should see fresh
+     * not cached, data.
+     */
+
+    if (Platform.isLinux || Platform.isApple) {
+      val s = new Socket()
+
+      try {
+        val prevValue = s.getReceiveBufferSize()
+        assertTrue(prevValue > 0)
+
+        val newValue =
+          if (prevValue < 2048) 1024
+          else (prevValue / 2)
+
+        s.setReceiveBufferSize(newValue)
+
+        val verifyValue = s.getReceiveBufferSize()
+
+        assertEquals(
+          "receiveBufferSize",
+          newValue,
+          verifyValue
+        )
+      } finally {
+        s.close()
+      }
+    }
+  }
+
   @Test def sendBufferSize(): Unit = {
     // This test basically checks that getSendBufferSize &
     // setSendBufferSize do not unexpectedly throw and that the former

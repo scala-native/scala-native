@@ -11,6 +11,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 class ServerSocketTest {
 
@@ -96,6 +97,36 @@ class ServerSocketTest {
       classOf[java.net.SocketException],
       Await.result(serverThread, 10.seconds)
     )
+  }
+
+  // Scala Native Issue #5826
+  @Test def receiveBufferSize_verify(): Unit = {
+
+    // See comments in test of same name in SocketTest about OS restriction.
+    if (Platform.isLinux || Platform.isApple) {
+      val s = new ServerSocket()
+
+      try {
+        val prevValue = s.getReceiveBufferSize()
+        assertTrue(prevValue > 0)
+
+        val newValue =
+          if (prevValue < 2048) 1024
+          else (prevValue / 2)
+
+        s.setReceiveBufferSize(newValue)
+
+        val verifyValue = s.getReceiveBufferSize()
+
+        assertEquals(
+          "receiveBufferSize",
+          newValue,
+          verifyValue
+        )
+      } finally {
+        s.close()
+      }
+    }
   }
 
   @Test def soTimeout(): Unit = {
