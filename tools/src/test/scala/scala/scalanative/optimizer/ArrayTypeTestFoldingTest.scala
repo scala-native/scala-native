@@ -173,9 +173,9 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
       assertFalse(entry.show, keepsCast)
       assertEquals(entry.show, Seq(nir.Val.True), sinkArgs(entry))
   }
-  // A clone has the class of the array it copies: the cast scalac adds after
-  // the call folds
-  @Test def castOfArrayCloneFolds(): Unit = optimize(
+  // A clone or a copy has the class of the array it copies: the cast scalac
+  // adds after the call folds
+  @Test def castOfArrayCopyFolds(): Unit = optimize(
     entry = "Test",
     sources = Map(
       "Test.scala" ->
@@ -186,9 +186,15 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
            |    a.clone()
            |  @noinline def clonedTraits(a: Array[CharSequence]): Array[CharSequence] =
            |    a.clone()
+           |  @noinline def copied(a: Array[Array[AnyRef]]): Array[Array[AnyRef]] =
+           |    java.util.Arrays.copyOf(a, 2)
+           |  @noinline def copiedRange(a: Array[Array[AnyRef]]): Array[Array[AnyRef]] =
+           |    java.util.Arrays.copyOfRange(a, 0, 1)
            |  def main(args: Array[String]): Unit = {
-           |    println(cloned(make(args.length)).length)
+           |    val matrix = make(args.length)
+           |    println(cloned(matrix).length)
            |    println(clonedTraits(new Array[CharSequence](args.length)).length)
+           |    println(copied(matrix).length + copiedRange(matrix).length)
            |  }
            |}
            |""".stripMargin
@@ -197,9 +203,11 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
   ) {
     case (_, result) =>
       val methods = result.defns.collect {
-        case defn: nir.Defn.Define if defn.name.show.contains("cloned") => defn
+        case defn: nir.Defn.Define
+            if Seq("cloned", "copied").exists(defn.name.show.contains) =>
+          defn
       }
-      assertEquals(methods.map(_.name.show).mkString(", "), 2, methods.size)
+      assertEquals(methods.map(_.name.show).mkString(", "), 4, methods.size)
       methods.foreach { defn =>
         val casts = defn.insts.collect {
           case inst @ nir.Inst.Let(_, nir.Op.As(_: nir.Type.Array, _), _) =>

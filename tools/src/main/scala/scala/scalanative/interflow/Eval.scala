@@ -180,15 +180,29 @@ private[interflow] trait Eval { self: Interflow =>
     unreachable
   }
 
-  // ObjectArray.clone, the clone of every array of references
-  private object ArrayClone {
-    def unapply(name: nir.Global): Boolean = name match {
-      case nir.Global.Member(owner, sig) =>
-        owner == nir.Rt.ObjectArray.name && (sig.unmangled match {
-          case nir.Sig.Method("clone", _, _) => true
-          case _                             => false
-        })
-      case _ => false
+  /* Methods returning a copy of an array argument, of its class, by the index
+   * of that argument: ObjectArray.clone, and java.util.Arrays.copyOf and
+   * copyOfRange of arrays of references without a new type.
+   */
+  private object ArrayCopy {
+    private val ArraysModule = nir.Global.Top("java.util.Arrays$")
+    private val Refs = nir.Type.Array(nir.Rt.Object)
+    private val CopyOf =
+      nir.Sig.Method("copyOf", Seq(Refs, nir.Type.Int, Refs))
+    private val CopyOfRange =
+      nir.Sig.Method("copyOfRange", Seq(Refs, nir.Type.Int, nir.Type.Int, Refs))
+
+    def unapply(name: nir.Global): Option[Int] = name match {
+      case nir.Global.Member(owner, sig) if owner == nir.Rt.ObjectArray.name =>
+        sig.unmangled match {
+          case nir.Sig.Method("clone", _, _) => Some(0)
+          case _                             => None
+        }
+      case nir.Global.Member(ArraysModule, sig) =>
+        val unmangled = sig.unmangled
+        if (unmangled == CopyOf || unmangled == CopyOfRange) Some(1)
+        else None
+      case _ => None
     }
   }
 
@@ -265,16 +279,16 @@ private[interflow] trait Eval { self: Interflow =>
           case _ =>
             nonIntrinsic
         }
-        // A clone of an array has the class of the array: typed as such, the
-        // cast that follows the call folds
+        // A copy of an array has the class of the original: typed as such,
+        // the cast that follows the call folds
         (emeth, result) match {
-          case (nir.Val.Global(ArrayClone(), _), nir.Val.Local(id, _)) =>
-            val receiver = eval(args.head)
-            val receiverTy = receiver match {
+          case (nir.Val.Global(ArrayCopy(original), _), nir.Val.Local(id, _)) =>
+            val value = eval(args(original))
+            val valueTy = value match {
               case InstanceRef(ty) => ty
-              case _               => receiver.ty
+              case _               => value.ty
             }
-            receiverTy match {
+            valueTy match {
               case ty: nir.Type.Array =>
                 nir.Val.Local(id, ty.copy(nullable = false))
               case _ => result
