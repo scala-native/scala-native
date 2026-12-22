@@ -2102,7 +2102,8 @@ private[scalanative] object Lower {
 
       def cached(id: nir.Local, cls: Class, cache: BoxCache, index: nir.Val): Unit = {
         val boxes = nir.Val.Global(cache.name, nir.Type.Ptr)
-        buf.let(id, nir.Op.Elem(cachedBox(cls, 0).ty, boxes, Seq(index)), unwind)
+        val box = buf.let(fresh(), nir.Op.Elem(cachedBox(cls, 0).ty, boxes, Seq(index)), unwind)
+        buf.let(id, copyOrNamedValue(id, ty, box), unwind)
       }
 
       (ty, unboxFields.get(ty)) match {
