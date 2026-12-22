@@ -221,7 +221,8 @@ static inline bool Allocator_fewFreeBlocks(Allocator *allocator) {
     uint64_t freeBlocks = atomic_load_explicit(
         &allocator->blockAllocator->sweptFreeBlockCount, memory_order_relaxed);
     return freeBlocks * 100 <
-           (uint64_t)heap.blockCount * MEDIUM_HOLES_FREE_PERCENT;
+           (uint64_t)__atomic_load_n(&heap.blockCount, __ATOMIC_RELAXED) *
+               MEDIUM_HOLES_FREE_PERCENT;
 }
 
 /**
