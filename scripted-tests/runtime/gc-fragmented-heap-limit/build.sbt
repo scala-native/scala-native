@@ -30,6 +30,7 @@ runFragmented := {
   implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
   val binary = nativeExecutable((Compile / nativeLink).value)
   val proc = new ProcessBuilder(binary.getAbsolutePath)
+  proc.environment().put("GC_INITIAL_HEAP_SIZE", "4M")
   proc.environment().put("GC_MAXIMUM_HEAP_SIZE", "64M")
   proc.inheritIO()
 
