@@ -510,9 +510,12 @@ private[runtime] object LinkedClasses {
       }
       else if (element.length() > 2 && element.charAt(0) == 'L' &&
           element.charAt(element.length() - 1) == ';' &&
-          element.charAt(1) != '[')
-        forName(element.substring(1, element.length() - 1))
-      else notFound()
+          element.charAt(1) != '[') {
+        // `L...;` names a class, never a primitive type
+        val cls = forName(element.substring(1, element.length() - 1))
+        if (cls.isPrimitive()) notFound()
+        cls
+      } else notFound()
     if (dims > ArrayClasses.MaxDimensions) notFound()
     var cls = component
     while (dims > 0) {

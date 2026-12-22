@@ -519,7 +519,17 @@ private[interflow] trait Eval { self: Interflow =>
           case nir.Type.Null =>
             nir.Val.False
           case objty: nir.Type.RefKind if Sub.isStrictArrayTest(refty) =>
-            if (!Sub.isArray(objty, refty.asInstanceOf[nir.Type.Array]))
+            // With lenient casts the declared type of an array may not be
+            // its class: only an allocation or an exact type tells it
+            val knownClass =
+              config.compilerConfig.semanticsConfig.strictArrayCasts ||
+                InstanceRef.unapply(obj).isDefined ||
+                (objty match {
+                  case ty: nir.Type.Ref => ty.isExact
+                  case _                => false
+                })
+            if (!knownClass ||
+                !Sub.isArray(objty, refty.asInstanceOf[nir.Type.Array]))
               fallback
             else if (!objty.isNullable) nir.Val.True
             else objNotNull

@@ -147,6 +147,31 @@ class ArrayTypeTestFoldingTest extends OptimizerSpec {
       assertNotFoldedToTrue(entry)
   }
 
+  // A declared array type proves nothing when casts are lenient
+  @Test def typeTestOfMistypedReturnStaysWithLenientCasts(): Unit = optimize(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """|import scala.scalanative.annotation.nooptimize
+           |object Test {
+           |  @noinline @nooptimize def sink(b: Boolean): Unit = println(b)
+           |  @noinline @nooptimize def mistyped(): Array[String] =
+           |    new Array[AnyRef](1).asInstanceOf[Array[String]]
+           |  def main(args: Array[String]): Unit = {
+           |    val strings: AnyRef = mistyped()
+           |    sink(strings.isInstanceOf[Array[String]])
+           |  }
+           |}
+           |""".stripMargin
+    ),
+    setupConfig = lenientCasts
+  ) {
+    case (_, result) =>
+      val entry = findEntry(result.defns).get
+      assertEquals(entry.show, 1, sinkArgs(entry).size)
+      assertNotFoldedToTrue(entry)
+  }
+
   @Test def lenientCastsAcceptAnyArrayOfReferences(): Unit = optimize(
     entry = "Test",
     sources = Map(

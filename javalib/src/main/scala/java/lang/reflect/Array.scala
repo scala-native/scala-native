@@ -31,6 +31,9 @@ object Array {
     }
   }
 
+  // Of array types, as in the JVM
+  private final val MaxDimensions = 255
+
   def newInstance(
       componentType: Class[_],
       dimensions: scala.Array[scala.Int]
@@ -40,7 +43,26 @@ object Array {
     if (dimensions.length == 0)
       throw new IllegalArgumentException("Empty dimensions array")
 
-    // Class of the outermost array; creating it checks the dimensions
+    // Checked before creating any class, which stays in the runtime class pool
+    var rank = dimensions.length
+    var inner: Class[_] = componentType
+    while (inner.isArray()) {
+      rank += 1
+      inner = inner.getComponentType()
+    }
+    if (rank > MaxDimensions)
+      throw new IllegalArgumentException(
+        "Cannot create an array type with more than " + MaxDimensions +
+          " dimensions"
+      )
+    var idx = 0
+    while (idx < dimensions.length) {
+      if (dimensions(idx) < 0)
+        throw new NegativeArraySizeException(dimensions(idx).toString)
+      idx += 1
+    }
+
+    // Class of the outermost array
     var cls: Class[_] = componentType
     var level = 0
     while (level < dimensions.length) {
@@ -165,6 +187,10 @@ object Array {
 
   def set(array: AnyRef, index: Int, value: AnyRef): Unit = array match {
     case array: Array[Object] =>
+      if (index < 0 || index >= array.length)
+        throw new ArrayIndexOutOfBoundsException(
+          "Index " + index + " out of bounds for length " + array.length
+        )
       val component = array.getClass.getComponentType
       if (value != null && !component.isInstance(value))
         throw new IllegalArgumentException(

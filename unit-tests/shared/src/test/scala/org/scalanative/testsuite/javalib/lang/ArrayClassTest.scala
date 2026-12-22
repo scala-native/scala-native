@@ -17,6 +17,8 @@ object ArrayClassTest {
   // Arrays of these appear only through reflection
   class OnlyReflective
   class OnlyForName
+  // Only in requests rejected before their classes are created
+  class OnlyInRejectedRequests
 }
 
 class ArrayClassTest {
@@ -269,6 +271,33 @@ class ArrayClassTest {
     )
   }
 
+  @Test def rejectedNewInstanceCreatesNoClasses(): Unit = {
+    // Rejected before creating any of the 256 classes, which would not fit in
+    // the pool of classes created at runtime
+    assertThrows(
+      classOf[IllegalArgumentException],
+      JArray.newInstance(
+        classOf[OnlyInRejectedRequests],
+        Array.fill(256)(0): _*
+      )
+    )
+    assertThrows(
+      classOf[NegativeArraySizeException],
+      JArray.newInstance(classOf[OnlyInRejectedRequests], 1, -1)
+    )
+  }
+
+  @Test def setChecksTheIndexFirst(): Unit = {
+    assertThrows(
+      classOf[ArrayIndexOutOfBoundsException],
+      JArray.set(new Array[String](0), 0, Integer.valueOf(1))
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      JArray.set(new Array[String](1), 0, Integer.valueOf(1))
+    )
+  }
+
   @Test def arrayClassKind(): Unit = {
     for (cls <- Seq[Class[_]](
           classOf[Array[Int]],
@@ -464,6 +493,8 @@ class ArrayClassTest {
           "[Q",
           "[Ljava.lang.String",
           "[Lnot.existing.Clazz;",
+          "[Lint;",
+          "[Lvoid;",
           "int[]",
           "java.lang.String[]"
         ))
