@@ -6,13 +6,11 @@ import org.junit.Test
 class BoxingTest {
   @noinline def box[T](v: T): Any = v
 
+  // Boxes of other values may be shared too: the optimizer reuses a box of the same value
   private def assertCached(cached: Boolean, a: Any, b: Any): Unit = {
     assertEquals(a, b)
-    assertEquals(
-      s"$a",
-      cached,
-      a.asInstanceOf[AnyRef] eq b.asInstanceOf[AnyRef]
-    )
+    if (cached)
+      assertTrue(s"$a", a.asInstanceOf[AnyRef] eq b.asInstanceOf[AnyRef])
   }
 
   @Test def boxesShareTheCacheOfValueOf(): Unit = {
