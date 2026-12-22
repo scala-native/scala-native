@@ -22,6 +22,8 @@ void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
     BlockList_Init(&allocator->recycledBlocks, blockMetaStart);
     allocator->recycledBlockCount = 0;
     allocator->canUseReserve = false;
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
 }
 
 void Allocator_Clear(Allocator *allocator) {
@@ -34,15 +36,36 @@ void Allocator_Clear(Allocator *allocator) {
     allocator->largeBlock = NULL;
     allocator->largeCursor = NULL;
     allocator->largeLimit = NULL;
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
+}
+
+// A batch grows with the blocks this thread took since the last collection,
+// so a thread that allocates little does not keep free blocks from others.
+static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
+    if (allocator->freeBlocks == allocator->freeBlocksLimit) {
+        uint32_t max = allocator->blocksTaken + 1;
+        if (max > BLOCK_BATCH_MAX)
+            max = BLOCK_BATCH_MAX;
+        uint32_t count;
+        BlockMeta *first = BlockAllocator_GetFreeBlocks(
+            allocator->blockAllocator, allocator->canUseReserve, max, &count);
+        if (first == NULL)
+            return NULL;
+        allocator->freeBlocks = first;
+        allocator->freeBlocksLimit = first + count;
+    }
+    BlockMeta *block = allocator->freeBlocks++;
+    BlockMeta_SetFlag(block, block_simple);
+    allocator->blocksTaken++;
+    return block;
 }
 
 bool Allocator_newOverflowBlock(Allocator *allocator) {
-    BlockMeta *largeBlock = BlockAllocator_GetFreeBlockForSmallAllocation(
-        allocator->blockAllocator, allocator->canUseReserve);
+    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator);
     if (largeBlock == NULL) {
         return false;
     }
-    allocator->blocksTaken++;
     allocator->largeBlock = largeBlock;
     word_t *largeBlockStart = BlockMeta_GetBlockStart(
         allocator->blockMetaStart, allocator->heapStart, largeBlock);
@@ -251,12 +274,10 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(limit <= Block_GetBlockEnd(blockStart));
         Allocator_setRun(allocator, line, limit);
     } else {
-        block = BlockAllocator_GetFreeBlockForSmallAllocation(
-            allocator->blockAllocator, allocator->canUseReserve);
+        block = Allocator_takeFreeBlock(allocator);
         if (block == NULL) {
             return false;
         }
-        allocator->blocksTaken++;
         blockStart = BlockMeta_GetBlockStart(allocator->blockMetaStart,
                                              allocator->heapStart, block);
 

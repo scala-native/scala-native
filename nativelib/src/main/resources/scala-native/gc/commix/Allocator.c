@@ -24,6 +24,9 @@ void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
     allocator->heapStart = heapStart;
 
     LocalBlockList_Clear(&allocator->parkedBlocks);
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
+    allocator->blocksTaken = 0;
 }
 
 void Allocator_Clear(Allocator *allocator) {
@@ -34,6 +37,35 @@ void Allocator_Clear(Allocator *allocator) {
     allocator->largeBlock = NULL;
     allocator->largeCursor = NULL;
     allocator->largeLimit = NULL;
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
+    allocator->blocksTaken = 0;
+}
+
+// A batch grows with the blocks this thread took since the last collection,
+// so a thread that allocates little does not keep free blocks from others.
+static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
+    if (allocator->freeBlocks == allocator->freeBlocksLimit) {
+        uint32_t max = allocator->blocksTaken + 1;
+        if (max > BLOCK_BATCH_MAX)
+            max = BLOCK_BATCH_MAX;
+        uint32_t count;
+        BlockMeta *first = BlockAllocator_GetFreeBlocks(
+            allocator->blockAllocator, max, &count);
+        if (first == NULL)
+            return NULL;
+        allocator->freeBlocks = first;
+        allocator->freeBlocksLimit = first + count;
+    }
+    BlockMeta *block = allocator->freeBlocks++;
+    assert(BlockMeta_IsFree(block));
+    assert(block->debugFlag == dbg_free_in_collection);
+#ifdef GC_ASSERTIONS
+    block->debugFlag = dbg_in_use;
+#endif
+    BlockMeta_SetFlag(block, block_simple);
+    allocator->blocksTaken++;
+    return block;
 }
 
 static BlockMeta *Allocator_popParked(Allocator *allocator) {
@@ -174,8 +206,7 @@ static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
 }
 
 bool Allocator_newOverflowBlock(Allocator *allocator) {
-    BlockMeta *largeBlock =
-        BlockAllocator_GetFreeBlock(allocator->blockAllocator);
+    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator);
     if (largeBlock == NULL) {
         return false;
     }
@@ -318,7 +349,7 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(limit <= Block_GetBlockEnd(blockStart));
         Allocator_setRun(allocator, line, limit);
     } else {
-        block = BlockAllocator_GetFreeBlock(allocator->blockAllocator);
+        block = Allocator_takeFreeBlock(allocator);
         GC_LOG_DEBUG("Allocator_newBlock %p %" PRIu32 " for %p", block,
                      BlockMeta_GetBlockIndex(blockMetaStart, block), allocator);
         if (block == NULL) {

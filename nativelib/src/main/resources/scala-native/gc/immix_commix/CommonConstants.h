@@ -16,6 +16,11 @@
 #define LINE_SIZE_BITS 8
 #define BLOCK_COUNT_BITS 24
 
+// Most free blocks an allocator takes from the BlockAllocator at once
+#ifndef BLOCK_BATCH_MAX
+#define BLOCK_BATCH_MAX 16
+#endif
+
 #define BLOCK_TOTAL_SIZE (1 << BLOCK_SIZE_BITS)
 #define LINE_SIZE (1ULL << LINE_SIZE_BITS)
 #define LINE_METADATA_SIZE 1
