@@ -1830,7 +1830,7 @@ private[scalanative] object Lower {
         }
       } else
         impl.name match {
-          case implName: nir.Global.Member if captures.isEmpty =>
+          case implName: nir.Global.Member if captures.isEmpty && meta.hasConstantInstance(implName, desc) =>
             // Statically allocated instance, see Generate.genLambdaInstances
             val instance = nir.LambdaDescriptor.constantInstance(implName)
             val value = nir.Val.Global(instance, nir.Type.Ptr)

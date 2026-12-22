@@ -341,6 +341,96 @@ class LambdaEncodingTest extends CodeGenSpec {
     )
   }
 
+  @Test def multiShotContinuationsGuardStackAllocation(): Unit = lowered(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """
+          |import scala.scalanative.unsafe._
+          |// Stands for Continuations.multi, which is linked with this define
+          |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
+          |object MultiShot {
+          |  def handlersReset(): Unit = extern
+          |}
+          |object Test {
+          |  @noinline def run(f: Int => Int): Int = f(42)
+          |  def main(args: Array[String]): Unit = {
+          |    MultiShot.handlersReset()
+          |    val k = args.length
+          |    println(run(x => x + k))
+          |  }
+          |}
+          |""".stripMargin
+    ),
+    setupConfig = _.withMode(Mode.releaseFast)
+      .withOptimizerConfig(_.withStackAllocateLambdas(true))
+  ) { defns =>
+    val main = defns.collectFirst {
+      case defn: nir.Defn.Define
+          if defn.name.top.id == "Test$" && defn.name.sig.toString.contains(
+            "main"
+          ) =>
+        defn
+    }.get
+    val insts = main.insts
+    def locals(inst: nir.Inst): Set[nir.Local] = {
+      val out = Set.newBuilder[nir.Local]
+      new nir.Traverse {
+        override def onVal(value: nir.Val): Unit = value match {
+          case nir.Val.Local(id, _) => out += id
+          case other                => super.onVal(other)
+        }
+      }.onInst(inst)
+      out.result()
+    }
+    def block(label: nir.Local): Seq[nir.Inst] =
+      insts
+        .dropWhile {
+          case nir.Inst.Label(`label`, _) => false
+          case _                          => true
+        }
+        .drop(1)
+        .takeWhile(!_.isInstanceOf[nir.Inst.Label])
+    val slot = insts.collectFirst {
+      case nir.Inst.Let(n, nir.Op.Stackalloc(nir.Type.StructValue(_), _), _) =>
+        n
+    }
+    assertTrue(s"Expected a stack slot:\n${main.show}", slot.isDefined)
+    val guard = insts.collectFirst {
+      case nir.Inst.Let(n, nir.Op.Call(_, nir.Val.Global(name, _), _), _)
+          if name == Lower.ContinuationInBoundaryName =>
+        n
+    }
+    assertTrue(s"Expected the guard:\n${main.show}", guard.isDefined)
+    val inBoundary = insts.collectFirst {
+      case nir.Inst.Let(n, nir.Op.Comp(_, _, nir.Val.Local(g, _), _), _)
+          if guard.contains(g) =>
+        n
+    }
+    val targets = insts.collectFirst {
+      case nir.Inst.If(
+            nir.Val.Local(c, _),
+            nir.Next.Label(thenp, _),
+            nir.Next.Label(elsep, _)
+          ) if inBoundary.contains(c) =>
+        (thenp, elsep)
+    }
+    assertTrue(
+      s"Expected a branch on the guard:\n${main.show}",
+      targets.isDefined
+    )
+    val (heapL, stackL) = targets.get
+    // Inside of a continuation boundary the lambda is allocated on the heap
+    assertFalse(
+      s"Heap path uses the stack slot:\n${main.show}",
+      block(heapL).exists(locals(_).contains(slot.get))
+    )
+    assertTrue(
+      s"Stack path does not use the stack slot:\n${main.show}",
+      block(stackL).headOption.exists(locals(_).contains(slot.get))
+    )
+  }
+
   @Test def escapingLambdaUsesSpecializedClassWithDirectCall(): Unit = optimize(
     entry = "Test",
     sources = Map(

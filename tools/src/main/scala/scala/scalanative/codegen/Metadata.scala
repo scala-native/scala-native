@@ -103,9 +103,8 @@ private[scalanative] class Metadata(
   def lambdaClass(desc: nir.LambdaDescriptor, impl: nir.Global): Class =
     linker.LambdaClasses.classOf(analysis, desc, impl)
 
-  /** Non-capturing lambdas, each has a static instance */
-  lazy val constantLambdas
-      : Seq[(nir.Global.Member, nir.LambdaDescriptor, Class)] = {
+  // Descriptor of the static instance of each non-capturing implementation
+  private lazy val constantLambdaDescriptors = {
     val instances =
       mutable.LinkedHashMap.empty[nir.Global.Member, nir.LambdaDescriptor]
     analysis.defns.foreach {
@@ -125,9 +124,23 @@ private[scalanative] class Metadata(
         }
       case _ => ()
     }
-    instances.iterator.map {
+    instances
+  }
+
+  /** Non-capturing lambdas, each has a static instance */
+  lazy val constantLambdas
+      : Seq[(nir.Global.Member, nir.LambdaDescriptor, Class)] =
+    constantLambdaDescriptors.iterator.map {
       case (impl, desc) => (impl, desc, lambdaClass(desc, impl))
     }.toSeq
+
+  /** An implementation shared by descriptors has an instance for the first */
+  def hasConstantInstance(
+      impl: nir.Global.Member,
+      desc: nir.LambdaDescriptor
+  ): Boolean = {
+    val instanceDesc = constantLambdaDescriptors.getOrElse(impl, null)
+    instanceDesc != null && instanceDesc == desc
   }
 
   /** Lambda allocations (per method) that can be placed on the stack */
