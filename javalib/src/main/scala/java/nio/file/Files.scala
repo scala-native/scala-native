@@ -111,9 +111,10 @@ object Files {
       n
     } finally
       try out.close()
-      finally if (!copied)
-        try providerOf(target).deleteIfExists(target)
-        catch { case _: IOException => () }
+      finally
+        if (!copied)
+          try providerOf(target).deleteIfExists(target)
+          catch { case _: IOException => () }
   }
 
   /* Copy between file systems of two providers: neither of them knows the

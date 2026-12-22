@@ -323,8 +323,8 @@ private[zip] final class ZipFileSystem(
     val current = lookup(path)
     def sameData(e: ZipEntryRecord) =
       (e eq entry) || (e != null && entry != null && (e.data eq entry.data) &&
-        e.localHeaderOffset == entry.localHeaderOffset && e.crc == entry.crc &&
-        e.size == entry.size)
+      e.localHeaderOffset == entry.localHeaderOffset && e.crc == entry.crc &&
+      e.size == entry.size)
     if ((current eq node) && sameData(current.entry))
       delete(path, ifExists = true)
   }
