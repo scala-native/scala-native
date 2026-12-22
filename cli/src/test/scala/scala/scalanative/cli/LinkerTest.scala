@@ -75,7 +75,7 @@ class LinkerTest {
   @Test def failsWithoutClasspath(): Unit =
     assertEquals(1, ScalaNativeLd.run(Array("--main", "Main")))
 
-  // scopt exits the JVM for these, run them in a separate process
+  // Runs `main`, which exits the JVM
   private def runCli(mainClass: String, args: String*): (Int, String) =
     withOutput { log =>
       val java = Paths.get(System.getProperty("java.home"), "bin", "java")
@@ -203,9 +203,8 @@ object LinkerTest {
            |}
            |""".stripMargin
       )
-    classpath =
-      ToolsBuildInfo.nativeRuntimeClasspath.split(File.pathSeparator).toSeq :+
-        classesDir.toString
+    classpath = ToolsBuildInfo.nativeRuntimeClasspath.split(File.pathSeparator).toSeq :+
+      classesDir.toString
   }
 
   @AfterClass def cleanup(): Unit =

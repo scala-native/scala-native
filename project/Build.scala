@@ -347,7 +347,7 @@ object Build {
         disableMimaSettings,
         name := "scala-native-cli",
         Compile / run / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
-        libraryDependencies ++= Deps.Scopt :: Deps.JUnitJvm,
+        libraryDependencies ++= Deps.JUnitJvm,
         forkedJUnitSettings,
         Test / parallelExecution := false,
         // Released command line interface, see InterfaceCompatibilityTest

@@ -1,65 +1,39 @@
 package scala.scalanative.cli.options
 
-import java.nio.file.{Path, Paths}
+import java.nio.file.Paths
 
-import scopt.OptionParser
+import scala.scalanative.build.SourceLevelDebuggingConfig
+import scala.scalanative.cli.settings.Options
 
-case class SourceLevelDebuggingConfigOptions(
-    enabled: Option[Boolean] = None,
-    genFunctionSourcePositions: Option[Boolean] = None,
-    genLocalVariables: Option[Boolean] = None,
-    customSourceRoots: Seq[Path] = Nil
-)
+object SourceLevelDebuggingConfigOptions
+    extends Options[SourceLevelDebuggingConfig]("Source Level Debugging options:") {
+  val enabled = value[Boolean]("--debug-info")(
+    "<value>",
+    "Should enable generation of source level debug metadata"
+  )(_.enabled(_))
 
-object SourceLevelDebuggingConfigOptions {
-  def set(parser: OptionParser[LinkerOptions]) = {
-    def update(c: LinkerOptions)(
-        fn: SourceLevelDebuggingConfigOptions => SourceLevelDebuggingConfigOptions
-    ) =
-      c.copy(sourceLevelDebuggingConfig = fn(c.sourceLevelDebuggingConfig))
-    parser.note("Source Level Debugging options:")
-    parser
-      .opt[Boolean]("-debug-info")
-      .optional()
-      .action((x, c) => update(c)(_.copy(enabled = Some(x))))
-      .text("Should enable generation of source level debug metadata")
-    parser
-      .opt[Unit]("debug-all")
-      .abbr("g")
-      .optional()
-      .action((x, c) =>
-        update(c)(
-          _.copy(
-            enabled = Some(true),
-            genFunctionSourcePositions = Some(true),
-            genLocalVariables = Some(true)
-          )
-        )
-      )
-      .text(
-        "Should enable all debug metadata generation"
-      )
-    parser
-      .opt[Boolean]("debug-function-source-positions")
-      .optional()
-      .action((x, c) => update(c)(_.copy(genFunctionSourcePositions = Some(x))))
-      .text(
-        "Should enable generation of function source position for stack traces"
-      )
-    parser
-      .opt[Boolean]("debug-local-variables")
-      .optional()
-      .action((x, c) => update(c)(_.copy(genLocalVariables = Some(x))))
-      .text("Should enable generation of localv variables metadata")
-    parser
-      .opt[String]("debug-source-root")
-      .optional()
-      .unbounded()
-      .action((x, c) =>
-        update(c)(cc =>
-          cc.copy(customSourceRoots = Paths.get(x) +: cc.customSourceRoots)
-        )
-      )
-      .text("Add custom sources root directory")
-  }
+  val all = flag("--debug-all", "-g")(
+    "Should enable all debug metadata generation"
+  )(
+    _.enabled(true)
+      .generateFunctionSourcePositions(true)
+      .generateLocalVariables(true)
+  )
+
+  val functionSourcePositions =
+    value[Boolean]("--debug-function-source-positions")(
+      "<value>",
+      "Should enable generation of function source position for stack traces"
+    )(_.generateFunctionSourcePositions(_))
+
+  val localVariables = value[Boolean]("--debug-local-variables")(
+    "<value>",
+    "Should enable generation of localv variables metadata"
+  )(_.generateLocalVariables(_))
+
+  val sourceRoot = value[String]("--debug-source-root")(
+    "<value>",
+    "Add custom sources root directory",
+    repeatable = true
+  )((c, x) => c.withCustomSourceRoots(Paths.get(x) +: c.customSourceRoots))
 }

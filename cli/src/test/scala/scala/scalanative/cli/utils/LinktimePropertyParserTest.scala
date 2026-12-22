@@ -4,33 +4,20 @@ import org.junit.Assert._
 import org.junit.Test
 
 class LinktimePropertyParserTest {
+  import LinktimePropertyParser.parse
 
-  @Test def handleBooleanValueTypesCorrectly(): Unit = {
-    val input = List("isTesting=true", "isNotTesting=False")
-    val expected =
-      Map[String, Any]("isTesting" -> "true", "isNotTesting" -> "False")
-    val obtained = LinktimePropertyParser.parseAll(input)
-    assertTrue(obtained.contains(expected))
+  @Test def keepsValuesAsStrings(): Unit = {
+    assertEquals("isTesting" -> "true", parse("isTesting=true"))
+    assertEquals("isNotTesting" -> "False", parse("isNotTesting=False"))
   }
 
   @Test def keepWholeValue(): Unit = {
-    val input = List("a=b=c", "multi=first\nsecond", "empty=")
-    val expected = Map[String, Any](
-      "a" -> "b=c",
-      "multi" -> "first\nsecond",
-      "empty" -> ""
-    )
-    assertEquals(Right(expected), LinktimePropertyParser.parseAll(input))
+    assertEquals("a" -> "b=c", parse("a=b=c"))
+    assertEquals("multi" -> "first\nsecond", parse("multi=first\nsecond"))
+    assertEquals("empty" -> "", parse("empty="))
   }
 
-  @Test def returnErrorOnUndefinedStringPatterns(): Unit = {
-    val noEquals = List("key-true")
-    val obtainedNoEquals = LinktimePropertyParser.parseAll(noEquals)
-    assertTrue(obtainedNoEquals.isLeft)
-
-    val noKey = List("=true")
-    val obtainedNoKey = LinktimePropertyParser.parseAll(noKey)
-    assertTrue(obtainedNoKey.isLeft)
-  }
-
+  @Test def rejectsMissingKey(): Unit =
+    for (property <- Seq("key-true", "=true"))
+      assertTrue(scala.util.Try(parse(property)).isFailure)
 }

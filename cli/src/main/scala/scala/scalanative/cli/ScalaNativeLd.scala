@@ -9,69 +9,52 @@ import scala.util.control.NonFatal
 
 import scala.scalanative.build._
 import scala.scalanative.cli.options._
+import scala.scalanative.cli.settings._
 import scala.scalanative.cli.utils.ConfigConverter
 import scala.scalanative.util.Scope
 
-object ScalaNativeLd {
+object ScalaNativeLd extends CommandLineApp[LinkerOptions] {
 
-  def main(args: Array[String]): Unit =
-    sys.exit(run(args))
+  object LoggerOptions extends Options[LinkerOptions]("Logger options:") {
+    val verbose = flag("--verbose", "-v")(
+      "Increase verbosity of internal logger. Can be specified multiple times.",
+      repeatable = true
+    )(o => o.copy(verbose = o.verbose + 1))
+  }
 
-  /** Parses `args` and links the program, returns the process exit code. */
-  def run(args: Array[String]): Int =
-    parse(args) match {
-      case Some(options) => runLd(options)
-      // arguments are of bad format, scopt will have displayed errors automatically
-      case None => 1
-    }
+  val settings: Settings[LinkerOptions] = {
+    def native(section: Section[NativeConfig]) =
+      section.lift[LinkerOptions](_.nativeConfig)((o, c) => o.copy(config = o.config.withCompilerConfig(c)))
+    new Settings(
+      "scala-native-ld",
+      ScalaNativeBuildInfo.version,
+      LinkerOptions(),
+      Positional("classpath", (o, x) => o.copy(classpath = o.classpath :+ x)),
+      List(
+        ConfigOptions.section,
+        native(NativeConfigOptions.section),
+        native(OptimizerConfigOptions.lift[NativeConfig](_.optimizerConfig)(_.withOptimizerConfig(_))),
+        native(SemanticsConfigOptions.lift[NativeConfig](_.semanticsConfig)(_.withSemanticsConfig(_))),
+        native(
+          SourceLevelDebuggingConfigOptions.lift[NativeConfig](_.sourceLevelDebuggingConfig)(
+            _.withSourceLevelDebuggingConfig(_)
+          )
+        ),
+        native(
+          GarbageCollectorConfigOptions.lift[NativeConfig](_.garbageCollectorConfig)(_.withGarbageCollectorConfig(_))
+        ),
+        LoggerOptions.section,
+        new HelpOptions[LinkerOptions].section
+      )
+    )
+  }
 
-  private[cli] def parse(
-      args: Seq[String],
-      warn: String => Unit = msg => System.err.println("Warning: " + msg)
-  ): Option[LinkerOptions] =
-    parser(warn).parse(args, LinkerOptions())
-
-  private def parser(warn: String => Unit): scopt.OptionParser[LinkerOptions] =
-    new scopt.OptionParser[LinkerOptions]("scala-native-ld") {
-      override def errorOnUnknownArgument = false
-      override def reportWarning(msg: String): Unit = warn(msg)
-      head("scala-native-ld", ScalaNativeBuildInfo.version)
-      arg[String]("classpath")
-        .hidden()
-        .optional()
-        .unbounded()
-        .action((x, c) => c.copy(classpath = c.classpath :+ x))
-
-      ConfigOptions.set(this)
-      NativeConfigOptions.set(this)
-      OptimizerConfigOptions.set(this)
-      SemanticsConfigOptions.set(this)
-      SourceLevelDebuggingConfigOptions.set(this)
-      GarbageCollectorConfigOptions.set(this)
-
-      note("Logger options:")
-      opt[Unit]("verbose")
-        .abbr("v")
-        .optional()
-        .unbounded()
-        .action((x, c) => c.copy(verbose = c.verbose + 1))
-        .text(
-          "Increase verbosity of internal logger. Can be specified multiple times."
-        )
-
-      note("Help options:")
-      help('h', "help")
-        .text("Print this usage text and exit.")
-      version("version")
-        .text("Print scala-native-cli version and exit.")
-    }
-
-  def runLd(options: LinkerOptions): Int = {
+  def run(options: LinkerOptions): Int = {
     val needsMain = options.nativeConfig.buildTarget match {
       case BuildTarget.Application => true
       case _: BuildTarget.Library  => false
     }
-    if (needsMain && options.config.main.isEmpty) {
+    if (needsMain && options.config.mainClass.isEmpty) {
       System.err.println("Required option not specified: --main")
       1
     } else {
@@ -80,8 +63,7 @@ object ScalaNativeLd {
       ignoredArgs.foreach { arg =>
         System.err.println(s"Unrecognised argument: ${arg}")
       }
-      val main = options.config.main
-      ConfigConverter.convert(options, main, classpath) match {
+      ConfigConverter.convert(options, classpath) match {
         case Left(thrown) =>
           System.err.println(thrown.getMessage())
           1
@@ -92,7 +74,7 @@ object ScalaNativeLd {
               val build = Build
                 .build(buildOptions.config)
                 .map { outputFile =>
-                  options.config.outpath.map(Paths.get(_)).foreach { outpath =>
+                  buildOptions.outpath.foreach { outpath =>
                     Files.copy(
                       outputFile,
                       outpath,

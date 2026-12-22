@@ -8,12 +8,12 @@ import org.junit.Assert._
 import org.junit.Test
 
 import scala.scalanative.cli.options.{LinkerOptions, PrinterOptions}
+import scala.scalanative.cli.settings.{Setting, Settings}
 
 /** Checks the command line interface against the released one.
  *
- *  Each option listed in `cli/interface/<program>.txt` has to be accepted under
- *  every name with the same kind of argument. The check only drives the parser,
- *  so it does not depend on how options are implemented.
+ *  Each option listed in `cli/interface/<program>.txt` has to be accepted under every name with the same kind of
+ *  argument. The check only drives the parser, so it does not depend on how options are implemented.
  */
 class InterfaceCompatibilityTest {
   import InterfaceCompatibilityTest._
@@ -23,6 +23,12 @@ class InterfaceCompatibilityTest {
 
   @Test def printer(): Unit =
     check("scala-native-p", PrinterOptions())(ScalaNativeP.parse(_, _))
+
+  @Test def linkerOptionsAreRecorded(): Unit =
+    checkRecorded("scala-native-ld", ScalaNativeLd.settings)
+
+  @Test def printerOptionsAreRecorded(): Unit =
+    checkRecorded("scala-native-p", ScalaNativeP.settings)
 }
 
 object InterfaceCompatibilityTest {
@@ -75,6 +81,35 @@ object InterfaceCompatibilityTest {
     Entry(names, kind, line)
   }
 
+  /** Every declared option has to be recorded in the baseline with the same kind, so that it is checked once released.
+   */
+  def checkRecorded[C](program: String, settings: Settings[C]): Unit = {
+    val baseline = readBaseline(program)
+    val recorded = baseline.flatMap(e => e.names.map(_ -> e.kind)).toMap
+    val problems = for {
+      setting <- settings.settings
+      name <- setting.names
+      problem <- (setting, recorded.get(name)) match {
+        case (_, None)                              => Some(s"$name is not recorded")
+        case (_: Setting.Flag[_], Some(Flag))       => None
+        case (_: Setting.Exit[_], Some(Exit))       => None
+        case (_: Setting.Value[_], Some(Values(_))) => None
+        case (_, Some(kind))                        => Some(s"$name is recorded as $kind")
+      }
+    } yield problem
+    val usage = settings.usage.split("[\\s,]+").toSet
+    val undocumented =
+      recorded.keys
+        .filterNot(usage)
+        .map(n => s"$n is not in --help")
+    val all = problems ++ undocumented
+    if (all.nonEmpty)
+      fail(
+        s"cli/interface/$program.txt does not match the declared options:\n" +
+          all.mkString("  ", "\n  ", "")
+      )
+  }
+
   /** Checks every baseline entry, reports all problems at once. */
   def check[C](program: String, default: C)(
       parse: (Seq[String], String => Unit) => Option[C]
@@ -113,8 +148,8 @@ object InterfaceCompatibilityTest {
             )
           } run(args: _*) match {
             case (Some(c), Nil) if !run(value)._1.contains(c) => ()
-            case (None, _)     => problem(s"rejects ${args.mkString(" ")}")
-            case (_, warnings) =>
+            case (None, _)                                    => problem(s"rejects ${args.mkString(" ")}")
+            case (_, warnings)                                =>
               problem(
                 s"does not take ${args.mkString(" ")} ${warnings.mkString(", ")}"
               )
@@ -123,7 +158,7 @@ object InterfaceCompatibilityTest {
           run(name) match {
             case (None, _)                  => ()
             case (Some(_), w) if w.nonEmpty => ()
-            case _ => problem("accepted without a value")
+            case _                          => problem("accepted without a value")
           }
       }
     }

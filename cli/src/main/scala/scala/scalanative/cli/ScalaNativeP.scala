@@ -7,52 +7,24 @@ import scala.util.control.NonFatal
 
 import scala.scalanative.build.Config
 import scala.scalanative.cli.options._
+import scala.scalanative.cli.settings._
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.linker.ClassLoader
 import scala.scalanative.nir.serialization.deserializeBinary
 import scala.scalanative.nir.{Defn, Global}
 import scala.scalanative.util.Scope
 
-object ScalaNativeP {
+object ScalaNativeP extends CommandLineApp[PrinterOptions] {
 
-  def main(args: Array[String]): Unit =
-    sys.exit(run(args))
+  val settings: Settings[PrinterOptions] = new Settings(
+    "scala-native-p",
+    ScalaNativeBuildInfo.version,
+    PrinterOptions(),
+    Positional("class names", (c, x) => c.copy(classNames = c.classNames :+ x)),
+    List(new HelpOptions[PrinterOptions].section, PrinterOptions.section)
+  )
 
-  /** Parses `args` and prints NIR, returns the process exit code. */
-  def run(args: Array[String]): Int =
-    parse(args) match {
-      case Some(options) => runPrinter(options)
-      // arguments are of bad format, scopt will have displayed errors automatically
-      case None => 1
-    }
-
-  private[cli] def parse(
-      args: Seq[String],
-      warn: String => Unit = msg => System.err.println("Warning: " + msg)
-  ): Option[PrinterOptions] =
-    parser(warn).parse(args, PrinterOptions())
-
-  private def parser(warn: String => Unit): scopt.OptionParser[PrinterOptions] =
-    new scopt.OptionParser[PrinterOptions]("scala-native-p") {
-      override def errorOnUnknownArgument = false
-      override def reportWarning(msg: String): Unit = warn(msg)
-
-      head("scala-native-p", ScalaNativeBuildInfo.version)
-      arg[String]("Class names")
-        .hidden()
-        .optional()
-        .unbounded()
-        .action((x, c) => c.copy(classNames = c.classNames :+ x))
-
-      note("Help options:")
-      help('h', "help")
-        .text("Print this usage text and exit.")
-      version("version")
-        .text("Print scala-native-cli version and exit.")
-
-      note("Other options:")
-      PrinterOptions.set(this)
-    }
+  def run(options: PrinterOptions): Int = runPrinter(options)
 
   private def runPrinter(options: PrinterOptions): Int =
     try {
@@ -101,7 +73,7 @@ object ScalaNativeP {
       } {
         classLoader.load(Global.Top(className)) match {
           case Some(defns) => printNIR(defns, options.verbose)
-          case None => fail(s"Not found class/object with name `${className}`")
+          case None        => fail(s"Not found class/object with name `${className}`")
         }
       }
     }
@@ -171,9 +143,7 @@ object ScalaNativeP {
         println()
       }
 
-  private case class Failed(msg: String)
-      extends Exception(msg)
-      with scala.util.control.NoStackTrace
+  private case class Failed(msg: String) extends Exception(msg) with scala.util.control.NoStackTrace
 
   private def fail(msg: String): Nothing = throw Failed(msg)
 

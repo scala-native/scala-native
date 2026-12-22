@@ -1,33 +1,22 @@
 package scala.scalanative.cli.options
 
-import scopt.OptionParser
+import java.nio.file.Paths
 
-case class ConfigOptions(
-    main: Option[String] = None,
-    outpath: Option[String] = None,
-    workdir: String = "."
-)
+import scala.scalanative.cli.settings.Options
 
-object ConfigOptions {
-  def set(parser: OptionParser[LinkerOptions]) = {
-    parser.note("Config options:")
-    parser
-      .opt[String]("main")
-      .valueName("<main>")
-      .optional()
-      .action((x, c) => c.copy(config = c.config.copy(main = Some(x))))
-      .text("Main class - entry point for application")
-    parser
-      .opt[String]('o', "outpath")
-      .valueName("<output-path>")
-      .optional()
-      .action((x, c) => c.copy(config = c.config.copy(outpath = Some(x))))
-      .text("Path of the resulting output binary.")
-    parser
-      .opt[String]("workdir")
-      .valueName("<path-to-directory>")
-      .optional()
-      .action((x, c) => c.copy(config = c.config.copy(workdir = x)))
-      .text("Scala Native working directory. [.]")
-  }
+object ConfigOptions extends Options[LinkerOptions]("Config options:") {
+  val main = value[String]("--main")(
+    "<main>",
+    "Main class - entry point for application"
+  )((o, x) => o.copy(config = o.config.withMainClass(Some(x))))
+
+  val outpath = value[String]("--outpath", "-o")(
+    "<output-path>",
+    "Path of the resulting output binary."
+  )((o, x) => o.copy(outpath = Some(x)))
+
+  val workdir = value[String]("--workdir")(
+    "<path-to-directory>",
+    "Scala Native working directory. [.]"
+  )((o, x) => o.copy(config = o.config.withBaseDir(Paths.get(x))))
 }
