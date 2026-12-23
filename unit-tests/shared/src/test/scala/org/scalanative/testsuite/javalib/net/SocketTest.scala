@@ -180,7 +180,7 @@ class SocketTest {
     try {
       val prevValue = s.getSendBufferSize
       assertTrue(prevValue > 0)
-      s.setReceiveBufferSize(Math.max(3072, prevValue / 2))
+      s.setSendBufferSize(prevValue + 100)
     } finally {
       s.close()
     }

@@ -134,19 +134,12 @@ class DatagramSocket protected (
     // Do we need to filter some packets?
     val avail = impl.dataAvailable()
     if (avail == -1) {
-      throw new SocketException();
+      throw new SocketException()
     }
 
-    explicitFilter = avail > 0;
-
-    if (explicitFilter) {
-      val reportedSize = getReceiveBufferSize()
-
-      // compensate for strange but documented Linux doubling behavior.
-      bytesLeftToFilter =
-        if (!Platform.isLinux()) reportedSize
-        else reportedSize * 2
-    }
+    explicitFilter = avail > 0
+    if (explicitFilter)
+      bytesLeftToFilter = getOsReceiveBufferSize()
   }
 
   def connect(address: SocketAddress): Unit = {
@@ -295,6 +288,17 @@ class DatagramSocket protected (
   def getReceiveBufferSize(): Int = {
     checkClosedAndCreate()
     impl.getOption(SocketOptions.SO_RCVBUF).asInstanceOf[Int]
+  }
+
+  private def getOsReceiveBufferSize(): Int = {
+    checkClosedAndCreate()
+
+    val reportedSize =
+      impl.getOption(SocketOptions.SO_RCVBUF).asInstanceOf[Int]
+
+    // compensate for strange but documented Linux doubling behavior.
+    if (!Platform.isLinux()) reportedSize
+    else reportedSize * 2
   }
 
   def setReuseAddress(on: Boolean): Unit = {
