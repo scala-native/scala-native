@@ -290,6 +290,8 @@ object InetAddress {
           if (!hasInterface) {
             if (LinktimeInfo.isAndroid) getByLegacyIPv4Name(host)
             else None
+          } else if (LinktimeInfo.isWindows) {
+            Some(getByScopedName(host, ifIndex))
           } else {
             /* If execution gets here, we know that we are dealing with one
              * of a large number of corner cases where interface/scope
@@ -329,6 +331,19 @@ object InetAddress {
           freeaddrinfo(!addrinfo)
         }
     }
+
+  // On Windows getaddrinfo() accepts only numeric scope ids
+  private def getByScopedName(host: String, scopeStart: Int): InetAddress = {
+    val scope = host.substring(scopeStart + 1)
+    val netIf = NetworkInterface.getByName(scope)
+    if (netIf == null)
+      throw new UnknownHostException(s"no such interface: $scope")
+    getByNumericName(host.substring(0, scopeStart)) match {
+      case Some(addr: Inet6Address) =>
+        Inet6Address.getByAddress(null, addr.getAddress(), netIf)
+      case _ => throw new UnknownHostException(host)
+    }
+  }
 
   private def vetScopeText(host: String): Unit = { // callers have handled null
     // Fail on either numeric %-2 and non-numeric (text) %-abc

@@ -13,7 +13,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 import scala.scalanative.junit.utils.CollectionConverters._
@@ -502,8 +501,6 @@ class DatagramSocketTest {
         .equalsIgnoreCase("true")
     )
 
-    // NetworkInterface.getNetworkInterfaces is not implemented in Windows
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
     assumeNotRoot()
 
     // we need to find a network interface with broadcast support for this test

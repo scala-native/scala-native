@@ -4,15 +4,15 @@ import java.net._
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{BeforeClass, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
+import scala.scalanative.junit.utils.CollectionConverters._
+
 /* Design Notes:
- *    1) As the underlying implementation is Unix only, so are these Tests.
- *
- *    2) Network interface configuration is can and does vary greatly from
+ *    Network interface configuration is can and does vary greatly from
  *       system to system. These tests are written to succeed with the
  *       configuration used by the Scala Native Continuous Integration systems.
  *
@@ -20,18 +20,11 @@ import org.scalanative.testsuite.utils.Platform
  *       editing to reflect that local configuration.
  */
 
-object NetworkInterfaceTest {
-  @BeforeClass
-  def beforeClass(): Unit = {
-
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
-  }
-}
-
 class NetworkInterfaceTest {
 
   val loopbackIfName =
     if (Platform.isLinux) "lo"
+    else if (Platform.isWindows) "loopback_0"
     else "lo0"
 
   val loopbackIfIndex =
@@ -209,7 +202,7 @@ class NetworkInterfaceTest {
     assertNotNull(lbIf)
 
     val expected =
-      if ((Platform.isApple) || (Platform.isFreeBSD) || (Platform.isOpenBSD) || (Platform.isNetBSD))
+      if ((Platform.isApple) || (Platform.isFreeBSD) || (Platform.isOpenBSD) || (Platform.isNetBSD) || (Platform.isWindows))
         true
       else false // Linux
 
@@ -244,6 +237,66 @@ class NetworkInterfaceTest {
     }
 
     assertTrue("count > 0", count > 0)
+  }
+
+  @Test def windowsInterfaces(): Unit = {
+    assumeTrue("Windows only", Platform.isWindows)
+
+    NetworkInterface.getNetworkInterfaces().toScalaSeq.foreach { netIf =>
+      val name = netIf.getName()
+      assertEquals(name, netIf, NetworkInterface.getByName(name))
+      assertEquals(name, netIf, NetworkInterface.getByIndex(netIf.getIndex()))
+      assertEquals(s"name:$name (${netIf.getDisplayName()})", netIf.toString())
+      assertTrue(name, netIf.getMTU() >= 0)
+      assertFalse(name, netIf.isVirtual())
+      assertNull(name, netIf.getParent())
+      assertFalse(name, netIf.getSubInterfaces().hasMoreElements())
+
+      val hwAddress = netIf.getHardwareAddress()
+      assertTrue(name, hwAddress == null || hwAddress.length > 0)
+      if (netIf.isLoopback()) assertNull(name, hwAddress)
+
+      netIf.getInetAddresses().toScalaSeq.foreach { addr =>
+        assertEquals(netIf, NetworkInterface.getByInetAddress(addr))
+        addr match {
+          case addr: Inet6Address if addr.isLinkLocalAddress() =>
+            val hostAddr = addr.getHostAddress()
+            assertEquals(netIf.getIndex(), addr.getScopeId())
+            assertEquals(netIf, addr.getScopedInterface())
+            assertTrue(hostAddr, hostAddr.endsWith("%" + name))
+          case _ => ()
+        }
+      }
+    }
+  }
+
+  @Test def windowsMissingInterfaces(): Unit = {
+    assumeTrue("Windows only", Platform.isWindows)
+
+    Seq("", "nope", "LOOPBACK_0", "loopback_9999").foreach { name =>
+      assertNull(name, NetworkInterface.getByName(name))
+    }
+    // TEST-NET-1, reserved for documentation
+    val addr = InetAddress.getByName("192.0.2.1")
+    assertNull(NetworkInterface.getByInetAddress(addr))
+  }
+
+  @Test def windowsScopedAddresses(): Unit = {
+    assumeTrue("Windows only", Platform.isWindows)
+
+    val addr = InetAddress.getByName("2001:db8::1%loopback_0")
+    assertEquals("2001:db8:0:0:0:0:0:1%loopback_0", addr.getHostAddress())
+    assertEquals(
+      NetworkInterface.getByName("loopback_0"),
+      addr.asInstanceOf[Inet6Address].getScopedInterface()
+    )
+    Seq("fe80::1%nope", "fe80::1%", "127.0.0.1%loopback_0").foreach { host =>
+      assertThrows(
+        host,
+        classOf[UnknownHostException],
+        InetAddress.getByName(host)
+      )
+    }
   }
 
   /* NetworkInterface#getInterfaceAddresses() is exercised in

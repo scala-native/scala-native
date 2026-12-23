@@ -9,7 +9,6 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.CollectionConverters._
 
@@ -20,10 +19,6 @@ class DatagramSocketOptionsTestOnJDK9 {
     finally ds.close()
 
   private def multicastInterface(): NetworkInterface = {
-    assumeFalse(
-      "NetworkInterface not implemented in Windows",
-      Platform.isWindows
-    )
     val candidates = NetworkInterface
       .getNetworkInterfaces()
       .toScalaSeq

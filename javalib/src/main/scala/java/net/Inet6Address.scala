@@ -4,6 +4,7 @@ package java.net
 
 import java.{lang => jl, util => ju}
 
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.net.`if`._
 import scala.scalanative.posix.stddef
 import scalanative.unsafe._
@@ -103,12 +104,13 @@ final class Inet6Address private (
 
   private def formatScopeId(): String = {
     if (nif != null)
-      nif.getDisplayName()
+      nif.getName()
     else if (!useScopeId) ""
+    else if (LinktimeInfo.isWindows) String.valueOf(scopeId)
     else {
       val netIf = NetworkInterface.getByIndex(scopeId)
       if (netIf == null) String.valueOf(scopeId)
-      else netIf.getDisplayName()
+      else netIf.getName()
     }
   }
 

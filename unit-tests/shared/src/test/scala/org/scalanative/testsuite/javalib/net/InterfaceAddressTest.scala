@@ -10,10 +10,10 @@ import org.junit.Test
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
+import scala.scalanative.junit.utils.CollectionConverters._
+
 /* Design Notes:
- *    1) As the underlying implementation is Unix only, so are these Tests.
- *
- *    2) Network interface configuration is can and does vary greatly from
+ *    Network interface configuration is can and does vary greatly from
  *       system to system. These tests are written to succeed with the
  *       configuration used by the Scala Native Continuous Integration systems.
  *
@@ -29,6 +29,7 @@ class InterfaceAddressTest {
 
   val loopbackIfName =
     if (Platform.isLinux) "lo"
+    else if (Platform.isWindows) "loopback_0"
     else "lo0"
 
   val loopbackIfIndex =
@@ -62,8 +63,6 @@ class InterfaceAddressTest {
    * equals() calls hashCode() showing that the latter at least executes.
    */
   @Test def testEquals(): Unit = {
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
-
     val netIf = NetworkInterface.getByIndex(loopbackIfIndex)
     assertNotNull(netIf)
 
@@ -80,8 +79,6 @@ class InterfaceAddressTest {
   }
 
   @Test def testGetAddress(): Unit = {
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
-
     val netIf = NetworkInterface.getByIndex(loopbackIfIndex)
     assertNotNull(netIf)
 
@@ -112,15 +109,34 @@ class InterfaceAddressTest {
     ifAddresses.forEach(consumer)
   }
 
-  /*  @Test def testGetBroadcast(): Unit = {}
-   *  Not implemented - system dependent.
-   *  Loopback addresses have not broadcast address to get.
-   *  Non-loopback primary interface varies and can not be determined.
+  /* System dependent elsewhere: loopback addresses have no broadcast address,
+   * other interfaces vary.
    */
+  @Test def testGetBroadcastOnWindows(): Unit = {
+    assumeTrue("Windows only", Platform.isWindows)
+
+    NetworkInterface
+      .getNetworkInterfaces()
+      .toScalaSeq
+      .flatMap(_.getInterfaceAddresses().toScalaSeq)
+      .foreach { ifAddr =>
+        ifAddr.getAddress() match {
+          case addr: Inet4Address =>
+            def toInt(a: InetAddress) =
+              java.nio.ByteBuffer.wrap(a.getAddress()).getInt()
+            val hostMask =
+              (0xffffffffL >>> ifAddr.getNetworkPrefixLength()).toInt
+            assertEquals(
+              ifAddr.toString(),
+              toInt(addr) | hostMask,
+              toInt(ifAddr.getBroadcast())
+            )
+          case _ => assertNull(ifAddr.toString(), ifAddr.getBroadcast())
+        }
+      }
+  }
 
   @Test def testGetNetworkPrefixLength(): Unit = {
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
-
     val netIf = NetworkInterface.getByIndex(loopbackIfIndex)
     assertNotNull(netIf)
 
@@ -148,8 +164,6 @@ class InterfaceAddressTest {
   }
 
   @Test def testLoopbackToString(): Unit = {
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
-
     /* The toString should have the form:
      *     InetAddress / prefix length [ broadcast address ]
      */
@@ -170,7 +184,8 @@ class InterfaceAddressTest {
         // macOS can have two forms of IPv6 loopback address.
         val expected =
           if (!ifAddrString.contains(":")) {
-            "/127.0.0.1/8 [null]"
+            if (Platform.isWindows) "/127.0.0.1/8 [/127.255.255.255]"
+            else "/127.0.0.1/8 [null]"
           } else if (ifAddrString.startsWith("/0")) {
             "/0:0:0:0:0:0:0:1/128 [null]"
           } else if (ifAddrString.startsWith("/f")) {

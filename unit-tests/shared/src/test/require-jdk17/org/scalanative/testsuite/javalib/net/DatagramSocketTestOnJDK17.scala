@@ -22,10 +22,6 @@ class DatagramSocketTestOnJDK17 {
   private def multicastInterface(
       hasAddress: InetAddress => Boolean
   ): NetworkInterface = {
-    assumeFalse(
-      "NetworkInterface not implemented in Windows",
-      Platform.isWindows
-    )
     val candidates = NetworkInterface
       .getNetworkInterfaces()
       .toScalaSeq
@@ -36,6 +32,14 @@ class DatagramSocketTestOnJDK17 {
       .toList
     assumeTrue("no multicast capable interface", candidates.nonEmpty)
     candidates.find(_.isLoopback()).getOrElse(candidates.head)
+  }
+
+  private def ipv6MulticastInterface(): NetworkInterface = {
+    assumeFalse(
+      "Scala Native uses IPv4 only sockets on Windows",
+      Platform.isWindows && !Platform.executingInJVM
+    )
+    multicastInterface(_.isInstanceOf[Inet6Address])
   }
 
   private def joinThenLeave(
@@ -71,14 +75,14 @@ class DatagramSocketTestOnJDK17 {
   }
 
   @Test def joinLeaveIPv6GroupOnInterface(): Unit = {
-    val netIf = multicastInterface(_.isInstanceOf[Inet6Address])
+    val netIf = ipv6MulticastInterface()
     val ds = new DatagramSocket(0)
     try joinThenLeave(ds, "ff02::5354", netIf)
     finally ds.close()
   }
 
   @Test def joinDistinctIPv6GroupsWithEqualHashes(): Unit = {
-    val netIf = multicastInterface(_.isInstanceOf[Inet6Address])
+    val netIf = ipv6MulticastInterface()
     val ds = new DatagramSocket(0)
     try {
       val g1 = group("ff02::1f")

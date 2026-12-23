@@ -27,8 +27,8 @@ import macOsIf._
 import macOsIfDl._
 
 /* Design Notes:
- *   1) This code is Unix only. On Windows, "empty" values are returned.
- *      A Windows implementation is left as an exercise for the reader.
+ *   1) This file holds the Unix implementation, the Windows one is in
+ *      WindowsNetworkInterface.scala.
  *
  *   2) The Unix implementation often splits into a Linux path and a
  *      macOS/BSD path.  The former uses ioctl() calls and lets the
@@ -39,17 +39,11 @@ import macOsIfDl._
  *
  *   3) Virtual and/or sub-interface methods rely on the convention that such
  *      interfaces have a colon (:) in the name. Improvements are welcome.
- *
- *   4) For future reference:
- *      GetAdaptersAddresses() function exist on Windows Vista and later.
- *      Function returns a linked list of detailed adapter information
- *      (much more than just addresses).
- *      C examples are provided in the documentation on MSDN.
  */
 
 /* Design Note_2:
- *   This file does not support Windows, so this note describes
- *   Linux & macOS behavior. FreeBSD has not been studied or exercised.
+ *   This note describes Linux & macOS behavior. FreeBSD has not been
+ *   studied or exercised.
  *
  *   Running unit-tests NetworkInterfaceTest, its Java 9 variant, and
  *   InterfaceAddressTest on Java show that the Inet6Address and
@@ -83,40 +77,45 @@ class NetworkInterface private[net] (ifName: String) {
     case _ => false
   }
 
-  def getDisplayName(): String = getName()
+  def getDisplayName(): String =
+    if (LinktimeInfo.isWindows) WindowsNetworkInterface.getDisplayName(ifName)
+    else getName()
 
   def getHardwareAddress(): Array[Byte] = {
-    if (LinktimeInfo.isWindows) new Array[Byte](0) // No Windows support
+    if (LinktimeInfo.isWindows)
+      WindowsNetworkInterface.getHardwareAddress(ifName)
     else {
       NetworkInterface.unixImplGetHardwareAddress(ifName)
     }
   }
 
   def getIndex(): Int = {
-    if (LinktimeInfo.isWindows) 0 // No Windows support
+    if (LinktimeInfo.isWindows) WindowsNetworkInterface.getIndex(ifName)
     else {
       NetworkInterface.unixImplGetIndex(ifName)
     }
   }
 
   def getInetAddresses(): ju.Enumeration[InetAddress] = {
-    if (LinktimeInfo.isWindows) { // No Windows support
-      ju.Collections.enumeration[InetAddress](new ju.ArrayList[InetAddress])
+    if (LinktimeInfo.isWindows) {
+      ju.Collections.enumeration(
+        WindowsNetworkInterface.getInetAddresses(ifName)
+      )
     } else {
       NetworkInterface.unixImplGetInetAddresses(ifName)
     }
   }
 
   def getInterfaceAddresses(): ju.List[InterfaceAddress] = {
-    if (LinktimeInfo.isWindows) { // No Windows support
-      ju.Collections.emptyList[InterfaceAddress]()
+    if (LinktimeInfo.isWindows) {
+      WindowsNetworkInterface.getInterfaceAddresses(ifName)
     } else {
       NetworkInterface.unixImplGetInterfaceAddresses(ifName)
     }
   }
 
   def getMTU(): Int = {
-    if (LinktimeInfo.isWindows) 0 // No Windows support
+    if (LinktimeInfo.isWindows) WindowsNetworkInterface.getMTU(ifName)
     else {
       NetworkInterface.unixImplGetIfMTU(ifName)
     }
@@ -125,8 +124,7 @@ class NetworkInterface private[net] (ifName: String) {
   def getName(): String = ifName
 
   def getParent(): NetworkInterface = {
-    if (LinktimeInfo.isWindows) null // No Windows support
-    else if (!this.isVirtual()) null
+    if (!this.isVirtual()) null
     else {
       val parentName = ifName.split(":")(0)
       NetworkInterface.getByName(parentName)
@@ -136,30 +134,27 @@ class NetworkInterface private[net] (ifName: String) {
   def getSubInterfaces(): ju.Enumeration[NetworkInterface] = {
     val ifList = new ju.ArrayList[NetworkInterface]()
 
-    // No Windows support, so empty Enumeration will be returned.
-    if (!LinktimeInfo.isWindows) {
-      val allIfs = NetworkInterface.getNetworkInterfaces()
-      val matchMe = s"${ifName}:"
-      while (allIfs.hasMoreElements()) {
-        val elem = allIfs.nextElement()
-        val elemName = elem.getName()
-        if (elemName.startsWith(matchMe))
-          ifList.add(elem)
-      }
+    val allIfs = NetworkInterface.getNetworkInterfaces()
+    val matchMe = s"${ifName}:"
+    while (allIfs.hasMoreElements()) {
+      val elem = allIfs.nextElement()
+      val elemName = elem.getName()
+      if (elemName.startsWith(matchMe))
+        ifList.add(elem)
     }
     ju.Collections.enumeration[NetworkInterface](ifList)
   }
 
   def inetAddresses(): Stream[InetAddress] = {
     if (LinktimeInfo.isWindows)
-      Stream.empty[InetAddress]() // No Windows support
+      WindowsNetworkInterface.getInetAddresses(ifName).stream()
     else {
       NetworkInterface.unixImplInetAddresses(ifName)
     }
   }
 
   def isLoopback(): Boolean = {
-    if (LinktimeInfo.isWindows) false // No Windows support
+    if (LinktimeInfo.isWindows) WindowsNetworkInterface.isLoopback(ifName)
     else {
       val ifFlags = NetworkInterface.unixImplGetIfFlags(ifName)
       (ifFlags & unixIf.IFF_LOOPBACK) == unixIf.IFF_LOOPBACK
@@ -167,7 +162,7 @@ class NetworkInterface private[net] (ifName: String) {
   }
 
   def isPointToPoint(): Boolean = {
-    if (LinktimeInfo.isWindows) false // No Windows support
+    if (LinktimeInfo.isWindows) WindowsNetworkInterface.isPointToPoint(ifName)
     else {
       val ifFlags = NetworkInterface.unixImplGetIfFlags(ifName)
       (ifFlags & unixIf.IFF_POINTOPOINT) == unixIf.IFF_POINTOPOINT
@@ -175,7 +170,7 @@ class NetworkInterface private[net] (ifName: String) {
   }
 
   def isUp(): Boolean = {
-    if (LinktimeInfo.isWindows) false // No Windows support
+    if (LinktimeInfo.isWindows) WindowsNetworkInterface.isUp(ifName)
     else {
       val ifFlags = NetworkInterface.unixImplGetIfFlags(ifName)
       (ifFlags & unixIf.IFF_UP) == unixIf.IFF_UP
@@ -194,14 +189,15 @@ class NetworkInterface private[net] (ifName: String) {
   }
 
   def supportsMulticast(): Boolean = {
-    if (LinktimeInfo.isWindows) false // No Windows support
+    if (LinktimeInfo.isWindows)
+      WindowsNetworkInterface.supportsMulticast(ifName)
     else {
       val ifFlags = NetworkInterface.unixImplGetIfFlags(ifName)
       (ifFlags & unixIf.IFF_MULTICAST) == unixIf.IFF_MULTICAST
     }
   }
 
-  override def toString(): String = s"name:${ifName} (${ifName})"
+  override def toString(): String = s"name:${ifName} (${getDisplayName()})"
 
 }
 
@@ -214,7 +210,7 @@ object NetworkInterface {
       throw new IllegalArgumentException("Interface index can't be negative")
 
     if (LinktimeInfo.isWindows) {
-      null
+      WindowsNetworkInterface.getByIndex(index)
     } else {
       unixGetByIndex(index)
     }
@@ -223,7 +219,7 @@ object NetworkInterface {
   def getByInetAddress(addr: InetAddress): NetworkInterface = {
     Objects.requireNonNull(addr)
     if (LinktimeInfo.isWindows) {
-      null
+      WindowsNetworkInterface.getByInetAddress(addr)
     } else {
       unixGetByInetAddress(addr)
     }
@@ -232,7 +228,7 @@ object NetworkInterface {
   def getByName(name: String): NetworkInterface = {
     Objects.requireNonNull(name)
     if (LinktimeInfo.isWindows) {
-      null
+      WindowsNetworkInterface.getByName(name)
     } else {
       unixGetByName(name)
     }
@@ -240,7 +236,7 @@ object NetworkInterface {
 
   def getNetworkInterfaces(): ju.Enumeration[NetworkInterface] = {
     if (LinktimeInfo.isWindows) {
-      null
+      ju.Collections.enumeration(WindowsNetworkInterface.getAll())
     } else {
       unixGetNetworkInterfaces()
     }
@@ -251,7 +247,7 @@ object NetworkInterface {
    */
   def networkInterfaces(): Stream[NetworkInterface] = {
     if (LinktimeInfo.isWindows) {
-      null
+      WindowsNetworkInterface.getAll().stream()
     } else {
       unixNetworkInterfaces()
     }
