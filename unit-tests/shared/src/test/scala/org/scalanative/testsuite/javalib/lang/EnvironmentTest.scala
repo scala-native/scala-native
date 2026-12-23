@@ -37,6 +37,14 @@ class EnvironmentTest {
     assertNull(env.get(MixedName.toLowerCase()))
   }
 
+  // As on the JDK, getenv(name) reads the values of the getenv() map, so
+  // libraries swapping its entries (system-stubs) affect both overloads
+  @Test def getenvNameReadsTheGetenvMap(): Unit = {
+    val env = System.getenv()
+    assertFalse(env.isEmpty())
+    env.forEach((name, value) => assertSame(name, value, System.getenv(name)))
+  }
+
   @Test def getenvNameIgnoresCaseOnWindows(): Unit = {
     assumeTrue("Windows only", isWindows)
     assertEquals("mixed", System.getenv("sCALA_nATIVE_eNV_mIXED_cASE"))

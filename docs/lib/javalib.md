@@ -52,11 +52,6 @@ Some notes on the implementation:
 
 2.  This implementation of RE2 does not support:
 
-    -   Java character function classes:
-        -   `\p{javaLowerCase}`
-        -   `\p{javaUpperCase}`
-        -   `\p{javaWhitespace}`
-        -   `\p{javaMirrored}`
     -   Boundary matchers: `\G`
     -   Possessive quantifiers: `X?+`, `X*+`, `X++`, `X{n}+`, `X{n,}+`,
         `X{n,m}+`

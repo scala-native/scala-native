@@ -6,6 +6,8 @@ import java.nio.file.attribute.FileAttribute
 import java.nio.{ByteBuffer, MappedByteBuffer}
 import java.util.{HashSet, Set}
 
+import scala.scalanative.nio.fs.GenericFileSystemProvider
+
 abstract class FileChannel protected ()
     extends AbstractInterruptibleChannel
     with SeekableByteChannel
@@ -74,6 +76,11 @@ object FileChannel {
       attrs: Array[FileAttribute[_]]
   ): FileChannel = {
     import StandardOpenOption._
+
+    // Only paths of the built-in providers are local files
+    val provider = path.getFileSystem().provider()
+    if (!provider.isInstanceOf[GenericFileSystemProvider])
+      return provider.newFileChannel(path, options, attrs)
 
     val appending = options.contains(APPEND)
     val writing = options.contains(WRITE) || appending

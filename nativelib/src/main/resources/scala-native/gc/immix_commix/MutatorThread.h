@@ -25,6 +25,9 @@
 #define GC_WAKEUP_CONDVAR
 #endif
 
+// Set in stackTop while becoming Managed without the thread list lock
+#define MutatorThread_admittingTag ((intptr_t)1)
+
 typedef struct {
     _Atomic(GC_MutatorThreadState) state;
     atomic_intptr_t stackTop;
@@ -101,6 +104,12 @@ void MutatorThread_returnToHost(MutatorThread *self);
 // =============================================================================
 // Thread State Checks
 // =============================================================================
+
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+// Becomes Managed without the thread list lock unless a collection is
+// stopping threads; returns false then, and the caller takes the lock.
+bool MutatorThread_admitWithoutLock(MutatorThread *self);
+#endif
 
 // Stack bounds accessors
 // allowEstimated: if true, may return estimated stack top from threadInfo when

@@ -57,7 +57,10 @@ private[scalanative] object Lower {
     private val stringFieldNames = {
       val node = ClassRef.unapply(nir.Rt.StringName).get
       val names = layout(node).entries.map(_.name)
-      assert(names.length == 4, "java.lang.String is expected to have 4 fields")
+      assert(
+        names.length == nir.Rt.jlStringFields.length,
+        "unexpected fields of java.lang.String"
+      )
       names
     }
 
@@ -364,6 +367,21 @@ private[scalanative] object Lower {
             buf.jump(nir.Next(continueL))(pos)
             buf.label(continueL)(pos)
           }
+        }
+      }
+
+      // Stack slots for lambdas which do not escape this method, see LambdaEscapeAnalysis
+      lambdaStackSlots = nir.LocalMap.unallocated
+      meta.stackAllocatedLambdas.get(defn.name).foreach { stackAllocated =>
+        lambdaStackSlots = nir.LocalMap.empty
+        insts.foreach {
+          case inst @ nir.Inst.Let(n, _: nir.Op.Lambda, _) =>
+            val cls = stackAllocated.getOrNull(n)
+            if (cls != null) {
+              val struct = meta.layout(cls).struct
+              lambdaStackSlots(n) = buf.let(fresh(), nir.Op.Stackalloc(struct, one), nir.Next.None)(inst.pos, nir.ScopeId.TopLevel)
+            }
+          case _ => ()
         }
       }
 
@@ -789,6 +807,8 @@ private[scalanative] object Lower {
           genAlignmentOfOp(buf, n, op)
         case op: nir.Op.Classalloc =>
           genClassallocOp(buf, n, op)
+        case op: nir.Op.Lambda =>
+          genLambdaOp(buf, n, op)
         case op: nir.Op.Conv =>
           genConvOp(buf, n, op)
         case op: nir.Op.Call =>
@@ -860,6 +880,14 @@ private[scalanative] object Lower {
 
         case _ => ()
       }
+
+    // Interflow passes the object of the RTTI intrinsics as a reference, which
+    // may be null, nativelib as a raw pointer
+    private def genGuardRefNotNull(
+        buf: nir.InstructionBuilder,
+        obj: nir.Val
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit =
+      if (obj.ty.isInstanceOf[nir.Type.RefKind]) genGuardNotNull(buf, obj)
 
     def genGuardInBounds(
         buf: nir.InstructionBuilder,
@@ -1497,9 +1525,11 @@ private[scalanative] object Lower {
           if (platform.useGCWriteBarrier) genWriteBarrier(buf, genVal(buf, args.head))
 
         case nir.Val.Global(nir.Global.Member(_, Lower.ObjectRttiName.sig), _) =>
+          genGuardRefNotNull(buf, args.head)
           buf.let(n, nir.Op.Copy(genLoadRtti(buf, genVal(buf, args.head))), unwind)
 
         case nir.Val.Global(nir.Global.Member(_, Lower.ObjectHasRttiName.sig), _) =>
+          genGuardRefNotNull(buf, args.head)
           val Seq(obj, clsRtti: nir.Val.Global) = args.map(genVal(buf, _)): @unchecked
           buf.let(n, nir.Op.Copy(genIsExactClass(buf, obj, clsRtti)), unwind)
 
@@ -1624,7 +1654,7 @@ private[scalanative] object Lower {
       }
 
       def genMethodLookup(scope: ScopeInfo): Unit = {
-        scope.targets(sig).toSeq match {
+        meta.analysis.targets(scope, sig).toSeq match {
           case Seq() =>
             // logger.warn(s"Unable to call ${sig.show} on instance of ${scope.name.id} in ${srcPosition.show}. It would result in NullPointerException at runtime")
             let(n, nir.Op.Copy(nir.Val.Null), unwind)
@@ -1952,6 +1982,71 @@ private[scalanative] object Lower {
             unwind
           )
       }
+    }
+
+    private var lambdaStackSlots = nir.LocalMap.unallocated[nir.Val.Local]
+
+    def genLambdaOp(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        op: nir.Op.Lambda
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
+      val nir.Op.Lambda(desc, impl, captures) = op
+      val cls = meta.lambdaClass(desc, impl.name)
+      def initFields(obj: nir.Val.Local): Unit = {
+        if (linker.LambdaClasses.usesImplField(cls))
+          genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(nir.Type.Ptr, obj, desc.implField, impl))
+        val tys = desc.captureTypes.iterator
+        val flds = desc.captureFields.iterator
+        val values = captures.iterator
+        while (values.hasNext)
+          genFieldstoreOp(buf, fresh(), nir.Op.Fieldstore(tys.next(), obj, flds.next(), values.next()))
+      }
+      def heapAlloc(result: nir.Local): Unit = {
+        genClassallocOp(buf, result, nir.Op.Classalloc(cls.name, None))
+        initFields(nir.Val.Local(result, cls.ty))
+        // Publish the implementation pointer, captures follow final fields semantics
+        if (meta.platform.isMultithreadingEnabled &&
+            (linker.LambdaClasses.usesImplField(cls) || config.semanticsConfig.finalFields.isStrict))
+          buf.fence(nir.MemoryOrder.Release)
+      }
+      // Header and fields are reinitialized, the previous lambda in the slot is dead
+      def stackAlloc(slot: nir.Val.Local, result: nir.Local): Unit = {
+        buf.let(nir.Op.Store(meta.headerWordType, slot, meta.staticHeaderWord(cls)), unwind)
+        if (meta.usesLockWords) {
+          val path = Seq(zero, nir.Val.Int(meta.layouts.Object.ObjectHeaderIdx), nir.Val.Int(meta.layouts.ObjectHeader.LockWordIdx))
+          val lockWord = buf.let(nir.Op.Elem(meta.layout(cls).struct, slot, path), unwind)
+          buf.let(nir.Op.Store(nir.Type.Ptr, lockWord, nir.Val.Null), unwind)
+        }
+        genConvOp(buf, result, nir.Op.Conv(nir.Conv.Bitcast, cls.ty, slot))
+        initFields(nir.Val.Local(result, cls.ty))
+      }
+      val slot = if (lambdaStackSlots.isAllocated) lambdaStackSlots.getOrNull(n) else null
+      if (slot != null) {
+        if (!meta.usesMultiShotContinuations) stackAlloc(slot, n)
+        else {
+          // Multi-shot continuations relocate frames, allocate on the heap there
+          val inBoundary = buf.call(ContinuationInBoundarySig, ContinuationInBoundary, Nil, unwind)
+          val isInBoundary = buf.comp(nir.Comp.Ine, nir.Type.Int, inBoundary, zero, unwind)
+          val heapL, stackL, mergeL, heapObj, stackObj = fresh()
+          buf.branch(isInBoundary, nir.Next(heapL), nir.Next(stackL))
+          buf.label(heapL)
+          heapAlloc(heapObj)
+          buf.jump(nir.Next.Label(mergeL, Seq(nir.Val.Local(heapObj, cls.ty))))
+          buf.label(stackL)
+          stackAlloc(slot, stackObj)
+          buf.jump(nir.Next.Label(mergeL, Seq(nir.Val.Local(stackObj, cls.ty))))
+          buf.label(mergeL, Seq(nir.Val.Local(n, cls.ty)))
+        }
+      } else
+        impl.name match {
+          case implName: nir.Global.Member if captures.isEmpty && meta.hasConstantInstance(implName, desc) =>
+            // Statically allocated instance, see Generate.genLambdaInstances
+            val instance = nir.LambdaDescriptor.constantInstance(implName)
+            val value = nir.Val.Global(instance, nir.Type.Ptr)
+            buf.let(n, copyOrNamedValue(n, cls.ty, value), unwind)
+          case _ => heapAlloc(n)
+        }
     }
 
     def genConvOp(
@@ -2478,21 +2573,36 @@ private[scalanative] object Lower {
 
     def genStringVal(value: String): nir.Val = {
       val StringCls = ClassRef.unapply(nir.Rt.StringName).get
-      val CharArrayCls = ClassRef.unapply(CharArrayName).get
 
-      val chars = value.toCharArray
-      val charsLength = nir.Val.Int(chars.length)
+      val charsLength = nir.Val.Int(value.length)
+      // Compact strings: one byte per char when every char is Latin1
+      val latin1 = JavaStrings.isLatin1(value)
+      /* A Latin1 payload is one data constant; its implicit NUL is past the
+       * end of the array. The stride is used only by the GC.
+       */
+      val (arrayName, stride, payload) =
+        if (latin1)
+          (
+            ByteArrayName,
+            1,
+            nir.Val.ByteString(
+              value.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)
+            )
+          )
+        else
+          (
+            CharArrayName,
+            2,
+            nir.Val.ArrayValue(nir.Type.Char, value.toSeq.map(nir.Val.Char(_)))
+          )
       val charsConst = meta.globalSections.constant(
         GlobalSections.Strings,
         nir.Val.StructValue(
-          meta.staticHeaderWord(CharArrayCls) ::
+          meta.staticHeaderWord(ClassRef.unapply(arrayName).get) ::
             meta.lockWordVals :::
             charsLength ::
-            nir.Val.Int(2) :: // stride is used only by GC
-            nir.Val.ArrayValue(
-              nir.Type.Char,
-              chars.toSeq.map(nir.Val.Char(_))
-            ) :: Nil
+            nir.Val.Int(stride) ::
+            payload :: Nil
         )
       )
 
@@ -2504,7 +2614,9 @@ private[scalanative] object Lower {
         case nir.Rt.StringCountName =>
           charsLength
         case nir.Rt.StringCachedHashCodeName =>
-          nir.Val.Int(stringHashCode(value))
+          nir.Val.Int(JavaStrings.hashCode(value))
+        case nir.Rt.StringCoderName =>
+          nir.Val.Byte(JavaStrings.coder(latin1))
         case _ =>
           util.unreachable
       }
@@ -2618,21 +2730,6 @@ private[scalanative] object Lower {
       }
   }
 
-  // Update java.lang.String::hashCode whenever you change this method.
-  def stringHashCode(s: String): Int =
-    if (s.length == 0) {
-      0
-    } else {
-      val value = s.toCharArray
-      var hash = 0
-      var i = 0
-      while (i < value.length) {
-        hash = value(i) + ((hash << 5) - hash)
-        i += 1
-      }
-      hash
-    }
-
   val LARGE_OBJECT_MIN_SIZE = 8192
 
   val allocSig: nir.Type.Function =
@@ -2640,18 +2737,31 @@ private[scalanative] object Lower {
   def allocSig(clsType: nir.Type.RefKind): nir.Type.Function =
     allocSig.copy(ret = clsType)
 
-  // runtime.ObjectHeader.rtti. Lowered to a load from the object header.
-  val ObjectRttiName: nir.Global.Member = Extern("scalanative_object_rtti")
+  private val ObjectHeader = nir.Global.Top("scala.scalanative.runtime.ObjectHeader$")
 
-  // `(object, rtti constant) => Boolean`, see genIsExactClass. Has no
-  // definition: always lowered.
-  val ObjectHasRttiName: nir.Global.Member = Extern("scalanative_object_has_rtti")
+  // runtime.ObjectHeader.rtti. Lowered to a load from the object header.
+  val ObjectRttiName: nir.Global.Member = ObjectHeader.member(nir.Sig.Extern("scalanative_object_rtti"))
+  val ObjectRtti: nir.Val.Global = nir.Val.Global(ObjectRttiName, nir.Type.Ptr)
+
+  // runtime.ObjectHeader.hasRtti, `(object, rtti constant) => Boolean`, see genIsExactClass.
+  val ObjectHasRttiName: nir.Global.Member = ObjectHeader.member(nir.Sig.Extern("scalanative_object_has_rtti"))
   val ObjectHasRttiSig: nir.Type.Function =
     nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Ptr), nir.Type.Bool)
+  // The same with a reference, which may be null
+  val ObjectHasRttiRefSig: nir.Type.Function =
+    nir.Type.Function(Seq(nir.Rt.Object, nir.Rt.Class), nir.Type.Bool)
   val ObjectHasRtti: nir.Val.Global = nir.Val.Global(ObjectHasRttiName, nir.Type.Ptr)
+
+  /** Whether `sig` is the one of ObjectHeader.rtti or hasRtti: they throw only the NullPointerException of a null guard */
+  def isObjectHeaderIntrinsic(sig: nir.Sig): Boolean =
+    sig == ObjectRttiName.sig || sig == ObjectHasRttiName.sig
 
   val allocSmallName = Extern("scalanative_GC_alloc_small")
   val alloc = nir.Val.Global(allocSmallName, allocSig)
+
+  val ContinuationInBoundaryName = Extern("scalanative_continuation_in_boundary")
+  val ContinuationInBoundarySig = nir.Type.Function(Nil, nir.Type.Int)
+  val ContinuationInBoundary = nir.Val.Global(ContinuationInBoundaryName, nir.Type.Ptr)
 
   val largeAllocName = Extern("scalanative_GC_alloc_large")
   val largeAlloc = nir.Val.Global(largeAllocName, allocSig)
@@ -2688,6 +2798,8 @@ private[scalanative] object Lower {
 
   val CharArrayName =
     nir.Global.Top("scala.scalanative.runtime.CharArray")
+  val ByteArrayName =
+    nir.Global.Top("scala.scalanative.runtime.ByteArray")
 
   val BoxesRunTime = nir.Global.Top("scala.runtime.BoxesRunTime$")
   val RuntimeBoxes = nir.Global.Top("scala.scalanative.runtime.Boxes$")
@@ -3034,6 +3146,7 @@ private[scalanative] object Lower {
     def externDecl(name: nir.Global.Member, signature: nir.Type.Function) = nir.Defn.Declare(nir.Attrs.None.withIsExtern(true), name, signature)
     buf += externDecl(allocSmallName, allocSig)
     buf += externDecl(largeAllocName, allocSig)
+    buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
     buf += externDecl(ItableFindName, ItableFindSig)
     buf += externDecl(throwName, throwSig)
@@ -3055,6 +3168,7 @@ private[scalanative] object Lower {
     buf += nir.Rt.StringName
     buf ++= nir.Rt.jlStringFields
     buf += CharArrayName
+    buf += ByteArrayName
     buf += BoxesRunTime
     buf += RuntimeBoxes
     buf += unitName
@@ -3068,6 +3182,8 @@ private[scalanative] object Lower {
     buf ++= allArrayApply
     buf ++= allArrayUpdateGeneric
     buf ++= allArrayUpdate
+    buf += ObjectRttiName
+    buf += ObjectHasRttiName
     buf += throwDivisionByZero
     buf += throwClassCast
     buf += throwNullPointer

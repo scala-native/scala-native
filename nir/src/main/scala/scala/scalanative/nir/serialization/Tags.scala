@@ -165,6 +165,7 @@ object Tags {
   final val ArraystoreOp = 1 + ArrayloadOp
   final val ArraylengthOp = 1 + ArraystoreOp
   final val FenceOp = 1 + ArraylengthOp
+  final val LambdaOp = 1 + FenceOp
 
   // Types
   final val VarargType = 1

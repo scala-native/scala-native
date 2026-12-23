@@ -125,7 +125,7 @@ object Spliterators {
     if (total < ABSTRACT_TRYSPLIT_BATCH_SIZE) true // avoid copy on first split
     else if (used == total) true
     else {
-      val usageRatio = used / total
+      val usageRatio = used.toDouble / total.toDouble
       usageRatio > 0.8 // Allow 20% wastage.
     }
   }

@@ -3,6 +3,7 @@ package interflow
 
 import scala.collection.mutable
 
+import scalanative.codegen.Lower
 import scalanative.linker._
 
 private[interflow] trait PolyInline { self: Interflow =>
@@ -70,13 +71,7 @@ private[interflow] trait PolyInline { self: Interflow =>
       case ClassRef(cls) if !sig.isVirtual =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ScopeRef(scope) =>
-        val targets = mutable.UnrolledBuffer.empty[(Class, nir.Global.Member)]
-        scope.implementors.foreach { cls =>
-          if (cls.allocated) {
-            cls.resolve(sig).foreach { g => targets += ((cls, g)) }
-          }
-        }
-        targets.toIndexedSeq
+        analysis.implementations(scope, sig)
       case _ =>
         IndexedSeq.empty
     }
@@ -109,29 +104,32 @@ private[interflow] trait PolyInline { self: Interflow =>
       (0 until targets.size).map(i => impls.indexOf(targets(i)._2)).toIndexedSeq
     val mergeLabel = fresh()
 
-    val objcls = state.getClassCache.getOrElse(
-      obj, {
-        val meth = state.emit(nir.Op.Method(obj, nir.Rt.GetClassSig))
-        val methty = nir.Type.Function(Seq(nir.Rt.Object), nir.Rt.Class)
-        val cls = state.emit(nir.Op.Call(methty, meth, Seq(obj)))
-        state.getClassCache = state.getClassCache.updated(obj, cls)
-        cls
-      }
-    )
-
     for (idx <- 0.until(checkLabels.length)) {
       val checkLabel = checkLabels(idx)
       if (idx > 0) {
         emit.label(checkLabel)
       }
       val cls = classes(idx)
-      val isCls = emit.comp(
-        nir.Comp.Ieq,
-        nir.Rt.Class,
-        objcls,
-        nir.Val.Global(cls.name, nir.Rt.Class),
-        nir.Next.None
+      // A test of the class header, lowered with the null guard of `obj`
+      def test() = state.emit(
+        nir.Op.Call(
+          Lower.ObjectHasRttiRefSig,
+          Lower.ObjectHasRtti,
+          Seq(obj, nir.Val.Global(cls.name, nir.Rt.Class))
+        )
       )
+      // Only the first test dominates the code after the type switch
+      val key = (obj, cls.name)
+      val isCls =
+        if (idx > 0) test()
+        else
+          state.classTests.getOrElse(
+            key, {
+              val first = test()
+              state.classTests += key -> first
+              first
+            }
+          )
       if (idx < targets.size - 2) {
         emit.branch(
           isCls,

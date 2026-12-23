@@ -2,8 +2,6 @@ package java.lang
 
 import java.io._
 
-import AbstractStringBuilder.INITIAL_CAPACITY
-
 final class StringBuffer
     extends AbstractStringBuilder
     with Appendable
@@ -13,30 +11,21 @@ final class StringBuffer
 
   def this(capacity: scala.Int) = {
     this()
-    value = new Array[scala.Char](capacity)
+    value = new Array[scala.Byte](capacity)
   }
 
   def this(seq: CharSequence) = {
     this()
-    val string = seq.toString
-    count = string.length()
-    shared = false
-    value = new Array[scala.Char](count + INITIAL_CAPACITY)
-    string.getChars(0, count, value, 0)
+    initFrom(seq)
   }
 
   def this(string: String) = {
     this()
-    count = string.length()
-    shared = false
-    value = new Array[scala.Char](count + INITIAL_CAPACITY)
-    string.getChars(0, count, value, 0)
+    initFrom(string)
   }
 
-  def append(b: scala.Boolean): StringBuffer = {
-    append0(if (b) "true" else "false")
-    this
-  }
+  def append(b: scala.Boolean): StringBuffer =
+    append(if (b) "true" else "false")
 
   def append(c: scala.Char): StringBuffer =
     synchronized {
@@ -44,21 +33,29 @@ final class StringBuffer
       this
     }
 
-  def append(f: scala.Float): StringBuffer = {
-    append0(f)
-    this
-  }
+  def append(f: scala.Float): StringBuffer =
+    synchronized {
+      append0(f)
+      this
+    }
 
-  def append(d: scala.Double): StringBuffer = {
-    append0(d)
-    this
-  }
+  def append(d: scala.Double): StringBuffer =
+    synchronized {
+      append0(d)
+      this
+    }
 
   def append(i: scala.Int): StringBuffer =
-    append(Integer.toString(i))
+    synchronized {
+      append0Decimal(i)
+      this
+    }
 
   def append(l: scala.Long): StringBuffer =
-    append(Long.toString(l))
+    synchronized {
+      append0Decimal(l)
+      this
+    }
 
   def append(obj: Object): StringBuffer =
     synchronized {
@@ -82,16 +79,17 @@ final class StringBuffer
         appendNull()
       } else {
         sb.synchronized {
-          append0(sb.getValue(), 0, sb.length())
+          appendBuilder(sb)
         }
       }
       this
     }
 
-  def append(chars: Array[scala.Char]): StringBuffer = {
-    append0(chars)
-    this
-  }
+  def append(chars: Array[scala.Char]): StringBuffer =
+    synchronized {
+      append0(chars)
+      this
+    }
 
   def append(
       chars: Array[scala.Char],
@@ -105,10 +103,10 @@ final class StringBuffer
 
   def append(s: CharSequence): StringBuffer =
     synchronized {
-      if (s == null) {
-        appendNull()
-      } else {
-        append0(s.toString())
+      s match {
+        case null        => appendNull()
+        case str: String => append0(str)
+        case _           => append0(s, 0, s.length())
       }
       this
     }
@@ -258,7 +256,7 @@ final class StringBuffer
       return super.offsetByCodePoints(index, codePointOffset)
     }
 
-  def repeat(codePoint: Int, count: Int): StringBuffer = {
+  def repeat(codePoint: Int, count: Int): StringBuffer = synchronized {
     repeat0(codePoint, count)
     this
   }
