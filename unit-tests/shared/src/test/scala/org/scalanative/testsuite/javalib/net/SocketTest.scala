@@ -125,7 +125,7 @@ class SocketTest {
   @Test def receiveBufferSize_verify(): Unit = {
     /* receiveBufferSize handling is likely to vary widely across operating
      * systems. Test only Linux, the subject of SN Issue #5826, and
-     * macOS as known 'normal' case. This makes it easier to pick
+     * macOS and Windows as known 'normal' cases. This makes it easier to pick
      * 'magic number' constants which are known to be valid for those
      * operating systems without introducing the complexity of determining
      * values other 'normal' operating systems.
@@ -146,8 +146,8 @@ class SocketTest {
      */
 
     assumeTrue(
-      "Only Linux and macOS have been exercised",
-      Platform.isLinux || Platform.isApple
+      "Only Linux, macOS and Windows have been exercised",
+      Platform.isLinux || Platform.isApple || Platform.isWindows
     )
 
     val s = new Socket()
@@ -191,11 +191,11 @@ class SocketTest {
 
   // Scala Native Issue #5826, part 2
   @Test def sendBufferSize_verify(): Unit = {
-    // See Linux & macOS only comments at top of receiveBufferSize_verify()
+    // See OS restriction comments at top of receiveBufferSize_verify()
 
     assumeTrue(
-      "Only Linux and macOS have been exercised",
-      Platform.isLinux || Platform.isApple
+      "Only Linux, macOS and Windows have been exercised",
+      Platform.isLinux || Platform.isApple || Platform.isWindows
     )
 
     val s = new Socket()
@@ -215,6 +215,33 @@ class SocketTest {
         newValue,
         verifyValue
       )
+    } finally {
+      s.close()
+    }
+  }
+
+  @Test def bufferSizeNotPositive(): Unit = {
+    assumeTrue(
+      "Scala Native checks the size only on Windows",
+      Platform.executingInJVM || Platform.isWindows
+    )
+
+    val s = new Socket()
+    try {
+      val receiveSize = s.getReceiveBufferSize()
+      val sendSize = s.getSendBufferSize()
+      Seq(0, -1).foreach { size =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setReceiveBufferSize(size)
+        )
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setSendBufferSize(size)
+        )
+      }
+      assertEquals(receiveSize, s.getReceiveBufferSize())
+      assertEquals(sendSize, s.getSendBufferSize())
     } finally {
       s.close()
     }

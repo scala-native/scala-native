@@ -104,8 +104,8 @@ class ServerSocketTest {
   @Test def receiveBufferSize_verify(): Unit = {
     // See comments in test of same name in SocketTest about OS restriction.
     assumeTrue(
-      "Only Linux and macOS have been exercised",
-      Platform.isLinux || Platform.isApple
+      "Only Linux, macOS and Windows have been exercised",
+      Platform.isLinux || Platform.isApple || Platform.isWindows
     )
 
     val s = new ServerSocket()
@@ -125,6 +125,27 @@ class ServerSocketTest {
         newValue,
         verifyValue
       )
+    } finally {
+      s.close()
+    }
+  }
+
+  @Test def bufferSizeNotPositive(): Unit = {
+    assumeTrue(
+      "Scala Native checks the size only on Windows",
+      Platform.executingInJVM || Platform.isWindows
+    )
+
+    val s = new ServerSocket()
+    try {
+      val receiveSize = s.getReceiveBufferSize()
+      Seq(0, -1).foreach { size =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setReceiveBufferSize(size)
+        )
+      }
+      assertEquals(receiveSize, s.getReceiveBufferSize())
     } finally {
       s.close()
     }

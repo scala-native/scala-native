@@ -183,8 +183,8 @@ class DatagramSocketTest {
   @Test def receiveBufferSize_verify(): Unit = {
     // See comments in test of same name in SocketTest about OS restriction.
     assumeTrue(
-      "Only Linux and macOS have been exercised",
-      Platform.isLinux || Platform.isApple
+      "Only Linux, macOS and Windows have been exercised",
+      Platform.isLinux || Platform.isApple || Platform.isWindows
     )
 
     // See comments in test of same name in SocketTest about OS restriction.
@@ -230,8 +230,8 @@ class DatagramSocketTest {
   @Test def sendBufferSize_verify(): Unit = {
 
     assumeTrue(
-      "Only Linux and macOS have been exercised",
-      Platform.isLinux || Platform.isApple
+      "Only Linux, macOS and Windows have been exercised",
+      Platform.isLinux || Platform.isApple || Platform.isWindows
     )
 
     val s = new DatagramSocket()
@@ -251,6 +251,33 @@ class DatagramSocketTest {
         newValue,
         verifyValue
       )
+    } finally {
+      s.close()
+    }
+  }
+
+  @Test def bufferSizeNotPositive(): Unit = {
+    assumeTrue(
+      "Scala Native checks the size only on Windows",
+      Platform.executingInJVM || Platform.isWindows
+    )
+
+    val s = new DatagramSocket()
+    try {
+      val receiveSize = s.getReceiveBufferSize()
+      val sendSize = s.getSendBufferSize()
+      Seq(0, -1).foreach { size =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setReceiveBufferSize(size)
+        )
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setSendBufferSize(size)
+        )
+      }
+      assertEquals(receiveSize, s.getReceiveBufferSize())
+      assertEquals(sendSize, s.getSendBufferSize())
     } finally {
       s.close()
     }
