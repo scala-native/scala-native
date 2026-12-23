@@ -14,10 +14,20 @@ package org.scalanative.testsuite.javalib.lang.reflect
 
 import scala.runtime.BoxedUnit
 
-import org.junit.Assert._
+import org.junit.Assert.{assertThrows => _, _}
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 class ReflectArrayTest {
+
+  @Test def setOnNullArray(): Unit = {
+    def set(value: AnyRef): Unit =
+      java.lang.reflect.Array.set(null, 0, value)
+    assertThrows(classOf[NullPointerException], set(null))
+    assertThrows(classOf[NullPointerException], set("a"))
+    assertThrows(classOf[NullPointerException], set(Integer.valueOf(1)))
+  }
 
   @Test def newInstance(): Unit = {
     testNewInstance(classOf[Int], classOf[Array[Int]], 0)
