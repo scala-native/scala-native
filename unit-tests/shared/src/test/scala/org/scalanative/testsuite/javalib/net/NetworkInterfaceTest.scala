@@ -281,21 +281,129 @@ class NetworkInterfaceTest {
     assertNull(NetworkInterface.getByInetAddress(addr))
   }
 
-  @Test def windowsScopedAddresses(): Unit = {
+  // Checks that both lookups give the same address
+  private def lookup(host: String): Inet6Address = {
+    val addr = InetAddress.getByName(host)
+    val all = InetAddress.getAllByName(host)
+    assertEquals(host, 1, all.length)
+    assertEquals(host, addr.toString(), all(0).toString())
+    addr.asInstanceOf[Inet6Address]
+  }
+
+  private def assertUnknownHost(host: String): Unit = {
+    assertThrows(
+      host,
+      classOf[UnknownHostException],
+      InetAddress.getByName(host)
+    )
+    assertThrows(
+      host,
+      classOf[UnknownHostException],
+      InetAddress.getAllByName(host)
+    )
+  }
+
+  @Test def windowsScopedLiterals(): Unit = {
     assumeTrue("Windows only", Platform.isWindows)
 
-    val addr = InetAddress.getByName("2001:db8::1%loopback_0")
-    assertEquals("2001:db8:0:0:0:0:0:1%loopback_0", addr.getHostAddress())
-    assertEquals(
-      NetworkInterface.getByName("loopback_0"),
-      addr.asInstanceOf[Inet6Address].getScopedInterface()
-    )
-    Seq("fe80::1%nope", "fe80::1%", "127.0.0.1%loopback_0").foreach { host =>
-      assertThrows(
-        host,
-        classOf[UnknownHostException],
-        InetAddress.getByName(host)
+    val loopback = NetworkInterface.getByName("loopback_0")
+    Seq(
+      "2001:db8::1" -> "2001:db8:0:0:0:0:0:1",
+      "fd00::1" -> "fd00:0:0:0:0:0:0:1",
+      "ff02::1" -> "ff02:0:0:0:0:0:0:1",
+      "::1" -> "0:0:0:0:0:0:0:1"
+    ).foreach {
+      case (host, expected) =>
+        Seq(host, s"[$host]").foreach { h =>
+          assertEquals(h, s"/$expected", lookup(h).toString())
+        }
+        Seq(s"$host%loopback_0", s"[$host%loopback_0]").foreach { h =>
+          val addr = lookup(h)
+          assertEquals(h, s"/$expected%loopback_0", addr.toString())
+          assertEquals(h, loopback, addr.getScopedInterface())
+        }
+        Seq("0", "1", "2147483647").foreach { scope =>
+          val h = s"$host%$scope"
+          val addr = lookup(h)
+          assertEquals(h, s"/$expected%$scope", addr.toString())
+          assertEquals(h, scope.toInt, addr.getScopeId())
+          assertNull(h, addr.getScopedInterface())
+        }
+    }
+  }
+
+  @Test def windowsInvalidLiterals(): Unit = {
+    assumeTrue("Windows only", Platform.isWindows)
+
+    Seq(
+      "fe80::1%nope",
+      "fe80::1%LOOPBACK_0",
+      "fe80::1%",
+      "fe80::1%-1",
+      "fe80::1%2147483648",
+      "fe80::1%1]",
+      "[fe80::1%1",
+      "[::1",
+      "::1]",
+      "[[::1]]",
+      "[::1]:80",
+      "[::1]%1",
+      "[]",
+      "[",
+      ":",
+      "[127.0.0.1]",
+      "127.0.0.1%loopback_0",
+      "::ffff:127.0.0.1%1",
+      "::ffff:127.0.0.1%loopback_0",
+      "::1\u0000",
+      "::1%loopback_0\u0000",
+      "127.0.0.1\u0000x"
+    ).foreach(assertUnknownHost(_))
+  }
+
+  // Such a scope needs an interface with an address of the same kind
+  @Test def windowsLinkLocalAndSiteLocalLiterals(): Unit = {
+    assumeTrue("Windows only", Platform.isWindows)
+
+    NetworkInterface.getNetworkInterfaces().toScalaSeq.foreach { netIf =>
+      val addrs = netIf
+        .getInetAddresses()
+        .toScalaSeq
+        .filter(_.isInstanceOf[Inet6Address])
+        .toList
+      Seq(
+        "fe80::1" -> addrs.exists(_.isLinkLocalAddress()),
+        "fec0::1" -> addrs.exists(_.isSiteLocalAddress())
+      ).foreach {
+        case (address, hasSameKind) =>
+          val host = s"$address%${netIf.getName()}"
+          val bytes = InetAddress.getByName(address).getAddress()
+          def byAddress() = Inet6Address.getByAddress(null, bytes, netIf)
+          if (hasSameKind) {
+            assertEquals(host, netIf, lookup(host).getScopedInterface())
+            assertEquals(host, netIf, byAddress().getScopedInterface())
+          } else {
+            assertUnknownHost(host)
+            assertThrows(host, classOf[UnknownHostException], byAddress())
+          }
+      }
+    }
+  }
+
+  @Test def windowsScopeMustMatch(): Unit = {
+    assumeTrue("Windows only", Platform.isWindows)
+
+    for {
+      netIf <- NetworkInterface.getNetworkInterfaces().toScalaSeq
+      addr <- netIf.getInetAddresses().toScalaSeq
+      if addr.isInstanceOf[Inet6Address] && addr.isLinkLocalAddress()
+    } {
+      def find(scopeId: Int) = NetworkInterface.getByInetAddress(
+        Inet6Address.getByAddress(null, addr.getAddress(), scopeId)
       )
+      assertEquals(netIf, find(netIf.getIndex()))
+      assertNull(find(-1))
+      assertNull(find(Int.MaxValue))
     }
   }
 

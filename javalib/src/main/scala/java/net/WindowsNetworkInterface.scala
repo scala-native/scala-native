@@ -131,7 +131,7 @@ private[net] object WindowsNetworkInterface {
     else {
       val inetAddress =
         if (scopeIdOf(row) == 0) Inet6Address(bytes, null)
-        else Inet6Address.getByAddress(null, bytes, new NetworkInterface(name))
+        else Inet6Address(bytes, null, new NetworkInterface(name))
       new InterfaceAddress(inetAddress, None, prefixLength)
     }
   }

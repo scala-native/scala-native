@@ -150,8 +150,21 @@ object Inet6Address {
      * scopeId of 0.
      */
 
-    new Inet6Address(addr.clone, host, false, 0, nif)
+    val result = Inet6Address(addr.clone, host, nif)
+    if (LinktimeInfo.isWindows) {
+      val needsScopeId =
+        result.isLinkLocalAddress() || result.isSiteLocalAddress()
+      if (nif != null && needsScopeId &&
+          !nif.inetAddresses().anyMatch(isSameKind(result, _)))
+        throw new UnknownHostException("no scope_id found")
+    }
+    result
   }
+
+  private def isSameKind(addr: Inet6Address, other: InetAddress): Boolean =
+    other.isInstanceOf[Inet6Address] &&
+      addr.isLinkLocalAddress() == other.isLinkLocalAddress() &&
+      addr.isSiteLocalAddress() == other.isSiteLocalAddress()
 
   /* All callers are under the control of java.net., so one can use the
    * well performing but fragile convention that caller has provided addr
@@ -163,8 +176,15 @@ object Inet6Address {
       addr: Array[Byte],
       host: String
   ): Inet6Address = {
-    new Inet6Address(addr, host, false, 0, null)
+    Inet6Address(addr, host, null)
   }
+
+  private[net] def apply(
+      addr: Array[Byte],
+      host: String,
+      nif: NetworkInterface
+  ): Inet6Address =
+    new Inet6Address(addr, host, false, 0, nif)
 
   private final val HexCharacters = "0123456789abcdef"
 
