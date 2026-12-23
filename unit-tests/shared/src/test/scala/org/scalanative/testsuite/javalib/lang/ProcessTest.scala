@@ -40,6 +40,24 @@ class ProcessTest {
     assertEquals(scripts, out.split(EOL).toSet)
   }
 
+  @Test def nulCharacterIsRejected(): Unit = {
+    val dir = Files.createTempDirectory("ProcessTest")
+    try {
+      val invalid = new File(dir.toFile(), "log\u0000x")
+      def rejected(configure: ProcessBuilder => Unit): Unit = {
+        val builder = processForCommand(Scripts.ls, dir.toString)
+        configure(builder)
+        assertThrows(classOf[IOException], builder.start())
+      }
+      rejected(_.command().set(0, "ls\u0000"))
+      rejected(_.command().set(1, dir.toString + "\u0000"))
+      rejected(_.redirectOutput(invalid))
+      rejected(_.redirectError(invalid))
+      rejected(_.redirectInput(invalid))
+      assertEquals(0, dir.toFile().list().length)
+    } finally Files.delete(dir)
+  }
+
   private def checkPathOverride(pb: ProcessBuilder) = {
     val proc = pb.start()
     val out = readInputStream(proc.getInputStream) // must read before exit

@@ -8,6 +8,9 @@ import java.util.Iterator
 class UnixPath(private val fs: UnixFileSystem, rawPath: String) extends Path {
   import UnixPath._
 
+  if (rawPath.indexOf(0) >= 0)
+    throw new InvalidPathException(rawPath, "Nul character not allowed")
+
   private lazy val path: String = removeRedundantSlashes(rawPath)
   private lazy val offsets =
     if (path.isEmpty()) Array(-1, 0)

@@ -99,6 +99,42 @@ class FilesOfOtherProviderTest {
     assertFalse(Files.exists(base.resolve("x")))
   }
 
+  @Test def createDirectoriesAsksForTheTargetFirst(): Unit = {
+    def check(dir: String)(calls: String*): Unit = {
+      provider.calls = Nil
+      assertEquals(path(dir), Files.createDirectories(path(dir)))
+      assertEquals(calls.toList, provider.calls)
+      assertTrue(Files.isDirectory(base.resolve(dir.stripPrefix("/"))))
+    }
+    check("/a/b/c")(
+      "create /a/b/c",
+      "check /a/b",
+      "check /a",
+      "check /",
+      "create /a",
+      "create /a/b",
+      "create /a/b/c"
+    )
+    check("/a/b")("create /a/b", "read /a/b")
+    check("/a/d")("create /a/d")
+    check("x/y")(
+      "create x/y",
+      "check /x",
+      "check /",
+      "create /x",
+      "create /x/y"
+    )
+
+    provider.accessDenied = path("/a")
+    check("/a/b")("create /a/b", "read /a/b")
+    check("/a/e")("create /a/e")
+    assertThrows(
+      classOf[AccessDeniedException],
+      Files.createDirectories(path("/a/f/g"))
+    )
+    assertFalse(Files.exists(base.resolve("a/f")))
+  }
+
   @Test def listOfDirectory(): Unit = {
     Files.createDirectory(path("/dir"))
     Files.write(path("/dir/a"), Array[Byte](1))

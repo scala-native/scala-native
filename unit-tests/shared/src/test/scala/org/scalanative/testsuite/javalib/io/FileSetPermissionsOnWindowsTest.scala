@@ -1,7 +1,7 @@
 package org.scalanative.testsuite.javalib.io
 
 import java.io.File
-import java.nio.file.Files
+import java.nio.file._
 import java.nio.file.attribute._
 import java.util.{ArrayList, EnumSet}
 
@@ -9,7 +9,14 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{Before, Test}
 
-import org.scalanative.testsuite.utils.Platform.isWindows
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.{
+  canCreateSymbolicLinks, isWindows
+}
+
+import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
+
+import IoTestHelpers.withTemporaryDirectory
 
 /* On Windows the setters only switch the DOS read-only attribute of regular
  * files, they never change the ACL.
@@ -27,10 +34,10 @@ class FileSetPermissionsOnWindowsTest {
   private def dosView(file: File): DosFileAttributeView =
     Files.getFileAttributeView(file.toPath(), classOf[DosFileAttributeView])
 
-  private def acl(file: File) =
-    Files
-      .getFileAttributeView(file.toPath(), classOf[AclFileAttributeView])
-      .getAcl()
+  private def aclView(path: Path): AclFileAttributeView =
+    Files.getFileAttributeView(path, classOf[AclFileAttributeView])
+
+  private def acl(file: File) = aclView(file.toPath()).getAcl()
 
   private def withFile(directory: Boolean)(fn: File => Unit): Unit = {
     val path =
@@ -108,52 +115,167 @@ class FileSetPermissionsOnWindowsTest {
       check(dir, readOnly, canWrite = true)
     }
 
+  private def icacls(path: Path, args: String*): Unit = {
+    val process =
+      new ProcessBuilder(("icacls" +: path.toString +: args): _*)
+        .redirectErrorStream(true)
+        .start()
+    val in = process.getInputStream()
+    while (in.read() != -1) ()
+    assumeTrue("icacls failed", process.waitFor() == 0)
+  }
+
+  private def canList(path: Path): Boolean =
+    try { Files.list(path).close(); true }
+    catch { case _: AccessDeniedException => false }
+
+  private def withDenied(
+      path: Path
+  )(permission: AclEntryPermission)(check: => Unit): Unit = {
+    val view = aclView(path)
+    val original = view.getAcl()
+    val denied = new ArrayList[AclEntry](original)
+    denied.add(
+      0,
+      AclEntry
+        .newBuilder()
+        .setType(AclEntryType.DENY)
+        .setPrincipal(view.getOwner())
+        .setPermissions(EnumSet.of(permission))
+        .build()
+    )
+    view.setAcl(denied)
+    try check
+    finally view.setAcl(original)
+  }
+
+  private def checkAccess(
+      path: Path,
+      readable: Boolean = true,
+      writable: Boolean = true,
+      executable: Boolean = true
+  ): Unit = {
+    assertEquals("isReadable", readable, Files.isReadable(path))
+    assertEquals("isWritable", writable, Files.isWritable(path))
+    assertEquals("isExecutable", executable, Files.isExecutable(path))
+    val provider = path.getFileSystem().provider()
+    provider.checkAccess(path)
+    for ((mode, granted) <- Seq(
+          AccessMode.READ -> readable,
+          AccessMode.WRITE -> writable,
+          AccessMode.EXECUTE -> executable
+        ))
+      if (granted) provider.checkAccess(path, mode)
+      else
+        assertThrows(
+          mode.toString,
+          classOf[AccessDeniedException],
+          provider.checkAccess(path, mode)
+        )
+  }
+
   @Test def onlyFilesRespectsAcl(): Unit =
     for (directory <- booleans) withFile(directory) { file =>
+      import AclEntryPermission._
       val path = file.toPath()
-      val view =
-        Files.getFileAttributeView(path, classOf[AclFileAttributeView])
-      val original = view.getAcl()
-
-      def checkDenied(permission: AclEntryPermission): Unit = {
-        val denied = new ArrayList[AclEntry](original)
-        denied.add(
-          0,
-          AclEntry
-            .newBuilder()
-            .setType(AclEntryType.DENY)
-            .setPrincipal(Files.getOwner(path))
-            .setPermissions(EnumSet.of(permission))
-            .build()
-        )
-        view.setAcl(denied)
-        try {
-          val name = permission.toString
-          assertTrue(name, file.canRead())
-          assertTrue(name, file.canWrite())
-          assertTrue(name, file.canExecute())
-          assertEquals(
-            name,
-            permission != AclEntryPermission.READ_DATA,
-            Files.isReadable(path)
+      val permissions = Seq(
+        READ_DATA,
+        WRITE_DATA,
+        EXECUTE,
+        APPEND_DATA,
+        READ_ATTRIBUTES,
+        WRITE_ATTRIBUTES,
+        WRITE_NAMED_ATTRS,
+        DELETE,
+        WRITE_ACL
+      )
+      for (denied <- permissions)
+        withDenied(path)(denied) {
+          assertTrue(file.canRead())
+          assertTrue(file.canWrite())
+          assertTrue(file.canExecute())
+          checkAccess(
+            path,
+            // The backup privilege allows to list any directory
+            readable = denied != READ_DATA || (directory && canList(path)),
+            writable = denied != WRITE_DATA,
+            executable = denied != EXECUTE
           )
-          assertEquals(
-            name,
-            permission != AclEntryPermission.WRITE_DATA,
-            Files.isWritable(path)
-          )
-          assertEquals(
-            name,
-            permission != AclEntryPermission.EXECUTE,
-            Files.isExecutable(path)
-          )
-        } finally view.setAcl(original)
-      }
-
-      checkDenied(AclEntryPermission.READ_DATA)
-      checkDenied(AclEntryPermission.WRITE_DATA)
-      checkDenied(AclEntryPermission.EXECUTE)
+        }
     }
+
+  @Test def unreadableAclGrantsNothing(): Unit = {
+    assumeSupportsSubprocesses()
+    withTemporaryDirectory { dir =>
+      val file = Files.createFile(dir.toPath().resolve("file"))
+      val directory = Files.createDirectory(dir.toPath().resolve("directory"))
+      for (path <- Seq(file, directory)) {
+        // Only an entry for OWNER RIGHTS takes READ_CONTROL from the owner
+        val rights = "*S-1-3-4:(RD,WD,AD,REA,WEA,X,RA,WA,WDAC,DE,S)"
+        icacls(path, "/reset")
+        icacls(path, "/inheritance:r", "/grant", rights)
+        assertThrows(classOf[AccessDeniedException], acl(path.toFile()))
+        val isDirectory = path == directory
+        checkAccess(
+          path,
+          readable = isDirectory,
+          writable = false,
+          executable = false
+        )
+        assertTrue(path.toFile().canRead())
+        assertTrue(path.toFile().canWrite())
+        assertTrue(path.toFile().canExecute())
+        assertEquals(isDirectory, path.toFile().list() != null)
+      }
+    }
+  }
+
+  @Test def symbolicLinkStandsForItsTarget(): Unit = {
+    assumeTrue("Cannot create symbolic links", canCreateSymbolicLinks)
+    assumeSupportsSubprocesses()
+    withTemporaryDirectory { dir =>
+      import AclEntryPermission._
+      val base = dir.toPath()
+      val file = Files.createFile(base.resolve("file"))
+      val directory = Files.createDirectory(base.resolve("directory"))
+      val fileLink = Files.createSymbolicLink(base.resolve("link"), file)
+      val links = Seq(
+        fileLink -> file,
+        Files.createSymbolicLink(base.resolve("link2"), fileLink) -> file,
+        Files.createSymbolicLink(base.resolve("dirLink"), directory) ->
+          directory
+      )
+      for {
+        (link, target) <- links
+        denied <- Seq(WRITE_DATA, EXECUTE)
+      } {
+        withDenied(target)(denied) {
+          checkAccess(
+            link,
+            writable = denied != WRITE_DATA,
+            executable = denied != EXECUTE
+          )
+        }
+      }
+      for ((link, _) <- links) {
+        icacls(link, "/L", "/deny", "*S-1-1-0:(RD,WD,X)")
+        checkAccess(link)
+        icacls(link, "/L", "/reset")
+      }
+      withDenied(file)(READ_DATA) {
+        checkAccess(fileLink, readable = false)
+      }
+      dosView(file.toFile()).setReadOnly(true)
+      checkAccess(fileLink, writable = false)
+      dosView(file.toFile()).setReadOnly(false)
+
+      val dangling =
+        Files.createSymbolicLink(base.resolve("dangling"), base.resolve("no"))
+      assertFalse(Files.isReadable(dangling))
+      assertFalse(Files.isWritable(dangling))
+      assertFalse(Files.isExecutable(dangling))
+    }
+  }
 
   @Test def missingFile(): Unit = withFile(directory = true) { dir =>
     val missing = new File(dir, "missing")

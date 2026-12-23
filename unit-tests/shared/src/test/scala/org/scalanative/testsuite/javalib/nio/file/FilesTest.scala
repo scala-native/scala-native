@@ -623,6 +623,23 @@ class FilesTest {
     }
   }
 
+  @Test def filesCreateDirectoriesSkipsParentReferences(): Unit =
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath()
+      Files.createDirectories(dir.resolve("a").resolve("..").resolve("b"))
+      assertEquals(List("b"), dirFile.list().toList)
+    }
+
+  @Test def filesCreateDirectoriesUnderFile(): Unit =
+    withTemporaryDirectory { dirFile =>
+      val file = Files.createFile(dirFile.toPath().resolve("file"))
+      for (path <- Seq(file, file.resolve("a"), file.resolve("a/b")))
+        assertThrows(
+          classOf[FileSystemException],
+          Files.createDirectories(path)
+        )
+    }
+
   @Test def filesCreateFileCanCreateNewFile(): Unit = {
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()

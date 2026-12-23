@@ -5,12 +5,7 @@ import java.nio.file.attribute._
 import java.util.WindowsHelperMethods._
 import java.{util => ju}
 
-import scala.scalanative.windows.FileApi.{
-  FindClose, FindFirstFileW, Win32FindDataW
-}
 import scala.scalanative.windows.FileApiExt._
-import scala.scalanative.windows.FileApiOps._
-import scala.scalanative.windows.HandleApiExt.INVALID_HANDLE_VALUE
 import scala.scalanative.windows._
 import scalanative.unsafe._
 import scalanative.unsigned._
@@ -26,9 +21,7 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
   def name(): String = "owner"
 
   private val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
-  private val openFlags =
-    if (followLinks) FILE_FLAG_BACKUP_SEMANTICS
-    else FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+  private val openFlags = WindowsLinks.openFlags(options)
 
   def getOwner(): UserPrincipal = {
     val owner = stackalloc[SIDPtr]()
@@ -58,19 +51,8 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
   protected def notRecognized(attr: String): Nothing =
     throw new IllegalArgumentException(s"'${name()}:$attr' not recognized")
 
-  // The named APIs act on a reparse point itself. Like the JDK, follow
-  // symbolic links but not junctions.
-  private def namedPath()(implicit z: Zone): CWString = {
-    val data = stackalloc[Win32FindDataW]()
-    val handle = FindFirstFileW(toWindowsPath(path.toString), data)
-    val isSymlink = handle != INVALID_HANDLE_VALUE && {
-      FindClose(handle)
-      (data.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0.toUInt &&
-        data.reserved0 == IO_REPARSE_TAG_SYMLINK
-    }
-    val target = if (isSymlink) path.toRealPath(Array.empty) else path
-    toWindowsPath(target.toString)
-  }
+  private def namedPath()(implicit z: Zone): CWString =
+    toWindowsPath(WindowsLinks.followSymbolicLink(path).toString)
 
   protected def withSecurityInfo[T](
       info: SecurityInformation,

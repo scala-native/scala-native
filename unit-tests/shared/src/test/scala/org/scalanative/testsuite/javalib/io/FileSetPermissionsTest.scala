@@ -1,8 +1,9 @@
 package org.scalanative.testsuite.javalib.io
 
-import java.io.{File, IOException}
-import java.nio.file.Files
+import java.io._
+import java.net.MalformedURLException
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.{Files, InvalidPathException, Paths}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -85,6 +86,7 @@ class FileSetPermissionsTest {
       assertFalse(invalid.setLastModified(1000L))
       assertFalse(invalid.renameTo(new File(dir, "renamed")))
       assertNull(invalid.list())
+      checkCannotBeOpened(invalid)
       assertTrue(existing.canRead())
       assertTrue(existing.canWrite())
     }
@@ -94,7 +96,61 @@ class FileSetPermissionsTest {
     assertFalse(new File(new File(dir, "parent"), "missing\u0000").mkdirs())
     assertFalse(file.renameTo(missing))
     assertThrows(classOf[IOException], missing.createNewFile())
+    checkCannotBeOpened(missing)
     assertEquals(Set("file", "directory"), dir.list().toSet)
+  }
+
+  @Test def createTempFileWithNulCharacter(): Unit =
+    withTemporaryDirectory { dir =>
+      def rejected(prefix: String, suffix: String): Unit =
+        assertThrows(
+          classOf[IOException],
+          File.createTempFile(prefix, suffix, dir)
+        )
+      rejected("abc\u0000d", ".tmp")
+      rejected("abcd", ".tmp\u0000")
+      rejected("abcd", ".t\u0000mp")
+      assertThrows(
+        classOf[IllegalArgumentException],
+        File.createTempFile("a\u0000", ".tmp", dir)
+      )
+      val invalidDir = new File(dir.getPath() + "\u0000")
+      try {
+        File.createTempFile("abcd", ".tmp", invalidDir)
+        fail("created a file in an invalid directory")
+      } catch {
+        // The JDK throws the latter on Windows
+        case _: IOException | _: InvalidPathException => ()
+      }
+      assertEquals(0, dir.list().length)
+    }
+
+  @Test def currentDirectoryAsEmptyPath(): Unit = {
+    val path = Paths.get("")
+    assertTrue(Files.isReadable(path))
+    assertEquals(
+      Files.isWritable(path.toAbsolutePath()),
+      Files.isWritable(path)
+    )
+    assertTrue(Files.isExecutable(path))
+  }
+
+  private def checkCannotBeOpened(file: File): Unit = {
+    assertThrows(classOf[InvalidPathException], file.toPath())
+    assertEquals(0L, file.getTotalSpace())
+    assertThrows(classOf[IOException], file.getCanonicalPath())
+    assertThrows(classOf[IOException], file.getCanonicalFile())
+    assertThrows(classOf[MalformedURLException], file.toURL())
+    val constructors = Seq[() => Closeable](
+      () => new FileInputStream(file),
+      () => new FileReader(file),
+      () => new FileOutputStream(file),
+      () => new FileOutputStream(file, true),
+      () => new RandomAccessFile(file, "r"),
+      () => new RandomAccessFile(file, "rw")
+    )
+    for (open <- constructors)
+      assertThrows(classOf[FileNotFoundException], open().close())
   }
 
   private def checkRejected(file: File): Unit = {

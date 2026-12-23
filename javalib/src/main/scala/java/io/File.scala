@@ -1,6 +1,6 @@
 package java.io
 
-import java.net.URI
+import java.net.{MalformedURLException, URI}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{
   FileStore, FileSystems, Files, InvalidPathException, Path, WindowsException
@@ -17,6 +17,7 @@ import scala.scalanative.libc.stdio._
 import scala.scalanative.libc.string._
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.fs.FileHelpers
+import scala.scalanative.nio.fs.windows.WindowsAccess
 import scala.scalanative.posix.stdlib._
 import scala.scalanative.posix.sys.stat
 import scala.scalanative.posix.unistd._
@@ -26,7 +27,6 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows
 
-import windows.AclApi._
 import windows.FileApi._
 import windows.FileApiExt._
 import windows.FileApiOps._
@@ -34,8 +34,6 @@ import windows.HandleApi._
 import windows.HandleApiExt._
 import windows.MinWinBaseApi.{FileTime => WinFileTime}
 import windows.MinWinBaseApiOps.FileTimeOps._
-import windows.SecurityBaseApi._
-import windows.SecurityBaseApiOps._
 import windows.WinBaseApi._
 import windows.WinBaseApiExt._
 import windows._
@@ -89,19 +87,26 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   // Used by nio.file.Files, which respects the ACL on Windows unlike can* here
   private[java] def isExecutable(): Boolean =
-    if (isWindows)
-      Zone.acquire { implicit z => checkWindowsAccess(FILE_GENERIC_EXECUTE) }
+    if (isWindows) WindowsAccess.isExecutable(toPath().toAbsolutePath())
     else checkUnixAccess(unistd.X_OK)
 
   private[java] def isReadable(): Boolean =
     if (isWindows)
-      Zone.acquire { implicit z => checkWindowsAccess(FILE_GENERIC_READ) }
+      !hasNulChar && Zone.acquire { implicit z =>
+        val directory = isDirectory()
+        withFileOpen(
+          properPath,
+          access = if (directory) FILE_LIST_DIRECTORY else FILE_GENERIC_READ,
+          attributes =
+            if (directory) FILE_FLAG_BACKUP_SEMANTICS
+            else FILE_ATTRIBUTE_NORMAL,
+          allowInvalidHandle = true
+        )(_ != INVALID_HANDLE_VALUE)
+      }
     else checkUnixAccess(unistd.R_OK)
 
   private[java] def isWritable(): Boolean =
-    if (isWindows)
-      canWrite() &&
-        Zone.acquire { implicit z => checkWindowsAccess(FILE_GENERIC_WRITE) }
+    if (isWindows) WindowsAccess.isWritable(toPath().toAbsolutePath())
     else checkUnixAccess(unistd.W_OK)
 
   def setExecutable(executable: Boolean): Boolean =
@@ -142,6 +147,9 @@ class File(_path: String) extends Serializable with Comparable[File] {
   }
 
   private def hasNulChar: Boolean = path.indexOf(0) >= 0
+
+  private[io] def requireValidPath(): Unit =
+    if (hasNulChar) throw new FileNotFoundException("Invalid file path")
 
   private def updatePermissionsUnix(
       mask: stat.mode_t,
@@ -222,7 +230,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def getCanonicalPath(): String =
     Zone.acquire { implicit z =>
-      if (isWindows) windowsCanonicalPath(properPath)
+      if (hasNulChar) throw new IOException("Invalid file path")
+      else if (isWindows) windowsCanonicalPath(properPath)
       else if (exists()) simplifyExistingPath(properPath)
       else simplifyNonExistingPath(fromCString(resolve(toCString(properPath))))
     }
@@ -514,7 +523,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
     list(FilenameFilter.allPassFilter)
 
   def list(filter: FilenameFilter): Array[String] = {
-    if (!isDirectory() || !isReadable()) {
+    if (path.isEmpty || !isDirectory() || !isReadable()) {
       null
     } else
       Zone.acquire { implicit z =>
@@ -573,8 +582,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
 
   def createNewFile(): Boolean =
-    if (hasNulChar) throw new IOException("Invalid file path")
-    else FileHelpers.createNewFile(path, throwOnError = true)
+    FileHelpers.createNewFile(path, throwOnError = true)
 
   def renameTo(dest: File): Boolean =
     !hasNulChar && !dest.hasNulChar && Zone.acquire { implicit z =>
@@ -589,9 +597,12 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   override def toString(): String = path
 
-  def deleteOnExit(): Unit = DeleteOnExit.addFile(this.getAbsolutePath())
+  def deleteOnExit(): Unit =
+    if (!hasNulChar) DeleteOnExit.addFile(this.getAbsolutePath())
 
-  def toURL(): java.net.URL = toURI().toURL()
+  def toURL(): java.net.URL =
+    if (hasNulChar) throw new MalformedURLException("Invalid file path")
+    else toURI().toURL()
 
   // Ported from Apache Harmony
   def toURI(): URI = {
@@ -614,83 +625,6 @@ class File(_path: String) extends Serializable with Comparable[File] {
     } else {
       new URI("file", null, path, null, null)
     }
-  }
-
-  private def checkWindowsAccess(
-      access: windows.DWord
-  )(implicit zone: Zone): Boolean = {
-    // based on this article https://blog.aaronballman.com/2011/08/how-to-check-access-rights/
-    val accessStatus = stackalloc[windows.BOOL]()
-
-    def withFileSecurityDescriptor(
-        fn: Ptr[SecurityDescriptor] => Unit
-    ): Unit = {
-      val securityDescriptorPtr = stackalloc[Ptr[SecurityDescriptor]]()
-      val filename = toWindowsPath(properPath)
-      val securityInfo =
-        OWNER_SECURITY_INFORMATION |
-          GROUP_SECURITY_INFORMATION |
-          DACL_SECURITY_INFORMATION
-
-      val result = GetNamedSecurityInfoW(
-        filename,
-        SE_FILE_OBJECT,
-        securityInfo,
-        sidOwner = null,
-        sidGroup = null,
-        dacl = null,
-        sacl = null,
-        securityDescriptor = securityDescriptorPtr
-      )
-      if (result != ErrorCodes.ERROR_SUCCESS)
-        throw WindowsException(
-          s"Cannot retrive file security descriptor",
-          errorCode = result
-        )
-      try {
-        fn(!securityDescriptorPtr)
-      } finally {
-        WinBaseApi.LocalFree(!securityDescriptorPtr)
-      }
-    }
-    if (path.isEmpty() || !exists()) false // JVM complience
-    else {
-      withFileSecurityDescriptor { securityDescriptor =>
-        withImpersonatedToken { impersonatedToken =>
-          val genericMapping = stackalloc[GenericMapping]()
-          genericMapping.genericRead = FILE_GENERIC_READ
-          genericMapping.genericWrite = FILE_GENERIC_WRITE
-          genericMapping.genericExecute = FILE_GENERIC_EXECUTE
-          genericMapping.genericAll = FILE_GENERIC_ALL
-
-          val accessMask = stackalloc[windows.DWord]()
-          !accessMask = access
-
-          val privilegeSetLength = stackalloc[windows.DWord]()
-          !privilegeSetLength = emptyPriviligesSize.toUInt
-
-          val privilegeSet: Ptr[Byte] = stackalloc[Byte](!privilegeSetLength)
-          memset(privilegeSet, 0, !privilegeSetLength)
-
-          val grantedAcccess = stackalloc[windows.DWord]()
-          !grantedAcccess = 0.toUInt
-
-          MapGenericMask(accessMask, genericMapping)
-          AccessCheck(
-            securityDescriptor = securityDescriptor,
-            clientToken = impersonatedToken,
-            desiredAccess = access,
-            genericMapping = genericMapping,
-            privilegeSet = privilegeSet,
-            privilegeSetLength = privilegeSetLength,
-            grantedAccess = grantedAcccess,
-            accessStatus = accessStatus
-          )
-        }
-      }
-      !accessStatus != windows.FALSE
-    }
-
   }
 }
 

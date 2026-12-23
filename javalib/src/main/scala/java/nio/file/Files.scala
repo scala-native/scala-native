@@ -644,17 +644,47 @@ object Files {
   }
 
   def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
+    def create(path: Path): Unit =
+      try createDirectory(path, attrs): Unit
+      catch {
+        case _: FileAlreadyExistsException if isDirectory(path, Array.empty) =>
+          ()
+      }
+
     if (!isForeign(dir)) {
       // An existing directory does not excuse unsupported attributes
       creationMode(attrs, default = 0): Unit
       if (isDirectory(dir, Array.empty)) return dir
     }
-    val parent = dir.getParent()
-    if (parent != null && !exists(parent, Array.empty))
-      createDirectories(parent, attrs): Unit
-    try createDirectory(dir, attrs): Unit
-    catch {
-      case _: FileAlreadyExistsException if isDirectory(dir, Array.empty) => ()
+
+    // Asked first: the parents may be inaccessible or not exist
+    try {
+      create(dir)
+      return dir
+    } catch {
+      case ex: FileAlreadyExistsException => throw ex
+      case _: IOException                 => ()
+    }
+
+    def isMissing(path: Path): Boolean =
+      try {
+        providerOf(path).checkAccess(path, Array.empty)
+        false
+      } catch { case _: NoSuchFileException => true }
+
+    val target = dir.toAbsolutePath()
+    var parent = target.getParent()
+    while (parent != null && isMissing(parent)) parent = parent.getParent()
+    if (parent == null)
+      throw new FileSystemException(
+        dir.toString,
+        null,
+        "Unable to determine if root directory exists"
+      )
+    val names = parent.relativize(target).normalize().iterator()
+    while (names.hasNext()) {
+      parent = parent.resolve(names.next())
+      create(parent)
     }
     dir
   }
@@ -1782,9 +1812,9 @@ object Files {
       }
     else
       names.split(",").foreach { name =>
-        val value =
-          if (belongsToView(viewName, name)) view.getAttribute(name) else null
-        if (value == null && name != "fileKey")
+        val recognized = belongsToView(viewName, name)
+        val value = if (recognized) view.getAttribute(name) else null
+        if (!recognized || (value == null && name != "fileKey"))
           throw new IllegalArgumentException(s"'$name' not recognized")
         map.put(name, value)
       }

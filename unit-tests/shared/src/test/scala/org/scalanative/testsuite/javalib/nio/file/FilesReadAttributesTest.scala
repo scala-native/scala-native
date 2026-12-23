@@ -1,12 +1,14 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, LinkOption, NoSuchFileException, Path}
 
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
-import org.scalanative.testsuite.javalib.io.IoTestHelpers.withTemporaryFile
+import org.scalanative.testsuite.javalib.io.IoTestHelpers.{
+  withTemporaryDirectory, withTemporaryFile
+}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.isWindows
 
@@ -52,7 +54,8 @@ class FilesReadAttributesTest {
     checkNames(path, "size,fileKey", Seq("size", "fileKey"))
     checkNames(path, "owner:*", Seq("owner"))
     val unknown = Seq("bogus", "basic:bogus", "basic:", "size,bogus") ++
-      Seq("basic:owner", "basic:permissions", "basic:hidden", "owner:size")
+      Seq("basic:owner", "basic:permissions", "basic:hidden") ++
+      Seq("owner:size", "owner:fileKey", "owner:owner,fileKey")
     for (attr <- unknown) checkNotRecognized(path, attr)
   }
 
@@ -70,6 +73,39 @@ class FilesReadAttributesTest {
       s"${if (isWindows) "dos" else "posix"}:$attr",
       value
     )
+  }
+
+  @Test def settingOwner(): Unit = withTemporaryFile { file =>
+    val path = file.toPath()
+    val owner = Files.getOwner(path)
+    val views = if (isWindows) Seq("owner", "acl") else Seq("owner", "posix")
+    for (attr <- views.map(_ + ":owner")) {
+      Files.setAttribute(path, attr, owner)
+      assertEquals(attr, owner, Files.getAttribute(path, attr))
+      assertThrows(
+        attr,
+        classOf[NullPointerException],
+        Files.setAttribute(path, attr, null)
+      )
+    }
+  }
+
+  @Test def settingOwnerOfDanglingLink(): Unit = {
+    assumeFalse("Links require privileges", isWindows)
+    withTemporaryDirectory { dir =>
+      val base = dir.toPath()
+      val link =
+        Files.createSymbolicLink(base.resolve("link"), base.resolve("no"))
+      val owner = Files.getOwner(base)
+      for (attr <- Seq("owner:owner", "posix:owner")) {
+        Files.setAttribute(link, attr, owner, LinkOption.NOFOLLOW_LINKS)
+        assertThrows(
+          attr,
+          classOf[NoSuchFileException],
+          Files.setAttribute(link, attr, owner)
+        )
+      }
+    }
   }
 
   @Test def posixView(): Unit = {
