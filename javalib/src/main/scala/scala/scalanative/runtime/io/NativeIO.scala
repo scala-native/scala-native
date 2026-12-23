@@ -139,17 +139,26 @@ private[scalanative] final class Wakeup {
       if (isFreeBSD || isNetBSD || isOpenBSD) {
         if (unistd.pipe2(fds, fcntl.O_CLOEXEC | fcntl.O_NONBLOCK) != 0)
           throw ioException("pipe2", errno)
-      } else {
-        if (unistd.pipe(fds) != 0) throw ioException("pipe", errno)
-        if (!setFdFlags(fds(0), true) || !setFdFlags(fds(1), true)) {
-          val err = errno
-          closeQuietly(fds(0))
-          closeQuietly(fds(1))
-          throw ioException("fcntl", err)
-        }
-      }
+      } else if (isMultithreadingEnabled) {
+        // No process may start, and inherit them, before they are
+        // close-on-exec.
+        val lock = java.lang.process.ProcessStartLock.get
+        lock.lock()
+        try openPipe(fds)
+        finally lock.unlock()
+      } else openPipe(fds)
       (fds(0), fds(1))
     }
+
+  private def openPipe(fds: Ptr[CInt]): Unit = {
+    if (unistd.pipe(fds) != 0) throw ioException("pipe", errno)
+    if (!setFdFlags(fds(0), true) || !setFdFlags(fds(1), true)) {
+      val err = errno
+      closeQuietly(fds(0))
+      closeQuietly(fds(1))
+      throw ioException("fcntl", err)
+    }
+  }
 
   def handles: List[Int] = List(readFd, writeFd).distinct
 
