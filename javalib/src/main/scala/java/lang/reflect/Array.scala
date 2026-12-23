@@ -45,8 +45,8 @@ object Array {
 
     // Checked before creating any class, which stays in the runtime class pool
     var rank = dimensions.length
-    var inner: Class[_] = componentType
-    while (inner.isArray()) {
+    var inner: Class[_] = componentType.getComponentType()
+    while (inner != null) {
       rank += 1
       inner = inner.getComponentType()
     }

@@ -84,6 +84,10 @@ class ArrayClassesTest {
     assertTrue(cls.isInstance(new Array[Array[Int]](1)))
     assertTrue(cls.isInstance(new Array[Array[String]](1)))
     assertFalse(cls.isInstance(new Array[String](1)))
+    assertSame(
+      ArrayClasses.of(cls),
+      java.lang.reflect.Array.newInstance(component, 1, 1).getClass
+    )
   }
 
   // The name is referenced only from outside the heap
