@@ -192,6 +192,14 @@ private[interflow] trait Eval { self: Interflow =>
     def bailOut =
       throw BailOut("can't eval op: " + op.show)
     op match {
+      // Guards of the stack allocations of a callee, which are made in the
+      // entry block instead
+      case nir.Op.Call(_, Interflow.LLVMIntrinsics.StackSave, _)
+          if mergeProcessor.frame.hoistsStackallocs =>
+        nir.Val.Zero(nir.Type.Ptr)
+      case nir.Op.Call(_, Interflow.LLVMIntrinsics.StackRestore, _)
+          if mergeProcessor.frame.hoistsStackallocs =>
+        nir.Val.Unit
       case nir.Op.Call(sig, meth, args) =>
         val emeth = eval(meth)
 
@@ -283,7 +291,16 @@ private[interflow] trait Eval { self: Interflow =>
       case nir.Op.Insert(aggr, value, indexes) =>
         delay(nir.Op.Insert(eval(aggr), eval(value), indexes))
       case nir.Op.Stackalloc(ty, n) =>
-        emit(nir.Op.Stackalloc(ty, materialize(eval(n))))
+        val op = nir.Op.Stackalloc(ty, materialize(eval(n)))
+        val frame = mergeProcessor.frame
+        if (frame.hoistsStackallocs) {
+          // The slot keeps being zeroed where it was allocated
+          // An id of its own, as a block evaluated again reuses its ids
+          val id = MergeProcessor.newBlockId(blockFresh)
+          val slot = frame.allocateInEntry(id, op)
+          emit(nir.Op.Store(ty, slot, nir.Val.Zero(ty).canonicalize))
+          slot
+        } else emit(op)
       case op @ nir.Op.Bin(bin, ty, l, r) =>
         (eval(l), eval(r)) match {
           case (l, r) if l.isCanonical && r.isCanonical =>
