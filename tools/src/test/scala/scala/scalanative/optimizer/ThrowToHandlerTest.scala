@@ -11,65 +11,40 @@ import scala.scalanative.OptimizerSpec
  */
 class ThrowToHandlerTest extends OptimizerSpec {
 
-  private def optimized(
-      source: String,
-      mode: build.Mode = build.Mode.releaseFull
-  )(
-      fn: Seq[nir.Defn] => Unit
-  ): Unit =
+  private def optimized(source: String)(fn: Seq[nir.Defn] => Unit): Unit =
     optimize(
       entry = "Test",
       sources = Map("Test.scala" -> source),
-      setupConfig = _.withMode(mode)
+      setupConfig = _.withMode(build.Mode.releaseFull)
     ) { case (_, result) => fn(result.defns) }
-
-  private def calls(defn: nir.Defn.Define, name: String): Boolean =
-    defn.insts.exists {
-      case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(callee, _), _), _) =>
-        callee.show.contains(s"D${name.length}$name")
-      case _ => false
-    }
-
-  /** The instructions of each block, its label first, by the id of its label.
-   */
-  private def blocks(defn: nir.Defn.Define): Map[nir.Local, Seq[nir.Inst]] = {
-    val starts =
-      defn.insts.indices.filter(defn.insts(_).isInstanceOf[nir.Inst.Label])
-    starts
-      .zip(starts.tail :+ defn.insts.size)
-      .map {
-        case (from, until) =>
-          val insts = defn.insts.slice(from, until)
-          insts.head.asInstanceOf[nir.Inst.Label].id -> insts
-      }
-      .toMap
-  }
 
   /** The block a branch ends up in and what it is given, through the blocks
    *  that only jump on with what they were given.
    */
   @scala.annotation.tailrec
   private def destination(
-      blocks: Map[nir.Local, Seq[nir.Inst]],
+      cfg: nir.ControlFlow.Graph,
       next: nir.Next.Label
-  ): nir.Next.Label =
-    blocks(next.id) match {
-      case Seq(nir.Inst.Label(_, params), nir.Inst.Jump(to: nir.Next.Label)) =>
-        val passed = params.map(_.id).zip(next.args).toMap
+  ): nir.Next.Label = {
+    val block = cfg.block(next.id)
+    block.insts match {
+      case Seq(nir.Inst.Jump(to: nir.Next.Label)) =>
+        val passed = block.params.map(_.id).zip(next.args).toMap
         val args = to.args.map {
           case nir.Val.Local(id, _) if passed.contains(id) => passed(id)
           case arg                                         => arg
         }
-        destination(blocks, nir.Next.Label(to.id, args))
+        destination(cfg, nir.Next.Label(to.id, args))
       case _ => next
     }
+  }
 
   /** The block an exception unwinds to, and what it is given. */
   private def handler(
-      blocks: Map[nir.Local, Seq[nir.Inst]],
+      cfg: nir.ControlFlow.Graph,
       unwind: nir.Next
   ): nir.Next.Label = unwind match {
-    case nir.Next.Unwind(_, next: nir.Next.Label) => destination(blocks, next)
+    case nir.Next.Unwind(_, next: nir.Next.Label) => destination(cfg, next)
     case _ => throw new AssertionError(s"no handler: ${unwind.show}")
   }
 
@@ -117,20 +92,19 @@ class ThrowToHandlerTest extends OptimizerSpec {
       val run = optimizedMethod(defns, "Test$", "run")
       val dump = "\n" + run.show
       assertFalse("take is inlined" + dump, calls(run, "take"))
-      val code = blocks(run)
+      val code = nir.ControlFlow.Graph(run.insts)
 
-      val Seq((block, failure, inTry)) = code.toSeq.flatMap {
-        case (label, insts) =>
-          insts.collect {
-            case nir.Inst.Let(id, nir.Op.Fieldload(_, _, name), unwind)
-                if name.show.contains("F7Failure") =>
-              (label, id, unwind)
-          }
+      val Seq((block, failure, inTry)) = code.all.flatMap { b =>
+        b.insts.collect {
+          case nir.Inst.Let(id, nir.Op.Fieldload(_, _, name), unwind)
+              if name.show.contains("F7Failure") =>
+            (b.id, id, unwind)
+        }
       }: @unchecked
       // Where an exception raised in the try of run goes
       val catching = handler(code, inTry)
 
-      val (cond, ifNull, ifNotNull) = code(block).last match {
+      val (cond, ifNull, ifNotNull) = code.block(block).insts.last match {
         case nir.Inst.If(
               cond,
               ifNull: nir.Next.Label,
@@ -138,12 +112,13 @@ class ThrowToHandlerTest extends OptimizerSpec {
             ) =>
           (cond, ifNull, ifNotNull)
         case cf =>
-          fail(s"the block reading the exception ends with ${cf.show}" + dump);
-          ???
+          throw new AssertionError(
+            s"the block reading the exception ends with ${cf.show}" + dump
+          )
       }
       assertTrue(
         "the block reading the exception branches on its null check" + dump,
-        code(block).exists {
+        code.block(block).insts.exists {
           case nir.Inst
                 .Let(id, nir.Op.Comp(nir.Comp.Ieq, _, l, nir.Val.Null), _) =>
             local(cond).contains(id) && local(l).contains(failure)
@@ -164,9 +139,10 @@ class ThrowToHandlerTest extends OptimizerSpec {
       )
 
       val nullTarget = destination(code, ifNull)
-      val (thrown, unwind) = code(nullTarget.id).last match {
+      val (thrown, unwind) = code.block(nullTarget.id).insts.last match {
         case nir.Inst.Throw(thrown, unwind) => (thrown, unwind)
-        case cf => fail(s"null, it goes to ${cf.show}" + dump); ???
+        case cf =>
+          throw new AssertionError(s"null, it goes to ${cf.show}" + dump)
       }
       assertEquals("null, it is thrown" + dump, Some(failure), local(thrown))
       val raised = handler(code, unwind)
@@ -199,8 +175,8 @@ class ThrowToHandlerTest extends OptimizerSpec {
       val run = optimizedMethod(defns, "Test$", "run")
       val dump = "\n" + run.show
       assertFalse("take is inlined" + dump, calls(run, "take"))
-      val code = blocks(run)
-      val entry = code(run.insts.head.asInstanceOf[nir.Inst.Label].id)
+      val code = nir.ControlFlow.Graph(run.insts)
+      val entry = code.entry.insts
 
       val slots = run.insts.collect {
         case inst @ nir.Inst.Let(id, nir.Op.Stackalloc(_, n), _) =>
@@ -210,7 +186,7 @@ class ThrowToHandlerTest extends OptimizerSpec {
       }
       val Seq(slot) = slots: @unchecked
 
-      val Seq(cas) = code.values.toSeq.filter(_.exists {
+      val Seq(cas) = code.all.map(_.insts).filter(_.exists {
         case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(f, _), _), _) =>
           f.show.contains("compare_exchange_strong")
         case _ => false

@@ -38,17 +38,18 @@ private[interflow] final class Frame(
    *  frame that has both already takes more handlers.
    */
   def admits(callee: nir.Defn.Define): Boolean = {
-    val allocatesNextToHandlers =
-      callee.hasStackalloc && (hasHandlers || callee.hasUnwind) &&
-        !Frame.allocatesTransiently(callee)
     val handlesNextToAllocations =
       callee.hasUnwind && hasStackallocs && !hasHandlers
-    !allocatesNextToHandlers && !handlesNextToAllocations
+    (!allocatesNextToHandlers(callee) || Frame.allocatesTransiently(callee)) &&
+    !handlesNextToAllocations
   }
+
+  private def allocatesNextToHandlers(callee: nir.Defn.Define): Boolean =
+    callee.hasStackalloc && (hasHandlers || callee.hasUnwind)
 
   /** Records a callee admitted by `admits` and evaluates its body. */
   def inlining[T](callee: nir.Defn.Define)(body: => T): T = {
-    val hoists = callee.hasStackalloc && (hasHandlers || callee.hasUnwind)
+    val hoists = allocatesNextToHandlers(callee)
     hasHandlers ||= callee.hasUnwind
     hasStackallocs ||= callee.hasStackalloc && !hoists
     val outer = hoisting
@@ -171,21 +172,16 @@ private[interflow] object Frame {
     while (!escapes && iter.hasNext) iter.next() match {
       case nir.Inst.Label(id, _) =>
         block = id
-      case nir.Inst.Let(_, nir.Op.Store(_, ptr, value, _), unwind) =>
-        if (mentions(uses.onVal(value)) || mentions(uses.onNext(unwind)))
-          escapes = true
-        else uses.onVal(ptr)
-      // An address stored in memory may be read after the slot is reused
-      case nir.Inst.Let(
-            _,
-            op @ (_: nir.Op.Fieldstore | _: nir.Op.Arraystore |
-            _: nir.Op.Varstore),
-            unwind
-          ) =>
-        if (mentions(uses.onOp(op)) || mentions(uses.onNext(unwind)))
-          escapes = true
       case nir.Inst.Let(_, op, unwind) =>
-        if (mentions(uses.onNext(unwind))) escapes = true
+        // An address stored in memory may be read after the slot is reused
+        val stored = op match {
+          case nir.Op.Store(_, _, value, _) => mentions(uses.onVal(value))
+          case _: nir.Op.Fieldstore | _: nir.Op.Arraystore |
+              _: nir.Op.Varstore =>
+            mentions(uses.onOp(op))
+          case _ => false
+        }
+        if (stored || mentions(uses.onNext(unwind))) escapes = true
         else uses.onOp(op)
       case inst =>
         if (mentions(uses.onInst(inst))) escapes = true

@@ -20,13 +20,6 @@ class ExceptionHandlersTest extends OptimizerSpec {
       setupConfig = _.withMode(mode)
     ) { case (_, result) => fn(result.defns) }
 
-  private def calls(defn: nir.Defn.Define, name: String): Boolean =
-    defn.insts.exists {
-      case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(callee, _), _), _) =>
-        callee.show.contains(s"D${name.length}$name")
-      case _ => false
-    }
-
   private def callsTo(defn: nir.Defn.Define, name: String): Seq[nir.Inst.Let] =
     defn.insts.collect {
       case inst @ nir.Inst.Let(
@@ -50,7 +43,9 @@ class ExceptionHandlersTest extends OptimizerSpec {
     defn.insts.exists(allocates(_, cls))
 
   private def stackallocs(defn: nir.Defn.Define): Boolean =
-    defn.insts.exists {
+    stackallocs(defn.insts)
+  private def stackallocs(insts: Seq[nir.Inst]): Boolean =
+    insts.exists {
       case nir.Inst.Let(_, _: nir.Op.Stackalloc, _) => true
       case _                                        => false
     }
@@ -332,73 +327,60 @@ class ExceptionHandlersTest extends OptimizerSpec {
       val guarded = optimizedMethod(defns, "Test$", "guarded")
       assertFalse(guarded.show, calls(guarded, "onStack"))
       assertTrue(guarded.show, stackallocs(guarded))
-      val entry = guarded.insts.tail.takeWhile(!_.isInstanceOf[nir.Inst.Label])
       assertTrue(
         "the slot is allocated in the entry block\n" + guarded.show,
-        entry.exists {
-          case nir.Inst.Let(_, _: nir.Op.Stackalloc, _) => true
-          case _                                        => false
-        }
+        stackallocs(nir.ControlFlow.Graph(guarded.insts).entry.insts)
       )
     }
 
-  /* An integer computed from the address of the slot is kept by an object,
-   * so the slot does not serve every execution of the allocation.
+  /* `onStack`, whose slot is used in its block only, keeps its address
+   * through `holder`: the slot does not serve every execution of the
+   * allocation, and `onStack` is not inlined into `guarded`.
    */
+  private def assertKeepsAddress(onStack: String): Unit =
+    optimized(
+      s"""|import scala.scalanative.unsafe._
+          |object Test {
+          |  final class Holder(var address: Long)
+          |  @noinline def opaque(x: Int): Int = x
+          |  @noinline def fill(ptr: Ptr[Long]): Unit = !ptr = ptr.toLong
+          |$onStack
+          |  @noinline def guarded(holder: Holder, x: Int): Int =
+          |    try onStack(holder, x)
+          |    catch { case _: IllegalStateException => -1 }
+          |  def main(args: Array[String]): Unit =
+          |    println(guarded(new Holder(0), args.length))
+          |}
+          |""".stripMargin
+    ) { defns =>
+      val guarded = optimizedMethod(defns, "Test$", "guarded")
+      assertTrue(guarded.show, calls(guarded, "onStack"))
+      assertFalse(guarded.show, stackallocs(guarded))
+    }
+
+  // An integer computed from the address is stored in a field
   @Test def stackAllocationWhoseAddressIsKeptIsNotInlinedIntoMethodWithHandlers()
       : Unit =
-    optimized(
-      """|import scala.scalanative.unsafe._
-         |object Test {
-         |  final class Holder(var address: Long)
-         |  @noinline def opaque(x: Int): Int = x
-         |  @inline def onStack(holder: Holder, x: Int): Int = {
+    assertKeepsAddress(
+      """|  @inline def onStack(holder: Holder, x: Int): Int = {
          |    val ptr = stackalloc[Int]()
          |    !ptr = opaque(x)
          |    holder.address = ptr.toLong + 1
          |    !ptr
-         |  }
-         |  @noinline def guarded(holder: Holder, x: Int): Int =
-         |    try onStack(holder, x)
-         |    catch { case _: IllegalStateException => -1 }
-         |  def main(args: Array[String]): Unit =
-         |    println(guarded(new Holder(0), args.length))
-         |}
-         |""".stripMargin
-    ) { defns =>
-      val guarded = optimizedMethod(defns, "Test$", "guarded")
-      assertTrue(guarded.show, calls(guarded, "onStack"))
-      assertFalse(guarded.show, stackallocs(guarded))
-    }
+         |  }""".stripMargin
+    )
 
-  /* A call given the address of the slot may store it there, encoded, for
-   * the callee to read it back and keep it.
-   */
+  // A call given the address stores it in the slot, read back into a field
   @Test def stackAllocationReadAfterCallIsNotInlinedIntoMethodWithHandlers()
       : Unit =
-    optimized(
-      """|import scala.scalanative.unsafe._
-         |object Test {
-         |  final class Holder(var address: Long)
-         |  @noinline def fill(ptr: Ptr[Long]): Unit = !ptr = ptr.toLong
-         |  @inline def onStack(holder: Holder, x: Int): Int = {
+    assertKeepsAddress(
+      """|  @inline def onStack(holder: Holder, x: Int): Int = {
          |    val ptr = stackalloc[Long]()
          |    fill(ptr)
          |    holder.address = !ptr
          |    x
-         |  }
-         |  @noinline def guarded(holder: Holder, x: Int): Int =
-         |    try onStack(holder, x)
-         |    catch { case _: IllegalStateException => -1 }
-         |  def main(args: Array[String]): Unit =
-         |    println(guarded(new Holder(0), args.length))
-         |}
-         |""".stripMargin
-    ) { defns =>
-      val guarded = optimizedMethod(defns, "Test$", "guarded")
-      assertTrue(guarded.show, calls(guarded, "onStack"))
-      assertFalse(guarded.show, stackallocs(guarded))
-    }
+         |  }""".stripMargin
+    )
 
   @Test def calleeWithHandlersIsNotInlinedAfterStackAllocation(): Unit =
     optimized(

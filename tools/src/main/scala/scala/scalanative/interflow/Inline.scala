@@ -140,20 +140,16 @@ private[interflow] trait Inline { self: Interflow =>
    *  cheap to pass to a handler. A rethrow of a caught exception does not
    *  count.
    */
-  private def throwsPreallocated(defn: nir.Defn.Define): Boolean =
-    defn.insts.exists {
-      case nir.Inst.Throw(_, nir.Next.None) => true
-      case _                                => false
-    } && {
-      val read = defn.insts.iterator.collect {
-        case nir.Inst.Let(id, _: nir.Op.Fieldload | _: nir.Op.Module, _) => id
-      }.toSet
-      defn.insts.exists {
-        case nir.Inst.Throw(nir.Val.Local(id, _), nir.Next.None) =>
-          read.contains(id)
-        case _ => false
-      }
+  private def throwsPreallocated(defn: nir.Defn.Define): Boolean = {
+    val thrown = defn.insts.collect {
+      case nir.Inst.Throw(nir.Val.Local(id, _), nir.Next.None) => id
     }
+    thrown.nonEmpty && defn.insts.exists {
+      case nir.Inst.Let(id, _: nir.Op.Fieldload | _: nir.Op.Module, _) =>
+        thrown.contains(id)
+      case _ => false
+    }
+  }
 
   private def lambdaClasses(args: Seq[nir.Val])(implicit
       state: State
@@ -272,34 +268,35 @@ private[interflow] trait Inline { self: Interflow =>
 
       def emitBlock(block: MergeBlock): Unit = block.cf match {
         case nir.Inst.Throw(value, nir.Next.None)
-            if inTryRegion && isNonNull(value)(block.end) =>
+            if inTryRegion && (isNonNull(value)(block.end) ||
+              value.ty.isInstanceOf[nir.Type.RefKind] &&
+              value.ty != nir.Type.Null) =>
           // The exception goes to its handler without unwinding, and without
-          // being allocated if the handler does not let it escape
-          val site = block.end.newThrownSite(value)
-          emit ++= body(block).init
-          emit.jump(nir.Next.Label(site.trampoline, Seq.empty))
-        case nir.Inst.Throw(value, nir.Next.None)
-            if inTryRegion && value.ty.isInstanceOf[nir.Type.RefKind] &&
-              value.ty != nir.Type.Null =>
-          // The same, after a null check: throwing null throws a
-          // NullPointerException instead, which unwinds as usual
+          // being allocated if the handler does not let it escape. Throwing
+          // null throws a NullPointerException instead, which unwinds as usual
           val end = block.end
-          val excv = end.materialize(value)
-          val isNull = end.emit(
-            nir.Op.Comp(nir.Comp.Ieq, nir.Rt.Object, excv, nir.Val.Null),
-            mayThrow = false
-          )
-          val npe = end.newUnwindSite()
-          val site = end.newThrownSite(excv)
-          val throwsNull = state.fresh()
-          emit ++= body(block).init
-          emit.branch(
-            isNull,
-            nir.Next(throwsNull),
-            nir.Next.Label(site.trampoline, Seq.empty)
-          )
-          emit.label(throwsNull, Seq.empty)
-          emit.raise(excv, npe.unwind)
+          if (isNonNull(value)(end)) {
+            val site = end.newThrownSite(value)
+            emit ++= body(block).init
+            emit.jump(nir.Next.Label(site.trampoline, Seq.empty))
+          } else {
+            val excv = end.materialize(value)
+            val isNull = end.emit(
+              nir.Op.Comp(nir.Comp.Ieq, nir.Rt.Object, excv, nir.Val.Null),
+              mayThrow = false
+            )
+            val npe = end.newUnwindSite()
+            val site = end.newThrownSite(excv)
+            val throwsNull = state.fresh()
+            emit ++= body(block).init
+            emit.branch(
+              isNull,
+              nir.Next(throwsNull),
+              nir.Next.Label(site.trampoline, Seq.empty)
+            )
+            emit.label(throwsNull, Seq.empty)
+            emit.raise(excv, npe.unwind)
+          }
         case nir.Inst.Throw(value, nir.Next.None) =>
           val excv = block.end.materialize(value)
           val unwind =
