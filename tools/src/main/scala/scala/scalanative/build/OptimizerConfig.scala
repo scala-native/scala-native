@@ -22,6 +22,11 @@ sealed trait OptimizerConfig {
    */
   def smallFunctionSize: Int
 
+  /** Allocate non-escaping lambdas on the stack in release modes, true by
+   *  default.
+   */
+  def stackAllocateLambdas: Boolean
+
   /** Create a new config with the given max inline depth. */
   def withMaxInlineDepth(value: Int): OptimizerConfig
 
@@ -34,6 +39,9 @@ sealed trait OptimizerConfig {
   /** Create a new config with the small function size. */
   def withSmallFunctionSize(value: Int): OptimizerConfig
 
+  /** Create a new config with given setting of lambdas stack allocation. */
+  def withStackAllocateLambdas(value: Boolean): OptimizerConfig
+
   private[scalanative] def show(indent: String): String
 
 }
@@ -44,14 +52,16 @@ object OptimizerConfig {
       maxInlineDepth = 32,
       maxCallerSize = 2048,
       maxCalleeSize = 256,
-      smallFunctionSize = 12
+      smallFunctionSize = 12,
+      stackAllocateLambdas = true
     )
 
   private final case class Impl(
       maxInlineDepth: Int,
       maxCallerSize: Int,
       maxCalleeSize: Int,
-      smallFunctionSize: Int
+      smallFunctionSize: Int,
+      stackAllocateLambdas: Boolean
   ) extends OptimizerConfig {
 
     override def withMaxInlineDepth(value: Int): OptimizerConfig =
@@ -66,6 +76,9 @@ object OptimizerConfig {
     override def withSmallFunctionSize(value: Int): OptimizerConfig =
       copy(smallFunctionSize = value)
 
+    override def withStackAllocateLambdas(value: Boolean): OptimizerConfig =
+      copy(stackAllocateLambdas = value)
+
     override def toString: String = show(indent = " ")
     override private[scalanative] def show(indent: String): String =
       s"""|
@@ -73,6 +86,7 @@ object OptimizerConfig {
           |$indent- smallFunctionSize: $smallFunctionSize instructions
           |$indent- maxCallerSize:     $maxCallerSize instructions
           |$indent- maxCalleeSize:     $maxCalleeSize instructions
+          |$indent- stackAllocateLambdas: $stackAllocateLambdas
           |""".stripMargin
   }
 }

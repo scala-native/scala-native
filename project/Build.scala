@@ -43,6 +43,7 @@ object Build {
     compilerPlugins ++ sbtPlugins ++ runtimeMultiScalaProjects ++ List(
       nir, util, tools,
       nirJVM, utilJVM, toolsJVM,
+      cliJVM,
       testRunner
     )
   lazy val testMultiScalaProjects = List(
@@ -337,6 +338,30 @@ object Build {
         }
       )
       .dependsOn(nirJVM, utilJVM)
+
+  // Command line interface of the linker, used by scala-cli
+  lazy val cliJVM =
+    MultiScalaProject("cli", platform = MultiScalaProject.JVM)
+      .settings(
+        toolSettings,
+        disableMimaSettings,
+        name := "scala-native-cli",
+        Compile / run / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
+        libraryDependencies ++= Deps.JUnitJvm,
+        forkedJUnitSettings,
+        Test / parallelExecution := false,
+        // Released command line interface, see InterfaceCompatibilityTest
+        Test / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "cli" / "interface",
+        // Used to run the entry points in a separate process
+        Test / javaOptions += Def.uncached {
+          val classpath = (Runtime / fullClasspath).value
+            .map(attr => fileConverter.value.toPath(attr.data).toAbsolutePath.toString)
+            .mkString(pathSeparator)
+          s"-Dscalanative.cli.classpath=$classpath"
+        }
+      )
+      .withBuildInfo(Compile, Some("scala.scalanative.cli"))
+      .dependsOn(toolsJVM % "compile->compile;test->test")
 
   private def toolsBuildInfoSettings(
       nscPlugin: LocalProject,
@@ -882,6 +907,7 @@ object Build {
       testInterface,
       junitRuntime
     )
+    .mapBinaryVersions(_ => _.dependsOn(javalibintf % Test))
 
   lazy val testsJVM =
     MultiScalaProject("tests", base = "unit-tests", platform = MultiScalaProject.JVM, nameSuffix = true)

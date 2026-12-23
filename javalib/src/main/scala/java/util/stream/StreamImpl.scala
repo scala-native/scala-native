@@ -3,7 +3,9 @@ package java.util.stream
 import java.util._
 import java.util.function._
 import java.util.stream.Collector._
-import java.{util => ju}
+import java.{lang => jl, util => ju}
+
+import scala.language.existentials // For Scala 2.12 & 2.13
 
 private[stream] class StreamImpl[T](
     val pipeline: ArrayDeque[StreamImpl[T]]
@@ -66,6 +68,18 @@ private[stream] class StreamImpl[T](
     _characteristics = characteristics
   }
 
+  def this(
+      supplier: Supplier[Spliterator[T]],
+      characteristics: Int,
+      parallel: Boolean,
+      pipeline: ArrayDeque[StreamImpl[T]]
+  ) = {
+    this(pipeline)
+    _supplier = supplier
+    _parallel = parallel
+    _characteristics = characteristics
+  }
+
 // Methods specified in interface BaseStream ----------------------------
 
   /* Throw IllegalStateException() if an attempt is made to operate
@@ -83,6 +97,8 @@ private[stream] class StreamImpl[T](
 
   def close(): Unit = {
     if (!_closed) {
+      _closed = true
+
       val exceptionBuffer = new StreamImpl.CloseExceptionBuffer()
       val it = pipeline.iterator()
 
@@ -358,6 +374,7 @@ private[stream] class StreamImpl[T](
 
   def findFirst(): Optional[T] = {
     commenceOperation()
+
     var optional = Optional.empty[T]()
     _spliter.tryAdvance((e) => { optional = Optional.of(e.asInstanceOf[T]) })
     optional
@@ -435,6 +452,7 @@ private[stream] class StreamImpl[T](
   }
 
   def forEach(action: Consumer[_ >: T]): Unit = {
+    commenceOperation()
     _spliter.forEachRemaining(action)
   }
 
@@ -800,17 +818,17 @@ private[stream] class StreamImpl[T](
   }
 
   def sorted(): Stream[T] = {
-    // No commenceOperation() here. This is an intermediate operation.
+    // No commenceOperation() here, sorted(comparator) will call it.
 
-    sorted(null) // null implies NaturalOrder without type futzing.
+    sorted(null) // null indicates NaturalOrder.
   }
 
   def sorted(comparator: Comparator[_ >: T]): Stream[T] = {
-    // No commenceOperation() here. This is an intermediate operation.
 
-    /* Someday figure out the types for the much cleaner 'toArray(generator)'
-     * There is a bit of type nastiness/abuse going on here.
-     * The hidden assumption is that type is a subclass of Object, or at
+    commenceOperation()
+
+    /* There is a bit of type nastiness/abuse going on here.
+     * The hidden assumption is that type T is a subclass of Object, or at
      * least AnyRef (T <: Object). However the class declaration places
      * no such restriction on T. It is T <: Any.
      *
@@ -823,8 +841,7 @@ private[stream] class StreamImpl[T](
      * the board for Scala Native 1.0.
      *
      * Until then make the shaky assumption that the class creator is always
-     * specifying T <: AnyRef so that the coercion will work at
-     * runtime.
+     * specifying T <: AnyRef so that the coercion will work at runtime.
      */
 
     class SortingSpliterSupplier[T](
@@ -832,54 +849,140 @@ private[stream] class StreamImpl[T](
         comparator: Comparator[_ >: T]
     ) extends Supplier[Spliterator[T]] {
 
-      def get(): Spliterator[T] = {
-        val knownSize = _spliter.getExactSizeIfKnown()
+      def genDownstreamCharacteristics(upstreamSize: jl.Long): Int = {
+        val startingBits = srcSpliter.characteristics()
+        val alwaysSetBits =
+          Spliterator.SORTED | Spliterator.ORDERED
 
-        if (knownSize > Integer.MAX_VALUE) {
+        val clearSizedBits =
+          if ((upstreamSize >= 0) && (upstreamSize <= jl.Integer.MAX_VALUE)) 0
+          else (Spliterator.SIZED | Spliterator.SUBSIZED)
+
+        // Time & experience may show that additional bits need to be cleared
+        val alwaysClearedBits = Spliterator.IMMUTABLE | clearSizedBits
+
+        (startingBits | alwaysSetBits) & ~alwaysClearedBits
+      }
+
+      /* Sufficiently large streams, with either known or unknown size may
+       * eventually throw an OutOfMemoryError exception, same as JVM.
+       */
+
+      def genArrayFromSizedStream(): Array[Object] = {
+        /* An array based in memory sort will fail to allocate
+         * more than Integer.MAX_VALUE elements. Available memory
+         * may pose a lower limit.
+         */
+
+        val estimatedSize = srcSpliter.estimateSize()
+        if (estimatedSize > jl.Integer.MAX_VALUE)
           throw new IllegalArgumentException(
-            "Stream size exceeds max array size"
+            "sorted(): upstream size is greater than Integer.MAX_VALUE"
           )
-        } else {
-          /* Sufficiently large streams, with either known or unknown size may
-           * eventually throw an OutOfMemoryError exception, same as JVM.
-           *
-           * sorting streams of unknown size is likely to be _slow_.
-           */
 
-          val buffer = toArray()
+        val workingSize = estimatedSize.toInt
+        val arr = new Array[Object](workingSize)
 
-          /* Scala 3 and 2.13.11 both allow ""Arrays.sort(" here.
-           * Scala 2.12.18 requires "sort[Object](".
-           */
-          Arrays
-            .sort[Object](
-              buffer,
-              comparator.asInstanceOf[Comparator[_ >: Object]]
-            )
+        /* CodeRabbitAI does not like a Stream terminal toArray() operation.
+         * It wants the array filled by repeated calls to the srcSpliter. Why?
+         */
 
-          val startingBits = _spliter.characteristics()
-          val alwaysSetBits =
-            Spliterator.SORTED | Spliterator.ORDERED |
-              Spliterator.SIZED | Spliterator.SUBSIZED
+        var j = 0
+        srcSpliter.forEachRemaining((e) => {
+          arr(j) = e.asInstanceOf[Object]
+          j += 1
+        })
 
-          // Time & experience may show that additional bits need to be cleared
-          val alwaysClearedBits = Spliterator.IMMUTABLE
+        arr
+      }
 
-          val newCharacteristics =
-            (startingBits | alwaysSetBits) & ~alwaysClearedBits
+      def genArrayFromUnSizedStream(): Array[Object] = {
+        // sorting streams of unknown size is likely to be _slow_.
 
-          Spliterators.spliteratorWithCharacteristicsAndComparator[T](
-            ju.Arrays.asList(buffer.asInstanceOf[Array[AnyRef & T]]),
-            newCharacteristics,
-            comparator
-          )
-        }
+        val al = new ju.ArrayList[Object]()
+
+        var count = 0L
+        srcSpliter.forEachRemaining((e) => {
+          al.add(e.asInstanceOf[Object])
+          count += 1
+        })
+
+        al.toArray()
+      }
+
+      def get(): Spliterator[T] = {
+        val knownSize = srcSpliter.getExactSizeIfKnown()
+
+        val downstreamSize =
+          if (knownSize >= 0) knownSize
+          else jl.Long.MAX_VALUE
+
+        val downstreamCharacteristics =
+          genDownstreamCharacteristics(downstreamSize)
+
+        val downstreamSpliterator =
+          new Spliterators.AbstractSpliterator[T](
+            downstreamSize,
+            downstreamCharacteristics
+          ) {
+
+            lazy val buffer = {
+              val buf =
+                if (srcSpliter.hasCharacteristics(Spliterator.SIZED))
+                  genArrayFromSizedStream()
+                else
+                  genArrayFromUnSizedStream()
+
+              Arrays.sort[Object](
+                buf,
+                comparator.asInstanceOf[Comparator[_ >: Object]]
+              )
+
+              remaining = buf.size
+              buf
+            }
+
+            def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+              Objects.requireNonNull(action)
+
+              /* Touch the buffer early, before checking remaining <= 0.
+               * The first touch will fill it and set remaining to an
+               * exact value.
+               */
+              val bufSize = buffer.size
+
+              if (remaining <= 0) false
+              else {
+                val bufferIndex = (buffer.size - remaining).toInt
+                remaining -= 1
+                action.accept(buffer(bufferIndex).asInstanceOf[T])
+                true
+              }
+            }
+
+            override def characteristics(): Int =
+              downstreamCharacteristics
+
+            override def getComparator(): Comparator[_ >: T] =
+              comparator
+
+            /* null, meaning 'can not split' is an implementation expediency.
+             * Perhaps someday the restriction can be relaxed.
+             */
+            override def trySplit(): Spliterator[T] = null
+          }
+
+        downstreamSpliterator
       }
     }
 
-    // Do the sort in the eventual terminal operation, not now.
-    val spl = new SortingSpliterSupplier[T](_spliter, comparator)
-    new StreamImpl[T](spl, 0, _parallel)
+    val supplier = new SortingSpliterSupplier[T](_spliter, comparator)
+    new StreamImpl[T](
+      supplier,
+      characteristics = 0, // supplier will set in its spliterator
+      _parallel,
+      pipeline
+    )
   }
 
   def toArray(): Array[Object] = {
@@ -1401,51 +1504,114 @@ object StreamImpl {
   }
 
   def concat[T](a: Stream[_ <: T], b: Stream[_ <: T]): Stream[T] = {
-    /* Design Note:
-     *  This implementation may not comply with the following section
-     *  of the JVM description of the Stream#concat method.
-     *     "This method operates on the two input streams and binds each
-     *      stream to its source. As a result subsequent modifications to an
-     *      input stream source may not be reflected in the concatenated
-     *      stream result."
+    /* Requirements from the Java 27 Stream#concat description.
      *
-     *  If I understand correctly, this implementation is late binding
-     *  and the specification is for early binding. This is a rare event.
-     *  Usually the defect is the other way around: early when late needed.
+     *   -- The resulting stream is:
+     *     - ordered if both of the input streams are ordered,
+     *     - parallel if either of the input streams is parallel.
+     *
+     *   -- When the resulting stream is closed, the close handlers for
+     *      both input streams are invoked.
      */
 
-    /* Design Note:
-     *   At first impression, concat could be succinctly implemented as:
-     *     Stream.of(a, b).flatMap[T](Function.identity())
-     *
-     *   This implementation exists because JVM flatMap(), hence SN flatMap(),
-     *   closes each stream as it touches it. JVM concat() closes zero
-     *   streams until a final explicit close() happens. A subtle difference,
-     *   until the bug reports start pouring in.
-     */
+    val downstreamIsParallel = a.isParallel() | b.isParallel()
 
-    val aImpl = a.asInstanceOf[StreamImpl[T]]
-    val bImpl = b.asInstanceOf[StreamImpl[T]]
+    val aSpliter = a.spliterator()
+    val bSpliter = b.spliterator()
 
-    aImpl.commenceOperation()
-    bImpl.commenceOperation()
+    val aExactSize = aSpliter.getExactSizeIfKnown()
+    val bExactSize = bSpliter.getExactSizeIfKnown()
 
-    val arr = new Array[Object](2)
-    arr(0) = aImpl
-    arr(1) = bImpl
+    val isSIZED =
+      (aExactSize != -1) && (bExactSize != -1)
 
-    val csf = new CompoundSpliteratorFactory[Stream[T], T](
-      Arrays.spliterator[Stream[T]](arr),
-      Function.identity(),
-      closeOnFirstTouch = false
-    )
+    val (downstreamSize, isOverSized) =
+      if (!isSIZED) {
+        (jl.Long.MAX_VALUE, false)
+      } else
+        try {
+          val sum = Math.addExact(aExactSize, bExactSize)
+          (sum, false)
+        } catch {
+          case _: ArithmeticException => (jl.Long.MAX_VALUE, true)
+        }
 
-    val pipelineA = aImpl.pipeline
-    val pipelineB = bImpl.pipeline
-    val pipelines = new ArrayDeque[StreamImpl[T]](pipelineA)
-    pipelines.addAll(pipelineB)
+    val aCharacteristics = aSpliter.characteristics()
+    val bCharacteristics = bSpliter.characteristics()
 
-    new StreamImpl[T](csf.get(), parallel = false, pipelines)
+    val removeMask =
+      Spliterator.SORTED | Spliterator.DISTINCT |
+        (if (!isOverSized) 0 else Spliterator.SIZED | Spliterator.SUBSIZED)
+
+    val downstreamCharacteristics =
+      Spliterators.maskOff(
+        aCharacteristics & bCharacteristics,
+        removeMask
+      )
+
+    val downstreamSpliter = new Spliterators.AbstractSpliterator[T](
+      downstreamSize,
+      downstreamCharacteristics
+    ) {
+      var aSpliterIsExhausted = false
+      var bSpliterIsExhausted = false
+
+      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        Objects.requireNonNull(action)
+
+        var advanced = false
+
+        if (!aSpliterIsExhausted) {
+          advanced = aSpliter.tryAdvance((e) => action.accept(e))
+
+          if (!advanced) aSpliterIsExhausted = true
+          else if (isSIZED) remaining -= 1
+        }
+
+        if (!advanced && !bSpliterIsExhausted) {
+          advanced = bSpliter.tryAdvance((e) => action.accept(e))
+
+          if (!advanced) bSpliterIsExhausted = true
+          else if (isSIZED) remaining -= 1
+        }
+
+        advanced
+      }
+    }
+
+    class Closer(s1: Stream[_ <: T], s2: Stream[_ <: T]) extends Runnable {
+
+      override def run(): Unit = {
+        var failureThrowable: Throwable = null
+
+        def updateFailureThrowable(cause: Throwable): Unit = {
+          if (failureThrowable == null)
+            failureThrowable = cause
+          else if (cause != failureThrowable)
+            failureThrowable.addSuppressed(cause)
+        }
+
+        try {
+          s1.close()
+        } catch {
+          case cause_1: Throwable =>
+            updateFailureThrowable(cause_1)
+        }
+
+        try {
+          s2.close()
+        } catch {
+          case cause_2: Throwable =>
+            updateFailureThrowable(cause_2)
+        }
+
+        if (failureThrowable != null)
+          throw failureThrowable
+      }
+    }
+
+    new StreamImpl[T](downstreamSpliter, downstreamIsParallel)
+      .onClose(new Closer(a, b))
   }
 
   def throwIllegalStateException(): Unit = {
@@ -1453,5 +1619,4 @@ object StreamImpl {
       "stream has already been operated upon or closed"
     )
   }
-
 }

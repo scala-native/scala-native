@@ -421,9 +421,11 @@ private[interflow] trait Visit { self: Interflow =>
       case (value @ nir.Val.Virtual(addr), idx) =>
         value match {
           case UnboxedArg(_, primty) if !shared(idx, addr) => primty
-          case VirtualRef(_, cls, _)                       => cls.ty
-          case DelayedRef(op)                              => op.resty
-          case _                                           => value.ty
+          case VirtualRef(LambdaKind, cls, _)              =>
+            nir.Type.Ref(cls.name, exact = true, nullable = false)
+          case VirtualRef(_, cls, _) => cls.ty
+          case DelayedRef(op)        => op.resty
+          case _                     => value.ty
         }
       case (value, _) =>
         value.ty

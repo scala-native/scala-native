@@ -32,6 +32,7 @@ object Tags {
   final val AlignAttr = 1 + UsesIntrinsicAttr
   final val DefineAttr = 1 + AlignAttr
   final val LinkCppRuntimeAttr = 1 + DefineAttr
+  final val SealedAttr = 1 + LinkCppRuntimeAttr
 
   // Binary ops
   final val IaddBin = 1
@@ -165,6 +166,7 @@ object Tags {
   final val ArraystoreOp = 1 + ArrayloadOp
   final val ArraylengthOp = 1 + ArraystoreOp
   final val FenceOp = 1 + ArraylengthOp
+  final val LambdaOp = 1 + FenceOp
 
   // Types
   final val VarargType = 1
