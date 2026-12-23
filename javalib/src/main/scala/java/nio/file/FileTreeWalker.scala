@@ -138,7 +138,7 @@ private class WalkFileAttrRetriever(
      *   Retrieving attribute when not following links is straight forward.
      *
      *   When following links, complexity comes from any eventual call to
-     *   detectFileSystemLoop() to be able to determine if a candidate
+     *   isFileSystemLoop() to be able to determine if a candidate
      *   directory is the result of having followed a symbolic link.
      *
      *   There are at least two algorithms available. The algorithm
@@ -177,8 +177,12 @@ private class WalkFileAttrRetriever(
       }
 
     val result =
-      if (!useLinks || !srcAttrs.isSymbolicLink() || (srcAttrs == null)) {
+      if (!useLinks || srcAttrs == null ||
+          !(srcAttrs.isSymbolicLink() || Files.isJunction(srcAttrs))) {
         new WalkEntry(path, srcAttrs, false)
+      } else if (!srcAttrs.isSymbolicLink() && (path ne start)) {
+        // JVM follows a junction, but visits it with its own attributes
+        new WalkEntry(path, srcAttrs, true)
       } else {
         try {
           val targetAttrs = Files.readAttributes(
@@ -404,15 +408,16 @@ private final class WalkContext(
   def depth(): Integer =
     currentLevel.depth
 
-  def detectFileSystemLoop(
+  def isFileSystemLoop(
       path: Path,
       attrs: BasicFileAttributes
-  ): Unit = {
+  ): Boolean = {
     val fKey = attrs.fileKey()
 
     def isLoop(lvl: WalkLevel): Boolean = {
       if (currentLevel.depth == 0) false // startLevel can never be a directory
-      else if (fKey != null) fKey == lvl.attrs.fileKey()
+      else if (fKey != null && !Files.isJunction(attrs) &&
+          !Files.isJunction(lvl.attrs)) fKey == lvl.attrs.fileKey()
       else Files.isSameFile(path, lvl.path)
     }
 
@@ -420,18 +425,12 @@ private final class WalkContext(
     val levels = (new ArrayDeque[WalkLevel](levelStack))
     levels.push(currentLevel)
 
-    levels.forEach(level =>
-      if (isLoop(level)) {
-        val exc = new FileSystemLoopException(path.toString())
-        if (visitor != null) {
-          this.visitFileFailed(path, exc)
-        } else {
-          val msg = s"java.nio.file.FileSystemLoopException: ${path}"
-          throw new java.io.UncheckedIOException(msg, exc)
-        }
-      }
-    )
+    levels.stream().anyMatch(isLoop(_))
   }
+
+  def directoryFailed(path: Path, exc: IOException): Unit =
+    if (visitor != null) visitFileFailed(path, exc)
+    else throw new UncheckedIOException(exc)
 
   private def poisonContext(): Unit = {
     /* Katie, bar the door!
@@ -446,14 +445,13 @@ private final class WalkContext(
     walkContextHasNext = false
   }
 
-  def visitCurrentEntryAsDirectory(): Unit = {
+  def visitCurrentEntryAsDirectory(dirStream: Stream[Path]): Unit = {
     /* Be defensive & self-contained, even though we control the only caller.
      * Use the last WalkEntry returned by WalkContext.next().
      * This gives caller no way to supply bogus or destructive arguments.
      */
 
     val dirPath = currentEntry.path
-    val dirStream = Files.list(dirPath)
 
     val newLevel =
       WalkLevel(
@@ -578,27 +576,26 @@ private final class FileTreeWalker(
     ): Unit = {
       // Pre-condition: Caller has checked that (context.depth() < maxDepth)
 
-      // JVM checks for cycles before any preVisitDirectory()
-      if (mustCheckFsCycles) // attrs are for a symbolic link target.
-        context.detectFileSystemLoop(path, attrs)
-
-      val continue =
-        if (context.visitor == null) true
-        else {
-          val pvdResult = context.preVisitDirectory(path, attrs)
-          pvdResult == FileVisitResult.CONTINUE
-        }
-
-      if (continue) {
+      // Before any preVisitDirectory(), JVM checks for cycles
+      // and opens the directory.
+      val dirStream =
         try {
-          context.visitCurrentEntryAsDirectory()
+          if (mustCheckFsCycles && context.isFileSystemLoop(path, attrs))
+            throw new FileSystemLoopException(path.toString())
+          Files.list(path)
         } catch {
           case exc: IOException =>
-            if (context.visitor != null) {
-              // Yes, JVM says to call visitFileFailed, not postVisitDirectory.
-              context.visitFileFailed(path, exc)
-            }
+            context.directoryFailed(path, exc)
+            null
         }
+
+      if (dirStream != null) {
+        var entered = false
+        try {
+          entered = context.visitor == null ||
+            context.preVisitDirectory(path, attrs) == FileVisitResult.CONTINUE
+          if (entered) context.visitCurrentEntryAsDirectory(dirStream)
+        } finally if (!entered) dirStream.close()
       }
     }
 

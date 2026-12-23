@@ -192,11 +192,16 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def delete(): Boolean =
     if (hasNulChar) false
-    else if (path.nonEmpty && isDirectory()) {
+    else if (path.nonEmpty && isDirectoryEntry()) {
       deleteDirImpl()
     } else {
       deleteFileImpl()
     }
+
+  // Unlike isDirectory, true for a dangling link to a directory
+  private def isDirectoryEntry(): Boolean =
+    if (isWindows) fileAttributeIsSet(FILE_ATTRIBUTE_DIRECTORY)
+    else isDirectory()
 
   private def deleteDirImpl(): Boolean = Zone.acquire { implicit z =>
     if (isWindows) {
@@ -352,7 +357,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def isDirectory(): Boolean =
     Zone.acquire { implicit z =>
       if (isWindows)
-        fileAttributeIsSet(FILE_ATTRIBUTE_DIRECTORY)
+        existsWindows(directory = true)
       else
         stat.S_ISDIR(accessMode()) != 0
     }
@@ -360,7 +365,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def isFile(): Boolean =
     Zone.acquire { implicit z =>
       if (isWindows)
-        fileAttributeIsSet(FILE_ATTRIBUTE_DIRECTORY, checkIsNotSet = true)
+        existsWindows(directory = false)
       else
         stat.S_ISREG(accessMode()) != 0
     }
@@ -404,19 +409,21 @@ class File(_path: String) extends Serializable with Comparable[File] {
   }
 
   @alwaysinline
-  private def fileAttributeIsSet(
-      flags: windows.DWord,
-      checkIsNotSet: Boolean = false
-  ): Boolean = !hasNulChar && Zone.acquire { implicit z =>
-    GetFileAttributesW(toWindowsPath(properPath)) match {
-      case INVALID_FILE_ATTRIBUTES => false // File does not exist
-      case attrsSet                =>
-        if (checkIsNotSet)
-          (attrsSet & flags) != flags
-        else
-          (attrsSet & flags) == flags
+  private def fileAttributeIsSet(flags: windows.DWord): Boolean =
+    !hasNulChar && Zone.acquire { implicit z =>
+      val attrs = GetFileAttributesW(toWindowsPath(properPath))
+      attrs != INVALID_FILE_ATTRIBUTES && (attrs & flags) == flags
     }
-  }
+
+  // The attributes are those of a link itself, which may be dangling
+  private def existsWindows(directory: Boolean)(implicit z: Zone): Boolean =
+    !hasNulChar && {
+      val attrs = GetFileAttributesW(toWindowsPath(properPath))
+      def isSet(flag: windows.DWord) = (attrs & flag) != 0.toUInt
+      attrs != INVALID_FILE_ATTRIBUTES &&
+        isSet(FILE_ATTRIBUTE_DIRECTORY) == directory &&
+        (!isSet(FILE_ATTRIBUTE_REPARSE_POINT) || exists())
+    }
 
   def setLastModified(time: Long): Boolean =
     if (time < 0) {

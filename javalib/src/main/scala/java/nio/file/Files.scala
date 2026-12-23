@@ -244,7 +244,12 @@ object Files {
       try getFileStore(source).isReadOnly()
       catch { case _: UnsupportedOperationException | _: IOException => false }
     if (readOnlySource) throw new ReadOnlyFileSystemException()
-    if (isDirectory(source, Array(LinkOption.NOFOLLOW_LINKS))) {
+    val attrs = readAttributes(
+      source,
+      classOf[BasicFileAttributes],
+      Array(LinkOption.NOFOLLOW_LINKS)
+    )
+    if (attrs.isDirectory() && !isJunction(attrs)) {
       val entries = newDirectoryStream(source)
       try
         if (entries.iterator().hasNext())
@@ -253,18 +258,25 @@ object Files {
     }
     copyAcrossProviders(source, target, copyOptions)
     // Paths of two providers may name the same file, now the moved one
-    if (!sameFileKey(source, target)) delete(source)
+    if (!sameFileKey(source, target, Array(LinkOption.NOFOLLOW_LINKS)))
+      delete(source)
   }
 
-  private def sameFileKey(path: Path, path2: Path): Boolean = {
-    def keyOf(p: Path): Object =
-      readAttributes(
-        p,
-        classOf[BasicFileAttributes],
-        Array(LinkOption.NOFOLLOW_LINKS)
-      ).fileKey()
-    val key = keyOf(path)
-    key != null && key == keyOf(path2)
+  // Like the JDK, a junction is reported as both a directory and other
+  private[file] def isJunction(attrs: BasicFileAttributes): Boolean =
+    attrs.isDirectory() && attrs.isOther()
+
+  private def fileKey(path: Path, options: Array[LinkOption]): Object =
+    readAttributes(path, classOf[BasicFileAttributes], options).fileKey()
+
+  private def sameFileKey(
+      path: Path,
+      path2: Path,
+      options: Array[LinkOption]
+  ): Boolean = {
+    val key = fileKey(path, options)
+    val key2 = fileKey(path2, options)
+    key != null && key == key2
   }
 
   private def foreignList(dir: Path): Stream[Path] = {
@@ -323,22 +335,15 @@ object Files {
     val noFollowOpts = Array(LinkOption.NOFOLLOW_LINKS)
 
     val out = {
-      if (Files.exists(target, noFollowOpts) && !replaceExisting) {
-        throw new FileAlreadyExistsException(target.toAbsolutePath().toString())
-      } else if (Files.isRegularFile(target, noFollowOpts)) {
+      if (Files.exists(target, noFollowOpts)) {
+        if (!replaceExisting)
+          throw new FileAlreadyExistsException(
+            target.toAbsolutePath().toString()
+          )
         /* Deleting and recreating a file in order to replace it is expensive
          * but also more certain than adjusting permissions when umask
          * is unknowable.
          */
-        Files.delete(target)
-      } else if (Files.isDirectory(target, noFollowOpts)) {
-        if (!target.toFile().list().isEmpty)
-          throw new DirectoryNotEmptyException(
-            target.toAbsolutePath().toString()
-          )
-        else
-          Files.delete(target)
-      } else if (Files.isSymbolicLink(target)) {
         Files.delete(target)
       }
 
@@ -627,28 +632,25 @@ object Files {
       if (isWindows) classOf[DosFileAttributes]
       else classOf[PosixFileAttributes]
 
-    val attrs = Files.readAttributes(source, attrsCls, linkOpts)
+    val sourceOpts =
+      if (options.contains(LinkOption.NOFOLLOW_LINKS)) linkOpts
+      else Array.empty[LinkOption]
+
+    val attrs = Files.readAttributes(source, attrsCls, sourceOpts)
     val targetExists = exists(target, linkOpts)
+    val sourceKey = attrs.fileKey()
+    if (targetExists && sourceKey != null &&
+        sourceKey == fileKey(target, linkOpts))
+      return target
     if (targetExists && !options.contains(REPLACE_EXISTING))
       throw new FileAlreadyExistsException(target.toString)
 
-    if (attrs.isSymbolicLink() &&
-        options.contains(LinkOption.NOFOLLOW_LINKS)) {
+    if (attrs.isSymbolicLink()) {
       if (targetExists) Files.delete(target)
       createSymbolicLink(target, readSymbolicLink(source), Array.empty)
-    } else if (isDirectory(source, Array.empty)) {
-      /* createDirectory rejects every existing path. Copying a directory
-       * over an empty one succeeds, and over a non-empty one throws
-       * DirectoryNotEmptyException.
-       */
-      if (targetExists && isDirectory(target, linkOpts)) {
-        val children = list(target)
-        val nonEmpty =
-          try children.iterator().hasNext()
-          finally children.close()
-        if (nonEmpty)
-          throw new DirectoryNotEmptyException(target.toString)
-      } else createDirectory(target, Array.empty)
+    } else if (attrs.isDirectory()) {
+      if (targetExists) Files.delete(target)
+      createDirectory(target, Array.empty)
     } else if (!isWindows) {
       // Scala Native Issue #4382
       // Devos, ensure preconditions described at top of method endure.
@@ -1037,13 +1039,17 @@ object Files {
   ): Path =
     createTempFile(null: File, prefix, suffix, attrs)
 
+  // Also true for junctions and symbolic links to directories
+  private def isDirectoryEntry(winPath: CWString): Boolean = {
+    val attrs = FileApi.GetFileAttributesW(winPath)
+    attrs != FileApiExt.INVALID_FILE_ATTRIBUTES &&
+      (attrs & FileApiExt.FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt
+  }
+
   private def windowsDeletePath(path: Path): Unit = Zone.acquire { implicit z =>
     val winPath = toWindowsPath(path.toAbsolutePath().toString)
-    val attrs = FileApi.GetFileAttributesW(winPath)
-    val isDir = attrs != FileApiExt.INVALID_FILE_ATTRIBUTES &&
-      (attrs & FileApiExt.FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt
     val deleted =
-      if (isDir) FileApi.RemoveDirectoryW(winPath)
+      if (isDirectoryEntry(winPath)) FileApi.RemoveDirectoryW(winPath)
       else FileApi.DeleteFileW(winPath)
     if (!deleted) throw WindowsException.onPath(path.toString)
   }
@@ -1082,7 +1088,12 @@ object Files {
     def fileExists = path.toFile().exists()
     def noFollowLinks = options.contains(LinkOption.NOFOLLOW_LINKS)
 
-    fileExists || (noFollowLinks && isSymbolicLink(path))
+    // A dangling junction exists too, but is not a symbolic link
+    def linkExists =
+      if (isWindows) foreignExists(path, options)
+      else isSymbolicLink(path)
+
+    fileExists || (noFollowLinks && linkExists)
   }
 
   def find(
@@ -1238,8 +1249,9 @@ object Files {
 
   def isSameFile(path: Path, path2: Path): Boolean =
     if (isForeign(path)) providerOf(path).isSameFile(path, path2)
+    else if (path == path2) true
     else if (isForeign(path2)) false
-    else path.toFile().getCanonicalPath() == path2.toFile().getCanonicalPath()
+    else sameFileKey(path, path2, Array.empty)
 
   def isSymbolicLink(path: Path): Boolean = {
     val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
@@ -1535,21 +1547,22 @@ object Files {
 
     lazy val replaceExisting = options.contains(REPLACE_EXISTING)
     val atomicMove = options.contains(ATOMIC_MOVE)
+    val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
 
-    if (!exists(source.toAbsolutePath(), Array(LinkOption.NOFOLLOW_LINKS))) {
+    if (!exists(source.toAbsolutePath(), noFollow)) {
       throw new NoSuchFileException(source.toString)
     } else if (atomicMove) {
       /* An atomic move is a single rename(2) / MoveFileEx call, which replaces
        * an existing target. Every other option is ignored, as on the JVM.
        */
       moveImpl(source, target, replaceExisting = true, atomicMove = true)
-    } else if (!exists(
-          target.toAbsolutePath(),
-          Array.empty
-        ) || replaceExisting) {
-      moveImpl(source, target, replaceExisting, atomicMove = false)
     } else {
-      throw new FileAlreadyExistsException(target.toString)
+      val targetExists = exists(target.toAbsolutePath(), noFollow)
+      if (!targetExists || !sameFileKey(source, target, noFollow)) {
+        if (targetExists && !replaceExisting)
+          throw new FileAlreadyExistsException(target.toString)
+        moveImpl(source, target, replaceExisting, atomicMove = false)
+      }
     }
     target
   }
@@ -1568,14 +1581,14 @@ object Files {
        * rename(2) replaces an empty directory, and MoveFileEx is given
        * MOVEFILE_REPLACE_EXISTING below.
        */
-      if (!atomicMove && replaceExisting && target.toFile().isDirectory()) {
+      if (!atomicMove && replaceExisting) {
         val mustDeleteTarget =
           if (isWindows) {
             // We can not replace directory at all, it must be removed first.
-            true
+            isDirectoryEntry(toWindowsPath(targetAbs))
           } else {
             // We can not replace a directory with a file on unix-like.
-            (!source.toFile().isDirectory())
+            target.toFile().isDirectory() && !source.toFile().isDirectory()
           }
 
         if (mustDeleteTarget)
@@ -1585,10 +1598,6 @@ object Files {
       if (isWindows) {
         val sourceCString = toWindowsPath(sourceAbs)
         val targetCString = toWindowsPath(targetAbs)
-
-        // stdio.rename on Windows does not replace existing file
-        if (!atomicMove && replaceExisting && target.toFile().isDirectory())
-          Files.delete(target)
 
         val flags =
           if (atomicMove)
