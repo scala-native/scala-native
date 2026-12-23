@@ -218,6 +218,20 @@ class ZipFileSystemReadTest {
     }
   }
 
+  @Test def channelRefusesAReadOnlyBuffer(): Unit = withZipFs(entries) { fs =>
+    // JDK 21 does otherwise
+    if (!executingInJVM) patterns.foreach { name =>
+      val ch = Files.newByteChannel(fs.getPath(name))
+      try {
+        illegalArgument(ch.read(ByteBuffer.allocate(4).asReadOnlyBuffer()))
+        // Nothing was consumed
+        val buf = ByteBuffer.allocate(1)
+        assertEquals(name, 1, ch.read(buf))
+        assertEquals(name, pattern(0), buf.get(0))
+      } finally ch.close()
+    }
+  }
+
   @Test def corruptedDataThrowsOnChannels(): Unit = {
     def readAll(p: Path): Unit = {
       val ch = Files.newByteChannel(p)

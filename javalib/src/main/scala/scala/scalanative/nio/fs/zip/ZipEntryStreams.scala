@@ -197,6 +197,9 @@ private[zip] object ZipEntryStreams {
       n
     }
 
+    // The inherited one reads in steps, which other reads could come between
+    override def skip(n: Long): Long = synchronized(super.skip(n))
+
     override def close(): Unit = synchronized {
       if (!closed) {
         closed = true
@@ -259,7 +262,7 @@ private[zip] final class ZipEntryChannel(
   override def read(dst: ByteBuffer): Int = synchronized {
     checkOpen()
     // Before data is consumed which could then not be delivered
-    if (dst.isReadOnly()) throw new java.nio.ReadOnlyBufferException()
+    if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
     if (!dst.hasRemaining()) 0
     else if (pos >= entry.size) -1
     else if (entry.method == ZipFormat.Stored) readStored(dst)

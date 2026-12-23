@@ -273,6 +273,7 @@ private[zip] final class ZipEntryWriteChannel(
   override def read(dst: ByteBuffer): Int = synchronized {
     checkOpen()
     if (!readable) throw new NonReadableChannelException()
+    if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
     if (!dst.hasRemaining()) return 0
     val n = content.read(buffer, 0, Math.min(dst.remaining(), 8192), pos)
     if (n > 0) {
