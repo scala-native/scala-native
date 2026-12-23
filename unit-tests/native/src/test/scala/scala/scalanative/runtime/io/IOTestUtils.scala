@@ -36,11 +36,15 @@ object IOTestUtils {
     (fds(0), fds(1))
   }
 
-  def writeByte(fd: Int): Unit = {
+  def writeByte(fd: Int): Unit =
+    if (!tryWriteByte(fd))
+      throw new RuntimeException(s"write failed: ${lastError()}")
+
+  /** Returns whether the byte was written. */
+  def tryWriteByte(fd: Int): Boolean = {
     val b = stackalloc[Byte]()
     !b = 42.toByte
-    if (write(fd, b, 1) != 1)
-      throw new RuntimeException(s"write failed: ${lastError()}")
+    write(fd, b, 1) == 1
   }
 
   /** Reads at most one byte; returns the read(2) result. */

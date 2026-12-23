@@ -863,12 +863,12 @@ class IOPollerTest {
     try {
       val (f, c) = flag()
       val result = new CompletableFuture[java.lang.Boolean]()
-      Thread.ofVirtual().start { () =>
+      val vt = startVirtual {
         result.complete(
           currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
         )
       }
-      Thread.sleep(50)
+      awaitParked(vt, r, IOPoller.Read)
       assertFalse(result.isDone())
       f.set(true)
       builtinPoller().wakeup(r)
@@ -886,6 +886,7 @@ class IOPollerTest {
       val p = socketPair(); setNonBlocking(p._1); setNonBlocking(p._2); p
     }
     val stop = new AtomicBoolean()
+    // Not `started`: each round's `release` would stop them.
     val noise = busy.map {
       case (b, _) =>
         Thread.ofVirtual().start { () =>
@@ -899,15 +900,18 @@ class IOPollerTest {
         val (r, w) = pipe()
         try {
           val (f, c) = flag()
-          val started = new CountDownLatch(1)
+          val running = new CountDownLatch(1)
           val result = new CompletableFuture[java.lang.Boolean]()
-          Thread.ofVirtual().start { () =>
-            started.countDown()
+          startVirtual {
+            running.countDown()
             result.complete(
               currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
             )
           }
-          started.await()
+          assertTrue(
+            s"round $i did not start",
+            running.await(Bound, TimeUnit.MILLISECONDS)
+          )
           if ((i & 1) == 0) Thread.`yield`()
           f.set(true)
           builtinPoller().wakeup(r)
@@ -917,6 +921,7 @@ class IOPollerTest {
     } finally {
       stop.set(true)
       noise.foreach(_.join(Bound))
+      assertFalse("noise threads still running", noise.exists(_.isAlive()))
       busy.foreach { case (a, b) => release(a, b) }
     }
   }
@@ -935,7 +940,7 @@ class IOPollerTest {
         ()
       })
       t.setDaemon(true)
-      t.start()
+      started(t)
       Thread.sleep(50)
       assertFalse(result.isDone())
       writeByte(cw)
@@ -946,7 +951,10 @@ class IOPollerTest {
       assertTrue(
         IOWait.blockingWait(r, IOPoller.Read, deadlineIn(Bound), cr)
       )
-    } finally { release(r, w); release(cr, cw) }
+    } finally {
+      writeByte(cw) // ends the worker's wait, which `release` cannot
+      release(r, w, cr, cw)
+    }
   }
 
   @Test def currentPollerIsNullOutsideVirtualThreads(): Unit = {
@@ -1009,20 +1017,25 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       val result = new CompletableFuture[java.lang.Boolean]()
+      val interrupted = new AtomicBoolean()
       val t = new Thread(() => {
-        result.complete(IOWait.await(r, IOPoller.Read, IOPoller.NoDeadline))
+        val ready = IOWait.await(r, IOPoller.Read, IOPoller.NoDeadline)
+        interrupted.set(Thread.currentThread().isInterrupted())
+        result.complete(ready)
         ()
       })
       t.setDaemon(true)
-      t.start()
-      Thread.sleep(50)
-      assertFalse(result.isDone())
+      started(t)
+      awaitParked(t, r, IOPoller.Read)
       // An interrupt does not end a platform thread's wait; a wakeup does.
       t.interrupt()
       Thread.sleep(50)
       assertFalse(result.isDone())
+      // Parked again, not spinning on its interrupt status.
+      awaitParked(t, r, IOPoller.Read)
       io.BuiltinIOPoller.wakeup(r.toLong)
       assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
+      assertTrue("interrupt status lost", interrupted.get())
     } finally release(r, w)
   }
 }

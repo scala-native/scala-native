@@ -420,10 +420,12 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       if (outcome != Enqueued) true
       else {
         var detachedElsewhere = false
+        var interrupted = false
         // Checked after enqueue: a canceller's wakeup(fd) that ran before the
         // enqueue had already set the flag.
         try
-          awaitCompletion(waiter, timed, deadline, cancel, thread.isVirtual())
+          interrupted =
+            awaitCompletion(waiter, timed, deadline, cancel, thread.isVirtual())
         finally {
           val e = waiter.entry
           if (e == null)
@@ -434,6 +436,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
             // is this waiter's, so report it rather than lose it.
             detachedElsewhere = true
         }
+        if (interrupted) thread.interrupt()
         waiter.isReady || detachedElsewhere
       }
     }
@@ -467,33 +470,40 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     if (events != ReadWrite) e.offer(events == Read, waiter)
     else if (e.takeReady(ReadWrite)) AlreadyReady
     else if (e.offer(read = true, waiter) == AlreadyReady) AlreadyReady
-    else if (e.offer(read = false, waiter) == Enqueued) Enqueued
+    else if (e.offer(read = false, waiter) == Enqueued) {
+      // A read edge may have detached the waiter before the write slot was set.
+      if (e.reader ne waiter) e.remove(waiter)
+      Enqueued
+    }
     // A write edge arrived: leave the read slot, unless an edge already
     // detached the waiter there to resolve it.
     else if (e.remove(waiter)) AlreadyReady
     else Enqueued
 
-  @tailrec private def awaitCompletion(
+  /** Parks until `waiter` is resolved or its wait ends. Unless `interruptible`,
+   *  interrupts are cleared, as `park` would not block with one pending;
+   *  returns whether one was, for the caller to re-assert.
+   */
+  private def awaitCompletion(
       waiter: Waiter,
       timed: Boolean,
       deadline: Long,
       cancel: IOPoller.Cancellation,
       interruptible: Boolean
-  ): Unit =
-    if (waiter.isPending &&
-        !(interruptible && waiter.thread.isInterrupted()) &&
-        !cancel.isCancelled) {
-      if (!timed) {
-        LockSupport.park(this)
-        awaitCompletion(waiter, timed, deadline, cancel, interruptible)
-      } else {
-        val remaining = deadline - System.nanoTime()
-        if (remaining > 0) {
-          LockSupport.parkNanos(this, remaining)
-          awaitCompletion(waiter, timed, deadline, cancel, interruptible)
-        }
+  ): Boolean = {
+    @tailrec def loop(interrupted: Boolean): Boolean = {
+      val done = !waiter.isPending || cancel.isCancelled ||
+        (interruptible && waiter.thread.isInterrupted())
+      val remaining = if (done || !timed) 0L else deadline - System.nanoTime()
+      if (done || (timed && remaining <= 0)) interrupted
+      else {
+        if (timed) LockSupport.parkNanos(this, remaining)
+        else LockSupport.park(this)
+        loop((!interruptible && Thread.interrupted()) || interrupted)
       }
     }
+    loop(interrupted = false)
+  }
 
   /** The open queue: started on first use, or anew after the previous one
    *  closed, whose waiters are retired first. Under `lock`.
@@ -507,11 +517,11 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       val q = if (forced == null) EventQueue.open() else EventQueue.open(forced)
       try {
         // Allocated here: a failure closes `q` and a later park retries.
-        val events = new EventQueue.Events(256)
+        val batch = new Batch(256)
         // No inherited thread locals: the first parking thread is arbitrary.
         val t = new Thread(
           null,
-          () => pollLoop(q, events),
+          () => pollLoop(q, batch),
           "IOPoller-0",
           0L,
           /* inheritThreadLocals = */ false
@@ -538,15 +548,24 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       val e = entries(fd)
       if (e != null && (e.q eq q)) {
         entries(fd) = null
-        val reader = resolved(e.takeReader(), ready = true)
-        val writer = resolved(e.takeWriter(), ready = true)
-        if (reader != null) retired ::= reader
-        if (writer != null) retired ::= writer
+        retireWaiters(e)
       }
     }
   }
 
-  /** Unparks what [[retire]] resolved, each on its own. Not under `lock`. */
+  /** Detaches the waiters of `e` and resolves them ready, for
+   *  [[unparkRetired]]. Under `lock`.
+   */
+  private def retireWaiters(e: Entry): Unit = {
+    val reader = resolved(e.takeReader(), ready = true)
+    val writer = resolved(e.takeWriter(), ready = true)
+    if (reader != null) retired ::= reader
+    if (writer != null) retired ::= writer
+  }
+
+  /** Unparks what [[retireWaiters]] resolved, each on its own. Not under
+   *  `lock`.
+   */
   private def unparkRetired(): Unit =
     if (retired.nonEmpty) {
       val ws = locked { val ws = retired; retired = Nil; ws }
@@ -617,6 +636,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     } catch {
       case ex: Throwable =>
         e.remove(waiter)
+        // The failed arm may have cost the other waiter its registration.
+        if (!e.persistent) retireWaiters(e)
         dropIfEmpty(fd, e)
         if (q.isClosed) { retire(q); QueueClosed }
         else throw ex
@@ -724,10 +745,10 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   /** Dispatches events until `q` closes, then retires its waiters. Must not
    *  stop earlier: parked threads would hang.
    */
-  private def pollLoop(q: EventQueue, events: EventQueue.Events): Unit = {
+  private def pollLoop(q: EventQueue, batch: Batch): Unit = {
     while (!q.isClosed) {
       val n =
-        try q.poll(events, -1L)
+        try q.poll(batch.events, -1L)
         catch {
           case _: Throwable if q.isClosed => 0
           case _: Throwable               => // e.g. ENOMEM: back off
@@ -735,24 +756,30 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
             catch { case _: InterruptedException => () }
             0
         }
-      if (n > 0) dispatchBatch(events, n)
+      if (n > 0) dispatchBatch(batch, n)
     }
     try locked(retire(q))
     finally unparkRetired()
   }
 
-  // Waiters resolved by one batch, unparked after the lock is released. Only
-  // the poller thread touches it.
-  private var woken = new Array[Waiter](2 * 256)
-  private var locking = new Array[Int](256) // events that need `lock`
+  /** Buffers of one poller thread. Not shared: the thread of a closed queue may
+   *  still be dispatching when its replacement starts.
+   */
+  private final class Batch(capacity: Int) {
+    val events = new EventQueue.Events(capacity)
+    // Waiters to unpark once `lock` is released; up to two per event.
+    val woken = new Array[Waiter](2 * capacity)
+    val locking = new Array[Int](capacity) // events that need `lock`
+  }
 
   /** Resolves the waiters of `n` events, then unparks them in event order, each
    *  on its own. Events of persistent entries need no lock; the others are
    *  resolved under one acquisition of `lock`.
    */
-  private def dispatchBatch(events: EventQueue.Events, n: Int): Unit = {
-    if (woken.length < 2 * n) woken = new Array[Waiter](2 * n)
-    if (locking.length < n) locking = new Array[Int](n)
+  private def dispatchBatch(batch: Batch, n: Int): Unit = {
+    val events = batch.events
+    val woken = batch.woken
+    val locking = batch.locking
     var count = 0
     var nLocking = 0
     var i = 0
@@ -760,7 +787,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       val token = events.token(i)
       val e = entry(token.toInt)
       if (e != null && e.persistent && e.arm == (token >>> 32).toInt)
-        count = edgeEvent(e, events.flags(i), count)
+        count = edgeEvent(e, events.flags(i), woken, count)
       else { locking(nLocking) = i; nLocking += 1 }
       i += 1
     }
@@ -770,7 +797,8 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
         var k = 0
         while (k < nLocking) {
           val j = locking(k)
-          try count = resolveEvent(events.token(j), events.flags(j), count)
+          try
+            count = resolveEvent(events.token(j), events.flags(j), woken, count)
           catch { case _: Throwable => () }
           k += 1
         }
@@ -787,7 +815,12 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   /** The edges of an event on persistent `e`: detaches and resolves the waiters
    *  into `woken` from `count`; returns the new count.
    */
-  private def edgeEvent(e: Entry, flags: Int, count: Int): Int = {
+  private def edgeEvent(
+      e: Entry,
+      flags: Int,
+      woken: Array[Waiter],
+      count: Int
+  ): Int = {
     val failed = flags.hasAny(Error | HangUp)
     var c = count
     if (failed || flags.hasAny(Readable)) {
@@ -804,7 +837,12 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   /** Detaches and resolves the waiters an event is for, appends them to `woken`
    *  from `count`, and returns the new count. Under `lock`.
    */
-  private def resolveEvent(token: Long, flags: Int, count: Int): Int = {
+  private def resolveEvent(
+      token: Long,
+      flags: Int,
+      woken: Array[Waiter],
+      count: Int
+  ): Int = {
     val fd = token.toInt
     val arm = (token >>> 32).toInt
     val failed = flags.hasAny(Error | HangUp)
@@ -813,7 +851,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     val e = entry(fd)
     if (e != null && e.arm == arm && e.persistent) {
       // Persistent after all (it became so after the lock-free pass looked).
-      return edgeEvent(e, flags, count)
+      return edgeEvent(e, flags, woken, count)
     } else if (e != null && e.arm == arm) {
       if (failed || flags.hasAny(Readable)) reader = e.takeReader()
       if (failed || flags.hasAny(Writable)) writer = e.takeWriter()

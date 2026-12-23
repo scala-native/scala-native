@@ -1,5 +1,7 @@
 package scala.scalanative.runtime
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
@@ -56,7 +58,7 @@ object IOPollerEdgeTest {
 
 class IOPollerEdgeTest {
   import IOPollerEdgeTest._
-  import IOPollerTest.{Bound, deadlineIn, inVirtual, release, startVirtual}
+  import IOPollerTest._
 
   @Test def ownedParksRegisterOnce(): Unit = {
     val (a, b) = nonBlockingPair()
@@ -138,6 +140,36 @@ class IOPollerEdgeTest {
         assertFalse(parkOwned(a, IOPoller.Read, deadlineIn(50)))
       }
     finally {
+      BuiltinIOPoller.release(a)
+      release(a, b)
+    }
+  }
+
+  /** A read edge racing with a ReadWrite park, which takes one slot after the
+   *  other, must not leave the finished waiter in the write slot. The peer
+   *  keeps writing, so edges arrive all the time.
+   */
+  @Test def readEdgeDuringReadWriteParkLeavesNoWaiter(): Unit = {
+    val (a, b) = nonBlockingPair()
+    val stop = new AtomicBoolean()
+    val peer = started(new Thread(() => {
+      // A full socket buffer is fine: the owner drains it.
+      while (!stop.get()) tryWriteByte(b)
+    }))
+    try
+      inVirtual {
+        // The write registration's first edge.
+        assertTrue(parkOwned(a, IOPoller.Write, deadlineIn(Bound)))
+        val end = deadlineIn(3000)
+        while (System.nanoTime() - end < 0) {
+          drain(a)
+          parkOwned(a, IOPoller.ReadWrite, deadlineIn(Bound))
+          if (BuiltinIOPoller.hasWaiter(a, IOPoller.Write))
+            fail("stale writer")
+        }
+      }
+    finally {
+      stop.set(true)
       BuiltinIOPoller.release(a)
       release(a, b)
     }
