@@ -19,6 +19,7 @@ import scala.scalanative.windows.ErrorCodes._
 object WinOverlapped {
 
   private final val RequestKey = 1L
+  private final val MaxCompletions = 64 // dequeued at once
 
   private final class Waiter(val thread: Thread) {
     @volatile var done = false
@@ -33,16 +34,25 @@ object WinOverlapped {
     if (err != 0) throw IocpQueue.winException("CreateIoCompletionPort", err)
     // Read here: `p` is this frame's stack, gone once the thread runs.
     val handle = !p
-    val t = new Thread(
-      null,
-      () => completionLoop(handle),
-      "IOCompletion-0",
-      0L,
-      /* inheritThreadLocals = */ false
-    )
-    t.setDaemon(true)
-    t.start()
-    handle
+    try {
+      // Allocated here: a failure closes the port and a later use retries.
+      val buffer = new NativeBuffer()
+      buffer.ensure(MaxCompletions, WinIocp.entrySize)
+      val t = new Thread(
+        null,
+        () => completionLoop(handle, buffer),
+        "IOCompletion-0",
+        0L,
+        /* inheritThreadLocals = */ false
+      )
+      t.setDaemon(true)
+      t.start()
+      handle
+    } catch {
+      case ex: Throwable =>
+        WinIocp.closeHandle(handle)
+        throw ex
+    }
   }
 
   /** Lets `handle` (opened with `FILE_FLAG_OVERLAPPED`) be used here. */
@@ -159,9 +169,9 @@ object WinOverlapped {
     if (interrupted) w.thread.interrupt()
   }
 
-  private def completionLoop(port: Long): Unit = {
-    val max = 64
-    val entries = new NativeBuffer().ensure(max, WinIocp.entrySize)
+  private def completionLoop(port: Long, buffer: NativeBuffer): Unit = {
+    val max = MaxCompletions
+    val entries = buffer.ensure(max, WinIocp.entrySize)
     val count = stackalloc[CInt]()
     while (true) {
       val err = WinIocp.await(port, entries, max, -1, count)
