@@ -188,6 +188,10 @@ object ArrayClasses {
   private def create(component: _Class[_]): Class[_] = {
     checkDimensions(component, 1)
     val dims = dimensions(component) + 1
+    // Before the space is reserved, as it can throw OutOfMemoryError
+    val name =
+      if (dims > 1) "[" + component.getName()
+      else "[L" + component.getName() + ";"
     val template = classOf[ObjectArray].asInstanceOf[_Class[_]]
     val size = objectArrayClassSize
     val rawptr = StaticRoots.allocRuntimeClass(size)
@@ -200,9 +204,7 @@ object ArrayClasses {
       storeInt(elemRawPtr(rawptr, MemoryLayout.Rtti.LockWordOffset), 0)
     cls.flags = (template.flags & ~_Class.Flags.ArrayDimensionsMask) |
       (dims << _Class.Flags.ArrayDimensionsShift)
-    cls.name =
-      if (dims > 1) "[" + component.getName()
-      else "[L" + component.getName() + ";"
+    cls.name = name
     // Last, see isInitialized
     ffi.stdatomic.atomic_store_intptr(
       _Class.componentTypeField(rawptr),
