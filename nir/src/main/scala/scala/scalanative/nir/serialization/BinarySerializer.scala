@@ -214,6 +214,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
       case Attr.Abstract           => putTag(T.AbstractAttr)
       case Attr.Volatile           => putTag(T.VolatileAttr)
       case Attr.Final              => putTag(T.FinalAttr)
+      case Attr.Sealed             => putTag(T.SealedAttr)
       case Attr.SafePublish        => putTag(T.SafePublishAttr)
 
       case Attr.LinktimeResolved       => putTag(T.LinktimeResolvedAttr)
@@ -502,6 +503,15 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putTag(T.StackallocOp)
         putType(ty)
         putVal(n)
+
+      case Op.Lambda(desc, impl, captures) =>
+        putTag(T.LambdaOp)
+        putGlobals(desc.traits)
+        putSig(desc.sam)
+        putTypes(desc.captureTypes)
+        putSeq(desc.bridges)(putSig)
+        putVal(impl)
+        putVals(captures)
 
       case Op.Arrayalloc(ty, init, None) =>
         putTag(T.ArrayallocOp)

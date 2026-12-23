@@ -430,7 +430,8 @@ private[interflow] trait Combine { self: Interflow =>
 
     // Whether two distinct virtual allocations may end up as the same
     // object: boxes of equal values can come from the cache of the boxing
-    // method, and strings of equal content from the same literal.
+    // method, strings of equal content and their unchanged arrays from the
+    // same literal.
     def mayBeInterned(l: Addr, r: Addr): Boolean =
       l != r && ((l, r) match {
         case (
@@ -443,6 +444,17 @@ private[interflow] trait Combine { self: Interflow =>
             !differentConstants
         case (VirtualRef(StringKind, _, _), VirtualRef(StringKind, _, _)) =>
           true
+        case (
+              VirtualRef(LiteralArrayKind(lliteral, _), _, _),
+              VirtualRef(LiteralArrayKind(rliteral, _), _, _)
+            ) =>
+          lliteral == rliteral
+        // Non-capturing lambdas share a static instance
+        case (
+              VirtualRef(LambdaKind, lcls, _),
+              VirtualRef(LambdaKind, rcls, _)
+            ) =>
+          lcls == rcls && lcls.lambdaDescriptor.exists(_.captureTypes.isEmpty)
         case _ =>
           false
       })
@@ -778,4 +790,6 @@ private[interflow] object Combine {
         case nir.Type.Ref(name, _, _) => name
       }
       .toSet
+
+  def boxAllocates(cls: nir.Global): Boolean = uncachedBoxes.contains(cls)
 }

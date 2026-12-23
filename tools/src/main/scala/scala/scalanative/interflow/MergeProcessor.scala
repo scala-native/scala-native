@@ -517,8 +517,9 @@ private[interflow] final class MergeProcessor(
                         state.derefVirtual(addr).values(idx)
                       }
                       val bound = head.kind match {
-                        case ClassKind => Some(head.cls.fields(idx).ty)
-                        case _         => None
+                        case ClassKind | LambdaKind =>
+                          Some(head.cls.fields(idx).ty)
+                        case _ => None
                         // No need for bound type since each would be either primitive type or j.l.Object
                       }
                       mergePhi(values, bound, virtualNameOf(addr))

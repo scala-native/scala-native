@@ -184,27 +184,24 @@ object Interflow {
   // Not an inner class: an instance outlives the Interflow in a thread local
   // of a pooled thread, and would keep the whole optimized program alive.
   private[interflow] class SymbolsStack {
-    private var state: List[nir.Global.Member] = Nil
+    // Each method being inlined, with the classes of the lambdas passed to it
+    private var state: List[(nir.Global.Member, Seq[nir.Global])] = Nil
     private var cachedSize = 0
 
-    def tracked[T](symbol: nir.Global.Member)(block: => T): T = {
-      push(symbol)
+    def tracked[T](symbol: nir.Global.Member, lambdas: Seq[nir.Global])(
+        block: => T
+    ): T = {
+      state = (symbol, lambdas) :: state
+      cachedSize += 1
       try block
-      finally pop()
+      finally {
+        state = state.tail
+        cachedSize -= 1
+      }
     }
     def size = cachedSize
-    def contains(symbol: nir.Global.Member): Boolean = state.contains(symbol)
-    def push(symbol: nir.Global.Member): Unit = {
-      state = symbol :: state
-      cachedSize += 1
-    }
-    def pop(): nir.Global.Member = {
-      require(state.nonEmpty, "Cannot pop empty stack")
-      val head :: tail = state: @unchecked
-      state = tail
-      cachedSize -= 1
-      head
-    }
+    def contains(symbol: nir.Global.Member, lambdas: Seq[nir.Global]): Boolean =
+      state.exists { case (s, l) => s == symbol && l == lambdas }
   }
 
   def optimize(config: build.Config, analysis: ReachabilityAnalysis.Result)(

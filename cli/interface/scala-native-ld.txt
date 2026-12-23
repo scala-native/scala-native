@@ -1,0 +1,84 @@
+# Released interface of scala-native-ld, checked by InterfaceCompatibilityTest.
+# Options may be added, never removed or changed: scala-cli passes them to
+# every Scala Native version it supports.
+#
+# <name> [<alias>...] : flag
+# <name> [<alias>...] : value <sample>
+# <name> [<alias>...] : boolean
+# <name> [<alias>...] : choice <value>...
+# <name> [<alias>...] : exit
+
+# Config
+--main : value Main
+--outpath -o : value out
+--workdir : value work
+
+# Native config
+--mode : choice debug release-fast release-size release-full
+--build-target : choice application app default library-dynamic library-shared library-static
+--lto : choice none thin full
+--gc : choice immix commix boehm none
+--link-stubs : flag
+--check : flag
+--check-fatal-warnings : flag
+--check-features : boolean
+--dump : flag
+--no-optimize : flag
+--embed-resources-include : value **/*.txt
+--embed-resources-exclude : value **/*.txt
+--embed-resources : flag
+--incremental-compilation : flag
+--emit-textual-ir : boolean
+--multithreading --mt : boolean
+--base-name : value app
+--ltp : value key=value
+--service-providers : value Service:Impl
+--linking-option : value -lm
+--compile-option : value -O2
+--c-compile-option --copt : value -DC
+--cpp-compile-option --cppopt : value -DCPP
+--target-triple : value x86_64-unknown-linux-gnu
+--clang : value /usr/bin/clang
+--clang-pp --clang++ : value /usr/bin/clang++
+--sanitizer : choice thread address undefined
+
+# Optimizer
+--max-inline-depth : value 1
+--max-caller-size : value 1
+--max-callee-size : value 1
+--max-inline-size : value 1
+
+# Semantics
+--final-fields-semantics : choice none relaxed strict
+--strict-extern-call-semantics : boolean
+
+# Source level debugging
+--debug-info : boolean
+--debug-all -g : flag
+--debug-function-source-positions : boolean
+--debug-local-variables : boolean
+--debug-source-root : value src
+
+# Garbage collector
+--gc-initial-heap-size : value 64m
+--gc-max-heap-size : value 1g
+--gc-thread-heap-block-size : value 512k
+--gc-threads : value 2
+--gc-time-ratio : value 0.1
+--gc-free-ratio : value 0.2
+--gc-max-free-ratio : value 0.3
+--gc-sync-timeout : value 1000
+--gc-sync-warning-interval : value 100
+--gc-log-level : choice debug info warn error none
+--gc-log-file : value gc.log
+--gc-stats-file : value gc.stats
+--gc-stats-enabled : boolean
+--gc-metrics-enabled : boolean
+--gc-trap-based-yieldpoints : boolean
+
+# Logger
+--verbose -v : flag
+
+# Help
+--help -h : exit
+--version : exit

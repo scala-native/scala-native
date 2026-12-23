@@ -207,6 +207,7 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     case T.AbstractAttr    => Attr.Abstract
     case T.VolatileAttr    => Attr.Volatile
     case T.FinalAttr       => Attr.Final
+    case T.SealedAttr      => Attr.Sealed
     case T.SafePublishAttr => Attr.SafePublish
 
     case T.LinkCppRuntimeAttr   => Attr.LinkCppRuntime
@@ -401,6 +402,14 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       case T.ArraylengthOp    => Op.Arraylength(getVal())
       case T.SizeOfOp         => Op.SizeOf(getType())
       case T.AlignmentOfOp    => Op.AlignmentOf(getType())
+      case T.LambdaOp         =>
+        val desc = LambdaDescriptor(
+          traits = getGlobals().map(_.narrow[nir.Global.Top]),
+          sam = getSig(),
+          captureTypes = getTypes(),
+          bridges = getSeq(getSig())
+        )
+        Op.Lambda(desc, getVal().asInstanceOf[Val.Global], getVals())
     }
   }
 

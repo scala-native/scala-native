@@ -119,6 +119,8 @@ object Show {
         str("volatile")
       case Attr.Final =>
         str("final")
+      case Attr.Sealed =>
+        str("sealed")
       case Attr.SafePublish      => str("safe-publish")
       case Attr.LinktimeResolved =>
         str("linktime")
@@ -394,6 +396,23 @@ object Show {
         onVal(slot)
         str(", ")
         onVal(value)
+      case Op.Lambda(desc, impl, captures) =>
+        str("lambda[")
+        rep(desc.traits, sep = ", ")(onGlobal)
+        str("; \"")
+        str(escapeQuotes(desc.sam.mangle))
+        str("\"; ")
+        rep(desc.captureTypes, sep = ", ")(onType)
+        desc.bridges.foreach { sig =>
+          str("; \"")
+          str(escapeQuotes(sig.mangle))
+          str("\"")
+        }
+        str("] ")
+        onVal(impl)
+        str("(")
+        rep(captures, sep = ", ")(onVal)
+        str(")")
       case Op.Arrayalloc(ty, init, zone) =>
         str("arrayalloc[")
         onType(ty)

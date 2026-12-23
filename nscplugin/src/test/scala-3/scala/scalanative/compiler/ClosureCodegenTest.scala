@@ -4,13 +4,15 @@ package compiler
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.linker.{compileAndLoad, findMethod}
+import scala.scalanative.linker.{compileAndLoad, findMethod, lambdaOps}
 import scala.scalanative.nir._
 
 class ClosureCodegenTest {
 
-  /** A lambda without captures is a module with an empty constructor. */
-  @Test def nonCapturingLambdaIsAConstantModule(): Unit = {
+  /** A lambda without captures has no captured values, the linker gives it a
+   *  statically allocated instance.
+   */
+  @Test def nonCapturingLambdaHasNoCaptures(): Unit = {
     compileAndLoad(
       "Test.scala" ->
         """|object Test {
@@ -19,36 +21,15 @@ class ClosureCodegenTest {
            |}
            |""".stripMargin
     ) { defns =>
-      val modules = defns.collect { case d: Defn.Module => d.name }.toSet
-      val classes = defns.collect { case d: Defn.Class => d.name }.toSet
-
-      def lambdaCreatedBy(method: String): Global.Top = {
-        val insts = findMethod(defns, method).insts
-        val created = insts.collect {
-          case Inst.Let(_, Op.Module(name), _)        => name
-          case Inst.Let(_, Op.Classalloc(name, _), _) => name
-        }
-        assertEquals(insts.map(_.show).mkString("\n"), 1, created.size)
+      def lambdaCreatedBy(method: String): Op.Lambda = {
+        val defn = findMethod(defns, method)
+        val created = lambdaOps(Seq(defn))
+        assertEquals(defn.show, 1, created.size)
         created.head
       }
 
-      val nonCapturing = lambdaCreatedBy("nonCapturing")
-      assertTrue(s"$nonCapturing is not a module", modules(nonCapturing))
-      val ctor = defns.collectFirst {
-        case d: Defn.Define if d.name == nonCapturing.member(Sig.Ctor(Nil)) =>
-          d.insts
-      }
-      assertTrue(s"no constructor of $nonCapturing", ctor.nonEmpty)
-      ctor.get match {
-        case Seq(_: Inst.Label, _: Inst.Ret) => ()
-        case insts                           =>
-          fail(
-            s"constructor is not empty:\n${insts.map(_.show).mkString("\n")}"
-          )
-      }
-
-      val capturing = lambdaCreatedBy("capturing")
-      assertTrue(s"$capturing is not a class", classes(capturing))
+      assertEquals(Nil, lambdaCreatedBy("nonCapturing").captures)
+      assertEquals(1, lambdaCreatedBy("capturing").captures.size)
     }
   }
 }
