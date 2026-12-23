@@ -107,9 +107,12 @@ private[interflow] object Frame {
    *  one, and a single slot allocated in the entry block of the frame serves
    *  all of them.
    *
-   *  The address may be passed to a call, as it is when the allocation is in a
-   *  loop and the stack is restored at every iteration (see
-   *  MergePostProcessor).
+   *  The address may be passed to a call, which is assumed not to keep it past
+   *  the end of the execution of the allocation: the same is assumed when the
+   *  allocation is in a loop and the stack is restored at every iteration (see
+   *  MergePostProcessor), and the slot of a callee that is not inlined is gone
+   *  once it returns. The address may still come back from the call through the
+   *  slot itself, which is then tracked.
    */
   def allocatesTransiently(defn: nir.Defn.Define): Boolean = {
     // Addresses of the allocations and the values derived from them in the
@@ -138,7 +141,7 @@ private[interflow] object Frame {
       op.n == nir.Val.Size(1) && nir.Val.Zero(op.ty).canonicalize.isCanonical
 
     // Whether a call of the current block was given an address, and may have
-    // stored it, encoded, in memory
+    // stored it, encoded, in the slot
     var exposed = false
     defn.insts.foreach {
       case nir.Inst.Label(id, _) =>
