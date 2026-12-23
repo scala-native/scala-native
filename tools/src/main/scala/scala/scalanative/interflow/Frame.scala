@@ -110,48 +110,56 @@ private[interflow] object Frame {
    *  MergePostProcessor).
    */
   def allocatesTransiently(defn: nir.Defn.Define): Boolean = {
-    // Addresses of the allocations and the pointers derived from them, with
-    // the block they are defined in
+    // Addresses of the allocations and the pointers derived from them in the
+    // same block, with that block. A block may come before the ones it is
+    // dominated by, so they are all found before their uses are checked
     val addresses = mutable.Map.empty[nir.Local, nir.Local]
     var block = nir.Local(-1)
+    var mentioned = false
     var escapes = false
-    val mentions = mutable.ListBuffer.empty[nir.Local]
-    val collect = new nir.Traverse {
+    val uses = new nir.Traverse {
       override def onVal(value: nir.Val): Unit = value match {
-        case nir.Val.Local(id, _) if addresses.contains(id) =>
-          if (addresses(id) != block) escapes = true
-          mentions += id
+        case nir.Val.Local(id, _) =>
+          addresses.get(id).foreach { owner =>
+            mentioned = true
+            if (owner != block) escapes = true
+          }
         case _ => super.onVal(value)
       }
     }
-    def mentioned(f: => Unit): Boolean = {
-      mentions.clear()
+    def mentions(f: => Unit): Boolean = {
+      mentioned = false
       f
-      mentions.nonEmpty
+      mentioned
+    }
+    def isSlot(op: nir.Op.Stackalloc) =
+      op.n == nir.Val.Size(1) && nir.Val.Zero(op.ty).canonicalize.isCanonical
+
+    defn.insts.foreach {
+      case nir.Inst.Label(id, _) =>
+        block = id
+      case nir.Inst.Let(id, op: nir.Op.Stackalloc, _) =>
+        if (isSlot(op)) addresses(id) = block else escapes = true
+      // What is loaded is the content of the slot, not its address
+      case nir.Inst.Let(_, _: nir.Op.Load, _) => ()
+      case nir.Inst.Let(id, op, _)            =>
+        if (nir.Type.isPtrType(op.resty) && mentions(uses.onOp(op)))
+          addresses(id) = block
+      case _ => ()
     }
     val iter = defn.insts.iterator
     while (!escapes && iter.hasNext) iter.next() match {
       case nir.Inst.Label(id, _) =>
         block = id
-      case nir.Inst.Let(id, nir.Op.Stackalloc(ty, size), _) =>
-        val zeroed = nir.Val.Zero(ty).canonicalize.isCanonical
-        if (size == nir.Val.Size(1) && zeroed) addresses(id) = block
-        else escapes = true
-      case inst @ nir.Inst.Let(_, nir.Op.Store(_, ptr, value, _), unwind) =>
-        if (mentioned(collect.onVal(value)) || mentioned(
-              collect.onNext(unwind)
-            ))
+      case nir.Inst.Let(_, nir.Op.Store(_, ptr, value, _), unwind) =>
+        if (mentions(uses.onVal(value)) || mentions(uses.onNext(unwind)))
           escapes = true
-        else collect.onVal(ptr)
-      case inst @ nir.Inst.Let(id, op, unwind) =>
-        if (mentioned(collect.onNext(unwind))) escapes = true
-        else if (mentioned(collect.onOp(op))) op match {
-          // What is loaded is the content of the slot, not its address
-          case _: nir.Op.Load => ()
-          case _ => if (nir.Type.isPtrType(op.resty)) addresses(id) = block
-        }
+        else uses.onVal(ptr)
+      case nir.Inst.Let(_, op, unwind) =>
+        if (mentions(uses.onNext(unwind))) escapes = true
+        else uses.onOp(op)
       case inst =>
-        if (mentioned(collect.onInst(inst))) escapes = true
+        if (mentions(uses.onInst(inst))) escapes = true
     }
     !escapes
   }
