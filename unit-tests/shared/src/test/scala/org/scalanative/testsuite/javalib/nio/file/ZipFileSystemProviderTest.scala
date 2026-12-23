@@ -220,4 +220,23 @@ class ZipFileSystemProviderTest {
     unsupported(fs.getUserPrincipalLookupService())
     unsupported(fs.newWatchService())
   }
+
+  @Test def archiveInADirectoryNamedWithAnExclamationMark(): Unit = {
+    assumeFalse("JDK 21 does not find the archive", executingInJVM)
+    withTempDir { dir =>
+      val archive = write(
+        Files.createDirectory(dir.resolve("a!")).resolve("x.zip"),
+        standardEntries
+      )
+      // The URI of an entry names the archive: "!/" in it ends the archive
+      val entry = withFs(archive)(_.getPath("/a/b/c.txt").toUri())
+      val text = entry.toString
+      val fs = FileSystems.newFileSystem(
+        URI.create(text.substring(0, text.indexOf("!/"))),
+        env()
+      )
+      try assertEquals("hello", readString(Paths.get(entry)))
+      finally fs.close()
+    }
+  }
 }

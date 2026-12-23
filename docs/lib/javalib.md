@@ -338,6 +338,10 @@ Writing archives:
 The file system is read only (`ReadOnlyFileSystemException`) when the
 archive is not writable or the `accessMode` property is `readOnly`.
 
+In a `jar:` URI the archive ends at the first `!/`. The URIs made by
+`Path.toUri` write a `!` of the archive's own path as `%21`, and a URI
+written by hand has to do the same.
+
 As on the JVM, `FileSystems.newFileSystem(path)` refuses a file which is
 not an archive with a `ZipException` only when its name ends with `.zip`
 or `.jar`. Other files and directories are left to the next installed

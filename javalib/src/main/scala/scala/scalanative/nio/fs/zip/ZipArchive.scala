@@ -418,11 +418,14 @@ private[zip] object ZipDirectory {
     )
     private final val Best = 7
 
-    // The records found for the locator at `w`, by class, best first
-    def find(w: Zip64Wanted): Seq[(Long, Int)] = {
+    /* The records found for the locator at `w`, by class, best first. The
+     * search ends at a record of the best class, unless it is `exhaustive`:
+     * that record's directory may still not read.
+     */
+    def find(w: Zip64Wanted, exhaustive: Boolean = false): Seq[(Long, Int)] = {
       val key = java.lang.Long.valueOf(w.locatorPosition)
-      while (w.recorded >= 0 && !byClass(Best).containsKey(key) &&
-          scannedFrom > w.recorded)
+      while (w.recorded >= 0 && scannedFrom > w.recorded &&
+          (exhaustive || !byClass(Best).containsKey(key)))
         scanChunk()
       (Best to 2 by -1).collect {
         case c if byClass(c).containsKey(key) =>
@@ -441,8 +444,7 @@ private[zip] object ZipDirectory {
           val size = u64(bytes, at + 4)
           val end = java.lang.Long.valueOf(lo + at + 12 + size)
           val w = if (size >= Zip64EndSize - 12) wanted.get(end) else null
-          if (w != null && lo + at >= w.recorded &&
-              !byClass(Best).containsKey(end)) {
+          if (w != null && lo + at >= w.recorded) {
             val c = w.classOf(ch, bytes, at, lo + at)
             if (c >= 2) byClass(c).putIfAbsent(end, lo + at)
           }
@@ -496,39 +498,51 @@ private[zip] object ZipDirectory {
        * the first whose directory reads is the one. One in the extensible
        * data of another, or in entry data, can claim an empty directory.
        */
-      val candidates =
-        (direct ++ (if (direct.exists(_._2 == 7)) Nil else search.find(w)))
-          .sortBy { case (_, c) => (-(c & 1), -c) }
-          .map(_._1)
-          .distinct
+      def ordered(found: Seq[(Long, Int)]): Seq[Long] =
+        found.sortBy { case (_, c) => (-(c & 1), -c) }.map(_._1).distinct
       var firstError: ZipException = null
-      val it = candidates.iterator
-      while (it.hasNext) {
-        val pos = it.next()
-        val r = readFully(ch, pos, Zip64EndSize)
-        try {
-          if (u32(r, 16) != 0 || u32(r, 20) != 0)
-            throw new ZipException("spanned archives are not supported")
-          // Values above Long.MaxValue are read as negative numbers
-          if (u64(r, 32) < 0 || u64(r, 40) < 0 || u64(r, 48) < 0)
-            throw new ZipException("invalid ZIP64 end of central directory")
-          val read = readDirectory(
-            ch,
-            fileSize,
-            pos,
-            u64(r, 32),
-            u64(r, 40),
-            u64(r, 48),
-            comment
-          )
-          // A record claiming entries in an empty directory is a lookalike
-          if (u64(r, 32) != 0 && read.entries.isEmpty)
-            throw new ZipException("invalid ZIP64 end of central directory")
-          return read
-        } catch {
-          case e: ZipException => if (firstError == null) firstError = e
+      // The directory of the first of `positions` whose directory reads
+      def firstReadable(positions: Seq[Long]): ZipDirectory = {
+        val it = positions.iterator
+        while (it.hasNext) {
+          val pos = it.next()
+          val r = readFully(ch, pos, Zip64EndSize)
+          try {
+            if (u32(r, 16) != 0 || u32(r, 20) != 0)
+              throw new ZipException("spanned archives are not supported")
+            // Values above Long.MaxValue are read as negative numbers
+            if (u64(r, 32) < 0 || u64(r, 40) < 0 || u64(r, 48) < 0)
+              throw new ZipException("invalid ZIP64 end of central directory")
+            val read = readDirectory(
+              ch,
+              fileSize,
+              pos,
+              u64(r, 32),
+              u64(r, 40),
+              u64(r, 48),
+              comment
+            )
+            // A record claiming entries in an empty directory is a lookalike
+            if (u64(r, 32) != 0 && read.entries.isEmpty)
+              throw new ZipException("invalid ZIP64 end of central directory")
+            return read
+          } catch {
+            case e: ZipException => if (firstError == null) firstError = e
+          }
         }
+        null
       }
+      val bestIsDirect = direct.exists(_._2 == 7)
+      val candidates =
+        ordered(direct ++ (if (bestIsDirect) Nil else search.find(w)))
+      var read = firstReadable(candidates)
+      // The search stopped at a record of the best class, which did not read
+      if (read == null)
+        read = firstReadable(
+          ordered(search.find(w, exhaustive = true))
+            .filterNot(candidates.contains)
+        )
+      if (read != null) return read
       // Bytes which only look like ZIP64 records, in a comment or data
       if (needsZip64)
         throw (if (firstError != null) firstError
@@ -688,7 +702,8 @@ private[zip] object ZipDirectory {
         throw new ZipException("invalid LOC header (bad signature)")
       val start = entry.localHeaderOffset + LocalHeaderSize +
         u16(header, 26) + u16(header, 28)
-      if (start + entry.compressedSize > ch.size())
+      // Not by a sum, which a size near Long.MaxValue would wrap
+      if (entry.compressedSize > ch.size() - start)
         throw new ZipException("invalid LOC header (data beyond the end)")
       entry.localExtra = readFully(
         ch,

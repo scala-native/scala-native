@@ -72,8 +72,9 @@ private[zip] final class ZipFileAttributes(node: ZipNode, defaultTime: FileTime)
     val zip = view == "zip"
     val map = new HashMap[String, Object]()
     val wanted = names.split(",")
+    val all = wanted.contains("*")
     def add(name: String, value: => Object): Unit =
-      if (names == "*" || wanted.contains(name)) map.put(name, value)
+      if (all || wanted.contains(name)) map.put(name, value)
     add("size", jl.Long.valueOf(size()))
     add("creationTime", creationTime())
     add("lastAccessTime", lastAccessTime())

@@ -20,7 +20,9 @@ import java.{lang => jl}
 import scalanative.libc.{errno => _, _}
 import scalanative.meta.LinktimeInfo.isWindows
 import scalanative.nio.fs.unix.UnixException
-import scalanative.nio.fs.{FileHelpers, GenericFileSystemProvider}
+import scalanative.nio.fs.{
+  DiscardableOutput, FileHelpers, GenericFileSystemProvider
+}
 import scalanative.posix.dirent._
 import scalanative.posix.direntOps._
 import scalanative.posix.errno._
@@ -105,16 +107,27 @@ object Files {
       target: Path
   ): Long = {
     var copied = false
+    // A close which finds another file there has not made the target
+    var ours = true
     try {
       val n = in.transferTo(out)
       copied = true
       n
     } finally
-      try out.close()
-      finally
-        if (!copied)
-          try providerOf(target).deleteIfExists(target)
-          catch { case _: IOException => () }
+      out match {
+        // Nothing appears at the target, so nothing is deleted by its name
+        case d: DiscardableOutput if !copied => d.discard()
+        case _                               =>
+          try out.close()
+          catch {
+            case e: FileAlreadyExistsException =>
+              ours = false
+              throw e
+          } finally
+            if (!copied && ours)
+              try providerOf(target).deleteIfExists(target)
+              catch { case _: IOException => () }
+      }
   }
 
   /* Copy between file systems of two providers: neither of them knows the
@@ -221,6 +234,12 @@ object Files {
      * target changes: one of a read-only file store, a directory with
      * entries.
      */
+    if (source.getFileName() == null)
+      throw new FileSystemException(
+        source.toString,
+        null,
+        "a root can not be moved"
+      )
     val readOnlySource =
       try getFileStore(source).isReadOnly()
       catch { case _: UnsupportedOperationException | _: IOException => false }

@@ -207,6 +207,13 @@ class ZipFileSystemCopyMoveTest {
       ioException(Files.move(fs1.getPath("/x.bin"), target, REPLACE_EXISTING))
       assertEquals("old", readString(target))
     }(_ => ())
+
+    // The root cannot be moved
+    withTwoArchives(create(_)) { (fs1, fs2) =>
+      val target = writeString(fs2.getPath("/root"), "old")
+      ioException(Files.move(fs1.getPath("/"), target, REPLACE_EXISTING))
+      assertEquals("old", readString(target))
+    }(_ => ())
   }
 
   @Test def failuresWithTheDefaultFileSystem(): Unit = {
@@ -222,6 +229,11 @@ class ZipFileSystemCopyMoveTest {
         classOf[DirectoryNotEmptyException],
         Files.move(fs.getPath("/d"), host, REPLACE_EXISTING)
       )
+      assertEquals("old", readString(host))
+      // Nor can the root be moved
+      val other = create(archive.resolveSibling("empty.zip"))
+      try ioException(Files.move(other.getPath("/"), host, REPLACE_EXISTING))
+      finally other.close()
       assertEquals("old", readString(host))
 
       // A read which fails leaves no entry of what was read before

@@ -38,7 +38,7 @@ private[zip] final class ZipWriter(out: OutputStream, oldArchive: FileChannel) {
       val n = Math.min(chunk.length.toLong, length - done).toInt
       val buf = ByteBuffer.wrap(chunk, 0, n)
       while (buf.hasRemaining()) {
-        if (oldArchive.read(buf, from + done + buf.position()) < 0)
+        if (oldArchive.read(buf, from + done + buf.position()) <= 0)
           throw new ZipException("unexpected end of archive")
       }
       emit(chunk, 0, n)

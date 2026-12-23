@@ -45,7 +45,8 @@ private[zip] final class ZipFileSystem(
   private val lock = new Object
   @volatile private var open = true
 
-  private val archiveUri: String = archive.toUri().toString
+  // "!/" ends the archive in a "jar:" URI: a `!` of its path is escaped
+  private val archiveUri: String = archive.toUri().toString.replace("!", "%21")
 
   // The provider has checked that the archive exists
   private[zip] val readOnly: Boolean = options.accessMode match {
@@ -313,7 +314,8 @@ private[zip] final class ZipFileSystem(
     }
 
   /* Deletes the entry at `path` once it was moved elsewhere, unless it is
-   * no longer the one which was read: another entry written there stays.
+   * no longer the one which was read: another entry written there stays,
+   * and so does this one with times or permissions set meanwhile.
    */
   private[zip] def deleteTransferred(
       path: ZipPath,
@@ -321,11 +323,7 @@ private[zip] final class ZipFileSystem(
       entry: ZipEntryRecord
   ): Unit = lock.synchronized {
     val current = lookup(path)
-    def sameData(e: ZipEntryRecord) =
-      (e eq entry) || (e != null && entry != null && (e.data eq entry.data) &&
-      e.localHeaderOffset == entry.localHeaderOffset && e.crc == entry.crc &&
-      e.size == entry.size)
-    if ((current eq node) && sameData(current.entry))
+    if ((current eq node) && (current.entry eq entry))
       delete(path, ifExists = true)
   }
 
@@ -595,6 +593,7 @@ private[zip] final class ZipFileSystem(
   ): Unit = {
     checkReadOnly()
     lock.synchronized {
+      checkOpen()
       if (dir.entryName.isEmpty)
         throw new FileAlreadyExistsException(dir.toString)
       if (siblingsOf(dir).containsKey(baseName(dir)))
@@ -1035,7 +1034,11 @@ private[zip] object WriteOptions {
         case CREATE            => o.create = true
         case CREATE_NEW        => o.createNew = true
         case null              => throw new NullPointerException()
-        case _                 => () // WRITE, SYNC, DSYNC, SPARSE, links
+        case WRITE | SYNC | DSYNC | SPARSE | LinkOption.NOFOLLOW_LINKS => ()
+        case other                                                     =>
+          throw new UnsupportedOperationException(
+            "'" + other + "' is not supported"
+          )
       }
     }
     if (o.append && o.truncate)

@@ -202,7 +202,8 @@ private[zip] final class ZipEntryOutputStream(
     path: ZipPath,
     encoder: EntryEncoder,
     createNew: Boolean
-) extends OutputStream {
+) extends OutputStream
+    with scala.scalanative.nio.fs.DiscardableOutput {
   private var closed = false
   private val one = new Array[Byte](1)
   // The times the entry gets when it is created, null for the current time
@@ -211,34 +212,40 @@ private[zip] final class ZipEntryOutputStream(
   private def checkNotClosed(): Unit =
     if (closed) throw new IOException("Stream closed")
 
-  override def write(b: Int): Unit = {
+  // The stream may be written by several threads
+  override def write(b: Int): Unit = synchronized {
     one(0) = b.toByte
     write(one, 0, 1)
   }
 
-  override def write(buf: Array[Byte], off: Int, len: Int): Unit = {
-    checkNotClosed()
-    if (off < 0 || len < 0 || len > buf.length - off)
-      throw new IndexOutOfBoundsException()
-    fs.checkOpen()
-    encoder.write(buf, off, len)
-  }
+  override def write(buf: Array[Byte], off: Int, len: Int): Unit =
+    synchronized {
+      checkNotClosed()
+      if (off < 0 || len < 0 || len > buf.length - off)
+        throw new IndexOutOfBoundsException()
+      fs.checkOpen()
+      encoder.write(buf, off, len)
+    }
 
-  override def close(): Unit = if (!closed) {
-    closed = true
-    try fs.commitEntry(path, encoder, createNew, times)
-    catch {
-      case e: Throwable =>
-        encoder.discard()
-        throw e
-    } finally fs.writeEnded(this, path, createNew)
+  override def close(): Unit = synchronized {
+    if (!closed) {
+      closed = true
+      try fs.commitEntry(path, encoder, createNew, times)
+      catch {
+        case e: Throwable =>
+          encoder.discard()
+          throw e
+      } finally fs.writeEnded(this, path, createNew)
+    }
   }
 
   /** Closes the stream without creating or replacing the entry. */
-  def discard(): Unit = if (!closed) {
-    closed = true
-    try encoder.discard()
-    finally fs.writeEnded(this, path, createNew)
+  def discard(): Unit = synchronized {
+    if (!closed) {
+      closed = true
+      try encoder.discard()
+      finally fs.writeEnded(this, path, createNew)
+    }
   }
 }
 

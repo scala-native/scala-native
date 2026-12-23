@@ -181,6 +181,45 @@ class ZipFileSystemFormatTest {
     }
   }
 
+  @Test def prefixWithARecordLookalikeAfterAHeaderSignature(): Unit = {
+    assumeFalse("JDK 21: invalid CEN header", executingInJVM)
+    // A ZIP64 archive of no entries, whose record is at 46 in it, after a
+    // prefix: at 46 in the file something like a ZIP64 end record of one
+    // entry, after the signature of a central header which does not read
+    val prefix = Array.fill[Byte](154)(-1)
+    val record = prefix.length + 46
+    val locatorAt = record + Zip64EndSize
+    new Out().u32(0x02014b50L).toByteArray().copyToArray(prefix, 0)
+    new Out()
+      .u32(0x06064b50L)
+      .u64(locatorAt - 46 - 12L)
+      .u16(45)
+      .u16(45)
+      .u32(0)
+      .u32(0)
+      .u64(1)
+      .u64(1)
+      .u64(46)
+      .u64(0)
+      .toByteArray()
+      .copyToArray(prefix, 46)
+    val end = new Out()
+      .u32(0x06054b50L)
+      .u16(0)
+      .u16(0)
+      .u16(0xffff)
+      .u16(0xffff)
+      .u32(0xffffffffL)
+      .u32(0xffffffffL)
+      .u16(0)
+      .toByteArray()
+    val archive = prefix ++ new Array[Byte](46) ++
+      emptyZip64End(Zip64EndSize - 12L, 46L) ++ locator(46L) ++ end
+    withBytes(archive) { fs =>
+      assertEquals(words("/"), walk(fs.getPath("/")))
+    }
+  }
+
   @Test def prefixWithARecordLookalikeOfEntriesInNoDirectory(): Unit = {
     assumeFalse("JDK 21: bad central directory size", executingInJVM)
     // A ZIP64 archive of no entries after a 100 byte prefix; at 16 in the
@@ -499,5 +538,28 @@ class ZipFileSystemFormatTest {
         }
       }
     finally zf.close()
+  }
+
+  @Test def compressedSizeNearTheLargestLong(): Unit = {
+    assumeFalse("not tried on the JVM, which may not return", executingInJVM)
+    val archive = bytes(
+      Seq(file("big.txt", "data", Stored).copy(zip64 = true), file("ok", "ok"))
+    )
+    // The compressed size in the ZIP64 extra field of the central header
+    val extra = new Out().u16(0x0001).u16(24).u64(4L).u64(4L).toByteArray()
+    val at = archive.indexOfSlice(extra.toSeq) + 12
+    assertTrue(at >= 12)
+    new Out().u64(Long.MaxValue - 10).toByteArray().copyToArray(archive, at)
+    withArchiveBytes(archive) { path =>
+      val fs = open(path)
+      try {
+        assertEquals("ok", readString(fs.getPath("/ok")))
+        zipException(Files.readAllBytes(fs.getPath("/big.txt")))
+        Files.createDirectory(fs.getPath("/new"))
+      } finally
+        // The archive cannot be written anew: it stays as it was
+        zipException(fs.close())
+      assertArrayEquals(archive, Files.readAllBytes(path))
+    }
   }
 }

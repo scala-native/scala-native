@@ -8,6 +8,8 @@ import java.util.zip.ZipFile
 import org.junit.Assert._
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.Platform.executingInJVM
+
 import ZipTestArchive._
 
 /* Attributes of the entries of a zip file system. */
@@ -94,6 +96,11 @@ class ZipFileSystemAttributesTest {
     assertEquals(2, two.size())
     assertEquals(content.length.toLong, two.get("size"))
     assertEquals(java.lang.Boolean.FALSE, two.get("isDirectory"))
+    // `*` in a list stands for all attributes; not so on JDK 21
+    if (!executingInJVM) assertEquals(
+      Files.readAttributes(p, "*").keySet(),
+      Files.readAttributes(p, "size,*").keySet()
+    )
 
     assertEquals(content.length.toLong, Files.getAttribute(p, "size"))
     assertEquals(

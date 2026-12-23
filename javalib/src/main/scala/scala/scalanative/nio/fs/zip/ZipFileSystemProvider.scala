@@ -321,6 +321,8 @@ final class ZipFileSystemProvider extends FileSystemProvider {
     else {
       // The source must be one which can be deleted, before the target changes
       s.fs.checkReadOnly()
+      if (s.entryName.isEmpty)
+        throw new FileSystemException(s.toString, null, "is the root")
       val node = s.fs.lookup(s)
       if (node != null && node.isDirectory && node.hasChildren)
         throw new DirectoryNotEmptyException(s.toString)

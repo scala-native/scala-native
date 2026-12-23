@@ -102,20 +102,22 @@ private[zip] object ZipEntryStreams {
     /* Reads at least one byte into `buf`, -1 at the end of the data. */
     protected def readSome(buf: Array[Byte], off: Int, len: Int): Int
 
-    override final def read(buf: Array[Byte], off: Int, len: Int): Int = {
-      checkNotClosed()
-      if (off < 0 || len < 0 || len > buf.length - off)
-        throw new IndexOutOfBoundsException()
-      if (len == 0) 0 else readSome(buf, off, len)
-    }
+    // Streams are used by one thread at a time, or by several safely
+    override final def read(buf: Array[Byte], off: Int, len: Int): Int =
+      synchronized {
+        checkNotClosed()
+        if (off < 0 || len < 0 || len > buf.length - off)
+          throw new IndexOutOfBoundsException()
+        if (len == 0) 0 else readSome(buf, off, len)
+      }
 
-    override def read(): Int = {
+    override def read(): Int = synchronized {
       var n = read(one, 0, 1)
       while (n == 0) n = read(one, 0, 1)
       if (n < 0) -1 else one(0) & 0xff
     }
 
-    override def available(): Int = {
+    override def available(): Int = synchronized {
       checkNotClosed()
       Math.min(Int.MaxValue.toLong, Math.max(0L, entry.size - produced)).toInt
     }
@@ -132,7 +134,7 @@ private[zip] object ZipEntryStreams {
       else { account(buf, off, n); n }
     }
 
-    override def skip(n: Long): Long = {
+    override def skip(n: Long): Long = synchronized {
       checkNotClosed()
       val skipped = Math.max(0L, Math.min(n, window.remaining))
       if (skipped > 0) {
@@ -143,7 +145,7 @@ private[zip] object ZipEntryStreams {
       skipped
     }
 
-    override def close(): Unit = {
+    override def close(): Unit = synchronized {
       closed = true
       handBack()
     }
@@ -195,12 +197,13 @@ private[zip] object ZipEntryStreams {
       n
     }
 
-    override def close(): Unit =
+    override def close(): Unit = synchronized {
       if (!closed) {
         closed = true
         inflater.end()
         handBack()
       }
+    }
   }
 }
 
@@ -227,10 +230,12 @@ private[zip] final class ZipEntryChannel(
 
   override def isOpen(): Boolean = open
 
-  override def close(): Unit = if (open) {
-    open = false
-    try if (stream != null) stream.close()
-    finally fs.handedBack(this)
+  override def close(): Unit = synchronized {
+    if (open) {
+      open = false
+      try if (stream != null) stream.close()
+      finally fs.handedBack(this)
+    }
   }
 
   override def size(): Long = {
@@ -238,23 +243,30 @@ private[zip] final class ZipEntryChannel(
     entry.size
   }
 
-  override def position(): Long = {
+  override def position(): Long = synchronized {
     checkOpen()
     pos
   }
 
-  override def position(newPosition: Long): SeekableByteChannel = {
-    if (newPosition < 0) throw new IllegalArgumentException()
+  override def position(newPosition: Long): SeekableByteChannel =
+    synchronized {
+      if (newPosition < 0) throw new IllegalArgumentException()
+      checkOpen()
+      pos = newPosition
+      this
+    }
+
+  override def read(dst: ByteBuffer): Int = synchronized {
     checkOpen()
-    pos = newPosition
-    this
+    // Before data is consumed which could then not be delivered
+    if (dst.isReadOnly()) throw new java.nio.ReadOnlyBufferException()
+    if (!dst.hasRemaining()) 0
+    else if (pos >= entry.size) -1
+    else if (entry.method == ZipFormat.Stored) readStored(dst)
+    else readInflated(dst)
   }
 
-  override def read(dst: ByteBuffer): Int = {
-    checkOpen()
-    if (!dst.hasRemaining()) return 0
-    if (pos >= entry.size) return -1
-    if (entry.method == ZipFormat.Stored) return readStored(dst)
+  private def readInflated(dst: ByteBuffer): Int = {
     if (stream == null || streamPos > pos) {
       if (stream != null) stream.close()
       stream = fs.newEntryStream(entry)

@@ -292,6 +292,8 @@ class ZipFileSystemWriteTest {
       unsupported(Files.createFile(other, attr))
       assertFalse(Files.exists(other))
       unsupported(Files.newByteChannel(path, READ, DELETE_ON_CLOSE))
+      unsupported(Files.newByteChannel(path, WRITE, DELETE_ON_CLOSE))
+      unsupported(Files.newOutputStream(path, DELETE_ON_CLOSE))
       assertEquals("a", readString(path))
   }
 
