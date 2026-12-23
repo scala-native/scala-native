@@ -70,10 +70,12 @@ class UserDefinedFileAttributeViewTest {
     assertTrue(Set("first", "other").subsetOf(names(file)))
     assertEquals(5, v.size("first"))
     assertEquals("hello", value(file, "first"))
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      v.list().add("x")
-    )
+    // Not on the FreeBSD JVM
+    if (Platform.isWindows)
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        v.list().add("x")
+      )
 
     v.delete("first")
     assertFalse(names(file).contains("first"))
@@ -124,10 +126,13 @@ class UserDefinedFileAttributeViewTest {
         content
       )
 
-      val short = allocate(8)
-      short.limit(3)
-      assertThrows(classOf[IOException], v.read("attr", short))
-      assertEquals(0, short.position())
+      // Not on the FreeBSD JVM
+      if (Platform.isWindows) {
+        val short = allocate(8)
+        short.limit(3)
+        assertThrows(classOf[IOException], v.read("attr", short))
+        assertEquals(0, short.position())
+      }
     }
   }
 
@@ -460,6 +465,25 @@ class UserDefinedFileAttributeViewTest {
         assertEquals(Set("target"), names(target))
         noFollow.delete("own")
         assertEquals(Set.empty, names(junction, LinkOption.NOFOLLOW_LINKS))
+      } finally Files.delete(junction)
+    }
+  }
+
+  @Test def optionsAreReadOnce(): Unit = {
+    onlyWindows()
+    withTempDir { dir =>
+      val junction = dir.resolve("junction")
+      IoTestHelpers.createJunction(junction, dir.resolve("missing"))
+      try {
+        val options = Array(LinkOption.NOFOLLOW_LINKS)
+        val noFollow = Files.getFileAttributeView(
+          junction,
+          classOf[UserDefinedFileAttributeView],
+          options: _*
+        )
+        options(0) = null
+        assertEquals(5, noFollow.write("attr", bytes("value")))
+        assertEquals(Set("attr"), names(junction))
       } finally Files.delete(junction)
     }
   }

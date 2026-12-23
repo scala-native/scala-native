@@ -28,6 +28,7 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
   def name(): String = "user"
 
   private val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
+  private val openFlags = WindowsLinks.openFlags(options)
 
   // Like the JDK, never follows links, unlike the other operations.
   def list(): ju.List[String] = Zone.acquire { implicit z =>
@@ -62,7 +63,7 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
 
   def size(name: String): Int = {
     checkName(name)
-    withStream(name, FILE_GENERIC_READ, OPEN_EXISTING)(streamSize)
+    withStream(name, FILE_GENERIC_READ, OPEN_EXISTING)(intSize)
   }
 
   def read(name: String, dst: ByteBuffer): Int = {
@@ -70,8 +71,10 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
     withStream(name, FILE_GENERIC_READ, OPEN_EXISTING) { handle =>
       if (dst.isReadOnly())
         throw new IllegalArgumentException("Read-only buffer")
-      val size = streamSize(handle)
-      if (size > dst.remaining()) throw new IOException("Stream too large")
+      val available = streamSize(handle)
+      if (available > dst.remaining())
+        throw new IOException("Stream too large")
+      val size = available.toInt
 
       if (dst.hasArray()) {
         val offset = dst.arrayOffset() + dst.position()
@@ -97,23 +100,20 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
         src.duplicate().get(copy)
         (copy, 0)
       }
-    // Creating a stream would also create a missing file.
+    // Creating a stream would also create a missing file. Like in the JDK, a file
+    // deleted or renamed in between can still be created again.
     Zone.acquire { implicit z =>
       withFileOpen(
         path.toString,
         FILE_READ_ATTRIBUTES,
-        attributes = WindowsLinks.openFlags(options)
-      )(_ => ())
-    }
-    withStream(name, FILE_GENERIC_WRITE, OPEN_ALWAYS) { handle =>
-      if (!SetEndOfFile(handle)) throw onStream(name, GetLastError())
-      if (length == 0) 0
-      else {
-        val count = stackalloc[DWord]()
-        if (!WriteFile(handle, bytes.at(offset), length.toUInt, count, null))
-          throw onStream(name, GetLastError())
-        src.position(src.position() + (!count).toInt)
-        (!count).toInt
+        attributes = openFlags
+      ) { _ =>
+        withStream(name, FILE_GENERIC_WRITE, OPEN_ALWAYS) { handle =>
+          if (!SetEndOfFile(handle)) throw onStream(name, GetLastError())
+          val count = writeStream(name, handle, bytes, offset, length)
+          src.position(src.position() + count)
+          count
+        }
       }
     }
   }
@@ -143,7 +143,7 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
   private def readAll(name: String): Array[Byte] = {
     checkName(name)
     withStream(name, FILE_GENERIC_READ, OPEN_EXISTING) { handle =>
-      val bytes = new Array[Byte](streamSize(handle))
+      val bytes = new Array[Byte](intSize(handle))
       val count = readStream(name, handle, bytes, 0, bytes.length)
       if (count == bytes.length) bytes else Arrays.copyOf(bytes, count)
     }
@@ -160,6 +160,21 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
     else {
       val count = stackalloc[DWord]()
       if (!ReadFile(handle, bytes.at(offset), length.toUInt, count, null))
+        throw onStream(name, GetLastError())
+      (!count).toInt
+    }
+
+  private def writeStream(
+      name: String,
+      handle: Handle,
+      bytes: Array[Byte],
+      offset: Int,
+      length: Int
+  ): Int =
+    if (length == 0) 0
+    else {
+      val count = stackalloc[DWord]()
+      if (!WriteFile(handle, bytes.at(offset), length.toUInt, count, null))
         throw onStream(name, GetLastError())
       (!count).toInt
     }
@@ -200,10 +215,16 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
     )(fn)
   }
 
-  private def streamSize(handle: Handle): Int = {
+  private def streamSize(handle: Handle): Long = {
     val size = stackalloc[LargeInteger]()
     if (!GetFileSizeEx(handle, size))
       throw WindowsException.onPath(path.toString)
-    Math.toIntExact((!size).toLong)
+    (!size).toLong
+  }
+
+  private def intSize(handle: Handle): Int = {
+    val size = streamSize(handle)
+    if (size > Int.MaxValue) throw new ArithmeticException("Stream too large")
+    size.toInt
   }
 }
