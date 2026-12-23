@@ -315,16 +315,23 @@ bool Heap_shouldGrow(Heap *heap) {
         heap->maxMarkTimeRatio, heap->minFreeRatio, heap->maxFreeRatio,
         blockCount, unavailableBlockCount, freeBlockCount, recycledBlockCount);
 
+    // Free space in lines: allocation also fills holes of recycled blocks.
+    uint64_t totalLines = (uint64_t)blockCount * LINE_COUNT;
+    uint64_t freeLines =
+        (uint64_t)freeBlockCount * LINE_COUNT +
+        atomic_load_explicit(&blockAllocator.recycledFreeLineCount,
+                             memory_order_relaxed);
+
     uint64_t timeInMark = heap->mark.currentEnd_ns - heap->mark.currentStart_ns;
     uint64_t timeTotal = heap->mark.currentEnd_ns - heap->mark.lastEnd_ns;
 
     // Growing does not shorten marking; skip it while the heap is mostly free
     bool markTooLong = timeInMark >= heap->maxMarkTimeRatio * timeTotal &&
-                       freeBlockCount < heap->maxFreeRatio * blockCount;
-    return markTooLong || freeBlockCount < heap->minFreeRatio * blockCount ||
+                       freeLines < heap->maxFreeRatio * totalLines;
+    return markTooLong || freeLines < heap->minFreeRatio * totalLines ||
            (unavailableBlockCount > blockCount * MAX_UNAVAILABLE_RATIO &&
-            freeBlockCount <
-                blockCount * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
+            freeLines <
+                totalLines * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
 }
 
 void Heap_GrowIfNeeded(Heap *heap) {
