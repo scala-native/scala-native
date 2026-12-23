@@ -242,6 +242,7 @@ class InliningTest extends OptimizerSpec {
         // The iterator of the filter holds the predicate
         result.defns.foreach {
           case defn: nir.Defn.Define if defn.name.top.id == "Test$" =>
+            assertEquals(defn.show, 0, calls(defn, "foreach"))
             assertEquals(defn.show, 0, calls(defn, "hasNext"))
           case _ => ()
         }
