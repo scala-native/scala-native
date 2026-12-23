@@ -16,6 +16,8 @@ object kevent {
   def EVFILT_WRITE: CInt = extern
   @name("scalanative_kevent_evfilt_proc")
   def EVFILT_PROC: CInt = extern
+  @name("scalanative_kevent_evfilt_user")
+  def EVFILT_USER: CInt = extern
 
   @name("scalanative_kevent_ev_add")
   def EV_ADD: CInt = extern
@@ -44,6 +46,8 @@ object kevent {
   def NOTE_EXIT: CInt = extern
   @name("scalanative_kevent_note_exitstatus")
   def NOTE_EXITSTATUS: CInt = extern
+  @name("scalanative_kevent_note_trigger")
+  def NOTE_TRIGGER: CInt = extern
 
   def kqueue(): CInt = extern
 
