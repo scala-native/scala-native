@@ -1,0 +1,3 @@
+package java.nio.channels
+
+class NoConnectionPendingException extends IllegalStateException
