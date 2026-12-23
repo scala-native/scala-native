@@ -303,7 +303,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
 bool Heap_shouldGrow(Heap *heap) {
     // Not net of the blocks mutators took during the concurrent sweep.
     uint32_t freeBlockCount = (uint32_t)blockAllocator.sweptFreeBlockCount;
-    uint32_t blockCount = heap->blockCount;
+    uint32_t blockCount = __atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED);
     uint32_t recycledBlockCount = (uint32_t)blockAllocator.recycledBlockCount;
     uint32_t unavailableBlockCount =
         blockCount - (freeBlockCount + recycledBlockCount);
@@ -337,13 +337,16 @@ void Heap_GrowIfNeeded(Heap *heap) {
         } else {
             growth = GROWTH_RATE;
         }
-        uint32_t blocks = heap->blockCount * (growth - 1);
-        if (Heap_isGrowingPossible(heap, blocks)) {
-            Heap_Grow(heap, blocks);
+        uint32_t blockCount =
+            __atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED);
+        uint32_t blocks = blockCount * (growth - 1);
+        // Mutators may grow the heap meanwhile: a failed attempt is harmless
+        if (blockCount + blocks <= heap->maxBlockCount) {
+            Heap_TryGrow(heap, blocks);
         } else {
-            uint32_t remainingGrowth = heap->maxBlockCount - heap->blockCount;
+            uint32_t remainingGrowth = heap->maxBlockCount - blockCount;
             if (remainingGrowth > 0) {
-                Heap_Grow(heap, remainingGrowth);
+                Heap_TryGrow(heap, remainingGrowth);
             }
         }
     }
@@ -392,7 +395,7 @@ bool Heap_TryGrow(Heap *heap, uint32_t incrementInBlocks) {
     BlockAllocator_AddFreeBlocks(&blockAllocator, (BlockMeta *)blockMetaEnd,
                                  incrementInBlocks);
 
-    heap->blockCount += incrementInBlocks;
+    __atomic_fetch_add(&heap->blockCount, incrementInBlocks, __ATOMIC_RELEASE);
     BlockAllocator_Release(&blockAllocator);
     mutex_unlock(&heap->sweep.growMutex);
     return true;

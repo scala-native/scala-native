@@ -158,9 +158,33 @@ static bool Allocator_claimRecycled(Allocator *allocator, size_t size) {
                                    size);
 }
 
-static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
-    if (!Allocator_claimRecycled(allocator, size))
-        return NULL;
+// Last resort before OutOfMemoryError: holes in blocks that larger medium
+// requests rejected. Each block is tried once, the rest go back.
+static bool Allocator_claimRejectedMedium(Allocator *allocator, size_t size) {
+    BlockList *rejected = &allocator->blockAllocator->rejectedBlocks;
+    LocalBlockList tried;
+    LocalBlockList_Clear(&tried);
+    BlockMeta *block;
+    bool found = false;
+    while (!found && (block = BlockList_Pop(
+                          rejected, allocator->blockMetaStart)) != NULL) {
+        atomic_thread_fence(memory_order_acquire);
+        word_t *blockStart = BlockMeta_GetBlockStart(
+            allocator->blockMetaStart, allocator->heapStart, block);
+        found = Allocator_takeMediumHole(allocator, block, blockStart, size);
+        if (!found)
+            LocalBlockList_Push(&tried, allocator->blockMetaStart, block);
+        else if (BlockMeta_FirstFreeLine(block) != LAST_HOLE)
+            LocalBlockList_Push(&allocator->parkedBlocks,
+                                allocator->blockMetaStart, block);
+    }
+    if (tried.first != NULL)
+        BlockList_PushAll(rejected, allocator->blockMetaStart, tried.first,
+                          tried.last);
+    return found;
+}
+
+static word_t *Allocator_allocClaimed(Allocator *allocator, size_t size) {
     word_t **cursor =
         size > LINE_SIZE ? &allocator->largeCursor : &allocator->cursor;
     word_t *start = *cursor;
@@ -171,6 +195,12 @@ static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
     if (size > LINE_SIZE)
         Allocator_addAllocatedBytes(allocator, size);
     return start;
+}
+
+static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
+    return Allocator_claimRecycled(allocator, size)
+               ? Allocator_allocClaimed(allocator, size)
+               : NULL;
 }
 
 bool Allocator_newOverflowBlock(Allocator *allocator) {
@@ -212,6 +242,19 @@ word_t *Allocator_overflowAllocation(Allocator *allocator, size_t size) {
     return start;
 }
 
+// Whether medium objects should fill holes of recycled blocks rather than
+// collect: the last collection freed too few blocks. While collecting still
+// frees whole blocks, it is cheaper than placing objects hole by hole.
+static inline bool Allocator_fewFreeBlocks(Allocator *allocator) {
+    if (!Sweeper_IsSweepDone(&heap))
+        return false;
+    uint64_t freeBlocks = atomic_load_explicit(
+        &allocator->blockAllocator->sweptFreeBlockCount, memory_order_relaxed);
+    return freeBlocks * 100 <
+           (uint64_t)__atomic_load_n(&heap.blockCount, __ATOMIC_RELAXED) *
+               MEDIUM_HOLES_FREE_PERCENT;
+}
+
 /**
  * Allocation fast path, uses the cursor and limit.
  */
@@ -227,9 +270,13 @@ INLINE word_t *Allocator_tryAlloc(Allocator *allocator, size_t size) {
     assert(allocator->limit != NULL || end > allocator->limit);
     if (end > allocator->limit) {
         // If it overlaps but the block to allocate is a `medium` sized block,
-        // use overflow allocation
+        // use overflow allocation, or a hole of a partly used block when the
+        // last collection freed few blocks
         if (size > LINE_SIZE) {
-            return Allocator_overflowAllocation(allocator, size);
+            word_t *object = Allocator_overflowAllocation(allocator, size);
+            if (object == NULL && Allocator_fewFreeBlocks(allocator))
+                object = Allocator_allocRecycled(allocator, size);
+            return object;
         } else {
             // Otherwise try to get a new line.
             if (Allocator_getNextLine(allocator)) {
@@ -380,7 +427,9 @@ static bool Allocator_collectionFreedSpace(Allocator *allocator, Heap *heap,
     if (size <= LINE_SIZE)
         freeLines += atomic_load_explicit(
             &blockAllocator->recycledFreeLineCount, memory_order_relaxed);
-    uint64_t totalLines = (uint64_t)heap->blockCount * LINE_COUNT;
+    uint64_t totalLines =
+        (uint64_t)__atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED) *
+        LINE_COUNT;
     return freeLines * 100 >= totalLines * OOM_MIN_FREE_PERCENT;
 }
 
@@ -444,9 +493,15 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
         // A small object can always fit in a single free block
         // because it is no larger than 8K while the block is 32K.
         if (!Heap_TryGrow(heap, 1) &&
-            !Allocator_collectionFreedSpace(allocator, heap, size) &&
-            !References_RetryClearingSoft(&clearSoft))
-            Heap_ThrowOutOfMemory(heap);
+            !Allocator_collectionFreedSpace(allocator, heap, size)) {
+            if (size > LINE_SIZE &&
+                Allocator_claimRejectedMedium(allocator, size)) {
+                object = Allocator_allocClaimed(allocator, size);
+                goto done;
+            }
+            if (!References_RetryClearingSoft(&clearSoft))
+                Heap_ThrowOutOfMemory(heap);
+        }
     } while (true);
     return NULL; // unreachable
 }

@@ -195,15 +195,18 @@ static bool Heap_reserveAllocation(size_t size) {
 #define HEAP_OVERHEAD_GC_PERCENT 98
 #define HEAP_OVERHEAD_COLLECTIONS 5
 
-/** At the size limit with under HEAP_OVERHEAD_FREE_PERCENT free, counting
- * free blocks, free lines in recycled blocks and the large allocators' free
- * chunks. */
-static bool Heap_lowYield(Heap *heap) {
+/** At the size limit with under HEAP_OVERHEAD_FREE_PERCENT free for a request
+ * of `size`. A medium or large object does not fit every hole: counting all
+ * free lines for it, a fragmented heap would never look exhausted. */
+static bool Heap_lowYield(Heap *heap, size_t size) {
     if (heap->blockCount < heap->maxBlockCount)
         return false;
     uint64_t freeLines =
-        (uint64_t)atomic_load(&blockAllocator.freeBlockCount) * LINE_COUNT +
-        Block_recycledFreeLines + LargeAllocator_sweptFreeBytes / LINE_SIZE;
+        (uint64_t)atomic_load(&blockAllocator.freeBlockCount) * LINE_COUNT;
+    if (size <= LINE_SIZE)
+        freeLines += Block_recycledFreeLines;
+    if (size <= LINE_SIZE || size >= MIN_BLOCK_SIZE)
+        freeLines += LargeAllocator_sweptFreeBytes / LINE_SIZE;
     uint64_t totalLines = (uint64_t)heap->blockCount * LINE_COUNT;
     return freeLines * 100 < totalLines * HEAP_OVERHEAD_FREE_PERCENT;
 }
@@ -278,7 +281,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
         // below takes a whole superblock out of the free count for a large
         // object, and counting that would make a productive collection look
         // low-yield.
-        bool lowYield = Heap_lowYield(heap);
+        bool lowYield = Heap_lowYield(heap, allocationSize);
         available = Heap_reserveAllocation(allocationSize);
         if (!available) {
             uint32_t blocks =
@@ -287,7 +290,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
                 "Allocation recovery: size=%zu, generation=%" PRIuFAST64,
                 allocationSize, atomic_load(&heap->collectionGeneration));
             if (Heap_TryGrow(heap, blocks)) {
-                lowYield = Heap_lowYield(heap);
+                lowYield = Heap_lowYield(heap, allocationSize);
                 available = Heap_reserveAllocation(allocationSize);
             }
         }
