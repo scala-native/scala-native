@@ -354,6 +354,18 @@ abstract class EventQueueSuite {
     assertFalse(pollAll(millis(20)).exists(_._1 == 4L))
   }
 
+  @Test def handleThatCannotBeWatchedReportsAnError(): Unit = {
+    // epoll and kqueue drop a closed descriptor silently.
+    assumeTrue(backend == Backend.Iocp || backend == Backend.Poll)
+    val (a, _) = newSocketPair()
+    queue.register(a, Write, LevelTriggered, 5L)
+    awaitToken(5L)
+    closeTracked(a)
+    assertTrue("no error", (awaitToken(5L) & Error) != 0)
+    assertEquals("reported once", Nil, pollAll(millis(50)))
+    queue.unregister(a)
+  }
+
   @Test def hangupIsReported(): Unit = {
     val (a, b) = newSocketPair()
     queue.register(a, Read, OneShot, 11L)
@@ -431,6 +443,42 @@ abstract class EventQueueSuite {
     assertFalse("returned before any event", got.isDone())
     writeByte(w)
     assertEquals(List(3L), await(got).map(_._1))
+  }
+
+  /** The kernel accepts neither the new request nor the previous one: a blocked
+   *  poll must still report the previous registration.
+   */
+  @Test def completionPortRecoversFromFailedModify(): Unit =
+    if (LinktimeInfo.isWindows) failModify()
+
+  private def failModify(): Unit = {
+    assumeTrue(backend == Backend.Iocp)
+    val iocp = queue.asInstanceOf[IocpQueue]
+    def modifyFailing(fd: Int, failures: Int): List[(Long, Int)] = {
+      val got = worker(pollAll(-1L))
+      assertTrue("worker never polled", eventually(Bound)(queue.isPolling))
+      Thread.sleep(50)
+      iocp.failNextSubmits(failures)
+      assertThrows(
+        "modify",
+        classOf[java.io.IOException],
+        queue.modify(fd, Read, OneShot, 2L)
+      )
+      await(got)
+    }
+    val (r, w) = newPipe()
+    queue.register(r, Read, OneShot, 1L)
+    // The retry fails too: reported as an error.
+    assertEquals(List((1L, Error)), modifyFailing(r, failures = 3))
+    // The retry works: readiness that comes meanwhile is reported.
+    queue.modify(r, Read, OneShot, 1L)
+    writeLater(w)
+    assertEquals(List(1L), modifyFailing(r, failures = 2).map(_._1))
+  }
+
+  private def writeLater(fd: Int): Unit = {
+    worker { Thread.sleep(300); writeByte(fd) }
+    ()
   }
 
   @Test def completionPortWatchesWaitableObjects(): Unit =

@@ -18,9 +18,10 @@ import scala.scalanative.posix.errno.EINTR
  *  [[EventQueue.EdgeTriggered]] when a direction becomes ready (and once at
  *  registration if it already is); the owner must then read or write until
  *  `EAGAIN` before relying on another event. `poll(2)` has no edge mode
- *  ([[supportsEdgeTriggered]]), nor has the completion port. On `poll(2)` a
- *  closed registered handle is reported once as [[EventQueue.Error]]. [[poll]]
- *  is single-consumer; the rest is thread-safe.
+ *  ([[supportsEdgeTriggered]]), nor has the completion port. A registered
+ *  handle that can no longer be watched (on `poll(2)`, a closed one) is
+ *  reported once as [[EventQueue.Error]]. [[poll]] is single-consumer; the rest
+ *  is thread-safe.
  */
 abstract class EventQueue private[io] () extends AutoCloseable {
   import EventQueue._
