@@ -123,13 +123,12 @@ abstract class GenericFileSystemProvider extends FileSystemProvider {
     Files.isHidden(path)
 
   override def checkAccess(path: Path, modes: Array[AccessMode]): Unit = {
-    val file = path.toFile()
-    if (!file.exists()) throw new NoSuchFileException(path.toString)
-    if (modes.contains(AccessMode.READ) && !file.canRead())
+    if (!path.toFile().exists()) throw new NoSuchFileException(path.toString)
+    if (modes.contains(AccessMode.READ) && !Files.isReadable(path))
       throw new AccessDeniedException(path.toString)
-    if (modes.contains(AccessMode.WRITE) && !file.canWrite())
+    if (modes.contains(AccessMode.WRITE) && !Files.isWritable(path))
       throw new AccessDeniedException(path.toString)
-    if (modes.contains(AccessMode.EXECUTE) && !file.canExecute())
+    if (modes.contains(AccessMode.EXECUTE) && !Files.isExecutable(path))
       throw new AccessDeniedException(path.toString)
 
     ()

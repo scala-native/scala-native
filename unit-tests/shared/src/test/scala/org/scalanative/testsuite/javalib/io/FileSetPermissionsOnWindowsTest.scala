@@ -2,7 +2,8 @@ package org.scalanative.testsuite.javalib.io
 
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.attribute.{AclFileAttributeView, DosFileAttributeView}
+import java.nio.file.attribute._
+import java.util.{ArrayList, EnumSet}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -107,19 +108,51 @@ class FileSetPermissionsOnWindowsTest {
       check(dir, readOnly, canWrite = true)
     }
 
-  @Test def pathWithNulCharacter(): Unit =
-    withFile(directory = false) { file =>
-      val invalid = new File(file.getPath() + "\u0000")
-      assertFalse(invalid.setReadOnly())
-      for {
-        enable <- booleans
-        ownerOnly <- booleans
-      } {
-        assertFalse(invalid.setWritable(enable, ownerOnly))
-        assertFalse(invalid.setReadable(enable, ownerOnly))
-        assertFalse(invalid.setExecutable(enable, ownerOnly))
+  @Test def onlyFilesRespectsAcl(): Unit =
+    for (directory <- booleans) withFile(directory) { file =>
+      val path = file.toPath()
+      val view =
+        Files.getFileAttributeView(path, classOf[AclFileAttributeView])
+      val original = view.getAcl()
+
+      def checkDenied(permission: AclEntryPermission): Unit = {
+        val denied = new ArrayList[AclEntry](original)
+        denied.add(
+          0,
+          AclEntry
+            .newBuilder()
+            .setType(AclEntryType.DENY)
+            .setPrincipal(Files.getOwner(path))
+            .setPermissions(EnumSet.of(permission))
+            .build()
+        )
+        view.setAcl(denied)
+        try {
+          val name = permission.toString
+          assertTrue(name, file.canRead())
+          assertTrue(name, file.canWrite())
+          assertTrue(name, file.canExecute())
+          assertEquals(
+            name,
+            permission != AclEntryPermission.READ_DATA,
+            Files.isReadable(path)
+          )
+          assertEquals(
+            name,
+            permission != AclEntryPermission.WRITE_DATA,
+            Files.isWritable(path)
+          )
+          assertEquals(
+            name,
+            permission != AclEntryPermission.EXECUTE,
+            Files.isExecutable(path)
+          )
+        } finally view.setAcl(original)
       }
-      check(file, readOnly = false, canWrite = true)
+
+      checkDenied(AclEntryPermission.READ_DATA)
+      checkDenied(AclEntryPermission.WRITE_DATA)
+      checkDenied(AclEntryPermission.EXECUTE)
     }
 
   @Test def missingFile(): Unit = withFile(directory = true) { dir =>

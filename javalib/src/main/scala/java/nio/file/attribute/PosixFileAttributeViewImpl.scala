@@ -225,6 +225,7 @@ final class PosixFileAttributeViewImpl(path: Path, options: Array[LinkOption])
         "isOther" -> Boolean.box(attrs.isOther()),
         "fileKey" -> attrs.fileKey(),
         "permissions" -> attrs.permissions(),
+        "owner" -> attrs.owner(),
         "group" -> attrs.group()
       )
 

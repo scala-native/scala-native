@@ -65,28 +65,44 @@ class File(_path: String) extends Serializable with Comparable[File] {
   }
 
   def canExecute(): Boolean =
-    Zone.acquire { implicit z =>
-      if (isWindows) path.nonEmpty && exists()
-      else access(toCString(path), unistd.X_OK) == 0
-    }
+    if (isWindows) path.nonEmpty && exists()
+    else checkUnixAccess(unistd.X_OK)
 
   def canRead(): Boolean =
-    Zone.acquire { implicit z =>
-      if (isWindows) checkWindowsAccess(FILE_GENERIC_READ)
-      else access(toCString(path), unistd.R_OK) == 0
-    }
+    if (isWindows) path.nonEmpty && exists()
+    else checkUnixAccess(unistd.R_OK)
 
   def canWrite(): Boolean =
-    Zone.acquire { implicit z =>
-      if (isWindows)
-        checkWindowsAccess(FILE_GENERIC_WRITE) && {
-          val attrs = GetFileAttributesW(toWindowsPath(properPath))
-          attrs != INVALID_FILE_ATTRIBUTES &&
-            (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) !=
-            FILE_ATTRIBUTE_READONLY
-        }
-      else access(toCString(path), unistd.W_OK) == 0
+    if (isWindows)
+      path.nonEmpty && !hasNulChar && Zone.acquire { implicit z =>
+        val attrs = GetFileAttributesW(toWindowsPath(properPath))
+        attrs != INVALID_FILE_ATTRIBUTES &&
+          (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) !=
+          FILE_ATTRIBUTE_READONLY
+      }
+    else checkUnixAccess(unistd.W_OK)
+
+  private def checkUnixAccess(mode: CInt): Boolean =
+    !hasNulChar && Zone.acquire { implicit z =>
+      access(toCString(path), mode) == 0
     }
+
+  // Used by nio.file.Files, which respects the ACL on Windows unlike can* here
+  private[java] def isExecutable(): Boolean =
+    if (isWindows)
+      Zone.acquire { implicit z => checkWindowsAccess(FILE_GENERIC_EXECUTE) }
+    else checkUnixAccess(unistd.X_OK)
+
+  private[java] def isReadable(): Boolean =
+    if (isWindows)
+      Zone.acquire { implicit z => checkWindowsAccess(FILE_GENERIC_READ) }
+    else checkUnixAccess(unistd.R_OK)
+
+  private[java] def isWritable(): Boolean =
+    if (isWindows)
+      canWrite() &&
+        Zone.acquire { implicit z => checkWindowsAccess(FILE_GENERIC_WRITE) }
+    else checkUnixAccess(unistd.W_OK)
 
   def setExecutable(executable: Boolean): Boolean =
     setExecutable(executable, ownerOnly = true)
@@ -131,7 +147,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
       mask: stat.mode_t,
       grant: Boolean
   ): Boolean =
-    Zone.acquire { implicit z =>
+    !hasNulChar && Zone.acquire { implicit z =>
       if (grant) {
         stat.chmod(toCString(path), accessMode() | mask) == 0
       } else {
@@ -140,7 +156,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
 
   def exists(): Boolean =
-    Zone.acquire { implicit z =>
+    !hasNulChar && Zone.acquire { implicit z =>
       if (isWindows) {
         val filename = toWindowsPath(properPath)
         val attrs = GetFileAttributesW(filename)
@@ -167,7 +183,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def getPath(): String = path
 
   def delete(): Boolean =
-    if (path.nonEmpty && isDirectory()) {
+    if (hasNulChar) false
+    else if (path.nonEmpty && isDirectory()) {
       deleteDirImpl()
     } else {
       deleteFileImpl()
@@ -342,12 +359,13 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def isHidden(): Boolean = {
     if (isWindows)
       fileAttributeIsSet(FILE_ATTRIBUTE_HIDDEN)
-    else getName().startsWith(".")
+    else !hasNulChar && getName().startsWith(".")
   }
 
   def lastModified(): Long =
     Zone.acquire { implicit z =>
-      if (isWindows) {
+      if (hasNulChar) 0L
+      else if (isWindows) {
         val data = stackalloc[Win32FileAttributeData]()
         if (GetFileAttributesExW(
               toWindowsPath(path),
@@ -369,7 +387,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   private def accessMode()(implicit z: Zone): stat.mode_t = {
     val buf = alloc[stat.stat]()
-    if (stat.stat(toCString(path), buf) == 0) {
+    if (!hasNulChar && stat.stat(toCString(path), buf) == 0) {
       buf._13
     } else {
       0.toUInt
@@ -380,7 +398,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
   private def fileAttributeIsSet(
       flags: windows.DWord,
       checkIsNotSet: Boolean = false
-  ): Boolean = Zone.acquire { implicit z =>
+  ): Boolean = !hasNulChar && Zone.acquire { implicit z =>
     GetFileAttributesW(toWindowsPath(properPath)) match {
       case INVALID_FILE_ATTRIBUTES => false // File does not exist
       case attrsSet                =>
@@ -394,7 +412,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def setLastModified(time: Long): Boolean =
     if (time < 0) {
       throw new IllegalArgumentException("Negative time")
-    } else
+    } else if (hasNulChar) false
+    else
       Zone.acquire { implicit z =>
         if (isWindows) {
           withFileOpen(
@@ -436,10 +455,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
       if (isWindows) setReadOnlyWindows(enabled = true)
       else {
         import stat._
-        val mask =
-          S_ISUID | S_ISGID | S_ISVTX | S_IRUSR | S_IXUSR | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH
-        val newMode = accessMode() & mask
-        chmod(toCString(path), newMode) == 0
+        updatePermissionsUnix(S_IWUSR | S_IWGRP | S_IWOTH, grant = false)
       }
     }
 
@@ -459,7 +475,8 @@ class File(_path: String) extends Serializable with Comparable[File] {
   }
 
   def length(): Long = Zone.acquire { implicit z =>
-    if (isWindows) {
+    if (hasNulChar) 0L
+    else if (isWindows) {
       withFileOpen(
         path,
         access = FILE_READ_ATTRIBUTES,
@@ -497,7 +514,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
     list(FilenameFilter.allPassFilter)
 
   def list(filter: FilenameFilter): Array[String] = {
-    if (!isDirectory() || !canRead()) {
+    if (!isDirectory() || !isReadable()) {
       null
     } else
       Zone.acquire { implicit z =>
@@ -529,7 +546,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
   }
 
   def mkdir(): Boolean =
-    Zone.acquire { implicit z =>
+    !hasNulChar && Zone.acquire { implicit z =>
       if (isWindows)
         CreateDirectoryW(
           toWindowsPath(properPath),
@@ -542,7 +559,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
 
   def mkdirs(): Boolean =
-    if (exists()) {
+    if (hasNulChar || exists()) {
       false
     } else if (mkdir()) {
       true
@@ -556,10 +573,11 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
 
   def createNewFile(): Boolean =
-    FileHelpers.createNewFile(path, throwOnError = true)
+    if (hasNulChar) throw new IOException("Invalid file path")
+    else FileHelpers.createNewFile(path, throwOnError = true)
 
   def renameTo(dest: File): Boolean =
-    Zone.acquire { implicit z =>
+    !hasNulChar && !dest.hasNulChar && Zone.acquire { implicit z =>
       if (isWindows)
         MoveFileExW(
           toWindowsPath(properPath),

@@ -3,7 +3,7 @@ package org.scalanative.testsuite.javalib.nio.file
 import java.io.{IOException, UncheckedIOException}
 import java.nio.channels.FileChannel
 import java.nio.file._
-import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.{BasicFileAttributes, FileAttribute}
 
 import org.junit.Assert._
 import org.junit.Assume.assumeFalse
@@ -71,6 +71,32 @@ class FilesOfOtherProviderTest {
       classOf[IllegalArgumentException],
       Files.getAttribute(file, "size,isDirectory")
     )
+  }
+
+  @Test def createDirectoriesAsksTheProvider(): Unit = {
+    val unsupported = new FileAttribute[String] {
+      def name(): String = "test:unsupported"
+      def value(): String = ""
+    }
+    val dir = path("/a/b/c")
+    val file = path("/a/file")
+    val missing = path("/x/y")
+
+    assertEquals(dir, Files.createDirectories(dir))
+    assertTrue(Files.isDirectory(base.resolve("a/b/c")))
+    assertEquals(dir, Files.createDirectories(dir))
+    Files.write(file, Array[Byte](1))
+    assertThrows(
+      classOf[FileAlreadyExistsException],
+      Files.createDirectories(file)
+    )
+    for (p <- Seq(dir, file, missing))
+      assertThrows(
+        p.toString,
+        classOf[UnsupportedOperationException],
+        Files.createDirectories(p, unsupported)
+      )
+    assertFalse(Files.exists(base.resolve("x")))
   }
 
   @Test def listOfDirectory(): Unit = {
