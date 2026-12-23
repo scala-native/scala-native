@@ -97,10 +97,11 @@ class ZipFileSystemAttributesTest {
     assertEquals(content.length.toLong, two.get("size"))
     assertEquals(java.lang.Boolean.FALSE, two.get("isDirectory"))
     // `*` in a list stands for all attributes; not so on JDK 21
-    if (!executingInJVM) assertEquals(
-      Files.readAttributes(p, "*").keySet(),
-      Files.readAttributes(p, "size,*").keySet()
-    )
+    if (!executingInJVM)
+      assertEquals(
+        Files.readAttributes(p, "*").keySet(),
+        Files.readAttributes(p, "size,*").keySet()
+      )
 
     assertEquals(content.length.toLong, Files.getAttribute(p, "size"))
     assertEquals(
