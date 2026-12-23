@@ -57,9 +57,8 @@ object ArrayClasses {
           created
         }
       }
-    // Release store: a thread that reads the class from the cache sees it
-    // initialized. Its reads depend on the loaded address, as for final
-    // fields, so ArrayClassCache.of needs no acquire load.
+    // Pairs with the acquire load in ArrayClassCache.of: threads that read the
+    // class from the cache see it initialized
     val classPtr = castObjectToRawPtr(arrayClass)
     ffi.stdatomic.atomic_store_intptr(
       ArrayClassCache.entry(slot),
@@ -153,17 +152,14 @@ object ArrayClasses {
     new scala.scalanative.reflect.OutOfRuntimeClassSpaceError(message.toString)
   }
 
-  // Other threads can still be in `create`, which sets the component last:
-  // until then it is null or, copied from the template, Object
-  private def isInitialized(rtti: RawPtr): Boolean = {
-    val component = ffi.stdatomic.atomic_load_intptr(
-      _Class.componentTypeField(rtti),
-      ffi.stdatomic.memory_order.memory_order_acquire
-    )
-    castRawPtrToLong(component) != 0L &&
-      castRawPtrToLong(component) !=
-      castRawPtrToLong(castObjectToRawPtr(classOf[Object]))
-  }
+  // Other threads can still be in `create`, which sets the component last
+  private def isInitialized(rtti: RawPtr): Boolean =
+    castRawPtrToLong(
+      ffi.stdatomic.atomic_load_intptr(
+        _Class.componentTypeField(rtti),
+        ffi.stdatomic.memory_order.memory_order_acquire
+      )
+    ) != 0L
 
   // Not inlined, to keep the code of the error message small
   @noinline private def append(sb: java.lang.StringBuilder, s: String): Unit =
@@ -172,6 +168,23 @@ object ArrayClasses {
   @noinline private def nameOf(cls: AnyRef): String =
     cls.asInstanceOf[Class[_]].getName()
 
+  // The component of `to` stays null, see isInitialized
+  private def copyExceptComponent(
+      from: RawPtr,
+      to: RawPtr,
+      size: RawSize
+  ): Unit = {
+    val before = castRawPtrToLong(_Class.componentTypeField(from)) -
+      castRawPtrToLong(from)
+    val after = before + _Class.PtrSize
+    ffi.memcpy(to, from, castLongToRawSize(before))
+    ffi.memcpy(
+      elemRawPtr(to, castLongToRawSize(after)),
+      elemRawPtr(from, castLongToRawSize(after)),
+      castLongToRawSize(castRawSizeToLong(size) - after)
+    )
+  }
+
   private def create(component: _Class[_]): Class[_] = {
     checkDimensions(component, 1)
     val dims = dimensions(component) + 1
@@ -179,7 +192,7 @@ object ArrayClasses {
     val size = objectArrayClassSize
     val rawptr = StaticRoots.allocRuntimeClass(size)
     if (castRawPtrToLong(rawptr) == 0L) return null
-    ffi.memcpy(rawptr, castObjectToRawPtr(template), size)
+    copyExceptComponent(castObjectToRawPtr(template), rawptr, size)
     val cls = castRawPtrToObject(rawptr).asInstanceOf[_Class[_]]
     // The copy starts unlocked. Only the Int lock word is cleared: in a
     // compact header it shares a word with the class.
@@ -213,7 +226,9 @@ object ArrayClassCache {
     val cls = castObjectToRawPtr(component)
     val address = castRawPtrToLong(cls)
     val slot = ((address ^ (address >>> 12)) >>> 4).toInt & (Size - 1)
-    val cached = loadRawPtr(entry(slot))
+    // Volatile, to make loadRawPtr an acquire load, see ArrayClasses.lookup
+    @volatile var slotEntry = entry(slot)
+    val cached = loadRawPtr(slotEntry)
     if (castRawPtrToLong(cached) != 0L &&
         castRawPtrToLong(_Class.rawComponentType(cached)) == address) cached
     else ArrayClasses.lookup(component, slot)
