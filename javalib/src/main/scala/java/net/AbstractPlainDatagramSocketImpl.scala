@@ -850,8 +850,11 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
 
         if (!Platform.isLinux()) value
         else { // SN Issue #5826
-          if (optID != SocketOptions.SO_RCVBUF) value
-          else Integer.valueOf(value / 2)
+          if ((optID == SocketOptions.SO_RCVBUF) ||
+              (optID == SocketOptions.SO_SNDBUF))
+            Integer.valueOf(value / 2)
+          else
+            value
         }
       }
     }

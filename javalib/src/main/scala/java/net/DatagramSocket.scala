@@ -4,6 +4,8 @@ import java.io.Closeable
 import java.nio.channels.DatagramChannel
 import java.{util => ju}
 
+import scala.scalanative.runtime.Platform
+
 class DatagramSocket protected (
     private[net] var impl: DatagramSocketImpl,
     private[net] var localPort: Int,
@@ -134,9 +136,16 @@ class DatagramSocket protected (
     if (avail == -1) {
       throw new SocketException();
     }
+
     explicitFilter = avail > 0;
+
     if (explicitFilter) {
-      bytesLeftToFilter = getReceiveBufferSize();
+      val reportedSize = getReceiveBufferSize()
+
+      // compensate for strange but documented Linux doubling behavior.
+      bytesLeftToFilter =
+        if (!Platform.isLinux()) reportedSize
+        else reportedSize * 2
     }
   }
 

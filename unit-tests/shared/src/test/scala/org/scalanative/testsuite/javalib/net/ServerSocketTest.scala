@@ -110,9 +110,7 @@ class ServerSocketTest {
         val prevValue = s.getReceiveBufferSize()
         assertTrue(prevValue > 0)
 
-        val newValue =
-          if (prevValue < 2048) 1024
-          else (prevValue / 2)
+        val newValue = Math.max(3072, prevValue / 2)
 
         s.setReceiveBufferSize(newValue)
 
