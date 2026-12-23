@@ -205,6 +205,9 @@ private[zip] final class ZipEntryOutputStream(
 ) extends OutputStream
     with scala.scalanative.nio.fs.DiscardableOutput {
   private var closed = false
+  // Whether the entry was created: not when the file system closed first
+  private var committed = false
+  def isCommitted: Boolean = synchronized(committed)
   private val one = new Array[Byte](1)
   // The times the entry gets when it is created, null for the current time
   var times: Array[Long] = null
@@ -230,8 +233,10 @@ private[zip] final class ZipEntryOutputStream(
   override def close(): Unit = synchronized {
     if (!closed) {
       closed = true
-      try fs.commitEntry(path, encoder, createNew, times)
-      catch {
+      try {
+        fs.commitEntry(path, encoder, createNew, times)
+        committed = true
+      } catch {
         case e: Throwable =>
           encoder.discard()
           throw e

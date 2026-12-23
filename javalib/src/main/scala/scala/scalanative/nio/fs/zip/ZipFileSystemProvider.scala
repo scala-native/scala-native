@@ -380,8 +380,12 @@ final class ZipFileSystemProvider extends FileSystemProvider {
         } finally
           out match {
             case z: ZipEntryOutputStream =>
-              if (copied) { z.times = times; z.close() }
-              else z.discard()
+              if (copied) {
+                z.times = times
+                z.close()
+                // Closed with its file system meanwhile: nothing was written
+                if (!z.isCommitted) throw new ClosedFileSystemException()
+              } else z.discard()
             case _ => out.close()
           }
       }
