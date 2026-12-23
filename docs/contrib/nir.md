@@ -781,6 +781,16 @@ classes by identity without knowing the rest of the program, so the attribute
 must never be emitted for a definition that can be extended or overridden.
 Definitions without it are treated as extensible.
 
+#### sealed
+
+``` text
+sealed
+```
+
+All direct subclasses of the attributed class or trait are defined in the
+same source file. Subclasses of those subclasses may be defined elsewhere
+unless they are final or sealed themselves.
+
 ### Misc
 
 #### dyn

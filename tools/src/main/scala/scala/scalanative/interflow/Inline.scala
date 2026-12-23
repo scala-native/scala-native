@@ -30,16 +30,25 @@ private[interflow] trait Inline { self: Interflow =>
         def hasVirtualArgs = args.exists(_.isInstanceOf[nir.Val.Virtual])
         // Inlining a higher-order function receiving a not yet materialized
         // lambda allows to call the lambda implementation directly and to
-        // avoid its allocation
-        def hasVirtualLambdaArgs = args.exists {
+        // avoid its allocation. The same holds for an object holding one,
+        // such as the iterator of a filter.
+        def isVirtualLambda(v: nir.Val) = v match {
           case VirtualRef(LambdaKind, _, _) => true
           case _                            => false
+        }
+        def hasVirtualLambdaArgs = args.exists {
+          case VirtualRef(LambdaKind, _, _)     => true
+          case VirtualRef(ClassKind, _, values) =>
+            values.exists(isVirtualLambda)
+          case _ => false
         }
         def noOpt = defn.attrs.opt == nir.Attr.NoOpt
         def noInline = defn.attrs.inlineHint == nir.Attr.NoInline
         def alwaysInline = defn.attrs.inlineHint == nir.Attr.AlwaysInline
         def hintInline = defn.attrs.inlineHint == nir.Attr.InlineHint
-        def isRecursive = inliningBacktrace.contains(name)
+        // The same method called with lambdas of other classes, as in nested
+        // loops over ranges, is not a recursion
+        def isRecursive = inliningBacktrace.contains(name, lambdaClasses(args))
         def isDenylisted = this.isDenylisted(name)
         def calleeTooBig = defn.insts.size > maxCalleeSize
         def callerTooBig =
@@ -122,6 +131,16 @@ private[interflow] trait Inline { self: Interflow =>
       }
   }
 
+  private def lambdaClasses(args: Seq[nir.Val])(implicit
+      state: State
+  ): Seq[nir.Global] =
+    if (!args.exists(_.isInstanceOf[nir.Val.Virtual])) Nil
+    else
+      args.flatMap {
+        case VirtualRef(LambdaKind, cls, _) => cls.name :: Nil
+        case _                              => Nil
+      }
+
   /** Instructions a call takes in the caller, virtual arguments allocated. */
   private def callWeight(args: Seq[nir.Val])(implicit state: State): Int =
     // A repeated virtual argument is allocated once, a default value of
@@ -198,7 +217,7 @@ private[interflow] trait Inline { self: Interflow =>
       val adaptedArgs = adapt(args, defn.ty)
       val frame = mergeProcessor.frame
       frame.inlined(defn)
-      val blocks = inliningBacktrace.tracked(name) {
+      val blocks = inliningBacktrace.tracked(name, lambdaClasses(args)) {
         process(
           insts = defn.insts.toArray,
           debugInfo = defn.debugInfo,

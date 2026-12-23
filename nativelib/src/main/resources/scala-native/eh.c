@@ -10,8 +10,10 @@
 #include "externalThreadGC.h"
 #define SCALANATIVE_EXCEPTIONS_EXPORT
 #include "exceptions.h"
+#include "gc/shared/GCHooks.h"
 #include <stddef.h>
 #include <stdatomic.h>
+#include <pthread.h>
 
 // Link the whole _Unwind_* API from a static library: a host linked with
 // libgcc_s would otherwise mix both unwinders and terminate (#3893).
@@ -56,9 +58,12 @@ typedef void (*OnCatchHandler)(Exception);
  */
 typedef struct ExceptionWrapper {
     Exception obj;
+    // Not embedded in the Throwable: pooled or a HostException
     bool nativeAllocated;
     // Allocated as a HostException
     bool hostException;
+    // In a block of acquirePooledWrapper
+    bool pooled;
     atomic_bool inFlight;
     // Frame of the cleanup landing pad that may resume this raise
     _Atomic(void *) cleanupFrame;
@@ -74,6 +79,117 @@ GetExceptionWrapper(_Unwind_Exception *unwindException) {
 }
 
 static _Thread_local ExceptionWrapper fallbackExceptionWrapper;
+
+/* Wrappers for a Throwable thrown while its embedded one is in flight, as a
+ * shared singleton thrown by several threads at once. They live in blocks that
+ * are never freed and that a GC root provider scans: rooting a wrapper per
+ * throw would take the lock of the GC roots, which serializes such throws. A
+ * slot is taken through its inFlight flag. Each thread starts from a slot of
+ * its own in the first block, padded to a cache line, so threads rarely share
+ * one. When all are taken, a block is added. */
+#define POOLED_WRAPPERS 64
+typedef struct PooledWrapper {
+    _Alignas(128) ExceptionWrapper wrapper;
+} PooledWrapper;
+typedef struct WrapperBlock {
+    PooledWrapper slots[POOLED_WRAPPERS];
+    struct WrapperBlock *_Atomic next;
+} WrapperBlock;
+static WrapperBlock *_Atomic firstWrapperBlock = NULL;
+// Guards adding a block; lastWrapperBlock is only read under it
+static pthread_mutex_t wrapperBlocksLock = PTHREAD_MUTEX_INITIALIZER;
+static WrapperBlock *lastWrapperBlock = NULL;
+static atomic_uint nextPooledWrapper = 0;
+// The slot of the first block this thread starts from, POOLED_WRAPPERS if not
+// chosen yet
+static _Thread_local unsigned pooledWrapperHint = POOLED_WRAPPERS;
+
+/* Takes a wrapper whose inFlight flag is clear. Reads the flag first: an
+ * exchange on a wrapper in flight would only make the threads throwing it take
+ * its cache line from each other. */
+static inline bool tryClaimWrapper(ExceptionWrapper *wrapper) {
+    return !atomic_load_explicit(&wrapper->inFlight, memory_order_relaxed) &&
+           !atomic_exchange_explicit(&wrapper->inFlight, true,
+                                     memory_order_acquire);
+}
+
+static void scanPooledWrappers(void *data, GC_ScanRangeFn *scan, void *ctx) {
+    (void)data;
+    for (WrapperBlock *block = atomic_load(&firstWrapperBlock); block != NULL;
+         block = atomic_load(&block->next))
+        for (unsigned i = 0; i < POOLED_WRAPPERS; i++) {
+            Exception *obj = &block->slots[i].wrapper.obj;
+            scan(ctx, obj, obj + 1);
+        }
+}
+
+// Takes a free slot of `block` or of the blocks after it, NULL if none
+static ExceptionWrapper *claimInBlocks(WrapperBlock *block) {
+    for (; block != NULL;
+         block = atomic_load_explicit(&block->next, memory_order_acquire))
+        for (unsigned i = 0; i < POOLED_WRAPPERS; i++)
+            if (tryClaimWrapper(&block->slots[i].wrapper))
+                return &block->slots[i].wrapper;
+    return NULL;
+}
+
+/* Takes a slot freed or added since the caller found none, else adds a block
+ * and takes its first slot. */
+static ExceptionWrapper *addWrapperBlock(void) {
+    pthread_mutex_lock(&wrapperBlocksLock);
+    ExceptionWrapper *taken = claimInBlocks(
+        atomic_load_explicit(&firstWrapperBlock, memory_order_acquire));
+    if (taken != NULL) {
+        pthread_mutex_unlock(&wrapperBlocksLock);
+        return taken;
+    }
+    WrapperBlock *block = NULL;
+    if (posix_memalign((void **)&block, _Alignof(WrapperBlock),
+                       sizeof(WrapperBlock)) != 0 ||
+        (lastWrapperBlock == NULL &&
+         !scalanative_GC_add_root_provider(scanPooledWrappers, NULL))) {
+        fprintf(stderr, "%s Failed to allocate exception wrappers\n",
+                SN_FATAL_ERROR_PREFIX);
+        abort();
+    }
+    memset(block, 0, sizeof(WrapperBlock));
+    for (unsigned i = 0; i < POOLED_WRAPPERS; i++) {
+        block->slots[i].wrapper.nativeAllocated = true;
+        block->slots[i].wrapper.pooled = true;
+    }
+    taken = &block->slots[0].wrapper;
+    atomic_store_explicit(&taken->inFlight, true, memory_order_relaxed);
+    if (lastWrapperBlock == NULL)
+        atomic_store(&firstWrapperBlock, block);
+    else
+        atomic_store(&lastWrapperBlock->next, block);
+    lastWrapperBlock = block;
+    pthread_mutex_unlock(&wrapperBlocksLock);
+    return taken;
+}
+
+static ExceptionWrapper *acquirePooledWrapper(void) {
+    WrapperBlock *block =
+        atomic_load_explicit(&firstWrapperBlock, memory_order_acquire);
+    if (block == NULL)
+        return addWrapperBlock();
+    unsigned hint = pooledWrapperHint;
+    if (hint == POOLED_WRAPPERS)
+        hint = atomic_fetch_add_explicit(&nextPooledWrapper, 1,
+                                         memory_order_relaxed) %
+               POOLED_WRAPPERS;
+    for (unsigned i = 0; i < POOLED_WRAPPERS; i++) {
+        unsigned slot = (hint + i) % POOLED_WRAPPERS;
+        ExceptionWrapper *wrapper = &block->slots[slot].wrapper;
+        if (tryClaimWrapper(wrapper)) {
+            pooledWrapperHint = slot;
+            return wrapper;
+        }
+    }
+    ExceptionWrapper *wrapper =
+        claimInBlocks(atomic_load_explicit(&block->next, memory_order_acquire));
+    return wrapper != NULL ? wrapper : addWrapperBlock();
+}
 
 /* An exception thrown into host code by scalanative_leave_managed_and_throw.
  * Each thread keeps those in flight or handled by a host catch block, the
@@ -119,9 +235,12 @@ static void Exception_cleanup(Exception *self) {
 }
 
 static void releaseExceptionWrapper(ExceptionWrapper *wrapper) {
-    if (wrapper->nativeAllocated) {
-        if (wrapper->hostException)
-            unlinkHostException((HostException *)wrapper);
+    if (wrapper->pooled) {
+        // Scanned for good: do not keep the exception reachable
+        wrapper->obj = NULL;
+        atomic_store_explicit(&wrapper->inFlight, false, memory_order_release);
+    } else if (wrapper->hostException) {
+        unlinkHostException((HostException *)wrapper);
         scalanative_GC_remove_roots(&wrapper->obj, &wrapper->obj + 1);
         free(wrapper);
     } else {
@@ -365,23 +484,13 @@ static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
     ExceptionWrapper *wrapper = scalanative_Throwable_exceptionWrapper(obj);
     if (wrapper == NULL)
         return &fallbackExceptionWrapper;
-    if (!atomic_exchange_explicit(&wrapper->inFlight, true,
-                                  memory_order_acquire)) {
+    if (tryClaimWrapper(wrapper)) {
         wrapper->nativeAllocated = false;
         atomic_store_explicit(&wrapper->cleanupFrame, NULL,
                               memory_order_relaxed);
         return wrapper;
     }
-    ExceptionWrapper *nativeWrapper = calloc(1, sizeof(ExceptionWrapper));
-    if (nativeWrapper == NULL) {
-        fprintf(stderr, "%s Failed to allocate exception wrapper\n",
-                SN_FATAL_ERROR_PREFIX);
-        abort();
-    }
-    nativeWrapper->nativeAllocated = true;
-    nativeWrapper->obj = obj;
-    scalanative_GC_add_roots(&nativeWrapper->obj, &nativeWrapper->obj + 1);
-    return nativeWrapper;
+    return acquirePooledWrapper();
 }
 
 /* Releases the wrapper only if the raise ends here. */
@@ -462,8 +571,8 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
 
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
 /* Escapes to the resumer of a continuation or to its boundary. Returns only if
- * there is no escape target. */
-static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
+ * there is no escape target, true if it released the wrapper. */
+static bool escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
     Exception obj = exceptionWrapper->obj;
     /* Inside a resumed continuation: hand the exception to the resumer. */
     ContinuationExceptionHandler ceh =
@@ -477,11 +586,15 @@ static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
         SN_CONTINUATION_LONGJMP(*env, 1);
         __builtin_unreachable();
     }
-    if (!exceptionWrapper->nativeAllocated)
+    // The escape does not return. A host exception keeps its wrapper.
+    bool release =
+        !exceptionWrapper->nativeAllocated || exceptionWrapper->pooled;
+    if (release)
         releaseExceptionWrapper(exceptionWrapper);
     if (scalanative_continuation_exception_escape(obj)) {
         __builtin_unreachable();
     }
+    return release;
 }
 #endif
 
@@ -489,11 +602,16 @@ static void escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
 __attribute__((noreturn)) static void
 unhandledException(ExceptionWrapper *exceptionWrapper) {
     Exception obj = exceptionWrapper->obj;
+    bool released = false;
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
-    escapeToContinuation(exceptionWrapper);
+    released = escapeToContinuation(exceptionWrapper);
 #endif
-    generic_exception_cleanup(_URC_END_OF_STACK,
-                              &exceptionWrapper->unwindException);
+    // A released wrapper may already be another throw's
+    if (!released)
+        generic_exception_cleanup(_URC_END_OF_STACK,
+                                  &exceptionWrapper->unwindException);
+    else if (!exceptionWrapper->nativeAllocated)
+        Exception_cleanup(obj);
     // Thrown from Scala code, still in managed state
     reportUnhandledException(obj, false, _URC_END_OF_STACK);
     abort();
@@ -592,7 +710,8 @@ __attribute__((noreturn)) void scalanative_throw(Exception obj) {
 }
 
 /* Enters a cleanup landing pad. Only an embedded wrapper is kept for the
- * resume; native and fallback ones are released, so the rethrow raises anew.
+ * resume; pooled, host and fallback ones are released, so the rethrow raises
+ * anew.
  * frame is a stack slot of the landing pad's function, set by the compiler. */
 Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException,
                                     void *frame) {

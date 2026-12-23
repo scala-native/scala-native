@@ -163,6 +163,79 @@ class LoweringTest extends CodeGenSpec {
     )
   }
 
+  @Test def unboxErasedJavaBoxesInline(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|object Main {
+           |  @noinline def invoke(a: Any, b: Any): Long = a.asInstanceOf[Int] + b.asInstanceOf[Long]
+           |  def main(args: Array[String]): Unit = println(invoke(args.length, 1L))
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  ) { defns =>
+    val insts = mainMethod(
+      defns,
+      "invoke",
+      Seq(nir.Rt.Object, nir.Rt.Object, nir.Type.Long)
+    )
+    assertFalse(
+      "erased Java boxes are unboxed inline",
+      insts.exists(inst =>
+        Lower.UnboxTo.valuesIterator.exists(isCallTo(inst, _))
+      )
+    )
+    assertTrue(
+      "a value of another class throws ClassCastException",
+      insts.exists(isCallTo(_, Lower.throwClassCast))
+    )
+  }
+
+  @Test def boxAllocatesInline(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|object Main {
+           |  @noinline def invoke(i: Int, d: Double, a: Array[Any]): Unit = { a(0) = i; a(1) = d }
+           |  def main(args: Array[String]): Unit = {
+           |    val a = new Array[Any](2)
+           |    invoke(args.length, 1.0, a)
+           |    println(a.toList)
+           |  }
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  ) { defns =>
+    val insts = mainMethod(
+      defns,
+      "invoke",
+      Seq(
+        nir.Type.Int,
+        nir.Type.Double,
+        nir.Type.Array(nir.Rt.Object),
+        nir.Type.Unit
+      )
+    )
+    val boxCalls =
+      insts.count(inst => Lower.BoxTo.valuesIterator.exists(isCallTo(inst, _)))
+    assertEquals("boxes are allocated inline", 0, boxCalls)
+    assertEquals(
+      "allocations",
+      2,
+      insts.count(isCallTo(_, Lower.allocSmallName))
+    )
+    val cache = Lower.BoxCaches(nir.Global.Top("java.lang.Integer")).name
+    assertTrue(
+      "small Integers come from the static cache",
+      insts.exists {
+        case nir.Inst
+              .Let(_, nir.Op.Elem(_, nir.Val.Global(`cache`, _), _), _) =>
+          true
+        case _ => false
+      }
+    )
+  }
+
   @Test def unboxTypedPtrPreservesLoopPoll(): Unit = lowered(
     entry = "Main",
     sources = Map(
