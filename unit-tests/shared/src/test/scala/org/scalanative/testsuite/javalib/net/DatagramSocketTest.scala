@@ -179,6 +179,37 @@ class DatagramSocketTest {
     }
   }
 
+  // Scala Native Issue #5826, part 1
+  @Test def receiveBufferSize_verify(): Unit = {
+    // See comments in test of same name in SocketTest about OS restriction.
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    // See comments in test of same name in SocketTest about OS restriction.
+    val s = new DatagramSocket()
+
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setReceiveBufferSize(newValue)
+
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
   @Test def sendBufferSize(): Unit = {
     // This test basically checks that getSendBufferSize &
     // setSendBufferSize do not unexpectedly throw and that the former
@@ -192,6 +223,36 @@ class DatagramSocketTest {
       ds.setSendBufferSize(prevValue + 100)
     } finally {
       ds.close()
+    }
+  }
+
+  // Scala Native Issue #5826, part 2
+  @Test def sendBufferSize_verify(): Unit = {
+
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    val s = new DatagramSocket()
+
+    try {
+      val prevValue = s.getSendBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setSendBufferSize(newValue)
+
+      val verifyValue = s.getSendBufferSize()
+
+      assertEquals(
+        "sendBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
     }
   }
 

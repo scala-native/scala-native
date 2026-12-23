@@ -121,6 +121,57 @@ class SocketTest {
     }
   }
 
+  // Scala Native Issue #5826, part 1
+  @Test def receiveBufferSize_verify(): Unit = {
+    /* receiveBufferSize handling is likely to vary widely across operating
+     * systems. Test only Linux, the subject of SN Issue #5826, and
+     * macOS as known 'normal' case. This makes it easier to pick
+     * 'magic number' constants which are known to be valid for those
+     * operating systems without introducing the complexity of determining
+     * values other 'normal' operating systems.
+     *
+     * On Linux, read and study "man 7 socket", particularly the SO_RCVBUF
+     * option and its description of /proc/sys/net/core/rmem_default and
+     * /proc/sys/net/core/rmem_max.
+     *
+     * The constant is chosen to be a good guess for being large enough
+     * to be valid but highly likely to be smaller than the default,
+     * even with rounding to various boundaries. This means that the
+     * setReceiveBufferSize() call is highly likely to actually change
+     * that buffer. The following getReceiveBuffer() should see fresh
+     * not cached, data.
+     *
+     * The chosen size makes the socket pretty useless for real use but
+     * that is not a drawback here.
+     */
+
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    val s = new Socket()
+
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setReceiveBufferSize(newValue)
+
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
   @Test def sendBufferSize(): Unit = {
     // This test basically checks that getSendBufferSize &
     // setSendBufferSize do not unexpectedly throw and that the former
@@ -133,6 +184,37 @@ class SocketTest {
       val prevValue = s.getSendBufferSize
       assertTrue(prevValue > 0)
       s.setSendBufferSize(prevValue + 100)
+    } finally {
+      s.close()
+    }
+  }
+
+  // Scala Native Issue #5826, part 2
+  @Test def sendBufferSize_verify(): Unit = {
+    // See Linux & macOS only comments at top of receiveBufferSize_verify()
+
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    val s = new Socket()
+
+    try {
+      val prevValue = s.getSendBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setSendBufferSize(newValue)
+
+      val verifyValue = s.getSendBufferSize()
+
+      assertEquals(
+        "sendBufferSize",
+        newValue,
+        verifyValue
+      )
     } finally {
       s.close()
     }
