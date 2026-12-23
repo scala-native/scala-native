@@ -681,7 +681,7 @@ object Files {
         null,
         "Unable to determine if root directory exists"
       )
-    val names = parent.relativize(target).normalize().iterator()
+    val names = parent.relativize(target).iterator()
     while (names.hasNext()) {
       parent = parent.resolve(names.next())
       create(parent)

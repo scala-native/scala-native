@@ -630,6 +630,37 @@ class FilesTest {
       assertEquals(List("b"), dirFile.list().toList)
     }
 
+  @Test def filesCreateDirectoriesOfPathWithRedundantNames(): Unit = {
+    def check(target: String)(expected: String*): Unit =
+      withTemporaryDirectory { dirFile =>
+        val dir = dirFile.toPath()
+        Files.createDirectories(dir.resolve("a/b"))
+        val path = dir.resolve(target)
+        for (_ <- 0 until 2) assertEquals(path, Files.createDirectories(path))
+        val walk = Files.walk(dir)
+        try
+          assertEquals(
+            target,
+            ("" +: "a" +: "a/b" +: expected).toSet,
+            walk
+              .toArray()
+              .map(p => dir.relativize(p.asInstanceOf[Path]).toString)
+              .map(_.replace('\\', '/'))
+              .toSet
+          )
+        finally walk.close()
+      }
+    check("a/b/d")("a/b/d")
+    check("a/b/c/../d")("a/b/d")
+    check("a/./b/c/../d")("a/b/d")
+    check("a/./b/c/./d/../e")("a/b/c", "a/b/c/e")
+    check("a/b/../b/c/../d")("a/b/d")
+    check("a/m/../../z/w")("z", "z/w")
+    check("x/missing/../y")("x", "x/y")
+    check("a/b/c/..")()
+    check("a/b/c/.")("a/b/c")
+  }
+
   @Test def filesCreateDirectoriesUnderFile(): Unit =
     withTemporaryDirectory { dirFile =>
       val file = Files.createFile(dirFile.toPath().resolve("file"))

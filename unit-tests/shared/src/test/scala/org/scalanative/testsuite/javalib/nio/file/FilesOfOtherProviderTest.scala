@@ -135,6 +135,17 @@ class FilesOfOtherProviderTest {
     assertFalse(Files.exists(base.resolve("a/f")))
   }
 
+  @Test def createDirectoriesFailsWhenTheProviderRefuses(): Unit = {
+    Files.createDirectory(path("/a"))
+    for (failure <- Seq(
+          new AccessDeniedException("refused"),
+          new ReadOnlyFileSystemException()
+        )) {
+      provider.creationFailure = failure
+      assertThrows(failure.getClass(), Files.createDirectories(path("/a")))
+    }
+  }
+
   @Test def listOfDirectory(): Unit = {
     Files.createDirectory(path("/dir"))
     Files.write(path("/dir/a"), Array[Byte](1))

@@ -22,6 +22,9 @@ final class ForwardingFileSystemProvider(base: Path)
   @volatile var accessDenied: Path = null
   @volatile var failListingAfterFirstEntry: Path = null
 
+  /** Thrown for every directory to create, whether it exists or not. */
+  @volatile var creationFailure: Exception = null
+
   /** Calls made by `Files.createDirectories`, oldest first. */
   @volatile var calls: List[String] = Nil
   private def record(call: String, path: Path): Unit =
@@ -93,6 +96,7 @@ final class ForwardingFileSystemProvider(base: Path)
 
   def createDirectory(dir: Path, attrs: FileAttribute[_]*): Unit = {
     record("create", dir)
+    if (creationFailure != null) throw creationFailure
     Files.createDirectory(unwrap(dir), attrs: _*)
   }
   def delete(path: Path): Unit = Files.delete(unwrap(path))

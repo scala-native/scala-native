@@ -204,6 +204,28 @@ class FileSetPermissionsOnWindowsTest {
         }
     }
 
+  @Test def attributesHiddenByTheParent(): Unit =
+    withTemporaryDirectory { dir =>
+      import AclEntryPermission._
+      val parent = dir.toPath()
+      val file = Files.createFile(parent.resolve("file"))
+      val directory = Files.createDirectory(parent.resolve("directory"))
+      for (path <- Seq(file, directory))
+        withDenied(path)(READ_ATTRIBUTES) {
+          assertTrue(Files.isReadable(path))
+          // The right to list the parent implies READ_ATTRIBUTES
+          withDenied(parent)(READ_DATA) {
+            if (path == file) assertFalse("isReadable", Files.isReadable(path))
+            // An enabled backup privilege still allows to read the attributes
+            val exists = Files.exists(path)
+            assertEquals("exists", canList(parent), exists)
+            assertEquals("isWritable", exists, Files.isWritable(path))
+            assertEquals("isExecutable", exists, Files.isExecutable(path))
+            assertEquals("canRead", exists, path.toFile().canRead())
+          }
+        }
+    }
+
   @Test def unreadableAclGrantsNothing(): Unit = {
     assumeSupportsSubprocesses()
     withTemporaryDirectory { dir =>

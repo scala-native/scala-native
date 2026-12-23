@@ -53,6 +53,7 @@ class ProcessTest {
       rejected(_.command().set(1, dir.toString + "\u0000"))
       rejected(_.redirectOutput(invalid))
       rejected(_.redirectError(invalid))
+      rejected(_.redirectErrorStream(true).redirectError(invalid))
       rejected(_.redirectInput(invalid))
       assertEquals(0, dir.toFile().list().length)
     } finally Files.delete(dir)

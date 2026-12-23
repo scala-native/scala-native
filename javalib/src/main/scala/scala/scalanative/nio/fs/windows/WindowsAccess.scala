@@ -19,7 +19,9 @@ import scala.scalanative.windows.winnt.AccessRights._
  */
 object WindowsAccess {
   def isExecutable(path: Path): Boolean =
-    isGranted(path)(checkAcl(_, FILE_EXECUTE))
+    isGranted(path) { target =>
+      target.toFile().exists() && checkAcl(target, FILE_EXECUTE)
+    }
 
   def isWritable(path: Path): Boolean =
     isGranted(path) { target =>
