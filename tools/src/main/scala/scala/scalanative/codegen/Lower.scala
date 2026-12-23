@@ -2292,7 +2292,9 @@ private[scalanative] object Lower {
         buf.unreachable(none)
         buf.label(lengthL)
       }
-      val length = constLength.fold[nir.Val](buf.conv(nir.Conv.Zext, nir.Type.Size, len, none))(nir.Val.Size(_))
+      val length = constLength.fold[nir.Val](
+        if (platform.is32Bit) len else buf.conv(nir.Conv.Zext, nir.Type.Size, len, none)
+      )(nir.Val.Size(_))
       val gcCall = nir.Op.Call(allocArraySig(arrayTy), allocArray, Seq(rtti(cls).const, length, nir.Val.Size(stride)))
       if (!meta.inlinesAllocation) buf.let(n, gcCall, unwind)
       else {
