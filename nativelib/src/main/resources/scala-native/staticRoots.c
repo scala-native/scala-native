@@ -16,12 +16,6 @@ static bool containsObject(const SNStaticSection *section, void *object) {
            address < (uintptr_t)section->end;
 }
 
-SN_SECTION_LOCAL bool scalanative_is_static_object(void *object) {
-    return containsObject(scalanative_static_classinfo_section(), object) ||
-           containsObject(scalanative_static_strings_section(), object) ||
-           containsObject(scalanative_static_globals_section(), object);
-}
-
 /* Cache used by runtime.ArrayClassCache. Not a GC root: its entries are classes
  * in static storage, which are never collected.
  */
@@ -41,6 +35,15 @@ SN_SECTION_LOCAL void **scalanative_array_class_cache = arrayClassCache;
 static _Alignas(
     RUNTIME_CLASS_ALIGNMENT) char runtimeClassPool[RUNTIME_CLASS_POOL_MAX];
 static _Atomic(size_t) runtimeClassPoolUsed;
+
+SN_SECTION_LOCAL bool scalanative_is_static_object(void *object) {
+    const SNStaticSection pool = {runtimeClassPool,
+                                  runtimeClassPool + RUNTIME_CLASS_POOL_MAX};
+    return containsObject(scalanative_static_classinfo_section(), object) ||
+           containsObject(scalanative_static_strings_section(), object) ||
+           containsObject(scalanative_static_globals_section(), object) ||
+           containsObject(&pool, object);
+}
 
 SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void) {
     const SNStaticSection *classes = scalanative_static_classlist_section();

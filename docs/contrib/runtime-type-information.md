@@ -141,14 +141,15 @@ An array type the linker never saw gets a class on first use:
   failure instead, to keep the inline code short.
 - Poly-inlined calls reach `ObjectArray` last, without a test: it stands for all
   arrays of references, including those with classes created at runtime.
-- With `SemanticsConfig.strictArrayCasts` disabled, casts only check that the
-  value is an array of references, as in earlier releases. Type tests and
-  reflection check element types either way.
+- With `SemanticsConfig.strictArrayCasts` disabled, casts to arrays of
+  references accept any array of references, as in earlier releases. Casts to
+  arrays of primitives, type tests and reflection are exact either way.
 
 ## Class list
 
-Every class and trait, except array markers, also has `<Name>$G9classlist`, a pointer to its RTTI in
-the `sn_classlist` section. `Class.forName` iterates that section.
+Every linked class and trait, except array markers, also has `<Name>$G9classlist`, a pointer to its
+RTTI in the `sn_classlist` section. `Class.forName` iterates that section. It resolves names of arrays
+with `ArrayClasses` instead, which also covers array classes created at runtime.
 
 ## Class instance tests
 

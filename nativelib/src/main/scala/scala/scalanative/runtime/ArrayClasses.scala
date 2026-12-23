@@ -57,8 +57,9 @@ object ArrayClasses {
           created
         }
       }
-    // Release store: threads that read the class from the cache see it
-    // initialized
+    // Release store: a thread that reads the class from the cache sees it
+    // initialized. Its reads depend on the loaded address, as for final
+    // fields, so ArrayClassCache.of needs no acquire load.
     val classPtr = castObjectToRawPtr(arrayClass)
     ffi.stdatomic.atomic_store_intptr(
       ArrayClassCache.entry(slot),
@@ -68,9 +69,8 @@ object ArrayClasses {
     classPtr
   }
 
-  // 0 also for runtime.Array, which has the array flag but no component type
   private def dimensions(cls: _Class[_]): Int =
-    if (cls.getComponentType() == null) 0
+    if (!cls.isArray()) 0
     else
       (cls.flags & _Class.Flags.ArrayDimensionsMask) >>>
         _Class.Flags.ArrayDimensionsShift
@@ -138,11 +138,11 @@ object ArrayClasses {
     append(message, " bytes) is full. Array types created at runtime:")
     var offset = 0L
     while (offset < used) {
-      append(message, "\n  ")
-      append(
-        message,
-        nameOf(castRawPtrToObject(elemRawPtr(pool, castLongToRawSize(offset))))
-      )
+      val rtti = elemRawPtr(pool, castLongToRawSize(offset))
+      if (isInitialized(rtti)) {
+        append(message, "\n  ")
+        append(message, nameOf(castRawPtrToObject(rtti)))
+      }
       offset += stride
     }
     append(
@@ -151,6 +151,18 @@ object ArrayClasses {
         "linker defines their classes."
     )
     new scala.scalanative.reflect.OutOfRuntimeClassSpaceError(message.toString)
+  }
+
+  // Other threads can still be in `create`, which sets the component last:
+  // until then it is null or, copied from the template, Object
+  private def isInitialized(rtti: RawPtr): Boolean = {
+    val component = ffi.stdatomic.atomic_load_intptr(
+      _Class.componentTypeField(rtti),
+      ffi.stdatomic.memory_order.memory_order_acquire
+    )
+    castRawPtrToLong(component) != 0L &&
+      castRawPtrToLong(component) !=
+      castRawPtrToLong(castObjectToRawPtr(classOf[Object]))
   }
 
   // Not inlined, to keep the code of the error message small
@@ -175,10 +187,15 @@ object ArrayClasses {
       storeInt(elemRawPtr(rawptr, MemoryLayout.Rtti.LockWordOffset), 0)
     cls.flags = (template.flags & ~_Class.Flags.ArrayDimensionsMask) |
       (dims << _Class.Flags.ArrayDimensionsShift)
-    cls.refFieldOffsets = castObjectToRawPtr(component)
     cls.name =
       if (dims > 1) "[" + component.getName()
       else "[L" + component.getName() + ";"
+    // Last, see isInitialized
+    ffi.stdatomic.atomic_store_intptr(
+      _Class.componentTypeField(rawptr),
+      castObjectToRawPtr(component),
+      ffi.stdatomic.memory_order.memory_order_release
+    )
     cls.asInstanceOf[Class[_]]
   }
 }

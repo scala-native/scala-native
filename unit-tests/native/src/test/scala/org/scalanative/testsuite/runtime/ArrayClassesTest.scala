@@ -72,7 +72,21 @@ class ArrayClassesTest {
     assertSame(classOf[ObjectArray], ArrayClasses.of(classOf[Object]))
   }
 
-  // runtime.Array has the array flag, but no component type
+  // runtime.Array has no component type, so it is an ordinary class
+  @Test def abstractArrayClassIsNotAnArray(): Unit = {
+    val cls = opaque(classOf[scala.scalanative.runtime.Array[_]])
+    assertFalse(cls.isArray())
+    assertNull(cls.getComponentType)
+    assertEquals("Array", cls.getSimpleName)
+    assertEquals("scala.scalanative.runtime.Array", cls.getTypeName)
+    assertSame(classOf[Object], cls.getSuperclass)
+
+    val arrays = opaque(ArrayClasses.of(cls))
+    assertTrue(arrays.isArray())
+    assertEquals("Array[]", arrays.getSimpleName)
+    assertEquals("scala.scalanative.runtime.Array[]", arrays.getTypeName)
+  }
+
   @Test def classOfArraysOfTheAbstractArrayClass(): Unit = {
     val component = classOf[scala.scalanative.runtime.Array[_]]
     val cls = ArrayClasses.of(component)
@@ -100,6 +114,16 @@ class ArrayClassesTest {
     )
   }
 
+  // The monitor must not treat the class, in static storage, as a heap object
+  @Test def monitorOfARuntimeClassSurvivesCollections(): Unit = {
+    val cls = ArrayClasses.of(classOf[LockedAtRuntime])
+    cls.synchronized { cls.wait(1L) } // inflates the monitor
+    collectGarbage()
+    cls.synchronized { cls.wait(1L) }
+    assertSame(cls, ArrayClasses.of(classOf[LockedAtRuntime]))
+    assertEquals("[L" + classOf[LockedAtRuntime].getName() + ";", cls.getName())
+  }
+
   @Test def elementsOfArraysOfReferencesAreScanned(): Unit = {
     val arrays = Array.fill(16)(Array.fill(64)(new Component))
     val refs = arrays.map(a => new WeakReference(a(0)))
@@ -112,7 +136,10 @@ class ArrayClassesTest {
 object ArrayClassesTest {
   private class Component
   private class NamedAtRuntime
+  private class LockedAtRuntime
   private class OnlyReflective
+
+  @noinline private def opaque(cls: Class[_]): Class[_] = cls
 
   private def collectGarbage(): Unit =
     for (_ <- 0 until 5) {

@@ -216,8 +216,10 @@ private[scalanative] object RuntimeTypeInformation {
         IsInterface | (meta.traitKey(trt) & TraitKeyMask) << TraitKeyShift
       case cls: Class =>
         def flag(cond: Boolean, bits: Int) = if (cond) bits else 0
-        // runtime.Array is a direct subclass of Object
-        val isArray = meta.isAt(cls, 1, nir.Rt.GenericArray.name)
+        // Subclasses of runtime.Array, a direct subclass of Object. It is
+        // abstract and has no element type, so it is not an array itself.
+        val isArray = cls.name != nir.Rt.GenericArray.name &&
+          meta.isAt(cls, 1, nir.Rt.GenericArray.name)
         val arrayFlags =
           if (!isArray) 0
           else

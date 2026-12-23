@@ -303,10 +303,12 @@ private[runtime] object _Class {
 
   // Component type of the array class `cls`, as a raw pointer
   @alwaysinline private[runtime] def rawComponentType(cls: RawPtr): RawPtr = {
+    Intrinsics.loadRawPtr(componentTypeField(cls))
+  }
+
+  @alwaysinline private[runtime] def componentTypeField(cls: RawPtr): RawPtr = {
     val like = classOf[ObjectArray].asInstanceOf[_Class[_]]
-    Intrinsics.loadRawPtr(
-      fieldOf(cls, like, Intrinsics.classFieldRawPtr(like, "refFieldOffsets"))
-    )
+    fieldOf(cls, like, Intrinsics.classFieldRawPtr(like, "refFieldOffsets"))
   }
 
   @alwaysinline private def same(ptr: RawPtr, cls: _Class[_]): Boolean =
