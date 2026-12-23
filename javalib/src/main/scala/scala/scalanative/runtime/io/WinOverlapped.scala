@@ -165,10 +165,11 @@ object WinOverlapped {
     val count = stackalloc[CInt]()
     while (true) {
       val err = WinIocp.await(port, entries, max, -1, count)
-      // Without a limit the wait only fails if the port is unusable; every
-      // request would then wait forever, so fail where it shows.
+      // The port is never closed, so a failure is transient (say, no memory):
+      // back off and retry. This thread must not end, every request needs it.
       if (err != 0)
-        throw IocpQueue.winException("GetQueuedCompletionStatusEx", err)
+        try Thread.sleep(1)
+        catch { case _: InterruptedException => () }
       else {
         var i = 0
         while (i < !count) {
@@ -177,7 +178,9 @@ object WinOverlapped {
           if (w != null) {
             w.bytes = WinIocp.entryBytes(entries, i)
             w.done = true
-            LockSupport.unpark(w.thread)
+            // A scheduler rejecting one thread must not strand the others.
+            try LockSupport.unpark(w.thread)
+            catch { case _: Throwable => () }
           }
           i += 1
         }
