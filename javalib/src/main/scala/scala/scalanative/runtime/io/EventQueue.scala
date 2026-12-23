@@ -123,9 +123,11 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   /** A descriptor that polls readable (on Windows, an event that is set) while
    *  this queue has events to report or a wakeup pending, so a waiter can park
    *  on its readiness (for example on an
-   *  [[scala.scalanative.runtime.IOPoller]]) and then call [[poll]] with a zero
-   *  timeout. `-1` when the backend has none (`poll(2)`). Valid until
-   *  [[close]].
+   *  [[scala.scalanative.runtime.IOPoller]]). Before each park, call [[poll]]
+   *  with a zero timeout until it reports nothing: a completion port watches
+   *  level-triggered sockets again only then. Waitable objects registered with
+   *  [[IocpQueue.addWaitable]] do not set the event. `-1` when the backend has
+   *  none (`poll(2)`). Valid until [[close]].
    */
   private[scalanative] def readinessHandle: Int
 

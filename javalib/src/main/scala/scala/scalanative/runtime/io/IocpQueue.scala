@@ -95,12 +95,23 @@ private[io] final class IocpQueue extends EventQueue {
       bases(fd) = baseOf(fd)
     }
     if (bases(fd) == Waitable) {
-      cancelWait(fd)
-      next.isArmed && { associate(fd, next.generation); true }
+      if (next.isArmed) associate(fd, next.generation) else cancelWait(fd)
     } else {
+      val pending = requests(fd) != 0L
       cancelRequest(fd)
-      next.isArmed && { submit(fd, next.generation, next.interest); true }
+      if (next.isArmed)
+        try submit(fd, next.generation, next.interest)
+        catch {
+          case ex: Throwable =>
+            // Put the previous request back. It cannot be kept until the new
+            // one is accepted: a poll started beside it may never complete.
+            if (pending)
+              try submit(fd, current.generation, current.interest)
+              catch { case _: Throwable => () }
+            throw ex
+        }
     }
+    next.isArmed
   }
 
   protected def waitKernel(events: Events, timeoutNanos: Long): Int = {
@@ -184,7 +195,7 @@ private[io] final class IocpQueue extends EventQueue {
     }
   }
 
-  /** Under `lock`. */
+  /** Under `lock`, with no request in flight for `fd`. */
   private def submit(fd: Int, generation: Int, interest: Int): Unit = {
     val op = WinIocp.newOp(fd, generation)
     if (op == null) throw new OutOfMemoryError("AFD poll request")
@@ -238,7 +249,9 @@ private[io] final class IocpQueue extends EventQueue {
       }
     }
 
-  /** Watches waitable object `fd` for the arm `generation`. Under `lock`. */
+  /** Watches waitable object `fd` for the arm `generation`, in place of the
+   *  association in flight, if any, which stays if this throws. Under `lock`.
+   */
   private def associate(fd: Int, generation: Int): Unit = {
     if (fd >= packets.length) {
       val n = grownSize(Math.max(packets.length, 16), fd)
@@ -246,22 +259,35 @@ private[io] final class IocpQueue extends EventQueue {
       waits = java.util.Arrays.copyOf(waits, n)
       waitGenerations = java.util.Arrays.copyOf(waitGenerations, n)
     }
-    if (packets(fd) == 0L) {
-      val p = stackalloc[Long]()
-      val err = WinIocp.createWaitPacket(p)
-      if (err != 0) throw winException("NtCreateWaitCompletionPacket", err)
-      packets(fd) = !p
-    }
+    // A packet holds one association: replacing a live one takes a new packet.
+    val current = packets(fd)
+    val live = waits(fd) != 0L
+    val packet =
+      if (current != 0L && !live) current
+      else {
+        val p = stackalloc[Long]()
+        val err = WinIocp.createWaitPacket(p)
+        if (err != 0) throw winException("NtCreateWaitCompletionPacket", err)
+        !p
+      }
     associations = (associations + 1) & Int.MaxValue
     val context = (fd.toLong << 32) | (associations.toLong + 1)
     val err = WinIocp.associateWaitPacket(
-      packets(fd),
+      packet,
       port,
       fd.toLong,
       WaitKey,
       context
     )
-    if (err != 0) throw winException("NtAssociateWaitCompletionPacket", err)
+    if (err != 0) {
+      if (packet != current) WinIocp.closeHandle(packet)
+      throw winException("NtAssociateWaitCompletionPacket", err)
+    }
+    if (live) {
+      WinIocp.cancelWaitPacket(current)
+      WinIocp.closeHandle(current)
+    }
+    packets(fd) = packet
     waits(fd) = context
     waitGenerations(fd) = generation
   }

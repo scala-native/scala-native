@@ -42,7 +42,7 @@ private[io] object NativeIO {
   def timeoutMillis(nanos: Long): Int =
     if (nanos < 0) -1
     else if (nanos == 0) 0
-    else Math.min((nanos + 999999L) / 1000000L, Int.MaxValue.toLong).toInt
+    else Math.min(1L + (nanos - 1L) / 1000000L, Int.MaxValue.toLong).toInt
 
   def setPollfd(p: Ptr[struct_pollfd], fd: Int, interest: Int): Unit = {
     p.fd = fd
