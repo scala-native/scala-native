@@ -144,13 +144,15 @@ private[interflow] object Frame {
         if (isSlot(op)) addresses(id) = block else escapes = true
       // Any value computed from an address may tell where the slot is: an
       // integer, an aggregate, a pointer loaded from memory a call may have
-      // stored the address to. Not a primitive loaded or returned by a call,
-      // nor the result of a comparison
+      // stored the address to, what a call returns. Not a comparison, the
+      // status a call returns, or a primitive loaded from the slot
       case nir.Inst.Let(id, op, _) =>
         val opaque = op match {
-          case _: nir.Op.Load | _: nir.Op.Call | _: nir.Op.Comp =>
-            !nir.Type.isPtrType(op.resty)
-          case _ => false
+          case _: nir.Op.Comp => true
+          case _: nir.Op.Call =>
+            op.resty == nir.Type.Bool || op.resty == nir.Type.Unit
+          case _: nir.Op.Load => !nir.Type.isPtrType(op.resty)
+          case _              => false
         }
         if (!opaque && mentions(uses.onOp(op))) addresses(id) = block
       case _ => ()
