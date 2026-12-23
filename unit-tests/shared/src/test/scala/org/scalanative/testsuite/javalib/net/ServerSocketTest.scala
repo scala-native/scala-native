@@ -8,6 +8,7 @@ import scala.concurrent.duration.DurationInt
 import scala.concurrent.{Await, Future}
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -101,29 +102,31 @@ class ServerSocketTest {
 
   // Scala Native Issue #5826
   @Test def receiveBufferSize_verify(): Unit = {
-
     // See comments in test of same name in SocketTest about OS restriction.
-    if (Platform.isLinux || Platform.isApple) {
-      val s = new ServerSocket()
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
 
-      try {
-        val prevValue = s.getReceiveBufferSize()
-        assertTrue(prevValue > 0)
+    val s = new ServerSocket()
 
-        val newValue = Math.max(3072, prevValue / 2)
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
 
-        s.setReceiveBufferSize(newValue)
+      val newValue = Math.max(3072, prevValue / 2)
 
-        val verifyValue = s.getReceiveBufferSize()
+      s.setReceiveBufferSize(newValue)
 
-        assertEquals(
-          "receiveBufferSize",
-          newValue,
-          verifyValue
-        )
-      } finally {
-        s.close()
-      }
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
     }
   }
 

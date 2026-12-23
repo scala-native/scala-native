@@ -181,29 +181,32 @@ class DatagramSocketTest {
 
   // Scala Native Issue #5826, part 1
   @Test def receiveBufferSize_verify(): Unit = {
+    // See comments in test of same name in SocketTest about OS restriction.
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
 
     // See comments in test of same name in SocketTest about OS restriction.
-    if (Platform.isLinux || Platform.isApple) {
-      val s = new DatagramSocket()
+    val s = new DatagramSocket()
 
-      try {
-        val prevValue = s.getReceiveBufferSize()
-        assertTrue(prevValue > 0)
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
 
-        val newValue = Math.max(3072, prevValue / 2)
+      val newValue = Math.max(3072, prevValue / 2)
 
-        s.setReceiveBufferSize(newValue)
+      s.setReceiveBufferSize(newValue)
 
-        val verifyValue = s.getReceiveBufferSize()
+      val verifyValue = s.getReceiveBufferSize()
 
-        assertEquals(
-          "receiveBufferSize",
-          newValue,
-          verifyValue
-        )
-      } finally {
-        s.close()
-      }
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
     }
   }
 
@@ -226,28 +229,30 @@ class DatagramSocketTest {
   // Scala Native Issue #5826, part 2
   @Test def sendBufferSize_verify(): Unit = {
 
-    // See comments in test of same name in SocketTest about OS restriction.
-    if (Platform.isLinux || Platform.isApple) {
-      val s = new DatagramSocket()
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
 
-      try {
-        val prevValue = s.getSendBufferSize()
-        assertTrue(prevValue > 0)
+    val s = new DatagramSocket()
 
-        val newValue = Math.max(3072, prevValue / 2)
+    try {
+      val prevValue = s.getSendBufferSize()
+      assertTrue(prevValue > 0)
 
-        s.setSendBufferSize(newValue)
+      val newValue = Math.max(3072, prevValue / 2)
 
-        val verifyValue = s.getSendBufferSize()
+      s.setSendBufferSize(newValue)
 
-        assertEquals(
-          "sendBufferSize",
-          newValue,
-          verifyValue
-        )
-      } finally {
-        s.close()
-      }
+      val verifyValue = s.getSendBufferSize()
+
+      assertEquals(
+        "sendBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
     }
   }
 

@@ -145,27 +145,30 @@ class SocketTest {
      * that is not a drawback here.
      */
 
-    if (Platform.isLinux || Platform.isApple) {
-      val s = new Socket()
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
 
-      try {
-        val prevValue = s.getReceiveBufferSize()
-        assertTrue(prevValue > 0)
+    val s = new Socket()
 
-        val newValue = Math.max(3072, prevValue / 2)
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
 
-        s.setReceiveBufferSize(newValue)
+      val newValue = Math.max(3072, prevValue / 2)
 
-        val verifyValue = s.getReceiveBufferSize()
+      s.setReceiveBufferSize(newValue)
 
-        assertEquals(
-          "receiveBufferSize",
-          newValue,
-          verifyValue
-        )
-      } finally {
-        s.close()
-      }
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
     }
   }
 
@@ -190,27 +193,30 @@ class SocketTest {
   @Test def sendBufferSize_verify(): Unit = {
     // See Linux & macOS only comments at top of receiveBufferSize_verify()
 
-    if (Platform.isLinux || Platform.isApple) {
-      val s = new Socket()
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
 
-      try {
-        val prevValue = s.getSendBufferSize()
-        assertTrue(prevValue > 0)
+    val s = new Socket()
 
-        val newValue = Math.max(3072, prevValue / 2)
+    try {
+      val prevValue = s.getSendBufferSize()
+      assertTrue(prevValue > 0)
 
-        s.setSendBufferSize(newValue)
+      val newValue = Math.max(3072, prevValue / 2)
 
-        val verifyValue = s.getSendBufferSize()
+      s.setSendBufferSize(newValue)
 
-        assertEquals(
-          "sendBufferSize",
-          newValue,
-          verifyValue
-        )
-      } finally {
-        s.close()
-      }
+      val verifyValue = s.getSendBufferSize()
+
+      assertEquals(
+        "sendBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
     }
   }
 
