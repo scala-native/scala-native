@@ -29,11 +29,12 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
 
   private val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
 
+  // Like the JDK, never follows links, unlike the other operations.
   def list(): ju.List[String] = Zone.acquire { implicit z =>
     val names = new ju.ArrayList[String]()
     val data = alloc[Win32FindStreamData]()
     val handle = FindFirstStreamW(
-      toCWideStringUTF16LE(extendedPath()),
+      toCWideStringUTF16LE(toExtendedPath(path.toString)),
       FindStreamInfoStandard,
       data,
       0.toUInt
@@ -118,8 +119,9 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
   }
 
   def delete(name: String): Unit = Zone.acquire { implicit z =>
-    if (!DeleteFileW(toCWideStringUTF16LE(streamPath(name))))
-      throw onStream(name, GetLastError())
+    val file = if (followLinks) WindowsLinks.followSymbolicLink(path) else path
+    if (!DeleteFileW(toCWideStringUTF16LE(streamPath(file, name))))
+      throw onStream(name, GetLastError(), file)
   }
 
   override def asMap: ju.Map[String, Object] = {
@@ -170,26 +172,25 @@ private[windows] final class WindowsUserDefinedFileAttributeView(
       throw new IllegalArgumentException("'name' has more than one element")
   }
 
-  private def extendedPath()(implicit z: Zone): String = {
-    val file = if (followLinks) WindowsLinks.followSymbolicLink(path) else path
-    toExtendedPath(file.toString)
-  }
-
   // An empty name or a stream type, as in "::$DATA", would name the file itself.
-  private def streamPath(name: String)(implicit z: Zone): String =
+  private def streamPath(file: Path, name: String)(implicit z: Zone): String =
     if (name.isEmpty() || name.exists(c => ":/\\\u0000".indexOf(c.toInt) >= 0))
       throw onStream(name, ErrorCodes.ERROR_INVALID_NAME)
-    else extendedPath() + ":" + name
+    else toExtendedPath(file.toString) + ":" + name
 
-  private def onStream(name: String, error: DWord): IOException =
-    WindowsException.onPathWithLastEror(s"$path:$name", error)
+  private def onStream(
+      name: String,
+      error: DWord,
+      file: Path = path
+  ): IOException =
+    WindowsException.onPathWithLastEror(s"$file:$name", error)
 
   // Opening a stream through a junction fails with FILE_FLAG_BACKUP_SEMANTICS.
   private def withStream[T](name: String, access: DWord, disposition: DWord)(
       fn: Handle => T
   ): T = Zone.acquire { implicit z =>
     withFileOpen(
-      streamPath(name),
+      streamPath(path, name),
       access,
       disposition = disposition,
       attributes =

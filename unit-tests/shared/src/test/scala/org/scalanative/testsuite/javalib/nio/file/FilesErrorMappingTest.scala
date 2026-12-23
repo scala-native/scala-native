@@ -130,6 +130,13 @@ class FilesErrorMappingTest {
     }
   }
 
+  @Test def toRealPathOfMissingFileKeepsShortNamesOnWindows(): Unit = {
+    assumeTrue(isWindows)
+    val missing = Paths.get("C:\\PROGRA~1\\missing-file")
+    val e = assertThrows(classOf[NoSuchFileException], missing.toRealPath())
+    assertEquals(missing.toString, e.getFile())
+  }
+
   @Test def readSymbolicLinkOfRegularFileThrowsNotLink(): Unit =
     withTempDirectory { dir =>
       val file = Files.createFile(dir.resolve("file"))

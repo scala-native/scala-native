@@ -223,7 +223,8 @@ class WindowsPath private[windows] (
     else {
       WindowsPathParser(toFile().getCanonicalPath()) match {
         case p if Files.exists(p, Array.empty) => p
-        case p => throw new NoSuchFileException(p.path)
+        case _                                 =>
+          throw new NoSuchFileException(toAbsolutePath().normalize().toString)
       }
     }
   }

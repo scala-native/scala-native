@@ -31,7 +31,9 @@ class UserDefinedFileAttributeViewTest {
     view(path, options: _*).list().toScalaSeq.toSet
 
   private def value(path: Path, name: String): String =
-    new String(Files.getAttribute(path, s"user:$name").asInstanceOf[Array[Byte]])
+    new String(
+      Files.getAttribute(path, s"user:$name").asInstanceOf[Array[Byte]]
+    )
 
   private def withTempDir(fn: Path => Unit): Unit =
     IoTestHelpers.withTemporaryDirectory { file =>
@@ -346,26 +348,92 @@ class UserDefinedFileAttributeViewTest {
     } finally Files.delete(file)
   }
 
-  @Test def symbolicLinks(): Unit = {
+  private def assumeSymbolicLinks(): Unit = {
     onlyWindows()
     assumeTrue(
       "Symbolic link creation requires admin privileges or Developer Mode",
       Platform.canCreateSymbolicLinks
     )
-    withFile { file =>
-      val link = file.resolveSibling("link")
-      Files.createSymbolicLink(link, file)
-      view(link).write("attr", bytes("value"))
-      assertEquals(Set("attr"), names(file))
+  }
+
+  // Like the JDK, only list never follows the link.
+  private def testSymbolicLink(target: Path): Unit = {
+    val link = target.resolveSibling("link")
+    Files.createSymbolicLink(link, target.getFileName())
+    val follow = view(link)
+    val noFollow = view(link, LinkOption.NOFOLLOW_LINKS)
+
+    follow.write("attr", bytes("target"))
+    assertEquals(Set("attr"), names(target))
+    assertEquals(Set.empty, names(link))
+    assertTrue(Files.readAttributes(link, "user:*").isEmpty())
+    assertEquals(6, follow.size("attr"))
+    assertEquals("target", value(link, "attr"))
+    assertThrows(classOf[NoSuchFileException], noFollow.size("attr"))
+    assertThrows(classOf[NoSuchFileException], noFollow.delete("attr"))
+
+    noFollow.write("attr", bytes("link"))
+    noFollow.write("own", bytes("link"))
+    assertEquals(4, noFollow.size("attr"))
+    assertEquals("target", value(link, "attr"))
+    assertEquals(Set("attr"), names(target))
+    assertEquals(Set("attr", "own"), names(link))
+    assertEquals(
+      Set("attr", "own"),
+      names(link, LinkOption.NOFOLLOW_LINKS)
+    )
+    // Listed on the link, but read from the target
+    assertEquals(
+      s"$link:own",
+      assertThrows(
+        classOf[NoSuchFileException],
+        Files.readAttributes(link, "user:*")
+      ).getFile()
+    )
+    assertEquals(
+      s"${target.toRealPath()}:own",
+      assertThrows(classOf[NoSuchFileException], follow.delete("own"))
+        .getFile()
+    )
+
+    follow.delete("attr")
+    assertEquals(Set.empty, names(target))
+    assertEquals(Set("attr", "own"), names(link))
+    noFollow.delete("attr")
+    assertEquals(Set("own"), names(link))
+  }
+
+  @Test def symbolicLinkToFile(): Unit = {
+    assumeSymbolicLinks()
+    withFile(testSymbolicLink(_))
+  }
+
+  @Test def symbolicLinkToDirectory(): Unit = {
+    assumeSymbolicLinks()
+    withTempDir { dir =>
+      testSymbolicLink(Files.createDirectory(dir.resolve("target")))
+    }
+  }
+
+  @Test def danglingSymbolicLink(): Unit = {
+    assumeSymbolicLinks()
+    withTempDir { dir =>
+      val target = dir.resolve("missing")
+      val link = Files.createSymbolicLink(dir.resolve("link"), target)
+      def failingPath(code: => Unit): String =
+        assertThrows(classOf[NoSuchFileException], code).getFile()
+
+      assertEquals(Set.empty, names(link))
+      assertEquals(s"$link:attr", failingPath(view(link).size("attr")))
+      assertEquals(
+        link.toString(),
+        failingPath(view(link).write("attr", bytes("value")))
+      )
+      assertFalse(Files.exists(target))
+      assertEquals(link.toString(), failingPath(view(link).delete("attr")))
+
+      view(link, LinkOption.NOFOLLOW_LINKS).write("attr", bytes("value"))
       assertEquals(Set("attr"), names(link))
-      assertEquals("value", value(link, "attr"))
-
-      val noFollow = view(link, LinkOption.NOFOLLOW_LINKS)
-      assertEquals(Set.empty, names(link, LinkOption.NOFOLLOW_LINKS))
-      assertThrows(classOf[NoSuchFileException], noFollow.size("attr"))
-
-      view(link).delete("attr")
-      assertEquals(Set.empty, names(file))
     }
   }
 
