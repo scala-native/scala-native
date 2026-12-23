@@ -181,13 +181,6 @@ class DatagramSocketTest {
 
   // Scala Native Issue #5826, part 1
   @Test def receiveBufferSize_verify(): Unit = {
-    // See comments in test of same name in SocketTest about OS restriction.
-    assumeTrue(
-      "Only Linux, macOS and Windows have been exercised",
-      Platform.isLinux || Platform.isApple || Platform.isWindows
-    )
-
-    // See comments in test of same name in SocketTest about OS restriction.
     val s = new DatagramSocket()
 
     try {
@@ -228,12 +221,6 @@ class DatagramSocketTest {
 
   // Scala Native Issue #5826, part 2
   @Test def sendBufferSize_verify(): Unit = {
-
-    assumeTrue(
-      "Only Linux, macOS and Windows have been exercised",
-      Platform.isLinux || Platform.isApple || Platform.isWindows
-    )
-
     val s = new DatagramSocket()
 
     try {
@@ -257,11 +244,6 @@ class DatagramSocketTest {
   }
 
   @Test def bufferSizeNotPositive(): Unit = {
-    assumeTrue(
-      "Scala Native checks the size only on Windows",
-      Platform.executingInJVM || Platform.isWindows
-    )
-
     val s = new DatagramSocket()
     try {
       val receiveSize = s.getReceiveBufferSize()

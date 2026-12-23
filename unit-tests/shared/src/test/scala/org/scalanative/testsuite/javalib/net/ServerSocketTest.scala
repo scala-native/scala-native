@@ -8,11 +8,9 @@ import scala.concurrent.duration.DurationInt
 import scala.concurrent.{Await, Future}
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform
 
 class ServerSocketTest {
 
@@ -102,12 +100,6 @@ class ServerSocketTest {
 
   // Scala Native Issue #5826
   @Test def receiveBufferSize_verify(): Unit = {
-    // See comments in test of same name in SocketTest about OS restriction.
-    assumeTrue(
-      "Only Linux, macOS and Windows have been exercised",
-      Platform.isLinux || Platform.isApple || Platform.isWindows
-    )
-
     val s = new ServerSocket()
 
     try {
@@ -131,11 +123,6 @@ class ServerSocketTest {
   }
 
   @Test def bufferSizeNotPositive(): Unit = {
-    assumeTrue(
-      "Scala Native checks the size only on Windows",
-      Platform.executingInJVM || Platform.isWindows
-    )
-
     val s = new ServerSocket()
     try {
       val receiveSize = s.getReceiveBufferSize()

@@ -25,12 +25,9 @@ object SocketHelpers {
     WinSocketApiOps.init()
   }
 
-  // Winsock accepts sizes <= 0.
   private[net] def checkBufferSize(size: Int): Unit =
-    if (isWindows) {
-      if (size <= 0)
-        throw new IllegalArgumentException(s"Invalid buffer size: $size")
-    }
+    if (size <= 0)
+      throw new IllegalArgumentException(s"Invalid buffer size: $size")
 
   // scripted-tests/platform-specific/java-net-socket uses this method.
   def isReachableByEcho(ip: String, timeout: Int, port: Int): Boolean = {
