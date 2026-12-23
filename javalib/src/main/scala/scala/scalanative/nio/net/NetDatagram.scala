@@ -144,11 +144,15 @@ object NetDatagram {
       nfd: NetFd,
       events: Int,
       blocking: Boolean,
-      err: Int
+      err: Int,
+      deadlineNanos: Long = NoDeadline
   ): Boolean =
     if (err == EAGAIN || err == EWOULDBLOCK) {
-      if (blocking) { nfd.await(events, NoDeadline); true }
-      else false
+      if (blocking) {
+        Net.checkDeadline(deadlineNanos, "Receive timed out")
+        nfd.await(events, deadlineNanos)
+        true
+      } else false
     } else if (err == EINTR) true
     else throw ioException(err)
 
@@ -167,28 +171,42 @@ object NetDatagram {
       out: Received,
       target: InetSocketAddress,
       family: Int,
-      targets: Targets
+      targets: Targets,
+      deadlineNanos: Long = NoDeadline
   ): Long = {
     val events = if (op == OpSend) Write else Read
+    // A blocking call cannot honour a deadline, so a timed one waits in the
+    // poller. On an fd in blocking mode it passes MSG_DONTWAIT and the fd
+    // stays in blocking mode for later untimed calls; without the flag the
+    // fd leaves blocking mode.
+    val timed = deadlineNanos != NoDeadline
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
       var rc = 0L
       var err = 0
-      if (direct(nfd, blocking)) {
+      val direct = nfd.inBlockingMode && {
+        val keep = blocking && IOWait.currentPoller() == null
+        if (!keep || (timed && Net.dontWait == 0)) nfd.leaveBlockingMode()
+        keep && !timed
+      }
+      val flags = if (timed && nfd.inBlockingMode) Net.dontWait else 0
+      if (direct) {
         nfd.beginDirect(events)
         try {
-          rc = once(op, nfd.fd, true, buf, len, out, target, family, targets)
+          rc = once(op, nfd.fd, true, 0, buf, len, out, target, family, targets)
           if (rc < 0) err = Net.lastError()
         } finally nfd.endDirect(events)
         // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
         if (rc <= 0) nfd.checkNotClosed()
       } else {
-        rc = once(op, nfd.fd, false, buf, len, out, target, family, targets)
+        rc =
+          once(op, nfd.fd, false, flags, buf, len, out, target, family, targets)
         if (rc < 0) err = Net.lastError()
       }
       if (rc >= 0) result = rc
-      else if (!retryAfter(nfd, events, blocking, err)) result = WouldBlock
+      else if (!retryAfter(nfd, events, blocking, err, deadlineNanos))
+        result = WouldBlock
     }
     result
   }
@@ -197,6 +215,7 @@ object NetDatagram {
       op: Int,
       fd: Int,
       mayBlock: Boolean,
+      flags: Int,
       buf: Ptr[Byte],
       len: Int,
       out: Received,
@@ -204,7 +223,7 @@ object NetDatagram {
       family: Int,
       targets: Targets
   ): Long =
-    if (op == OpRecvFrom) receiveOnce(fd, buf, len, out, mayBlock)
+    if (op == OpRecvFrom) receiveOnce(fd, buf, len, out, mayBlock, flags)
     else if (op == OpRecv) {
       val n =
         if (mayBlock) Net.ssize(socket.recv(fd, buf, len.toUSize, 0))
@@ -234,16 +253,19 @@ object NetDatagram {
   }
 
   /** Receives one datagram into `buf` (`len` may be 0: the datagram is then
-   *  consumed and dropped). `null` when non-blocking and none is queued.
+   *  consumed and dropped). `null` when non-blocking and none is queued. In
+   *  blocking mode it gives up with `SocketTimeoutException` once
+   *  `deadlineNanos` passes (see `Net.deadline`); the descriptor stays usable.
    */
   def receive(
       nfd: NetFd,
       buf: Ptr[Byte],
       len: Int,
-      blocking: Boolean
+      blocking: Boolean,
+      deadlineNanos: Long = NoDeadline
   ): Received = {
     val out = new Received(0, null)
-    if (receive(nfd, buf, len, blocking, out)) out else null
+    if (receive(nfd, buf, len, blocking, out, deadlineNanos)) out else null
   }
 
   /** [[receive]] into `out`, which may be reused across calls; `false` when
@@ -255,10 +277,31 @@ object NetDatagram {
       len: Int,
       blocking: Boolean,
       out: Received
+  ): Boolean = receive(nfd, buf, len, blocking, out, NoDeadline)
+
+  /** [[receive]] into `out` that gives up once `deadlineNanos` passes. */
+  def receive(
+      nfd: NetFd,
+      buf: Ptr[Byte],
+      len: Int,
+      blocking: Boolean,
+      out: Received,
+      deadlineNanos: Long
   ): Boolean = {
     nfd.acquire()
     try {
-      val rc = ioLoop(nfd, OpRecvFrom, buf, len, blocking, out, null, 0, null)
+      val rc = ioLoop(
+        nfd,
+        OpRecvFrom,
+        buf,
+        len,
+        blocking,
+        out,
+        null,
+        0,
+        null,
+        deadlineNanos
+      )
       if (rc == WouldBlock) false
       else { out.count = rc.toInt; true }
     } finally nfd.release()
@@ -273,7 +316,8 @@ object NetDatagram {
       buf: Ptr[Byte],
       len: Int,
       out: Received,
-      mayBlock: Boolean
+      mayBlock: Boolean,
+      flags: Int
   ): Long = {
     val sa = stackalloc[Byte](Net.SockaddrSize)
     memset(sa, 0, Net.SockaddrSize.toUSize)
@@ -285,7 +329,7 @@ object NetDatagram {
     val from = sa.asInstanceOf[Ptr[sockaddr]]
     val rc =
       if (mayBlock) Net.ssize(socket.recvfrom(fd, into, n, 0, from, salen))
-      else Net.ssize(Calls.recvfrom(fd, into, n, 0, from, salen))
+      else Net.ssize(Calls.recvfrom(fd, into, n, flags, from, salen))
     if (rc >= 0 || truncated(rc)) {
       setSource(out, sa, Math.min((!salen).toInt, Net.SockaddrSize))
       if (rc >= 0) Math.min(rc, len.toLong) else len.toLong
@@ -721,8 +765,9 @@ object NetDatagram {
   final val Unblock = 6
 
   /** Applies membership operation `op` for `group` on `ni` (and `source`, for
-   *  the source operations). Throws `UnsupportedOperationException` when the
-   *  system has no source filtering.
+   *  the source operations). A null `ni` lets the system choose the interface.
+   *  Throws `UnsupportedOperationException` when the system has no source
+   *  filtering.
    */
   def membership(
       nfd: NetFd,
@@ -750,9 +795,9 @@ object NetDatagram {
       } else a.getAddress()
     val g = raw(group)
     val s = raw(source)
-    val v4if = ipv4Of(ni)
+    val v4if = if (ni == null) null else ipv4Of(ni)
     val ifAddr = if (v4if == null) new Array[Byte](4) else v4if.getAddress()
-    val index = ni.getIndex()
+    val index = if (ni == null) 0 else ni.getIndex()
     val rc = nfd.use { fd =>
       membershipOnce(fd, ipv6Level, op, g, s, index, ifAddr)
     }

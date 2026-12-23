@@ -62,11 +62,17 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
        * Currently the looser comparison of InetAddress instances must be done
        * manually.
        */
-      this.hashCode() == obj.asInstanceOf[InetAddress].hashCode()
+      val that = obj.asInstanceOf[InetAddress]
+      // Equal hash codes alone are not enough: distinct addresses collide.
+      ju.Arrays.equals(this.ipAddress, that.rawAddress) &&
+        this.hashCode() == that.hashCode()
     }
   }
 
   def getAddress() = ipAddress.clone // Disallow outside change to arg contents
+
+  /** The address bytes without a copy; callers must not change them. */
+  private[java] def rawAddress: Array[Byte] = ipAddress
 
   def getCanonicalHostName(): String = {
     // reverse name lookup with cache
