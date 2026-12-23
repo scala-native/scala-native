@@ -29,6 +29,12 @@ private[scalanative] object AllocationFastPath {
     nir.Type.Unit
   )
 
+  // The fast path is likely, as UNLIKELY marks the slow one in C
+  private val ExpectName = Extern("llvm.expect.i1")
+  private val Expect = nir.Val.Global(ExpectName, nir.Type.Ptr)
+  private val ExpectSig =
+    nir.Type.Function(Seq(nir.Type.Bool, nir.Type.Bool), nir.Type.Bool)
+
   private final val AllocatorOffset = 0
   private final val BytemapOffset = 0
   private final val CursorOffset = 8
@@ -90,7 +96,8 @@ private[scalanative] object AllocationFastPath {
       nir.Defn
         .Var(extern, CurrentMutatorThreadName, nir.Type.Ptr, nir.Val.Null),
       nir.Defn.Declare(extern, ThreadLocalAddressName, ThreadLocalAddressSig),
-      nir.Defn.Declare(extern, PrefetchName, PrefetchSig)
+      nir.Defn.Declare(extern, PrefetchName, PrefetchSig),
+      nir.Defn.Declare(extern, ExpectName, ExpectSig)
     )
   }
 
@@ -168,7 +175,11 @@ private[scalanative] object AllocationFastPath {
     def and(a: nir.Val, b: nir.Val) =
       buf.bin(nir.Bin.And, nir.Type.Bool, a, b, none)
 
-    val fastL, slowL, joinL = fresh()
+    val limitL, fastL, slowL, joinL = fresh()
+    def branchIfLikely(cond: nir.Val, thenL: nir.Local) = {
+      val likely = buf.call(ExpectSig, Expect, Seq(cond, nir.Val.True), none)
+      buf.branch(likely, nir.Next(thenL), nir.Next(slowL))
+    }
     val mutatorThread =
       if (!meta.platform.isMultithreadingEnabled) CurrentMutatorThread
       else
@@ -182,13 +193,21 @@ private[scalanative] object AllocationFastPath {
       buf.load(nir.Type.Ptr, field(mutatorThread, AllocatorOffset), none)
     val cursorField = field(allocator, CursorOffset)
     val start = buf.load(nir.Type.Ptr, cursorField, none)
+    val hasBlock =
+      buf.comp(nir.Comp.Ine, nir.Type.Ptr, start, nir.Val.Null, none)
+    branchIfLikely(and(small, hasBlock), limitL)
+
+    /* The limit is loaded after the branch, as in C: one load pair with the
+     * cursor would overlap the store of the previous allocation and wait for
+     * it instead of forwarding it.
+     */
+    buf.label(limitL)
     val end = buf.elem(nir.Type.Byte, start, Seq(size), none)
     val limit = buf.load(nir.Type.Ptr, field(allocator, LimitOffset), none)
-    val fits = and(
-      buf.comp(nir.Comp.Ine, nir.Type.Ptr, start, nir.Val.Null, none),
-      buf.comp(nir.Comp.Ule, nir.Type.Ptr, end, limit, none)
+    branchIfLikely(
+      buf.comp(nir.Comp.Ule, nir.Type.Ptr, end, limit, none),
+      fastL
     )
-    buf.branch(and(small, fits), nir.Next(fastL), nir.Next(slowL))
 
     buf.label(fastL)
     buf.store(nir.Type.Ptr, cursorField, end, none)

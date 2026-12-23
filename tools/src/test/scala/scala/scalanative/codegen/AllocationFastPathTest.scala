@@ -69,6 +69,7 @@ class AllocationFastPathTest extends CodeGenSpec {
       val body = function(module, name)
       assertTrue(name, body.contains(mutatorThreadAddress))
       assertTrue(name, body.contains("@\"llvm.prefetch.p0\""))
+      assertTrue(name, body.contains("@\"llvm.expect.i1\""))
     }
     val obj = function(module, "Main$D3obj")
     assertTrue(obj, obj.contains("@\"scalanative_GC_alloc_small\"("))
