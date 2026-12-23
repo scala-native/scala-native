@@ -145,8 +145,10 @@ class ProcessHandleTestOnJDK9 {
     )
     for (_ <- 0 until 10) {
       val proc = processForCommand("sleep", "60").start()
-      proc.destroyForcibly()
-      assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
+      try {
+        proc.destroyForcibly()
+        assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
+      } finally stop(proc)
     }
   }
 

@@ -188,12 +188,14 @@ private[process] object SysctlProcessTable extends UnixProcessTable {
       pid: Long,
       startMillis: Long,
       force: Boolean
-  ): Boolean = {
-    if (LinktimeInfo.isNetBSD) {
-      if (pid > 0 && validPid(pid)) SysctlProcessInfo.awaitExec(pid.toInt)
-    }
-    super.terminate(pid, startMillis, force)
-  }
+  ): Boolean =
+    if (LinktimeInfo.isNetBSD)
+      pid > 0 && validPid(pid) && {
+        SysctlProcessInfo.awaitExec(pid.toInt)
+        // It might have exited and its pid been reused during the wait
+        sameStart(startMillis, startTime(pid))
+      } && super.terminate(pid, startMillis, force)
+    else super.terminate(pid, startMillis, force)
 
   override protected def executable(pid: Long): String = {
     val path = SysctlProcessInfo.executable(pid.toInt)
