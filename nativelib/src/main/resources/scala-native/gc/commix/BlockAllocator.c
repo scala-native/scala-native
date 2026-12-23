@@ -163,11 +163,16 @@ BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
         first = blockAllocator->smallestSuperblock.cursor;
     }
     if (first != NULL) {
-        uint32_t left = (uint32_t)(blockAllocator->smallestSuperblock.limit -
-                                   blockAllocator->smallestSuperblock.cursor);
-        uint32_t more = max - taken < left ? max - taken : left;
-        blockAllocator->smallestSuperblock.cursor += more;
-        taken += more;
+        // A block taken from the coalescing superblock leaves the cursor as
+        // it was, possibly NULL
+        BlockMeta *cursor = blockAllocator->smallestSuperblock.cursor;
+        BlockMeta *limit = blockAllocator->smallestSuperblock.limit;
+        if (cursor != limit) {
+            uint32_t left = (uint32_t)(limit - cursor);
+            uint32_t more = max - taken < left ? max - taken : left;
+            blockAllocator->smallestSuperblock.cursor = cursor + more;
+            taken += more;
+        }
         atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, taken,
                                   memory_order_relaxed);
         if (first + taken > blockAllocator->everAllocatedLimit)
