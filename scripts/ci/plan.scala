@@ -112,7 +112,7 @@ enum Workflow(
       extends Workflow(
         "toolchain",
         base = Trigger.Always,
-        extended = Trigger.Changed(toolchainPaths)
+        extended = Trigger.Changed(toolchainPaths ++ globs("cli/**"))
       )
   case Linux
       extends Workflow(

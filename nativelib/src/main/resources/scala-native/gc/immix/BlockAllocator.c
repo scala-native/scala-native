@@ -99,50 +99,65 @@ BlockAllocator_getFreeBlockSlow(BlockAllocator *blockAllocator) {
             superblock + BlockMeta_SuperblockSize(superblock);
         // it might be safe to remove this
         BlockMeta_SetSuperblockSize(superblock, 0);
-        BlockMeta_SetFlag(superblock, block_simple);
     }
     return superblock;
 }
 
-static BlockMeta *BlockAllocator_getFreeBlock(BlockAllocator *blockAllocator,
-                                              bool canUseReserve) {
-    BlockMeta *block;
+BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
+                                        bool canUseReserve, uint32_t max,
+                                        uint32_t *count) {
     BlockAllocator_Acquire(blockAllocator);
-    if (!canUseReserve) {
+    uint32_t free = atomic_load_explicit(&blockAllocator->freeBlockCount,
+                                         memory_order_relaxed);
+    if (canUseReserve) {
+        max = 1;
+    } else {
         uint32_t reserve = heap.blockCount / 64;
         if (reserve < 2)
             reserve = 2;
         if (reserve > 128)
             reserve = 128;
-        if (atomic_load_explicit(&blockAllocator->freeBlockCount,
-                                 memory_order_relaxed) <= reserve) {
+        if (free <= reserve) {
             BlockAllocator_Release(blockAllocator);
+            *count = 0;
             return NULL;
         }
+        // At most 1/64 of what is left above the reserve: little sits unused
+        // in other threads' batches when the heap runs out.
+        uint32_t cap = (free - reserve) / 64;
+        if (cap == 0)
+            cap = 1;
+        if (max > cap)
+            max = cap;
     }
+    BlockMeta *first;
+    uint32_t taken = 0;
     if (blockAllocator->smallestSuperblock.cursor >=
         blockAllocator->smallestSuperblock.limit) {
-        block = BlockAllocator_getFreeBlockSlow(blockAllocator);
+        first = BlockAllocator_getFreeBlockSlow(blockAllocator);
+        if (first != NULL) {
+            taken = 1;
+        }
     } else {
-        block = blockAllocator->smallestSuperblock.cursor;
-        BlockMeta_SetFlag(block, block_simple);
-        blockAllocator->smallestSuperblock.cursor++;
+        first = blockAllocator->smallestSuperblock.cursor;
     }
-    if (block != NULL)
-        atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, 1,
+    if (first != NULL) {
+        uint32_t left = (uint32_t)(blockAllocator->smallestSuperblock.limit -
+                                   blockAllocator->smallestSuperblock.cursor);
+        uint32_t more = max - taken < left ? max - taken : left;
+        blockAllocator->smallestSuperblock.cursor += more;
+        taken += more;
+        atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, taken,
                                   memory_order_relaxed);
+    }
     BlockAllocator_Release(blockAllocator);
-    return block;
+    *count = taken;
+    return first;
 }
 
-INLINE BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *allocator) {
-    return BlockAllocator_getFreeBlock(allocator, true);
-}
-
-BlockMeta *
-BlockAllocator_GetFreeBlockForSmallAllocation(BlockAllocator *allocator,
-                                              bool canUseReserve) {
-    return BlockAllocator_getFreeBlock(allocator, canUseReserve);
+BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
+    uint32_t count;
+    return BlockAllocator_GetFreeBlocks(blockAllocator, true, 1, &count);
 }
 
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,

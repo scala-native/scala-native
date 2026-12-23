@@ -443,23 +443,9 @@ object Character {
 
   def hashCode(value: scala.Char): scala.Int = value
 
-  import CharacterCache.cache
-
-  def valueOf(charValue: scala.Char): Character = {
-    if (charValue > 127) {
-      new Character(charValue)
-    } else {
-      val idx = charValue.toInt
-      val cached = cache(idx)
-      if (cached != null) {
-        cached
-      } else {
-        val newchar = new Character(charValue)
-        cache(idx) = newchar
-        newchar
-      }
-    }
-  }
+  // Values 0..127 are boxed from a static cache, see Lower.BoxCaches
+  @inline def valueOf(charValue: scala.Char): Character =
+    scala.Char.box(charValue)
 
   def getType(ch: scala.Char): Int = getType(ch.toInt)
 
@@ -844,23 +830,23 @@ object Character {
   }
 
   /* Conversions */
-  def toUpperCase(c: scala.Char): scala.Char = {
+  @inline def toUpperCase(c: scala.Char): scala.Char =
     toUpperCase(c.toInt).toChar
-  }
 
-  def toUpperCase(codePoint: Int): Int = {
-    import CaseUtil._
-    toCase(codePoint, a, z, lowerBeta, lowerRanges, lowerDeltas, lowerSteps)
-  }
+  // U+00B5 is the first char above ASCII with an upper case
+  @inline def toUpperCase(codePoint: Int): Int =
+    if (codePoint < 0xb5) {
+      if (codePoint >= 'a' && codePoint <= 'z') codePoint - 32 else codePoint
+    } else toCase(codePoint, lowerRanges, lowerDeltas, lowerSteps)
 
-  def toLowerCase(c: scala.Char): scala.Char = {
+  @inline def toLowerCase(c: scala.Char): scala.Char =
     toLowerCase(c.toInt).toChar
-  }
 
-  def toLowerCase(codePoint: Int): Int = {
-    import CaseUtil._
-    toCase(codePoint, A, Z, upperMu, upperRanges, upperDeltas, upperSteps)
-  }
+  // U+00C0 is the first char above ASCII with a lower case
+  @inline def toLowerCase(codePoint: Int): Int =
+    if (codePoint < 0xc0) {
+      if (codePoint >= 'A' && codePoint <= 'Z') codePoint + 32 else codePoint
+    } else toCase(codePoint, upperRanges, upperDeltas, upperSteps)
 
   def toChars(codePoint: Int): Array[Char] = {
     if (!isValidCodePoint(codePoint))
@@ -1693,59 +1679,24 @@ object Character {
     2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 0, 2, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1)
 
-  private[Character] object CaseUtil {
-    lazy val a = lowerRanges(0)
-    lazy val z = lowerRanges(1)
-    lazy val A = upperRanges(0)
-    lazy val Z = upperRanges(1)
-    // other low char optimization whitespace, punctuation, etc.
-    lazy val upperMu = upperRanges(2)
-    lazy val lowerBeta = lowerRanges(2)
-    def insertionPoint(idx: Int) = (-(idx) - 1)
-    def convert(codePoint: Int, delta: Int) = codePoint - delta
-  }
-
   private[Character] def toCase(
       codePoint: Int,
-      asciiLow: Int,
-      asciiHigh: Int,
-      lowFilter: Int,
       ranges: Array[scala.Int],
       deltas: Array[scala.Int],
       steps: Array[scala.Byte]
   ): Int = {
-    import CaseUtil._
-    if (asciiLow <= codePoint && codePoint <= asciiHigh)
-      convert(codePoint, deltas(0)) // ascii
-    else if (codePoint < lowFilter) codePoint // whitespace, punctuation, etc.
+    val idx = Arrays.binarySearch(ranges, codePoint)
+    if (idx >= 0) codePoint - deltas(idx)
     else {
-      val idx = Arrays.binarySearch(ranges, codePoint)
-      if (idx >= 0) {
-        convert(codePoint, deltas(idx))
-      } else {
-        val ip = insertionPoint(idx)
-        // ip == 0 is below ranges but < lowFilter above covers that
-        if (ip == ranges.size) codePoint // above ranges
-        else {
-          val step = steps(ip)
-          if (step == 0) {
-            // no range involved
-            codePoint
-          } else {
-            val delta = deltas(ip)
-            val upperBound = ranges(ip)
-            if (step == 1) {
-              convert(codePoint, delta)
-            } else {
-              // step == 2 so check both odd or even
-              if ((upperBound & 1) == (codePoint & 1)) {
-                convert(codePoint, delta)
-              } else {
-                codePoint
-              }
-            }
-          }
-        }
+      val ip = -idx - 1
+      // ip == 0 is below the ranges, which the callers handle
+      if (ip == ranges.size) codePoint // above ranges
+      else {
+        val step = steps(ip)
+        // step 2: every other code point of the range, as its upper bound
+        if (step == 1 || step == 2 && (ranges(ip) & 1) == (codePoint & 1))
+          codePoint - deltas(ip)
+        else codePoint
       }
     }
   }
@@ -2823,8 +2774,4 @@ object Character {
   // def toTitleCase(c: scala.Char): scala.Char
   // def getNumericValue(c: scala.Char): Int
   // ...
-}
-
-private[lang] object CharacterCache {
-  private[lang] val cache = new Array[java.lang.Character](128)
 }
