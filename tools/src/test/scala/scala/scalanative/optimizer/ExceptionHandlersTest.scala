@@ -342,6 +342,35 @@ class ExceptionHandlersTest extends OptimizerSpec {
       )
     }
 
+  /* An integer computed from the address of the slot is kept by an object,
+   * so the slot does not serve every execution of the allocation.
+   */
+  @Test def stackAllocationWhoseAddressIsKeptIsNotInlinedIntoMethodWithHandlers()
+      : Unit =
+    optimized(
+      """|import scala.scalanative.unsafe._
+         |object Test {
+         |  final class Holder(var address: Long)
+         |  @noinline def opaque(x: Int): Int = x
+         |  @inline def onStack(holder: Holder, x: Int): Int = {
+         |    val ptr = stackalloc[Int]()
+         |    !ptr = opaque(x)
+         |    holder.address = ptr.toLong + 1
+         |    !ptr
+         |  }
+         |  @noinline def guarded(holder: Holder, x: Int): Int =
+         |    try onStack(holder, x)
+         |    catch { case _: IllegalStateException => -1 }
+         |  def main(args: Array[String]): Unit =
+         |    println(guarded(new Holder(0), args.length))
+         |}
+         |""".stripMargin
+    ) { defns =>
+      val guarded = optimizedMethod(defns, "Test$", "guarded")
+      assertTrue(guarded.show, calls(guarded, "onStack"))
+      assertFalse(guarded.show, stackallocs(guarded))
+    }
+
   @Test def calleeWithHandlersIsNotInlinedAfterStackAllocation(): Unit =
     optimized(
       """|import scala.scalanative.unsafe._

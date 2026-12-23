@@ -101,17 +101,18 @@ private[interflow] object Frame {
 
   /** Whether every stack allocation of a method is a single element whose
    *  address is used only in the block that allocates it, and does not leave
-   *  it: not stored, returned or passed to another block, also once converted
-   *  to an integer. An execution of the allocation is then done with its slot
-   *  before the next one, and a single slot allocated in the entry block of the
-   *  frame serves all of them.
+   *  it: not stored, returned or passed to another block, neither are the
+   *  values computed from it, such as an integer or an aggregate holding it. An
+   *  execution of the allocation is then done with its slot before the next
+   *  one, and a single slot allocated in the entry block of the frame serves
+   *  all of them.
    *
    *  The address may be passed to a call, as it is when the allocation is in a
    *  loop and the stack is restored at every iteration (see
    *  MergePostProcessor).
    */
   def allocatesTransiently(defn: nir.Defn.Define): Boolean = {
-    // Addresses of the allocations and the pointers derived from them in the
+    // Addresses of the allocations and the values derived from them in the
     // same block, with that block. A block may come before the ones it is
     // dominated by, so they are all found before their uses are checked
     val addresses = mutable.Map.empty[nir.Local, nir.Local]
@@ -141,14 +142,17 @@ private[interflow] object Frame {
         block = id
       case nir.Inst.Let(id, op: nir.Op.Stackalloc, _) =>
         if (isSlot(op)) addresses(id) = block else escapes = true
-      // What is loaded is the content of the slot, not its address
-      case nir.Inst.Let(_, _: nir.Op.Load, _) => ()
-      // A conversion may turn an address into an integer, which still tells
-      // where the slot is
+      // Any value computed from an address may tell where the slot is: an
+      // integer, an aggregate, a pointer loaded from memory a call may have
+      // stored the address to. Not a primitive loaded or returned by a call,
+      // nor the result of a comparison
       case nir.Inst.Let(id, op, _) =>
-        val derives = op.isInstanceOf[nir.Op.Conv] ||
-          nir.Type.isPtrType(op.resty)
-        if (derives && mentions(uses.onOp(op))) addresses(id) = block
+        val opaque = op match {
+          case _: nir.Op.Load | _: nir.Op.Call | _: nir.Op.Comp =>
+            !nir.Type.isPtrType(op.resty)
+          case _ => false
+        }
+        if (!opaque && mentions(uses.onOp(op))) addresses(id) = block
       case _ => ()
     }
     val iter = defn.insts.iterator
