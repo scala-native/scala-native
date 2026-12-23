@@ -20,7 +20,9 @@ import java.{lang => jl}
 import scalanative.libc.{errno => _, _}
 import scalanative.meta.LinktimeInfo.isWindows
 import scalanative.nio.fs.unix.UnixException
-import scalanative.nio.fs.{FileHelpers, GenericFileSystemProvider}
+import scalanative.nio.fs.{
+  DiscardableOutput, FileHelpers, GenericFileSystemProvider
+}
 import scalanative.posix.dirent._
 import scalanative.posix.direntOps._
 import scalanative.posix.errno._
@@ -92,8 +94,40 @@ object Files {
       target,
       Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
     )
-    try in.transferTo(out)
-    finally out.close()
+    transferOrDelete(in, out, target)
+  }
+
+  /* Copies `in` to `out`, the new file at `target`. A copy which fails is
+   * not left there: a provider may otherwise keep what was written as a
+   * whole file (an entry of an archive).
+   */
+  private def transferOrDelete(
+      in: InputStream,
+      out: OutputStream,
+      target: Path
+  ): Long = {
+    var copied = false
+    // A close which finds another file there has not made the target
+    var ours = true
+    try {
+      val n = in.transferTo(out)
+      copied = true
+      n
+    } finally
+      out match {
+        // Nothing appears at the target, so nothing is deleted by its name
+        case d: DiscardableOutput if !copied => d.discard()
+        case _                               =>
+          try out.close()
+          catch {
+            case e: FileAlreadyExistsException =>
+              ours = false
+              throw e
+          } finally
+            if (!copied && ours)
+              try providerOf(target).deleteIfExists(target)
+              catch { case _: IOException => () }
+      }
   }
 
   /* Copy between file systems of two providers: neither of them knows the
@@ -146,8 +180,7 @@ object Files {
           target,
           Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
         )
-        try in.transferTo(out)
-        finally out.close()
+        transferOrDelete(in, out, target)
       } finally in.close()
     }
 
@@ -197,6 +230,27 @@ object Files {
     val copyOptions =
       Array[CopyOption](COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS) ++
         options.filter(_ == REPLACE_EXISTING)
+    /* A source which cannot be deleted afterwards is refused before the
+     * target changes: one of a read-only file store, a directory with
+     * entries.
+     */
+    if (source.getFileName() == null)
+      throw new FileSystemException(
+        source.toString,
+        null,
+        "a root can not be moved"
+      )
+    val readOnlySource =
+      try getFileStore(source).isReadOnly()
+      catch { case _: UnsupportedOperationException | _: IOException => false }
+    if (readOnlySource) throw new ReadOnlyFileSystemException()
+    if (isDirectory(source, Array(LinkOption.NOFOLLOW_LINKS))) {
+      val entries = newDirectoryStream(source)
+      try
+        if (entries.iterator().hasNext())
+          throw new DirectoryNotEmptyException(source.toString)
+      finally entries.close()
+    }
     copyAcrossProviders(source, target, copyOptions)
     // Paths of two providers may name the same file, now the moved one
     if (!sameFileKey(source, target)) delete(source)
