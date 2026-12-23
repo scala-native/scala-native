@@ -813,7 +813,9 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   }
 
   /** The edges of an event on persistent `e`: detaches and resolves the waiters
-   *  into `woken` from `count`; returns the new count.
+   *  into `woken` from `count`; returns the new count. A waiter resolved
+   *  already is skipped: `offerAll` may put one detached from the read slot
+   *  into the write slot.
    */
   private def edgeEvent(
       e: Entry,
@@ -825,11 +827,15 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     var c = count
     if (failed || flags.hasAny(Readable)) {
       val w = e.edge(read = true)
-      if (w != null) { woken(c) = resolved(w, ready = true); c += 1 }
+      if (w != null && w.isPending) {
+        woken(c) = resolved(w, ready = true); c += 1
+      }
     }
     if (failed || flags.hasAny(Writable)) {
       val w = e.edge(read = false)
-      if (w != null) { woken(c) = resolved(w, ready = true); c += 1 }
+      if (w != null && w.isPending) {
+        woken(c) = resolved(w, ready = true); c += 1
+      }
     }
     c
   }
