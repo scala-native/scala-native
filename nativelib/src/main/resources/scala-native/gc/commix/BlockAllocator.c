@@ -267,13 +267,14 @@ BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
 #endif
         BlockMeta_SetSuperblockMiddle(current, superblock);
     }
+    // Under the lock, so a batch refill does not size itself on these blocks
+    atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, size,
+                              memory_order_relaxed);
     BlockAllocator_Release(blockAllocator);
     GC_LOG_DEBUG(
         "BlockAllocator_GetFreeSuperblock(%" PRIu32 ") = %p %" PRIu32, size,
         superblock,
         BlockMeta_GetBlockIndex(blockAllocator->blockMetaStart, superblock));
-    atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, size,
-                              memory_order_relaxed);
     return superblock;
 }
 
