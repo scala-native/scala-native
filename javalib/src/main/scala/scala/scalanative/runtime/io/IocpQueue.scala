@@ -75,6 +75,10 @@ private[io] final class IocpQueue extends EventQueue {
   private var repolls = new Array[Int](16)
   private var repollCount = 0
 
+  /** How many of the next poll requests fail; for tests, set under `lock`. */
+  private var failingSubmits = 0
+  private[io] def failNextSubmits(n: Int): Unit = locked { failingSubmits = n }
+
   private[io] def internalHandles: List[Int] = Nil
 
   private[scalanative] def readinessHandle: Int = ready.toInt
@@ -107,7 +111,13 @@ private[io] final class IocpQueue extends EventQueue {
             // one is accepted: a poll started beside it may never complete.
             if (pending)
               try submit(fd, current.generation, current.interest)
-              catch { case _: Throwable => () }
+              catch {
+                case _: Throwable =>
+                  // The next wait tries again, or reports the handle; one
+                  // already blocked has to start over.
+                  deferRepoll(fd)
+                  signal()
+              }
             throw ex
         }
     }
@@ -115,18 +125,24 @@ private[io] final class IocpQueue extends EventQueue {
   }
 
   protected def waitKernel(events: Events, timeoutNanos: Long): Int = {
-    val max = events.capacity
-    val entries = scratch.ensure(max, WinIocp.entrySize)
+    val capacity = events.capacity
+    val entries = scratch.ensure(capacity, WinIocp.entrySize)
     val count = stackalloc[CInt]()
-    val ms = timeoutMillis(timeoutNanos)
     WinIocp.resetEvent(ready)
-    if (repollCount > 0) locked(submitRepolls())
+    val failed = if (repollCount > 0) locked(submitRepolls(events)) else 0
+    if (failed == capacity) {
+      WinIocp.setEvent(ready) // more may be queued
+      return failed
+    }
+    val max = capacity - failed
+    val ms = if (failed > 0) 0 else timeoutMillis(timeoutNanos)
     val err =
       if (ms == 0) WinIocpNow.await(port, entries, max, 0, count)
       else WinIocp.await(port, entries, max, ms, count)
+    if (err != 0 && failed > 0) return failed // the next wait reports it
     if (err != 0) throw winException("GetQueuedCompletionStatusEx", err)
     if (!count == max) WinIocp.setEvent(ready) // more may be queued
-    var written = 0
+    var written = failed
     var i = 0
     while (i < !count) {
       val key = WinIocp.entryKey(entries, i)
@@ -197,6 +213,10 @@ private[io] final class IocpQueue extends EventQueue {
 
   /** Under `lock`, with no request in flight for `fd`. */
   private def submit(fd: Int, generation: Int, interest: Int): Unit = {
+    if (failingSubmits > 0) {
+      failingSubmits -= 1
+      throw new IOException("AFD poll failed for a test")
+    }
     val op = WinIocp.newOp(fd, generation)
     if (op == null) throw new OutOfMemoryError("AFD poll request")
     val err = WinIocp.poll(afd, op, bases(fd), afdEvents(interest), ready)
@@ -227,7 +247,7 @@ private[io] final class IocpQueue extends EventQueue {
         state.generation == generation
       current && {
         val flags = eventFlags(result)
-        if (flags == 0) { repoll(fd, state); false }
+        if (flags == 0) !repoll(fd, state) && fail(events, idx, fd, state)
         else {
           val emitted = emit(events, idx, fd, generation, flags)
           if (!state.isLevelTriggered || result.hasAny(AFD_POLL_LOCAL_CLOSE))
@@ -322,33 +342,49 @@ private[io] final class IocpQueue extends EventQueue {
   }
 
   /** Polls the deferred handles still armed with no request in flight (a re-arm
-   *  since made its own). Under `lock`.
+   *  since made its own), and reports those that cannot be polled; returns the
+   *  events written. Stops once `events` is full. Under `lock`.
    */
-  private def submitRepolls(): Unit = {
+  private def submitRepolls(events: Events): Int = {
+    var written = 0
     var i = 0
-    while (i < repollCount) {
+    while (i < repollCount && written < events.capacity) {
       val fd = repolls(i)
       val state = handles.state(fd)
       val idle =
         if (bases(fd) == Waitable) fd >= waits.length || waits(fd) == 0L
         else requests(fd) == 0L
       if (state.isRegistered && state.inKernel && state.isArmed && idle)
-        repoll(fd, state)
+        if (!repoll(fd, state) && fail(events, written, fd, state))
+          written += 1
       i += 1
     }
-    repollCount = 0
+    System.arraycopy(repolls, i, repolls, 0, repollCount - i)
+    repollCount -= i
+    written
   }
 
-  /** Polls again under the same arm; a failure disarms the handle. Under
-   *  `lock`.
-   */
-  private def repoll(fd: Int, state: HandleState): Unit =
-    try
+  /** Polls again under the same arm; false if that failed. Under `lock`. */
+  private def repoll(fd: Int, state: HandleState): Boolean =
+    try {
       if (bases(fd) == Waitable) associate(fd, state.generation)
       else submit(fd, state.generation, state.interest)
-    catch {
-      case _: IOException => handles(fd) = state.disarmed
-    }
+      true
+    } catch { case _: IOException => false }
+
+  /** Reports a handle that can no longer be polled as an error at `idx`, once:
+   *  it is disarmed. Under `lock`.
+   */
+  private def fail(
+      events: Events,
+      idx: Int,
+      fd: Int,
+      state: HandleState
+  ): Boolean = {
+    val emitted = emit(events, idx, fd, state.generation, Error)
+    handles(fd) = state.disarmed
+    emitted
+  }
 
   // A waitable handle is checked first: the socket queries would all fail.
   private def baseOf(fd: Int): Long =
