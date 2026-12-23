@@ -1,0 +1,614 @@
+package java.nio.channels
+
+import java.net._
+import java.nio.ByteBuffer
+import java.nio.channels.spi.SelectorProvider
+import java.util.Objects
+import java.util.concurrent.locks.ReentrantLock
+
+import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, isWindows}
+import scala.scalanative.nio.net.{Net, NetDatagram, NetFd, NetOptions}
+import scala.scalanative.runtime.io.{EventQueue, IOWait}
+import scala.scalanative.unsafe.Ptr
+
+/* A UDP channel over the net core (scala.scalanative.nio.net).
+ *
+ * Locks: at most one receive/read (readLock) and one send/write (writeLock)
+ * at a time. stateLock guards the binding, the connection and the multicast
+ * memberships; it is never held across a wait, so options, addresses and
+ * memberships never wait for a blocked receive. bind, connect and disconnect
+ * take all three, so they wait for IO in progress, as the javadoc says.
+ */
+private[channels] final class DatagramChannelImpl private (
+    provider: SelectorProvider,
+    nfd: NetFd,
+    family: Int
+) extends DatagramChannel(provider)
+    with BlockingChannelSupport
+    with SelChImpl {
+
+  private val readLock = new ReentrantLock()
+  private val writeLock = new ReentrantLock()
+  private val stateLock = new ReentrantLock()
+
+  private def ipv6: Boolean = family == Net.INET6
+
+  @volatile private var localAddr: InetSocketAddress = null
+  @volatile private var remoteAddr: InetSocketAddress = null
+  // The address bound before connect, which disconnect returns to.
+  private var boundBeforeConnect: InetSocketAddress = null
+  // The interface set with IP_MULTICAST_IF, read back as given.
+  @volatile private var multicastIf: NetworkInterface = null
+
+  // Reused by every receive (guarded by readLock) and send (writeLock).
+  private val received = new NetDatagram.Received(0, null)
+  private val targets = new NetDatagram.Targets()
+
+  // Guarded by stateLock.
+  private val memberships = new java.util.ArrayList[MembershipKeyImpl]()
+
+  // NetworkChannel
+
+  def bind(local: SocketAddress): DatagramChannel = {
+    locked(readLock) {
+      locked(writeLock) {
+        locked(stateLock) {
+          ensureOpen()
+          if (localAddr != null) throw new AlreadyBoundException()
+          val isa =
+            if (local == null) Net.anyAddress(ipv6, 0)
+            else Net.checkAddress(local, ipv6)
+          bindTo(isa)
+        }
+      }
+    }
+    this
+  }
+
+  private def bindTo(isa: InetSocketAddress): Unit = {
+    Net.bind(nfd, ipv6, isa)
+    localAddr = Net.localAddress(nfd)
+  }
+
+  /* send, receive and connect bind an unbound socket first, as bind(null). */
+  private def ensureBound(): Unit =
+    if (localAddr == null) locked(stateLock) {
+      ensureOpen()
+      if (localAddr == null) bindTo(Net.anyAddress(ipv6, 0))
+    }
+
+  def getLocalAddress(): SocketAddress = {
+    ensureOpen()
+    localAddr
+  }
+
+  def setOption[T](name: SocketOption[T], value: T): DatagramChannel = {
+    NetOptions.checkSupported(name, NetDatagram.options)
+    locked(stateLock) {
+      ensureOpen()
+      if (NetDatagram.isMulticastOption(name)) {
+        NetDatagram.setMulticastOption(nfd, family, name, value)
+        if (name == StandardSocketOptions.IP_MULTICAST_IF)
+          multicastIf = value.asInstanceOf[NetworkInterface]
+      } else {
+        NetOptions.set(nfd, ipv6, name, value)
+        /* On Apple and the BSDs, SO_REUSEADDR lets UDP sockets share a port
+         * only for multicast addresses; SO_REUSEPORT makes it general, as on
+         * Linux.
+         */
+        if (name == StandardSocketOptions.SO_REUSEADDR) {
+          if (isLinux || isWindows) ()
+          else
+            NetOptions.set(nfd, ipv6, StandardSocketOptions.SO_REUSEPORT, value)
+        }
+      }
+    }
+    this
+  }
+
+  def getOption[T](name: SocketOption[T]): T = {
+    NetOptions.checkSupported(name, NetDatagram.options)
+    ensureOpen()
+    val v =
+      if (name == StandardSocketOptions.IP_MULTICAST_IF) {
+        val cached = multicastIf
+        if (cached != null) cached
+        else NetDatagram.multicastInterface(nfd, family)
+      } else if (NetDatagram.isMulticastOption(name))
+        NetDatagram.getMulticastOption(nfd, family, name)
+      else NetOptions.get(nfd, ipv6, name)
+    v.asInstanceOf[T]
+  }
+
+  def supportedOptions(): java.util.Set[SocketOption[_]] =
+    NetDatagram.options
+
+  // The DatagramSocket adapter comes with java.net.DatagramSocket on the net
+  // core.
+  def socket(): DatagramSocket =
+    throw new UnsupportedOperationException(
+      "DatagramChannel.socket() is not yet supported"
+    )
+
+  // Connection
+
+  def isConnected(): Boolean = remoteAddr != null && isOpen()
+
+  def getRemoteAddress(): SocketAddress = {
+    ensureOpen()
+    remoteAddr
+  }
+
+  def connect(remote: SocketAddress): DatagramChannel = {
+    val target = Net.connectTarget(NetDatagram.checkTarget(remote, family))
+    ensureOpen()
+    blockingOp(readLock) {
+      locked(writeLock) {
+        locked(stateLock) {
+          ensureOpen()
+          if (remoteAddr != null) throw new AlreadyConnectedException()
+          if (localAddr == null) bindTo(Net.anyAddress(ipv6, 0))
+          val before = localAddr
+          NetDatagram.connect(nfd, target, family)
+          boundBeforeConnect = before
+          remoteAddr = target
+          localAddr = Net.localAddress(nfd)
+        }
+      }
+    }
+    useBlockingModeIfPlatform()
+    this
+  }
+
+  /* After the association is dissolved the socket is bound to the wildcard
+   * address again. Linux also unbinds the port unless bind(2) named one;
+   * the channel's port is then bound again, so its address is kept.
+   */
+  def disconnect(): DatagramChannel = {
+    locked(readLock) {
+      locked(writeLock) {
+        locked(stateLock) {
+          if (isOpen() && remoteAddr != null) {
+            NetDatagram.disconnect(nfd, family)
+            remoteAddr = null
+            val now = Net.localAddress(nfd)
+            val before = boundBeforeConnect
+            if (now.getPort == 0 && before != null) bindTo(before)
+            else if (before != null && now.getPort == before.getPort &&
+                now.getAddress.isAnyLocalAddress())
+              localAddr = before // Apple and the BSDs drop a bound address
+            else localAddr = now
+          }
+        }
+      }
+    }
+    this
+  }
+
+  // Unconnected IO
+
+  def send(src: ByteBuffer, target: SocketAddress): Int = {
+    Objects.requireNonNull(src)
+    val isa = NetDatagram.checkTarget(target, family)
+    ensureOpen()
+    blockingOp(writeLock) {
+      ensureBound()
+      val peer = remoteAddr
+      val to =
+        if (peer == null) withMulticastScope(isa)
+        else if (Net.connectTarget(isa) == peer)
+          null // to the peer, via send(2)
+        else throw new AlreadyConnectedException()
+      // Connected, an empty send is an empty write: nothing is sent.
+      if (to == null && !src.hasRemaining()) 0 else sendFrom(src, to)
+    }
+  }
+
+  /* A link- or node-local IPv6 group without a scope goes out on the
+   * IP_MULTICAST_IF interface; macOS needs that interface as the scope id.
+   */
+  private def withMulticastScope(isa: InetSocketAddress): InetSocketAddress =
+    isa.getAddress match {
+      case v6: Inet6Address
+          if v6.getScopeId() == 0 &&
+            (v6.isMCLinkLocal() || v6.isMCNodeLocal()) =>
+        val ni = multicastIf
+        if (ni == null) isa
+        else
+          new InetSocketAddress(
+            Inet6Address.getByAddress(null, v6.getAddress(), ni.getIndex()),
+            isa.getPort
+          )
+      case _ => isa
+    }
+
+  private def sendFrom(src: ByteBuffer, to: InetSocketAddress): Int = {
+    val pos = src.position()
+    val rem = src.remaining()
+    val n =
+      NetDatagram.send(
+        nfd,
+        src.address + pos,
+        rem,
+        to,
+        family,
+        isBlocking(),
+        targets
+      )
+    if (n == NetDatagram.WouldBlock) 0
+    else {
+      src.position(pos + n.toInt)
+      n.toInt
+    }
+  }
+
+  def receive(dst: ByteBuffer): SocketAddress = {
+    if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
+    ensureOpen()
+    blockingOp(readLock) {
+      ensureBound()
+      val pos = dst.position()
+      val r = received
+      val got = NetDatagram.receive(
+        nfd,
+        dst.address + pos,
+        dst.remaining(),
+        isBlocking(),
+        r
+      )
+      if (!got) null
+      else {
+        dst.position(pos + r.count)
+        r.source
+      }
+    }
+  }
+
+  // Connected IO
+
+  private def ensureConnected(): Unit =
+    if (remoteAddr == null) throw new NotYetConnectedException()
+
+  def read(dst: ByteBuffer): Int = {
+    if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
+    ensureOpen()
+    ensureConnected()
+    blockingOp(readLock) {
+      ensureConnected()
+      val pos = dst.position()
+      val n =
+        NetDatagram.read(nfd, dst.address + pos, dst.remaining(), isBlocking())
+      dst.position(pos + n)
+      n
+    }
+  }
+
+  def read(dsts: Array[ByteBuffer], offset: Int, length: Int): Long = {
+    SocketChannelImpl.checkBounds(dsts, offset, length)
+    var i = offset
+    while (i < offset + length) {
+      if (dsts(i).isReadOnly())
+        throw new IllegalArgumentException("Read-only buffer")
+      i += 1
+    }
+    ensureOpen()
+    ensureConnected()
+    blockingOp(readLock) {
+      ensureConnected()
+      val v = SocketChannelImpl.vectorOf(dsts, offset, length)
+      val n: Long =
+        if (v.count == 0)
+          NetDatagram.read(nfd, null.asInstanceOf[Ptr[Byte]], 0, isBlocking())
+        else NetDatagram.readv(nfd, v.addrs, v.lens, v.count, isBlocking())
+      if (n > 0) v.advance(n)
+      n
+    }
+  }
+
+  def write(src: ByteBuffer): Int = {
+    Objects.requireNonNull(src)
+    ensureOpen()
+    ensureConnected()
+    blockingOp(writeLock) {
+      ensureConnected()
+      // An empty write sends nothing, unlike an empty send().
+      if (!src.hasRemaining()) 0 else sendFrom(src, null)
+    }
+  }
+
+  def write(srcs: Array[ByteBuffer], offset: Int, length: Int): Long = {
+    SocketChannelImpl.checkBounds(srcs, offset, length)
+    ensureOpen()
+    ensureConnected()
+    blockingOp(writeLock) {
+      ensureConnected()
+      val v = SocketChannelImpl.vectorOf(srcs, offset, length)
+      val n =
+        if (v.count == 0) 0L
+        else NetDatagram.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
+      if (n == NetDatagram.WouldBlock) 0L
+      else {
+        v.advance(n)
+        n
+      }
+    }
+  }
+
+  // Multicast
+
+  def join(group: InetAddress, interf: NetworkInterface): MembershipKey =
+    joinImpl(group, interf, null)
+
+  def join(
+      group: InetAddress,
+      interf: NetworkInterface,
+      source: InetAddress
+  ): MembershipKey = {
+    Objects.requireNonNull(source, "source")
+    joinImpl(group, interf, source)
+  }
+
+  private def sameFamily(a: InetAddress, b: InetAddress): Boolean =
+    a.isInstanceOf[Inet6Address] == b.isInstanceOf[Inet6Address]
+
+  private def checkSource(group: InetAddress, source: InetAddress): Unit = {
+    if (source.isAnyLocalAddress() || source.isMulticastAddress())
+      throw new IllegalArgumentException(s"$source is not a unicast address")
+    if (!sameFamily(group, source))
+      throw new IllegalArgumentException(
+        "Source address is not of the group's type"
+      )
+  }
+
+  private def joinImpl(
+      group: InetAddress,
+      interf: NetworkInterface,
+      source: InetAddress
+  ): MembershipKey = {
+    Objects.requireNonNull(group, "group")
+    Objects.requireNonNull(interf, "interf")
+    if (!group.isMulticastAddress())
+      throw new IllegalArgumentException(s"$group is not a multicast address")
+    if (group.isInstanceOf[Inet6Address] && !ipv6)
+      throw new IllegalArgumentException("Group is not an IPv4 address")
+    if (source != null) checkSource(group, source)
+    locked(stateLock) {
+      ensureOpen()
+      var anySource: MembershipKeyImpl = null
+      var sameSource: MembershipKeyImpl = null
+      var sourceSpecific = false
+      memberships.forEach { k =>
+        if (k.group() == group && k.networkInterface() == interf) {
+          if (k.sourceAddress() == null) anySource = k
+          else {
+            sourceSpecific = true
+            if (k.sourceAddress() == source) sameSource = k
+          }
+        }
+      }
+      if (source == null) {
+        if (anySource != null) anySource
+        else {
+          if (sourceSpecific)
+            throw new IllegalStateException(
+              "Already a source-specific member of the group"
+            )
+          addMembership(group, interf, null)
+        }
+      } else {
+        if (anySource != null)
+          throw new IllegalStateException(
+            "Already a member of the group for all sources"
+          )
+        if (sameSource != null) sameSource
+        else addMembership(group, interf, source)
+      }
+    }
+  }
+
+  private def addMembership(
+      group: InetAddress,
+      interf: NetworkInterface,
+      source: InetAddress
+  ): MembershipKeyImpl = {
+    val op = if (source == null) NetDatagram.Join else NetDatagram.JoinSource
+    NetDatagram.membership(nfd, family, op, group, interf, source)
+    val key = new MembershipKeyImpl(this, group, interf, source)
+    memberships.add(key)
+    key
+  }
+
+  private[channels] def dropKey(key: MembershipKeyImpl): Unit =
+    locked(stateLock) {
+      if (key.isValid()) {
+        key.invalidate()
+        memberships.remove(key)
+        if (isOpen()) {
+          val op =
+            if (key.sourceAddress() == null) NetDatagram.Leave
+            else NetDatagram.LeaveSource
+          try
+            NetDatagram.membership(
+              nfd,
+              family,
+              op,
+              key.group(),
+              key.networkInterface(),
+              key.sourceAddress()
+            )
+          catch { case _: java.io.IOException => () } // the key is gone anyway
+        }
+      }
+    }
+
+  private[channels] def blockSource(
+      key: MembershipKeyImpl,
+      source: InetAddress
+  ): Unit = {
+    Objects.requireNonNull(source, "source")
+    if (key.sourceAddress() != null)
+      throw new IllegalStateException("Key is source-specific")
+    if (!key.isValid()) throw new IllegalStateException("Key is not valid")
+    checkSource(key.group(), source)
+    // macOS accepts MCAST_BLOCK_SOURCE but still delivers looped datagrams.
+    if (isMac)
+      throw new UnsupportedOperationException("Source filtering not supported")
+    locked(stateLock) {
+      if (!key.isValid()) throw new IllegalStateException("Key is not valid")
+      if (!key.blocked.contains(source)) {
+        NetDatagram.membership(
+          nfd,
+          family,
+          NetDatagram.Block,
+          key.group(),
+          key.networkInterface(),
+          source
+        )
+        key.blocked.add(source)
+      }
+    }
+  }
+
+  private[channels] def unblockSource(
+      key: MembershipKeyImpl,
+      source: InetAddress
+  ): Unit = {
+    Objects.requireNonNull(source, "source")
+    locked(stateLock) {
+      if (!key.isValid()) throw new IllegalStateException("Key is not valid")
+      if (!key.blocked.contains(source))
+        throw new IllegalStateException("Not blocked")
+      try
+        NetDatagram.membership(
+          nfd,
+          family,
+          NetDatagram.Unblock,
+          key.group(),
+          key.networkInterface(),
+          source
+        )
+      catch {
+        case e: java.io.IOException =>
+          throw new IllegalStateException("Cannot unblock source", e)
+      }
+      key.blocked.remove(source)
+    }
+  }
+
+  // Lifecycle
+
+  /* Closing the socket drops its memberships in the kernel; the keys are
+   * invalidated here.
+   */
+  protected def implCloseSelectableChannel(): Unit = {
+    locked(stateLock) {
+      memberships.forEach(_.invalidate())
+      memberships.clear()
+    }
+    SelectorImpl.channelClosing(this)
+    nfd.close()
+  }
+
+  // Every mode works on the non-blocking fd; nothing to change.
+  protected def implConfigureBlocking(block: Boolean): Unit =
+    if (!block) nfd.leaveBlockingModeIfOpen()
+
+  /* A blocking channel opened or connected by a platform thread is likely
+   * used by one: its fd goes to blocking mode (see NetFd), so a receive is
+   * one blocking call. The first virtual thread to use it, or a switch to
+   * non-blocking mode, sets it non-blocking again for good.
+   */
+  private[channels] def useBlockingModeIfPlatform(): Unit =
+    if (isBlocking() && IOWait.currentPoller() == null)
+      nfd.enterBlockingMode()
+
+  // Selection (K7): a UDP socket is never hung up, so it is armed in every
+  // state.
+
+  private[channels] def selectorFd: Int = nfd.fd
+
+  private[channels] def eventInterest(ops: Int): Int =
+    (if ((ops & SelectionKey.OP_READ) != 0) EventQueue.Read else 0) |
+      (if ((ops & SelectionKey.OP_WRITE) != 0) EventQueue.Write else 0)
+
+  private[channels] def readyOps(flags: Int): Int = {
+    import SelectionKey._
+    import EventQueue.{Error, HangUp, Readable, Writable}
+    if ((flags & (Error | HangUp)) != 0) OP_READ | OP_WRITE
+    else
+      (if ((flags & Readable) != 0) OP_READ else 0) |
+        (if ((flags & Writable) != 0) OP_WRITE else 0)
+  }
+
+  override def toString(): String = {
+    val sb = new java.lang.StringBuilder(classOf[DatagramChannel].getName())
+    sb.append('[')
+    if (!isOpen()) sb.append("closed")
+    else {
+      sb.append(if (remoteAddr != null) "connected" else "unconnected")
+      if (localAddr != null) sb.append(" local=").append(localAddr)
+      if (remoteAddr != null) sb.append(" remote=").append(remoteAddr)
+    }
+    sb.append(']').toString()
+  }
+}
+
+private[channels] object DatagramChannelImpl {
+  def open(provider: SelectorProvider, family: Int): DatagramChannelImpl = {
+    // Not a stream: close ends a blocked call with dup2 and a signal.
+    val ch = new DatagramChannelImpl(
+      provider,
+      new NetFd(NetDatagram.open(family), stream = false),
+      family
+    )
+    ch.useBlockingModeIfPlatform()
+    ch
+  }
+}
+
+/* A multicast membership of a DatagramChannelImpl. Its state changes under
+ * the channel's stateLock.
+ */
+private[channels] final class MembershipKeyImpl(
+    ch: DatagramChannelImpl,
+    grp: InetAddress,
+    interf: NetworkInterface,
+    source: InetAddress
+) extends MembershipKey {
+  @volatile private var valid = true
+
+  // Sources blocked on an any-source membership.
+  private[channels] val blocked = new java.util.HashSet[InetAddress]()
+
+  def isValid(): Boolean = valid
+
+  private[channels] def invalidate(): Unit = valid = false
+
+  def drop(): Unit = ch.dropKey(this)
+
+  def block(src: InetAddress): MembershipKey = {
+    ch.blockSource(this, src)
+    this
+  }
+
+  def unblock(src: InetAddress): MembershipKey = {
+    ch.unblockSource(this, src)
+    this
+  }
+
+  def channel(): MulticastChannel = ch
+
+  def group(): InetAddress = grp
+
+  def networkInterface(): NetworkInterface = interf
+
+  def sourceAddress(): InetAddress = source
+
+  override def toString(): String = {
+    val sb = new java.lang.StringBuilder("<")
+    sb.append(grp.getHostAddress()).append(',')
+    if (source != null) sb.append(source.getHostAddress()).append(',')
+    sb.append(interf.getName()).append('>')
+    sb.toString()
+  }
+}
