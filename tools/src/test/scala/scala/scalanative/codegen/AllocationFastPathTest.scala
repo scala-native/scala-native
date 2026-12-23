@@ -113,11 +113,6 @@ class AllocationFastPathTest extends CodeGenSpec {
         "@\"scalanative_GC_alloc_small\"("
       )
     )
-    assertTrue(
-      function(module, "Main$D4refs").contains(
-        "@\"scalanative_GC_alloc_array\"("
-      )
-    )
   }
 
   @Test def boehmCallsTheGC(): Unit = callsOnly(_.withGC(GC.boehm))
