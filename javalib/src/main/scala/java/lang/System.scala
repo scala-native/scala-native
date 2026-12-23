@@ -49,8 +49,8 @@ object System {
   }
 
   // Custom accessor instead of vars
-  def in: InputStream = StdinStream.in
-  def in_=(v: InputStream): Unit = StdinStream.in = v
+  def in: InputStream = Streams.in
+  def in_=(v: InputStream): Unit = Streams.in = v
 
   def out: PrintStream = Streams.out
   def out_=(v: PrintStream) = Streams.out = v
@@ -285,7 +285,10 @@ object System {
 
 // Extract mutable fields to custom object allowing to skip allocations of unused features
 private object Streams {
-  import FileDescriptor.{err => stderr, out => stdout}
+  import FileDescriptor.{err => stderr, in => stdin, out => stdout}
+  // Buffered: FileInputStream.read() is a system call per byte. A read
+  // still returns as soon as some bytes are there, as interactive input needs.
+  var in: InputStream = new BufferedInputStream(new FileInputStream(stdin))
   var out: PrintStream = new PrintStream(outputStream(stdout))
   var err: PrintStream = new PrintStream(outputStream(stderr))
 
@@ -297,16 +300,6 @@ private object Streams {
       else file
     } else file
   }
-}
-
-// Apart from Streams: printing must not allocate the input buffer
-private object StdinStream {
-  // Buffered: FileInputStream.read() is a system call per byte. A read
-  // still returns as soon as some bytes are there, as interactive input
-  // needs.
-  var in: InputStream = new BufferedInputStream(
-    new FileInputStream(FileDescriptor.in)
-  )
 }
 
 private[java] object SystemProperties {
