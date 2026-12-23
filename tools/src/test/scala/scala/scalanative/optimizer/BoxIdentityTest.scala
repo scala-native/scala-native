@@ -31,8 +31,8 @@ class BoxIdentityTest extends OptimizerSpec {
         val entry = findEntry(result.defns).get
         // The Boolean passed to println may be boxed here too
         val boxes = entry.insts.collect {
-          case nir.Inst.Let(_, op @ nir.Op.Box(nir.Type.Ref(name, _, _), _), _)
-              if name.id == "java.lang.Double" =>
+          case nir.Inst.Let(_, op @ nir.Op.Box(ty, _), _)
+              if nir.Type.isBoxOf(nir.Type.Double)(ty) =>
             op
         }
         assertEquals(entry.show, 2, boxes.size)
