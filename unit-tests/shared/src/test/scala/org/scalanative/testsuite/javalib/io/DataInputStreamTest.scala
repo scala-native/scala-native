@@ -22,6 +22,25 @@ trait DataInputStreamTest {
   private def newStream(data: Int*) =
     new DataInputStream(inFromBytes(data.map(_.toByte)))
 
+  @Test def readPrimitivesFromShortReads(): Unit = {
+    val bytes = new ByteArrayOutputStream()
+    val out = new DataOutputStream(bytes)
+    out.writeInt(0x01020304)
+    out.writeLong(0x05060708090a0b0cL)
+    out.writeChar('\u20ac')
+    out.writeDouble(1.5)
+    val oneByteAtATime = new ByteArrayInputStream(bytes.toByteArray) {
+      override def read(b: Array[Byte], off: Int, len: Int): Int =
+        super.read(b, off, math.min(len, 1))
+    }
+    val in = new DataInputStream(oneByteAtATime)
+    assertEquals(0x01020304, in.readInt())
+    assertEquals(0x05060708090a0b0cL, in.readLong())
+    assertEquals('\u20ac', in.readChar())
+    assertEquals(1.5, in.readDouble(), 0.0)
+    assertThrows(classOf[EOFException], in.readShort())
+  }
+
   @Test def readBoolean(): Unit = {
     val data = Seq(0x00, 0x01, 0xf1, 0x00, 0x01)
     val stream = newStream(data: _*)
