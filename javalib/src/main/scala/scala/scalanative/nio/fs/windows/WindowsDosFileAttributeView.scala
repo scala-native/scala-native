@@ -30,13 +30,7 @@ final class WindowsDosFileAttributeView(path: Path, options: Array[LinkOption])
     extends DosFileAttributeView {
   def name(): String = "dos"
 
-  private val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
-  private val fileOpeningFlags = {
-    FILE_FLAG_BACKUP_SEMANTICS | {
-      if (followLinks) 0.toUInt
-      else FILE_FLAG_OPEN_REPARSE_POINT
-    }
-  }
+  private val fileOpeningFlags = WindowsLinks.openFlags(options)
 
   override def setAttribute(name: String, value: Object): Unit =
     (name, value) match {

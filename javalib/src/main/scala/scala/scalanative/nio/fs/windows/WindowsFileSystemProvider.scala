@@ -17,12 +17,14 @@ class WindowsFileSystemProvider extends GenericFileSystemProvider {
     def Dos = (p, l) => new WindowsDosFileAttributeView(p, l)
     def Acl = (p, l) => new WindowsAclFileAttributeView(p, l)
     def Owner = (p, l) => new WindowsFileOwnerAttributeView(p, l)
+    def User = (p, l) => new WindowsUserDefinedFileAttributeView(p, l)
 
     SMap(
       classOf[BasicFileAttributeView] -> Dos,
       classOf[DosFileAttributeView] -> Dos,
       classOf[AclFileAttributeView] -> Acl,
-      classOf[FileOwnerAttributeView] -> Owner
+      classOf[FileOwnerAttributeView] -> Owner,
+      classOf[UserDefinedFileAttributeView] -> User
     )
   }
 

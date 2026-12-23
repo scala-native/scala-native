@@ -8,10 +8,10 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{Before, Test}
 
+import org.scalanative.testsuite.javalib.io.IoTestHelpers
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
-import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 import scala.scalanative.junit.utils.CollectionConverters._
 
 class AclFileAttributeViewTest {
@@ -239,19 +239,10 @@ class AclFileAttributeViewTest {
   }
 
   @Test def getOwnerNoFollowLinksReadsJunction(): Unit = {
-    assumeSupportsSubprocesses()
     val dir = Files.createTempDirectory("acl-junction")
     val junction = dir.resolve("junction")
     try {
-      val mklink = new ProcessBuilder(
-        "cmd",
-        "/c",
-        "mklink",
-        "/J",
-        junction.toString(),
-        dir.resolve("missing").toString()
-      ).start()
-      assumeTrue(mklink.waitFor() == 0)
+      IoTestHelpers.createJunction(junction, dir.resolve("missing"))
       assertEquals(
         Files.getOwner(dir),
         Files.getOwner(junction, LinkOption.NOFOLLOW_LINKS)
