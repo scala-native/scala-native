@@ -270,7 +270,7 @@ object InetAddress {
     }
   }
 
-  private def getByNumericName(host: String): Option[InetAddress] =
+  private[net] def getByNumericName(host: String): Option[InetAddress] =
     Zone.acquire { implicit z =>
       val hints = stackalloc[addrinfo]() // stackalloc clears its memory
       val addrinfo = stackalloc[Ptr[addrinfo]]()
@@ -329,6 +329,13 @@ object InetAddress {
           freeaddrinfo(!addrinfo)
         }
     }
+
+  private def getByIPv6Literal(host: String): Option[InetAddress] =
+    if (LinktimeInfo.isWindows) {
+      if (host.indexOf('\u0000') >= 0)
+        throw new UnknownHostException("NUL character not allowed in hostname")
+      WindowsIPv6Literal.parse(host)
+    } else None
 
   private def vetScopeText(host: String): Unit = { // callers have handled null
     // Fail on either numeric %-2 and non-numeric (text) %-abc
@@ -685,7 +692,10 @@ object InetAddress {
     } else {
       vetScopeText(host)
 
-      val ips = InetAddress.hostToInetAddressArray(host)
+      val ips = getByIPv6Literal(host) match {
+        case Some(addr) => Array[InetAddress](addr)
+        case None       => InetAddress.hostToInetAddressArray(host)
+      }
       if (ips.isEmpty) {
         throw new UnknownHostException(host + ": Name or service not known")
       }
@@ -742,7 +752,8 @@ object InetAddress {
       getLoopbackAddress()
     } else {
       InetAddress
-        .getByNumericName(host)
+        .getByIPv6Literal(host)
+        .orElse(InetAddress.getByNumericName(host))
         .getOrElse(InetAddress.getByNonNumericName(host))
     }
   }
