@@ -171,7 +171,8 @@ object FileHelpers {
       mode: Int = 0x1b6 // 0666, masked by umask
   ): Boolean =
     Zone.acquire { implicit z =>
-      if (isWindows) {
+      if (path.indexOf(0) >= 0) throw new IOException("Invalid file path")
+      else if (isWindows) {
         val handle = CreateFileW(
           toWindowsPath(path),
           desiredAccess = FILE_GENERIC_WRITE,

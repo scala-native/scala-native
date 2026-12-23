@@ -5,8 +5,13 @@ import java.net.URI
 import java.nio.file._
 import java.util.Iterator
 
+import scala.scalanative.nio.fs.PathNames
+
 class UnixPath(private val fs: UnixFileSystem, rawPath: String) extends Path {
   import UnixPath._
+
+  if (rawPath.indexOf(0) >= 0)
+    throw new InvalidPathException(rawPath, "Nul character not allowed")
 
   private lazy val path: String = removeRedundantSlashes(rawPath)
   private lazy val offsets =
@@ -50,7 +55,15 @@ class UnixPath(private val fs: UnixFileSystem, rawPath: String) extends Path {
     else subpath(0, nameCount - 1)
   }
 
-  private lazy val normalizedPath = new UnixPath(fs, normalized(this))
+  private lazy val normalizedNames = PathNames.normalize(
+    if (path.isEmpty()) Nil else (0 until getNameCount()).map(getNameString),
+    rooted = isAbsolute()
+  )
+
+  private lazy val normalizedPath = {
+    val names = normalizedNames.mkString("/")
+    new UnixPath(fs, if (isAbsolute()) "/" + names else names)
+  }
 
   private lazy val absPath =
     if (path.startsWith("/")) this
@@ -159,21 +172,21 @@ class UnixPath(private val fs: UnixFileSystem, rawPath: String) extends Path {
     resolveSibling(new UnixPath(fs, other))
 
   override def relativize(other: Path): Path = {
-    if (isAbsolute() ^ other.isAbsolute()) {
+    if (isAbsolute() ^ other.isAbsolute())
       throw new IllegalArgumentException("'other' is different type of Path")
-    } else {
-      val normThis = new UnixPath(fs, UnixPath.normalized(this))
-      if (normThis.toString.isEmpty()) {
-        other
-      } else if (other.startsWith(normThis)) {
-        other.subpath(getNameCount(), other.getNameCount())
-      } else if (normThis.getParent() == null) {
-        new UnixPath(fs, "../" + other.toString())
-      } else {
-        val next = normThis.getParent().relativize(other).toString()
-        if (next.isEmpty()) new UnixPath(fs, "..")
-        else new UnixPath(fs, "../" + next)
-      }
+    other match {
+      case _ if path.isEmpty() => other
+      case target: UnixPath    =>
+        PathNames.relativize(normalizedNames, target.normalizedNames)(
+          _ == _
+        ) match {
+          case Some(names) => new UnixPath(fs, names.mkString("/"))
+          case None        =>
+            throw new IllegalArgumentException(
+              s"Unable to compute relative path from $path to $other"
+            )
+        }
+      case _ => throw new ProviderMismatchException()
     }
   }
 
@@ -244,27 +257,6 @@ class UnixPath(private val fs: UnixFileSystem, rawPath: String) extends Path {
 }
 
 private object UnixPath {
-
-  def normalized(path: UnixPath): String = {
-    if (path.path.length < 2) return path.path
-    val absolute = path.path.startsWith("/")
-    val components =
-      (0 until path.offsets.size - 1)
-        .map(path.getNameString)
-        .foldLeft(List.empty[String]) {
-          case (acc, "..") =>
-            if (acc.isEmpty && absolute) Nil
-            else if (acc.isEmpty) List("..")
-            else if (acc.last == "..") acc :+ ".."
-            else acc.tail
-          case (acc, ".") => acc
-          case (acc, "")  => acc
-          case (acc, seg) => seg :: acc
-        }
-        .reverse
-    if (absolute) components.mkString("/", "/", "")
-    else components.mkString("", "/", "")
-  }
 
   def removeRedundantSlashes(str: String): String =
     if (str.length < 2) str

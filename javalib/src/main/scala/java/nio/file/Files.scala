@@ -643,29 +643,51 @@ object Files {
     target
   }
 
-  def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path =
-    if (exists(dir, Array.empty) && !isDirectory(dir, Array.empty))
-      throw new FileAlreadyExistsException(dir.toString)
-    else if (exists(dir, Array.empty)) dir
-    else {
-      val parent = dir.getParent()
-      if (parent != null) {
-        try
-          createDirectories(parent, attrs): Unit
-        catch {
-          case _: FileAlreadyExistsException
-              if isDirectory(parent, Array.empty) =>
-            ()
-        }
-      }
-      try
-        createDirectory(dir, attrs): Unit
+  def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
+    def create(path: Path): Unit =
+      try createDirectory(path, attrs): Unit
       catch {
-        case _: FileAlreadyExistsException if isDirectory(dir, Array.empty) =>
+        case _: FileAlreadyExistsException if isDirectory(path, Array.empty) =>
           ()
       }
-      dir
+
+    if (!isForeign(dir)) {
+      // An existing directory does not excuse unsupported attributes
+      creationMode(attrs, default = 0): Unit
+      if (isDirectory(dir, Array.empty)) return dir
     }
+
+    // Asked first: the parents may be inaccessible or not exist
+    try {
+      create(dir)
+      return dir
+    } catch {
+      case ex: FileAlreadyExistsException => throw ex
+      case _: IOException                 => ()
+    }
+
+    def isMissing(path: Path): Boolean =
+      try {
+        providerOf(path).checkAccess(path, Array.empty)
+        false
+      } catch { case _: NoSuchFileException => true }
+
+    val target = dir.toAbsolutePath()
+    var parent = target.getParent()
+    while (parent != null && isMissing(parent)) parent = parent.getParent()
+    if (parent == null)
+      throw new FileSystemException(
+        dir.toString,
+        null,
+        "Unable to determine if root directory exists"
+      )
+    val names = parent.relativize(target).iterator()
+    while (names.hasNext()) {
+      parent = parent.resolve(names.next())
+      create(parent)
+    }
+    dir
+  }
 
   def createDirectory(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
     if (isForeign(dir)) {
@@ -1030,31 +1052,46 @@ object Files {
       attribute: String,
       options: Array[LinkOption]
   ): Object = {
-    val sepIndex = attribute.indexOf(":")
-    val (viewName, attrName) =
-      if (sepIndex == -1) ("basic", attribute)
-      else
-        (
-          attribute.substring(0, sepIndex),
-          attribute.substring(sepIndex + 1, attribute.length)
-        )
+    val attrName = splitAttribute(attribute)._2
     if (attrName == "*" || attrName.indexOf(',') >= 0)
       throw new IllegalArgumentException(
         s"'$attribute' does not name a single attribute"
       )
-    // The provider knows its own views, e.g. "zip"
-    if (isForeign(path))
-      return providerOf(path)
-        .readAttributes(path, attribute, options)
-        .get(attrName)
-    val viewClass = {
-      if (!viewNamesToClasses.containsKey(viewName))
-        throw new UnsupportedOperationException()
-      viewNamesToClasses.get(viewName)
+    readAttributes(path, attribute, options).get(attrName)
+  }
+
+  private def splitAttribute(attribute: String): (String, String) = {
+    val sepIndex = attribute.indexOf(':')
+    if (sepIndex == -1) ("basic", attribute)
+    else (attribute.substring(0, sepIndex), attribute.substring(sepIndex + 1))
+  }
+
+  // One class can implement several views
+  private def belongsToView(viewName: String, name: String): Boolean =
+    viewName match {
+      case "basic" => basicAttributeNames.contains(name)
+      case "owner" => name == "owner"
+      case _       => true
     }
 
-    val view = getFileAttributeView(path, viewClass, options)
-    view.getAttribute(attrName)
+  private def viewByName(
+      path: Path,
+      name: String,
+      options: Array[LinkOption]
+  ): FileAttributeView = {
+    if (!viewNamesToClasses.containsKey(name))
+      throw new UnsupportedOperationException(s"View '$name' not available")
+    requireView(path, viewNamesToClasses.get(name), options)
+  }
+
+  private def requireView[V <: FileAttributeView](
+      path: Path,
+      tpe: Class[V],
+      options: Array[LinkOption]
+  ): V = {
+    val view = getFileAttributeView(path, tpe, options)
+    if (view == null) throw new UnsupportedOperationException()
+    view
   }
 
   def getFileAttributeView[V <: FileAttributeView](
@@ -1076,10 +1113,7 @@ object Files {
   }
 
   def getOwner(path: Path, options: Array[LinkOption]): UserPrincipal = {
-    val view =
-      getFileAttributeView(path, classOf[FileOwnerAttributeView], options)
-    if (view == null) throw new UnsupportedOperationException()
-    view.getOwner()
+    requireView(path, classOf[FileOwnerAttributeView], options).getOwner()
   }
 
   def getPosixFilePermissions(
@@ -1130,7 +1164,7 @@ object Files {
 
   def isExecutable(path: Path): Boolean =
     if (isForeign(path)) foreignAccessible(path, AccessMode.EXECUTE)
-    else path.toFile().canExecute()
+    else path.toFile().isExecutable()
 
   def isHidden(path: Path): Boolean =
     if (isForeign(path)) providerOf(path).isHidden(path)
@@ -1138,7 +1172,7 @@ object Files {
 
   def isReadable(path: Path): Boolean =
     if (isForeign(path)) foreignAccessible(path, AccessMode.READ)
-    else path.toFile().canRead()
+    else path.toFile().isReadable()
 
   def isRegularFile(path: Path, options: Array[LinkOption]): Boolean =
     probeFileType(path, options, ProbeRegular) {
@@ -1166,7 +1200,7 @@ object Files {
 
   def isWritable(path: Path): Boolean =
     if (isForeign(path)) foreignAccessible(path, AccessMode.WRITE)
-    else path.toFile().canWrite()
+    else path.toFile().isWritable()
 
   def lines(path: Path): Stream[String] =
     lines(path, StandardCharsets.UTF_8)
@@ -1758,8 +1792,7 @@ object Files {
         throw new UnsupportedOperationException()
       attributesClassesToViews.get(tpe)
     }
-    val view = getFileAttributeView(path, viewClass, options)
-    view.readAttributes().asInstanceOf[A]
+    requireView(path, viewClass, options).readAttributes().asInstanceOf[A]
   }
 
   def readAttributes(
@@ -1770,28 +1803,22 @@ object Files {
     if (isForeign(path))
       return providerOf(path).readAttributes(path, attributes, options)
 
-    val parts = attributes.split(":")
-    val (viewName, atts) =
-      if (parts.length == 1) ("basic", parts(0))
-      else (parts(0), parts(1))
-
-    if (atts == "*") {
-      val viewClass = {
-        if (!viewNamesToClasses.containsKey(viewName))
-          throw new UnsupportedOperationException()
-        viewNamesToClasses.get(viewName)
+    val (viewName, names) = splitAttribute(attributes)
+    val view = viewByName(path, viewName, options)
+    val map = new HashMap[String, Object]()
+    if (names == "*")
+      view.asMap.forEach { (name, value) =>
+        if (belongsToView(viewName, name)) map.put(name, value)
       }
-      getFileAttributeView(path, viewClass, options).asMap
-    } else {
-      val attrs = atts.split(",")
-      val map = new HashMap[String, Object]()
-      attrs.foreach { att =>
-        val value = getAttribute(path, viewName + ":" + att, options)
-        if (value != null)
-          map.put(att, value)
+    else
+      names.split(",").foreach { name =>
+        val recognized = belongsToView(viewName, name)
+        val value = if (recognized) view.getAttribute(name) else null
+        if (!recognized || (value == null && name != "fileKey"))
+          throw new IllegalArgumentException(s"'$name' not recognized")
+        map.put(name, value)
       }
-      map
-    }
+    map
   }
 
   // Since: Java 11
@@ -1867,20 +1894,10 @@ object Files {
       return path
     }
 
-    val sepIndex = attribute.indexOf(":")
-    val (viewName, attrName) =
-      if (sepIndex == -1) ("basic", attribute)
-      else
-        (
-          attribute.substring(0, sepIndex),
-          attribute.substring(sepIndex + 1, attribute.length)
-        )
-    val viewClass = {
-      if (!viewNamesToClasses.containsKey(viewName))
-        throw new UnsupportedOperationException()
-      viewNamesToClasses.get(viewName)
-    }
-    val view = getFileAttributeView(path, viewClass, options)
+    val (viewName, attrName) = splitAttribute(attribute)
+    val view = viewByName(path, viewName, options)
+    if (!belongsToView(viewName, attrName))
+      throw new IllegalArgumentException(s"'$attribute' not recognized")
     view.setAttribute(attrName, value)
     path
   }
@@ -1893,10 +1910,8 @@ object Files {
   }
 
   def setOwner(path: Path, owner: UserPrincipal): Path = {
-    val view =
-      getFileAttributeView(path, classOf[FileOwnerAttributeView], Array.empty)
-    if (view == null) throw new UnsupportedOperationException()
-    view.setOwner(owner)
+    requireView(path, classOf[FileOwnerAttributeView], Array.empty)
+      .setOwner(owner)
     path
   }
 
@@ -1904,9 +1919,8 @@ object Files {
       path: Path,
       perms: Set[PosixFilePermission]
   ): Path = {
-    val view =
-      getFileAttributeView(path, classOf[PosixFileAttributeView], Array.empty)
-    view.setPermissions(perms)
+    requireView(path, classOf[PosixFileAttributeView], Array.empty)
+      .setPermissions(perms)
     path
   }
 
@@ -2026,6 +2040,20 @@ object Files {
 
     map
   }
+
+  private val basicAttributeNames = Arrays.asList(
+    Array(
+      "lastModifiedTime",
+      "lastAccessTime",
+      "creationTime",
+      "size",
+      "isRegularFile",
+      "isDirectory",
+      "isSymbolicLink",
+      "isOther",
+      "fileKey"
+    )
+  )
 
   private val viewNamesToClasses: Map[String, Class[_ <: FileAttributeView]] = {
     val map = new HashMap[String, Class[_ <: FileAttributeView]]()
