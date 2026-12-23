@@ -34,6 +34,11 @@ typedef struct {
     word_t *blockMetaStart;
     word_t *heapStart;
     BlockAllocator *blockAllocator;
+    // Free blocks taken in one batch from the BlockAllocator, not yet used
+    BlockMeta *freeBlocks;
+    BlockMeta *freeBlocksLimit;
+    // Free blocks taken since the last collection
+    uint32_t blocksTaken;
     // additional things used for
     BlockMeta *largeBlock;
     word_t *largeBlockStart;

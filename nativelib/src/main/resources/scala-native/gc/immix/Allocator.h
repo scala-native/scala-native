@@ -38,6 +38,9 @@ typedef struct {
     // additional things used for
     BlockMeta *largeBlock;
     word_t *largeBlockStart;
+    // Free blocks taken in one batch from the BlockAllocator, not yet used
+    BlockMeta *freeBlocks;
+    BlockMeta *freeBlocksLimit;
     // This gets concurrently updated by other threads, keep if it as far away
     // as possible from fast path.
     atomic_uint_fast32_t recycledBlockCount;
