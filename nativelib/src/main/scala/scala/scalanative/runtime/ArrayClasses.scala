@@ -16,7 +16,7 @@ object ArrayClasses {
     castRawPtrToObject(ArrayClassCache.of(component)).asInstanceOf[Class[_]]
 
   /** The class of arrays with `dims` more dimensions than `component`. */
-  def of(component: Class[_], dims: Int): Class[_] = {
+  @inline def of(component: Class[_], dims: Int): Class[_] = {
     var cls = component
     var level = 0
     while (level < dims) {
@@ -29,12 +29,15 @@ object ArrayClasses {
   /** Throws if arrays with `added` more dimensions than `component` cannot
    *  exist.
    */
-  def checkDimensions(component: Class[_], added: Int): Unit =
+  @inline def checkDimensions(component: Class[_], added: Int): Unit =
     if (dimensions(component.asInstanceOf[_Class[_]]) + added > MaxDimensions)
-      throw new IllegalArgumentException(
-        "Cannot create an array type with more than " + MaxDimensions +
-          " dimensions"
-      )
+      throw tooManyDimensions()
+
+  @noinline private def tooManyDimensions(): IllegalArgumentException =
+    new IllegalArgumentException(
+      "Cannot create an array type with more than " + MaxDimensions +
+        " dimensions"
+    )
 
   @noinline private[runtime] def lookup(
       component: Class[_],
