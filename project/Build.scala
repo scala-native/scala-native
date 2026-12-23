@@ -903,6 +903,7 @@ object Build {
       testInterface,
       junitRuntime
     )
+    .mapBinaryVersions(_ => _.dependsOn(javalibintf % Test))
 
   lazy val testsJVM =
     MultiScalaProject("tests", base = "unit-tests", platform = MultiScalaProject.JVM, nameSuffix = true)

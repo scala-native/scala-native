@@ -75,6 +75,15 @@ private[scalanative] class Metadata(
   initTraitMetadata()
   initClassMetadata()
 
+  /** Allocated classes with statically allocated boxes, see Lower.BoxCaches */
+  private[codegen] val boxCaches: Seq[(Class, Lower.BoxCache)] =
+    Lower.BoxCaches.toSeq.sortBy(_._1.mangle).flatMap {
+      case (name, cache) =>
+        analysis.infos.get(name).collect {
+          case cls: Class if cls.allocated => cls -> cache
+        }
+    }
+
   val classBase = new ClassBase
 
   /** The first header word of a statically allocated instance */
