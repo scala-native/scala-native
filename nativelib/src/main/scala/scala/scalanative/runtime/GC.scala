@@ -20,9 +20,10 @@ object GC {
   @name("scalanative_GC_alloc_large")
   private[runtime] def alloc_large(cls: Class[_], size: RawSize): RawPtr =
     extern
+  // `cls` is the RTTI of an array class
   @name("scalanative_GC_alloc_array")
-  private[runtime] def alloc_array[T <: Array[_]](
-      cls: Class[T],
+  private[runtime] def alloc_array(
+      cls: RawPtr,
       length: RawSize,
       stride: RawSize
   ): RawPtr = extern

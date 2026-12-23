@@ -195,7 +195,8 @@ class PriorityBlockingQueue[E <: AnyRef] private (
         val es = c.toArray()
         val n = es.length
         (if (c.getClass() == classOf[java.util.ArrayList[_]]) es
-         else Arrays.copyOf(es, n)).asInstanceOf[Array[E]]
+         else
+           Arrays.copyOf(es, n, classOf[Array[AnyRef]])).asInstanceOf[Array[E]]
       }
     )
 
@@ -493,9 +494,11 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     try {
       val n = curSize
       if (a.length < n) { // Make a new array of a's runtime type, but my contents:
-        util.Arrays
-          .copyOf(queue, curSize)
-          .asInstanceOf[Array[T]]
+        util.Arrays.copyOf[T, AnyRef](
+          queue.asInstanceOf[Array[AnyRef]],
+          curSize,
+          a.getClass()
+        )
       } else {
         System.arraycopy(queue, 0, a, 0, n)
         if (a.length > n) a(n) = null.asInstanceOf[T]

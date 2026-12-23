@@ -7,6 +7,8 @@ import scalanative.runtime.{Array => NativeArray, _}
 object Array {
   def newInstance(componentType: Class[_], length: Int): AnyRef = {
     val ty = componentType
+    if (ty eq null) throw new NullPointerException()
+    if (length < 0) throw new NegativeArraySizeException(length.toString)
 
     if (ty.isPrimitive()) {
       if (ty == classOf[scala.Boolean]) new scala.Array[scala.Boolean](length)
@@ -18,9 +20,14 @@ object Array {
       else if (ty == classOf[scala.Float]) new scala.Array[scala.Float](length)
       else if (ty == classOf[scala.Double])
         new scala.Array[scala.Double](length)
-      else new scala.Array[Object](length)
-    } else {
+      else
+        throw new IllegalArgumentException(
+          "Cannot create an array of " + ty.getName()
+        )
+    } else if (ty eq classOf[Object]) {
       new scala.Array[Object](length)
+    } else {
+      ObjectArray.alloc(length, ArrayClassCache.of(ty))
     }
   }
 
@@ -30,31 +37,41 @@ object Array {
   ): AnyRef = {
     if (componentType eq null)
       throw new NullPointerException()
-    if (dimensions.length == 0 || dimensions.length > 255)
-      throw new IllegalArgumentException()
+    if (dimensions.length == 0)
+      throw new IllegalArgumentException("Empty dimensions array")
 
-    // Recursively build nested arrays
-    def fill(idx: Int): NativeArray[_] = {
+    // Validate first: classes created at runtime are never freed
+    ArrayClasses.checkDimensions(componentType, dimensions.length)
+    var idx = 0
+    while (idx < dimensions.length) {
+      if (dimensions(idx) < 0)
+        throw new NegativeArraySizeException(dimensions(idx).toString)
+      idx += 1
+    }
+
+    // Allocates the array of dimension `idx`, whose class is `arrayClass`
+    def fill(idx: Int, arrayClass: Class[_]): AnyRef = {
       val length = dimensions(idx)
-      if (length < 0) throw new NegativeArraySizeException()
-
-      if (idx == dimensions.length - 1) {
-        // Create base array
+      if (idx == dimensions.length - 1 && componentType.isPrimitive()) {
         newInstance(componentType, length)
-          .asInstanceOf[NativeArray[_]]
       } else {
-        // Create subarrays recursively
-        val arr = ObjectArray.alloc(length)
-        var i = 0
-        while (i < length) {
-          arr.update(i, fill(idx + 1))
-          i += 1
+        val arr = ObjectArray.alloc(
+          length,
+          Intrinsics.castObjectToRawPtr(arrayClass)
+        )
+        if (idx < dimensions.length - 1) {
+          val component = arrayClass.getComponentType()
+          var i = 0
+          while (i < length) {
+            arr.update(i, fill(idx + 1, component))
+            i += 1
+          }
         }
         arr
       }
     }
 
-    fill(0)
+    fill(0, ArrayClasses.of(componentType, dimensions.length))
   }
 
   def getLength(array: AnyRef): Int = array match {
@@ -146,8 +163,20 @@ object Array {
   }
 
   def set(array: AnyRef, index: Int, value: AnyRef): Unit = array match {
-    case array: Array[Object] => array(index) = value
-    case _                    =>
+    case array: Array[Object] =>
+      if (index < 0 || index >= array.length)
+        throw new ArrayIndexOutOfBoundsException(
+          "Index " + index + " out of bounds for length " + array.length
+        )
+      val component = array.getClass.getComponentType
+      if (value != null && !component.isInstance(value))
+        throw new IllegalArgumentException(
+          "Cannot store an instance of " + value.getClass.getName +
+            " in an array of class " + array.getClass.getName
+        )
+      array(index) = value
+    case null => throw new NullPointerException()
+    case _    =>
       (value: Any) match {
         case value: scala.Boolean => setBoolean(array, index, value)
         case value: scala.Char    => setChar(array, index, value)
