@@ -318,7 +318,9 @@ Writing archives:
     archive, a directory with entries) fails before its target changes. A
     move between two archives, or between an archive and a file, is
     complete only once the archives are closed: close the one moved to
-    first, since a failure to write it does not bring back the source.
+    first, since a failure to write it does not bring back the source. A
+    move between two archives whose source is written again while it is
+    moved keeps that source and fails with a `FileSystemException`.
 -   Changes are written when the file system is closed: the archive is
     written anew to a temporary file next to it, which then replaces it, so
     a failure while writing it leaves the old archive as it was. `close`

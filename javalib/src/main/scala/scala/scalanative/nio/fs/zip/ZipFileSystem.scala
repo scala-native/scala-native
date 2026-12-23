@@ -315,16 +315,19 @@ private[zip] final class ZipFileSystem(
 
   /* Deletes the entry at `path` once it was moved elsewhere, unless it is
    * no longer the one which was read: another entry written there stays,
-   * and so does this one with times or permissions set meanwhile.
+   * and so does this one with times or permissions set meanwhile. False
+   * if such an entry was kept.
    */
   private[zip] def deleteTransferred(
       path: ZipPath,
       node: ZipNode,
       entry: ZipEntryRecord
-  ): Unit = lock.synchronized {
+  ): Boolean = lock.synchronized {
     val current = lookup(path)
-    if ((current eq node) && (current.entry eq entry))
+    if (current == null) true // deleted meanwhile
+    else if ((current eq node) && (current.entry eq entry))
       delete(path, ifExists = true)
+    else false
   }
 
   private[zip] def newEntryStream(entry: ZipEntryRecord): InputStream = {

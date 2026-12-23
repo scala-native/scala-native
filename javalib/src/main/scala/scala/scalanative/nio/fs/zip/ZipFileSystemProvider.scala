@@ -327,7 +327,13 @@ final class ZipFileSystemProvider extends FileSystemProvider {
       if (node != null && node.isDirectory && node.hasChildren)
         throw new DirectoryNotEmptyException(s.toString)
       val (moved, entry) = copyBetween(s, t, o.replace, copyAttributes = true)
-      s.fs.deleteTransferred(s, moved, entry)
+      // The caller is told that the source is still there
+      if (!s.fs.deleteTransferred(s, moved, entry))
+        throw new FileSystemException(
+          s.toString,
+          t.toString,
+          "the source changed while it was moved: it was copied and kept"
+        )
     }
   }
 
