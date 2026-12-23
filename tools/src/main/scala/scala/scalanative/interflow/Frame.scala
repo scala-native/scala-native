@@ -75,10 +75,24 @@ private[interflow] final class Frame(
     nir.Val.Local(id, op.resty)
   }
 
-  /** Instructions of the method with the slots allocated in its entry block. */
+  /** Instructions of the method with the slots allocated in its entry block.
+   *  The slots of the evaluations that were discarded are left out.
+   */
   def withEntryAllocations(insts: Seq[nir.Inst]): Seq[nir.Inst] =
     if (entryAllocations.isEmpty) insts
-    else insts.head +: (entryAllocations.toList ++ insts.tail)
+    else {
+      val allocated = entryAllocations.iterator.map(_.id).toSet
+      val used = mutable.Set.empty[nir.Local]
+      val uses = new nir.Traverse {
+        override def onVal(value: nir.Val): Unit = value match {
+          case nir.Val.Local(id, _) => if (allocated.contains(id)) used += id
+          case _                    => super.onVal(value)
+        }
+      }
+      uses.onInsts(insts)
+      val slots = entryAllocations.filter(inst => used.contains(inst.id))
+      insts.head +: (slots.toList ++ insts.tail)
+    }
 }
 
 private[interflow] object Frame {

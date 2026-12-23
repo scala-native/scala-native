@@ -124,6 +124,42 @@ class ThrowToHandlerTest extends OptimizerSpec {
       assertFalse(run.show, calls(run, "llvm.stackrestore"))
     }
 
+  /* The block of the loop is evaluated again, with its ids: every slot
+   * keeps an id of its own.
+   */
+  @Test def slotsInLoopHaveDistinctIds(): Unit = optimized(
+    """|import java.util.concurrent.atomic.AtomicInteger
+       |object Test {
+       |  @noinline def run(counter: AtomicInteger, n: Int): Int = {
+       |    var i = 0
+       |    try {
+       |      while (i < n) {
+       |        if (!counter.compareAndSet(i, i + 1)) throw new IllegalStateException
+       |        i += 1
+       |      }
+       |    } catch { case _: IllegalStateException => i = -i }
+       |    i
+       |  }
+       |  def main(args: Array[String]): Unit =
+       |    println(run(new AtomicInteger, args.length))
+       |}
+       |""".stripMargin
+  ) { defns =>
+    val run = optimizedMethod(defns, "Test$", "run")
+    val ids = run.insts.collect {
+      case nir.Inst.Let(id, _, _) => id
+      case nir.Inst.Label(id, _)  => id
+    }
+    assertEquals(run.show, ids.distinct.size, ids.size)
+    assertTrue(
+      run.show,
+      run.insts.exists {
+        case nir.Inst.Let(_, _: nir.Op.Stackalloc, _) => true
+        case _                                        => false
+      }
+    )
+  }
+
   @Test def calleeThrowingAllocatedExceptionIsNotInlined(): Unit = optimized(
     """|object Test {
        |  @noinline def opaque(x: Int): Int = x

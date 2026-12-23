@@ -283,7 +283,9 @@ private[interflow] trait Eval { self: Interflow =>
         val frame = mergeProcessor.frame
         if (frame.hoistsStackallocs) {
           // The slot keeps being zeroed where it was allocated
-          val slot = frame.allocateInEntry(state.fresh(), op)
+          // An id of its own, as a block evaluated again reuses its ids
+          val id = MergeProcessor.newBlockId(blockFresh)
+          val slot = frame.allocateInEntry(id, op)
           emit(nir.Op.Store(ty, slot, nir.Val.Zero(ty).canonicalize))
           slot
         } else emit(op)
