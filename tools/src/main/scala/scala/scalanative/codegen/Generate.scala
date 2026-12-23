@@ -33,6 +33,7 @@ private[codegen] object Generate {
       entry.fold(genLibraryInit())(genMain(_))
       genTypeMetadata()
       genModuleAccessors()
+      genBoxCaches()
       genLambdaInstances()
 
       buf.toSeq
@@ -257,6 +258,14 @@ private[codegen] object Generate {
         }
       )
     }
+
+    def genBoxCaches(): Unit =
+      meta.boxCaches.foreach {
+        case (cls, cache) =>
+          val boxes = (0 until cache.size).map(i => Lower.cachedBox(cls, cache.min + i))
+          val value = nir.Val.ArrayValue(boxes.head.ty, boxes)
+          buf += genStaticInstance(cache.name, value.ty, value)(cls.position)
+      }
 
     def genModuleAccessors(): Unit = {
       val LoadModuleSig = nir.Type.Function(
