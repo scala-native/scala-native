@@ -115,4 +115,94 @@ class NetFdTest {
       i += 1
     }
   }
+
+  /* A stream socket on every platform (on Windows the only fd that blocks):
+   * close ends a blocking read made through the net core.
+   */
+  private def socketReader(nfd: NetFd): (Thread, () => Throwable) = {
+    @volatile var outcome: Throwable = null
+    val t = new Thread(() => {
+      val buf = scala.scalanative.libc.stdlib.malloc(1)
+      var leased = false
+      try {
+        nfd.acquire()
+        leased = true
+        val n = Net.read(nfd, buf, 1, blocking = true)
+        outcome = new AssertionError(s"read returned $n while open")
+      } catch {
+        case e: Throwable => outcome = e
+      } finally {
+        if (leased) nfd.release()
+        scala.scalanative.libc.stdlib.free(buf)
+      }
+    })
+    t.start()
+    (t, () => outcome)
+  }
+
+  @Test def closeEndsBlockingSocketRead(): Unit = {
+    val (a, b) = Net.openSocketPair()
+    val nfd = new NetFd(a)
+    nfd.enterBlockingMode()
+    assertTrue("blocking mode", nfd.inBlockingMode)
+    val (t, outcome) = socketReader(nfd)
+    Thread.sleep(100) // into recv
+    nfd.close()
+    checkClosed(t, outcome, classOf[AsynchronousCloseException])
+    Net.closeFd(b)
+  }
+
+  @Test def closeRacingWithBlockingSocketReadNeverHangs(): Unit = {
+    var i = 0
+    while (i < 300) {
+      val (a, b) = Net.openSocketPair()
+      val nfd = new NetFd(a)
+      nfd.enterBlockingMode()
+      val (t, outcome) = socketReader(nfd)
+      if ((i & 1) == 0) Thread.`yield`()
+      if ((i & 2) == 0) Thread.sleep(1)
+      nfd.close()
+      checkClosed(t, outcome, classOf[ClosedChannelException])
+      Net.closeFd(b)
+      i += 1
+    }
+  }
+
+  // A blocked read survives the switch back to non-blocking mode.
+  @Test def blockedSocketReadSurvivesLeavingBlockingMode(): Unit = {
+    val (a, b) = Net.openSocketPair()
+    val nfd = new NetFd(a)
+    val peer = new NetFd(b)
+    try {
+      nfd.enterBlockingMode()
+      assertTrue("blocking mode", nfd.inBlockingMode)
+      @volatile var got = -100
+      val t = new Thread(() => {
+        val buf = scala.scalanative.libc.stdlib.malloc(1)
+        nfd.acquire()
+        try got = Net.read(nfd, buf, 1, blocking = true)
+        finally {
+          nfd.release()
+          scala.scalanative.libc.stdlib.free(buf)
+        }
+      })
+      t.start()
+      Thread.sleep(100) // into recv
+      nfd.leaveBlockingModeIfOpen()
+      assertFalse("blocking mode", nfd.inBlockingMode)
+      val out = scala.scalanative.libc.stdlib.malloc(1)
+      peer.acquire()
+      try assertEquals(1, Net.write(peer, out, 1, blocking = true))
+      finally {
+        peer.release()
+        scala.scalanative.libc.stdlib.free(out)
+      }
+      t.join(Bound)
+      assertFalse("the read did not end", t.isAlive())
+      assertEquals(1, got)
+    } finally {
+      nfd.close()
+      peer.close()
+    }
+  }
 }
