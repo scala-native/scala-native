@@ -449,7 +449,9 @@ abstract class EventQueueSuite {
         queue.register(h, Read, OneShot, 5L)
       )
       IocpQueue.addWaitable(h)
-      queue.register(h, Read, OneShot, 5L)
+      queue.register(h, Read, OneShot, 4L)
+      assertEquals(Nil, pollAll(0L))
+      queue.modify(h, Read, OneShot, 5L) // while the first wait is pending
       assertEquals(Nil, pollAll(0L))
       SetEvent(ev)
       assertEquals(List(5L), pollAll(millis(Bound)).map(_._1))
@@ -466,6 +468,16 @@ abstract class EventQueueSuite {
       IocpQueue.removeWaitable(h)
       scala.scalanative.windows.HandleApi.CloseHandle(ev)
     }
+  }
+
+  @Test def timeoutsRoundUpWithoutOverflow(): Unit = {
+    import NativeIO.timeoutMillis
+    assertEquals(-1, timeoutMillis(-1L))
+    assertEquals(0, timeoutMillis(0L))
+    assertEquals(1, timeoutMillis(1L))
+    assertEquals(1, timeoutMillis(1000000L))
+    assertEquals(2, timeoutMillis(1000001L))
+    assertEquals(Int.MaxValue, timeoutMillis(Long.MaxValue))
   }
 
   @Test def readinessHandleFollowsPendingEvents(): Unit = {

@@ -84,16 +84,20 @@ static sn_NtCreateWaitCompletionPacket snNtCreateWaitCompletionPacket;
 static sn_NtAssociateWaitCompletionPacket snNtAssociateWaitCompletionPacket;
 static sn_NtCancelWaitCompletionPacket snNtCancelWaitCompletionPacket;
 
-static int sn_load_ntdll(void) {
-    if (snRtlNtStatusToDosError != NULL)
-        return 1;
+static INIT_ONCE snNtdllOnce = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK sn_init_ntdll(PINIT_ONCE once, PVOID param,
+                                   PVOID *context) {
+    (void)once;
+    (void)param;
+    (void)context;
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
     if (ntdll == NULL)
-        return 0;
+        return FALSE;
     snNtCreateFile = (sn_NtCreateFile)GetProcAddress(ntdll, "NtCreateFile");
     snNtDeviceIoControlFile = (sn_NtDeviceIoControlFile)GetProcAddress(
         ntdll, "NtDeviceIoControlFile");
-    sn_RtlNtStatusToDosError toDos = (sn_RtlNtStatusToDosError)GetProcAddress(
+    snRtlNtStatusToDosError = (sn_RtlNtStatusToDosError)GetProcAddress(
         ntdll, "RtlNtStatusToDosError");
     snNtCreateWaitCompletionPacket =
         (sn_NtCreateWaitCompletionPacket)GetProcAddress(
@@ -104,13 +108,16 @@ static int sn_load_ntdll(void) {
     snNtCancelWaitCompletionPacket =
         (sn_NtCancelWaitCompletionPacket)GetProcAddress(
             ntdll, "NtCancelWaitCompletionPacket");
-    if (snNtCreateFile == NULL || snNtDeviceIoControlFile == NULL ||
-        snNtCreateWaitCompletionPacket == NULL ||
-        snNtAssociateWaitCompletionPacket == NULL ||
-        snNtCancelWaitCompletionPacket == NULL || toDos == NULL)
-        return 0;
-    snRtlNtStatusToDosError = toDos;
-    return 1;
+    return snNtCreateFile != NULL && snNtDeviceIoControlFile != NULL &&
+           snRtlNtStatusToDosError != NULL &&
+           snNtCreateWaitCompletionPacket != NULL &&
+           snNtAssociateWaitCompletionPacket != NULL &&
+           snNtCancelWaitCompletionPacket != NULL;
+}
+
+/* Loads the functions above once; 0 if one is missing. */
+static int sn_load_ntdll(void) {
+    return InitOnceExecuteOnce(&snNtdllOnce, sn_init_ntdll, NULL, NULL);
 }
 
 int scalanative_win_iocp_create(int64_t *port) {
