@@ -186,9 +186,20 @@ sn_process_stat *scalanative_process_list(int *count) {
     size_t n = size / sizeof(sn_kinfo);
     sn_process_stat *res = (sn_process_stat *)malloc((n + 1) * sizeof(*res));
     int found = 0;
-    for (size_t i = 0; res != NULL && i < n; i++)
+    for (size_t i = 0; res != NULL && i < n; i++) {
+#if defined(__NetBSD__)
+        // The kernel does not clear its record between processes: one in exec
+        // is listed with the start time of the previous one. Read it alone.
+        if (i > 0 && kp[i].p_ustart_sec == kp[i - 1].p_ustart_sec &&
+            kp[i].p_ustart_usec == kp[i - 1].p_ustart_usec) {
+            if (scalanative_process_stat(kp[i].p_pid, &res[found], 0) == 0)
+                found++;
+            continue;
+        }
+#endif
         if (fill_kinfo(&kp[i], &res[found], 0) == 0)
             found++;
+    }
     free(kp);
     *count = found;
     return res;
