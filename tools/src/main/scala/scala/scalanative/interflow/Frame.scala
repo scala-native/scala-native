@@ -137,24 +137,31 @@ private[interflow] object Frame {
     def isSlot(op: nir.Op.Stackalloc) =
       op.n == nir.Val.Size(1) && nir.Val.Zero(op.ty).canonicalize.isCanonical
 
+    // Whether a call of the current block was given an address, and may have
+    // stored it, encoded, in memory
+    var exposed = false
     defn.insts.foreach {
       case nir.Inst.Label(id, _) =>
         block = id
+        exposed = false
       case nir.Inst.Let(id, op: nir.Op.Stackalloc, _) =>
         if (isSlot(op)) addresses(id) = block else escapes = true
       // Any value computed from an address may tell where the slot is: an
-      // integer, an aggregate, a pointer loaded from memory a call may have
-      // stored the address to, what a call returns. Not a comparison, the
-      // status a call returns, or a primitive loaded from the slot
+      // integer, an aggregate, what a call returns, what is loaded through
+      // the address once a call has been given one. Not a comparison, the
+      // status a call returns, or a primitive loaded before such a call
       case nir.Inst.Let(id, op, _) =>
         val opaque = op match {
           case _: nir.Op.Comp => true
           case _: nir.Op.Call =>
             op.resty == nir.Type.Bool || op.resty == nir.Type.Unit
-          case _: nir.Op.Load => !nir.Type.isPtrType(op.resty)
-          case _              => false
+          case _: nir.Op.Load =>
+            !exposed && !nir.Type.isPtrType(op.resty)
+          case _ => false
         }
-        if (!opaque && mentions(uses.onOp(op))) addresses(id) = block
+        val derived = mentions(uses.onOp(op))
+        if (derived && !opaque) addresses(id) = block
+        if (derived && op.isInstanceOf[nir.Op.Call]) exposed = true
       case _ => ()
     }
     val iter = defn.insts.iterator
