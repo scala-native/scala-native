@@ -19,7 +19,7 @@ class ArrayClassHierarchyTest extends CodeGenSpec {
          |  @noinline def opaque(x: AnyRef): AnyRef = x
          |  def main(args: Array[String]): Unit = {
          |    val bs = opaque(new Array[B](1))
-         |    val strings = opaque(Array.ofDim[String](1, 1))
+         |    val strings = opaque(new Array[Array[String]](1))
          |    println(bs.isInstanceOf[Array[A]])
          |    println(bs.isInstanceOf[Array[T]])
          |    println(strings.isInstanceOf[Array[Array[CharSequence]]])
