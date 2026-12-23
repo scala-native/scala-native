@@ -121,9 +121,12 @@ private[interflow] final class State(
   ): Addr = {
     val zero = nir.Val.Zero(elemty).canonicalize
     val values = Array.fill[nir.Val](count)(zero)
-    val cls = analysis.infos(nir.Type.toArrayClass(elemty)).asInstanceOf[Class]
-    alloc(ArrayKind, cls, values, zone)
+    alloc(ArrayKind, arrayClass(elemty), values, zone)
   }
+  private def arrayClass(elemty: nir.Type)(implicit
+      analysis: ReachabilityAnalysis.Result
+  ): Class =
+    analysis.infos(nir.Type.toArrayClass(elemty)).asInstanceOf[Class]
   def allocBox(boxname: nir.Global, value: nir.Val)(implicit
       analysis: ReachabilityAnalysis.Result,
       srcPosition: nir.SourcePosition,
@@ -140,23 +143,26 @@ private[interflow] final class State(
     // Compact strings: Latin1 content is stored one byte per char
     val latin1 = JavaStrings.isLatin1(value)
     val elemty = if (latin1) nir.Type.Byte else nir.Type.Char
-    val charsAddr = allocArray(elemty, value.length, zone = None)
-    val chars = derefVirtual(charsAddr).values
-    var i = 0
-    while (i < value.length) {
-      val c = value.charAt(i)
-      chars(i) = if (latin1) nir.Val.Byte(c.toByte) else nir.Val.Char(c)
-      i += 1
-    }
     val values = new Array[nir.Val](nir.Rt.jlStringFields.length)
-    values(analysis.StringValueField.index) = nir.Val.Virtual(charsAddr)
     values(analysis.StringOffsetField.index) = nir.Val.Int(0)
     values(analysis.StringCountField.index) = nir.Val.Int(value.length)
     values(analysis.StringCachedHashCodeField.index) =
       nir.Val.Int(JavaStrings.hashCode(value))
     values(analysis.StringCoderField.index) =
       nir.Val.Byte(JavaStrings.coder(latin1))
-    alloc(StringKind, analysis.StringClass, values, zone = None)
+    val stringAddr = alloc(StringKind, analysis.StringClass, values, None)
+    val chars = Array.tabulate[nir.Val](value.length) { i =>
+      val c = value.charAt(i)
+      if (latin1) nir.Val.Byte(c.toByte) else nir.Val.Char(c)
+    }
+    val charsAddr = alloc(
+      LiteralArrayKind(value, stringAddr),
+      arrayClass(elemty),
+      chars,
+      zone = None
+    )
+    values(analysis.StringValueField.index) = nir.Val.Virtual(charsAddr)
+    stringAddr
   }
   def delay(
       op: nir.Op
@@ -576,8 +582,42 @@ private[interflow] final class State(
       }
     }
 
+    def holdsLiteral(values: Array[nir.Val], literal: String): Boolean =
+      values.length == literal.length && values.indices.forall { i =>
+        values(i) match {
+          case nir.Val.Byte(v) => (v & 0xff) == literal.charAt(i)
+          case nir.Val.Char(v) => v == literal.charAt(i)
+          case _               => false
+        }
+      }
+
     def reachAlloc(addr: Addr): nir.Val = heap(addr) match {
-      case VirtualInstance(ArrayKind, cls, values, zone) =>
+      // Unchanged, it is the array of the literal, reached first to stay a constant
+      case VirtualInstance(LiteralArrayKind(literal, owner), cls, values, _)
+          if holdsLiteral(values, literal) =>
+        heap.get(owner) match {
+          case Some(VirtualInstance(StringKind, _, fields, _))
+              if fields(analysis.StringValueField.index) ==
+                nir.Val.Virtual(addr) =>
+            reachAddr(owner)
+          case _ => ()
+        }
+        val array = emitVirtual(addr)(
+          nir.Op.Fieldload(
+            analysis.StringValueField.ty,
+            nir.Val.String(literal),
+            analysis.StringValueField.name
+          ),
+          idempotent = true
+        )
+        val arrayTy = nir.Type.Ref(cls.name, exact = true, nullable = false)
+        emitVirtual(addr)(nir.Op.Conv(nir.Conv.Bitcast, arrayTy, array))
+      case VirtualInstance(
+            ArrayKind | _: LiteralArrayKind,
+            cls,
+            values,
+            zone
+          ) =>
         val ArrayRef(elemty, _) = cls.ty: @unchecked
         val canConstantInit =
           (!elemty.isInstanceOf[nir.Type.RefKind]
@@ -676,7 +716,13 @@ private[interflow] final class State(
       case VirtualInstance(LambdaKind, _, _, _)
           if lambdaOps != null && lambdaOps.contains(addr) =>
         ()
-      case VirtualInstance(ArrayKind, cls, values, zone) =>
+      // Unchanged literal arrays store nothing: their values are constants
+      case VirtualInstance(
+            ArrayKind | _: LiteralArrayKind,
+            cls,
+            values,
+            zone
+          ) =>
         val ArrayRef(elemty, _) = cls.ty: @unchecked
         val canConstantInit =
           (!elemty.isInstanceOf[nir.Type.RefKind]
