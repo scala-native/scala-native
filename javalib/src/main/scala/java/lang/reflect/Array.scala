@@ -198,7 +198,8 @@ object Array {
             " in an array of class " + array.getClass.getName
         )
       array(index) = value
-    case _ =>
+    case null => throw new NullPointerException()
+    case _    =>
       (value: Any) match {
         case value: scala.Boolean => setBoolean(array, index, value)
         case value: scala.Char    => setChar(array, index, value)
