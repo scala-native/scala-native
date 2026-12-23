@@ -101,9 +101,10 @@ private[interflow] object Frame {
 
   /** Whether every stack allocation of a method is a single element whose
    *  address is used only in the block that allocates it, and does not leave
-   *  it: not stored, returned or passed to another block. An execution of the
-   *  allocation is then done with its slot before the next one, and a single
-   *  slot allocated in the entry block of the frame serves all of them.
+   *  it: not stored, returned or passed to another block, also once converted
+   *  to an integer. An execution of the allocation is then done with its slot
+   *  before the next one, and a single slot allocated in the entry block of the
+   *  frame serves all of them.
    *
    *  The address may be passed to a call, as it is when the allocation is in a
    *  loop and the stack is restored at every iteration (see
@@ -142,9 +143,12 @@ private[interflow] object Frame {
         if (isSlot(op)) addresses(id) = block else escapes = true
       // What is loaded is the content of the slot, not its address
       case nir.Inst.Let(_, _: nir.Op.Load, _) => ()
-      case nir.Inst.Let(id, op, _)            =>
-        if (nir.Type.isPtrType(op.resty) && mentions(uses.onOp(op)))
-          addresses(id) = block
+      // A conversion may turn an address into an integer, which still tells
+      // where the slot is
+      case nir.Inst.Let(id, op, _) =>
+        val derives = op.isInstanceOf[nir.Op.Conv] ||
+          nir.Type.isPtrType(op.resty)
+        if (derives && mentions(uses.onOp(op))) addresses(id) = block
       case _ => ()
     }
     val iter = defn.insts.iterator
@@ -155,6 +159,15 @@ private[interflow] object Frame {
         if (mentions(uses.onVal(value)) || mentions(uses.onNext(unwind)))
           escapes = true
         else uses.onVal(ptr)
+      // An address stored in memory may be read after the slot is reused
+      case nir.Inst.Let(
+            _,
+            op @ (_: nir.Op.Fieldstore | _: nir.Op.Arraystore |
+            _: nir.Op.Varstore),
+            unwind
+          ) =>
+        if (mentions(uses.onOp(op)) || mentions(uses.onNext(unwind)))
+          escapes = true
       case nir.Inst.Let(_, op, unwind) =>
         if (mentions(uses.onNext(unwind))) escapes = true
         else uses.onOp(op)

@@ -120,8 +120,18 @@ class ThrowToHandlerTest extends OptimizerSpec {
       }
       assertTrue(run.show, stackallocs(entry) > 0)
       assertEquals(run.show, 0, stackallocs(others))
-      assertFalse(run.show, calls(run, "llvm.stacksave"))
-      assertFalse(run.show, calls(run, "llvm.stackrestore"))
+      import scala.scalanative.interflow.Interflow.LLVMIntrinsics
+      val guards = run.insts.collect {
+        case inst @ nir.Inst.Let(
+              _,
+              nir.Op.Call(_, nir.Val.Global(target, _), _),
+              _
+            )
+            if target == LLVMIntrinsics.StackSave.name ||
+              target == LLVMIntrinsics.StackRestore.name =>
+          inst
+      }
+      assertTrue(run.show, guards.isEmpty)
     }
 
   /* The block of the loop is evaluated again, with its ids: every slot
