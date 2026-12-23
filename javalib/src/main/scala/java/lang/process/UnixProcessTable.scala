@@ -6,6 +6,7 @@ import java.nio.file.{Files, Path}
 import java.{util => ju}
 
 import scala.scalanative.libc.{signal => csig, stdlib}
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.{signal => psig, unistd}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -183,6 +184,17 @@ private[process] object SysctlProcessTable extends UnixProcessTable {
     res
   }
 
+  override def terminate(
+      pid: Long,
+      startMillis: Long,
+      force: Boolean
+  ): Boolean = {
+    if (LinktimeInfo.isNetBSD) {
+      if (pid > 0 && validPid(pid)) SysctlProcessInfo.awaitExec(pid.toInt)
+    }
+    super.terminate(pid, startMillis, force)
+  }
+
   override protected def executable(pid: Long): String = {
     val path = SysctlProcessInfo.executable(pid.toInt)
     if (path == null) null
@@ -219,6 +231,11 @@ private[process] object SysctlProcessInfo {
   /** Live processes, to be freed, or null */
   @name("scalanative_process_list")
   def list(count: Ptr[CInt]): Ptr[CStat] = extern
+
+  /** Waits until a signal can reach a process in exec, only on NetBSD */
+  @blocking
+  @name("scalanative_process_await_exec")
+  def awaitExec(pid: CInt): Unit = extern
 
   /** Executable path, to be freed, or null */
   @name("scalanative_process_executable")
