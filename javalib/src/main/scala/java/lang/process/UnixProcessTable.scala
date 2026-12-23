@@ -193,6 +193,7 @@ private[process] object SysctlProcessTable extends UnixProcessTable {
       pid > 0 && validPid(pid) && {
         SysctlProcessInfo.awaitExec(pid.toInt)
         // It might have exited and its pid been reused during the wait
+        // Not detected if the new process is in exec: its start is unknown
         sameStart(startMillis, startTime(pid))
       } && super.terminate(pid, startMillis, force)
     else super.terminate(pid, startMillis, force)
