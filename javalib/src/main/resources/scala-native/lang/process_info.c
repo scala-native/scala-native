@@ -219,7 +219,7 @@ void scalanative_process_await_exec(int pid) {
             (kp.p_realstat != SACTIVE && kp.p_realstat != SSTOP) ||
             (kp.p_uvalid && ((kp.p_flag & P_EXEC) || i >= 3)))
             return;
-        usleep(1000); // at least one 10 ms clock tick
+        usleep(1000); // takes up to 20 ms, two clock ticks
     }
 #else
     (void)pid;
