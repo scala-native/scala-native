@@ -64,16 +64,20 @@ private[interflow] trait Inline { self: Interflow =>
             !isSmall && !state.inTryRegion
           case _ => false
         }
+        // A throw of an exception that the callee does not allocate, such
+        // as a preallocated signal, becomes a jump to the handler of the call
+        def throwsToHandler = state.inTryRegion && throwsPreallocated(defn)
         val shall = mode match {
           case build.Mode.Debug =>
             alwaysInline || isCtor
           case build.Mode.ReleaseFast =>
             alwaysInline || hintInline || isSmall || isCtor ||
-              hasVirtualLambdaArgs
+              hasVirtualLambdaArgs || throwsToHandler
           case build.Mode.ReleaseSize =>
             alwaysInline || isSmall || isCtor
           case build.Mode.ReleaseFull =>
-            alwaysInline || hintInline || isSmall || isCtor || hasVirtualArgs
+            alwaysInline || hintInline || isSmall || isCtor ||
+              hasVirtualArgs || throwsToHandler
         }
         lazy val shallNot = {
           def hardLimits =
@@ -121,6 +125,26 @@ private[interflow] trait Inline { self: Interflow =>
         shall && !shallNot
       }
   }
+
+  /** Whether a method throws, out of it, an exception read from a field or a
+   *  module rather than allocated: an exception used for control flow, which is
+   *  cheap to pass to a handler. A rethrow of a caught exception does not
+   *  count.
+   */
+  private def throwsPreallocated(defn: nir.Defn.Define): Boolean =
+    defn.insts.exists {
+      case nir.Inst.Throw(_, nir.Next.None) => true
+      case _                                => false
+    } && {
+      val read = defn.insts.iterator.collect {
+        case nir.Inst.Let(id, _: nir.Op.Fieldload | _: nir.Op.Module, _) => id
+      }.toSet
+      defn.insts.exists {
+        case nir.Inst.Throw(nir.Val.Local(id, _), nir.Next.None) =>
+          read.contains(id)
+        case _ => false
+      }
+    }
 
   /** Instructions a call takes in the caller, virtual arguments allocated. */
   private def callWeight(args: Seq[nir.Val])(implicit state: State): Int =
@@ -197,19 +221,20 @@ private[interflow] trait Inline { self: Interflow =>
       val inTryRegion = state.inTryRegion
       val adaptedArgs = adapt(args, defn.ty)
       val frame = mergeProcessor.frame
-      frame.inlined(defn)
-      val blocks = inliningBacktrace.tracked(name) {
-        process(
-          insts = defn.insts.toArray,
-          debugInfo = defn.debugInfo,
-          args = adaptedArgs,
-          state = state,
-          doInline = true,
-          retTy = origRetTy,
-          parentScopeId = parentScopeId,
-          inOuterRegion = inTryRegion,
-          frame = frame
-        )
+      val blocks = frame.inlining(defn) {
+        inliningBacktrace.tracked(name) {
+          process(
+            insts = defn.insts.toArray,
+            debugInfo = defn.debugInfo,
+            args = adaptedArgs,
+            state = state,
+            doInline = true,
+            retTy = origRetTy,
+            parentScopeId = parentScopeId,
+            inOuterRegion = inTryRegion,
+            frame = frame
+          )
+        }
       }
 
       val emit = new nir.InstructionBuilder()(state.fresh)
@@ -234,6 +259,28 @@ private[interflow] trait Inline { self: Interflow =>
           val site = block.end.newThrownSite(value)
           emit ++= body(block).init
           emit.jump(nir.Next.Label(site.trampoline, Seq.empty))
+        case nir.Inst.Throw(value, nir.Next.None)
+            if inTryRegion && value.ty.isInstanceOf[nir.Type.RefKind] &&
+              value.ty != nir.Type.Null =>
+          // The same, after a null check: throwing null throws a
+          // NullPointerException instead, which unwinds as usual
+          val end = block.end
+          val excv = end.materialize(value)
+          val isNull = end.emit(
+            nir.Op.Comp(nir.Comp.Ieq, nir.Rt.Object, excv, nir.Val.Null),
+            mayThrow = false
+          )
+          val npe = end.newUnwindSite()
+          val site = end.newThrownSite(excv)
+          val throwsNull = state.fresh()
+          emit ++= body(block).init
+          emit.branch(
+            isNull,
+            nir.Next(throwsNull),
+            nir.Next.Label(site.trampoline, Seq.empty)
+          )
+          emit.label(throwsNull, Seq.empty)
+          emit.raise(excv, npe.unwind)
         case nir.Inst.Throw(value, nir.Next.None) =>
           val excv = block.end.materialize(value)
           val unwind =

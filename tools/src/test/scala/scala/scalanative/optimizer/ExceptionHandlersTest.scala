@@ -256,7 +256,7 @@ class ExceptionHandlersTest extends OptimizerSpec {
   /* A stack allocation outside of the entry block makes a frame dynamically
    * sized, and such a frame cannot be relocated when a virtual thread is
    * suspended in it. Methods with handlers were not inlined into, so they keep
-   * the frames they had.
+   * the frames they had. The slot of `onStack` is used in two blocks.
    */
   @Test def stackAllocationIsNotInlinedIntoMethodWithHandlers(): Unit =
     optimized(
@@ -265,7 +265,7 @@ class ExceptionHandlersTest extends OptimizerSpec {
          |  @noinline def opaque(x: Int): Int = x
          |  @inline def onStack(x: Int): Int = {
          |    val ptr = stackalloc[Int]()
-         |    !ptr = opaque(x)
+         |    if (x > 0) !ptr = opaque(x)
          |    !ptr
          |  }
          |  @noinline def guarded(x: Int): Int =
@@ -292,7 +292,7 @@ class ExceptionHandlersTest extends OptimizerSpec {
          |  @noinline def opaque(x: Int): Int = x
          |  @inline def onStack(x: Int): Int = {
          |    val ptr = stackalloc[Int]()
-         |    !ptr = opaque(x)
+         |    if (x > 0) !ptr = opaque(x)
          |    !ptr
          |  }
          |  @inline def guarded(x: Int): Int =
@@ -309,7 +309,10 @@ class ExceptionHandlersTest extends OptimizerSpec {
       assertFalse(run.show, stackallocs(run))
     }
 
-  @Test def calleeWithHandlersIsNotInlinedAfterStackAllocation(): Unit =
+  /* A slot used only in the block that allocates it is allocated in the entry
+   * block of the method with handlers instead.
+   */
+  @Test def transientStackAllocationIsInlinedIntoMethodWithHandlers(): Unit =
     optimized(
       """|import scala.scalanative.unsafe._
          |object Test {
@@ -317,6 +320,36 @@ class ExceptionHandlersTest extends OptimizerSpec {
          |  @inline def onStack(x: Int): Int = {
          |    val ptr = stackalloc[Int]()
          |    !ptr = opaque(x)
+         |    !ptr
+         |  }
+         |  @noinline def guarded(x: Int): Int =
+         |    try if (x > 0) onStack(x) else -2
+         |    catch { case _: IllegalStateException => -1 }
+         |  def main(args: Array[String]): Unit = println(guarded(args.length))
+         |}
+         |""".stripMargin
+    ) { defns =>
+      val guarded = optimizedMethod(defns, "Test$", "guarded")
+      assertFalse(guarded.show, calls(guarded, "onStack"))
+      assertTrue(guarded.show, stackallocs(guarded))
+      val entry = guarded.insts.tail.takeWhile(!_.isInstanceOf[nir.Inst.Label])
+      assertTrue(
+        "the slot is allocated in the entry block\n" + guarded.show,
+        entry.exists {
+          case nir.Inst.Let(_, _: nir.Op.Stackalloc, _) => true
+          case _                                        => false
+        }
+      )
+    }
+
+  @Test def calleeWithHandlersIsNotInlinedAfterStackAllocation(): Unit =
+    optimized(
+      """|import scala.scalanative.unsafe._
+         |object Test {
+         |  @noinline def opaque(x: Int): Int = x
+         |  @inline def onStack(x: Int): Int = {
+         |    val ptr = stackalloc[Int]()
+         |    if (x > 0) !ptr = opaque(x)
          |    !ptr
          |  }
          |  @inline def guarded(x: Int): Int =
