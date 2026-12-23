@@ -10,6 +10,7 @@
 bool Allocator_getNextLine(Allocator *allocator);
 bool Allocator_newBlock(Allocator *allocator);
 bool Allocator_newOverflowBlock(Allocator *allocator);
+static bool Allocator_reserveMediumHole(Allocator *allocator, size_t size);
 
 void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
                     Bytemap *bytemap, word_t *blockMetaStart,
@@ -20,13 +21,17 @@ void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
     allocator->heapStart = heapStart;
 
     BlockList_Init(&allocator->recycledBlocks, blockMetaStart);
+    BlockList_Init(&allocator->rejectedBlocks, blockMetaStart);
     allocator->recycledBlockCount = 0;
     allocator->canUseReserve = false;
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
 }
 
 void Allocator_Clear(Allocator *allocator) {
     allocator->canUseReserve = false;
     BlockList_Clear(&allocator->recycledBlocks);
+    BlockList_Clear(&allocator->rejectedBlocks);
     allocator->recycledBlockCount = 0;
     allocator->block = NULL;
     Allocator_setCursor(allocator, NULL);
@@ -34,15 +39,36 @@ void Allocator_Clear(Allocator *allocator) {
     allocator->largeBlock = NULL;
     allocator->largeCursor = NULL;
     allocator->largeLimit = NULL;
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
+}
+
+// A batch grows with the blocks this thread took since the last collection,
+// so a thread that allocates little does not keep free blocks from others.
+static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
+    if (allocator->freeBlocks == allocator->freeBlocksLimit) {
+        uint32_t max = allocator->blocksTaken + 1;
+        if (max > BLOCK_BATCH_MAX)
+            max = BLOCK_BATCH_MAX;
+        uint32_t count;
+        BlockMeta *first = BlockAllocator_GetFreeBlocks(
+            allocator->blockAllocator, allocator->canUseReserve, max, &count);
+        if (first == NULL)
+            return NULL;
+        allocator->freeBlocks = first;
+        allocator->freeBlocksLimit = first + count;
+    }
+    BlockMeta *block = allocator->freeBlocks++;
+    BlockMeta_SetFlag(block, block_simple);
+    allocator->blocksTaken++;
+    return block;
 }
 
 bool Allocator_newOverflowBlock(Allocator *allocator) {
-    BlockMeta *largeBlock = BlockAllocator_GetFreeBlockForSmallAllocation(
-        allocator->blockAllocator, allocator->canUseReserve);
+    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator);
     if (largeBlock == NULL) {
         return false;
     }
-    allocator->blocksTaken++;
     allocator->largeBlock = largeBlock;
     word_t *largeBlockStart = BlockMeta_GetBlockStart(
         allocator->blockMetaStart, allocator->heapStart, largeBlock);
@@ -98,7 +124,8 @@ bool Allocator_Reserve(Allocator *allocator, size_t size) {
             return (allocator->largeCursor != NULL &&
                     (uint8_t *)allocator->largeCursor + size <=
                         (uint8_t *)allocator->largeLimit) ||
-                   Allocator_newOverflowBlock(allocator);
+                   Allocator_newOverflowBlock(allocator) ||
+                   Allocator_reserveMediumHole(allocator, size);
         } else {
             // Otherwise try to get a new line.
             if (Allocator_getNextLine(allocator)) {
@@ -149,14 +176,46 @@ static bool Allocator_reserveHole(Allocator *allocator, BlockMeta *block,
     return false;
 }
 
+// A recycled block left this allocator's lists for good.
+static void Allocator_tookRecycled(Allocator *allocator) {
+    allocator->blocksTaken++;
+    atomic_fetch_sub_explicit(&allocator->recycledBlockCount, 1,
+                              memory_order_relaxed);
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    atomic_thread_fence(memory_order_acquire);
+#endif
+}
+
+// No free block is left for an overflow run: use a hole of a partly used
+// block instead of collecting. A block without a hole that fits is left to
+// small objects, so medium requests try each block once per collection.
+static bool Allocator_reserveMediumHole(Allocator *allocator, size_t size) {
+    if (allocator->block != NULL &&
+        Allocator_reserveHole(allocator, allocator->block,
+                              allocator->blockStart, size))
+        return true;
+    BlockList *list = &allocator->recycledBlocks;
+    for (BlockMeta *block; (block = list->first) != NULL;) {
+        word_t *start = BlockMeta_GetBlockStart(allocator->blockMetaStart,
+                                                allocator->heapStart, block);
+        bool fits = Allocator_reserveHole(allocator, block, start, size);
+        // A block keeping holes stays first, for the next request.
+        if (fits && BlockMeta_FirstFreeLine(block) != LAST_HOLE)
+            return true;
+        BlockList_Poll(list);
+        if (fits) {
+            Allocator_tookRecycled(allocator);
+            return true;
+        }
+        BlockList_AddLast(&allocator->rejectedBlocks, block);
+    }
+    return false;
+}
+
 // Sweep retains per-mutator allocation lists. Before growing or reporting OOM,
 // recover a suitable run even if sweep assigned it to an idle mutator. The
 // collection owner holds the stopped-world mutator-list lock throughout.
 bool Allocator_ReserveRecycled(Allocator *allocator, size_t size) {
-    if (size > LINE_SIZE && allocator->block != NULL &&
-        Allocator_reserveHole(allocator, allocator->block,
-                              allocator->blockStart, size))
-        return true;
     MutatorThreads_foreach(mutatorThreads, node) {
         Allocator *source = &node->value->allocator;
         BlockList *list = &source->recycledBlocks;
@@ -224,16 +283,14 @@ bool Allocator_getNextLine(Allocator *allocator) {
  */
 bool Allocator_newBlock(Allocator *allocator) {
     assert(allocator != NULL);
-    BlockMeta *block = BlockList_Poll(&allocator->recycledBlocks);
+    // Blocks no medium request could use go first.
+    BlockMeta *block = BlockList_Poll(&allocator->rejectedBlocks);
+    if (block == NULL)
+        block = BlockList_Poll(&allocator->recycledBlocks);
     word_t *blockStart;
 
     if (block != NULL) {
-        allocator->blocksTaken++;
-        atomic_fetch_sub_explicit(&allocator->recycledBlockCount, 1,
-                                  memory_order_relaxed);
-#ifdef SCALANATIVE_MULTITHREADING_ENABLED
-        atomic_thread_fence(memory_order_acquire);
-#endif
+        Allocator_tookRecycled(allocator);
         blockStart = BlockMeta_GetBlockStart(allocator->blockMetaStart,
                                              allocator->heapStart, block);
 
@@ -251,12 +308,10 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(limit <= Block_GetBlockEnd(blockStart));
         Allocator_setRun(allocator, line, limit);
     } else {
-        block = BlockAllocator_GetFreeBlockForSmallAllocation(
-            allocator->blockAllocator, allocator->canUseReserve);
+        block = Allocator_takeFreeBlock(allocator);
         if (block == NULL) {
             return false;
         }
-        allocator->blocksTaken++;
         blockStart = BlockMeta_GetBlockStart(allocator->blockMetaStart,
                                              allocator->heapStart, block);
 
