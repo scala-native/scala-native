@@ -86,7 +86,8 @@ trait NirGenStat(using Context) {
     }
     val isAbstract = Option.when(sym.is(Abstract))(nir.Attr.Abstract)
     val isFinal = Option.when(isFinalClass(sym))(nir.Attr.Final)
-    nir.Attrs.fromSeq(annotationAttrs ++ isAbstract ++ isFinal)
+    val isSealed = Option.when(sym.is(Sealed))(nir.Attr.Sealed)
+    nir.Attrs.fromSeq(annotationAttrs ++ isAbstract ++ isFinal ++ isSealed)
   }
 
   // Not isEffectivelyFinal: classes nested in a final class can be extended

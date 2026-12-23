@@ -173,8 +173,12 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         if (sym.isAbstract) Seq(nir.Attr.Abstract) else Seq.empty
       val finalAttr =
         if (isFinalClass(sym)) Seq(nir.Attr.Final) else Seq.empty
+      val sealedAttr =
+        if (sym.isSealed) Seq(nir.Attr.Sealed) else Seq.empty
 
-      nir.Attrs.fromSeq(annotationAttrs ++ abstractAttr ++ finalAttr)
+      nir.Attrs.fromSeq(
+        annotationAttrs ++ abstractAttr ++ finalAttr ++ sealedAttr
+      )
     }
 
     private def isFinalClass(sym: Symbol): Boolean =
