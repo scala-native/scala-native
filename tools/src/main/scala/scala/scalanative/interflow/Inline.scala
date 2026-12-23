@@ -269,8 +269,8 @@ private[interflow] trait Inline { self: Interflow =>
       def emitBlock(block: MergeBlock): Unit = block.cf match {
         case nir.Inst.Throw(value, nir.Next.None)
             if inTryRegion && (isNonNull(value)(block.end) ||
-              value.ty.isInstanceOf[nir.Type.RefKind] &&
-              value.ty != nir.Type.Null) =>
+            value.ty.isInstanceOf[nir.Type.RefKind] &&
+            value.ty != nir.Type.Null) =>
           // The exception goes to its handler without unwinding, and without
           // being allocated if the handler does not let it escape. Throwing
           // null throws a NullPointerException instead, which unwinds as usual

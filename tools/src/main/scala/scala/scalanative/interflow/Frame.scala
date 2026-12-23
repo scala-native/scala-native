@@ -41,7 +41,7 @@ private[interflow] final class Frame(
     val handlesNextToAllocations =
       callee.hasUnwind && hasStackallocs && !hasHandlers
     (!allocatesNextToHandlers(callee) || Frame.allocatesTransiently(callee)) &&
-    !handlesNextToAllocations
+      !handlesNextToAllocations
   }
 
   private def allocatesNextToHandlers(callee: nir.Defn.Define): Boolean =

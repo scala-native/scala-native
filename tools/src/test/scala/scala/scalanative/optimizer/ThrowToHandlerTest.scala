@@ -141,7 +141,7 @@ class ThrowToHandlerTest extends OptimizerSpec {
       val nullTarget = destination(code, ifNull)
       val (thrown, unwind) = code.block(nullTarget.id).insts.last match {
         case nir.Inst.Throw(thrown, unwind) => (thrown, unwind)
-        case cf =>
+        case cf                             =>
           throw new AssertionError(s"null, it goes to ${cf.show}" + dump)
       }
       assertEquals("null, it is thrown" + dump, Some(failure), local(thrown))
@@ -186,24 +186,42 @@ class ThrowToHandlerTest extends OptimizerSpec {
       }
       val Seq(slot) = slots: @unchecked
 
-      val Seq(cas) = code.all.map(_.insts).filter(_.exists {
-        case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(f, _), _), _) =>
-          f.show.contains("compare_exchange_strong")
-        case _ => false
-      }): @unchecked
+      val Seq(cas) = code.all
+        .map(_.insts)
+        .filter(_.exists {
+          case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(f, _), _), _) =>
+            f.show.contains("compare_exchange_strong")
+          case _ => false
+        }): @unchecked
+      // What take read from `first`, the value the compare-and-swap expects,
+      // cast to a String
+      val read = run.insts.collect {
+        case nir.Inst.Let(id, nir.Op.Fieldload(_, _, field), _)
+            if field.show.contains("AtomicReferenceF5value") =>
+          id
+      }
+      val Seq(taken) = run.insts.collect {
+        case nir.Inst.Let(id, nir.Op.As(_, from), _)
+            if local(from).exists(read.contains) =>
+          id
+      }: @unchecked
       val uses = cas.collect {
-        case nir.Inst.Let(_, nir.Op.Store(_, ptr, value, None), _)
+        case nir.Inst.Let(_, nir.Op.Store(_, ptr, value, order), _)
             if local(ptr).contains(slot) =>
-          if (value == nir.Val.Null) "zero" else "plain store"
-        case nir.Inst.Let(_, nir.Op.Store(_, ptr, _, Some(_)), _)
-            if local(ptr).contains(slot) =>
-          "expected"
+          if (order.isEmpty && value == nir.Val.Null) "zero"
+          else if (order.nonEmpty && local(value).contains(taken)) "expected"
+          else s"store of ${value.show}"
         case nir.Inst.Let(_, nir.Op.Call(_, _, args), _)
             if args.flatMap(local).contains(slot) =>
-          "compare-and-swap"
+          args.drop(1) match {
+            case Seq(nir.Val.Local(`slot`, _), nir.Val.Null) =>
+              "compare-and-swap"
+            case _ => s"call with ${args.map(_.show).mkString(", ")}"
+          }
       }
       assertEquals(
-        "the slot is zeroed, given the expected value, then passed" + dump,
+        "the slot is zeroed, given the value take read, then passed to " +
+          "swap it for null" + dump,
         Seq("zero", "expected", "compare-and-swap"),
         uses
       )
