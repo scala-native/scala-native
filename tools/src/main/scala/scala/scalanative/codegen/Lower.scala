@@ -3108,13 +3108,16 @@ private[scalanative] object Lower {
   val StackOverflowPendingCountName = Extern("scalanative_StackOverflowGuards_pendingCount")
   val StackOverflowPendingCount = nir.Val.Global(StackOverflowPendingCountName, nir.Type.Ptr)
 
-  val injects: Seq[nir.Defn] = {
+  def injects(implicit meta: Metadata): Seq[nir.Defn] = {
     implicit val pos = nir.SourcePosition.NoPosition
     val buf = mutable.UnrolledBuffer.empty[nir.Defn]
     def externDecl(name: nir.Global.Member, signature: nir.Type.Function) = nir.Defn.Declare(nir.Attrs.None.withIsExtern(true), name, signature)
     buf += externDecl(allocSmallName, allocSig)
     buf += externDecl(largeAllocName, allocSig)
-    buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
+    // Defined only with multi-shot continuations. In unoptimized LTO bitcode
+    // lld-link reports even an unused declaration as an undefined symbol.
+    if (meta.usesMultiShotContinuations)
+      buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
     buf += externDecl(ItableFindName, ItableFindSig)
     buf += externDecl(throwName, throwSig)

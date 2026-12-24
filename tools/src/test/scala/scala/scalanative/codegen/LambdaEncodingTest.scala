@@ -443,6 +443,45 @@ class LambdaEncodingTest extends CodeGenSpec {
     )
   }
 
+  private def declaresContinuationGuard(defns: Seq[nir.Defn]): Boolean =
+    defns.exists {
+      case defn: nir.Defn.Declare =>
+        defn.name == Lower.ContinuationInBoundaryName
+      case _ => false
+    }
+
+  // An unused declaration fails to link on Windows in debug mode with LTO
+  @Test def continuationGuardIsNotDeclaredWithoutMultiShot(): Unit = lowered(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """
+          |object Test {
+          |  def main(args: Array[String]): Unit = println("Hello")
+          |}
+          |""".stripMargin
+    ),
+    setupConfig = _.withMode(Mode.debug)
+  )(defns => assertFalse(declaresContinuationGuard(defns)))
+
+  @Test def continuationGuardIsDeclaredWithMultiShot(): Unit = lowered(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """
+          |import scala.scalanative.unsafe._
+          |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
+          |object MultiShot {
+          |  def handlersReset(): Unit = extern
+          |}
+          |object Test {
+          |  def main(args: Array[String]): Unit = MultiShot.handlersReset()
+          |}
+          |""".stripMargin
+    ),
+    setupConfig = _.withMode(Mode.debug)
+  )(defns => assertTrue(declaresContinuationGuard(defns)))
+
   private def assertSynthesizedNameConflict(main: String): Unit = {
     val error =
       try
