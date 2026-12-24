@@ -1548,25 +1548,13 @@ object Files {
        * rename(2) replaces an empty directory, and MoveFileEx is given
        * MOVEFILE_REPLACE_EXISTING below.
        */
-      if (!atomicMove && replaceExisting) {
-        val mustDeleteTarget =
-          if (isWindows) {
-            // We can not replace directory at all, it must be removed first.
-            isDirectoryEntry(toWindowsPath(targetAbs))
-          } else {
-            // rename(2) replaces a directory only with a directory.
-            val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
-            exists(target, noFollow) &&
-              isDirectory(target, noFollow) != isDirectory(source, noFollow)
-          }
-
-        if (mustDeleteTarget)
-          Files.delete(target) // will detect & throw if target is not empty.
-      }
-
       if (isWindows) {
         val sourceCString = toWindowsPath(sourceAbs)
         val targetCString = toWindowsPath(targetAbs)
+
+        // We can not replace directory at all, it must be removed first.
+        if (!atomicMove && replaceExisting && isDirectoryEntry(targetCString))
+          Files.delete(target) // will detect & throw if target is not empty.
 
         val flags =
           if (atomicMove)
@@ -1596,8 +1584,30 @@ object Files {
       } else {
         val sourceCString = toCString(sourceAbs)
         val targetCString = toCString(targetAbs)
-        if (stdio.rename(sourceCString, targetCString) != 0) {
-          if (atomicMove && errno == EXDEV)
+
+        def rename(): CInt =
+          if (stdio.rename(sourceCString, targetCString) == 0) 0 else errno
+
+        def onSameDevice(): Boolean = {
+          import scala.scalanative.posix.sys.statOps.statOps
+          val sourceStat, targetStat = alloc[stat.stat]()
+          stat.lstat(sourceCString, sourceStat) == 0 &&
+            stat.lstat(targetCString, targetStat) == 0 &&
+            sourceStat.st_dev == targetStat.st_dev
+        }
+
+        /* rename(2) replaces a directory only with a directory. A system may
+         * report that instead of EXDEV: keep a target which can't be replaced.
+         */
+        var err = rename()
+        if ((err == ENOTDIR || err == EISDIR) &&
+            !atomicMove && replaceExisting && onSameDevice()) {
+          Files.delete(target) // will detect & throw if target is not empty.
+          err = rename()
+        }
+
+        if (err != 0) {
+          if (atomicMove && err == EXDEV)
             throw new AtomicMoveNotSupportedException(
               sourceAbs,
               targetAbs,
@@ -1610,7 +1620,7 @@ object Files {
           // instead of FileAlreadyExistsException.
           throw UnixException(
             target.toString,
-            if (errno == EEXIST) ENOTEMPTY else errno
+            if (err == EEXIST) ENOTEMPTY else err
           )
         }
       }
