@@ -17,6 +17,36 @@ object VirtualThreadLockSupportPermitRegressionTest {
 class VirtualThreadLockSupportPermitRegressionTest {
   private val Timeout = 10000L
 
+  @Test def nonPositiveParkNanosPreservesPermit(): Unit = {
+    for (nanos <- Array(0L, -1L)) {
+      val completion = new FutureTask[java.lang.Boolean](() => {
+        val current = Thread.currentThread()
+        LockSupport.unpark(current)
+        LockSupport.parkNanos(nanos)
+        LockSupport.park()
+        java.lang.Boolean.valueOf(!current.isInterrupted())
+      })
+      val vt = Thread.ofVirtual().start(completion)
+      try {
+        assertTrue(
+          s"unexpected interrupt after parkNanos($nanos)",
+          completion.get(Timeout, TimeUnit.MILLISECONDS).booleanValue()
+        )
+      } catch {
+        case ex: TimeoutException =>
+          throw new AssertionError(
+            s"subsequent park did not return after parkNanos($nanos)",
+            ex
+          )
+      } finally {
+        // A rescue unpark cannot satisfy the completion check above.
+        if (!completion.isDone()) LockSupport.unpark(vt)
+        vt.join(Timeout)
+      }
+      assertFalse("virtual thread did not terminate", vt.isAlive())
+    }
+  }
+
   @Test def parkNanosTimeoutDoesNotUnparkNextPark(): Unit = {
     val readyToPark = new CountDownLatch(1)
     val resumed = new CountDownLatch(1)

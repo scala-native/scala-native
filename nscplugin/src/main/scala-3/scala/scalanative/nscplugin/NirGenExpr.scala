@@ -4,8 +4,8 @@ package nscplugin
 import dotty.tools.FatalError
 import dotty.tools.backend.ScalaPrimitivesOps._
 import dotty.tools.dotc.ast.desugar
-import dotty.tools.dotc.util.Property
 import dotty.tools.dotc.util.Spans.*
+import dotty.tools.dotc.util.{Property, SrcPos}
 import dotty.tools.dotc.{ast, core, report, transform}
 import scala.annotation.{switch, tailrec}
 import scala.language.implicitConversions
@@ -22,6 +22,7 @@ import core.Constants._
 import core.Contexts._
 import core.Denotations._
 import core.Flags._
+import core.NameOps._
 import core.Names._
 import core.StdNames._
 import core.SymDenotations._
@@ -138,6 +139,8 @@ trait NirGenExpr(using Context) {
               zone = app.getAttachment(SafeZoneInstance)
             )
           else genApplyMethod(sym, statically = isStatic, qualifier, args)
+        case _ if sym == defnNir.Statics_anyHash =>
+          genHashCode(arg)
         case _ =>
           if (nirPrimitives.isPrimitiveTree(fun)) genApplyPrimitive(app)
           else if (Erasure.Boxing.isBox(sym)) genApplyBox(arg.tpe, arg)
@@ -168,6 +171,8 @@ trait NirGenExpr(using Context) {
               curMethodSym.get.isClassConstructor &&
                 rhsp.symbol == defnNir.UnsafePackage_extern
             if (shouldIgnoreAssign) nir.Val.Unit
+            else if (!checkExternAssignable(sym, tree.srcPos))
+              nir.Val.Unit
             else {
               val externTy = genExternType(lhsp.tpe)
               genStoreExtern(externTy, sym, rhs)
@@ -218,10 +223,228 @@ trait NirGenExpr(using Context) {
 
     }
 
-    // Scala Native does not have any special treatment for closures.
-    // We reimplement the anonymous class generation which was originally used on
-    // Scala 2.11 and earlier.
-    //
+    /** Methods a closure implements: its SAM, the erased methods it overrides
+     *  and `apply$mc..$sp`, without duplicates. `sam` is the specialized apply
+     *  if any (it takes primitives), otherwise the SAM.
+     */
+    private case class ClosureMethods(
+        sam: Symbol,
+        bridges: List[Symbol],
+        hasSingleAbstractMethod: Boolean
+    ):
+      def all: List[Symbol] = if sam.exists then sam :: bridges else bridges
+
+    private def closureMethods(tree: Closure): ClosureMethods = {
+      val Closure(env, fun, functionalInterface) = tree
+      val treeTpe = tree.tpe.typeSymbol
+      val funSym = fun.symbol
+      val funInterfaceSym = functionalInterface.tpe.typeSymbol
+      val cls = if funInterfaceSym.exists then funInterfaceSym else treeTpe
+      val samMethods = cls.info.possibleSamMethods.map(_.symbol).toList
+
+      // Erasure picks `JFunctionN$mc..$sp` only for closures without an
+      // explicit interface, so by-name closures lack the specialized apply
+      // their callers use; FunctionN's default for it boxes.
+      def specializedApplyMethod: Option[Symbol] = {
+        // Value classes are still `ErasedValueType`s here: never specialized.
+        val implType = atPhase(Phases.elimErasedValueTypePhase)(funSym.info)
+        val paramTypes = implType.paramInfoss.flatten.drop(env.size)
+        val retType = implType.finalResultType
+        if !cls.isClass ||
+            !defn.isSpecializableFunction(cls.asClass, paramTypes, retType)
+        then None
+        else
+          val name = nme.apply.specializedFunction(retType, paramTypes)
+          val sym = cls.info.member(name).symbol
+          // Not when the interface declares or implements it itself
+          Option.when(sym.exists && defn.isFunctionClass(sym.owner))(sym)
+      }
+
+      val specialized = specializedApplyMethod
+      val all = samMethods
+        .flatMap { sym =>
+          sym :: atPhase(Phases.erasurePhase)(sym.allOverriddenSymbols.toList)
+        }
+        .++(specialized)
+        .distinctBy(genMethodName(_).sig)
+      val sam = specialized.orElse(all.headOption).getOrElse(NoSymbol)
+      ClosureMethods(sam, all.filter(_ != sam), samMethods.size == 1)
+    }
+
+    /** Value classes erased to their underlying types: bridges cannot box them
+     *  as java.lang primitives.
+     */
+    private def hasValueClassTypes(tree: Closure): Boolean = {
+      val Closure(env, fun, _) = tree
+      val implType = atPhase(Phases.elimErasedValueTypePhase)(fun.symbol.info)
+      (implType.finalResultType :: implType.paramInfoss.flatten.drop(env.size))
+        .exists(_.isInstanceOf[ErasedValueType])
+    }
+
+    /** Captured values (the qualifier first) and their types */
+    private def closureCaptures(tree: Closure): (List[Tree], List[nir.Type]) = {
+      val Closure(env, fun, _) = tree
+      val values =
+        if fun.symbol.isStaticInNIR then env
+        else qualifierOf(fun) :: env
+      val types = values.map {
+        case This(_) => genType(fun.symbol.owner.info)
+        case tree    => genType(tree.tpe)
+      }
+      (values, types)
+    }
+
+    private def closureTraits(tree: Closure): Seq[nir.Global.Top] = {
+      val functionalInterface = tree.tpt
+      if functionalInterface.isEmpty then
+        genTypeName(tree.tpe.typeSymbol) :: Nil
+      else
+        val funInterfaceSym = functionalInterface.tpe.typeSymbol
+        genTypeName(funInterfaceSym) +: funInterfaceSym.info.parents.collect {
+          case tpe if tpe.typeSymbol.isTraitOrInterface =>
+            genTypeName(tpe.typeSymbol)
+        }
+    }
+
+    // Closures are encoded using nir.Op.Lambda, see docs/contrib/nir.md.
+    // Multiple abstract methods, value class bridges and unsupported captures
+    // need an anonymous class.
+    def genClosure(tree: Closure): nir.Val = {
+      given nir.SourcePosition = tree.span
+
+      val methods = closureMethods(tree)
+      def sigOf(sym: Symbol) = genName(sym) match
+        case nir.Global.Member(_, sig) => sig
+        case other => throw new IllegalStateException(other.show)
+      lazy val bridges = methods.bridges.map(sigOf)
+      def hasValidBridges = bridges.isEmpty || {
+        !hasValueClassTypes(tree) &&
+        bridges.forall(nir.LambdaDescriptor.canBridge(sigOf(methods.sam), _))
+      }
+
+      val (allCaptureValues, captureTypes) = closureCaptures(tree)
+      val implCaptureTypes =
+        captureTypes.flatMap(nir.LambdaDescriptor.normalizeCaptureType)
+
+      if !methods.hasSingleAbstractMethod ||
+          implCaptureTypes.size != captureTypes.size || !hasValidBridges
+      then genClosureAsAnonClass(tree)
+      else {
+        val desc = nir.LambdaDescriptor(
+          closureTraits(tree),
+          sigOf(methods.sam),
+          implCaptureTypes,
+          bridges
+        )
+        val samParamTypes = desc.samParamTypes
+        val samRetType = desc.samResultType
+        val implName = genTypeName(curClassSym).member(
+          nir.Sig.Method(
+            nir.LambdaDescriptor.ImplNamePrefix + curClassFresh.get.apply().id,
+            desc.implType.args :+ samRetType,
+            nir.Sig.Scope.PublicStatic
+          )
+        )
+        def genImplBody: Seq[nir.Inst] =
+          genClosureMethodBody(tree, samRetType, tree.span) { (fresh, buf) =>
+            given nir.Fresh = fresh
+            val captureParams = implCaptureTypes.map(nir.Val.Local(fresh(), _))
+            val params = samParamTypes.map(nir.Val.Local(fresh(), _))
+            buf.label(fresh(), captureParams ++ params)
+            // Restore precise types of captures erased to java.lang.Object
+            val captureVals =
+              for (param, ty) <- captureParams.zip(captureTypes)
+              yield
+                if param.ty == ty then param
+                else buf.conv(nir.Conv.Bitcast, ty, param, unwind)
+            (captureVals, params)
+          }
+
+        generatedDefns += new nir.Defn.Define(
+          nir.Attrs.None,
+          implName,
+          desc.implType,
+          genImplBody
+        )
+
+        val captures = allCaptureValues.map(genExpr)
+        buf.lambda(
+          desc,
+          nir.Val.Global(implName, nir.Type.Ptr),
+          captures,
+          unwind
+        )
+      }
+    }
+
+    /** Body of a method of the closure calling its lifted method. `genEntry`
+     *  emits the entry block and returns the captured values and parameters,
+     *  which are unboxed as the lifted method expects.
+     */
+    private def genClosureMethodBody(
+        tree: Closure,
+        retType: nir.Type,
+        span: Span
+    )(
+        genEntry: (nir.Fresh, ExprBuffer) => (Seq[nir.Val], Seq[nir.Val])
+    ): Seq[nir.Inst] = {
+      given nir.SourcePosition = tree.span
+      val Closure(env, fun, _) = tree
+      val funSym = fun.symbol
+      val paramTypes = funSym.info.paramInfoss.flatten.drop(env.size)
+      given fresh: nir.Fresh = nir.Fresh()
+      val freshScopes = initFreshScope(EmptyTree)
+      given buf: ExprBuffer = new ExprBuffer()
+      scoped(
+        curFresh := fresh,
+        curFreshScope := freshScopes,
+        curScopeId := nir.ScopeId.of(freshScopes.last),
+        curExprBuffer := buf,
+        curMethodEnv := MethodEnv(fresh),
+        curMethodLabels := MethodLabelsEnv(fresh),
+        curMethodInfo := CollectMethodInfo(),
+        curUnwindHandler := None
+      ) {
+        val (captureVals, params) = genEntry(fresh, buf)
+        assert(
+          params.size == paramTypes.size,
+          s"""|Amount of parameters in NIR and AST differ:
+              |NIR: ${params.map(_.ty)}
+              |AST: ${paramTypes}
+              |Env: ${env.map(_.tpe)}
+              |Sym: ${funSym.showFullName}""".stripMargin
+        )
+        // At this point, the type parameter symbols are all Objects.
+        // We need to transform them, so that their type conforms to
+        // what the apply method expects:
+        // - values that can be unboxed, are unboxed
+        // - otherwise, the value is cast to the appropriate type
+        val paramVals =
+          for (param, tpe) <- params.zip(paramTypes)
+          yield ensureUnboxed(param, tpe)
+        val allVals = (captureVals ++ paramVals).toList.map(ValTree(_)(span))
+        val res =
+          if funSym.isStaticInNIR then
+            scoped(curMethodThis := None) {
+              buf.genApplyStaticMethod(funSym, qualifierOf(fun).symbol, allVals)
+            }
+          else {
+            val thisVal :: argVals = allVals: @unchecked
+            scoped(curMethodThis := Some(thisVal.value)) {
+              buf.genApplyMethod(funSym, statically = false, thisVal, argVals)
+            }
+          }
+        val retValue =
+          if retType == res.ty then res
+          // Get the result type of the lambda after erasure, when entering posterasure.
+          // This allows to recover the correct type in case value classes are involved.
+          // In that case, the type will be an ErasedValueType.
+          else buf.ensureBoxed(res, funSym.info.finalResultType)
+        buf.ret(retValue)
+        buf.toSeq
+      }
+    }
+
     // Each anonymous function gets a generated class for it,
     // similarly to closure encoding on Scala 2.11 and earlier:
     //
@@ -241,53 +464,32 @@ trait NirGenExpr(using Context) {
     //   }
     //
     // Bridges might require multiple samMethod variants to be created.
-    def genClosure(tree: Closure): nir.Val = {
+    def genClosureAsAnonClass(tree: Closure): nir.Val = {
       given nir.SourcePosition = tree.span
-      val Closure(env, fun, functionalInterface) = tree
-      val treeTpe = tree.tpe.typeSymbol
-      val funSym = fun.symbol
-      val funInterfaceSym = functionalInterface.tpe.typeSymbol
 
       val anonClassName = {
         val nir.Global.Top(className) = genTypeName(curClassSym)
-        val suffix = "$$Lambda$" + curClassFresh.get.apply().id
+        val suffix =
+          nir.LambdaDescriptor.ClassNameInfix + curClassFresh.get.apply().id
         nir.Global.Top(className + suffix)
       }
 
-      val isStaticCall = funSym.isStaticInNIR
-      val allCaptureValues =
-        if (isStaticCall) env
-        else qualifierOf(fun) :: env
-      val captureSyms = allCaptureValues.map(_.symbol)
-      val captureTypesAndNames = {
-        for
-          (tree, idx) <- allCaptureValues.zipWithIndex
-          tpe = tree match {
-            case This(iden) => genType(fun.symbol.owner.info)
-            case _          => genType(tree.tpe)
-          }
-          name = anonClassName.member(nir.Sig.Field(s"capture$idx"))
-        yield (tpe, name)
-      }
-      val (captureTypes, captureNames) = captureTypesAndNames.unzip
+      val (allCaptureValues, captureTypes) = closureCaptures(tree)
+      val captureNames = captureTypes.indices.toList.map(idx =>
+        anonClassName.member(nir.Sig.Field(s"capture$idx"))
+      )
+      val captureTypesAndNames = captureTypes.zip(captureNames)
+      // Without captures, a module with an empty constructor: allocated
+      // statically, like LambdaMetafactory's single instance.
+      val isCapturing = allCaptureValues.nonEmpty
 
       def genAnonymousClass: nir.Defn = {
-        val traits =
-          if (functionalInterface.isEmpty) genTypeName(treeTpe) :: Nil
-          else {
-            val parents = funInterfaceSym.info.parents
-            genTypeName(funInterfaceSym) +: parents.collect {
-              case tpe if tpe.typeSymbol.isTraitOrInterface =>
-                genTypeName(tpe.typeSymbol)
-            }
-          }
+        val traits = closureTraits(tree)
 
-        nir.Defn.Class(
-          attrs = nir.Attrs.None,
-          name = anonClassName,
-          parent = Some(nir.Rt.Object.name),
-          traits = traits
-        )
+        val parent = Some(nir.Rt.Object.name)
+        if isCapturing then
+          nir.Defn.Class(nir.Attrs.None, anonClassName, parent, traits)
+        else nir.Defn.Module(nir.Attrs.None, anonClassName, parent, traits)
       }
 
       def genCaptureFields: List[nir.Defn] = {
@@ -314,14 +516,10 @@ trait NirGenExpr(using Context) {
             val fresh = nir.Fresh()
             val buf = new nir.InstructionBuilder()(using fresh)
 
-            val superTy = nir.Type.Function(Seq(nir.Rt.Object), nir.Type.Unit)
-            val superName = nir.Rt.Object.name.member(nir.Sig.Ctor(Seq.empty))
-            val superCtor = nir.Val.Global(superName, nir.Type.Ptr)
-
             val self = nir.Val.Local(fresh(), nir.Type.Ref(anonClassName))
             val captureFormals = captureTypes.map(nir.Val.Local(fresh(), _))
             buf.label(fresh(), self +: captureFormals)
-            buf.call(superTy, superCtor, Seq(self), nir.Next.None)
+            // No call to the empty constructor of java.lang.Object
             captureNames.zip(captureFormals).foreach { (name, capture) =>
               buf.fieldstore(capture.ty, self, name, capture, nir.Next.None)
             }
@@ -334,16 +532,6 @@ trait NirGenExpr(using Context) {
         new nir.Defn.Define(nir.Attrs.None, ctorName, ctorTy, body)
       }
 
-      def resolveAnonClassMethods: List[Symbol] = {
-        val samMethods =
-          if (funInterfaceSym.exists) funInterfaceSym.info.possibleSamMethods
-          else treeTpe.info.possibleSamMethods
-
-        samMethods
-          .map(_.symbol)
-          .toList
-      }
-
       def genAnonClassMethod(sym: Symbol): nir.Defn = {
         val nir.Global.Member(_, funSig) = genName(sym): @unchecked
         val nir.Sig.Method(_, sigTypes :+ retType, _) =
@@ -352,79 +540,16 @@ trait NirGenExpr(using Context) {
         val selfType = nir.Type.Ref(anonClassName)
         val methodName = anonClassName.member(funSig)
         val nirParamTypes = selfType +: sigTypes
-        val paramTypes = funSym.info.paramInfoss.flatten.drop(env.size)
-        assert(
-          sigTypes.size == paramTypes.size,
-          s"""|Amount of parameters in NIR and AST differ:
-              |NIR: ${sigTypes}
-              |AST: ${paramTypes}
-              |Env: ${env.map(_.tpe)}
-              |Sym: ${funSym.showFullName}""".stripMargin
-        )
 
-        def genBody = {
-          given fresh: nir.Fresh = nir.Fresh()
-          val freshScopes = initFreshScope(EmptyTree)
-          given buf: ExprBuffer = new ExprBuffer()
-          scoped(
-            curFresh := fresh,
-            curFreshScope := freshScopes,
-            curScopeId := nir.ScopeId.of(freshScopes.last),
-            curExprBuffer := buf,
-            curMethodEnv := MethodEnv(fresh),
-            curMethodLabels := MethodLabelsEnv(fresh),
-            curMethodInfo := CollectMethodInfo(),
-            curUnwindHandler := None
-          ) {
+        def genBody = genClosureMethodBody(tree, retType, sym.span) {
+          (fresh, buf) =>
             val self = nir.Val.Local(fresh(), selfType)
             val params = sigTypes.map(nir.Val.Local(fresh(), _))
-
             buf.label(fresh(), self +: params)
-            // At this point, the type parameter symbols are all Objects.
-            // We need to transform them, so that their type conforms to
-            // what the apply method expects:
-            // - values that can be unboxed, are unboxed
-            // - otherwise, the value is cast to the appropriate type
-            val paramVals =
-              for (param, tpe) <- params.zip(paramTypes)
-              yield ensureUnboxed(param, tpe)
-
             val captureVals =
-              for (sym, (tpe, name)) <- captureSyms.zip(captureTypesAndNames)
+              for (tpe, name) <- captureTypesAndNames
               yield buf.fieldload(tpe, self, name, unwind)
-
-            val allVals =
-              (captureVals ++ paramVals).toList.map(ValTree(_)(sym.span))
-            val res = if (isStaticCall) {
-              scoped(curMethodThis := None) {
-                buf.genApplyStaticMethod(
-                  funSym,
-                  qualifierOf(fun).symbol,
-                  allVals
-                )
-              }
-            } else {
-              val thisVal :: argVals = allVals: @unchecked
-              scoped(curMethodThis := Some(thisVal.value)) {
-                buf.genApplyMethod(
-                  funSym,
-                  statically = false,
-                  thisVal,
-                  argVals
-                )
-              }
-            }
-
-            val retValue =
-              if (retType == res.ty) res
-              else
-                // Get the result type of the lambda after erasure, when entering posterasure.
-                // This allows to recover the correct type in case value classes are involved.
-                // In that case, the type will be an ErasedValueType.
-                buf.ensureBoxed(res, funSym.info.finalResultType)
-            buf.ret(retValue)
-            buf.toSeq
-          }
+            (captureVals, params)
         }
 
         new nir.Defn.Define(
@@ -436,8 +561,7 @@ trait NirGenExpr(using Context) {
       }
 
       def genAnonymousClassMethods: List[nir.Defn] =
-        resolveAnonClassMethods
-          .map(genAnonClassMethod)
+        closureMethods(tree).all.map(genAnonClassMethod)
 
       generatedDefns ++= {
         genAnonymousClass ::
@@ -446,7 +570,7 @@ trait NirGenExpr(using Context) {
           genAnonymousClassMethods
       }
 
-      def allocateClosure() = {
+      if isCapturing then
         val alloc = buf.classalloc(anonClassName, unwind)
         val captures = allCaptureValues.map(genExpr)
         buf.call(
@@ -456,8 +580,7 @@ trait NirGenExpr(using Context) {
           unwind
         )
         alloc
-      }
-      allocateClosure()
+      else buf.module(anonClassName, unwind)
     }
 
     def genIdent(tree: Ident): nir.Val =
@@ -599,65 +722,55 @@ trait NirGenExpr(using Context) {
       val Match(scrutp, allcaseps) = m
       case class Case(
           id: nir.Local,
-          value: nir.Val,
+          literals: Seq[nir.Val],
           tree: Tree,
           position: nir.SourcePosition
       )
 
-      // Extract switch cases and assign unique names to them.
-      val caseps: Seq[Case] = allcaseps.flatMap {
-        case CaseDef(Ident(nme.WILDCARD), _, _) =>
-          Seq.empty
-        case cd @ CaseDef(pat, guard, body) =>
+      // Extract switch cases, one label per case shared by its alternatives.
+      val cases: Seq[Case] = allcaseps.collect {
+        case cd @ CaseDef(pat, guard, body) if !isDefaultCase(cd) =>
           assert(guard.isEmpty, "CaseDef guard was not empty")
-          val vals: Seq[nir.Val] = pat match {
-            case lit: Literal =>
-              List(genLiteralValue(lit))
-            case Alternative(alts) =>
-              alts.map {
-                case lit: Literal => genLiteralValue(lit)
-              }
-            case _ =>
-              Nil
-          }
-          vals.map(Case(fresh(), _, body, cd.span: nir.SourcePosition))
+          Case(fresh(), caseLiterals(pat), body, cd.span: nir.SourcePosition)
       }
 
       // Extract default case.
       val defaultp: Tree = allcaseps.collectFirst {
-        case c @ CaseDef(Ident(nme.WILDCARD), _, body) => body
+        case cd if isDefaultCase(cd) => cd.body
       }.get
 
       val retty = genType(m.tpe)
       val scrut = genExpr(scrutp)
 
-      // Generate code for the switch and its cases.
-      def genSwitch(): nir.Val = {
-        // Generate some more fresh names and types.
-        val casenexts = caseps.map {
-          case Case(n, v, _, _) => nir.Next.Case(v, n)
-        }
-        val defaultnext = nir.Next(fresh())
+      // Generates the default and then each case body under its label.
+      def genCaseBodies(default: nir.Local): nir.Val = {
         val merge = fresh()
         val mergev = nir.Val.Local(fresh(), retty)
-
         val defaultCasePos: nir.SourcePosition = defaultp.span
-
-        // Generate code for the switch and its cases.
-        val scrut = genExpr(scrutp)
-        buf.switch(scrut, defaultnext, casenexts)
-        buf.label(defaultnext.id)(using defaultCasePos)
+        buf.label(default)(using defaultCasePos)
         buf.jumpExcludeUnitValue(retty)(merge, genExpr(defaultp))(using
           defaultCasePos
         )
-        caseps.foreach {
-          case Case(n, _, expr, pos) =>
+        cases.foreach {
+          case Case(n, _, body, pos) =>
             given nir.SourcePosition = pos
             buf.label(n)
-            val caseres = genExpr(expr)
-            buf.jumpExcludeUnitValue(retty)(merge, caseres)
+            buf.jumpExcludeUnitValue(retty)(merge, genExpr(body))
         }
         buf.labelExcludeUnitValue(merge, mergev)
+      }
+
+      // Generate code for the switch and its cases.
+      def genSwitch(): nir.Val = {
+        val default = fresh()
+        val casenexts = for {
+          Case(n, literals, _, _) <- cases
+          v <- literals
+        } yield nir.Next.Case(v, n)
+
+        val scrut = genExpr(scrutp)
+        buf.switch(scrut, nir.Next(default), casenexts)
+        genCaseBodies(default)
       }
 
       def genIfsChain(): nir.Val = {
@@ -690,9 +803,9 @@ trait NirGenExpr(using Context) {
           case _              => None
         }
 
-        def loop(cases: List[Case]): nir.Val = {
+        def loop(cases: List[(nir.Val, Tree, nir.SourcePosition)]): nir.Val = {
           cases match {
-            case Case(_, caze, body, p) :: elsep =>
+            case (caze, body, p) :: elsep =>
               given nir.SourcePosition = p
 
               val cond =
@@ -712,16 +825,99 @@ trait NirGenExpr(using Context) {
             case Nil => optDefaultLabel.getOrElse(genExpr(defaultp))
           }
         }
-        loop(caseps.toList)
+        loop(cases.toList.flatMap {
+          case Case(_, literals, body, p) => literals.map((_, body, p))
+        })
+      }
+
+      /* A match on String literals is lowered the way the JVM backend
+       * (GenBCode) does it: switch on the scrutinee's hashCode, then compare
+       * with equals only the literals sharing that hash, in case order.
+       * A null scrutinee goes to `case null` if there is one, else to the
+       * default.
+       */
+      def genStringSwitch(): nir.Val = {
+        val buckets = cases
+          .flatMap {
+            case Case(n, literals, _, _) =>
+              literals.collect { case nir.Val.String(str) => (str, n) }
+          }
+          .groupBy(_._1.hashCode)
+          .toSeq
+          .sortBy(_._1)
+          .map { case (h, entries) => (h, fresh(), entries) }
+        val nonNull, default = fresh()
+
+        val isNull =
+          buf.comp(nir.Comp.Ieq, nir.Rt.Object, scrut, nir.Val.Null, unwind)
+        // Only `case null`, if any, can match a null scrutinee.
+        val nullCase = cases.collectFirst {
+          case Case(n, literals, _, _) if literals.contains(nir.Val.Null) => n
+        }
+        buf.branch(
+          isNull,
+          nir.Next(nullCase.getOrElse(default)),
+          nir.Next(nonNull)
+        )
+        buf.label(nonNull)
+        val hash = genApplyMethod(
+          defnNir.String_hashCode,
+          statically = true,
+          scrut,
+          Nil
+        )
+        buf.switch(
+          hash,
+          nir.Next(default),
+          buckets.map { case (h, id, _) => nir.Next.Case(nir.Val.Int(h), id) }
+        )
+        buckets.foreach {
+          case (_, id, entries) =>
+            buf.label(id)
+            entries.foreach {
+              case (str, n) =>
+                val isEqual = genApplyMethod(
+                  defnNir.String_equals,
+                  statically = true,
+                  nir.Val.String(str),
+                  Seq(ValTree(scrutp)(scrut))
+                )
+                val next = fresh()
+                buf.branch(isEqual, nir.Next(n), nir.Next(next))
+                buf.label(next)
+            }
+            buf.jump(nir.Next(default))
+        }
+        genCaseBodies(default)
       }
 
       /* Since 2.13 we need to enforce that only Int switch cases reach backend
        * For all other cases we're generating If-else chain */
       val isIntMatch = scrut.ty == nir.Type.Int &&
-        caseps.forall(_._2.ty == nir.Type.Int)
+        cases.forall(_.literals.forall(_.ty == nir.Type.Int))
+      def isStringMatch = scrut.ty match {
+        case nir.Type.Ref(nir.Rt.StringName, _, _) =>
+          cases.forall(_.literals.forall {
+            case _: nir.Val.String | nir.Val.Null => true
+            case _                                => false
+          })
+        case _ => false
+      }
 
       if (isIntMatch) genSwitch()
+      else if (isStringMatch) genStringSwitch()
       else genIfsChain()
+    }
+
+    private def isDefaultCase(cd: CaseDef): Boolean = cd.pat match {
+      case Ident(nme.WILDCARD) => true
+      case _                   => false
+    }
+
+    private def caseLiterals(pat: Tree): Seq[nir.Val] = pat match {
+      case lit: Literal      => List(genLiteralValue(lit))
+      case Alternative(alts) => alts.flatMap(caseLiterals)
+      case _                 => Nil
     }
 
     private def genMatch(prologue: List[Tree], lds: List[Labeled]): nir.Val = {
@@ -745,7 +941,13 @@ trait NirGenExpr(using Context) {
       }
       else sym
       val name = genModuleName(moduleSym)
-      buf.module(name, unwind)
+      // The module's own methods use `this`, like the JVM backend
+      val curThis =
+        if curMethodThis.isInitialized then curMethodThis.get else None
+      curThis match {
+        case Some(v @ nir.Val.Local(_, nir.Type.Ref(`name`, _, _))) => v
+        case _ => buf.module(name, unwind)
+      }
     }
 
     def genReturn(tree: Return): nir.Val = {
@@ -864,10 +1066,22 @@ trait NirGenExpr(using Context) {
           nested.jumpExcludeUnitValue(retty)(mergen, res)
         }
       }
-      withFreshBlockScope(summon[nir.SourcePosition]) { _ =>
-        nested.label(handler, Seq(excv))
-        val res = nested.genTryCatch(retty, excv, mergen, catches)
-        nested.jumpExcludeUnitValue(retty)(mergen, res)
+      // Exceptions thrown by the catch cases must still run the finalizer
+      val catchesHandler =
+        if (catches.isEmpty || finallyp.isEmpty) None else Some(fresh())
+      scoped(
+        curUnwindHandler := catchesHandler.orElse(curUnwindHandler.get)
+      ) {
+        withFreshBlockScope(summon[nir.SourcePosition]) { _ =>
+          nested.label(handler, Seq(excv))
+          val res = nested.genTryCatch(retty, excv, mergen, catches)
+          nested.jumpExcludeUnitValue(retty)(mergen, res)
+        }
+      }
+      catchesHandler.foreach { finallyHandler =>
+        val exc = nir.Val.Local(fresh(), nir.Rt.Throwable)
+        nested.label(finallyHandler, Seq(exc))
+        nested.raise(exc, unwind)
       }
 
       // Append finally to the try/catch instructions and merge them back.
@@ -891,12 +1105,18 @@ trait NirGenExpr(using Context) {
         case cd @ CaseDef(pat, _, body) =>
           val (excty, symopt) = pat match {
             case Typed(Ident(nme.WILDCARD), tpt) =>
-              genType(tpt.tpe) -> None
+              (genType(tpt.tpe), None)
             case Ident(nme.WILDCARD) =>
-              genType(defn.ThrowableClass.info.resultType) -> None
+              (genType(defn.ThrowableClass.info.resultType), None)
             case Bind(_, _) =>
-              genType(pat.tpe) -> Some(pat.symbol)
+              (genType(pat.tpe), Some(pat.symbol))
           }
+          // A case `e: (A | B)` tests each alternative: its type is erased
+          // to their common superclass, which would accept more
+          val testTypes = CompilerCompat
+            .multiCatchTypes(cd)
+            .map(_.map(genType(_)))
+            .getOrElse(List(excty))
           val f = ContTree(body) { (buf: ExprBuffer) =>
             withFreshBlockScope(body.span) { _ =>
               symopt.foreach { sym =>
@@ -909,18 +1129,25 @@ trait NirGenExpr(using Context) {
             }
             nir.Val.Unit
           }
-          (excty, f, exprPos)
+          (testTypes, f, exprPos)
       }
 
       def wrap(
-          cases: Seq[(nir.Type, ContTree, nir.SourcePosition)]
+          cases: Seq[(List[nir.Type], ContTree, nir.SourcePosition)]
       ): nir.Val =
         cases match {
           case Seq() =>
             buf.raise(exc, unwind)
             nir.Val.Unit
-          case (excty, f, pos) +: rest =>
-            val cond = buf.is(excty, exc, unwind)(using pos, getScopeId)
+          case (testTypes, f, pos) +: rest =>
+            val cond = testTypes
+              .map(buf.is(_, exc, unwind)(using pos, getScopeId))
+              .reduceLeft(
+                buf.bin(nir.Bin.Or, nir.Type.Bool, _, _, unwind)(using
+                  pos,
+                  getScopeId
+                )
+              )
             genIf(
               retty,
               ValTree(f)(cond),
@@ -1200,7 +1427,6 @@ trait NirGenExpr(using Context) {
       given nir.SourcePosition = app.span
 
       val funSym = fun.symbol
-      genExpr(receiverp)
       if (funSym == defn.Object_synchronized)
         assert(argsp.size == 1, "synchronized with wrong number of args")
         genSynchronized(receiverp, argsp.head)
@@ -1339,8 +1565,10 @@ trait NirGenExpr(using Context) {
           val externTy = genExternMethodSig(sym).ret
           genLoadExtern(ty, externTy, sym)
         case Seq(valuep) =>
-          val externTy = genExternType(valuep.tpe)
-          genStoreExtern(externTy, sym, genExpr(valuep))
+          if !checkExternAssignable(sym, valuep.srcPos) then nir.Val.Unit
+          else
+            val externTy = genExternType(valuep.tpe)
+            genStoreExtern(externTy, sym, genExpr(valuep))
       }
     }
 
@@ -1553,10 +1781,6 @@ trait NirGenExpr(using Context) {
 
     private def binaryOperationType(lty: nir.Type, rty: nir.Type) =
       (lty, rty) match {
-        // Bug compatibility with scala/bug/issues/11253
-        case (nir.Type.Long, nir.Type.Float) =>
-          nir.Type.Double
-
         case (nir.Type.Ptr, _: nir.Type.RefKind) =>
           lty
 
@@ -1787,7 +2011,7 @@ trait NirGenExpr(using Context) {
                 do
                   given nir.SourcePosition = tree.span
                   val tpe = tree
-                    .getAttachment(NirDefinitions.NonErasedType)
+                    .getAttachment(NirDefinitions.VarArgType)
                     .getOrElse(tree.tpe)
                   val arg = genArg(tree, tpe, isVarArg = true)
                   def isUnsigned = nir.Type.isUnsignedType(genType(tpe))
@@ -1835,12 +2059,21 @@ trait NirGenExpr(using Context) {
       else buf.arraylength(array, unwind)
     }
 
+    // The hash of a boxed Int, Short, Byte or Char is the value widened to Int
     private def genHashCode(argp: Tree)(using nir.SourcePosition): nir.Val =
-      genApplyStaticMethod(
-        defn.staticsMethod(nme.anyHash),
-        defn.ScalaStaticsModule,
-        Seq(argp)
-      )
+      argp match {
+        case Apply(boxFun, List(value))
+            if Erasure.Boxing.isBox(boxFun.symbol) &&
+              defnNir.IntLikeClasses(value.tpe.widenDealias.typeSymbol) =>
+          val v = genExpr(value)
+          genCoercion(v, v.ty, nir.Type.Int)
+        case _ =>
+          genApplyStaticMethod(
+            defnNir.Statics_anyHash,
+            defn.ScalaStaticsModule,
+            Seq(argp)
+          )
+      }
 
     /*
      * Returns a list of trees that each should be concatenated, from left to right.
@@ -1939,13 +2172,14 @@ trait NirGenExpr(using Context) {
               case other => other
             }
             .toList
-          // Estimate capacity needed for the string builder
-          val approxBuilderSize = concatArguments.view.map {
+          // Constants' length, plus 16 if there are other values
+          val constantSizes = concatArguments.collect {
             case Literal(Constant(s: String))       => s.length
             case Literal(c: Constant) if c.isAnyVal =>
               String.valueOf(c.value).length
-            case _ => 0
-          }.sum
+          }
+          val approxBuilderSize = constantSizes.sum +
+            (if (constantSizes.size < concatArguments.size) 16 else 0)
 
           // new StringBuidler(approxBuilderSize)
           val stringBuilder =
@@ -1999,11 +2233,16 @@ trait NirGenExpr(using Context) {
       val handler = fresh()
       val mergen = fresh()
 
+      // The receiver is evaluated once, and the exits release the object the
+      // entry locked: evaluating it again could return another object, and
+      // keeping it live across the block keeps it pinned for a moving GC.
+      val receiver = ValTree(receiverp)(genExpr(receiverp))
+
       // scalanative.runtime.`package`.enterMonitor(receiver)
       genApplyStaticMethod(
         defnNir.RuntimePackage_enterMonitor,
         defnNir.RuntimePackageClass,
-        List(receiverp)
+        List(receiver)
       )
 
       // synchronized block
@@ -2032,7 +2271,7 @@ trait NirGenExpr(using Context) {
           _.genApplyStaticMethod(
             defnNir.RuntimePackage_exitMonitor,
             defnNir.RuntimePackageClass,
-            List(receiverp)
+            List(receiver)
           )
         ),
         nested.toSeq
@@ -2261,6 +2500,11 @@ trait NirGenExpr(using Context) {
             self = castedValue,
             argsp = Nil
           )
+
+        case tpe
+            if !value.ty.isInstanceOf[nir.Type.RefKind] &&
+              genType(tpe) == value.ty =>
+          value
 
         case tpe =>
           val unboxed = buf.unboxValue(tpe, partial = true, value)
@@ -2527,12 +2771,10 @@ trait NirGenExpr(using Context) {
     }
 
     private lazy val optimizedFunctions = {
-      // Included functions should be pure, and should not narrow the result type
+      // Included functions should be pure, and should not narrow the value below Size or change how it is extended
       Set[Symbol](
         defnNir.Intrinsics_castIntToRawSize,
-        defnNir.Intrinsics_castIntToRawSizeUnsigned,
         defnNir.Intrinsics_castLongToRawSize,
-        defnNir.Intrinsics_castRawSizeToInt,
         defnNir.Intrinsics_castRawSizeToLong,
         defnNir.Intrinsics_castRawSizeToLongUnsigned,
         defnNir.Size_fromByte,
@@ -2543,7 +2785,10 @@ trait NirGenExpr(using Context) {
         defnNir.USize_fromUInt,
         defnNir.RuntimePackage_fromRawSize,
         defnNir.RuntimePackage_fromRawUSize
-      ) ++ defnNir.Intrinsics_unsignedOfAlts ++ defnNir.RuntimePackage_toRawSizeAlts
+      ) ++ defnNir.Intrinsics_unsignedOfAlts.filter(
+        // Other overloads take signed integers, stripped they would be sign-extended
+        _.info.resultType.typeSymbol == defnNir.USizeClass
+      ) ++ defnNir.RuntimePackage_toRawSizeAlts
     }
 
     private def getUnboxedSize(sizep: Tree)(using nir.SourcePosition): nir.Val =
@@ -2551,10 +2796,12 @@ trait NirGenExpr(using Context) {
         // Optimize call, strip numeric conversions
         case Literal(Constant(size: Int)) => nir.Val.Size(size)
         case Block(Nil, expr)             => getUnboxedSize(expr)
-        case Apply(fun, List(arg))
-            if optimizedFunctions.contains(fun.symbol) ||
-              arg.symbol.exists && optimizedFunctions.contains(arg.symbol) =>
+        case Apply(fun, List(arg)) if optimizedFunctions.contains(fun.symbol) =>
           getUnboxedSize(arg)
+        case Apply(fun, List(Literal(Constant(size: Int))))
+            if size >= 0 &&
+              fun.symbol == defnNir.Intrinsics_castIntToRawSizeUnsigned =>
+          nir.Val.Size(size)
         case Typed(expr, _) => getUnboxedSize(expr)
         case _              =>
           // actual unboxing
@@ -2573,7 +2820,12 @@ trait NirGenExpr(using Context) {
             }
 
           if (unboxed.ty == nir.Type.Size) unboxed
-          else buf.conv(nir.Conv.SSizeCast, nir.Type.Size, unboxed, unwind)
+          else {
+            val conv =
+              if nir.Type.isUnsignedType(sizeTy) then nir.Conv.ZSizeCast
+              else nir.Conv.SSizeCast
+            buf.conv(conv, nir.Type.Size, unboxed, unwind)
+          }
       }
 
     def genStackalloc(app: Apply): nir.Val = {
@@ -2772,13 +3024,57 @@ trait NirGenExpr(using Context) {
       assert(sym.isExtern, "loadExtern was not extern")
 
       val name = nir.Val.Global(genName(sym), nir.Type.Ptr)
-      val memoryOrder = Option.when(sym.isVolatile)(
-        nir.MemoryOrder.Acquire
-      )
-      fromExtern(
-        ty,
-        buf.load(externTy, name, unwind, memoryOrder)
-      )
+      val valueTpe = sym.info.finalResultType
+      if isExternAddressType(valueTpe) then
+        val cls = valueTpe.widenDealias.typeSymbol
+        genApplyNew(
+          clssym = cls,
+          ctorsym = cls.primaryConstructor,
+          args = List(ValTree(name)()),
+          zone = None
+        )
+      else if isExternAddress(sym) then fromExtern(ty, name)
+      else
+        val memoryOrder = Option.when(sym.isVolatile)(
+          nir.MemoryOrder.Acquire
+        )
+        fromExtern(
+          ty,
+          buf.load(externTy, name, unwind, memoryOrder)
+        )
+    }
+
+    /** Extern globals of these types denote the C object itself, so reading
+     *  them yields its address instead of loading its contents.
+     */
+    private def isExternAddressType(tpe: Type): Boolean = {
+      val sym = tpe.widenDealias.typeSymbol
+      sym.isFixedSizeArray || sym.isAnonymousStruct
+    }
+
+    def isExternAddress(sym: Symbol): Boolean =
+      externVariable(sym).hasAnnotation(defnNir.ByAddressClass)
+
+    private def externVariable(sym: Symbol): Symbol =
+      if sym.isSetter then sym.getter else sym
+
+    private def checkExternAssignable(sym: Symbol, pos: SrcPos): Boolean = {
+      val variable = externVariable(sym)
+      val tpe = variable.info.finalResultType
+      if isExternAddressType(tpe) then
+        report.error(
+          s"Cannot assign to extern variable ${variable.name} of type ${tpe.show}, it is bound to the C object itself. " +
+            "Modify its elements or fields instead.",
+          pos
+        )
+        false
+      else if isExternAddress(variable) then
+        report.error(
+          s"Cannot assign to extern variable ${variable.name} annotated with @byAddress, it is bound to the address of the C object.",
+          pos
+        )
+        false
+      else true
     }
 
     def genStoreExtern(externTy: nir.Type, sym: Symbol, value: nir.Val)(using
@@ -2902,7 +3198,8 @@ trait NirGenExpr(using Context) {
               fn.srcPos
             )
 
-          val fnRef = genClosure(fn)
+          // CFuncPtr extern forwarder is defined as a member of the closure class
+          val fnRef = genClosureAsAnonClass(fn)
           val nir.Type.Ref(className, _, _) = fnRef.ty: @unchecked
 
           generatedDefns += genFuncExternForwarder(
@@ -2984,6 +3281,7 @@ trait NirGenExpr(using Context) {
       val forwarderName = funcName.member(ExternForwarderSig)
       val forwarderBody = scoped(
         curUnwindHandler := None,
+        curMethodThis := None,
         curScopeId := nir.ScopeId.TopLevel
       ) {
         val fresh = nir.Fresh()

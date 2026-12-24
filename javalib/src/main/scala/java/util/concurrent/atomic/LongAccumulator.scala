@@ -92,13 +92,14 @@ class LongAccumulator(
    */
   def accumulate(x: scala.Long): Unit = {
     val cs: Array[Cell] = cells
-    var b: scala.Long = base
-    var r: scala.Long = function.applyAsLong(b, x)
     var m: scala.Int = -1
     var c: Cell = null
 
-    if (cs != null
-        || ((r != b) && !casBase(b, r))) {
+    if (cs != null || {
+          val b = base
+          val r = function.applyAsLong(b, x)
+          r != b && !casBase(b, r)
+        }) {
       val index = getProbe()
       var uncontended = true
       if (cs == null
@@ -106,9 +107,9 @@ class LongAccumulator(
           || ({ c = cs(index & m); c }) == null
           || {
             val v: scala.Long = c.value
-            r = function.applyAsLong(v, x)
-            uncontended = !((r == v) || c.cas(v, r))
-            uncontended
+            val r = function.applyAsLong(v, x)
+            uncontended = (r == v) || c.cas(v, r)
+            !uncontended
           })
 
         longAccumulate(x, function, uncontended, index)
@@ -127,10 +128,12 @@ class LongAccumulator(
     val cs: Array[Cell] = cells
     var result = base
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null)
           result = function.applyAsLong(result, c.value)
+        j += 1
       }
     }
 
@@ -147,10 +150,12 @@ class LongAccumulator(
     val cs: Array[Cell] = cells
     base = identity
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null)
           c.reset(identity)
+        j += 1
       }
     }
   }
@@ -169,12 +174,14 @@ class LongAccumulator(
     var result = getAndSetBase(identity)
 
     if (cs != null) {
-      for (j <- 0 until cs.length) {
+      var j = 0
+      while (j < cs.length) {
         val c = cs(j)
         if (c != null) {
           val v = c.getAndSet(identity)
           result = function.applyAsLong(result, v)
         }
+        j += 1
       }
     }
 

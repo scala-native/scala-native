@@ -30,6 +30,18 @@ class ExecutorService19Test extends JSR166Test {
 
   // Future state/result
 
+  @Test def testFutureStateValueOf(): Unit = {
+    assertThrows(
+      classOf[NullPointerException],
+      () => Future.State.valueOf(null)
+    )
+    assertThrows(
+      classOf[IllegalArgumentException],
+      () => Future.State.valueOf(" SUCCESS ")
+    )
+    assertSame(SUCCESS, Future.State.valueOf("SUCCESS"))
+  }
+
   /** Test methods when the task has not completed.
    */
   @Test def testRunningTask(): Unit = testExecutors { executor =>

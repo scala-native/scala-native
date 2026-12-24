@@ -8,8 +8,6 @@ import java.net.{
 }
 import java.{util => ju}
 
-import scala.collection.JavaConverters._
-
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
@@ -18,6 +16,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
+import scala.scalanative.junit.utils.CollectionConverters._
 
 class DatagramSocketTest {
 
@@ -180,6 +179,37 @@ class DatagramSocketTest {
     }
   }
 
+  // Scala Native Issue #5826, part 1
+  @Test def receiveBufferSize_verify(): Unit = {
+    // See comments in test of same name in SocketTest about OS restriction.
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    // See comments in test of same name in SocketTest about OS restriction.
+    val s = new DatagramSocket()
+
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setReceiveBufferSize(newValue)
+
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
   @Test def sendBufferSize(): Unit = {
     // This test basically checks that getSendBufferSize &
     // setSendBufferSize do not unexpectedly throw and that the former
@@ -193,6 +223,36 @@ class DatagramSocketTest {
       ds.setSendBufferSize(prevValue + 100)
     } finally {
       ds.close()
+    }
+  }
+
+  // Scala Native Issue #5826, part 2
+  @Test def sendBufferSize_verify(): Unit = {
+
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    val s = new DatagramSocket()
+
+    try {
+      val prevValue = s.getSendBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setSendBufferSize(newValue)
+
+      val verifyValue = s.getSendBufferSize()
+
+      assertEquals(
+        "sendBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
     }
   }
 
@@ -328,6 +388,97 @@ class DatagramSocketTest {
     }
   }
 
+  @Test def receiveTruncatesLargerDatagram(): Unit = {
+    val ds1 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    val ds2 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    try {
+      val bytes = "Test Data".getBytes()
+      val packet = new DatagramPacket(bytes, bytes.length)
+      packet.setSocketAddress(ds2.getLocalSocketAddress())
+      ds1.send(packet)
+
+      val buffer = new Array[Byte](6)
+      val result = new DatagramPacket(buffer, 1, 4)
+      ds2.setSoTimeout(500)
+      ds2.receive(result)
+
+      assertEquals(4, result.getLength())
+      assertArrayEquals(0.toByte +: "Test".getBytes() :+ 0.toByte, buffer)
+      assertEquals(ds1.getLocalPort(), result.getPort())
+    } finally {
+      ds1.close()
+      ds2.close()
+    }
+  }
+
+  @Test def receiveAfterSendToClosedPort(): Unit = {
+    val closed = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    val closedAddress = closed.getLocalSocketAddress()
+    val ds1 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    val ds2 = new DatagramSocket(new InetSocketAddress(loopback, 0))
+    closed.close()
+    try {
+      val bytes = "Test Data".getBytes()
+      val lost = new DatagramPacket(bytes, bytes.length)
+      lost.setSocketAddress(closedAddress)
+      ds1.send(lost)
+
+      ds1.setSoTimeout(200)
+      val result =
+        new DatagramPacket(new Array[Byte](bytes.length), bytes.length)
+      assertThrows(
+        classOf[SocketTimeoutException],
+        ds1.receive(result)
+      )
+
+      val packet = new DatagramPacket(bytes, bytes.length)
+      packet.setSocketAddress(ds1.getLocalSocketAddress())
+      ds2.send(packet)
+      ds1.setSoTimeout(500)
+      ds1.receive(result)
+      assertEquals(
+        "Test Data",
+        new String(result.getData(), 0, result.getLength())
+      )
+    } finally {
+      ds1.close()
+      ds2.close()
+    }
+  }
+
+  // #3630: wildcard sockets receive from IPv4 peers on dual-stack systems too
+  @Test def wildcardReceivesFromIPv4(): Unit = {
+    val ipv4Loopback = InetAddress.getByName("127.0.0.1")
+    val sender = new DatagramSocket(new InetSocketAddress(ipv4Loopback, 0))
+    val receiver = new DatagramSocket(0)
+    try {
+      val bytes = "Test Data".getBytes()
+      sender.send(
+        new DatagramPacket(
+          bytes,
+          bytes.length,
+          ipv4Loopback,
+          receiver.getLocalPort()
+        )
+      )
+
+      val result =
+        new DatagramPacket(new Array[Byte](bytes.length), bytes.length)
+      receiver.setSoTimeout(500)
+      receiver.receive(result)
+
+      assertTrue(ju.Arrays.equals(bytes, result.getData()))
+      assertArrayEquals(
+        ipv4Loopback.getAddress(),
+        result.getAddress().getAddress()
+      )
+      assertEquals(sender.getLocalPort(), result.getPort())
+    } finally {
+      sender.close()
+      receiver.close()
+    }
+  }
+
   @Test def connect(): Unit = {
     val ds1 = new DatagramSocket(new InetSocketAddress(loopback, 0))
     val ds2 = new DatagramSocket(new InetSocketAddress(loopback, 0))
@@ -412,16 +563,14 @@ class DatagramSocketTest {
         .equalsIgnoreCase("true")
     )
 
-    // NetworkInterface.getNetworkInterfaces is not implemented in Windows
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
     assumeNotRoot()
 
     // we need to find a network interface with broadcast support for this test
     NetworkInterface
       .getNetworkInterfaces()
-      .asScala
+      .toScalaSeq
       .filter(_.isUp())
-      .flatMap(_.getInterfaceAddresses().asScala)
+      .flatMap(_.getInterfaceAddresses().toScalaSeq)
       .find(_.getBroadcast() != null)
       .foreach { ifBroadcastAddr =>
         val address = ifBroadcastAddr.getAddress()

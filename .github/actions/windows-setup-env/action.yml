@@ -7,18 +7,27 @@ inputs:
   java-version:
     description: "Java version to use in tests"
     default: "25"
+  # The image's MSVC STL may require a newer Clang than the preinstalled LLVM
   llvm-version:
-    description: "LLVM version to use"
-    default: "20.1.4"
-outputs:
-  vcpkg-dir:
-    description: "Directory containing installed libraries"
-    value: ${{steps.resolve-env.outputs.VcpkgLibs}}
+    description: "LLVM release installed from llvm-project, the runner's preinstalled LLVM when empty"
+    default: "22.1.8"
 runs:
   using: "composite"
   steps:
-    - uses: coursier/cache-action@v8
+    - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+      # Only main saves, so PR caches don't evict main's
+      with:
+        cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        # One cache per OS and Scala version, per-job caches don't fit in the quota
+        ignoreJob: true
+        matrix: ${{ inputs.scala-version }}
+    - name: Avoid Maven Central rate limits
+      shell: bash
+      run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
     - uses: coursier/setup-action@v3
+      env:
+        # sbt's app descriptor names repo1 itself
+        COURSIER_MIRRORS: ${{ github.workspace }}/.github/coursier-mirrors.properties
       with:
         jvm: ${{inputs.java-version}}
         apps: sbt
@@ -48,8 +57,6 @@ runs:
         "VcpkgLibs=$vcpkgLibs" >> $env:GITHUB_OUTPUT
         if ("${{inputs.scala-version}}".StartsWith("2.")) {
           echo ("project-version=" + ("${{inputs.scala-version}}".Split(".")[0, 1] -join "_")) >> $env:GITHUB_ENV
-        } elseif ("${{inputs.scala-version}}".StartsWith("3-next")) {
-          echo ("project-version=3_next") >> $env:GITHUB_ENV
         } else {
           echo "project-version=3" >> $env:GITHUB_ENV
         }
@@ -91,30 +98,9 @@ runs:
       shell: pwsh
       run: vcpkg install bdwgc zlib --triplet=x64-windows-static
 
-    # madler zlib 1.3+ CMake installs the static archive as zs.lib (OUTPUT_NAME
-    # z + Windows static suffix s). javalib uses @link("zlib") -> zlib.lib.
-    - name: Normalize vcpkg zlib.lib name for linking
+    - name: Expose libraries to Scala Native builds
       shell: pwsh
       run: |
-        $libDir = Join-Path '${{ steps.resolve-env.outputs.VcpkgLibs }}' 'lib'
-        $zs = Join-Path $libDir 'zs.lib'
-        $zlib = Join-Path $libDir 'zlib.lib'
-        if (-not (Test-Path -LiteralPath $zlib) -and (Test-Path -LiteralPath $zs)) {
-          Copy-Item -LiteralPath $zs -Destination $zlib
-          Write-Host "Installed zlib.lib (copy of zs.lib) for @link(zlib)"
-        } elseif (Test-Path -LiteralPath $zlib) {
-          Write-Host "zlib.lib already present"
-        } else {
-          Write-Error "Neither zlib.lib nor zs.lib in $libDir"
-          exit 1
-        }
+        & "${{ github.workspace }}/scripts/ci/windows/expose-vcpkg-libs.ps1" -VcpkgLibs '${{ steps.resolve-env.outputs.VcpkgLibs }}'
 
-    - name: Verify vcpkg static libs
-      shell: pwsh
-      run: |
-        $zlib = Join-Path '${{ steps.resolve-env.outputs.VcpkgLibs }}' 'lib\zlib.lib'
-        if (-not (Test-Path -LiteralPath $zlib)) {
-          Write-Error "Missing '$zlib' (javalib links zlib.lib). VcpkgLibs='${{ steps.resolve-env.outputs.VcpkgLibs }}'"
-          exit 1
-        }
-        Write-Host "OK: $zlib"
+    - uses: ./.github/actions/sbt-warmup

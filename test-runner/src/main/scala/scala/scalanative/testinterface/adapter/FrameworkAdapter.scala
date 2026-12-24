@@ -8,7 +8,7 @@ import scala.scalanative.testinterface.common._
 
 private[adapter] final class FrameworkAdapter(
     info: FrameworkInfo,
-    testAdapter: TestAdapter
+    val testAdapter: TestAdapter
 ) extends Framework {
 
   val name: String = info.displayName

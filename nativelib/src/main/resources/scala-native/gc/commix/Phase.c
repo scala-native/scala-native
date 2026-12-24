@@ -11,12 +11,14 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
 #include "Stats.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
 #include "shared/Time.h"
 #include "shared/jmx.h"
+#include "shared/MemoryPools.h"
 
 /*
 If in OSX, sem_open cannot create a semaphore whose name is longer than
@@ -30,8 +32,8 @@ PSEMNAMLEN characters. Else, we stick to POSIX compliance:
 The +1 accounts for the null char at the end of the name
 */
 #ifdef __APPLE__
-#include <sys/posix_sem.h>
-#define SEM_MAX_LENGTH PSEMNAMLEN + 1
+// PSEMNAMLEN from <sys/posix_sem.h>, the header is not a part of iOS SDK
+#define SEM_MAX_LENGTH 31 + 1
 #elif defined(_WIN32)
 #define SEM_MAX_LENGTH MAX_PATH + 1
 #define SEM_FAILED NULL
@@ -108,6 +110,7 @@ void Phase_MarkDone(Heap *heap) {
 }
 
 void Phase_Nullify(Heap *heap, Stats *stats) {
+    WeakSlots_Clear();
     if (GreyList_Size(&heap->mark.foundWeakRefs) != 0 ||
         WeakReferences_HasOverflow()) {
         uint64_t nullifyStart = Time_current_nanos();
@@ -181,6 +184,7 @@ void Phase_SweepDone(Heap *heap, Stats *stats) {
         BlockAllocator_ReserveBlocks(&blockAllocator);
         Heap_RefillEmergencyBlock(heap);
         BlockAllocator_FinishCoalescing(&blockAllocator);
+        MemoryPools_afterCollection();
         Phase_Set(heap, gc_idle);
 
         Stats_RecordTime(stats, end_ns);

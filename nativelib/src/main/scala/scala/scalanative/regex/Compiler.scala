@@ -8,6 +8,8 @@
 package scala.scalanative
 package regex
 
+import java.util.Arrays
+
 import Inst.{Op => IOP}
 import Regexp.{Op => ROP}
 
@@ -23,7 +25,7 @@ class Compiler private () {
 
   private def newInst(op: IOP): Frag = {
     prog.addInst(op)
-    new Frag(prog.numInst() - 1)
+    new Frag(prog.numInst() - 1, 0, true)
   }
 
   // Returns a no-op fragment.  Sometimes unavoidable.
@@ -54,7 +56,7 @@ class Compiler private () {
       return fail()
     }
     prog.patch(f1.out, f2.i)
-    new Frag(f1.i, f2.out)
+    new Frag(f1.i, f2.out, f1.nullable && f2.nullable)
   }
 
   // Given fragments for a and b, returns fragment for a|b.
@@ -71,6 +73,22 @@ class Compiler private () {
     i.out = f1.i
     i.arg = f2.i
     f.out = prog.append(f1.out, f2.out)
+    f.nullable = f1.nullable || f2.nullable
+    f
+  }
+
+  // The loop of a+ (entered at f1.i), or of a* when f1 cannot be empty.
+  private def loop(f1: Frag, nongreedy: Boolean): Frag = {
+    val f = newInst(IOP.ALT)
+    val i = prog.getInst(f.i)
+    if (nongreedy) {
+      i.arg = f1.i
+      f.out = f.i << 1
+    } else {
+      i.out = f1.i
+      f.out = f.i << 1 | 1
+    }
+    prog.patch(f1.out, f.i)
     f
   }
 
@@ -90,23 +108,14 @@ class Compiler private () {
   }
 
   // Given a fragment a, returns a fragment for a* or a*? (if nongreedy)
-  private def star(f1: Frag, nongreedy: Boolean): Frag = {
-    val f = newInst(IOP.ALT)
-    val i = prog.getInst(f.i)
-    if (nongreedy) {
-      i.arg = f1.i
-      f.out = f.i << 1
-    } else {
-      i.out = f1.i
-      f.out = f.i << 1 | 1
-    }
-    prog.patch(f1.out, f.i)
-    f
-  }
+  // A star of a nullable fragment is (a+)?, to keep the match priority.
+  private def star(f1: Frag, nongreedy: Boolean): Frag =
+    if (f1.nullable) quest(plus(f1, nongreedy), nongreedy)
+    else loop(f1, nongreedy)
 
   // Given a fragment for a, returns a fragment for a+ or a+? (if nongreedy)
   private def plus(f1: Frag, nongreedy: Boolean): Frag =
-    new Frag(f1.i, star(f1, nongreedy).out)
+    new Frag(f1.i, loop(f1, nongreedy).out, f1.nullable)
 
   // op is a bitmask of EMPTY_* flags.
   private def empty(op: Int): Frag = {
@@ -123,6 +132,7 @@ class Compiler private () {
   private def rune(runes: Array[Int], _flags: Int): Frag = {
     var flags = _flags
     val f = newInst(IOP.RUNE)
+    f.nullable = false
     val i = prog.getInst(f.i)
     i.runes = runes
     flags &= RE2.FOLD_CASE // only relevant flag is FoldCase
@@ -146,6 +156,8 @@ class Compiler private () {
         runes(2) == '\n' + 1 &&
         runes(3) == Unicode.MAX_RUNE) {
       i.op = IOP.RUNE_ANY_NOT_NL
+    } else if (Arrays.equals(runes, Parser.AnyRuneNotLineTerminator)) {
+      i.op = IOP.RUNE_ANY_NOT_LT
     }
     f
   }
@@ -178,13 +190,26 @@ class Compiler private () {
       case ROP.ANY_CHAR =>
         rune(ANY_RUNE, 0)
       case ROP.BEGIN_LINE =>
-        empty(Utils.EMPTY_BEGIN_LINE)
+        empty(
+          if ((re.flags & RE2.JAVA_LINES) == 0) Utils.EMPTY_BEGIN_LINE
+          else if ((re.flags & RE2.UNIX_LINES) != 0) Utils.EMPTY_BEGIN_LINE_UNIX
+          else Utils.EMPTY_BEGIN_LINE_JAVA
+        )
       case ROP.END_LINE =>
-        empty(Utils.EMPTY_END_LINE)
+        val javaLines = re.flags & (RE2.JAVA_LINES | RE2.UNIX_LINES)
+        empty(
+          if (javaLines == RE2.JAVA_LINES) Utils.EMPTY_END_LINE_JAVA
+          else Utils.EMPTY_END_LINE
+        )
       case ROP.BEGIN_TEXT =>
         empty(Utils.EMPTY_BEGIN_TEXT)
       case ROP.END_TEXT =>
-        empty(Utils.EMPTY_END_TEXT)
+        val javaDollar = RE2.JAVA_LINES | RE2.WAS_DOLLAR
+        empty(
+          if ((re.flags & javaDollar) != javaDollar) Utils.EMPTY_END_TEXT
+          else if ((re.flags & RE2.UNIX_LINES) != 0) Utils.EMPTY_END_TEXT_UNIX
+          else Utils.EMPTY_END_TEXT_JAVA
+        )
       case ROP.WORD_BOUNDARY =>
         empty(Utils.EMPTY_WORD_BOUNDARY)
       case ROP.NO_WORD_BOUNDARY =>
@@ -242,10 +267,10 @@ object Compiler {
   // @see http://swtch.com/~rsc/regexp/regexp1.html
   private class Frag(
       val i: Int, // an instruction address (pc).
-      var out: Int // a patch list see explanation in Prog.java
+      var out: Int, // a patch list see explanation in Prog.java
+      var nullable: Boolean // whether the fragment can match the empty string
   ) {
-    def this() = this(0, 0)
-    def this(i: Int) = this(i, 0)
+    def this() = this(0, 0, false)
   }
 
   def compileRegexp(re: Regexp): Prog = {
@@ -253,6 +278,7 @@ object Compiler {
     val f = c.compile(re)
     c.prog.patch(f.out, c.newInst(IOP.MATCH).i)
     c.prog.start = f.i
+    c.prog.freeze()
     c.prog
   }
 

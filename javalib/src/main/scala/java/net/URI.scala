@@ -962,7 +962,8 @@ final class URI private () extends Comparable[URI] with Serializable {
       seglist(current) = path.substring(index)
     }
 
-    for (i <- 0 until size) {
+    var i = 0
+    while (i < size) {
       include(i) = true
       if (seglist(i) == "..") {
         var remove = i - 1
@@ -976,15 +977,20 @@ final class URI private () extends Comparable[URI] with Serializable {
       } else if (seglist(i) == ".") {
         include(i) = false
       }
+      i += 1
     }
 
     val newpath = new JStringBuilder()
     if (path.startsWith("/")) {
       newpath.append('/')
     }
-    for (i <- seglist.indices if include(i)) {
-      newpath.append(seglist(i))
-      newpath.append('/')
+    i = 0
+    while (i < seglist.length) {
+      if (include(i)) {
+        newpath.append(seglist(i))
+        newpath.append('/')
+      }
+      i += 1
     }
     if (!path.endsWith("/") && seglist.length > 0 &&
         include(seglist.length - 1)) {

@@ -1,27 +1,22 @@
 package java.nio.file
 
 object StandardWatchEventKinds {
-  val ENTRY_CREATE =
-    new WatchEvent.Kind[Path] {
-      override def name() = "ENTRY_CREATE"
-      override def `type`() = classOf[Path]
-    }
+  private final class StdKind[T](kindName: String, tpe: Class[T])
+      extends WatchEvent.Kind[T] {
+    override def name(): String = kindName
+    override def `type`(): Class[T] = tpe
+    override def toString(): String = kindName
+  }
 
-  val ENTRY_DELETE =
-    new WatchEvent.Kind[Path] {
-      override def name() = "ENTRY_DELETE"
-      override def `type`() = classOf[Path]
-    }
+  val ENTRY_CREATE: WatchEvent.Kind[Path] =
+    new StdKind("ENTRY_CREATE", classOf[Path])
 
-  val ENTRY_MODIFY =
-    new WatchEvent.Kind[Path] {
-      override def name() = "ENTRY_MODIFY"
-      override def `type`() = classOf[Path]
-    }
+  val ENTRY_DELETE: WatchEvent.Kind[Path] =
+    new StdKind("ENTRY_DELETE", classOf[Path])
 
-  val OVERFLOW =
-    new WatchEvent.Kind[Object] {
-      override def name() = "OVERFLOW"
-      override def `type`() = classOf[Object]
-    }
+  val ENTRY_MODIFY: WatchEvent.Kind[Path] =
+    new StdKind("ENTRY_MODIFY", classOf[Path])
+
+  val OVERFLOW: WatchEvent.Kind[Object] =
+    new StdKind("OVERFLOW", classOf[Object])
 }

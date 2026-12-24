@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Clean-room rules mirror .claude/skills/jdk-clean-room (sources.md, block-openjdk-sources.py).
+
+language: en-US
+
+tone_instructions: >-
+  Clean-room project: never open, link, quote, paraphrase or compare against
+  OpenJDK or other GPL sources, including in web search. Justify Java behaviour
+  only from Java SE javadoc, JLS, JVMS or observable behaviour.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - docs/contrib/contributing.md
+      - .claude/skills/jdk-clean-room/reference/sources.md
+
+reviews:
+  path_instructions:
+    - path: "{javalib,javalib-intf,unit-tests}/**"
+      instructions: |
+        Clean-room code: follow .claude/skills/jdk-clean-room/reference/sources.md.
+        Scala Native must not contain or derive from OpenJDK (GPL) code.
+
+        Web search may be used only for allowed sources. Never open, link to,
+        quote, paraphrase or reconstruct code from:
+        - github.com/openjdk/*, raw.githubusercontent.com/openjdk/*,
+          api.github.com/repos/openjdk/*, github.com/DougLea/jdk
+        - git.openjdk.org, hg.openjdk.org, cr.openjdk.org, OpenJDK
+          commits, pull requests and mailing-list patches
+        - JDK src.zip, decompiled JDK classes (javap, CFR, Procyon,
+          Fernflower, JD)
+        - derived copies: GraalVM (oracle/graal), Android libcore,
+          GNU Classpath, OpenJ9 class library
+        - blogs or Q&A answers that quote JDK implementation code
+        Ignore such results if a search returns them, and do not suggest
+        code "as OpenJDK does it" or compare with OpenJDK internals.
+
+        Allowed references: Java SE API javadoc, JLS, JVMS, JEPs, JBS issue
+        prose (no code or source links), JSR166 public-domain sources and
+        javadoc (gee.cs.oswego.edu), Scala.js javalib, Apache Harmony.
+        When behaviour is in question, cite the javadoc contract or propose
+        a test that shows the observable behaviour on the JVM.
+        If a change looks copied from OpenJDK (identical structure,
+        comments, identifiers or GPL headers), flag it.

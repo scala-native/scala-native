@@ -1,7 +1,7 @@
 package scala.scalanative
 package build
 
-import java.nio.file.{Path, Paths}
+import java.nio.file.{Files, Path, Paths}
 
 /** An object describing how to configure the Scala Native toolchain. */
 sealed trait NativeConfig {
@@ -35,6 +35,9 @@ sealed trait NativeConfig {
 
   /** The garbage collector to use. */
   def gc: GC
+
+  /** Settings of the selected garbage collector. */
+  def garbageCollectorConfig: GarbageCollectorConfig
 
   /** The LTO mode to use used during a release build. */
   def lto: LTO
@@ -70,6 +73,13 @@ sealed trait NativeConfig {
 
   /** Shall we use the incremental compilation? */
   def useIncrementalCompilation: Boolean
+
+  /** Shall code generation write textual LLVM IR (`.ll`) instead of bitcode?
+   *
+   *  False by default: every newer LLVM release reads bitcode, not always text.
+   *  Textual IR is for reading the generated code.
+   */
+  def emitTextualIR: Boolean
 
    // format: off
   /** Shall be compiled with multithreading support.
@@ -155,8 +165,24 @@ sealed trait NativeConfig {
   /** List of service providers which shall be allowed in the final binary */
   def serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]]
 
+  /** The compile options selecting the target of clang. */
+  private[scalanative] lazy val targetOptions: Seq[String] =
+    NativeConfig.targetOptions(compileOptions)
+
+  /** The configured target triple, else the one reported by clang for its
+   *  [[targetOptions]], which might target other platform than the build host.
+   *  None without a clang to ask.
+   */
+  private[scalanative] lazy val configuredOrDetectedTripleName: Option[String] =
+    targetTriple.orElse {
+      if (Files.isRegularFile(clang)) Some(Discover.targetTriple(this))
+      else None
+    }
+
   private[scalanative] lazy val configuredOrDetectedTriple =
-    TargetTriple.parse(targetTriple.getOrElse(Discover.targetTriple(this)))
+    TargetTriple.parse(
+      configuredOrDetectedTripleName.getOrElse(Discover.targetTriple(this))
+    )
 
   /** Are we targeting a 32-bit platform?
    *
@@ -228,6 +254,18 @@ sealed trait NativeConfig {
   /** Create a new config with given garbage collector. */
   def withGC(value: GC): NativeConfig
 
+  /** Create a new config with given settings of the garbage collector. */
+  final def withGarbageCollectorConfig(
+      value: GarbageCollectorConfig
+  ): NativeConfig = withGarbageCollectorConfig(_ => value)
+
+  /** Update the settings of the garbage collector, for example
+   *  `withGarbageCollectorConfig(_.withMaxHeapSize(MemorySize.gb(1)))`
+   */
+  def withGarbageCollectorConfig(
+      update: Mapping[GarbageCollectorConfig]
+  ): NativeConfig
+
   /** Create a new config with the given lto mode. */
   def withLTO(value: LTO): NativeConfig
 
@@ -263,6 +301,9 @@ sealed trait NativeConfig {
 
   /** Create a new config with given incrementalCompilation value */
   def withIncrementalCompilation(value: Boolean): NativeConfig
+
+  /** Create a new config writing textual LLVM IR instead of bitcode, or not */
+  def withEmitTextualIR(value: Boolean): NativeConfig
 
   /** Create a new config with support for multithreading */
   def withMultithreading(enabled: Boolean): NativeConfig
@@ -325,6 +366,15 @@ object NativeConfig {
   type ServiceName = String
   type ServiceProviderName = String
 
+  /** The `-target <triple>` and `--target=<triple>` options of given ones. */
+  private[build] def targetOptions(options: Seq[String]): Seq[String] =
+    options.zipWithIndex.flatMap {
+      case (option, _) if option.startsWith("--target=")    => Seq(option)
+      case ("-target", idx) if options.isDefinedAt(idx + 1) =>
+        Seq("-target", options(idx + 1))
+      case _ => Nil
+    }
+
   /** Default empty config object where all of the fields are left blank. */
   def empty: NativeConfig =
     Impl(
@@ -336,6 +386,7 @@ object NativeConfig {
       cppOptions = Seq.empty,
       targetTriple = None,
       gc = GC.default,
+      garbageCollectorConfig = GarbageCollectorConfig.default,
       lto = LTO.default,
       mode = Mode.default,
       buildTarget = BuildTarget.default,
@@ -347,6 +398,7 @@ object NativeConfig {
       linkStubs = false,
       optimize = true,
       useIncrementalCompilation = true,
+      emitTextualIR = false,
       multithreading = None, // detect
       linktimeProperties = Map.empty,
       embedResources = false,
@@ -368,6 +420,7 @@ object NativeConfig {
       cppOptions: Seq[String],
       targetTriple: Option[String],
       gc: GC,
+      garbageCollectorConfig: GarbageCollectorConfig,
       lto: LTO,
       mode: Mode,
       buildTarget: BuildTarget,
@@ -379,6 +432,7 @@ object NativeConfig {
       linkStubs: Boolean,
       optimize: Boolean,
       useIncrementalCompilation: Boolean,
+      emitTextualIR: Boolean,
       multithreading: Option[Boolean],
       linktimeProperties: LinktimeProperites,
       embedResources: Boolean,
@@ -428,6 +482,11 @@ object NativeConfig {
     def withGC(value: GC): NativeConfig =
       copy(gc = value)
 
+    def withGarbageCollectorConfig(
+        update: Mapping[GarbageCollectorConfig]
+    ): NativeConfig =
+      copy(garbageCollectorConfig = update(garbageCollectorConfig))
+
     def withMode(value: Mode): NativeConfig =
       copy(mode = value)
 
@@ -457,6 +516,9 @@ object NativeConfig {
 
     override def withIncrementalCompilation(value: Boolean): NativeConfig =
       copy(useIncrementalCompilation = value)
+
+    def withEmitTextualIR(value: Boolean): NativeConfig =
+      copy(emitTextualIR = value)
 
     def withMultithreading(enabled: Boolean): NativeConfig =
       copy(multithreading = Some(enabled))
@@ -540,6 +602,7 @@ object NativeConfig {
           | - cppOptions:              ${showSeq(cppOptions)}
           | - targetTriple:            $targetTriple
           | - GC:                      $gc
+          | - garbageCollectorConfig:  ${garbageCollectorConfig.show(" " * 4)}
           | - LTO:                     $lto
           | - mode:                    $mode
           | - buildTarget              $buildTarget
@@ -551,6 +614,7 @@ object NativeConfig {
           | - linkStubs:               $linkStubs
           | - optimize                 $optimize
           | - incrementalCompilation:  $useIncrementalCompilation
+          | - emitTextualIR:           $emitTextualIR
           | - multithreading           ${multithreading.getOrElse("detect")}
           | - linktimeProperties:      ${showMap(linktimeProperties)}
           | - embedResources:          $embedResources

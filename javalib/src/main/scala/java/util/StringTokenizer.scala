@@ -22,7 +22,8 @@ class StringTokenizer(
     var count = 0
     var inToken = false
     val length = string.length
-    for (i <- position until length) {
+    var i = position
+    while (i < length) {
       if (delimiters.indexOf(string.charAt(i), 0) >= 0) {
         if (returnDelimiters)
           count += 1
@@ -33,6 +34,7 @@ class StringTokenizer(
       } else {
         inToken = true
       }
+      i += 1
     }
     if (inToken)
       count += 1

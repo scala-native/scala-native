@@ -18,7 +18,8 @@ class LinktimeInfoTest {
 
   @Test def testVirtualThreadsSupport(): Unit = {
     assertEquals(
-      LinktimeInfo.isMultithreadingEnabled && LinktimeInfo.isContinuationsSupported,
+      LinktimeInfo.isMultithreadingEnabled && LinktimeInfo.isContinuationsSupported &&
+        !LinktimeInfo.is32BitPlatform,
       LinktimeInfo.isVirtualThreadsSupported
     )
   }
@@ -27,6 +28,7 @@ class LinktimeInfoTest {
     assertEquals("FreeBSD", Platform.isFreeBSD(), LinktimeInfo.isFreeBSD)
     assertEquals("Linux", Platform.isLinux(), LinktimeInfo.isLinux)
     assertEquals("Mac", Platform.isMac(), LinktimeInfo.isMac)
+    assertEquals("Apple", Platform.isApple(), LinktimeInfo.isApple)
     assertEquals("Windows", Platform.isWindows(), LinktimeInfo.isWindows)
   }
 

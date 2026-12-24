@@ -5,6 +5,7 @@ import java.math.{BigDecimal, BigInteger}
 import java.util._
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -437,10 +438,10 @@ class FormatterTest {
     assertF(" 664", "% (o", new BigInteger("436"))
     assertF("(664)", "% (o", new BigInteger("-436"))
 
-    assertF("           366", "%14o", -10.toByte)
-    assertF("00366", "%05o", -10.toByte)
-    assertF("177766", "%5o", -10.toShort)
-    assertF("000000000177766", "%015o", -10.toShort)
+    assertF("           366", "%14o", (-10).toByte)
+    assertF("00366", "%05o", (-10).toByte)
+    assertF("177766", "%5o", (-10).toShort)
+    assertF("000000000177766", "%015o", (-10).toShort)
 
     testWithNull('o', "#+ 0(", acceptPrecision = false, acceptUpperCase = false)
 
@@ -490,16 +491,16 @@ class FormatterTest {
     assertF("0x0003ade68b1", "%0#13x", new BigInteger("987654321"))
     assertF("-0x003ade68b1", "%0#13x", new BigInteger("-987654321"))
 
-    assertF("fc", "%x", -4.toByte)
+    assertF("fc", "%x", (-4).toByte)
     assertF("0x005", "%0#5x", 5.toByte)
     assertF("  0x5", "%#5x", 5.toByte)
     assertF("  0X5", "%#5X", 5.toByte)
-    assertF("fd", "%x", -3.toByte)
+    assertF("fd", "%x", (-3).toByte)
 
     assertF("0x005", "%0#5x", 5.toShort)
     assertF("  0x5", "%#5x", 5.toShort)
     assertF("  0X5", "%#5X", 5.toShort)
-    assertF("fffd", "%x", -3.toShort)
+    assertF("fffd", "%x", (-3).toShort)
 
     assertF("ffffffffffff2bcf", "%x", -54321L)
     assertF("28EEA4CB1", "%X", 10987654321L)
@@ -613,7 +614,7 @@ class FormatterTest {
     assertF("1.23456003380946520000e+30", "%.20e", 1.23456e30f)
     assertF("1.23456003380946520000e+30", "%.20e", 1.23456e30f.toDouble)
     assertF("-1.23456003380946520000e+30", "%.20e", -1.23456e30f)
-    assertF("-1.23456003380946520000e+30", "%.20e", -1.23456e30f.toDouble)
+    assertF("-1.23456003380946520000e+30", "%.20e", (-1.23456e30f).toDouble)
 
     // Special cases
 
@@ -966,7 +967,7 @@ class FormatterTest {
     assertF("1.2345600338094652000e+30", "%.20g", 1.23456e30f)
     assertF("1.2345600338094652000e+30", "%.20g", 1.23456e30f.toDouble)
     assertF("-1.2345600338094652000e+30", "%.20g", -1.23456e30f)
-    assertF("-1.2345600338094652000e+30", "%.20g", -1.23456e30f.toDouble)
+    assertF("-1.2345600338094652000e+30", "%.20g", (-1.23456e30f).toDouble)
 
     // Special cases
 
@@ -1051,11 +1052,10 @@ class FormatterTest {
      * > After rounding for the precision, the formatting of the resulting
      * > magnitude m depends on its value.
      *
-     * but on the JVM this is affected by
+     * Older JDKs were affected by
      * https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262744
      */
-    if (!executingInJVM)
-      assertF("0.000100000", "%g", new BigDecimal("0.00009999999999999999995"))
+    assertF("0.000100000", "%g", new BigDecimal("0.00009999999999999999995"))
 
     // Limit between fixed and scientific again (default precision)
     assertF("999999", "%g", new BigDecimal("999.999432168754e+3"))
@@ -1078,15 +1078,14 @@ class FormatterTest {
      * > After rounding for the precision, the formatting of the resulting
      * > magnitude m depends on its value.
      *
-     * but on the JVM this is affected by
+     * Older JDKs were affected by
      * https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262744
      */
-    if (!executingInJVM)
-      assertF(
-        "1.00000000e+09",
-        "%.9g",
-        new BigDecimal("999999.999999432168754e+3")
-      )
+    assertF(
+      "1.00000000e+09",
+      "%.9g",
+      new BigDecimal("999999.999999432168754e+3")
+    )
   }
 
   @Test def formatF(): Unit = {
@@ -1311,7 +1310,7 @@ class FormatterTest {
     assertF("1.23456001281738280000", "%.20f", 1.23456f)
     assertF("1.23456001281738280000", "%.20f", 1.23456f.toDouble)
     assertF("-1.23456001281738280000", "%.20f", -1.23456f)
-    assertF("-1.23456001281738280000", "%.20f", -1.23456f.toDouble)
+    assertF("-1.23456001281738280000", "%.20f", (-1.23456f).toDouble)
     assertF("30000001024.000000", "%f", 3e10f)
     assertF("30000001024.000000", "%f", 3e10f.toDouble)
 
@@ -1536,8 +1535,8 @@ class FormatterTest {
   }
 
   @Test def formatA(): Unit = {
+    // Older JDKs zero-padded %a wrongly:
     // https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8262351
-    val hasZeroPadBug = executingInJVM
 
     // Double values
 
@@ -1546,10 +1545,8 @@ class FormatterTest {
     assertF("0x0.0p0", "%5a", 0.0)
     assertF(" 0x0.0p0    ", "%- 12.0a", 0.0)
     assertF("0x000000.0p0", "%012.0a", 0.0)
-    if (!hasZeroPadBug) {
-      assertF(" 0x00000.0p0", "% 012.0a", 0.0)
-      assertF("+0x00000.0p0", "%+012.0a", 0.0)
-    }
+    assertF(" 0x00000.0p0", "% 012.0a", 0.0)
+    assertF("+0x00000.0p0", "%+012.0a", 0.0)
     assertF("+0X0.000000P0", "%#+01.6A", 0.0)
     assertF("+0x0.0000p0", "%-+8.4a", 0.0)
 
@@ -1557,11 +1554,9 @@ class FormatterTest {
     assertF("-0X0.000P0", "%#.3A", -0.0)
     assertF("-0x0.0p0", "%5a", -0.0)
     assertF("-0x0.0p0    ", "%- 12.0a", -0.0)
-    if (!hasZeroPadBug) {
-      assertF("-0x00000.0p0", "%012.0a", -0.0)
-      assertF("-0x00000.0p0", "% 012.0a", -0.0)
-      assertF("-0x00000.0p0", "%+012.0a", -0.0)
-    }
+    assertF("-0x00000.0p0", "%012.0a", -0.0)
+    assertF("-0x00000.0p0", "% 012.0a", -0.0)
+    assertF("-0x00000.0p0", "%+012.0a", -0.0)
     assertF("-0X0.000000P0", "%#+01.6A", -0.0)
     assertF("-0x0.0000p0", "%-+8.4a", -0.0)
 
@@ -1595,11 +1590,9 @@ class FormatterTest {
     assertF("-0x1.0p1", "%5a", -2.0)
     assertF("-0x1.0p1    ", "%- 12.0a", -2.0)
     assertF(" 0x1.0p1    ", "%- 12.0a", 2.0)
-    if (!hasZeroPadBug) {
-      assertF("-0x00001.0p1", "%012.0a", -2.0)
-      assertF(" 0x00001.0p1", "% 012.0a", 2.0)
-      assertF("+0x00001.0p1", "%+012.0a", 2.0)
-    }
+    assertF("-0x00001.0p1", "%012.0a", -2.0)
+    assertF(" 0x00001.0p1", "% 012.0a", 2.0)
+    assertF("+0x00001.0p1", "%+012.0a", 2.0)
     assertF("0x000001.0p1", "%012.0a", 2.0)
     assertF("-0x1.000000p1", "%#+01.6a", -2.0)
     assertF("-0x1.0000p1", "%-+8.4a", -2.0)
@@ -1610,11 +1603,9 @@ class FormatterTest {
     assertF("-0x1.26580b480ca46p30", "%5a", -1234567890.012345678)
     assertF("-0x1.2p30   ", "%- 12.0a", -1234567890.012345678)
     assertF(" 0x1.2p30   ", "%- 12.0a", 1234567890.012345678)
-    if (!hasZeroPadBug) {
-      assertF("-0x0001.2p30", "%012.0a", -1234567890.012345678)
-      assertF(" 0x0001.2p30", "% 012.0a", 1234567890.012345678)
-      assertF("+0x0001.2p30", "%+012.0a", 1234567890.012345678)
-    }
+    assertF("-0x0001.2p30", "%012.0a", -1234567890.012345678)
+    assertF(" 0x0001.2p30", "% 012.0a", 1234567890.012345678)
+    assertF("+0x0001.2p30", "%+012.0a", 1234567890.012345678)
     assertF("0x00001.2p30", "%012.0a", 1234567890.012345678)
     assertF("-0x1.26580bp30", "%#+01.6a", -1234567890.012345678)
     assertF("-0x1.2658p30", "%-+8.4a", -1234567890.012345678)
@@ -1667,10 +1658,8 @@ class FormatterTest {
     assertF("0x0.0p0", "%5a", 0.0f)
     assertF(" 0x0.0p0    ", "%- 12.0a", 0.0f)
     assertF("0x000000.0p0", "%012.0a", 0.0f)
-    if (!hasZeroPadBug) {
-      assertF(" 0x00000.0p0", "% 012.0a", 0.0f)
-      assertF("+0x00000.0p0", "%+012.0a", 0.0f)
-    }
+    assertF(" 0x00000.0p0", "% 012.0a", 0.0f)
+    assertF("+0x00000.0p0", "%+012.0a", 0.0f)
     assertF("+0X0.000000P0", "%#+01.6A", 0.0f)
     assertF("+0x0.0000p0", "%-+8.4a", 0.0f)
 
@@ -1678,11 +1667,9 @@ class FormatterTest {
     assertF("-0X0.000P0", "%#.3A", -0.0f)
     assertF("-0x0.0p0", "%5a", -0.0f)
     assertF("-0x0.0p0    ", "%- 12.0a", -0.0f)
-    if (!hasZeroPadBug) {
-      assertF("-0x00000.0p0", "%012.0a", -0.0f)
-      assertF("-0x00000.0p0", "% 012.0a", -0.0f)
-      assertF("-0x00000.0p0", "%+012.0a", -0.0f)
-    }
+    assertF("-0x00000.0p0", "%012.0a", -0.0f)
+    assertF("-0x00000.0p0", "% 012.0a", -0.0f)
+    assertF("-0x00000.0p0", "%+012.0a", -0.0f)
     assertF("-0X0.000000P0", "%#+01.6A", -0.0f)
     assertF("-0x0.0000p0", "%-+8.4a", -0.0f)
 
@@ -1716,11 +1703,9 @@ class FormatterTest {
     assertF("-0x1.0p1", "%5a", -2.0f)
     assertF("-0x1.0p1    ", "%- 12.0a", -2.0f)
     assertF(" 0x1.0p1    ", "%- 12.0a", 2.0f)
-    if (!hasZeroPadBug) {
-      assertF("-0x00001.0p1", "%012.0a", -2.0f)
-      assertF(" 0x00001.0p1", "% 012.0a", 2.0f)
-      assertF("+0x00001.0p1", "%+012.0a", 2.0f)
-    }
+    assertF("-0x00001.0p1", "%012.0a", -2.0f)
+    assertF(" 0x00001.0p1", "% 012.0a", 2.0f)
+    assertF("+0x00001.0p1", "%+012.0a", 2.0f)
     assertF("0x000001.0p1", "%012.0a", 2.0f)
     assertF("-0x1.000p1", "%#+01.3a", -2.0f)
     assertF("-0x1.0000p1", "%-+8.4a", -2.0f)
@@ -1731,11 +1716,9 @@ class FormatterTest {
     assertF("-0x1.e24074p16", "%5a", -123456.45f)
     assertF("-0x1.ep16   ", "%- 12.0a", -123456.45f)
     assertF(" 0x1.ep16   ", "%- 12.0a", 123456.45f)
-    if (!hasZeroPadBug) {
-      assertF("-0x0001.ep16", "%012.0a", -123456.45f)
-      assertF(" 0x0001.ep16", "% 012.0a", 123456.45f)
-      assertF("+0x0001.ep16", "%+012.0a", 123456.45f)
-    }
+    assertF("-0x0001.ep16", "%012.0a", -123456.45f)
+    assertF(" 0x0001.ep16", "% 012.0a", 123456.45f)
+    assertF("+0x0001.ep16", "%+012.0a", 123456.45f)
     assertF("0x00001.ep16", "%012.0a", 123456.45f)
     assertF("-0x1.e24p16", "%#+01.3a", -123456.45f)
     assertF("-0x1.e240p16", "%-+8.4a", -123456.45f)
@@ -1783,10 +1766,8 @@ class FormatterTest {
     /* https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8204229
      * 'width' is ignored before JDK 11.
      */
-    if (!executingInJVM) {
-      assertF("    %", "%5%")
-      assertF("%    ", "%-5%")
-    }
+    assertF("    %", "%5%")
+    assertF("%    ", "%-5%")
 
     expectIllegalFormatFlags("%0,+< (#%", "#+ 0,(<", null)
     expectIllegalFormatPrecision('%', null)
@@ -1845,20 +1826,41 @@ class FormatterTest {
     }
   }
 
-  @Test def indexTooLargeUsesLastIndex(): Unit = {
+  // JDK 16+ rejects argument indices, widths and precisions that overflow an Int
+  @Test def indexTooLargeOrZeroThrows(): Unit = {
+    assumeFalse(executingInJVMOnLowerThanJDK(16))
+    for (format <- Seq("%9876543210$d", "%d %9876543210$d", "%0$d")) {
+      val e = expectFormatterThrows(
+        classOf[IllegalFormatException],
+        format,
+        56,
+        78
+      )
+      assertEquals(
+        "java.util.IllegalFormatArgumentIndexException",
+        e.getClass().getName()
+      )
+    }
+  }
+
+  @Test def widthOrPrecisionTooLargeThrows(): Unit = {
+    assumeFalse(executingInJVMOnLowerThanJDK(16))
     expectFormatterThrows(
-      classOf[MissingFormatArgumentException],
-      "%9876543210$d",
+      classOf[IllegalFormatWidthException],
+      "%d %9876543210d",
       56,
       78
     )
-
-    assertF("56 56", "%d %9876543210$d", 56, 78)
-  }
-
-  @Test def widthOrPrecisionTooLargeIsIgnored(): Unit = {
-    assertF("56 78", "%d %9876543210d", 56, 78)
-    assertF("56 78", "%d %.9876543210d", 56, 78)
+    expectFormatterThrows(
+      classOf[IllegalFormatPrecisionException],
+      "%d %.9876543210d",
+      56,
+      78
+    )
+    expectFormatterThrows(
+      classOf[IllegalFormatWidthException],
+      "%99999999999999999999n"
+    )
   }
 
   @Test def closeThenUseThrows(): Unit = {

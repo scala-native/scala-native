@@ -184,11 +184,13 @@ private[math] object Division {
           // Step D6: compensating addition
           guessDigit -= 1
           var carry: Long = 0
-          for (k <- 0 until normBLength) {
+          var k = 0
+          while (k < normBLength) {
             carry +=
               (normA(j - normBLength + k) & UINT_MAX) + (normB(k) & UINT_MAX)
             normA(j - normBLength + k) = carry.toInt
             carry >>>= 32
+            k += 1
           }
         }
       }
@@ -746,10 +748,12 @@ private[math] object Division {
     val y = new BigInteger(1, numberLength, new Array[Int](numberLength))
     y.digits(0) = 1
     y.sign = 1
-    for (i <- 1 until n) {
+    var i = 1
+    while (i < n) {
       if (BitLevel.testBit(x.multiply(y), i)) {
         y.digits(i >> 5) |= (1 << (i & 31))
       }
+      i += 1
     }
     y
   }
@@ -814,12 +818,14 @@ private[math] object Division {
   ): Int = {
     var carry0: Long = 0
     var carry1: Long = 0
-    for (i <- 0 until bLen) {
+    var i = 0
+    while (i < bLen) {
       carry0 = Multiplication.unsignedMultAddAdd(b(i), c, carry0.toInt, 0)
       carry1 = (a(start + i) & UINT_MAX) - (carry0 & UINT_MAX) + carry1
       a(start + i) = carry1.toInt
       carry1 >>= 32
       carry0 >>>= 32
+      i += 1
     }
 
     carry1 = (a(start + bLen) & UINT_MAX) - carry0 + carry1
@@ -1085,22 +1091,28 @@ private[math] object Division {
     val modulusDigits = modulus.digits
     val modulusLen = modulus.numberLength
     var outerCarry: Long = 0
-    for (i <- 0 until modulusLen) {
+    var i = 0
+    while (i < modulusLen) {
       var innnerCarry: Long = 0
       val m = Multiplication.unsignedMultAddAdd(res(i), n2, 0, 0).toInt
-      for (j <- 0 until modulusLen) {
+      var j = 0
+      while (j < modulusLen) {
         innnerCarry =
           unsignedMultAddAdd(m, modulusDigits(j), res(i + j), innnerCarry.toInt)
         res(i + j) = innnerCarry.toInt
         innnerCarry >>>= 32
+        j += 1
       }
       outerCarry += (res(i + modulusLen) & UINT_MAX) + innnerCarry
       res(i + modulusLen) = outerCarry.toInt
       outerCarry >>>= 32
+      i += 1
     }
     res(modulusLen << 1) = outerCarry.toInt
-    for (j <- 0 until modulusLen + 1) {
+    var j = 0
+    while (j < modulusLen + 1) {
       res(j) = res(j + modulusLen)
+      j += 1
     }
   }
 }

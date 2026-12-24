@@ -26,6 +26,8 @@ object BinaryIncompatibilities {
     exclude[DirectMissingMethodProblem]("scala.scalanative.nir.Global#None.member"),
     // Internal state of the NIR writer, not meant for subclasses
     exclude[DirectMissingMethodProblem]("scala.scalanative.nir.serialization.InternedBinarySectionWriter.entries"),
+    // Val.ClassOf has an explicit companion with an additional apply
+    exclude[MissingTypesProblem]("scala.scalanative.nir.Val$ClassOf$"),
   )
 
   final val Tools: Filters = Seq(
@@ -43,6 +45,9 @@ object BinaryIncompatibilities {
     ),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.build.Config*"),
     exclude[Problem]("scala.scalanative.build.Config*Impl*"),
+    // Sealed trait, stackAllocateLambdas added
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.build.OptimizerConfig.*"),
+    exclude[Problem]("scala.scalanative.build.OptimizerConfig*Impl*"),
     // Should have never been public in the first place - contains local classpaths
     exclude[MissingClassProblem]("scala.scalanative.buildinfo.ScalaNativeBuildInfo*"),
     // Package private
@@ -55,6 +60,9 @@ object BinaryIncompatibilities {
     exclude[MissingClassProblem]("scala.scalanative.runtime.StringConstants"),
     exclude[MissingClassProblem]("scala.scalanative.runtime.StringConstants$"),
     exclude[MissingClassProblem]("scala.scalanative.runtime.rtti*"),
+    // Experimental API
+    exclude[Problem]("scala.scalanative.memory.SafeZone*"),
+    exclude[Problem]("scala.scalanative.runtime.SafeZoneAllocator*"),
     exclude[Problem]("scala.scalanative.runtime.Backtrace*"),
     exclude[Problem]("scala.scalanative.runtime.dwarf.DWARF*"),
     exclude[Problem]("scala.scalanative.runtime.StackTraceElement*"),
@@ -63,8 +71,19 @@ object BinaryIncompatibilities {
     // Internal carrier state.
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.carrierCompensationSuppressed()Boolean"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.carrierCompensationSuppressed_=(Boolean)Unit"),
+    // Internal: the OS thread a debugger knows the thread by.
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.osThreadId()Long"),
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.osThreadId_=(Long)Unit"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread#Companion.defaultOSStackSize"),
+    // GC handle for the allocated bytes of the thread
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.scala$scalanative$runtime$NativeThread$$_gcThreadHandle*"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doParkCarrierForMonitorWait"),
+    // Internal: lightweight locks held by a virtual thread
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.VirtualThread.doLockStack"),
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.lockStack"),
+    exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.scala$scalanative$runtime$NativeThread$_setter_$lockStack_="),
+    // Internal: the lock word is read as an Int
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.runtime.monitor.package.LockWord"),
     exclude[Problem]("scala.scalanative.runtime._Class.*"),
     exclude[Problem]("scala.scalanative.runtime.unwind.*"),
     exclude[DirectMissingMethodProblem]("scala.scalanative.unsafe.package.toCWideStringImpl"),
@@ -86,7 +105,13 @@ object BinaryIncompatibilities {
     exclude[Problem]("scala.scalanative.posix.pollEvents$") // not Open Group
   )
 
-  final val WindowsLib: Filters = Nil
+  final val WindowsLib: Filters = Seq(
+    // BOOL arguments were passed as i1 (Boolean), now as Bool (CInt)
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.HandleApi.DuplicateHandle"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.ProcessThreadsApi.CreateProcessW"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.ProcessThreadsApi.OpenThreadToken"),
+    exclude[IncompatibleMethTypeProblem]("scala.scalanative.windows.SynchApi.CreateEvent*"),
+  )
 
   final val TestRunner: Filters = Nil
   final val TestInterface: Filters = Nil

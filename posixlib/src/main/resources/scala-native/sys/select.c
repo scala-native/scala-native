@@ -34,6 +34,12 @@ typedef long int suseconds_t;
 
 #define FDBITS (8 * sizeof(long))
 
+#ifndef _WIN32
+// select.scala declares fd_set as 16 64-bit words (128 bytes).
+_Static_assert(sizeof(fd_set) <= 16 * sizeof(long long),
+               "Size mismatch with static fd_set type in select.scala.");
+#endif
+
 struct scalanative_timeval {
     time_t tv_sec;
     suseconds_t tv_usec;

@@ -32,14 +32,20 @@ object Build {
   lazy val compilerPlugins: List[MultiScalaProject] =  List(nscPlugin, junitPlugin)
   lazy val sbtPlugins: List[MultiScalaProject] = List(sbtScalaNative)
   lazy val noCrossProjects: List[Project] = List(javalibintf)
-  lazy val publishedMultiScalaProjects = compilerPlugins ++ sbtPlugins ++ List(
-    nir, util, tools,
-    nirJVM, utilJVM, toolsJVM,
+  // Libraries used by Scala Native applications
+  lazy val runtimeMultiScalaProjects = List(
     nativelib, clib, posixlib, windowslib,
     auxlib, javalib, scalalib, scala3lib,
-    testInterface, testInterfaceSbtDefs, testRunner,
+    testInterface, testInterfaceSbtDefs,
     junitRuntime
   )
+  lazy val publishedMultiScalaProjects =
+    compilerPlugins ++ sbtPlugins ++ runtimeMultiScalaProjects ++ List(
+      nir, util, tools,
+      nirJVM, utilJVM, toolsJVM,
+      cliJVM,
+      testRunner
+    )
   lazy val testMultiScalaProjects = List(
       javalibExtDummies,
       testingCompiler,
@@ -179,7 +185,7 @@ object Build {
       },
       scalacOptions --= ignoredScalaDeprecations(scalaVersion.value),
       libraryDependencies ++= Deps.JUnitJvm,
-      Test / fork := true
+      forkedJUnitSettings
     )
     .mapBinaryVersions {
       // Scaladoc for Scala 2.12 does not handle literal constants correctly
@@ -217,7 +223,14 @@ object Build {
   lazy val junitPlugin = MultiScalaProject("junitPlugin", base = "junit-plugin")
     .settings(
       compilerPluginSettings,
-      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value)
+      scalacOptions --= ignoredScalaDeprecations(scalaVersion.value),
+      libraryDependencies ++= Deps.JUnitJvm,
+      Test / unmanagedSourceDirectories ++=
+        compilerVersionSpecificSourceDirs((Test / sourceDirectory).value, scalaVersion.value, sLog.value),
+      forkedJUnitSettings,
+      Test / javaOptions += Def.uncached {
+        "-Dscalanative.scalalibrary.cp=" + scalaInstance.value.libraryJars.mkString(pathSeparator)
+      }
     )
 
   // NIR compiler
@@ -261,8 +274,7 @@ object Build {
     .dependsOn(utilJVM)
 
   private val scalalibProjectSelect: Map[String, Map[String, String]] = Map(
-    "3" -> Map("scalalib" -> "scala3lib"),
-    "3-next" -> Map("scalalib" -> "scala3lib")
+    "3" -> Map("scalalib" -> "scala3lib")
   )
 
   lazy val tools = MultiScalaProject("tools", platform = MultiScalaProject.Native, idNoSuffix = true)
@@ -296,7 +308,7 @@ object Build {
     MultiScalaProject("tools", platform = MultiScalaProject.JVM)
       .settings(
         libraryDependencies ++= Deps.JUnitJvm,
-        Test / fork := true
+        forkedJUnitSettings
       )
       .withCommonTools
       .withBuildInfo(Test)
@@ -326,6 +338,30 @@ object Build {
         }
       )
       .dependsOn(nirJVM, utilJVM)
+
+  // Command line interface of the linker, used by scala-cli
+  lazy val cliJVM =
+    MultiScalaProject("cli", platform = MultiScalaProject.JVM)
+      .settings(
+        toolSettings,
+        disableMimaSettings,
+        name := "scala-native-cli",
+        Compile / run / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
+        libraryDependencies ++= Deps.JUnitJvm,
+        forkedJUnitSettings,
+        Test / parallelExecution := false,
+        // Released command line interface, see InterfaceCompatibilityTest
+        Test / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "cli" / "interface",
+        // Used to run the entry points in a separate process
+        Test / javaOptions += Def.uncached {
+          val classpath = (Runtime / fullClasspath).value
+            .map(attr => fileConverter.value.toPath(attr.data).toAbsolutePath.toString)
+            .mkString(pathSeparator)
+          s"-Dscalanative.cli.classpath=$classpath"
+        }
+      )
+      .withBuildInfo(Compile, Some("scala.scalanative.cli"))
+      .dependsOn(toolsJVM % "compile->compile;test->test")
 
   private def toolsBuildInfoSettings(
       nscPlugin: LocalProject,
@@ -409,10 +445,7 @@ object Build {
     "sbtScalaNative",
     base = Some(file("sbt-scala-native")),
     crossVersions = Some(
-      Map(
-        "2.12" -> Seq(ScalaVersions.sbt10ScalaVersion),
-        "3" -> Seq(ScalaVersions.sbt2ScalaVersion)
-      )
+      ScalaVersions.sbtScalaVersions.map { case (k, v) => k -> Seq(v) }
     )
   )
     .enablePlugins(ScriptedPlugin)
@@ -431,6 +464,9 @@ object Build {
       sbtTestDirectory := (ThisBuild / baseDirectory).value / "scripted-tests",
       scriptedLaunchOpts += "-Dexternal.threads.results.dir=" +
         ((ThisBuild / baseDirectory).value / "target" / "external-thread-results").getAbsolutePath,
+      // Loaded into LLDB by platform-specific/lldb-formatter
+      scriptedLaunchOpts += "-Dscalanative.lldb.formatter=" +
+        ((ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py").getAbsolutePath,
       // Refresh fixture sources even when sbt's task cache is warm.
       scriptedDependencies := Def.uncached {
         import sbt.io.{IO, CopyOptions}
@@ -442,10 +478,15 @@ object Build {
         // Scripted runs each fixture in isolation, so shared sources must be copied in.
         copy(
           (javalib.v2_12 / Compile / scalaSource).value / "java/net/SocketHelpers.scala",
-          sourceTests / "run/java-net-socket/SocketHelpers.scala"
+          sourceTests / "platform-specific/java-net-socket/SocketHelpers.scala"
         )
-        val externalThreads = sourceTests / "external-threads"
-        val runtimeSources = externalThreads / "runtime/src"
+        Seq("java-io-file-1", "java-io-file-2").foreach { fixture =>
+          val name = "JavaIoFilePermissionCleanup.scala"
+          val platformTests = sourceTests / "platform-specific"
+          copy(platformTests / name, platformTests / fixture / "project" / name)
+        }
+        val externalThreads = sourceTests / "platform-specific"
+        val runtimeSources = externalThreads / "external-threads-runtime/src"
         copy(
           (nativelib.v2_12 / Compile / resourceDirectory).value / "scala-native/externalThreads.h",
           runtimeSources / "main/resources/scala-native/externalThreads.h"
@@ -457,9 +498,14 @@ object Build {
           )
         }
         copy(externalThreads / "external-thread-host.h", runtimeSources / "main/native/external-thread-host.h")
+        // Hosts include the public header as shipped
+        copy(
+          (nativelib.v2_12 / Compile / resourceDirectory).value / "scala-native/exceptions.h",
+          runtimeSources / "main/native/exceptions.h"
+        )
 
         Seq("runtime", "shared-library").foreach { name =>
-          val fixture = externalThreads / name
+          val fixture = externalThreads / s"external-threads-$name"
           (externalThreads * "ExternalThread*.scala").get().foreach { source =>
             copy(source, fixture / "project" / source.getName)
           }
@@ -472,7 +518,7 @@ object Build {
           }
         }
         locally {
-          val crossVersionCompatDir = sourceTests / "scala3" / "cross-version-compat"
+          val crossVersionCompatDir = sourceTests / "build" / "scala3-cross-version-compat"
           val buildTemplate = crossVersionCompatDir / "build.sbt.template"
           val buildSbt = crossVersionCompatDir / "build.sbt"
           copy(buildTemplate, buildSbt)
@@ -608,11 +654,11 @@ object Build {
                       .stripPrefix("2.12.")
                       .takeWhile(_.isDigit)
                       .toInt >= 13 =>
-                  List("-Xfatal-warnings")
+                  List("-Werror")
               }
             }
           )
-        case "3" | "3-next" =>
+        case "3" =>
           _.settings(
             Compile / sources := {
               if (usesSelfContainedStdlib(scalaVersion.value)) (Compile / sources).value
@@ -732,7 +778,7 @@ object Build {
             noPublishSettings
           )
 
-        case version @ ("3" | "3-next") =>
+        case version @ "3" =>
           _.settings(
             commonScalalibSettings("scala3-library_3"),
             scalacOptions ++= Seq(
@@ -845,6 +891,10 @@ object Build {
               "org.scalanative.testsuite.javalib.util.MyService" -> Seq(
                 "org.scalanative.testsuite.javalib.util.MyServiceImpl1",
                 "org.scalanative.testsuite.javalib.util.MyServiceImpl2"
+              ),
+              // The zip file system of javalib, for the "jar" URI scheme
+              "java.nio.file.spi.FileSystemProvider" -> Seq(
+                "scala.scalanative.nio.fs.zip.ZipFileSystemProvider"
               )
             )
           )
@@ -857,6 +907,7 @@ object Build {
       testInterface,
       junitRuntime
     )
+    .mapBinaryVersions(_ => _.dependsOn(javalibintf % Test))
 
   lazy val testsJVM =
     MultiScalaProject("tests", base = "unit-tests", platform = MultiScalaProject.JVM, nameSuffix = true)
@@ -864,10 +915,10 @@ object Build {
       .settings(
         noPublishSettings,
         testsCommonSettings,
-        sharedTestSource(withDenylist = true),
+        sharedTestSource(withDenylist = false),
         javaVersionSharedTestSources,
         VarHandleTestSources.settings,
-        Test / fork := true,
+        forkedJUnitSettings,
         Test / parallelExecution := false,
         libraryDependencies ++= Deps.JUnitJvm
       )
@@ -879,12 +930,17 @@ object Build {
       .settings(
         // Setting only used to ensure that compiler does not crash when reporting deprecated options
         scalacOptions += "-P:scalanative:mapSourceURI:path->unused",
-        scalacOptions --= Seq("-Xfatal-warnings", "-Werror"),
+        // Scala 2 cannot filter the warning for the deprecated option above
+        scalacOptions --= {
+          if (scalaVersion.value.startsWith("2.")) Seq("-Werror")
+          else Nil
+        },
         nativeConfig ~= {
           _.withLinkStubs(true)
         },
         testsExtCommonSettings,
-        sharedTestSource(withDenylist = false)
+        sharedTestSource(withDenylist = false),
+        javaVersionTestSourceDirectories
       )
       .withNativeCompilerPlugin
       .withJUnitPlugin
@@ -915,6 +971,62 @@ object Build {
       .withNativeCompilerPlugin
       .withScalaStandardLibrary
       .dependsOn(javalib, testInterface % "test", junitRuntime % "test")
+
+// Benchmarks ------------------------------------------------------------
+  /** JMH benchmarks of the Scala Native runtime, Scala 3 only, run with scala-microbench-harness (SMH) through
+   *  `Benchmarks.scala`. Native, the default row, links against the runtime built here; the JVM row is for reference.
+   */
+  // sbt "benchmarks/run -l"
+  // sbt "benchmarks/run Exceptions -wi 3 -i 5 -f 1"
+  // sbt "benchmarksJVM/run Exceptions -wi 3 -i 5 -f 1"
+  //
+  // TODO: replace the manual setup (SMH library dependency and the suite list
+  // in Benchmarks.scala) with the sbt-microbench plugin once the build is
+  // updated to sbt 2.1.2, which contains the fix for the Windows issues.
+  lazy val benchmarks = {
+    val scalaVersion = ScalaVersions.scala3
+    projectMatrix
+      .in(file("benchmarks"))
+      .defaultAxes(
+        VirtualAxis.native,
+        VirtualAxis.scalaABIVersion(scalaVersion)
+      )
+      .settings(
+        commonSettings,
+        noPublishSettings,
+        noJavaReleaseSettings(Compile),
+        // Built against the published runtime, use the local one instead
+        libraryDependencies += ("io.github.wojciechmazur" %% "microbench" % "1.0.1")
+          .excludeAll(ExclusionRule(organization = "org.scala-native"))
+      )
+      .nativePlatform(
+        Seq(scalaVersion),
+        Nil,
+        (_: Project)
+          .enablePlugins(MyScalaNativePlugin)
+          .dependsOn(
+            nscPlugin.forBinaryVersion("3") % "plugin",
+            scala3lib.forBinaryVersion("3"),
+            javalib.forBinaryVersion("3"),
+            testInterface.forBinaryVersion("3")
+          )
+          .settings(
+            nativeConfig ~= {
+              _.withMode(Mode.releaseFull).withMultithreading(true)
+            }
+          )
+      )
+      // SMH forks fresh JVMs from the class path of the running one
+      .jvmPlatform(
+        Seq(scalaVersion),
+        Nil,
+        (_: Project).settings(
+          run / fork := true,
+          // JMH 1.37 uses sun.misc.Unsafe, deprecated with warnings since JDK 23
+          run / javaOptions += "--sun-misc-unsafe-memory-access=allow"
+        )
+      )
+  }
 
 // Testing infrastructure ------------------------------------------------
   lazy val testingCompilerInterface =
@@ -1040,7 +1152,7 @@ object Build {
     MultiScalaProject("scalaPartest", base = "scala-partest")
       .settings(
         scalacOptions --= Seq(
-          "-Xfatal-warnings"
+          "-Werror"
         ),
         // Not cross-compiled to Scala 3 yet
         bspEnabled := ideScalaVersion.startsWith("2."),
@@ -1194,7 +1306,7 @@ object Build {
         Seq("-Wconf:cat=deprecation:s")
       },
       scalacOptions --= Seq(
-        "-Xfatal-warnings",
+        "-Werror",
         "-Xsource:3"
       ),
       // No control over sources
@@ -1260,7 +1372,7 @@ object Build {
     def withScalaStandardLibrary: MultiScalaProject = {
       project.mapBinaryVersions {
         case v @ ("2.12" | "2.13") => _.dependsOn(scalalib.forBinaryVersion(v))
-        case v @ ("3" | "3-next")  => _.dependsOn(scala3lib.forBinaryVersion(v))
+        case v @ "3"               => _.dependsOn(scala3lib.forBinaryVersion(v))
       }
     }
 
@@ -1281,7 +1393,7 @@ object Build {
             Test / scalacOptions += Def.taskDyn {
               val pluginProject = junitPlugin.forBinaryVersion(version)
               (pluginProject / Compile / packageBin).map { jar =>
-                s"-Xplugin:${fileConverter.value.toPath(jar).toAbsolutePath}"
+                s"-Xplugin:${jar.id}"
               }
             }.value
           )
@@ -1320,9 +1432,10 @@ object Build {
                 buildInfoOptions += BuildInfoOption.PackagePrivate
               )
             case Test =>
+              // Keys may depend on the native libraries, compiling the main sources must not evaluate them
               Def.settings(
-                (Test / managedSources) ++= (Compile / buildInfo).value,
-                (Compile / managedSources) --= (Compile / buildInfo).value
+                BuildInfoPlugin.buildInfoScopedSettings(Test),
+                Compile / buildInfo := Def.uncached(Seq.empty[File])
               )
           }
         )
@@ -1332,7 +1445,15 @@ object Build {
         .settings(
           toolSettings,
           // Running tests in parallel results in `FileSystemAlreadyExistsException`
-          Test / parallelExecution := false
+          Test / parallelExecution := false,
+          // Added to the debug symbols of the programs built, see `build.LLVM.embedLLDBScript`
+          Compile / resourceGenerators += Def.task {
+            val script = (ThisBuild / baseDirectory).value / "ScalaNativeLLDBFormatter.py"
+            val resource =
+              (Compile / resourceManaged).value / "scala-native" / "lldb" / script.getName
+            IO.copyFile(script, resource)
+            Seq(resource)
+          }.taskValue
         )
 
   }

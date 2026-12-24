@@ -313,8 +313,9 @@ class ThreadPoolExecutor(
 
     var workerStarted = false
     var workerAdded = false
-    lazy val w = new Worker(firstTask)
+    var w: Worker = null
     try {
+      w = new Worker(firstTask)
       val t = w.thread
       if (t != null) {
         val mainLock = this.mainLock
@@ -652,10 +653,9 @@ class ThreadPoolExecutor(
         // core size) to handle the current number of tasks in
         // queue, but stop if queue becomes empty while doing so.
         var k: Int = delta min workQueue.size()
-        while ({
+        while (k > 0 && addWorker(null, true) && !workQueue.isEmpty()) {
           k -= 1
-          k > 0 && addWorker(null, true) && !workQueue.isEmpty()
-        }) ()
+        }
       }
     }
   }

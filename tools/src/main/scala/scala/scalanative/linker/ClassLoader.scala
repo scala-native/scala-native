@@ -35,7 +35,11 @@ object ClassLoader {
     }
     lazy val definedServicesProviders
         : Map[nir.Global.Top, Iterable[nir.Global.Top]] =
-      classpath.flatMap(_.definedServicesProviders).toMap
+      // Providers of a service from every classpath entry, in their order
+      classpath
+        .flatMap(_.definedServicesProviders)
+        .groupBy(_._1)
+        .map { case (name, found) => name -> found.flatMap(_._2).distinct }
 
     def load(global: nir.Global.Top): Option[Seq[nir.Defn]] =
       classpath.collectFirst {

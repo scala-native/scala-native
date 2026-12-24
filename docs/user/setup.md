@@ -11,7 +11,7 @@ Scala Native has the following build dependencies:
 
 -   Java 8 or newer
 -   sbt 1.5.8 or newer
--   LLVM/Clang 6.0 or newer (LLVM/Clang 16 or newer is recommended; older versions are deprecated)
+-   LLVM/Clang 15 or newer (the latest release is recommended; versions older than 17 are deprecated)
 
 And following completely optional runtime library dependencies:
 
@@ -49,10 +49,10 @@ pkg_add scala-sbt
 ## Installing clang and runtime dependencies
 
 Scala Native requires Clang, which is part of the
-[LLVM](https://llvm.org) toolchain. LLVM/Clang 16 is the default version
-used in CI and the recommended baseline for local development. Older
-versions remain supported down to the minimum version shown above, but
-they are deprecated and may cause issues with continuations.
+[LLVM](https://llvm.org) toolchain. LLVM/Clang 15 is the minimum supported
+version, and LLVM/Clang 17 is the default version used in CI. We recommend
+using the latest LLVM/Clang release. Versions older than 17 are deprecated
+and may cause issues with continuations.
 
 Scala Native uses the
 [Immix](https://www.cs.utexas.edu/users/speedway/DaCapo/papers/immix-pldi-2008.pdf)
@@ -183,19 +183,21 @@ then you can install using your favorite method.
 be substituted as needed or desired and are also mentioned above in the
 installing [sbt](./sbt.md) documentation.
 
-1.  Download and install Visual Studio Community 2019
+1.  Download and install Visual Studio 2022 or newer (Community or
+    Build Tools)
 
 <https://visualstudio.microsoft.com/>
 
 You may install it via the command line if needed.
 
 ``` powershell
-> .\vs_community__<version>.exe
+> .\vs_community.exe
 ```
 
 Select the *Workloads* tab and then *Desktop development with C++*
-checkbox. The defaults are fine. The *C++ Clang tools for Windows* does
-not work so use the next step for details on installing LLVM.
+checkbox. The defaults (the x64 MSVC build tools and a Windows SDK) are
+fine. They provide the linker, the C/C++ runtime and the Windows import
+libraries used by clang.
 
 ```{figure} vs-install.png
 :alt: visual studio install
@@ -207,8 +209,8 @@ Visual Studio install dialog showing options.
 
 <https://github.com/llvm/llvm-project/releases>
 
-Select an *LLVM-16.x-win64.exe* installer or newer. Digital signatures are
-provided.
+Select an `LLVM-<version>-win64.exe` installer (LLVM 17 or newer).
+Digital signatures are provided.
 
 You may also install LLVM via the command line, and if needed, install
 it into your `C:\Users\<login>\AppData\Local` directory. The
@@ -225,6 +227,26 @@ Using the install path above, you would add the following:
 ``` powershell
 C:\Users\<login>\AppData\Local\LLVM\bin
 ```
+
+4.  Check the target of clang
+
+``` powershell
+> clang -dumpmachine
+x86_64-pc-windows-msvc
+```
+
+Scala Native supports only 64-bit Windows targets. The *C++ Clang tools
+for Windows* component of Visual Studio can be used instead of a
+standalone LLVM, but the clang in `VC\Tools\Llvm\bin` (also the one found
+first in a *Developer Command Prompt*) defaults to the 32-bit
+`i686-pc-windows-msvc` target. Prefer the one in `VC\Tools\Llvm\x64\bin`.
+When no `targetTriple` is configured and clang defaults to 32-bit
+Windows, Scala Native builds for the host architecture
+(`x86_64-pc-windows-msvc`) instead. An explicitly configured 32-bit
+Windows target triple is rejected, because Scala Native does not emit the
+`__stdcall` calling convention used by the 32-bit Win32 API.
+
+If you use `java.util.zip`, see [zlib on Windows](#zlib-on-windows).
 
 ### Windows on ARM64 (WoA)
 
@@ -249,10 +271,23 @@ Use native ARM64 versions of the JDK, LLVM and native dependencies:
 
 Set `SCALANATIVE_INCLUDE_DIRS` and `SCALANATIVE_LIB_DIRS` to the `include` and
 `lib` directories under `<vcpkg>/installed/arm64-windows-static`.
-If vcpkg produces `zs.lib`, copy it to `zlib.lib` in the same directory so
-Scala Native can find zlib.
 
 For repository builds and setup helpers, see
 [Windows on ARM64 contributor setup](../contrib/build-setup.md#windows-on-arm64).
+
+### zlib on Windows
+
+Scala Native does not link zlib automatically on Windows, because its library
+name depends on how zlib was built. If your program uses `java.util.zip`, pass
+the matching library to the linker. For the vcpkg `*-windows-static` triplets
+it is `libzs.lib` (zlib 1.4+), `zs.lib` (zlib 1.3.2) or `zlib.lib` (older):
+
+``` scala
+nativeConfig ~= { _.withLinkingOptions(_ :+ "-llibzs") }
+```
+
+Alternatively, set the `SCALANATIVE_LINKING_OPTIONS` environment variable
+(e.g. to `-llibzs`); its flags, separated by whitespace or semicolons, are
+added to the default linking options.
 
 Continue to [sbt](./sbt.md).

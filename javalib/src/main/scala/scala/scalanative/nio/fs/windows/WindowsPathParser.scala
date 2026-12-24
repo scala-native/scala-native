@@ -23,7 +23,7 @@ object WindowsPathParser {
           UNC -> Some(getUNCRoot(rawPath))
         else if (charAtIdx(1, isASCIILetter) && charAtIdx(2, _ == ':'))
           // URI specific, absolute path starts with / followed by absolute path
-          Absolute -> Some(rawPath.substring(1, 4))
+          Absolute -> Some(substringAndCheck(rawPath, 1, 4, ":/\\"))
         else
           DirectoryRelative -> Some(rawPath.substring(0, 1))
       } else if (charAtIdx(0, isASCIILetter) && charAtIdx(1, _ == ':')) {
@@ -34,10 +34,13 @@ object WindowsPathParser {
       } else Relative -> None
 
     val relativePath = root
-      .map(r => rawPath.substring(r.length))
+      .map(r => rawPath.substring(r.length.min(rawPath.length)))
       .getOrElse(rawPath)
 
-    val segments = pathSegments(relativePath)
+    val segments = pathSegments(relativePath) match {
+      case Nil if root.isEmpty => WindowsPath.emptyPathSegments
+      case segments            => segments
+    }
 
     new WindowsPath(tpe, root.map(fixSlashes), segments)
   }
@@ -56,12 +59,15 @@ object WindowsPathParser {
   private def getUNCRoot(rawPath: String): String = {
     val hostStartIdx = 2
     val hostEndIdx = rawPath.indexWhere(isSlash, hostStartIdx)
-    if (hostEndIdx < 0) {
+    if (hostEndIdx <= hostStartIdx) {
       throw new InvalidPathException(rawPath, "UNC path is missing host")
     }
     val shareStartIdx = hostEndIdx + 1
-    val shareEndIdx = rawPath.indexWhere(isSlash, shareStartIdx)
-    if (shareEndIdx < 0) {
+    val shareEndIdx = rawPath.indexWhere(isSlash, shareStartIdx) match {
+      case -1  => rawPath.length()
+      case idx => idx
+    }
+    if (shareEndIdx == shareStartIdx) {
       throw new InvalidPathException(rawPath, "UNC path is missing share name")
     }
 

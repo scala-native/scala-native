@@ -10,11 +10,15 @@ import scala.scalanative.nir._
 
 class SynchronizedMethodsTest {
 
-  /** `SimplifySynchronized` landed in Scala 3.10 and sets `Synchronized` on
-   *  methods whose body is a single `this.synchronized` block.
+  /** `SimplifySynchronized` landed in Scala 3.9.1 / 3.10 and sets
+   *  `Synchronized` on methods whose body is a single `this.synchronized`
+   *  block.
    */
-  private def hasSimplifySynchronized: Boolean =
-    scalaVersion.split('.')(1).takeWhile(_.isDigit).toInt >= 10
+  private def hasSimplifySynchronized: Boolean = {
+    val parts = scalaVersion.split('.').map(_.takeWhile(_.isDigit).toInt)
+    val (minor, patch) = (parts(1), parts(2))
+    minor >= 10 || (minor == 9 && patch >= 1)
+  }
 
   private val RuntimePackageCls =
     Global.Top("scala.scalanative.runtime.package")

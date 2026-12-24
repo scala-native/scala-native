@@ -7,7 +7,7 @@ import java.nio.charset.{
 import java.nio.{ByteBuffer, CharBuffer, ReadOnlyBufferException}
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.executingInJVM
@@ -160,6 +160,11 @@ class StringTest {
     )
   }
 
+  @Test def codePointBeforeDoesNotLookBeforeSubstringStart(): Unit = {
+    val sub = "x\uD800\uDFFFd".substring(2)
+    assertEquals(0xdfff, sub.codePointBefore(1))
+  }
+
   @Test def codePointCountBeginIndexEndIndexWithInvalidBeginOrEndIndex()
       : Unit = {
     val data = "it becomes necessary"
@@ -175,6 +180,28 @@ class StringTest {
     )
   }
 
+  @Test def codePointCountUnpairedHighSurrogateBeforePair(): Unit = {
+    // U+D800 (unpaired), then U+D800 U+DC00 (a pair): 2 code points
+    assertEquals("whole string", 2, "\uD800\uD800\uDC00".codePointCount(0, 3))
+
+    // chars: a, U+D800 (unpaired), U+D800 U+DC00 (pair), b
+    val s = "a\uD800\uD800\uDC00b"
+    assertEquals("whole string with a and b", 4, s.codePointCount(0, 5))
+    // U+D800 (unpaired), then the pair
+    assertEquals("range 1 to 4", 2, s.codePointCount(1, 4))
+    // the range ends inside the pair: U+D800, U+D800, both unpaired
+    assertEquals("range 1 to 3", 2, s.codePointCount(1, 3))
+
+    /* substring shares the char array of the original string, so the range
+     * in the char array starts after 0. U+D800 (unpaired), then the pair.
+     */
+    assertEquals(
+      "substring",
+      2,
+      "x\uD800\uD800\uDC00".substring(1).codePointCount(0, 3)
+    )
+  }
+
   @Test def offsetByCodePoints(): Unit = {
     assertTrue("abc".offsetByCodePoints(0, 3) == 3)
     assertTrue("abc".offsetByCodePoints(1, 2) == 3)
@@ -184,6 +211,36 @@ class StringTest {
 
     assertTrue("\uD800\uDC00".offsetByCodePoints(0, 1) == 2)
     assertTrue("\uD800\uDC00".offsetByCodePoints(1, -1) == 0)
+
+    // "\uD800\uDC00" is one code point at indices 0 and 1
+    assertEquals(
+      "step back over the pair at index 0",
+      0,
+      "\uD800\uDC00".offsetByCodePoints(2, -1)
+    )
+    assertEquals(
+      "step back over the pair at index 1",
+      1,
+      "a\uD800\uDC00".offsetByCodePoints(3, -1)
+    )
+    assertEquals(
+      "step back over 'a', then over the pair at index 0",
+      0,
+      "\uD800\uDC00a".offsetByCodePoints(3, -2)
+    )
+
+    // substring shares the char array, so the range does not start at 0
+    assertEquals(
+      "step back over the pair at the start of a substring",
+      0,
+      "x\uD800\uDC00".substring(1).offsetByCodePoints(2, -1)
+    )
+    // "\uDC00" alone: the high surrogate before the range is not part of it
+    assertEquals(
+      "do not step back past the start of a substring",
+      0,
+      "\uD800\uDC00".substring(1).offsetByCodePoints(1, -1)
+    )
   }
 
   @Test def offsetByCodePointsUnpairedSurrogates(): Unit = {
@@ -404,6 +461,10 @@ class StringTest {
     assertTrue(
       splitVec(leadingPlusTrailing, splitSep, 4) == Vector("", noSep, "")
     )
+    assertTrue(splitVec(sep * n, splitSep, -1) == Vector.fill(n + 1)(""))
+    assertTrue(
+      splitVec(leadingPlusTrailing, splitSep, -1) == Vector("", noSep, "")
+    )
   }
 
   @Test def split(): Unit = {
@@ -411,6 +472,18 @@ class StringTest {
     splitTest(".", splitExpr = Some("\\."))
     splitTest("ab", splitExpr = Some("ab"))
     splitTest("ab", splitExpr = Some("(ab)"))
+  }
+
+  @Test def splitEscapedLiteralSeparator(): Unit = {
+    Seq("\t", ",", "|", ".", "\\", "$", "]").foreach { sep =>
+      splitTest(sep, splitExpr = Some("\\" + sep))
+    }
+    assertEquals(Vector("a", "b", "c"), "a\tb\tc".split('\t').toVector)
+  }
+
+  @Test def splitEscapedNonLiteral(): Unit = {
+    assertEquals(Vector("x", "y"), splitVec("x1y", "\\d"))
+    assertEquals(Vector("at", "b"), splitVec("at\tb", "\\t"))
   }
 
   def testEncoding(charset: String, expectedInts: Seq[Int]): Unit = {
@@ -488,7 +561,6 @@ class StringTest {
     )
   }
 
-  @Ignore("#486")
   @Test def intern(): Unit = {
     val chars = Array('f', 'o', 'o', 'b', 'a', 'r')
     val s1 = new String(chars)
@@ -1168,7 +1240,7 @@ class StringTest {
     assertEquals("fffffffd", String.format("%x", new Integer(-3)))
 
     // SN matches JVM (8 to 23) "fc", Scala.js original expected "fffffffc"
-    assertEquals("fc", String.format("%x", new java.lang.Byte(-4.toByte)))
+    assertEquals("fc", String.format("%x", new java.lang.Byte((-4).toByte)))
   }
 
   @Test def joinVarargs(): Unit = {

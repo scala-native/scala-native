@@ -70,4 +70,7 @@ private[scala] object Platform {
    */
   lazy val isCygwin: Boolean = LinktimeInfo.target.os.contains("cygnus")
 
+  /** Architecture of the host, normalized like [[TargetTriple.Arch]] */
+  lazy val hostArch: String = TargetTriple.Arch.parse(LinktimeInfo.target.arch)
+
 }

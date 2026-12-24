@@ -5,9 +5,11 @@ package scala
 import scala.language.reflectiveCalls
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform.executingInJVM
 
 class AnyValWithAnyRefPrimitiveMethods(val x: Int) extends AnyVal {
   def eq(that: AnyRef): Boolean = (x + 1) == that
@@ -25,7 +27,7 @@ class ReflectiveProxyTest {
       def generate(): B = new B
     }
 
-    def f(x: { def generate(): A }): A = x.generate
+    def f(x: { def generate(): A }): A = x.generate()
 
     assertTrue(f(Generator).x == 2)
   }
@@ -109,6 +111,8 @@ class ReflectiveProxyTest {
   }
 
   @Test def shouldWorkWithEqualityOperatorsOnPrimitiveTypes(): Unit = {
+    // The JVM dispatches reflective == to equals, without numeric widening
+    assumeFalse(executingInJVM)
     def fNum(obj: Any { def ==(x: Int): Boolean }): Boolean = obj == 5
     assertTrue(fNum(5.toByte))
     assertFalse(fNum(6.toByte))
@@ -158,7 +162,7 @@ class ReflectiveProxyTest {
     def upd(obj: UPD, i: Int, x: String): Unit = obj.update(i, x)
     def apl(obj: APL, i: Int): String = obj.apply(i)
     def len(obj: LEN): Int = obj.length
-    def clone(obj: CLONE): Object = obj.clone
+    def clone(obj: CLONE): Object = obj.clone()
 
     val x = Array("asdf", "foo", "bar")
     val y = clone(x).asInstanceOf[Array[String]]
@@ -179,7 +183,7 @@ class ReflectiveProxyTest {
     def upd(obj: UPD, i: Int, x: Int): Unit = obj.update(i, x)
     def apl(obj: APL, i: Int): Int = obj.apply(i)
     def len(obj: LEN): Int = obj.length
-    def clone(obj: CLONE): Object = obj.clone
+    def clone(obj: CLONE): Object = obj.clone()
 
     val x = Array(5, 2, 8)
     val y = clone(x).asInstanceOf[Array[Int]]

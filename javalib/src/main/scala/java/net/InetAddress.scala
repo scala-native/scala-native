@@ -13,7 +13,7 @@ import scala.annotation.tailrec
 
 import scala.scalanative.libc.LibcExt
 import scala.scalanative.meta.LinktimeInfo
-import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac}
+import scala.scalanative.meta.LinktimeInfo.{isApple, isLinux}
 import scala.scalanative.posix.arpa.inet._
 import scala.scalanative.posix.netdb._
 import scala.scalanative.posix.netdbOps._
@@ -21,10 +21,10 @@ import scala.scalanative.posix.netinet.in._
 import scala.scalanative.posix.netinet.inOps._
 import scala.scalanative.posix.string.memcpy
 import scala.scalanative.posix.sys.socket._
-import scala.scalanative.posix.time.{difftime, time, time_t}
 import scala.scalanative.posix.unistd
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
+import scala.scalanative.windows.WinSocketApiOps
 
 /* Design note:
  *    Much of java.net, both in JVM and Scala Native defines or assumes
@@ -42,7 +42,7 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
 
   private def this(ipAddress: Array[Byte]) = this(ipAddress, null)
 
-  private var hostLastUpdated: time_t = 0
+  private var hostLastUpdated: Long = 0L // System.currentTimeMillis()
   private var cachedHost: String = null
   private var lastLookupFailed = true
 
@@ -71,12 +71,12 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
   def getCanonicalHostName(): String = {
     // reverse name lookup with cache
 
-    def hostTimeoutExpired(timeNow: time_t): Boolean = {
+    def hostTimeoutExpired(timeNow: Long): Boolean = {
       val timeout = if (lastLookupFailed) NegativeHostTimeout else HostTimeout
-      difftime(timeNow, hostLastUpdated) > timeout
+      timeNow - hostLastUpdated > timeout * 1000L
     }
 
-    val timeNow = time(null)
+    val timeNow = System.currentTimeMillis()
     if (cachedHost == null || hostTimeoutExpired(timeNow)) {
       hostLastUpdated = timeNow
 
@@ -197,6 +197,7 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
 }
 
 object InetAddress {
+  if (LinktimeInfo.isWindows) WinSocketApiOps.init()
 
   // cached host values are discarded after this amount of time (seconds)
   private val HostTimeout: Int =
@@ -269,7 +270,7 @@ object InetAddress {
     }
   }
 
-  private def getByNumericName(host: String): Option[InetAddress] =
+  private[net] def getByNumericName(host: String): Option[InetAddress] =
     Zone.acquire { implicit z =>
       val hints = stackalloc[addrinfo]() // stackalloc clears its memory
       val addrinfo = stackalloc[Ptr[addrinfo]]()
@@ -328,6 +329,13 @@ object InetAddress {
           freeaddrinfo(!addrinfo)
         }
     }
+
+  private def getByIPv6Literal(host: String): Option[InetAddress] =
+    if (LinktimeInfo.isWindows) {
+      if (host.indexOf('\u0000') >= 0)
+        throw new UnknownHostException("NUL character not allowed in hostname")
+      WindowsIPv6Literal.parse(host)
+    } else None
 
   private def vetScopeText(host: String): Unit = { // callers have handled null
     // Fail on either numeric %-2 and non-numeric (text) %-abc
@@ -545,10 +553,10 @@ object InetAddress {
         val lookupRequired =
           Character.isDigit(leadingCh) || "ABCDEF".contains(leadingCh)
 
-        if (!lookupRequired) {
-          false
-        } else if (host.contains(":")) {
+        if (host.contains(":")) {
           true
+        } else if (!lookupRequired) {
+          false
         } else {
           InetAddress.getByNumericName(host).isDefined
         }
@@ -652,7 +660,7 @@ object InetAddress {
 
     // EAI_NODATA was removed from FreeBSD a decade or more ago.
     val EAI_NODATA =
-      if (LinktimeInfo.isAndroid || isMac) 7
+      if (LinktimeInfo.isAndroid || isApple) 7
       else if (isLinux) -5
       else Integer.MAX_VALUE // placeholder, will never match
 
@@ -684,7 +692,10 @@ object InetAddress {
     } else {
       vetScopeText(host)
 
-      val ips = InetAddress.hostToInetAddressArray(host)
+      val ips = getByIPv6Literal(host) match {
+        case Some(addr) => Array[InetAddress](addr)
+        case None       => InetAddress.hostToInetAddressArray(host)
+      }
       if (ips.isEmpty) {
         throw new UnknownHostException(host + ": Name or service not known")
       }
@@ -741,7 +752,8 @@ object InetAddress {
       getLoopbackAddress()
     } else {
       InetAddress
-        .getByNumericName(host)
+        .getByIPv6Literal(host)
+        .orElse(InetAddress.getByNumericName(host))
         .getOrElse(InetAddress.getByNonNumericName(host))
     }
   }

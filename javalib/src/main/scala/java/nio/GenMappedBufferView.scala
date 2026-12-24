@@ -132,17 +132,4 @@ private[nio] final class GenMappedBufferView[B <: Buffer](val self: B)
   def generic_order(): ByteOrder =
     if (isBigEndian) ByteOrder.BIG_ENDIAN
     else ByteOrder.LITTLE_ENDIAN
-
-  @inline
-  def byteArrayBits(implicit
-      newMappedBufferView: NewThisMappedBufferView
-  ): ByteArrayBits = {
-    ByteArrayBits(
-      _mappedData.data,
-      _offset,
-      isBigEndian,
-      newMappedBufferView.bytesPerElem
-    )
-  }
-
 }

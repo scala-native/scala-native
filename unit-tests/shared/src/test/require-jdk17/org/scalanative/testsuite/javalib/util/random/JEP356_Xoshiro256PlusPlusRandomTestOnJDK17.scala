@@ -1059,4 +1059,25 @@ class JEP356_Xoshiro256PlusPlusRandomTestOnJDK17 {
     assertEquals("stateBits()", 256, factory.stateBits())
   }
 
+  @Test def nextBytesUsesLittleEndianNextLongs(): Unit = {
+    for (len <- 0 to 20) {
+      val actual = new Array[Byte](len)
+      factory.create(42L).nextBytes(actual)
+
+      val reference = factory.create(42L)
+      val expected = new Array[Byte](len)
+      var i = 0
+      while (i < len) {
+        var rnd = reference.nextLong()
+        var n = 0
+        while (n < 8 && i < len) {
+          expected(i) = rnd.toByte
+          rnd >>>= 8
+          i += 1
+          n += 1
+        }
+      }
+      assertArrayEquals(s"length $len", expected, actual)
+    }
+  }
 }

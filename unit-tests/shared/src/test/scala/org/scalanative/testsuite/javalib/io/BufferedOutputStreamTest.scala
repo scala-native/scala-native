@@ -9,8 +9,6 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scalanative.junit.utils.AssumesHelper._
-
 class BufferedOutputStreamTest {
 
   val fileString =
@@ -347,11 +345,31 @@ class BufferedOutputStreamTest {
     )
   }
 
-  @Test def writeToClosedBufferThrowsIOException(): Unit = {
-    assumeNotJVMCompliant()
-    val out = new BufferedOutputStream(new ByteArrayOutputStream())
+  @Test def writeAfterCloseFailsOnlyWhenTargetDoes(): Unit = {
+    val arrayOut = new ByteArrayOutputStream()
+    val out = new BufferedOutputStream(arrayOut)
+    out.write(1)
     out.close()
-    assertThrows(classOf[java.io.IOException], out.write(1))
+    out.close()
+    // Buffered without checks; ByteArrayOutputStream accepts it on flush
+    out.write(2)
+    out.write(Array[Byte](3, 4))
+    out.flush()
+    assertArrayEquals(Array[Byte](1, 2, 3, 4), arrayOut.toByteArray())
+
+    var closes = 0
+    val failing = new OutputStream {
+      private var closed = false
+      def write(b: Int): Unit =
+        if (closed) throw new IOException("closed")
+      override def close(): Unit = { closes += 1; closed = true }
+    }
+    val out2 = new BufferedOutputStream(failing)
+    out2.close()
+    out2.close()
+    assertEquals(1, closes)
+    out2.write(1)
+    assertThrows(classOf[IOException], out2.flush())
   }
 
   @Test def simpleWrite(): Unit = {

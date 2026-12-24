@@ -35,6 +35,9 @@
 -J-Dcoursier.mirrors=.github/coursier-mirrors.properties
 -J-Dcoursier.exception-retry=6
 -J-Dcoursier.exception-retry-backoff-initial-delay=2s
+# The same for the coursier shaded into sbt
+-J-Dlmcoursier.internal.shaded.coursier.exception-retry=6
+-J-Dlmcoursier.internal.shaded.coursier.exception-retry-backoff-initial-delay=2s
 
 # On systems with more physical memory, one can experiment with locally
 # increasing -Xmx to up to 1/4th of physical memory or more.

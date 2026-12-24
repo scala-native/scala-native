@@ -240,44 +240,28 @@ object Unicode {
   // Derived from Go's unicode.SimpleFold.
 
   def simpleFold(r: Int): Int = {
-
     // Consult caseOrbit table for special cases.
-
-    val indexStep = 2 // Number of column in a logical row.
-
-    var lo = 0
-    var hi = UnicodeTables.CASE_ORBIT.length
-
-    var found = -1
-
-    while (lo < hi) {
-      val m = midpoint(lo, hi, indexStep)
-
-      r.compare(UnicodeTables.CASE_ORBIT(m)) match {
-
-        case -1 =>
-          hi = m // Search lower half, no indexStep decrement, range is [)
-
-        case 0 =>
-          found = m
-          lo = hi // Done! Exit loop.
-
-        case 1 =>
-          lo = m + indexStep // Search upper half
-      }
-    }
-
-    val result = if (found >= 0) {
-      UnicodeTables.CASE_ORBIT(found + 1)
-    } else {
+    val orbit = caseOrbit
+    if (r >= 0 && r < orbit.length && orbit(r) != 0) orbit(r)
+    else {
       // No folding specified.  This is a one- or two-element
       // equivalence class containing rune and toLower(rune)
       // and toUpper(rune) if they are different from rune.
       val l = toLower(r)
       if (l != r) l else toUpper(r)
     }
+  }
 
-    result
+  // UnicodeTables.CASE_ORBIT indexed by rune, 0 for runes without an entry.
+  private val caseOrbit: Array[Char] = {
+    val pairs = UnicodeTables.CASE_ORBIT
+    val table = new Array[Char](pairs(pairs.length - 2) + 1)
+    var i = 0
+    while (i < pairs.length) {
+      table(pairs(i)) = pairs(i + 1).toChar
+      i += 2
+    }
+    table
   }
 
 }

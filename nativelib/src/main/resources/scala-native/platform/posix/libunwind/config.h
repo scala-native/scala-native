@@ -67,6 +67,17 @@
   #endif
 #endif
 
+// Upstream CMake probes for these. Without them, Registers_arm64 assumes SVE
+// and runs CNTD, which raises SIGILL on CPUs without it.
+#if defined(__aarch64__) && !defined(_LIBUNWIND_HAVE_GETAUXVAL) &&             \
+    !defined(_LIBUNWIND_HAVE_ELF_AUX_INFO)
+  #if defined(__linux__)
+    #define _LIBUNWIND_HAVE_GETAUXVAL 1
+  #elif defined(__FreeBSD__)
+    #define _LIBUNWIND_HAVE_ELF_AUX_INFO 1
+  #endif
+#endif
+
 #ifdef _LIBUNWIND_TRACE_RET_INJECT
 #define _LIBUNWIND_TRACE_NO_INLINE __attribute__((noinline, disable_tail_calls))
 #else

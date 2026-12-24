@@ -7,8 +7,8 @@ for declarations and [build targets](sbt.md) for library configuration.
 
 Automatic entry from foreign threads is currently in development. Use a Scala
 Native version containing this support. For working integrations, see the
-[static-library runtime tests](https://github.com/scala-native/scala-native/tree/main/scripted-tests/external-threads/runtime)
-and [shared-library tests](https://github.com/scala-native/scala-native/tree/main/scripted-tests/external-threads/shared-library).
+[static-library runtime tests](https://github.com/scala-native/scala-native/tree/main/scripted-tests/platform-specific/external-threads-runtime)
+and [shared-library tests](https://github.com/scala-native/scala-native/tree/main/scripted-tests/platform-specific/external-threads-shared-library).
 These build Scala libraries and call their exports from C/C++ hosts. See the
 [test instructions](https://github.com/scala-native/scala-native/blob/main/scripted-tests/external-threads/README.md) to run them.
 
@@ -47,11 +47,15 @@ thread exit cleans up the attachment, provided no managed scopes remain active.
 With multithreading enabled, different attached threads can execute Scala
 concurrently. In a single-threaded build, only one OS thread can own the runtime
 at a time. Automatic entry waits for ownership and releases it when the outermost
-callback returns to the host.
+callback returns to the host. The main thread of a single-threaded executable
+owns the runtime until the process exits, so a call from any other thread
+terminates the program with an error instead of waiting forever. Enable
+multithreading in executables using
+[callbacks on native threads](interop.md#callbacks-on-native-threads).
 
 Ownership remains held while Scala calls native code with Scala frames still
 on the stack, including blocking native calls. Do not wait inside such a call
-for a different thread to call back into a single-threaded runtime: that thread
+for a different thread to call back into a single-threaded library: that thread
 would wait for ownership. Likewise, avoid holding host locks needed by the
 current owner while waiting to enter Scala.
 
@@ -66,6 +70,57 @@ For C++ integration using supported exception unwinding, entry scopes are
 restored when a Scala exception escapes a guarded callback. With the C++
 exception backend, a retained `std::exception_ptr` keeps the Scala exception
 rooted. Arbitrary C++ exceptions must not propagate through Scala frames.
+
+### Inspecting Scala exceptions in C++ hosts
+
+The header `scala-native/exceptions.h`, shipped in the resources of
+`nativelib`, lets a C++ host find out which Scala exception it caught. After
+linking, it can be found under `dependencies/nativelib_*/scala-native/` in the
+linker's working directory, which sbt places at `native/` in the project's
+`crossTarget`. Catch Scala exceptions with
+`catch (...)`: their C++ type is an implementation detail, and with the default
+exception backend they are not C++ exceptions at all.
+
+``` cpp
+#include <cstdio>
+#include <cstdlib>
+#include "exceptions.h"
+
+extern "C" int mylib_run(void); // @exported("mylib_run")
+
+int main() {
+    try {
+        mylib_run();
+    } catch (...) {
+        void *exception = scalanative_current_exception();
+        char *description = scalanative_exception_describe(exception, 1);
+        fprintf(stderr, "%s\n", description ? description : "unknown error");
+        free(description);
+    }
+}
+```
+
+-   `scalanative_current_exception()` returns the Scala `Throwable` handled
+    by the `catch` block on the current thread, or `NULL`. The pointer is
+    opaque and valid only until the `catch` block ends. Call it directly in
+    the `catch (...)` block handling the Scala exception. With the C++
+    exception backend, it returns `NULL` when the innermost handled exception
+    is not a Scala exception. The default backend cannot see which exception
+    the host is handling: it returns the Scala exception most recently thrown
+    into the host on this thread that the host has not finished handling,
+    also from a destructor running before the `catch` block is entered, or
+    from a nested `catch` block handling a C++ exception.
+-   `scalanative_exception_describe(exception, withStackTrace)` returns its
+    `toString()`, followed by its stack trace when `withStackTrace` is
+    nonzero, as a UTF-8 string allocated with `malloc`. Release it with
+    `free`. It returns `NULL` if `exception` is `NULL` or the description
+    failed. It can be called from any thread.
+
+With the C++ exception backend, `what()` of a caught `std::exception` also
+returns the `toString()` of the Scala exception. A Scala exception that is not
+caught by the host terminates the process. It prints the description and stack
+trace of the exception to the standard error stream, or a generic message if
+describing it fails.
 
 Native storage retaining Scala object pointers is not automatically a GC root.
 Register stable storage with `scalanative_GC_add_roots(low, high)` before

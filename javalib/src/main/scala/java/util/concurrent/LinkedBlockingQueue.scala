@@ -266,7 +266,7 @@ class LinkedBlockingQueue[E <: AnyRef](
       var pred = head
       var p = pred.next
       while ({ p != null }) {
-        if (o == p.item) {
+        if (o.equals(p.item)) {
           unlink(p, pred)
           return true
         }
@@ -284,7 +284,7 @@ class LinkedBlockingQueue[E <: AnyRef](
     try {
       var p = head.next
       while ({ p != null }) {
-        if (o == p.item) return true
+        if (o.equals(p.item)) return true
         p = p.next
       }
       false
@@ -482,9 +482,11 @@ class LinkedBlockingQueue[E <: AnyRef](
             p = succ(p)
           }
         } finally fullyUnlock()
-        for (i <- 0 until n) {
+        var i = 0
+        while (i < n) {
           val e = es(i).asInstanceOf[E]
           action.accept(e)
+          i += 1
         }
         n > 0 && p != null
       }) ()
@@ -627,9 +629,11 @@ class LinkedBlockingQueue[E <: AnyRef](
         }
       } finally fullyUnlock()
 
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         val e = es(i).asInstanceOf[E]
         action.accept(e)
+        i += 1
       }
       n > 0 && p != null
     }) ()
@@ -695,15 +699,18 @@ class LinkedBlockingQueue[E <: AnyRef](
       } finally fullyUnlock()
       // 2. Run the filter on the elements while lock is free.
       var deathRow = 0L // "bitset" of size 64
-      for (i <- 0 until n) {
+      var i = 0
+      while (i < n) {
         val e = nodes(i).item
         if (e != null && filter.test(e)) deathRow |= 1L << i
+        i += 1
       }
       // 3. Remove any filtered elements while holding the lock.
       if (deathRow != 0) {
         fullyLock()
-        try
-          for (i <- 0 until n) {
+        try {
+          var i = 0
+          while (i < n) {
             var q = null: Node[E]
             if ((deathRow & (1L << i)) != 0L && {
                   q = nodes(i); q.item != null
@@ -713,8 +720,9 @@ class LinkedBlockingQueue[E <: AnyRef](
               removed = true
             }
             nodes(i) = null
+            i += 1
           }
-        finally fullyUnlock()
+        } finally fullyUnlock()
       }
       n > 0 && p != null
     }) ()

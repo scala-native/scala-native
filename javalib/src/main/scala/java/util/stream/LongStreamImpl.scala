@@ -714,16 +714,9 @@ private[stream] class LongStreamImpl(
     val knownSize = _spliter.getExactSizeIfKnown()
 
     if (knownSize < 0) {
-      val buffer = new ArrayList[scala.Long]()
-      _spliter.forEachRemaining((e: scala.Long) => { buffer.add(e); () })
-
-      // See if there is a more efficient way of doing this.
-      val nElements = buffer.size()
-      val primitiveLongs = new Array[scala.Long](nElements)
-      for (j <- 0 until nElements)
-        primitiveLongs(j) = buffer.get(j)
-
-      primitiveLongs
+      val buffer = new LongArrayBuffer()
+      _spliter.forEachRemaining(buffer: LongConsumer)
+      buffer.toArray()
     } else {
       val primitiveLongs = new Array[scala.Long](knownSize.toInt)
       var j = 0
@@ -741,22 +734,16 @@ private[stream] class LongStreamImpl(
 object LongStreamImpl {
 
   class Builder extends LongStream.Builder {
-    private val buffer = new ArrayList[scala.Long]()
+    private val buffer = new LongArrayBuffer()
     private var built = false
 
     override def accept(t: scala.Long): Unit =
       if (built) StreamImpl.throwIllegalStateException()
-      else buffer.add(t)
+      else buffer.accept(t)
 
     override def build(): LongStream = {
       built = true
-      // See if there is a more efficient way of doing this.
-      val nElements = buffer.size()
-      val primitiveLongs = new Array[scala.Long](nElements)
-      for (j <- 0 until nElements)
-        primitiveLongs(j) = buffer.get(j)
-
-      val spliter = Arrays.spliterator(primitiveLongs)
+      val spliter = Arrays.spliterator(buffer.toArray())
 
       new LongStreamImpl(spliter, parallel = false)
     }

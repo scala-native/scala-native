@@ -28,8 +28,10 @@ object AtomicReferenceFieldUpdater {
       V <: AnyRef
   ](binding: AnyRef => Ptr[V])
       extends AtomicReferenceFieldUpdater[T, V] {
-    @alwaysinline private def atomic(obj: T) =
+    @alwaysinline private def atomic(obj: T) = {
+      if (obj == null) throw new ClassCastException()
       new AtomicRef[V](binding(obj))
+    }
     def compareAndSet(obj: T, expect: V, update: V) =
       atomic(obj).compareExchangeStrong(expect, update)
     def weakCompareAndSet(obj: T, expect: V, update: V) =

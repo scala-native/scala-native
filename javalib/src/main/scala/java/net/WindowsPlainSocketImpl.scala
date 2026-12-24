@@ -30,13 +30,21 @@ private[net] class WindowsPlainSocketImpl extends AbstractPlainSocketImpl {
     fd = new FileDescriptor(socket, readOnly = false)
   }
 
-  protected final def tryPollOnConnect(timeout: Int): Unit = {
+  protected def useNonBlockingConnect(timeout: Int): Boolean = timeout > 0
+
+  // closesocket() aborts pending operations on the socket
+  protected def wakeUpBlockedConnect(): Unit = ()
+
+  protected final def tryPollOnConnect(
+      sockFd: FileDescriptor,
+      timeout: Int
+  ): Unit = {
     val hasTimeout = timeout > 0
     val deadline = if (hasTimeout) System.currentTimeMillis() + timeout else 0L
     val nAlloc = 1.toUInt
     val pollFd: Ptr[WSAPollFd] = stackalloc[WSAPollFd](nAlloc)
 
-    pollFd.socket = fd.handle
+    pollFd.socket = sockFd.handle
     pollFd.revents = 0.toShort
     pollFd.events = (POLLIN | POLLOUT).toShort
 
@@ -65,7 +73,15 @@ private[net] class WindowsPlainSocketImpl extends AbstractPlainSocketImpl {
             throw new ConnectException(
               s"connect failed, invalid poll request: ${revents}"
             )
-          } else if ((revents & (POLLERR | POLLHUP)) != 0) {
+          }
+          val soError = pendingSocketError(sockFd)
+          if (soError == WSAECONNREFUSED)
+            throw new ConnectException("Connection refused")
+          else if (soError != 0)
+            throw new ConnectException(s"connect failed, errno: ${soError}")
+          else if ((revents & POLLOUT) == 0) {
+            // Writable with no pending error means connected, even if the
+            // peer has already sent data (POLLIN) and closed (POLLHUP).
             throw new ConnectException(
               s"connect failed, POLLERR or POLLHUP set: ${revents}"
             )
@@ -73,8 +89,21 @@ private[net] class WindowsPlainSocketImpl extends AbstractPlainSocketImpl {
       }
     }
 
-    try loop(timeout)
-    finally setSocketFdBlocking(fd, blocking = true)
+    loop(timeout)
+  }
+
+  private def pendingSocketError(sockFd: FileDescriptor): CInt = {
+    val soError = stackalloc[CInt]()
+    val len = stackalloc[unixSocket.socklen_t]()
+    !len = sizeof[CInt].toUInt
+    val res = unixSocket.getsockopt(
+      sockFd.fd,
+      unixSocket.SOL_SOCKET,
+      unixSocket.SO_ERROR,
+      soError.asInstanceOf[Ptr[Byte]],
+      len
+    )
+    if (res != 0) WSAGetLastError() else !soError
   }
 
   protected def tryPollOnAccept(): Unit = {

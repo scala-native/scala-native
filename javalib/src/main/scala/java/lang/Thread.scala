@@ -2,7 +2,6 @@ package java.lang
 
 import java.lang.Thread._
 import java.lang.impl._
-import java.lang.invoke.{MethodHandles, VarHandle}
 import java.time.Duration
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{ThreadFactory, TimeUnit}
@@ -11,14 +10,14 @@ import scala.concurrent.duration._
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
-import scala.scalanative.libc.stdatomic.atomic_thread_fence
 import scala.scalanative.libc.stdatomic.memory_order._
+import scala.scalanative.libc.stdatomic.{AtomicLongLong, atomic_thread_fence}
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.NativeThread.State._
 import scala.scalanative.runtime.NativeThread.{State => _, _}
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{NativeThread, UnsupportedFeature}
+import scala.scalanative.runtime.{NativeThread, UnsupportedFeature, fromRawPtr}
 import scala.scalanative.unsafe.{CInt, exported}
 
 class Thread private[lang] (
@@ -31,6 +30,8 @@ class Thread private[lang] (
   @volatile protected var interruptedState = false
   // Argument of blocker set by LockSupport.park* methods
   @volatile private[java] var parkBlocker: Object = _
+  // Operation in progress, see Interruptible.beginInterruptible
+  @volatile private[java] var interruptible: Interruptible = _
 
   private var unhandledExceptionHandler: Thread.UncaughtExceptionHandler = _
 
@@ -182,9 +183,10 @@ class Thread private[lang] (
       throw new IllegalArgumentException("Wrong Thread priority value")
     }
     if (!isVirtual()) {
-      platformCtx.priority = priority
+      val effectivePriority = priority min platformCtx.group.getMaxPriority()
+      platformCtx.priority = effectivePriority
       if (platformCtx.nativeThread != null)
-        platformCtx.nativeThread.setPriority(priority)
+        platformCtx.nativeThread.setPriority(effectivePriority)
     }
   }
 
@@ -254,6 +256,15 @@ class Thread private[lang] (
     interruptedState = true
     if (isAlive())
       platformCtx.nativeThread.interrupt()
+    notifyInterruptible()
+  }
+
+  // Wakes the operation this thread is blocked in. Call after setting the flag.
+  private[java] final def notifyInterruptible(): Unit = {
+    // Pairs with the fence in Interruptible.beginInterruptible.
+    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_seq_cst)
+    val target = interruptible
+    if (target != null) target.interruptBy(this)
   }
   private[java] def setInterrupt(): Unit = {
     if (!interruptedState) {
@@ -782,18 +793,17 @@ object Thread {
   // Counter used to generate thread's ID, 0 resevered for main
   sealed abstract class Numbering {
     protected final var cursor = 1L
+    // A raw field pointer, not a VarHandle: every program numbers its
+    // threads, and a VarHandle here makes the handle adaptation code and
+    // java.util.Formatter reachable from an empty main method.
+    @alwaysinline private def cursorRef = new AtomicLongLong(
+      fromRawPtr(classFieldRawPtr(this, "cursor"))
+    )
     def next(): scala.Long =
-      if (isMultithreadingEnabled)
-        Numbering.CURSOR.getAndAdd(this, 1L).asInstanceOf[scala.Long]
+      if (isMultithreadingEnabled) cursorRef.fetchAdd(1L)
       else
         try cursor
         finally cursor += 1L
-  }
-  object Numbering {
-    // Thread must remain a constant module: monitor initialization calls currentThread().
-    private val CURSOR: VarHandle = MethodHandles
-      .privateLookupIn(classOf[Numbering], MethodHandles.lookup())
-      .findVarHandle(classOf[Numbering], "cursor", classOf[scala.Long])
   }
   object ThreadNamesNumbering extends Numbering
   object ThreadIdentifiers extends Numbering

@@ -121,12 +121,10 @@ object Settings {
     ) ++ CrossVersion
       .partialVersion(scalaVersion.value)
       .fold(Seq.empty[String]) {
-        // -Xfatal-warnings is deprecated, but -Werror is not available in older Scala versions
         case (2, _) =>
-          Seq("-Xfatal-warnings", "-encoding", "utf8", "-Xsource:3")
+          Seq("-encoding", "utf8", "-Xsource:3")
         case _ =>
           Seq(
-            "-Werror",
             "-encoding:utf8",
             // Tests intentionally use expressions like `-1.toUByte`
             "-Wconf:msg=Illegal literal:s",
@@ -136,13 +134,30 @@ object Settings {
             "-Wconf:msg=Catching Throwable:s"
           )
       },
+    scalacOptions ++= fatalWarningsOptions(scalaVersion.value),
     javaReleaseSettings,
     mimaSettings,
     docsSettings,
     scalacOptions ++= ignoredScalaDeprecations(scalaVersion.value),
-    resolvers += Resolver.scalaNightlyRepository,
     publishLocal := publishLocal.tag(Tags.Publish).value
   )
+
+  /** Fatal warnings only for the default Scala versions, not for cross or
+   *  backport builds.
+   */
+  def fatalWarningsEnabled(scalaVersion: String): Boolean =
+    sys.env.get("BACKPORT_RELEASE").isEmpty &&
+      Set(
+        ScalaVersions.scala212,
+        ScalaVersions.scala213,
+        ScalaVersions.scala3,
+        // sbt 2.x plugin
+        ScalaVersions.sbt2ScalaVersion
+      ).contains(scalaVersion)
+
+  def fatalWarningsOptions(scalaVersion: String): Seq[String] =
+    if (!fatalWarningsEnabled(scalaVersion)) Nil
+    else Seq("-Werror")
 
   def targetJDKVersion(scalaVersion: String) =
     CrossVersion.partialVersion(scalaVersion) match {
@@ -198,7 +213,7 @@ object Settings {
       autoAPIMappings := true,
       exportJars := true, // required so ScalaDoc linking works
       // Don't fail on Scaladoc warnings (e.g., unresolved links to Java classes)
-      Compile / doc / scalacOptions --= Seq("-Werror", "-Xfatal-warnings"),
+      Compile / doc / scalacOptions --= Seq("-Werror"),
       Compile / doc / scalacOptions --= scalaVersionsDependendent(
         scalaVersion.value
       )(Seq.empty[String]) {
@@ -386,17 +401,41 @@ object Settings {
   )
 
   // Tests
+  /* sbt 2.1.3 on Windows can lose the last results a forked test JVM sends
+   * right before it exits, and then fails the run as exiting with code 0
+   * before completion. Delaying the exit lets sbt read them first.
+   */
+  lazy val forkedJUnitSettings = Def.settings(
+    Test / fork := true,
+    Test / sourceGenerators += Def.task {
+      val file = (Test / sourceManaged).value / "ForkExitDelay.java"
+      IO.write(
+        file,
+        """package scala.scalanative.build;
+          |
+          |public final class ForkExitDelay
+          |    extends org.junit.runner.notification.RunListener {
+          |  static {
+          |    Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+          |      try { Thread.sleep(500); } catch (InterruptedException e) {}
+          |    }));
+          |  }
+          |}
+          |""".stripMargin
+      )
+      Seq(file)
+    }.taskValue,
+    Test / testOptions += Tests.Argument(
+      TestFrameworks.JUnit,
+      "--run-listener=scala.scalanative.build.ForkExitDelay"
+    )
+  )
+
   lazy val testsCommonSettings = Def.settings(
-    scalacOptions -= "-deprecation",
-    scalacOptions ++= Seq("-deprecation:false"),
-    scalacOptions --= {
-      if (
-          // Disable fatal warnings when
-          // Scala 3, becouse null.isInstanceOf[String] warning cannot be supressed
-          scalaVersion.value.startsWith("3.") ||
-          // Scala Native - due to specific warnings for unsafe ops in IssuesTest
-          !moduleName.value.contains("jvm")) Seq("-Werror", "-Xfatal-warnings")
-      else Nil
+    // Tests use deprecated JDK APIs on purpose, the set depends on the build JDK
+    scalacOptions ++= {
+      if (!fatalWarningsEnabled(scalaVersion.value)) Nil
+      else Seq("-Wconf:cat=deprecation&origin=java\\..*:s")
     },
     Test / testOptions ++= Seq(
       Tests.Argument(TestFrameworks.JUnit, "-a", "-s")
@@ -408,6 +447,7 @@ object Settings {
         "SCALA_NATIVE_ENV_WITH_EQUALS" -> "1+1=2",
         "SCALA_NATIVE_ENV_WITHOUT_VALUE" -> "",
         "SCALA_NATIVE_ENV_WITH_UNICODE" -> 0x2192.toChar.toString,
+        "Scala_Native_Env_Mixed_Case" -> "mixed",
         "SCALA_NATIVE_USER_DIR" -> System.getProperty("user.dir")
       )
     },
@@ -535,7 +575,8 @@ object Settings {
     }
   )
 
-  lazy val javaVersionSharedTestSources = Def.settings(
+  // require-{scalaX,jdkN,scalaX-jdkN} test source directories
+  lazy val javaVersionTestSourceDirectories = Def.settings(
     Test / unmanagedSourceDirectories ++= {
       val testsRootDir = baseDirectory.value.getParentFile.getParentFile
       val testDirs = List(
@@ -562,7 +603,11 @@ object Settings {
           testDir / s"require-$requireScala-$requireJDK"
         )
       } yield requireDir
-    }.distinct,
+    }.distinct
+  )
+
+  lazy val javaVersionSharedTestSources = Def.settings(
+    javaVersionTestSourceDirectories,
     Test / sourceGenerators += Def.task {
       val nio = file(
         "shared/src/test/scala/org/scalanative/testsuite/javalib/nio"
@@ -615,49 +660,6 @@ object Settings {
     )
   }
 
-  lazy val experimentalScalaSources: Seq[Setting[_]] = {
-    val baseDir = "scala-next"
-    def setSourceDirectory(scope: Configuration) = Def.settings(
-      // scope / unmanagedSourceDirectories += (scope / sourceDirectory).value / baseDir,
-      scope / unmanagedSources := {
-        val log = streams.value.log
-        val previous = (scope / unmanagedSources).value
-        val sourcesDir = (scope / sourceDirectory).value
-        val experimentalSources = allScalaFromDir(sourcesDir / baseDir).toMap
-
-        val updatedSources = previous.map { f =>
-          val replacement = for {
-            relPath <- f.relativeTo(sourcesDir)
-            sourceDir = relPath.toPath().getName(0).toString()
-            normalizedPath <- f.relativeTo(sourcesDir / sourceDir)
-            experimentalSource <- experimentalSources.get(
-              normalizedPath.toString().replace(File.separatorChar, '/')
-            )
-            _ = log.info(
-              s"Replacing source $relPath with experimental $baseDir/$normalizedPath in module ${thisProject.value.id}"
-            )
-          } yield experimentalSource
-          replacement.getOrElse(f)
-        }
-        val newSources = experimentalSources.values.toList.diff(updatedSources)
-        updatedSources ++ newSources
-      },
-      // Adjustment for bloopInstall which tries to add whole source directory leading to double definitions
-      scope / sourceDirectories --= {
-        val sourcesDir = (scope / sourceDirectory).value
-        lazy val experimentalSources = allScalaFromDir(sourcesDir / baseDir)
-        if (isGeneratingForIDE && experimentalSources.nonEmpty)
-          Seq((scope / scalaSource).value)
-        else Nil
-      }
-    )
-
-    Def.settings(
-      setSourceDirectory(Compile),
-      setSourceDirectory(Test)
-    )
-  }
-
   // Projects
   def compilerVersionSpecificSourceDirs(
       sourceDirectory: File,
@@ -705,7 +707,6 @@ object Settings {
     publishSettings(None),
     mavenPublishSettings,
     exportJars := true,
-    scalacOptions --= Seq("-Xfatal-warnings", "-Werror"),
     scalacOptions ++= ignoredScalaDeprecations(scalaVersion.value),
     disableMimaSettings,
     Compile / unmanagedSourceDirectories ++=
@@ -777,9 +778,34 @@ object Settings {
           "-Dsbt.server.forcestart=true"
         ) ++
         nestedCiMitigations ++
+        nestedLauncherMirror(target.value) ++
+        CoursierUserAgent.javaOptions ++
         ivyPaths.value.ivyHome.map(home => s"-Dsbt.ivy.home=$home").toSeq
     }
   )
+
+  /** Nested sbt downloads itself and the test builds' dependencies from Maven
+   *  Central, which rate limits CI, see project/MavenMirror.scala. `local` is
+   *  the Ivy repository the plugin and runtime are published to, Maven Central
+   *  is the fallback for releases the mirror has not synced yet.
+   */
+  private def nestedLauncherMirror(target: File): Seq[String] =
+    sys.env.get("MAVEN_CENTRAL_MIRROR").filter(_.nonEmpty).toSeq.flatMap {
+      url =>
+        val config = target / "scripted-launcher-repositories"
+        IO.write(
+          config,
+          s"""|[repositories]
+              |  local
+              |  maven-central-mirror: $url
+              |  maven-central
+              |""".stripMargin
+        )
+        Seq(
+          s"-Dsbt.repository.config=${config.getAbsolutePath}",
+          "-Dsbt.override.build.repos=true"
+        )
+    }
 
   lazy val toolSettings: Seq[Setting[_]] =
     Def.settings(
@@ -806,7 +832,9 @@ object Settings {
       /*The syntax `x: _* is */ "no longer supported for vararg splice",
       "The syntax `<function> _` is no longer supported",
       "with as a type operator has been deprecated",
-      "Implicit parameters should be provided with a `using` clause"
+      "Implicit parameters should be provided with a `using` clause",
+      // Cross-compiled with Scala 2, which requires .asInstanceOf[...] on VarHandle calls
+      "signature polymorphic method"
     ).map(msg => s"-Wconf:msg=$msg:s")
 
     CrossVersion
@@ -907,18 +935,21 @@ object Settings {
       ),
       // Create nir.SourceFile relative to Scala sources dir instead of root dir
       // It should use -sourcepath for both, but it fails to compile under Scala 2
+      // Placeholder paths keep the options, and so compilation outputs, machine independent
       scalacOptions ++= Def.uncached {
-        val sourcesPath =
-          fileConverter.value.toPath((fetchScalaSource / artifactPath).value)
-        scalaNativeCompilerOptions(
-          s"positionRelativizationPaths:${crossTarget.value / "patched"};${sourcesPath}"
-        )
+        val patched =
+          fileConverter.value.toVirtualFile(
+            (crossTarget.value / "patched").toPath
+          )
+        Seq(patched.id, (fetchScalaSource / artifactPath).value.id)
+          .flatMap(path =>
+            scalaNativeCompilerOptions(s"positionRelativizationPaths:$path")
+          )
       },
       // Foreign sources, ignore all warnings and don't try to use custom -source version
       scalacOptions --= Seq(
         "-deprecation",
         "-Werror",
-        "-Xfatal-warnings",
         "-Xsource:3"
       ),
       // Scala.js original comment modified to clarify issue is Scala.js.
@@ -1255,9 +1286,7 @@ object Settings {
     Test / testOptions ++= Seq(
       Tests.Argument(TestFrameworks.JUnit, "-a", "-s"),
       Tests.Filter(_.endsWith("Assertions"))
-    ),
-    Test / scalacOptions --= Seq("-deprecation", "-Werror", "-Xfatal-warnings"),
-    Test / scalacOptions += "-deprecation:false"
+    )
   )
 
 // Partests

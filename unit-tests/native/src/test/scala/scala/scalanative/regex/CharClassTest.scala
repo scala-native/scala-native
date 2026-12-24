@@ -182,6 +182,43 @@ class CharClassTest {
     )
   }
 
+  @Test def intersectClass(): Unit = {
+    val empty = Array.emptyIntArray
+    val full = Array(0, Unicode.MAX_RUNE)
+    def intersected(x: Array[Int], y: Array[Int]): CharClass =
+      cc(x.clone()).intersectClass(y)
+
+    assertClass(intersected(empty, empty), empty)
+    assertClass(intersected(empty, full), empty)
+    assertClass(intersected(full, empty), empty)
+    assertClass(intersected(full, full), full)
+    assertClass(intersected(Array('a', 'z'), full), Array('a', 'z'))
+    assertClass(intersected(Array('a', 'c'), Array('x', 'z')), empty)
+    assertClass(intersected(Array('a', 'm'), Array('m', 'z')), Array('m', 'm'))
+    assertClass(intersected(Array('a', 'm'), Array('n', 'z')), empty)
+    assertClass(intersected(Array('a', 'z'), Array('d', 'f')), Array('d', 'f'))
+    assertClass(
+      intersected(Array('a', 'f', 'k', 'p'), Array('d', 'm')),
+      Array('d', 'f', 'k', 'm')
+    )
+    assertClass(
+      intersected(Array('a', 'z'), Array('a', 'c', 'e', 'e', 'x', 'z')),
+      Array('a', 'c', 'e', 'e', 'x', 'z')
+    )
+    assertClass(
+      intersected(
+        Array(0, 'c', 'f', 'h', 'k', 'k', 'x', Unicode.MAX_RUNE),
+        Array('b', 'g', 'j', 'l', 'z', 'z')
+      ),
+      Array('b', 'c', 'f', 'g', 'k', 'k', 'z', 'z')
+    )
+    // the result can be appended to
+    assertClass(
+      intersected(Array('a', 'z'), Array('d', 'f')).appendRange('x', 'z'),
+      Array('d', 'f', 'x', 'z')
+    )
+  }
+
   @Test def appendTable(): Unit = {
     assertClass(
       cc(Array.emptyIntArray)

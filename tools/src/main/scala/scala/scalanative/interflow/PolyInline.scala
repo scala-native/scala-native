@@ -3,6 +3,7 @@ package interflow
 
 import scala.collection.mutable
 
+import scalanative.codegen.Lower
 import scalanative.linker._
 
 private[interflow] trait PolyInline { self: Interflow =>
@@ -64,26 +65,16 @@ private[interflow] trait PolyInline { self: Interflow =>
         obj.ty
     }
 
-    val res = objty match {
+    objty match {
       case ExactClassRef(cls, _) =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ClassRef(cls) if !sig.isVirtual =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ScopeRef(scope) =>
-        val targets = mutable.UnrolledBuffer.empty[(Class, nir.Global.Member)]
-        scope.implementors.foreach { cls =>
-          if (cls.allocated) {
-            cls.resolve(sig).foreach { g => targets += ((cls, g)) }
-          }
-        }
-        targets.toIndexedSeq
+        analysis.implementations(scope, sig)
       case _ =>
         IndexedSeq.empty
     }
-
-    // the only case when result won't be empty or one element seq is reading from `scop.implementors`
-    // scop.implementors are prestorted by the same way => I don't need sort here.
-    res
   }
 
   private def polyInline(
@@ -109,27 +100,32 @@ private[interflow] trait PolyInline { self: Interflow =>
       (0 until targets.size).map(i => impls.indexOf(targets(i)._2)).toIndexedSeq
     val mergeLabel = fresh()
 
-    val objcls = state.getClassCache.getOrElseUpdate(
-      obj, {
-        val meth = emit.method(obj, nir.Rt.GetClassSig, nir.Next.None)
-        val methty = nir.Type.Function(Seq(nir.Rt.Object), nir.Rt.Class)
-        emit.call(methty, meth, Seq(obj), nir.Next.None)
-      }
-    )
-
     for (idx <- 0.until(checkLabels.length)) {
       val checkLabel = checkLabels(idx)
       if (idx > 0) {
         emit.label(checkLabel)
       }
       val cls = classes(idx)
-      val isCls = emit.comp(
-        nir.Comp.Ieq,
-        nir.Rt.Class,
-        objcls,
-        nir.Val.Global(cls.name, nir.Rt.Class),
-        nir.Next.None
+      // A test of the class header, lowered with the null guard of `obj`
+      def test() = state.emit(
+        nir.Op.Call(
+          Lower.ObjectHasRttiRefSig,
+          Lower.ObjectHasRtti,
+          Seq(obj, nir.Val.Global(cls.name, nir.Rt.Class))
+        )
       )
+      // Only the first test dominates the code after the type switch
+      val key = (obj, cls.name)
+      val isCls =
+        if (idx > 0) test()
+        else
+          state.classTests.getOrElse(
+            key, {
+              val first = test()
+              state.classTests += key -> first
+              first
+            }
+          )
       if (idx < targets.size - 2) {
         emit.branch(
           isCls,
@@ -173,20 +169,20 @@ private[interflow] trait PolyInline { self: Interflow =>
           (m, ty)
         }
       val callState = state.fullClone(callLabel)
+      // Each target is called in place of the instruction being evaluated
+      callState.handler = state.handler
       callState.fresh = fresh
       callState.emit = new nir.InstructionBuilder()(fresh)
       val value =
         if (shallInline(target, cargs)(callState, analysis))
           `inline`(target, cargs)(callState, analysis, scopeIdId)
         else
-          callState.emit.call(
-            targetType,
-            nir.Val.Global(target, nir.Type.Ptr),
-            cargs,
-            nir.Next.None
+          callState.emit(
+            nir.Op.Call(targetType, nir.Val.Global(target, nir.Type.Ptr), cargs)
           )
       val res = callState.materialize(value)
       emit ++= callState.emit
+      callState.sites.foreach(state.addSite)
       if (preserveDebugInfo) {
         state.localNames.addMissing(callState.localNames)
         state.virtualNames.addMissing(callState.virtualNames)

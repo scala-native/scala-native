@@ -9,9 +9,7 @@ package java.util.concurrent.locks
 import java.util.concurrent.TimeUnit
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
-import scala.scalanative.runtime.{NativeThread, fromRawPtr}
-import scala.scalanative.unsafe.Ptr
+import scala.scalanative.runtime.Intrinsics.{classFieldRawPtr, storeObject}
 
 object LockSupport {
 
@@ -30,7 +28,8 @@ object LockSupport {
   }
 
   def parkNanos(nanos: Long): Unit = Thread.currentThread() match {
-    case vThread: VirtualThread => vThread.parkNanos(nanos)
+    case vThread: VirtualThread =>
+      if (nanos > 0) vThread.parkNanos(nanos)
     case thread => thread.platformCtx.nativeThread.parkNanos(nanos)
   }
 
@@ -44,8 +43,9 @@ object LockSupport {
   def parkUntil(deadline: Long): Unit =
     Thread.currentThread() match {
       case vThread: VirtualThread =>
-        val millis = deadline - System.currentTimeMillis()
-        vThread.parkNanos(TimeUnit.MILLISECONDS.toNanos(millis))
+        val now = System.currentTimeMillis()
+        if (deadline > now)
+          vThread.parkNanos(TimeUnit.MILLISECONDS.toNanos(deadline - now))
       case thread => thread.platformCtx.nativeThread.parkUntil(deadline)
     }
 
@@ -66,13 +66,10 @@ object LockSupport {
       }
   }
 
-  @alwaysinline private def parkBlockerRef(thread: Thread): Ptr[Object] =
-    fromRawPtr(classFieldRawPtr(thread, "parkBlocker"))
-
   @alwaysinline private def setBlocker(
       thread: Thread,
       blocker: Object
-  ): Unit = !parkBlockerRef(thread) = blocker
+  ): Unit = storeObject(classFieldRawPtr(thread, "parkBlocker"), blocker)
 
   @alwaysinline def setCurrentBlocker(blocker: Object): Unit =
     setBlocker(Thread.currentThread(), blocker)

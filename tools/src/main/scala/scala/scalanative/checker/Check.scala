@@ -346,6 +346,38 @@ private[scalanative] final class Check(implicit
         case _ =>
           error(s"can't varstore into non-var ${slot.show}")
       }
+    case nir.Op.Lambda(desc, impl, captures) =>
+      if (captures.size != desc.captureTypes.size)
+        error(
+          s"lambda expects ${desc.captureTypes.size} captures, got ${captures.size}"
+        )
+      desc.captureTypes.foreach { ty =>
+        if (!nir.LambdaDescriptor.isNormalizedCaptureType(ty))
+          error(s"lambda capture type ${ty.show} is not normalized")
+      }
+      desc.bridges.foreach { sig =>
+        if (sig == desc.sam || !nir.LambdaDescriptor.canBridge(desc.sam, sig))
+          error(s"lambda cannot bridge ${sig.show} to ${desc.sam.show}")
+      }
+      captures.zip(desc.captureTypes).foreach {
+        case (value, ty) => expect(ty, value)
+      }
+      analysis.infos.get(impl.name).foreach {
+        case meth: Method =>
+          // Optimizer might narrow result type of the implementation
+          val nir.Type.Function(argTys, retTy) = meth.ty
+          val nir.Type.Function(expectedArgTys, expectedRetTy) = desc.implType
+          val hasValidResult = retTy == expectedRetTy ||
+            retTy == nir.Type.Nothing ||
+            (expectedRetTy.isInstanceOf[nir.Type.RefKind] &&
+            Sub.is(retTy, expectedRetTy))
+          if (argTys != expectedArgTys || !hasValidResult)
+            error(
+              s"lambda implementation ${impl.name.show} has type ${meth.ty.show}, expected ${desc.implType.show}"
+            )
+        case _ =>
+          error(s"lambda implementation ${impl.name.show} is not a method")
+      }
     case nir.Op.Arrayalloc(ty, init, zone) =>
       init match {
         case v if v.ty == nir.Type.Int =>

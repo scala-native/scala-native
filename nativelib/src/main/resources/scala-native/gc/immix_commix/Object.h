@@ -1,7 +1,7 @@
 #ifndef IMMIX_COMMIX_OBJECT_H
 #define IMMIX_COMMIX_OBJECT_H
 
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
 #include "immix_commix/datastructures/Bytemap.h"
 #include "immix_commix/CollectorState.h"
 

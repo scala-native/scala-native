@@ -255,9 +255,50 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
   }
 
 
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Boolean.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Boolean],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Boolean],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Boolean],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Boolean],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Boolean.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
+
   /** @since JDK 9 */
   def compare(a: Array[scala.Boolean], b: Array[scala.Boolean]): Int =
-    compareImpl(a, b, jl.Boolean.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -267,17 +308,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Boolean],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Boolean.compare
-    )
-
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Boolean],
@@ -322,8 +359,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Boolean], b: Array[scala.Boolean]): Int =
-    mismatchImpl(a, b, jl.Boolean.compare)
+  def mismatch(a: Array[scala.Boolean], b: Array[scala.Boolean]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -334,20 +374,58 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Boolean],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Boolean.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Byte.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Byte],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Byte],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Byte],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Byte],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Byte.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compare(a: Array[scala.Byte], b: Array[scala.Byte]): Int =
-    compareImpl(a, b, jl.Byte.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -357,20 +435,34 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Byte],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Byte.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  private def compareUnsignedCore(
+      a: Array[scala.Byte],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Byte],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Byte.compareUnsigned(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compareUnsigned(a: Array[scala.Byte], b: Array[scala.Byte]): Int =
-    compareImpl(a, b, jl.Byte.compareUnsigned)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareUnsignedCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compareUnsigned(
@@ -380,16 +472,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Byte],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Byte.compareUnsigned
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareUnsignedCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Byte],
@@ -413,8 +502,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Byte], b: Array[scala.Byte]): Int =
-    mismatchImpl(a, b, jl.Byte.compare)
+  def mismatch(a: Array[scala.Byte], b: Array[scala.Byte]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -425,20 +517,58 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Byte],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Byte.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Character.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Char],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Char],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Char],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Char],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Character.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compare(a: Array[scala.Char], b: Array[scala.Char]): Int =
-    compareImpl(a, b, jl.Character.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -448,17 +578,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Char],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Character.compare
-    )
-
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Char],
@@ -482,8 +608,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Char], b: Array[scala.Char]): Int =
-    mismatchImpl(a, b, jl.Character.compare)
+  def mismatch(a: Array[scala.Char], b: Array[scala.Char]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -494,20 +623,59 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Char],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Character.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Double.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Double],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Double],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen &&
+        jl.Double.compare(a(aFromIndex + i), b(bFromIndex + i)) == 0)
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Double],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Double],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Double.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compare(a: Array[scala.Double], b: Array[scala.Double]): Int =
-    compareImpl(a, b, jl.Double.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -517,17 +685,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Double],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Double.compare
-    )
-
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Double],
@@ -572,8 +736,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Double], b: Array[scala.Double]): Int =
-    mismatchImpl(a, b, jl.Double.compare)
+  def mismatch(a: Array[scala.Double], b: Array[scala.Double]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -584,20 +751,59 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Double],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Double.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Float.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Float],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Float],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen &&
+        jl.Float.compare(a(aFromIndex + i), b(bFromIndex + i)) == 0)
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Float],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Float],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Float.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compare(a: Array[scala.Float], b: Array[scala.Float]): Int =
-    compareImpl(a, b, jl.Float.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -607,17 +813,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Float],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Float.compare
-    )
-
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Float],
@@ -662,8 +864,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Float], b: Array[scala.Float]): Int =
-    mismatchImpl(a, b, jl.Float.compare)
+  def mismatch(a: Array[scala.Float], b: Array[scala.Float]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -674,20 +879,58 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Float],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Float.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Integer.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Int],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Int],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Int],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Int],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Integer.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compare(a: Array[scala.Int], b: Array[scala.Int]): Int =
-    compareImpl(a, b, jl.Integer.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -697,20 +940,34 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Int],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Integer.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  private def compareUnsignedCore(
+      a: Array[scala.Int],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Int],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Integer.compareUnsigned(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compareUnsigned(a: Array[scala.Int], b: Array[scala.Int]): Int =
-    compareImpl(a, b, jl.Integer.compareUnsigned)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareUnsignedCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compareUnsigned(
@@ -720,16 +977,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Int],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Integer.compareUnsigned
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareUnsignedCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Int],
@@ -753,8 +1007,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Int], b: Array[scala.Int]): Int =
-    mismatchImpl(a, b, jl.Integer.compare)
+  def mismatch(a: Array[scala.Int], b: Array[scala.Int]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -765,20 +1022,58 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Int],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Integer.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Long.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Long],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Long],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Long],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Long],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Long.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compare(a: Array[scala.Long], b: Array[scala.Long]): Int =
-    compareImpl(a, b, jl.Long.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -788,20 +1083,34 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Long],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Long.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  private def compareUnsignedCore(
+      a: Array[scala.Long],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Long],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Long.compareUnsigned(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compareUnsigned(a: Array[scala.Long], b: Array[scala.Long]): Int =
-    compareImpl(a, b, jl.Long.compareUnsigned)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareUnsignedCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compareUnsigned(
@@ -811,16 +1120,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Long],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Long.compareUnsigned
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareUnsignedCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Long],
@@ -844,8 +1150,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Long], b: Array[scala.Long]): Int =
-    mismatchImpl(a, b, jl.Long.compare)
+  def mismatch(a: Array[scala.Long], b: Array[scala.Long]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -856,20 +1165,58 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Long],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Long.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  /* Per-type copies, instead of a generic helper taking a comparison
+   * function: that would go through generic array access and box every
+   * element. Elements are equal when `jl.Short.compare` returns 0.
+   * Callers validate the ranges.
+   */
+  private def mismatchCore(
+      a: Array[scala.Short],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Short],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val aRangeLen = aToIndex - aFromIndex
+    val bRangeLen = bToIndex - bFromIndex
+    val matchLen = Math.min(aRangeLen, bRangeLen)
+    var i = 0
+    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
+      i += 1
+    if (i < matchLen) i
+    else if (aRangeLen == bRangeLen) -1
+    else matchLen
+  }
+
+  private def compareCore(
+      a: Array[scala.Short],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Short],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Short.compare(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compare(a: Array[scala.Short], b: Array[scala.Short]): Int =
-    compareImpl(a, b, jl.Short.compare)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compare(
@@ -879,20 +1226,34 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Short],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Short.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
+
+  private def compareUnsignedCore(
+      a: Array[scala.Short],
+      aFromIndex: Int,
+      aToIndex: Int,
+      b: Array[scala.Short],
+      bFromIndex: Int,
+      bToIndex: Int
+  ): Int = {
+    val i = mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+    if (i >= 0 && i < Math.min(aToIndex - aFromIndex, bToIndex - bFromIndex))
+      jl.Short.compareUnsigned(a(aFromIndex + i), b(bFromIndex + i))
+    else
+      (aToIndex - aFromIndex) - (bToIndex - bFromIndex)
+  }
 
   /** @since JDK 9 */
   def compareUnsigned(a: Array[scala.Short], b: Array[scala.Short]): Int =
-    compareImpl(a, b, jl.Short.compareUnsigned)
+    if (a == null) { if (b == null) 0 else -1 }
+    else if (b == null) 1
+    else compareUnsignedCore(a, 0, a.length, b, 0, b.length)
 
   /** @since JDK 9 */
   def compareUnsigned(
@@ -902,16 +1263,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Short],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    compareImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Short.compareUnsigned
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    compareUnsignedCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   def equals(
       a: Array[scala.Short],
@@ -935,8 +1293,11 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 
   /** @since JDK 9 */
   @noinline
-  def mismatch(a: Array[scala.Short], b: Array[scala.Short]): Int =
-    mismatchImpl(a, b, jl.Short.compare)
+  def mismatch(a: Array[scala.Short], b: Array[scala.Short]): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    mismatchCore(a, 0, a.length, b, 0, b.length)
+  }
 
   /** @since JDK 9 */
   @noinline
@@ -947,16 +1308,13 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
       b: Array[scala.Short],
       bFromIndex: Int,
       bToIndex: Int
-  ): Int =
-    mismatchImpl(
-      a,
-      aFromIndex,
-      aToIndex,
-      b,
-      bFromIndex,
-      bToIndex,
-      jl.Short.compare
-    )
+  ): Int = {
+    Objects.requireNonNull(a, noArrayLengthMsg("a"))
+    validateFromToIndex(aFromIndex, aToIndex, a.length)
+    Objects.requireNonNull(b, noArrayLengthMsg("b"))
+    validateFromToIndex(bFromIndex, bToIndex, b.length)
+    mismatchCore(a, aFromIndex, aToIndex, b, bFromIndex, bToIndex)
+  }
 
   /** @since JDK 9 */
   def compare[T <: Comparable[T]]( // Scala 2.12, 2.13

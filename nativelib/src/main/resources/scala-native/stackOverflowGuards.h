@@ -2,6 +2,7 @@
 #define SN_STACKOVERFLOW_GUARDS_H
 
 #include "nativeThreadTLS.h"
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -20,6 +21,38 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread);
 void scalanative_StackOverflowGuards_reset();
 void scalanative_StackOverflowGuards_close();
 void scalanative_StackOverflowGuards_check();
+
+/* Number of flags raised among the running stacks: one for each
+ * ThreadInfo.pendingStackOverflowException and one for each
+ * ThreadInfo.stackGuardOpen that is set. scalanative_StackOverflowGuards_check
+ * has work to do only when one of them is set for the current thread, so
+ * generated code (codegen/Lower.scala) polls this global at the entry of
+ * self-recursive methods and calls the check only when it is non-zero.
+ * Reading the thread-local flags directly costs a call on Darwin
+ * (_tlv_get_addr). A thread observes its own updates (it raises the flags in
+ * its own signal handler), so a non-zero count caused by another thread only
+ * sends this one through the slow path. Every write of the two flags must go
+ * through the setters below to keep the count exact.
+ */
+extern _Atomic int32_t scalanative_StackOverflowGuards_pendingCount;
+
+static inline void stackOverflowGuards_setFlag(bool *flag, bool value) {
+    if (*flag != value) {
+        *flag = value;
+        atomic_fetch_add_explicit(&scalanative_StackOverflowGuards_pendingCount,
+                                  value ? 1 : -1, memory_order_relaxed);
+    }
+}
+
+static inline void scalanative_StackOverflowGuards_setPending(ThreadInfo *info,
+                                                              bool pending) {
+    stackOverflowGuards_setFlag(&info->pendingStackOverflowException, pending);
+}
+
+static inline void
+scalanative_StackOverflowGuards_setGuardOpen(ThreadInfo *info, bool open) {
+    stackOverflowGuards_setFlag(&info->stackGuardOpen, open);
+}
 
 extern size_t scalanative_page_size();
 static inline size_t resolvePageSize() { return scalanative_page_size(); }
@@ -67,6 +100,10 @@ static inline int threadStackScanableRanges(void *stackTop, void *stackBottom,
                                             ThreadInfo *threadInfo,
                                             StackScanRange out[2]) {
     void *guard = threadInfo != NULL ? threadInfo->stackGuardPage : NULL;
+    // That guard region opens as a whole: a stack reaching into it is
+    // readable there.
+    if (threadInfo != NULL && threadInfo->stackGuardLow != NULL)
+        guard = NULL;
     if (guard != NULL && guard >= stackTop && guard < stackBottom) {
         void *afterGuard = (char *)guard + resolvePageSize();
         out[0].from = stackTop;
@@ -110,6 +147,31 @@ static inline bool isOnSignalHandlerStack(ThreadInfo *threadInfo, void *addr) {
                          threadInfo->signalHandlerStackSize);
 }
 #endif
+
+/* The bottom of the stack to scan for a thread stopped at `sp`. A thread can
+ * run on another stack than the one it started on (`initialBottom`);
+ * ThreadInfo then has the bounds of the running one. A thread stopped on its
+ * signal stack was interrupted on that stack too.
+ * On the stack it started on, nothing above `initialBottom` is scanned. */
+static inline void *threadStackScanBottom(ThreadInfo *threadInfo, void *sp,
+                                          void *initialBottom) {
+    if (threadInfo == NULL || threadInfo->stackTop == NULL ||
+        threadInfo->stackBottom == NULL)
+        return initialBottom;
+    if (isInRange(sp, threadInfo->stackTop, threadInfo->stackBottom)
+#ifdef SCALANATIVE_THREAD_ALT_STACK
+        || isOnSignalHandlerStack(threadInfo, sp)
+#endif
+    ) {
+        if (isInRange(initialBottom, threadInfo->stackTop,
+                      threadInfo->stackBottom) &&
+            !isInRange(sp, initialBottom, threadInfo->stackBottom))
+            return initialBottom;
+        return threadInfo->stackBottom;
+    }
+    return initialBottom;
+}
+
 static inline bool inStackPageBound(void *pageAddr, void *addr) {
     void *upperBound = (char *)pageAddr + resolvePageSize() * stackGuardPages();
     return isInRange(addr, pageAddr, upperBound);

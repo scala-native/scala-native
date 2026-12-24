@@ -37,6 +37,8 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
   private val reached = mutable.HashSet.empty[nir.Global.Member]
   private val modulePurity = mutable.Map.empty[nir.Global.Top, Boolean]
 
+  import Interflow.SymbolsStack
+
   def currentFreshScope = freshScopeTl.get()
   private val freshScopeTl =
     ThreadLocal.withInitial(() => new ScopedVar[nir.Fresh])
@@ -46,30 +48,6 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
     new ScopedVar[mutable.UnrolledBuffer[DebugInfo.LexicalScope]]
   )
 
-  // Not thread-safe, each thread shall contain its own stack
-  protected class SymbolsStack {
-    private var state: List[nir.Global.Member] = Nil
-    private var cachedSize = 0
-
-    def tracked[T](symbol: nir.Global.Member)(block: => T): T = {
-      push(symbol)
-      try block
-      finally pop()
-    }
-    def size = cachedSize
-    def contains(symbol: nir.Global.Member): Boolean = state.contains(symbol)
-    def push(symbol: nir.Global.Member): Unit = {
-      state = symbol :: state
-      cachedSize += 1
-    }
-    def pop(): nir.Global.Member = {
-      require(state.nonEmpty, "Cannot pop empty stack")
-      val head :: tail = state: @unchecked
-      state = tail
-      cachedSize -= 1
-      head
-    }
-  }
   private val inliningBacktraceTl =
     ThreadLocal.withInitial(() => new SymbolsStack())
   private val contextTl =
@@ -113,6 +91,10 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
   def setDone(name: nir.Global.Member, value: nir.Defn.Define) =
     done.synchronized {
       done(name) = value
+    }
+  def dropDone(name: nir.Global.Member): Unit =
+    done.synchronized {
+      done -= name
     }
   def getDone(name: nir.Global.Member): nir.Defn.Define =
     done.synchronized {
@@ -180,10 +162,16 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
   def popBlockFresh(): Unit =
     blockFreshTl.set(blockFreshTl.get.tail)
 
+  // Keeps the order of the input: relinking takes the order of each class's
+  // fields, and so the object layout, from the order of these definitions.
   def result(): Seq[nir.Defn] = {
-    val optimized = originals.clone()
-    optimized ++= done
-    optimized.values.toSeq
+    val optimized = analysis.defns.map { defn =>
+      defn.name match {
+        case name: nir.Global.Member => done.getOrElse(name, defn)
+        case _                       => defn
+      }
+    }
+    optimized ++ done.valuesIterator.filterNot(d => originals.contains(d.name))
   }
 
   protected def mode: build.Mode = config.compilerConfig.mode
@@ -191,6 +179,30 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
 }
 
 object Interflow {
+
+  // Not thread-safe, each thread shall contain its own stack
+  // Not an inner class: an instance outlives the Interflow in a thread local
+  // of a pooled thread, and would keep the whole optimized program alive.
+  private[interflow] class SymbolsStack {
+    // Each method being inlined, with the classes of the lambdas passed to it
+    private var state: List[(nir.Global.Member, Seq[nir.Global])] = Nil
+    private var cachedSize = 0
+
+    def tracked[T](symbol: nir.Global.Member, lambdas: Seq[nir.Global])(
+        block: => T
+    ): T = {
+      state = (symbol, lambdas) :: state
+      cachedSize += 1
+      try block
+      finally {
+        state = state.tail
+        cachedSize -= 1
+      }
+    }
+    def size = cachedSize
+    def contains(symbol: nir.Global.Member, lambdas: Seq[nir.Global]): Boolean =
+      state.exists { case (s, l) => s == symbol && l == lambdas }
+  }
 
   def optimize(config: build.Config, analysis: ReachabilityAnalysis.Result)(
       implicit ec: ExecutionContext

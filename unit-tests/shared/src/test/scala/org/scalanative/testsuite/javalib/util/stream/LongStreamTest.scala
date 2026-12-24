@@ -1874,4 +1874,23 @@ class LongStreamTest {
       assertEquals("elements do not match", wild(j), resultantArray(j))
   }
 
+  @Test def longStreamToArrayOfUnknownSizeGrowsPastInitialCapacity(): Unit = {
+    val n = 1000
+    // filter() drops SIZED, so toArray() cannot preallocate.
+    val result = LongStream
+      .iterate(0L, e => e + 1L)
+      .limit(n)
+      .filter(e => e % 3 != 1)
+      .toArray()
+    val expected = (0 until n).filter(_ % 3 != 1).map(_.toLong).toArray
+    assertArrayEquals(expected, result)
+  }
+
+  @Test def longStreamBuilderGrowsPastInitialCapacity(): Unit = {
+    val n = 1000
+    val builder = LongStream.builder()
+    for (j <- 0 until n) builder.accept(j.toLong)
+    val result = builder.build().toArray()
+    assertArrayEquals((0 until n).map(_.toLong).toArray, result)
+  }
 }

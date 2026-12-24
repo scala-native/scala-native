@@ -1,6 +1,7 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -232,4 +233,42 @@ class ObjectMonitorTest {
     }
   }
 
+  @Test def `wait with a huge timeout blocks until notified`(): Unit = {
+    val lock = new Object
+    val waiting = new java.util.concurrent.CountDownLatch(1)
+    @volatile var returned = false
+    val waiter = new Thread(() =>
+      lock.synchronized {
+        waiting.countDown()
+        lock.wait(Long.MaxValue / 1000L)
+        returned = true
+      }
+    )
+    waiter.setDaemon(true)
+    waiter.start()
+    waiting.await()
+    Thread.sleep(200)
+    assertFalse("wait returned without notify", returned)
+    lock.synchronized(lock.notifyAll())
+    waiter.join(10000)
+    assertTrue("wait did not return after notify", returned)
+  }
+
+  @Test def `wait ignores a pending park permit`(): Unit = {
+    val lock = new Object
+    val current = Thread.currentThread()
+    val timeoutMillis = 300L
+    try
+      lock.synchronized {
+        LockSupport.unpark(current)
+        val start = System.nanoTime()
+        lock.wait(timeoutMillis)
+        val elapsedMillis = (System.nanoTime() - start) / 1000000L
+        assertTrue(
+          s"wait returned after ${elapsedMillis}ms, before its timeout",
+          elapsedMillis >= timeoutMillis - 50
+        )
+      }
+    finally LockSupport.parkNanos(1L) // drop a permit left by the JVM
+  }
 }

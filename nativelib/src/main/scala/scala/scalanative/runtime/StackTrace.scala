@@ -10,25 +10,25 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
 private[runtime] object StackTrace {
-  @noinline def stackTraceIterator(): Iterator[StackTraceElement] = {
-    new Iterator[StackTraceElement] {
-      val tlContext = ThreadLocalContext.get()
-      implicit val localContext: Context = tlContext
-      val cursor = tlContext.unwindCursor
-      val context = tlContext.unwindContext
-      val ip = tlContext.ip
-      unwind.get_context(context)
-      unwind.init_local(cursor, context)
 
-      override def hasNext: Boolean = unwind.step(cursor) > 0
+  /** The frames of the calling thread, innermost first, each described when it
+   *  is asked for: finding the names of a frame is the expensive part.
+   *
+   *  The stack is walked here, not as the iterator advances: by then this
+   *  method has returned, and a walk that starts in its frame reads the
+   *  registers saved there from memory that later calls have reused.
+   */
+  @noinline def stackTraceIterator(): Iterator[StackTraceElement] = {
+    val raw = currentRawStackTrace()
+    new Iterator[StackTraceElement] {
+      private var idx = 0
+      override def hasNext: Boolean = idx < raw.length
       override def next(): StackTraceElement = {
-        unwind.get_reg(cursor, unwind.UNW_REG_IP, ip)
-        val addr =
-          Intrinsics.castRawSizeToLongUnsigned(Intrinsics.loadRawSize(ip))
-        tlContext.cache.getOrElseUpdate(
-          addr,
-          makeStackTraceElement(addr)
-        )
+        if (!hasNext) throw new NoSuchElementException("no more stack frames")
+        val addr = raw(idx)
+        idx += 1
+        implicit val tlContext: Context = ThreadLocalContext.get()
+        tlContext.cache.getOrElseUpdate(addr, makeStackTraceElement(addr))
       }
     }
       .dropWhile { elem =>
@@ -38,18 +38,45 @@ private[runtime] object StackTrace {
   }
 
   private[runtime] type InstructionPointer = Long
+
+  // The JVM limit, also MAX_FRAMES in framePointerWalk.c
+  private[runtime] final val MaxFrames = 1024
+
+  @extern private[runtime] object framePointers {
+
+    /** See framePointerWalk.c, -1 where frame pointers are not kept */
+    @name("scalanative_frame_pointer_walk")
+    def walk(out: RawPtr): CInt = extern
+  }
+
   @noinline private[runtime] def currentRawStackTrace()
       : scala.Array[InstructionPointer] = {
     def emptyStackTrace = scala.Array.emptyLongArray
 
-    val thread = NativeThread.currentNativeThread
-    if (null eq thread)
-      return emptyStackTrace
-
-    if (thread.isFillingStackTrace)
-      return emptyStackTrace
-
     if (LinktimeInfo.asanEnabled)
+      return emptyStackTrace
+
+    val thread = NativeThread.currentNativeThread
+    if ((thread ne null) && thread.isFillingStackTrace)
+      return emptyStackTrace
+
+    // Like the first unwind.step below, the walk skips this frame
+    val frames = Intrinsics.stackalloc[RawPtr]()
+    val count = framePointers.walk(frames)
+    if (count >= 0) {
+      // The walk fills a buffer of the thread, which a capture during the
+      // allocation of the copy, e.g. by a Cleaner action, would overwrite
+      if (thread ne null) thread.isFillingStackTrace = true
+      try {
+        return LongArray
+          .snapshot(count, Intrinsics.loadRawPtr(frames))
+          .asInstanceOf[scala.Array[Long]]
+      } finally {
+        if (thread ne null) thread.isFillingStackTrace = false
+      }
+    }
+
+    if (null eq thread)
       return emptyStackTrace
 
     implicit val tlContext: Context = ThreadLocalContext.get()
@@ -64,20 +91,21 @@ private[runtime] object StackTrace {
     try {
       thread.isFillingStackTrace = true
 
-      val buffer = new mutable.ArrayBuilder.ofLong()
-      buffer.sizeHint(32) // at least
-
-      // JVM limit stack trace to 1024 entries
+      var buffer = new scala.Array[Long](32)
+      var count = 0
       var frames = 0
-      while (unwind.step(cursor) > 0 && frames < 1024) {
+      while (unwind.step(cursor) > 0 && frames < MaxFrames) {
         frames += 1
         if (unwind.get_reg(cursor, unwind.UNW_REG_IP, ip) == 0) {
-          buffer += Intrinsics.castRawSizeToLongUnsigned(
+          if (count == buffer.length)
+            buffer = Arrays.copyOf(buffer, count * 2)
+          buffer(count) = Intrinsics.castRawSizeToLongUnsigned(
             Intrinsics.loadRawSize(ip)
           )
+          count += 1
         }
       }
-      buffer.result()
+      Arrays.copyOf(buffer, count)
     } finally {
       thread.isFillingStackTrace = false
     }
@@ -86,8 +114,7 @@ private[runtime] object StackTrace {
   private[runtime] def materializeStackTrace(
       raw: scala.Array[Long]
   ): scala.Array[StackTraceElement] = {
-    def emptyStackTrace = scala.Array.emptyObjectArray
-      .asInstanceOf[scala.Array[StackTraceElement]]
+    def emptyStackTrace = new scala.Array[StackTraceElement](0)
     if (raw.isEmpty)
       return emptyStackTrace
 
@@ -127,8 +154,7 @@ private[runtime] object StackTrace {
 
   // Used only on Windows where we are forced to use the exactly the same context/cursor
   @noinline def currentStackTrace(): scala.Array[StackTraceElement] = {
-    def emptyStackTrace = scala.Array.emptyObjectArray
-      .asInstanceOf[scala.Array[StackTraceElement]]
+    def emptyStackTrace = new scala.Array[StackTraceElement](0)
     // Used to prevent filling stacktraces inside `currentStackTrace` which might lead to infinite loop
     val thread = NativeThread.currentNativeThread
     if (null eq thread)
@@ -149,9 +175,8 @@ private[runtime] object StackTrace {
         return emptyStackTrace
       if (unwind.init_local(cursor, context) < 0)
         return emptyStackTrace
-      // JVM limit stack trace to 1024 entries
       var frames = 0
-      while (unwind.step(cursor) > 0 && frames < 1024) {
+      while (unwind.step(cursor) > 0 && frames < MaxFrames) {
         frames += 1
         if (unwind.get_reg(cursor, unwind.UNW_REG_IP, ip) == 0) {
           val addr =
@@ -187,7 +212,7 @@ private[runtime] object StackTrace {
 
   @resolvedAtLinktime
   private def hasDebugInfo: Boolean =
-    (LinktimeInfo.isMac || LinktimeInfo.isLinux || LinktimeInfo.isWindows) &&
+    (LinktimeInfo.isApple || LinktimeInfo.isLinux || LinktimeInfo.isWindows) &&
       !LinktimeInfo.is32BitPlatform &&
       LinktimeInfo.sourceLevelDebuging.generateFunctionSourcePositions
 
@@ -237,29 +262,17 @@ private[runtime] object StackTrace {
   )(implicit tlContext: Context): StackTraceElement = {
     val className: Ptr[CChar] = tlContext.freshClassNameBuffer
     val methodName: Ptr[CChar] = tlContext.freshMethodNameBuffer
-    val fileName: Ptr[CChar] =
-      if (LinktimeInfo.isWindows) tlContext.freshFileNameBuffer
-      else null
-    val lineOut: Ptr[Int] = fromRawPtr(Intrinsics.stackalloc[Int]())
-    SymbolFormatter.asyncSafeFromSymbol(
+    SymbolFormatter.fromSymbol(
       sym = sym,
       classNameOut = className,
       methodNameOut = methodName,
-      fileNameOut = fileName,
-      lineOut = lineOut
+      nameCapacity = Context.NameMaxLength
     )
-    val filename =
-      if (position.filename != null || fileName == null) position.filename
-      else fromCString(fileName).trim()
-    val line =
-      if (position.line > 0 || filename == null) position.line
-      else !lineOut
-
     new StackTraceElement(
       fromCString(className),
       fromCString(methodName),
-      filename,
-      line
+      position.filename,
+      position.line
     )
   }
 
@@ -275,17 +288,15 @@ private[runtime] object StackTrace {
   }
   private object Context {
     final val SymbolMaxLength = 512
-    final val ClassNameMaxLength = 256
-    final val MethodNameMaxLength = 256
-    final val FileNameMaxLength = 512
+    final val NameMaxLength = 256
+    final val ClassNameMaxLength = NameMaxLength
+    final val MethodNameMaxLength = NameMaxLength
 
     final val SymbolBufferOffset = 0
     final val ClassNameBufferOffset = SymbolBufferOffset + SymbolMaxLength
     final val MethodNameBufferOffset =
       ClassNameBufferOffset + ClassNameMaxLength
-    final val FileNameBufferOffset =
-      MethodNameBufferOffset + MethodNameMaxLength
-    final val UnwindCursorOffset = FileNameBufferOffset + FileNameMaxLength
+    final val UnwindCursorOffset = MethodNameBufferOffset + MethodNameMaxLength
     final val UnwindContextOffset = UnwindCursorOffset + unwind.sizeOfCursor
     final val IPOffset = UnwindContextOffset + unwind.sizeOfContext
     final val DataSize = IPOffset + 8
@@ -308,7 +319,6 @@ private[runtime] object StackTrace {
       freshAt(ClassNameBufferOffset, ClassNameMaxLength)
     def freshMethodNameBuffer =
       freshAt(MethodNameBufferOffset, MethodNameMaxLength)
-    def freshFileNameBuffer = freshAt(FileNameBufferOffset, FileNameMaxLength)
     def unwindCursor = data.atUnsafe(UnwindCursorOffset)
     def unwindContext = data.atUnsafe(UnwindContextOffset)
     def ip = data.atUnsafe(IPOffset).rawptr

@@ -3,10 +3,9 @@ package java.lang
 
 import java.util.{Arrays, Objects}
 
-import scala.scalanative.libc
 import scala.scalanative.runtime.ieee754tostring.ryu._
-import scala.scalanative.unsafe.Size.intToSize
-import scala.scalanative.unsafe.UnsafeRichArray
+
+import _String.string2_string
 
 /* Design Note:
  * The public methods indexOf(string) and lastIndexOf(string) and their
@@ -28,69 +27,113 @@ import scala.scalanative.unsafe.UnsafeRichArray
  * be visited again.
  */
 
+/* Compact builder: `value` is an Array[Byte] while every char is Latin1 and
+ * an Array[Char] from the first char above 0xFF on. Methods read `value` once
+ * and dispatch on its type, so a racing update can not pair an array with the
+ * wrong element size.
+ */
 protected abstract class AbstractStringBuilder private (unit: Unit) {
   import AbstractStringBuilder._
 
-  protected var value: Array[scala.Char] = _
+  protected var value: AnyRef = _
   protected var count: scala.Int = _
   protected var shared: scala.Boolean = _
 
-  private[lang] final def getValue(): Array[scala.Char] = value
+  private[lang] final def getValue(): AnyRef = value
 
-  final def shareValue(): Array[scala.Char] = {
-    shared = true
-    value
-  }
+  private[lang] final def shareValue(): Unit = shared = true
 
   def this() = {
     this(())
-    value = new Array[scala.Char](INITIAL_CAPACITY)
+    value = new Array[scala.Byte](INITIAL_CAPACITY)
   }
 
   def this(capacity: scala.Int) = {
     this(())
-    value = new Array[scala.Char](capacity)
+    value = new Array[scala.Byte](capacity)
   }
 
   def this(string: String) = {
     this(())
-    count = string.length
-    shared = false
-    value = new Array[scala.Char](count + INITIAL_CAPACITY)
-    string.getChars(0, count, value, 0)
+    initFrom(string)
   }
 
-  private def enlargeBuffer(min: scala.Int): Unit = {
-    val newSize = ((value.length >> 1) + value.length) + 2
-    val newData = new Array[scala.Char](if (min > newSize) min else newSize)
-    System.arraycopy(value, 0, newData, 0, count)
-    value = newData
-    shared = false
-  }
-
-  protected final def appendNull(): Unit = {
-    val newSize = count + 4
-    if (newSize > value.length) {
-      enlargeBuffer(newSize)
+  // Holds the chars of `seq`, read in place, with room to grow
+  protected final def initFrom(seq: CharSequence): Unit = {
+    val n = seq.length()
+    val latin1 = seq match {
+      case s: String                  => s.fitsLatin1(0, n)
+      case asb: AbstractStringBuilder => isLatin1(asb.value)
+      case _                          => true // widens if needed
     }
-    value(count) = 'n'
-    count += 1
-    value(count) = 'u'
-    count += 1
-    value(count) = 'l'
-    count += 1
-    value(count) = 'l'
-    count += 1
+    value = newBuffer(latin1, n + INITIAL_CAPACITY)
+    seq match {
+      case s: String =>
+        s.copyChars(0, n, value, 0)
+        count = n
+      case _ => append0(seq, 0, n)
+    }
   }
 
-  protected final def append0(chars: Array[scala.Char]): Unit = {
-    val newSize = count + chars.length
-    if (newSize > value.length) {
-      enlargeBuffer(newSize)
-    }
-    System.arraycopy(chars, 0, value, count, chars.length)
-    count = newSize
+  @inline private def enlargeBuffer(min: scala.Int): Unit =
+    resize(grown(lengthOf(value), min))
+
+  // Widens the Latin1 buffer to chars, with room for `min` chars, keeping
+  // the first `used` (by default the committed ones)
+  private def inflate(min: scala.Int, used: scala.Int = count): Unit = {
+    val bytes = value.asInstanceOf[Array[scala.Byte]]
+    val len = bytes.length
+    val chars = new Array[scala.Char](if (min <= len) len else grown(len, min))
+    _String.inflateBytes(bytes, 0, chars, 0, used)
+    value = chars
+    shared = false
   }
+
+  // Makes room for `n` more chars, widening the buffer if `wide`
+  @inline private def reserve(n: scala.Int, wide: scala.Boolean): Unit = {
+    val min = count + n
+    if (wide && isLatin1(value)) inflate(min)
+    else if (min > lengthOf(value)) enlargeBuffer(min)
+  }
+
+  // Stores `ch` at `index`; the buffer is wide enough
+  @inline private def putChar(index: scala.Int, ch: scala.Char): Unit =
+    value match {
+      case b: Array[scala.Byte] => b(index) = ch.toByte
+      case c: Array[scala.Char] => c(index) = ch
+    }
+
+  // Stores `len` chars of `src` from `from` at `index`; wide enough as above
+  private def putChars(
+      src: Array[scala.Char],
+      from: scala.Int,
+      index: scala.Int,
+      len: scala.Int
+  ): Unit =
+    value match {
+      case b: Array[scala.Byte] => _String.narrowChars(src, from, b, index, len)
+      case c: Array[scala.Char] =>
+        _String.checkRange(src.length, from, len)
+        _String.checkRange(c.length, index, len)
+        _String.copyRaw(src, from, c, index, len, 1)
+    }
+
+  // Whether `s` would widen this Latin1 buffer
+  private def widens(s: String, start: scala.Int, end: scala.Int) =
+    isLatin1(value) && !s.fitsLatin1(start, end)
+
+  // Whether `chars` would widen this Latin1 buffer
+  private def widens(
+      chars: Array[scala.Char],
+      from: scala.Int,
+      len: scala.Int
+  ): scala.Boolean =
+    isLatin1(value) && !_String.isLatin1Chars(chars, from, len)
+
+  protected final def appendNull(): Unit = append0("null")
+
+  protected final def append0(chars: Array[scala.Char]): Unit =
+    append0(chars, 0, chars.length)
 
   protected final def append0(
       chars: Array[scala.Char],
@@ -103,66 +146,132 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     if (length < 0 || chars.length - offset < length) {
       throw new ArrayIndexOutOfBoundsException("")
     }
-
-    val newSize = count + length
-    if (newSize > value.length) {
-      enlargeBuffer(newSize)
-    }
-    System.arraycopy(chars, offset, value, count, length)
-    count = newSize
+    reserve(length, widens(chars, offset, length))
+    putChars(chars, offset, count, length)
+    count += length
   }
 
-  protected final def append0(ch: Char): Unit = {
-    if (count == value.length) {
-      enlargeBuffer(count + 1)
+  @inline protected final def append0(ch: Char): Unit = {
+    val c = count
+    value match {
+      // Fast paths: room left and the char fits
+      case b: Array[scala.Byte] if ch <= 0xff && c < b.length =>
+        b(c) = ch.toByte
+        count = c + 1
+      case a: Array[scala.Char] if c < a.length =>
+        a(c) = ch
+        count = c + 1
+      case _ => appendGrowing(ch)
     }
-    value(count) = ch
+  }
+
+  // Out of line, so that the fast path above inlines
+  @noinline private def appendGrowing(ch: Char): Unit = {
+    reserve(1, ch > 0xff)
+    putChar(count, ch)
     count += 1
   }
 
-  // Optimization: use `RyuFloat.floatToChars()` instead of `floatToString()`
+  // Writes the decimal digits of `l` straight into the buffer; out of line,
+  // as inlined it grows every caller
+  @noinline protected final def append0Decimal(l: scala.Long): Unit = {
+    val j = if (l < 0) l else -l
+    val n = if (l < 0) Decimal.length(j) + 1 else Decimal.length(j)
+    reserve(n, wide = false)
+    val end = count + n
+    value match {
+      case b: Array[scala.Byte] => Decimal.putBytes(j, b, end)
+      case c: Array[scala.Char] => Decimal.putChars(j, c, end)
+    }
+    if (l < 0) putChar(count, '-')
+    count = end
+  }
+
+  // Ryu writes ASCII bytes: straight into a Latin1 buffer with room for the
+  // longest result, else into scratch, then copied with only the room it needs
   protected final def append0(f: scala.Float): Unit = {
-
-    // We first ensure that we have enough space in the backing Array (`value`)
-    this.ensureCapacity(this.count + RyuFloat.RESULT_STRING_MAX_LENGTH)
-
-    // Then we call `RyuFloat.floatToChars()`, which will append chars to `value`
-    this.count = RyuFloat.floatToChars(
-      f,
-      RyuRoundingMode.Conservative,
-      value,
-      this.count
-    )
+    val mode = RyuRoundingMode.Conservative
+    val max = RyuFloat.RESULT_STRING_MAX_LENGTH
+    value match {
+      case b: Array[scala.Byte] if max <= b.length - count =>
+        count = RyuFloat.floatToBytes(f, mode, b, count)
+      case _ =>
+        val bytes = new Array[scala.Byte](max)
+        appendAscii(bytes, RyuFloat.floatToBytes(f, mode, bytes, 0))
+    }
   }
 
-  // Optimization: use `RyuFloat.doubleToChars()` instead of `doubleToString()`
   protected final def append0(d: scala.Double): Unit = {
-
-    // We first ensure that we have enough space in the backing Array (`value`)
-    this.ensureCapacity(this.count + RyuDouble.RESULT_STRING_MAX_LENGTH)
-
-    // Then we call `RyuFloat.doubleToChars()`, which will append chars to `value`
-    this.count = RyuDouble.doubleToChars(
-      d,
-      RyuRoundingMode.Conservative,
-      value,
-      this.count
-    )
+    val mode = RyuRoundingMode.Conservative
+    val max = RyuDouble.RESULT_STRING_MAX_LENGTH
+    value match {
+      case b: Array[scala.Byte] if max <= b.length - count =>
+        count = RyuDouble.doubleToBytes(d, mode, b, count)
+      case _ =>
+        val bytes = new Array[scala.Byte](max)
+        appendAscii(bytes, RyuDouble.doubleToBytes(d, mode, bytes, 0))
+    }
   }
 
-  protected final def append0(string: String): Unit = {
+  // Appends the first `n` ASCII `bytes`
+  private def appendAscii(bytes: Array[scala.Byte], n: scala.Int): Unit = {
+    reserve(n, wide = false)
+    value match {
+      case b: Array[scala.Byte] => System.arraycopy(bytes, 0, b, count, n)
+      case c: Array[scala.Char] => _String.inflateBytes(bytes, 0, c, count, n)
+    }
+    count += n
+  }
 
+  @inline protected final def append0(string: String): Unit = {
     if (string == null) {
       appendNull()
       return
     }
     val adding = string.length()
-    val newSize = count + adding
-    if (newSize > value.length) {
-      enlargeBuffer(newSize)
+    val c = count
+    value match {
+      // Fast paths: the chars fit as they are
+      case b: Array[scala.Byte]
+          if string.hasLatin1Coder() && adding <= b.length - c =>
+        string.copyLatin1(0, adding, b, c)
+      case a: Array[scala.Char] if adding <= a.length - c =>
+        string.getChars(0, adding, a, c)
+      case _ => appendGrowing(string, adding)
     }
-    string.getChars(0, adding, value, count)
-    count = newSize
+    count = c + adding
+  }
+
+  @noinline private def appendGrowing(string: String, adding: Int): Unit = {
+    reserve(adding, widens(string, 0, adding))
+    string.copyChars(0, adding, value, count)
+  }
+
+  // Appends the chars of another builder, read once as above
+  protected final def appendBuilder(asb: AbstractStringBuilder): Unit =
+    appendBuffer(asb.value, 0, asb.length())
+
+  // Appends `len` chars from `start` of the buffer `src` of a builder
+  private def appendBuffer(src: AnyRef, start: scala.Int, len: scala.Int) = {
+    src match {
+      case b: Array[scala.Byte] =>
+        reserve(len, wide = false)
+        val at = count // read once: the copy is checked against it
+        value match {
+          case d: Array[scala.Byte] =>
+            _String.checkRange(b.length, start, len)
+            _String.checkRange(d.length, at, len)
+            _String.copyRaw(b, start, d, at, len, 0)
+          case c: Array[scala.Char] =>
+            _String.inflateBytes(b, start, c, at, len)
+        }
+        count = at + len
+      case c: Array[scala.Char] =>
+        // The range may still be all Latin1: widen only if it is not
+        reserve(len, isLatin1(value) && !_String.isLatin1Chars(c, start, len))
+        putChars(c, start, count, len)
+        count += len
+    }
   }
 
   protected final def append0(
@@ -173,40 +282,80 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val chars0 = if (chars != null) chars else "null"
 
     val nChars = chars0.length()
-    if (nChars == 0) return
-
     if (start < 0 || end < 0 || start > end || end > nChars)
       throw new IndexOutOfBoundsException()
+    if (start == end) return
 
     val length = end - start
-    val newCount = count + length
-    if (newCount > value.length)
-      enlargeBuffer(newCount)
-
     chars0 match {
-      case str: String                => str.getChars(start, end, value, count)
+      case str: String =>
+        val c = count
+        value match {
+          // Fast paths: avoid widens(), reserve(), and redundant dispatch
+          case b: Array[scala.Byte] =>
+            if (str.hasLatin1Coder()) {
+              if (length <= b.length - c) {
+                str.copyLatin1(start, end, b, c)
+              } else {
+                enlargeBuffer(c + length)
+                str.copyChars(start, end, value, c)
+              }
+            } else {
+              if (str.fitsLatin1(start, end)) {
+                if (length <= b.length - c) {
+                  str.copyChars(start, end, b, c)
+                } else {
+                  enlargeBuffer(c + length)
+                  str.copyChars(start, end, value, c)
+                }
+              } else {
+                inflate(c + length)
+                str.copyChars(start, end, value, c)
+              }
+            }
+          case a: Array[scala.Char] =>
+            if (length <= a.length - c) {
+              str.getChars(start, end, a, c)
+            } else {
+              enlargeBuffer(c + length)
+              str.getChars(
+                start,
+                end,
+                value.asInstanceOf[Array[scala.Char]],
+                c
+              )
+            }
+        }
+        count = c + length
       case asb: AbstractStringBuilder =>
-        System.arraycopy(asb.value, start, value, count, length)
+        appendBuffer(asb.value, start, length)
       case _ =>
+        // Read each chunk before writing it: charAt may run code that uses
+        // this builder. Chunks keep the scratch space small; the room for
+        // all of them is made first.
+        reserve(length, wide = false)
+        val tmp = new Array[scala.Char](Math.min(length, 256))
         var i = start
-        var j = count // Destination index.
         while (i < end) {
-          value(j) = chars0.charAt(i)
-          j += 1
-          i += 1
+          val n = Math.min(end - i, tmp.length)
+          var j = 0
+          while (j < n) {
+            tmp(j) = chars0.charAt(i + j)
+            j += 1
+          }
+          append0(tmp, 0, n)
+          i += n
         }
     }
-
-    this.count = newCount
   }
 
-  def capacity(): scala.Int = value.length
+  def capacity(): scala.Int = lengthOf(value)
 
   def charAt(index: scala.Int): scala.Char = {
     if (index < 0 || index >= count) {
       throw new StringIndexOutOfBoundsException(index)
     }
-    return value(index)
+    at(value, index)
   }
 
   protected def compareTo0(that: AbstractStringBuilder): Int = {
@@ -214,8 +363,24 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       that,
       """Cannot read field "value" because "another" is null"""
     )
-
-    Arrays.compare(value, 0, this.count, that.value, 0, that.count)
+    val a = value
+    val b = that.value
+    (a, b) match {
+      case (x: Array[scala.Char], y: Array[scala.Char]) =>
+        Arrays.compare(x, 0, this.count, y, 0, that.count)
+      case (x: Array[scala.Byte], y: Array[scala.Byte]) =>
+        val i = Arrays.mismatch(x, 0, this.count, y, 0, that.count)
+        if (i < 0) 0
+        else if (i < Math.min(this.count, that.count))
+          (x(i) & 0xff) - (y(i) & 0xff)
+        else this.count - that.count
+      case _ =>
+        val n = Math.min(this.count, that.count)
+        var i = 0
+        while (i < n && at(a, i) == at(b, i)) i += 1
+        if (i < n) at(a, i) - at(b, i)
+        else this.count - that.count
+    }
   }
 
   protected final def delete0(start: scala.Int, _end: scala.Int): Unit = {
@@ -233,7 +398,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
           if (!shared) {
             System.arraycopy(value, end, value, start, length)
           } else {
-            val newData = new Array[scala.Char](value.length)
+            val newData = newBuffer(isLatin1(value), lengthOf(value))
             System.arraycopy(value, 0, newData, 0, start)
             System.arraycopy(value, end, newData, start, length)
             value = newData
@@ -252,11 +417,11 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       throw new StringIndexOutOfBoundsException(location)
     }
     val length = count - location - 1
-    if (length > 0) {
+    if (length > 0 || shared) {
       if (!shared) {
         System.arraycopy(value, location + 1, value, location, length)
       } else {
-        val newData = new Array[scala.Char](value.length)
+        val newData = newBuffer(isLatin1(value), lengthOf(value))
         System.arraycopy(value, 0, newData, 0, location)
         System.arraycopy(value, location + 1, newData, location, length)
         value = newData
@@ -267,8 +432,9 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   }
 
   def ensureCapacity(min: scala.Int): Unit = {
-    if (min > value.length) {
-      val twice = (value.length << 1) + 2
+    val len = lengthOf(value)
+    if (min > len) {
+      val twice = (len << 1) + 2
       enlargeBuffer(if (twice > min) twice else min)
     }
   }
@@ -299,7 +465,12 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     if (start > count || end > count || start > end)
       throw new StringIndexOutOfBoundsException()
 
-    System.arraycopy(value, start, dest, destStart, end - start)
+    value match {
+      case b: Array[scala.Byte] =>
+        _String.inflateBytes(b, start, dest, destStart, end - start)
+      case c: Array[scala.Char] =>
+        System.arraycopy(c, start, dest, destStart, end - start)
+    }
   }
 
   protected final def insert0(
@@ -310,8 +481,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       throw new StringIndexOutOfBoundsException(index)
     }
     if (chars.length != 0) {
-      move(chars.length, index)
-      System.arraycopy(chars, 0, value, index, chars.length)
+      makeGap(chars.length, index, widens(chars, 0, chars.length))
+      putChars(chars, 0, index, chars.length)
       count += chars.length
     }
   }
@@ -325,8 +496,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     if (0 <= index && index <= count) {
       if (start >= 0 && 0 <= length && length <= chars.length - start) {
         if (length != 0) {
-          move(length, index)
-          System.arraycopy(chars, start, value, index, length)
+          makeGap(length, index, widens(chars, start, length))
+          putChars(chars, start, index, length)
           count += length
         }
         return
@@ -343,8 +514,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     if (0 > index || index > count) {
       throw new ArrayIndexOutOfBoundsException(index)
     }
-    move(1, index)
-    value(index) = ch
+    makeGap(1, index, ch > 0xff)
+    putChar(index, ch)
     count += 1
   }
 
@@ -353,8 +524,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       val string0 = if (string != null) string else "null"
       val min = string0.length
       if (min != 0) {
-        move(min, index)
-        string0.getChars(0, min, value, index)
+        makeGap(min, index, widens(string0, 0, min))
+        string0.copyChars(0, min, value, index)
         count += min
       }
     } else {
@@ -378,20 +549,31 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
 
   def length(): scala.Int = count
 
+  // Opens `size` slots at `index`, widening the buffer first if `wide`
+  private def makeGap(
+      size: scala.Int,
+      index: scala.Int,
+      wide: scala.Boolean
+  ): Unit = {
+    if (wide && isLatin1(value)) inflate(count + size)
+    move(size, index)
+  }
+
   private def move(size: scala.Int, index: scala.Int): Unit = {
-    val newSize = if (value.length - count >= size) {
+    val len = lengthOf(value)
+    val newSize = if (len - count >= size) {
       if (!shared) {
         System.arraycopy(value, index, value, index + size, count - index)
         return
       }
-      value.length
+      len
     } else {
       val a = count + size
-      val b = (value.length << 1) + 2
+      val b = (len << 1) + 2
       if (a > b) a else b
     }
 
-    val newData = new Array[scala.Char](newSize)
+    val newData = newBuffer(isLatin1(value), newSize)
     System.arraycopy(value, 0, newData, 0, index)
     System.arraycopy(value, index, newData, index + size, count - index)
     value = newData
@@ -413,8 +595,11 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val cpCharsLength = cpChars.length
     ensureCapacity(count + (cpCharsLength * n))
 
-    for (j <- 0 until n)
+    var j = 0
+    while (j < n) {
       append0(cpChars)
+      j += 1
+    }
   }
 
   protected def repeat0(cs: CharSequence, n: Int): Unit = {
@@ -424,8 +609,11 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     val csLength = cs.length()
     ensureCapacity(count + (csLength * n))
 
-    for (j <- 0 until n)
+    var j = 0
+    while (j < n) {
       append0(cs, 0, csLength)
+      j += 1
+    }
   }
 
   protected final def replace0(
@@ -441,12 +629,14 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       if (end > start) {
         val stringLength = string.length()
         val diff = end - start - stringLength
+        // One allocation: widened with room for the result
+        if (widens(string, 0, stringLength)) inflate(count - diff)
         if (diff > 0) {
           if (!shared) {
             System
               .arraycopy(value, end, value, start + stringLength, count - end)
           } else {
-            val newData = new Array[scala.Char](value.length)
+            val newData = newBuffer(isLatin1(value), lengthOf(value))
             System.arraycopy(value, 0, newData, 0, start)
             System.arraycopy(
               value,
@@ -460,11 +650,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
           }
         } else if (diff < 0) {
           move(-diff, end)
-        } else if (shared) {
-          value = value.clone()
-          shared = false
-        }
-        string.getChars(0, stringLength, value, start)
+        } else if (shared) resize(lengthOf(value))
+        string.copyChars(0, stringLength, value, start)
         count -= diff
         return
       }
@@ -482,17 +669,38 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   protected final def reverse0(): Unit = {
     if (count < 2)
       return
+    value match {
+      case b: Array[scala.Byte] =>
+        // Latin1 has no surrogates
+        val dst = if (shared) new Array[scala.Byte](b.length) else b
+        var i = 0
+        var j = count - 1
+        while (i <= j) {
+          val t = b(i)
+          dst(i) = b(j)
+          dst(j) = t
+          i += 1
+          j -= 1
+        }
+        value = dst
+        shared = false
+      case c: Array[scala.Char] => reverseChars(c)
+    }
+  }
+
+  // Reverses UTF-16 content, keeping surrogate pairs in order
+  private def reverseChars(chars: Array[scala.Char]): Unit = {
     if (!shared) {
       var end = count - 1
-      var frontHigh = value(0)
-      var endLow = value(end)
+      var frontHigh = chars(0)
+      var endLow = chars(end)
       var allowFrontSur = true
       var allowEndSur = true
       var i = 0
       var mid = count / 2
       while (i < mid) {
-        var frontLow = value(i + 1)
-        val endHigh = value(end - 1)
+        var frontLow = chars(i + 1)
+        val endHigh = chars(end - 1)
         val surAtFront =
           allowFrontSur && frontLow >= 0xdc00 && frontLow <= 0xdfff &&
             frontHigh >= 0xd800 && frontHigh <= 0xdbff
@@ -507,29 +715,29 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
 
         if (surAtFront == surAtEnd) {
           if (surAtFront) {
-            value(end) = frontLow
-            value(end - 1) = frontHigh
-            value(i) = endHigh
-            value(i + 1) = endLow
-            frontHigh = value(i + 2)
-            endLow = value(end - 2)
+            chars(end) = frontLow
+            chars(end - 1) = frontHigh
+            chars(i) = endHigh
+            chars(i + 1) = endLow
+            frontHigh = chars(i + 2)
+            endLow = chars(end - 2)
             i += 1
             end -= 1
           } else {
-            value(end) = frontHigh
-            value(i) = endLow
+            chars(end) = frontHigh
+            chars(i) = endLow
             frontHigh = frontLow
             endLow = endHigh
           }
         } else {
           if (surAtFront) {
-            value(end) = frontLow
-            value(i) = endLow
+            chars(end) = frontLow
+            chars(i) = endLow
             endLow = endHigh
             allowFrontSur = false
           } else {
-            value(end) = frontHigh
-            value(i) = endHigh
+            chars(end) = frontHigh
+            chars(i) = endHigh
             frontHigh = frontLow
             allowEndSur = false
           }
@@ -538,16 +746,16 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
         end -= 1
       }
       if ((count & 1) == 1 && (!allowFrontSur || !allowEndSur)) {
-        value(end) = if (allowFrontSur) endLow else frontHigh
+        chars(end) = if (allowFrontSur) endLow else frontHigh
       }
     } else {
-      val newData = new Array[scala.Char](value.length)
+      val newData = new Array[scala.Char](chars.length)
       var i = 0
       var end = count
       while (i < count) {
-        val high = value(i)
+        val high = chars(i)
         if ((i + 1) < count && high >= 0xd800 && high <= 0xdbff) {
-          val low = value(i + 1)
+          val low = chars(i + 1)
           if (low >= 0xdc00 && low <= 0xdfff) {
             end -= 1
             newData(end) = low
@@ -567,28 +775,25 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
     if (0 > index || index >= count) {
       throw new StringIndexOutOfBoundsException(index)
     }
-    if (shared) {
-      value = value.clone()
-      shared = false
-    }
-    value(index) = ch
+    if (ch > 0xff && isLatin1(value)) inflate(count)
+    else if (shared) resize(lengthOf(value))
+    putChar(index, ch)
   }
 
   def setLength(length: scala.Int): Unit = {
     if (length < 0) {
       throw new StringIndexOutOfBoundsException(length)
     }
-    if (length > value.length) {
+    if (length > lengthOf(value)) {
       enlargeBuffer(length)
     } else {
-      if (shared) {
-        val newData = new Array[scala.Char](value.length)
-        System.arraycopy(value, 0, newData, 0, count)
-        value = newData
-        shared = false
-      } else {
+      if (shared) resize(lengthOf(value))
+      else {
         if (count < length) {
-          Arrays.fill(value, count, length, 0.toChar)
+          value match {
+            case b: Array[scala.Byte] => Arrays.fill(b, count, length, 0.toByte)
+            case c: Array[scala.Char] => Arrays.fill(c, count, length, 0.toChar)
+          }
         }
       }
     }
@@ -600,7 +805,7 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       if (start == count) {
         return ""
       }
-      return new String(value, start, count - start)
+      return copyOf(start, count - start)
     }
     throw new StringIndexOutOfBoundsException(start)
   }
@@ -610,21 +815,27 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
       if (start == end) {
         return ""
       }
-      return new String(value, start, end - start)
+      return copyOf(start, end - start)
     }
     throw new StringIndexOutOfBoundsException()
   }
+
+  // A new string of `len` chars from `start`
+  private def copyOf(start: scala.Int, len: scala.Int): String =
+    value match {
+      case b: Array[scala.Byte] => _String.latin1Copy(b, start, len)
+      case c: Array[scala.Char] => new String(c, start, len)
+    }
 
   override def toString(): String = {
     if (count == 0) {
       return ""
     }
-    val wasted = value.length - count
-    if (wasted >= 256 ||
-        (wasted >= INITIAL_CAPACITY && wasted >= (count >> 1))) {
-      return new String(value, 0, count)
-    }
-    new String(this, null)
+    val wasted = lengthOf(value) - count
+    // Copy when sharing would keep much unused capacity alive
+    val share = !((wasted >= 256 && wasted >= (count >> 2)) ||
+      (wasted >= INITIAL_CAPACITY && wasted >= (count >> 1)))
+    _String.fromBuilder(this, share)
   }
 
   def subSequence(start: scala.Int, end: scala.Int): CharSequence =
@@ -642,9 +853,10 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
         start = 0
       }
       if (c >= 0 && c <= Character.MAX_VALUE) {
+        val v = value
         var i = offset + start
         while (i < offset + count) {
-          if (value(i) == c) {
+          if (at(v, i) == c) {
             return i - offset
           }
           i += 1
@@ -688,7 +900,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
         }
         var o1 = offset + i
         var o2 = subOffset
-        while ({ o2 += 1; o2 } < end && value({ o1 += 1; o1 }) == target(o2)) ()
+        val v = value
+        while ({ o2 += 1; o2 } < end && at(v, { o1 += 1; o1 }) == target(o2)) ()
         if (o2 == end) {
           return i
         }
@@ -710,9 +923,10 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
         start = count - 1
       }
       if (c >= 0 && c <= Character.MAX_VALUE) {
+        val v = value
         var i = offset + start
         while (i >= offset) {
-          if (value(i) == c) {
+          if (at(v, i) == c) {
             return i - offset
           } else {
             i -= 1
@@ -756,7 +970,8 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
           }
           var o1 = offset + i
           var o2 = subOffset
-          while ({ o2 += 1; o2 } < end && value({ o1 += 1; o1 }) == target(o2))
+          val v = value
+          while ({ o2 += 1; o2 } < end && at(v, { o1 += 1; o1 }) == target(o2))
             ()
           if (o2 == end) {
             return i
@@ -772,44 +987,87 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
   }
 
   def trimToSize(): Unit = {
-    if (count < value.length) {
-      val newValue = new Array[scala.Char](count)
-      System.arraycopy(value, 0, newValue, 0, count)
-      value = newValue
-      shared = false
-    }
+    if (count < lengthOf(value)) resize(count)
   }
 
   def codePointAt(index: scala.Int): scala.Int = {
     if (index < 0 || index >= count) {
       throw new StringIndexOutOfBoundsException(index)
     }
-    return Character.codePointAt(value, index, count)
+    value match {
+      case b: Array[scala.Byte] => b(index) & 0xff
+      case c: Array[scala.Char] => Character.codePointAt(c, index, count)
+    }
   }
 
   def codePointBefore(index: scala.Int): scala.Int = {
     if (index < 1 || index > count) {
       throw new StringIndexOutOfBoundsException()
     }
-    return Character.codePointBefore(value, index)
+    value match {
+      case b: Array[scala.Byte] => b(index - 1) & 0xff
+      case c: Array[scala.Char] => Character.codePointBefore(c, index)
+    }
   }
 
   def codePointCount(beginIndex: scala.Int, endIndex: scala.Int): scala.Int = {
     if (beginIndex < 0 || endIndex > count || beginIndex > endIndex) {
       throw new StringIndexOutOfBoundsException()
     }
-    return Character.codePointCount(value, beginIndex, endIndex - beginIndex)
+    value match {
+      case b: Array[scala.Byte] => endIndex - beginIndex
+      case c: Array[scala.Char] =>
+        Character.codePointCount(c, beginIndex, endIndex - beginIndex)
+    }
   }
 
   def offsetByCodePoints(
       index: scala.Int,
       codePointOffset: scala.Int
   ): scala.Int = {
-    return Character
-      .offsetByCodePoints(value, 0, count, index, codePointOffset)
+    value match {
+      case b: Array[scala.Byte] =>
+        // Latin1 chars are single code points
+        val result = index + codePointOffset
+        if (index < 0 || index > count || result < 0 || result > count)
+          throw new IndexOutOfBoundsException()
+        result
+      case c: Array[scala.Char] =>
+        Character.offsetByCodePoints(c, 0, count, index, codePointOffset)
+    }
+  }
+
+  // Replaces the buffer with an unshared copy with room for `n` chars
+  private def resize(n: scala.Int): Unit = {
+    val v = value
+    val latin1 = isLatin1(v)
+    val r = newBuffer(latin1, n)
+    val used = Math.min(Math.min(count, n), lengthOf(v))
+    _String.copyRaw(v, 0, r, 0, used, if (latin1) 0 else 1)
+    value = r
+    shared = false
   }
 }
 
 object AbstractStringBuilder {
   final val INITIAL_CAPACITY = 16
+
+  @inline private def isLatin1(v: AnyRef): scala.Boolean =
+    v.isInstanceOf[Array[scala.Byte]]
+
+  private def newBuffer(latin1: scala.Boolean, n: scala.Int): AnyRef =
+    if (latin1) new Array[scala.Byte](n) else new Array[scala.Char](n)
+
+  @inline private def lengthOf(v: AnyRef): scala.Int =
+    v.asInstanceOf[scala.scalanative.runtime.Array[_]].length
+
+  // Capacity after growing from `len` to hold at least `min` chars
+  private def grown(len: scala.Int, min: scala.Int): scala.Int =
+    Math.max(min, ((len >> 1) + len) + 2)
+
+  // The char at `i` of the buffer `v`
+  @inline private def at(v: AnyRef, i: scala.Int): scala.Char = v match {
+    case b: Array[scala.Byte] => (b(i) & 0xff).toChar
+    case c: Array[scala.Char] => c(i)
+  }
 }

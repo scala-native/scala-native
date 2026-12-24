@@ -171,9 +171,22 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
       val abstractAttr =
         if (sym.isAbstract) Seq(nir.Attr.Abstract) else Seq.empty
+      val finalAttr =
+        if (isFinalClass(sym)) Seq(nir.Attr.Final) else Seq.empty
+      val sealedAttr =
+        if (sym.isSealed) Seq(nir.Attr.Sealed) else Seq.empty
 
-      nir.Attrs.fromSeq(annotationAttrs ++ abstractAttr)
+      nir.Attrs.fromSeq(
+        annotationAttrs ++ abstractAttr ++ finalAttr ++ sealedAttr
+      )
     }
+
+    private def isFinalClass(sym: Symbol): Boolean =
+      sym.isClass && !sym.isTraitOrInterface &&
+        (sym.isEffectivelyFinal || sym.isAnonymousClass)
+
+    private def isFinalMethod(sym: Symbol): Boolean =
+      sym.isEffectivelyFinal || isFinalClass(sym.owner)
 
     def genClassInterfaces(sym: Symbol) = {
       val isExtern = sym.isExternType
@@ -247,6 +260,18 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           if !f.isMethod && f.isTerm && !f.isModule) {
         if (f.isExtern && !f.isMutable) {
           reporter.error(f.pos, "`extern` cannot be used in val definition")
+        }
+        if (f.hasAnnotation(ByAddressClass)) {
+          if (!f.isExtern)
+            reporter.error(
+              f.pos,
+              "`@byAddress` can only be used on variables of extern objects"
+            )
+          else if (f.tpe.resultType.typeSymbol != PtrClass)
+            reporter.error(
+              f.pos,
+              s"`@byAddress` can only be used on extern variables of a pointer type, such as Ptr[T] or CString, found ${f.tpe.resultType}"
+            )
         }
         val ty = genType(f.tpe)
         val name = genFieldName(f)
@@ -492,7 +517,7 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         // - inst is a function, which accepts an array with tpes and returns a new
         //   instance of the class.
         val ctorsInfo = exprBuf.arrayalloc(
-          nir.Type.Array(tuple2Ref),
+          tuple2Ref,
           nir.Val.Int(ctors.length),
           unwind(curFresh)
         )
@@ -604,7 +629,7 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
               jlClassRef,
               rtClasses,
               nir.Val.Int(argIdx),
-              nir.Val.ClassOf(nir.Type.typeToName(arg)),
+              nir.Val.ClassOf(nir.Type.parameterClassType(arg)),
               unwind(curFresh)
             )
           }
@@ -693,6 +718,11 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         // implicit class is erased to method at this point
         val isExtern = sym.isExtern
         val isIntrinsic = dd.rhs.symbol == nirDefinitions.IntrinsicMarker
+        if (sym.hasAnnotation(ByAddressClass) && !sym.isAccessor)
+          reporter.error(
+            sym.pos,
+            "`@byAddress` can only be used on variables of extern objects"
+          )
         val attrs = genMethodAttrs(sym, isExtern, isIntrinsic)
         val name = genMethodName(sym)
         val sig = genMethodSig(sym)
@@ -1092,6 +1122,8 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         attrs += nir.Attr.AlwaysInline
       if (isExtern)
         attrs += nir.Attr.Extern(sym.isBlocking || sym.owner.isBlocking)
+      if (isFinalMethod(sym))
+        attrs += nir.Attr.Final
 
       def requireLiteralStringAnnotation(
           annotation: Annotation
@@ -1179,7 +1211,14 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
               label @ LabelDef(name, Ident(nme.THIS) :: _, rhs)
             ) =>
           val local = curMethodEnv.enterLabel(label)
-          val values = params.take(label.params.length)
+          val values = params.take(label.params.length).zipWithIndex.map {
+            // In a trait with a self-type, `_$this` is typed as the self-type
+            case (self, 0) if !isStatic =>
+              val labelThisTy = label.params.head.tpe
+              if (curClassSym.get.isSubClass(labelThisTy.typeSymbol)) self
+              else buf.as(genType(labelThisTy), self, unwind(fresh))
+            case (param, _) => param
+          }
 
           buf.jump(local, values)(label.pos)
           scoped(

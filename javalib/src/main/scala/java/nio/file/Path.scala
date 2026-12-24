@@ -3,6 +3,7 @@ package java.nio.file
 import java.io.File
 import java.lang.Iterable
 import java.net.URI
+import java.nio.file.spi.FileSystemProvider
 import java.util.Iterator
 
 trait Path extends Comparable[Path] with Iterable[Path] with Watchable {
@@ -40,13 +41,17 @@ object Path {
   private lazy val fs = FileSystems.getDefault()
   // Introduced in Java 11
   def of(path: String, paths: Array[String]): Path = fs.getPath(path, paths)
-  def of(uri: URI): Path = if (uri.getScheme() == null) {
-    throw new IllegalArgumentException("Missing scheme")
-  } else if (uri.getScheme().toLowerCase == "file") {
-    fs.getPath(uri.getPath(), Array.empty)
-  } else {
-    throw new FileSystemNotFoundException(
-      s"Provider ${uri.getScheme()} is not installed."
-    )
+  def of(uri: URI): Path = {
+    val scheme = uri.getScheme()
+    if (scheme == null) throw new IllegalArgumentException("Missing scheme")
+    else if (scheme.equalsIgnoreCase("file")) fs.provider().getPath(uri)
+    else {
+      val provider = FileSystemProvider.forScheme(scheme)
+      if (provider == null)
+        throw new FileSystemNotFoundException(
+          "Provider \"" + scheme + "\" not installed"
+        )
+      provider.getPath(uri)
+    }
   }
 }

@@ -2,6 +2,7 @@
 
 #include "MutatorThread.h"
 #include "State.h"
+#include "immix_commix/Synchronizer.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -38,6 +39,10 @@ void MutatorThread_admit(MutatorThread *self) {
     if (atomic_load_explicit(&self->state, memory_order_acquire) ==
         GC_MutatorThreadState_Managed)
         return;
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    if (MutatorThread_admitWithoutLock(self))
+        return;
+#endif
     /* GC holds this lifecycle lock while it stops and scans mutators. Wait
      * while still unmanaged, then publish admission before unlocking. */
     MutatorThreads_lock();
@@ -74,6 +79,7 @@ void MutatorThreads_remove(MutatorThread *node) {
         current = current->next;
     }
     if (current != NULL) {
+        MutatorThread_retireAllocatedBytes(node);
         if (previous != NULL)
             previous->next = current->next;
         else
@@ -83,8 +89,22 @@ void MutatorThreads_remove(MutatorThread *node) {
     MutatorThreads_unlock();
 }
 
-void MutatorThreads_lock() { mutex_lock(&threadListsModificationLock); }
+void MutatorThreads_lock() {
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    atomic_fetch_add_explicit(&Synchronizer_lifecycleWaiters, 1,
+                              memory_order_relaxed);
+#endif
+    mutex_lock(&threadListsModificationLock);
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    atomic_fetch_sub_explicit(&Synchronizer_lifecycleWaiters, 1,
+                              memory_order_release);
+#endif
+}
 
 void MutatorThreads_unlock() { mutex_unlock(&threadListsModificationLock); }
+
+void MutatorThreads_lockRead() { mutex_lock(&threadListsModificationLock); }
+
+void MutatorThreads_unlockRead() { mutex_unlock(&threadListsModificationLock); }
 
 #endif

@@ -20,7 +20,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 import org.scalanative.testsuite.utils.Platform.isWindows
 
-import scala.scalanative.junit.utils.AssumesHelper.assumeNotJVMCompliant
+import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 import scala.scalanative.junit.utils.CollectionConverters._
 
 /* See also FilesCopyTest.scala. It provides additional Tests for
@@ -66,7 +66,10 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTargetExistsAndIsEmptyDir(): Unit = {
-    assumeNotJVMCompliant()
+    assumeFalse(
+      "the JDK on Windows reports AccessDeniedException",
+      Platform.executingInJVM && isWindows
+    )
 
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
@@ -110,7 +113,10 @@ class FilesTest {
   }
 
   @Test def filesCopyThrowsIfTheTargetExistsAndIsNonEmptyDir(): Unit = {
-    assumeNotJVMCompliant()
+    assumeFalse(
+      "the JDK on Windows reports AccessDeniedException",
+      Platform.executingInJVM && isWindows
+    )
 
     val targetFile = File.createTempFile("test", ".tmp")
     val target = targetFile.toPath()
@@ -279,8 +285,10 @@ class FilesTest {
   }
 
   @Test def filesCopyShouldCopyAttributes(): Unit = {
-    // Incompatible resolution
-    assumeNotJVMCompliant()
+    assumeFalse(
+      "the JDK on Windows does not keep lastAccessTime",
+      Platform.executingInJVM && isWindows
+    )
 
     withTemporaryDirectory { dirFile =>
       val foo = dirFile.toPath.resolve("foo")
@@ -328,21 +336,37 @@ class FilesTest {
 
       val copyAttrs = Files.readAttributes(fooCopy, attrsCls)
 
+      // A JDK may copy times at a coarser resolution than the file system
+      // keeps: the Termux and NetBSD builds of OpenJDK set them in
+      // microseconds.
+      def comparable(time: FileTime): FileTime = {
+        import java.util.concurrent.TimeUnit.MICROSECONDS
+        if (Platform.executingInJVM)
+          FileTime.from(time.to(MICROSECONDS), MICROSECONDS)
+        else time
+      }
+
       assertEquals(
         "lastModifiedTime",
-        attrs.lastModifiedTime,
-        copyAttrs.lastModifiedTime
+        comparable(attrs.lastModifiedTime),
+        comparable(copyAttrs.lastModifiedTime)
       )
 
       assertEquals(
         "lastAccessTime",
-        attrs.lastAccessTime,
-        copyAttrs.lastAccessTime
+        comparable(attrs.lastAccessTime),
+        comparable(copyAttrs.lastAccessTime)
       )
 
       // ctime here is "change time" and should match.
-      // ctime is not "birth time", which may differ.
-      assertEquals("creationTime", attrs.creationTime, copyAttrs.creationTime)
+      // ctime is not "birth time", which may differ. The JDK on Linux reports
+      // birth time where the file system records it, and a copy gets a new one.
+      if (!(Platform.executingInJVM && Platform.isLinux))
+        assertEquals(
+          "creationTime",
+          comparable(attrs.creationTime),
+          comparable(copyAttrs.creationTime)
+        )
 
       (attrs, copyAttrs) match {
         case (attrs: PosixFileAttributes, copyAttrs: PosixFileAttributes) =>
@@ -599,6 +623,54 @@ class FilesTest {
     }
   }
 
+  @Test def filesCreateDirectoriesSkipsParentReferences(): Unit =
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath()
+      Files.createDirectories(dir.resolve("a").resolve("..").resolve("b"))
+      assertEquals(List("b"), dirFile.list().toList)
+    }
+
+  @Test def filesCreateDirectoriesOfPathWithRedundantNames(): Unit = {
+    def check(target: String)(expected: String*): Unit =
+      withTemporaryDirectory { dirFile =>
+        val dir = dirFile.toPath()
+        Files.createDirectories(dir.resolve("a/b"))
+        val path = dir.resolve(target)
+        for (_ <- 0 until 2) assertEquals(path, Files.createDirectories(path))
+        val walk = Files.walk(dir)
+        try
+          assertEquals(
+            target,
+            ("" +: "a" +: "a/b" +: expected).toSet,
+            walk
+              .toArray()
+              .map(p => dir.relativize(p.asInstanceOf[Path]).toString)
+              .map(_.replace('\\', '/'))
+              .toSet
+          )
+        finally walk.close()
+      }
+    check("a/b/d")("a/b/d")
+    check("a/b/c/../d")("a/b/d")
+    check("a/./b/c/../d")("a/b/d")
+    check("a/./b/c/./d/../e")("a/b/c", "a/b/c/e")
+    check("a/b/../b/c/../d")("a/b/d")
+    check("a/m/../../z/w")("z", "z/w")
+    check("x/missing/../y")("x", "x/y")
+    check("a/b/c/..")()
+    check("a/b/c/.")("a/b/c")
+  }
+
+  @Test def filesCreateDirectoriesUnderFile(): Unit =
+    withTemporaryDirectory { dirFile =>
+      val file = Files.createFile(dirFile.toPath().resolve("file"))
+      for (path <- Seq(file, file.resolve("a"), file.resolve("a/b")))
+        assertThrows(
+          classOf[FileSystemException],
+          Files.createDirectories(path)
+        )
+    }
+
   @Test def filesCreateFileCanCreateNewFile(): Unit = {
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()
@@ -634,6 +706,56 @@ class FilesTest {
 
       Files.createLink(link, file)
       assertTrue("exists(link)", Files.exists(link))
+    }
+  }
+
+  @Test def filesFileKeyIdentifiesUnderlyingFile(): Unit = {
+    assumeFalse(
+      "The JVM reports null fileKeys on Windows",
+      isWindows && Platform.executingInJVM
+    )
+
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath()
+      val file = Files.createFile(dir.resolve("file"))
+      val other = Files.createFile(dir.resolve("other"))
+      val link = Files.createLink(dir.resolve("link"), file)
+
+      def key(p: Path): Object = {
+        val k = Files.readAttributes(p, classOf[BasicFileAttributes]).fileKey()
+        assertNotNull(s"fileKey($p)", k)
+        k
+      }
+
+      val fileKey = key(file)
+      assertEquals("same path", fileKey, key(file))
+      assertEquals(
+        "same path, hashCode",
+        fileKey.hashCode(),
+        key(file).hashCode()
+      )
+      assertEquals(
+        "alternative path",
+        fileKey,
+        key(dir.resolve(".").resolve("file"))
+      )
+      assertEquals("absolute path", fileKey, key(file.toAbsolutePath()))
+      assertEquals("hard link", fileKey, key(link))
+      assertEquals(
+        "hard link, hashCode",
+        fileKey.hashCode(),
+        key(link).hashCode()
+      )
+      assertEquals(
+        "fileKey attribute",
+        fileKey,
+        Files.getAttribute(link, "fileKey")
+      )
+
+      assertNotEquals("different file", fileKey, key(other))
+      assertNotEquals("directory", fileKey, key(dir))
+      assertNotEquals("null", fileKey, null)
+      assertNotNull("toString", fileKey.toString())
     }
   }
 
@@ -1103,21 +1225,81 @@ class FilesTest {
 
       assertTrue("a1", Files.exists(file) && Files.isRegularFile(file))
 
-      val expectedException =
-        if (isWindows)
+      try {
+        assertThrows(
+          classOf[NotDirectoryException],
+          Files.list(file) // it's a file, not a directory
+        )
+      } finally {
+        Files.delete(file)
+      }
+    }
+  }
 
-          try {
-            val expectedException =
-              if (isWindows) classOf[IOException]
-              else classOf[NotDirectoryException]
+  // Issue #3898
+  @Test def filesListIsLazyOverLargeDirectory(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath()
+      val nFiles = 300
+      for (j <- 0 until nFiles)
+        Files.createFile(dir.resolve(f"file$j%03d"))
 
-            assertThrows(
-              expectedException,
-              Files.list(file) // it's a file, not a directory
-            )
-          } finally {
-            Files.delete(file)
-          }
+      val partial = Files.list(dir)
+      try assertEquals("limit", 5L, partial.limit(5).count())
+      finally partial.close()
+
+      val names = new java.util.HashSet[String]()
+      val all = Files.list(dir)
+      try all.forEach(p => names.add(p.getFileName().toString()))
+      finally all.close()
+
+      assertEquals("count", nFiles, names.size())
+      for (j <- 0 until nFiles)
+        assertTrue(s"file$j", names.contains(f"file$j%03d"))
+    }
+  }
+
+  // Issue #3898
+  @Test def filesListCloseReleasesDirectory(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath().resolve("listed")
+
+      def populate(): Unit = {
+        Files.createDirectory(dir)
+        for (j <- 1 to 3) Files.createFile(dir.resolve(s"file$j"))
+      }
+
+      def deleteAll(): Unit = {
+        for (j <- 1 to 3) Files.delete(dir.resolve(s"file$j"))
+        Files.delete(dir)
+        assertFalse("dir deleted", Files.exists(dir))
+      }
+
+      // Closed before the first element is read.
+      populate()
+      Files.list(dir).close()
+      deleteAll()
+
+      // Closed while partially consumed; close is idempotent.
+      populate()
+      val stream = Files.list(dir)
+      val it = stream.iterator()
+      assertTrue("hasNext", it.hasNext())
+      assertNotNull("next", it.next())
+      stream.close()
+      stream.close()
+      deleteAll()
+
+      // Fully consumed, then closed.
+      populate()
+      val stream2 = Files.list(dir)
+      try assertEquals("count", 3L, stream2.count())
+      finally stream2.close()
+      deleteAll()
+
+      // The directory name can be reused.
+      populate()
+      deleteAll()
     }
   }
 
@@ -1749,8 +1931,6 @@ class FilesTest {
   }
 
   @Test def filesWalkFileTreeCanSkipSiblings(): Unit = {
-    assumeNotJVMCompliant()
-
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()
       val f1 = dir.resolve("f1")
@@ -2177,11 +2357,8 @@ class FilesTest {
       assertFalse("a10", f0isSym)
       assertFalse("a11", f0isOth)
 
-      /* See Issue #3909
-       * fileKey seems to always be null on Windows, even though
-       * there is code which appears to return a useful dosFileKey.
-       */
-      if (!isWindows) {
+      // The JVM reports null fileKeys on Windows.
+      if (!(isWindows && Platform.executingInJVM)) {
         /* This fileKey section must change if/when SN ever implements a
          * FileSystem which returns null fileKeys.
          */
@@ -2574,6 +2751,103 @@ class FilesTest {
       assertEquals("bytes(0)", 1, bytes(0))
       assertEquals("bytes(1)", 2, bytes(1))
       assertEquals("bytes(2)", 3, bytes(2))
+    }
+  }
+
+  private def readAllBytesViaStream(path: Path): Array[Byte] = {
+    val in = Files.newInputStream(path)
+    try {
+      val out = new ByteArrayOutputStream()
+      val buf = new Array[Byte](1024)
+      var n = in.read(buf)
+      while (n != -1) {
+        out.write(buf, 0, n)
+        n = in.read(buf)
+      }
+      out.toByteArray()
+    } finally in.close()
+  }
+
+  // Issue #5238: size reported as 0, but the file has content.
+  @Test def filesReadAllBytesFifoWithZeroReportedSize(): Unit = {
+    assumeFalse("FIFO not available on Windows", isWindows)
+    assumeSupportsSubprocesses() // mkfifo
+    withTemporaryDirectory { dirFile =>
+      val fifo = dirFile.toPath().resolve("fifo")
+      val mkfifo = new ProcessBuilder("mkfifo", fifo.toString()).start()
+      assertEquals("mkfifo exit code", 0, mkfifo.waitFor())
+      assertEquals("Files.size(fifo)", 0L, Files.size(fifo))
+
+      val expected = ("0123456789" * 1000).getBytes(StandardCharsets.UTF_8)
+      // Blocks on opening the FIFO until we open it for reading.
+      val writer = new ProcessBuilder(
+        "sh",
+        "-c",
+        s"""printf '%s' "$$1" > "$$2"""",
+        "sh",
+        new String(expected, StandardCharsets.UTF_8),
+        fifo.toString()
+      ).start()
+      try {
+        val bytes = Files.readAllBytes(fifo)
+        assertArrayEquals("content", expected, bytes)
+        assertTrue(
+          "writer finished",
+          writer.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
+        )
+        assertEquals("writer exit code", 0, writer.exitValue())
+      } finally writer.destroyForcibly()
+    }
+  }
+
+  // Issue #5238: /proc files report size 0.
+  @Test def filesReadAllBytesProcFile(): Unit = {
+    val path = Paths.get("/proc/self/cmdline")
+    assumeTrue("/proc not available", Files.exists(path))
+    val bytes = Files.readAllBytes(path)
+    assertTrue("bytes read from /proc/self/cmdline", bytes.length > 0)
+  }
+
+  // Issue #5238: /sys files report size 4096 but hold less.
+  @Test def filesReadAllBytesSysFile(): Unit = {
+    val path = Paths.get("/sys/class/net/lo/address")
+    assumeTrue("/sys not available", Files.exists(path))
+    assumeTrue("size != 4096", Files.size(path) == 4096L)
+    val expected = readAllBytesViaStream(path)
+    assertTrue("content not empty", expected.length > 0)
+    assertArrayEquals("content", expected, Files.readAllBytes(path))
+  }
+
+  @Test def filesReadAllBytesLargerThanInternalBuffers(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val f0 = dirFile.toPath().resolve("f0")
+      val expected = Array.tabulate[Byte](100003)(i => (i * 31).toByte)
+      Files.write(f0, expected)
+      assertArrayEquals("content", expected, Files.readAllBytes(f0))
+    }
+  }
+
+  @Test def filesReadAllBytesWhileFileIsOpenForWriting(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val f0 = dirFile.toPath().resolve("f0")
+      Files.write(f0, Array[Byte](1, 2, 3))
+      val out = new FileOutputStream(f0.toFile(), true)
+      try {
+        out.write(4)
+        assertArrayEquals(Array[Byte](1, 2, 3, 4), Files.readAllBytes(f0))
+      } finally out.close()
+      val raf = new RandomAccessFile(f0.toFile(), "rw")
+      try assertEquals(4, Files.readAllBytes(f0).length)
+      finally raf.close()
+    }
+  }
+
+  @Test def filesCreateFileKeepsExistingContent(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val file = dirFile.toPath().resolve("file")
+      Files.write(file, Array[Byte](1, 2, 3))
+      assertThrows(classOf[FileAlreadyExistsException], Files.createFile(file))
+      assertArrayEquals(Array[Byte](1, 2, 3), Files.readAllBytes(file))
     }
   }
 

@@ -3,6 +3,9 @@
 package scala.scalanative
 package regex
 
+import java.util.ArrayList
+import java.util.regex.PatternSyntaxException
+
 // A compiled representation of an RE2 regular expression, mimicking the
 // {@code java.util.regex.Pattern} API.
 //
@@ -62,43 +65,46 @@ final class Pattern(val pattern: String, val flags: Int, val re2: RE2) {
   // @param limit the limit
   // @return the split strings
   def split(input: CharSequence, limit: Int): Array[String] =
-    split(matcher(input), limit)
+    split(matcher(input), limit, withDelimiters = false)
+
+  // Splits input as {@code split} does and keeps the delimiters: each string
+  // but the last is followed by the match that ends it. A positive
+  // {@code limit} bounds the number of matches used to {@code limit - 1}.
+  def splitWithDelimiters(input: CharSequence, limit: Int): Array[String] =
+    split(matcher(input), limit, withDelimiters = true)
 
   // Helper: run split on m's input.
-  private def split(m: Matcher, limit: Int): Array[String] = {
-    var matchCount = 0
-    var arraySize = 0
+  private def split(
+      m: Matcher,
+      limit: Int,
+      withDelimiters: Boolean
+  ): Array[String] = {
+    val result = new ArrayList[String]()
     var last = 0
-    while (m.find()) {
-      matchCount += 1
-      if (limit != 0 || last < m.start()) {
-        arraySize = matchCount
+    var applied = 0
+    while ((limit <= 0 || applied < limit - 1) && m.find()) {
+      // A zero-width match at the beginning gives no empty string, no
+      // delimiter and is not counted.
+      if (m.end() != 0) {
+        result.add(m.substring(last, m.start()))
+        if (withDelimiters) result.add(m.substring(m.start(), m.end()))
+        last = m.end()
+        applied += 1
       }
-      last = m.end()
     }
-    if (last < m.inputLength() || limit != 0) {
-      matchCount += 1
-      arraySize = matchCount
-    }
+    // Without a delimiter the result is the input.
+    if (result.isEmpty()) return Array(m.substring(0, m.inputLength()))
 
-    var trunc = 0
-    if (limit > 0 && arraySize > limit) {
-      arraySize = limit
-      trunc = 1
+    result.add(m.substring(last, m.inputLength()))
+    if (limit == 0) {
+      // Trailing empty strings are dropped.
+      var n = result.size()
+      while (n > 0 && result.get(n - 1).isEmpty()) {
+        n -= 1
+        result.remove(n)
+      }
     }
-    val array = new Array[String](arraySize)
-    var i = 0
-    last = 0
-    m.reset()
-    while (m.find() && i < arraySize - trunc) {
-      array(i) = m.substring(last, m.start())
-      i += 1
-      last = m.end()
-    }
-    if (i < arraySize) {
-      array(i) = m.substring(last, m.inputLength())
-    }
-    array
+    result.toArray(new Array[String](result.size()))
   }
 
   override def toString = pattern
@@ -125,6 +131,9 @@ object Pattern {
 
   // Flag: Unicode groups (e.g. {@code \p\{Greek\}}) will be syntax errors.
   final val DISABLE_UNICODE_GROUPS = 8
+
+  // Flag: only {@code \n} is a line terminator.
+  final val UNIX_LINES = 16
 
   // Creates and returns a new {@code Pattern} corresponding to
   // compiling {@code regex} with the default flags (0).
@@ -153,10 +162,13 @@ object Pattern {
     if ((flags & MULTILINE) != 0) {
       flregex = "(?m)" + flregex
     }
-    if ((flags & ~(MULTILINE | DOTALL | CASE_INSENSITIVE | DISABLE_UNICODE_GROUPS)) != 0) {
+    if ((flags & UNIX_LINES) != 0) {
+      flregex = "(?d)" + flregex
+    }
+    if ((flags & ~(MULTILINE | DOTALL | CASE_INSENSITIVE | DISABLE_UNICODE_GROUPS | UNIX_LINES)) != 0) {
       throw new IllegalArgumentException(
-        "Flags should only be a combination " +
-          "of MULTILINE, DOTALL, CASE_INSENSITIVE, DISABLE_UNICODE_GROUPS"
+        "Flags should only be a combination of MULTILINE, DOTALL, " +
+          "CASE_INSENSITIVE, DISABLE_UNICODE_GROUPS, UNIX_LINES"
       )
     }
     compile(flregex, regex, flags)
@@ -165,15 +177,24 @@ object Pattern {
   // Helper: create new Pattern with given regex and flags.
   // Flregex is the regex with flags applied.
   private def compile(flregex: String, regex: String, flags: Int): Pattern = {
-    var re2Flags = RE2.PERL
+    var re2Flags = RE2.PERL | RE2.JAVA_LINES
     if ((flags & DISABLE_UNICODE_GROUPS) != 0) {
       re2Flags &= ~RE2.UNICODE_GROUPS
     }
-    new Pattern(
-      regex,
-      flags,
-      RE2.compileImpl(flregex, re2Flags, /*longest=*/ false)
-    )
+    val re2 =
+      try RE2.compileImpl(flregex, re2Flags, /*longest=*/ false)
+      catch {
+        case e: PatternSyntaxException
+            if (flregex ne regex) && e.getPattern == flregex =>
+          val prefix = flregex.length - regex.length
+          val index = if (e.getIndex < 0) e.getIndex else e.getIndex - prefix
+          throw new PatternSyntaxException(
+            e.getDescription,
+            regex,
+            math.max(index, -1)
+          )
+      }
+    new Pattern(regex, flags, re2)
   }
 
   // Matches a string against a regular expression.

@@ -3,9 +3,13 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.io.{File, FileInputStream, FileOutputStream, RandomAccessFile}
 import java.nio.ByteBuffer
 import java.nio.channels._
+import java.nio.charset.StandardCharsets
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{
-  AccessDeniedException, Files, Path, Paths, StandardOpenOption
+  AccessDeniedException, FileAlreadyExistsException, Files, LinkOption,
+  NoSuchFileException, Path, Paths, StandardOpenOption
 }
+import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
 import java.{lang => jl}
 
 import org.junit.Assert._
@@ -107,6 +111,47 @@ class FileChannelTest {
     assertTrue(file.delete())
     assertTrue(file.mkdir())
     fn(file.toPath)
+  }
+
+  @Test def openChannelAllowsMoveAndDelete(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      val g = dir.resolve("g")
+      Files.write(f, Array[Byte](1, 2, 3))
+      val channel = FileChannel.open(f, StandardOpenOption.READ)
+      try {
+        Files.move(f, g)
+        assertTrue("moved", Files.exists(g))
+        Files.delete(g)
+        assertFalse("deleted", Files.exists(g))
+      } finally channel.close()
+
+      Files.write(f, Array[Byte](1, 2, 3))
+      val in = Files.newInputStream(f)
+      try {
+        Files.delete(f)
+        assertFalse("deleted while stream open", Files.exists(f))
+      } finally in.close()
+    }
+  }
+
+  @Test def deleteOnCloseDeletesMovedFile(): Unit = {
+    assumeTrue("deletes by handle on Windows", Platform.isWindows)
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      val g = dir.resolve("g")
+      Files.write(f, Array[Byte](1))
+      val channel = FileChannel.open(
+        f,
+        StandardOpenOption.READ,
+        StandardOpenOption.DELETE_ON_CLOSE
+      )
+      Files.move(f, g)
+      Files.write(f, Array[Byte](2))
+      channel.close()
+      assertTrue("replacement kept", Files.exists(f))
+      assertFalse("moved file deleted", Files.exists(g))
+    }
   }
 
   @Test def fileChannelCanReadBufferFromFile(): Unit = {
@@ -1118,4 +1163,802 @@ class FileChannelTest {
     }
   }
 
+  @Test def absoluteReadPastEndOfFileReturnsMinusOne(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "hello".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(f, StandardOpenOption.READ)
+      try {
+        channel.position(1)
+        val dst = ByteBuffer.allocate(4)
+        assertEquals("read at EOF", -1, channel.read(dst, 5))
+        assertEquals("read past EOF", -1, channel.read(dst, 100))
+        assertEquals("dst position", 0, dst.position())
+        assertEquals("channel position", 1L, channel.position())
+      } finally channel.close()
+    }
+  }
+
+  @Test def absoluteReadAndWriteRejectNegativePosition(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "hello".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(
+        f,
+        StandardOpenOption.READ,
+        StandardOpenOption.WRITE
+      )
+      try {
+        assertThrows(
+          classOf[IllegalArgumentException],
+          channel.read(ByteBuffer.allocate(1), -1L)
+        )
+        assertThrows(
+          classOf[IllegalArgumentException],
+          channel.write(ByteBuffer.allocate(1), -1L)
+        )
+        assertEquals("channel position", 0L, channel.position())
+      } finally channel.close()
+    }
+  }
+
+  @Test def absoluteReadAndWriteOnClosedChannelThrow(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "hello".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(
+        f,
+        StandardOpenOption.READ,
+        StandardOpenOption.WRITE
+      )
+      channel.close()
+
+      assertThrows(
+        classOf[ClosedChannelException],
+        channel.read(ByteBuffer.allocate(1), 0L)
+      )
+      assertThrows(
+        classOf[ClosedChannelException],
+        channel.write(ByteBuffer.allocate(1), 0L)
+      )
+    }
+  }
+
+  @Test def absoluteWriteShouldNotChangeChannelPosition(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "hello, world!".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(
+        f,
+        StandardOpenOption.READ,
+        StandardOpenOption.WRITE
+      )
+      try {
+        channel.position(3)
+
+        val src = ByteBuffer.wrap("W".getBytes("UTF-8"))
+        assertEquals("bytes written", 1, channel.write(src, 7))
+        assertEquals("src position", 1, src.position())
+        assertEquals("position after write", 3L, channel.position())
+
+        val tail = ByteBuffer.wrap("?".getBytes("UTF-8"))
+        assertEquals("bytes written past EOF", 1, channel.write(tail, 15))
+        assertEquals("size", 16L, channel.size())
+        assertEquals("position after write past EOF", 3L, channel.position())
+
+        val dst = ByteBuffer.allocate(2)
+        channel.read(dst)
+        assertEquals("relative read", "lo", new String(dst.array(), "UTF-8"))
+      } finally channel.close()
+
+      val bytes = Files.readAllBytes(f)
+      assertEquals("hello, World!", new String(bytes, 0, 13, "UTF-8"))
+      assertEquals('?'.toByte, bytes(15))
+    }
+  }
+
+  @Test def absoluteReadIntoDirectAndSlicedBuffers(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "abcdefghij".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(f, StandardOpenOption.READ)
+      try {
+        val direct = ByteBuffer.allocateDirect(3)
+        assertEquals("direct bytes read", 3, channel.read(direct, 2))
+        direct.flip()
+        val fromDirect = new Array[Byte](3)
+        direct.get(fromDirect)
+        assertEquals("direct content", "cde", new String(fromDirect, "UTF-8"))
+
+        val backing = ByteBuffer.wrap("________".getBytes("UTF-8"))
+        backing.position(4)
+        val sliced = backing.slice()
+        sliced.position(1)
+        assertEquals("sliced bytes read", 3, channel.read(sliced, 5))
+        assertEquals(
+          "sliced content",
+          "_____fgh",
+          new String(backing.array(), "UTF-8")
+        )
+
+        assertEquals("channel position", 0L, channel.position())
+      } finally channel.close()
+    }
+  }
+
+  @Test def absoluteWriteFromDirectAndSlicedBuffers(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "abcdefghij".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(
+        f,
+        StandardOpenOption.READ,
+        StandardOpenOption.WRITE
+      )
+      try {
+        val direct = ByteBuffer.allocateDirect(4)
+        direct.put("xXYZ".getBytes("UTF-8"))
+        direct.position(1)
+        assertEquals("direct bytes written", 3, channel.write(direct, 1))
+        assertEquals("direct position", 4, direct.position())
+
+        val backing = ByteBuffer.wrap("____PQR".getBytes("UTF-8"))
+        backing.position(4)
+        val sliced = backing.slice()
+        assertEquals("sliced bytes written", 3, channel.write(sliced, 6))
+        assertEquals("sliced position", 3, sliced.position())
+
+        assertEquals("channel position", 0L, channel.position())
+      } finally channel.close()
+
+      assertEquals(
+        "aXYZefPQRj",
+        new String(Files.readAllBytes(f), "UTF-8")
+      )
+    }
+  }
+
+  @Test def transferToShouldNotChangeChannelPosition(): Unit = {
+    withTemporaryDirectory { dir =>
+      val src = dir.resolve("src")
+      val dst = dir.resolve("dst")
+      Files.write(src, "abcdefghij".getBytes("UTF-8"))
+
+      val srcChannel = FileChannel.open(src, StandardOpenOption.READ)
+      val dstChannel = FileChannel.open(
+        dst,
+        StandardOpenOption.CREATE_NEW,
+        StandardOpenOption.WRITE
+      )
+      try {
+        srcChannel.position(1)
+        assertEquals("transferred", 4L, srcChannel.transferTo(3, 4, dstChannel))
+        assertEquals("src position", 1L, srcChannel.position())
+        assertEquals(
+          "transferred up to EOF",
+          2L,
+          srcChannel.transferTo(8, 100, dstChannel)
+        )
+        assertEquals("src position after EOF", 1L, srcChannel.position())
+      } finally {
+        srcChannel.close()
+        dstChannel.close()
+      }
+
+      assertEquals("defgij", new String(Files.readAllBytes(dst), "UTF-8"))
+    }
+  }
+
+  @Test def concurrentAbsoluteReadsDoNotDisturbEachOther(): Unit = {
+    assumeMultithreadingIsEnabled()
+    // Windows positional I/O still moves and restores the shared position.
+    assumeFalse("Not atomic on Windows", Platform.isWindows)
+
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      val fileSize = 4096
+      val data = Array.tabulate[Byte](fileSize)(i => (i % 251).toByte)
+      Files.write(f, data)
+
+      val channel = FileChannel.open(f, StandardOpenOption.READ)
+      try {
+        channel.position(17)
+
+        val nThreads = 4
+        val iterations = 2000
+        val failures = new java.util.concurrent.atomic.AtomicInteger(0)
+        val workerError =
+          new java.util.concurrent.atomic.AtomicReference[Throwable](null)
+
+        val threads = Array.tabulate(nThreads) { t =>
+          val t0 = new Thread(() => {
+            val dst = ByteBuffer.allocate(8)
+            var i = 0
+            while (i < iterations) {
+              val pos = ((t * 997 + i * 31) % (fileSize - 8)).toLong
+              dst.clear()
+              val n = channel.read(dst, pos)
+              var j = 0
+              while (j < n) {
+                if (dst.get(j) != data(pos.toInt + j))
+                  failures.incrementAndGet()
+                j += 1
+              }
+              if (n != 8) failures.incrementAndGet()
+              i += 1
+            }
+          })
+          t0.setUncaughtExceptionHandler { (_, e) =>
+            workerError.compareAndSet(null, e)
+            ()
+          }
+          t0
+        }
+        threads.foreach(_.start())
+        threads.foreach(_.join())
+
+        val err = workerError.get()
+        if (err != null) throw err
+
+        assertEquals("mismatched reads", 0, failures.get())
+        assertEquals("channel position", 17L, channel.position())
+      } finally channel.close()
+    }
+  }
+
+  // Issue #5260
+  @Test def appendChannelsOnOneFileDoNotOverwriteEachOther(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.createFile(f)
+
+      val ch1 = FileChannel.open(f, StandardOpenOption.APPEND)
+      try {
+        val ch2 = FileChannel.open(f, StandardOpenOption.APPEND)
+        try {
+          ch1.write(ByteBuffer.wrap("AAAA".getBytes("UTF-8")))
+          ch2.write(ByteBuffer.wrap("BBBB".getBytes("UTF-8")))
+          ch1.write(ByteBuffer.wrap("CCCC".getBytes("UTF-8")))
+          assertEquals("ch1 position", 12L, ch1.position())
+          assertEquals("ch2 position", 12L, ch2.position())
+        } finally ch2.close()
+      } finally ch1.close()
+
+      val content = new String(Files.readAllBytes(f), "UTF-8")
+      assertEquals("content", "AAAABBBBCCCC", content)
+    }
+  }
+
+  @Test def fileOutputStreamAppendChannelIsPositionedAtEndOfFile(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "0123456789".getBytes("UTF-8"))
+
+      val fos = new FileOutputStream(f.toFile(), true)
+      try {
+        val channel = fos.getChannel()
+        assertEquals("position at open", 10L, channel.position())
+
+        channel.position(2L) // no-op in append mode
+        assertEquals("position after reposition", 10L, channel.position())
+
+        fos.write("AB".getBytes("UTF-8"))
+        assertEquals("position after write", 12L, channel.position())
+      } finally fos.close()
+
+      val content = new String(Files.readAllBytes(f), "UTF-8")
+      assertEquals("content", "0123456789AB", content)
+    }
+  }
+
+  @Test def writeOnlyChannelIsNotReadable(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "hello".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(f, StandardOpenOption.WRITE)
+      try {
+        val dst = ByteBuffer.allocate(4)
+        assertThrows(classOf[NonReadableChannelException], channel.read(dst))
+        assertThrows(
+          classOf[NonReadableChannelException],
+          channel.read(dst, 0L)
+        )
+        assertThrows(
+          classOf[NonReadableChannelException],
+          channel.read(Array(dst))
+        )
+        val sink = Channels.newChannel(new java.io.ByteArrayOutputStream())
+        assertThrows(
+          classOf[NonReadableChannelException],
+          channel.transferTo(0L, 4L, sink)
+        )
+      } finally channel.close()
+    }
+  }
+
+  @Test def createIsIgnoredWhenNotWriting(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      assertThrows(
+        classOf[NoSuchFileException],
+        FileChannel.open(f, StandardOpenOption.READ, StandardOpenOption.CREATE)
+      )
+      assertThrows(
+        classOf[NoSuchFileException],
+        FileChannel.open(
+          f,
+          StandardOpenOption.READ,
+          StandardOpenOption.CREATE_NEW
+        )
+      )
+      assertFalse("file was created", Files.exists(f))
+    }
+  }
+
+  @Test def truncateExistingIsIgnoredWhenNotWriting(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "0123456789".getBytes("UTF-8"))
+
+      val channel = FileChannel.open(
+        f,
+        StandardOpenOption.READ,
+        StandardOpenOption.TRUNCATE_EXISTING
+      )
+      try assertEquals("size", 10L, channel.size())
+      finally channel.close()
+    }
+  }
+
+  @Test def openMissingFileWithoutCreateThrowsNoSuchFile(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      assertThrows(
+        classOf[NoSuchFileException],
+        FileChannel.open(f, StandardOpenOption.WRITE)
+      )
+      assertThrows(
+        classOf[NoSuchFileException],
+        FileChannel.open(
+          dir.resolve("missing").resolve("f"),
+          StandardOpenOption.WRITE,
+          StandardOpenOption.CREATE
+        )
+      )
+    }
+  }
+
+  @Test def createNewFailsOnExistingFile(): Unit = {
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "hello".getBytes("UTF-8"))
+      assertThrows(
+        classOf[FileAlreadyExistsException],
+        FileChannel.open(
+          f,
+          StandardOpenOption.WRITE,
+          StandardOpenOption.CREATE_NEW
+        )
+      )
+      assertEquals("content", "hello", new String(Files.readAllBytes(f)))
+    }
+  }
+
+  @Test def createAppliesPermissionAttributes(): Unit = {
+    assumeFalse("POSIX permissions", Platform.isWindows)
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      val perms = PosixFilePermissions.fromString("rw-------")
+      val options = new java.util.HashSet[StandardOpenOption]()
+      options.add(StandardOpenOption.WRITE)
+      options.add(StandardOpenOption.CREATE_NEW)
+      FileChannel
+        .open(f, options, PosixFilePermissions.asFileAttribute(perms))
+        .close()
+      assertEquals("permissions", perms, Files.getPosixFilePermissions(f))
+    }
+  }
+
+  // Issue #5260
+  @Test def canWriteToFileWithoutReadPermission(): Unit = {
+    assumeFalse("POSIX permissions", Platform.isWindows)
+    withTemporaryDirectory { dir =>
+      val f = dir.resolve("f")
+      Files.write(f, "x".getBytes("UTF-8"))
+      Files.setPosixFilePermissions(
+        f,
+        PosixFilePermissions.fromString("-w-------")
+      )
+      try {
+        assumeFalse("file is still readable", Files.isReadable(f))
+
+        Files.write(f, "nio".getBytes("UTF-8"))
+        Files.write(f, "!".getBytes("UTF-8"), StandardOpenOption.APPEND)
+        val writer = Files.newBufferedWriter(f, StandardOpenOption.APPEND)
+        try writer.write("?")
+        finally writer.close()
+      } finally
+        Files.setPosixFilePermissions(
+          f,
+          PosixFilePermissions.fromString("rw-------")
+        )
+
+      assertEquals("content", "nio!?", new String(Files.readAllBytes(f)))
+    }
+  }
+
+  private def readWrittenToFifo(dir: Path)(write: Path => Unit): String = {
+    val fifo = dir.resolve("fifo")
+    if (!Files.exists(fifo)) {
+      val mkfifo = new ProcessBuilder("mkfifo", fifo.toString()).start()
+      assertTrue("mkfifo timed out", mkfifo.waitFor(10, TimeUnit.SECONDS))
+      assertEquals("mkfifo exit code", 0, mkfifo.exitValue())
+    }
+
+    val reader = new ProcessBuilder("cat", fifo.toString()).start()
+    try {
+      write(fifo)
+      assertTrue("reader timed out", reader.waitFor(10, TimeUnit.SECONDS))
+      val in = reader.getInputStream()
+      val out = new java.io.ByteArrayOutputStream()
+      val buf = new Array[Byte](64)
+      var n = in.read(buf)
+      while (n != -1) {
+        out.write(buf, 0, n)
+        n = in.read(buf)
+      }
+      new String(out.toByteArray(), StandardCharsets.UTF_8)
+    } finally reader.destroyForcibly()
+  }
+
+  // Issue #5260
+  @Test def canWriteToFifoThroughFiles(): Unit = {
+    assumeFalse("FIFOs", Platform.isWindows)
+    assumeSupportsSubprocesses() // mkfifo
+    withTemporaryDirectory { dir =>
+      assertEquals(
+        "Files.write",
+        "w1",
+        readWrittenToFifo(dir)(Files.write(_, "w1".getBytes("UTF-8")))
+      )
+      assertEquals(
+        "Files.write APPEND",
+        "w2",
+        readWrittenToFifo(dir)(
+          Files.write(
+            _,
+            "w2".getBytes("UTF-8"),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.APPEND
+          )
+        )
+      )
+      assertEquals(
+        "Files.newBufferedWriter",
+        "w3",
+        readWrittenToFifo(dir) { fifo =>
+          val writer = Files.newBufferedWriter(fifo)
+          try writer.write("w3")
+          finally writer.close()
+        }
+      )
+      assertEquals(
+        "FileChannel APPEND position",
+        "w4",
+        readWrittenToFifo(dir) { fifo =>
+          val channel = FileChannel.open(fifo, StandardOpenOption.APPEND)
+          try {
+            assertEquals("position", 0L, channel.position())
+            channel.write(ByteBuffer.wrap("w4".getBytes("UTF-8")))
+          } finally channel.close()
+        }
+      )
+    }
+  }
+
+  @Test def createTruncateOverwritesHiddenFileOnWindows(): Unit = {
+    assumeTrue("Windows hidden files", Platform.isWindows)
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("hidden")
+      Files.write(path, "0123456789".getBytes("UTF-8"))
+      Files.setAttribute(path, "dos:hidden", java.lang.Boolean.TRUE)
+      val channel = FileChannel.open(
+        path,
+        StandardOpenOption.CREATE,
+        StandardOpenOption.WRITE,
+        StandardOpenOption.TRUNCATE_EXISTING
+      )
+      try channel.write(ByteBuffer.wrap("ab".getBytes("UTF-8")))
+      finally channel.close()
+      assertEquals("ab", new String(Files.readAllBytes(path), "UTF-8"))
+    }
+  }
+
+  @Test def noFollowLinksDoesNotTruncateLinkTarget(): Unit = {
+    withTemporaryDirectory { dir =>
+      val target = dir.resolve("target")
+      val link = dir.resolve("link")
+      Files.write(target, "0123456789".getBytes("UTF-8"))
+      val linked =
+        try { Files.createSymbolicLink(link, target); true }
+        catch {
+          case _: java.io.IOException | _: UnsupportedOperationException =>
+            false
+        }
+      assumeTrue("symbolic links supported", linked)
+
+      assertThrows(
+        classOf[java.io.IOException],
+        FileChannel.open(
+          link,
+          StandardOpenOption.WRITE,
+          StandardOpenOption.TRUNCATE_EXISTING,
+          LinkOption.NOFOLLOW_LINKS
+        )
+      )
+      assertEquals("target size", 10L, Files.size(target))
+    }
+  }
+
+  @Test def closedChannelThrowsClosedChannelException(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      Files.write(path, "0123456789".getBytes("UTF-8"))
+      val other = FileChannel.open(path, StandardOpenOption.READ)
+      try {
+        val channel = FileChannel.open(path, StandardOpenOption.READ)
+        channel.close()
+        assertThrows(classOf[ClosedChannelException], channel.position())
+        assertThrows(classOf[ClosedChannelException], channel.position(-1L))
+        assertThrows(classOf[ClosedChannelException], channel.size())
+        assertThrows(classOf[ClosedChannelException], channel.force(true))
+        assertThrows(classOf[ClosedChannelException], channel.truncate(-1L))
+        assertThrows(
+          classOf[ClosedChannelException],
+          channel.transferTo(100L, 5L, other)
+        )
+        assertThrows(
+          classOf[ClosedChannelException],
+          channel.transferFrom(other, 100L, 5L)
+        )
+      } finally other.close()
+    }
+  }
+
+  @Test def positionRejectsNegativeValue(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      Files.write(path, "0123456789".getBytes("UTF-8"))
+      val channel = FileChannel.open(path, StandardOpenOption.READ)
+      try
+        assertThrows(classOf[IllegalArgumentException], channel.position(-1L))
+      finally channel.close()
+    }
+  }
+
+  // 32-bit targets must not truncate offsets to 32 bits.
+  @Test def offsetsPastFourGiB(): Unit = {
+    // Needs a sparse file.
+    assumeFalse("Windows does not create sparse files", Platform.isWindows)
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      val channel = FileChannel.open(
+        path,
+        StandardOpenOption.CREATE,
+        StandardOpenOption.READ,
+        StandardOpenOption.WRITE
+      )
+      try {
+        val far = 5L << 30
+        channel.position(far)
+        assertEquals("position", far, channel.position())
+        try channel.write(ByteBuffer.wrap(Array[Byte](1)))
+        catch {
+          // e.g. NetBSD tmpfs counts sparse files at full size
+          case e: java.io.IOException
+              if String.valueOf(e.getMessage).contains("No space left") =>
+            assumeTrue("no space for a 5 GiB sparse file", false)
+        }
+        assertEquals("size after write", far + 1, channel.size())
+        channel.truncate(far - 1)
+        assertEquals("size after truncate", far - 1, channel.size())
+        assertEquals("position after truncate", far - 1, channel.position())
+      } finally channel.close()
+    }
+  }
+
+  @Test def forceWorksOnReadAndWriteChannels(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      Files.write(path, "0123456789".getBytes("UTF-8"))
+      val ro = FileChannel.open(path, StandardOpenOption.READ)
+      try {
+        ro.force(true)
+        ro.force(false)
+      } finally ro.close()
+      val wo = FileChannel.open(path, StandardOpenOption.WRITE)
+      try {
+        wo.write(ByteBuffer.wrap("ab".getBytes("UTF-8")))
+        wo.force(true)
+        wo.force(false)
+      } finally wo.close()
+    }
+  }
+
+  @Test def transferFromRequiresWritableChannel(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      Files.write(path, "0123456789".getBytes("UTF-8"))
+      val src = FileChannel.open(path, StandardOpenOption.READ)
+      try {
+        val ro = FileChannel.open(path, StandardOpenOption.READ)
+        try
+          assertThrows(
+            classOf[NonWritableChannelException],
+            ro.transferFrom(src, 0L, 5L)
+          )
+        finally ro.close()
+      } finally src.close()
+    }
+  }
+
+  /* Runs body(i) on nThreads threads started together, waiting at most
+   * 60 seconds, and rethrows the first failure.
+   */
+  private def runConcurrently(nThreads: Int)(body: Int => Unit): Unit = {
+    assumeMultithreadingIsEnabled()
+    val start = new CountDownLatch(1)
+    val done = new CountDownLatch(nThreads)
+    val failures = new ConcurrentLinkedQueue[Throwable]()
+    val threads = Array.tabulate(nThreads) { i =>
+      val t = new Thread(new Runnable {
+        def run(): Unit =
+          try {
+            start.await()
+            body(i)
+          } catch { case e: Throwable => failures.add(e) }
+          finally done.countDown()
+      })
+      t.setDaemon(true)
+      t.start()
+      t
+    }
+    start.countDown()
+    if (!done.await(60, TimeUnit.SECONDS)) {
+      threads.foreach(_.interrupt())
+      fail("threads timed out")
+    }
+    if (!failures.isEmpty()) throw failures.peek()
+  }
+
+  @Test def concurrentRelativeWritesDoNotOverlap(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      val nThreads = 8
+      val nRecords = 200
+      val channel = FileChannel.open(
+        path,
+        StandardOpenOption.CREATE,
+        StandardOpenOption.WRITE
+      )
+      try
+        runConcurrently(nThreads) { t =>
+          for (r <- 0 until nRecords) {
+            val record = f"T$t%02dR$r%04d\n".getBytes("UTF-8")
+            channel.write(ByteBuffer.wrap(record))
+          }
+        }
+      finally channel.close()
+
+      val records = new String(Files.readAllBytes(path), "UTF-8").split("\n")
+      assertEquals("record count", nThreads * nRecords, records.length)
+      assertEquals(
+        "distinct records",
+        nThreads * nRecords,
+        records.toSet.size
+      )
+      records.foreach { r =>
+        assertTrue(s"malformed record: $r", r.matches("T\\d{2}R\\d{4}"))
+      }
+    }
+  }
+
+  @Test def concurrentRelativeReadsReadEachRecordOnce(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      val nRecords = 4000
+      val data = ByteBuffer.allocate(nRecords * 8)
+      for (i <- 0 until nRecords) data.putLong(i.toLong)
+      Files.write(path, data.array())
+
+      val seen = new ConcurrentLinkedQueue[java.lang.Long]()
+      val channel = FileChannel.open(path, StandardOpenOption.READ)
+      try
+        runConcurrently(8) { _ =>
+          val buf = ByteBuffer.allocate(8)
+          var n = channel.read(buf)
+          while (n != -1) {
+            assertEquals("bytes read", 8, n)
+            buf.flip()
+            seen.add(buf.getLong())
+            buf.clear()
+            n = channel.read(buf)
+          }
+        }
+      finally channel.close()
+
+      assertEquals("records read", nRecords, seen.size())
+      val values = new java.util.HashSet[java.lang.Long](seen)
+      assertEquals("distinct records read", nRecords, values.size())
+    }
+  }
+
+  @Test def truncateWhileWritingLeavesNoHoles(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      val channel = FileChannel.open(
+        path,
+        StandardOpenOption.CREATE,
+        StandardOpenOption.WRITE
+      )
+      val record = Array.fill[Byte](16)('x'.toByte)
+      try
+        runConcurrently(4) { t =>
+          for (_ <- 0 until 300) {
+            if (t == 0) channel.truncate(0)
+            else channel.write(ByteBuffer.wrap(record))
+          }
+        }
+      finally channel.close()
+
+      val bytes = Files.readAllBytes(path)
+      assertEquals("whole records", 0, bytes.length % 16)
+      assertFalse("zero-filled hole", bytes.contains(0.toByte))
+    }
+  }
+
+  @Test def transferFromDoesNotMovePosition(): Unit = {
+    withTemporaryDirectory { dir =>
+      val path = dir.resolve("f")
+      Files.write(path, "0123456789".getBytes("UTF-8"))
+      val channel = FileChannel.open(
+        path,
+        StandardOpenOption.READ,
+        StandardOpenOption.WRITE
+      )
+      try {
+        channel.position(5)
+        // Records the channel position seen while the transfer runs.
+        var positionsSeen = List.empty[Long]
+        val src = new ReadableByteChannel {
+          private var remaining = 3
+          def read(dst: ByteBuffer): Int =
+            if (remaining == 0) -1
+            else {
+              positionsSeen ::= channel.position()
+              dst.put('x'.toByte)
+              remaining -= 1
+              1
+            }
+          def isOpen(): Boolean = true
+          def close(): Unit = ()
+        }
+        assertEquals("transferred", 3L, channel.transferFrom(src, 1L, 3L))
+        assertEquals(
+          "positions during transfer",
+          List(5L, 5L, 5L),
+          positionsSeen
+        )
+        assertEquals("position after transfer", 5L, channel.position())
+      } finally channel.close()
+      assertEquals("0xxx456789", new String(Files.readAllBytes(path), "UTF-8"))
+    }
+  }
 }

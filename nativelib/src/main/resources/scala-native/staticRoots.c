@@ -1,103 +1,14 @@
-#include "staticSections.h"
+#include "staticRoots.h"
 #include "gc/shared/ScalaNativeGC.h"
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
-
-#ifdef SCALANATIVE_MULTITHREADING_ENABLED
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <pthread.h>
-#endif
-#endif
 
 static void registerSection(const SNStaticSection *section) {
     if (section->start != section->end)
         scalanative_GC_add_roots(section->start, section->end);
 }
-
-/* Called after GC initialization, before Scala initializers. Class and string
- * sections are registered lazily when their monitors first inflate.
- */
-SN_SECTION_LOCAL void scalanative_register_static_roots(void) {
-    registerSection(scalanative_static_globals_section());
-}
-
-static void registerClassSection(void) {
-    registerSection(scalanative_static_classinfo_section());
-}
-
-static void registerStringSection(void) {
-    registerSection(scalanative_static_strings_section());
-}
-
-/* Finish registration before any caller publishes a managed reference in static
- * storage.
- */
-#ifndef SCALANATIVE_MULTITHREADING_ENABLED
-static bool classRootsRegistered;
-static bool stringRootsRegistered;
-
-static void registerClassRoots(void) {
-    if (!classRootsRegistered) {
-        registerClassSection();
-        classRootsRegistered = true;
-    }
-}
-static void registerStringRoots(void) {
-    if (!stringRootsRegistered) {
-        registerStringSection();
-        stringRootsRegistered = true;
-    }
-}
-#elif defined(_WIN32)
-static INIT_ONCE classRootsOnce = INIT_ONCE_STATIC_INIT;
-static INIT_ONCE stringRootsOnce = INIT_ONCE_STATIC_INIT;
-
-static BOOL CALLBACK registerClassRootsOnce(PINIT_ONCE once, PVOID arg,
-                                            PVOID *context) {
-    (void)once;
-    (void)arg;
-    (void)context;
-    registerClassSection();
-    return TRUE;
-}
-
-static BOOL CALLBACK registerStringRootsOnce(PINIT_ONCE once, PVOID arg,
-                                             PVOID *context) {
-    (void)once;
-    (void)arg;
-    (void)context;
-    registerStringSection();
-    return TRUE;
-}
-
-static void registerClassRoots(void) {
-    if (!InitOnceExecuteOnce(&classRootsOnce, registerClassRootsOnce, NULL,
-                             NULL))
-        abort();
-}
-static void registerStringRoots(void) {
-    if (!InitOnceExecuteOnce(&stringRootsOnce, registerStringRootsOnce, NULL,
-                             NULL))
-        abort();
-}
-#else
-static pthread_once_t classRootsOnce = PTHREAD_ONCE_INIT;
-static pthread_once_t stringRootsOnce = PTHREAD_ONCE_INIT;
-
-static void registerClassRoots(void) {
-    if (pthread_once(&classRootsOnce, registerClassSection) != 0)
-        abort();
-}
-
-static void registerStringRoots(void) {
-    if (pthread_once(&stringRootsOnce, registerStringSection) != 0)
-        abort();
-}
-#endif
 
 static bool containsObject(const SNStaticSection *section, void *object) {
     uintptr_t address = (uintptr_t)object;
@@ -105,12 +16,71 @@ static bool containsObject(const SNStaticSection *section, void *object) {
            address < (uintptr_t)section->end;
 }
 
-/* Heap objects and unrelated static storage do not activate section scanning.
- * This works independently of the collector's heap layout or allocation API.
+/* Cache used by runtime.ArrayClassCache. Not a GC root: its entries are classes
+ * in static storage, which are never collected.
  */
-SN_SECTION_LOCAL void scalanative_register_object_roots(void *object) {
-    if (containsObject(scalanative_static_classinfo_section(), object))
-        registerClassRoots();
-    else if (containsObject(scalanative_static_strings_section(), object))
-        registerStringRoots();
+#define ARRAY_CLASS_CACHE_SIZE 256
+static void *arrayClassCache[ARRAY_CLASS_CACHE_SIZE];
+SN_SECTION_LOCAL void **scalanative_array_class_cache = arrayClassCache;
+
+/* Array classes created at runtime, see runtime.ArrayClasses. The pool is in
+ * static storage, within reach of compact class references. It is a GC root
+ * because the names of the classes are on the heap.
+ */
+#define RUNTIME_CLASS_POOL_MIN 4096
+#define RUNTIME_CLASS_POOL_MAX 65536
+#define RUNTIME_CLASS_POOL_BYTES_PER_CLASS 8
+#define RUNTIME_CLASS_ALIGNMENT 16
+
+static _Alignas(
+    RUNTIME_CLASS_ALIGNMENT) char runtimeClassPool[RUNTIME_CLASS_POOL_MAX];
+static _Atomic(size_t) runtimeClassPoolUsed;
+
+SN_SECTION_LOCAL bool scalanative_is_static_object(void *object) {
+    const SNStaticSection pool = {runtimeClassPool,
+                                  runtimeClassPool + RUNTIME_CLASS_POOL_MAX};
+    return containsObject(scalanative_static_classinfo_section(), object) ||
+           containsObject(scalanative_static_strings_section(), object) ||
+           containsObject(scalanative_static_globals_section(), object) ||
+           containsObject(&pool, object);
+}
+
+SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_size(void) {
+    const SNStaticSection *classes = scalanative_static_classlist_section();
+    size_t count =
+        ((uintptr_t)classes->end - (uintptr_t)classes->start) / sizeof(void *);
+    size_t size = count * RUNTIME_CLASS_POOL_BYTES_PER_CLASS;
+    if (size < RUNTIME_CLASS_POOL_MIN)
+        return RUNTIME_CLASS_POOL_MIN;
+    if (size > RUNTIME_CLASS_POOL_MAX)
+        return RUNTIME_CLASS_POOL_MAX;
+    return size & ~(size_t)(RUNTIME_CLASS_ALIGNMENT - 1);
+}
+
+SN_SECTION_LOCAL void *scalanative_alloc_runtime_class(size_t size) {
+    size_t aligned = (size + RUNTIME_CLASS_ALIGNMENT - 1) &
+                     ~(size_t)(RUNTIME_CLASS_ALIGNMENT - 1);
+    size_t limit = scalanative_runtime_class_pool_size();
+    size_t used = atomic_load(&runtimeClassPoolUsed);
+    do {
+        if (aligned > limit - used)
+            return NULL;
+    } while (!atomic_compare_exchange_weak(&runtimeClassPoolUsed, &used,
+                                           used + aligned));
+    return runtimeClassPool + used;
+}
+
+SN_SECTION_LOCAL void *scalanative_runtime_class_pool(void) {
+    return runtimeClassPool;
+}
+
+SN_SECTION_LOCAL size_t scalanative_runtime_class_pool_used(void) {
+    return atomic_load(&runtimeClassPoolUsed);
+}
+
+SN_SECTION_LOCAL void scalanative_register_static_roots(void) {
+    registerSection(scalanative_static_globals_section());
+    scalanative_GC_add_roots(runtimeClassPool,
+                             runtimeClassPool +
+                                 scalanative_runtime_class_pool_size());
 }

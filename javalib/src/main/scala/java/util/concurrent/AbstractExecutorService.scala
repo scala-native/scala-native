@@ -188,7 +188,7 @@ abstract class AbstractExecutorService() extends ExecutorService {
     val futures = new util.ArrayList[Future[T]](tasks.size())
     var lastIdx = 0
 
-    try {
+    val timedOut = try {
       val it = tasks.iterator()
       while (it.hasNext()) {
         futures.add(newTaskFor(it.next()))
@@ -230,19 +230,28 @@ abstract class AbstractExecutorService() extends ExecutorService {
           else awaitLoop(i + 1)
         }
 
-      val timedOut = executeLoop(0) || awaitLoop(0)
-      if (timedOut) cancelAll(futures, lastIdx)
+      executeLoop(0) || awaitLoop(0)
     } catch {
       case t: Throwable =>
         cancelAll(futures)
         throw t
     }
+
+    // A failure during timeout cancellation must not trigger a second cancellation.
+    if (timedOut) cancelAll(futures, lastIdx)
     futures
   }
 
-  private def cancelAll[T](futures: util.List[Future[T]], from: Int = 0) =
-    for (i <- from until futures.size()) {
+  private def cancelAll[T](
+      futures: util.List[Future[T]],
+      from: Int = 0
+  ): Unit = {
+    val end = futures.size()
+    var i = from
+    while (i < end) {
       futures.get(i).cancel(true)
+      i += 1
     }
+  }
 
 }

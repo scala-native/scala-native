@@ -29,21 +29,32 @@ object WindowsHelperMethods {
         absolute.startsWith("\\\\.\\"))
       toCWideStringUTF16LE(path)
     else {
-      val filename = toCWideStringUTF16LE(absolute)
-      val capacity = FileApi.GetFullPathNameW(filename, 0.toUInt, null, null)
-      if (capacity == 0.toUInt) throw WindowsException.onPath(path)
-      val buffer = alloc[WChar](capacity)
-      val length = FileApi.GetFullPathNameW(filename, capacity, buffer, null)
-      if (length == 0.toUInt || length >= capacity)
-        throw WindowsException.onPath(path)
-      val normalized =
-        fromCWideString(buffer, java.nio.charset.StandardCharsets.UTF_16LE)
       val extended =
-        if (normalized.startsWith("\\\\"))
-          "\\\\?\\UNC\\" + normalized.substring(2)
-        else "\\\\?\\" + normalized
+        try toExtendedPath(absolute)
+        catch { case _: java.io.IOException => path } // let the API fail
       toCWideStringUTF16LE(extended)
     }
+  }
+
+  def toExtendedPath(path: String)(implicit z: Zone): String = {
+    val normalized = fullPathName(path)
+    if (normalized.startsWith("\\\\.\\") || normalized.startsWith("\\\\?\\"))
+      normalized
+    else if (normalized.startsWith("\\\\"))
+      "\\\\?\\UNC\\" + normalized.substring(2)
+    else "\\\\?\\" + normalized
+  }
+
+  /** Absolute path with `.` and `..` segments resolved by GetFullPathNameW. */
+  def fullPathName(path: String)(implicit z: Zone): String = {
+    val filename = toCWideStringUTF16LE(path)
+    val capacity = FileApi.GetFullPathNameW(filename, 0.toUInt, null, null)
+    if (capacity == 0.toUInt) throw WindowsException.onPath(path)
+    val buffer = alloc[WChar](capacity)
+    val length = FileApi.GetFullPathNameW(filename, capacity, buffer, null)
+    if (length == 0.toUInt || length >= capacity)
+      throw WindowsException.onPath(path)
+    fromCWideString(buffer, java.nio.charset.StandardCharsets.UTF_16LE)
   }
 
   def fromWindowsPath(path: String): String =
@@ -58,7 +69,7 @@ object WindowsHelperMethods {
       OpenThreadToken(
         GetCurrentThread(),
         desiredAccess,
-        openAsSelf = true,
+        openAsSelf = TRUE,
         tokenHandle
       )
     if (getProcessToken || getThreadToken) {
@@ -137,7 +148,8 @@ object WindowsHelperMethods {
       shareMode: DWord = FILE_SHARE_ALL,
       disposition: DWord = OPEN_EXISTING,
       attributes: DWord = FILE_ATTRIBUTE_NORMAL,
-      allowInvalidHandle: Boolean = false
+      allowInvalidHandle: Boolean = false,
+      errorPath: String = null
   )(fn: Handle => T)(implicit z: Zone): T = {
     val handle = FileApi.CreateFileW(
       toWindowsPath(path),
@@ -152,7 +164,7 @@ object WindowsHelperMethods {
       try { fn(handle) }
       finally CloseHandle(handle)
     } else {
-      throw WindowsException.onPath(path)
+      throw WindowsException.onPath(if (errorPath == null) path else errorPath)
     }
   }
 }

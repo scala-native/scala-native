@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.util
 
-import java.util.TreeSet
+import java.util.{Spliterator, TreeSet}
 import java.{lang => jl}
 
 import org.junit.Assert._
@@ -186,6 +186,37 @@ class JEP431_TreeSetTestOnJDK21 {
       "twice reversed TreeSet should be content equal to original",
       ts,
       revTs.reversed()
+    )
+  }
+
+  @Test def forwardSpliteratorCharacteristics(): Unit = {
+    val expectedCharacteristics = // decimal: 85 hex: 55
+      Spliterator.SIZED |
+        Spliterator.ORDERED |
+        Spliterator.SORTED |
+        Spliterator.DISTINCT
+
+    val testSpliter = new TreeSet[Int]().spliterator()
+
+    assertEquals(
+      "forward",
+      expectedCharacteristics,
+      testSpliter.characteristics()
+    )
+  }
+
+  @Test def reversedSpliteratorCharacteristics(): Unit = {
+    val expectedCharacteristics = // decimal: 85 hex: 55
+      Spliterator.SIZED |
+        Spliterator.ORDERED |
+        Spliterator.DISTINCT
+
+    val testSpliter = new TreeSet[Int]().reversed().spliterator()
+
+    assertEquals(
+      "reversed",
+      expectedCharacteristics,
+      testSpliter.characteristics()
     )
   }
 }

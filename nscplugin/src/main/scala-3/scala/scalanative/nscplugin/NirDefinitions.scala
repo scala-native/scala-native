@@ -16,6 +16,7 @@ object NirDefinitions {
   def get(using Context): NirDefinitions = cached.get
   object NonErasedType extends StickyKey[Type]
   object NonErasedTypes extends StickyKey[List[Type]]
+  object VarArgType extends StickyKey[Type]
 }
 
 // scalafmt: { maxColumn = 120}
@@ -30,6 +31,7 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val AlignClass = requiredClass("scala.scalanative.annotation.align")
   @tu lazy val SafePublishClass = requiredClass("scala.scalanative.annotation.safePublish")
   @tu lazy val NameClass = requiredClass("scala.scalanative.unsafe.name")
+  @tu lazy val ByAddressClass = requiredClass("scala.scalanative.unsafe.byAddress")
   @tu lazy val LinkClass = requiredClass("scala.scalanative.unsafe.link")
   @tu lazy val LinkCppRuntimeClass = requiredClass("scala.scalanative.unsafe.linkCppRuntime")
   @tu lazy val DefineClass = requiredClass("scala.scalanative.unsafe.define")
@@ -296,6 +298,10 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val ReflectSelectable_applyDynamic = ReflectSelectableClass.requiredMethod("applyDynamic")
   @tu lazy val ReflectSelectable_selectedValue = ReflectSelectableClass.requiredMethod("selectedValue")
 
+  @tu lazy val Statics_anyHash = defn.staticsMethod(core.StdNames.nme.anyHash)
+  @tu lazy val IntLikeClasses: Set[Symbol] =
+    Set(defn.IntClass, defn.ShortClass, defn.ByteClass, defn.CharClass)
+
   // Java library
   @tu lazy val NObjectClass = requiredClass("scala.scalanative.runtime._Object")
   @tu lazy val NObject_init = NObjectClass.requiredMethod("<init>")
@@ -304,6 +310,8 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val NStringModuleType = requiredModule("java.lang._String")
 
   @tu lazy val String_concat = defn.StringClass.requiredMethod("concat")
+  @tu lazy val String_hashCode = defn.StringClass.requiredMethod(core.StdNames.nme.hashCode_)
+  @tu lazy val String_equals = defn.StringClass.requiredMethod(core.StdNames.nme.equals_)
 
   @tu lazy val JavaUtilServiceLoader = requiredModule("java.util.ServiceLoader")
   @tu lazy val JavaUtilServiceLoaderLoad = JavaUtilServiceLoader.alternatives("load")

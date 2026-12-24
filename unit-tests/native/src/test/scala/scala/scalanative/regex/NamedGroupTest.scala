@@ -82,8 +82,8 @@ class NamedGroupTest {
     import m._
     find()
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "missing trailing '}'",
+      classOf[IllegalArgumentException],
       appendReplacement(buf, "such open ${S such closed ${D}")
     )
   }

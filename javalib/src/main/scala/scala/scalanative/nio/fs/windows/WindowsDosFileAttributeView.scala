@@ -21,19 +21,16 @@ import scalanative.unsigned._
 private[windows] final case class WindowsFileKey(
     volumeId: Long,
     fileIndex: Long
-)
+) {
+  override def toString(): String =
+    s"(volume=${java.lang.Long.toHexString(volumeId)},index=$fileIndex)"
+}
 
 final class WindowsDosFileAttributeView(path: Path, options: Array[LinkOption])
     extends DosFileAttributeView {
   def name(): String = "dos"
 
-  private val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
-  private val fileOpeningFlags = {
-    FILE_FLAG_BACKUP_SEMANTICS | {
-      if (followLinks) 0.toUInt
-      else FILE_FLAG_OPEN_REPARSE_POINT
-    }
-  }
+  private val fileOpeningFlags = WindowsLinks.openFlags(options)
 
   override def setAttribute(name: String, value: Object): Unit =
     (name, value) match {
@@ -92,7 +89,7 @@ final class WindowsDosFileAttributeView(path: Path, options: Array[LinkOption])
 
     withFileOpen(
       pathAbs,
-      access = FILE_GENERIC_WRITE,
+      access = FILE_WRITE_ATTRIBUTES,
       attributes = fileOpeningFlags
     ) { handle =>
       val create, access, write = stackalloc[WinFileTime]()

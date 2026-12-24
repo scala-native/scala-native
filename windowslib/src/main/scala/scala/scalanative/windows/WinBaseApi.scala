@@ -12,7 +12,7 @@ object WinBaseApi {
   import SecurityBaseApi._
 
   type SecurityInformation = DWord
-  type SecurityAttributes = CStruct3[DWord, CVoidPtr, Boolean]
+  type SecurityAttributes = CStruct3[DWord, CVoidPtr, BOOL]
   type CallbackContext = CVoidPtr
   type WaitOrTimerCallback = CFuncPtr2[CallbackContext, Boolean, Unit]
   type LocalHandle = CVoidPtr
@@ -50,6 +50,22 @@ object WinBaseApi {
   def GetCurrentDirectoryA(bufferLength: DWord, buffer: CString): DWord = extern
   def GetCurrentDirectoryW(bufferLength: DWord, buffer: CWString): DWord =
     extern
+  def GetUserNameW(buffer: CWString, size: Ptr[DWord]): Boolean = extern
+  def GetActiveProcessorCount(groupNumber: UShort): DWord = extern
+  def GetProcessAffinityMask(
+      process: Handle,
+      processAffinityMask: Ptr[CSize],
+      systemAffinityMask: Ptr[CSize]
+  ): Boolean = extern
+  def GetProcessGroupAffinity(
+      process: Handle,
+      groupCount: Ptr[UShort],
+      groupArray: Ptr[UShort]
+  ): Boolean = extern
+  def SetProcessAffinityMask(
+      process: Handle,
+      processAffinityMask: CSize
+  ): Boolean = extern
   def GetFileSecurityW(
       filename: CWString,
       requestedInformation: SecurityInformation,
@@ -106,6 +122,13 @@ object WinBaseApi {
       existingFileName: CWString,
       newFileName: CWString,
       flags: DWord
+  ): Boolean = extern
+
+  def QueryFullProcessImageNameW(
+      process: Handle,
+      flags: DWord,
+      exeName: CWString,
+      size: Ptr[DWord]
   ): Boolean = extern
 
   def RegisterWaitForSingleObject(
@@ -186,6 +209,8 @@ object WinBaseApiExt {
   final val UNPROTECTED_DACL_SECURITY_INFORMATION = 0x20000000L.toUInt
   final val UNPROTECTED_SACL_SECURITY_INFORMATION = 0x10000000L.toUInt
 
+  final val ALL_PROCESSOR_GROUPS = 0xffff.toUShort
+
   final val PAGE_READONLY = 0x02.toUInt
   final val PAGE_READWRITE = 0x04.toUInt
   final val PAGE_WRITECOPY = 0x08.toUInt
@@ -197,10 +222,10 @@ object WinBaseApiOps {
       extends AnyVal {
     def length: DWord = ref._1
     def securityDescriptor: CVoidPtr = ref._2
-    def inheritHandle: Boolean = ref._3
+    def inheritHandle: Boolean = ref._3 != FALSE
 
     def length_=(v: DWord): Unit = ref._1 = v
     def securityDescriptor_=(v: CVoidPtr): Unit = ref._2 = v
-    def inheritHandle_=(v: Boolean): Unit = ref._3 = v
+    def inheritHandle_=(v: Boolean): Unit = ref._3 = if (v) TRUE else FALSE
   }
 }

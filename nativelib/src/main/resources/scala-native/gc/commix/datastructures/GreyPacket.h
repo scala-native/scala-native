@@ -7,7 +7,7 @@
 #include "../Constants.h"
 #include "shared/GCTypes.h"
 #include "BlockRange.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "objectHeader.h"
 #include "immix_commix/UInt24.h"
 
 typedef Object *Stack_Type;

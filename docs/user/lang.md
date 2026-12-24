@@ -18,7 +18,9 @@ Scala Native supports parallel multi-threaded programming and assumes
 multi-threaded execution by default. Upon the absence of system threads
 in the linked program, Scala Native can automatically switch to
 single-threaded mode, allowing to get rid of redundant synchronization,
-as the state is never shared between threads.
+as the state is never shared between threads. Threads created by native
+libraries are not detected, see
+[callbacks on native threads](interop.md#callbacks-on-native-threads).
 
 Scala Native tries to follow the Java Memory Model, but by default uses
 more relaxed semantics in some areas. Due to the majority of immutable
@@ -53,7 +55,13 @@ Generally, Scala Native follows most of the special error conditions
 similarly to JVM:
 
 1.  Arrays throw `IndexOutOfBoundsException` on out-of-bounds access.
-2.  Casts throw `ClassCastException` on incorrect casts.
+2.  Casts throw `ClassCastException` on incorrect casts. Since 0.5.15 type
+    tests and casts against arrays check the element type, so an `Object[]`
+    is not a `String[]`. Libraries that create arrays with wrong element
+    types, e.g. compiled with an older Scala Native, can be linked with
+    `nativeConfig ~= { _.withSemanticsConfig(_.withStrictArrayCasts(false)) }`:
+    casts to arrays of references then only check for an array of references,
+    type tests stay exact.
 3.  Accessing a field or method on `null`, throwing `null` exception,
     throws `NullPointerException`.
 4.  Integer division by zero throws `ArithmeticException`.

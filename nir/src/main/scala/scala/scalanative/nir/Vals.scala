@@ -329,10 +329,20 @@ object Val {
    */
   final case class ByteString(bytes: Array[scala.Byte]) extends Val {
     def byteCount: scala.Int = bytes.length + 1
+
+    // By content, so that equal literals share one constant
+    override def equals(that: Any): scala.Boolean = that match {
+      case that: ByteString => java.util.Arrays.equals(bytes, that.bytes)
+      case _                => false
+    }
+    override def hashCode(): scala.Int = java.util.Arrays.hashCode(bytes)
   }
 
   /** A local SSA variable. */
-  final case class Local(id: nir.Local, valty: nir.Type) extends Val
+  final case class Local(id: nir.Local, valty: nir.Type) extends Val {
+    override def hashCode: scala.Int =
+      LocalHash(LocalHash.LocalPrefix, id, valty)
+  }
 
   /** A reference to a global variable, constant, or method. */
   final case class Global(name: nir.Global, valty: nir.Type) extends Val
@@ -363,7 +373,9 @@ object Val {
    */
   final case class Virtual(key: scala.Long) extends Val
 
-  /** A reference to `java.lang.Class[_]` of given symbol `name`.
+  /** A reference to the `java.lang.Class[_]` of the class `name`. In NIR older
+   *  than `Versions.arrayTypesRevision` all arrays of references use
+   *  `ObjectArray`.
    *
    *  Instances are emitted as global variables during code feneration. They are
    *  used to deduplicate `Class` instances. There should be only 1 instance per
@@ -372,9 +384,16 @@ object Val {
    *  Note that, althrough they are currently emitted as global variables,
    *  instances of this type could be constants. However, when we added
    *  multithreading and object monitors, we needed to edit one of its fields
-   *  (specifically, `lockWord`), which contains an `ObjectMonitor` or a bit set
-   *  of lock word.
+   *  (specifically, `lockWord`), which contains the state of its lock.
    */
-  final case class ClassOf(name: nir.Global.Top) extends Val
+  final case class ClassOf(name: nir.Global.Top) extends Val {
+
+    /** The type this is the class of, with arrays as `Type.Array`. */
+    def tpe: nir.Type = nir.Type.classOfType(nir.Type.Ref(name))
+  }
+  object ClassOf {
+    def apply(tpe: nir.Type): ClassOf =
+      ClassOf(nir.Type.classOfClassName(nir.Type.classOfType(tpe)))
+  }
 
 }

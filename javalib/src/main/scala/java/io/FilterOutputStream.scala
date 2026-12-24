@@ -9,8 +9,22 @@ class FilterOutputStream(protected var out: OutputStream) extends OutputStream {
 
   override def flush(): Unit = out.flush()
 
-  override def close(): Unit = {
-    flush()
-    out.close()
+  private var closed = false
+
+  /* Only the first call flushes and closes `out`. A flush failure does not
+   * keep `out` open: it is thrown, or suppressed by a failure to close.
+   */
+  override def close(): Unit = if (!closed) {
+    closed = true
+    var flushError: Throwable = null
+    try flush()
+    catch { case t: Throwable => flushError = t }
+    try out.close()
+    catch {
+      case t: Throwable =>
+        if (flushError != null && (flushError ne t)) t.addSuppressed(flushError)
+        throw t
+    }
+    if (flushError != null) throw flushError
   }
 }

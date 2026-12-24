@@ -31,7 +31,7 @@ package java.util.concurrent
  */
 
 import java.util
-import java.util.function.Consumer
+import java.util.function.{Consumer, Predicate}
 import java.util.{Iterator, Objects, Spliterator, Spliterators}
 
 import scala.scalanative.annotation.alwaysinline
@@ -167,6 +167,7 @@ object ConcurrentLinkedDeque {
 
     override def trySplit(): Spliterator[E] = {
       var p: Node[E] = null
+      var next: Node[E] = null
       val q = this.queue
       val b = batch
       val n =
@@ -179,14 +180,16 @@ object ConcurrentLinkedDeque {
         if (p.item == null && (p eq { p = p.next; p })) current = {
           p = q.first; p
         }
-        if (p != null && p.next != null) {
+        if (p != null && { next = p.next; next } != null) {
           val a = new Array[AnyRef](n)
           var i = 0
 
-          while (p != null && i < n) {
+          // An ordered split must leave a suffix for the parent.
+          while ({
             if ({ a(i) = p.item; a(i) } != null) i += 1
-            if (p eq { p = p.next; p }) p = q.first
-          }
+            if (p eq { p = next; p }) p = q.first
+            p != null && { next = p.next; next } != null && i < n
+          }) ()
 
           if ({ current = p; current } == null) exhausted = true
           if (i > 0) {
@@ -207,7 +210,7 @@ object ConcurrentLinkedDeque {
       var p: Node[E] = null
       if (action == null) throw new NullPointerException
       val q = this.queue
-      if (!exhausted && ({ p = current; p } != null) || ({
+      if (!exhausted && ({ p = current; p } != null || {
             p = q.first; p
           } != null)) {
         exhausted = true
@@ -223,7 +226,7 @@ object ConcurrentLinkedDeque {
       var p: Node[E] = null
       if (action == null) throw new NullPointerException
       val q = this.queue
-      if (!exhausted && ({ p = current; p } != null) || ({
+      if (!exhausted && ({ p = current; p } != null || {
             p = q.first; p
           } != null)) {
         var e: E = null.asInstanceOf[E]
@@ -298,35 +301,31 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   private def linkFirst(e: E): Unit = {
     val newNode = new Node[E](Objects.requireNonNull(e))
 
-    while (true) {
+    while (true) { // restartFromHead
+      var h = head
+      var p = h
+      var q: Node[E] = null
       var restart = false
       while (!restart) {
-        restart = false
-
-        var h = head
-        var p = h
-        var q: Node[E] = null
-        // Check for head updates every other hop.
-        while (true)
-          if ({ q = p.prev; q } != null && { p = q; q = p.prev; q } != null)
-            // If p == q, we are sure to follow head instead.
-            p =
-              if (h ne { h = head; h }) h
-              else q
-          else if (p.next eq p) // PREV_TERMINATOR
-            restart = true
-          else {
-            // p is first node
-            newNode.lazySetNext(p) // CAS piggyback
-            if (p.casPrev(null, newNode)) {
-              // Successful CAS is the linearization point
-              // for e to become an element of this deque,
-              // and for newNode to become "live".
-              if (p ne h)
-                casHead(h, newNode) // Failure is OK.// hop two nodes at a time
-              return
-            }
+        if ({ q = p.prev; q } != null && { p = q; q = p.prev; q } != null)
+          // Check for head updates every other hop.
+          // If p == q, we are sure to follow head instead.
+          p = if (h ne { h = head; h }) h else q
+        else if (p.next eq p) // PREV_TERMINATOR
+          restart = true
+        else {
+          // p is first node
+          newNode.lazySetNext(p) // CAS piggyback
+          if (p.casPrev(null, newNode)) {
+            // Successful CAS is the linearization point
+            // for e to become an element of this deque,
+            // and for newNode to become "live".
+            if (p ne h) // hop two nodes at a time; failure is OK
+              casHead(h, newNode)
+            return
           }
+          // Lost CAS race to another thread; re-read prev
+        }
       }
     }
   }
@@ -334,42 +333,32 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   /** Links e as last element.
    */
   private def linkLast(e: E): Unit = {
+    val newNode = new Node[E](Objects.requireNonNull(e))
 
-    val newNode = new ConcurrentLinkedDeque.Node[E](Objects.requireNonNull(e))
-
-    var restartFromTail = false
-    while (!restartFromTail) {
-      restartFromTail = false
-
-      while (true) {
-        var t = tail
-        var p = t
-        var q: ConcurrentLinkedDeque.Node[E] = null
-        while (true) {
+    while (true) { // restartFromTail
+      var t = tail
+      var p = t
+      var q: Node[E] = null
+      var restart = false
+      while (!restart) {
+        if ({ q = p.next; q } != null && { p = q; q = p.next; q } != null)
           // Check for tail updates every other hop.
-          if (({ q = p.next; q } != null) && ({ p = q; q = p.next; q } != null))
-            // If p == q, we are sure to follow tail instead.
-            p =
-              if (t ne { t = tail; t }) t
-              else q
-          else if (p.prev eq p) // NEXT_TERMINATOR
-            restartFromTail = true
-          else {
-            // p is last node
-            newNode.lazySetPrev(p) // CAS piggyback
-
-            if (p.casNext(null, newNode)) {
-              // Successful CAS is the linearization point
-              // for e to become an element of this deque,
-              // and for newNode to become "live".
-
-              // hop two nodes at a time
-              if (p ne t)
-                casTail(t, newNode) // Failure is OK.
-
-              return
-            }
+          // If p == q, we are sure to follow tail instead.
+          p = if (t ne { t = tail; t }) t else q
+        else if (p.prev eq p) // NEXT_TERMINATOR
+          restart = true
+        else {
+          // p is last node
+          newNode.lazySetPrev(p) // CAS piggyback
+          if (p.casNext(null, newNode)) {
+            // Successful CAS is the linearization point
+            // for e to become an element of this deque,
+            // and for newNode to become "live".
+            if (p ne t) // hop two nodes at a time; failure is OK
+              casTail(t, newNode)
+            return
           }
+          // Lost CAS race to another thread; re-read next
         }
       }
     }
@@ -585,27 +574,17 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   private final def updateHead(): Unit = {
     // Either head already points to an active node, or we keep
     // trying to cas it to the first node until it does.
-
-    var h, p, q = null.asInstanceOf[Node[E]]
-
-    var restartFromHead = true
-
-    while (restartFromHead) {
-      restartFromHead = false
-
-      while ({ h = head; h }.item == null && { p = h.prev; p } != null) {
-        while (!restartFromHead) {
-          if ({ q = p.prev; q } == null || { p = q; q = p.prev; q } == null) {
-            // It is possible that p is PREV_TERMINATOR,
-            // but if so, the CAS is guaranteed to fail.
-            if (casHead(h, p)) return
-            else restartFromHead = true
-          } else if (h ne head) {
-            restartFromHead = true
-          } else {
-            p = q
-          }
-        }
+    var h, p, q: Node[E] = null
+    while ({ h = head; h }.item == null && { p = h.prev; p } != null) {
+      var restart = false
+      while (!restart) {
+        if ({ q = p.prev; q } == null || { p = q; q = p.prev; q } == null) {
+          // It is possible that p is PREV_TERMINATOR,
+          // but if so, the CAS is guaranteed to fail.
+          if (casHead(h, p)) return
+          else restart = true
+        } else if (h ne head) restart = true
+        else p = q
       }
     }
   }
@@ -613,155 +592,71 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   private final def updateTail(): Unit = {
     // Either tail already points to an active node, or we keep
     // trying to cas it to the last node until it does.
-
-    var t, p, q = null.asInstanceOf[Node[E]]
-
-    var restartFromTail = true
-
-    while (restartFromTail) {
-      restartFromTail = false
-
-      while ({ t = tail; t }.item == null && { p = t.next; p } != null)
-        while (true)
-          if ({ q = p.next; q } == null || { p = q; q = p.next; q } == null) {
-            // It is possible that p is NEXT_TERMINATOR,
-            // but if so, the CAS is guaranteed to fail.
-            if (casTail(t, p)) return
-            else restartFromTail = true
-          } else if (t ne tail) restartFromTail = true
-          else p = q
+    var t, p, q: Node[E] = null
+    while ({ t = tail; t }.item == null && { p = t.next; p } != null) {
+      var restart = false
+      while (!restart) {
+        if ({ q = p.next; q } == null || { p = q; q = p.next; q } == null) {
+          // It is possible that p is NEXT_TERMINATOR,
+          // but if so, the CAS is guaranteed to fail.
+          if (casTail(t, p)) return
+          else restart = true
+        } else if (t ne tail) restart = true
+        else p = q
+      }
     }
-  }
-
-  private object SkipDeletedStates {
-    final val State_BEGIN = 1
-    final val State_WHILE_ACTIVE = 2
-    final val State_FIND_ACTIVE = 3
-
-    final val State_WHILE_ACTIVE_TEST = 98
-    final val State_DONE = 99
   }
 
   private def skipDeletedPredecessors(x: Node[E]): Unit = {
-    import SkipDeletedStates._
-
-    // A Finite State Machine (FSM) to closely follow Java break/continue logic
-    var state = State_BEGIN
-    while (state != State_DONE) {
-      var prev = x.prev
-      var p = prev // Dummy value, will get overwritten.
-
-      state match {
-        case State_BEGIN =>
-          val prev = x.prev
-          // assert next != null;
-          // assert x != NEXT_TERMINATOR;
-          // assert x != PREV_TERMINATOR;
-
-          p = prev
-          state = State_FIND_ACTIVE
-
-        case State_FIND_ACTIVE =>
-          var findActive = true
-
-          while (findActive) {
-            findActive = true
-            if (p.item != null) {
-              findActive = false // state stays State_FIND_ACTIVE
-            } else {
-              val q = p.prev
-              if (q == null) {
-                findActive = false
-
-                if (p.next eq p)
-                  state = State_WHILE_ACTIVE
-              } else if (p eq q) {
-                findActive = false
-                state = State_WHILE_ACTIVE
-              } else {
-                p = q
-              }
-
-              // found active CAS target
-              if (state != State_WHILE_ACTIVE) {
-                if (prev == p || x.casPrev(prev, p))
-                  return
-              }
-
-              state = State_WHILE_ACTIVE_TEST
-            }
-          }
-
-        case State_WHILE_ACTIVE_TEST =>
-          state =
-            if ((x.item != null || x.next == null)) State_WHILE_ACTIVE_TEST
-            else State_DONE
-
-        case unknown =>
-          state = State_DONE
+    while ({
+      val prev = x.prev
+      // assert prev != null;
+      // assert x != NEXT_TERMINATOR;
+      // assert x != PREV_TERMINATOR;
+      var p = prev
+      var found = false
+      var restart = false
+      while (!found && !restart) {
+        if (p.item != null) found = true
+        else {
+          val q = p.prev
+          if (q == null) {
+            if (p.next eq p) restart = true
+            else found = true
+          } else if (p eq q) restart = true
+          else p = q
+        }
       }
-    }
+      // found active CAS target
+      if (found && ((prev eq p) || x.casPrev(prev, p))) return
+      x.item != null || x.next == null
+    }) ()
   }
 
   private def skipDeletedSuccessors(x: Node[E]): Unit = {
-    import SkipDeletedStates._
-
-    // A Finite State Machine (FSM) to closely follow Java break/continue logic
-    var state = State_BEGIN
-    while (state != State_DONE) {
-      var next = x.next
-      var p = next // Dummy value, will get overwritten. Avoid Scala 2/3 quirks
-
-      state match {
-        case State_BEGIN =>
-          val next = x.next
-          // assert next != null;
-          // assert x != NEXT_TERMINATOR;
-          // assert x != PREV_TERMINATOR;
-
-          p = next
-          state = State_FIND_ACTIVE
-
-        case State_FIND_ACTIVE =>
-          var findActive = true
-
-          while (findActive) {
-            findActive = true
-            if (p.item != null) {
-              findActive = false // state stays State_FIND_ACTIVE
-            } else {
-              val q = p.next
-              if (q == null) {
-                findActive = false
-
-                if (p.next eq p)
-                  state = State_WHILE_ACTIVE
-              } else if (p eq q) {
-                findActive = false
-                state = State_WHILE_ACTIVE
-              } else {
-                p = q
-              }
-
-              // found active CAS target
-              if (state != State_WHILE_ACTIVE) {
-                if (next == p || x.casNext(next, p))
-                  return
-              }
-
-              state = State_WHILE_ACTIVE_TEST
-            }
-          }
-
-        case State_WHILE_ACTIVE_TEST =>
-          state =
-            if ((x.item != null || x.prev == null)) State_WHILE_ACTIVE_TEST
-            else State_DONE
-
-        case unknown =>
-          state = State_DONE
+    while ({
+      val next = x.next
+      // assert next != null;
+      // assert x != NEXT_TERMINATOR;
+      // assert x != PREV_TERMINATOR;
+      var p = next
+      var found = false
+      var restart = false
+      while (!found && !restart) {
+        if (p.item != null) found = true
+        else {
+          val q = p.next
+          if (q == null) {
+            if (p.prev eq p) restart = true
+            else found = true
+          } else if (p eq q) restart = true
+          else p = q
+        }
       }
-    }
+      // found active CAS target
+      if (found && ((next eq p) || x.casNext(next, p))) return
+      x.item != null || x.prev == null
+    }) ()
   }
 
   /** Returns the successor of p, or the first node if p.next has been linked to
@@ -791,30 +686,25 @@ class ConcurrentLinkedDeque[E <: AnyRef]
    */
 
   private[concurrent] def first: Node[E] = {
-    while (true) {
-      var restartFromHead = true
-
-      while (restartFromHead) {
-        restartFromHead = false
-
-        var h = head
-        var p = h
-        var q: ConcurrentLinkedDeque.Node[E] = null
-
-        while (true) {
+    while (true) { // restartFromHead
+      var h = head
+      var p = h
+      var q: Node[E] = null
+      var restart = false
+      while (!restart) {
+        if ({ q = p.prev; q } != null && { p = q; q = p.prev; q } != null)
           // Check for head updates every other hop.
-          if (({ q = p.prev; q } != null) && ({ p = q; q = p.prev; q } != null))
-            // If p == q, we are sure to follow head instead.
-            p =
-              if (h ne { h = head; h }) h
-              else q
-          else if ((p eq h) || casHead(h, p)) return p
-          else restartFromHead = true
-        }
+          // If p == q, we are sure to follow head instead.
+          p = if (h ne { h = head; h }) h else q
+        else if ((p eq h) ||
+            // It is possible that p is PREV_TERMINATOR,
+            // but if so, the CAS is guaranteed to fail.
+            casHead(h, p))
+          return p
+        else restart = true
       }
     }
-    // unreachable
-    null
+    null // unreachable
   }
 
   /** Returns the last node, the unique node p for which: p.next == null &&
@@ -822,29 +712,25 @@ class ConcurrentLinkedDeque[E <: AnyRef]
    *  Guarantees that tail is set to the returned node.
    */
   private[concurrent] def last: Node[E] = {
-
-    while (true) {
+    while (true) { // restartFromTail
+      var t = tail
+      var p = t
+      var q: Node[E] = null
       var restart = false
-
       while (!restart) {
-        var t = tail
-        var p = t
-        var q: Node[E] = null
-        // Check for tail updates every other hop.
-
-        while (true)
-          if ({ q = p.next; q } != null && { p = q; q = p.next; q } != null)
-            // If p == q, we are sure to follow tail instead.
-            p =
-              if (t ne { t = tail; t }) t
-              else q
-          else if ((p eq t) || casTail(t, p)) return p
-          else restart = true
+        if ({ q = p.next; q } != null && { p = q; q = p.next; q } != null)
+          // Check for tail updates every other hop.
+          // If p == q, we are sure to follow tail instead.
+          p = if (t ne { t = tail; t }) t else q
+        else if ((p eq t) ||
+            // It is possible that p is NEXT_TERMINATOR,
+            // but if so, the CAS is guaranteed to fail.
+            casTail(t, p))
+          return p
+        else restart = true
       }
     }
-
-    // unreachable
-    null
+    null // unreachable
   }
 
   /** Returns element unless it is null, in which case throws
@@ -875,18 +761,17 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     this()
     var h, t: Node[E] = null
 
-    c.forEach { e =>
-      {
-        val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
 
-        if (h == null) {
-          h = newNode
-          t = newNode
-        } else {
-          t.lazySetNext(newNode)
-          newNode.lazySetPrev(t)
-          t = newNode
-        }
+      if (h == null) {
+        h = newNode
+        t = newNode
+      } else {
+        t.lazySetNext(newNode)
+        newNode.lazySetPrev(t)
+        t = newNode
       }
     }
 
@@ -960,23 +845,43 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   }
 
   override def peekFirst(): E = {
-    var p = first
-    while (p != null) {
-      val item = p.item
-      if (item != null) return item
-      p = succ(p)
+    while (true) {
+      val start = first
+      var p = start
+      var item = p.item
+      var restart = false
+      while (item == null && p != null && !restart) {
+        val next = p.next
+        restart = p eq next
+        if (!restart) {
+          p = next
+          if (p != null) item = p.item
+        }
+      }
+      // A concurrent prepend can make this scan miss a new first element.
+      if (!restart && start.prev == null) return item
     }
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   override def peekLast(): E = {
-    var p = last
-    while (p != null) {
-      val item = p.item
-      if (item != null) return item
-      p = pred(p)
+    while (true) {
+      val start = last
+      var p = start
+      var item = p.item
+      var restart = false
+      while (item == null && p != null && !restart) {
+        val prev = p.prev
+        restart = p eq prev
+        if (!restart) {
+          p = prev
+          if (p != null) item = p.item
+        }
+      }
+      // A concurrent append can make this scan miss a new last element.
+      if (!restart && start.next == null) return item
     }
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   /** throws NoSuchElementException
@@ -988,36 +893,59 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   override def getLast(): E = screenNullResult(peekLast())
 
   override def pollFirst(): E = {
-    var p = first
-
-    while (p != null) {
-      val item = p.item
-
-      if (item != null && p.casItem(item, null.asInstanceOf[E])) {
-        unlink(p)
-        return item
+    while (true) {
+      val start = first
+      var p = start
+      var restart = false
+      while (!restart) {
+        val item = p.item
+        if (item != null) {
+          // Recheck that this scan still starts at the first node.
+          if (start.prev != null) restart = true
+          else if (p.casItem(item, null.asInstanceOf[E])) {
+            unlink(p)
+            return item
+          }
+        }
+        if (!restart) {
+          val next = p.next
+          if (p eq next) restart = true
+          else if (next == null) {
+            if (start.prev == null) return null.asInstanceOf[E]
+            restart = true
+          } else p = next
+        }
       }
-
-      p = succ(p)
     }
-
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   override def pollLast(): E = {
-    var p = last
-
-    while (p != null) {
-      val item = p.item
-      if (item != null && p.casItem(item, null.asInstanceOf[E])) {
-        unlink(p)
-        return item
+    while (true) {
+      val start = last
+      var p = start
+      var restart = false
+      while (!restart) {
+        val item = p.item
+        if (item != null) {
+          // Recheck that this scan still starts at the last node.
+          if (start.next != null) restart = true
+          else if (p.casItem(item, null.asInstanceOf[E])) {
+            unlink(p)
+            return item
+          }
+        }
+        if (!restart) {
+          val prev = p.prev
+          if (p eq prev) restart = true
+          else if (prev == null) {
+            if (start.next == null) return null.asInstanceOf[E]
+            restart = true
+          } else p = prev
+        }
       }
-
-      p = pred(p)
     }
-
-    null.asInstanceOf[E]
+    null.asInstanceOf[E] // unreachable
   }
 
   /** throws NoSuchElementException
@@ -1086,7 +1014,8 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     var p = first
     while (p != null) {
       val item = p.item
-      if (item != null && o == item && p.casItem(item, null.asInstanceOf[E])) {
+      if (item != null && o.equals(item) &&
+          p.casItem(item, null.asInstanceOf[E])) {
         unlink(p)
         return true
       }
@@ -1113,7 +1042,8 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     var p = last
     while (p != null) {
       val item = p.item
-      if (item != null && o == item && p.casItem(item, null.asInstanceOf[E])) {
+      if (item != null && o.equals(item) &&
+          p.casItem(item, null.asInstanceOf[E])) {
         unlink(p)
         return true
       }
@@ -1132,11 +1062,12 @@ class ConcurrentLinkedDeque[E <: AnyRef]
    *    {@code true} if this deque contains the specified element
    */
   override def contains(o: Any): Boolean = {
-    if (o != null) {
+    val query = o.asInstanceOf[AnyRef]
+    if (query ne null) {
       var p = first
       while (p != null) {
         val item = p.item
-        if (item != null && o == item) return true
+        if (item != null && query.equals(item)) return true
         p = succ(p)
       }
     }
@@ -1222,8 +1153,9 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     var beginningOfTheEnd: Node[E] = null
     var last: Node[E] = null
 
-    c.forEach { e =>
-      val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
       if (beginningOfTheEnd == null) beginningOfTheEnd = {
         last = newNode; last
       }
@@ -1235,20 +1167,16 @@ class ConcurrentLinkedDeque[E <: AnyRef]
     }
     if (beginningOfTheEnd == null) return false
     // Atomically append the chain at the tail of this collection
-    var restart = false
-    while (!restart) {
-      restart = false
-
+    while (true) { // restartFromTail
       var t = tail
       var p = t
       var q: Node[E] = null
-      // Check for tail updates every other hop.
-      while (true)
+      var restart = false
+      while (!restart) {
         if ({ q = p.next; q } != null && { p = q; q = p.next; q } != null)
+          // Check for tail updates every other hop.
           // If p == q, we are sure to follow tail instead.
-          p =
-            if (t ne { t = tail; t }) t
-            else q
+          p = if (t ne { t = tail; t }) t else q
         else if (p.prev eq p) // NEXT_TERMINATOR
           restart = true
         else {
@@ -1265,11 +1193,44 @@ class ConcurrentLinkedDeque[E <: AnyRef]
             }
             return true
           }
+          // Lost CAS race to another thread; re-read next
         }
+      }
     }
 
     // unreachable
     false
+  }
+
+  override def removeIf(filter: Predicate[_ >: E]): Boolean = {
+    Objects.requireNonNull(filter)
+    bulkRemove(filter)
+  }
+
+  override def removeAll(c: util.Collection[_]): Boolean = {
+    Objects.requireNonNull(c)
+    bulkRemove((e: E) => c.contains(e))
+  }
+
+  override def retainAll(c: util.Collection[_]): Boolean = {
+    Objects.requireNonNull(c)
+    bulkRemove((e: E) => !c.contains(e))
+  }
+
+  private def bulkRemove(filter: Predicate[_ >: E]): Boolean = {
+    var removed = false
+    var p = first
+    while (p != null) {
+      val next = succ(p)
+      val item = p.item
+      if (item != null && filter.test(item) &&
+          p.casItem(item, null.asInstanceOf[E])) {
+        unlink(p)
+        removed = true
+      }
+      p = next
+    }
+    removed
   }
 
   /** Removes all of the elements from this deque.

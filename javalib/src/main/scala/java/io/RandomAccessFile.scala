@@ -1,13 +1,14 @@
 package java.io
 
 import java.nio.channels.{FileChannel, FileChannelImpl}
+import java.util.WindowsHelperMethods.toWindowsPath
 import java.{lang => jl}
 
 import scala.scalanative.windows
 import scalanative.meta.LinktimeInfo.isWindows
 import scalanative.posix.fcntl
 import scalanative.posix.sys.stat
-import scalanative.unsafe.{Zone, toCString, toCWideStringUTF16LE}
+import scalanative.unsafe.{Zone, toCString}
 
 import windows.FileApiExt._
 import windows._
@@ -29,11 +30,12 @@ class RandomAccessFile private (
     )
   def this(name: String, mode: String) = this(new File(name), mode)
 
+  // All reads and writes go through the one channel and its position lock.
   private lazy val in =
-    new DataInputStream(new FileInputStream(fd, Some(file)))
+    new DataInputStream(FileChannelImpl.newInputStream(channel))
   private lazy val out =
-    new DataOutputStream(new FileOutputStream(fd, Some(file)))
-  private lazy val channel =
+    new DataOutputStream(FileChannelImpl.newOutputStream(channel))
+  private val channel =
     new FileChannelImpl(
       fd,
       Some(file),
@@ -52,7 +54,7 @@ class RandomAccessFile private (
     fd
 
   def getFilePointer(): Long =
-    channel.position()
+    channel.streamPosition()
 
   def length(): Long =
     file.length()
@@ -146,20 +148,17 @@ class RandomAccessFile private (
     in.readUTF()
 
   def seek(pos: Long): Unit =
-    channel.position(pos)
+    channel.streamSeek(pos)
 
   def setLength(newLength: Long): Unit =
-    channel.truncate(newLength)
+    channel.streamTruncate(newLength)
 
   override def skipBytes(n: Int): Int =
     if (n <= 0) 0
     else {
       val currentPosition = getFilePointer()
-      val fileLength = length()
-      val toSkip =
-        if (currentPosition + n > fileLength) fileLength - currentPosition
-        else n.toLong
-      seek(toSkip)
+      val toSkip = Math.max(0L, Math.min(n.toLong, length() - currentPosition))
+      seek(currentPosition + toSkip)
       toSkip.toInt
     }
 
@@ -239,6 +238,7 @@ class RandomAccessFile private (
 
 private object RandomAccessFile {
   private def fileDescriptor(file: File, _flags: String) = {
+    file.requireValidPath()
     if (_flags == "r" && !file.exists())
       throw new FileNotFoundException(file.getName())
 
@@ -275,8 +275,9 @@ private object RandomAccessFile {
         case _ => invalidFlags()
       }
 
+      def fail() = throw new FileNotFoundException(file.getName())
       val handle = FileApi.CreateFileW(
-        toCWideStringUTF16LE(file.getPath()),
+        toWindowsPath(file.getPath()),
         desiredAccess = access,
         shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
         securityAttributes = null,
@@ -285,8 +286,7 @@ private object RandomAccessFile {
         templateFile = null
       )
 
-      if (handle == HandleApiExt.INVALID_HANDLE_VALUE)
-        throw new FileNotFoundException(file.getName())
+      if (handle == HandleApiExt.INVALID_HANDLE_VALUE) fail()
 
       new FileDescriptor(handle, readOnly = _flags == "r")
     }

@@ -4,13 +4,13 @@ import java.io.{File, PrintWriter}
 import java.nio.file.attribute.FileTime
 import java.nio.file.{Files, Path, Paths}
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.{Await, duration}
 import scala.util.Try
 
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build._
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 import scala.scalanative.util.Scope
@@ -128,13 +128,36 @@ class IncCompilationTest extends codegen.CodeGenSpec {
     }
   }
 
-  private def objects(dir: Path): Map[Path, FileTime] =
-    IO.getAll(dir, "glob:**.o")
+  private def objects(
+      dir: Path,
+      pattern: String = "glob:**.o"
+  ): Map[Path, FileTime] =
+    IO.getAll(dir, pattern)
       .map(p => p -> Files.getLastModifiedTime(p))
       .toMap
 
+  /** Lets the work still running after a failed build finish writing. */
+  private def settle(snapshot: () => Map[Path, FileTime]): Unit = {
+    def loop(previous: Map[Path, FileTime], attempts: Int): Unit = {
+      Thread.sleep(2000)
+      val current = snapshot()
+      if (current != previous && attempts > 0) loop(current, attempts - 1)
+    }
+    loop(snapshot(), attempts = 30)
+  }
+
   private def nativeLibObjects(config: Config): Map[Path, FileTime] =
     objects(config.workDir.resolve("dependencies"))
+
+  /** Generated LLVM IR files, except the symbol table, which names every
+   *  method.
+   */
+  private def generatedIRFiles(config: Config): Seq[Path] =
+    IO.getAll(config.workDir.resolve("generated"), "glob:**.ll")
+      .filterNot(_.getFileName.toString == "__symbolTable.ll")
+
+  private def generatedIR(config: Config): Seq[String] =
+    generatedIRFiles(config).map(p => new String(Files.readAllBytes(p)))
 
   private def generatedIRObjects(config: Config): Map[Path, FileTime] = {
     val dependencies = config.workDir.resolve("dependencies")
@@ -214,13 +237,7 @@ class IncCompilationTest extends codegen.CodeGenSpec {
         "build reaching SCALANATIVE_TEST_FAIL succeeded",
         Try(buildAwait(config)).isFailure
       )
-      // Let compilations still running after the failure finish writing.
-      def settled(previous: Map[Path, FileTime], attempts: Int): Unit = {
-        Thread.sleep(2000)
-        val current = nativeLibObjects(config)
-        if (current != previous && attempts > 0) settled(current, attempts - 1)
-      }
-      settled(nativeLibObjects(config), attempts = 30)
+      settle(() => nativeLibObjects(config))
       val overwritten = okObject()
       assertNotEquals(
         "ok.c not compiled with the failing config",
@@ -279,6 +296,127 @@ class IncCompilationTest extends codegen.CodeGenSpec {
       )
     }
 
+  /* Builds A, which takes a B defined in another directory, so in another
+   * generated file, without reading its fields: its definitions do not change
+   * with them. Then changes the fields of B and checks that A is generated
+   * again.
+   */
+  private def assertDependentIRRegenerated(
+      nativeConfig: NativeConfig,
+      fields: String,
+      changedFields: String
+  ): Unit = withOutDir { outDir =>
+    Scope { implicit in =>
+      val classesDir = Files.createDirectory(outDir.resolve("classes"))
+      val compiler = NIRCompiler.getCompiler(classesDir)
+      // Compiled again from the same paths, which the positions of A include
+      val sources = Map(
+        "a/A.scala" ->
+          """|object A {
+             |  @noinline def use(b: B): Boolean = b eq null
+             |  def main(args: Array[String]): Unit = println(use(B.make()))
+             |}""".stripMargin,
+        "b/B.scala" -> ""
+      )
+      NIRCompiler.withSourceDir(sources) { sourcesDir =>
+        def compileB(fields: String): Unit = {
+          IO.write(
+            sourcesDir.resolve("b").resolve("B.scala"),
+            s"""|class B { $fields }
+                |object B { def make(): B = new B }""".stripMargin
+          )
+          compiler.compile(sourcesDir)
+        }
+        val config = makeConfig(classesDir, "out3", "A", nativeConfig)
+          .withBaseDir(outDir.resolve("build"))
+        def irOfA(): String = generatedIR(config).find(_.contains("D3use")).get
+
+        compileB(fields)
+        buildAwait(config)
+        val before = irOfA()
+        compileB(changedFields)
+        buildAwait(config)
+        assertTrue("IR of A reused", before != irOfA())
+      }
+    }
+  }
+
+  // The size of B is in the dereferenceable attributes of A
+  @Test def classSizeChangeRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig.withOptimize(false),
+      fields = "val x: Long = 1L",
+      changedFields = "val x: Long = 1L; val y: Long = 2L"
+    )
+
+  // The fields of B are in the debug metadata of A
+  @Test def classFieldsChangeRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig
+        .withOptimize(false)
+        .withSourceLevelDebuggingConfig(_.enableAll),
+      fields = "val x: Long = 1L",
+      changedFields = "val y: Long = 1L"
+    )
+
+  // Aligned fields are ordered by their group, so are their debug offsets
+  @Test def alignedFieldsReorderRegeneratesDependentIR(): Unit =
+    assertDependentIRRegenerated(
+      defaultNativeConfig
+        .withOptimize(false)
+        .withSourceLevelDebuggingConfig(_.enableAll),
+      fields =
+        """|
+           |  @scala.scalanative.annotation.align(64, "a") var x: Long = 1L
+           |  @scala.scalanative.annotation.align(64, "b") var y: Long = 2L
+           |""".stripMargin,
+      changedFields =
+        """|
+           |  @scala.scalanative.annotation.align(64, "b") var x: Long = 1L
+           |  @scala.scalanative.annotation.align(64, "a") var y: Long = 2L
+           |""".stripMargin
+    )
+
+  // A failed generation keeps no keys, so its stale outputs are not reused
+  @Test def failedGenerationKeepsNoKeys(): Unit = withOutDir { outDir =>
+    Scope { implicit in =>
+      val classesDir = Files.createDirectory(outDir.resolve("classes"))
+      val compiler = NIRCompiler.getCompiler(classesDir)
+      val config = makeConfig(
+        classesDir,
+        "out4",
+        "A",
+        defaultNativeConfig.withOptimize(false)
+      ).withBaseDir(outDir.resolve("build"))
+      def compileA(marker: String): Unit = compiler.compile(
+        s"""|object A {
+            |  @noinline def $marker(): Int = 1
+            |  def main(args: Array[String]): Unit = println($marker())
+            |}""".stripMargin
+      )
+      def read(p: Path): String = new String(Files.readAllBytes(p))
+
+      compileA("markerOne")
+      buildAwait(config)
+      val outFile =
+        generatedIRFiles(config).find(read(_).contains("markerOne")).get
+      val stale = Files.readAllBytes(outFile)
+
+      // A directory in place of the output fails its generation
+      compileA("markerTwo")
+      Files.delete(outFile)
+      Files.createDirectory(outFile)
+      assertTrue("build failed", Try(buildAwait(config)).isFailure)
+      settle(() => objects(config.workDir, "glob:**.{ll,o}"))
+
+      // Put back the stale output
+      Files.delete(outFile)
+      Files.write(outFile, stale)
+      buildAwait(config)
+      assertTrue("IR of A reused", read(outFile).contains("markerTwo"))
+    }
+  }
+
   private def makeChanged(outDir: Path, changedTop: Set[String])(implicit
       in: Scope
   ): Unit = {
@@ -324,5 +462,7 @@ class IncCompilationTest extends codegen.CodeGenSpec {
     .withMode(Discover.mode())
     .withOptimize(Discover.optimize())
     .withBaseName("out")
+    // Tests read the generated IR as text
+    .withEmitTextualIR(true)
 
 }

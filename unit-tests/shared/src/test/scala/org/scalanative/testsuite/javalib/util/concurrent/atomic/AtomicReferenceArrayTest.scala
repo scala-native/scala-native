@@ -51,8 +51,8 @@ class AtomicReferenceArrayTest extends JSR166Test {
   /** Initialize AtomicReferenceArray<Class> with SubClass[]
    */
   @Test def testConstructorSubClassArray(): Unit = {
-    val a = Array[Number](two, one, three, four, seven)
-    val aa = new AtomicReferenceArray[Number](a)
+    val a = Array[Integer](two, one, three, four, seven)
+    val aa = new AtomicReferenceArray[Number](a.asInstanceOf[Array[Number]])
     assertEquals(a.length, aa.length)
     for (i <- 0 until a.length) {
       assertSame(a(i), aa.get(i))

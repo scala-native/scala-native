@@ -1,0 +1,114 @@
+name: Run tests Toolchain
+# Toolchain tests on the JVM and cross compilation
+# Called from ci.yml, see scripts/ci/plan.scala
+on:
+  workflow_call:
+    inputs:
+      extended: { type: boolean, default: false }
+
+permissions:
+  contents: read
+
+env:
+  CI_SHARE_BUILD_OUTPUTS: ${{ vars.CI_SHARE_BUILD_OUTPUTS != 'false' }}
+
+jobs:
+  tools-tests:
+    name: Tools tests (${{ matrix.scala }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        scala: ["3"]
+    steps: &tools-tests-steps
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: ${{ matrix.scala }}
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: ${{ matrix.scala }}
+      - name: Test tools
+        timeout-minutes: 45
+        run: sbt "test-tools ${{ matrix.scala }}" "toolsBenchmarks${{ env.project-version }}/Jmh/compile"
+
+  tools-tests-scala2:
+    name: Tools tests (${{ matrix.scala }})
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scala: ["2.13", "2.12"]
+    steps: *tools-tests-steps
+
+  cross-compile:
+    name: Cross compile (${{ matrix.scala }})
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scala: ["2.12", "2.13", "3"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: ${{ matrix.scala }}
+          java-version: 17
+          native-toolchain: false
+      - name: Cross compile compiler plugins and Scala standard library
+        timeout-minutes: 120
+        run: sbt "test-cross-compile ${{ matrix.scala }}"
+
+  # Code generation writes bitcode by default: the runtime tests built from textual IR
+  textual-ir:
+    name: Runtime textual IR
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_EMIT_TEXTUAL_IR: "true"
+        run: sbt "test-runtime-native 3"
+
+  # `zig cc` as the C/C++ compiler
+  zig:
+    name: Runtime zig
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+          native-toolchain: false
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: "0.17.1"
+          # Saved under a new key on every run
+          use-cache: false
+      # Discover looks for clang and clang++ in LLVM_BIN, zig has only `zig cc`
+      - name: Use zig as clang
+        run: |
+          bin="$RUNNER_TEMP/zig-clang"
+          mkdir -p "$bin"
+          printf '#!/bin/sh\nexec zig cc "$@"\n' > "$bin/clang"
+          printf '#!/bin/sh\nexec zig c++ "$@"\n' > "$bin/clang++"
+          chmod +x "$bin/clang" "$bin/clang++"
+          echo "LLVM_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Run tests
+        timeout-minutes: 60
+        env:
+          SCALANATIVE_MODE: release-fast
+        run: sbt "test-runtime-native 3"

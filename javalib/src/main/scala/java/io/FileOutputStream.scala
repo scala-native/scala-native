@@ -1,6 +1,7 @@
 package java.io
 
 import java.nio.channels.{FileChannel, FileChannelImpl}
+import java.util.WindowsHelperMethods.toWindowsPath
 
 import scala.scalanative.libc._
 import scala.scalanative.meta.LinktimeInfo.isWindows
@@ -11,11 +12,15 @@ import scala.scalanative.windows.FileApiExt._
 import scala.scalanative.windows.HandleApiExt._
 import scala.scalanative.windows.winnt.AccessRights._
 
-class FileOutputStream(fd: FileDescriptor, file: Option[File])
-    extends OutputStream {
+class FileOutputStream private[java] (
+    fd: FileDescriptor,
+    file: Option[File],
+    append: Boolean
+) extends OutputStream {
+  def this(fd: FileDescriptor, file: Option[File]) = this(fd, file, false)
   def this(fd: FileDescriptor) = this(fd, None)
   def this(file: File, append: Boolean) =
-    this(FileOutputStream.fileDescriptor(file, append), Some(file))
+    this(FileOutputStream.fileDescriptor(file, append), Some(file), append)
   def this(file: File) = this(file, false)
   def this(name: String, append: Boolean) = this(new File(name), append)
   def this(name: String) = this(new File(name))
@@ -26,7 +31,8 @@ class FileOutputStream(fd: FileDescriptor, file: Option[File])
       file,
       deleteFileOnClose = false,
       openForReading = false,
-      openForWriting = true
+      openForWriting = true,
+      openForAppending = append
     )
 
   override def close(): Unit =
@@ -56,9 +62,11 @@ class FileOutputStream(fd: FileDescriptor, file: Option[File])
 object FileOutputStream {
   private def fileDescriptor(file: File, append: Boolean) =
     Zone.acquire { implicit z =>
+      file.requireValidPath()
       if (isWindows) {
+        def fail() = throw new FileNotFoundException(file.toString())
         val handle = CreateFileW(
-          toCWideStringUTF16LE(file.getPath()),
+          toWindowsPath(file.getPath()),
           desiredAccess = if (append) FILE_APPEND_DATA else FILE_GENERIC_WRITE,
           shareMode = FILE_SHARE_READ | FILE_SHARE_WRITE,
           securityAttributes = null,
@@ -69,9 +77,7 @@ object FileOutputStream {
           templateFile = null
         )
 
-        if (handle == INVALID_HANDLE_VALUE) {
-          throw new FileNotFoundException(file.toString())
-        }
+        if (handle == INVALID_HANDLE_VALUE) fail()
         new FileDescriptor(handle, readOnly = false)
       } else {
         import scala.scalanative.posix.sys.stat._

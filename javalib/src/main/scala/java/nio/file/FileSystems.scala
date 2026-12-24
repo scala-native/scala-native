@@ -2,7 +2,7 @@ package java.nio.file
 
 import java.net.URI
 import java.nio.file.spi.FileSystemProvider
-import java.util.{HashMap, Map}
+import java.util.{Collections, Map}
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.fs.unix.UnixFileSystemProvider
@@ -14,45 +14,15 @@ object FileSystems {
       if (isWindows) new WindowsFileSystemProvider()
       else new UnixFileSystemProvider()
 
-    provider.getFileSystem(
-      new URI(
-        scheme = "file",
-        userInfo = null,
-        host = null,
-        port = -1,
-        path = "/",
-        query = null,
-        fragment = null
-      )
-    )
+    provider.defaultFileSystem
   }
   def getDefault(): FileSystem = fs
 
-  def getFileSystem(uri: URI): FileSystem = {
-    val provider = findProvider(uri)
-    provider.getFileSystem(uri)
-  }
+  def getFileSystem(uri: URI): FileSystem =
+    findProvider(uri).getFileSystem(uri)
 
-  def newFileSystem(path: Path, loader: ClassLoader): FileSystem = {
-    val providers = FileSystemProvider.installedProviders
-    val map = new HashMap[String, Object]()
-    var i = 0
-    var fs: Option[FileSystem] = None
-    while (i < providers.size() && fs.isEmpty) {
-      try {
-        fs = Some(providers.get(i).newFileSystem(path, map))
-      } catch {
-        case _: Throwable => ()
-      }
-      i += 1
-    }
-    fs.getOrElse(throw new ProviderNotFoundException)
-  }
-
-  def newFileSystem(uri: URI, env: Map[String, _]): FileSystem = {
-    val provider = findProvider(uri)
-    provider.newFileSystem(uri, env)
-  }
+  def newFileSystem(uri: URI, env: Map[String, _]): FileSystem =
+    findProvider(uri).newFileSystem(uri, env)
 
   def newFileSystem(
       uri: URI,
@@ -61,18 +31,45 @@ object FileSystems {
   ): FileSystem =
     newFileSystem(uri, env)
 
-  private def findProvider(uri: URI): FileSystemProvider = {
-    val providers = FileSystemProvider.installedProviders
-    var provider: Option[FileSystemProvider] = None
-    var i = 0
-    while (i < providers.size() && provider.isEmpty) {
-      if (providers.get(i).getScheme().equalsIgnoreCase(uri.getScheme())) {
-        provider = Some(providers.get(i))
-      }
-      i += 1
-    }
+  def newFileSystem(path: Path, loader: ClassLoader): FileSystem =
+    newFileSystem(path, Collections.emptyMap[String, Object](), loader)
 
-    provider.getOrElse(throw new ProviderNotFoundException)
+  // Since: Java 13
+  def newFileSystem(path: Path): FileSystem =
+    newFileSystem(path, Collections.emptyMap[String, Object](), null)
+
+  // Since: Java 13
+  def newFileSystem(path: Path, env: Map[String, _]): FileSystem =
+    newFileSystem(path, env, null)
+
+  // Since: Java 13
+  def newFileSystem(
+      path: Path,
+      env: Map[String, _],
+      loader: ClassLoader
+  ): FileSystem = {
+    if (path == null) throw new NullPointerException()
+    /* The first provider able to treat the file as a file system wins. A
+     * provider which can not signals that with UnsupportedOperationException,
+     * anything else it throws is the outcome of the call.
+     */
+    val providers = FileSystemProvider.installedProviders.iterator()
+    while (providers.hasNext()) {
+      try return providers.next().newFileSystem(path, env)
+      catch { case _: UnsupportedOperationException => () }
+    }
+    throw new ProviderNotFoundException("Provider not found")
+  }
+
+  private def findProvider(uri: URI): FileSystemProvider = {
+    val scheme = uri.getScheme()
+    if (scheme == null) throw new IllegalArgumentException("Missing scheme")
+    val provider = FileSystemProvider.forScheme(scheme)
+    if (provider == null)
+      throw new ProviderNotFoundException(
+        "Provider \"" + scheme + "\" not found"
+      )
+    provider
   }
 
 }

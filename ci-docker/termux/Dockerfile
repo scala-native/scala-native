@@ -26,12 +26,10 @@ RUN sed -i "1s|.*|#!$PREFIX/bin/bash|" /data/data/com.termux/files/home/run-test
 WORKDIR /workspace
 ENV GITHUB_WORKSPACE=/workspace
 ENV CI=true
-ENV ENABLE_EXPERIMENTAL_COMPILER=true
 ENV SCALANATIVE_MODE=debug
 ENV SCALANATIVE_GC=immix
 # GC regressions allocate arrays larger than 256 MB and need contiguous space.
 ENV GC_MAXIMUM_HEAP_SIZE=4G
 ENV SCALANATIVE_LTO=none
-ENV SCALANATIVE_TEST_DEBUG_SIGNALS=1
 ENV SCALANATIVE_TEST_PREFETCH_DEBUG_INFO=1
 CMD ["bash", "/data/data/com.termux/files/home/run-tests.sh"]

@@ -31,6 +31,13 @@ private[util] object NaturalComparator
   def compare(o1: Any, o2: Any): Int =
     o1.asInstanceOf[Comparable[Any]].compareTo(o2)
 
+  /** Compares with `comp`, calling `compareTo` directly for the natural
+   *  ordering: one dynamic call instead of two.
+   */
+  @inline def compareWith[A](comp: Comparator[_ >: A], o1: A, o2: A): Int =
+    if (comp eq this) o1.asInstanceOf[Comparable[Any]].compareTo(o2)
+    else comp.compare(o1, o2)
+
   /** Selects the given comparator if it is non-null, otherwise the natural
    *  comparator.
    */

@@ -56,14 +56,14 @@ private[nio] final class StringCharBuffer private (
 
   @noinline
   override def get(): Char =
-    genBuffer.generic_get()
+    load(getPosAndAdvanceRead())
 
   override def put(c: Char): CharBuffer =
     throw new ReadOnlyBufferException
 
   @noinline
   override def get(index: Int): Char =
-    genBuffer.generic_get(index)
+    load(validateIndex(index))
 
   override def put(index: Int, c: Char): CharBuffer =
     throw new ReadOnlyBufferException
@@ -101,8 +101,15 @@ private[nio] final class StringCharBuffer private (
       dst: Array[Char],
       offset: Int,
       length: Int
-  ): Unit =
-    genBuffer.generic_load(startIndex, dst, offset, length)
+  ): Unit = {
+    val csq = _csq
+    val csqStart = _csqOffset + startIndex
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = csq.charAt(csqStart + i)
+      i += 1
+    }
+  }
 
   @inline
   override private[nio] def store(

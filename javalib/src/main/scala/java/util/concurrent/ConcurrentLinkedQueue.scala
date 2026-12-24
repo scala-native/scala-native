@@ -80,8 +80,9 @@ class ConcurrentLinkedQueue[E <: AnyRef]
   def this(c: Collection[_ <: E]) = {
     this()
     var h, t: Node[E] = head
-    c.forEach { e =>
-      val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
       t.appendRelaxed(newNode)
       t = newNode
     }
@@ -271,25 +272,35 @@ class ConcurrentLinkedQueue[E <: AnyRef]
   override def contains(_o: Any): Boolean = {
     if (_o == null) return false
     val o = _o.asInstanceOf[AnyRef]
-    var p = head
-    var pred: Node[E] = null
-    while (p != null) {
-      var q = p.next
-      val item: E = p.item
-      if (item != null) {
-        if (o.equals(item)) return true
-        pred = p
-        p = q
-      } else {
-        var c = p
-        var break = false
-        while (!break) {
-          if (q == null || q.item != null) {
-            pred = skipDeadNodes(pred, c, p, q)
-            p = q
-            break = true
+
+    var restartFromHead = true
+    while (restartFromHead) {
+      restartFromHead = false
+      var p = head
+      var pred: Node[E] = null
+      while (p != null && !restartFromHead) {
+        var q = p.next
+        val item: E = p.item
+        if (item != null) {
+          if (o.equals(item)) return true
+          pred = p
+          p = q
+        } else {
+          val c = p
+          var break = false
+          while (!break) {
+            if (q == null || q.item != null) {
+              pred = skipDeadNodes(pred, c, p, q)
+              p = q
+              break = true
+            } else if (p eq q) {
+              break = true
+              restartFromHead = true
+            } else {
+              p = q
+              q = p.next
+            }
           }
-          if (!break && (p eq { p = q; q })) break = true
         }
       }
     }
@@ -316,17 +327,19 @@ class ConcurrentLinkedQueue[E <: AnyRef]
           pred = p
           p = q
         } else {
-          var c = p
+          val c = p
           var break = false
           while (!break) {
             if (q == null || q.item != null) {
               pred = skipDeadNodes(pred, c, p, q)
               p = q
               break = true
-            }
-            if (!break && { p eq { p = q; q } }) {
+            } else if (p eq q) {
               break = true
               restartFromHead = true
+            } else {
+              p = q
+              q = p.next
             }
           }
         }
@@ -342,8 +355,9 @@ class ConcurrentLinkedQueue[E <: AnyRef]
     // Copy c into a private chain of Nodes
     var beginningOfTheEnd: Node[E] = null
     var last: Node[E] = null
-    c.forEach { e =>
-      val newNode = new Node[E](Objects.requireNonNull(e))
+    val it = c.iterator()
+    while (it.hasNext()) {
+      val newNode = new Node[E](Objects.requireNonNull(it.next()))
       if (beginningOfTheEnd == null) beginningOfTheEnd = {
         last = newNode; last
       }
@@ -667,7 +681,8 @@ class ConcurrentLinkedQueue[E <: AnyRef]
     while (restartFromHead) {
       restartFromHead = false
       var hops = MAX_HOPS
-      var p, c: Node[E] = head
+      var p = head
+      var c = p
       var pred, q: Node[E] = null
       // c will be CASed to collapse intervening dead nodes between
       // pred (or head if null) and p.

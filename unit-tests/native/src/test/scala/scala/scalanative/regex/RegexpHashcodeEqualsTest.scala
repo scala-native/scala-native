@@ -4,7 +4,7 @@ package regex
 import org.junit.Assert._
 import org.junit.Test
 
-object RegexHashcodeEqualsSuite {
+class RegexpHashcodeEqualsTest {
 
   @Test def equalsHashcode: Unit = {
 
@@ -28,7 +28,10 @@ object RegexHashcodeEqualsSuite {
       TestPoint("^((?P<foo>what)a)$", "^((?P<foo>what)a)$", true, RE2.PERL),
       TestPoint("^((?<foo>what)a)$", "^((?<foo>what)a)$", true, RE2.PERL),
       TestPoint("^((?P<foo>what)a)$", "^((?P<bar>what)a)$", false, RE2.PERL),
-      TestPoint("^((?<foo>what)a)$", "^((?<bar>what)a)$", false, RE2.PERL)
+      TestPoint("^((?<foo>what)a)$", "^((?<bar>what)a)$", false, RE2.PERL),
+      TestPoint("(?i:Z)", "Z", false, RE2.PERL),
+      TestPoint("(?i:Z)", "(?i:Z)", true, RE2.PERL),
+      TestPoint("(?i:[Z])", "[Z]", false, RE2.PERL)
     )
 
     for (TestPoint(s1, s2, expectEqual, mode) <- testPoints) {

@@ -2,10 +2,44 @@ package org.scalanative.testsuite.javalib.nio
 
 import java.nio._
 
+import org.junit.Assert._
+import org.junit.Test
+
 import ByteBufferFactories._
 
 abstract class FloatBufferTest extends BaseBufferTest {
   type Factory = BufferFactory.FloatBufferFactory
+
+  // As specified by FloatBuffer.compareTo/equals: -0.0 == 0.0 and NaN == NaN
+  @Test def compareToAndEqualsOnSignedZerosAndNaNs(): Unit = {
+    val buf = factory.withContent(
+      5,
+      Float.NaN,
+      -0.0f,
+      1.5f,
+      Float.PositiveInfinity,
+      0.0f
+    )
+    val same = FloatBuffer.wrap(
+      Array(Float.NaN, 0.0f, 1.5f, Float.PositiveInfinity, -0.0f)
+    )
+    assertEquals(0, buf.compareTo(same))
+    assertEquals(0, same.compareTo(buf))
+    assertTrue(buf.equals(same))
+    assertTrue(same.equals(buf))
+    assertEquals(same.hashCode(), buf.hashCode())
+
+    val nan = FloatBuffer.wrap(Array(Float.NaN))
+    val inf = FloatBuffer.wrap(Array(Float.PositiveInfinity))
+    assertTrue(nan.compareTo(inf) > 0)
+    assertTrue(inf.compareTo(nan) < 0)
+    assertFalse(nan.equals(inf))
+
+    val negOne = factory.withContent(1, -1.0f)
+    val negZero = FloatBuffer.wrap(Array(-0.0f))
+    assertTrue(negOne.compareTo(negZero) < 0)
+    assertTrue(negZero.compareTo(negOne) > 0)
+  }
 
   class AllocFloatBufferFactory extends Factory {
     def allocBuffer(capacity: Int): FloatBuffer =

@@ -3,13 +3,13 @@ package scala.scalanative
 import java.io.File
 import java.nio.file.{Files, Path, Paths}
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration._
 import scala.language.implicitConversions
 
 import org.junit.Assert.fail
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo
 import scala.scalanative.linker.ReachabilityAnalysis
 import scala.scalanative.util.unreachable
@@ -35,9 +35,10 @@ abstract class LinkerSpec {
   def link[T](
       entry: String,
       sources: Map[String, String],
-      setupConfig: NativeConfig => NativeConfig = identity
+      setupConfig: NativeConfig => NativeConfig = identity,
+      extraEntries: Seq[nir.Global] = Nil
   )(fn: (Config, ReachabilityAnalysis.Result) => T): T =
-    mayLink(entry, sources, setupConfig) {
+    mayLink(entry, sources, setupConfig, extraEntries) {
       case (config, result: ReachabilityAnalysis.Result) => fn(config, result)
       case _ => fail("Expected code to link"); unreachable
     }
@@ -56,7 +57,8 @@ abstract class LinkerSpec {
   protected def mayLink[T](
       entry: String,
       sources: Map[String, String],
-      setupConfig: NativeConfig => NativeConfig = identity
+      setupConfig: NativeConfig => NativeConfig = identity,
+      extraEntries: Seq[nir.Global] = Nil
   )(fn: (Config, ReachabilityAnalysis) => T): T = {
     // Deleted once the scope has closed what it opened in the directory
     val outDir = Files.createTempDirectory("native-test-out")
@@ -66,7 +68,7 @@ abstract class LinkerSpec {
           val compiler = NIRCompiler.getCompiler(outDir)
           val files = compiler.compile(sourcesDir)
           val config = makeConfig(outDir, entry, setupConfig)
-          val entries = ScalaNative.entries(config)
+          val entries = ScalaNative.entries(config) ++ extraEntries
           val result = linker.Link(config, entries)
           fn(config, result)
         }
@@ -102,7 +104,6 @@ abstract class LinkerSpec {
       .withTargetTriple("x86_64-unknown-unknown")
       .withClang(Discover.clang())
       .withClangPP(Discover.clangpp())
-
   }
 
   protected implicit def String2MapStringString(

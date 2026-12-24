@@ -190,6 +190,14 @@ class RE2PatternTest {
     )
     ApiTestUtils.testSplit(regexp2, s, 0, Array[String]("b", "", ":and:f"))
     ApiTestUtils.testSplit(regexp2, s, Array[String]("b", "", ":and:f"))
+
+    // A leading empty match gives no empty string.
+    ApiTestUtils.testSplit("x*", "foo", Array[String]("f", "o", "o"))
+    ApiTestUtils.testSplit("x*", "foo", 1, Array[String]("foo"))
+    ApiTestUtils.testSplit("x*", "f", 2, Array[String]("f", ""))
+    ApiTestUtils.testSplit(":", ":a::b", Array[String]("", "a", "", "b"))
+    ApiTestUtils.testSplit(":", "::", Array[String]())
+    ApiTestUtils.testSplit(":", "", Array[String](""))
   }
 
   @Test def groupCount(): Unit = {
@@ -203,6 +211,11 @@ class RE2PatternTest {
 
   @Test def quote(): Unit = {
     ApiTestUtils.testMatchesRE2(Pattern.quote("ab+c"), 0, "ab+c", "abc")
+
+    // A quoted code point which needs a surrogate pair.
+    val source = new java.lang.StringBuilder().appendCodePoint(110781).toString
+    ApiTestUtils.testMatches(source, source, "blah")
+    ApiTestUtils.testMatches("\\Q" + source + "\\E", source, "blah")
   }
 
 }

@@ -2,13 +2,16 @@
 
 package java.nio
 
-% types = [('Char', '2'),
-%          ('Short', '2'),
-%          ('Int', '4'),
-%          ('Long', '8'),
-%          ('Float', '4'),
-%          ('Double', '8')]
-% for (T, size) in types:
+import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.runtime.Intrinsics
+
+% types = [('Char', '2', 'Character'),
+%          ('Short', '2', 'Short'),
+%          ('Int', '4', 'Integer'),
+%          ('Long', '8', 'Long'),
+%          ('Float', '4', 'Float'),
+%          ('Double', '8', 'Double')]
+% for (T, size, JavaType) in types:
 private[nio] final class MappedByteBuffer${T}View private (
     _capacity: Int,
     override private[nio] val _mappedData: MappedByteBufferData,
@@ -80,13 +83,61 @@ private[nio] final class MappedByteBuffer${T}View private (
 
   // Private API
 
-  @inline
-  private[nio] override def load(index: Int): ${T} =
-    GenMappedBufferView[${T}Buffer](this).byteArrayBits.load${T}(index)
+  /* Loads and stores go straight through `_rawAddress`, which points at
+   * element 0 of this view.
+   */
+  @alwaysinline
+  private[nio] override def load(index: Int): ${T} = {
+% if T == 'Float':
+    val raw = Intrinsics.loadInt(Intrinsics.elemRawPtr(_rawAddress, index * ${size}))
+    java.lang.Float.intBitsToFloat(if (isBigEndian) java.lang.Integer.reverseBytes(raw) else raw)
+% elif T == 'Double':
+    val raw = Intrinsics.loadLong(Intrinsics.elemRawPtr(_rawAddress, index * ${size}))
+    java.lang.Double.longBitsToDouble(if (isBigEndian) java.lang.Long.reverseBytes(raw) else raw)
+% else:
+    val raw = Intrinsics.load${T}(Intrinsics.elemRawPtr(_rawAddress, index * ${size}))
+    if (isBigEndian) java.lang.${JavaType}.reverseBytes(raw) else raw
+% end
+  }
 
-  @inline
-  private[nio] override def store(index: Int, elem: ${T}): Unit =
-    GenMappedBufferView[${T}Buffer](this).byteArrayBits.store${T}(index, elem)
+  @alwaysinline
+  private[nio] override def store(index: Int, elem: ${T}): Unit = {
+% if T == 'Float':
+    val raw = java.lang.Float.floatToRawIntBits(elem)
+    Intrinsics.storeInt(Intrinsics.elemRawPtr(_rawAddress, index * ${size}), if (isBigEndian) java.lang.Integer.reverseBytes(raw) else raw)
+% elif T == 'Double':
+    val raw = java.lang.Double.doubleToRawLongBits(elem)
+    Intrinsics.storeLong(Intrinsics.elemRawPtr(_rawAddress, index * ${size}), if (isBigEndian) java.lang.Long.reverseBytes(raw) else raw)
+% else:
+    Intrinsics.store${T}(Intrinsics.elemRawPtr(_rawAddress, index * ${size}), if (isBigEndian) java.lang.${JavaType}.reverseBytes(elem) else elem)
+% end
+  }
+
+  private[nio] override def load(
+      startIndex: Int,
+      dst: Array[${T}],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      dst(offset + i) = load(startIndex + i)
+      i += 1
+    }
+  }
+
+  private[nio] override def store(
+      startIndex: Int,
+      src: Array[${T}],
+      offset: Int,
+      length: Int
+  ): Unit = {
+    var i = 0
+    while (i < length) {
+      store(startIndex + i, src(offset + i))
+      i += 1
+    }
+  }
 }
 
 private[nio] object MappedByteBuffer${T}View {

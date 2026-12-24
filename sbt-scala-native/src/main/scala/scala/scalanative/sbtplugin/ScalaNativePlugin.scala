@@ -3,6 +3,8 @@ package sbtplugin
 
 import sbt._
 
+import scala.language.implicitConversions
+
 import sjsonnew.JsonFormat
 
 object ScalaNativePlugin extends AutoPlugin {
@@ -36,6 +38,18 @@ object ScalaNativePlugin extends AutoPlugin {
       val Link = Tags.Tag("native-link")
     }
 
+    /** Adds `bytes`, `kb`, `mb` and `gb` to integers, for the sizes of
+     *  [[build.GarbageCollectorConfig]], e.g. `withMaxHeapSize(1.gb)`
+     */
+    implicit def intToMemorySizeOps(
+        value: Int
+    ): build.MemorySize.MemorySizeOps =
+      build.MemorySize.syntax.intToMemorySizeOps(value)
+    implicit def longToMemorySizeOps(
+        value: Long
+    ): build.MemorySize.MemorySizeOps =
+      build.MemorySize.syntax.longToMemorySizeOps(value)
+
     val nativeConfig =
       taskKey[build.NativeConfig](
         "User configuration for the native build, NativeConfig"
@@ -58,9 +72,9 @@ object ScalaNativePlugin extends AutoPlugin {
       NativeConfigJsonFormats.NativeConfigCodec
   }
 
-  override def globalSettings: Seq[Setting[_]] =
+  override def globalSettings: Seq[Setting[?]] =
     ScalaNativePluginInternal.scalaNativeGlobalSettings
 
-  override def projectSettings: Seq[Setting[_]] =
+  override def projectSettings: Seq[Setting[?]] =
     ScalaNativePluginInternal.scalaNativeProjectSettings
 }

@@ -19,7 +19,9 @@ class BufferedOutputStream(out: OutputStream, size: Int)
   override def write(buffer: Array[Byte], offset: Int, length: Int): Unit = {
     val internalBuffer = buf
 
-    if (internalBuffer != null && length >= internalBuffer.length) {
+    // Like the JDK, the stream keeps no closed state of its own: writes after
+    // close() are buffered and only fail once `out` rejects them.
+    if (length >= internalBuffer.length) {
       flushInternal()
       out.write(buffer, offset, length)
     } else {
@@ -39,10 +41,6 @@ class BufferedOutputStream(out: OutputStream, size: Int)
         )
       }
 
-      if (internalBuffer == null) {
-        throw new IOException("Stream is closed")
-      }
-
       // flush the internal buffer first if we have not enough space left
       if (length >= (internalBuffer.length - count)) {
         flushInternal()
@@ -54,19 +52,8 @@ class BufferedOutputStream(out: OutputStream, size: Int)
     }
   }
 
-  override def close(): Unit = {
-    if (buf != null) {
-      try super.close()
-      finally buf = null
-    }
-  }
-
   override def write(oneByte: Int): Unit = {
     val internalBuffer = buf
-    if (internalBuffer == null) {
-      throw new IOException("Stream is closed")
-    }
-
     if (count == internalBuffer.length) {
       out.write(internalBuffer, 0, count)
       count = 0

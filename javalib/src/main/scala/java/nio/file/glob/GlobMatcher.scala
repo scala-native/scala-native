@@ -8,7 +8,7 @@ class GlobMatcher(glob: GlobNode, inputPath: String) {
 
   def matches(): Boolean = {
     val input =
-      if (isWindows) inputPath.replace("\\", "/")
+      if (isWindows) GlobMatcher.fold(inputPath.replace('\\', '/'))
       else inputPath
 
     // Finds states reachable after using one input character
@@ -96,4 +96,25 @@ class GlobMatcher(glob: GlobNode, inputPath: String) {
 
     matchesInternal(0, List(glob), charsLeft, sepsLeft)
   }
+}
+
+object GlobMatcher {
+  private val ignoreCase: Boolean = isWindows
+
+  private[glob] def fold(codePoint: Int): Int =
+    if (ignoreCase) Character.toLowerCase(Character.toUpperCase(codePoint))
+    else codePoint
+
+  private[glob] def fold(s: String): String =
+    if (!ignoreCase) s
+    else {
+      val folded = new java.lang.StringBuilder(s.length)
+      var i = 0
+      while (i < s.length) {
+        val codePoint = s.codePointAt(i)
+        folded.appendCodePoint(fold(codePoint))
+        i += Character.charCount(codePoint)
+      }
+      folded.toString
+    }
 }

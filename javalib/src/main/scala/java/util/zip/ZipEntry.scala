@@ -7,9 +7,11 @@ import java.io.{
 }
 import java.nio.charset.Charset
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.time._
 import scala.scalanative.posix.timeOps.tmOps
 import scala.scalanative.unsafe._
+import scala.scalanative.windows.crt.{time => winTime}
 
 class ZipEntry private (
     private[zip] val name: String, // immutable for safety
@@ -72,29 +74,26 @@ class ZipEntry private (
     size
 
   def getTime(): Long = {
-    // Revert PR #3794 so I can chase intermittent bad values & Segfault
-    if (true) -1
+    if ((time == -1) || (modDate == -1)) -1L
     else {
-      if ((time == -1) || (modDate == -1)) -1L
-      else
-        synchronized {
-          val tm = stackalloc[tm]()
+      val tm = stackalloc[tm]()
 
-          tm.tm_year = ((modDate >> 9) & 0x7f) + 80
-          tm.tm_mon = ((modDate >> 5) & 0xf) - 1
-          tm.tm_mday = modDate & 0x1f
+      tm.tm_year = ((modDate >> 9) & 0x7f) + 80
+      tm.tm_mon = ((modDate >> 5) & 0xf) - 1
+      tm.tm_mday = modDate & 0x1f
 
-          tm.tm_hour = (time >> 11) & 0x1f
-          tm.tm_min = (time >> 5) & 0x3f
-          tm.tm_sec = (time & 0x1f) << 1
+      tm.tm_hour = (time >> 11) & 0x1f
+      tm.tm_min = (time >> 5) & 0x3f
+      tm.tm_sec = (time & 0x1f) << 1
 
-          tm.tm_isdst = -1
+      tm.tm_isdst = -1
 
-          val unixEpochSeconds = mktime(tm)
+      val unixEpochSeconds =
+        if (isWindows) winTime.mktime64(tm.asInstanceOf[Ptr[winTime.tm]])
+        else mktime(tm).toLong
 
-          if (unixEpochSeconds < 0) -1L // Per JVM doc, -1 means "Unspecified"
-          else unixEpochSeconds * 1000L
-        }
+      if (unixEpochSeconds < 0) -1L // Per JVM doc, -1 means "Unspecified"
+      else unixEpochSeconds * 1000L
     }
   }
 
@@ -150,52 +149,33 @@ class ZipEntry private (
     }
 
   def setTime(value: Long): Unit = {
-    // Revert PR #3794 so I can chase intermittent bad values & Segfault
-    if (false) {
-      /* Convert Java time in milliseconds since the Unix epoch to
-       * MS-DOS standard time.
-       *
-       * This URL gives a good description of standard MS-DOS time & the
-       * required bit manipulations:
-       *     https://learn.microsoft.com/en-us/windows/win32/api/oleauto/
-       *         nf-oleauto-dosdatetimetovarianttime
-       *
-       * Someone familiar with Windows could probably provide an operating
-       * system specific version of this method.
-       */
+    /* Convert Java time in milliseconds since the Unix epoch to
+     * MS-DOS date & time, in local time, with 2 second resolution.
+     *   https://learn.microsoft.com/en-us/windows/win32/api/oleauto/
+     *       nf-oleauto-dosdatetimetovarianttime
+     */
+    val seconds = Math.floorDiv(value, 1000L)
+    val tm = stackalloc[tm]()
 
-      /* Concurrency issue:
-       *   localtime() is not required to be thread-safe, but is likely to exist
-       *   on Windows. Change to known thread-safe localtime_r() when this
-       *   section is unix-only.
-       */
-
-      val timer = stackalloc[time_t]()
-
-      // truncation OK, MS-DOS uses 2 second intervals, no rounding.
-      !timer = (value / 1000L).toSize
-
-      val tm = localtime(timer) // Not necessarily thread safe.
-
-      if (tm == null) {
-        modDate = 0x21
-        time = 0
+    val failed =
+      if (isWindows) {
+        val timer = stackalloc[Long]()
+        !timer = seconds
+        winTime.localtime64_s(tm.asInstanceOf[Ptr[winTime.tm]], timer) != 0
       } else {
-        val msDosYears = tm.tm_year - 80
-
-        if (msDosYears <= 0) {
-          modDate = 0x21 // 01-01-1980 00:00 MS-DOS epoch
-          time = 0
-        } else {
-          modDate = tm.tm_mday
-          modDate = ((tm.tm_mon + 1) << 5) | modDate
-          modDate = (msDosYears << 9) | modDate
-
-          time = tm.tm_sec >> 1
-          time = (tm.tm_min << 5) | time
-          time = (tm.tm_hour << 11) | time
-        }
+        val timer = stackalloc[time_t]()
+        !timer = seconds.toSize
+        localtime_r(timer, tm) == null
       }
+
+    val msDosYears = tm.tm_year - 80
+
+    if (failed || msDosYears < 0) {
+      modDate = 0x21 // 01-01-1980 00:00 MS-DOS epoch
+      time = 0
+    } else {
+      modDate = (msDosYears << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday
+      time = (tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec >> 1)
     }
   }
 
@@ -213,6 +193,49 @@ class ZipEntry private (
 object ZipEntry extends ZipConstants {
   final val DEFLATED = 8
   final val STORED = 0
+
+  // Value of a 4-byte field whose real value is in the ZIP64 extra field.
+  private[zip] final val ZIP64_MAGICVAL = 0xffffffffL
+  private[zip] final val ZIP64_EXTID = 0x0001
+
+  /* The ZIP64 extended information extra field (APPNOTE 4.5.3) of `extra`,
+   * null if it has none.
+   */
+  private[zip] def zip64Extra(extra: Array[Byte]): Zip64ExtraReader = {
+    var off = 0
+    while (extra != null && off + 4 <= extra.length) {
+      val dataLen = ZipFile.getU16(extra, off + 2)
+      if (ZipFile.getU16(extra, off) == ZIP64_EXTID)
+        return new Zip64ExtraReader(
+          extra,
+          off + 4,
+          Math.min(off + 4 + dataLen, extra.length)
+        )
+      off += 4 + dataLen
+    }
+    null
+  }
+
+  /* Reads the 8-byte values of a ZIP64 extra field, which starts at `pos`
+   * and ends at `end` of `extra`, one by one.
+   */
+  private[zip] final class Zip64ExtraReader(
+      extra: Array[Byte],
+      private var pos: Int,
+      end: Int
+  ) {
+    def next(): Long = {
+      if (pos + 8 > end) {
+        throw new ZipException("invalid zip64 extra data field size")
+      }
+      val value = ZipFile.getU64(extra, pos)
+      if (value < 0) {
+        throw new ZipException("invalid zip64 extra data field value")
+      }
+      pos += 8
+      value
+    }
+  }
 
   private[zip] def myReadFully(in: InputStream, b: Array[Byte]): Array[Byte] = {
     var len = b.length
@@ -258,31 +281,19 @@ object ZipEntry extends ZipConstants {
       throw new ZipException("Central Directory Entry not found")
     }
 
-    val gpBitFlag = ((hdrBuf(8) & 0xff) | ((hdrBuf(9) & 0xff) << 8)).toShort
-    val compressionMethod = (hdrBuf(10) & 0xff) | ((hdrBuf(11) & 0xff) << 8)
-    val time = (hdrBuf(12) & 0xff) | ((hdrBuf(13) & 0xff) << 8)
-    val modDate = (hdrBuf(14) & 0xff) | ((hdrBuf(15) & 0xff) << 8)
-    val crc =
-      (hdrBuf(16) & 0xff) | ((hdrBuf(17) & 0xff) << 8) | ((hdrBuf(
-        18
-      ) & 0xff) << 16) | ((hdrBuf(19) << 24) & 0xffffffffL)
-    val compressedSize =
-      (hdrBuf(20) & 0xff) | ((hdrBuf(21) & 0xff) << 8) | ((hdrBuf(
-        22
-      ) & 0xff) << 16) | ((hdrBuf(23) << 24) & 0xffffffffL)
-    val size =
-      (hdrBuf(24) & 0xff) | ((hdrBuf(25) & 0xff) << 8) | ((hdrBuf(
-        26
-      ) & 0xff) << 16) | ((hdrBuf(27) << 24) & 0xffffffffL)
+    val gpBitFlag = ZipFile.getU16(hdrBuf, CENFLG).toShort
+    val compressionMethod = ZipFile.getU16(hdrBuf, CENHOW)
+    val time = ZipFile.getU16(hdrBuf, CENTIM)
+    val modDate = ZipFile.getU16(hdrBuf, CENTIM + 2)
+    val crc = ZipFile.getU32(hdrBuf, CENCRC)
+    var compressedSize = ZipFile.getU32(hdrBuf, CENSIZ)
+    var size = ZipFile.getU32(hdrBuf, CENLEN)
 
-    val nameLen = (hdrBuf(28) & 0xff) | ((hdrBuf(29) & 0xff) << 8)
-    val extraLen = (hdrBuf(30) & 0xff) | ((hdrBuf(31) & 0xff) << 8)
-    val commentLen = (hdrBuf(32) & 0xff) | ((hdrBuf(33) & 0xff) << 8)
+    val nameLen = ZipFile.getU16(hdrBuf, CENNAM)
+    val extraLen = ZipFile.getU16(hdrBuf, CENEXT)
+    val commentLen = ZipFile.getU16(hdrBuf, CENCOM)
 
-    val mLocalHeaderRelOffset =
-      (hdrBuf(42) & 0xff) | ((hdrBuf(43) & 0xff) << 8) | ((hdrBuf(
-        44
-      ) & 0xff) << 16) | ((hdrBuf(45) << 24) & 0xffffffffL)
+    var mLocalHeaderRelOffset = ZipFile.getU32(hdrBuf, CENOFF)
 
     val nameBytes = myReadFully(in, new Array[Byte](nameLen))
 
@@ -293,6 +304,22 @@ object ZipEntry extends ZipConstants {
     val commentBytes =
       if (commentLen <= 0) null
       else myReadFully(in, new Array[Byte](commentLen))
+
+    /* Fields too small for their value are set to 0xFFFFFFFF (0xFFFF for
+     * the disk number, which is not needed here) and the real values are in
+     * the ZIP64 extended information extra field. Only the maxed fields are
+     * present there, in this fixed order (APPNOTE 4.5.3).
+     */
+    if (size == ZIP64_MAGICVAL || compressedSize == ZIP64_MAGICVAL ||
+        mLocalHeaderRelOffset == ZIP64_MAGICVAL) {
+      val reader = zip64Extra(extra)
+      if (reader != null) {
+        if (size == ZIP64_MAGICVAL) size = reader.next()
+        if (compressedSize == ZIP64_MAGICVAL) compressedSize = reader.next()
+        if (mLocalHeaderRelOffset == ZIP64_MAGICVAL)
+          mLocalHeaderRelOffset = reader.next()
+      }
+    }
 
     try {
       val name =

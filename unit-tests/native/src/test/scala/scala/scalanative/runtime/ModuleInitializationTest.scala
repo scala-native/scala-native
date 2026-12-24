@@ -28,7 +28,47 @@ object ParkPermitTestModule {
   val value = 42
 }
 
+object FailingModuleControl {
+  val initStarted = new CountDownLatch(1)
+  val proceed = new CountDownLatch(1)
+}
+
+object FailingModule {
+  FailingModuleControl.initStarted.countDown()
+  FailingModuleControl.proceed.await()
+  val value: Int = throw new IllegalStateException("expected")
+}
+
 class ModuleInitializationTest {
+  @Test def failedInitializationWakesWaiters(): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+
+    @volatile var ownerFailure, waiterFailure: java.lang.Throwable = null
+    val owner = new Thread(() =>
+      try assertEquals(0, FailingModule.value)
+      catch { case ex: java.lang.Throwable => ownerFailure = ex }
+    )
+    owner.start()
+    assertTrue(FailingModuleControl.initStarted.await(10, TimeUnit.SECONDS))
+
+    val waiter = new Thread(() =>
+      try assertEquals(0, FailingModule.value)
+      catch { case ex: java.lang.Throwable => waiterFailure = ex }
+    )
+    waiter.start()
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (waiter.getState() != Thread.State.WAITING &&
+        System.nanoTime() < deadline) Thread.sleep(1)
+    assertEquals(Thread.State.WAITING, waiter.getState())
+
+    FailingModuleControl.proceed.countDown()
+    owner.join(10000)
+    waiter.join(10000)
+    assertFalse("waiter was not woken", waiter.isAlive())
+    assertNotNull(ownerFailure)
+    assertEquals(classOf[NoClassDefFoundError], waiterFailure.getClass())
+  }
+
   // Issue #4366: the wait may run nested inside a park, e.g. when the park
   // path loads a module, so it must not consume the outer park permit.
   @Test def waitingForModuleKeepsParkPermit(): Unit = {

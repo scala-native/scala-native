@@ -31,19 +31,12 @@ private[interflow] object MergePostProcessor {
   ): Unit = {
     // Detect cycles involving stackalloc memory
     // Insert StackSave/StackRestore instructions at its first/last block
-    val allocatesOnStackCache = mutable.Map.empty[MergeBlock, Boolean]
-    def allocatesOnStack(block: MergeBlock) =
-      allocatesOnStackCache.getOrElseUpdate(
-        block,
-        block.end.emit.exists {
-          case nir.Inst.Let(_, _: nir.Op.Stackalloc, _) =>
-            true
-          case _ =>
-            false
-        }
-      )
+    def allocatesOnStack = block.end.emit.exists {
+      case nir.Inst.Let(_, _: nir.Op.Stackalloc, _) => true
+      case _                                        => false
+    }
 
-    val shouldCheck = allocatesOnStack(block) &&
+    val shouldCheck = allocatesOnStack &&
       cyclesFinder.canHaveCycles(block, blocks.head)
     if (shouldCheck) {
       val allocationEscapeCheck = new TrackStackallocEscape()

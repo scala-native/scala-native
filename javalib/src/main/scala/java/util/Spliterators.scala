@@ -125,7 +125,7 @@ object Spliterators {
     if (total < ABSTRACT_TRYSPLIT_BATCH_SIZE) true // avoid copy on first split
     else if (used == total) true
     else {
-      val usageRatio = used / total
+      val usageRatio = used.toDouble / total.toDouble
       usageRatio > 0.8 // Allow 20% wastage.
     }
   }
@@ -134,12 +134,16 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfDouble {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -153,11 +157,14 @@ object Spliterators {
       val action: DoubleConsumer =
         (e: Double) => { buf(count) = e; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator.OfDouble]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         /* Passing an Array down allows the created spliterator to
@@ -186,12 +193,16 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfInt {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -205,11 +216,14 @@ object Spliterators {
       val action: IntConsumer =
         (e: Int) => { buf(count) = e; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator.OfInt]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         // See comment in corresponding place in AbstractDoubleSpliterator
@@ -231,12 +245,16 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator.OfLong {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -250,11 +268,14 @@ object Spliterators {
       val action: LongConsumer =
         (e: Long) => { buf(count) = e; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator.OfLong]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         // See comment in corresponding place in AbstractDoubleSpliterator
@@ -276,12 +297,16 @@ object Spliterators {
       est: Long,
       additionalCharacteristics: Int
   ) extends Spliterator[T] {
-    private var remaining = est
+    protected var remaining = est
 
     // JVM uses an arithmetic progression, incrementing factor with each split.
     private var trySplitsMultiplier = 1L // a Long to ease overflow checking
 
-    def characteristics(): Int = additionalCharacteristics
+    def characteristics(): Int =
+      if ((additionalCharacteristics & Spliterator.SIZED) == 0)
+        additionalCharacteristics
+      else
+        additionalCharacteristics | Spliterator.SUBSIZED
 
     def estimateSize(): Long = remaining
 
@@ -304,11 +329,14 @@ object Spliterators {
       val action: Consumer[_ >: T] =
         (e: T) => { buf(count) = e.asInstanceOf[Object]; count += 1 }
 
-      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */ }
+      while ((count < batchSize) && tryAdvance(action)) { /* side-effect */
+        /* A successful tryAdvance() on a SIZED spliterator will decrement
+         * remaining.
+         */
+      }
 
       if (count == 0) null.asInstanceOf[Spliterator[T]]
       else {
-        remaining -= count
         trySplitsMultiplier += 1
 
         // See comment in corresponding place in AbstractDoubleSpliterator
@@ -469,15 +497,89 @@ object Spliterators {
     val harmonized = maybeSetSizedCharacteristics(characteristics)
     new AbstractSpliterator[T](c.size(), harmonized) {
       lazy val it = c.iterator()
+      val isSIZED = (harmonized & Spliterator.SIZED) != 0
 
       def tryAdvance(action: Consumer[_ >: T]): Boolean = {
         Objects.requireNonNull(action)
         if (!it.hasNext()) false
         else {
           action.accept(it.next())
+          if (isSIZED)
+            remaining -= 1
           true
         }
       }
+    }
+  }
+
+  private[util] def spliteratorVerbatimCharacteristics[T](
+      c: Collection[_ <: T],
+      verbatimCharacteristics: Int
+  ): Spliterator[T] = {
+    Objects.requireNonNull(c)
+
+    val isSIZED = (verbatimCharacteristics & Spliterator.SIZED) != 0
+
+    /* Create a spliterator with the given characteristics and no other.
+     * Since this is an internal method there is no validity check of
+     * the incoming characteristics.
+     */
+    new AbstractSpliterator[T](c.size(), verbatimCharacteristics) {
+      lazy val it = c.iterator()
+
+      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        Objects.requireNonNull(action)
+        if (!it.hasNext()) false
+        else {
+          action.accept(it.next())
+          if (isSIZED)
+            remaining -= 1
+          true
+        }
+      }
+
+      // Avoid AbstractSpliterator helpfully adding SUBSIZED if SIZED
+      override def characteristics(): Int =
+        verbatimCharacteristics // Verbatim
+    }
+  }
+
+  private[util] def spliteratorWithCharacteristicsAndComparator[T](
+      c: Collection[_ <: T],
+      verbatimCharacteristics: Int,
+      comparator: Comparator[_ >: T]
+  ): Spliterator[T] = {
+    Objects.requireNonNull(c)
+
+    val isSIZED = (verbatimCharacteristics & Spliterator.SIZED) != 0
+
+    /* Create a spliterator with the given characteristics and no other.
+     * Since this is an internal method there is no validity check of
+     * the incoming characteristics.
+     *
+     * If this method is called, the unchecked assumption is that SORTED was
+     * specified, so override getComparator() to use the supplied comparator.
+     */
+    new AbstractSpliterator[T](c.size(), verbatimCharacteristics) {
+      lazy val it = c.iterator()
+
+      def tryAdvance(action: Consumer[_ >: T]): Boolean = {
+        Objects.requireNonNull(action)
+        if (!it.hasNext()) false
+        else {
+          action.accept(it.next())
+          if (isSIZED)
+            remaining -= 1
+          true
+        }
+      }
+
+      // Avoid AbstractSpliterator helpfully adding SUBSIZED if SIZED
+      override def characteristics(): Int =
+        verbatimCharacteristics // Verbatim
+
+      override def getComparator(): Comparator[_ >: T] =
+        comparator
     }
   }
 
@@ -515,6 +617,17 @@ object Spliterators {
         action.accept(array(cursor))
         cursor += 1
         true
+      }
+    }
+
+    override def forEachRemaining(action: DoubleConsumer): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i))
+        i += 1
       }
     }
 
@@ -602,6 +715,17 @@ object Spliterators {
       }
     }
 
+    override def forEachRemaining(action: IntConsumer): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i))
+        i += 1
+      }
+    }
+
     def estimateSize(): Long = { toIndex - cursor }
 
     def characteristics(): Int =
@@ -684,6 +808,17 @@ object Spliterators {
       }
     }
 
+    override def forEachRemaining(action: LongConsumer): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i))
+        i += 1
+      }
+    }
+
     def estimateSize(): Long = { toIndex - cursor }
 
     def characteristics(): Int =
@@ -749,6 +884,17 @@ object Spliterators {
         action.accept(array(cursor).asInstanceOf[T])
         cursor += 1
         true
+      }
+    }
+
+    override def forEachRemaining(action: Consumer[_ >: T]): Unit = {
+      Objects.requireNonNull(action)
+      val hi = toIndex
+      var i = cursor
+      cursor = hi // exhaust first, in case action throws
+      while (i < hi) {
+        action.accept(array(i).asInstanceOf[T])
+        i += 1
       }
     }
 

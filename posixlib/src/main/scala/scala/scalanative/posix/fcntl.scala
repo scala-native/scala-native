@@ -10,14 +10,17 @@ import scalanative.unsafe._
 @define("__SCALANATIVE_POSIX_FCNTL")
 object fcntl {
 
+  @blocking
   def open(pathname: CString, flags: CInt): CInt = extern
 
+  @blocking
   @name("scalanative_open_m")
   def open(pathname: CString, flags: CInt, mode: mode_t): CInt = extern
 
   @name("scalanative_fcntl_i")
   def fcntl(fd: CInt, cmd: CInt, flags: CInt): CInt = extern
 
+  @blocking
   @name("scalanative_fcntl")
   def fcntl(fd: CInt, cmd: CInt, flock_struct: Ptr[flock]): CInt = extern
 
@@ -31,6 +34,9 @@ object fcntl {
 
   @name("scalanative_f_dupfd")
   def F_DUPFD: CInt = extern
+
+  @name("scalanative_f_dupfd_cloexec")
+  def F_DUPFD_CLOEXEC: CInt = extern
 
   @name("scalanative_f_getfd")
   def F_GETFD: CInt = extern
@@ -94,6 +100,12 @@ object fcntl {
 
   @name("scalanative_o_sync")
   def O_SYNC: CInt = extern
+
+  @name("scalanative_o_dsync")
+  def O_DSYNC: CInt = extern
+
+  @name("scalanative_o_nofollow")
+  def O_NOFOLLOW: CInt = extern
 
   @name("scalanative_o_accmode")
   def O_ACCMODE: CInt = extern

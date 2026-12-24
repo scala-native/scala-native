@@ -6,7 +6,6 @@ import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.nio.file._
-import java.util.HashMap
 
 import scalanative.util.{Scope, acquire, defer}
 
@@ -120,7 +119,15 @@ object VirtualDirectory {
       val fullPath = resolve(path)
       Files.createDirectories(fullPath.getParent())
       val channel = open(fullPath)
-      try channel.write(buffer)
+      // In slices: the channel copies a heap buffer to a direct buffer of the
+      // same size, which the JDK then keeps for the thread
+      val slice = buffer.duplicate()
+      try
+        while (buffer.hasRemaining) {
+          val n = math.min(buffer.remaining, 1 << 18)
+          slice.limit(buffer.position() + n).position(buffer.position())
+          buffer.position(buffer.position() + channel.write(slice))
+        }
       finally channel.close
     }
 
@@ -173,17 +180,10 @@ object VirtualDirectory {
   private final class JarDirectory(override val path: Path)(implicit in: Scope)
       extends NioDirectory {
     def uri: URI = URI.create(s"jar:${path.toUri}")
+    // A private file system, not the one registered for the jar's URI: builds
+    // running at once in one JVM would otherwise close it under each other.
     private val fileSystem: FileSystem =
-      acquire {
-        try {
-          val params = new HashMap[String, String]()
-          params.put("create", "false")
-          FileSystems.newFileSystem(uri, params)
-        } catch {
-          case e: FileSystemAlreadyExistsException =>
-            FileSystems.getFileSystem(uri)
-        }
-      }
+      acquire(FileSystems.newFileSystem(path, null: ClassLoader))
 
     override def pathMatcher(pattern: String): PathMatcher =
       fileSystem.getPathMatcher(pattern)

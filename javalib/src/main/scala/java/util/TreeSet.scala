@@ -48,6 +48,19 @@ class TreeSet[E] private (tree: RB.Tree[E, Any])(implicit
     )
   }
 
+  /* Ugly & partial workaround. Remove in favor of NavigableSet#reversed
+   * when TreeSet is eventually fixed.
+   * Not the obvious underlying.descendingSet(); See Scala Native Issue #4321.
+   */
+  override def reversed(): NavigableSet[E] = {
+    val viewCharacteristics =
+      Spliterator.SIZED |
+        Spliterator.ORDERED |
+        Spliterator.DISTINCT
+
+    new ReverseOrderNavigableSetView[E](this, viewCharacteristics)
+  }
+
   def iterator(): Iterator[E] =
     RB.keysIterator(tree)
 
@@ -179,6 +192,17 @@ class TreeSet[E] private (tree: RB.Tree[E, Any])(implicit
 
   override def clone(): TreeSet[E] =
     new TreeSet(tree.treeCopy())(comp)
+
+  // Scala Native
+  override def spliterator(): Spliterator[E] =
+    Spliterators.spliteratorWithCharacteristicsAndComparator[E](
+      this,
+      Spliterator.SIZED |
+        Spliterator.ORDERED |
+        Spliterator.SORTED |
+        Spliterator.DISTINCT,
+      this.comparator()
+    )
 }
 
 private[util] object TreeSet {
@@ -362,11 +386,17 @@ private[util] object TreeSet {
 
     @inline
     protected def nextKey(key: E, boundKind: RB.BoundKind): E =
-      ifWithinUpperBound(RB.minKeyAfter(tree, key, boundKind))
+      ifWithinUpperBound(
+        if (isWithinLowerBound(key)) RB.minKeyAfter(tree, key, boundKind)
+        else RB.minKeyAfter(tree, lowerBound, lowerKind)
+      )
 
     @inline
     protected def previousKey(key: E, boundKind: RB.BoundKind): E =
-      ifWithinLowerBound(RB.maxKeyBefore(tree, key, boundKind))
+      ifWithinLowerBound(
+        if (isWithinUpperBound(key)) RB.maxKeyBefore(tree, key, boundKind)
+        else RB.maxKeyBefore(tree, upperBound, upperKind)
+      )
 
     protected def subSetGeneric(
         newFromElement: E,
@@ -374,6 +404,16 @@ private[util] object TreeSet {
         newToElement: E,
         newToBoundKind: RB.BoundKind
     ): NavigableSet[E] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newFromElement,
+        newFromBoundKind,
+        newToElement,
+        newToBoundKind
+      )
       val intersectedFromBound = RB.intersectLowerBounds(
         new RB.Bound(fromElement, fromBoundKind),
         new RB.Bound(newFromElement, newFromBoundKind)
@@ -475,10 +515,16 @@ private[util] object TreeSet {
     // Implementation of the abstract methods from AbstractProjection
 
     protected def nextKey(key: E, boundKind: RB.BoundKind): E =
-      ifWithinLowerBound(RB.maxKeyBefore(tree, key, boundKind))
+      ifWithinLowerBound(
+        if (isWithinUpperBound(key)) RB.maxKeyBefore(tree, key, boundKind)
+        else RB.maxKeyBefore(tree, upperBound, upperKind)
+      )
 
     protected def previousKey(key: E, boundKind: RB.BoundKind): E =
-      ifWithinUpperBound(RB.minKeyAfter(tree, key, boundKind))
+      ifWithinUpperBound(
+        if (isWithinLowerBound(key)) RB.minKeyAfter(tree, key, boundKind)
+        else RB.minKeyAfter(tree, lowerBound, lowerKind)
+      )
 
     protected def subSetGeneric(
         newFromElement: E,
@@ -486,6 +532,16 @@ private[util] object TreeSet {
         newToElement: E,
         newToBoundKind: RB.BoundKind
     ): NavigableSet[E] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newToElement,
+        newToBoundKind,
+        newFromElement,
+        newFromBoundKind
+      )
       val intersectedFromBound = RB.intersectUpperBounds(
         new RB.Bound(fromElement, fromBoundKind),
         new RB.Bound(newFromElement, newFromBoundKind)
@@ -494,7 +550,7 @@ private[util] object TreeSet {
         new RB.Bound(toElement, toBoundKind),
         new RB.Bound(newToElement, newToBoundKind)
       )
-      new Projection(
+      new DescendingProjection(
         tree,
         intersectedFromBound.bound,
         intersectedFromBound.kind,

@@ -130,6 +130,10 @@ trait Traverse {
       onType(ty)
       onVal(init)
       zone.foreach(onVal)
+    case Op.Lambda(desc, impl, captures) =>
+      desc.captureTypes.foreach(onType)
+      onVal(impl)
+      captures.foreach(onVal)
     case Op.Arrayload(ty, arr, idx) =>
       onType(ty)
       onVal(arr)

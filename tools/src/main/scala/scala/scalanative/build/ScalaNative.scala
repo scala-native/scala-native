@@ -24,7 +24,7 @@ private[scalanative] object ScalaNative {
    */
   def entries(config: Config): Seq[nir.Global] = {
     implicit val platform: PlatformInfo = PlatformInfo(config)
-    val entry = encodedMainClass(config).map(_.member(nir.Rt.ScalaMainSig))
+    val entry = mainEntry(config).map(_._2)
     val dependencies = CodeGen.depends ++ Interflow.depends
     entry ++: dependencies
   }
@@ -64,9 +64,11 @@ private[scalanative] object ScalaNative {
           dumpFile = "optimized",
           forceQuickCheck = false
         ) {
+          // Capturing `analysis` would keep the unoptimized program in memory
+          val entries = analysis.entries
           Interflow
             .optimize(config, analysis)
-            .map(Link(config, analysis.entries, _))
+            .map(Link(config, entries, _))
         }
       }
     else {
@@ -96,7 +98,9 @@ private[scalanative] object ScalaNative {
         case result: ReachabilityAnalysis.Failure =>
           Future.failed(
             new LinkingException(
-              s"Unreachable symbols found after $stage run. It can happen when using dependencies not cross-compiled for Scala Native or not yet ported JDK definitions."
+              mainClassError(config, result).getOrElse(
+                s"Unreachable symbols found after $stage run. It can happen when using dependencies not cross-compiled for Scala Native or not yet ported JDK definitions."
+              )
             )
           )
       }
@@ -149,9 +153,14 @@ private[scalanative] object ScalaNative {
         buf.append("\n")
       }
 
-      if (analysis.unreachable.nonEmpty) {
-        log.error(s"Found ${analysis.unreachable.size} unreachable symbols!")
-        analysis.unreachable.foreach {
+      // Reported by mainClassError instead
+      val mainSymbols = mainEntry(config).toSeq.flatMap(e => Seq(e._1, e._2))
+      val unreachable =
+        analysis.unreachable.filterNot(s => mainSymbols.contains(s.name))
+
+      if (unreachable.nonEmpty) {
+        log.error(s"Found ${unreachable.size} unreachable symbols!")
+        unreachable.foreach {
           case Reach.UnreachableSymbol(_, symbol, backtrace) =>
             val buf = new StringBuilder()
             buf.append(s"Unknown $symbol, referenced from:\n")
@@ -306,6 +315,35 @@ private[scalanative] object ScalaNative {
       }
     }
   }
+
+  /** Explains a failure to link caused by a main class without a static
+   *  `main(Array[String]): Unit` entry point.
+   */
+  private[scalanative] def mainClassError(
+      config: Config,
+      analysis: ReachabilityAnalysis.Failure
+  ): Option[String] =
+    for {
+      mainClass <- config.mainClass
+      (owner, main) <- mainEntry(config)
+      ownerMissing = analysis.unreachable.exists(_.name == owner)
+      if ownerMissing || analysis.unreachable.exists(_.name == main)
+    } yield {
+      if (ownerMissing)
+        s"Main class '$mainClass' was not found on the classpath."
+      else {
+        val name = mainClass.split('.').last
+        s"Main class '$mainClass' does not define a static main method. " +
+          "Scala Native requires the main class to be an object with a main method, e.g. " +
+          s"`object $name { def main(args: Array[String]): Unit = ??? }`, " +
+          "or a Scala 3 `@main` method."
+      }
+    }
+
+  private def mainEntry(
+      config: Config
+  ): Option[(nir.Global.Top, nir.Global.Member)] =
+    encodedMainClass(config).map(o => (o, o.member(nir.Rt.ScalaMainSig)))
 
   private[scalanative] def encodedMainClass(
       config: Config

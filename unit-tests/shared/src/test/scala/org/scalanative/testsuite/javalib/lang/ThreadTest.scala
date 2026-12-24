@@ -9,6 +9,7 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
+import java.util.concurrent.{Executors, FutureTask}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -45,6 +46,20 @@ class ThreadTest {
     else assertEquals(0, id)
   }
 
+  @deprecated
+  @Test def threadIdsAreUniqueUnderConcurrentCreation(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val perCreator = 2000
+    val ids = java.util.concurrent.ConcurrentHashMap.newKeySet[Long]()
+    val creators = Array.fill(4)(new Thread(() => {
+      var i = 0
+      while (i < perCreator) { ids.add(new Thread().getId()); i += 1 }
+    }))
+    creators.foreach(_.start())
+    creators.foreach(_.join())
+    assertEquals(4 * perCreator, ids.size())
+  }
+
   @Test def interruptExistAndTheStatusIsProperlyReflected(): Unit = {
     val t = Thread.currentThread()
     assertFalse(t.isInterrupted())
@@ -57,12 +72,70 @@ class ThreadTest {
     assertFalse(Thread.interrupted())
   }
 
+  private def threadGroupWithMaxPriority(priority: Int): ThreadGroup = {
+    var parent = Thread.currentThread().getThreadGroup()
+    while (parent.getParent() != null) parent = parent.getParent()
+    // Only change a private group, never a group owned by the test runner.
+    val group = new ThreadGroup(parent, "thread-priority-test")
+    group.setMaxPriority(priority)
+    assertEquals("test group maximum", priority, group.getMaxPriority())
+    group
+  }
+
+  @Test def setPriorityRespectsThreadGroupMaximum(): Unit = {
+    val group = threadGroupWithMaxPriority(Thread.NORM_PRIORITY)
+    val thread = new Thread(group, "unstarted-priority-test")
+    assertEquals(Thread.State.NEW, thread.getState())
+    thread.setPriority(Thread.NORM_PRIORITY)
+    group.setMaxPriority(3)
+    assertEquals("new test group maximum", 3, group.getMaxPriority())
+    assertEquals(Thread.NORM_PRIORITY, thread.getPriority())
+
+    thread.setPriority(7)
+    assertEquals(3, thread.getPriority())
+    thread.setPriority(2)
+    assertEquals(2, thread.getPriority())
+  }
+
+  @Test def defaultThreadFactoryRespectsThreadGroupMaximum(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    for ((maximum, expected) <-
+          List((Thread.MAX_PRIORITY, Thread.NORM_PRIORITY), (3, 3))) {
+      val group = threadGroupWithMaxPriority(maximum)
+      val result = new FutureTask[Thread](() =>
+        Executors.defaultThreadFactory().newThread(() => ())
+      )
+      val creator = new Thread(group, result, "priority-factory-creator")
+      creator.setDaemon(true)
+      creator.start()
+      try {
+        creator.join(5000L)
+        assertFalse("factory creator did not terminate", creator.isAlive())
+      } finally {
+        if (creator.isAlive()) {
+          creator.interrupt()
+          creator.join(5000L)
+        }
+      }
+
+      assertTrue("factory creator did not run the task", result.isDone())
+      val worker = result.get()
+      assertSame(group, worker.getThreadGroup())
+      assertEquals(Thread.State.NEW, worker.getState())
+      assertEquals(expected, worker.getPriority())
+    }
+  }
+
   @Test def sleepShouldSuspendForAtLeastSpecifiedMillis(): Unit = {
     val sleepForMillis = 10
-    val start = System.currentTimeMillis()
+    val start = System.nanoTime()
     Thread.sleep(sleepForMillis)
-    val elapsedMillis = System.currentTimeMillis() - start
-    assertTrue("Slept for less then expected", elapsedMillis >= sleepForMillis)
+    val elapsedNanos = System.nanoTime() - start
+    assertTrue(
+      s"Slept for $elapsedNanos ns",
+      elapsedNanos >= sleepForMillis * 1000000L
+    )
   }
 
   @Test def sleepShouldSuspendForAtLeastSpecifiedNanos(): Unit = {

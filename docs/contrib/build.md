@@ -12,78 +12,97 @@ system.
 
 ## Build settings via environment variables
 
-Two build settings, `nativeGC` and `nativeMode` can be changed via
-environment variables. They have default settings that are used unless
-changed. The setting that controls the garbage collector is
-`nativeGC`. Scala Native has a high performance Garbage
-Collector (GC) `immix` that comes with the system or the
-`boehm` GC which can be used when the supporting library is
-installed. The setting `none` also exists for a short
-running script or where memory is not an issue.
+All build settings live in the `nativeConfig` task of the sbt plugin, a
+`scala.scalanative.build.NativeConfig`. Its defaults for the garbage
+collector, the build mode, LTO and the optimizer are read from
+environment variables when `sbt` loads the build, so they can be changed
+without editing any build file.
+
+The garbage collector is selected with `SCALANATIVE_GC`. Scala Native has
+a high performance Garbage Collector (GC) `immix`, which is the default,
+its concurrent variant `commix`, and the `boehm` GC which can be used when
+the supporting library is installed. The value `none` also exists for a
+short running script or where memory is not an issue.
 
 Scala Native uses Continuous integration (CI) to compile and test the
 code on different platforms[^1] and using different garbage
-collectors[^2]. The Scala Native sbt plugin includes the
-ability to set an environment variable `SCALANATIVE_GC` to
-set the garbage collector value used by `sbt`. Setting this
-as follows will set the value in the plugin when `sbt` is
-run.
+collectors[^2], which are selected with this variable.
 
 ```shell
-$ export SCALANATIVE_GC=immix
+$ export SCALANATIVE_GC=commix
 $ sbt
-> show nativeGC
+> show sandbox3/nativeConfig
 ```
 
-This setting remains unless changed at the `sbt` prompt. If
-changed, the value will be restored to the environment variable value if
-`sbt` is restarted or `reload` is called at the
-`sbt` prompt. You can also revert to the default setting
-value by running `unset SCALANATIVE_GC` at the command line
-and then restarting `sbt`.
+The value is read again whenever `sbt` is restarted or `reload` is called
+at the `sbt` prompt. Run `unset SCALANATIVE_GC` at the command line and
+restart `sbt` to go back to the default.
 
-The `nativeMode` setting is controlled via the
-`SCALANATIVE_MODE` environment variable. The default mode,
-`debug` is designed to optimize but compile fast whereas the
-`release` mode performs additional optimizations and takes
-longer to compile. The `release-fast` mode builds faster,
-performs less optimizations, but may perform better than
-`release`. The `release-size` mode optimizes for
-reduced size.
+The build mode is controlled via the `SCALANATIVE_MODE` environment
+variable. The default mode, `debug` is designed to optimize but compile
+fast whereas the `release` mode performs additional optimizations and
+takes longer to compile. The `release-fast` mode builds faster, performs
+less optimizations, but may perform better than `release`. The
+`release-size` mode optimizes for reduced size.
 
-The `optimize` setting is controlled via the
-`SCALANATIVE_OPTIMIZE` environment variable. Valid values
-are `true` and `false`. The default value is
-`true`. This setting controls whether the Interflow
-optimizer is enabled or not.
+Link-time optimization is controlled via the `SCALANATIVE_LTO`
+environment variable. Valid values are `none`, `thin` and `full`.
+
+The Interflow optimizer is controlled via the `SCALANATIVE_OPTIMIZE`
+environment variable. Valid values are `true` and `false`. The default
+value is `true`.
+
+Code generation writes LLVM bitcode (`.bc`), which every newer LLVM release
+reads. To get textual IR (`.ll`) instead, e.g. to read the generated code, set
+the `SCALANATIVE_EMIT_TEXTUAL_IR` environment variable to `true`, or use
+`nativeConfig ~= { _.withEmitTextualIR(true) }`.
 
 The path to used include and library dirs is controlled via environment
 variables the `SCALANATIVE_INCLUDE_DIRS` and
 `SCALANATIVE_LIB_DIRS`.
 
-## Setting the GC setting via `sbt`
+Extra compiler and linker flags, separated by whitespace or semicolons, are
+appended to the defaults from `SCALANATIVE_COMPILE_OPTIONS` and
+`SCALANATIVE_LINKING_OPTIONS`. Windows CI uses the latter to link zlib, see
+[zlib on Windows](../user/setup.md#zlib-on-windows).
 
-The GC setting is only used during the link phase of the Scala Native
-compiler so it can be applied to one or all the Scala Native projects
-that use the `sbtScalaNative` plugin. This is an example to
-only change the setting for the `sandbox`.
+The settings of the selected garbage collector, e.g. `GC_MAXIMUM_HEAP_SIZE`
+or `SCALANATIVE_GC_LOG_LEVEL`, are also read from the environment when
+building, unless they are defined in the `GarbageCollectorConfig` of
+`nativeConfig`. They are described in the
+[runtime settings](../user/runtime.md) of the user guide.
+
+## Changing `nativeConfig` via `sbt`
+
+There are no separate sbt settings for the GC or the build mode, they are
+changed by updating `nativeConfig`. The config is only used during the
+link phase of the Scala Native compiler so it can be applied to one or
+all the Scala Native projects that use the `sbtScalaNative` plugin. This
+is an example to only change the GC of the `sandbox`.
 
 ``` text
 $ sbt
-> show nativeGC
-> set nativeGC in sandbox := "none"
-> show nativeGC
-> sandbox/run
+> show sandbox3/nativeConfig
+> set sandbox3/nativeConfig ~= { _.withGC(scala.scalanative.build.GC.none) }
+> show sandbox3/nativeConfig
+> sandbox3/run
 ```
 
-The following shows how to set `nativeGC` on all the projects.
+The following shows how to set the GC on all the projects. A change made
+for a single project, like the one above, is applied on top of it, run
+`session clear` first to drop such changes.
 
 ``` text
-> set every nativeGC := "immix"
-> show nativeGC
+> set ThisBuild / nativeConfig ~= { _.withGC(scala.scalanative.build.GC.immix) }
 ```
 
-The same process above will work for setting `nativeMode`.
+The same process works for the other settings, e.g.
+`_.withMode(scala.scalanative.build.Mode.releaseFast)` for the build mode
+or `_.withGarbageCollectorConfig(_.withMaxHeapSize(1.gb))` for the
+settings of the garbage collector. To keep a local change across `sbt`
+restarts put it in an untracked `.sbt` file in the root of the
+repository. See the [sbt settings](../user/sbt.md) of the user guide for
+the scopes of `nativeConfig`.
 
 ## Organization of the build
 
@@ -196,6 +215,40 @@ epoch version or `overrides` directory. If none of these
 directories exists it will fail. It is also possible to define
 explicitly overrides directory to use by passing it as the third
 argument to the script.
+
+## Continuous integration
+
+All tests start from the `CI` workflow (`.github/workflows/ci.yml`). Pull
+requests first run a quick gate: compilation for Scala 2.12, 2.13 and 3, the
+runtime tests in the default configuration and MiMa checks. Platform tests
+start once the gate passes and are selected from the modified paths, see
+`scripts/ci/plan.scala`. Draft pull requests run only the gate.
+
+Add a marker to the pull request description, or the matching label, to run
+more tests than the modified paths select:
+
+| Marker | Label | Runs |
+|--------|-------|------|
+| `[test-extended]` | `ci:full` | every workflow extended, as the nightly run |
+| `[test-toolchain]` | `ci:toolchain` | toolchain tests, also on Scala 2, cross compilation and runtime tests built with `zig cc` |
+| `[test-linux]` | `ci:linux` | Linux runtime tests, also on Scala 2, runtime extension tests and other LLVM versions |
+| `[test-gc]` | `ci:gc` | GC tests, also on macOS, Windows and the iOS simulator |
+| `[test-macos]` | `ci:macos` | macOS tests, also on Scala 2, runtime extension tests and other LLVM versions |
+| `[test-windows]` | `ci:windows` | Windows tests, also on Scala 2, runtime extension tests and other LLVM versions |
+| `[test-apple]` | `ci:apple` | iOS and other Apple platforms, also builds for more targets |
+| `[test-multiarch]` | `ci:multiarch` | cross-compiled Linux (riscv64, x86, ARMv6, ARMv7) |
+| `[test-bsd]` | `ci:bsd` | FreeBSD and NetBSD |
+| `[test-termux]` | `ci:termux` | Termux (Android ARM64) |
+| `[test-sbt-plugin]` | `ci:sbt-plugin` | sbt plugin scripted tests, also platform-specific ones |
+| `[test-partest]` | `ci:partest` | all partests |
+
+A marker runs its workflow at the extended level, every job it has. Markers
+can be combined, e.g. `[test-bsd] [test-termux]`, and are ignored on draft
+pull requests. The full set of tests also runs every night on `main`.
+
+`CI OK` is the only required check. Each CI job runs an sbt command that can
+be used locally, e.g. `test-runtime 3`, `test-gc 3`, `test-tools 3`,
+`test-mima 3` or `test-scripted 3 runtime/*`.
 
 The next section has more build and development information for those
 wanting to work on [compiler](./compiler.md).

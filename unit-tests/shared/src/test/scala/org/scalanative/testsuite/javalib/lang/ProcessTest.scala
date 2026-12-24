@@ -14,8 +14,9 @@ import scala.util.{Failure, Success, Try}
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{Ignore, Test}
+import org.junit.{BeforeClass, Ignore, Test}
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
@@ -39,6 +40,25 @@ class ProcessTest {
     assertEquals(scripts, out.split(EOL).toSet)
   }
 
+  @Test def nulCharacterIsRejected(): Unit = {
+    val dir = Files.createTempDirectory("ProcessTest")
+    try {
+      val invalid = new File(dir.toFile(), "log\u0000x")
+      def rejected(configure: ProcessBuilder => Unit): Unit = {
+        val builder = processForCommand(Scripts.ls, dir.toString)
+        configure(builder)
+        assertThrows(classOf[IOException], builder.start())
+      }
+      rejected(_.command().set(0, "ls\u0000"))
+      rejected(_.command().set(1, dir.toString + "\u0000"))
+      rejected(_.redirectOutput(invalid))
+      rejected(_.redirectError(invalid))
+      rejected(_.redirectErrorStream(true).redirectError(invalid))
+      rejected(_.redirectInput(invalid))
+      assertEquals(0, dir.toFile().list().length)
+    } finally Files.delete(dir)
+  }
+
   private def checkPathOverride(pb: ProcessBuilder) = {
     val proc = pb.start()
     val out = readInputStream(proc.getInputStream) // must read before exit
@@ -47,11 +67,6 @@ class ProcessTest {
 
     assertEquals("1", out)
   }
-
-  /* 'pathOverride()' and 'pathPrefixOverride()' test that SN does
-   * what JDK does.  They do not check that SN does not do what
-   * JDK does not do.  See SN Issue 4705.
-   */
 
   @Test def pathOverride(): Unit = {
     assumeFalse(
@@ -89,6 +104,118 @@ class ProcessTest {
     checkPathOverride(pb) // off-label use of checkPathOverride() here.
   }
 
+  private def withScriptDir(body: File => Unit): Unit = {
+    val dir = Files.createTempDirectory("process-path").toFile
+    try body(dir)
+    finally {
+      dir.listFiles().foreach(_.delete())
+      dir.delete()
+    }
+  }
+
+  private def writeScript(
+      dir: File,
+      name: String,
+      output: String,
+      executable: Boolean = true
+  ): File = {
+    val f = new File(dir, name)
+    Files.write(
+      f.toPath,
+      s"#!$shellCommand\necho $output\n".getBytes(StandardCharsets.UTF_8)
+    )
+    f.setExecutable(executable)
+    f
+  }
+
+  private def assertCannotRun(pb: ProcessBuilder, errnum: Int): Unit = {
+    val e = assertThrows(classOf[IOException], pb.start())
+    val msg = e.getMessage
+    assertTrue(
+      msg,
+      msg.startsWith(s"""Cannot run program "${pb.command().get(0)}"""")
+    )
+    // JDK 22+ formats it as "error: N (...)"
+    assertTrue(
+      msg,
+      msg.contains(s"error=$errnum,") || msg.contains(s"error: $errnum (")
+    )
+  }
+
+  // Issue #4705
+  @Test def childPathIsNotUsedToFindExecutable(): Unit = {
+    assumeFalse("Not tested in Windows", isWindows)
+    withScriptDir { dir =>
+      val name = "sn-4705-only-in-child-path"
+      writeScript(dir, name, "child")
+      val pb = new ProcessBuilder(name)
+      pb.environment().put("PATH", dir.getAbsolutePath())
+      assertCannotRun(pb, 2)
+    }
+  }
+
+  @Test def emptyChildPathStillFindsExecutable(): Unit = {
+    assumeFalse("Not tested in Windows", isWindows)
+    val pb = new ProcessBuilder("ls", resourceDir)
+    pb.environment().put("PATH", "")
+    val proc = pb.start()
+    val out = readInputStream(proc.getInputStream)
+    assertProcessExitOrTimeout(proc)
+    assertEquals(scripts, out.split(EOL).toSet)
+  }
+
+  @Test def commandWithSlashIgnoresPath(): Unit = {
+    assumeFalse("Not tested in Windows", isWindows)
+    withScriptDir { dir =>
+      val script = writeScript(dir, "with-slash", "slash")
+      val pb = new ProcessBuilder(script.getAbsolutePath())
+      pb.environment().put("PATH", "")
+      val proc = pb.start()
+      val out = readInputStream(proc.getInputStream)
+      assertProcessExitOrTimeout(proc)
+      assertEquals("slash", out.trim)
+    }
+  }
+
+  @Test def nonExistentCommand(): Unit = {
+    assertCannotRun(new ProcessBuilder("sn-4705-no-such-command"), 2)
+    withScriptDir { dir =>
+      assertCannotRun(
+        new ProcessBuilder(new File(dir, "no-such-file").getAbsolutePath()),
+        2
+      )
+    }
+  }
+
+  @Test def directoryAsCommand(): Unit = {
+    withScriptDir { dir =>
+      val errnum = if (isWindows) 5 else 13 // ERROR_ACCESS_DENIED, EACCES
+      assertCannotRun(new ProcessBuilder(dir.getAbsolutePath()), errnum)
+    }
+  }
+
+  @Test def nonExecutableFile(): Unit = {
+    assumeNotRoot()
+    withScriptDir { dir =>
+      val script = writeScript(dir, "not-executable", "x", executable = false)
+      val errnum = if (isWindows) 193 else 13 // ERROR_BAD_EXE_FORMAT, EACCES
+      assertCannotRun(new ProcessBuilder(script.getAbsolutePath()), errnum)
+    }
+  }
+
+  @Test def redirectInputFromMissingFile(): Unit = {
+    assumeTrue("Not tested on Unix", isWindows)
+    withScriptDir { dir =>
+      val missing = new File(dir, "missing")
+      val pb =
+        new ProcessBuilder("cmd.exe", "/c", "exit 0").redirectInput(missing)
+      val msg = assertThrows(classOf[IOException], pb.start()).getMessage
+      assertTrue(msg, msg.startsWith("Cannot run program \"cmd.exe\": "))
+      assertTrue(msg, msg.contains(missing.getPath()))
+      assertFalse("redirect created the file", missing.exists())
+    }
+  }
+
   @Test def inputAndErrorStream(): Unit = {
     val proc = processForScript(Scripts.err).start()
 
@@ -96,6 +223,14 @@ class ProcessTest {
 
     assertEquals("foo", readInputStream(proc.getErrorStream))
     assertEquals("bar", readInputStream(proc.getInputStream))
+  }
+
+  @Test def availableCountsChildOutput(): Unit = {
+    val proc = processForScript(Scripts.err).start()
+    assertProcessExitOrTimeout(proc)
+    assertEquals(3, proc.getInputStream.available())
+    assertEquals("bar", readInputStream(proc.getInputStream))
+    assertEquals(0, proc.getInputStream.available())
   }
 
   @Test def inputStreamWritesToFile(): Unit = {
@@ -373,6 +508,45 @@ class ProcessTest {
     }
   }
 
+  // Issue 4965
+  @Test def waitForWithTimeoutAcceptsHugeTimeouts(): Unit = {
+    val timeouts = Seq(
+      (Long.MaxValue, TimeUnit.NANOSECONDS),
+      (Long.MaxValue, TimeUnit.MILLISECONDS),
+      (Long.MaxValue, TimeUnit.SECONDS),
+      (Long.MaxValue, TimeUnit.DAYS),
+      (Long.MaxValue / 2, TimeUnit.NANOSECONDS),
+      (1L << 32, TimeUnit.MILLISECONDS),
+      (100000L * 365, TimeUnit.DAYS)
+    )
+    for ((timeout, unit) <- timeouts) {
+      val proc = processSleep(0.2).start()
+      try {
+        assertTrue(
+          s"process should have exited (limit: $timeout $unit)",
+          proc.waitFor(timeout, unit)
+        )
+        assertEquals(s"exit code (limit: $timeout $unit)", 0, proc.exitValue)
+      } finally {
+        proc.destroyForcibly()
+      }
+    }
+  }
+
+  @Test def waitForWithNonPositiveTimeoutDoesNotWait(): Unit = {
+    val proc = processSleep(2.0).start()
+    try {
+      for (timeout <- Seq(0L, -1L, Long.MinValue))
+        assertFalse(
+          s"waitFor($timeout) should not wait",
+          proc.waitFor(timeout, TimeUnit.SECONDS)
+        )
+      assertTrue("process should be alive", proc.isAlive)
+    } finally {
+      proc.destroyForcibly()
+    }
+  }
+
   private def processForDestruction(): Process = {
     /* Return a Process that is suitable to receive a SIGTERM or SIGKILL
      * signal and return that signal as its exit code.
@@ -454,6 +628,66 @@ class ProcessTest {
       s"hello$EOL",
       readInputStream(proc.getInputStream())
     )
+  }
+
+  // Issue #5241
+  @Test def shellFallbackPreservesArguments(): Unit = {
+    assumeFalse("Not tested in Windows", isWindows)
+    assumeNotCrossCompiling()
+    val dir = Files.createTempDirectory("process-5241")
+    val script = dir.resolve("noshebang")
+    val marker = dir.resolve("INJECTED")
+    try {
+      Files.write(
+        script,
+        "for a in \"$@\"; do printf '[%s]\\n' \"$a\"; done\n"
+          .getBytes(StandardCharsets.UTF_8)
+      )
+      assertTrue(script.toFile().setExecutable(true))
+
+      val proc = processForCommand(
+        script.toString,
+        "a b",
+        s"c;touch $marker",
+        "$HOME"
+      ).start()
+
+      assertProcessExitOrTimeout(proc)
+      assertEquals("", readInputStream(proc.getErrorStream()))
+      assertEquals(
+        s"[a b]$EOL[c;touch $marker]$EOL[$$HOME]$EOL",
+        readInputStream(proc.getInputStream())
+      )
+      assertEquals(0, proc.exitValue())
+      assertFalse("shell injection", Files.exists(marker))
+    } finally {
+      Files.deleteIfExists(marker)
+      Files.deleteIfExists(script)
+      Files.deleteIfExists(dir)
+    }
+  }
+
+  // Issue #5241
+  @Test def programNotFoundOnPathThrows(): Unit = {
+    assumeFalse("Not tested in Windows", isWindows)
+    assumeNotCrossCompiling()
+    val dir = Files.createTempDirectory("process-5241")
+    val marker = dir.resolve("INJECTED")
+    try {
+      val pb = processForCommand(
+        "scala-native-no-such-program-5241",
+        s"x; touch $marker"
+      )
+      val proc =
+        try Some(pb.start())
+        catch { case _: IOException => None }
+      proc.foreach(_.waitFor(5, TimeUnit.SECONDS))
+      assertFalse("shell injection", Files.exists(marker))
+      assertTrue("expected IOException", proc.isEmpty)
+    } finally {
+      Files.deleteIfExists(marker)
+      Files.deleteIfExists(dir)
+    }
   }
 
   /* concurrentPipe() Design Note: Issue 4164
@@ -597,6 +831,159 @@ class ProcessTest {
     }
   }
 
+  @Test def concurrentStartDoesNotLeakPipesToOtherChildren(): Unit = {
+    assumeNotCrossCompiling()
+    assumeMultithreadingIsEnabled()
+    assumeFalse(
+      "Android starts processes with fork, whose child can hang when other threads run",
+      isAndroid
+    )
+
+    val threads = 8
+    val iterations = 6
+    val timeoutSeconds = 60L
+
+    // A child that keeps running until its stdin is closed. If it inherits
+    // the stdout pipe of a concurrently started child, reading that other
+    // child's stdout never reaches EOF while the long-lived child runs.
+    def startLongLived(): Process =
+      if (isWindows) new ProcessBuilder("findstr", "x").start()
+      else new ProcessBuilder(s"$unixBinDir/cat").start()
+
+    // hello.sh has no shebang, the shell fallback does not work under qemu
+    def helloProcess(): ProcessBuilder =
+      if (isWindows) processForScript(Scripts.hello)
+      else
+        processForCommand(
+          shellCommand,
+          Paths.get(resourceDir, Scripts.hello.filename).toString
+        )
+
+    val longLived =
+      new java.util.concurrent.ConcurrentLinkedQueue[Process]()
+    val failures =
+      new java.util.concurrent.ConcurrentLinkedQueue[Throwable]()
+    val startGate = new java.util.concurrent.CountDownLatch(1)
+    val finished = new java.util.concurrent.CountDownLatch(threads)
+
+    val cancelled = new java.util.concurrent.atomic.AtomicBoolean(false)
+
+    val workers = for (t <- 0 until threads) yield {
+      val worker = new Thread(new Runnable {
+        def run(): Unit = {
+          try {
+            startGate.await()
+            var i = 0
+            while (i < iterations && !cancelled.get()) {
+              longLived.add(startLongLived())
+              val proc = helloProcess()
+                .redirectErrorStream((t + i) % 2 == 0)
+                .start()
+              proc.getOutputStream().close()
+              val out = readInputStream(proc.getInputStream())
+              assertEquals("hello", out.trim)
+              assertTrue(proc.waitFor(timeoutSeconds, TimeUnit.SECONDS))
+              i += 1
+            }
+          } catch {
+            case e: Throwable => failures.add(e); ()
+          } finally finished.countDown()
+        }
+      })
+      worker.setDaemon(true)
+      worker.start()
+      worker
+    }
+
+    startGate.countDown()
+    val completed = finished.await(timeoutSeconds, TimeUnit.SECONDS)
+    cancelled.set(true)
+
+    // Workers blocked on a leaked pipe stop only once the long-lived children
+    // exit, so keep releasing children until every worker has finished.
+    val released = new java.util.ArrayList[Process]()
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+    def releaseNext(): Boolean = {
+      val p = longLived.poll()
+      if (p != null) {
+        p.getOutputStream().close()
+        released.add(p)
+      }
+      p != null
+    }
+    while ((finished.getCount() > 0 || !longLived.isEmpty()) &&
+        System.nanoTime() < deadline) {
+      if (!releaseNext()) Thread.sleep(10)
+    }
+    while (releaseNext()) ()
+    val cleanupDeadline =
+      System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+    def remainingNanos() = Math.max(0L, cleanupDeadline - System.nanoTime())
+    released.forEach { p =>
+      if (!p.waitFor(remainingNanos(), TimeUnit.NANOSECONDS))
+        p.destroyForcibly()
+      ()
+    }
+    workers.foreach(_.join(Math.max(1L, remainingNanos() / 1000000L)))
+
+    assertTrue(
+      s"children did not reach EOF within $timeoutSeconds seconds",
+      completed
+    )
+    if (!failures.isEmpty()) throw failures.peek()
+  }
+
+  @Test def startWaitingForFifoDoesNotBlockOtherStarts(): Unit = {
+    assumeFalse("No FIFO files on Windows", isWindows)
+    assumeMultithreadingIsEnabled()
+    assumeFalse(
+      "Android starts processes with fork, whose child can hang when other threads run",
+      isAndroid
+    )
+    val fifo = Files.createTempDirectory("fifo-").resolve("fifo")
+    assertEquals(
+      0,
+      new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor()
+    )
+
+    val reader = new java.util.concurrent.atomic.AtomicReference[Process]()
+    val writer = new java.util.concurrent.atomic.AtomicReference[Process]()
+    // Does not return from start() until the FIFO is opened for writing
+    val readerThread = new Thread(() =>
+      reader.set(
+        new ProcessBuilder("cat").redirectInput(fifo.toFile()).start()
+      )
+    )
+    val writerThread = new Thread(() =>
+      writer.set(
+        new ProcessBuilder(shellCommand, "-c", s"echo hello > '$fifo'")
+          .start()
+      )
+    )
+    // A reader left waiting could block the starts of the following tests.
+    // Opening the FIFO waits as well, when there is no reader anymore.
+    val releaseThread =
+      new Thread(() => new FileOutputStream(fifo.toFile()).close())
+    Seq(readerThread, writerThread, releaseThread).foreach(_.setDaemon(true))
+    readerThread.start()
+    Thread.sleep(500)
+    writerThread.start()
+    writerThread.join(30000)
+    readerThread.join(30000)
+    val started = !writerThread.isAlive() && !readerThread.isAlive()
+    if (!started) {
+      releaseThread.start()
+      releaseThread.join(5000)
+    }
+    assertTrue("start waiting for a FIFO blocked another start", started)
+
+    assertEquals("hello", readInputStream(reader.get().getInputStream()).trim)
+    assertTrue(reader.get().waitFor(30, TimeUnit.SECONDS))
+    assertTrue(writer.get().waitFor(30, TimeUnit.SECONDS))
+    assertEquals(0, reader.get().exitValue())
+    assertEquals(0, writer.get().exitValue())
+  }
+
   @Test def redirectOutputAccess() = {
     // Regression test for com-lihaoyi/os-lib
     val dir = Files.createTempDirectory("test-")
@@ -609,7 +996,7 @@ class ProcessTest {
       .toArray()
       .map(_.toString())
     val cmd = if (scala.util.Properties.isWin) "type" else "cat"
-    val proc = processForCommand((cmd +: files): _*)
+    val proc = processForCommand((cmd +: files.toSeq): _*)
       .redirectOutput(out.toFile())
       .start()
 
@@ -1106,6 +1493,8 @@ class ProcessTest {
 }
 
 object ProcessTest {
+  @BeforeClass
+  def checkRuntime(): Unit = assumeSupportsSubprocesses()
 
   def runArgv(to: Duration = 30.seconds, cwd: Path = null)(
       cmd: String*

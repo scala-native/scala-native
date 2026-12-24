@@ -129,6 +129,7 @@ class ScalaNativeJUnitBootstrappers extends PluginPhase {
     )
 
     sbt.APIUtils.registerDummyClass(classSym)
+    ZincProducts.registerModule(classSym)
 
     ClassDef(classSym, constr, defs)
   }

@@ -24,8 +24,10 @@ object AtomicLongFieldUpdater {
 
   final class Impl[T <: AnyRef](binding: AnyRef => Ptr[Long])
       extends AtomicLongFieldUpdater[T] {
-    @alwaysinline private def atomic(obj: T) =
+    @alwaysinline private def atomic(obj: T) = {
+      if (obj == null) throw new ClassCastException()
       new AtomicLongLong(binding(obj))
+    }
     def compareAndSet(obj: T, expect: Long, update: Long) =
       atomic(obj).compareExchangeStrong(expect, update)
     def weakCompareAndSet(obj: T, expect: Long, update: Long) =

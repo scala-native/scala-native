@@ -1,6 +1,9 @@
 #if defined(SCALANATIVE_GC_IMMIX) || defined(SCALANATIVE_GC_COMMIX)
 
 #include "immix_commix/CollectorState.h"
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+#include "immix_commix/Synchronizer.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -17,10 +20,6 @@
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
-#endif
-
-#ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-#include "shared/YieldPointTrap.h"
 #endif
 
 #ifdef GC_WAKEUP_CONDVAR
@@ -48,8 +47,6 @@ static void MutatorThread_dispose(MutatorThread *self) {
 #endif
 #endif
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-    if (self->yieldpointTrap != NULL)
-        YieldPointTrap_free(self->yieldpointTrap);
 #ifdef GC_WAKEUP_CONDVAR
     if (self->wakeupInitialized) {
         pthread_cond_destroy(&self->wakeupCond);
@@ -108,14 +105,6 @@ bool MutatorThread_register(Field_t *stackbottom) {
     }
 #endif
 
-#ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-    self->yieldpointTrap = YieldPointTrap_init();
-    if (self->yieldpointTrap == NULL)
-        goto failure;
-    YieldPointTrap_disarm(self->yieldpointTrap);
-    scalanative_GC_yieldpoint_trap = self->yieldpointTrap;
-#endif
-
     /* Publication must not make GC wait for an unadmitted thread. */
     atomic_init(&self->state, GC_MutatorThreadState_Unmanaged);
     MutatorThread_switchState(self, GC_MutatorThreadState_Unmanaged);
@@ -130,9 +119,6 @@ bool MutatorThread_register(Field_t *stackbottom) {
 
 failure:
     currentMutatorThread = NULL;
-#ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-    scalanative_GC_yieldpoint_trap = NULL;
-#endif
     MutatorThread_dispose(self);
     return false;
 }
@@ -173,14 +159,14 @@ bool MutatorThread_rebind(word_t **stackBottom, ThreadInfo *info) {
 #endif
 
 void MutatorThread_delete(MutatorThread *self) {
-    MutatorThread_switchState(self, GC_MutatorThreadState_Unmanaged);
+    // An unmanaged thread's published snapshot may be under scan already.
+    if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
+        GC_MutatorThreadState_Unmanaged)
+        MutatorThread_switchState(self, GC_MutatorThreadState_Unmanaged);
     MutatorThreads_remove(self);
 
     assert(currentMutatorThread == self);
     currentMutatorThread = NULL;
-#ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-    scalanative_GC_yieldpoint_trap = NULL;
-#endif
     MutatorThread_dispose(self);
 }
 
@@ -211,6 +197,12 @@ void MutatorThread_enterUnmanaged(MutatorThread *self) {
     self->state = GC_MutatorThreadState_Unmanaged;
 }
 
+void MutatorThread_returnToHost(MutatorThread *self) {
+    assert(self != NULL);
+    assert(self->state == GC_MutatorThreadState_Unmanaged);
+    atomic_store_explicit(&self->inHost, true, memory_order_release);
+}
+
 INLINE void MutatorThread_switchState(MutatorThread *self,
                                       GC_MutatorThreadState newState) {
     assert(self != NULL);
@@ -225,23 +217,53 @@ INLINE void MutatorThread_switchState(MutatorThread *self,
 
     case GC_MutatorThreadState_Managed:
         self->asanFakeStack = NULL;
+        atomic_store_explicit(&self->inHost, false, memory_order_relaxed);
         atomic_store_explicit(&self->stackTop, 0, memory_order_release);
         break;
     }
     self->state = newState;
 }
 
-word_t **MutatorThread_getStackBottom(MutatorThread *thread) {
-    word_t **bottom = thread->stackBottom;
-    if (thread->threadInfo != NULL && thread->threadInfo->stackBottom != NULL &&
-        (uintptr_t)thread->threadInfo->stackBottom > (uintptr_t)bottom) {
-        bottom = (word_t **)thread->threadInfo->stackBottom;
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+bool MutatorThread_admitWithoutLock(MutatorThread *self) {
+    /* Skip the lock unless a collection is stopping threads. The tag marks
+     * the thread as about to run managed code, so not at a safepoint; a
+     * signal handler that blocks here stalls a collection as it would in
+     * managed code. The CAS and the load are seq_cst and the collector
+     * fences: it sees the tag or we see the stop request. The load acquires
+     * like the lock, a collection that ended rewrote our allocator. A signal
+     * handler may admit and return in any gap and leave its own snapshot,
+     * which we keep and take the lock. */
+    intptr_t seen = atomic_load_explicit(&self->stackTop, memory_order_relaxed);
+    intptr_t top = seen & ~MutatorThread_admittingTag;
+    intptr_t tagged = top | MutatorThread_admittingTag;
+    if (top == 0 ||
+        !atomic_compare_exchange_strong(&self->stackTop, &seen, tagged))
+        return false;
+    if (atomic_load(&Synchronizer_stopThreads)) {
+        atomic_compare_exchange_strong(&self->stackTop, &tagged, top);
+        return false;
     }
-    return bottom;
+    // Managed before the tag is cleared: a handler arriving now runs as
+    // managed code and replaces the tag with its snapshot at a safepoint
+    atomic_store_explicit(&self->inHost, false, memory_order_relaxed);
+    atomic_store_explicit(&self->state, GC_MutatorThreadState_Managed,
+                          memory_order_relaxed);
+    intptr_t expected = tagged;
+    // 0: such a handler passed a safepoint and became Managed again
+    if (atomic_compare_exchange_strong(&self->stackTop, &expected, 0) ||
+        expected == 0)
+        return true;
+    atomic_store_explicit(&self->state, GC_MutatorThreadState_Unmanaged,
+                          memory_order_relaxed);
+    return false;
 }
+#endif
 
 word_t **MutatorThread_getStackTop(MutatorThread *thread, bool allowEstimated) {
-    intptr_t sp = atomic_load_explicit(&thread->stackTop, memory_order_acquire);
+    intptr_t sp =
+        atomic_load_explicit(&thread->stackTop, memory_order_acquire) &
+        ~MutatorThread_admittingTag;
     if (sp != 0)
         return (word_t **)sp;
     if (allowEstimated && thread->threadInfo != NULL &&
@@ -253,8 +275,9 @@ word_t **MutatorThread_getStackTop(MutatorThread *thread, bool allowEstimated) {
 bool MutatorThread_isAtSafepoint(MutatorThread *thread) {
     // A thread is at safepoint when stackTop is non-NULL
     // This means it has switched to Unmanaged state and saved its
-    // stack/registers
-    return atomic_load_explicit(&thread->stackTop, memory_order_acquire) != 0;
+    // stack/registers. An admitting thread is about to run managed code.
+    intptr_t sp = atomic_load_explicit(&thread->stackTop, memory_order_acquire);
+    return sp != 0 && !(sp & MutatorThread_admittingTag);
 }
 
 bool MutatorThread_isAlive(MutatorThread *thread) {
@@ -290,6 +313,16 @@ void MutatorThread_reap(MutatorThread *thread) {
     MutatorThread_dispose(thread);
 }
 
+atomic_uint_least64_t MutatorThreads_exitedAllocatedBytes = 0;
+
+void MutatorThread_retireAllocatedBytes(MutatorThread *thread) {
+    if (!GC_METRICS_ENABLED)
+        return;
+    atomic_fetch_add_explicit(&MutatorThreads_exitedAllocatedBytes,
+                              Allocator_getAllocatedBytes(&thread->allocator),
+                              memory_order_relaxed);
+}
+
 void MutatorThreads_afterForkChild(void) {
     // Keep only the caller. Leave other records allocated in the child.
     MutatorThreads kept = NULL;
@@ -297,6 +330,9 @@ void MutatorThreads_afterForkChild(void) {
          node = node->next) {
         if (node->value == currentMutatorThread)
             kept = node;
+        else
+            // Their allocations still count in the total
+            MutatorThread_retireAllocatedBytes(node->value);
     }
     // Save the node before Commix initialization clears the list.
     MutatorThreads_init();

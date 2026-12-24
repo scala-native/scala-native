@@ -33,6 +33,17 @@ typedef struct ThreadInfo {
     void *signalHandlerStack;
     size_t signalHandlerStackSize;
 #endif
+    /* Lowest address that is inaccessible together with stackGuardPage and
+     * made accessible with it on a stack overflow; NULL when only that page
+     * is. Set for the stacks of continuations. */
+    void *stackGuardLow;
+    /* The guard was made accessible by a stack overflow and not yet
+     * protected again. Outlives pendingStackOverflowException. */
+    bool stackGuardOpen;
+#ifdef _WIN32
+    /* Page armed below a pending stack overflow, see stackOverflowGuards.c. */
+    void *lastResortGuard;
+#endif
 } ThreadInfo;
 
 extern SN_ThreadLocal ThreadInfo currentThreadInfo;
@@ -40,7 +51,12 @@ extern SN_ThreadLocal ThreadInfo currentThreadInfo;
 void scalanative_assignCurrentThread(JavaThread thread,
                                      NativeThread nativeThread);
 JavaThread scalanative_currentThread();
+/* The identifier the OS gives to the calling thread, as debuggers and system
+ * tools show it; 0 where there is none. */
+uint64_t scalanative_currentOSThreadId(void);
 NativeThread scalanative_currentNativeThread();
+void *scalanative_currentLockStack();
+void scalanative_setCurrentLockStack(void *lockStack);
 ThreadInfo *scalanative_currentThreadInfo();
 void scalanative_setupCurrentThreadInfo(void *stackBottom, int32_t stackSize,
                                         bool isMainThread);

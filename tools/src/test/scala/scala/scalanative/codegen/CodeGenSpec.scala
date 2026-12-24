@@ -3,12 +3,12 @@ package codegen
 
 import java.nio.file.Path
 
-import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent._
 import scala.concurrent.duration._
 
 import org.junit.Assert._
 
+import scala.scalanative.build.BuildThreads.Implicits.global
 import scala.scalanative.build.NativeConfig
 import scala.scalanative.linker.ReachabilityAnalysis
 import scalanative.build.{Config, ScalaNative}
@@ -26,7 +26,11 @@ abstract class CodeGenSpec extends OptimizerSpec {
       setupConfig: NativeConfig => NativeConfig = identity,
       library: Boolean = false
   )(f: Seq[nir.Defn] => T): T =
-    optimize(entry, sources, setupConfig.compose(_.withBaseName(entry))) {
+    optimize(
+      entry,
+      sources,
+      setupConfig.compose(_.withBaseName(entry).withEmitTextualIR(true))
+    ) {
       case (config, optimized) =>
         val proxies =
           GenerateReflectiveProxies(optimized.dynimpls, optimized.defns)
@@ -41,7 +45,8 @@ abstract class CodeGenSpec extends OptimizerSpec {
         f(Await.result(llvm.CodeGen.lower(generated), 1.minute))
     }
 
-  /** Performs code generation on the given sources.
+  /** Performs code generation on the given sources, as textual IR unless
+   *  `setupConfig` says otherwise.
    *
    *  @param entry
    *    The entry point for the linker.
@@ -59,7 +64,11 @@ abstract class CodeGenSpec extends OptimizerSpec {
   )(
       f: (Config, ReachabilityAnalysis.Result, Seq[Path]) => T
   ): T =
-    optimize(entry, sources, setupConfig.compose(_.withBaseName(entry))) {
+    optimize(
+      entry,
+      sources,
+      setupConfig.compose(_.withBaseName(entry).withEmitTextualIR(true))
+    ) {
       case (config, optimized) =>
         Scope { implicit in =>
           // Await each IR Future: the outer Future only starts them. Listing the

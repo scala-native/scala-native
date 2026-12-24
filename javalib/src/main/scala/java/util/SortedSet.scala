@@ -37,13 +37,35 @@ trait SortedSet[E] extends Set[E] with SequencedSet[E] {
   override def reversed(): SortedSet[E] =
     new ReverseOrderSortedSetView[E](this)
 
-  override def spliterator(): Spliterator[E] =
-    Spliterators.spliterator(
-      this,
-      Spliterator.SIZED |
-        Spliterator.SUBSIZED |
-        Spliterator.DISTINCT
-    )
+  override def spliterator(): Spliterator[E] = {
+    val self = this
+
+    val downstreamCharacteristics =
+      Spliterator.DISTINCT |
+        Spliterator.SORTED |
+        Spliterator.ORDERED |
+        Spliterator.SIZED |
+        Spliterator.SUBSIZED
+
+    new Spliterators.AbstractSpliterator[E](
+      self.size(),
+      downstreamCharacteristics
+    ) {
+      lazy val it = self.iterator()
+
+      def tryAdvance(action: java.util.function.Consumer[_ >: E]): Boolean = {
+        Objects.requireNonNull(action)
+        if (!it.hasNext()) false
+        else {
+          action.accept(it.next())
+          true
+        }
+      }
+
+      override def getComparator(): Comparator[_ >: E] =
+        self.comparator()
+    }
+  }
 
   def subSet(fromElement: E, toElement: E): SortedSet[E]
 

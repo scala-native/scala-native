@@ -1590,4 +1590,40 @@ class BitSetTest {
     assertEquals("stream contents", expectedSet, resultSet)
   }
 
+  @Test def toByteArrayAndToLongArrayAcrossWords(): Unit = {
+    val rnd = new ju.Random(17)
+    for (nBits <- Seq(1, 7, 8, 63, 64, 65, 200, 1000)) {
+      val bs = new BitSet()
+      val expectedBytes = new Array[Byte]((nBits + 7) / 8)
+      val expectedLongs = new Array[Long]((nBits + 63) / 64)
+      for (i <- 0 until nBits) {
+        if (i == nBits - 1 || rnd.nextBoolean()) {
+          bs.set(i)
+          expectedBytes(i / 8) = (expectedBytes(i / 8) | (1 << (i % 8))).toByte
+          expectedLongs(i / 64) |= 1L << (i % 64)
+        }
+      }
+      assertArrayEquals(s"bytes, $nBits bits", expectedBytes, bs.toByteArray())
+      assertArrayEquals(s"longs, $nBits bits", expectedLongs, bs.toLongArray())
+      assertEquals(bs, BitSet.valueOf(bs.toByteArray()))
+      assertEquals(bs, BitSet.valueOf(bs.toLongArray()))
+    }
+  }
+
+  @Test def getRangeAcrossManyWords(): Unit = {
+    val bs = new BitSet()
+    for (i <- 0 until 1000 by 3) bs.set(i)
+    for ((from, to) <- Seq(
+          (0, 1000),
+          (1, 999),
+          (5, 300),
+          (64, 640),
+          (70, 71)
+        )) {
+      val sub = bs.get(from, to)
+      for (i <- 0 until (to - from))
+        assertEquals(s"[$from, $to) bit $i", bs.get(from + i), sub.get(i))
+      assertEquals(s"[$from, $to) length", sub.length() <= to - from, true)
+    }
+  }
 }

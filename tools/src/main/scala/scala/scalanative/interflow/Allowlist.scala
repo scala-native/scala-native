@@ -18,10 +18,7 @@ private[scalanative] object Allowlist {
     out += nir.Global.Top("scala.scalanative.runtime.monitor.BasicMonitor$")
     out += nir.Global.Top("scala.scalanative.runtime.monitor.package$LockWord")
     out += nir.Global.Top("scala.scalanative.runtime.monitor.package$LockWord$")
-    out += nir.Global.Top(
-      "scala.scalanative.runtime.monitor.package$LockWord32$"
-    )
-    out += nir.Global.Top("scala.scalanative.runtime.monitor.package$LockType$")
+    out += nir.Global.Top("scala.scalanative.runtime.monitor.LockStack$")
     out += nir.Global.Top("scala.scalanative.unsafe.Tag$")
     out += nir.Global.Top("scala.scalanative.unsafe.Tag$Unit$")
     out += nir.Global.Top("scala.scalanative.unsafe.Tag$Boolean$")

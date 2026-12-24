@@ -1,0 +1,20 @@
+# =============================================================================
+# GC Fragmented Heap Tests
+# =============================================================================
+# Keeps small objects alive spread over every block, then allocates medium
+# objects (larger than a line) that die at once, under a heap limit that
+# leaves no wholly free block after a collection. The medium objects must use
+# the holes of partly used blocks: needing a free block, each of them started
+# a collection, so Immix did not finish and Commix threw OutOfMemoryError.
+
+# -----------------------------------------------------------------------------
+# Phase 1: Run with Immix GC
+# -----------------------------------------------------------------------------
+> set nativeConfig ~= { _.withGC(scala.scalanative.build.GC.immix) }
+> runFragmented
+
+# -----------------------------------------------------------------------------
+# Phase 2: Run with Commix GC
+# -----------------------------------------------------------------------------
+> set nativeConfig ~= { _.withGC(scala.scalanative.build.GC.commix) }
+> runFragmented

@@ -1,11 +1,12 @@
 package scala.scalanative
 package testinterface
 
-import java.net.Socket
+import java.io.IOException
+import java.net.{InetAddress, Socket}
 
 import scala.concurrent.ExecutionContext
+import scala.util.control.NonFatal
 
-import scala.scalanative.runtime.testinterface.signalhandling.SignalConfig
 import scalanative.meta.LinktimeInfo
 import scalanative.posix.netinet.in
 import scalanative.posix.sys.socket._
@@ -28,33 +29,27 @@ object TestMain {
        |""".stripMargin
   }
 
-  private def maybeSetPreferIPv4Stack(): Unit = {
-    /* Standard out-of-the-box FreeBSD differs from Linux & macOS in
-     * not allowing IPv4-mapped IPv6 addresses, such as :FFFF:127.0.0.1
-     * or ::ffff:7f00:1.
-     *
-     * Another difference is that Java versions >= 11 on FreeBSD set
-     * java.net.preferIPv4Stack=true by default, so the sbt server
-     * listens only on a tcp4 socket.
-     *
-     * Even if IPv4-mapped IPv6 addresses can be enabled (via the
-     * net.inet6.ip6.v6only=0 sysctl and/or via the ipv6_ipv4mapping="YES"
-     * rc.conf variable) and sbt can be instructed to listen on an IPv6
-     * socket (via the java.net.preferIPv4Stack=false system property),
-     * the easiest way to make TestMain to work on most FreeBSD machines,
-     * with different Java versions, is to set
-     * java.net.preferIPv4Stack=true in Scala Native, before the first
-     * Java network call, in order to always use an AF_INET IPv4 socket.
-     *
-     * Thus, OpenBSD has the same behaviour as well.
-     *
-     * See: https://github.com/scala-native/scala-native/issues/3630
-     */
-
-    if (!LinktimeInfo.isFreeBSD && !LinktimeInfo.isOpenBSD && !LinktimeInfo.isNetBSD)
-      return
-
-    System.setProperty("java.net.preferIPv4Stack", "true")
+  /* Sandboxes that allow only "localhost" may refuse 127.0.0.1 sent as
+   * ::ffff:127.0.0.1 over a dual-stack socket; retry on ::1.
+   */
+  private def connectToServer(port: Int): Socket = {
+    def loopback(bytes: Int*) =
+      InetAddress.getByAddress(bytes.map(_.toByte).toArray)
+    try new Socket(loopback(127, 0, 0, 1), port)
+    catch {
+      case e: IOException =>
+        try
+          new Socket(
+            loopback(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            port
+          )
+        catch {
+          // IllegalArgumentException on IPv4-only stacks
+          case NonFatal(e6) =>
+            e.addSuppressed(e6)
+            throw e
+        }
+    }
   }
 
   /** Main method of the test runner. */
@@ -64,18 +59,8 @@ object TestMain {
       throw new IllegalArgumentException("One argument expected")
     }
 
-    locally {
-      val shouldSetupSignalHandlers = sys.env
-        .get("SCALANATIVE_TEST_DEBUG_SIGNALS")
-        .exists(v => v.isEmpty() || v == "1")
-      if (shouldSetupSignalHandlers)
-        SignalConfig.setDefaultHandlers()
-    }
-
-    maybeSetPreferIPv4Stack()
-
     val serverPort = args(0).toInt
-    val clientSocket = new Socket("127.0.0.1", serverPort)
+    val clientSocket = connectToServer(serverPort)
     val nativeRPC = new NativeRPC(clientSocket)(ExecutionContext.global)
     val bridge = new TestAdapterBridge(nativeRPC)
 

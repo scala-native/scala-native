@@ -108,6 +108,9 @@ trait List[E] extends SequencedCollection[E] {
 
   def subList(fromIndex: Int, toIndex: Int): List[E]
 
+  override def spliterator(): Spliterator[E] =
+    Spliterators.spliterator[E](this, Spliterator.ORDERED)
+
 }
 
 object List {
@@ -194,8 +197,11 @@ object List {
 
     val listSize = elements.size
 
-    for (j <- 0 until listSize)
+    var j = 0
+    while (j < listSize) {
       Objects.requireNonNull(elements(j))
+      j += 1
+    }
 
     val underlying = Arrays
       .copyOf(elements, listSize)

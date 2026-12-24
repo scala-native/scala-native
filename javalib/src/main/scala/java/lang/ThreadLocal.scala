@@ -55,8 +55,12 @@ object ThreadLocal {
     /** Placeholder for deleted entries. */
     private case object TOMBSTONE
 
-    /** Placeholder used when thread local values are not allowed */
-    object Unsupported extends Values(Array.empty, -1, 0)
+    /** Placeholder used when thread local values are not allowed. Uses `new
+     *  Array` rather than `Array.empty` so that it does not initialise
+     *  ClassTag, which may read system properties while SystemProperties is
+     *  still initialising.
+     */
+    object Unsupported extends Values(new Array[AnyRef](0), -1, 0)
   }
 
   /** Constructs a new, empty instance. */

@@ -53,8 +53,8 @@ object ThreadPoolExecutorTest {
   class FailingThreadFactory extends ThreadFactory {
     var calls = 0
     override def newThread(r: Runnable): Thread = {
-      if (calls > 1) return null
       calls += 1
+      if (calls > 1) return null
       new Thread(r)
     }
   }
@@ -1442,6 +1442,44 @@ class ThreadPoolExecutorTest extends JSR166Test {
     }
   }
 
+  @Test def testSetCorePoolSizeStartsWorkerForQueuedTask(): Unit = {
+    val p = new ThreadPoolExecutor(
+      1,
+      2,
+      LONG_DELAY_MS,
+      MILLISECONDS,
+      new ArrayBlockingQueue[Runnable](1)
+    )
+    usingPoolCleaner(p) { p =>
+      val firstStarted = new CountDownLatch(1)
+      val releaseFirst = new CountDownLatch(1)
+      val first = new FutureTask[Void](() => {
+        firstStarted.countDown()
+        if (!releaseFirst.await(LONGER_DELAY_MS, MILLISECONDS))
+          throw new AssertionError("first task was not released")
+        null
+      })
+
+      try {
+        p.execute(first)
+        await(firstStarted)
+
+        val result = new Object()
+        val second = new FutureTask[AnyRef](() => result)
+        p.execute(second)
+        assertEquals(1, p.getQueue().size())
+        assertSame(second, p.getQueue().peek())
+
+        p.setCorePoolSize(2)
+        assertEquals(2, p.getPoolSize())
+        assertSame(result, second.get(LONG_DELAY_MS, MILLISECONDS))
+        assertFalse(first.isDone())
+      } finally releaseFirst.countDown()
+
+      assertNull(first.get(LONG_DELAY_MS, MILLISECONDS))
+    }
+  }
+
   /** setCorePoolSize of negative value throws IllegalArgumentException
    */
   @Test def testCorePoolSizeIllegalArgumentException(): Unit = {
@@ -2261,6 +2299,27 @@ class ThreadPoolExecutorTest extends JSR166Test {
       await(done)
 
     }
+  }
+
+  @Test def testThrowingThreadFactoryRollsBackWorkerCreation(): Unit = {
+    val p = defaltExecutor()
+    val calls = new AtomicInteger()
+    val first = new RuntimeException("first factory call")
+    val retry = new RuntimeException("unexpected factory retry")
+    p.setThreadFactory { _ =>
+      if (calls.incrementAndGet() == 1) throw first
+      else throw retry
+    }
+
+    val thrown =
+      try
+        assertThrows(
+          classOf[RuntimeException],
+          () => p.execute(new NoOpRunnable)
+        )
+      finally p.shutdown()
+    assertSame(first, thrown)
+    assertTrue(p.awaitTermination(1L, SECONDS))
   }
 
   /** allowsCoreThreadTimeOut is by default false.

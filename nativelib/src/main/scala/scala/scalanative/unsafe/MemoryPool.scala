@@ -1,7 +1,9 @@
 package scala.scalanative.unsafe
 
 import scala.scalanative.meta.LinktimeInfo.asanEnabled
-import scala.scalanative.runtime.{GC, Intrinsics, RawPtr, ffi, fromRawPtr}
+import scala.scalanative.runtime.{
+  GC, Intrinsics, NativeMemory, RawPtr, ffi, fromRawPtr
+}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -34,6 +36,7 @@ private[unsafe] final class MemoryPool private {
     val ptr = fromRawPtr[Byte](start)
     if (ptr == null) throw new OutOfMemoryError("Zone memory pool")
     GC.addRoots(ptr, ptr + chunkSize)
+    NativeMemory.zoneStatsAdd(0L, 0L, chunkSize.toLong)
     chunk = new MemoryPool.Chunk(start, 0.toUSize, chunkSize, chunk)
   }
 
@@ -43,6 +46,7 @@ private[unsafe] final class MemoryPool private {
       val ptr = fromRawPtr[Byte](chunk.start)
       GC.removeRoots(ptr, ptr + chunk.size)
       ffi.free(chunk.start)
+      NativeMemory.zoneStatsAdd(0L, 0L, -chunk.size.toLong)
       chunk = chunk.next
     }
   }
@@ -109,6 +113,7 @@ final class MemoryPoolZone(private val pool: MemoryPool) extends Zone {
   private var tailPage = pool.claim()
   private var headPage = tailPage
   private var largeAllocations: MemoryPoolZone.LargeAllocation = null
+  NativeMemory.zoneStatsAdd(1L, MemoryPool.PAGE_SIZE.toLong, 0L)
 
   private def checkOpen(): Unit =
     if (!isOpen)
@@ -131,9 +136,11 @@ final class MemoryPoolZone(private val pool: MemoryPool) extends Zone {
 
     // Reclaim borrowed pages to the memory pool, free pages must be zeroed.
     var page = headPage
+    var pages = 0L
     while (page != null) {
       ffi.memset(page.start, 0, page.offset.rawSize)
       page = page.next
+      pages += 1
     }
     pool.reclaim(headPage, tailPage)
     headPage = null
@@ -141,12 +148,19 @@ final class MemoryPoolZone(private val pool: MemoryPool) extends Zone {
 
     // Free all large allocations which were allocated with malloc.
     var large = largeAllocations
+    var largeBytes = 0L
     while (large != null) {
       GC.removeRoots(large.start, large.start + large.size)
       ffi.free(large.start)
+      largeBytes += large.size.toLong
       large = large.next
     }
     largeAllocations = null
+    NativeMemory.zoneStatsAdd(
+      -1L,
+      -(pages * MemoryPool.PAGE_SIZE.toLong + largeBytes),
+      -largeBytes
+    )
   }
 
   override def alloc(usize: CSize): Ptr[Byte] = {
@@ -180,6 +194,7 @@ final class MemoryPoolZone(private val pool: MemoryPool) extends Zone {
         paddedOffset
       } else {
         val newPage = pool.claim()
+        NativeMemory.zoneStatsAdd(0L, MemoryPool.PAGE_SIZE.toLong, 0L)
         newPage.next = headPage
         newPage.offset = size
         headPage = newPage
@@ -193,6 +208,7 @@ final class MemoryPoolZone(private val pool: MemoryPool) extends Zone {
     val result = fromRawPtr[Byte](ffi.malloc(size))
     if (result == null) throw new OutOfMemoryError("Zone large allocation")
     GC.addRoots(result, result + size)
+    NativeMemory.zoneStatsAdd(0L, size.toLong, size.toLong)
     largeAllocations =
       new MemoryPoolZone.LargeAllocation(result, size, largeAllocations)
     result

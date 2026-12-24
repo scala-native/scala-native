@@ -13,7 +13,7 @@ import java.util.concurrent.atomic._
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{Ignore, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform
 
@@ -41,8 +41,8 @@ object ForkJoinTaskTest {
   abstract class BinaryAsyncAction protected () extends ForkJoinTask[Void] {
     private var atomicControlState = new AtomicInteger(0)
     def controlState = atomicControlState.get()
-    private var parent: BinaryAsyncAction = _
-    private var sibling: BinaryAsyncAction = _
+    @volatile private var parent: BinaryAsyncAction = _
+    @volatile private var sibling: BinaryAsyncAction = _
     override final def getRawResult(): Void = null
     override protected final def setRawResult(mustBeNull: Void): Unit = {}
     final def linkSubtasks(
@@ -180,6 +180,7 @@ object ForkJoinTaskTest {
 
 class ForkJoinTaskTest extends JSR166Test {
   import ForkJoinTaskTest._
+  import ForkJoinTask8Test.withOrdinaryCaller
   private def testInvokeOnPool(pool: ForkJoinPool, a: RecursiveAction): Unit =
     usingPoolCleaner(pool) { pool =>
       assertFalse("isDone", a.isDone())
@@ -693,10 +694,7 @@ class ForkJoinTaskTest extends JSR166Test {
 
   /** ForkJoinTask.getPool() of non-FJ task returns null
    */
-  @Ignore(
-    "Test-infrastructure limitation, all tests are executed in ForkJoinPool due to usage of Future in RPCCore"
-  )
-  @Test def testGetPool2(): Unit = {
+  @Test def testGetPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       override protected def realCompute(): Unit = {
         assertNull(ForkJoinTask.getPool())
@@ -718,8 +716,7 @@ class ForkJoinTaskTest extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Ignore("Test-infrastructure limitation, see testGetPool2")
-  @Test def testInForkJoinPool2(): Unit = {
+  @Test def testInForkJoinPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       override protected def realCompute(): Unit = {
         assertFalse(ForkJoinTask.inForkJoinPool())
@@ -980,6 +977,45 @@ class ForkJoinTaskTest extends JSR166Test {
       }
     }
     testInvokeOnPool(singletonPool, a)
+  }
+
+  @Test def testTryUnforkDoesNotCallEquals(): Unit = {
+    val equalityCalls = new AtomicInteger(0)
+    val childRan = new AtomicBoolean(false)
+    val child = new RecursiveAction() {
+      override protected def compute(): Unit = childRan.set(true)
+
+      override def equals(other: Any): Boolean = {
+        equalityCalls.incrementAndGet()
+        super.equals(other)
+      }
+
+      override def hashCode(): Int = System.identityHashCode(this)
+    }
+
+    val unforked = usingPoolCleaner(singletonPool) { pool =>
+      val entered = new CountDownLatch(1)
+      val parent = new RecursiveTask[Boolean]() {
+        override protected def compute(): Boolean = {
+          entered.countDown()
+          assertSame(pool, ForkJoinTask.getPool())
+          assertSame(child, child.fork())
+          child.tryUnfork()
+        }
+      }
+      val future = pool.submit(parent)
+      await(entered)
+      future.get(LONG_DELAY_MS, MILLISECONDS)
+    }
+
+    assertTrue(unforked)
+    assertFalse(childRan.get())
+    assertFalse(child.isDone())
+    assertEquals(
+      "tryUnfork must not compare tasks by value",
+      0,
+      equalityCalls.get()
+    )
   }
 
   /** getSurplusQueuedTaskCount returns > 0 when there are more tasks than

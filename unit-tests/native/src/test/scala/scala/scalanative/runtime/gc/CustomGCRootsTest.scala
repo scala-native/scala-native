@@ -7,7 +7,7 @@ import org.scalanative.testsuite.utils
 
 import scala.scalanative.libc.stdlib.{free, malloc}
 import scala.scalanative.libc.string.memset
-import scala.scalanative.runtime.{GC, Intrinsics, toRawPtr}
+import scala.scalanative.runtime.{GC, Intrinsics, ObjectHeader, toRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -121,7 +121,7 @@ object CustomGCRootsTest {
       if (cursor.toLong > limit.toLong)
         throw new OutOfMemoryError()
 
-      !(ptr.asInstanceOf[Ptr[Class[_]]]) = cls
+      ObjectHeader.setRtti(toRawPtr(ptr), Intrinsics.castObjectToRawPtr(cls))
       Intrinsics.castRawPtrToObject(toRawPtr(ptr)).asInstanceOf[T]
     }
   }

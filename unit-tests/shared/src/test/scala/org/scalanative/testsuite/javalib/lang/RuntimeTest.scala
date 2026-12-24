@@ -10,7 +10,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform._
 
-import scala.scalanative.junit.utils.AssumesHelper._
+import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 
 class RuntimeTest {
   import ProcessUtils._
@@ -43,24 +43,29 @@ class RuntimeTest {
     }
 
   @Test def execCommand(): Unit = {
+    assumeSupportsSubprocesses()
     val proc = Runtime.getRuntime.exec(lsCommand :+ resourceDir)
     val out = readInputStream(proc.getInputStream)
     assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
     assertEquals(Scripts.values.map(_.filename), out.split(EOL).toSet)
   }
   @Test def execEnvp(): Unit = {
-    assumeNotJVMCompliant()
     assumeFalse(
       "Not possible in Windows, would use dir keyword anyway",
       isWindows
     )
+    assumeSupportsSubprocesses()
 
+    // The command is looked up in the parent's PATH, as on the JVM, so the
+    // fake 'ls' in resourceDir is not used.
     val envp = Array(s"PATH=$resourceDir")
-    val proc = Runtime.getRuntime.exec(Array("ls"), envp)
+    val proc = Runtime.getRuntime.exec(Array("ls", resourceDir), envp)
+    val out = readInputStream(proc.getInputStream)
     assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
-    assertEquals("1", readInputStream(proc.getInputStream))
+    assertEquals(Scripts.values.map(_.filename), out.split(EOL).toSet)
   }
   @Test def execDir(): Unit = {
+    assumeSupportsSubprocesses()
     val proc =
       Runtime.getRuntime.exec(lsCommand, null, new File(resourceDir))
     val out = readInputStream(proc.getInputStream)
@@ -74,5 +79,27 @@ class RuntimeTest {
 
   @Test def availableProcessors(): Unit = {
     assertTrue(Runtime.getRuntime().availableProcessors() >= 1)
+  }
+
+  @Test def memoryStatistics(): Unit = {
+    val runtime = Runtime.getRuntime()
+    def check(): Unit = {
+      // Read before anything allocates, the total heap size only grows
+      val free = runtime.freeMemory()
+      val total = runtime.totalMemory()
+      val max = runtime.maxMemory()
+      assertTrue(s"free=$free >= 0", free >= 0L)
+      assertTrue(s"free=$free <= total=$total", free <= total)
+      assertTrue(s"total=$total > 0", total > 0L)
+      assertTrue(s"total=$total <= max=$max", total <= max)
+    }
+    check()
+    var retained: List[Array[Byte]] = Nil
+    for (_ <- 0 until 64) retained = new Array[Byte](64 * 1024) :: retained
+    check()
+    assertEquals(64, retained.size)
+    retained = Nil
+    System.gc()
+    check()
   }
 }

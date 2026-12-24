@@ -25,18 +25,23 @@ object Proxy {
       callback: GCWeakReferencesCollectedCallback
   ): Unit = GC.setWeakReferencesCollectedCallback(callback)
 
-  def GC_Boehm_weakRefSlotCreate(referent: AnyRef): RawPtr =
-    GC.Boehm.weakRefSlotCreate(Intrinsics.castObjectToRawPtr(referent))
-  def GC_Boehm_weakRefSlotGet[T <: AnyRef](slot: RawPtr): T = {
-    Intrinsics
-      .castRawPtrToObject(GC.Boehm.weakRefSlotGet(slot))
-      .asInstanceOf[T]
-  }
-  def GC_Boehm_weakRefSlotClear(slot: RawPtr): Unit =
-    GC.Boehm.weakRefSlotClear(slot)
+  def reachabilityFence(ref: AnyRef): Unit = GC.reachabilityFence(ref)
+  def GC_Boehm_weakRefInit(field: RawPtr): Unit = GC.Boehm.weakRefInit(field)
+  def GC_Boehm_weakRefGet(field: RawPtr): AnyRef =
+    Intrinsics.castRawPtrToObject(GC.Boehm.weakRefGet(field))
+  def GC_Boehm_weakRefClear(field: RawPtr): Unit = GC.Boehm.weakRefClear(field)
 
-  def disableGracefullShutdown(): Unit =
-    MainThreadShutdownContext.gracefully = false
+  def GC_WeakSlots_register(slots: RawPtr, count: RawSize): Boolean =
+    GC.WeakSlots.register(slots, count)
+  def GC_WeakSlots_unregister(slots: RawPtr): Unit =
+    GC.WeakSlots.unregister(slots)
+
+  def stringListSection(): RawPtr = StaticRoots.stringListSection()
+
+  def claimShutdownOnExit(): Unit = MainThreadShutdownContext.claimExit()
+  def claimShutdownOnSignal(): Boolean = MainThreadShutdownContext.claimSignal()
+  def shutdownHasStarted(): Boolean = MainThreadShutdownContext.hasStarted
+  def isSignalShutdown(): Boolean = !MainThreadShutdownContext.gracefully
 
   def stealWork(maxSteals: Int): Unit =
     concurrent.NativeExecutionContext.queueInternal.stealWork(maxSteals)

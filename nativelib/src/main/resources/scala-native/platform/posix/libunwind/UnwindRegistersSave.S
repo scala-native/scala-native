@@ -862,7 +862,7 @@ DEFINE_LIBUNWIND_FUNCTION(__libunwind_Registers_arm64_za_disable)
 #endif
   // If TPIDR2_EL0 is null, the subroutine just disables ZA.
   .inst 0xd53bd0b0 // mrs x16, TPIDR2_EL0
-  cbz x16, 1f
+  cbz x16, 3f
 
   // If any of the reserved bytes in the first 16 bytes of the TPIDR2 block are
   // nonzero, return a non-zero value (libunwind will then abort).
@@ -900,6 +900,13 @@ DEFINE_LIBUNWIND_FUNCTION(__libunwind_Registers_arm64_za_disable)
 #else
   ret
 #endif
+3:
+  // Scala Native: with TPIDR2_EL0 null and ZA already disabled there is
+  // nothing to do; writing TPIDR2_EL0 and SMSTOP ZA are not free.
+  .inst 0xd53b4250 // mrs x16, SVCR
+  tbnz x16, #1, 1b // PSTATE.ZA set: disable it
+  mov x0, xzr
+  b 2b
 
 #elif defined(__arm__) && !defined(__APPLE__)
 

@@ -14,24 +14,34 @@ word_t *Object_LastWord(Object *object) {
 
 Object *Object_getInnerPointer(Heap *heap, BlockMeta *blockMeta, word_t *word,
                                ObjectMeta *wordMeta) {
-    int stride;
-    word_t *blockStart;
-    if (BlockMeta_ContainsLargeObjects(blockMeta)) {
-        stride = MIN_BLOCK_SIZE / ALLOCATION_ALIGNMENT;
-        BlockMeta *superblockStart =
-            BlockMeta_GetSuperblockStart(heap->blockMetaStart, blockMeta);
-        blockStart = BlockMeta_GetBlockStart(heap->blockMetaStart,
-                                             heap->heapStart, superblockStart);
-    } else {
-        stride = 1;
-        blockStart = Block_GetBlockStartForWord(word);
-    }
-
     word_t *current = word;
     ObjectMeta *currentMeta = wordMeta;
-    while (current >= blockStart && ObjectMeta_IsFree(currentMeta)) {
-        current -= ALLOCATION_ALIGNMENT_WORDS * stride;
-        currentMeta -= stride;
+    if (BlockMeta_ContainsLargeObjects(blockMeta)) {
+        /* The first object of a superblock starts with it and reaches into
+         * its last block; any other object lies in the last block. Only that
+         * block is searched: a search through the first object would take a
+         * step per MIN_BLOCK_SIZE of it, for every word that points into it. */
+        const int stride = MIN_BLOCK_SIZE / ALLOCATION_ALIGNMENT;
+        BlockMeta *superblockStart =
+            BlockMeta_GetSuperblockStart(heap->blockMetaStart, blockMeta);
+        word_t *firstObject = BlockMeta_GetBlockStart(
+            heap->blockMetaStart, heap->heapStart, superblockStart);
+        size_t superblockSize = BlockMeta_SuperblockSize(superblockStart);
+        word_t *lastBlock = firstObject + (superblockSize - 1) * WORDS_IN_BLOCK;
+        while (current > lastBlock && ObjectMeta_IsFree(currentMeta)) {
+            current -= ALLOCATION_ALIGNMENT_WORDS * stride;
+            currentMeta -= stride;
+        }
+        if (current <= lastBlock) {
+            current = firstObject;
+            currentMeta = Bytemap_Get(heap->bytemap, firstObject);
+        }
+    } else {
+        word_t *blockStart = Block_GetBlockStartForWord(word);
+        while (current >= blockStart && ObjectMeta_IsFree(currentMeta)) {
+            current -= ALLOCATION_ALIGNMENT_WORDS;
+            currentMeta -= 1;
+        }
     }
     Object *object = (Object *)current;
     if (ObjectMeta_IsAllocated(currentMeta) &&

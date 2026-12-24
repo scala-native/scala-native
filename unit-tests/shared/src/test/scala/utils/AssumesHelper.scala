@@ -42,9 +42,8 @@ object AssumesHelper {
       Platform.isNetBSD
     )
 
-    // On Windows linking with LTO Full does not provide debug symbols, even
-    // if flag -g is used. Becouse of that limitation StackTraces do not work.
-    // If env variable exists and is set to true don't run tests in this file
+    // Release-size binaries on Windows have an empty symbol table, so stack traces
+    // name no methods. CI sets this variable for such builds.
     Assume.assumeFalse(
       "StackTrace tests not available in the current build",
       sys.env.get("SCALANATIVE_CI_NO_DEBUG_SYMBOLS").exists(_.toBoolean)
@@ -61,12 +60,22 @@ object AssumesHelper {
     )
   }
 
+  def assumeSupportsSubprocesses() = {
+    Assume.assumeFalse(
+      "iOS, tvOS and watchOS do not allow to spawn subprocesses",
+      Platform.isAppleEmbedded
+    )
+  }
+
   def assumeNotCrossCompiling() = {
     Assume.assumeFalse(
       "Ignore when running in emulated mode",
-      Seq("CROSSCOMPILING_EMULATOR", "CROSS_ROOT", "CROSS_TRIPLE").exists(
-        sys.env.get(_).isDefined
-      )
+      Seq(
+        "SCALANATIVE_TARGET_RUNNER",
+        "CROSSCOMPILING_EMULATOR",
+        "CROSS_ROOT",
+        "CROSS_TRIPLE"
+      ).exists(sys.env.get(_).isDefined)
     )
   }
 

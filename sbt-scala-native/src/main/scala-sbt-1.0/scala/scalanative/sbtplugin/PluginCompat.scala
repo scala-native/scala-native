@@ -20,12 +20,19 @@ private[scalanative] object PluginCompat {
   def toFileRef(file: File)(implicit conv: FileConverter): FileRef =
     file
 
+  def toScalacOptionPath(path: NioPath)(implicit conv: FileConverter): String =
+    path.toAbsolutePath().toString()
+
   val sbtVersionBaseSettings = Seq[Setting[_]](
     Keys.crossVersion := ScalaNativeCrossVersion.binary,
     platformDepsCrossVersion := ScalaNativeCrossVersion.binary
   )
 
   val incrementalTestSettings: Seq[Setting[_]] = Nil
+
+  /** Tasks reading their own task-scoped `testGrouping`. */
+  val testTaskKeys: Seq[Scoped] =
+    Seq(Keys.test, Keys.testOnly, Keys.testQuick)
 
   def crossScalaNative(module: ModuleID): ModuleID =
     module.cross(ScalaNativeCrossVersion.binary)

@@ -114,6 +114,15 @@ trait Transform {
       Op.Varstore(onVal(elem), onVal(value))
     case Op.Arrayalloc(ty, init, zone) =>
       Op.Arrayalloc(onType(ty), onVal(init), zone.map(onVal))
+    case Op.Lambda(desc, impl, captures) =>
+      val newImpl = onVal(impl) match {
+        case g: Val.Global => g
+        case other         =>
+          throw new IllegalStateException(
+            s"Lambda implementation needs to be a global, got ${other.show}"
+          )
+      }
+      Op.Lambda(desc, newImpl, captures.map(onVal))
     case Op.Arrayload(ty, arr, idx) =>
       Op.Arrayload(onType(ty), onVal(arr), onVal(idx))
     case Op.Arraystore(ty, arr, idx, value) =>

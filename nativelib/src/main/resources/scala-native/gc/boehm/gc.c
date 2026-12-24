@@ -2,14 +2,24 @@
 // Native hosts can create OS workers even in single-threaded Scala builds.
 #define GC_THREADS
 
+// The build resolves these legacy compile options into SCALANATIVE_GC_CONFIG_*
+// defines, GC_INIT must not apply them again on top of the resolved values.
+#undef GC_INITIAL_HEAP_SIZE
+#undef GC_MAXIMUM_HEAP_SIZE
+
 #include <gc/gc.h>
 #include <gc/gc_mark.h>
 #include "shared/ScalaNativeGC.h"
+#include "shared/GCHooks.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "shared/GCConfig.h"
 #include "shared/Parsing.h"
 #include "shared/Time.h"
 #include "shared/jmx.h"
+#include "shared/AllocationCounter.h"
+#include "immix_commix/CommonConstants.h"
 #include "nativeThreadTLS.h"
 #include "externalThreadGC.h"
 
@@ -29,13 +39,124 @@ typedef struct Root {
     struct Root *next;
 } Root;
 static Root *customRoots = NULL;
+// The heap size limit applied by scalanative_GC_init, SIZE_MAX if there is none
+static size_t heapLimit = SIZE_MAX;
 static GC_push_other_roots_proc defaultPushOtherRoots = NULL;
+
+static void pushRange(void *ctx, void *low, void *high) {
+    (void)ctx;
+    GC_push_all_eager(low, high);
+}
 
 static void GC_CALLBACK pushCustomRoots(void) {
     if (defaultPushOtherRoots != NULL)
         defaultPushOtherRoots();
     for (Root *it = customRoots; it != NULL; it = it->next)
         GC_push_all_eager(it->low, it->high);
+    GCHooks_scanDynamicRoots(pushRange, NULL);
+}
+
+// =============================
+// shared/GCHooks.h
+
+void scalanative_GC_pause_collections(void) { GC_disable(); }
+void scalanative_GC_resume_collections(void) { GC_enable(); }
+
+#if GC_VERSION_MAJOR > 8 || (GC_VERSION_MAJOR == 8 && GC_VERSION_MINOR >= 2)
+void *scalanative_GC_current_stack_bottom(void) {
+    struct GC_stack_base base;
+    GC_get_my_stackbottom(&base);
+    return base.mem_base;
+}
+
+static void *GC_CALLBACK setStackBottom(void *bottom) {
+    struct GC_stack_base base = {.mem_base = bottom};
+    GC_set_stackbottom(NULL, &base);
+    return NULL;
+}
+
+void scalanative_GC_set_running_stack(void *low, void *bottom) {
+    (void)low;
+    GC_call_with_alloc_lock(setStackBottom, bottom);
+}
+#elif !defined(_WIN32)
+// Before 8.2 the stack bottom of a thread cannot be moved. A thread found on
+// its registered alternate stack is scanned from its stack pointer to the
+// end of that stack instead, which is what a running coroutine needs.
+void *scalanative_GC_current_stack_bottom(void) { return NULL; }
+
+void scalanative_GC_set_running_stack(void *low, void *bottom) {
+    if (low == NULL)
+        GC_register_altstack(NULL, 0, NULL, 0);
+    else
+        GC_register_altstack(NULL, 0, low,
+                             (GC_word)((char *)bottom - (char *)low));
+}
+#else
+void *scalanative_GC_current_stack_bottom(void) { return NULL; }
+
+void scalanative_GC_set_running_stack(void *low, void *bottom) {
+    (void)low;
+    (void)bottom;
+    fprintf(stderr, "Running on another stack needs Boehm GC 8.2 or newer\n");
+    abort();
+}
+#endif
+
+// Boehm does not know the class of what it marks: owners are traced through
+// an anchor, an object of its own kind whose mark procedure calls the
+// tracer. Free objects are cleared except for their first word.
+static unsigned tracedAnchorKind;
+static _Atomic(GC_ObjectTracerFn *) anchorTracer;
+
+typedef struct MarkStack {
+    struct GC_ms_entry *top;
+    struct GC_ms_entry *limit;
+} MarkStack;
+
+static void markRange(void *ctx, void *low, void *high) {
+    MarkStack *stack = ctx;
+    for (void **word = low; word < (void **)high; word++) {
+        stack->top = GC_MARK_AND_PUSH(*word, stack->top, stack->limit, word);
+    }
+}
+
+static struct GC_ms_entry *GC_CALLBACK
+markTracedAnchor(GC_word *anchor, struct GC_ms_entry *markStack,
+                 struct GC_ms_entry *markStackLimit, GC_word env) {
+    (void)env;
+    void **fields = (void **)anchor;
+    GC_ObjectTracerFn *tracer = atomic_load(&anchorTracer);
+    if (fields[1] == NULL || tracer == NULL)
+        return markStack;
+    MarkStack stack = {markStack, markStackLimit};
+    tracer(fields, markRange, &stack);
+    return stack.top;
+}
+
+void **scalanative_GC_trace_owned(void *owner, GC_ObjectTracerFn *ownerTracer,
+                                  GC_ObjectTracerFn *tracer) {
+    (void)owner;
+    (void)ownerTracer;
+    GC_ObjectTracerFn *current = NULL;
+    if (!atomic_compare_exchange_strong(&anchorTracer, &current, tracer) &&
+        current != tracer) {
+        fprintf(stderr, "Only one kind of memory can be traced by the GC\n");
+        abort();
+    }
+    void **anchor =
+        GC_generic_malloc(2 * sizeof(void *), (int)tracedAnchorKind);
+    if (anchor == NULL) {
+        fprintf(stderr, "Out of memory for an object traced by the GC\n");
+        abort();
+    }
+    return anchor;
+}
+
+static void initTracedAnchorKind(void) {
+    unsigned proc = GC_new_proc(markTracedAnchor);
+    tracedAnchorKind =
+        GC_new_kind(GC_new_free_list(), GC_MAKE_PROC(proc, 0), 0, 1);
 }
 
 static void *GC_CALLBACK addRoot(void *root) {
@@ -60,51 +181,85 @@ static void *GC_CALLBACK removeRoots(void *range) {
 }
 
 void scalanative_GC_init() {
+    /* Boehm GC reads GC_INITIAL_HEAP_SIZE and GC_MAXIMUM_HEAP_SIZE on its own
+     * in GC_INIT, the sizes set in the build apply only without them. A value
+     * that is not a valid size makes GC_INIT remove the limit, so the sizes of
+     * the build are applied after it.
+     */
     GC_INIT();
+    if (Parse_Env_Is_Size("GC_MAXIMUM_HEAP_SIZE"))
+        heapLimit = Parse_Env_Or_Default("GC_MAXIMUM_HEAP_SIZE", 0);
+#ifdef SCALANATIVE_GC_CONFIG_MAX_HEAP_SIZE
+    else {
+        heapLimit = (size_t)SCALANATIVE_GC_CONFIG_MAX_HEAP_SIZE;
+        GC_set_max_heap_size((GC_word)heapLimit);
+    }
+#endif
+    // Boehm GC ignores a limit of 0
+    if (heapLimit == 0)
+        heapLimit = SIZE_MAX;
+#ifdef SCALANATIVE_GC_CONFIG_INITIAL_HEAP_SIZE
+    if (!Parse_Env_Is_Size("GC_INITIAL_HEAP_SIZE")) {
+        size_t initial = (size_t)SCALANATIVE_GC_CONFIG_INITIAL_HEAP_SIZE;
+        size_t current = GC_get_heap_size();
+        if (initial > current)
+            GC_expand_hp(initial - current);
+    }
+#endif
+    // GC_INIT creates the initial heap even when it exceeds the limit
+    size_t heapSize = GC_get_heap_size();
+    if (heapLimit < heapSize)
+        heapLimit = heapSize;
     defaultPushOtherRoots = GC_get_push_other_roots();
     GC_set_push_other_roots(pushCustomRoots);
+    initTracedAnchorKind();
     GC_allow_register_threads();
     // Keep this hook enabled at all times to collect Boehm GC statistics.
     GC_set_on_collection_event(handleOnCollectionEvent);
     // Drive Java-side weak reference processing through Boehm finalizers.
     GC_set_java_finalization(1);
+    AllocationCounter_init();
+}
+
+// Counted like Immix and Commix; also Boehm's granule
+static inline void countAllocation(size_t size) {
+    AllocationCounter_add((size + ALLOCATION_ALIGNMENT - 1) &
+                          ALLOCATION_ALIGNMENT_INVERSE_MASK);
 }
 
 void *scalanative_GC_alloc(Rtti *info, size_t size) {
     Object *alloc = (Object *)GC_malloc(size);
-    alloc->rtti = info;
+    countAllocation(size);
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 
 void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
-    Object *alloc = (Object *)GC_malloc(size);
-    alloc->rtti = info;
-    return (void *)alloc;
+    return scalanative_GC_alloc(info, size);
 }
 
 void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
-    Object *alloc = (Object *)GC_malloc(size);
-    alloc->rtti = info;
-    return (void *)alloc;
+    return scalanative_GC_alloc(info, size);
 }
 
 void *scalanative_GC_alloc_array(Rtti *info, size_t length, size_t stride) {
     size_t size = info->size + length * stride;
     ArrayHeader *alloc;
-    int32_t classId = info->rt.id;
-    if (classId == __object_array_id || classId == __blob_array_id)
+    if (Rtti_ArrayScan(info) != RTTI_ARRAY_SCAN_NONE)
         alloc = (ArrayHeader *)GC_malloc(size);
     else
         alloc = (ArrayHeader *)GC_malloc_atomic(size);
     memset(alloc, 0, size);
-    alloc->rtti = info;
+    countAllocation(size);
+    Object_SetRtti((Object *)alloc, info);
     alloc->length = length;
     alloc->stride = stride;
     return (void *)alloc;
 }
 
 size_t scalanative_GC_get_init_heapsize() {
-    return Parse_Env_Or_Default("GC_INITIAL_HEAP_SIZE", 0L);
+    return Parse_Env_Or_Default("GC_INITIAL_HEAP_SIZE",
+                                GC_CONFIG_INITIAL_HEAP_SIZE_OR(0L));
 }
 
 size_t scalanative_GC_get_max_heapsize() {
@@ -113,7 +268,8 @@ size_t scalanative_GC_get_max_heapsize() {
     GC_get_prof_stats(stats, sizeof(struct GC_prof_stats_s));
     size_t heap_sz = stats->heapsize_full;
     free(stats);
-    return Parse_Env_Or_Default("GC_MAXIMUM_HEAP_SIZE", heap_sz);
+    return Parse_Env_Or_Default("GC_MAXIMUM_HEAP_SIZE",
+                                GC_CONFIG_MAX_HEAP_SIZE_OR(heap_sz));
 }
 
 size_t scalanative_GC_get_used_heapsize() {
@@ -123,6 +279,20 @@ size_t scalanative_GC_get_used_heapsize() {
     size_t unmapped_bytes = stats.unmapped_bytes;
     return heap_sz - unmapped_bytes;
 }
+
+size_t scalanative_GC_get_total_heapsize() {
+    GC_word heapSize = 0;
+    GC_get_heap_usage_safe(&heapSize, NULL, NULL, NULL, NULL);
+    return (size_t)heapSize;
+}
+
+size_t scalanative_GC_get_free_heapsize() {
+    GC_word heapSize = 0, freeBytes = 0;
+    GC_get_heap_usage_safe(&heapSize, &freeBytes, NULL, NULL, NULL);
+    return freeBytes < heapSize ? (size_t)freeBytes : (size_t)heapSize;
+}
+
+size_t scalanative_GC_get_heap_limit() { return heapLimit; }
 
 size_t scalanative_GC_stats_collection_total() {
     return jmx_stats_get_collection_total();
@@ -139,33 +309,37 @@ void scalanative_GC_set_weak_references_collected_callback(
     weakReferencesCollectedCallback = callback;
 }
 
-void *scalanative_GC_weak_ref_slot_create(void *referent) {
-    void **slot = (void **)GC_malloc_atomic(sizeof(void *));
-    if (slot == NULL)
-        return NULL;
-
-    *slot = referent;
-
-    if (referent != NULL) {
-        GC_general_register_disappearing_link(slot, referent);
-        GC_register_finalizer_no_order(referent, weakRefFinalizer, NULL, NULL,
-                                       NULL);
-    }
-    return (void *)slot;
-}
-
-void *scalanative_GC_weak_ref_slot_get(void *slot) {
-    if (slot == NULL)
-        return NULL;
-    return *((void **)slot);
-}
-
-void scalanative_GC_weak_ref_slot_clear(void *slot) {
-    if (slot == NULL)
+// Weak and phantom referents are hidden pointers, cleared once collected
+void scalanative_GC_weak_ref_init(void **field) {
+    void *referent = *field;
+    if (referent == NULL)
         return;
+    *field = (void *)GC_HIDE_POINTER(referent);
+    GC_general_register_disappearing_link(field, referent);
+    GC_register_finalizer_no_order(referent, weakRefFinalizer, NULL, NULL,
+                                   NULL);
+}
 
-    GC_unregister_disappearing_link((void **)slot);
-    *((void **)slot) = NULL;
+static void *GC_CALLBACK revealReferent(void *field) {
+    GC_hidden_pointer hidden = *(GC_hidden_pointer *)field;
+    return hidden == 0 ? NULL : GC_REVEAL_POINTER(hidden);
+}
+
+void *scalanative_GC_weak_ref_get(void **field) {
+    // Under the lock, so that the referent is not collected while revealed
+    return GC_call_with_alloc_lock(revealReferent, field);
+}
+
+/* Compares hidden pointers: nothing is revealed, so no lock is needed. The
+ * caller holds `object`, its link is not cleared meanwhile. */
+bool scalanative_GC_weak_ref_refers_to(void **field, void *object) {
+    GC_hidden_pointer expected = object == NULL ? 0 : GC_HIDE_POINTER(object);
+    return *(volatile GC_hidden_pointer *)field == expected;
+}
+
+void scalanative_GC_weak_ref_clear(void **field) {
+    GC_unregister_disappearing_link(field);
+    *field = NULL;
 }
 
 static void GC_CALLBACK handleOnCollectionEvent(GC_EventType event) {
@@ -173,6 +347,14 @@ static void GC_CALLBACK handleOnCollectionEvent(GC_EventType event) {
     switch (event) {
     case GC_EVENT_START:
         gcCollectionStart_ns = (size_t)Time_current_nanos();
+        break;
+
+    case GC_EVENT_MARK_START:
+        GCHooks_markStarted();
+        break;
+
+    case GC_EVENT_MARK_END:
+        GCHooks_markCompleted();
         break;
 
     case GC_EVENT_END: {
@@ -204,14 +386,17 @@ HANDLE scalanative_GC_CreateThread(LPSECURITY_ATTRIBUTES threadAttributes,
                                    SIZE_T stackSize, ThreadStartRoutine routine,
                                    RoutineArgs args, DWORD creationFlags,
                                    DWORD *threadId) {
-    return GC_CreateThread(threadAttributes, stackSize, routine, args,
-                           creationFlags, threadId);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)GC_CreateThread, threadAttributes,
+        stackSize, routine, args, creationFlags, threadId);
 }
 #else
 int scalanative_GC_pthread_create(pthread_t *thread, pthread_attr_t *attr,
                                   ThreadStartRoutine routine,
                                   RoutineArgs args) {
-    return GC_pthread_create(thread, attr, routine, args);
+    return AllocationCounter_createThread(
+        (AllocationCounter_CreateThreadFn)GC_pthread_create, thread, attr,
+        routine, args);
 }
 #endif
 #endif // SCALANATIVE_MULTITHREADING_ENABLED
@@ -231,6 +416,7 @@ bool scalanative_externalGC_register(void) {
     base.mem_base = currentThreadInfo.stackBottom;
     int status = GC_register_my_thread(&base);
     executionState = GC_MutatorThreadState_Unmanaged;
+    AllocationCounter_register();
     return status == GC_SUCCESS || status == GC_DUPLICATE;
 }
 bool scalanative_externalGC_rebind(void) {
@@ -239,7 +425,10 @@ bool scalanative_externalGC_rebind(void) {
     return scalanative_externalGC_isRegistered() ||
            scalanative_externalGC_register();
 }
-void scalanative_externalGC_unregister(void) { GC_unregister_my_thread(); }
+void scalanative_externalGC_unregister(void) {
+    AllocationCounter_unregister();
+    GC_unregister_my_thread();
+}
 void *scalanative_externalGC_saveContext(ThreadInfo *info) {
     (void)info;
     return (void *)(uintptr_t)1;
@@ -250,6 +439,7 @@ bool scalanative_externalGC_restoreContext(void *context) {
     return scalanative_externalGC_isRegistered() ||
            scalanative_externalGC_register();
 }
+void scalanative_externalGC_returnToHost(void) {}
 void scalanative_externalGC_admit(void) {
     executionState = GC_MutatorThreadState_Managed;
 }

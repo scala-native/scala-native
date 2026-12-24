@@ -1,0 +1,48 @@
+diff --git a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/Registers.hpp b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/Registers.hpp
+--- a/nativelib/src/main/resources/scala-native/platform/posix/libunwind/Registers.hpp
++++ b/nativelib/src/main/resources/scala-native/platform/posix/libunwind/Registers.hpp
+@@ -1977,14 +1977,25 @@ private:
+       _LIBUNWIND_ABORT("SME ZA disable failed");
+   }
+ 
++#if defined(__APPLE__)
++  // 0 unknown, 1 absent, 2 present; a race only repeats the query.
++  static bool cachedSysctlFlag(int *cache, const char *name) {
++    int state = __atomic_load_n(cache, __ATOMIC_RELAXED);
++    if (state == 0) {
++      int has = 0;
++      size_t size = sizeof(has);
++      state = sysctlbyname(name, &has, &size, NULL, 0) == 0 && has ? 2 : 1;
++      __atomic_store_n(cache, state, __ATOMIC_RELAXED);
++    }
++    return state == 2;
++  }
++#endif
++
+   // The sysctl is missing on CPUs that do not implement FEAT_PAuth_LR.
+   static bool hasPAuthLR() {
+ #if defined(__APPLE__)
+-    int has = 0;
+-    size_t size = sizeof(has);
+-    if (sysctlbyname("hw.optional.arm.FEAT_PAuth_LR", &has, &size, NULL, 0))
+-      return false;
+-    return has != 0;
++    static int cache;
++    return cachedSysctlFlag(&cache, "hw.optional.arm.FEAT_PAuth_LR");
+ #else
+     return false;
+ #endif
+@@ -2011,11 +2022,8 @@ private:
+ 
+ #if defined(__APPLE__)
+   static bool checkHasSME() {
+-    int has_sme = 0;
+-    size_t size = sizeof(has_sme);
+-    if (sysctlbyname("hw.optional.arm.FEAT_SME", &has_sme, &size, NULL, 0))
+-      return false;
+-    return has_sme != 0;
++    static int cache;
++    return cachedSysctlFlag(&cache, "hw.optional.arm.FEAT_SME");
+   }
+ #elif defined(_LIBUNWIND_HAVE_GETAUXVAL)
+   static bool checkHasSME() {

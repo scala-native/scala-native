@@ -50,6 +50,26 @@ object ffi {
         desired: Long
     ): CBool = extern
 
+    @name("scalanative_atomic_compare_exchange_strong_int")
+    private[runtime] def atomic_compare_exchange_int(
+        ptr: RawPtr,
+        expected: RawPtr,
+        desired: Int
+    ): CBool = extern
+
+    @name("scalanative_atomic_load_explicit_int")
+    private[runtime] def atomic_load_int(
+        ptr: RawPtr,
+        memoryOrder: memory_order
+    ): Int = extern
+
+    @name("scalanative_atomic_store_explicit_int")
+    private[runtime] def atomic_store_int(
+        ptr: RawPtr,
+        v: Int,
+        memoryOrder: memory_order
+    ): Unit = extern
+
     @name("scalanative_atomic_compare_exchange_strong_intptr")
     private[runtime] def atomic_compare_exchange_intptr(
         ptr: RawPtr,

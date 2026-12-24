@@ -156,4 +156,10 @@ class CharArrayWriterTest {
       assertArrayEquals(testString.substring(1, 3).toCharArray, cw.toCharArray)
     }
   }
+
+  @Test def appendNullCharSequenceWithRange(): Unit = {
+    val cw = new CharArrayWriter()
+    cw.append(null: CharSequence, 1, 3)
+    assertEquals("ul", cw.toString())
+  }
 }

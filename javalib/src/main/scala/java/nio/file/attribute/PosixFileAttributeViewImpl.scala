@@ -59,12 +59,12 @@ final class PosixFileAttributeViewImpl(path: Path, options: Array[LinkOption])
       val uid = owner match {
         case u: PosixUserPrincipal => u.uid
 
+        case null => throw new NullPointerException("'owner' is null")
+
         case _ =>
           throw new IllegalArgumentException("unsupported UserPrincipal")
       }
-      if (unistd.chown(toCString(path.toString), uid, (-1).toUInt) != 0) {
-        throwIOException()
-      }
+      changeOwner(uid, (-1).toUInt)
     }
 
   override def setPermissions(perms: Set[PosixFilePermission]): Unit =
@@ -85,25 +85,40 @@ final class PosixFileAttributeViewImpl(path: Path, options: Array[LinkOption])
       val gid = group match {
         case g: PosixGroupPrincipal => g.gid
 
+        case null => throw new NullPointerException("'group' is null")
+
         case _ =>
           throw new IllegalArgumentException("unsupported GroupPrincipal")
       }
 
-      if (unistd.chown(toCString(path.toString), (-1).toUInt, gid) != 0) {
-        throwIOException()
-      }
+      changeOwner((-1).toUInt, gid)
     }
+
+  private def changeOwner(uid: stat.uid_t, gid: stat.gid_t)(implicit
+      z: Zone
+  ): Unit = {
+    val cPath = toCString(path.toString)
+    val err =
+      if (options.contains(LinkOption.NOFOLLOW_LINKS))
+        unistd.lchown(cPath, uid, gid)
+      else unistd.chown(cPath, uid, gid)
+    if (err != 0) throwIOException()
+  }
 
 //  override def readAttributes(): BasicFileAttributes = attributes
 
   def readAttributes(): PosixFileAttributes = attributes
 
-  private class PosixFileKey(deviceId: stat.dev_t, inodeNumber: stat.ino_t) {
+  private class PosixFileKey(
+      val deviceId: stat.dev_t,
+      val inodeNumber: stat.ino_t
+  ) {
 
     override def equals(that: Any): Boolean = that match {
-      case n if that == null => false
-      case that: Object      => this.hashCode() == that.hashCode()
-      case _                 => false
+      case that: PosixFileAttributeViewImpl#PosixFileKey =>
+        deviceId.toLong == that.deviceId.toLong &&
+          inodeNumber.toLong == that.inodeNumber.toLong
+      case _ => false
     }
 
     // This hashCode is not intended or guaranteed to match Java.
@@ -221,6 +236,7 @@ final class PosixFileAttributeViewImpl(path: Path, options: Array[LinkOption])
         "isOther" -> Boolean.box(attrs.isOther()),
         "fileKey" -> attrs.fileKey(),
         "permissions" -> attrs.permissions(),
+        "owner" -> attrs.owner(),
         "group" -> attrs.group()
       )
 
@@ -239,8 +255,10 @@ final class PosixFileAttributeViewImpl(path: Path, options: Array[LinkOption])
         setTimes(null, null, time)
       case ("permissions", permissions: Set[PosixFilePermission @unchecked]) =>
         setPermissions(permissions)
-      case ("group", group: GroupPrincipal) =>
-        setGroup(group)
+      case ("owner", owner) =>
+        setOwner(owner.asInstanceOf[UserPrincipal])
+      case ("group", group) =>
+        setGroup(group.asInstanceOf[GroupPrincipal])
       case _ =>
         super.setAttribute(name, value)
     }

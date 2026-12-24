@@ -1841,4 +1841,23 @@ class DoubleStreamTest {
       assertEquals("elements do not match", wild(j), resultantArray(j), epsilon)
   }
 
+  @Test def doubleStreamToArrayOfUnknownSizeGrowsPastInitialCapacity(): Unit = {
+    val n = 1000
+    // filter() drops SIZED, so toArray() cannot preallocate.
+    val result = DoubleStream
+      .iterate(0.0, e => e + 1.0)
+      .limit(n)
+      .filter(e => e % 3 != 1)
+      .toArray()
+    val expected = (0 until n).filter(_ % 3 != 1).map(_.toDouble).toArray
+    assertArrayEquals(expected, result, 0.0)
+  }
+
+  @Test def doubleStreamBuilderGrowsPastInitialCapacity(): Unit = {
+    val n = 1000
+    val builder = DoubleStream.builder()
+    for (j <- 0 until n) builder.accept(j.toDouble)
+    val result = builder.build().toArray()
+    assertArrayEquals((0 until n).map(_.toDouble).toArray, result, 0.0)
+  }
 }

@@ -5,6 +5,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
+import org.scalanative.testsuite.utils.Platform
+
 import scala.scalanative.junit.utils.AssumesHelper._
 import scalanative.libc.{stdio, stdlib, string}
 import scalanative.unsafe._
@@ -22,12 +24,21 @@ class CVarArgTest {
 
   @Test def empty(): Unit =
     vatest(c"hello", "hello")(stdio.sprintf(_, _))
+  @Test def layoutIntrinsics(): Unit =
+    vatest(c"%zu %zu", s"8 ${Platform.alignmentOf64BitPrimitives}")(
+      stdio.sprintf(
+        _,
+        _,
+        runtime.Intrinsics.sizeOf[Long],
+        runtime.Intrinsics.alignmentOf[Long]
+      )
+    )
   @Test def byteValue0(): Unit =
     vatest(c"%d", "0")(stdio.sprintf(_, _, 0.toByte))
   @Test def byteValue1(): Unit =
     vatest(c"%d", "1")(stdio.sprintf(_, _, 1.toByte))
   @Test def byteValueMinus1(): Unit =
-    vatest(c"%d", "-1")(stdio.sprintf(_, _, -1.toByte))
+    vatest(c"%d", "-1")(stdio.sprintf(_, _, (-1).toByte))
   @Test def byteValueMin(): Unit =
     vatest(c"%d", "-128")(stdio.sprintf(_, _, java.lang.Byte.MIN_VALUE))
   @Test def byteValueMax(): Unit =
@@ -118,7 +129,7 @@ class CVarArgTest {
   @Test def shortValue1(): Unit =
     vatest(c"%d", "1")(stdio.sprintf(_, _, 1.toShort))
   @Test def shortValueMinus1(): Unit =
-    vatest(c"%d", "-1")(stdio.sprintf(_, _, -1.toShort))
+    vatest(c"%d", "-1")(stdio.sprintf(_, _, (-1).toShort))
   @Test def shortValueMin(): Unit =
     vatest(c"%d", "-32768")(stdio.sprintf(_, _, java.lang.Short.MIN_VALUE))
   @Test def shortValueMax(): Unit =

@@ -14,12 +14,20 @@ package org.scalanative.testsuite.javalib.lang.reflect
 
 import scala.runtime.BoxedUnit
 
-import org.junit.Assert._
+import org.junit.Assert.{assertThrows => _, _}
 import org.junit.Test
 
-import org.scalanative.testsuite.utils.Platform.executingInJVM
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 class ReflectArrayTest {
+
+  @Test def setOnNullArray(): Unit = {
+    def set(value: AnyRef): Unit =
+      java.lang.reflect.Array.set(null, 0, value)
+    assertThrows(classOf[NullPointerException], set(null))
+    assertThrows(classOf[NullPointerException], set("a"))
+    assertThrows(classOf[NullPointerException], set(Integer.valueOf(1)))
+  }
 
   @Test def newInstance(): Unit = {
     testNewInstance(classOf[Int], classOf[Array[Int]], 0)
@@ -49,6 +57,8 @@ class ReflectArrayTest {
   }
 
   @Test def newInstanceMultipleDimension(): Unit = {
+    // Makes the linker define the classes used below
+    assertEquals(9, MaxDimensionArrays.all.size)
     testNewInstanceMultipleDims(classOf[Int], classOf[Array[Int]], 0)
     testNewInstanceMultipleDims(classOf[Char], classOf[Array[Char]], '\u0000')
     testNewInstanceMultipleDims(classOf[Long], classOf[Array[Long]], 0L)
@@ -188,11 +198,6 @@ class ReflectArrayTest {
             assertEquals(sampleElem, array(i))
           }
         case current :: next =>
-          if (!executingInJVM) {
-            // Scala Native does not distinguish Array[Array[Int]] from Array[Array[Array[Int]]]
-            // All recursive arrays are stored as Array[AnyRef]
-            assertEquals(classOf[Array[AnyRef]], array.getClass)
-          }
           for (i <- 0 until array.length) {
             assertEquals("incorrect array size", current, array.length)
             check(next, array(i).asInstanceOf[Array[_]])

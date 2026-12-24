@@ -307,10 +307,11 @@ object Double {
   }
 
   @inline def toString(d: scala.Double): String = {
-    val result = new scala.Array[Char](RyuDouble.RESULT_STRING_MAX_LENGTH)
+    // ASCII: a Latin1 copy of the length it needs
+    val result = new scala.Array[scala.Byte](RyuDouble.RESULT_STRING_MAX_LENGTH)
     val strLen =
-      RyuDouble.doubleToChars(d, RyuRoundingMode.Conservative, result, 0)
-    new _String(0, strLen, result).asInstanceOf[String]
+      RyuDouble.doubleToBytes(d, RyuRoundingMode.Conservative, result, 0)
+    _String.latin1Copy(result, 0, strLen).asInstanceOf[String]
   }
 
   @inline def valueOf(d: scala.Double): Double =

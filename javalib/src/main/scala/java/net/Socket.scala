@@ -2,6 +2,8 @@ package java.net
 
 import java.io.{Closeable, IOException, InputStream, OutputStream}
 
+import scala.util.control.NonFatal
+
 class Socket protected (
     private[net] val impl: SocketImpl,
     private[net] var addr: InetAddress,
@@ -112,7 +114,7 @@ class Socket protected (
       bound = true
       connected = true
     } catch {
-      case e: IOException => {
+      case NonFatal(e) => {
         close()
         throw e
       }

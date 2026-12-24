@@ -229,8 +229,15 @@ object Character {
   @inline def charCount(codePoint: Int): Int =
     if (codePoint >= MIN_SUPPLEMENTARY_CODE_POINT) 2 else 1
 
-  def codePointAt(seq: Array[scala.Char], _index: scala.Int): scala.Int = {
-    codePointAt(seq, _index, seq.length)
+  def codePointAt(seq: Array[scala.Char], index: scala.Int): scala.Int = {
+    val high = seq(index)
+    val nextIndex = index + 1
+    if (nextIndex >= seq.length) high
+    else {
+      val low = seq(nextIndex)
+      if (isSurrogatePair(high, low)) toCodePoint(high, low)
+      else high
+    }
   }
 
   def codePointAt(
@@ -238,22 +245,16 @@ object Character {
       index: scala.Int,
       limit: scala.Int
   ): scala.Int = {
-
-    if (index < 0 || index >= limit || limit < 0 || limit > seq.length) {
-      throw new StringIndexOutOfBoundsException()
-    }
+    if (index < 0 || index >= limit || limit < 0 || limit > seq.length)
+      throw new IndexOutOfBoundsException()
 
     val high = seq(index)
     val nextIndex = index + 1
-
-    if (nextIndex >= limit) {
-      high
-    } else {
+    if (nextIndex >= limit) high
+    else {
       val low = seq(nextIndex)
-      if (isSurrogatePair(high, low))
-        toCodePoint(high, low)
-      else
-        high
+      if (isSurrogatePair(high, low)) toCodePoint(high, low)
+      else high
     }
   }
 
@@ -270,32 +271,32 @@ object Character {
   }
 
   def codePointBefore(seq: Array[scala.Char], index: scala.Int): scala.Int = {
-    codePointBefore(seq, index, seq.length)
+    val low = seq(index - 1)
+    val prevIndex = index - 2
+    if (prevIndex < 0) low
+    else {
+      val high = seq(prevIndex)
+      if (isSurrogatePair(high, low)) toCodePoint(high, low)
+      else low
+    }
   }
 
   def codePointBefore(
       seq: Array[scala.Char],
       index: scala.Int,
-      limit: scala.Int
+      start: scala.Int
   ): scala.Int = {
-    val len = limit
-    if (index < 1 || index > len) {
-      throw new StringIndexOutOfBoundsException(index)
-    }
+    val length = seq.length
+    if (index <= start || index > length || start < 0 || start >= length)
+      throw new IndexOutOfBoundsException()
 
-    val indexMinus1 = index - 1
-    val indexMinus2 = index - 2
-
-    val low = seq(indexMinus1)
-
-    if (indexMinus2 < 0) {
-      low
-    } else {
-      val high = seq(indexMinus2)
-      if (isSurrogatePair(high, low))
-        toCodePoint(high, low)
-      else
-        low
+    val low = seq(index - 1)
+    val prevIndex = index - 2
+    if (prevIndex < start) low
+    else {
+      val high = seq(prevIndex)
+      if (isSurrogatePair(high, low)) toCodePoint(high, low)
+      else low
     }
   }
 
@@ -319,26 +320,19 @@ object Character {
   ): scala.Int = {
     val len = seq.length
     val endIndex = offset + count
-    if (offset < 0 || count < 0 || endIndex > len) {
-      throw new StringIndexOutOfBoundsException()
+    if (offset < 0 || count < 0 || count > len - offset) {
+      throw new IndexOutOfBoundsException()
     }
 
     var result = 0
     var i = offset
     while (i < endIndex) {
-      var c = seq(i)
-      if (isHighSurrogate(c)) {
-        i += 1
-        if (i < endIndex) {
-          c = seq(i)
-          if (!isLowSurrogate(c)) {
-            result += 1
-          }
-        }
-      }
-
-      result += 1
+      val ch = seq(i)
       i += 1
+      if (isHighSurrogate(ch) && i < endIndex && isLowSurrogate(seq(i))) {
+        i += 1
+      }
+      result += 1
     }
 
     result
@@ -405,7 +399,7 @@ object Character {
     val end = start + count
     if (start < 0 || count < 0 || end > seq.length || index < start
         || index > end) {
-      throw new StringIndexOutOfBoundsException()
+      throw new IndexOutOfBoundsException()
     }
 
     if (codePointOffset == 0) {
@@ -416,7 +410,7 @@ object Character {
       while (codePoints > 0) {
         codePoints -= 1
         if (i >= end) {
-          throw new StringIndexOutOfBoundsException()
+          throw new IndexOutOfBoundsException()
         }
         if (isHighSurrogate(seq(i))) {
           val next = i + 1
@@ -434,11 +428,11 @@ object Character {
         codePoints -= 1
         i -= 1
         if (i < start) {
-          throw new StringIndexOutOfBoundsException()
+          throw new IndexOutOfBoundsException()
         }
         if (isLowSurrogate(seq(i))) {
           val prev = i - 1
-          if (prev > start && isHighSurrogate(seq(prev))) {
+          if (prev >= start && isHighSurrogate(seq(prev))) {
             i -= 1
           }
         }
@@ -449,23 +443,9 @@ object Character {
 
   def hashCode(value: scala.Char): scala.Int = value
 
-  import CharacterCache.cache
-
-  def valueOf(charValue: scala.Char): Character = {
-    if (charValue > 127) {
-      new Character(charValue)
-    } else {
-      val idx = charValue.toInt
-      val cached = cache(idx)
-      if (cached != null) {
-        cached
-      } else {
-        val newchar = new Character(charValue)
-        cache(idx) = newchar
-        newchar
-      }
-    }
-  }
+  // Values 0..127 are boxed from a static cache, see Lower.BoxCaches
+  @inline def valueOf(charValue: scala.Char): Character =
+    scala.Char.box(charValue)
 
   def getType(ch: scala.Char): Int = getType(ch.toInt)
 
@@ -479,11 +459,26 @@ object Character {
   private def getTypeLT256(codePoint: Int): scala.Byte =
     charTypesFirst256(codePoint)
 
-  // Ported from Scala.js, commit: ac38a148, dated: 2020-09-25
+  // Ported from Scala.js, commit: ac38a148, dated: 2020-09-25,
+  // then changed to look ranges up through a per-block index
   private def getTypeGE256(codePoint: Int): scala.Byte = {
-    charTypes(
-      findIndexOfRange(charTypeIndices, codePoint, hasEmptyRanges = false)
-    )
+    val index = CharTypeIndex
+    val blocks = index.blocks
+    val b = codePoint >> BlockShift
+    if (b >= blocks.length - 1) index.types(index.types.length - 1)
+    else {
+      val entry = blocks(b).toInt
+      if (entry >= CharTypeIndex.DenseBlock) {
+        val slot = entry - CharTypeIndex.DenseBlock
+        index.denseTypes((slot << BlockShift) | (codePoint & 0xff))
+      } else {
+        val starts = index.starts
+        // At most MaxSparseRanges starts of this block to skip
+        var r = entry
+        while (r < starts.length && starts(r) <= codePoint) r += 1
+        index.types(r)
+      }
+    }
   }
 
   // Two digit() constructors, digitWithValidRadix(), and
@@ -828,29 +823,30 @@ object Character {
     isMirrored(c.toInt)
 
   def isMirrored(codePoint: Int): scala.Boolean = {
+    val index = IsMirroredIndex
     val indexOfRange =
-      findIndexOfRange(isMirroredIndices, codePoint, hasEmptyRanges = false)
+      findIndexOfRangeByBlock(index.starts, index.blocks, codePoint)
     (indexOfRange & 1) != 0
   }
 
   /* Conversions */
-  def toUpperCase(c: scala.Char): scala.Char = {
+  @inline def toUpperCase(c: scala.Char): scala.Char =
     toUpperCase(c.toInt).toChar
-  }
 
-  def toUpperCase(codePoint: Int): Int = {
-    import CaseUtil._
-    toCase(codePoint, a, z, lowerBeta, lowerRanges, lowerDeltas, lowerSteps)
-  }
+  // U+00B5 is the first char above ASCII with an upper case
+  @inline def toUpperCase(codePoint: Int): Int =
+    if (codePoint < 0xb5) {
+      if (codePoint >= 'a' && codePoint <= 'z') codePoint - 32 else codePoint
+    } else toCase(codePoint, lowerRanges, lowerDeltas, lowerSteps)
 
-  def toLowerCase(c: scala.Char): scala.Char = {
+  @inline def toLowerCase(c: scala.Char): scala.Char =
     toLowerCase(c.toInt).toChar
-  }
 
-  def toLowerCase(codePoint: Int): Int = {
-    import CaseUtil._
-    toCase(codePoint, A, Z, upperMu, upperRanges, upperDeltas, upperSteps)
-  }
+  // U+00C0 is the first char above ASCII with a lower case
+  @inline def toLowerCase(codePoint: Int): Int =
+    if (codePoint < 0xc0) {
+      if (codePoint >= 'A' && codePoint <= 'Z') codePoint + 32 else codePoint
+    } else toCase(codePoint, upperRanges, upperDeltas, upperSteps)
 
   def toChars(codePoint: Int): Array[Char] = {
     if (!isValidCodePoint(codePoint))
@@ -1414,9 +1410,126 @@ object Character {
   @noinline private def uncompressDeltas(
       deltas: Array[Int]
   ): Array[Int] = {
-    for (i <- 1 until deltas.length)
+    var i = 1
+    while (i < deltas.length) {
       deltas(i) += deltas(i - 1)
+      i += 1
+    }
     deltas
+  }
+
+  /* Per-block indexes over the range tables, built on first use.
+   *
+   * A table of strictly increasing range starts is split into blocks of
+   * 256 code points. For block `b`, `blocks(b)` is the index of the range
+   * that contains code point `b << 8`, i.e. the number of range starts
+   * `<= (b << 8)`. Only the starts in `blocks(b) until blocks(b + 1)` can fall
+   * inside block `b`. For most blocks there are none, so a lookup reads a
+   * couple of array elements instead of searching the whole table.
+   *
+   * For `getType`, blocks with more than `MaxSparseRanges` ranges (most of
+   * them alphabets alternating upper and lower case letters) get a 256-byte
+   * table of types instead; their `blocks` entry is `DenseBlock | slot`.
+   *
+   * Each index is a module of its own holding the arrays it reads, so that a
+   * lookup loads a single module.
+   */
+  private final val BlockShift = 8
+
+  private object CharTypeIndex {
+    final val DenseBlock = 0x8000
+    final val MaxSparseRanges = 8
+
+    val starts: Array[Int] = charTypeIndices
+    val types: Array[scala.Byte] = charTypes
+    // (0x10FFFE >> 8) + 2 = 4353 chars, 8.5 KiB
+    val blocks: Array[scala.Char] = buildBlockIndex(starts)
+    // 67 blocks of 256 bytes with the current tables, 16.75 KiB
+    val denseTypes: Array[scala.Byte] = {
+      val n = starts.length
+      val blockCount = blocks.length - 1
+      var denseCount = 0
+      var b = 0
+      while (b < blockCount) {
+        if (blocks(b + 1) - blocks(b) > MaxSparseRanges) denseCount += 1
+        b += 1
+      }
+      val dense = new Array[scala.Byte](denseCount << BlockShift)
+      var slot = 0
+      b = 0
+      // blocks(b + 1) is read before it is replaced in the next iteration
+      while (b < blockCount) {
+        val firstRange = blocks(b).toInt
+        if (blocks(b + 1) - firstRange > MaxSparseRanges) {
+          val offset = slot << BlockShift
+          var r = firstRange
+          var i = 0
+          while (i < (1 << BlockShift)) {
+            val codePoint = (b << BlockShift) | i
+            while (r < n && starts(r) <= codePoint) r += 1
+            dense(offset | i) = types(r)
+            i += 1
+          }
+          blocks(b) = (DenseBlock | slot).toChar
+          slot += 1
+        }
+        b += 1
+      }
+      dense
+    }
+  }
+
+  private object IsMirroredIndex {
+    val starts: Array[Int] = isMirroredIndices
+    // (0x1D7C4 >> 8) + 2 = 473 chars, under 1 KiB
+    val blocks: Array[scala.Char] = buildBlockIndex(starts)
+  }
+
+  /* Builds the block index of a table of strictly increasing, non-negative
+   * range starts with fewer than 65536 entries. Blocks past the one holding
+   * the last start are not stored: every start is `<=` their code points.
+   */
+  private def buildBlockIndex(starts: Array[Int]): Array[scala.Char] = {
+    val n = starts.length
+    val blockCount = (starts(n - 1) >> BlockShift) + 1
+    val blocks = new Array[scala.Char](blockCount + 1)
+    var r = 0
+    var b = 0
+    while (b < blockCount) {
+      val firstCodePoint = b << BlockShift
+      while (r < n && starts(r) <= firstCodePoint) r += 1
+      blocks(b) = r.toChar
+      b += 1
+    }
+    blocks(blockCount) = n.toChar
+    blocks
+  }
+
+  /* Same result as `findIndexOfRange(starts, value, hasEmptyRanges = false)`
+   * for a table indexed by `buildBlockIndex`: the number of range starts
+   * `<= value`.
+   */
+  @inline private def findIndexOfRangeByBlock(
+      starts: Array[Int],
+      blocks: Array[scala.Char],
+      value: Int
+  ): Int = {
+    if (value < 0) 0
+    else {
+      val b = value >> BlockShift
+      if (b >= blocks.length - 1) starts.length
+      else {
+        // Upper-bound binary search in [lo, hi), usually empty
+        var lo = blocks(b).toInt
+        var hi = blocks(b + 1).toInt
+        while (lo < hi) {
+          val mid = (lo + hi) >>> 1
+          if (starts(mid) <= value) lo = mid + 1
+          else hi = mid
+        }
+        lo
+      }
+    }
   }
 
   private def findIndexOfRange(
@@ -1566,59 +1679,24 @@ object Character {
     2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 0, 2, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1)
 
-  private[Character] object CaseUtil {
-    lazy val a = lowerRanges(0)
-    lazy val z = lowerRanges(1)
-    lazy val A = upperRanges(0)
-    lazy val Z = upperRanges(1)
-    // other low char optimization whitespace, punctuation, etc.
-    lazy val upperMu = upperRanges(2)
-    lazy val lowerBeta = lowerRanges(2)
-    def insertionPoint(idx: Int) = (-(idx) - 1)
-    def convert(codePoint: Int, delta: Int) = codePoint - delta
-  }
-
   private[Character] def toCase(
       codePoint: Int,
-      asciiLow: Int,
-      asciiHigh: Int,
-      lowFilter: Int,
       ranges: Array[scala.Int],
       deltas: Array[scala.Int],
       steps: Array[scala.Byte]
   ): Int = {
-    import CaseUtil._
-    if (asciiLow <= codePoint && codePoint <= asciiHigh)
-      convert(codePoint, deltas(0)) // ascii
-    else if (codePoint < lowFilter) codePoint // whitespace, punctuation, etc.
+    val idx = Arrays.binarySearch(ranges, codePoint)
+    if (idx >= 0) codePoint - deltas(idx)
     else {
-      val idx = Arrays.binarySearch(ranges, codePoint)
-      if (idx >= 0) {
-        convert(codePoint, deltas(idx))
-      } else {
-        val ip = insertionPoint(idx)
-        // ip == 0 is below ranges but < lowFilter above covers that
-        if (ip == ranges.size) codePoint // above ranges
-        else {
-          val step = steps(ip)
-          if (step == 0) {
-            // no range involved
-            codePoint
-          } else {
-            val delta = deltas(ip)
-            val upperBound = ranges(ip)
-            if (step == 1) {
-              convert(codePoint, delta)
-            } else {
-              // step == 2 so check both odd or even
-              if ((upperBound & 1) == (codePoint & 1)) {
-                convert(codePoint, delta)
-              } else {
-                codePoint
-              }
-            }
-          }
-        }
+      val ip = -idx - 1
+      // ip == 0 is below the ranges, which the callers handle
+      if (ip == ranges.size) codePoint // above ranges
+      else {
+        val step = steps(ip)
+        // step 2: every other code point of the range, as its upper bound
+        if (step == 1 || step == 2 && (ranges(ip) & 1) == (codePoint & 1))
+          codePoint - deltas(ip)
+        else codePoint
       }
     }
   }
@@ -2696,8 +2774,4 @@ object Character {
   // def toTitleCase(c: scala.Char): scala.Char
   // def getNumericValue(c: scala.Char): Int
   // ...
-}
-
-private[lang] object CharacterCache {
-  private[lang] val cache = new Array[java.lang.Character](128)
 }

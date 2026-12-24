@@ -283,7 +283,7 @@ int scalanative_shut_rd() {
 #ifdef SHUT_RD
     return SHUT_RD;
 #else // _WIN32
-    return 0;
+    return SD_RECEIVE;
 #endif
 }
 
@@ -291,7 +291,7 @@ int scalanative_shut_rdwr() {
 #ifdef SHUT_RDWR
     return SHUT_RDWR;
 #else // _WIN32
-    return 0;
+    return SD_BOTH;
 #endif
 }
 
@@ -299,7 +299,7 @@ int scalanative_shut_wr() {
 #ifdef SHUT_WR
     return SHUT_WR;
 #else // _WIN32
-    return 0;
+    return SD_SEND;
 #endif
 }
 
@@ -417,6 +417,7 @@ long scalanative_sendmsg(int socket, struct msghdr *msg, int flags) {
 
 int scalanative_sockatmark(int socket) {
 #if defined(_WIN32)
+    // SIOCATMARK only reports pending urgent data, not the read position
     errno = ENOTSUP;
     return -1;
 #elif defined(__ANDROID__)

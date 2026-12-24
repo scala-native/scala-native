@@ -724,16 +724,9 @@ private[stream] class DoubleStreamImpl(
     val knownSize = _spliter.getExactSizeIfKnown()
 
     if (knownSize < 0) {
-      val buffer = new ArrayList[scala.Double]()
-      _spliter.forEachRemaining((e: scala.Double) => { buffer.add(e); () })
-
-      // See if there is a more efficient way of doing this.
-      val nElements = buffer.size()
-      val primitiveDoubles = new Array[scala.Double](nElements)
-      for (j <- 0 until nElements)
-        primitiveDoubles(j) = buffer.get(j)
-
-      primitiveDoubles
+      val buffer = new DoubleArrayBuffer()
+      _spliter.forEachRemaining(buffer: DoubleConsumer)
+      buffer.toArray()
     } else {
       val primitiveDoubles = new Array[scala.Double](knownSize.toInt)
       var j = 0
@@ -751,22 +744,16 @@ private[stream] class DoubleStreamImpl(
 object DoubleStreamImpl {
 
   class Builder extends DoubleStream.Builder {
-    private val buffer = new ArrayList[scala.Double]()
+    private val buffer = new DoubleArrayBuffer()
     private var built = false
 
     override def accept(t: scala.Double): Unit =
       if (built) StreamImpl.throwIllegalStateException()
-      else buffer.add(t)
+      else buffer.accept(t)
 
     override def build(): DoubleStream = {
       built = true
-      // See if there is a more efficient way of doing this.
-      val nElements = buffer.size()
-      val primitiveDoubles = new Array[scala.Double](nElements)
-      for (j <- 0 until nElements)
-        primitiveDoubles(j) = buffer.get(j)
-
-      val spliter = Arrays.spliterator(primitiveDoubles)
+      val spliter = Arrays.spliterator(buffer.toArray())
 
       new DoubleStreamImpl(spliter, parallel = false)
     }

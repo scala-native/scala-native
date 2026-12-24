@@ -1,0 +1,24 @@
+# =============================================================================
+# Immix: recycled blocks and idle mutators, and exhaustion among garbage
+# =============================================================================
+# A long-lived list built among short-lived garbage leaves partly free blocks
+# after every collection. Those must reach the thread that allocates rather
+# than idle threads (scala-native#5168), and once the heap is at its cap and
+# effectively full the allocator must throw OutOfMemoryError instead of
+# collecting again for every few allocations (scala-native#5169). That limit
+# follows the JVM's: low yield and collection-dominated time over several
+# collections in a row, so a heap that is full but still making progress runs.
+# Fast allocation keeping almost nothing alive must grow the heap once
+# collections take GC_TIME_RATIO of the time, not stay in the initial heap.
+
+> runIdleMutators
+> runFragmentedExhaustion
+> runChurnGrowth
+> set nativeConfig ~= (_.withMode(scala.scalanative.build.Mode.releaseFast))
+> runIdleMutators
+> runFragmentedExhaustion
+
+# Commix: recycled blocks were handed out round-robin to every mutator, so
+# idle threads held free lines while the allocating thread collected and grew.
+> set nativeConfig ~= (_.withGC(scala.scalanative.build.GC.commix))
+> runIdleMutatorsHeapSize

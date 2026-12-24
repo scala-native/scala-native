@@ -88,6 +88,33 @@ class PtrBoxingTest {
     assertTrue(nullRef.asInstanceOf[Ptr[Byte]] == nullPtr)
   }
 
+  @Test def nullableExternArgumentCanStillThrowOnDereference(): Unit = {
+    var strtolReturned = false
+    @noinline def parse(end: Ptr[CString]): CString = {
+      assertEquals(23L, libc.stdlib.strtol(c"23x", end, 10).toLong)
+      strtolReturned = true
+      !end
+    }
+
+    assertThrows(classOf[NullPointerException], parse(null))
+    assertTrue("strtol should return before dereferencing end", strtolReturned)
+
+    val end = stackalloc[CString]()
+    assertEquals("x", fromCString(parse(end)))
+  }
+
+  @Test def erasedExternArgumentStillChecksItsType(): Unit = {
+    @noinline def parse(end: AnyRef): Long =
+      libc.stdlib.strtol(c"23x", end.asInstanceOf[Ptr[CString]], 10).toLong
+
+    assertThrows(classOf[ClassCastException], parse(new Object))
+    assertEquals(23L, parse(null))
+
+    val end = stackalloc[CString]()
+    assertEquals(23L, parse(end))
+    assertEquals("x", fromCString(!end))
+  }
+
   @Test def hashCodeOnPtr(): Unit = {
     assertThrows(classOf[NullPointerException], nullPtr.hashCode)
     assertTrue(ptr.hashCode == ptr.toLong.hashCode)

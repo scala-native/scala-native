@@ -85,8 +85,18 @@ trait NirGenStat(using Context) {
         nir.Attr.Define(name)
     }
     val isAbstract = Option.when(sym.is(Abstract))(nir.Attr.Abstract)
-    nir.Attrs.fromSeq(annotationAttrs ++ isAbstract)
+    val isFinal = Option.when(isFinalClass(sym))(nir.Attr.Final)
+    val isSealed = Option.when(sym.is(Sealed))(nir.Attr.Sealed)
+    nir.Attrs.fromSeq(annotationAttrs ++ isAbstract ++ isFinal ++ isSealed)
   }
+
+  // Not isEffectivelyFinal: classes nested in a final class can be extended
+  private def isFinalClass(sym: Symbol): Boolean =
+    sym.isClass && !sym.is(Trait) &&
+      (sym.is(Final) || sym.is(ModuleClass) || sym.isAnonymousClass)
+
+  private def isFinalMethod(sym: Symbol): Boolean =
+    sym.isEffectivelyFinal || isFinalClass(sym.owner)
 
   private def genClassParent(sym: ClassSymbol): Option[nir.Global.Top] = {
     if sym.isExternType && sym.superClass != defn.ObjectClass then
@@ -189,6 +199,17 @@ trait NirGenStat(using Context) {
       if (isExtern && !mutable) {
         report.error("`extern` cannot be used in val definition")
       }
+      if f.hasAnnotation(defnNir.ByAddressClass) then
+        if !isExtern then
+          report.error(
+            "`@byAddress` can only be used on variables of extern objects",
+            f.srcPos
+          )
+        else if f.info.resultType.typeSymbol != defnNir.PtrClass then
+          report.error(
+            s"`@byAddress` can only be used on extern variables of a pointer type, such as Ptr[T] or CString, found ${f.info.resultType.show}",
+            f.srcPos
+          )
       // That what JVM backend does
       // https://github.com/lampepfl/dotty/blob/786ad3ff248cca39e2da80c3a15b27b38eec2ff6/compiler/src/dotty/tools/backend/jvm/BTypesFromSymbols.scala#L340-L347
       val isFinal = !f.is(Mutable)
@@ -275,6 +296,11 @@ trait NirGenStat(using Context) {
 
       val isExtern = sym.isExtern
       val isIntrinsic = dd.rhs.symbol == defnNir.IntrinsicMarker
+      if sym.hasAnnotation(defnNir.ByAddressClass) && !sym.is(Accessor) then
+        report.error(
+          "`@byAddress` can only be used on variables of extern objects",
+          sym.srcPos
+        )
 
       val attrs = genMethodAttrs(sym, isExtern, isIntrinsic)
       val name = genMethodName(sym)
@@ -335,6 +361,8 @@ trait NirGenStat(using Context) {
       attrs += nir.Attr.AlwaysInline
     if (isExtern)
       attrs += nir.Attr.Extern(sym.isBlocking || sym.owner.isBlocking)
+    if (isFinalMethod(sym))
+      attrs += nir.Attr.Final
 
     def requireLiteralStringAnnotation(annotation: Annotation): Option[String] =
       annotation.tree match {
@@ -372,7 +400,7 @@ trait NirGenStat(using Context) {
     nir.Attrs.fromSeq(attrs.result())
   }
 
-  protected val curExprBuffer = ScopedVar[ExprBuffer]()
+  protected val curExprBuffer = ScopedVar[ExprBuffer]("curExprBuffer")
   private def genMethodBody(
       dd: DefDef,
       bodyp: Tree,

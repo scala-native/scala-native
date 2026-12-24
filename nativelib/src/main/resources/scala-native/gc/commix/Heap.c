@@ -1,5 +1,6 @@
 #if defined(SCALANATIVE_GC_COMMIX)
 
+#include "shared/GCHooks.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include "Heap.h"
@@ -21,6 +22,8 @@
 #include <time.h>
 #include <inttypes.h>
 #include "WeakReferences.h"
+#include "immix_commix/References.h"
+#include "shared/MemoryPools.h"
 #include "immix_commix/Synchronizer.h"
 
 #ifdef ENABLE_GC_STATS
@@ -28,7 +31,10 @@ INLINE Stats *Heap_createMutatorStats(void) {
     char *statsFile = Settings_StatsFileName();
     if (statsFile != NULL) {
         Stats *stats = malloc(sizeof(Stats));
-        Stats_Init(stats, statsFile, MUTATOR_THREAD_ID);
+        if (!Stats_Init(stats, statsFile, MUTATOR_THREAD_ID)) {
+            free(stats);
+            return NULL;
+        }
         return stats;
     } else {
         return NULL;
@@ -42,7 +48,10 @@ INLINE Stats *Heap_createStatsForThread(int id) {
         char *threadSpecificFile = (char *)malloc(len);
         snprintf(threadSpecificFile, len, "%s.t%d", statsFile, id);
         Stats *stats = malloc(sizeof(Stats));
-        Stats_Init(stats, threadSpecificFile, (uint8_t)id);
+        if (!Stats_Init(stats, threadSpecificFile, (uint8_t)id)) {
+            free(stats);
+            return NULL;
+        }
         return stats;
     } else {
         return NULL;
@@ -219,13 +228,12 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     Allocator *allocator = &currentMutatorThread->allocator;
     allocator->block = blockMeta;
     allocator->blockStart = blockStart;
-    allocator->cursor = blockStart;
-    allocator->limit = Block_GetBlockEnd(blockStart);
+    Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
     atomic_thread_fence(memory_order_release);
     return true;
 }
 
-bool Heap_Collect(Heap *heap, bool allowHeapGrowth) {
+bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     SpillCalleeSavedRegisters();
     MutatorThread *mutatorThread = currentMutatorThread;
     // Stopping the other mutators and finishing the previous sweep are part
@@ -270,10 +278,14 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth) {
     Sweeper_ClearIsSwept(heap);
     Sweeper_AssertIsConsistent(heap);
 #endif
+    MemoryPools_beforeCollection();
+    References_StartCollection(clearSoftReferences);
+    GCHooks_markStarted();
     Phase_StartMark(heap);
     Marker_MarkRoots(heap, stats);
     Marker_MarkUntilDone(heap, stats);
     Phase_MarkDone(heap);
+    GCHooks_markCompleted();
     Stats_RecordEvent(stats, event_mark, heap->mark.currentStart_ns,
                       heap->mark.currentEnd_ns);
     Phase_Nullify(heap, stats);
@@ -291,11 +303,8 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth) {
 bool Heap_shouldGrow(Heap *heap) {
     // Not net of the blocks mutators took during the concurrent sweep.
     uint32_t freeBlockCount = (uint32_t)blockAllocator.sweptFreeBlockCount;
-    uint32_t blockCount = heap->blockCount;
-    uint32_t recycledBlockCount = 0;
-    MutatorThreads_foreach(mutatorThreads, node) {
-        recycledBlockCount += node->value->allocator.recycledBlockCount;
-    }
+    uint32_t blockCount = __atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED);
+    uint32_t recycledBlockCount = (uint32_t)blockAllocator.recycledBlockCount;
     uint32_t unavailableBlockCount =
         blockCount - (freeBlockCount + recycledBlockCount);
 
@@ -306,16 +315,23 @@ bool Heap_shouldGrow(Heap *heap) {
         heap->maxMarkTimeRatio, heap->minFreeRatio, heap->maxFreeRatio,
         blockCount, unavailableBlockCount, freeBlockCount, recycledBlockCount);
 
+    // Free space in lines: allocation also fills holes of recycled blocks.
+    uint64_t totalLines = (uint64_t)blockCount * LINE_COUNT;
+    uint64_t freeLines =
+        (uint64_t)freeBlockCount * LINE_COUNT +
+        atomic_load_explicit(&blockAllocator.recycledFreeLineCount,
+                             memory_order_relaxed);
+
     uint64_t timeInMark = heap->mark.currentEnd_ns - heap->mark.currentStart_ns;
     uint64_t timeTotal = heap->mark.currentEnd_ns - heap->mark.lastEnd_ns;
 
     // Growing does not shorten marking; skip it while the heap is mostly free
     bool markTooLong = timeInMark >= heap->maxMarkTimeRatio * timeTotal &&
-                       freeBlockCount < heap->maxFreeRatio * blockCount;
-    return markTooLong || freeBlockCount < heap->minFreeRatio * blockCount ||
+                       freeLines < heap->maxFreeRatio * totalLines;
+    return markTooLong || freeLines < heap->minFreeRatio * totalLines ||
            (unavailableBlockCount > blockCount * MAX_UNAVAILABLE_RATIO &&
-            freeBlockCount <
-                blockCount * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
+            freeLines <
+                totalLines * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
 }
 
 void Heap_GrowIfNeeded(Heap *heap) {
@@ -328,13 +344,16 @@ void Heap_GrowIfNeeded(Heap *heap) {
         } else {
             growth = GROWTH_RATE;
         }
-        uint32_t blocks = heap->blockCount * (growth - 1);
-        if (Heap_isGrowingPossible(heap, blocks)) {
-            Heap_Grow(heap, blocks);
+        uint32_t blockCount =
+            __atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED);
+        uint32_t blocks = blockCount * (growth - 1);
+        // Mutators may grow the heap meanwhile: a failed attempt is harmless
+        if (blockCount + blocks <= heap->maxBlockCount) {
+            Heap_TryGrow(heap, blocks);
         } else {
-            uint32_t remainingGrowth = heap->maxBlockCount - heap->blockCount;
+            uint32_t remainingGrowth = heap->maxBlockCount - blockCount;
             if (remainingGrowth > 0) {
-                Heap_Grow(heap, remainingGrowth);
+                Heap_TryGrow(heap, remainingGrowth);
             }
         }
     }
@@ -383,7 +402,7 @@ bool Heap_TryGrow(Heap *heap, uint32_t incrementInBlocks) {
     BlockAllocator_AddFreeBlocks(&blockAllocator, (BlockMeta *)blockMetaEnd,
                                  incrementInBlocks);
 
-    heap->blockCount += incrementInBlocks;
+    __atomic_fetch_add(&heap->blockCount, incrementInBlocks, __ATOMIC_RELEASE);
     BlockAllocator_Release(&blockAllocator);
     mutex_unlock(&heap->sweep.growMutex);
     return true;

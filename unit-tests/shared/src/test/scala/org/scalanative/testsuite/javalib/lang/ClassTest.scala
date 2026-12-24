@@ -3,7 +3,7 @@ package org.scalanative.testsuite.javalib.lang
 import java.lang._
 
 import org.junit.Assert._
-import org.junit.{Ignore, Test}
+import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform
 
@@ -271,14 +271,12 @@ class ClassTest {
     assertDiffClass(cls1, classOf[Array[Object]])
   }
 
-  @Ignore("#1435, nested arrays are stored as ObjectArray")
   @Test def distinguishableClassInstancesForNestedPrimitiveArrays(): Unit = {
     val cls1 = classOf[Array[Array[Int]]]
     val cls2 = classOf[Array[Array[Array[Int]]]]
     assertDiffClass(cls1, cls2)
   }
 
-  @Ignore("#1435, all object arrays are classOf[ObjectArray]")
   @Test def distinguishableClassInstancesForNestedObjectArrays(): Unit = {
     val cls1 = Array.empty[String].getClass
     val cls2 = Array.empty[Array[String]].getClass
@@ -306,6 +304,38 @@ class ClassTest {
     assertSame(
       classOf[ClassValue[_]],
       Class.forName("java.lang.ClassValue", false, null)
+    )
+  }
+
+  @Test def asSubclass(): Unit = {
+    val asCharSequence: Class[_ <: CharSequence] =
+      classOf[String].asSubclass(classOf[CharSequence])
+    assertSame(classOf[String], asCharSequence)
+    assertSame(classOf[String], classOf[String].asSubclass(classOf[String]))
+    assertSame(classOf[Runnable], classOf[Runnable].asSubclass(classOf[Object]))
+    assertSame(classOf[Int], classOf[Int].asSubclass(classOf[Int]))
+    assertSame(
+      classOf[Array[String]],
+      classOf[Array[String]].asSubclass(classOf[Array[Object]])
+    )
+
+    val e1 = assertThrows(
+      classOf[ClassCastException],
+      () => classOf[String].asSubclass(classOf[Integer])
+    )
+    assertEquals("class java.lang.String", e1.getMessage())
+    val e2 = assertThrows(
+      classOf[ClassCastException],
+      () => classOf[Runnable].asSubclass(classOf[Integer])
+    )
+    assertEquals("interface java.lang.Runnable", e2.getMessage())
+    assertThrows(
+      classOf[ClassCastException],
+      () => classOf[Int].asSubclass(classOf[Integer])
+    )
+    assertThrows(
+      classOf[NullPointerException],
+      () => classOf[String].asSubclass(null)
     )
   }
 

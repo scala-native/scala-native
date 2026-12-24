@@ -21,23 +21,31 @@ class ZipInputStream(_in: InputStream, charset: Charset)
 
   private var entriesEnd: Boolean = false
   private var hasDD: Boolean = false // DD == DataDescriptor
-  private var entryIn: Int = 0
-  private var inRead: Int = 0
+  // ZIP64 entries have 8-byte sizes in their data descriptor
+  private var hasZip64DD: Boolean = false
+  private var entryIn: Long = 0L
+  private var inRead: Long = 0L
+  // Bytes inflated from the current entry; the native totals of the
+  // Inflater are 32 bits wide on Windows
+  private var inflated: Long = 0L
   private var lastRead: Int = 0
   private[zip] var currentEntry: ZipEntry = null
+  // Set once a read reports the end of the current entry, or by closeEntry()
+  private var entryEOF: Boolean = false
   private final var hdrBuf: Array[Byte] = new Array[Byte](LOCHDR - LOCVER)
   private final var crc: CRC32 = new CRC32
 
   override def close(): Unit =
     if (!closed) {
-      closeEntry() // Close the current entry
-      super.close()
+      try closeEntry() // Close the current entry
+      finally super.close()
     }
 
   def closeEntry(): Unit = {
     if (closed) {
       throw new IOException("Stream closed")
     }
+    entryEOF = true
     if (currentEntry == null) {
       return
     }
@@ -66,15 +74,15 @@ class ZipInputStream(_in: InputStream, charset: Charset)
         failure = e
     }
 
-    var inB, out: Int = 0
+    var inB, out: Long = 0L
     if (currentEntry.compressionMethod == DEFLATED) {
-      inB = inf.getTotalIn()
-      out = inf.getTotalOut()
+      inB = entryIn - inf.getRemaining()
+      out = inflated
     } else {
       inB = inRead
       out = inRead
     }
-    val diff = entryIn - inB
+    val diff = (entryIn - inB).toInt
     // Pushback any required bytes
     if (diff != 0) {
       in.asInstanceOf[PushbackInputStream].unread(buf, len - diff, diff)
@@ -91,8 +99,9 @@ class ZipInputStream(_in: InputStream, charset: Charset)
 
     inf.reset()
     lastRead = 0
-    inRead = 0
-    entryIn = 0
+    inRead = 0L
+    entryIn = 0L
+    inflated = 0L
     len = 0
     crc.reset()
     currentEntry = null
@@ -109,15 +118,49 @@ class ZipInputStream(_in: InputStream, charset: Charset)
 
   }
 
-  private def readAndVerifyDataDescriptor(inB: Int, out: Int): Unit = {
-    if (hasDD) {
-      in.read(hdrBuf, 0, EXTHDR)
-      if (getLong(hdrBuf, 0) != EXTSIG) {
-        throw new ZipException("Unknown format")
+  // Reads `n` bytes of the stream into `hdrBuf` at `off`
+  private def readHeaderBytes(off: Int, n: Int): Unit = {
+    var count = 0
+    while (count != n) {
+      val read = in.read(hdrBuf, off + count, n - count)
+      if (read == -1) {
+        throw new EOFException()
       }
-      currentEntry.crc = getLong(hdrBuf, EXTCRC)
-      currentEntry.compressedSize = getLong(hdrBuf, EXTSIZ)
-      currentEntry.size = getLong(hdrBuf, EXTLEN)
+      count += read
+    }
+  }
+
+  // Whether a data descriptor without signature in `hdrBuf` fits the data
+  private def descriptorMatches(sizeLen: Int, inB: Long, out: Long): Boolean = {
+    def sizeAt(at: Int) =
+      if (sizeLen == 8) ZipFile.getU64(hdrBuf, at) else getLong(hdrBuf, at)
+    getLong(hdrBuf, 0) == crc.getValue() && sizeAt(4) == inB &&
+      sizeAt(4 + sizeLen) == out
+  }
+
+  private def readAndVerifyDataDescriptor(inB: Long, out: Long): Unit = {
+    if (hasDD) {
+      /* The signature of a data descriptor is optional (APPNOTE 4.3.9.3):
+       * without it, the descriptor starts with the CRC. A CRC equal to the
+       * signature is told apart by the fields matching the data read.
+       */
+      val sizeLen = if (hasZip64DD) 8 else 4
+      val unsignedLen = 4 + 2 * sizeLen
+      readHeaderBytes(0, unsignedLen)
+      val crcAt =
+        if (getLong(hdrBuf, 0) == EXTSIG &&
+            !descriptorMatches(sizeLen, inB, out)) {
+          readHeaderBytes(unsignedLen, 4)
+          4
+        } else 0
+      currentEntry.crc = getLong(hdrBuf, crcAt)
+      if (hasZip64DD) {
+        currentEntry.compressedSize = ZipFile.getU64(hdrBuf, crcAt + 4)
+        currentEntry.size = ZipFile.getU64(hdrBuf, crcAt + 12)
+      } else {
+        currentEntry.compressedSize = getLong(hdrBuf, crcAt + 4)
+        currentEntry.size = getLong(hdrBuf, crcAt + 8)
+      }
     }
     if (currentEntry.crc != crc.getValue()) {
       throw new ZipException("Crc mismatch")
@@ -174,14 +217,11 @@ class ZipInputStream(_in: InputStream, charset: Charset)
       val cetime = getShort(hdrBuf, LOCTIM - LOCVER)
       val cemodDate = getShort(hdrBuf, LOCTIM - LOCVER + 2)
       val cecompressionMethod = getShort(hdrBuf, LOCHOW - LOCVER)
-      var cecrc = 0L
-      var cecompressedSize = 0L
-      var cesize = -1L
-      if (!hasDD) {
-        cecrc = getLong(hdrBuf, LOCCRC - LOCVER)
-        cecompressedSize = getLong(hdrBuf, LOCSIZ - LOCVER)
-        cesize = getLong(hdrBuf, LOCLEN - LOCVER)
-      }
+      val cecrc = getLong(hdrBuf, LOCCRC - LOCVER)
+      var cecompressedSize = getLong(hdrBuf, LOCSIZ - LOCVER)
+      var cesize = getLong(hdrBuf, LOCLEN - LOCVER)
+      val sizesAreZip64 = cecompressedSize == ZipEntry.ZIP64_MAGICVAL ||
+        cesize == ZipEntry.ZIP64_MAGICVAL
 
       val flen = getShort(hdrBuf, LOCNAM - LOCVER)
       if (flen == 0)
@@ -203,18 +243,14 @@ class ZipInputStream(_in: InputStream, charset: Charset)
         }
       }
 
-      currentEntry = createZipEntry(
+      // Published only once the whole header is read and checked
+      val entry = createZipEntry(
         ZipByteConversions.bytesToString(nameBuf, flags.toShort, charset)
       )
 
-      currentEntry.time = cetime
-      currentEntry.modDate = cemodDate
-      currentEntry.setMethod(cecompressionMethod)
-      if (cesize != -1) {
-        currentEntry.setCrc(cecrc)
-        currentEntry.setSize(cesize)
-        currentEntry.setCompressedSize(cecompressedSize)
-      }
+      entry.time = cetime
+      entry.modDate = cemodDate
+      entry.setMethod(cecompressionMethod)
       if (elen > 0) {
         count = 0
         val e = new Array[Byte](elen)
@@ -228,14 +264,48 @@ class ZipInputStream(_in: InputStream, charset: Charset)
             throw new EOFException()
           }
         }
-        currentEntry.setExtra(e)
+        entry.setExtra(e)
       }
 
-      currentEntry
+      /* A ZIP64 local header has 0xFFFFFFFF sizes, with both real sizes in
+       * its ZIP64 extended information extra field (APPNOTE 4.5.3). The
+       * data descriptor of such an entry has 8-byte sizes (APPNOTE 4.3.9.2).
+       * A data descriptor after zero sizes keeps 4-byte sizes even if
+       * there is a ZIP64 extra field, as JDK 21 and 27 read it.
+       */
+      val zip64Extra =
+        if (sizesAreZip64) ZipEntry.zip64Extra(entry.extra)
+        else null
+      hasZip64DD = hasDD && zip64Extra != null
+      if (!hasDD) {
+        if (zip64Extra != null) {
+          cesize = zip64Extra.next()
+          cecompressedSize = zip64Extra.next()
+        } else if (sizesAreZip64)
+          // Without the extra field, the end of the data is not known
+          throw new ZipException("Missing ZIP64 extra field")
+        // Stored data is read up to its size: it must be the compressed one
+        if (cecompressionMethod == ZipEntry.STORED && (flags & 1) == 0 &&
+            cesize != cecompressedSize)
+          throw new ZipException("Stored entry sizes differ")
+        entry.setCrc(cecrc)
+        entry.size = cesize
+        entry.compressedSize = cecompressedSize
+      }
+
+      currentEntry = entry
+      entryEOF = false
+      entry
     }
   }
 
   override def read(buffer: Array[Byte], start: Int, length: Int): Int = {
+    val n = readEntry(buffer, start, length)
+    if (n == -1 && currentEntry != null) entryEOF = true
+    n
+  }
+
+  private def readEntry(buffer: Array[Byte], start: Int, length: Int): Int = {
     if (closed) {
       throw new IOException("Stream closed")
     }
@@ -249,7 +319,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     }
 
     if (currentEntry.compressionMethod == STORED) {
-      val csize = currentEntry.size.toInt
+      val csize = currentEntry.size
 
       if (inRead >= csize) {
         return -1
@@ -265,7 +335,7 @@ class ZipInputStream(_in: InputStream, charset: Charset)
       }
       var toRead = if (length > (len - lastRead)) len - lastRead else length
       if ((csize - inRead) < toRead) {
-        toRead = csize - inRead
+        toRead = (csize - inRead).toInt
       }
       System.arraycopy(buf, lastRead, buffer, start, toRead)
       lastRead += toRead
@@ -288,8 +358,12 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     }
     if (read == 0 && inf.finished()) {
       -1
+    } else if (read == 0 && len == -1 && length > 0) {
+      // The data ends before the deflated stream does
+      throw new EOFException()
     } else {
       crc.update(buffer, start, read)
+      inflated += read
       read
     }
   }
@@ -316,10 +390,11 @@ class ZipInputStream(_in: InputStream, charset: Charset)
   override def available(): Int = {
     if (closed) {
       throw new IOException("Stream closed")
-    } else if (currentEntry == null || inRead < currentEntry.size) {
-      1
-    } else {
+    } else if (entryEOF) {
       0
+    } else {
+      // As specified, 1 until a read has reached the end of the entry
+      1
     }
   }
 
@@ -327,21 +402,15 @@ class ZipInputStream(_in: InputStream, charset: Charset)
     new ZipEntry(name)
 
   private def getShort(buffer: Array[Byte], off: Int): Int =
-    (buffer(off) & 0xff) | ((buffer(off + 1) & 0xff) << 8)
+    ZipFile.getU16(buffer, off)
 
-  private def getLong(buffer: Array[Byte], off: Int): Long = {
-    var l = 0L
-    l |= (buffer(off) & 0xff)
-    l |= (buffer(off + 1) & 0xff) << 8
-    l |= (buffer(off + 2) & 0xff) << 16
-    l |= (buffer(off + 3) & 0xff).toLong << 24
-    l
-  }
+  private def getLong(buffer: Array[Byte], off: Int): Long =
+    ZipFile.getU32(buffer, off)
 }
 
 object ZipInputStream {
   final val DEFLATED = 8
   final val STORED = 0
   final val ZIPDataDescriptorFlag = 8
-  final val ZIPLocalHeaderVersionNeeded = 20
+  final val ZIPLocalHeaderVersionNeeded = 45 // ZIP64
 }

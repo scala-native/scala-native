@@ -39,6 +39,18 @@ object WinSocketApi {
 
   def WSAGetLastError(): CInt = extern
 
+  def WSAIoctl(
+      socket: Socket,
+      ioControlCode: DWord,
+      inBuffer: CVoidPtr,
+      inBufferSize: DWord,
+      outBuffer: CVoidPtr,
+      outBufferSize: DWord,
+      bytesReturned: Ptr[DWord],
+      overlapped: CVoidPtr,
+      completionRoutine: CVoidPtr
+  ): CInt = extern
+
   @name("ioctlsocket")
   def ioctlSocket(socket: Socket, cmd: CInt, argp: Ptr[CInt]): CInt = extern
 
@@ -67,6 +79,9 @@ object WinSocketApiExt {
   final val WSA_FLAG_MULTIPOINT_D_LEAF = 0x10.toUInt
   final val WSA_FLAG_ACCESS_SYSTEM_SECURITY = 0x40.toUInt
   final val WSA_FLAG_NO_HANDLE_INHERIT = 0x80.toUInt
+
+  // WSAIoctl control codes
+  final val SIO_UDP_CONNRESET = 0x9800000c.toUInt
 
   /* Event flag definitions for WSAPoll(). Their values might differ from Posix constants */
   final val POLLRDNORM = 0x0100

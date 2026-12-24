@@ -14,13 +14,17 @@ private[interflow] sealed abstract class Instance(implicit
       value.ty
     case DelayedInstance(op) =>
       op.resty
+    // Use the array type, not a reference to the linker-defined class
+    case VirtualInstance(_, cls, _, _) if cls.isSyntheticArray =>
+      nir.Type.Array(cls.arrayElement.get, nullable = false)
     case VirtualInstance(_, cls, _, _) =>
       nir.Type.Ref(cls.name, exact = true, nullable = false)
   }
 
+  /** A copy for the clone of a state. Only virtual instances change. */
   override def clone(): Instance = this match {
-    case inst: EscapedInstance => inst.copy()
-    case inst: DelayedInstance => inst.copy()
+    case inst: EscapedInstance => inst
+    case inst: DelayedInstance => inst
     case inst: VirtualInstance => inst.copy(values = inst.values.clone())
   }
 

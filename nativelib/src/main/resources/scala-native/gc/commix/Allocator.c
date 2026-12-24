@@ -8,6 +8,7 @@
 #include <memory.h>
 #include "shared/ThreadUtil.h"
 #include "shared/Log.h"
+#include "immix_commix/References.h"
 #include <assert.h>
 
 bool Allocator_getNextLine(Allocator *allocator);
@@ -22,21 +23,49 @@ void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
     allocator->bytemap = bytemap;
     allocator->heapStart = heapStart;
 
-    BlockList_Init(&allocator->recycledBlocks);
     LocalBlockList_Clear(&allocator->parkedBlocks);
-    allocator->recycledBlockCount = 0;
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
+    allocator->blocksTaken = 0;
 }
 
 void Allocator_Clear(Allocator *allocator) {
-    BlockList_Clear(&allocator->recycledBlocks);
     LocalBlockList_Clear(&allocator->parkedBlocks);
-    allocator->recycledBlockCount = 0;
     allocator->block = NULL;
-    allocator->cursor = NULL;
+    Allocator_setCursor(allocator, NULL);
     allocator->limit = NULL;
     allocator->largeBlock = NULL;
     allocator->largeCursor = NULL;
     allocator->largeLimit = NULL;
+    allocator->freeBlocks = NULL;
+    allocator->freeBlocksLimit = NULL;
+    allocator->blocksTaken = 0;
+}
+
+// A batch grows with the blocks this thread took since the last collection,
+// so a thread that allocates little does not keep free blocks from others.
+static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
+    if (allocator->freeBlocks == allocator->freeBlocksLimit) {
+        uint32_t max = allocator->blocksTaken + 1;
+        if (max > BLOCK_BATCH_MAX)
+            max = BLOCK_BATCH_MAX;
+        uint32_t count;
+        BlockMeta *first = BlockAllocator_GetFreeBlocks(
+            allocator->blockAllocator, max, &count);
+        if (first == NULL)
+            return NULL;
+        allocator->freeBlocks = first;
+        allocator->freeBlocksLimit = first + count;
+    }
+    BlockMeta *block = allocator->freeBlocks++;
+    assert(BlockMeta_IsFree(block));
+    assert(block->debugFlag == dbg_free_in_collection);
+#ifdef GC_ASSERTIONS
+    block->debugFlag = dbg_in_use;
+#endif
+    BlockMeta_SetFlag(block, block_simple);
+    allocator->blocksTaken++;
+    return block;
 }
 
 static BlockMeta *Allocator_popParked(Allocator *allocator) {
@@ -109,14 +138,21 @@ static bool Allocator_useRecycledBlock(Allocator *allocator, BlockMeta *block,
 #endif
         allocator->block = block;
         allocator->blockStart = blockStart;
-        allocator->cursor = cursor;
-        allocator->limit = limit;
+        Allocator_setRun(allocator, cursor, limit);
         return true;
     }
     bool found = Allocator_takeMediumHole(allocator, block, blockStart, size);
-    if (BlockMeta_FirstFreeLine(block) != LAST_HOLE)
+    if (!found) {
+        // Untouched: any mutator may take its lines for small objects. Kept
+        // private, one thread could take every recycled block out of reach
+        // of the others, and they would grow the heap instead.
+        BlockList_Push(&allocator->blockAllocator->rejectedBlocks,
+                       allocator->blockMetaStart, block);
+    } else if (BlockMeta_FirstFreeLine(block) != LAST_HOLE) {
+        // Still this mutator's medium block: no other thread may use it.
         LocalBlockList_Push(&allocator->parkedBlocks, allocator->blockMetaStart,
                             block);
+    }
     return found;
 }
 
@@ -130,52 +166,77 @@ static bool Allocator_claimFromList(Allocator *allocator, BlockList *list,
     return false;
 }
 
-// Sweep spreads recycled blocks over all mutators. After a collection, take
-// free lines from any of them before growing the heap.
+// After a collection, take free lines from recycled blocks, including holes
+// too small for the fast path, before growing the heap.
 static bool Allocator_claimRecycled(Allocator *allocator, size_t size) {
+    BlockAllocator *blockAllocator = allocator->blockAllocator;
     if (size > LINE_SIZE &&
         (Allocator_takeMediumHole(allocator, allocator->largeBlock,
                                   allocator->largeBlockStart, size) ||
          Allocator_takeMediumHole(allocator, allocator->block,
                                   allocator->blockStart, size)))
         return true;
-    if (Allocator_claimFromList(allocator, &allocator->recycledBlocks, size))
+    // Any free line fits a small object.
+    if (size <= LINE_SIZE &&
+        Allocator_claimFromList(allocator, &blockAllocator->rejectedBlocks,
+                                size))
         return true;
-
-    // Blocking here could deadlock with a collector that holds the lock and
-    // waits for this thread. Reach a safepoint before each retry.
-    while (!MutatorThreads_tryLockRead()) {
-        scalanative_GC_yield();
-        thread_yield();
-    }
-    bool claimed = false;
-    MutatorThreads_foreach(mutatorThreads, node) {
-        Allocator *source = &node->value->allocator;
-        if (source != allocator &&
-            Allocator_claimFromList(allocator, &source->recycledBlocks, size)) {
-            claimed = true;
-            break;
-        }
-    }
-    MutatorThreads_unlockRead();
-    return claimed;
+    if (Allocator_claimFromList(allocator, &blockAllocator->recycledBlocks,
+                                size))
+        return true;
+    // A medium allocation may have rejected a recycled block meanwhile.
+    return size <= LINE_SIZE &&
+           Allocator_claimFromList(allocator, &blockAllocator->rejectedBlocks,
+                                   size);
 }
 
-static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
-    if (!Allocator_claimRecycled(allocator, size))
-        return NULL;
+// Last resort before OutOfMemoryError: holes in blocks that larger medium
+// requests rejected. Each block is tried once, the rest go back.
+static bool Allocator_claimRejectedMedium(Allocator *allocator, size_t size) {
+    BlockList *rejected = &allocator->blockAllocator->rejectedBlocks;
+    LocalBlockList tried;
+    LocalBlockList_Clear(&tried);
+    BlockMeta *block;
+    bool found = false;
+    while (!found && (block = BlockList_Pop(
+                          rejected, allocator->blockMetaStart)) != NULL) {
+        atomic_thread_fence(memory_order_acquire);
+        word_t *blockStart = BlockMeta_GetBlockStart(
+            allocator->blockMetaStart, allocator->heapStart, block);
+        found = Allocator_takeMediumHole(allocator, block, blockStart, size);
+        if (!found)
+            LocalBlockList_Push(&tried, allocator->blockMetaStart, block);
+        else if (BlockMeta_FirstFreeLine(block) != LAST_HOLE)
+            LocalBlockList_Push(&allocator->parkedBlocks,
+                                allocator->blockMetaStart, block);
+    }
+    if (tried.first != NULL)
+        BlockList_PushAll(rejected, allocator->blockMetaStart, tried.first,
+                          tried.last);
+    return found;
+}
+
+static word_t *Allocator_allocClaimed(Allocator *allocator, size_t size) {
     word_t **cursor =
         size > LINE_SIZE ? &allocator->largeCursor : &allocator->cursor;
     word_t *start = *cursor;
     *cursor = (word_t *)((uint8_t *)start + size);
     assert(*cursor <=
            (size > LINE_SIZE ? allocator->largeLimit : allocator->limit));
+    // The small-object span is counted when it is replaced
+    if (size > LINE_SIZE)
+        Allocator_addAllocatedBytes(allocator, size);
     return start;
 }
 
+static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
+    return Allocator_claimRecycled(allocator, size)
+               ? Allocator_allocClaimed(allocator, size)
+               : NULL;
+}
+
 bool Allocator_newOverflowBlock(Allocator *allocator) {
-    BlockMeta *largeBlock =
-        BlockAllocator_GetFreeBlock(allocator->blockAllocator);
+    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator);
     if (largeBlock == NULL) {
         return false;
     }
@@ -207,8 +268,22 @@ word_t *Allocator_overflowAllocation(Allocator *allocator, size_t size) {
     }
 
     allocator->largeCursor = (word_t *)((uint8_t *)start + size);
+    Allocator_addAllocatedBytes(allocator, size);
 
     return start;
+}
+
+// Whether medium objects should fill holes of recycled blocks rather than
+// collect: the last collection freed too few blocks. While collecting still
+// frees whole blocks, it is cheaper than placing objects hole by hole.
+static inline bool Allocator_fewFreeBlocks(Allocator *allocator) {
+    if (!Sweeper_IsSweepDone(&heap))
+        return false;
+    uint64_t freeBlocks = atomic_load_explicit(
+        &allocator->blockAllocator->sweptFreeBlockCount, memory_order_relaxed);
+    return freeBlocks * 100 <
+           (uint64_t)__atomic_load_n(&heap.blockCount, __ATOMIC_RELAXED) *
+               MEDIUM_HOLES_FREE_PERCENT;
 }
 
 /**
@@ -226,9 +301,13 @@ INLINE word_t *Allocator_tryAlloc(Allocator *allocator, size_t size) {
     assert(allocator->limit != NULL || end > allocator->limit);
     if (end > allocator->limit) {
         // If it overlaps but the block to allocate is a `medium` sized block,
-        // use overflow allocation
+        // use overflow allocation, or a hole of a partly used block when the
+        // last collection freed few blocks
         if (size > LINE_SIZE) {
-            return Allocator_overflowAllocation(allocator, size);
+            word_t *object = Allocator_overflowAllocation(allocator, size);
+            if (object == NULL && Allocator_fewFreeBlocks(allocator))
+                object = Allocator_allocRecycled(allocator, size);
+            return object;
         } else {
             // Otherwise try to get a new line.
             if (Allocator_getNextLine(allocator)) {
@@ -260,7 +339,6 @@ bool Allocator_getNextLine(Allocator *allocator) {
     word_t *blockStart = allocator->blockStart;
     word_t *line = Block_GetLineAddress(blockStart, lineIndex);
 
-    allocator->cursor = line;
     FreeLineMeta *lineMeta = (FreeLineMeta *)line;
     uint16_t size = lineMeta->size;
     if (size == 0)
@@ -268,8 +346,9 @@ bool Allocator_getNextLine(Allocator *allocator) {
     assert(lineMeta->next == LAST_HOLE ||
            (lineMeta->next >= 0 && lineMeta->next <= LINE_COUNT));
     BlockMeta_SetFirstFreeLine(block, lineMeta->next);
-    allocator->limit = line + (size * WORDS_IN_LINE);
-    assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+    word_t *limit = line + (size * WORDS_IN_LINE);
+    assert(limit <= Block_GetBlockEnd(blockStart));
+    Allocator_setRun(allocator, line, limit);
 
     return true;
 }
@@ -282,8 +361,12 @@ bool Allocator_newBlock(Allocator *allocator) {
     word_t *blockMetaStart = allocator->blockMetaStart;
     BlockMeta *block = Allocator_popParked(allocator);
     if (block == NULL) {
-        // Other mutators may pop this list too, see Allocator_claimRecycled.
-        block = BlockList_Pop(&allocator->recycledBlocks, blockMetaStart);
+        block = BlockList_Pop(&allocator->blockAllocator->rejectedBlocks,
+                              blockMetaStart);
+    }
+    if (block == NULL) {
+        block = BlockList_Pop(&allocator->blockAllocator->recycledBlocks,
+                              blockMetaStart);
     }
     word_t *blockStart;
 
@@ -309,11 +392,11 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(lineMeta->next == LAST_HOLE ||
                (lineMeta->next >= 0 && lineMeta->next <= LINE_COUNT));
         BlockMeta_SetFirstFreeLine(block, lineMeta->next);
-        allocator->cursor = line;
-        allocator->limit = line + (size * WORDS_IN_LINE);
-        assert(allocator->limit <= Block_GetBlockEnd(blockStart));
+        word_t *limit = line + (size * WORDS_IN_LINE);
+        assert(limit <= Block_GetBlockEnd(blockStart));
+        Allocator_setRun(allocator, line, limit);
     } else {
-        block = BlockAllocator_GetFreeBlock(allocator->blockAllocator);
+        block = Allocator_takeFreeBlock(allocator);
         GC_LOG_DEBUG("Allocator_newBlock %p %" PRIu32 " for %p", block,
                      BlockMeta_GetBlockIndex(blockMetaStart, block), allocator);
         if (block == NULL) {
@@ -322,8 +405,7 @@ bool Allocator_newBlock(Allocator *allocator) {
         blockStart = BlockMeta_GetBlockStart(blockMetaStart,
                                              allocator->heapStart, block);
 
-        allocator->cursor = blockStart;
-        allocator->limit = Block_GetBlockEnd(blockStart);
+        Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
     }
 
@@ -355,13 +437,36 @@ word_t *Allocator_lazySweep(Allocator *allocator, Heap *heap, uint32_t size) {
             atomic_thread_fence(memory_order_acquire);
         }
     }
+    // Coalescing, and growth after the collection, can free blocks between
+    // the last attempt above and the end of the sweep.
+    if (object == NULL)
+        object = Allocator_tryAlloc(allocator, size);
     Stats_RecordTime(stats, end_ns);
     Stats_RecordEvent(stats, event_sweep, start_ns, end_ns);
     return object;
 }
 
+// Whether the last sweep freed enough space for `size` that a failed
+// allocation means other mutators took it, not that the heap is full.
+static bool Allocator_collectionFreedSpace(Allocator *allocator, Heap *heap,
+                                           size_t size) {
+    BlockAllocator *blockAllocator = allocator->blockAllocator;
+    uint64_t freeLines =
+        (uint64_t)atomic_load_explicit(&blockAllocator->sweptFreeBlockCount,
+                                       memory_order_relaxed) *
+        LINE_COUNT;
+    if (size <= LINE_SIZE)
+        freeLines += atomic_load_explicit(
+            &blockAllocator->recycledFreeLineCount, memory_order_relaxed);
+    uint64_t totalLines =
+        (uint64_t)__atomic_load_n(&heap->blockCount, __ATOMIC_RELAXED) *
+        LINE_COUNT;
+    return freeLines * 100 >= totalLines * OOM_MIN_FREE_PERCENT;
+}
+
 NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
                                      uint32_t size) {
+    bool clearSoft = false;
     do {
         word_t *object = Allocator_tryAlloc(allocator, size);
 
@@ -373,6 +478,8 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
 #ifdef GC_ASSERTIONS
             ObjectMeta_AssertIsValidAllocation(objectMeta, size);
 #endif
+            // Needed only for objects from an overflow run; redundant for the
+            // main run
             memset(object, 0, size);
             ObjectMeta_SetAllocated(objectMeta);
             return object;
@@ -386,7 +493,7 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
         }
 
         // Another thread collects instead. Retry before growing the heap.
-        if (!Heap_Collect(heap, true))
+        if (!Heap_Collect(heap, true, clearSoft))
             continue;
         size_t collection = heap->gcCollectionStart_ns;
         object = Allocator_tryAlloc(allocator, size);
@@ -402,7 +509,10 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
         }
 
         if (Sweeper_IsSweepDone(heap)) {
-            object = Allocator_allocRecycled(allocator, size);
+            // The sweep may have ended after the attempt above.
+            object = Allocator_tryAlloc(allocator, size);
+            if (object == NULL)
+                object = Allocator_allocRecycled(allocator, size);
             if (object != NULL)
                 goto done;
         }
@@ -413,8 +523,16 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
 
         // A small object can always fit in a single free block
         // because it is no larger than 8K while the block is 32K.
-        if (!Heap_TryGrow(heap, 1))
-            Heap_ThrowOutOfMemory(heap);
+        if (!Heap_TryGrow(heap, 1) &&
+            !Allocator_collectionFreedSpace(allocator, heap, size)) {
+            if (size > LINE_SIZE &&
+                Allocator_claimRejectedMedium(allocator, size)) {
+                object = Allocator_allocClaimed(allocator, size);
+                goto done;
+            }
+            if (!References_RetryClearingSoft(&clearSoft))
+                Heap_ThrowOutOfMemory(heap);
+        }
     } while (true);
     return NULL; // unreachable
 }
@@ -433,13 +551,16 @@ INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
     }
 
     allocator->cursor = end;
+    // No memset: the run was zeroed when taken, see Allocator_setRun
+#ifdef GC_ASSERTIONS
+    Allocator_assertZeroed(start, end);
+#endif
 
     word_t *object = start;
     ObjectMeta *objectMeta = Bytemap_Get(heap->bytemap, object);
 #ifdef GC_ASSERTIONS
     ObjectMeta_AssertIsValidAllocation(objectMeta, size);
 #endif
-    memset(start, 0, size);
     ObjectMeta_SetAllocated(objectMeta);
 
     // prefetch starting from 36 words away from the object start

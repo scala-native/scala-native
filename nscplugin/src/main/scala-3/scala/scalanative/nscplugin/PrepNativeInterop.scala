@@ -72,7 +72,7 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
         case _ => false
       }
       val isExtension = sym.is(Extension)
-      if isExtension || isImplicitClassCtor
+      if isExtension || isImplicitClassCtor || isExternOverload(dd)
       then
         sym.addAnnotation(defnNir.NonExternClass)
         if isExtension &&
@@ -101,6 +101,31 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
       cpy.DefDef(dd)(rhs = ref(defnNir.UnsafePackage_extern))
     else if (sym.is(Inline)) preserveLayoutEvidence(dd)
     else dd
+  }
+
+  /** A method of an extern type implemented by a call of another extern method
+   *  of the same extern name and a different erased signature. It is a Scala
+   *  method, and has to be known as one before pickling for other compilation
+   *  units to call it. With the erased signature of its target it is an alias
+   *  of the extern, whatever its Scala types are.
+   */
+  private def isExternOverload(dd: DefDef)(using Context): Boolean = {
+    def externName(sym: Symbol): String = sym
+      .getAnnotation(defnNir.NameClass)
+      .flatMap(_.argumentConstantString(0))
+      .getOrElse(sym.name.decode.toString)
+    dd.rhs match {
+      case app: Apply =>
+        val sym = dd.symbol
+        val target = app.symbol
+        // An export forwarder stays an alias of its extern target
+        !sym.is(Exported) &&
+          target.exists && target != sym && target.owner.isExternType &&
+          !target.hasAnnotation(defnNir.NonExternClass) &&
+          externName(target) == externName(sym) &&
+          sym.signature != target.signature
+      case _ => false
+    }
   }
 
   private def preserveLayoutEvidence(dd: DefDef)(using Context): DefDef = {

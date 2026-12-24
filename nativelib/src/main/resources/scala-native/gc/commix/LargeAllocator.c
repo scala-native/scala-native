@@ -4,12 +4,14 @@
 #include <stdio.h>
 #include <string.h>
 #include "LargeAllocator.h"
+#include "immix_commix/MemoryPools.h"
 #include "immix_commix/utils/MathUtils.h"
 #include "immix_commix/Object.h"
 #include "State.h"
 #include "Sweeper.h"
 #include "shared/Log.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
+#include "immix_commix/References.h"
 #include "shared/ThreadUtil.h"
 
 inline static int LargeAllocator_sizeToLinkedListIndex(size_t size) {
@@ -136,6 +138,7 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator,
         MathUtils_RoundToNextMultiple(requestedBlockSize, MIN_BLOCK_SIZE);
 
     Chunk *chunk = NULL;
+    bool isFresh = false;
     if (actualBlockSize < BLOCK_TOTAL_SIZE) {
         // only need to look in free lists for chunks smaller than a block
         if (blockAllocator.concurrent) {
@@ -149,8 +152,8 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator,
     if (chunk == NULL) {
         uint32_t superblockSize = (uint32_t)MathUtils_DivAndRoundUp(
             actualBlockSize, BLOCK_TOTAL_SIZE);
-        BlockMeta *superblock = BlockAllocator_GetFreeSuperblock(
-            allocator->blockAllocator, superblockSize);
+        BlockMeta *superblock = BlockAllocator_GetFreeSuperblockChecked(
+            allocator->blockAllocator, superblockSize, &isFresh);
         if (superblock != NULL) {
             chunk = (Chunk *)BlockMeta_GetBlockStart(
                 allocator->blockMetaStart, allocator->heapStart, superblock);
@@ -180,7 +183,14 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator,
 #endif
     ObjectMeta_SetAllocated(objectMeta);
     word_t *object = (word_t *)chunk;
-    memset(object, 0, actualBlockSize);
+    if (isFresh) {
+        // Fresh OS-mapped anonymous pages are already zero-filled; only
+        // clear the two Chunk header words written above.
+        object[0] = 0;
+        object[1] = 0;
+    } else {
+        memset(object, 0, actualBlockSize);
+    }
     return object;
 }
 
@@ -212,6 +222,10 @@ word_t *LargeAllocator_lazySweep(LargeAllocator *largeAllocator, Heap *heap,
             atomic_thread_fence(memory_order_acquire);
         }
     }
+    // Coalescing, and growth after the collection, can free blocks between
+    // the last attempt above and the end of the sweep.
+    if (object == NULL)
+        object = LargeAllocator_tryAlloc(largeAllocator, size);
     Stats_RecordTime(stats, end_ns);
     Stats_RecordEvent(stats, event_sweep, start_ns, end_ns);
     return object;
@@ -232,20 +246,22 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
     assert(size >= MIN_BLOCK_SIZE);
     // Larger than the heap can grow, and its block count may not even fit in
     // 32 bits: only an OutOfMemoryError remains, allocated in the emergency
-    // block. A collection is needed only to refill that block, after an
-    // earlier error took it; without it, the error would be the preallocated
-    // fallback, without a stack trace of its own. The block is refilled when
-    // the concurrent sweep that follows a collection ends, so a sweep under
-    // way, and the one after the collection, are waited for.
+    // block. Soft referents are cleared before it, as before any such error;
+    // the collection also refills the emergency block after an earlier error
+    // took it, otherwise the error would be the preallocated fallback, without
+    // a stack trace of its own. The block is refilled when the concurrent
+    // sweep that follows the collection ends, so that sweep is waited for.
     if (size > heap->maxHeapSize) {
+        // Retried: a call that loses the race to an ordinary collection by
+        // another thread only waits for it
+        uint64_t clearings = References_SoftClearings();
+        while (References_SoftClearings() == clearings)
+            Heap_Collect(heap, true, true);
         LargeAllocator_waitForSweep(heap);
-        if (heap->emergencyBlockStart == NULL) {
-            Heap_Collect(heap, true);
-            LargeAllocator_waitForSweep(heap);
-        }
         Heap_ThrowOutOfMemory(heap);
     }
     LargeAllocator *largeAllocator = &currentMutatorThread->largeAllocator;
+    bool clearSoft = false;
     // Retry the full recovery sequence (lazy sweep, collect, lazy sweep, grow)
     // until an allocation succeeds or Heap_Grow exits with OOM. A single
     // tryAlloc after Heap_Grow can race with another mutator stealing the
@@ -257,6 +273,8 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         done:
             assert(object != NULL);
             assert(Heap_IsWordInHeap(heap, (word_t *)object));
+            Allocator_addAllocatedBytes(&currentMutatorThread->allocator, size);
+            MemoryPools_countLive(&MemoryPools_largeAllocatedBytes, size);
             return object;
         }
 
@@ -267,7 +285,7 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
         }
 
         // Another thread collects instead. Retry before growing the heap.
-        if (!Heap_Collect(heap, true))
+        if (!Heap_Collect(heap, true, clearSoft))
             continue;
 
         object = LargeAllocator_tryAlloc(largeAllocator, size);
@@ -278,14 +296,19 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
             object = LargeAllocator_lazySweep(largeAllocator, heap, size);
             if (object != NULL)
                 goto done;
+        } else {
+            // The sweep may have ended after the attempt above.
+            object = LargeAllocator_tryAlloc(largeAllocator, size);
+            if (object != NULL)
+                goto done;
         }
 
         size_t increment = MathUtils_DivAndRoundUp(size, BLOCK_TOTAL_SIZE);
         uint32_t pow2increment = 1U << MathUtils_Log2Ceil(increment);
         if (!Heap_TryGrow(heap, pow2increment) &&
-            !Heap_TryGrow(heap, (uint32_t)increment)) {
+            !Heap_TryGrow(heap, (uint32_t)increment) &&
+            !References_RetryClearingSoft(&clearSoft))
             Heap_ThrowOutOfMemory(heap);
-        }
     } while (true);
     return NULL; // unreachable
 }

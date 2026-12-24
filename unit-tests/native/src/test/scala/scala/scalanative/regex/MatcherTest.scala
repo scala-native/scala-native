@@ -236,8 +236,8 @@ class MatcherTest {
     assertEquals(-1, m.end("nomatch"));
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <nonexistent>",
+      classOf[IllegalArgumentException],
       m.group("nonexistent")
     )
 
@@ -247,21 +247,27 @@ class MatcherTest {
       re2jAppendReplacement(m, "what$2ever${bag}")
     )
 
-    assertThrows(
-      "`$21` exceeds number of groups (5)",
-      classOf[IndexOutOfBoundsException],
+    // `$21` is group 2 then `1`, as in the JDK.
+    assertEquals(
+      "whatbbarrrrr1ever",
       re2jAppendReplacement(m, "what$21ever")
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "`$6` exceeds number of groups (5)",
+      classOf[IndexOutOfBoundsException],
+      re2jAppendReplacement(m, "what$6ever")
+    )
+
+    assertThrows(
+      "missing trailing '}'",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${no-final-brace ")
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "No group with name {NOTbag}",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${NOTbag}")
     )
   }
@@ -292,8 +298,8 @@ class MatcherTest {
     assertEquals(-1, m.end("nomatch"));
 
     assertThrows(
-      "No match found",
-      classOf[IllegalStateException],
+      "No group with name <nonexistent>",
+      classOf[IllegalArgumentException],
       m.group("nonexistent")
     )
 
@@ -303,21 +309,27 @@ class MatcherTest {
       re2jAppendReplacement(m, "what$2ever${bag}")
     )
 
-    assertThrows(
-      "`$21` exceeds number of groups (5)",
-      classOf[IndexOutOfBoundsException],
+    // `$21` is group 2 then `1`, as in the JDK.
+    assertEquals(
+      "whatbbarrrrr1ever",
       re2jAppendReplacement(m, "what$21ever")
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "`$6` exceeds number of groups (5)",
+      classOf[IndexOutOfBoundsException],
+      re2jAppendReplacement(m, "what$6ever")
+    )
+
+    assertThrows(
+      "missing trailing '}'",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${no-final-brace ")
     )
 
     assertThrows(
-      "No match available",
-      classOf[IllegalStateException],
+      "No group with name {NOTbag}",
+      classOf[IllegalArgumentException],
       re2jAppendReplacement(m, "what$2ever${NOTbag}")
     )
   }

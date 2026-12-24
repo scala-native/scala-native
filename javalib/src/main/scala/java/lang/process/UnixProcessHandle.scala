@@ -1,8 +1,6 @@
 package java.lang.process
 
 import scala.scalanative.javalib.io.ObjectHandle
-import scala.scalanative.libc.{signal => csig}
-import scala.scalanative.posix.{signal => psig}
 import scala.scalanative.unsafe.CInt
 
 private[process] class UnixProcessHandle(_pid: CInt)(
@@ -13,7 +11,7 @@ private[process] class UnixProcessHandle(_pid: CInt)(
   override final def supportsNormalTermination(): Boolean = true
 
   override protected final def destroyImpl(force: Boolean): Boolean =
-    psig.kill(_pid, if (force) psig.SIGKILL else csig.SIGTERM) == 0
+    ProcessTable.instance.terminate(_pid, ProcessTable.Unknown, force)
 
   override protected def getExitCodeImpl: Option[Int] =
     UnixProcess.waitpidNoECHILD(_pid) match {

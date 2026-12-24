@@ -24,10 +24,15 @@ abstract class Writer() extends Appendable with Closeable with Flushable {
   def write(cbuf: Array[Char], off: Int, len: Int): Unit
 
   def write(str: String): Unit =
-    write(str.toCharArray)
+    write(str, 0, str.length())
 
-  def write(str: String, off: Int, len: Int): Unit =
-    write(str.toCharArray, off, len)
+  // Copies only the written range, not the whole string
+  def write(str: String, off: Int, len: Int): Unit = {
+    Objects.checkFromIndexSize(off, len, str.length())
+    val chars = new Array[Char](len)
+    str.getChars(off, off + len, chars, 0)
+    write(chars, 0, len)
+  }
 
   def append(csq: CharSequence): Writer = {
     write(if (csq == null) "null" else csq.toString)

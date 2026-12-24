@@ -178,14 +178,27 @@ object Base64 {
       iterate()
 
       // end or padding
+      val padded = src.position > 0 && src.array(src.position - 1) == '='
+      if (padded) {
+        val units = srcBuffer.position
+        val validPadding = units match {
+          case 0 => false
+          case 2 => src.hasRemaining && src.get() == '='
+          case _ => true
+        }
+        if (!validPadding)
+          throw new IllegalArgumentException(
+            "Input byte array has wrong 4-byte ending unit"
+          )
+      }
       srcBuffer.flip()
       inputData()
       while (src.hasRemaining) {
-        val int = src.get() & 0xff
-        val value = table(int)
-        if (value != -2 && (!ignoreInvalid || value > 0)) {
+        val pos = src.position
+        val value = table(src.get() & 0xff)
+        if (!ignoreInvalid || value >= 0) {
           throw new IllegalArgumentException(
-            s"Input byte array has incorrect ending byte at $int"
+            s"Input byte array has incorrect ending byte at $pos"
           )
         }
       }
@@ -197,9 +210,11 @@ object Base64 {
       var validBytes = 0
 
       if (ignoreInvalid) {
-        for (i <- src.indices) {
+        var i = 0
+        while (i < src.length) {
           if (table(src(i) & 0xff) >= 0)
             validBytes += 1
+          i += 1
         }
       } else {
         /* We check the end for padding and compute the length from there.
@@ -342,8 +357,13 @@ object Base64 {
         eof = true
         val s = shift
         if (s == DecodeState18 || s == DecodeState12 ||
-            (s == DecodeState14 && in.read() != '=' && !ignoreInvalid)) {
-          throw new IOException("Illegal base64 ending sequence")
+            (s == DecodeState14 && in.read() != '=')) {
+          val bits = s match {
+            case DecodeState18 => 24
+            case DecodeState12 => 18
+            case _             => 12
+          }
+          throw new IOException("Illegal base64 ending sequence:" + bits)
         }
         writeValue(Int.MaxValue)
       }
@@ -539,10 +559,12 @@ object Base64 {
           (inputBuf.get() & 0xff)
       }
       var shift = 18
-      for (_ <- 0 until count) {
+      var k = 0
+      while (k < count) {
         out.write(table((bits >>> shift) & 0x3f))
         shift -= 6
         currentLineLength += 1
+        k += 1
       }
       inputBuf.clear()
     }
@@ -555,13 +577,16 @@ object Base64 {
 
       if (len != 0) {
         addLineSeparators()
-        for (i <- off until (off + len)) {
+        val iEnd = (off + len)
+        var i = off
+        while (i < iEnd) {
           inputBuf.put(bytes(i))
           if (!inputBuf.hasRemaining) {
             writeBuffer(4)
             if (i < (off + len - 1))
               addLineSeparators()
           }
+          i += 1
         }
       }
     }
@@ -573,8 +598,11 @@ object Base64 {
         while (inputBuf.hasRemaining) inputBuf.put(0.toByte)
         writeBuffer(count)
         if (withPadding) {
-          for (_ <- count until 4)
+          var k = count
+          while (k < 4) {
             out.write('=')
+            k += 1
+          }
         }
       }
 
@@ -594,7 +622,11 @@ object Base64 {
    *
    *  This is modeled after `java.nio.ByteBuffer`, but is more lightweight.
    */
-  private class Wrapper(array: Array[Byte], var position: Int, var limit: Int) {
+  private class Wrapper(
+      val array: Array[Byte],
+      var position: Int,
+      var limit: Int
+  ) {
 
     def this(array: Array[Byte]) = this(array, 0, array.length)
 

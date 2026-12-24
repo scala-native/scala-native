@@ -52,9 +52,10 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     allDefns.toSeq
   }
 
-  private lazy val offsets: mutable.Map[Global, Int] = {
+  // Ordered: field layout follows declaration order
+  private lazy val offsets: mutable.ArrayBuffer[(Global, Int)] = {
     buffer.position(prelude.sections.offsets)
-    val entries = mutable.Map.empty[Global, Int]
+    val entries = mutable.ArrayBuffer.empty[(Global, Int)]
 
     while ({
       val global = getGlobal()
@@ -62,14 +63,13 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       global match {
         case Global.None => false
         case _           =>
-          entries(global) = offset
+          entries += global -> offset
           true
       }
     }) ()
 
     entries
   }
-  private lazy val globals = offsets.keySet
 
   private val cache = new mutable.LongMap[Any]
   private def in[T](start: Int)(getT: => T): T = {
@@ -207,6 +207,7 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     case T.AbstractAttr    => Attr.Abstract
     case T.VolatileAttr    => Attr.Volatile
     case T.FinalAttr       => Attr.Final
+    case T.SealedAttr      => Attr.Sealed
     case T.SafePublishAttr => Attr.SafePublish
 
     case T.LinkCppRuntimeAttr   => Attr.LinkCppRuntime
@@ -401,6 +402,14 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       case T.ArraylengthOp    => Op.Arraylength(getVal())
       case T.SizeOfOp         => Op.SizeOf(getType())
       case T.AlignmentOfOp    => Op.AlignmentOf(getType())
+      case T.LambdaOp         =>
+        val desc = LambdaDescriptor(
+          traits = getGlobals().map(_.narrow[nir.Global.Top]),
+          sam = getSig(),
+          captureTypes = getTypes(),
+          bridges = getSeq(getSig())
+        )
+        Op.Lambda(desc, getVal().asInstanceOf[Val.Global], getVals())
     }
   }
 
@@ -460,9 +469,11 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       case T.ConstVal   => Val.Const(getVal())
       case T.StringVal  => Val.String(getString())
       case T.VirtualVal => Val.Virtual(getLebUnsignedLong())
-      case T.ClassOfVal => Val.ClassOf(getGlobal().narrow[Global.Top])
-      case T.SizeVal    => Val.Size(getLebUnsignedLong())
-      case T.Int128Val  => Val.Int128(getLebSignedLong(), getLebUnsignedLong())
+      case T.ClassOfVal =>
+        if (prelude.revision >= Versions.arrayTypesRevision) Val.ClassOf(getType())
+        else Val.ClassOf(getGlobal().narrow[Global.Top])
+      case T.SizeVal   => Val.Size(getLebUnsignedLong())
+      case T.Int128Val => Val.Int128(getLebSignedLong(), getLebUnsignedLong())
     }
   }
 

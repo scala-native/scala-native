@@ -1,5 +1,6 @@
 package scala.scalanative.nio.fs.windows
 
+import java.io.IOException
 import java.lang.{Iterable, StringBuilder}
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.UserPrincipalLookupService
@@ -11,9 +12,11 @@ import java.{lang => jl}
 
 import scala.annotation.tailrec
 
-import scalanative.annotation.stub
 import scalanative.unsafe._
 import scalanative.unsigned._
+import scalanative.windows.DWord
+import scalanative.windows.ErrorHandlingApi._
+import scalanative.windows.ErrorHandlingApiOps.SEM_FAILCRITICALERRORS
 import scalanative.windows.FileApi._
 
 class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
@@ -22,8 +25,22 @@ class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
   override def provider(): WindowsFileSystemProvider = fsProvider
   override def close(): Unit = throw new UnsupportedOperationException()
 
-  @stub
-  override def getFileStores(): Iterable[FileStore] = ???
+  override def getFileStores(): Iterable[FileStore] = {
+    val stores = new LinkedList[FileStore]()
+    val oldMode = stackalloc[DWord]()
+    // Fail on drives without media instead of prompting to insert a disk.
+    val modeSet = SetThreadErrorMode(SEM_FAILCRITICALERRORS, oldMode)
+    try
+      getRootDirectories().forEach { root =>
+        val store = new WindowsFileStore(root.toString(), fsProvider)
+        try {
+          store.name() // skips drives that are not ready
+          stores.add(store)
+        } catch { case _: IOException => () }
+      }
+    finally if (modeSet) SetThreadErrorMode(!oldMode, null)
+    stores
+  }
 
   override def getPath(first: String, more: Array[String]): Path = {
     if (more.length == 0) WindowsPathParser(first)(this)
@@ -74,16 +91,9 @@ class WindowsFileSystem(fsProvider: WindowsFileSystemProvider)
 
   override def isReadOnly(): Boolean = false
 
-  override def newWatchService(): WatchService =
-    throw new UnsupportedOperationException()
+  override def newWatchService(): WatchService = new WindowsWatchService()
 
-  override def supportedFileAttributeViews(): Set[String] = {
-    val set = new java.util.HashSet[String]()
-    set.add("basic")
-    set.add("owner")
-    set.add("dos")
-    set.add("acl")
-    set
-  }
+  override def supportedFileAttributeViews(): Set[String] =
+    fsProvider.supportedFileAttributeViews()
 
 }

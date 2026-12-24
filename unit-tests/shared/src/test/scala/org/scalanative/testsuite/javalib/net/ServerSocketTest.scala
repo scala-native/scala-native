@@ -8,9 +8,11 @@ import scala.concurrent.duration.DurationInt
 import scala.concurrent.{Await, Future}
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 class ServerSocketTest {
 
@@ -98,6 +100,36 @@ class ServerSocketTest {
     )
   }
 
+  // Scala Native Issue #5826
+  @Test def receiveBufferSize_verify(): Unit = {
+    // See comments in test of same name in SocketTest about OS restriction.
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    val s = new ServerSocket()
+
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setReceiveBufferSize(newValue)
+
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
   @Test def soTimeout(): Unit = {
     val s = new ServerSocket(0)
     try {
@@ -135,5 +167,25 @@ class ServerSocketTest {
     } finally {
       s1.close()
     }
+  }
+
+  // #3630: wildcard sockets accept IPv4 peers on dual-stack systems too
+  @Test def wildcardAcceptsIPv4Client(): Unit = {
+    val server = new ServerSocket(0)
+    try {
+      val ipv4Loopback = InetAddress.getByName("127.0.0.1")
+      val client = new Socket(ipv4Loopback, server.getLocalPort)
+      try {
+        val accepted = server.accept()
+        try {
+          assertArrayEquals(
+            ipv4Loopback.getAddress,
+            accepted.getInetAddress.getAddress
+          )
+          client.getOutputStream.write(42)
+          assertEquals(42, accepted.getInputStream.read())
+        } finally accepted.close()
+      } finally client.close()
+    } finally server.close()
   }
 }

@@ -10,8 +10,6 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scala.scalanative.junit.utils.AssumesHelper._
-
 class InflaterInputStreamTest {
 
   var outPutBuf = new Array[Byte](500)
@@ -111,11 +109,7 @@ class InflaterInputStreamTest {
     assertTrue(4 == in.read())
     assertTrue(1 == in.available())
     assertTrue(6 == in.read())
-    // Depending on JDK version behaviour here may differ.
-    // On Java 8 `in.available` would now return 1, since it has not yet read
-    // the EOF mark. However, on JDK 15 it would return 0, which would match
-    // our implementation as well as Apache Harmony.
-    assumeNotJVMCompliant()
+    // Java 8 would return 1 here, as it has not yet read the EOF mark.
     assertTrue(0 == in.available())
     assertTrue(-1 == in.read())
     assertTrue(-1 == in.read())
@@ -128,9 +122,6 @@ class InflaterInputStreamTest {
     val in = new InflaterInputStream(new ByteArrayInputStream(deflated))
     assertEquals(1, in.available())
     assertEquals(4, in.skip(4))
-    // Depending on JDK version behaviour here may differ.
-    // For detals see comment in availableNonEmptySource
-    assumeNotJVMCompliant()
     assertEquals(0, in.available())
   }
 

@@ -26,6 +26,26 @@ object SysInfoApi {
   def SetSystemTime(timeStruct: Ptr[SystemTime]): Boolean = extern
 
   def GetSystemInfo(info: Ptr[SystemInfo]): Unit = extern
+
+  def GetSystemDirectoryW(buffer: CWString, size: DWord): DWord = extern
+
+  type ComputerNameFormat = CInt
+  def GetComputerNameExW(
+      nameType: ComputerNameFormat,
+      buffer: CWString,
+      size: Ptr[DWord]
+  ): Boolean = extern
+}
+
+object SysInfoApiExt {
+  final val ComputerNameNetBIOS = 0
+  final val ComputerNameDnsHostname = 1
+  final val ComputerNameDnsDomain = 2
+  final val ComputerNameDnsFullyQualified = 3
+  final val ComputerNamePhysicalNetBIOS = 4
+  final val ComputerNamePhysicalDnsHostname = 5
+  final val ComputerNamePhysicalDnsDomain = 6
+  final val ComputerNamePhysicalDnsFullyQualified = 7
 }
 
 object SysInfoApiOps {

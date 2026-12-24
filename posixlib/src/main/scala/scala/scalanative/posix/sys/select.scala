@@ -38,11 +38,13 @@ object select {
   // The more recent posix poll() avoids issues with FD_SETSIZE and offers
   // performance advantages. However, sometimes ya just gotta select().
 
-  // Linux specifies an array of 64 bit longs.
-  // 16 * 64 == 1024 == FD_SETSIZE.
+  // Linux specifies an array of longs totalling FD_SETSIZE (1024) bits.
+  // Use 64 bit elements so the size is 128 bytes on 32 bit targets too,
+  // where long is 32 bits wide: 16 * 64 == 1024 == FD_SETSIZE.
+  // Bits are only ever accessed through the C FD_* macros.
   private type _16 = Digit2[_1, _6]
 
-  type fd_set = CStruct1[CArray[CLongInt, _16]]
+  type fd_set = CStruct1[CArray[CLongLong, _16]]
 
   /* Allocation & usage example:
    *
@@ -71,6 +73,7 @@ object select {
    *   timespec is guarded by code in time.c (distinct from sys/time.c)
    */
 
+  @blocking
   def pselect(
       nfds: CInt,
       readfds: Ptr[fd_set],
@@ -81,6 +84,7 @@ object select {
   ): CInt = extern
 
   // select() is a excellent candidate to be changed to use direct call-thru.
+  @blocking
   @name("scalanative_select")
   def select(
       nfds: CInt,

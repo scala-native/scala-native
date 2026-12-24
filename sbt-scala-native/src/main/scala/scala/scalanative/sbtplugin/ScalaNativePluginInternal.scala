@@ -26,6 +26,7 @@ import scala.scalanative.sbtplugin.ScalaNativePlugin.autoImport.{
   ScalaNativeCrossVersion => _, _
 }
 import scala.scalanative.sbtplugin.Utilities._
+import scala.scalanative.testinterface.TargetRunner
 import scala.scalanative.testinterface.adapter.TestAdapter
 import scala.scalanative.util.Scope
 
@@ -56,7 +57,7 @@ object ScalaNativePluginInternal {
   val nativeWarnOldJVM =
     taskKey[Unit]("Report if using unsupported or deprecated JVM version")
 
-  lazy val scalaNativeDependencySettings: Seq[Setting[_]] = {
+  lazy val scalaNativeDependencySettings: Seq[Setting[?]] = {
     val nativeStandardLibraries =
       Seq("nativelib", "clib", "posixlib", "windowslib", "javalib", "auxlib")
 
@@ -104,7 +105,7 @@ object ScalaNativePluginInternal {
     )
   }
 
-  lazy val scalaNativeBaseSettings: Seq[Setting[_]] =
+  lazy val scalaNativeBaseSettings: Seq[Setting[?]] =
     PluginCompat.sbtVersionBaseSettings
 
   /** Called by overridden method in plugin
@@ -116,12 +117,13 @@ object ScalaNativePluginInternal {
    *  @see
    *    [[ScalaNativePlugin#globalSettings]]
    */
-  lazy val scalaNativeGlobalSettings: Seq[Setting[_]] = Seq(
+  lazy val scalaNativeGlobalSettings: Seq[Setting[?]] = Seq(
     onLoad := {
       checkJVMVersion(sLog.value)
       onLoad.value
     },
-    nativeConfig := {
+    // Uncached: Discover reads the environment, which sbt 2 does not track.
+    nativeConfig := Def.uncached {
       build.NativeConfig.empty
         .withClang(interceptBuildException(Discover.clang()))
         .withClangPP(interceptBuildException(Discover.clangpp()))
@@ -131,6 +133,7 @@ object ScalaNativePluginInternal {
         .withGC(Discover.GC())
         .withMode(Discover.mode())
         .withOptimize(Discover.optimize())
+        .withEmitTextualIR(Discover.emitTextualIR())
     },
     ThisBuild / nativeConfig := (Global / nativeConfig).value,
     nativeWarnOldJVM := {
@@ -182,6 +185,22 @@ object ScalaNativePluginInternal {
   private final val isGeneratingForIDE =
     sys.env.getOrElse("METALS_ENABLED", "false").toBoolean
 
+  /** Garbage collector settings read from the environment of the build. They
+   *  are an input of linking that is not a part of `nativeConfig`, so the link
+   *  tasks depend on it to not be served a stale result from the task cache of
+   *  sbt 2.
+   */
+  private val gcBuildEnvironment: Def.Initialize[Task[Seq[String]]] =
+    Def.task {
+      Def.uncached {
+        for {
+          name <- GarbageCollectorConfig.Settings.all.flatMap(_.envVar)
+          // Looked up as the build tools do, ignoring the case on Windows
+          value <- Option(System.getenv(name))
+        } yield s"$name=$value"
+      }
+    }
+
   private def nativeLinkCachedTask(
       testConfig: Boolean,
       moduleSuffix: String,
@@ -194,6 +213,7 @@ object ScalaNativePluginInternal {
         val nativeLogger = sbtLogger.toLogger
         val classpath = PluginCompat.toNioPaths(fullClasspath.value)
         val userConfig = (linkKey / nativeConfig).value
+        val _ = gcBuildEnvironment.value
         val sourcesClassPath = resolveSourcesClassPath(
           userConfig,
           dependencyResolution.value,
@@ -220,15 +240,17 @@ object ScalaNativePluginInternal {
    *  for test and app configurations. The total with 3 Scala versions equals 6
    *  times per project.
    */
-  def scalaNativeConfigSettings(testConfig: Boolean): Seq[Setting[_]] = Seq(
+  def scalaNativeConfigSettings(testConfig: Boolean): Seq[Setting[?]] = Seq(
     auxiliaryClassFiles := Def.uncached {
       auxiliaryClassFiles.value :+ NirAuxiliaryClassFiles
     },
     compile / scalacOptions ++= {
-      if (isGeneratingForIDE) None
+      implicit val conv: FileConverter = Keys.fileConverter.value
+      // One option per directory, sbt resolves placeholders only in ':' or ',' separated parts
+      if (isGeneratingForIDE) Nil
       else
-        Some(
-          s"-P:scalanative:positionRelativizationPaths:${sourceDirectories.value.map(_.getAbsolutePath()).mkString(";")}"
+        sourceDirectories.value.distinct.map(dir =>
+          s"-P:scalanative:positionRelativizationPaths:${toScalacOptionPath(dir.toPath())}"
         )
     },
     nativeLink / nativeConfig := nativeConfig.value,
@@ -264,7 +286,8 @@ object ScalaNativePluginInternal {
       val env = (run / envVars).value.toSeq
       val logger = streams.value.log
       val binary = toFile(nativeLink.value).getAbsolutePath
-      val args = binary +: spaceDelimited("<arg>").parsed
+      val targetRunner = TargetRunner.fromEnv()
+      val args = targetRunner ++: binary +: spaceDelimited("<arg>").parsed
 
       @volatile var pipeOutputThreads: List[Thread] = Nil
 
@@ -273,7 +296,7 @@ object ScalaNativePluginInternal {
       val message = try {
         val exitCode = {
           val proc =
-            new ProcessBuilder(args: _*)
+            new ProcessBuilder(args*)
 
           env.foreach { case (k, v) => proc.environment().put(k, v) }
 
@@ -316,11 +339,11 @@ object ScalaNativePluginInternal {
     }
   )
 
-  lazy val scalaNativeCompileSettings: Seq[Setting[_]] = {
+  lazy val scalaNativeCompileSettings: Seq[Setting[?]] = {
     scalaNativeConfigSettings(false)
   }
 
-  lazy val scalaNativeTestSettings: Seq[Setting[_]] =
+  lazy val scalaNativeTestSettings: Seq[Setting[?]] =
     scalaNativeConfigSettings(true) ++
       Seq(
         mainClass := Some("scala.scalanative.testinterface.TestMain"),
@@ -368,14 +391,92 @@ object ScalaNativePluginInternal {
             .triggeredBy(loadedTestFrameworks)
             .value
         }
-      ) ++ PluginCompat.incrementalTestSettings
+      ) ++ processTestGroupsSettings ++
+      PluginCompat.incrementalTestSettings
+
+  /* Set in the scope of each test task, a config-level setting would be
+   * replaced by the user's own `Test / testGrouping`. */
+  private lazy val processTestGroupsSettings: Seq[Setting[?]] =
+    testTaskKeys.flatMap { key =>
+      Project.inTask(key)(
+        testGrouping := Def.uncached {
+          runSubProcessGroupsNatively(
+            (Defaults.TaskZero / testGrouping).value,
+            loadedTestFrameworks.value.values.flatMap(TestAdapter.of).toSet,
+            configuration.value.id,
+            streams.value.log
+          )
+        }
+      )
+    }
+
+  /* sbt runs a Tests.SubProcess group in a forked JVM, which cannot load native
+   * tests. Instead the group runs in a native process of its own. */
+  private def runSubProcessGroupsNatively(
+      groups: Seq[Tests.Group],
+      adapters: Set[TestAdapter],
+      configName: String,
+      log: sbt.Logger
+  ): Seq[Tests.Group] = {
+    val subProcessGroups = groups.map(g => g -> g.runPolicy).collect {
+      case (group, Tests.SubProcess(options)) => group -> options
+    }
+    if (subProcessGroups.isEmpty) groups
+    else {
+      val testNames = groups.flatMap(_.tests.map(_.name).distinct)
+      val duplicates = testNames.diff(testNames.distinct).toSet
+      for {
+        (group, _) <- subProcessGroups
+        test <- group.tests.find(test => duplicates(test.name))
+      } throw new MessageOnlyException(
+        s"Test ${test.name} is in more than one group of `$configName / testGrouping`, " +
+          s"including group '${group.name}' using Tests.SubProcess."
+      )
+      for {
+        (group, options) <- subProcessGroups
+        dir <- options.workingDirectory if !dir.isDirectory
+      } throw new MessageOnlyException(
+        s"Working directory $dir of test group '${group.name}' in `$configName / testGrouping` does not exist."
+      )
+
+      val jvmOptionGroups = subProcessGroups.collect {
+        case (group, options)
+            if options.runJVMOptions.nonEmpty || options.bootJars.nonEmpty ||
+              options.javaHome.nonEmpty =>
+          group.name
+      }
+      if (jvmOptionGroups.nonEmpty)
+        log.warn(
+          s"JVM fork options of test groups ${jvmOptionGroups.mkString(", ")} in " +
+            s"`$configName / testGrouping` are ignored in Scala Native projects."
+        )
+
+      val processGroups = subProcessGroups.map {
+        case (group, options) =>
+          TestAdapter
+            .ProcessGroup(group.tests.map(_.name).toSet)
+            .withEnvVars(options.envVars)
+            .withWorkingDirectory(options.workingDirectory)
+      }
+      adapters.foreach(_.setProcessGroups(processGroups))
+
+      // Limit concurrent groups like sbt limits forked JVMs.
+      groups.map { group =>
+        if (group.runPolicy.isInstanceOf[Tests.SubProcess])
+          group
+            .withRunPolicy(Tests.InProcess)
+            .withTags((Tags.ForkedTestGroup, 1) +: group.tags)
+        else group
+      }
+    }
+  }
 
   /** Called by overridden method in plugin
    *
    *  @see
    *    [[ScalaNativePlugin#projectSettings]]
    */
-  lazy val scalaNativeProjectSettings: Seq[Setting[_]] =
+  lazy val scalaNativeProjectSettings: Seq[Setting[?]] =
     scalaNativeDependencySettings ++
       scalaNativeBaseSettings ++
       inConfig(Compile)(scalaNativeCompileSettings) ++

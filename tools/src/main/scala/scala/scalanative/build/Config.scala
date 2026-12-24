@@ -8,7 +8,7 @@ sealed trait Config {
 
   private val testSuffix = "-test"
 
-  /** Base Directory for native work products. */
+  /** Base Directory for native work products, always absolute. */
   def baseDir: Path
 
   /** Indicates whether this is a test config or not. */
@@ -146,48 +146,63 @@ sealed trait Config {
 
   protected def nameSuffix = if (testConfig) testSuffix else ""
 
-  private[scalanative] lazy val targetsWindows: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isWindows) { customTriple =>
-      customTriple.contains("win32") ||
-      customTriple.contains("windows")
-    }
-  }
+  /* Clang might cross compile, e.g. when it is a `zig cc` wrapper, so its
+   * target is used rather than the build host, see
+   * NativeConfig.configuredOrDetectedTripleName
+   */
+  private def targets(onHost: Boolean)(markers: String*): Boolean =
+    compilerConfig.configuredOrDetectedTripleName
+      .fold(onHost)(triple => markers.exists(triple.contains(_)))
 
+  private[scalanative] lazy val targetsWindows: Boolean =
+    targets(Platform.isWindows)("win32", "windows")
+
+  /** Any of Apple platforms: macOS, iOS, tvOS, watchOS, visionOS */
+  private[scalanative] lazy val targetsApple: Boolean =
+    targets(Platform.isMac)("mac", "apple", "darwin")
+
+  /** macOS only, see [[targetsApple]] */
   private[scalanative] lazy val targetsMac: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isMac) { customTriple =>
-      Seq("mac", "apple", "darwin").exists(customTriple.contains(_))
-    }
+    targetsApple && appleSdkName.isEmpty
 
-  private[scalanative] lazy val targetsMsys: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isMsys) { customTriple =>
-      customTriple.contains("windows-msys")
-    }
-  }
-  private[scalanative] lazy val targetsCygwin: Boolean = {
-    compilerConfig.targetTriple.fold(Platform.isCygwin) { customTriple =>
-      customTriple.contains("windows-cygnus")
-    }
-  }
+  /** Name of the Xcode SDK required to build for Apple platforms other than
+   *  macOS, e.g. `iphoneos` or `appletvsimulator`.
+   */
+  private[scalanative] lazy val appleSdkName: Option[String] =
+    compilerConfig.configuredOrDetectedTripleName
+      .filter(_ => targetsApple)
+      .map(TargetTriple.parse(_))
+      .flatMap { triple =>
+        val isSimulator = triple.env == "simulator"
+        def sdk(device: String, simulator: String) =
+          Some(if (isSimulator) simulator else device)
+        triple.os match {
+          case "ios" if triple.env == "macabi" => None // uses the macOS SDK
+          case "ios"     => sdk("iphoneos", "iphonesimulator")
+          case "tvos"    => sdk("appletvos", "appletvsimulator")
+          case "watchos" => sdk("watchos", "watchsimulator")
+          case "xros"    => sdk("xros", "xrsimulator")
+          case _         => None
+        }
+      }
+
+  private[scalanative] lazy val targetsMsys: Boolean =
+    targets(Platform.isMsys)("windows-msys")
+
+  private[scalanative] lazy val targetsCygwin: Boolean =
+    targets(Platform.isCygwin)("windows-cygnus")
 
   private[scalanative] lazy val targetsLinux: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isLinux) { customTriple =>
-      Seq("linux").exists(customTriple.contains(_))
-    }
+    targets(Platform.isLinux)("linux")
 
   private[scalanative] lazy val targetsFreeBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isFreeBSD) { customTriple =>
-      customTriple.contains("freebsd")
-    }
+    targets(Platform.isFreeBSD)("freebsd")
 
   private[scalanative] lazy val targetsOpenBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isOpenBSD) { customTriple =>
-      Seq("openbsd").exists(customTriple.contains(_))
-    }
+    targets(Platform.isOpenBSD)("openbsd")
 
   private[scalanative] lazy val targetsNetBSD: Boolean =
-    compilerConfig.targetTriple.fold(Platform.isNetBSD) { customTriple =>
-      Seq("netbsd").exists(customTriple.contains(_))
-    }
+    targets(Platform.isNetBSD)("netbsd")
 
   private[scalanative] lazy val targetsAarch64: Boolean =
     compilerConfig.configuredOrDetectedTriple.arch match {
@@ -195,8 +210,40 @@ sealed trait Config {
       case _                                                        => false
     }
 
+  private[scalanative] lazy val targetsX86_64: Boolean =
+    compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
+
+  /** Generated code and the runtime keep frame pointers, and stack traces walk
+   *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
+   *  walk trusts frame records only in our own image, which a static library
+   *  shares with host code.
+   */
+  private[scalanative] lazy val keepsFramePointers: Boolean =
+    (targetsAarch64 || targetsX86_64) && !targetsWindows &&
+      !compilerConfig.is32BitPlatform &&
+      (targetsApple || compilerConfig.buildTarget != BuildTarget.LibraryStatic)
+
+  /** Stack traces name Scala methods from a table emitted by codegen. Not
+   *  needed on Apple platforms, where dladdr reads the full symbol table.
+   */
+  private[scalanative] lazy val usesSymbolTable: Boolean = !targetsApple
+
+  /** Keeps mangled names out of the ELF dynamic symbol table, which `strip`
+   *  cannot remove.
+   */
+  private[scalanative] lazy val hidesMangledSymbols: Boolean =
+    usesSymbolTable && !targetsWindows
+
   // see https://no-color.org/
   private[scalanative] lazy val noColor: Boolean = sys.env.contains("NO_COLOR")
+
+  /** Whether the program is built to be followed in a debugger: its local
+   *  variables are described and nothing is optimized, so the code is generated
+   *  to keep every one of them readable at every line.
+   */
+  private[scalanative] lazy val isDebuggerBuild: Boolean =
+    compilerConfig.sourceLevelDebuggingConfig.generateLocalVariables &&
+      compilerConfig.mode == Mode.debug
 
   /** Trap-based safepoints coordinate STW across mutators; they require
    *  multithreaded linking and must stay off when `multithreadingSupport` is
@@ -206,9 +253,13 @@ sealed trait Config {
     compilerConfig.gc match {
       case GC.Immix | GC.Commix | GC.Experimental =>
         compilerConfig.multithreadingSupport && {
-          sys.env
-            .get("SCALANATIVE_GC_TRAP_BASED_YIELDPOINTS")
-            .map(_ == "1")
+          /* GarbageCollectorConfig.trapBasedYieldPoints, else the
+           * SCALANATIVE_GC_TRAP_BASED_YIELDPOINTS environment variable.
+           */
+          GarbageCollectorConfig.Settings
+            .resolve(compilerConfig)
+            .values
+            .trapBasedYieldPoints
             .getOrElse(compilerConfig.mode.isInstanceOf[Mode.Release])
         }
       case _ => false
@@ -230,7 +281,7 @@ object Config {
    */
   def empty: Config =
     Impl(
-      baseDir = Paths.get(""),
+      baseDir = Paths.get("").toAbsolutePath(),
       testConfig = false,
       moduleName = "",
       mainClass = None,
@@ -252,7 +303,7 @@ object Config {
   ) extends Config {
 
     def withBaseDir(value: Path): Config =
-      copy(baseDir = value)
+      copy(baseDir = value.toAbsolutePath())
 
     def withTestConfig(value: Boolean): Config =
       copy(testConfig = value)

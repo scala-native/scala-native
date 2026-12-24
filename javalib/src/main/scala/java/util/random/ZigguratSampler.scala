@@ -28,6 +28,51 @@
  *      make no sense for Scala Native. Some but probably not all
  *      such surds are noted. Treat commons-rng comments advisedly, as you
  *      would treat LLM answers.
+ *
+ * 2026-12-11  SN Issue #5670
+ *
+ *  1. The Apache original code was based on the use of Java classes.
+ *     The original ZigguratSampler implementation stayed close to that
+ *     practice to minimize introduced Scala Native changes. This lead
+ *     to the RandomGenerator trait instantiating and caching classes.
+ *     That lead to SN Issue #5670 which reported that classes which
+ *     extended that trait could not link. See the original issue.
+ *
+ *  2. PR #5677 was created to resolve Issue #5670. That PR converts
+ *     the Apache classes to Scala objects and uses the rng argument
+ *     supplied by calls from RandomGenerator#nextExponential and
+ *     RandomGenerator#nextGaussian.
+ *
+ *     The ZigguratSampler algorithm remains the same but a number of
+ *     deviations from the Apache code were introduced in order to get
+ *     a workable Scala implementation.
+ *
+ *  3. A careful reviewer or skilled statistician will notice two weaknesses
+ *     in using the 'this' rng instance passed in by RandomGenerator.
+ *
+ *     a. The ZiggurateSampler relies heavily on a precondition that the
+ *        rng passed to it samples from a Uniform distribution. It is
+ *        unclear, particularly where overrides are allowed and abound,
+ *        that the RandomGenerator fulfills this pre-condition.
+ *
+ *     b. The rng is shared so ZiggurateSampler does not have exclusive
+ *        access.  Even if the rng passed in is assumed to sample
+ *        from the Uniform Distribution, consider a series of calls in
+ *        RandomGenerator such as:
+ *          - nextExponential()
+ *          - nextLong() // one or many
+ *          -nextGaussian()
+ *
+ *        Did next nextGaussian() sample from a true Uniform distribution or
+ *        from a slightly modified one?  Probably the latter.
+ *        Do the nextGaussian() or nextExponential() calls return a proper
+ *        sample.
+ *
+ *        The underlying weakness is probably more attributable to
+ *        the JEP356 definition and less to this implementation.
+ *
+ *        The discrepancy must be noted though for people who require
+ *        precision results.
  */
 
 /*
@@ -161,22 +206,6 @@ private[random] object ZigguratSampler {
 
     v(j) * TWO_POW_63 + u * (v(j - 1) - v(j))
   }
-}
-
-private[random] class ZigguratSampler(rng: RandomGenerator) {
-  /* rng: Underlying source of randomness.
-   * Scala Native RandomGenerator nextExponential() and nextGaussian()
-   * always pass in an rng for the Uniform distribution.
-   */
-
-  /*
-   * Generate a string to represent the sampler.
-   *
-   * @param type Sampler type (e.g. "exponential").
-   * @return the string
-   */
-  def toString(`type`: String) =
-    s"Modified ziggurat ${`type`} deviate [${rng.toString()}]"
 
   /*
    * Generates a positive {@code long} in {@code [0, 2^63)}.
@@ -186,11 +215,11 @@ private[random] class ZigguratSampler(rng: RandomGenerator) {
    * Thus the java implementation must ensure a previous call to the RNG is cached
    * if RANDOM_INT63() is called without first advancing the RNG.
    *
+   * @param rng Generator of uniformly distributed random numbers.
    * @return the long
    */
-
   @inline
-  def randomInt63(): scala.Long =
+  def randomInt63(rng: RandomGenerator): scala.Long =
     rng.nextLong() >>> 1
 }
 
@@ -670,58 +699,17 @@ private[random] object ExponentialZiggurat {
 // format: on
 
   /*
-   * Create a new exponential sampler with {@code mean = 1}.
+   * Modified ziggurat method for sampling from an exponential distribution
+   * with {@code mean = 1}.
    *
-   * @param rng Generator of uniformly distributed random numbers.
-   * @return the sampler
+   * SN: commons-rng holds the source of randomness in a sampler instance.
+   * Here the sampling methods are stateless and take it as a parameter, so
+   * RandomGenerator default methods need no per-instance cache.
    */
 
-  def of(rng: RandomGenerator): ExponentialZiggurat =
-    new ExponentialZiggurat(rng)
-
-  /*
-   * Create a new exponential sampler with the specified {@code mean}.
-   *
-   * @param rng Generator of uniformly distributed random numbers.
-   * @param mean Mean.
-   * @return the sampler
-   * @throws IllegalArgumentException if the mean is not strictly
-   *         positive ({@code mean <= 0})
-   */
-  def of(rng: RandomGenerator, mean: scala.Double): ExponentialZiggurat =
-    new ExponentialZigguratMean(
-      rng,
-      InternalUtils.requireStrictlyPositive(mean, "mean")
-    )
-}
-
-/*
- * Specialisation which multiplies the standard exponential result by a
- * specified mean.
- */
-private final class ExponentialZigguratMean(
-    rng: RandomGenerator,
-    mean: scala.Double
-) extends ExponentialZiggurat(rng) {
-
-  override def sample() =
-    super.sample() * mean
-}
-
-/*
- * Modified ziggurat method for sampling from an exponential distribution.
- *
- * @param rng Generator of uniformly distributed random numbers.
- */
-private[random] class ExponentialZiggurat(rng: RandomGenerator)
-    extends ZigguratSampler(rng) {
   import ZigguratSampler._
-  import ExponentialZiggurat._
 
-  override def toString() =
-    toString("exponential")
-
-  def sample(): Double = {
+  def sample(rng: RandomGenerator): scala.Double = {
     // SN: this comment is probably not revelant to Scala Native.
     //
     // Ideally this method byte code size should be below -XX:MaxInlineSize
@@ -743,7 +731,7 @@ private[random] class ExponentialZiggurat(rng: RandomGenerator)
       // Overhang frequency = 0.0151089
 
       // Recycle x as the upper 56 bits have not been used.
-      edgeSample(x)
+      edgeSample(rng, x)
     }
   }
 
@@ -757,12 +745,12 @@ private[random] class ExponentialZiggurat(rng: RandomGenerator)
    * @return a sample
    */
 
-  private def edgeSample(xx: scala.Long): scala.Double = {
-    var j = selectRegion()
+  private def edgeSample(rng: RandomGenerator, xx: scala.Long): scala.Double = {
+    var j = selectRegion(rng)
 
     if (j != 0) {
       // Expected overhang frequency = 0.966972
-      sampleOverhang(j, xx)
+      sampleOverhang(rng, j, xx)
     } else {
       // Expected tail frequency = 0.033028 (recursion)
 
@@ -784,9 +772,9 @@ private[random] class ExponentialZiggurat(rng: RandomGenerator)
           return x0 + X(i) * (x >>> 1)
         }
         // Edge of the ziggurat
-        j = selectRegion()
+        j = selectRegion(rng)
         if (j != 0)
-          return x0 + sampleOverhang(j, x)
+          return x0 + sampleOverhang(rng, j, x)
 
         // Add another tail sample
         x0 += X_0
@@ -800,7 +788,7 @@ private[random] class ExponentialZiggurat(rng: RandomGenerator)
    *
    * @return the region
    */
-  private def selectRegion(): Int = {
+  private def selectRegion(rng: RandomGenerator): Int = {
     val x = rng.nextLong()
     // j in [0, 256)
     val j = x.toInt & MASK_INT8
@@ -816,7 +804,11 @@ private[random] class ExponentialZiggurat(rng: RandomGenerator)
    * @param xx Initial random deviate
    * @return the sample
    */
-  private def sampleOverhang(j: scala.Int, xx: scala.Long): scala.Double = {
+  private def sampleOverhang(
+      rng: RandomGenerator,
+      j: scala.Int,
+      xx: scala.Long
+  ): scala.Double = {
     // Recycle the initial random deviate.
     // Shift right to make an unsigned long.
     var u1 = xx >>> 1
@@ -834,7 +826,7 @@ private[random] class ExponentialZiggurat(rng: RandomGenerator)
       //        |    u2 \
       //        +-------- X[j-1],Y[j-1]
       // Create a second uniform deviate (as u1 is recycled).
-      val u = randomInt63()
+      val u = randomInt63(rng)
 
       // If u2 < u1 then reflect in the hypotenuse by swapping u1 and u2.
       // Use conditional ternary to avoid a 50/50 branch statement to swap the pair.
@@ -863,7 +855,7 @@ private[random] class ExponentialZiggurat(rng: RandomGenerator)
       }
 
       // Generate another variate for the next iteration
-      u1 = randomInt63()
+      u1 = randomInt63(rng)
     }
 
     -0.0 // Should never get here, keep compiler happy.
@@ -1178,37 +1170,18 @@ private[random] object GaussianZiggurat {
 // format: on
 
   /*
-   * Create a new normalised Gaussian sampler.
+   * Modified ziggurat method for sampling from a Gaussian distribution with
+   * mean 0 and standard deviation 1.
    *
-   * @param rng Generator of uniformly distributed random numbers.
-   * @return the sampler
+   * <p>Note: The algorithm is a modification of the
+   * {@link ZigguratNormalizedGaussianSampler Marsaglia and Tsang "Ziggurat" method}.
+   * The modification improves performance of the rejection method used to generate
+   * samples at the edge of the ziggurat.
    */
-  def of(rng: RandomGenerator): GaussianZiggurat =
-    new GaussianZiggurat(rng)
-}
 
-/*
- * Modified ziggurat method for sampling from a Gaussian distribution with
- * mean 0 and standard deviation 1.
- *
- * <p>Note: The algorithm is a modification of the
- * {@link ZigguratNormalizedGaussianSampler Marsaglia and Tsang "Ziggurat" method}.
- * The modification improves performance of the rejection method used to generate
- * samples at the edge of the ziggurat.
- */
-
-private[random] class GaussianZiggurat(rng: RandomGenerator)
-    extends ZigguratSampler(rng) {
   import ZigguratSampler._
-  import GaussianZiggurat._
 
-  /* Exponential sampler used for the long tail. */
-  final val exponentialRng = ExponentialZiggurat.of(rng)
-
-  override def toString() =
-    toString("normalized Gaussian")
-
-  def sample(): Double = {
+  def sample(rng: RandomGenerator): scala.Double = {
     // SN: this comment is probably not revelant to Scala Native.
     //
     // Ideally this method byte code size should be below -XX:MaxInlineSize
@@ -1224,7 +1197,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
       // Expected frequency = 0.988281
       X(i) * xx
     } else {
-      edgeSample(xx)
+      edgeSample(rng, xx)
     }
   }
 
@@ -1237,7 +1210,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
    * @param xx Initial random deviate
    * @return a sample
    */
-  private def edgeSample(xx: scala.Long): scala.Double = {
+  private def edgeSample(rng: RandomGenerator, xx: scala.Long): scala.Double = {
     // Expected frequency = 0.0117188
 
     // Drop the sign bit to create u:
@@ -1247,7 +1220,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
     // Use 2 - 1 or 0 - 1
     val signBit = ((xx >>> 62) & 0x2) - 1.0
 
-    val j = selectRegion()
+    val j = selectRegion(rng)
 
     // Four kinds of overhangs:
     //  j = 0                :  Sample from tail
@@ -1266,7 +1239,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
       while (!breakSeen) {
         x = interpolate(X, j, u1)
         // u2 = u1 + (u2 - u1) = u1 + uDistance
-        val uDistance = randomInt63() - u1
+        val uDistance = randomInt63(rng) - u1
         if (uDistance >= 0) {
           // Lower-left triangle
           breakSeen = true
@@ -1281,7 +1254,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
         }
 
         // uDistance < E_MAX (upper-right triangle) or rejected as above the curve
-        u1 = randomInt63()
+        u1 = randomInt63(rng)
       }
     } else if (j < J_INFLECTION) {
       if (j == 0) {
@@ -1291,8 +1264,8 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
         // j < J_INFLECTION and must be first.
         // Observed loop repeat frequency: 0.0634786
         while ({
-          x = ONE_OVER_X_0 * exponentialRng.sample()
-          (exponentialRng.sample() < 0.5 * x * x)
+          x = ONE_OVER_X_0 * ExponentialZiggurat.sample(rng)
+          (ExponentialZiggurat.sample(rng) < 0.5 * x * x)
         }) ()
 
         x += X_0
@@ -1302,7 +1275,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
         // Observed loop repeat frequency: 0.0123784
         while (!breakSeen) {
           // Create a second uniform deviate (as u1 is recycled).
-          val u = randomInt63()
+          val u = randomInt63(rng)
           // If u2 < u1 then reflect in the hypotenuse by swapping u1 and u2.
           // Use conditional ternary to avoid a 50/50 branch statement to swap the pair.
           val u2 =
@@ -1319,7 +1292,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
             breakSeen = true
           }
 
-          u1 = randomInt63()
+          u1 = randomInt63(rng)
         }
       }
     } else {
@@ -1328,10 +1301,10 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
       // Observed loop repeat frequency: 0.500213
       while (!breakSeen) {
         x = interpolate(X, j, u1)
-        if (interpolate(Y, j, randomInt63()) < Math.exp(-0.5 * x * x)) {
+        if (interpolate(Y, j, randomInt63(rng)) < Math.exp(-0.5 * x * x)) {
           breakSeen = true
         }
-        u1 = randomInt63()
+        u1 = randomInt63(rng)
       }
     }
 
@@ -1343,7 +1316,7 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
    *
    * @return the region
    */
-  private def selectRegion(): Int = {
+  private def selectRegion(rng: RandomGenerator): Int = {
     val x = rng.nextLong()
     // j in [0, 256)
     val j = x.toInt & MASK_INT8
@@ -1351,17 +1324,5 @@ private[random] class GaussianZiggurat(rng: RandomGenerator)
     // map to j in [0, N] with N the number of layers of the ziggurat
     if (x >= IPMF(j)) MAP(j) & MASK_INT8
     else j
-  }
-}
-
-// from Apache rng InternalUtils.java
-object InternalUtils {
-
-  def requireStrictlyPositive(x: scala.Double, name: String): scala.Double = {
-    // Logic inversion detects NaN
-    if (!(x > 0))
-      throw new IllegalArgumentException(s"$name is not strictly positive: $x")
-
-    x
   }
 }

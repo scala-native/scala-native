@@ -8,11 +8,13 @@ User's Guide
 
   setup
   sbt
+  cli
   lang
   interop
   embedding
   native
   testing
+  debugging
   profiling
   runtime
   release-types

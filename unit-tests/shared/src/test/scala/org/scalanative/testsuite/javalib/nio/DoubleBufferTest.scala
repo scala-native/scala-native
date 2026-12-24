@@ -2,10 +2,44 @@ package org.scalanative.testsuite.javalib.nio
 
 import java.nio._
 
+import org.junit.Assert._
+import org.junit.Test
+
 import ByteBufferFactories._
 
 abstract class DoubleBufferTest extends BaseBufferTest {
   type Factory = BufferFactory.DoubleBufferFactory
+
+  // As specified by DoubleBuffer.compareTo/equals: -0.0 == 0.0 and NaN == NaN
+  @Test def compareToAndEqualsOnSignedZerosAndNaNs(): Unit = {
+    val buf = factory.withContent(
+      5,
+      Double.NaN,
+      -0.0,
+      1.5,
+      Double.PositiveInfinity,
+      0.0
+    )
+    val same = DoubleBuffer.wrap(
+      Array(Double.NaN, 0.0, 1.5, Double.PositiveInfinity, -0.0)
+    )
+    assertEquals(0, buf.compareTo(same))
+    assertEquals(0, same.compareTo(buf))
+    assertTrue(buf.equals(same))
+    assertTrue(same.equals(buf))
+    assertEquals(same.hashCode(), buf.hashCode())
+
+    val nan = DoubleBuffer.wrap(Array(Double.NaN))
+    val inf = DoubleBuffer.wrap(Array(Double.PositiveInfinity))
+    assertTrue(nan.compareTo(inf) > 0)
+    assertTrue(inf.compareTo(nan) < 0)
+    assertFalse(nan.equals(inf))
+
+    val negOne = factory.withContent(1, -1.0)
+    val negZero = DoubleBuffer.wrap(Array(-0.0))
+    assertTrue(negOne.compareTo(negZero) < 0)
+    assertTrue(negZero.compareTo(negOne) > 0)
+  }
 
   class AllocDoubleBufferFactory extends Factory {
     def allocBuffer(capacity: Int): DoubleBuffer =

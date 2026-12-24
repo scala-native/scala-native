@@ -13,6 +13,7 @@ trait NirDefinitions {
   object nirDefinitions {
     case class NonErasedType(tpe: Type) extends PlainAttachment
     case class NonErasedTypes(tpes: List[Type]) extends PlainAttachment
+    case class VarArgType(tpe: Type) extends PlainAttachment
 
     // Native library
 
@@ -55,6 +56,8 @@ trait NirDefinitions {
       getDecl(AtomicReferenceFieldUpdaterModule, TermName("newUpdater"))
 
     lazy val NameClass = getRequiredClass("scala.scalanative.unsafe.name")
+    lazy val ByAddressClass =
+      getRequiredClass("scala.scalanative.unsafe.byAddress")
     lazy val LinkClass = getRequiredClass("scala.scalanative.unsafe.link")
     lazy val LinkCppRuntimeClass = getRequiredClass(
       "scala.scalanative.unsafe.linkCppRuntime"
@@ -377,6 +380,8 @@ trait NirDefinitions {
     lazy val JavaProperties = getRequiredClass("java.util.Properties")
 
     lazy val StringConcatMethod = getMember(StringClass, TermName("concat"))
+    lazy val String_hashCode = getMemberMethod(StringClass, nme.hashCode_)
+    lazy val String_equals = getMemberMethod(StringClass, nme.equals_)
     lazy val String_valueOf_Object =
       getMember(StringModule, nme.valueOf).filter(sym =>
         sym.info.paramTypes match {

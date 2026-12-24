@@ -24,14 +24,23 @@ typedef struct {
     // additional things used for Allocator_overflowAllocation
     word_t *largeCursor;
     word_t *largeLimit;
+    // Allocation accounting, see AllocatedBytes.h
+    atomic_uint_least64_t allocatedBytes;
+    word_t *spanStart;
     // additional things used for Allocator_newBlock
     BlockList recycledBlocks;
+    // Recycled blocks without a hole for some medium request, left to small
+    // objects. Counted in recycledBlockCount.
+    BlockList rejectedBlocks;
     word_t *blockMetaStart;
     word_t *heapStart;
     BlockAllocator *blockAllocator;
     // additional things used for
     BlockMeta *largeBlock;
     word_t *largeBlockStart;
+    // Free blocks taken in one batch from the BlockAllocator, not yet used
+    BlockMeta *freeBlocks;
+    BlockMeta *freeBlocksLimit;
     // This gets concurrently updated by other threads, keep if it as far away
     // as possible from fast path.
     atomic_uint_fast32_t recycledBlockCount;
@@ -42,6 +51,8 @@ typedef struct {
     // from idle ones.
     uint32_t blocksTaken;
 } Allocator;
+
+#include "immix_commix/AllocatedBytes.h"
 
 void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
                     Bytemap *bytemap, word_t *blockMetaStart,
@@ -70,8 +81,10 @@ static INLINE word_t *Allocator_AllocInline(Allocator *allocator, Heap *heap,
     }
 
     allocator->cursor = end;
-
-    memset(start, 0, size);
+    // No memset: the run was zeroed when taken, see Allocator_setRun
+#ifdef GC_ASSERTIONS
+    Allocator_assertZeroed(start, end);
+#endif
 
     word_t *object = start;
     ObjectMeta *objectMeta = Bytemap_Get(heap->bytemap, object);

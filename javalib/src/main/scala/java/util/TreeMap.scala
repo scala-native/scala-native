@@ -1,9 +1,11 @@
-// Ported from Scala.js commit def516f dated: 2023-01-22
+/* Ported from Scala.js commit def516f dated: 2023-01-22
+ * 'overrides' for JEP 431 Sequenced Map method added for Scala Native.
+ */
 
 package java.util
 
 import java.lang.Cloneable
-import java.util.function.{BiFunction, Function}
+import java.util.function.{BiConsumer, BiFunction, Function}
 import java.util.{RedBlackTree => RB}
 
 class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
@@ -70,85 +72,52 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
   override def computeIfAbsent(
       key: K,
       mappingFunction: Function[_ >: K, _ <: V]
-  ): V = {
-    val node = RB.getNode(tree, key)
-
-    if (node eq null) {
-      val newValue = mappingFunction(key)
-      if (newValue != null)
-        put(key, newValue)
-      newValue
-    } else if (node.getValue() == null) {
-      val newValue = mappingFunction(key)
-      if (newValue != null)
-        updateNodeValue(node, newValue)
-      newValue
-    } else {
-      node.getValue()
-    }
-  }
+  ): V =
+    TreeMap.computeIfAbsent[K, V](tree, key, mappingFunction)
 
   override def computeIfPresent(
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
-  ): V = {
-    val node = RB.getNode(tree, key)
-    if ((node ne null) && node.getValue() != null)
-      updateNodeValue(node, remappingFunction(key, node.getValue()))
-    else
-      null.asInstanceOf[V]
-  }
+  ): V =
+    TreeMap.computeIfPresent[K, V](tree, key, remappingFunction)
 
   override def compute(
       key: K,
       remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
-  ): V = {
-    val node = RB.getNode(tree, key)
-    if (node eq null) {
-      val newValue = remappingFunction(key, null.asInstanceOf[V])
-      if (newValue != null)
-        put(key, newValue)
-      newValue
-    } else {
-      updateNodeValue(node, remappingFunction(key, node.getValue()))
-    }
-  }
+  ): V =
+    TreeMap.compute[K, V](tree, key, remappingFunction)
 
   override def merge(
       key: K,
       value: V,
       remappingFunction: BiFunction[_ >: V, _ >: V, _ <: V]
-  ): V = {
-    Objects.requireNonNull(value)
+  ): V =
+    TreeMap.merge[K, V](tree, key, value, remappingFunction)
 
-    val node = RB.getNode(tree, key)
-    if (node eq null) {
-      put(key, value)
-      value
-    } else {
-      val oldValue = node.getValue()
-      val newValue =
-        if (oldValue == null) value
-        else remappingFunction(oldValue, value)
+  // The JVM also checks after the last call of the function.
 
-      updateNodeValue(node, newValue)
+  override def forEach(action: BiConsumer[_ >: K, _ >: V]): Unit = {
+    Objects.requireNonNull(action)
+    val mc = tree.modCount
+    val it = RB.iterator(tree)
+    while (it.hasNext()) {
+      val e = it.next()
+      action.accept(e.getKey(), e.getValue())
+      TreeMap.checkModCount(tree, mc)
     }
   }
 
-  /** Common code for functions above.
-   *
-   *    - Sets value to newValue if it is non-null
-   *    - deletes the node if newValue is null.
-   *
-   *  @returns
-   *    newValue
-   */
-  private def updateNodeValue(node: RB.Node[K, V], newValue: V): V = {
-    if (newValue == null)
-      RB.deleteNode(tree, node)
-    else
-      node.setValue(newValue)
-    newValue
+  override def replaceAll(
+      function: BiFunction[_ >: K, _ >: V, _ <: V]
+  ): Unit = {
+    Objects.requireNonNull(function)
+    val mc = tree.modCount
+    val it = RB.iterator(tree)
+    while (it.hasNext()) {
+      val e = it.next()
+      e.setValue(function.apply(e.getKey(), e.getValue()))
+      TreeMap.checkModCount(tree, mc)
+    }
   }
 
   override def remove(key: Any): V =
@@ -158,44 +127,38 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
 
   override def clone(): Object = new TreeMap(tree.treeCopy())(comp)
 
-  def firstEntry(): Map.Entry[K, V] = RB.minNode(tree)
+  override def firstEntry(): Map.Entry[K, V] =
+    TreeMap.navigationSnapshot(RB.minNode(tree))
 
-  def lastEntry(): Map.Entry[K, V] = RB.maxNode(tree)
+  override def lastEntry(): Map.Entry[K, V] =
+    TreeMap.navigationSnapshot(RB.maxNode(tree))
 
-  def pollFirstEntry(): Map.Entry[K, V] = {
-    val node = RB.minNode(tree)
-    if (node ne null)
-      RB.deleteNode(tree, node)
-    node
-  }
+  override def pollFirstEntry(): Map.Entry[K, V] =
+    TreeMap.pollNode(tree, RB.minNode(tree))
 
-  def pollLastEntry(): Map.Entry[K, V] = {
-    val node = RB.maxNode(tree)
-    if (node ne null)
-      RB.deleteNode(tree, node)
-    node
-  }
+  override def pollLastEntry(): Map.Entry[K, V] =
+    TreeMap.pollNode(tree, RB.maxNode(tree))
 
   def lowerEntry(key: K): Map.Entry[K, V] =
-    RB.maxNodeBefore(tree, key, RB.ExclusiveBound)
+    TreeMap.navigationSnapshot(RB.maxNodeBefore(tree, key, RB.ExclusiveBound))
 
   def lowerKey(key: K): K =
     RB.maxKeyBefore(tree, key, RB.ExclusiveBound)
 
   def floorEntry(key: K): Map.Entry[K, V] =
-    RB.maxNodeBefore(tree, key, RB.InclusiveBound)
+    TreeMap.navigationSnapshot(RB.maxNodeBefore(tree, key, RB.InclusiveBound))
 
   def floorKey(key: K): K =
     RB.maxKeyBefore(tree, key, RB.InclusiveBound)
 
   def ceilingEntry(key: K): Map.Entry[K, V] =
-    RB.minNodeAfter(tree, key, RB.InclusiveBound)
+    TreeMap.navigationSnapshot(RB.minNodeAfter(tree, key, RB.InclusiveBound))
 
   def ceilingKey(key: K): K =
     RB.minKeyAfter(tree, key, RB.InclusiveBound)
 
   def higherEntry(key: K): Map.Entry[K, V] =
-    RB.minNodeAfter(tree, key, RB.ExclusiveBound)
+    TreeMap.navigationSnapshot(RB.minNodeAfter(tree, key, RB.ExclusiveBound))
 
   def higherKey(key: K): K =
     RB.minKeyAfter(tree, key, RB.ExclusiveBound)
@@ -240,7 +203,8 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
       null.asInstanceOf[K],
       RB.NoBound,
       null.asInstanceOf[K],
-      RB.NoBound
+      RB.NoBound,
+      descending = false
     )
   }
 
@@ -300,17 +264,172 @@ class TreeMap[K, V] private (tree: RB.Tree[K, V])(implicit
 }
 
 private object TreeMap {
+
+  private def navigationSnapshot[K, V](node: RB.Node[K, V]): Map.Entry[K, V] =
+    if (node eq null) null
+    else new AbstractMap.SimpleImmutableEntry(node.getKey(), node.getValue())
+
+  @inline
+  def checkModCount(tree: RB.Tree[_, _], expectedModCount: Int): Unit =
+    if (tree.modCount != expectedModCount)
+      throw new ConcurrentModificationException()
+
+  private def pollNode[K, V](
+      tree: RB.Tree[K, V],
+      node: RB.Node[K, V]
+  ): Map.Entry[K, V] = {
+    if (node eq null) {
+      null
+    } else {
+      // Polling must export a snapshot, not the mutable entry used by entrySet.
+      val entry = new AbstractMap.SimpleImmutableEntry[K, V](
+        node.getKey(),
+        node.getValue()
+      )
+      RB.deleteNode(tree, node)
+      entry
+    }
+  }
+
+  private def afterCallback[T](
+      tree: RB.Tree[_, _],
+      expectedModCount: Int,
+      result: T
+  ): T = {
+    checkModCount(tree, expectedModCount)
+    result
+  }
+
+  /* Sets the value to newValue if it is non-null, deletes the node otherwise.
+   * Returns newValue.
+   */
+  private def updateNodeValue[K, V](
+      tree: RB.Tree[K, V],
+      node: RB.Node[K, V],
+      newValue: V
+  ): V = {
+    if (newValue == null)
+      RB.deleteNode(tree, node)
+    else
+      node.setValue(newValue)
+    newValue
+  }
+
+  def computeIfAbsent[K, V](
+      tree: RB.Tree[K, V],
+      key: K,
+      mappingFunction: Function[_ >: K, _ <: V]
+  )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(mappingFunction)
+    val node = RB.getNode(tree, key)
+    val mc = tree.modCount
+
+    if (node eq null) {
+      val newValue = afterCallback(tree, mc, mappingFunction(key))
+      if (newValue != null)
+        RB.insert(tree, key, newValue)
+      newValue
+    } else if (node.getValue() == null) {
+      val newValue = afterCallback(tree, mc, mappingFunction(key))
+      if (newValue != null)
+        updateNodeValue(tree, node, newValue)
+      newValue
+    } else {
+      node.getValue()
+    }
+  }
+
+  def computeIfPresent[K, V](
+      tree: RB.Tree[K, V],
+      key: K,
+      remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
+  )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(remappingFunction)
+    val node = RB.getNode(tree, key)
+    val mc = tree.modCount
+    if ((node ne null) && node.getValue() != null)
+      updateNodeValue(
+        tree,
+        node,
+        afterCallback(tree, mc, remappingFunction(key, node.getValue()))
+      )
+    else
+      null.asInstanceOf[V]
+  }
+
+  def compute[K, V](
+      tree: RB.Tree[K, V],
+      key: K,
+      remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
+  )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(remappingFunction)
+    val node = RB.getNode(tree, key)
+    val mc = tree.modCount
+    if (node eq null) {
+      val newValue =
+        afterCallback(tree, mc, remappingFunction(key, null.asInstanceOf[V]))
+      if (newValue != null)
+        RB.insert(tree, key, newValue)
+      newValue
+    } else {
+      updateNodeValue(
+        tree,
+        node,
+        afterCallback(tree, mc, remappingFunction(key, node.getValue()))
+      )
+    }
+  }
+
+  def merge[K, V](
+      tree: RB.Tree[K, V],
+      key: K,
+      value: V,
+      remappingFunction: BiFunction[_ >: V, _ >: V, _ <: V]
+  )(implicit comp: Comparator[_ >: K]): V = {
+    Objects.requireNonNull(value)
+    Objects.requireNonNull(remappingFunction)
+
+    val node = RB.getNode(tree, key)
+    val mc = tree.modCount
+    if (node eq null) {
+      RB.insert(tree, key, value)
+      value
+    } else {
+      val oldValue = node.getValue()
+      val newValue =
+        if (oldValue == null) value
+        else afterCallback(tree, mc, remappingFunction(oldValue, value))
+
+      updateNodeValue(tree, node, newValue)
+    }
+  }
   private class ProjectedEntrySet[K, V](
       tree: RB.Tree[K, V],
       lowerBound: K,
       lowerKind: RB.BoundKind,
       upperBound: K,
-      upperKind: RB.BoundKind
+      upperKind: RB.BoundKind,
+      descending: Boolean
   )(implicit protected val comp: Comparator[_ >: K])
       extends AbstractSet[Map.Entry[K, V]] {
 
     def iterator(): Iterator[Map.Entry[K, V]] =
-      RB.projectionIterator(tree, lowerBound, lowerKind, upperBound, upperKind)
+      if (descending)
+        RB.descendingIterator(
+          tree,
+          upperBound,
+          upperKind,
+          lowerBound,
+          lowerKind
+        )
+      else
+        RB.projectionIterator(
+          tree,
+          lowerBound,
+          lowerKind,
+          upperBound,
+          upperKind
+        )
 
     def size(): Int =
       RB.projectionSize(tree, lowerBound, lowerKind, upperBound, upperKind)
@@ -394,42 +513,115 @@ private object TreeMap {
       RB.nullableNodeValue(oldNode)
     }
 
+    /* As TreeMap, so that changes made by the function are detected. Outside
+     * the range the key is absent from the view: storing a value there is an
+     * IllegalArgumentException.
+     */
+
+    override def computeIfAbsent(
+        key: K,
+        mappingFunction: Function[_ >: K, _ <: V]
+    ): V = {
+      Objects.requireNonNull(mappingFunction)
+      if (isWithinBounds(key))
+        TreeMap.computeIfAbsent[K, V](tree, key, mappingFunction)
+      else if (mappingFunction(key) == null)
+        null.asInstanceOf[V]
+      else
+        throw new IllegalArgumentException
+    }
+
+    override def computeIfPresent(
+        key: K,
+        remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
+    ): V = {
+      // Outside the range the key is absent, whatever the function.
+      if (!isWithinBounds(key)) null.asInstanceOf[V]
+      else {
+        Objects.requireNonNull(remappingFunction)
+        TreeMap.computeIfPresent[K, V](tree, key, remappingFunction)
+      }
+    }
+
+    override def compute(
+        key: K,
+        remappingFunction: BiFunction[_ >: K, _ >: V, _ <: V]
+    ): V = {
+      Objects.requireNonNull(remappingFunction)
+      if (isWithinBounds(key))
+        TreeMap.compute[K, V](tree, key, remappingFunction)
+      else if (remappingFunction(key, null.asInstanceOf[V]) == null)
+        null.asInstanceOf[V]
+      else
+        throw new IllegalArgumentException
+    }
+
+    override def merge(
+        key: K,
+        value: V,
+        remappingFunction: BiFunction[_ >: V, _ >: V, _ <: V]
+    ): V = {
+      if (!isWithinBounds(key))
+        throw new IllegalArgumentException
+      Objects.requireNonNull(remappingFunction)
+      TreeMap.merge[K, V](tree, key, value, remappingFunction)
+    }
+
+    protected def isDescending: Boolean
+
     def entrySet(): Set[Map.Entry[K, V]] =
-      new ProjectedEntrySet(tree, lowerBound, lowerKind, upperBound, upperKind)
+      new ProjectedEntrySet(
+        tree,
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        isDescending
+      )
 
     def lowerEntry(key: K): Map.Entry[K, V] =
-      previousNode(key, RB.ExclusiveBound)
+      TreeMap.navigationSnapshot(previousNode(key, RB.ExclusiveBound))
 
     def lowerKey(key: K): K =
       RB.nullableNodeKey(previousNode(key, RB.ExclusiveBound))
 
     def floorEntry(key: K): Map.Entry[K, V] =
-      previousNode(key, RB.InclusiveBound)
+      TreeMap.navigationSnapshot(previousNode(key, RB.InclusiveBound))
 
     def floorKey(key: K): K =
       RB.nullableNodeKey(previousNode(key, RB.InclusiveBound))
 
     def ceilingEntry(key: K): Map.Entry[K, V] =
-      nextNode(key, RB.InclusiveBound)
+      TreeMap.navigationSnapshot(nextNode(key, RB.InclusiveBound))
 
     def ceilingKey(key: K): K =
       RB.nullableNodeKey(nextNode(key, RB.InclusiveBound))
 
     def higherEntry(key: K): Map.Entry[K, V] =
-      nextNode(key, RB.ExclusiveBound)
+      TreeMap.navigationSnapshot(nextNode(key, RB.ExclusiveBound))
 
     def higherKey(key: K): K =
       RB.nullableNodeKey(nextNode(key, RB.ExclusiveBound))
 
+    protected def firstNode(): RB.Node[K, V]
+    protected def lastNode(): RB.Node[K, V]
+
+    override final def firstEntry(): Map.Entry[K, V] = navigationSnapshot(
+      firstNode()
+    )
+    override final def lastEntry(): Map.Entry[K, V] = navigationSnapshot(
+      lastNode()
+    )
+
     def firstKey(): K = {
-      val e = firstEntry()
+      val e = firstNode()
       if (e eq null)
         throw new NoSuchElementException
       e.getKey()
     }
 
     def lastKey(): K = {
-      val e = lastEntry()
+      val e = lastNode()
       if (e eq null)
         throw new NoSuchElementException
       e.getKey()
@@ -477,31 +669,19 @@ private object TreeMap {
     @inline
     protected final def pollLowerEntry(): Map.Entry[K, V] = {
       val node = RB.minNodeAfter(tree, lowerBound, lowerKind)
-      if (node ne null) {
-        if (isWithinUpperBound(node.key)) {
-          RB.deleteNode(tree, node)
-          node
-        } else {
-          null
-        }
-      } else {
+      if ((node ne null) && isWithinUpperBound(node.key))
+        pollNode(tree, node)
+      else
         null
-      }
     }
 
     @inline
     protected final def pollUpperEntry(): Map.Entry[K, V] = {
       val node = RB.maxNodeBefore(tree, upperBound, upperKind)
-      if (node ne null) {
-        if (isWithinLowerBound(node.key)) {
-          RB.deleteNode(tree, node)
-          node
-        } else {
-          null
-        }
-      } else {
+      if ((node ne null) && isWithinLowerBound(node.key))
+        pollNode(tree, node)
+      else
         null
-      }
     }
 
     // Helpers
@@ -546,6 +726,8 @@ private object TreeMap {
     @inline private def toKey: K = upperBound
     @inline private def toBoundKind: RB.BoundKind = upperKind
 
+    protected def isDescending: Boolean = false
+
     /* Implementation of the abstract methods from AbstractProjection
      * Some are marked `@inline` for the likely case where
      * `DescendingProjection` is not reachable at all and hence
@@ -554,11 +736,17 @@ private object TreeMap {
 
     @inline
     protected def nextNode(key: K, boundKind: RB.BoundKind): RB.Node[K, V] =
-      ifWithinUpperBound(RB.minNodeAfter(tree, key, boundKind))
+      ifWithinUpperBound(
+        if (isWithinLowerBound(key)) RB.minNodeAfter(tree, key, boundKind)
+        else RB.minNodeAfter(tree, lowerBound, lowerKind)
+      )
 
     @inline
     protected def previousNode(key: K, boundKind: RB.BoundKind): RB.Node[K, V] =
-      ifWithinLowerBound(RB.maxNodeBefore(tree, key, boundKind))
+      ifWithinLowerBound(
+        if (isWithinUpperBound(key)) RB.maxNodeBefore(tree, key, boundKind)
+        else RB.maxNodeBefore(tree, upperBound, upperKind)
+      )
 
     protected def subMapGeneric(
         newFromKey: K,
@@ -566,6 +754,16 @@ private object TreeMap {
         newToKey: K,
         newToBoundKind: RB.BoundKind
     ): NavigableMap[K, V] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newFromKey,
+        newFromBoundKind,
+        newToKey,
+        newToBoundKind
+      )
       val intersectedFromBound = RB.intersectLowerBounds(
         new RB.Bound(fromKey, fromBoundKind),
         new RB.Bound(newFromKey, newFromBoundKind)
@@ -588,18 +786,18 @@ private object TreeMap {
     def comparator(): Comparator[_ >: K] =
       NaturalComparator.unselect(comp)
 
-    def firstEntry(): Map.Entry[K, V] =
+    protected def firstNode(): RB.Node[K, V] =
       nextNode(fromKey, fromBoundKind)
 
-    def lastEntry(): Map.Entry[K, V] =
+    protected def lastNode(): RB.Node[K, V] =
       previousNode(toKey, toBoundKind)
 
     @noinline
-    def pollFirstEntry(): Map.Entry[K, V] =
+    override def pollFirstEntry(): Map.Entry[K, V] =
       pollLowerEntry()
 
     @noinline
-    def pollLastEntry(): Map.Entry[K, V] =
+    override def pollLastEntry(): Map.Entry[K, V] =
       pollUpperEntry()
 
     def navigableKeySet(): NavigableSet[K] = {
@@ -627,6 +825,7 @@ private object TreeMap {
     def descendingMap(): NavigableMap[K, V] = {
       new DescendingProjection(tree, toKey, toBoundKind, fromKey, fromBoundKind)
     }
+
   }
 
   private final class DescendingProjection[K, V](
@@ -653,11 +852,19 @@ private object TreeMap {
 
     // Implementation of the abstract methods from AbstractProjection
 
+    protected def isDescending: Boolean = true
+
     protected def nextNode(key: K, boundKind: RB.BoundKind): RB.Node[K, V] =
-      ifWithinLowerBound(RB.maxNodeBefore(tree, key, boundKind))
+      ifWithinLowerBound(
+        if (isWithinUpperBound(key)) RB.maxNodeBefore(tree, key, boundKind)
+        else RB.maxNodeBefore(tree, upperBound, upperKind)
+      )
 
     protected def previousNode(key: K, boundKind: RB.BoundKind): RB.Node[K, V] =
-      ifWithinUpperBound(RB.minNodeAfter(tree, key, boundKind))
+      ifWithinUpperBound(
+        if (isWithinLowerBound(key)) RB.minNodeAfter(tree, key, boundKind)
+        else RB.minNodeAfter(tree, lowerBound, lowerKind)
+      )
 
     protected def subMapGeneric(
         newFromKey: K,
@@ -665,6 +872,16 @@ private object TreeMap {
         newToKey: K,
         newToBoundKind: RB.BoundKind
     ): NavigableMap[K, V] = {
+      RB.checkNestedBounds(
+        lowerBound,
+        lowerKind,
+        upperBound,
+        upperKind,
+        newToKey,
+        newToBoundKind,
+        newFromKey,
+        newFromBoundKind
+      )
       val intersectedFromBound = RB.intersectUpperBounds(
         new RB.Bound(fromKey, fromBoundKind),
         new RB.Bound(newFromKey, newFromBoundKind)
@@ -673,7 +890,7 @@ private object TreeMap {
         new RB.Bound(toKey, toBoundKind),
         new RB.Bound(newToKey, newToBoundKind)
       )
-      new Projection(
+      new DescendingProjection(
         tree,
         intersectedFromBound.bound,
         intersectedFromBound.kind,
@@ -687,18 +904,18 @@ private object TreeMap {
     def comparator(): Comparator[_ >: K] =
       Collections.reverseOrder(NaturalComparator.unselect(comp))
 
-    def firstEntry(): Map.Entry[K, V] =
+    protected def firstNode(): RB.Node[K, V] =
       nextNode(fromKey, fromBoundKind)
 
-    def lastEntry(): Map.Entry[K, V] =
+    protected def lastNode(): RB.Node[K, V] =
       previousNode(toKey, toBoundKind)
 
     @noinline
-    def pollFirstEntry(): Map.Entry[K, V] =
+    override def pollFirstEntry(): Map.Entry[K, V] =
       pollUpperEntry()
 
     @noinline
-    def pollLastEntry(): Map.Entry[K, V] =
+    override def pollLastEntry(): Map.Entry[K, V] =
       pollLowerEntry()
 
     def navigableKeySet(): NavigableSet[K] = {

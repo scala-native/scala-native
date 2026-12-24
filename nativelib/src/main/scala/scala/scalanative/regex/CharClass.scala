@@ -349,6 +349,31 @@ class CharClass(
     this
   }
 
+  // intersectClass() keeps the runes of this CharClass that are also in the
+  // class |x|.  Both must be clean, so is the result.  Does not mutate |x|.
+  private[regex] def intersectClass(x: Array[Int]): CharClass = {
+    val out = new Array[Int](len + x.length)
+    var w = 0 // write index
+    var i = 0
+    var j = 0
+    while (i < len && j < x.length) {
+      val lo = Math.max(r(i), x(j))
+      val hi = Math.min(r(i + 1), x(j + 1))
+      if (lo <= hi) {
+        out(w) = lo
+        out(w + 1) = hi
+        w += 2
+      }
+      // Advance past the range that ends first.
+      if (r(i + 1) < x(j + 1)) i += 2
+      else j += 2
+    }
+    r = out
+    len = w
+
+    this
+  }
+
   // appendClassWithSign() calls appendClass() if sign is +1 or
   // appendNegatedClass if sign is -1.	Does not mutate |x|.
   def appendClassWithSign(x: Array[Int], sign: Int): CharClass = {

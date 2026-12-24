@@ -116,6 +116,34 @@ class Scala3IssuesTest:
     assertEquals("error", matchInternalCall(false))
   }
 
+  @Test def issue5721(): Unit = {
+    import scala.issues.issue5721.*
+    def call(f: Base[String]): String = f.apply("x")
+    val plain: Base[String] = (s: String) => "plain " + s
+    assertEquals("plain x", call(plain))
+    val narrowed: Narrowed = (s: String) => "narrowed " + s
+    assertEquals("narrowed x", call(narrowed))
+
+    val narrowedInt: NarrowedInt = (i: Int) => s"int $i"
+    assertEquals("int 1", (narrowedInt: Base[Int]).apply(1))
+
+    val narrowedResult: NarrowedResult = () => "result"
+    assertEquals("result", (narrowedResult: Producer).get())
+
+    val narrowedIntResult: NarrowedIntResult = () => 42
+    assertEquals(42, (narrowedIntResult: Getter[Int]).get())
+
+    val narrowedVC: NarrowedValueClass = (v: VC) => v.i + 1
+    assertEquals(43, (narrowedVC: Base2[VC]).apply(new VC(42)))
+
+    val narrowedVCResult: NarrowedValueClassResult = () => new VC(42)
+    assertEquals(42, (narrowedVCResult: Getter[VC]).get().i)
+
+    val narrowedFn: NarrowedFunction = (s: String) => s.toUpperCase()
+    val fn: java.util.function.Function[String, String] = narrowedFn
+    assertEquals("ABC", fn.apply("abc"))
+  }
+
 end Scala3IssuesTest
 
 private object issue2484 {
@@ -148,5 +176,28 @@ private object issue3014 {
       case Millis => value * 1000000
       case Nanos  => value
     }
+  }
+}
+
+private object issue5721 {
+  trait Base[A] { def apply(a: A): String }
+  trait Narrowed extends Base[String] { override def apply(s: String): String }
+  trait NarrowedInt extends Base[Int] { override def apply(i: Int): String }
+
+  trait Producer { def get(): AnyRef }
+  trait NarrowedResult extends Producer { override def get(): String }
+
+  trait Getter[A] { def get(): A }
+  trait NarrowedIntResult extends Getter[Int] { override def get(): Int }
+
+  final class VC(val i: Int) extends AnyVal
+  trait Base2[A] { def apply(a: A): Int }
+  trait NarrowedValueClass extends Base2[VC] { override def apply(v: VC): Int }
+  trait NarrowedValueClassResult extends Getter[VC] {
+    override def get(): VC
+  }
+
+  trait NarrowedFunction extends java.util.function.Function[String, String] {
+    override def apply(s: String): String
   }
 }

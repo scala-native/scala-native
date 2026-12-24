@@ -52,35 +52,50 @@ Some notes on the implementation:
 
 2.  This implementation of RE2 does not support:
 
-    -   Character classes:
-        -   Unions: `[a-d[m-p]]`
-        -   Intersections: `[a-z&&[^aeiou]]`
-    -   Predefined character classes: `\h`, `\H`, `\v`, `\V`
-    -   Patterns:
-        -   Octal: `\0100` - use decimal or hexadecimal instead.
-        -   Two character Hexadecimal: `\xFF` - use `\x00FF` instead.
-        -   All alphabetic Unicode: `\uBEEF` - use hex `\xBEEF` instead.
-        -   Escape: `\e` - use `\u001B` instead.
-    -   Java character function classes:
-        -   `\p{javaLowerCase}`
-        -   `\p{javaUpperCase}`
-        -   `\p{javaWhitespace}`
-        -   `\p{javaMirrored}`
-    -   Boundary matchers: `\G`, `\R`, `\Z`
+    -   Boundary matchers: `\G`
     -   Possessive quantifiers: `X?+`, `X*+`, `X++`, `X{n}+`, `X{n,}+`,
         `X{n,m}+`
-    -   Lookaheads: `(?=X)`, `(?!X)`, `(?<=X)`, `(?<!X)`, `(?>X)`
+    -   Lookahead and lookbehind: `(?=X)`, `(?!X)`, `(?<=X)`, `(?<!X)`
+    -   Atomic groups: `(?>X)`
+    -   Backreferences: `\n`, `\k<name>`
     -   Options
         -   CANON_EQ
-        -   COMMENTS
-        -   LITERAL
         -   UNICODE_CASE
         -   UNICODE_CHARACTER_CLASS
-        -   UNIX_LINES
     -   Patterns to match a Unicode binary property, such as
         `\p{isAlphabetic}` for a codepoint with the \'alphabetic\'
         property, are not supported. Often another pattern `\p{isAlpha}`
         may be used instead, `\p{isAlpha}` in this case.
+
+    Possessive quantifiers, lookaround, atomic groups and backreferences
+    need backtracking, which RE2 avoids to guarantee linear-time
+    matching. Patterns using them fail with a `PatternSyntaxException`
+    naming the unsupported construct. One exception: a backslash followed
+    by two or more octal digits, such as `\12`, is read as an octal
+    escape, so a pattern like `(a)\12` compiles but does not match what
+    it matches on the JVM, where `\12` is a backreference.
+
+    Some supported constructs differ from the JVM in corner cases:
+
+    -   The linebreak matcher `\R` is exactly
+        `(?:\r\n|[\n\x0B\f\r\x85\u2028\u2029])`. On the JVM a
+        quantified `\R` does not give back half of a `\r\n` it matched,
+        so `\R{2}` and `\R?\n` match `"\r\n"` on Scala Native but not
+        on the JVM.
+    -   Character class unions `[a-d[m-p]]` and intersections
+        `[a-z&&[^aeiou]]` follow Java 9 and later: a leading `^` negates
+        the whole class, including nested classes. `&&` is always the
+        intersection operator, the JVM reads three of them in a row,
+        as in `[a&&&b]`, differently. Scala Native 0.5.13 and earlier
+        read an unescaped `[` and `&&` inside a class as literals, such
+        patterns now need `\[` and `\&\&`.
+    -   With `COMMENTS` or `(?x)` whitespace and comments are ignored
+        between the tokens of a pattern, but not inside `(?`, a group
+        name or an escape: `\x 41` and `( ?<name>a)` are errors, the JVM
+        accepts them.
+    -   A `{` that does not start a valid repetition, as in `a{x` or,
+        with `COMMENTS`, `a{ 2}`, is a literal. The JVM rejects such
+        patterns.
 
 3.  The reference Java 8 regex package does not support certain commonly
     used Perl expressions supported by this implementation of RE2. For
@@ -197,6 +212,12 @@ IPv6 will be used if any network interface on a system/node/host, other
 than the loopback interface, is configured to enable IPv6. Otherwise,
 IPv4 is used as before. Java has been using this approach for decades.
 
+IPv6 sockets are dual-stack: Scala Native clears the `IPV6_V6ONLY` socket
+option, so they also serve IPv4 peers through IPv4-mapped IPv6 addresses.
+This matters on FreeBSD and NetBSD, where `net.inet6.ip6.v6only=1` is the
+default. Systems which do not support dual-stack sockets at all, such as
+OpenBSD, use IPv4.
+
 Most people will not be able to determine if IPv6 or IPv4 is in use.
 Networks experts will, by using specialist tools.
 
@@ -211,6 +232,128 @@ network is first used.
     line or environment.:
 
         System.setProperty("java.net.preferIPv6Addresses", "true")
+
+(zip_file_system)=
+## Zip file system (`jar:` URIs)
+
+The Java standard library has a file system provider which presents the
+contents of a zip or jar archive as a file system: the provider of the
+`jar` URI scheme. Scala Native's javalib includes one,
+`scala.scalanative.nio.fs.zip.ZipFileSystemProvider`. Like any other
+service provider (see [below](service_providers)) it is linked only when
+enabled in the configuration. It reads and writes entries with
+`java.util.zip`, so a program which enables it links zlib (`libz`):
+
+``` scala
+nativeConfig ~= { _.withServiceProviders(
+  Map(
+    "java.nio.file.spi.FileSystemProvider" -> Seq(
+      "scala.scalanative.nio.fs.zip.ZipFileSystemProvider")
+  )
+)}
+```
+
+Archives are then opened with the usual API:
+
+``` scala
+import java.net.URI
+import java.nio.file.{FileSystems, Files, Paths}
+
+val jar = Paths.get("lib/foo.jar")
+val fs = FileSystems.newFileSystem(jar, null: ClassLoader)
+try {
+  val paths = Files.walk(fs.getPath("/"))
+  try paths.forEach(println)
+  finally paths.close()
+} finally fs.close()
+
+// Or by URI: the file system can then be found again by its URI
+val uri = URI.create("jar:" + jar.toUri())
+val byUri = FileSystems.newFileSystem(uri, new java.util.HashMap[String, Any]())
+try {
+  val manifest = Paths.get(URI.create(uri.toString + "!/META-INF/MANIFEST.MF"))
+  println(Files.readString(manifest))
+} finally byUri.close()
+```
+
+Supported:
+
+-   Archives with a comment, with data before the first entry
+    (self-extracting archives, offsets relative to the archive or to the
+    file) and ZIP64 archives (more than 65,535 entries, sizes and offsets
+    above 4 GiB).
+-   Entries stored or compressed with deflate; their CRC is checked when
+    an entry is read to its end, through a stream or through a channel
+    which reads it in order from its start. Entries written with a data
+    descriptor.
+-   Entry names in UTF-8, with or without the language encoding flag.
+    Archives with names which are not valid UTF-8, or with `.` or `..` name
+    elements, are refused with a `ZipException`.
+-   Paths, directory streams, `Files.walk`/`find`/`walkFileTree`, path
+    matchers (`glob:` and `regex:`, case sensitive), the `basic` and `zip`
+    attribute views (`size`, times, `compressedSize`, `crc`, `method`,
+    `permissions` of entries made on Unix), a `FileStore` of type `zipfs`.
+    The modification time comes from the extended timestamp extra field
+    when present, else from the MS-DOS time in the default time zone.
+-   The `accessMode` property (`readOnly` or `readWrite`), as documented
+    for JDK 25.
+
+Writing archives:
+
+-   The `create` property (`"true"` or `true`) creates a missing archive.
+    New entries are compressed with deflate, unless `noCompression` is true
+    or `compressionMethod` is `STORED`.
+-   Output streams, writable byte channels (`WRITE`, `APPEND`, `CREATE`,
+    `CREATE_NEW`, `TRUNCATE_EXISTING`), `createFile`, `createDirectory`,
+    `createDirectories`, `delete`, `copy` and `move` (inside an archive,
+    between archives and with the default file system), setting times and
+    `zip:permissions`. An entry written through a stream or a channel
+    appears when the stream or the channel is closed; closing the file
+    system closes the streams and channels still open, and the entries they
+    were writing are not written. Of two streams or channels writing one
+    entry, the one closed last wins. A directory which is not empty can not
+    be moved or replaced.
+-   A copy or a move which fails leaves no entry and no file of what it
+    had read, and a move whose source can not be deleted (a read-only
+    archive, a directory with entries) fails before its target changes. A
+    move between two archives, or between an archive and a file, is
+    complete only once the archives are closed: close the one moved to
+    first, since a failure to write it does not bring back the source. A
+    move between two archives whose source is written again while it is
+    moved keeps that source and fails with a `FileSystemException`.
+-   Changes are written when the file system is closed: the archive is
+    written anew to a temporary file next to it, which then replaces it, so
+    a failure while writing it leaves the old archive as it was. `close`
+    can still throw after the replacement, when it fails to delete the
+    temporary files of entries: the new archive is then in place. An
+    archive without changes is not written. Entries which were not changed
+    keep their data, names, times and extra fields, entries of a repeated
+    name included; data before the archive and the archive's comment are
+    kept, ZIP64 records are written where needed, and on Unix the archive
+    keeps its file permissions, and its owner and group where the process
+    may set them (else it gets those of a new temporary file, readable by
+    its owner only); access control lists are not copied. An archive opened
+    through a symbolic link is written where the link points. Only one
+    file system should have an archive open for writing: what another one,
+    or another program, writes to the file meanwhile is replaced.
+
+The file system is read only (`ReadOnlyFileSystemException`) when the
+archive is not writable or the `accessMode` property is `readOnly`.
+
+In a `jar:` URI the archive ends at the first `!/`. The URIs made by
+`Path.toUri` write a `!` of the archive's own path as `%21`, and a URI
+written by hand has to do the same.
+
+As on the JVM, `FileSystems.newFileSystem(path)` refuses a file which is
+not an archive with a `ZipException` only when its name ends with `.zip`
+or `.jar`. Other files and directories are left to the next installed
+provider, and `ProviderNotFoundException` is thrown when none takes them.
+
+Not supported: encrypted entries, compression methods other than stored
+and deflated, the `releaseVersion` (multi-release jar) and
+`enablePosixFileAttributes` properties, the `encoding` property (names are
+UTF-8), `newFileChannel` on entries, `WatchService`, archives inside
+archives.
 
 (service_providers)=
 ## Support for discovering service providers
@@ -235,6 +378,14 @@ To use the custom implementation, the project's
 contain a file called `java.nio.file.spi.FileSystemProvider`.
 
 That file contains the line: `my.lib.MyCustomFileSystem`
+
+The toolchain also reads such files in subdirectories of
+`META-INF/services/`, for example
+`META-INF/services/scala-native/java.nio.file.spi.FileSystemProvider`,
+while a JVM reads only the files directly in `META-INF/services/`. A
+library built for both the JVM and Scala Native can put its Scala
+Native specific providers there, so that a JVM never tries to load
+them. The javalib does so for its zip file system provider.
 
 ### Step 2: Configure Scala Native
 

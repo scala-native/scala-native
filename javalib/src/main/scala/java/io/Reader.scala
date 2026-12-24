@@ -114,7 +114,8 @@ abstract class Reader() extends Readable with Closeable {
       } else {
         var start = 0
 
-        for (j <- 0 until nRead) {
+        var j = 0
+        while (j < nRead) {
           if ((cbuf(j) == '\n') || (cbuf(j) == '\r')) {
 
             /* The JVM readAllLines() specification of line terminators
@@ -165,6 +166,7 @@ abstract class Reader() extends Readable with Closeable {
           } else if (j == (nRead - 1)) { // partial line, cache it.
             sBldr.append(String.valueOf(cbuf, start, j - start + 1))
           }
+          j += 1
         }
       }
     }

@@ -55,6 +55,12 @@ private[scalanative] object PluginCompat:
   def toFileRef(path: NioPath)(using conv: FileConverter): FileRef =
     conv.toVirtualFile(path)
 
+  /** Placeholder path, e.g. `${BASE}/src`, keeping compilation outputs machine
+   *  independent. sbt resolves it before calling the compiler.
+   */
+  def toScalacOptionPath(path: NioPath)(using conv: FileConverter): String =
+    conv.toVirtualFile(path).id
+
   inline def toFileRef(file: File)(using conv: FileConverter): FileRef =
     toFileRef(file.toPath())
 
@@ -84,6 +90,10 @@ private[scalanative] object PluginCompat:
 
   val incrementalTestSettings: Seq[Setting[?]] =
     NativeIncrementalTest.incrementalTestSettings
+
+  /** Tasks reading their own task-scoped `testGrouping`. */
+  val testTaskKeys: Seq[Scoped] =
+    Seq(Keys.test, Keys.testOnly, Keys.testQuick, Keys.testSelected)
 
   def crossScalaNative(module: ModuleID): ModuleID =
     module.platform(ScalaNativePlatform.current)

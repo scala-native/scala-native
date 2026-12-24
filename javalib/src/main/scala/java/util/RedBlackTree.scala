@@ -55,6 +55,75 @@ private[util] object RedBlackTree {
     boundKind == NoBound || compare(key, bound) <= -boundKind
   }
 
+  // Validate only nested views, before intersection can discard a caller endpoint.
+  // The old and the requested bounds are in the backing comparator's order.
+  def checkNestedBounds[A](
+      lowerBound: A,
+      lowerKind: BoundKind,
+      upperBound: A,
+      upperKind: BoundKind,
+      requestedLower: A,
+      requestedLowerKind: BoundKind,
+      requestedUpper: A,
+      requestedUpperKind: BoundKind
+  )(implicit comp: Comparator[_ >: A]): Unit = {
+    if (lowerKind != NoBound || upperKind != NoBound) {
+      if (!isValidNestedEndpoint(
+            requestedLower,
+            requestedLowerKind,
+            lowerBound,
+            lowerKind,
+            upperBound,
+            upperKind
+          ) ||
+          !isValidNestedEndpoint(
+            requestedUpper,
+            requestedUpperKind,
+            lowerBound,
+            lowerKind,
+            upperBound,
+            upperKind
+          ))
+        throw new IllegalArgumentException(
+          "Requested endpoint is outside the parent range"
+        )
+
+      if (requestedLowerKind != NoBound && requestedUpperKind != NoBound &&
+          compare(requestedLower, requestedUpper) > 0)
+        throw new IllegalArgumentException(
+          "Requested lower bound exceeds the upper bound"
+        )
+    }
+  }
+
+  private def isValidNestedEndpoint[A](
+      key: A,
+      kind: BoundKind,
+      lowerBound: A,
+      lowerKind: BoundKind,
+      upperBound: A,
+      upperKind: BoundKind
+  )(implicit comp: Comparator[_ >: A]): Boolean = {
+    if (kind == NoBound) {
+      true
+    } else {
+      // An exclusive request may touch an excluded parent endpoint, but must
+      // still lie between both parent bounds.
+      val lowerCheckKind =
+        if (kind == ExclusiveBound && lowerKind == ExclusiveBound)
+          InclusiveBound
+        else
+          lowerKind
+      val upperCheckKind =
+        if (kind == ExclusiveBound && upperKind == ExclusiveBound)
+          InclusiveBound
+        else
+          upperKind
+      isWithinLowerBound(key, lowerBound, lowerCheckKind) &&
+        isWithinUpperBound(key, upperBound, upperCheckKind)
+    }
+  }
+
   def intersectLowerBounds[A](bound1: Bound[A], bound2: Bound[A])(implicit
       comp: Comparator[_ >: A]
   ): Bound[A] = {
@@ -99,6 +168,11 @@ private[util] object RedBlackTree {
    */
 
   final class Tree[A, B](var root: Node[A, B], var size: Int) {
+
+    /** Number of structural modifications, checked by the fail-fast iterators.
+     */
+    var modCount: Int = 0
+
     def treeCopy(): Tree[A, B] = new Tree(copyTree(root), size)
   }
 
@@ -181,7 +255,11 @@ private[util] object RedBlackTree {
      * monomorphic casts that can fail. This is according to spec for TreeSet
      * and TreeMap.
      */
-    comp.asInstanceOf[Comparator[Any]].compare(key1, key2)
+    NaturalComparator.compareWith(
+      comp.asInstanceOf[Comparator[Any]],
+      key1,
+      key2
+    )
   }
 
   // ---- getters ----
@@ -235,6 +313,7 @@ private[util] object RedBlackTree {
   def clear(tree: Tree[_, _]): Unit = {
     tree.root = null
     tree.size = 0
+    tree.modCount += 1
   }
 
   // ---- search ----
@@ -448,6 +527,7 @@ private[util] object RedBlackTree {
 
       fixAfterInsert(tree, newNode)
       tree.size += 1
+      tree.modCount += 1
 
       null.asInstanceOf[B]
     }
@@ -570,6 +650,7 @@ private[util] object RedBlackTree {
     }
 
     tree.size -= 1
+    tree.modCount += 1
   }
 
   /* `node` can be `null` (in which case it is black), so we have to pass
@@ -791,9 +872,15 @@ private[util] object RedBlackTree {
   ) extends Iterator[R] {
 
     private var lastNode: Node[A, B] = _ // null
+    private var expectedModCount = tree.modCount
 
     protected def advance(node: Node[A, B]): Node[A, B]
     protected def nextResult(node: Node[A, B]): R
+
+    @inline
+    private def checkForComodification(): Unit =
+      if (tree.modCount != expectedModCount)
+        throw new ConcurrentModificationException()
 
     def hasNext(): Boolean = nextNode ne null
 
@@ -801,6 +888,7 @@ private[util] object RedBlackTree {
       val node = nextNode
       if (node eq null)
         throw new NoSuchElementException("next on empty iterator")
+      checkForComodification()
       lastNode = node
       nextNode = advance(node)
       nextResult(node)
@@ -810,8 +898,10 @@ private[util] object RedBlackTree {
       val node = lastNode
       if (node eq null)
         throw new IllegalStateException()
+      checkForComodification()
       deleteNode(tree, node)
       lastNode = null
+      expectedModCount = tree.modCount
     }
   }
 

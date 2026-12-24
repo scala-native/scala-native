@@ -2,7 +2,6 @@ package java.net
 
 import java.io.{FileDescriptor, IOException}
 
-import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.netinet.{in, inOps}
 import scala.scalanative.posix.string.memcpy
@@ -26,7 +25,7 @@ object SocketHelpers {
     WinSocketApiOps.init()
   }
 
-  // scripted-tests/run/java-net-socket.scala uses this method.
+  // scripted-tests/platform-specific/java-net-socket uses this method.
   def isReachableByEcho(ip: String, timeout: Int, port: Int): Boolean = {
     val s = new java.net.Socket()
     val isReachable =
@@ -95,8 +94,33 @@ object SocketHelpers {
         System.getProperty("java.net.preferIPv4Stack", "false")
       )
 
-    // Do the expensive test last.
-    systemPropertyForcesIPv4 || !isIPv6Configured()
+    // Do the expensive tests last.
+    systemPropertyForcesIPv4 || !isIPv6Configured() || !isDualStackSupported()
+  }
+
+  /* Sockets are dual-stack: AF_INET6 sockets also serve IPv4 peers through
+   * IPv4-mapped addresses. Some systems disable it by default (FreeBSD,
+   * NetBSD: net.inet6.ip6.v6only=1) or do not support it at all (OpenBSD).
+   */
+  private[net] def setDualStack(fd: CInt): Boolean = {
+    val v6Only = stackalloc[CInt]()
+    !v6Only = 0
+    setsockopt(
+      fd,
+      in.IPPROTO_IPV6,
+      in.IPV6_V6ONLY,
+      v6Only.asInstanceOf[Ptr[Byte]],
+      sizeof[CInt].toUInt
+    ) == 0
+  }
+
+  private def isDualStackSupported(): Boolean = if (isWindows) false
+  else {
+    val fd = socket.socket(AF_INET6, SOCK_STREAM, 0)
+    if (fd < 0) false
+    else
+      try setDualStack(fd)
+      finally scala.scalanative.posix.unistd.close(fd)
   }
 
   private[net] def getUseIPv4Stack(): Boolean = useIPv4Stack
@@ -131,7 +155,7 @@ object SocketHelpers {
   // Return text translation of getaddrinfo (gai) error code.
   private[net] def getGaiErrorMessage(gaiErrorCode: CInt): String = {
     if (isWindows) {
-      "getAddrInfo error code: ${gaiErrorCode}"
+      s"getaddrinfo error code: ${gaiErrorCode}"
     } else {
       fromCString(gai_strerror(gaiErrorCode))
     }
@@ -400,16 +424,9 @@ object SocketHelpers {
 
   /* Return the wildcard address corresponding directly to the IP stack in use.
    * This address has not been selected by getPreferIPv6Addresses().
-   *
-   * This section will need to be revisited as more robust FreeBSD support
-   * is added.  The assumption here is that FreeBSD always returns the
-   * IPv4 wildcard. That assumption/guess needs to be verified.
-   * FreeBSD & NetBSD are reported to separate IPv4 & IPv6 stacks.
    */
-
   private[net] def getWildcardAddressForBind(): InetAddress = {
-    if (LinktimeInfo.isFreeBSD) wildcardIPv4
-    else if (useIPv4Stack) wildcardIPv4
+    if (useIPv4Stack) wildcardIPv4
     else wildcardIPv6
   }
 
@@ -464,17 +481,11 @@ private[net] object SocketHelpersNative {
  * Those definitions are not POSIX
  */
 @extern
+@define("__SCALANATIVE_JAVALIB_NETINET_IP")
 private[net] object ip {
   type ip_mreq = CStruct2[
     in_addr, // imr_multiaddr
     in_addr // imr_address
-  ]
-
-  // Linux only
-  type ip_mreqn = CStruct3[
-    in_addr, // imr_multiaddr
-    in_addr, // imr_address
-    CInt // imr_ifindex
   ]
 
   @name("scalanative_ip_multicast_ttl")
@@ -494,15 +505,6 @@ private[net] object ipOps {
     def imr_address: in_addr = ptr._2
     def imr_multiaddr_=(v: in_addr): Unit = ptr._1 = v
     def imr_address_=(v: in_addr): Unit = ptr._2 = v
-  }
-
-  implicit class mip_mreqnOps(val ptr: Ptr[ip_mreqn]) extends AnyVal {
-    def imr_multiaddr: in_addr = ptr._1
-    def imr_address: in_addr = ptr._2
-    def imr_ifindex: CInt = ptr._3
-    def imr_multiaddr_=(v: in_addr): Unit = ptr._1 = v
-    def imr_address_=(v: in_addr): Unit = ptr._2 = v
-    def imr_ifindex_=(v: CInt): Unit = ptr._3 = v
   }
 }
 

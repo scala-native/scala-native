@@ -1,9 +1,12 @@
 package org.scalanative.testsuite.javalib.util.stream
 
-import java.util.function.Consumer
-import java.util.stream._
-import java.util.{Arrays, List}
+// format: off
 import java.{lang => jl}
+import java.{util => ju}
+import java.util.{concurrent => juc, function => juf}
+import java.util.{Arrays, List, Spliterator}
+import java.util.stream._
+// format: on
 
 import org.junit.Assert._
 import org.junit.{Ignore, Test}
@@ -34,7 +37,7 @@ class StreamTestOnJDK16 {
     // Here the result type matches the element type.
     // Next challenge, make the types differ.
     val mappedMulti =
-      s.mapMulti((element: String, consumer: Consumer[_ >: String]) =>
+      s.mapMulti((element: String, consumer: juf.Consumer[_ >: String]) =>
         if (element == "Rabbit") {
           for (j <- 1 to 3)
             consumer.accept(s"Rabbit_${j}")
@@ -69,7 +72,7 @@ class StreamTestOnJDK16 {
 
     // By design & intent, the element and result types differ.
     val mappedMulti =
-      s.mapMulti((element: Item, consumer: Consumer[_ >: String]) =>
+      s.mapMulti((element: Item, consumer: juf.Consumer[_ >: String]) =>
         if (element.upc == 6) {
           for (j <- 1 to 2)
             consumer.accept(s"${element.name}_${j}")
@@ -277,5 +280,490 @@ class StreamTestOnJDK16 {
 
     assertEquals("distinct size", expectedList.size, distinctElements.size)
     assertEquals("contents", expectedList, distinctElements)
+  }
+
+  /* See SN PR #5647 for reasoning for all spliterator checks below
+   */
+
+  @Test def streamMap_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mapped =
+      sortedSet
+        .stream()
+        .map[jl.Integer](x => -x)
+
+    val resultCharacteristics = mapped.spliterator().characteristics()
+
+    assertEquals(
+      "map spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamMapToDouble_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mappedToDouble =
+      sortedSet
+        .stream()
+        .mapToDouble(element => (3.0 * element.doubleValue()))
+
+    val resultCharacteristics =
+      mappedToDouble.spliterator().characteristics()
+
+    assertEquals(
+      "mapToDouble spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamMapToInt_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mappedToInt =
+      sortedSet
+        .stream()
+        .mapToInt(element => (4 * element.intValue))
+
+    val resultCharacteristics =
+      mappedToInt.spliterator().characteristics()
+
+    assertEquals(
+      "mapToInt spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamMapToLong_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mappedToLong =
+      sortedSet
+        .stream()
+        .mapToLong(element => (5L * element.longValue()))
+
+    val resultCharacteristics =
+      mappedToLong.spliterator().characteristics()
+
+    assertEquals(
+      "mapToLong spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamMapMulti_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mappedMulti =
+      sortedSet
+        .stream()
+        .mapMulti(
+          (element: jl.Integer, consumer: juf.Consumer[_ >: jl.Integer]) =>
+            for (j <- 1 to 2)
+              consumer.accept(-element)
+        )
+
+    val resultCharacteristics = mappedMulti.spliterator().characteristics()
+
+    assertEquals(
+      "multiMap spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamMapMultiToDouble_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mappedMultiToDouble =
+      sortedSet
+        .stream()
+        .mapMultiToDouble((element, doubleConsumer) =>
+          for (j <- 1 to 2)
+            doubleConsumer.accept(2.0 * element.doubleValue())
+        )
+
+    val resultCharacteristics =
+      mappedMultiToDouble.spliterator().characteristics()
+
+    assertEquals(
+      "multiMapToDouble spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamMapMultiToInt_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mappedMultiToInt =
+      sortedSet
+        .stream()
+        .mapMultiToInt((element, intConsumer) =>
+          for (j <- 1 to 2)
+            intConsumer.accept(j)
+        )
+
+    val resultCharacteristics =
+      mappedMultiToInt.spliterator().characteristics()
+
+    assertEquals(
+      "multiMapToInt spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamMapMultiToLong_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mappedMultiToLong =
+      sortedSet
+        .stream()
+        .mapMultiToLong((element, longConsumer) =>
+          for (j <- 1 to 2)
+            longConsumer.accept(j.toLong)
+        )
+
+    val resultCharacteristics =
+      mappedMultiToLong.spliterator().characteristics()
+
+    assertEquals(
+      "multiMapToLong spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamFlatMap_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mapper = new juf.Function[jl.Integer, Stream[jl.Integer]] {
+      override def apply(v: jl.Integer): Stream[jl.Integer] =
+        Stream.of(
+          jl.Integer.valueOf(1),
+          jl.Integer.valueOf(2),
+          jl.Integer.valueOf(3),
+          jl.Integer.valueOf(4)
+        )
+    }
+
+    val flatMapped =
+      sortedSet
+        .stream()
+        .flatMap(mapper)
+
+    val resultCharacteristics = flatMapped.spliterator().characteristics()
+
+    assertEquals(
+      "flatMap spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamFlatMapToDouble_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mapper = new juf.Function[jl.Integer, DoubleStream] {
+      override def apply(v: jl.Integer): DoubleStream =
+        DoubleStream.of(1.0, 2.0, 3.0, 4.0)
+    }
+
+    val flatMappedToDouble =
+      sortedSet
+        .stream()
+        .flatMapToDouble(mapper)
+
+    val resultCharacteristics =
+      flatMappedToDouble.spliterator().characteristics()
+
+    assertEquals(
+      "flatMapToDouble spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamFlatMapToInt_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mapper = new juf.Function[jl.Integer, IntStream] {
+      override def apply(v: jl.Integer): IntStream =
+        IntStream.of(1, 2, 3, 4)
+    }
+
+    val flatMappedToInt =
+      sortedSet
+        .stream()
+        .flatMapToInt(mapper)
+
+    val resultCharacteristics =
+      flatMappedToInt.spliterator().characteristics()
+
+    assertEquals(
+      "flatMapToInt spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamFlatMapToLong_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    for (j <- 1 to 4)
+      sortedSet.add(jl.Integer.valueOf(j))
+
+    val expectedCharacteristics = // Decimal: 16 Hex: F
+      Spliterator.ORDERED
+
+    val mapper = new juf.Function[jl.Integer, LongStream] {
+      override def apply(v: jl.Integer): LongStream =
+        LongStream.of(1L, 2L, 3L, 4L)
+    }
+
+    val flatMappedToLong =
+      sortedSet
+        .stream()
+        .flatMapToLong(mapper)
+
+    val resultCharacteristics =
+      flatMappedToLong.spliterator().characteristics()
+
+    assertEquals(
+      "flatMapToLong spliterator characteristics",
+      expectedCharacteristics,
+      resultCharacteristics
+    )
+  }
+
+  @Test def streamFilter_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    locally {
+      for (j <- 1 to 4)
+        sortedSet.add(jl.Integer.valueOf(j))
+
+      val expectedCharacteristics = // Decimal: 21 Hex: 0x15
+        Spliterator.ORDERED |
+          Spliterator.SORTED |
+          Spliterator.DISTINCT
+
+      val filtered =
+        sortedSet
+          .stream()
+          .filter(x => (x < 3))
+
+      val resultCharacteristics = filtered.spliterator().characteristics()
+
+      assertEquals(
+        "filter spliterator characteristics",
+        expectedCharacteristics,
+        resultCharacteristics
+      )
+    }
+
+    locally {
+      for (j <- 1 to 4)
+        sortedSet.add(jl.Integer.valueOf(j))
+
+      val filteredSpliter =
+        sortedSet
+          .stream()
+          .filter(x => (x < 3))
+          .spliterator()
+
+      assertEquals(
+        "filter getComparator - should not throw",
+        null,
+        filteredSpliter.getComparator()
+      )
+    }
+  }
+
+  @Test def streamLimit_SpliteratorCharacteristics(): Unit = {
+    val sortedSet = new juc.ConcurrentSkipListSet[jl.Integer]()
+
+    locally {
+      for (j <- 1 to 10)
+        sortedSet.add(jl.Integer.valueOf(j))
+
+      val expectedCharacteristics = // Decimal: 21 Hex: 0x15
+        Spliterator.ORDERED |
+          Spliterator.SORTED |
+          Spliterator.DISTINCT
+
+      val limited =
+        sortedSet
+          .stream()
+          .limit(5)
+
+      val resultCharacteristics = limited.spliterator().characteristics()
+
+      assertEquals(
+        "limit spliterator characteristics",
+        expectedCharacteristics,
+        resultCharacteristics
+      )
+    }
+
+    locally {
+      val limitedSpliter =
+        sortedSet
+          .stream()
+          .limit(6)
+          .spliterator()
+
+      assertEquals(
+        "limit getComparator - should not throw",
+        null,
+        limitedSpliter.getComparator()
+      )
+    }
+  }
+
+  @Test def streamSorted_SpliteratorCharacteristics(): Unit = {
+    val unsortedSrc = new ju.ArrayList[jl.Integer]()
+
+    for (j <- 1 to 5)
+      unsortedSrc.add(jl.Integer.valueOf(j))
+    for (j <- 10 until 5 by -1)
+      unsortedSrc.add(jl.Integer.valueOf(j))
+
+    locally {
+
+      assertFalse(
+        "src should not have SORTED characteristic",
+        unsortedSrc.spliterator.hasCharacteristics(Spliterator.SORTED)
+      )
+
+      val sortedCharacteristics = // may have additional, such as SIZED
+        Spliterator.ORDERED |
+          Spliterator.SORTED
+
+      val sorted =
+        unsortedSrc
+          .stream()
+          .sorted()
+
+      assertTrue(
+        "sorted spliterator has at least ORDERED and SORTED characteristics",
+        sorted.spliterator().hasCharacteristics(sortedCharacteristics)
+      )
+    }
+
+    locally {
+      val sortedSpliter =
+        unsortedSrc
+          .stream()
+          .sorted()
+          .spliterator()
+
+      assertEquals(
+        "sorted getComparator - should not throw",
+        null,
+        sortedSpliter.getComparator()
+      )
+    }
+  }
+
+  @Test def streamSortedByComparator_SpliteratorCharacteristics(): Unit = {
+    val unsortedSrc = new ju.ArrayList[jl.Integer]()
+
+    for (j <- 1 to 5)
+      unsortedSrc.add(jl.Integer.valueOf(j))
+    for (j <- 10 until 5 by -1)
+      unsortedSrc.add(jl.Integer.valueOf(j))
+
+    val cmp = ju.Comparator.reverseOrder[Integer]()
+
+    assertFalse(
+      "src should not have SORTED characteristic",
+      unsortedSrc.spliterator.hasCharacteristics(Spliterator.SORTED)
+    )
+
+    val sortedCharacteristics = // may have additional, such as SIZED
+      Spliterator.ORDERED
+
+    val sorted =
+      unsortedSrc
+        .stream()
+        .sorted(cmp)
+
+    assertTrue(
+      "sorted spliterator has at least ORDERED characteristics",
+      sorted.spliterator().hasCharacteristics(Spliterator.ORDERED)
+    )
   }
 }

@@ -21,6 +21,7 @@
 #include <errno.h>
 
 atomic_bool Synchronizer_stopThreads = false;
+atomic_int Synchronizer_lifecycleWaiters = 0;
 static mutex_t synchronizerLock;
 
 // =============================================================================
@@ -44,7 +45,7 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
             GC_LOG_WARN("  Thread id=%lu, stackBottom=%p, state=%s, alive=%s",
                         (unsigned long)thread->thread,
 #endif
-                        (void *)MutatorThread_getStackBottom(thread),
+                        (void *)thread->stackBottom,
                         state == GC_MutatorThreadState_Managed ? "Managed"
                                                                : "Unmanaged",
                         alive ? "yes" : "NO (zombie)");
@@ -58,14 +59,6 @@ static void Synchronizer_diagnoseStuckThreads(MutatorThread *self,
         "  - Infinite loop in native code\n"
         "  - Deadlock with resource held by waiting thread");
 }
-
-#ifndef _WIN32
-/* Receiving and handling SIGINT/SIGTERM during GC would lead to deadlocks
-   It can happen when thread executing GC would be suspended by signal handler.
-   Function executing handler might allocate new objects using GC, but when
-   doing so it would be stopped in Synchronizer_yield */
-static sigset_t signalsBlockedDuringGC;
-#endif
 
 // Internal API used to implement threads execution yielding
 static void Synchronizer_SuspendThreads(void);
@@ -82,6 +75,9 @@ static void Synchronizer_WaitForResumption(MutatorThread *selfThread);
 // so Synchronizer_yield runs from the asm trampoline (normal context), not
 // inside the signal handler. See docs/contrib/gc-safepoint-trampoline.md.
 // Windows: still yields from the exception filter.
+//
+// All mutators poll one trap page, so a poll needs no thread-local lookup and
+// stays valid when a continuation resumes on another carrier thread.
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
 #include "shared/YieldPointTrap.h"
 #include "shared/SafepointPollTrampoline.h"
@@ -96,92 +92,41 @@ static void Synchronizer_WaitForResumption(MutatorThread *selfThread);
 #include <unistd.h>
 #endif
 
-SN_ThreadLocal void **scalanative_GC_yieldpoint_trap;
+void **scalanative_GC_yieldpoint_trap;
 
-static void YieldPointTrap_armAllMutators(void) {
-    MutatorThreads_foreach(mutatorThreads, node) {
-        YieldPointTrap_arm(node->value->yieldpointTrap);
-    }
-}
-
-static void YieldPointTrap_disarmAllMutators(void) {
-    MutatorThreads_foreach(mutatorThreads, node) {
-        YieldPointTrap_disarm(node->value->yieldpointTrap);
-    }
-}
-
-static bool isTrapFaultAddress(const void *faultAddress, const void *trapCell) {
-    if (faultAddress == NULL || trapCell == NULL) {
+// A trap fault is a load from the trap page by a registered mutator.
+static bool isTrapFault(const void *faultAddress, MutatorThread *self) {
+    void **trap = scalanative_GC_yieldpoint_trap;
+    if (self == NULL || faultAddress == NULL || trap == NULL) {
         return false;
     }
     uintptr_t pageSize = getPageSize();
     uintptr_t faultPage = ((uintptr_t)faultAddress) / pageSize;
-    uintptr_t trapPage = ((uintptr_t)trapCell) / pageSize;
+    uintptr_t trapPage = ((uintptr_t)trap) / pageSize;
     return faultPage == trapPage;
 }
 
 #ifdef _WIN32
-static bool isWin32AccessPermissionFault(EXCEPTION_POINTERS *ex) {
-    if (ex->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) {
-        return false;
-    }
-    ULONG_PTR type = ex->ExceptionRecord->ExceptionInformation[0];
-    return type == 0 || type == 1;
-}
-
-static bool isWin32ContinuationStaleTrapFault(EXCEPTION_POINTERS *ex,
-                                              MutatorThread *self) {
-    if (self == NULL) {
-        return false;
-    }
-    if (!isWin32AccessPermissionFault(ex)) {
-        return false;
-    }
-    if (!atomic_load_explicit(&Synchronizer_stopThreads,
-                              memory_order_acquire)) {
-        return false;
-    }
-    return true;
-}
-
-static void *currentYieldpointTrapCell(void) {
-    void *trapCell = NULL;
-    MutatorThread *self = currentMutatorThread;
-    if (self != NULL) {
-        trapCell = (void *)self->yieldpointTrap;
-    }
-    if (trapCell == NULL) {
-        trapCell = (void *)scalanative_GC_yieldpoint_trap;
-    }
-    return trapCell;
-}
-
+// Vectored: runs before any frame-based handler, whatever the stack.
 static LONG WINAPI SafepointTrapHandler(EXCEPTION_POINTERS *ex) {
-    if (ex->ExceptionRecord->ExceptionFlags != 0) {
-        return EXCEPTION_CONTINUE_SEARCH;
+    EXCEPTION_RECORD *record = ex->ExceptionRecord;
+    if (record->ExceptionFlags == 0 &&
+        record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        isTrapFault((void *)(uintptr_t)record->ExceptionInformation[1],
+                    currentMutatorThread)) {
+        Synchronizer_yield();
+        return EXCEPTION_CONTINUE_EXECUTION;
     }
-    switch (ex->ExceptionRecord->ExceptionCode) {
-    case EXCEPTION_ACCESS_VIOLATION: {
-        void *faultAddress =
-            (void *)(uintptr_t)ex->ExceptionRecord->ExceptionInformation[1];
-        void *trapCell = currentYieldpointTrapCell();
-        MutatorThread *self = currentMutatorThread;
-        bool isOwnTrap =
-            trapCell != NULL && isTrapFaultAddress(faultAddress, trapCell);
-        bool isStaleCarrierTrap =
-            !isOwnTrap && isWin32ContinuationStaleTrapFault(ex, self);
-        if (isOwnTrap || isStaleCarrierTrap) {
-            Synchronizer_yield();
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LONG WINAPI UnhandledAccessViolationFilter(EXCEPTION_POINTERS *ex) {
+    if (ex->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
         GC_LOG_WARN("Caught exception code %p in GC exception handler",
                     (void *)(uintptr_t)ex->ExceptionRecord->ExceptionCode);
         StackTrace_PrintStackTrace();
-        return EXCEPTION_CONTINUE_SEARCH;
     }
-    default:
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
 static struct sigaction previousSigsegvHandler = {};
@@ -213,43 +158,6 @@ static struct sigaction *previousSignalHandlerFor(int signal) {
     return NULL;
 }
 
-/*
- * Continuation migration may leave a previous carrier's TLS-derived trap
- * cell pointer cached in the resumed function's stack/registers (LLVM is
- * free to CSE `mrs tpidr_el0` and the subsequent TLS-slot dereference
- * across arbitrary call boundaries; the runtime cannot announce that a
- * scalanative_continuation_resume call may have moved execution onto a
- * different OS thread). The faulting load can therefore land on another
- * armed mutator's trap page rather than the current carrier's. Because
- * arming is global (Synchronizer_SuspendThreads sets stopThreads BEFORE
- * arming every mutator's trap page), any access-permission fault from a
- * registered mutator while stopThreads is set is a legitimate safepoint
- * trap on the current carrier - yielding here makes the current carrier
- * observe stopThreads and synchronise correctly on the next resume.
- */
-static bool isAccessPermissionFault(int signal, int si_code) {
-    if (signal == SIGSEGV)
-        return si_code == SEGV_ACCERR;
-#ifdef __APPLE__
-    if (signal == SIGBUS)
-        return si_code == BUS_ADRERR;
-#endif
-    return false;
-}
-
-static bool isContinuationStaleTrapFault(int signal, siginfo_t *siginfo,
-                                         MutatorThread *self) {
-    if (self == NULL)
-        return false;
-    if (!isSafepointTrapSignal(signal))
-        return false;
-    if (!isAccessPermissionFault(signal, siginfo->si_code))
-        return false;
-    if (!atomic_load_explicit(&Synchronizer_stopThreads, memory_order_acquire))
-        return false;
-    return true;
-}
-
 static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
     int old_errno = errno;
     if (isSelfSentSignal(siginfo) ||
@@ -258,19 +166,8 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
         errno = old_errno;
         return;
     }
-    void *trapCell = NULL;
     MutatorThread *self = currentMutatorThread;
-    if (self != NULL) {
-        trapCell = (void *)self->yieldpointTrap;
-    }
-    if (trapCell == NULL) {
-        trapCell = (void *)scalanative_GC_yieldpoint_trap;
-    }
-    bool isOwnTrap = isSafepointTrapSignal(signal) && trapCell != NULL &&
-                     isTrapFaultAddress(siginfo->si_addr, trapCell);
-    bool isStaleCarrierTrap =
-        !isOwnTrap && isContinuationStaleTrapFault(signal, siginfo, self);
-    if (isOwnTrap || isStaleCarrierTrap) {
+    if (isSafepointTrapSignal(signal) && isTrapFault(siginfo->si_addr, self)) {
 #ifdef _WIN32
         Synchronizer_yield();
 #else
@@ -310,8 +207,11 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
 
 static void SetupYieldPointTrapHandler(void) {
 #ifdef _WIN32
-    // Call it as first exception handler
-    SetUnhandledExceptionFilter(&SafepointTrapHandler);
+    if (AddVectoredExceptionHandler(1, &SafepointTrapHandler) == NULL) {
+        GC_LOG_ERROR("Cannot setup safepoint synchronization handler");
+        exit(GetLastError());
+    }
+    SetUnhandledExceptionFilter(&UnhandledAccessViolationFilter);
 #else
     struct sigaction sa;
     memset(&sa, 0, sizeof(struct sigaction));
@@ -347,11 +247,6 @@ static void Synchronizer_WaitForResumption(MutatorThread *selfThread) {
         exit(GetLastError());
     }
 #else
-    // Not a signal: Darwin was seen to drop a SIGCONT wakeup. A pending flag
-    // keeps an early wakeup; a stale one only causes a stopThreads re-check.
-    // Without the trampoline redirect this runs in the trap handler; the lock
-    // is only taken here and in Synchronizer_ResumeThread.
-    // Cancellation in the wait would hold the lock the collector resumes with.
     int oldCancelState;
     pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldCancelState);
     pthread_mutex_lock(&selfThread->wakeupLock);
@@ -384,11 +279,11 @@ static void Synchronizer_SuspendThreads(void) {
 #ifdef __APPLE__
     YieldPointTrap_unblockSignals();
 #endif
-    YieldPointTrap_armAllMutators();
+    YieldPointTrap_arm(scalanative_GC_yieldpoint_trap);
 }
 
 static void Synchronizer_ResumeThreads(void) {
-    YieldPointTrap_disarmAllMutators();
+    YieldPointTrap_disarm(scalanative_GC_yieldpoint_trap);
     atomic_store_explicit(&Synchronizer_stopThreads, false,
                           memory_order_release);
     // Pairs with the fence in Synchronizer_yield.
@@ -466,6 +361,8 @@ static void Synchronizer_afterForkChild(void) {
 #endif
     atomic_store_explicit(&Synchronizer_stopThreads, false,
                           memory_order_relaxed);
+    atomic_store_explicit(&Synchronizer_lifecycleWaiters, 0,
+                          memory_order_relaxed);
     MutatorThreads_afterForkChild();
     mutex_init(&heap.lock);
     mutex_init(&blockAllocator.allocationLock);
@@ -476,11 +373,9 @@ static void Synchronizer_afterForkChild(void) {
     if (customRoots != NULL)
         mutex_init(&customRoots->modificationLock);
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-    YieldPointTrap_afterForkChild();
     // Fork may copy an armed trap page.
-    if (currentMutatorThread != NULL &&
-        currentMutatorThread->yieldpointTrap != NULL)
-        YieldPointTrap_disarm(currentMutatorThread->yieldpointTrap);
+    if (scalanative_GC_yieldpoint_trap != NULL)
+        YieldPointTrap_disarm(scalanative_GC_yieldpoint_trap);
 #endif
 }
 #endif
@@ -530,6 +425,10 @@ static bool Synchronizer_reapTerminated(MutatorThread *self) {
 void Synchronizer_init(void) {
     mutex_init(&synchronizerLock);
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
+    scalanative_GC_yieldpoint_trap = YieldPointTrap_init();
+    if (scalanative_GC_yieldpoint_trap == NULL)
+        exit(1);
+    YieldPointTrap_disarm(scalanative_GC_yieldpoint_trap);
     SetupYieldPointTrapHandler();
 #else
 #ifdef _WIN32
@@ -540,9 +439,6 @@ void Synchronizer_init(void) {
         exit(1);
     }
 #else
-    sigemptyset(&signalsBlockedDuringGC);
-    sigaddset(&signalsBlockedDuringGC, SIGINT);
-    sigaddset(&signalsBlockedDuringGC, SIGTERM);
     if (pthread_mutex_init(&threadSuspension.lock, NULL) != 0 ||
         pthread_cond_init(&threadSuspension.resume, NULL) != 0) {
         GC_LOG_ERROR("Failed to setup synchronizer lock: %s", strerror(errno));
@@ -564,9 +460,14 @@ void Synchronizer_init(void) {
 void Synchronizer_yield(void) {
     SpillCalleeSavedRegisters();
     MutatorThread *self = currentMutatorThread;
-    MutatorThread_switchState(self, GC_MutatorThreadState_Unmanaged);
+    // An unmanaged thread's published snapshot may be under scan already.
+    if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
+        GC_MutatorThreadState_Unmanaged)
+        MutatorThread_switchState(self, GC_MutatorThreadState_Unmanaged);
     atomic_thread_fence(memory_order_seq_cst);
 
+    atomic_fetch_add_explicit(&Synchronizer_lifecycleWaiters, 1,
+                              memory_order_relaxed);
     atomic_store_explicit(&self->isWaiting, true, memory_order_release);
     // Pairs with the fence in Synchronizer_ResumeThreads.
     atomic_thread_fence(memory_order_seq_cst);
@@ -579,7 +480,22 @@ void Synchronizer_yield(void) {
     /* A subsequent collection can begin after the resume notification. Admit
      * under the lifecycle lock before executing managed code again. */
     MutatorThread_admit(self);
+    atomic_fetch_sub_explicit(&Synchronizer_lifecycleWaiters, 1,
+                              memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
+}
+
+/* Let mutators resumed by the previous collection, or waiting to register or
+ * be admitted, take the thread list lock first. Otherwise a thread collecting
+ * in a loop retakes it every time and starves them. Bounded, so a mutator that
+ * is slow to get scheduled cannot hold up collection. */
+static void Synchronizer_awaitLifecycleWaiters(void) {
+    uint64_t start = Time_current_millis();
+    while (atomic_load_explicit(&Synchronizer_lifecycleWaiters,
+                                memory_order_acquire) > 0 &&
+           Time_current_millis() - start < 100) {
+        thread_yield();
+    }
 }
 
 static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
@@ -595,9 +511,7 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
         mutex_unlock(&synchronizerLock);
         return false;
     }
-#ifndef _WIN32
-    sigprocmask(SIG_BLOCK, &signalsBlockedDuringGC, NULL);
-#endif
+    Synchronizer_awaitLifecycleWaiters();
 
     // Don't allow for registration of any new threads
     MutatorThreads_lockRead();
@@ -690,9 +604,6 @@ void Synchronizer_release(void) {
                               GC_MutatorThreadState_Managed);
     MutatorThreads_unlockRead();
     mutex_unlock(&synchronizerLock);
-#ifndef _WIN32
-    sigprocmask(SIG_UNBLOCK, &signalsBlockedDuringGC, NULL);
-#endif
 }
 
 #endif

@@ -5,25 +5,25 @@ private[interflow] trait Log { self: Interflow =>
   private def show: Boolean =
     false
 
-  def in[T](msg: String)(f: => T): T = {
-    log(msg)
-    pushContext(msg)
-    try {
-      if (show) {
+  def in[T](msg: => String)(f: => T): T =
+    if (!show) f
+    else {
+      log(msg)
+      pushContext(msg)
+      try {
         val start = System.nanoTime
         val res = f
         val end = System.nanoTime
         log(s"done $msg (${(end - start) / 1000000d})")
         res
-      } else f
-    } catch {
-      case e: Throwable =>
-        log("unwinding " + msg + " due to: " + e.toString)
-        throw e
-    } finally {
-      popContext()
+      } catch {
+        case e: Throwable =>
+          log("unwinding " + msg + " due to: " + e.toString)
+          throw e
+      } finally {
+        popContext()
+      }
     }
-  }
 
   def log(msg: => String): Unit =
     if (show) {

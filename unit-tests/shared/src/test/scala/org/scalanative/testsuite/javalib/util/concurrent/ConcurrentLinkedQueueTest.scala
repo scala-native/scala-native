@@ -9,6 +9,7 @@ package org.scalanative.testsuite.javalib.util.concurrent
 
 import java.util
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.function.Consumer
 import java.util.{Arrays, Collection, NoSuchElementException, Queue}
 
 import org.junit.Assert._
@@ -245,6 +246,35 @@ class ConcurrentLinkedQueueTest extends JSR166Test {
     }
   }
 
+  @Test def testCollectionSourcesFollowIteratorOrder(): Unit = {
+    val resident = new Item(0)
+    val first = new Item(1)
+    val second = new Item(2)
+    // The source has no specified order; forEach and iterator may differ.
+    val source = new util.AbstractCollection[Item] {
+      override def size(): Int = 2
+
+      override def iterator(): util.Iterator[Item] =
+        Arrays.asList(first, second).iterator()
+
+      override def forEach(action: Consumer[_ >: Item]): Unit = {
+        action.accept(second)
+        action.accept(first)
+      }
+    }
+
+    val copied = new ConcurrentLinkedQueue[Item](source)
+    val appended = new ConcurrentLinkedQueue[Item]()
+    assertTrue(appended.offer(resident))
+    assertTrue(appended.addAll(source))
+    assertSame(resident, appended.poll())
+    for (queue <- Seq(copied, appended)) {
+      assertSame(first, queue.poll())
+      assertSame(second, queue.poll())
+      assertNull(queue.poll())
+    }
+  }
+
   /** poll succeeds unless empty
    */
   @Test def testPoll(): Unit = {
@@ -475,7 +505,7 @@ class ConcurrentLinkedQueueTest extends JSR166Test {
 
   /** toArray(incompatible array type) throws ArrayStoreException
    */
-  @Ignore("No array object exact element type information in SN runtime")
+  @Ignore("Stores into arrays of references are not type checked")
   @Test def testToArray_incompatibleArrayType(): Unit = {
     val q: ConcurrentLinkedQueue[Item] =
       ConcurrentLinkedQueueTest.populatedQueue(SIZE)

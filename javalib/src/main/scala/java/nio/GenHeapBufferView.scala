@@ -2,8 +2,6 @@ package java.nio
 
 import java.util.Objects
 
-import scala.scalanative.unsafe._
-
 // Ported from Scala.js
 private[nio] object GenHeapBufferView {
   def apply[B <: Buffer](self: B): GenHeapBufferView[B] =
@@ -143,17 +141,4 @@ private[nio] final class GenHeapBufferView[B <: Buffer](val self: B)
   def generic_order(): ByteOrder =
     if (isBigEndian) ByteOrder.BIG_ENDIAN
     else ByteOrder.LITTLE_ENDIAN
-
-  @inline
-  def byteArrayBits(implicit
-      newHeapBufferView: NewThisHeapBufferView
-  ): ByteArrayBits = {
-    ByteArrayBits(
-      _byteArray.at(0),
-      _offset,
-      isBigEndian,
-      newHeapBufferView.bytesPerElem
-    )
-  }
-
 }

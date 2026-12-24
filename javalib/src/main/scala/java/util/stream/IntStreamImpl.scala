@@ -717,16 +717,9 @@ private[stream] class IntStreamImpl(
     val knownSize = _spliter.getExactSizeIfKnown()
 
     if (knownSize < 0) {
-      val buffer = new ArrayList[scala.Int]()
-      _spliter.forEachRemaining((e: scala.Int) => { buffer.add(e); () })
-
-      // See if there is a more efficient way of doing this.
-      val nElements = buffer.size()
-      val primitiveInts = new Array[scala.Int](nElements)
-      for (j <- 0 until nElements)
-        primitiveInts(j) = buffer.get(j)
-
-      primitiveInts
+      val buffer = new IntArrayBuffer()
+      _spliter.forEachRemaining(buffer: IntConsumer)
+      buffer.toArray()
     } else {
       val primitiveInts = new Array[scala.Int](knownSize.toInt)
       var j = 0
@@ -744,22 +737,16 @@ private[stream] class IntStreamImpl(
 object IntStreamImpl {
 
   class Builder extends IntStream.Builder {
-    private val buffer = new ArrayList[scala.Int]()
+    private val buffer = new IntArrayBuffer()
     private var built = false
 
     override def accept(t: scala.Int): Unit =
       if (built) StreamImpl.throwIllegalStateException()
-      else buffer.add(t)
+      else buffer.accept(t)
 
     override def build(): IntStream = {
       built = true
-      // See if there is a more efficient way of doing this.
-      val nElements = buffer.size()
-      val primitiveInts = new Array[scala.Int](nElements)
-      for (j <- 0 until nElements)
-        primitiveInts(j) = buffer.get(j)
-
-      val spliter = Arrays.spliterator(primitiveInts)
+      val spliter = Arrays.spliterator(buffer.toArray())
 
       new IntStreamImpl(spliter, parallel = false)
     }

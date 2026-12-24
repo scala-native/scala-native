@@ -35,8 +35,11 @@ private final class Xoshiro256PlusPlus private[random] (
     this({
       val buf = new Array[Long](4)
       val bb = ByteBuffer.wrap(seed)
-      for (j <- 0 until buf.length)
+      var j = 0
+      while (j < buf.length) {
         buf(j) = bb.getLong()
+        j += 1
+      }
       buf
     })
 
@@ -112,8 +115,10 @@ private final class Xoshiro256PlusPlus private[random] (
     var s2 = 0L
     var s3 = 0L
 
-    for (i <- 0 until table.length) {
-      for (b <- 0 until 64) {
+    var i = 0
+    while (i < table.length) {
+      var b = 0
+      while (b < 64) {
         if ((table(i) & (1L << b)) != 0) {
           s0 ^= state0
           s1 ^= state1
@@ -122,7 +127,9 @@ private final class Xoshiro256PlusPlus private[random] (
         }
 
         nextLong();
+        b += 1
       }
+      i += 1
     }
 
     state0 = s0

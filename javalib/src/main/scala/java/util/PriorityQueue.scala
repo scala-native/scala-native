@@ -138,6 +138,7 @@ class PriorityQueue[E] private (
       inner(i) = null.asInstanceOf[E]
     } else {
       inner(i) = inner(newLength)
+      inner(newLength) = null.asInstanceOf[E]
       fixUpOrDown(i)
     }
   }
@@ -223,6 +224,7 @@ class PriorityQueue[E] private (
       val newSize = innerNextIdx - 1
       val result = inner(1)
       inner(1) = inner(newSize)
+      inner(newSize) = null.asInstanceOf[E]
       innerNextIdx = newSize
       fixDown(1)
       result
@@ -234,6 +236,9 @@ class PriorityQueue[E] private (
   def comparator(): Comparator[_ >: E] =
     NaturalComparator.unselect(comp)
 
+  override def spliterator(): Spliterator[E] =
+    Spliterators.spliterator[E](this, Spliterator.NONNULL)
+
   // Heavy lifting: heap fixup
 
   /** Fixes the heap property around the child at index `m`, either up the tree
@@ -242,7 +247,11 @@ class PriorityQueue[E] private (
    */
   private def fixUpOrDown(m: Int): Unit = {
     val inner = this.inner // local copy
-    if (m > 1 && comp.compare(inner(m >> 1), inner(m)) > 0)
+    if (m > 1 && NaturalComparator.compareWith(
+          comp,
+          inner(m >> 1),
+          inner(m)
+        ) > 0)
       fixUp(m)
     else
       fixDown(m)
@@ -264,7 +273,7 @@ class PriorityQueue[E] private (
       if (m > 1) {
         val parent = m >> 1
         val innerAtParent = inner(parent)
-        if (comp.compare(innerAtParent, innerAtM) > 0) {
+        if (NaturalComparator.compareWith(comp, innerAtParent, innerAtM) > 0) {
           inner(parent) = innerAtM
           inner(m) = innerAtParent
           loop(parent)
@@ -296,14 +305,18 @@ class PriorityQueue[E] private (
         // if the left child is greater than the right child, switch to the right child
         if (j < size) {
           val innerAtJPlus1 = inner(j + 1)
-          if (comp.compare(innerAtJ, innerAtJPlus1) > 0) {
+          if (NaturalComparator.compareWith(
+                comp,
+                innerAtJ,
+                innerAtJPlus1
+              ) > 0) {
             j += 1
             innerAtJ = innerAtJPlus1
           }
         }
 
         // if the node `m` is greater than the selected child, swap and recurse
-        if (comp.compare(innerAtM, innerAtJ) > 0) {
+        if (NaturalComparator.compareWith(comp, innerAtM, innerAtJ) > 0) {
           inner(m) = innerAtJ
           inner(j) = innerAtM
           loop(j)

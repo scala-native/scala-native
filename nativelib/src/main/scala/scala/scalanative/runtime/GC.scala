@@ -20,9 +20,10 @@ object GC {
   @name("scalanative_GC_alloc_large")
   private[runtime] def alloc_large(cls: Class[_], size: RawSize): RawPtr =
     extern
+  // `cls` is the RTTI of an array class
   @name("scalanative_GC_alloc_array")
-  private[runtime] def alloc_array[T <: Array[_]](
-      cls: Class[T],
+  private[runtime] def alloc_array(
+      cls: RawPtr,
       length: RawSize,
       stride: RawSize
   ): RawPtr = extern
@@ -45,6 +46,16 @@ object GC {
   def getMaxHeapSize(): CSize = extern
   @name("scalanative_GC_get_used_heapsize")
   def getUsedHeapSize(): CSize = extern
+  // The memory held by the heap for objects, allocated or not
+  @name("scalanative_GC_get_total_heapsize")
+  def getTotalHeapSize(): CSize = extern
+  // The part of the total heap size not taken by objects
+  @name("scalanative_GC_get_free_heapsize")
+  def getFreeHeapSize(): CSize = extern
+  // The size the heap does not grow beyond, at least the total heap size and
+  // the maximal CSize if unlimited
+  @name("scalanative_GC_get_heap_limit")
+  def getHeapLimit(): CSize = extern
 
   // The total (cumulative) number of GC runs
   @name("scalanative_GC_stats_collection_total")
@@ -52,6 +63,60 @@ object GC {
   // The total (cumulative) time in nanos spent on GC runs
   @name("scalanative_GC_stats_collection_duration_total")
   def getStatsCollectionDurationTotal(): CSize = extern
+
+  /** Handle of the calling thread for [[getThreadAllocatedBytes]]. */
+  @name("scalanative_GC_get_current_thread_handle")
+  def getCurrentThreadHandle(): RawPtr = extern
+
+  /** Bytes allocated by the calling thread, with header and alignment. */
+  @name("scalanative_GC_get_current_thread_allocated_bytes")
+  def getCurrentThreadAllocatedBytes(): Long = extern
+
+  /** Bytes allocated by the handle's thread, -1 if it ended. */
+  @blocking
+  @name("scalanative_GC_get_thread_allocated_bytes")
+  def getThreadAllocatedBytes(threadHandle: RawPtr): Long = extern
+
+  /** Bytes allocated by all threads, including ended ones. */
+  @blocking
+  @name("scalanative_GC_get_total_allocated_bytes")
+  def getTotalAllocatedBytes(): Long = extern
+
+  /** Logs once if the metrics were disabled in the build. */
+  @name("scalanative_GC_warn_metrics_disabled")
+  def warnMetricsDisabled(): Unit = extern
+
+  /** The number of memory pools of the heap, 0 without metrics. */
+  @name("scalanative_GC_memory_pool_count")
+  def getMemoryPoolCount(): CInt = extern
+
+  /** Name of pool `0 until getMemoryPoolCount`. */
+  @name("scalanative_GC_memory_pool_name")
+  def getMemoryPoolName(pool: CInt): CString = extern
+
+  /** Kinds of pool usage, `GC_MemoryPoolUsage` in ScalaNativeGC.h */
+  type MemoryPoolUsage = CInt
+  object MemoryPoolUsage {
+    final val Current = 0
+    final val Peak = 1
+    final val AfterCollection = 2
+  }
+
+  /** Writes init, used, committed and max bytes of the pool's `kind` usage;
+   *  false if unknown.
+   */
+  @blocking
+  @name("scalanative_GC_memory_pool_usage")
+  def getMemoryPoolUsage(
+      pool: CInt,
+      kind: MemoryPoolUsage,
+      usage: Ptr[Long]
+  ): CBool = extern
+
+  /** Resets the peak usage to the current usage. */
+  @blocking
+  @name("scalanative_GC_memory_pool_reset_peak")
+  def resetMemoryPoolPeak(pool: CInt): Unit = extern
 
   /*  Multithreading awareness for GC Every implementation of GC supported in
    *  ScalaNative needs to register a given thread The main thread is
@@ -121,13 +186,13 @@ object GC {
   @name("scalanative_GC_yield")
   private[runtime] def `yield`(): Unit = extern
 
-  /** Thread-local pointer to this mutator's trap page (distinct per pthread).
-   *  The GC mprotects each mutator's page during STW. Used only with trap-based
-   *  yieldpoints when multithreading is enabled (same condition as the
+  /** Pointer to the trap page polled by all mutators. The GC protects the page
+   *  to stop the world. Used only with trap-based yieldpoints when
+   *  multithreading is enabled (same condition as the
    *  `SCALANATIVE_GC_USE_YIELDPOINT_TRAPS` nativelib define).
    */
   @name("scalanative_GC_yieldpoint_trap")
-  private[runtime] var yieldPointTrap: /* thread local */ RawPtr = extern
+  private[runtime] var yieldPointTrap: RawPtr = extern
 
   /** Notify the Garbage Collector about the range of memory which should be
    *  scanned when marking the objects. The range should contain only memory NOT
@@ -161,14 +226,37 @@ object GC {
   @name("scalanative_GC_remove_roots")
   def removeRoots(addressLow: CVoidPtr, addressHigh: CVoidPtr): Unit = extern
 
+  /** Keeps `obj` reachable up to this call, see
+   *  java.lang.ref.Reference.reachabilityFence
+   */
+  @name("scalanative_reachability_fence")
+  private[scalanative] def reachabilityFence(obj: AnyRef): Unit = extern
+
+  /** Weak and phantom referents under Boehm, see java.lang.ref.Reference */
   @extern object Boehm {
-    @name("scalanative_GC_weak_ref_slot_create")
-    private[runtime] def weakRefSlotCreate(referent: RawPtr): RawPtr = extern
+    @name("scalanative_GC_weak_ref_init")
+    private[runtime] def weakRefInit(field: RawPtr): Unit = extern
 
-    @name("scalanative_GC_weak_ref_slot_get")
-    private[runtime] def weakRefSlotGet(slot: RawPtr): RawPtr = extern
+    @name("scalanative_GC_weak_ref_get")
+    private[runtime] def weakRefGet(field: RawPtr): RawPtr = extern
 
-    @name("scalanative_GC_weak_ref_slot_clear")
-    private[runtime] def weakRefSlotClear(slot: RawPtr): Unit = extern
+    @name("scalanative_GC_weak_ref_refers_to")
+    private[runtime] def weakRefRefersTo(field: RawPtr, obj: Object): Boolean =
+      extern
+
+    @name("scalanative_GC_weak_ref_clear")
+    private[runtime] def weakRefClear(field: RawPtr): Unit = extern
+  }
+
+  /** Pointer arrays outside the heap whose objects Immix and Commix do not keep
+   *  alive: a slot is set to null once its object is collected.
+   */
+  @extern object WeakSlots {
+    @name("scalanative_GC_weak_slots_register")
+    private[runtime] def register(slots: RawPtr, count: RawSize): Boolean =
+      extern
+
+    @name("scalanative_GC_weak_slots_unregister")
+    private[runtime] def unregister(slots: RawPtr): Unit = extern
   }
 }

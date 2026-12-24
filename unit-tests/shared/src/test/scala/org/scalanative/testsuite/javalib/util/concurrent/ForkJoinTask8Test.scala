@@ -9,17 +9,31 @@ package org.scalanative.testsuite.javalib.util.concurrent
 import java.util
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent._
+import java.util.concurrent.atomic.AtomicReference
 
 import scala.util.control.Breaks._
 
 import org.junit.Assert._
 import org.junit._
 
-import scala.scalanative.junit.utils.AssumesHelper
-
 import JSR166Test._
 
 object ForkJoinTask8Test {
+  // The Native test runner may be a fork/join worker. Invoke the real task
+  // from a plain thread so its caller is outside any pool.
+  private[concurrent] def withOrdinaryCaller(body: => Unit): Unit = {
+    val failure = new AtomicReference[Throwable]()
+    val thread = new Thread(() =>
+      try body
+      catch { case t: Throwable => failure.set(t) }
+    )
+    thread.setDaemon(true)
+    thread.start()
+    thread.join(LONG_DELAY_MS)
+    assertFalse("ordinary caller did not terminate", thread.isAlive())
+    if (failure.get() != null) throw failure.get()
+  }
+
   /*
    * Testing notes: This differs from ForkJoinTaskTest mainly by
    * defining a version of BinaryAsyncAction that uses JDK8 task
@@ -673,8 +687,7 @@ class ForkJoinTask8Test extends JSR166Test {
 
   /** getPool of non-FJ task returns null
    */
-  @Test def testGetPool2(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testGetPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertNull(getPool) }
     }
@@ -698,8 +711,7 @@ class ForkJoinTask8Test extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Test def testInForkJoinPool2(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testInForkJoinPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertFalse(inForkJoinPool) }
     }

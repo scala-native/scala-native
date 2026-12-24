@@ -1,0 +1,20 @@
+$ copy-file variants/SetDeleteOnExit.scala src/main/scala/Main.scala
+> runTestDeleteOnExit
+
+$ copy-file variants/ThreadsJoin.scala src/main/scala/Main.scala
+> runTestThreadsJoin
+
+$ copy-file variants/QueueWithThreads.scala src/main/scala/Main.scala
+> runTestQueueWithThreads
+$ copy-file variants/ThrowInMain.scala src/main/scala/Main.scala
+> runTestThrowInMain
+$ copy-file variants/ConsoleCtrl.scala src/main/scala/Main.scala
+> set nativeConfig ~= (_.withMultithreading(true))
+> runTestConsoleCtrl
+
+$ copy-file variants/SignalShutdown.scala src/main/scala/Main.scala
+> runTestSignalShutdown
+
+$ copy-file variants/SignalShutdownSingle.scala src/main/scala/Main.scala
+> set nativeConfig ~= (_.withMultithreading(false))
+> runTestSignalShutdown

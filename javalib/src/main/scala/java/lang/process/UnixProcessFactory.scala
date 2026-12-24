@@ -5,6 +5,7 @@ import java.{util => ju}
 
 import scala.annotation.tailrec
 
+import scalanative.libc.LibcExt
 import scalanative.meta.LinktimeInfo
 import scalanative.posix.errno._
 import scalanative.posix.spawn._
@@ -13,7 +14,6 @@ import scalanative.unsafe._
 import scalanative.unsigned._
 
 import ju.ArrayList
-import ju.ScalaOps._
 
 private[process] object UnixProcessFactory {
   val haveSpawnAddChdir = JavalibSpawn.hasFileActionsAddChdir()
@@ -25,13 +25,42 @@ private[process] object UnixProcessFactory {
       else s"$prefix/bin/sh"
     } else "/bin/sh"
 
+  @resolvedAtLinktime
+  private def hasPipe2: Boolean =
+    LinktimeInfo.isLinux || LinktimeInfo.isFreeBSD ||
+      LinktimeInfo.isOpenBSD || LinktimeInfo.isNetBSD
+
+  // Without pipe2 a concurrent start can inherit the pipes. A watcher using
+  // waitpid(-1) can reap the child before it is registered.
+  private val serializeStarts =
+    LinktimeInfo.isMultithreadingEnabled &&
+      (!hasPipe2 || ProcessExitChecker.unixFactoryOpt.isEmpty)
+
   def apply(pb: ProcessBuilder): GenericProcess = Zone.acquire { implicit z =>
+    // Opened before taking the lock, opening a FIFO waits for its other end
+    val files = Array(-1, -1, -1)
+    try {
+      files(0) = openRedirect(pb.redirectInput())
+      files(1) = openRedirect(pb.redirectOutput())
+      if (!pb.redirectErrorStream())
+        files(2) = openRedirect(pb.redirectError())
+      if (serializeStarts) {
+        val lock = GenericProcessWatcher.startLock
+        lock.lock()
+        try start(pb, files)
+        finally lock.unlock()
+      } else start(pb, files)
+    } finally files.foreach(fd => if (fd != -1) unistd.close(fd))
+  }
+
+  private def start(pb: ProcessBuilder, files: Array[CInt])(implicit
+      z: Zone
+  ): GenericProcess =
     // Bionic reports spawn success and child exit 127 for ENOEXEC, which
     // prevents the shell fallback for scripts without a shebang.
-    if (LinktimeInfo.isAndroid) forkChild(pb)
-    else if (haveSpawnAddChdir || pb.isCwd) spawnChild(pb)
-    else forkChild(pb)
-  }
+    if (LinktimeInfo.isAndroid) forkChild(pb, files)
+    else if (haveSpawnAddChdir || pb.isCwd) spawnChild(pb, files)
+    else forkChild(pb, files)
 
   /* forkChild supports 32 bit systems and/or older operating systems when
    * changing working directory. See javalib_spawn.c  for details.
@@ -52,7 +81,15 @@ private[process] object UnixProcessFactory {
    *     Issue in Issue #4620.
    */
 
-  def forkChild(builder: ProcessBuilder)(implicit z: Zone): GenericProcess = {
+  private def forkChild(builder: ProcessBuilder, files: Array[CInt])(implicit
+      z: Zone
+  ): GenericProcess = {
+    val cmd = builder.command()
+    val candidates = binaryPaths(builder, cmd.get(0)).toList
+    if (candidates.isEmpty) throw cannotRun(cmd, ENOENT)
+    val binaries = candidates.filter(isExecutableIn(builder, _))
+    if (binaries.isEmpty) throw cannotRun(cmd, EACCES)
+
     var success = false
     val (infds, outfds, errfds) = createPipes(builder)
 
@@ -69,14 +106,18 @@ private[process] object UnixProcessFactory {
     }
 
     def runChild(): Nothing = {
-      val cmd = builder.command()
-      val binaries = binaryPaths(builder.environment(), cmd.get(0))
       val argv = nullTerminate(cmd)
       val envp = nullTerminate(builder.getEnvironmentAsList())
 
-      setupChildFDS(!infds, builder.redirectInput(), unistd.STDIN_FILENO)
+      setupChildFDS(
+        !infds,
+        files(0),
+        builder.redirectInput(),
+        unistd.STDIN_FILENO
+      )
       setupChildFDS(
         !(outfds + 1),
+        files(1),
         builder.redirectOutput(),
         unistd.STDOUT_FILENO
       )
@@ -85,6 +126,7 @@ private[process] object UnixProcessFactory {
       else
         setupChildFDS(
           !(errfds + 1),
+          files(2),
           builder.redirectError(),
           unistd.STDERR_FILENO
         )
@@ -103,11 +145,9 @@ private[process] object UnixProcessFactory {
       binaries.foreach { b =>
         val bin = toCString(b)
         if (unistd.execve(bin, argv, envp) == -1 && errno == ENOEXEC) {
-          val al = new ArrayList[String](3)
-          al.add(shell); al.add("-c")
-          al.add(cmd.scalaOps.mkString(sep = " "))
-          val newArgv = nullTerminate(al)
+          val newArgv = nullTerminate(shellFallbackCommand(b, cmd))
           unistd.execve(toCString(shell), newArgv, envp)
+          unistd._exit(127)
         }
       }
 
@@ -143,7 +183,8 @@ private[process] object UnixProcessFactory {
   }
 
   private def spawnChild(
-      builder: ProcessBuilder
+      builder: ProcessBuilder,
+      files: Array[CInt]
   )(implicit z: Zone): GenericProcess = {
     val pidPtr = stackalloc[pid_t]()
 
@@ -172,6 +213,7 @@ private[process] object UnixProcessFactory {
       setupSpawnFDS(
         fileActions,
         !infds,
+        files(0),
         builder.redirectInput(),
         unistd.STDIN_FILENO
       )
@@ -179,6 +221,7 @@ private[process] object UnixProcessFactory {
       setupSpawnFDS(
         fileActions,
         !(outfds + 1),
+        files(1),
         builder.redirectOutput(),
         unistd.STDOUT_FILENO
       )
@@ -194,6 +237,7 @@ private[process] object UnixProcessFactory {
         setupSpawnFDS(
           fileActions,
           !(errfds + 1),
+          files(2),
           builder.redirectError(),
           unistd.STDERR_FILENO
         )
@@ -243,19 +287,27 @@ private[process] object UnixProcessFactory {
         } else status
       }
 
-      var status = ENOEXEC
-      val execIter = binaryPaths(builder.environment(), cmd.get(0))
-
-      while (status == ENOEXEC && execIter.hasNext)
-        status = spawn(execIter.next(), argv)
-
-      if (status == ENOEXEC) { // try falling back to shell script
-        val shCmd = shell
-        val fallbackCmd = Array(shCmd, "-c", cmd.scalaOps.mkString(sep = " "))
-        status = spawn(shCmd, nullTerminate(ju.Arrays.asList(fallbackCmd)))
+      // Like execvp: skip candidates that cannot be executed, report
+      // EACCES if any candidate was found but none could be run.
+      val execIter = binaryPaths(builder, cmd.get(0))
+      var status = ENOENT
+      var sawEACCES = false
+      var done = false
+      while (!done && execIter.hasNext) {
+        val candidate = execIter.next()
+        status =
+          if (isDirectoryIn(builder, candidate)) EACCES
+          else spawn(candidate, argv)
+        if (status == ENOEXEC) {
+          status =
+            spawn(shell, nullTerminate(shellFallbackCommand(candidate, cmd)))
+          done = true
+        } else if (status == EACCES) sawEACCES = true
+        else if (!isSkippable(status)) done = true
       }
+      if (status != 0 && sawEACCES && isSkippable(status)) status = EACCES
 
-      UnixProcess.throwOnErrnum(status, "Unable to posix_spawn process")
+      if (status != 0) throw cannotRun(cmd, status)
 
       success = true
       val handle = new UnixProcessHandle(!pidPtr)(builder)
@@ -278,6 +330,27 @@ private[process] object UnixProcessFactory {
     }
   }
 
+  private def isSkippable(errnum: CInt): Boolean =
+    errnum == ENOENT || errnum == ENOTDIR || errnum == EACCES
+
+  private def cannotRun(cmd: ju.List[String], errnum: CInt): IOException =
+    new IOException(
+      "Cannot run program \"" + cmd.get(0) + "\": error=" + errnum + ", " +
+        LibcExt.strError(errnum)
+    )
+
+  // ENOEXEC fallback like execvp: `sh ./file args...`, args never joined.
+  private def shellFallbackCommand(
+      file: String,
+      cmd: ju.List[String]
+  ): ju.List[String] = {
+    val res = new ArrayList[String](cmd.size() + 1)
+    res.add(shell)
+    res.add(if (file.startsWith("/")) file else "./" + file)
+    res.addAll(cmd.subList(1, cmd.size()))
+    res
+  }
+
   private def nullTerminate(
       list: java.util.List[String]
   )(implicit z: Zone) = {
@@ -296,10 +369,21 @@ private[process] object UnixProcessFactory {
     if (redirect.`type`() != ProcessBuilder.Redirect.Type.PIPE) null
     else {
       val fds = alloc[CInt](2)
-      UnixProcess.throwOnError(
-        unistd.pipe(fds),
-        s"Couldn't create $what pipe."
-      )
+      // Close-on-exec keeps children spawned concurrently by other threads
+      // from inheriting this pipe; dup2 into the child's std fds clears it.
+      if (hasPipe2)
+        UnixProcess.throwOnError(
+          unistd.pipe2(fds, fcntl.O_CLOEXEC),
+          s"Couldn't create $what pipe."
+        )
+      else {
+        UnixProcess.throwOnError(
+          unistd.pipe(fds),
+          s"Couldn't create $what pipe."
+        )
+        fcntl.fcntl(fds(0), fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+        fcntl.fcntl(fds(1), fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+      }
       fds
     }
 
@@ -323,34 +407,56 @@ private[process] object UnixProcessFactory {
     s"Couldn't duplicate $what file descriptor"
   )
 
-  private def setupChildFDS(
-      childFd: => CInt,
-      redirect: ProcessBuilder.Redirect,
-      procFd: CInt
-  )(implicit z: Zone): Unit = {
-    def openWith(flags: CInt, what: String): Unit = {
+  // -1 unless the redirect is to a file. Close-on-exec, as the pipes are.
+  private def openRedirect(
+      redirect: ProcessBuilder.Redirect
+  )(implicit z: Zone): CInt = {
+    def openWith(flags: CInt, what: String): CInt = {
       val file = redirect.file()
-      val mode = getModeFromOpenFlags(flags)
       val fd = UnixProcess.throwOnErrorRetryEINTR(
-        fcntl.open(getFileNameCString(file), flags, mode),
+        fcntl.open(
+          getFileNameCString(file),
+          flags | fcntl.O_CLOEXEC,
+          getModeFromOpenFlags(flags)
+        ),
         s"Unable to open $what file $file"
       )
-      dup2(fd, procFd, what)
-      unistd.close(fd)
+      // 0 to 2 are free when the parent runs without a standard stream.
+      // The child would replace such a descriptor before using it.
+      if (fd > 2) fd
+      else
+        try
+          UnixProcess.throwOnErrorRetryEINTR(
+            fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3),
+            s"Couldn't duplicate $what file descriptor"
+          )
+        finally unistd.close(fd)
     }
     import fcntl.{open => _, _}
     redirect.`type`() match {
-      case ProcessBuilder.Redirect.Type.INHERIT =>
-      case ProcessBuilder.Redirect.Type.PIPE    =>
-        dup2(childFd, procFd, "pipe")
       case ProcessBuilder.Redirect.Type.READ =>
         openWith(O_RDONLY, "read")
       case ProcessBuilder.Redirect.Type.WRITE =>
         openWith(O_CREAT | O_WRONLY | O_TRUNC, "write")
       case ProcessBuilder.Redirect.Type.APPEND =>
         openWith(O_CREAT | O_WRONLY | O_APPEND, "append")
+      case _ => -1
     }
   }
+
+  private def setupChildFDS(
+      pipeFd: => CInt,
+      fileFd: CInt,
+      redirect: ProcessBuilder.Redirect,
+      procFd: CInt
+  ): Unit =
+    redirect.`type`() match {
+      case ProcessBuilder.Redirect.Type.INHERIT =>
+      case ProcessBuilder.Redirect.Type.PIPE    =>
+        dup2(pipeFd, procFd, "pipe")
+      case _ =>
+        dup2(fileFd, procFd, "file")
+    }
 
   private def dup2Spawn(
       fileActions: Ptr[posix_spawn_file_actions_t],
@@ -364,37 +470,18 @@ private[process] object UnixProcessFactory {
 
   private def setupSpawnFDS(
       fileActions: Ptr[posix_spawn_file_actions_t],
-      childFd: => CInt,
+      pipeFd: => CInt,
+      fileFd: CInt,
       redirect: ProcessBuilder.Redirect,
       procFd: CInt
-  )(implicit z: Zone): Unit = {
-    import fcntl.{open => _, _}
-    @inline def addopen(flags: CInt, what: String): Unit = {
-      val file = redirect.file()
-      val f = getFileNameCString(file)
-      val mode = getModeFromOpenFlags(flags)
-      UnixProcess.throwOnErrnum(
-        posix_spawn_file_actions_addopen(fileActions, procFd, f, flags, mode),
-        s"Could not addopen $what fd=$procFd file=$file"
-      )
-    }
-
+  ): Unit =
     redirect.`type`() match {
       case ProcessBuilder.Redirect.Type.INHERIT =>
-
-      case ProcessBuilder.Redirect.Type.PIPE =>
-        dup2Spawn(fileActions, childFd, procFd, "pipe")
-
-      case ProcessBuilder.Redirect.Type.READ =>
-        addopen(O_RDONLY, "read")
-
-      case ProcessBuilder.Redirect.Type.WRITE =>
-        addopen(O_CREAT | O_WRONLY | O_TRUNC, "write")
-
-      case ProcessBuilder.Redirect.Type.APPEND =>
-        addopen(O_CREAT | O_WRONLY | O_APPEND, "append")
+      case ProcessBuilder.Redirect.Type.PIPE    =>
+        dup2Spawn(fileActions, pipeFd, procFd, "pipe")
+      case _ =>
+        dup2Spawn(fileActions, fileFd, procFd, "file")
     }
-  }
 
   private def getModeFromOpenFlags(flags: CInt): CUnsignedInt = {
     def defaultCreateMode = 0x1a4 // 0644, no octal literal in Scala
@@ -404,24 +491,50 @@ private[process] object UnixProcessFactory {
   private def getFileNameCString(f: File)(implicit z: Zone) =
     toCString(f.getAbsolutePath())
 
-  // The execvpe function isn't available on all platforms so find the
-  // possible binaries to exec.
-  private def binaryPaths(
-      environment: java.util.Map[String, String],
-      bin: String
+  private def inChildDir(builder: ProcessBuilder, path: String): File = {
+    val f = new File(path)
+    if (builder.isCwd || f.isAbsolute()) f
+    else new File(builder.directory(), path)
+  }
+
+  /* exec of a directory fails with EACCES, but some setups (fork path,
+   * qemu-user) cannot report exec failures to the parent, so check here.
+   */
+  private def isDirectoryIn(builder: ProcessBuilder, path: String): Boolean =
+    inChildDir(builder, path).isDirectory()
+
+  private def isExecutableIn(builder: ProcessBuilder, path: String): Boolean =
+    !isDirectoryIn(builder, path) && inChildDir(builder, path).canExecute()
+
+  // Like execvp, skip only candidates that do not exist; other errors
+  // are left for the exec attempt to report.
+  private def mayExist(builder: ProcessBuilder, path: String)(implicit
+      z: Zone
+  ): Boolean = {
+    val p = toCString(inChildDir(builder, path).getPath())
+    unistd.access(p, unistd.F_OK) == 0 || (errno != ENOENT && errno != ENOTDIR)
+  }
+
+  /* Executable lookup follows the JVM: a command without '/' is searched in
+   * the PATH of this (parent) process, not in the PATH set in the child's
+   * environment. Relative PATH entries are resolved against the child's
+   * working directory.
+   */
+  private def binaryPaths(builder: ProcessBuilder, bin: String)(implicit
+      z: Zone
   ): Iterator[String] = {
-    if (bin.indexOf('/') >= 0 || bin.startsWith(".")) {
-      Iterator(bin)
-    } else {
-      val path = environment.get("PATH") match {
-        case null => "/bin:/usr/bin:/usr/local/bin"
-        case p    => p
+    val candidates =
+      if (bin.indexOf('/') >= 0) Iterator(bin)
+      else {
+        val path = System.getenv("PATH") match {
+          case null => "/bin:/usr/bin"
+          case p    => p
+        }
+        path.split(File.pathSeparator, -1).iterator.map { dir =>
+          if (dir.isEmpty) bin else new File(dir, bin).getPath()
+        }
       }
-      path.split(File.pathSeparator).iterator.flatMap { absPath =>
-        val f = if (absPath.isEmpty) new File(bin) else new File(absPath, bin)
-        if (f.canExecute()) Some(f.toString()) else None
-      }
-    }
+    candidates.filter(mayExist(builder, _))
   }
 
 }

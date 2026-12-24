@@ -18,7 +18,9 @@ sealed abstract class ScopeInfo extends Info {
   val calls = mutable.Set.empty[nir.Sig]
   val responds = mutable.Map.empty[nir.Sig, nir.Global.Member]
 
-  def methods = calls.toSeq.filter(_.isVirtual)
+  // Sorted: itable slots must not follow hash order. Read after reachability.
+  lazy val methods: Seq[nir.Sig] =
+    calls.toSeq.filter(_.isVirtual).sortBy(_.mangle)
 
   def isClass: Boolean = this.isInstanceOf[Class]
   def isTrait: Boolean = this.isInstanceOf[Trait]
@@ -117,6 +119,26 @@ final class Class(
   var allocations = 0
   def allocated = allocations > 0
 
+  /** Set for classes implementing `nir.Op.Lambda` */
+  var lambdaDescriptor: Option[nir.LambdaDescriptor] = None
+
+  /** Implementation called by a class specialized for it */
+  var lambdaImpl: Option[nir.Global.Member] = None
+
+  /** Element type, for array classes only. */
+  lazy val arrayElement: Option[nir.Type] = nir.Type.fromArrayClass(name)
+
+  /** Linker-defined class of an array type, a subclass of `ObjectArray`. */
+  def isSyntheticArray: Boolean = nir.Type.isSyntheticArrayClass(name)
+
+  /** Whether classes created at runtime can extend this class, see
+   *  `runtime.ArrayClasses`. True only for `ObjectArray`.
+   */
+  def hasRuntimeSubclasses: Boolean = name == nir.Rt.ObjectArray.name
+
+  /** Whether every instance of this class has exactly this class. */
+  def isLeaf: Boolean = subclasses.isEmpty && !hasRuntimeSubclasses
+
   lazy val fields: Seq[Field] = {
     val out = mutable.UnrolledBuffer.empty[Field]
     def add(info: Class): Unit = {
@@ -163,7 +185,8 @@ final class Class(
     isModule && (isAllowlisted || attrs.isExtern || (hasEmptyOrNoCtor && hasNoFields))
   }
   def resolve(sig: nir.Sig): Option[nir.Global.Member] = {
-    responds.get(sig).orElse(defaultResponds.get(sig))
+    val own = responds.get(sig)
+    if (own.isDefined) own else defaultResponds.get(sig)
   }
   def targets(sig: nir.Sig): mutable.Set[nir.Global.Member] = {
     val out = mutable.Set.empty[nir.Global.Member]
@@ -254,6 +277,46 @@ object ReachabilityAnalysis {
       val resolvedVals: mutable.Map[String, nir.Val],
       val foundServiceProviders: FoundServiceProviders
   ) extends ReachabilityAnalysis {
+    /* Each search walks every implementor of a scope; caching is safe as no
+     * class is added or allocated after the analysis.
+     */
+    private val targetsOf = scala.collection.concurrent.TrieMap
+      .empty[(ScopeInfo, nir.Sig), collection.Set[nir.Global.Member]]
+    private val implsOf = scala.collection.concurrent.TrieMap
+      .empty[(ScopeInfo, nir.Sig), IndexedSeq[(Class, nir.Global.Member)]]
+
+    /** Classes of `nir.Op.Lambda`, by implementation, see LambdaClasses */
+    private[scalanative] val lambdaClasses =
+      scala.collection.concurrent.TrieMap.empty[nir.Global, Class]
+
+    /** The methods a call of `sig` on a `scope` may dispatch to. */
+    def targets(
+        scope: ScopeInfo,
+        sig: nir.Sig
+    ): collection.Set[nir.Global.Member] =
+      targetsOf.getOrElseUpdate((scope, sig), scope.targets(sig))
+
+    /** The allocated implementors of a `scope` with the method each of them has
+     *  for `sig`, in the order of the implementors. `ObjectArray` stands for
+     *  all arrays of references and comes last: a call that tests the classes
+     *  in order reaches it without a test, as classes created at runtime match
+     *  none.
+     */
+    def implementations(
+        scope: ScopeInfo,
+        sig: nir.Sig
+    ): IndexedSeq[(Class, nir.Global.Member)] =
+      implsOf.getOrElseUpdate(
+        (scope, sig), {
+          val (last, others) = scope.implementors.iterator
+            .filter(cls => cls.allocated && !cls.isSyntheticArray)
+            .flatMap(cls => cls.resolve(sig).map(impl => (cls, impl)))
+            .toIndexedSeq
+            .partition(_._1.hasRuntimeSubclasses)
+          others ++ last
+        }
+      )
+
     lazy val ObjectClass = infos(nir.Rt.Object.name).asInstanceOf[Class]
     lazy val StringClass = infos(nir.Rt.StringName).asInstanceOf[Class]
     lazy val StringValueField =
@@ -264,6 +327,8 @@ object ReachabilityAnalysis {
       infos(nir.Rt.StringCountName).asInstanceOf[Field]
     lazy val StringCachedHashCodeField = infos(nir.Rt.StringCachedHashCodeName)
       .asInstanceOf[Field]
+    lazy val StringCoderField =
+      infos(nir.Rt.StringCoderName).asInstanceOf[Field]
 
     private[scalanative] object references {
       // Currently unused, useful for debugging
@@ -292,25 +357,66 @@ object ReachabilityAnalysis {
         None
       }
 
-      def isReachable(
-          symbol: nir.Global.Member,
-          from: nir.Global.Member
-      ): Boolean = {
-        val todo = mutable.Queue.empty[nir.Global.Member]
-        methodDirectSymbolRefs.get(from).foreach(todo ++= _)
-        val visited = mutable.HashSet.empty[nir.Global.Member]
-        while (todo.nonEmpty) {
-          val next = todo.dequeue()
-          if (visited.add(next)) {
-            if (next == symbol) return true
-            methodDirectSymbolRefs.get(next).foreach(todo ++= _)
+      def isSelfRecursive(symbol: nir.Global.Member): Boolean =
+        recursive.contains(symbol)
+
+      /* The symbols that reach themselves: the ones that refer to themselves
+       * and the members of the strongly connected components of the graph
+       * that have more of them (Tarjan's algorithm, with an explicit stack).
+       */
+      private lazy val recursive: collection.Set[nir.Global.Member] = {
+        type Symbol = nir.Global.Member
+        val refs = methodDirectSymbolRefs
+        val result = mutable.HashSet.empty[Symbol]
+        // The order of discovery and the first symbol each one reaches back
+        val index = mutable.HashMap.empty[Symbol, Int]
+        val lowest = mutable.HashMap.empty[Symbol, Int]
+        // Discovered symbols whose component is not complete yet
+        val open = mutable.ArrayBuffer.empty[Symbol]
+        val isOpen = mutable.HashSet.empty[Symbol]
+        // The path of the search, with the references left to follow
+        val path = mutable.ArrayBuffer.empty[Symbol]
+        val pending = mutable.ArrayBuffer.empty[Iterator[Symbol]]
+
+        def enter(symbol: Symbol): Unit = {
+          index(symbol) = index.size
+          lowest(symbol) = index(symbol)
+          open += symbol
+          isOpen += symbol
+          path += symbol
+          pending += refs.getOrElse(symbol, Set.empty[Symbol]).iterator
+        }
+
+        refs.keysIterator.filterNot(index.contains).foreach { root =>
+          enter(root)
+          while (path.nonEmpty) {
+            val symbol = path.last
+            if (pending.last.hasNext) {
+              val ref = pending.last.next()
+              if (ref == symbol) result += symbol
+              if (!index.contains(ref)) enter(ref)
+              else if (isOpen(ref))
+                lowest(symbol) = math.min(lowest(symbol), index(ref))
+            } else {
+              path.remove(path.length - 1)
+              pending.remove(pending.length - 1)
+              if (path.nonEmpty)
+                lowest(path.last) = math.min(lowest(path.last), lowest(symbol))
+              if (lowest(symbol) == index(symbol)) {
+                // The component is what was discovered from the symbol on
+                val start = open.lastIndexOf(symbol)
+                val size = open.length - start
+                (start until open.length).foreach { idx =>
+                  isOpen -= open(idx)
+                  if (size > 1) result += open(idx)
+                }
+                open.remove(start, size)
+              }
+            }
           }
         }
-        false
+        result
       }
-
-      def isSelfRecursive(symbol: nir.Global.Member): Boolean =
-        isReachable(symbol = symbol, from = symbol)
 
       // Graph of direct references between symbols
       lazy val methodDirectSymbolRefs

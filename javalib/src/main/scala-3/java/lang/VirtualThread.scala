@@ -4,15 +4,20 @@ package java.lang
 
 import java.util.Objects
 import java.util.concurrent.locks.LockSupport
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.{CountDownLatch, ForkJoinTask, TimeUnit}
 
 import scala.noinline
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.libc.stdatomic.{AtomicBool, AtomicInt, AtomicRef}
+import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isVirtualThreadsSupported}
 import scala.scalanative.runtime
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{Continuations, Intrinsics, NativeThread, VirtualThreadScheduler, fromRawPtr}
+import scala.scalanative.runtime.monitor.LockStack
+import scala.scalanative.runtime.{
+  Continuations, Intrinsics, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler, fromRawPtr
+}
+import scala.scalanative.unsafe.{extern, name}
 
 /** Loom-style virtual thread: a `Runnable` fiber that mounts on a platform carrier, suspends via
  *  `Continuations.suspend`, and resumes through `VirtualThreadScheduler`.
@@ -32,6 +37,7 @@ private[java] final class VirtualThread(
     with runtime.VirtualThread {
   import java.lang.VirtualThread.{Boundary, State}
 
+  if (!isVirtualThreadsSupported) UnsupportedFeature.virtualThreads()
   Objects.requireNonNull(task)
 
   // ---------------------------------------------------------------------------
@@ -136,8 +142,6 @@ private[java] final class VirtualThread(
       || s == State.Yielding || s == State.Yielded
       || s == State.Blocking || s == State.Blocked
       || s == State.TimedBlocked
-
-  @noinline private[java] def reachabilityFence(target: Any): Unit = ()
 
   // ---------------------------------------------------------------------------
   // LockSupport-style parking (park permit)
@@ -247,6 +251,17 @@ private[java] final class VirtualThread(
     }
   }
 
+  // Lightweight locks held by this virtual thread; they stay with it while it is unmounted or changes carriers.
+  // Created when the thread first locks: an allocation may itself lock.
+  private var _lockStack: LockStack = _
+  override protected def doLockStack: LockStack = {
+    if (_lockStack == null) {
+      val created = new LockStack
+      if (_lockStack == null) _lockStack = created
+    }
+    _lockStack
+  }
+
   // ---------------------------------------------------------------------------
   // ObjectMonitor integration (Object.wait / contended monitor enter)
   // blockPermit: set when unblocking from wait or enter; consumed when run completes with Unblocked.
@@ -278,7 +293,7 @@ private[java] final class VirtualThread(
   ): Unit = {
     val previous = state
     // Pinned states let unpark and interrupt wake the carrier.
-    state = if (nanos == 0) State.Pinned else State.TimedPinned
+    pinForCarrierPark(if (nanos == 0) State.Pinned else State.TimedPinned)
     try
       if (!interruptedState) {
         if (nanos == 0) NativeThread.currentNativeThread.park()
@@ -291,6 +306,8 @@ private[java] final class VirtualThread(
       nanos: scala.Long,
       setResume: SetResumeContinuation
   ): Unit = {
+    // Resolve the boundary first, so a failure does not leave the state Blocked.
+    val label = currentBoundaryOrThrow("blockForMonitorWait")
     state = if (nanos == 0) State.Blocked else State.TimedBlocked
     Continuations.suspend[Unit] { resume =>
       val generation = publishResume(resume)
@@ -308,7 +325,7 @@ private[java] final class VirtualThread(
       // interrupt() sets the flag and looks for the continuation under this
       // lock, so either it finds this one or the flag is set here
       if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
-    }(using currentBoundaryOrThrow("blockForMonitorWait"))
+    }(using label)
     currentWaitResume = null
     currentWaitResumeGeneration = 0L
     state = State.Running
@@ -433,7 +450,6 @@ private[java] final class VirtualThread(
     if (Thread.currentThread() ne this) {
       interruptLock.synchronized {
         interruptedState = true
-        // Interruptible I/O could forward interrupt to the current blocker (not implemented yet).
         carrierThread match {
           case null    => ()
           case carrier => carrier.setInterrupt()
@@ -454,6 +470,8 @@ private[java] final class VirtualThread(
       carrierThread.setInterrupt()
       setParkPermit(true) // consume parking permit
     }
+    // Outside interruptLock: waking may block briefly.
+    notifyInterruptible()
   }
 
   // ---------------------------------------------------------------------------
@@ -466,7 +484,10 @@ private[java] final class VirtualThread(
   // analogous to pinning around scheduler submission.
   @volatile private var pinnedForSubmit: scala.Boolean = false
 
-  override def isPinned: scala.Boolean = pinnedForSubmit || super.isPinned
+  // Without a boundary (the run loop between mount and boundary entry) the VT
+  // cannot suspend, so it has to block its carrier like a platform thread.
+  override def isPinned: scala.Boolean =
+    pinnedForSubmit || (boundary == null) || super.isPinned
 
   /** Timed `LockSupport.parkNanos` for this VT: may yield the continuation or pin the native carrier when already
    *  inside scheduler submission or nested suspension.
@@ -482,7 +503,7 @@ private[java] final class VirtualThread(
     state match {
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
-        state = State.TimedPinned
+        pinForCarrierPark(State.TimedPinned)
         // unpark sets the permit before reading the state: re-check it.
         if (!getAndSetParkPermit(false))
           NativeThread.currentNativeThread.parkNanos(nanos)
@@ -511,7 +532,7 @@ private[java] final class VirtualThread(
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension
-        state = State.TimedPinned
+        pinForCarrierPark(State.TimedPinned)
         NativeThread.currentNativeThread.parkNanos(nanos)
         state = s
       case _ =>
@@ -530,7 +551,7 @@ private[java] final class VirtualThread(
     state match {
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
-        state = State.Pinned
+        pinForCarrierPark(State.Pinned)
         // unpark sets the permit before reading the state: re-check it.
         if (!getAndSetParkPermit(false))
           NativeThread.currentNativeThread.park()
@@ -555,7 +576,7 @@ private[java] final class VirtualThread(
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension, need to pin carrier thread
-        state = State.Pinned
+        pinForCarrierPark(State.Pinned)
         NativeThread.currentNativeThread.park()
         setParkPermit(false) // consume
         state = s
@@ -568,6 +589,9 @@ private[java] final class VirtualThread(
    *  Parking transition, the post-yield path consumes the permit and performs the submit. For Pinned, unpark the
    *  carrier.
    *
+   *  An unpark from another virtual thread may skip the wake-up of another carrier, see
+   *  `DefaultVirtualThreadScheduler.executeDeferringSignal`.
+   *
    *  @param lazily
    *    when true, use ForkJoinPool.lazySubmit when the current thread is a pool carrier with an empty local queue
    *    (timeout and similar paths).
@@ -578,7 +602,14 @@ private[java] final class VirtualThread(
     // submissions, while skipping the request can strand a parked continuation
     // when a prior race left the permit set.
     getAndSetParkPermit(true)
-    if (Thread.currentThread() eq this) return
+    val unparker = Thread.currentThread() match {
+      case current: VirtualThread => current
+      case _                      => null
+    }
+    if (unparker != null) {
+      if (unparker eq this) return
+      unparker.payDeferredUnpark()
+    }
 
     var s = state
     var done = false
@@ -586,14 +617,20 @@ private[java] final class VirtualThread(
       s match {
         case State.Parked | State.TimedParked =>
           if (compareAndSetState(s, State.Unparked)) {
-            Thread.currentThread() match {
-              case current: VirtualThread =>
-                // Submit to the carrier's local queue, ahead of external work.
-                val carrier = current.carrierThread
-                NativeThread.setCurrentThread(carrier)
-                try requestRun(lazily)
-                finally NativeThread.setCurrentThread(current)
-              case _ => requestRun(lazily)
+            if (unparker == null) requestRun(lazily)
+            else {
+              // Submit to the carrier's local queue, ahead of external work.
+              val carrier = unparker.carrierThread
+              val deferTo = carrier match {
+                case carrier: VirtualThreadCarrier
+                    if unparker.mayDeferUnpark() && (scheduler eq DefaultVirtualThreadScheduler) &&
+                      scheduler.isCarrierThread(carrier) =>
+                  carrier
+                case _ => null
+              }
+              NativeThread.setCurrentThread(carrier)
+              try if (requestRun(lazily, deferTo) || !unparker.deferralEarned) unparker.unparkedAt = System.nanoTime()
+              finally NativeThread.setCurrentThread(unparker)
             }
             done = true
           } else {
@@ -638,17 +675,24 @@ private[java] final class VirtualThread(
   // ---------------------------------------------------------------------------
 
   /** Submits [[executeContinuation]] to `scheduler`, optionally using `lazyExecute` for carrier-local batching. */
-  private def submitScheduledRun(lazily: scala.Boolean = false): Unit = {
-    val taskContinuation = new VirtualThread.RunLoop(this)
-    if (lazily) scheduler.lazyExecute(taskContinuation)
-    else scheduler.execute(taskContinuation)
-  }
+  private def submitScheduledRun(lazily: scala.Boolean = false): Unit =
+    if (lazily) scheduler.lazyExecute(runLoop)
+    else scheduler.execute(runLoop)
+
+  /** The one task this thread is scheduled with; it holds no state of a run. */
+  private val runLoop = new VirtualThread.RunLoop(this)
 
   /** Ensures the run loop is queued: coordinates `runDispatchState`, pins during self-submit, and picks lazy vs eager
    *  `execute` when permitted.
+   *
+   *  @param deferTo
+   *    when not null, the calling carrier, for `DefaultVirtualThreadScheduler.executeDeferringSignal`
+   *  @return
+   *    whether the run was submitted with a deferred signal
    */
-  private def requestRun(lazily: scala.Boolean = false): Unit = {
+  private def requestRun(lazily: scala.Boolean = false, deferTo: VirtualThreadCarrier = null): scala.Boolean = {
     import VirtualThread.DispatchState
+    var deferred = false
     var done = false
     while (!done) {
       runDispatchState match {
@@ -656,14 +700,20 @@ private[java] final class VirtualThread(
           if (compareAndSetDispatchState(DispatchState.Idle, DispatchState.Queued)) {
             // Pin this VT (prevent unmounting) while submitting, so the carrier
             // stays stable during the submit.
-            val needsPin = Thread.currentThread() eq this
+            val submitter = Thread.currentThread()
+            val needsPin = submitter eq this
             if (needsPin) pinnedForSubmit = true
-            val useLazy =
-              !needsPin && lazily &&
-                scheduler.isCarrierThread(Thread.currentThread()) &&
-                scheduler.isCarrierIdle(Thread.currentThread())
-            try submitScheduledRun(useLazy)
-            catch {
+            try {
+              if (deferTo != null)
+                deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(deferTo, runLoop)
+              else {
+                val useLazy =
+                  !needsPin && lazily &&
+                    scheduler.isCarrierThread(submitter) &&
+                    scheduler.isCarrierIdle(submitter)
+                submitScheduledRun(useLazy)
+              }
+            } catch {
               case ex: Throwable =>
                 compareAndSetDispatchState(DispatchState.Queued, DispatchState.Idle)
                 throw ex
@@ -680,7 +730,55 @@ private[java] final class VirtualThread(
           done = true
       }
     }
+    deferred
   }
+
+  // ---------------------------------------------------------------------------
+  // Deferred unpark signals: only a thread that unmounts soon after its unparks defers them.
+  // ---------------------------------------------------------------------------
+
+  /** Set once this thread unmounted right after an unpark; until then its unparks signal. */
+  private var deferralEarned = false
+
+  /** `System.nanoTime` of the unpark this thread is judged by at unmount, or 0. */
+  private var unparkedAt: scala.Long = 0L
+
+  /** Unparks left to submit with a signal after a deferred one was missed. */
+  private var eagerUnparks: Int = 0
+
+  /** Another unpark before unmounting: the previous one was not followed by a park. */
+  private def payDeferredUnpark(): Unit =
+    if (unparkedAt != 0L) {
+      if (deferralEarned) {
+        signalDeferredWork()
+        deferredUnparkMissed(System.nanoTime() - unparkedAt)
+      }
+      unparkedAt = 0L
+    }
+
+  /** Whether the next unpark by this thread may defer its signal. */
+  private def mayDeferUnpark(): scala.Boolean =
+    if (!deferralEarned) false
+    else if (eagerUnparks > 0) {
+      eagerUnparks -= 1
+      false
+    } else true
+
+  /** On unmount: deferring pays off if the thread left its carrier soon enough. */
+  private def settleDeferredUnpark(): Unit =
+    if (unparkedAt != 0L) {
+      val elapsed = System.nanoTime() - unparkedAt
+      unparkedAt = 0L
+      if (elapsed <= VirtualThread.DeferredUnparkBudgetNanos) deferralEarned = true
+      else if (deferralEarned) deferredUnparkMissed(elapsed)
+    }
+
+  /** The unparked thread may have waited `elapsedNanos`: signal for a number of unparks in proportion. */
+  private def deferredUnparkMissed(elapsedNanos: scala.Long): Unit =
+    eagerUnparks = (elapsedNanos >> VirtualThread.EagerUnparksShift)
+      .max(VirtualThread.MinEagerUnparks)
+      .min(VirtualThread.MaxEagerUnparks)
+      .toInt
 
   // ---------------------------------------------------------------------------
   // Carrier mount / unmount (native TLS)
@@ -706,12 +804,25 @@ private[java] final class VirtualThread(
       }
     }
     NativeThread.setCurrentThread(this)
+    swapModuleInitializationContext()
   }
+
+  /** While unmounted: this VT's chain of module initializations in progress (module_load.c). While mounted: the
+   *  carrier's chain. The contexts live on the continuation stack, which does not move, but a VT can resume on another
+   *  carrier, so the chain must follow the VT rather than stay in carrier TLS.
+   */
+  private var moduleInitializationContext: RawPtr = compiletime.uninitialized
+
+  @alwaysinline private def swapModuleInitializationContext(): Unit =
+    if (isMultithreadingEnabled)
+      moduleInitializationContext = VirtualThread.ModuleInitialization.swapContext(moduleInitializationContext)
 
   /** Restores the carrier as `NativeThread.currentThread`, clears `carrierThread` under `interruptLock`, and clears the
    *  carrier interrupt bit we used for proxying this VT’s interrupt.
    */
   private def unmount(): Unit = {
+    // First, so the carrier never keeps a chain pointing into this VT's stack.
+    swapModuleInitializationContext()
     if (this.state == State.Running) {
       throw new IllegalStateException("Cannot unmount virtual thread while Running")
     }
@@ -821,15 +932,43 @@ private[java] final class VirtualThread(
       case State.Running =>
         // Avoid unmounting on yield: if the VT currently owns a monitor, a
         // suspended yield can starve contenders.
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
+      case State.Blocking | State.Blocked | State.TimedBlocked =>
+        // Recursive yield while suspending for Object.wait: keep the state,
+        // Pinned would hide it from notify/unblock and lose the wakeup.
+        yieldCarrier()
       case s if isRecursiveSuspendState(s) =>
         // Recursive yield while suspension is in progress must not suspend again.
         state = State.Pinned
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
         state = s
       case _ =>
-        Thread.nativeCompanion.yieldThread()
+        yieldCarrier()
   }
+
+  /** Before this thread stops running without unmounting: makes up for a wake-up its unpark skipped. */
+  private def signalDeferredWork(): Unit =
+    carrierThread match {
+      case carrier: VirtualThreadCarrier => carrier.signalDeferredWork()
+      case _                             => ()
+    }
+
+  /** Enters a state in which this thread parks on its carrier. */
+  private def pinForCarrierPark(pinned: State): Unit = {
+    signalDeferredWork()
+    state = pinned
+  }
+
+  /** The VT keeps its carrier, so compensate at once to let other VTs run. */
+  private def yieldCarrier(): Unit =
+    carrierThread match {
+      case carrier: VirtualThreadCarrier =>
+        carrier.signalDeferredWork()
+        carrier.compensateImmediately = true
+        try Thread.nativeCompanion.yieldThread()
+        finally carrier.compensateImmediately = false
+      case _ => Thread.nativeCompanion.yieldThread()
+    }
 
   // ---------------------------------------------------------------------------
   // Termination & join
@@ -950,23 +1089,49 @@ private[java] final class VirtualThread(
 
 /** Internal constants and opaque state tags for `java.lang.VirtualThread` (javalib implementation). */
 object VirtualThread {
+
+  @extern private object ModuleInitialization {
+    @name("scalanative_swapModuleInitializationContext")
+    def swapContext(context: RawPtr): RawPtr = extern
+  }
+
+  /** How soon after an unpark a thread has to unmount for deferring to pay off: about one carrier wake-up. */
+  private final val DeferredUnparkBudgetNanos = 20000L
+
+  /** After a miss: one unpark with a signal per `1 << EagerUnparksShift` ns the thread stayed mounted. */
+  private final val EagerUnparksShift = 8
+  private final val MinEagerUnparks = 8L
+  private final val MaxEagerUnparks = 8192L
+
   private[java] type Boundary = Continuations.BoundaryLabel[Unit]
   private[java] type Continuation = () => Unit
+
+  @volatile private var continuationsLoaded = false
+
+  /** The first `Continuations.boundary` loads its modules. A mounted VT that loses that race to another carrier would
+   *  wait for the module as a VT with no boundary to suspend to, so load them on the carrier before the first mount.
+   */
+  private def ensureContinuationsLoaded(): Unit =
+    if (!continuationsLoaded) {
+      Continuations.boundary[Unit](())
+      continuationsLoaded = true
+    }
 
   /** `Runnable` submitted to `VirtualThreadScheduler`: owns the outer run loop, `mount`/`unmount`, and either starts
    *  the root `task` inside a delimcc boundary or resumes a published continuation.
    */
-  private class RunLoop(private var vThread: VirtualThread | Null) extends Runnable {
+  private final class RunLoop(vt: VirtualThread) extends ForkJoinTask[Void] with Runnable {
+
+    // A ForkJoinTask, so that the default scheduler needs no wrapper. It never completes: it is submitted again.
+    override def getRawResult(): Void = null
+    override protected def setRawResult(value: Void): Unit = ()
+    override protected def exec(): scala.Boolean = {
+      try run()
+      catch { case _: Throwable => () }
+      false
+    }
 
     override def run(): Unit = {
-      val vt = vThread
-      if (vt == null) return
-
-      /* Clear delimcc handler TLS before any early return. If tryAcquireRunLoopToken
-       * fails we still leave this worker with a clean chain; otherwise a stale head
-       * from another VT (or a partial suspend) can make handler_pop / handler_split_at
-       * see the wrong label and abort, which strands Object.wait continuations. */
-      Continuations.handlersReset()
       // Recovery guard: if a previous VT left TLS currentThread mapped to a VT,
       // reset to the platform carrier before dispatching this continuation.
       val platformThread = Thread.currentPlatformThread
@@ -1004,26 +1169,35 @@ object VirtualThread {
             case _ => ()
           }
 
+          // Modules loaded on first boundary entry must be initialized while
+          // the carrier is still the current thread, see ensureContinuationsLoaded.
+          // If that fails the task cannot start: terminate the VT without mounting it.
+          if (runCurrent && initialState == State.Started) {
+            try ensureContinuationsLoaded()
+            catch {
+              case ex: Throwable =>
+                runCurrent = false
+                try vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
+                finally vt.afterDone()
+            }
+          }
+
           if (runCurrent) {
             var resubmitYield = false
             var didAfterYieldSubmit = false
             vt.mount()
             try {
-              // Every VT run/resume must start from a clean carrier handler TLS.
-              // The continuation/boundary machinery re-installs the VT's own
-              // captured chain; keeping stale handlers from a previous VT on
-              // the carrier corrupts handler_pop/split_at during park/wait.
-              Continuations.handlersReset()
               // initial run
               if (initialState == State.Started) {
                 Continuations.boundary[Unit] {
                   vt.boundary = summon[Boundary]
-                  // Initial invocation of the task, might suspend
-                  val t = vt.task
-                  if (t != null) t.run()
-                  // We get here only when whole fiber is completed
-                  vt.afterDone()
-                  vt.boundary = null
+                  try {
+                    // Initial invocation of the task, might suspend
+                    val t = vt.task
+                    if (t != null) t.run()
+                    // We get here only when whole fiber is completed
+                    vt.afterDone()
+                  } finally vt.boundary = null
                 }
               } else {
                 // Consume continuation and resume, might suspend
@@ -1032,17 +1206,13 @@ object VirtualThread {
                   throw new IllegalStateException("Missing continuation to resume")
                 }
                 try continue()
-                finally vt.reachabilityFence(continue)
+                finally java.lang.ref.Reference.reachabilityFence(continue)
               }
             } catch {
               case ex: Throwable =>
                 vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
                 vt.afterDone()
             } finally {
-              // A yielded continuation has already captured the VT handler chain.
-              // Clear carrier-local delimcc TLS eagerly so no stale handlers leak
-              // into the next VT dispatched on this worker.
-              Continuations.handlersReset()
               // Post-yield on carrier: reconcile parked state with permit.
               val s = vt.state
               // Park path: Parked/TimedParked (LockSupport.park) + parkPermit; skip when resumeExecution null (wait).
@@ -1069,6 +1239,7 @@ object VirtualThread {
                 (vt.state == State.Yielded || vt.state == State.Unparked || vt.state == State.Unblocked) &&
                   (vt.resumeExecution != null) && !didAfterYieldSubmit
               vt.unmount()
+              vt.settleDeferredUnpark()
               vt.scheduleDeferredTimeout()
               if (vt.carrierThread != null) {
                 vt.scheduler.afterYieldOnCarrier(vt.carrierThread.asInstanceOf[Thread])
@@ -1093,7 +1264,6 @@ object VirtualThread {
         exitedNormally = true
       } finally {
         if (!exitedNormally) vt.recoverRunLoopOnUnexpectedExit()
-        if (vt.isTerminated()) vThread = null
       }
     }
   }

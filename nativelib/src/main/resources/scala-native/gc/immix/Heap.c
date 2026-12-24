@@ -1,5 +1,6 @@
 #if defined(SCALANATIVE_GC_IMMIX)
 
+#include "shared/GCHooks.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include "Heap.h"
@@ -16,6 +17,9 @@
 #include "shared/jmx.h"
 #include <time.h>
 #include "WeakReferences.h"
+#include "immix_commix/WeakSlots.h"
+#include "immix_commix/References.h"
+#include "shared/MemoryPools.h"
 #include "immix_commix/Synchronizer.h"
 
 /**
@@ -23,9 +27,9 @@
  */
 void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     heap->maxGcTimeRatio =
-        Settings_Ratio("GC_TIME_RATIO", DEFAULT_GC_TIME_RATIO);
-    heap->maxFreeRatio =
-        Settings_Ratio("GC_MAX_FREE_RATIO", DEFAULT_MAX_FREE_RATIO);
+        Settings_Ratio("GC_TIME_RATIO", SCALANATIVE_GC_CONFIG_TIME_RATIO);
+    heap->maxFreeRatio = Settings_Ratio("GC_MAX_FREE_RATIO",
+                                        SCALANATIVE_GC_CONFIG_MAX_FREE_RATIO);
     size_t memoryLimit = Heap_getMemoryLimit();
 
     if (maxHeapSize < MIN_HEAP_SIZE) {
@@ -128,7 +132,10 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     char *statsFile = Settings_StatsFileName();
     if (statsFile != NULL) {
         heap->stats = malloc(sizeof(Stats));
-        Stats_Init(heap->stats, statsFile);
+        if (!Stats_Init(heap->stats, statsFile)) {
+            free(heap->stats);
+            heap->stats = NULL;
+        }
     }
     mutex_init(&heap->lock);
 }
@@ -152,8 +159,7 @@ bool Heap_BeginEmergencyAllocation(Heap *heap) {
     Allocator *allocator = &currentMutatorThread->allocator;
     allocator->block = blockMeta;
     allocator->blockStart = blockStart;
-    allocator->cursor = blockStart;
-    allocator->limit = Block_GetBlockEnd(blockStart);
+    Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
     atomic_thread_fence(memory_order_release);
     return true;
 }
@@ -189,15 +195,18 @@ static bool Heap_reserveAllocation(size_t size) {
 #define HEAP_OVERHEAD_GC_PERCENT 98
 #define HEAP_OVERHEAD_COLLECTIONS 5
 
-/** At the size limit with under HEAP_OVERHEAD_FREE_PERCENT free, counting
- * free blocks, free lines in recycled blocks and the large allocators' free
- * chunks. */
-static bool Heap_lowYield(Heap *heap) {
+/** At the size limit with under HEAP_OVERHEAD_FREE_PERCENT free for a request
+ * of `size`. A medium or large object does not fit every hole: counting all
+ * free lines for it, a fragmented heap would never look exhausted. */
+static bool Heap_lowYield(Heap *heap, size_t size) {
     if (heap->blockCount < heap->maxBlockCount)
         return false;
     uint64_t freeLines =
-        (uint64_t)atomic_load(&blockAllocator.freeBlockCount) * LINE_COUNT +
-        Block_recycledFreeLines + LargeAllocator_sweptFreeBytes / LINE_SIZE;
+        (uint64_t)atomic_load(&blockAllocator.freeBlockCount) * LINE_COUNT;
+    if (size <= LINE_SIZE)
+        freeLines += Block_recycledFreeLines;
+    if (size <= LINE_SIZE || size >= MIN_BLOCK_SIZE)
+        freeLines += LargeAllocator_sweptFreeBytes / LINE_SIZE;
     uint64_t totalLines = (uint64_t)heap->blockCount * LINE_COUNT;
     return freeLines * 100 < totalLines * HEAP_OVERHEAD_FREE_PERCENT;
 }
@@ -225,7 +234,7 @@ static bool Heap_overheadLimitReached(Heap *heap, uint64_t start_ns,
 }
 
 static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
-                         uint64_t generation) {
+                         uint64_t generation, bool clearSoftReferences) {
     SpillCalleeSavedRegisters();
     // Stopping the other mutators is part of the pause.
     uint64_t request_ns = Time_current_nanos();
@@ -244,17 +253,23 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     Stats *stats = heap->stats;
     GC_LOG_INFO("GC collection started");
     start_ns = Time_current_nanos();
+    MemoryPools_beforeCollection();
+    References_StartCollection(clearSoftReferences);
+    GCHooks_markStarted();
     Marker_MarkRoots(heap, stack);
+    GCHooks_markCompleted();
     if (stats != NULL) {
         nullify_start_ns = Time_current_nanos();
     }
     WeakReferences_Nullify();
+    WeakSlots_Clear();
     if (stats != NULL) {
         sweep_start_ns = Time_current_nanos();
     }
     heap->collectionRequestNs = request_ns;
     heap->explicitCollection = allocationSize == 0;
     Heap_Recycle(heap);
+    MemoryPools_afterCollection();
     bool available = true;
     // An explicit collection is not an allocation that could not proceed: it
     // ends any run of qualifying recovery collections, so that space it frees
@@ -266,7 +281,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
         // below takes a whole superblock out of the free count for a large
         // object, and counting that would make a productive collection look
         // low-yield.
-        bool lowYield = Heap_lowYield(heap);
+        bool lowYield = Heap_lowYield(heap, allocationSize);
         available = Heap_reserveAllocation(allocationSize);
         if (!available) {
             uint32_t blocks =
@@ -275,7 +290,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
                 "Allocation recovery: size=%zu, generation=%" PRIuFAST64,
                 allocationSize, atomic_load(&heap->collectionGeneration));
             if (Heap_TryGrow(heap, blocks)) {
-                lowYield = Heap_lowYield(heap);
+                lowYield = Heap_lowYield(heap, allocationSize);
                 available = Heap_reserveAllocation(allocationSize);
             }
         }
@@ -308,13 +323,22 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     return available;
 }
 
-void Heap_Collect(Heap *heap, Stack *stack) { Heap_collect(heap, stack, 0, 0); }
+void Heap_Collect(Heap *heap, Stack *stack, bool clearSoftReferences) {
+    Heap_collect(heap, stack, 0, 0, clearSoftReferences);
+}
 
 bool Heap_RecoverAllocation(Heap *heap, size_t size, uint64_t generation) {
     if (atomic_load_explicit(&heap->collectionGeneration,
                              memory_order_acquire) != generation)
         return true;
-    return Heap_collect(heap, &stack, size, generation);
+    if (Heap_collect(heap, &stack, size, generation, false))
+        return true;
+    if (!References_SoftFound())
+        return false;
+    // Before an OutOfMemoryError, collect once more with soft referents cleared
+    uint64_t next =
+        atomic_load_explicit(&heap->collectionGeneration, memory_order_acquire);
+    return Heap_collect(heap, &stack, size, next, true);
 }
 
 bool Heap_shouldGrow(Heap *heap) {

@@ -37,11 +37,28 @@ void scalanative_threads_init_failed(void);
 #ifdef _WIN32
 static INIT_ONCE storageOnce = INIT_ONCE_STATIC_INIT;
 static DWORD storageKey = FLS_OUT_OF_INDEXES;
-static void CALLBACK onWindowsThreadExit(void *raw) { onThreadExit(raw); }
+typedef BOOLEAN(NTAPI *ShutdownInProgressFn)(void);
+static ShutdownInProgressFn shutdownInProgress;
+static atomic_bool processExiting;
+static void markProcessExiting(void) {
+    atomic_store_explicit(&processExiting, true, memory_order_release);
+}
+static void CALLBACK onWindowsThreadExit(void *raw) {
+    // Other threads, GC workers included, are gone during process exit.
+    if (atomic_load_explicit(&processExiting, memory_order_acquire) ||
+        (shutdownInProgress != NULL && shutdownInProgress()))
+        return;
+    onThreadExit(raw);
+}
 static BOOL CALLBACK createStorage(PINIT_ONCE once, PVOID arg, PVOID *context) {
     (void)once;
     (void)arg;
     (void)context;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    FARPROC probe =
+        ntdll ? GetProcAddress(ntdll, "RtlDllShutdownInProgress") : NULL;
+    shutdownInProgress = (ShutdownInProgressFn)(uintptr_t)probe;
+    atexit(markProcessExiting);
     storageKey = FlsAlloc(onWindowsThreadExit);
     return storageKey != FLS_OUT_OF_INDEXES;
 }
@@ -150,6 +167,14 @@ static int acquireOwnership(ExternalThread *record) {
 #ifndef SCALANATIVE_MULTITHREADING_ENABLED
     lockOwnership();
     while (owner != NULL && owner != record) {
+        /* An executable's main thread owns the runtime until the process
+         * exits, also while it blocks in native code. Waiting would never
+         * end. */
+        if (owner->internal)
+            fatal("a foreign thread, such as a libdispatch worker, called "
+                  "into a single-threaded executable, whose main thread "
+                  "never yields the runtime. Enable multithreading: "
+                  "nativeConfig ~= { _.withMultithreading(true) }");
         if (!waitOwnership()) {
             unlockOwnership();
             return SCALANATIVE_THREAD_RESOURCE_FAILURE;
@@ -199,8 +224,9 @@ static void unbind(ExternalThread *record) {
     /* Both callers have already captured their stack and become unmanaged. */
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     (void)record;
-#endif
-#ifndef SCALANATIVE_MULTITHREADING_ENABLED
+    // Host frames are not roots
+    scalanative_externalGC_returnToHost();
+#else
     /* Boehm's registration belongs to the OS thread. Immix/Commix keep the
      * singleton allocator while ownership moves; none has no tracing state. */
     scalanative_externalGC_unregister();
@@ -419,6 +445,16 @@ static void onThreadExit(void *raw) {
     if (record->depth != 0)
         fatal("abandoned managed scopes");
     if (record->internal || !record->rooted) {
+#ifndef SCALANATIVE_MULTITHREADING_ENABLED
+        /* The record of an executable's main thread identifies the owner of
+         * the runtime for the rest of the process, also once that thread
+         * has exited. */
+        lockOwnership();
+        bool owns = owner == record;
+        unlockOwnership();
+        if (owns)
+            return;
+#endif
         freeRecord(record);
         return;
     }
@@ -531,9 +567,11 @@ int scalanative_threads_init_complete(bool library) {
 }
 
 void scalanative_threads_init_failed(void) {
-    int previous = atomic_exchange_explicit(&runtimeState, RuntimeFailed,
-                                            memory_order_acq_rel);
-    if (previous != RuntimeInitializing)
+    // Also called when main throws; keep a ready runtime ready for atexit hooks
+    int expected = RuntimeInitializing;
+    if (!atomic_compare_exchange_strong_explicit(
+            &runtimeState, &expected, RuntimeFailed, memory_order_acq_rel,
+            memory_order_acquire))
         return;
     ExternalThread *record = currentRecord();
     if (record == NULL)

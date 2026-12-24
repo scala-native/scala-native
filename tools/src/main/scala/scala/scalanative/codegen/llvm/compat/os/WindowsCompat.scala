@@ -3,104 +3,140 @@ package codegen.llvm
 package compat.os
 
 import scala.scalanative.codegen.llvm.AbstractCodeGen
-import scala.scalanative.nir.Defn.Define.DebugInfo
-import scala.scalanative.util.ShowBuilder
 
 private[codegen] class WindowsCompat(codegen: AbstractCodeGen)
     extends OsCompat(codegen) {
 
-  import codegen.{pointerType => ptrT}
+  final val ehWrapperName = "??_R0?AVExceptionWrapper@scalanative@@@8"
+  final val ehWrapperTypeName = ".?AVExceptionWrapper@scalanative@@"
 
-  val ehWrapperTy = "\"??_R0?AVExceptionWrapper@scalanative@@@8\""
-  val ehWrapperName = "c\".?AVExceptionWrapper@scalanative@@\\00\""
-  val ehClass = "%\"class.scalanative::ExceptionWrapper\""
-  val typeInfo = "\"??_7type_info@@6B@\""
-  val stdExceptionClass = "\"class.std::exception\""
-  val stdExceptionData = "struct.__std_exception_data"
-  val typeDescriptor = "%rtti.TypeDescriptor34"
-  val ehVar = "%eslot"
+  private var personalityFn, typeidFor, ehWrapper: ir.GlobalId = _
+  private var ehClass: ir.TypeId = _
+  // The slot of the caught exception, in the entry block
+  private var ehVar = ir.LocalId.None
 
-  override protected val osPersonalityType: String = "@__CxxFrameHandler3"
+  def personality: ir.Value = ir.Value.global(personalityFn)
 
-  override def genBlockAlloca(
-      block: nir.ControlFlow.Block
-  )(implicit sb: ShowBuilder): Unit = {
-    import sb._
+  override def clearFunction(): Unit = ehVar = ir.LocalId.None
+
+  override def genBlockAlloca(block: nir.ControlFlow.Block): Unit =
     if (block.pred.isEmpty) {
-      newline()
-      str(s"$ehVar = alloca $ehClass*, align 8")
+      ehVar =
+        functionBuilder.newLocal(types.ptr, moduleBuilder.names.name("eslot"))
+      functionBuilder.alloca(types.ptr, ehVar, align = ir.Alignment(8))
     }
+
+  override def genPrelude(): Unit = {
+    val ptr = types.ptr
+    def struct(name: String, fields: ir.TypeId*): ir.TypeId = {
+      val t = types.named(name)
+      types.setBody(t, ir.TypeIds(fields: _*), packed = false)
+      moduleBuilder.placeType(t)
+      t
+    }
+    typeidFor = declare("llvm.eh.typeid.for", types.i32, Seq(ptr))
+    personalityFn =
+      declare("__CxxFrameHandler3", types.i32, Nil, varargs = true)
+    val typeDescriptor = struct(
+      "rtti.TypeDescriptor34",
+      ptr,
+      ptr,
+      types.array(ehWrapperTypeName.length + 1, types.i8)
+    )
+    val stdExceptionData = struct("struct.__std_exception_data", ptr, types.i8)
+    val stdExceptionClass =
+      struct("class.std::exception", ptr, stdExceptionData)
+    ehClass =
+      struct("class.scalanative::ExceptionWrapper", stdExceptionClass, ptr)
+    val typeInfo =
+      moduleBuilder.variable("??_7type_info@@6B@", ptr, isConstant = true)
+    moduleBuilder.place(typeInfo)
+    val comdat = moduleBuilder.comdat(ehWrapperName)
+    moduleBuilder.placeComdat(comdat)
+    val name = (ehWrapperTypeName + "\u0000").getBytes("UTF-8")
+    ehWrapper = moduleBuilder.variable(
+      ehWrapperName,
+      isConstant = false,
+      ir.Value.const(
+        moduleBuilder.aggregate(
+          typeDescriptor,
+          ir.Values(
+            ir.Value.global(typeInfo),
+            ir.Value.const(moduleBuilder.constants.nullOf(ptr)),
+            ir.Value.const(
+              moduleBuilder.constants
+                .data(types.array(name.length, types.i8), name)
+            )
+          )
+        )
+      ),
+      ir.GlobalAttrs(linkage = ir.Linkage.LinkOnceODR, comdat = comdat)
+    )
+    moduleBuilder.place(ehWrapper)
   }
 
-  override def genPrelude()(implicit sb: ShowBuilder): Unit = {
-    import sb._
-    def PtrRef = if (useOpaquePointers) ptrT else s"$ptrT*"
-    line(s"declare i32 @llvm.eh.typeid.for($ptrT)")
-    line(s"declare i32 $osPersonalityType(...)")
-    line(s"$typeDescriptor = type { $PtrRef, $ptrT, [35 x i8] }")
-    line(s"%$stdExceptionData = type { $ptrT, i8 }")
-    if (useOpaquePointers)
-      line(s"%$stdExceptionClass = type { $ptrT, %$stdExceptionData }")
-    else
-      line(s"%$stdExceptionClass = type { i32 (...)**, %$stdExceptionData }")
-    line(s"$ehClass = type { %$stdExceptionClass, $ptrT }")
-    line(s"@$typeInfo = external constant $ptrT")
-    line(s"$$$ehWrapperTy = comdat any")
-    line(
-      s"@$ehWrapperTy = linkonce_odr global $typeDescriptor { $PtrRef @$typeInfo, $ptrT null, [35 x i8] $ehWrapperName }, comdat"
-    )
-  }
+  // Cleanup landing pads need the Scala Native personality
+  def supportsCleanupLandingPads: Boolean = false
+
+  def genCleanupLandingPad(
+      unwind: nir.Next.Unwind,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Unit = util.unsupported("cleanup landing pads")
+
+  def cleanupRethrow: ir.GlobalId = util.unsupported("cleanup landing pads")
 
   override def genLandingPad(
-      unwind: nir.Next.Unwind
-  )(implicit
-      fresh: nir.Fresh,
+      unwind: nir.Next.Unwind,
       pos: nir.SourcePosition,
-      scopeId: nir.ScopeId,
-      sb: ShowBuilder,
-      metaCtx: MetadataCodeGen.Context,
-      scopes: MetadataCodeGen.DefnScopes
+      scopeId: nir.ScopeId
   ): Unit = {
-    import codegen._
-    import sb._
     val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind
+    val ptr = types.ptr
+    val i32 = types.i32
+    val excpad = codegen.landingPadOf(excname)
+    val excsucc = codegen.landingPadSuccOf(excname)
+    val exc = codegen.localOf(excname, ptr)
+    val rec = codegen.freshLocal(types.token)
+    val w1 = codegen.freshLocal(ptr)
+    val w2 = codegen.freshLocal(ptr)
+    val cpad = codegen.freshLocal(types.token)
 
-    val excpad = s"_${excname.id}.landingpad"
-    val excsucc = excpad + ".succ"
+    functionBuilder.startBlock(excpad)
+    functionBuilder.catchSwitch(
+      ir.Value.None,
+      new ir.BlockIds(Array(excsucc.raw)),
+      ir.BlockId.None,
+      rec
+    )
 
-    val exc = "%_" + excname.id
-    val rec, w1, w2, cpad = "%_" + fresh().id
-
-    def line(s: String) = { newline(); str(s) }
-
-    line(s"$excpad:")
-    indent()
-    line(s"$rec = catchswitch within none [label %$excsucc] unwind to caller")
-    unindent()
-
-    line(s"$excsucc:")
-    indent()
-    if (useOpaquePointers) {
-      line(
-        s"$cpad = catchpad within $rec [ptr @$ehWrapperTy, i32 8, ptr $ehVar]"
-      )
-      line(s"$w1 = load ptr, ptr $ehVar, align 8")
-      line(s"$w2 = getelementptr inbounds $ehClass, ptr $w1, i32 0, i32 1")
-      line(s"$exc = load ptr, ptr $w2, align 8")
-      line(s"catchret from $cpad to ")
-    } else {
-      line(
-        s"$cpad = catchpad within $rec [$typeDescriptor* @$ehWrapperTy, i32 8, $ehClass** $ehVar]"
-      )
-      line(s"$w1 = load $ehClass*, $ehClass** $ehVar, align 8")
-      line(
-        s"$w2 = getelementptr inbounds $ehClass, $ehClass* $w1, i32 0, i32 1"
-      )
-      line(s"$exc = load i8*, i8** $w2, align 8")
-      line(s"catchret from $cpad to ")
-    }
-    genNext(next)
-    unindent()
+    functionBuilder.startBlock(excsucc)
+    functionBuilder.catchPad(
+      ir.Value.local(rec),
+      ir.Values(
+        ir.Value.global(ehWrapper),
+        ir.Value.const(moduleBuilder.constants.int(i32, 8)),
+        ir.Value.local(ehVar)
+      ),
+      cpad
+    )
+    functionBuilder.load(
+      ptr,
+      ir.Value.local(ehVar),
+      w1,
+      align = ir.Alignment(8)
+    )
+    functionBuilder.gep(
+      ehClass,
+      ir.Value.local(w1),
+      ir.Values(
+        ir.Value.const(moduleBuilder.constants.int(i32, 0)),
+        ir.Value.const(moduleBuilder.constants.int(i32, 1))
+      ),
+      w2,
+      flags = ir.InstFlags.Inbounds
+    )
+    functionBuilder.load(ptr, ir.Value.local(w2), exc, align = ir.Alignment(8))
+    functionBuilder.catchRet(ir.Value.local(cpad), codegen.target(next))
   }
-
 }

@@ -1,0 +1,3 @@
+package java.nio.file
+
+class ClosedDirectoryStreamException extends IllegalStateException

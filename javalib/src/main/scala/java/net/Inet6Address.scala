@@ -4,6 +4,7 @@ package java.net
 
 import java.{lang => jl, util => ju}
 
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.posix.net.`if`._
 import scala.scalanative.posix.stddef
 import scalanative.unsafe._
@@ -62,8 +63,11 @@ final class Inet6Address private (
   private def sumByteRange(bytes: Array[Byte], start: Int, end: Int): Int = {
     // "end" is Java style exclusive, i.e. one past active range.
     var count = 0
-    for (j <- start until end)
+    var j = start
+    while (j < end) {
       count += bytes(j)
+      j += 1
+    }
     count
   }
 
@@ -100,12 +104,13 @@ final class Inet6Address private (
 
   private def formatScopeId(): String = {
     if (nif != null)
-      nif.getDisplayName()
+      nif.getName()
     else if (!useScopeId) ""
+    else if (LinktimeInfo.isWindows) String.valueOf(scopeId)
     else {
       val netIf = NetworkInterface.getByIndex(scopeId)
       if (netIf == null) String.valueOf(scopeId)
-      else netIf.getDisplayName()
+      else netIf.getName()
     }
   }
 
@@ -145,8 +150,21 @@ object Inet6Address {
      * scopeId of 0.
      */
 
-    new Inet6Address(addr.clone, host, false, 0, nif)
+    val result = Inet6Address(addr.clone, host, nif)
+    if (LinktimeInfo.isWindows) {
+      val needsScopeId =
+        result.isLinkLocalAddress() || result.isSiteLocalAddress()
+      if (nif != null && needsScopeId &&
+          !nif.inetAddresses().anyMatch(isSameKind(result, _)))
+        throw new UnknownHostException("no scope_id found")
+    }
+    result
   }
+
+  private def isSameKind(addr: Inet6Address, other: InetAddress): Boolean =
+    other.isInstanceOf[Inet6Address] &&
+      addr.isLinkLocalAddress() == other.isLinkLocalAddress() &&
+      addr.isSiteLocalAddress() == other.isSiteLocalAddress()
 
   /* All callers are under the control of java.net., so one can use the
    * well performing but fragile convention that caller has provided addr
@@ -158,8 +176,15 @@ object Inet6Address {
       addr: Array[Byte],
       host: String
   ): Inet6Address = {
-    new Inet6Address(addr, host, false, 0, null)
+    Inet6Address(addr, host, null)
   }
+
+  private[net] def apply(
+      addr: Array[Byte],
+      host: String,
+      nif: NetworkInterface
+  ): Inet6Address =
+    new Inet6Address(addr, host, false, 0, nif)
 
   private final val HexCharacters = "0123456789abcdef"
 
@@ -185,7 +210,8 @@ object Inet6Address {
     var isFirst = true
 
     // IPv6 binary addresses are defined as 16 bytes, so loop count is known.
-    for (i <- 0 until 16) {
+    var i = 0
+    while (i < 16) {
       if ((i & 1) == 0)
         isFirst = true
 
@@ -207,6 +233,7 @@ object Inet6Address {
       if ((i & 1) != 0 && (i + 1) == ia6ByteArray.length && isFirst) {
         buffer.append('0')
       }
+      i += 1
     }
 
     val suffix = in6Addr.formatScopeId()

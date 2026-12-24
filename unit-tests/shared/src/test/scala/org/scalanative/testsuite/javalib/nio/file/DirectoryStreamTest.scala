@@ -11,6 +11,83 @@ import FilesTest.withTemporaryDirectory
 
 class DirectoryStreamTest {
 
+  // Issue #3898
+  @Test def closeReleasesDirectory(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath().resolve("listed")
+      for (_ <- 1 to 2) {
+        Files.createDirectory(dir)
+        for (j <- 1 to 3) Files.createFile(dir.resolve(s"file$j"))
+
+        val stream = Files.newDirectoryStream(dir)
+        val it = stream.iterator()
+        assertTrue("hasNext", it.hasNext())
+        assertNotNull("next", it.next())
+        stream.close()
+        stream.close()
+
+        for (j <- 1 to 3) Files.delete(dir.resolve(s"file$j"))
+        Files.delete(dir)
+        assertFalse("dir deleted", Files.exists(dir))
+      }
+    }
+  }
+
+  // Issue #3898: close() from another thread must not race native reads.
+  @Test def closeConcurrentWithIteration(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath()
+      val nFiles = 200
+      for (j <- 0 until nFiles) Files.createFile(dir.resolve(s"file$j"))
+
+      for (_ <- 1 to 50) {
+        val stream = Files.newDirectoryStream(dir)
+        val it = stream.iterator()
+        val started = new java.util.concurrent.CountDownLatch(1)
+        @volatile var seen = 0
+        @volatile var failure: Throwable = null
+
+        val reader = new Thread(() =>
+          try {
+            started.countDown()
+            while (it.hasNext()) {
+              assertNotNull(it.next())
+              seen += 1
+            }
+          } catch { case t: Throwable => failure = t }
+        )
+        reader.start()
+        started.await()
+        stream.close()
+        reader.join()
+
+        if (failure != null) throw failure
+        assertTrue(s"seen $seen", seen <= nFiles)
+        assertFalse("hasNext after close", it.hasNext())
+      }
+    }
+  }
+
+  @Test def filterExceptionsPropagateUnchanged(): Unit = {
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath()
+      Files.createFile(dir.resolve("f0"))
+
+      val thrown = new java.io.UncheckedIOException(new java.io.IOException())
+      val filter = new DirectoryStream.Filter[Path] {
+        def accept(entry: Path): Boolean = throw thrown
+      }
+
+      val stream = Files.newDirectoryStream(dir, filter)
+      try {
+        val it = stream.iterator()
+        val e =
+          assertThrows(classOf[java.io.UncheckedIOException], it.hasNext())
+        assertSame(thrown, e)
+      } finally stream.close()
+    }
+  }
+
   @Test def filesNewDirectoryStreamPath(): Unit = {
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()
@@ -107,28 +184,26 @@ class DirectoryStreamTest {
    * directory was considered but judged to be more fragile.
    */
   @Test def normalizesAcceptCandidatePathExpectMatch(): Unit = {
+    val suffix = ".dirstreamtest"
+    val passGlob = "*" + suffix
+    val fixture = Files.createTempFile(Paths.get("."), "fixture", suffix)
 
-    val passGlob = "*.sbt" // passes in JVM
+    def hasMatch(dir: String): Boolean = {
+      val stream = Files.newDirectoryStream(Paths.get(dir), passGlob)
+      try stream.iterator().hasNext()
+      finally stream.close()
+    }
 
-    // Path of current working directory, from empty string.
-    val emptyPathStream = Files.newDirectoryStream(Paths.get(""), passGlob)
-    val emptyPathPassed = emptyPathStream.iterator().hasNext() // count >= 1
-    emptyPathStream.close()
-
-    assertTrue(
-      s"current working directory stream has no match for '${passGlob}'",
-      emptyPathPassed
-    )
-
-    // Path of current working directory, from dot string.
-    val dotPathStream = Files.newDirectoryStream(Paths.get("."), passGlob)
-    val dotPathPassed = dotPathStream.iterator().hasNext() // count >= 1
-    dotPathStream.close()
-
-    assertTrue(
-      s"dot directory stream has no match for '${passGlob}'",
-      dotPathPassed
-    )
+    try {
+      assertTrue(
+        s"current working directory stream has no match for '${passGlob}'",
+        hasMatch("")
+      )
+      assertTrue(
+        s"dot directory stream has no match for '${passGlob}'",
+        hasMatch(".")
+      )
+    } finally Files.delete(fixture)
   }
 
   @Test def normalizesAcceptCandidatePathExpectNoMatch(): Unit = {

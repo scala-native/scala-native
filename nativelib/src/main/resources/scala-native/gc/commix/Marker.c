@@ -1,4 +1,5 @@
 #if defined(SCALANATIVE_GC_COMMIX)
+#include "immix_commix/ObjectTracer.h"
 #include "shared/GCTypes.h"
 #include "shared/AsanFakeStack.h"
 #include <stdint.h>
@@ -8,19 +9,15 @@
 #include <setjmp.h>
 #include "Marker.h"
 #include "WeakReferences.h"
+#include "immix_commix/References.h"
 #include "immix_commix/Object.h"
 #include "State.h"
-#include "immix_commix/headers/ObjectHeader.h"
+#include "immix_commix/ObjectSize.h"
 #include "datastructures/GreyPacket.h"
 #include "GCThread.h"
 #include "shared/ThreadUtil.h"
 #include "SyncGreyLists.h"
 #include "stackOverflowGuards.h"
-
-extern word_t *__modules;
-extern int __modules_size;
-
-#define LAST_FIELD_OFFSET -1
 
 // Marking uses multiple threads in parallel. Note that there is no need to
 // synchronize on any of the mark bytes in BlockMeta, LineMeta or ObjectMeta,
@@ -165,23 +162,19 @@ static inline void Marker_giveWeakRefPacket(Heap *heap, Stats *stats,
     }
 }
 
-static inline void Marker_markLockWords(Heap *heap, Stats *stats,
-                                        GreyPacket **outHolder,
-                                        GreyPacket **outWeakRefHolder,
-                                        Object *object);
-
 void Marker_markObject(Heap *heap, Stats *stats, GreyPacket **outHolder,
                        GreyPacket **outWeakRefHolder, Bytemap *bytemap,
                        Object *object, ObjectMeta *objectMeta) {
     assert(ObjectMeta_IsAllocated(objectMeta) ||
            ObjectMeta_IsMarked(objectMeta));
-    assert(object->rtti != NULL);
+    assert(Object_Rtti(object) != NULL);
     assert(Object_Size(object) != 0);
 
-    Marker_markLockWords(heap, stats, outHolder, outWeakRefHolder, object);
+    Object_AssertLockWords(object);
 
     Object_Mark(heap, object, objectMeta);
-    if (Object_IsWeakReference(object)) {
+    // Cleared after marking unless something else marks the referent
+    if (UNLIKELY(References_deferReferent(Object_ReferenceKind(object)))) {
         GreyPacket *weakRefOut = *outWeakRefHolder;
         if (weakRefOut == NULL || !GreyPacket_Push(weakRefOut, object)) {
             if (weakRefOut != NULL) {
@@ -223,30 +216,6 @@ static inline bool Marker_markField(Heap *heap, Stats *stats,
         }
     }
     return false;
-}
-
-/* If compiling with enabled lock words check if object monitor is inflated and
- * can be marked. Otherwise, in singlethreaded mode this funciton is no-op
- */
-static inline void Marker_markLockWords(Heap *heap, Stats *stats,
-                                        GreyPacket **outHolder,
-                                        GreyPacket **outWeakRefHolder,
-                                        Object *object) {
-#ifdef USES_LOCKWORD
-    if (object != NULL) {
-        Field_t rttiLock = object->rtti->rt.lockWord;
-        if (Field_isInflatedLock(rttiLock)) {
-            Field_t field = Field_allignedLockRef(rttiLock);
-            Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-        }
-
-        Field_t objectLock = object->lockWord;
-        if (Field_isInflatedLock(objectLock)) {
-            Field_t field = Field_allignedLockRef(objectLock);
-            Marker_markField(heap, stats, outHolder, outWeakRefHolder, field);
-        }
-    }
-#endif
 }
 
 void Marker_markConservative(Heap *heap, Stats *stats, GreyPacket **outHolder,
@@ -300,28 +269,57 @@ NO_SANITIZE int Marker_markRange(Heap *heap, Stats *stats,
     return objectsTraced;
 }
 
+// What the callbacks of shared/GCHooks.h scan into.
+typedef struct ScanContext {
+    Heap *heap;
+    Stats *stats;
+    GreyPacket **outHolder;
+    GreyPacket **outWeakRefHolder;
+    int objectsTraced;
+} ScanContext;
+
+static void Marker_scanRange(void *ctx, void *low, void *high) {
+    ScanContext *context = ctx;
+    size_t words = ((uintptr_t)high - (uintptr_t)low) / sizeof(word_t);
+    context->objectsTraced += Marker_markRange(
+        context->heap, context->stats, context->outHolder,
+        context->outWeakRefHolder, (word_t **)low, words, sizeof(word_t));
+}
+
 int Marker_markRegularObject(Heap *heap, Stats *stats, Object *object,
                              GreyPacket **outHolder,
                              GreyPacket **outWeakRefHolder, Bytemap *bytemap) {
     int objectsTraced = 0;
-    int32_t *refFieldOffsets = object->rtti->refFieldOffsets;
-    for (int i = 0; refFieldOffsets[i] != LAST_FIELD_OFFSET; i++) {
+    int32_t *refFieldOffsets = Object_Rtti(object)->refFieldOffsets;
+    int i = 0;
+    for (; refFieldOffsets[i] != LAST_FIELD_OFFSET; i++) {
         size_t fieldOffset = (size_t)refFieldOffsets[i];
         Field_t *fieldRef = (Field_t *)((int8_t *)object + fieldOffset);
         Field_t fieldReferant = *fieldRef;
-        if (Object_IsReferantOfWeakReference(object, fieldOffset)) {
-            continue;
-        }
         objectsTraced += Marker_markField(heap, stats, outHolder,
                                           outWeakRefHolder, fieldReferant);
     }
-    if (object->rtti->rt.id == __boxed_ptr_id) {
-        // Boxed ptr always has a single field
-        word_t *rawPtr = object->fields[0];
+    // Raw pointer fields that may point into the heap
+    for (i++; refFieldOffsets[i] != LAST_FIELD_OFFSET; i++) {
+        word_t *rawPtr = *(word_t **)((int8_t *)object + refFieldOffsets[i]);
         if (Heap_IsWordInHeap(heap, rawPtr)) {
             Marker_markConservative(heap, stats, outHolder, outWeakRefHolder,
                                     rawPtr);
             objectsTraced += 1;
+        }
+    }
+    if (UNLIKELY(References_markSoftReferent(Object_ReferenceKind(object))))
+        objectsTraced +=
+            Marker_markField(heap, stats, outHolder, outWeakRefHolder,
+                             References_softReferent(object));
+    if (UNLIKELY(
+            Rtti_HasFlag(Object_Rtti(object), RTTI_FLAG_HAS_OBJECT_TRACER))) {
+        // Not set before the first owner registers it
+        GC_ObjectTracerFn *trace = atomic_load(&ObjectTracer_trace);
+        if (trace != NULL) {
+            ScanContext context = {heap, stats, outHolder, outWeakRefHolder, 0};
+            trace((void **)object->fields, Marker_scanRange, &context);
+            objectsTraced += context.objectsTraced;
         }
     }
     return objectsTraced;
@@ -435,11 +433,11 @@ void Marker_markPacket(Heap *heap, Stats *stats, GreyPacket *in,
     while (!GreyPacket_IsEmpty(in)) {
         Object *object = GreyPacket_Pop(in);
         if (Object_IsArray(object)) {
-            const int arrayId = object->rtti->rt.id;
-            if (arrayId == __object_array_id) {
+            const Rtti *rtti = Object_Rtti(object);
+            if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_REFERENCES) {
                 objectsTraced += Marker_markObjectArray(
                     heap, stats, object, outHolder, outWeakRefHolder);
-            } else if (arrayId == __blob_array_id) {
+            } else if (Rtti_ArrayScan(rtti) == RTTI_ARRAY_SCAN_CONSERVATIVE) {
                 objectsTraced += Marker_markBlobArray(
                     heap, stats, object, outHolder, outWeakRefHolder);
             }
@@ -569,13 +567,17 @@ void Marker_MarkUntilDone(Heap *heap, Stats *stats) {
 NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                                          Stats *stats, GreyPacket **outHolder,
                                          GreyPacket **outWeakRefHolder) {
-    word_t **stackBottom = MutatorThread_getStackBottom(thread);
+    if (atomic_load_explicit(&thread->inHost, memory_order_acquire))
+        return;
+    word_t **stackBottom = thread->stackBottom;
     word_t **stackTop = NULL;
     do {
         // Can spuriously fail, very rare, yet deadly
         stackTop = MutatorThread_getStackTop(thread, false);
     } while (stackTop == NULL);
 
+    stackBottom = (word_t **)threadStackScanBottom(thread->threadInfo, stackTop,
+                                                   stackBottom);
 #ifdef SCALANATIVE_THREAD_ALT_STACK
     // Keep the captured SP until stack bounds are known.
     if (thread->threadInfo != NULL && thread->threadInfo->stackTop != NULL &&
@@ -625,17 +627,6 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                      registerBufferStride, thread->asanFakeStack);
 }
 
-void Marker_markModules(Heap *heap, Stats *stats, GreyPacket **outHolder,
-                        GreyPacket **outWeakRefHolder) {
-    word_t **modules = &__modules;
-    int nb_modules = __modules_size;
-    Bytemap *bytemap = heap->bytemap;
-    word_t **limit = modules + nb_modules;
-    for (word_t **current = modules; current < limit; current++) {
-        Marker_markField(heap, stats, outHolder, outWeakRefHolder, *current);
-    }
-}
-
 void Marker_markCustomRoots(Heap *heap, Stats *stats, GreyPacket **outHolder,
                             GreyPacket **outWeakRefHolder, GC_Roots *roots) {
     mutex_lock(&roots->modificationLock);
@@ -657,8 +648,9 @@ void Marker_MarkRoots(Heap *heap, Stats *stats) {
         MutatorThread *thread = node->value;
         Marker_markProgramStack(thread, heap, stats, &out, &weakRefOut);
     }
-    Marker_markModules(heap, stats, &out, &weakRefOut);
     Marker_markCustomRoots(heap, stats, &out, &weakRefOut, customRoots);
+    ScanContext context = {heap, stats, &out, &weakRefOut, 0};
+    GCHooks_scanDynamicRoots(Marker_scanRange, &context);
     if (out != NULL) {
         if (GreyPacket_IsEmpty(out)) {
             Marker_giveEmptyPacket(heap, stats, out);

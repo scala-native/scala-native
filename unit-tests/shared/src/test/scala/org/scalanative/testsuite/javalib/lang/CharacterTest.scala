@@ -36,7 +36,7 @@ class CharacterTest {
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.ArrayIndexOutOfBoundsException],
       Character.codePointAt(arr1, -1)
     )
 
@@ -46,7 +46,7 @@ class CharacterTest {
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.IndexOutOfBoundsException],
       Character.codePointAt(arr1, 2, arr1.length + 1)
     )
   }
@@ -194,7 +194,7 @@ class CharacterTest {
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.ArrayIndexOutOfBoundsException],
       Character.codePointBefore(arr1, -1)
     )
 
@@ -204,7 +204,7 @@ class CharacterTest {
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.ArrayIndexOutOfBoundsException],
       Character.codePointBefore(arr1, 0)
     )
 
@@ -213,6 +213,57 @@ class CharacterTest {
       Character.codePointBefore(str1, 0)
     )
 
+  }
+
+  @Test def codePointBeforeArrayCharWithStart(): Unit = {
+    val arr = "abc\uD800\uDFFFd".toCharArray
+
+    assertEquals(0x103ff, Character.codePointBefore(arr, 5, 0))
+    assertEquals(0x103ff, Character.codePointBefore(arr, 5, 3))
+    assertEquals(0xdfff, Character.codePointBefore(arr, 5, 4))
+    assertEquals('d'.toInt, Character.codePointBefore(arr, 6, 5))
+
+    for ((index, start) <- Seq((5, 5), (5, 6), (5, -1), (7, 0), (6, 6), (0, 0)))
+      assertThrows(
+        classOf[IndexOutOfBoundsException],
+        Character.codePointBefore(arr, index, start)
+      )
+  }
+
+  @Test def codePointAtArrayCharWithLimit(): Unit = {
+    val arr = "abc\uD800\uDFFFd".toCharArray
+
+    assertEquals(0x103ff, Character.codePointAt(arr, 3, 5))
+    assertEquals(0xd800, Character.codePointAt(arr, 3, 4))
+
+    for ((index, limit) <- Seq((-1, 6), (2, 2), (2, -1), (2, 7), (6, 6)))
+      assertThrows(
+        classOf[IndexOutOfBoundsException],
+        Character.codePointAt(arr, index, limit)
+      )
+  }
+
+  @Test def codePointCountAndOffsetByCodePointsArrayCharInvalidRanges()
+      : Unit = {
+    val arr = "abc\uD800\uDFFFd".toCharArray
+
+    for ((offset, count) <- Seq((-1, 1), (0, 7), (1, -1), (1, Int.MaxValue)))
+      assertThrows(
+        classOf[IndexOutOfBoundsException],
+        Character.codePointCount(arr, offset, count)
+      )
+
+    for ((start, count, index, offset) <- Seq(
+          (0, 6, 7, 0),
+          (-1, 6, 0, 0),
+          (0, 7, 0, 0),
+          (0, 6, 0, 10),
+          (0, 6, 6, -10)
+        ))
+      assertThrows(
+        classOf[IndexOutOfBoundsException],
+        Character.offsetByCodePoints(arr, start, count, index, offset)
+      )
   }
 
   @Test def codePointBeforeArrayChar(): Unit = {
@@ -293,7 +344,7 @@ class CharacterTest {
     val str1 = "Denali\uD800\uDFFF"
     val index = str1.length
 
-    val resultCA = Character.codePointBefore(str1.toArray, index, str1.length)
+    val resultCA = Character.codePointBefore(str1.toArray, index, 0)
     val resultCS = Character.codePointBefore(str1, index)
     val expected = 0x103ff // surrogate pair, decimal 66559
 
@@ -369,23 +420,104 @@ class CharacterTest {
       }
     )
 
+  /* Each case is (chars, number of code points). Only a high surrogate that
+   * is directly followed by a low surrogate makes a pair (1 code point).
+   * Every other char, including an unpaired surrogate, is 1 code point.
+   */
+  private val codePointCountCases = Seq(
+    ("", 0),
+    ("abc", 3),
+    ("\uD800\uDC00", 1),
+    ("\uDBFF\uDFFF", 1),
+    ("\uD800", 1),
+    ("\uDC00", 1),
+    // 2 unpaired high surrogates
+    ("\uD800\uD800", 2),
+    // 2 unpaired low surrogates
+    ("\uDC00\uDC00", 2),
+    // a high surrogate followed by a char that is not a surrogate
+    ("\uD800a", 2),
+    // an unpaired high surrogate, then a pair (U+10000)
+    ("\uD800\uD800\uDC00", 2),
+    // the same with the highest surrogates: unpaired, then U+10FFFF
+    ("\uDBFF\uDBFF\uDFFF", 2),
+    // 2 unpaired high surrogates, then a pair
+    ("\uD800\uD800\uD800\uDC00", 3),
+    // (unpaired high surrogate, pair) 2 times
+    ("\uD800\uD800\uDC00\uD800\uD800\uDC00", 4),
+    // a, unpaired high surrogate, pair, b
+    ("a\uD800\uD800\uDC00b", 4),
+    ("\uDC00\uD800\uDC00", 2),
+    ("\uD800\uDC00\uDC00", 2),
+    ("\uD800\uDC00\uD800", 2),
+    ("\uDC00\uD800", 2),
+    ("a\uD800\uDC00b\uDBFF\uDFFFc", 5)
+  )
+
+  private def showChars(value: String): String =
+    value.map(c => "U+" + c.toInt.toHexString.toUpperCase).mkString(" ")
+
   @Test def codePointCountCharSequence(): Unit = {
-    val cases = Seq(
-      ("", 0),
-      ("abc", 3),
-      ("\uD800\uDC00", 1),
-      ("\uDBFF\uDFFF", 1),
-      ("\uD800", 1),
-      ("\uDC00", 1),
-      ("\uD800\uD800\uDC00", 2),
-      ("\uDC00\uD800\uDC00", 2),
-      ("\uD800\uDC00\uDC00", 2),
-      ("\uD800\uDC00\uD800", 2),
-      ("\uDC00\uD800", 2),
-      ("a\uD800\uDC00b\uDBFF\uDFFFc", 5)
-    )
-    for ((value, expected) <- cases; seq <- codePointSequences(value))
+    for ((value, expected) <- codePointCountCases;
+        seq <- codePointSequences(value))
       assertEquals(expected, Character.codePointCount(seq, 0, seq.length()))
+  }
+
+  @Test def codePointCountArrayChar(): Unit = {
+    for ((value, expected) <- codePointCountCases) {
+      val arr = value.toCharArray
+      assertEquals(
+        s"codePointCount(${showChars(value)})",
+        expected,
+        Character.codePointCount(arr, 0, arr.length)
+      )
+    }
+  }
+
+  @Test def codePointCountArrayCharRangeBoundaries(): Unit = {
+    // chars: a, U+D800 (unpaired), U+D800 U+DC00 (pair)
+    val arr = "a\uD800\uD800\uDC00".toCharArray
+
+    // the range starts after 0: U+D800 (unpaired), then the pair
+    assertEquals("offset 1, count 3", 2, Character.codePointCount(arr, 1, 3))
+    // the range starts at the pair
+    assertEquals("offset 2, count 2", 1, Character.codePointCount(arr, 2, 2))
+    // the range ends inside the pair: U+D800, U+D800, both unpaired
+    assertEquals("offset 1, count 2", 2, Character.codePointCount(arr, 1, 2))
+    // the range starts inside the pair: U+DC00 is unpaired in the range
+    assertEquals("offset 3, count 1", 1, Character.codePointCount(arr, 3, 1))
+    // a, then U+D800 that is unpaired in the range
+    assertEquals("offset 0, count 2", 2, Character.codePointCount(arr, 0, 2))
+
+    // the range ends inside a pair: U+D800 is unpaired in the range
+    assertEquals(
+      "first char of a pair",
+      1,
+      Character.codePointCount("\uD800\uDC00".toCharArray, 0, 1)
+    )
+
+    for (index <- 0 to arr.length)
+      assertEquals(0, Character.codePointCount(arr, index, 0))
+  }
+
+  /* The CharSequence overload is checked by the tests above, so it is the
+   * expected value here. This checks the Array[Char] overload for every
+   * range of every case, which includes ranges that start or end inside a
+   * pair.
+   */
+  @Test def codePointCountArrayCharSameAsCharSequenceForAllRanges(): Unit = {
+    for {
+      (value, _) <- codePointCountCases
+      arr = value.toCharArray
+      offset <- 0 to arr.length
+      count <- 0 to (arr.length - offset)
+    } {
+      assertEquals(
+        s"codePointCount(${showChars(value)}, $offset, $count)",
+        Character.codePointCount(value, offset, offset + count),
+        Character.codePointCount(arr, offset, count)
+      )
+    }
   }
 
   @Test def codePointCountCharSequenceRangeBoundaries(): Unit = {
@@ -594,6 +726,31 @@ class CharacterTest {
     }
   }
 
+  @Test def offsetByCodePointsArrayCharBackwardOverPairAtRangeStart(): Unit = {
+    // range [1, 3) is the pair at indices 1 and 2, so step back from 3 to 1
+    assertEquals(
+      1,
+      Character.offsetByCodePoints("a\uD800\uDC00".toCharArray, 1, 2, 3, -1)
+    )
+    // range [0, 2) is the pair at indices 0 and 1, so step back from 2 to 0
+    assertEquals(
+      0,
+      Character.offsetByCodePoints("\uD800\uDC00".toCharArray, 0, 2, 2, -1)
+    )
+    // range [2, 5) is the pair at indices 2 and 3, then 'c' at index 4:
+    // step back over 'c' to 4, then over the pair to 2
+    assertEquals(
+      2,
+      Character.offsetByCodePoints("ab\uD800\uDC00c".toCharArray, 2, 3, 5, -2)
+    )
+    // range [1, 2) holds only the low surrogate at index 1. The high
+    // surrogate at index 0 is not in the range, so stop at 1
+    assertEquals(
+      1,
+      Character.offsetByCodePoints("\uD800\uDC00".toCharArray, 1, 1, 2, -1)
+    )
+  }
+
   @Test def offsetByCodePointsInvalidValues(): Unit = {
     val str1 = "<bad args>"
     val arr1 = str1.toArray
@@ -610,27 +767,27 @@ class CharacterTest {
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.IndexOutOfBoundsException],
       Character.offsetByCodePoints(arr1, -1, arr1.length, 0, 0)
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.IndexOutOfBoundsException],
       Character.offsetByCodePoints(arr1, 0, -1, 0, 0)
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.IndexOutOfBoundsException],
       Character.offsetByCodePoints(arr1, 1, arr1.length, 2, 0)
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.IndexOutOfBoundsException],
       Character.offsetByCodePoints(arr1, 2, arr1.length, 1, 0)
     )
 
     assertThrows(
-      classOf[java.lang.StringIndexOutOfBoundsException],
+      classOf[java.lang.IndexOutOfBoundsException],
       Character.offsetByCodePoints(arr1, 2, arr1.length, arr1.length + 1, 0)
     )
 

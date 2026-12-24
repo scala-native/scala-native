@@ -13,8 +13,6 @@ import java.util.concurrent._
 import org.junit.Assert._
 import org.junit._
 
-import scala.scalanative.junit.utils.AssumesHelper
-
 import JSR166Test._
 
 object ForkJoinPool8Test {
@@ -112,6 +110,7 @@ object ForkJoinPool8Test {
 
 class ForkJoinPool8Test extends JSR166Test {
   import ForkJoinPool8Test._
+  import ForkJoinTask8Test.withOrdinaryCaller
 
   /** Common pool exists and has expected parallelism.
    */
@@ -675,8 +674,7 @@ class ForkJoinPool8Test extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Test def testInForkJoinPool2(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testInForkJoinPool2(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = {
         assertFalse(ForkJoinTask.inForkJoinPool)
@@ -1265,8 +1263,7 @@ class ForkJoinPool8Test extends JSR166Test {
 
   /** getPool of non-FJ task returns null
    */
-  @Test def testGetPool2CC(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testGetPool2CC(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = { assertNull(ForkJoinTask.getPool) }
     }
@@ -1275,8 +1272,7 @@ class ForkJoinPool8Test extends JSR166Test {
 
   /** inForkJoinPool of non-FJ task returns false
    */
-  @Test def testInForkJoinPool2CC(): Unit = {
-    AssumesHelper.assumeNotExecutedInForkJoinPool()
+  @Test def testInForkJoinPool2CC(): Unit = withOrdinaryCaller {
     val a = new CheckedRecursiveAction() {
       protected def realCompute(): Unit = {
         assertFalse(ForkJoinTask.inForkJoinPool)

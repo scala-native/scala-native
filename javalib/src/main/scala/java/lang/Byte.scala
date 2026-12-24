@@ -195,7 +195,9 @@ object Byte {
     if (b == i)
       valueOf(b)
     else
-      throw new NumberFormatException()
+      throw new NumberFormatException(
+        s"""Value $i out of range from input $nm"""
+      )
   }
 
   @inline def hashCode(b: scala.Byte): scala.Int =
@@ -207,7 +209,9 @@ object Byte {
   @inline def parseByte(s: String, radix: scala.Int): scala.Byte = {
     val i = Integer.parseInt(s, radix)
     if (i < MIN_VALUE || i > MAX_VALUE)
-      throw new NumberFormatException(s"""For input string: "$s"""")
+      throw new NumberFormatException(
+        s"""Value out of range. Value:"$s" Radix:$radix"""
+      )
     else
       i.toByte
   }
@@ -221,27 +225,13 @@ object Byte {
   @inline def toUnsignedLong(x: scala.Byte): scala.Long =
     byteToULong(x)
 
-  import ByteCache.cache
-
-  @inline def valueOf(byteValue: scala.Byte): Byte = {
-    val idx = byteValue - MIN_VALUE
-    val cached = cache(idx)
-    if (cached != null) {
-      cached
-    } else {
-      val newbyte = new Byte(byteValue)
-      cache(idx) = newbyte
-      newbyte
-    }
-  }
+  // Returns a statically allocated box for every value, see Lower.BoxCaches
+  @inline def valueOf(byteValue: scala.Byte): Byte =
+    scala.Byte.box(byteValue)
 
   @inline def valueOf(s: String): Byte =
     valueOf(parseByte(s))
 
   @inline def valueOf(s: String, radix: scala.Int): Byte =
     valueOf(parseByte(s, radix))
-}
-
-private[lang] object ByteCache {
-  private[lang] val cache = new Array[java.lang.Byte](256)
 }

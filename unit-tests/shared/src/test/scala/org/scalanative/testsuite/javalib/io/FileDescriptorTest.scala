@@ -7,10 +7,13 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-
-import scalanative.junit.utils.AssumesHelper._
+import org.scalanative.testsuite.utils.Platform.{executingInJVM, isWindows}
 
 class FileDescriptorTest {
+  // On Windows the JDK can sync the standard streams without failing
+  private def assumeSyncOfStdStreamsFails(): Unit =
+    assumeFalse("JDK on Windows", executingInJVM && isWindows)
+
   val in = FileDescriptor.in
   val out = FileDescriptor.out
   val err = FileDescriptor.err
@@ -27,17 +30,17 @@ class FileDescriptorTest {
   }
 
   @Test def syncShouldThrowSyncFailedExceptionForStdin(): Unit = {
-    assumeNotJVMCompliant()
+    assumeSyncOfStdStreamsFails()
     assertThrows(classOf[SyncFailedException], in.sync())
   }
 
   @Test def syncShouldThrowSyncFailedExceptionForStdout(): Unit = {
-    assumeNotJVMCompliant()
+    assumeSyncOfStdStreamsFails()
     assertThrows(classOf[SyncFailedException], out.sync())
   }
 
   @Test def syncShouldThrowSyncFailedExceptionForStderr(): Unit = {
-    assumeNotJVMCompliant()
+    assumeSyncOfStdStreamsFails()
     assertThrows(classOf[SyncFailedException], err.sync())
   }
 

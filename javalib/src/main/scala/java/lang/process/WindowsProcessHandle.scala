@@ -3,10 +3,12 @@ package java.lang.process
 import java.nio.file.WindowsException
 import java.util.concurrent.TimeUnit
 
+import scala.annotation.tailrec
 // Required only for cross-compilation with Scala 2
 import scala.language.existentials
 
 import scala.scalanative.javalib.io.ObjectHandle
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows._
@@ -32,10 +34,14 @@ private[process] class WindowsProcessHandle(
 
   override protected def getExitCodeImpl: Option[Int] = {
     val exitCode: Ptr[DWord] = stackalloc[DWord]()
-    if (ProcessThreadsApi.GetExitCodeProcess(handle, exitCode)) {
-      val code = !exitCode
-      if (code != ProcessThreadsApiExt.STILL_ACTIVE) Some(code.toInt) else None
-    } else None
+    val exited =
+      SynchApi.WaitForSingleObject(
+        handle,
+        0.toUInt
+      ) == SynchApiExt.WAIT_OBJECT_0
+    if (exited && ProcessThreadsApi.GetExitCodeProcess(handle, exitCode))
+      Some((!exitCode).toInt)
+    else None
   }
 
 }
@@ -60,18 +66,48 @@ object WindowsProcessHandle {
       override def waitAndReapSome(
           timeout: Long,
           unitOpt: Option[TimeUnit]
-      ): Boolean = {
-        val timeoutMillis = unitOpt
-          .fold(Constants.Infinite)(_.toMillis(timeout).toUInt)
-        SynchApi.WaitForSingleObject(handle, timeoutMillis) match {
-          case SynchApiExt.WAIT_TIMEOUT => false
+      ): Boolean = unitOpt match {
+        case None       => waitUntil(None)
+        case Some(unit) =>
+          waitUntil(
+            Some(System.nanoTime() + Math.max(0L, unit.toNanos(timeout)))
+          )
+      }
+
+      /* Constants.Infinite (0xFFFFFFFF) must never be passed for finite waits.
+       * With multithreading, wait in short slices to notice interrupts.
+       */
+      private final val MaxWaitMillis =
+        if (LinktimeInfo.isMultithreadingEnabled) 100L else 0xfffffffeL
+
+      @tailrec
+      private def waitUntil(deadline: Option[Long]): Boolean = {
+        val remainingMillis = deadline.fold(Long.MaxValue) { deadline =>
+          val remainingNanos = deadline - System.nanoTime()
+          // round up, so that a sub-millisecond remainder still waits
+          if (remainingNanos <= 0L) 0L
+          else (remainingNanos - 1L) / 1000000L + 1L
+        }
+        val capped = remainingMillis > MaxWaitMillis
+        val millis = Math.min(remainingMillis, MaxWaitMillis)
+        waitOnce(millis.toUInt) match {
+          case Some(res) => res
+          case None      =>
+            if (Thread.interrupted()) throw new InterruptedException()
+            capped && waitUntil(deadline)
+        }
+      }
+
+      // None on timeout
+      private def waitOnce(millis: UInt): Option[Boolean] =
+        SynchApi.WaitForSingleObject(handle, millis) match {
+          case SynchApiExt.WAIT_TIMEOUT => None
           case SynchApiExt.WAIT_FAILED  =>
             if (!checkIfExited())
               throw WindowsException("Failed to wait on process handle")
-            true // someone may have closed the handle
-          case _ => checkIfExited()
+            Some(true) // someone may have closed the handle
+          case _ => Some(checkIfExited())
         }
-      }
     }
 
   }

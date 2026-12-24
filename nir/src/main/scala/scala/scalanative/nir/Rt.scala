@@ -38,16 +38,17 @@ private[scalanative] object Rt {
 
   val ClassName = Class.name
   def jlClassFields = Seq(
-    ClassName.member(Sig.Field("id")),
+    ClassName.member(Sig.Field("flags")),
     ClassName.member(Sig.Field("interfacesCount")),
     ClassName.member(Sig.Field("interfaces")),
     ClassName.member(Sig.Field("name")),
     ClassName.member(Sig.Field("size")),
-    ClassName.member(Sig.Field("idRangeUntil")),
+    ClassName.member(Sig.Field("superclassCount")),
     ClassName.member(Sig.Field("refFieldOffsets")),
-    ClassName.member(Sig.Field("itablesCount")),
+    ClassName.member(Sig.Field("itablesMask")),
+    ClassName.member(Sig.Field("itablesShift")),
     ClassName.member(Sig.Field("itables")),
-    ClassName.member(Sig.Field("superClass"))
+    ClassName.member(Sig.Field("lineage"))
   )
 
   val StringName = String.name
@@ -55,11 +56,13 @@ private[scalanative] object Rt {
   val StringOffsetName = StringName.member(Sig.Field("offset"))
   val StringCountName = StringName.member(Sig.Field("count"))
   val StringCachedHashCodeName = StringName.member(Sig.Field("cachedHashCode"))
+  val StringCoderName = StringName.member(Sig.Field("coder"))
   def jlStringFields = Seq(
     StringValueName,
     StringOffsetName,
     StringCountName,
-    StringCachedHashCodeName
+    StringCachedHashCodeName,
+    StringCoderName
   )
 
   val PrimitiveTypes: Seq[Global.Top] = Seq(
@@ -78,6 +81,12 @@ private[scalanative] object Rt {
 
   val GenericArray = Ref(Global.Top("scala.scalanative.runtime.Array"))
   val BlobArray = Ref(Global.Top("scala.scalanative.runtime.BlobArray"))
+  val ObjectArray = Ref(Global.Top("scala.scalanative.runtime.ObjectArray"))
+  val SafeZone = Ref(Global.Top("scala.scalanative.memory.SafeZone"))
+  // ObjectArray.alloc overloads that take the class of the array
+  val TypedArrayAllocSig = Sig.Method("alloc", Seq(Int, Ptr, ObjectArray))
+  val TypedArrayZoneAllocSig =
+    Sig.Method("alloc", Seq(Int, Ptr, SafeZone, ObjectArray))
 
   val arrayAlloc: Map[Sig, Global.Top] = Seq(
     "BooleanArray",
@@ -94,7 +103,8 @@ private[scalanative] object Rt {
     val cls = Global.Top("scala.scalanative.runtime." + arr)
     val sig = Sig.Method("alloc", Seq(Int, Ref(cls))).mangled
     sig -> cls
-  }.toMap
+  }.toMap ++ Seq(TypedArrayAllocSig, TypedArrayZoneAllocSig)
+    .map(_.mangled -> ObjectArray.name)
   val RuntimeObjectMonitor = Ref(
     Global.Top("scala.scalanative.runtime.monitor.ObjectMonitor")
   )

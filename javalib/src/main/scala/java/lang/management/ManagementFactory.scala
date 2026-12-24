@@ -73,4 +73,48 @@ object ManagementFactory {
   def getGarbageCollectorMXBeans(): java.util.List[GarbageCollectorMXBean] =
     java.util.Collections.singletonList(GarbageCollectorBean)
 
+  /** Returns the memory pools of the heap, none if the GC was built without
+   *  metrics.
+   */
+  def getMemoryPoolMXBeans(): java.util.List[MemoryPoolMXBean] =
+    MemoryPoolMXBean.all
+
+  /** Returns the beans of a management interface.
+   *
+   *  @example
+   *    {{{
+   *  val zones = ManagementFactory.getPlatformMXBeans(classOf[BufferPoolMXBean])
+   *  println(s"zone bytes: $${zones.get(0).getMemoryUsed()}")
+   *    }}}
+   */
+  def getPlatformMXBeans[T](mxbeanInterface: Class[T]): java.util.List[T] = {
+    def one(bean: AnyRef) = java.util.Collections.singletonList(bean)
+    // Built only when asked for: the memory pools warn without GC metrics
+    val sources = List[(Class[_], () => java.util.List[_])](
+      classOf[MemoryMXBean] -> (() => one(MemoryBean)),
+      classOf[com.sun.management.ThreadMXBean] -> (() => one(ThreadBean)),
+      classOf[OperatingSystemMXBean] -> (() => one(OperatingSystemBean)),
+      classOf[RuntimeMXBean] -> (() => one(RuntimeBean)),
+      classOf[GarbageCollectorMXBean] -> (() => getGarbageCollectorMXBeans()),
+      classOf[MemoryPoolMXBean] -> (() => getMemoryPoolMXBeans()),
+      classOf[BufferPoolMXBean] -> (() => BufferPoolMXBean.all)
+    )
+    val matching =
+      if (!mxbeanInterface.isInterface()) Nil
+      else
+        sources.filter {
+          case (tpe, _) => mxbeanInterface.isAssignableFrom(tpe)
+        }
+    if (matching.isEmpty)
+      throw new IllegalArgumentException(
+        s"${mxbeanInterface.getName()} is not a platform management interface"
+      )
+    val result = new java.util.ArrayList[T]()
+    for ((_, beans) <- matching) {
+      val it = beans().iterator()
+      while (it.hasNext()) result.add(it.next().asInstanceOf[T])
+    }
+    result
+  }
+
 }

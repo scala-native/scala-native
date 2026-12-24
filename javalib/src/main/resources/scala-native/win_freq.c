@@ -3,9 +3,9 @@
 #include <windows.h>
 #include "win_freq.h"
 
-static int winFreqQuadPartValue = 0;
+static long long winFreqQuadPartValue = 0;
 
-int winFreqQuadPart(int *quad) {
+int winFreqQuadPart(long long *quad) {
     int retval = 1; // assume ok for caching
     // check if cache is set
     if (winFreqQuadPartValue == 0) {

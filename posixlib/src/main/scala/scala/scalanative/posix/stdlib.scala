@@ -128,5 +128,15 @@ import scalanative.posix.sys.types.size_t
   /** XSI */
   def unlockpt(fd: CInt): CInt = extern
 
+  @name("scalanative_unsetenv")
+  @define("__SCALANATIVE_POSIX_STDLIB")
   def unsetenv(name: CString): CInt = extern
+
+  @deprecated(
+    "Binary compatibility: code compiled against 0.5.14 links to this extern name.",
+    "0.5.15"
+  )
+  @name("unsetenv")
+  private[posix] def _unsetenv(name: CString): CInt =
+    externRedirect(unsetenv(name))
 }

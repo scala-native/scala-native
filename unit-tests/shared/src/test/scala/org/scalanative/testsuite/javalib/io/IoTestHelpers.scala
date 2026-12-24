@@ -1,6 +1,11 @@
 package org.scalanative.testsuite.javalib.io
 
 import java.io.{File, IOException}
+import java.nio.file.Path
+
+import org.junit.Assume.assumeTrue
+
+import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 
 /* Note on Technical Debt:
  *
@@ -67,4 +72,17 @@ object IoTestHelpers {
     }
   }
 
+  /** Windows only. Unlike symbolic links, junctions need no privileges. */
+  def createJunction(link: Path, target: Path): Unit = {
+    assumeSupportsSubprocesses()
+    val mklink = new ProcessBuilder(
+      "cmd",
+      "/c",
+      "mklink",
+      "/J",
+      link.toString(),
+      target.toString()
+    ).start()
+    assumeTrue("mklink failed", mklink.waitFor() == 0)
+  }
 }

@@ -1064,22 +1064,24 @@ class VarHandleTests {
           |}
           |""".stripMargin
     ) { defns =>
-      val bindings = defns.collect {
-        case d: nir.Defn.Class
-            if d.traits.exists(
-              _.id == "scala.scalanative.runtime.NativeVarHandle$FieldBinding"
-            ) =>
-          d.name
-      }.toSet
+      // Bindings are lambdas (nir.Op.Lambda), their implementations are
+      // static methods of the enclosing class
+      val FieldBinding =
+        "scala.scalanative.runtime.NativeVarHandle$FieldBinding"
+      val bindings = scala.scalanative.linker
+        .lambdaOps(defns)
+        .collect {
+          case op if op.desc.traits.exists(_.id == FieldBinding) =>
+            op.impl.name
+        }
+        .toSet
       assertEquals(
         "one allocation-free binding for each field",
         3,
         bindings.size
       )
       val methods = defns.collect {
-        case d: nir.Defn.Define
-            if bindings.contains(d.name.top) && !d.name.sig.isCtor =>
-          d
+        case d: nir.Defn.Define if bindings.contains(d.name) => d
       }
       assertEquals(3, methods.size)
       methods.foreach { method =>

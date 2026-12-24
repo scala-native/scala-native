@@ -53,13 +53,12 @@ class PatternTest {
     pass("\\a", "\u0007") // alert (bell)
   }
 
-  @Ignore("not supported")
   @Test def characterClasses2(): Unit = {
     pass("\\0100", "\u0040") // 100 octal = 40 hex
     pass("\\xFF", "\u00FF")
     pass("\\uBEEF", "\uBEEF")
     pass("\\e", "\u001B") // escape
-    // control char \cx
+    pass("\\cZ", "\u001A") // control char
   }
 
   @Test def characterClasses(): Unit = {
@@ -145,9 +144,12 @@ class PatternTest {
     // \z = end of input
     find("foo\\z", "foo")
     find("foo\\z", "foo\n", pass = false)
+  }
 
-    // \R Unicode linebreak
+  @Test def linebreakMatcher(): Unit = {
     pass("\\R", "\u000D\u000A")
+    pass("\\R", "\u2028")
+    fail("\\R", "a")
   }
 
   @Test def greedyQuantifiers(): Unit = {
@@ -242,9 +244,8 @@ class PatternTest {
     assertTrue(Pattern.compile(in).toString == in)
   }
 
-  @Ignore("not supported")
   @Test def characterClassesUnionAndIntersection(): Unit = {
-    pass("[a-d[m-p]]", "acn")
+    pass("[a-d[m-p]]+", "acn")
     pass("[[a-z] && [b-y] && [c-x]]", "g")
     pass("[a-z&&[def]]", "e")
     pass("[a-z&&[^aeiou]]", "c")
@@ -253,21 +254,28 @@ class PatternTest {
     fail("[a-z&&[^m-p]]", "n")
   }
 
-  @Ignore("not supported")
-  @Test def predefinedCharacterClassesHorizontalAndVertical(): Unit = {
+  @Test def predefinedCharacterClassesHorizontal(): Unit = {
     pass("\\h", " ")
     pass("\\H", "a")
-    pass("\\v", "\n")
-    pass("\\V", "a")
+    fail("\\h", "\n")
   }
 
-  @Ignore("not supported")
+  @Test def predefinedCharacterClassesVertical(): Unit = {
+    pass("\\v", "\n")
+    pass("\\v", "\u2028")
+    pass("\\V", "a")
+    fail("\\V", "\r")
+  }
+
   @Test def javaCharacterFunctionClasses(): Unit = {
     pass("\\p{javaLowerCase}", "a")
     pass("\\p{javaUpperCase}", "A")
     pass("\\p{javaWhitespace}", " ")
     pass("\\p{javaMirrored}", "{") // mirrored with }
     fail("\\p{javaMirrored}", "c")
+    // RE2 syntax for a negated class
+    fail("\\p{^javaLowerCase}", "a")
+    pass("\\P{^javaLowerCase}", "a")
   }
 
   /*
@@ -439,6 +447,23 @@ class PatternTest {
     syntax("foo(bar(foo)baz", "Unclosed group", 15)
     syntax("(?q)", "Unknown inline modifier", 2) // bad perl operator
     syntax("foo(foo)bar)baz", "Unmatched closing ')'", 10)
+  }
+
+  @Test def syntaxExceptionsIgnoreFlagPrefix(): Unit = {
+    val flags = Pattern.MULTILINE | Pattern.DOTALL | Pattern.UNIX_LINES
+    val e = assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("ab[c", flags)
+    )
+    assertEquals("Unclosed character class", e.getDescription)
+    assertEquals("ab[c", e.getPattern)
+    assertEquals(3, e.getIndex)
+    val e2 = assertThrows(
+      classOf[PatternSyntaxException],
+      Pattern.compile("a++", Pattern.UNIX_LINES)
+    )
+    assertEquals("a++", e2.getPattern)
+    assertEquals(1, e2.getIndex)
   }
 
   private def syntax(pattern: String, description: String, index: Int): Unit = {

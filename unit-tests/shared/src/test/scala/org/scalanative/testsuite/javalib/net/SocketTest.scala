@@ -121,6 +121,57 @@ class SocketTest {
     }
   }
 
+  // Scala Native Issue #5826, part 1
+  @Test def receiveBufferSize_verify(): Unit = {
+    /* receiveBufferSize handling is likely to vary widely across operating
+     * systems. Test only Linux, the subject of SN Issue #5826, and
+     * macOS as known 'normal' case. This makes it easier to pick
+     * 'magic number' constants which are known to be valid for those
+     * operating systems without introducing the complexity of determining
+     * values other 'normal' operating systems.
+     *
+     * On Linux, read and study "man 7 socket", particularly the SO_RCVBUF
+     * option and its description of /proc/sys/net/core/rmem_default and
+     * /proc/sys/net/core/rmem_max.
+     *
+     * The constant is chosen to be a good guess for being large enough
+     * to be valid but highly likely to be smaller than the default,
+     * even with rounding to various boundaries. This means that the
+     * setReceiveBufferSize() call is highly likely to actually change
+     * that buffer. The following getReceiveBuffer() should see fresh
+     * not cached, data.
+     *
+     * The chosen size makes the socket pretty useless for real use but
+     * that is not a drawback here.
+     */
+
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    val s = new Socket()
+
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setReceiveBufferSize(newValue)
+
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
   @Test def sendBufferSize(): Unit = {
     // This test basically checks that getSendBufferSize &
     // setSendBufferSize do not unexpectedly throw and that the former
@@ -133,6 +184,37 @@ class SocketTest {
       val prevValue = s.getSendBufferSize
       assertTrue(prevValue > 0)
       s.setSendBufferSize(prevValue + 100)
+    } finally {
+      s.close()
+    }
+  }
+
+  // Scala Native Issue #5826, part 2
+  @Test def sendBufferSize_verify(): Unit = {
+    // See Linux & macOS only comments at top of receiveBufferSize_verify()
+
+    assumeTrue(
+      "Only Linux and macOS have been exercised",
+      Platform.isLinux || Platform.isApple
+    )
+
+    val s = new Socket()
+
+    try {
+      val prevValue = s.getSendBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setSendBufferSize(newValue)
+
+      val verifyValue = s.getSendBufferSize()
+
+      assertEquals(
+        "sendBufferSize",
+        newValue,
+        verifyValue
+      )
     } finally {
       s.close()
     }
@@ -233,6 +315,137 @@ class SocketTest {
       s.close()
     }
   }
+
+  /* Fill the accept queue of a listener which never accepts, so that the
+   * next connect attempt to it blocks. Skips the test if the platform does
+   * not block in that case (e.g. it refuses the connection instead).
+   */
+  private def withBlockingListener(body: InetSocketAddress => Unit): Unit = {
+    val loopback = InetAddress.getLoopbackAddress
+    val server = new ServerSocket(0, 1, loopback)
+    val addr = new InetSocketAddress(loopback, server.getLocalPort)
+    val fillers = scala.collection.mutable.ListBuffer.empty[Socket]
+    try {
+      var blocking = false
+      while (!blocking && fillers.size < 64) {
+        val s = new Socket()
+        fillers += s
+        try s.connect(addr, 200)
+        catch {
+          case _: SocketTimeoutException => blocking = true
+          case _: java.io.IOException    => ()
+        }
+      }
+      assumeTrue("Could not exhaust the listener backlog", blocking)
+      body(addr)
+    } finally {
+      fillers.foreach(_.close())
+      server.close()
+    }
+  }
+
+  private def checkCloseUnblocksConnect(timeout: Int): Unit = {
+    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
+    withBlockingListener { addr =>
+      val s = new Socket()
+      @volatile var result: Throwable = null
+      val connector = new Thread(() =>
+        try {
+          s.connect(addr, timeout)
+          result = new AssertionError("connect unexpectedly succeeded")
+        } catch { case e: Throwable => result = e }
+      )
+      connector.start()
+      connector.join(500)
+      assumeTrue("connect did not block", connector.isAlive())
+
+      s.close()
+      connector.join(10000)
+      assertFalse("connect still blocked after close", connector.isAlive())
+      assertTrue(
+        s"expected SocketException, got $result",
+        result.isInstanceOf[SocketException]
+      )
+    }
+  }
+
+  @Test def connectToServerSendingGreeting(): Unit = {
+    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
+    val loopback = InetAddress.getLoopbackAddress
+    val server = new ServerSocket(0, 2, loopback)
+    val timeouts = Seq(0, 10000)
+    try {
+      val acceptor = new Thread(() =>
+        timeouts.foreach { _ =>
+          val peer = server.accept()
+          try peer.getOutputStream().write(42)
+          finally peer.close()
+        }
+      )
+      acceptor.start()
+      timeouts.foreach { timeout =>
+        val s = new Socket()
+        try {
+          s.connect(
+            new InetSocketAddress(loopback, server.getLocalPort),
+            timeout
+          )
+          assertEquals(42, s.getInputStream().read())
+        } finally s.close()
+      }
+      acceptor.join(10000)
+    } finally server.close()
+  }
+
+  private def withConnectedPair(body: (Socket, Socket) => Unit): Unit = {
+    val loopback = InetAddress.getLoopbackAddress
+    val server = new ServerSocket(0, 1, loopback)
+    try {
+      val client = new Socket(loopback, server.getLocalPort)
+      try {
+        val peer = server.accept()
+        try {
+          client.setSoTimeout(2000)
+          peer.setSoTimeout(2000)
+          body(client, peer)
+        } finally peer.close()
+      } finally client.close()
+    } finally server.close()
+  }
+
+  @Test def shutdownOutputSendsEof(): Unit = withConnectedPair {
+    (client, peer) =>
+      val clientIn = client.getInputStream()
+      client.getOutputStream().write(1)
+      client.shutdownOutput()
+      assertTrue(client.isOutputShutdown())
+      val peerIn = peer.getInputStream()
+      assertEquals(1, peerIn.read())
+      assertEquals(-1, peerIn.read())
+
+      peer.getOutputStream().write(2)
+      assertEquals(2, clientIn.read())
+      assertThrows(classOf[SocketException], client.getOutputStream())
+  }
+
+  @Test def shutdownInput(): Unit = withConnectedPair { (client, peer) =>
+    val clientIn = client.getInputStream()
+    client.shutdownInput()
+    assertTrue(client.isInputShutdown())
+    assertEquals(-1, clientIn.read())
+    assertThrows(classOf[SocketException], client.getInputStream())
+
+    client.getOutputStream().write(3)
+    assertEquals(3, peer.getInputStream().read())
+  }
+
+  // Issue #4480
+  @Test def closeUnblocksConnect(): Unit =
+    checkCloseUnblocksConnect(timeout = 0)
+
+  // Issue #4480
+  @Test def closeUnblocksConnectWithTimeout(): Unit =
+    checkCloseUnblocksConnect(timeout = 30000)
 
   @Test def bind(): Unit = {
     val s1 = new Socket()

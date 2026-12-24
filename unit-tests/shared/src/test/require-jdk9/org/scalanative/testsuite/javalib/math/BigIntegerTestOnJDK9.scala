@@ -39,6 +39,24 @@ class BigIntegerTestOnJDK9 {
     assertTrue(Arrays.equals(Arrays.copyOfRange(eBytes, 3, 7), exp.toByteArray))
   }
 
+  @Test def ctorArrayByteWithOffsetAndPartialWord(): Unit = {
+    val bytes = Array[Byte](9, 9, 1, 2, 3, 4, 5, -9, 9)
+    assertEquals(
+      BigInteger.valueOf(0x0102030405L),
+      new BigInteger(bytes, 2, 5)
+    )
+    assertEquals(BigInteger.valueOf(0x010203L), new BigInteger(bytes, 2, 3))
+    assertEquals(
+      BigInteger.valueOf(0x0102030405L),
+      new BigInteger(1, bytes, 2, 5)
+    )
+    assertEquals(
+      BigInteger.valueOf(-0x010203L),
+      new BigInteger(-1, bytes, 2, 3)
+    )
+    assertEquals(BigInteger.valueOf(-9L), new BigInteger(bytes, 7, 1))
+  }
+
 // sqrt
 
   @Test def sqrt_Exceptions(): Unit = {

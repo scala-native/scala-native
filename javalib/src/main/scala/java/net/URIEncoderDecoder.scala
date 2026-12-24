@@ -58,7 +58,8 @@ private[net] object URIEncoderDecoder {
 
   def quoteIllegal(s: String, legal: String): String = {
     val buf = new jl.StringBuilder()
-    for (i <- 0 until s.length) {
+    var i = 0
+    while (i < s.length) {
       val ch: Char = s.charAt(i)
       if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
           (ch >= '0' && ch <= '9') ||
@@ -68,30 +69,37 @@ private[net] object URIEncoderDecoder {
         buf.append(ch)
       } else {
         val bytes: Array[Byte] = new String(Array(ch)).getBytes(encoding)
-        for (j <- bytes.indices) {
+        var j = 0
+        while (j < bytes.length) {
           buf.append('%')
           buf.append(digits.charAt((bytes(j) & 0xf0) >> 4))
           buf.append(digits.charAt(bytes(j) & 0xf))
+          j += 1
         }
       }
+      i += 1
     }
     buf.toString
   }
 
   def encodeOthers(s: String): String = {
     val buf = new jl.StringBuilder()
-    for (i <- 0 until s.length) {
+    var i = 0
+    while (i < s.length) {
       val ch: Char = s.charAt(i)
       if (ch <= 127) {
         buf.append(ch)
       } else {
         val bytes: Array[Byte] = new String(Array(ch)).getBytes(encoding)
-        for (j <- bytes.indices) {
+        var j = 0
+        while (j < bytes.length) {
           buf.append('%')
           buf.append(digits.charAt((bytes(j) & 0xf0) >> 4))
           buf.append(digits.charAt(bytes(j) & 0xf))
+          j += 1
         }
       }
+      i += 1
     }
     buf.toString
   }

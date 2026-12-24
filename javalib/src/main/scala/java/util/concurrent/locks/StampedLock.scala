@@ -412,7 +412,7 @@ class StampedLock extends Serializable {
     val nextState = s | WBIT
 
     if (casState(s, nextState)) {
-      stateAtomic.store(nextState, memory_order_relaxed)
+      stdatomic.atomic_thread_fence(memory_order_release)
       nextState
     } else {
       acquireWrite(false, false, 0L)
@@ -573,7 +573,7 @@ class StampedLock extends Serializable {
    */
   def tryOptimisticRead(): Long = {
     val s = state
-    if ((state & WBIT) == 0L) (s & SBITS)
+    if ((s & WBIT) == 0L) (s & SBITS)
     else 0L
   }
 

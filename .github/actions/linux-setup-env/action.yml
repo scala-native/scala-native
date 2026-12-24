@@ -8,13 +8,28 @@ inputs:
     description: "Java version to use in tests"
     default: "25"
   llvm-version:
-    description: "LLVM toolchain version"
-    default: "16"
+    description: "LLVM toolchain version installed from apt.llvm.org, the runner's preinstalled LLVM when empty"
+    default: ""
+  native-toolchain:
+    description: "Install LLVM and native libraries, not needed only to compile or publish"
+    default: "true"
 runs:
   using: "composite"
   steps:
-    - uses: coursier/cache-action@v8
+    - uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+      # Only main saves, so PR caches don't evict main's
+      with:
+        cacheMode: ${{ github.ref != 'refs/heads/main' && 'read' || '' }}
+        # One cache per OS and Scala version, per-job caches don't fit in the quota
+        ignoreJob: true
+        matrix: ${{ inputs.scala-version }}
+    - name: Avoid Maven Central rate limits
+      shell: bash
+      run: scripts/ci/coursier-env.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
     - uses: coursier/setup-action@v3
+      env:
+        # sbt's app descriptor names repo1 itself
+        COURSIER_MIRRORS: ${{ github.workspace }}/.github/coursier-mirrors.properties
       with:
         jvm: ${{inputs.java-version}}
         apps: sbt
@@ -25,36 +40,49 @@ runs:
         version=${{ inputs.scala-version }}
         if [[ $version == 2.* ]]; then
           echo "project-version=${version/./_}" >> $GITHUB_ENV
-        elif [[ $version == "3-next" ]]; then
-          echo "project-version=3_next" >> $GITHUB_ENV
         else 
           echo "project-version=3" >> $GITHUB_ENV
         fi
 
     - name: Install dependencies
+      if: ${{ inputs.native-toolchain == 'true' }}
       uses: nick-fields/retry@v4
       with:
         timeout_minutes: 10
         max_attempts: 10
         retry_on: error
         shell: bash
+        # lld is needed for LTO. apt-get has its own time limit, the retry
+        # action cannot kill a hung process started with sudo.
         command: |
-          sudo apt-get update
-          sudo apt-get install libgc-dev
+          apt="sudo timeout 240 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30"
+          $apt update
+          $apt install -y libgc-dev ${{ inputs.llvm-version == '' && 'lld-18' || '' }}
 
-    - name: Install explicit LLVM toolchain
+    - name: Install LLVM toolchain
       shell: bash
-      if: ${{ inputs.llvm-version != '' }}
+      if: ${{ inputs.native-toolchain == 'true' && inputs.llvm-version != '' }}
+      run: sudo ./ci-docker/install-llvm.sh ${{ inputs.llvm-version }}
+
+    # Discover uses LLVM_BIN / PATH, the preinstalled LLVM 18 unless a version is requested
+    - name: Expose LLVM toolchain
+      if: ${{ inputs.native-toolchain == 'true' }}
+      shell: bash
       run: |
-        wget https://apt.llvm.org/llvm.sh
-        chmod +x llvm.sh
-        (yes "" || true) | sudo ./llvm.sh ${{ inputs.llvm-version }}
-        # Prefer apt.llvm.org install over /usr/bin/clang (Discover uses LLVM_BIN / PATH).
-        LLVM_TOOLCHAIN="/usr/lib/llvm-${{ inputs.llvm-version }}/bin"
+        LLVM_TOOLCHAIN="/usr/lib/llvm-${{ inputs.llvm-version || '18' }}/bin"
         if [[ -d "$LLVM_TOOLCHAIN" ]]; then
           echo "LLVM_BIN=$LLVM_TOOLCHAIN" >> "$GITHUB_ENV"
           echo "$LLVM_TOOLCHAIN" >> "$GITHUB_PATH"
           echo "Using toolchain: $("$LLVM_TOOLCHAIN/clang" --version | head -1)"
         else
-          echo "::warning::No directory $LLVM_TOOLCHAIN (e.g. llvm-version=latest); set LLVM_BIN on the step if needed."
+          echo "::warning::No directory $LLVM_TOOLCHAIN; set LLVM_BIN on the step if needed."
         fi
+
+    # systemd-coredump handles dumps of aborting tests slowly enough to hit their timeouts
+    - name: Disable core dumps
+      shell: bash
+      run: |
+        echo "core_pattern: $(cat /proc/sys/kernel/core_pattern), ulimit -c: $(ulimit -c)"
+        sudo sysctl -w kernel.core_pattern=core
+
+    - uses: ./.github/actions/sbt-warmup

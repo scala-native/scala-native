@@ -74,6 +74,10 @@ class InetAddressTest {
     for (addr <- list)
       assertFalse("a6", addr.getClass == classOf[InetAddress])
     assertEquals("a6.1", 1, list.length)
+
+    val v6Literal = InetAddress.getAllByName("::1")
+    assertEquals("a7", 1, v6Literal.length)
+    assertEquals("a7.1", "/0:0:0:0:0:0:0:1", v6Literal(0).toString())
   }
 
   // Issue 3657

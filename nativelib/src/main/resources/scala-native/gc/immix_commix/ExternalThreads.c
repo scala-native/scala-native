@@ -35,6 +35,10 @@ void scalanative_externalGC_unregister(void) {
     /* A single-threaded context owns allocator cursors across OS owners. */
 }
 
+void scalanative_externalGC_returnToHost(void) {
+    MutatorThread_returnToHost(currentMutatorThread);
+}
+
 void scalanative_externalGC_admit(void) {
     MutatorThread_admit(currentMutatorThread);
 }
@@ -62,9 +66,6 @@ void *scalanative_externalGC_saveContext(ThreadInfo *info) {
 
 bool scalanative_externalGC_restoreContext(void *context) {
     currentMutatorThread = context;
-#ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-    scalanative_GC_yieldpoint_trap = currentMutatorThread->yieldpointTrap;
-#endif
     return context != NULL;
 }
 #endif

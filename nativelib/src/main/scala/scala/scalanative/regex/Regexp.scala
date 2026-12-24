@@ -247,9 +247,10 @@ class Regexp {
   override def hashCode(): Int = {
     var hashcode: Int = op.hashCode
     (op: @switch) match {
-      case Op.END_TEXT => hashcode += 31 * (flags & RE2.WAS_DOLLAR)
+      case Op.BEGIN_LINE | Op.END_LINE | Op.END_TEXT =>
+        hashcode += 31 * (flags & RE2.LINE_MODE_FLAGS)
       case Op.LITERAL | Op.CHAR_CLASS =>
-        hashcode += 31 * Arrays.hashCode(runes)
+        hashcode += 31 * Arrays.hashCode(runes) + (flags & RE2.FOLD_CASE)
       case Op.ALTERNATE | Op.CONCAT =>
         hashcode += 31 * Arrays.deepHashCode(subs.asInstanceOf[Array[Object]])
       case Op.STAR | Op.PLUS | Op.QUEST =>
@@ -284,12 +285,15 @@ class Regexp {
         false
       } else
         (x.op: @switch) match {
-          case Op.END_TEXT =>
-            // The parse flags remember whether this is \z or \Z.
-            (x.flags & RE2.WAS_DOLLAR) == (y.flags & RE2.WAS_DOLLAR)
+          case Op.BEGIN_LINE | Op.END_LINE | Op.END_TEXT =>
+            // The parse flags remember whether this is \z or \Z, and the
+            // line terminators in use.
+            (x.flags & RE2.LINE_MODE_FLAGS) == (y.flags & RE2.LINE_MODE_FLAGS)
 
           case Op.LITERAL | Op.CHAR_CLASS =>
-            x.runes.sameElements(y.runes)
+            // (?i:a) and a differ: factoring must not merge them.
+            ((x.flags & RE2.FOLD_CASE) == (y.flags & RE2.FOLD_CASE)) &&
+              x.runes.sameElements(y.runes)
 
           case Op.ALTERNATE | Op.CONCAT =>
             x.subs.sameElements(y.subs)

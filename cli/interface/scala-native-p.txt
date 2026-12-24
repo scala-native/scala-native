@@ -1,0 +1,8 @@
+# Released interface of scala-native-p, checked by InterfaceCompatibilityTest.
+# Same format as scala-native-ld.txt.
+
+--classpath --cp : value lib
+--from-path : flag
+--verbose -v : flag
+--help -h : exit
+--version : exit

@@ -41,7 +41,7 @@ INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
     } else {
         alloc = (Object *)Allocator_Alloc(&heap, size);
     }
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 
@@ -49,7 +49,7 @@ INLINE void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)LargeAllocator_Alloc(&heap, size);
-    alloc->rtti = info;
+    Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }
 
@@ -87,10 +87,28 @@ size_t scalanative_GC_get_init_heapsize() { return Settings_MinHeapSize(); }
 /* then this size will be returned.*/
 /* Otherwise, the total size of the physical memory (guarded) will be returned*/
 size_t scalanative_GC_get_max_heapsize() {
-    return Parse_Env_Or_Default("GC_MAXIMUM_HEAP_SIZE", Heap_getMemoryLimit());
+    return Parse_Env_Or_Default(
+        "GC_MAXIMUM_HEAP_SIZE",
+        GC_CONFIG_MAX_HEAP_SIZE_OR(Heap_getMemoryLimit()));
 }
 
 size_t scalanative_GC_get_used_heapsize() { return Heap_getMemoryUsed(&heap); }
+
+// The same as the used heap size, which counts the whole heap
+size_t scalanative_GC_get_total_heapsize() { return Heap_getMemoryUsed(&heap); }
+
+// Only the free blocks, the free lines of recycled blocks are counted at the
+// end of a collection and not when they are allocated into. Commix rebuilds
+// the count while it sweeps, so its value is approximate until the next
+// collection.
+size_t scalanative_GC_get_free_heapsize() {
+    size_t total = Heap_getMemoryUsed(&heap);
+    size_t free = (size_t)atomic_load(&blockAllocator.freeBlockCount) *
+                  SPACE_USED_PER_BLOCK;
+    return free < total ? free : total;
+}
+
+size_t scalanative_GC_get_heap_limit() { return heap.maxHeapSize; }
 
 size_t scalanative_GC_stats_collection_total() {
     return jmx_stats_get_collection_total();
@@ -98,6 +116,57 @@ size_t scalanative_GC_stats_collection_total() {
 
 size_t scalanative_GC_stats_collection_duration_total() {
     return jmx_stats_get_collection_duration_total();
+}
+
+void *scalanative_GC_get_current_thread_handle() {
+    return GC_METRICS_ENABLED ? currentMutatorThread : NULL;
+}
+
+uint64_t scalanative_GC_get_current_thread_allocated_bytes() {
+    MutatorThread *self = currentMutatorThread;
+    if (!GC_METRICS_ENABLED || self == NULL)
+        return 0;
+    return Allocator_getAllocatedBytes(&self->allocator);
+}
+
+static uint64_t allocatedBytesOf(MutatorThread *thread) {
+    if (thread == currentMutatorThread)
+        return Allocator_getAllocatedBytes(&thread->allocator);
+    return Allocator_getAllocatedBytesRacy(&thread->allocator);
+}
+
+// The list lock keeps the thread alive while it is read
+int64_t scalanative_GC_get_thread_allocated_bytes(void *handle) {
+    int64_t result = -1;
+    if (handle == NULL)
+        return result;
+    MutatorThreads_lockRead();
+    MutatorThreads_foreach(mutatorThreads, node) {
+        if (node->value == (MutatorThread *)handle) {
+            result = (int64_t)allocatedBytesOf(node->value);
+            break;
+        }
+    }
+    MutatorThreads_unlockRead();
+    return result;
+}
+
+uint64_t MutatorThreads_allocatedBytes(void) {
+    uint64_t total = atomic_load_explicit(&MutatorThreads_exitedAllocatedBytes,
+                                          memory_order_relaxed);
+    MutatorThreads_foreach(mutatorThreads, node) {
+        total += allocatedBytesOf(node->value);
+    }
+    return total;
+}
+
+uint64_t scalanative_GC_get_total_allocated_bytes() {
+    if (!GC_METRICS_ENABLED)
+        return 0;
+    MutatorThreads_lockRead();
+    uint64_t total = MutatorThreads_allocatedBytes();
+    MutatorThreads_unlockRead();
+    return total;
 }
 
 void scalanative_GC_add_roots(void *addr_low, void *addr_high) {
@@ -117,8 +186,35 @@ typedef struct {
     RoutineArgs args;
 } WrappedFunctionCallArgs;
 
-#ifndef _WIN32
 extern void scalanative_StackOverflowGuards_close(void);
+#ifdef _WIN32
+static INIT_ONCE proxyThreadKeyOnce = INIT_ONCE_STATIC_INIT;
+static DWORD proxyThreadKey = FLS_OUT_OF_INDEXES;
+typedef BOOLEAN(NTAPI *ShutdownInProgressFn)(void);
+static ShutdownInProgressFn shutdownInProgress;
+// Also runs when the routine ends with ExitThread, which skips the code after
+// the call in ProxyThreadStartRoutine.
+static void CALLBACK ProxyThreadCleanup(void *mutator) {
+    // Other threads may be gone holding the mutators lock.
+    if (mutator == NULL || (shutdownInProgress != NULL && shutdownInProgress()))
+        return;
+    // Compiler TLS can be released before FLS callbacks run.
+    currentMutatorThread = (MutatorThread *)mutator;
+    MutatorThread_delete(currentMutatorThread);
+}
+static BOOL CALLBACK ProxyThreadKey_init(PINIT_ONCE once, PVOID arg,
+                                         PVOID *context) {
+    (void)once;
+    (void)arg;
+    (void)context;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    FARPROC probe =
+        ntdll ? GetProcAddress(ntdll, "RtlDllShutdownInProgress") : NULL;
+    shutdownInProgress = (ShutdownInProgressFn)(uintptr_t)probe;
+    proxyThreadKey = FlsAlloc(ProxyThreadCleanup);
+    return proxyThreadKey != FLS_OUT_OF_INDEXES;
+}
+#else
 // Also runs on pthread_exit, which does not return to the code below.
 static void ProxyThreadCleanup(void *unused) {
     (void)unused;
@@ -126,6 +222,15 @@ static void ProxyThreadCleanup(void *unused) {
     if (currentMutatorThread != NULL)
         MutatorThread_delete(currentMutatorThread);
 }
+#ifdef __GLIBC__
+// glibc's pthread_cleanup_push requires __gcc_personality_v0 with -fexceptions
+static pthread_once_t proxyThreadKeyOnce = PTHREAD_ONCE_INIT;
+static pthread_key_t proxyThreadKey;
+static void ProxyThreadKey_init(void) {
+    if (pthread_key_create(&proxyThreadKey, ProxyThreadCleanup) != 0)
+        abort();
+}
+#endif
 #endif
 
 #ifdef _WIN32
@@ -143,12 +248,28 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
     if (!MutatorThread_init((Field_t *)stackBottom))
         abort();
 #ifdef _WIN32
+    if (!InitOnceExecuteOnce(&proxyThreadKeyOnce, ProxyThreadKey_init, NULL,
+                             NULL) ||
+        !FlsSetValue(proxyThreadKey, currentMutatorThread))
+        abort();
     originalFn(originalArgs);
+    FlsSetValue(proxyThreadKey, NULL);
+    scalanative_StackOverflowGuards_close();
     MutatorThread_delete(currentMutatorThread);
+#else
+#ifdef __GLIBC__
+    pthread_once(&proxyThreadKeyOnce, ProxyThreadKey_init);
+    // Destructors run only for non-NULL values
+    if (pthread_setspecific(proxyThreadKey, &proxyThreadKey) != 0)
+        abort();
+    originalFn(originalArgs);
+    pthread_setspecific(proxyThreadKey, NULL);
+    ProxyThreadCleanup(NULL);
 #else
     pthread_cleanup_push(ProxyThreadCleanup, NULL);
     originalFn(originalArgs);
     pthread_cleanup_pop(1);
+#endif
 #endif
     return (ThreadRoutineReturnType)0;
 }

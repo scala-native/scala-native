@@ -54,7 +54,8 @@ class ForkJoinPoolLostSignalTest {
       val task = new Runnable {
         def run(): Unit = done.incrementAndGet()
       }
-      val roundTimeoutNanos = TimeUnit.SECONDS.toNanos(2)
+      // A stranded task never runs, CI runners can stall a round for seconds
+      val roundTimeoutNanos = TimeUnit.SECONDS.toNanos(30)
       val testDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
       var round = 0
       while (System.nanoTime() - testDeadline < 0) {

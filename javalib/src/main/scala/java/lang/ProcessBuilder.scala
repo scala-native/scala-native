@@ -1,6 +1,6 @@
 package java.lang
 
-import java.io.File
+import java.io.{File, IOException}
 import java.util.{ArrayList, Arrays, List, Map}
 
 import scala.scalanative.meta.LinktimeInfo
@@ -29,6 +29,14 @@ final class ProcessBuilder(private var _command: List[String]) {
     list
   }
 
+  private[lang] def getWindowsEnvironmentAsList(): List[String] = {
+    val names = new ArrayList[String](environment().keySet())
+    names.sort(WindowsEnvNameOrder)
+    val list = new ArrayList[String](names.size())
+    names.forEach { k => list.add(s"$k=${environment().get(k)}") }
+    list
+  }
+
   def directory(): File = _directory
 
   def directory(dir: File): ProcessBuilder =
@@ -38,7 +46,8 @@ final class ProcessBuilder(private var _command: List[String]) {
         _isCwd = true
       } else {
         _directory = dir
-        _isCwd = dir.getCanonicalFile() == ProcessBuilder.cwd
+        _isCwd = !ProcessBuilder.hasNulChar(dir.getPath()) &&
+          dir.getCanonicalFile() == ProcessBuilder.cwd
       }
     }
 
@@ -114,6 +123,18 @@ final class ProcessBuilder(private var _command: List[String]) {
   def start(): Process = {
     if (_command.isEmpty()) throw new IndexOutOfBoundsException()
     if (_command.contains(null)) throw new NullPointerException()
+    _command.forEach { arg =>
+      if (ProcessBuilder.hasNulChar(arg))
+        throw new IOException("invalid null character in command")
+    }
+    Array(
+      _redirectInput.file(),
+      _redirectOutput.file(),
+      _redirectError.file()
+    ).foreach { file =>
+      if (file != null && ProcessBuilder.hasNulChar(file.getPath()))
+        throw new IOException("Invalid file path")
+    }
     process.GenericProcess(this)
   }
 
@@ -123,10 +144,10 @@ final class ProcessBuilder(private var _command: List[String]) {
   }
   private var _isCwd = true
   private var _directory = ProcessBuilder.cwd
-  private val _environment = {
-    val env = System.getenv()
-    new java.util.HashMap[String, String](env)
-  }
+  private val _environment: Map[String, String] =
+    if (LinktimeInfo.isWindows)
+      new ProcessBuilder.WindowsEnvironment(System.getenv())
+    else new java.util.HashMap[String, String](System.getenv())
   private var _redirectInput = Redirect.PIPE
   private var _redirectOutput = Redirect.PIPE
   private var _redirectError = Redirect.PIPE
@@ -140,7 +161,50 @@ object ProcessBuilder {
     new File(System.getProperty(SystemProperties.CurrentDirectoryKey))
       .getCanonicalFile()
 
+  private def hasNulChar(value: String): Boolean = value.indexOf(0) >= 0
+
   val nullFile = new File(if (LinktimeInfo.isWindows) "NUL" else "/dev/null")
+
+  private final class WindowsEnvironment(env: Map[String, String])
+      extends java.util.HashMap[String, String] {
+    env.forEach((k, v) => super.put(k, v))
+
+    // A leading '=' is allowed, Windows uses it for per-drive directories.
+    private def checkName(name: String): String = {
+      if (name.indexOf('=', 1) != -1 || name.indexOf(0) != -1)
+        throw new IllegalArgumentException(
+          "Invalid environment variable name: \"" + name + "\""
+        )
+      name
+    }
+
+    private def checkValue(value: String): String = {
+      if (value.indexOf(0) != -1)
+        throw new IllegalArgumentException(
+          "Invalid environment variable value: \"" + value + "\""
+        )
+      value
+    }
+
+    override def put(name: String, value: String): String =
+      super.put(checkName(name), checkValue(value))
+
+    override def putIfAbsent(name: String, value: String): String =
+      super.putIfAbsent(checkName(name), checkValue(value))
+
+    override def putAll(m: Map[_ <: String, _ <: String]): Unit =
+      m.forEach((k, v) => put(k, v))
+
+    override def replace(name: String, value: String): String =
+      super.replace(name, checkValue(value))
+
+    override def replace(
+        name: String,
+        oldValue: String,
+        newValue: String
+    ): scala.Boolean =
+      super.replace(name, oldValue, checkValue(newValue))
+  }
 
   abstract class Redirect {
     def file(): File = null
@@ -213,7 +277,7 @@ object ProcessBuilder {
         }
       }
 
-      def values(): Array[Type] = _values
+      def values(): Array[Type] = _values.clone()
 
       private val _values = Array(PIPE, INHERIT, READ, WRITE, APPEND)
     }

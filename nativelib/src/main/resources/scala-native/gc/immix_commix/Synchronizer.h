@@ -6,9 +6,10 @@
 #include <stdint.h>
 
 extern atomic_bool Synchronizer_stopThreads;
+/* Mutators resuming from a safepoint or waiting for the thread list lock. */
+extern atomic_int Synchronizer_lifecycleWaiters;
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-#include "shared/ThreadUtil.h"
-extern SN_ThreadLocal void **scalanative_GC_yieldpoint_trap;
+extern void **scalanative_GC_yieldpoint_trap;
 #endif
 
 void Synchronizer_init();
