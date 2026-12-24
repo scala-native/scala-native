@@ -2446,7 +2446,18 @@ private[scalanative] object Lower {
     ): nir.Type.StructValue = nir.Type.StructValue(
       Seq(ArrayHeader.layout, nir.Type.ArrayValue(ty, length))
     )
-    private def arrayValuePath(idx: nir.Val) = Seq(zero, one, idx)
+    // The bounds check makes the index non-negative. LLVM folds that check into one unsigned compare and then loses
+    // this fact, so a sign-extended index can keep it from forming a pointer induction variable.
+    private def checkedElemPath(buf: nir.InstructionBuilder, idx: nir.Val)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): Seq[nir.Val] = {
+      val offset = idx match {
+        case nir.Val.Int(i) => nir.Val.Long(i)
+        case _              => buf.conv(nir.Conv.Zext, nir.Type.Long, idx, unwind)
+      }
+      Seq(zero, one, offset)
+    }
 
     def genArrayloadOp(
         buf: nir.InstructionBuilder,
@@ -2462,7 +2473,7 @@ private[scalanative] object Lower {
       genGuardInBounds(buf, idx, nir.Val.Local(len, nir.Type.Int))
 
       val arrTy = arrayMemoryLayout(ty)
-      val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
+      val elemPtr = buf.elem(arrTy, arr, checkedElemPath(buf, idx), unwind)
       genLoadOp(buf, n, nir.Op.Load(ty, elemPtr, heapAccessOrder(ty), nir.MemoryAccess.ArrayElement))
     }
 
@@ -2479,7 +2490,7 @@ private[scalanative] object Lower {
       genGuardInBounds(buf, idx, nir.Val.Local(len, nir.Type.Int))
 
       val arrTy = arrayMemoryLayout(ty)
-      val elemPtr = buf.elem(arrTy, arr, arrayValuePath(idx), unwind)
+      val elemPtr = buf.elem(arrTy, arr, checkedElemPath(buf, idx), unwind)
       genStoreOp(
         buf,
         n,
