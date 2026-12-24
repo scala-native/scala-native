@@ -82,6 +82,7 @@ static void Synchronizer_WaitForResumption(MutatorThread *selfThread);
 #include "shared/YieldPointTrap.h"
 #include "shared/SafepointPollTrampoline.h"
 #include "StackTrace.h"
+#include "stackOverflowGuards.h"
 #include <errno.h>
 #include <stdint.h>
 #ifdef _WIN32
@@ -175,6 +176,12 @@ static void SafepointTrapHandler(int signal, siginfo_t *siginfo, void *uap) {
             Synchronizer_yield();
         }
 #endif
+        errno = old_errno;
+        return;
+    }
+    if (isSafepointTrapSignal(signal) &&
+        scalanative_StackOverflowGuards_isTrapFault(siginfo->si_addr) &&
+        scalanative_gc_safepoint_handle_stack_overflow_poll(uap, self)) {
         errno = old_errno;
         return;
     }
@@ -429,6 +436,11 @@ void Synchronizer_init(void) {
     if (scalanative_GC_yieldpoint_trap == NULL)
         exit(1);
     YieldPointTrap_disarm(scalanative_GC_yieldpoint_trap);
+#ifndef _WIN32
+    scalanative_StackOverflowGuards_setTrap(
+        (char *)scalanative_GC_yieldpoint_trap +
+        YIELDPOINT_TRAP_STACK_OVERFLOW_OFFSET);
+#endif
     SetupYieldPointTrapHandler();
 #else
 #ifdef _WIN32

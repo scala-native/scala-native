@@ -30,8 +30,11 @@
 
 #include "SafepointPollTrampoline.h"
 #include "immix_commix/Synchronizer.h"
+#include "nativeThreadTLS.h"
+#include "stackOverflowGuards.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <ucontext.h>
 
 #if defined(SCALANATIVE_GC_IMMIX)
@@ -44,7 +47,13 @@
 #error "SafepointPollTrampoline requires immix or commix"
 #endif
 
-void scalanative_gc_safepoint_poll_run_yield(void) { Synchronizer_yield(); }
+void scalanative_gc_safepoint_poll_run_yield(void) {
+    Synchronizer_yield();
+    // Also reached to close a stack guard, see handle_stack_overflow_poll
+    if (atomic_load_explicit(&scalanative_StackOverflowGuards_pendingCount,
+                             memory_order_relaxed) != 0)
+        scalanative_StackOverflowGuards_closeGuardIfLeft();
+}
 
 uintptr_t scalanative_gc_safepoint_load_resume_pc(void) {
     MutatorThread *self = currentMutatorThread;
@@ -52,6 +61,7 @@ uintptr_t scalanative_gc_safepoint_load_resume_pc(void) {
 }
 
 void scalanative_gc_safepoint_poll_trampoline(void);
+void scalanative_StackOverflowGuards_throwAtPoll(void);
 
 #if defined(__x86_64__)
 
@@ -62,6 +72,8 @@ void scalanative_gc_safepoint_poll_trampoline(void);
 #define SN_UC_GET_SP(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__rsp)
 #define SN_UC_SET_SP(uc, sp)                                                   \
     ((uc)->uc_mcontext->__ss.__rsp = (__uint64_t)(uintptr_t)(sp))
+#define SN_UC_SET_POLL_REG(uc, value)                                          \
+    ((uc)->uc_mcontext->__ss.__r11 = (__uint64_t)(value))
 #elif defined(__linux__)
 #include <signal.h>
 #include <sys/reg.h>
@@ -71,6 +83,8 @@ void scalanative_gc_safepoint_poll_trampoline(void);
 #define SN_UC_GET_SP(uc) ((uintptr_t)(uc)->uc_mcontext.gregs[REG_RSP])
 #define SN_UC_SET_SP(uc, sp)                                                   \
     ((uc)->uc_mcontext.gregs[REG_RSP] = (greg_t)(uintptr_t)(sp))
+#define SN_UC_SET_POLL_REG(uc, value)                                          \
+    ((uc)->uc_mcontext.gregs[REG_R11] = (greg_t)(value))
 #else
 #define SN_UC_UNSUPPORTED 1
 #endif
@@ -84,6 +98,8 @@ void scalanative_gc_safepoint_poll_trampoline(void);
 #define SN_UC_GET_SP(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__sp)
 #define SN_UC_SET_SP(uc, sp)                                                   \
     ((uc)->uc_mcontext->__ss.__sp = (__uint64_t)(uintptr_t)(sp))
+#define SN_UC_SET_POLL_REG(uc, value)                                          \
+    ((uc)->uc_mcontext->__ss.__x[16] = (__uint64_t)(value))
 /* Darwin arm64 lets leaf functions use 128 bytes below sp. Keep in sync with
  * SFPT_RED_ZONE in SafepointPollTrampoline-aarch64.S */
 #define SN_RED_ZONE 128
@@ -91,6 +107,9 @@ void scalanative_gc_safepoint_poll_trampoline(void);
 #define SN_UC_GET_PC(uc) ((uintptr_t)(uc)->uc_mcontext.pc)
 #define SN_UC_SET_PC(uc, addr)                                                 \
     ((uc)->uc_mcontext.pc = (uint64_t)(uintptr_t)(addr))
+#define SN_UC_GET_SP(uc) ((uintptr_t)(uc)->uc_mcontext.sp)
+#define SN_UC_SET_POLL_REG(uc, value)                                          \
+    ((uc)->uc_mcontext.regs[16] = (uint64_t)(value))
 #else
 #define SN_UC_UNSUPPORTED 1
 #endif
@@ -110,6 +129,21 @@ bool scalanative_gc_safepoint_is_stale_fault_signal(void *uap) {
 #endif
 }
 
+#ifndef SN_UC_UNSUPPORTED
+/* Continues the thread at `target`, which has to begin as the trampolines do:
+ * the stack pointer is lowered past the red zone. */
+static void redirectTo(ucontext_t *uc, void (*target)(void)) {
+#if defined(__x86_64__)
+    /* Skip the red zone and reserve the `ret $128` slot. Don't write it: it
+     * overlaps the kernel signal frame (#5393). The target fills it. */
+    SN_UC_SET_SP(uc, SN_UC_GET_SP(uc) - 128 - sizeof(uintptr_t));
+#elif defined(__aarch64__) && defined(SN_RED_ZONE)
+    SN_UC_SET_SP(uc, SN_UC_GET_SP(uc) - SN_RED_ZONE);
+#endif
+    SN_UC_SET_PC(uc, (void *)target);
+}
+#endif
+
 bool scalanative_gc_safepoint_prepare_redirect(void *uap, void *mutatorThread) {
 #ifndef SN_UC_UNSUPPORTED
     MutatorThread *self = (MutatorThread *)mutatorThread;
@@ -117,14 +151,42 @@ bool scalanative_gc_safepoint_prepare_redirect(void *uap, void *mutatorThread) {
         return false;
     ucontext_t *uc = (ucontext_t *)uap;
     self->safepointResumePc = SN_UC_GET_PC(uc);
-#if defined(__x86_64__)
-    /* Skip the red zone and reserve the `ret $128` slot. Don't write it: it
-     * overlaps the kernel signal frame (#5393). The trampoline fills it. */
-    SN_UC_SET_SP(uc, SN_UC_GET_SP(uc) - 128 - sizeof(uintptr_t));
-#elif defined(__aarch64__) && defined(SN_RED_ZONE)
-    SN_UC_SET_SP(uc, SN_UC_GET_SP(uc) - SN_RED_ZONE);
+    redirectTo(uc, scalanative_gc_safepoint_poll_trampoline);
+    return true;
+#else
+    (void)uap;
+    (void)mutatorThread;
+    return false;
 #endif
-    SN_UC_SET_PC(uc, (void *)scalanative_gc_safepoint_poll_trampoline);
+}
+
+bool scalanative_gc_safepoint_handle_stack_overflow_poll(void *uap,
+                                                         void *mutatorThread) {
+#ifndef SN_UC_UNSUPPORTED
+    /* The faulting load of the poll (AbstractCodeGen.stackOverflowPollAsm) */
+#if defined(__aarch64__)
+    static const uint8_t poll[] = {0x10, 0x02, 0x40, 0xf9}; // ldr x16, [x16]
+#else
+    // movq 0x10000(%r11), %r11
+    static const uint8_t poll[] = {0x4d, 0x8b, 0x9b, 0x00, 0x00, 0x01, 0x00};
+#endif
+    ucontext_t *uc = (ucontext_t *)uap;
+    if (uc == NULL)
+        return false;
+    uintptr_t pc = SN_UC_GET_PC(uc);
+    if (memcmp((const void *)pc, poll, sizeof(poll)) != 0)
+        return false;
+    if (currentThreadInfo.pendingStackOverflowException) {
+        SN_UC_SET_POLL_REG(uc, pc + sizeof(poll));
+        redirectTo(uc, scalanative_StackOverflowGuards_throwAtPoll);
+        return true;
+    }
+    // Armed for another thread, or for the open guard of this one: run_yield
+    // closes it once the stack is back above it.
+    SN_UC_SET_PC(uc, pc + sizeof(poll));
+    if (scalanative_StackOverflowGuards_isAboveOpenGuard(
+            (void *)SN_UC_GET_SP(uc)))
+        scalanative_gc_safepoint_prepare_redirect(uap, mutatorThread);
     return true;
 #else
     (void)uap;

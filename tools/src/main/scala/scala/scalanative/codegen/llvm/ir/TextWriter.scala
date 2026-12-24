@@ -578,6 +578,7 @@ private[scalanative] object TextWriter extends ModuleWriter {
         if (c.sideEffect) out.str("sideeffect ")
         if (c.alignStack) out.str("alignstack ")
         if (c.intelDialect) out.str("inteldialect ")
+        if (c.canThrow) out.str("unwind ")
         out.quoted(c.asm).str(", ").quoted(c.constraints)
     }
 

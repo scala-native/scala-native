@@ -111,6 +111,38 @@ scalanative_gc_safepoint_poll_trampoline:
     leaq SFPT_FRAME(%rsp), %rsp
     ret $128
 
+/*
+ * Entered instead of a faulting stack overflow poll of a thread with a pending
+ * overflow, with r11 = the address past the poll and rsp lowered past the red
+ * zone and a return slot, which is written here. Throws it as if the poll had
+ * called the throw: the frame of the method stays as it was at the poll.
+ */
+.balign 16
+#if defined(__APPLE__)
+#    define THROW_PENDING _scalanative_StackOverflowGuards_throwPending
+.globl _scalanative_StackOverflowGuards_throwAtPoll
+_scalanative_StackOverflowGuards_throwAtPoll:
+#else
+#    define THROW_PENDING scalanative_StackOverflowGuards_throwPending
+.globl scalanative_StackOverflowGuards_throwAtPoll
+.type scalanative_StackOverflowGuards_throwAtPoll, @function
+scalanative_StackOverflowGuards_throwAtPoll:
+#endif
+    .cfi_startproc
+    .cfi_def_cfa %rsp, 136
+    .cfi_register %rip, %r11
+    movq %r11, (%rsp)
+    .cfi_offset %rip, -136
+    pushq %rbp
+    .cfi_adjust_cfa_offset 8
+    .cfi_offset %rbp, -144
+    movq %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+    andq $-16, %rsp
+    call THROW_PENDING
+    ud2
+    .cfi_endproc
+
 #endif
 
 #if defined(__linux__) && defined(__ELF__)
