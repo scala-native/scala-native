@@ -843,6 +843,256 @@ class LinktimeConditionsSpec extends OptimizerSpec {
     }
   }
 
+  @Test def calculatedLinktimeMethodResolvingPropertyInBranch(): Unit = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+
+    linkWithProps(
+      "main.scala" ->
+        """|object Main {
+           |  def main(args: Array[String]): Unit = ()
+           |}
+           |""".stripMargin
+    )() { (baseConfig, baseResult) =>
+      val mainModule = nir.Global.Top("Main$")
+      val calcName = mainModule.member(
+        nir.Sig.Method("calcExt", Seq(nir.Rt.String))
+      )
+      val checkName = mainModule.member(
+        nir.Sig.Method("checkCalc", Seq(nir.Type.Bool))
+      )
+
+      val calcDefn = {
+        val fresh = nir.Fresh()
+        val lEntry = fresh()
+        val lThen = fresh()
+        val lElse = fresh()
+        val lMerge = fresh()
+        val propLocal = fresh()
+        val deadPropLocal = fresh()
+        val mergeParam = nir.Val.Local(fresh(), nir.Rt.String)
+        nir.Defn.Define(
+          attrs = nir.Attrs.None
+            .withInlineHint(nir.Attr.AlwaysInline)
+            .withIsLinktimeResolved(true),
+          name = calcName,
+          ty = nir.Type.Function(Seq.empty, nir.Rt.String),
+          insts = Seq(
+            nir.Inst.Label(lEntry, Seq.empty),
+            nir.Inst.LinktimeIf(
+              nir.LinktimeCondition.SimpleCondition(
+                "useCustom",
+                nir.Comp.Ieq,
+                nir.Val.True
+              ),
+              nir.Next.Label(lThen, Seq.empty),
+              nir.Next.Label(lElse, Seq.empty)
+            ),
+            nir.Inst.Label(lThen, Seq.empty),
+            nir.Inst.Let(
+              propLocal,
+              nir.Op.Call(
+                nir.Linktime.PropertyResolveFunctionTy(nir.Rt.String),
+                nir.Linktime.PropertyResolveFunction(nir.Rt.String),
+                Seq(nir.Val.String("custom.ext"))
+              ),
+              nir.Next.None
+            ),
+            nir.Inst.Jump(
+              nir.Next.Label(
+                lMerge,
+                Seq(nir.Val.Local(propLocal, nir.Rt.String))
+              )
+            ),
+            nir.Inst.Label(lElse, Seq.empty),
+            nir.Inst.Let(
+              deadPropLocal,
+              nir.Op.Call(
+                nir.Linktime.PropertyResolveFunctionTy(nir.Rt.String),
+                nir.Linktime.PropertyResolveFunction(nir.Rt.String),
+                Seq(nir.Val.String("default.ext"))
+              ),
+              nir.Next.None
+            ),
+            nir.Inst.Jump(
+              nir.Next.Label(
+                lMerge,
+                Seq(nir.Val.Local(deadPropLocal, nir.Rt.String))
+              )
+            ),
+            nir.Inst.Label(lMerge, Seq(mergeParam)),
+            nir.Inst.Ret(mergeParam)
+          )
+        )
+      }
+
+      val checkDefn = {
+        val fresh = nir.Fresh()
+        val lEntry = fresh()
+        val lThen = fresh()
+        val lElse = fresh()
+        nir.Defn.Define(
+          attrs = nir.Attrs.None
+            .withInlineHint(nir.Attr.AlwaysInline)
+            .withIsLinktimeResolved(true),
+          name = checkName,
+          ty = nir.Type.Function(Seq.empty, nir.Type.Bool),
+          insts = Seq(
+            nir.Inst.Label(lEntry, Seq.empty),
+            nir.Inst.LinktimeIf(
+              nir.LinktimeCondition.SimpleCondition(
+                nir.Mangle(calcName),
+                nir.Comp.Ieq,
+                nir.Val.String(".custom")
+              ),
+              nir.Next.Label(lThen, Seq.empty),
+              nir.Next.Label(lElse, Seq.empty)
+            ),
+            nir.Inst.Label(lThen, Seq.empty),
+            nir.Inst.Ret(nir.Val.True),
+            nir.Inst.Label(lElse, Seq.empty),
+            nir.Inst.Ret(nir.Val.False)
+          )
+        )
+      }
+
+      val allDefns = baseResult.defns ++ Seq(calcDefn, checkDefn)
+
+      for ((useCustom, props, expectedExt, expectedMatch) <- Seq(
+            (
+              true,
+              Map[String, Any]("useCustom" -> true, "custom.ext" -> ".custom"),
+              ".custom",
+              nir.Val.True
+            ),
+            (
+              false,
+              Map[String, Any]("useCustom" -> false, "default.ext" -> ".so"),
+              ".so",
+              nir.Val.False
+            )
+          )) {
+        val cfg = baseConfig.withCompilerConfig(_.withLinktimeProperties(props))
+        val linked = Link(
+          cfg,
+          baseResult.entries ++ Seq(checkName, calcName),
+          allDefns
+        ) match {
+          case res: ReachabilityAnalysis.Result => res
+          case other                            =>
+            fail(
+              s"Expected in-memory link to succeed for useCustom=$useCustom, got $other"
+            )
+              .asInstanceOf[ReachabilityAnalysis.Result]
+        }
+
+        assertEquals(
+          Some(nir.Val.String(expectedExt)),
+          linked.resolvedVals.get(nir.Mangle(calcName))
+        )
+        assertEquals(
+          Some(expectedMatch),
+          linked.resolvedVals.get(nir.Mangle(checkName))
+        )
+        val foldedCalc = linked.defns.collectFirst {
+          case d: nir.Defn.Define if d.name == calcName => d
+        }
+        assertEquals(
+          Some(Seq(nir.Val.String(expectedExt))),
+          foldedCalc.map(_.insts.collect { case nir.Inst.Ret(v) => v })
+        )
+      }
+    }
+  }
+
+  @Test def partiallyEvaluatedRemovesDeadBlocksWithoutLinktimeIf(): Unit = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+
+    linkWithProps(
+      "main.scala" ->
+        """|object Main {
+           |  def main(args: Array[String]): Unit = ()
+           |}
+           |""".stripMargin
+    )() { (baseConfig, baseResult) =>
+      val mainModule = nir.Global.Top("Main$")
+      val helperName = mainModule.member(
+        nir.Sig.Method("propWithDeadBlock", Seq(nir.Type.Int, nir.Type.Int))
+      )
+      val missingCallee = mainModule.member(
+        nir.Sig.Method("neverLinkedMissing", Seq(nir.Type.Int))
+      )
+
+      val fresh = nir.Fresh()
+      val lEntry = fresh()
+      val lDead = fresh()
+      val argParam = nir.Val.Local(fresh(), nir.Type.Int)
+      val propLocal = fresh()
+      val deadCallLocal = fresh()
+
+      val helperDefn = nir.Defn.Define(
+        attrs = nir.Attrs.None.withIsLinktimeResolved(true),
+        name = helperName,
+        ty = nir.Type.Function(Seq(nir.Type.Int), nir.Type.Int),
+        insts = Seq(
+          nir.Inst.Label(lEntry, Seq(argParam)),
+          nir.Inst.Let(
+            propLocal,
+            nir.Op.Call(
+              nir.Linktime.PropertyResolveFunctionTy(nir.Type.Int),
+              nir.Linktime.PropertyResolveFunction(nir.Type.Int),
+              Seq(nir.Val.String("prop.int"))
+            ),
+            nir.Next.None
+          ),
+          nir.Inst.Ret(nir.Val.Local(propLocal, nir.Type.Int)),
+          nir.Inst.Label(lDead, Seq.empty),
+          nir.Inst.Let(
+            deadCallLocal,
+            nir.Op.Call(
+              nir.Type.Function(Seq.empty, nir.Type.Int),
+              nir.Val.Global(missingCallee, nir.Type.Ptr),
+              Seq.empty
+            ),
+            nir.Next.None
+          ),
+          nir.Inst.Ret(nir.Val.Local(deadCallLocal, nir.Type.Int))
+        )
+      )
+
+      val cfg = baseConfig.withCompilerConfig(
+        _.withLinktimeProperties(Map("prop.int" -> 77))
+      )
+      val linked = Link(
+        cfg,
+        baseResult.entries :+ helperName,
+        baseResult.defns :+ helperDefn
+      ) match {
+        case res: ReachabilityAnalysis.Result => res
+        case other                            =>
+          fail(s"Dead block in partiallyEvaluated should be pruned, got $other")
+            .asInstanceOf[ReachabilityAnalysis.Result]
+      }
+
+      val resolvedHelper = linked.defns
+        .collectFirst {
+          case d: nir.Defn.Define if d.name == helperName => d
+        }
+        .getOrElse(
+          fail("Missing resolved helper").asInstanceOf[nir.Defn.Define]
+        )
+      assertFalse(resolvedHelper.attrs.isLinktimeResolved)
+      assertFalse(
+        "dead label must be removed by partiallyEvaluated",
+        resolvedHelper.insts.exists {
+          case nir.Inst.Label(id, _) => id == lDead
+          case _                     => false
+        }
+      )
+    }
+  }
+
   private def shouldContainAll[T](
       expected: Iterable[T],
       actual: Iterable[T]
