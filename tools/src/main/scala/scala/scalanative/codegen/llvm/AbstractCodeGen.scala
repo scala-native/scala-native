@@ -1447,17 +1447,18 @@ private[codegen] abstract class AbstractCodeGen(
     )
 
   /* The poll of Lower.StackOverflowPoll. It may throw, so inlined into a try
-   * it gets the landing pad of the try, and has no memory attributes: LLVM
-   * deletes a `memory(read)` asm call in optnone functions. The runtime steps
-   * over the faulting load, so its encoding is fixed: SafepointPollTrampoline.c
-   * matches it.
+   * it gets the landing pad of the try. The runtime steps over the faulting
+   * load, so its encoding is fixed: SafepointPollTrampoline.c matches it.
+   * On aarch64 it loads from a pointer to the trap, as the GC poll does.
    */
   private lazy val stackOverflowPollAsm: ir.Value = {
-    val offset = Lower.StackOverflowTrapOffset
     val (asm, reg) =
-      if (meta.buildConfig.targetsAarch64)
-        (s"add x16, $$0, #${offset >> 12}, lsl #12\n\tldr x16, [x16]", "x16")
-      else (s"movq $$0, %r11\n\tmovq $offset(%r11), %r11", "r11")
+      if (meta.buildConfig.targetsAarch64) ("ldr x16, [$0]", "x16")
+      else
+        (
+          s"movq $$0, %r11\n\tmovq ${Lower.StackOverflowTrapOffset}(%r11), %r11",
+          "r11"
+        )
     ir.Value.const(
       constants.inlineAsm(
         gcPollType,
@@ -1469,19 +1470,21 @@ private[codegen] abstract class AbstractCodeGen(
     )
   }
 
-  // Lets LLVM hoist loads past the poll, which reads only the trap page.
-  // Safe as the collectors don't move objects. See InaccessibleMemOnly.
-  private lazy val gcPollAttrs: ir.AttributeListId =
+  // Lets LLVM keep loads across a poll, which reads only the trap page.
+  // Safe as the collectors don't move objects. Not `memory(read)`: LLVM
+  // deletes such an asm call in optnone functions.
+  private def pollAttrs(canThrow: Boolean): ir.AttributeListId =
     if (meta.config.emitTextualIR) ir.AttributeListId.Empty
     else {
       val attrs = moduleBuilder.attributes
+      val memory = ir.Attribute.Enum(ir.AttributeKind.InaccessibleMemOnly)
       attrs.list(fn =
-        attrs.set(
-          ir.Attribute.Enum(ir.AttributeKind.InaccessibleMemOnly),
-          ir.Attribute.Enum(ir.AttributeKind.NoUnwind)
-        )
+        if (canThrow) attrs.set(memory)
+        else attrs.set(memory, ir.Attribute.Enum(ir.AttributeKind.NoUnwind))
       )
     }
+  private lazy val gcPollAttrs = pollAttrs(canThrow = false)
+  private lazy val stackOverflowPollAttrs = pollAttrs(canThrow = true)
 
   private def genCall(
       result: () => ir.LocalId,
@@ -1553,10 +1556,25 @@ private[codegen] abstract class AbstractCodeGen(
 
     pointee match {
       case Lower.StackOverflowPoll =>
+        val gcTrap = ir.Value.local(gcYieldTrap)
+        val trap =
+          if (!meta.buildConfig.targetsAarch64) gcTrap
+          else
+            functionBuilder.gep(
+              types.i8,
+              gcTrap,
+              ir.Values(
+                ir.Value.const(
+                  constants.int(types.i64, Lower.StackOverflowTrapOffset)
+                )
+              ),
+              freshLocal(types.ptr)
+            )
         functionBuilder.call(
           gcPollType,
           stackOverflowPollAsm,
-          ir.Values(ir.Value.local(gcYieldTrap))
+          ir.Values(trap),
+          attrs = stackOverflowPollAttrs
         )
 
       case Lower.GCYield if useGCYieldPointTraps =>
