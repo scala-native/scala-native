@@ -82,8 +82,10 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def canWrite(): Boolean =
     if (isWindows)
-      path.nonEmpty && windowsAttributes().exists { attrs =>
-        attrs.isDirectory || !attrs.isSet(FILE_ATTRIBUTE_READONLY)
+      path.nonEmpty && Zone.acquire { implicit z =>
+        windowsAttributes().exists { attrs =>
+          attrs.isDirectory || !attrs.isSet(FILE_ATTRIBUTE_READONLY)
+        }
       }
     else checkUnixAccess(unistd.W_OK)
 
@@ -170,48 +172,46 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
 
   def exists(): Boolean =
-    if (isWindows) windowsAttributes().isDefined
-    else
-      !hasNulChar && Zone.acquire { implicit z =>
-        access(toCString(path), unistd.F_OK) == 0
-      }
+    !hasNulChar && Zone.acquire { implicit z =>
+      if (isWindows) windowsAttributes().isDefined
+      else access(toCString(path), unistd.F_OK) == 0
+    }
 
   /** Attributes of the target of a link, None when there is no such file. */
-  private def windowsAttributes(): Option[WindowsAttributes] =
-    if (hasNulChar) None
+  private def windowsAttributes()(implicit
+      z: Zone
+  ): Option[WindowsAttributes] = {
+    val data = stackalloc[Win32FileAttributeData]()
+    if (hasNulChar || !GetFileAttributesExW(
+          toWindowsPath(properPath),
+          GetFileExInfoStandard,
+          data
+        )) None
+    else if ((data.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+      Some(
+        new WindowsAttributes(
+          data.fileAttributes,
+          data.lastWriteTime,
+          data.fileSize,
+          isLink = false
+        )
+      )
     else
-      Zone.acquire { implicit z =>
-        val data = stackalloc[Win32FileAttributeData]()
-        if (!GetFileAttributesExW(
-              toWindowsPath(properPath),
-              GetFileExInfoStandard,
-              data
-            )) None
-        else if ((data.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+      withTargetOpen(properPath, FILE_READ_ATTRIBUTES) { handle =>
+        val info = stackalloc[ByHandleFileInformation]()
+        if (handle != INVALID_HANDLE_VALUE &&
+            GetFileInformationByHandle(handle, info))
           Some(
             new WindowsAttributes(
-              data.fileAttributes,
-              data.lastWriteTime,
-              data.fileSize,
-              isLink = false
+              info.fileAttributes,
+              info.lastWriteTime,
+              info.fileSize,
+              isLink = true
             )
           )
-        else
-          withTargetOpen(properPath, FILE_READ_ATTRIBUTES) { handle =>
-            val info = stackalloc[ByHandleFileInformation]()
-            if (handle != INVALID_HANDLE_VALUE &&
-                GetFileInformationByHandle(handle, info))
-              Some(
-                new WindowsAttributes(
-                  info.fileAttributes,
-                  info.lastWriteTime,
-                  info.fileSize,
-                  isLink = true
-                )
-              )
-            else None
-          }
+        else None
       }
+  }
 
   def toPath(): Path =
     FileSystems.getDefault().getPath(this.getPath(), Array.empty)
@@ -220,42 +220,23 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   def delete(): Boolean =
     if (path.isEmpty || hasNulChar) false
-    else if (isDirectoryEntry()) {
-      deleteDirImpl()
-    } else {
-      deleteFileImpl()
-    }
-
-  // Unlike isDirectory, true for a dangling link to a directory
-  private def isDirectoryEntry(): Boolean =
-    if (isWindows)
+    else
       Zone.acquire { implicit z =>
-        val attrs = GetFileAttributesW(toWindowsPath(properPath))
-        attrs != INVALID_FILE_ATTRIBUTES &&
-          (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
+        if (isWindows) {
+          // Those of a link itself, its target has to stay read-only
+          val filename = toWindowsPath(properPath)
+          val attrs = GetFileAttributesW(filename)
+          def isSet(flag: windows.DWord) =
+            attrs != INVALID_FILE_ATTRIBUTES && (attrs & flag) != 0
+          if (isSet(FILE_ATTRIBUTE_DIRECTORY)) RemoveDirectoryW(filename)
+          else {
+            if (isSet(FILE_ATTRIBUTE_READONLY))
+              SetFileAttributesW(filename, attrs & ~FILE_ATTRIBUTE_READONLY)
+            DeleteFileW(filename)
+          }
+        } else if (isDirectory()) remove(toCString(path)) == 0
+        else unlink(toCString(path)) == 0
       }
-    else isDirectory()
-
-  private def deleteDirImpl(): Boolean = Zone.acquire { implicit z =>
-    if (isWindows) {
-      RemoveDirectoryW(toWindowsPath(properPath))
-    } else
-      remove(toCString(path)) == 0
-  }
-
-  private def deleteFileImpl(): Boolean = Zone.acquire { implicit z =>
-    if (isWindows) {
-      val filename = toWindowsPath(properPath)
-      val attrs = GetFileAttributesW(filename)
-      // A link is deleted itself, its target has to stay read-only
-      if (attrs != INVALID_FILE_ATTRIBUTES &&
-          (attrs & FILE_ATTRIBUTE_READONLY) != 0)
-        SetFileAttributesW(filename, attrs & ~FILE_ATTRIBUTE_READONLY)
-      DeleteFileW(filename)
-    } else {
-      unlink(toCString(path)) == 0
-    }
-  }
 
   override def equals(that: Any): Boolean =
     that match {
@@ -390,26 +371,33 @@ class File(_path: String) extends Serializable with Comparable[File] {
     File.isAbsolute(path)
 
   def isDirectory(): Boolean =
-    if (isWindows) windowsAttributes().exists(_.isDirectory)
-    else Zone.acquire { implicit z => stat.S_ISDIR(accessMode()) != 0 }
+    Zone.acquire { implicit z =>
+      if (isWindows) windowsAttributes().exists(_.isDirectory)
+      else stat.S_ISDIR(accessMode()) != 0
+    }
 
   def isFile(): Boolean =
-    if (isWindows) windowsAttributes().exists(!_.isDirectory)
-    else Zone.acquire { implicit z => stat.S_ISREG(accessMode()) != 0 }
+    Zone.acquire { implicit z =>
+      if (isWindows) windowsAttributes().exists(!_.isDirectory)
+      else stat.S_ISREG(accessMode()) != 0
+    }
 
   def isHidden(): Boolean = {
-    if (isWindows) windowsAttributes().exists(_.isSet(FILE_ATTRIBUTE_HIDDEN))
+    if (isWindows)
+      Zone.acquire { implicit z =>
+        windowsAttributes().exists(_.isSet(FILE_ATTRIBUTE_HIDDEN))
+      }
     else !hasNulChar && getName().startsWith(".")
   }
 
   def lastModified(): Long =
-    if (path.isEmpty || hasNulChar) 0L
-    else if (isWindows)
-      windowsAttributes().fold(0L)(attrs =>
-        MinWinBaseApiOps.FileTimeOps.toUnixEpochMillis(attrs.lastWriteTime)
-      )
-    else
-      Zone.acquire { implicit z =>
+    Zone.acquire { implicit z =>
+      if (path.isEmpty || hasNulChar) 0L
+      else if (isWindows)
+        windowsAttributes().fold(0L)(attrs =>
+          MinWinBaseApiOps.FileTimeOps.toUnixEpochMillis(attrs.lastWriteTime)
+        )
+      else {
         import scala.scalanative.posix.sys.statOps.statOps
         val buf = alloc[stat.stat]()
         if (stat.stat(toCString(path), buf) == 0) {
@@ -418,6 +406,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
           0L
         }
       }
+    }
 
   private def accessMode()(implicit z: Zone): stat.mode_t = {
     val buf = alloc[stat.stat]()
@@ -477,33 +466,34 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
 
   private def setReadOnlyWindows(enabled: Boolean): Boolean =
-    windowsAttributes().exists { attrs =>
-      !attrs.isDirectory && Zone.acquire { implicit z =>
+    Zone.acquire { implicit z =>
+      windowsAttributes().exists { attrs =>
         val newAttributes =
           if (enabled) attrs.flags | FILE_ATTRIBUTE_READONLY
           else attrs.flags & ~FILE_ATTRIBUTE_READONLY
-        try {
-          // SetFileAttributesW does not follow links
-          val target =
-            if (attrs.isLink) simplifyExistingPath(properPath)
-            else properPath
-          SetFileAttributesW(toWindowsPath(target), newAttributes)
-        } catch { case _: IOException => false }
+        // SetFileAttributesW does not follow links
+        def target =
+          if (attrs.isLink) simplifyExistingPath(properPath)
+          else properPath
+        try
+          !attrs.isDirectory &&
+            SetFileAttributesW(toWindowsPath(target), newAttributes)
+        catch { case _: IOException => false }
       }
     }
 
-  def length(): Long =
+  def length(): Long = Zone.acquire { implicit z =>
     if (path.isEmpty || hasNulChar) 0L
     else if (isWindows) windowsAttributes().fold(0L)(_.size.toLong)
-    else
-      Zone.acquire { implicit z =>
-        val buf = alloc[stat.stat]()
-        if (stat.stat(toCString(path), buf) == 0) {
-          buf._6.toLong
-        } else {
-          0L
-        }
+    else {
+      val buf = alloc[stat.stat]()
+      if (stat.stat(toCString(path), buf) == 0) {
+        buf._6.toLong
+      } else {
+        0L
       }
+    }
+  }
 
   def getTotalSpace(): Long = storeSpace(_.getTotalSpace())
 
