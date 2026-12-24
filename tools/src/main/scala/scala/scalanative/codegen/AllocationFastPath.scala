@@ -55,9 +55,10 @@ private[scalanative] object AllocationFastPath {
     "MAX_SIZE" -> MaxSize
   )
 
-  /** Release builds with Immix or Commix on 64-bit targets, unless the GC checks its allocations. Programs that suspend
-   *  continuations with multithreading keep the call: a resumed frame can run on another thread than the one it read
-   *  the thread-local from.
+  /** release-fast and release-full builds with Immix or Commix on 64-bit targets, unless the GC checks its allocations
+   *  (release-size keeps the call: the fast path grows binaries by 13-20%). Programs that suspend continuations with
+   *  multithreading keep the call: a resumed frame can run on another thread than the one it read the thread-local
+   *  from.
    */
   def isUsed(config: NativeConfig, analysis: ReachabilityAnalysis.Result): Boolean = {
     def threadLocalIsSafe =
@@ -65,7 +66,7 @@ private[scalanative] object AllocationFastPath {
         !analysis.usesContinuations && Discover.features.threadLocalAddress(config).isAvailable
     (config.gc == GC.Immix || config.gc == GC.Commix) &&
       !config.is32BitPlatform &&
-      config.mode != Mode.Debug &&
+      (config.mode == Mode.ReleaseFast || config.mode == Mode.ReleaseFull) &&
       !assertsAllocations(config.compileOptions ++ config.cOptions) &&
       threadLocalIsSafe
   }

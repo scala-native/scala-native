@@ -155,6 +155,10 @@ class AllocationFastPathTest extends CodeGenSpec {
     _.withMode(Mode.debug)
   )
 
+  // The fast path grows binaries by 13-20%
+  @Test def releaseSizeCallsTheGC(): Unit =
+    singleThreadedCallsOnly(_.withMode(Mode.releaseSize))
+
   @Test def gcAssertionsCallTheGC(): Unit = {
     singleThreadedCallsOnly(_.withCOptions(Seq("-DGC_ASSERTIONS")))
     singleThreadedCallsOnly(_.withCompileOptions(Seq("-D", "GC_ASSERTIONS")))
