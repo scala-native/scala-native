@@ -1,0 +1,65 @@
+package java.security
+
+// Ported from Apache Harmony
+
+import java.nio.ByteBuffer
+
+abstract class MessageDigestSpi {
+
+  /** The digest length in bytes, or 0 if it is not known. */
+  protected[security] def engineGetDigestLength(): Int = 0
+
+  protected[security] def engineUpdate(input: Byte): Unit
+
+  protected[security] def engineUpdate(
+      input: Array[Byte],
+      offset: Int,
+      len: Int
+  ): Unit
+
+  protected[security] def engineUpdate(input: ByteBuffer): Unit = {
+    if (input.hasRemaining()) {
+      if (input.hasArray()) {
+        val position = input.position()
+        val limit = input.limit()
+        engineUpdate(
+          input.array(),
+          input.arrayOffset() + position,
+          limit - position
+        )
+        input.position(limit)
+      } else {
+        val tmp = new Array[Byte](input.remaining())
+        input.get(tmp)
+        engineUpdate(tmp, 0, tmp.length)
+      }
+    }
+  }
+
+  protected[security] def engineDigest(): Array[Byte]
+
+  /** Completes the digest into `buf`, `len` has to fit the whole digest. */
+  @throws[DigestException]
+  protected[security] def engineDigest(
+      buf: Array[Byte],
+      offset: Int,
+      len: Int
+  ): Int = {
+    val tmp = engineDigest()
+    if (len < tmp.length)
+      throw new DigestException("partial digests not returned")
+    if (offset < 0 || buf.length - offset < tmp.length)
+      throw new DigestException(
+        "insufficient space in the output buffer to store the digest"
+      )
+    System.arraycopy(tmp, 0, buf, offset, tmp.length)
+    tmp.length
+  }
+
+  protected[security] def engineReset(): Unit
+
+  @throws[CloneNotSupportedException]
+  override def clone(): Object =
+    if (this.isInstanceOf[Cloneable]) super.clone()
+    else throw new CloneNotSupportedException()
+}

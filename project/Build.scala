@@ -915,6 +915,9 @@ object Build {
               ),
               "java.nio.file.spi.FileTypeDetector" -> Seq(
                 "org.scalanative.testsuite.javalib.nio.file.TestFileTypeDetector"
+              ),
+              "java.security.Provider" -> Seq(
+                "org.scalanative.testsuite.javalib.security.ServiceLoadedProvider"
               )
             )
           )
