@@ -74,6 +74,17 @@ package object monitor {
     val native = NativeThread.currentNativeThread
     // Null while an external thread is being adopted.
     if (native == null) body
-    else native.withState(NativeThread.State.WaitingOnMonitorEnter)(body)
+    else {
+      val previous = native.state
+      if (previous ne NativeThread.State.WaitingOnMonitorEnter)
+        native.state = NativeThread.State.WaitingOnMonitorEnter
+      try body
+      finally {
+        // Re-read currentNativeThread: a virtual thread may resume on a
+        // different carrier after suspending in ObjectMonitor.enterMonitor.
+        val current = NativeThread.currentNativeThread
+        if (current != null && (current eq native)) current.state = previous
+      }
+    }
   }
 }

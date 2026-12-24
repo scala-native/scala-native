@@ -350,6 +350,9 @@ private[java] final class VirtualThread(
     state = State.Running
   }
 
+  override protected def doSignalBlockPermit(): Unit =
+    setBlockPermit(true)
+
   /** A notified Object.wait() VT is no longer waiting for notification; it is queued to re-enter the monitor. */
   override protected def doMarkBlockedOnMonitorEnter(): Unit = {
     var s = state
