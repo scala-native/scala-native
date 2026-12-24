@@ -93,6 +93,19 @@ class SourceGuardTest {
     )
     assertFalse(skipped(guard, "int x;", "#else", "int y;", "#endif"))
     assertFalse(skipped(guard, "#elif 1", "int y;", "#endif"))
+    // Unknown directives are not conditionals
+    assertFalse(
+      skipped(
+        guard,
+        "#ifX",
+        "#else",
+        "int y;",
+        "#endif",
+        guard,
+        "#endifX",
+        "#endif"
+      )
+    )
     assertFalse(skipped(guard, "int x;"))
     assertFalse(skipped(""))
     // Nested groups may have branches
@@ -134,6 +147,15 @@ class SourceGuardTest {
     )
     assertTrue(
       skipped("#if defined(SCALANATIVE_GC_COMMIX)\r", "int x;\r", "#endif\r")
+    )
+    assertFalse(
+      skipped(
+        "#if defined(SCALANATIVE_GC_COMMIX)",
+        "#el\\ \t",
+        "se",
+        "int y;",
+        "#endif"
+      )
     )
     val guard = "#if defined(SCALANATIVE_GC_COMMIX)"
     // Raw strings may hold quotes, comment markers and lines, or be plain

@@ -121,7 +121,8 @@ private[build] object SourceGuard {
    *  or `??=`.
    */
   private def significantLines(source: String): Option[IndexedSeq[String]] = {
-    val text = source.replace("\\\r\n", "").replace("\\\n", "")
+    // Clang also continues a line whose backslash is followed by blanks
+    val text = lineContinuation.matcher(source).replaceAll("")
     var unsupported = source.contains("??/")
     val out = new java.lang.StringBuilder(text.length)
     val n = text.length
@@ -172,7 +173,10 @@ private[build] object SourceGuard {
   private def isIdentifierPart(c: Char): Boolean =
     c.isLetterOrDigit || c == '_'
 
-  private val directivePattern = Pattern.compile("""#\s*([a-z]+)\s*(.*)""")
+  private val lineContinuation = Pattern.compile("""\\[ \t\f\x0B]*\r?\n""")
+
+  private val directivePattern =
+    Pattern.compile("""#\s*([A-Za-z_][A-Za-z0-9_]*)\s*(.*)""")
 
   /** The name and arguments of a preprocessor directive line. */
   private def directive(line: String): Option[(String, String)] = {

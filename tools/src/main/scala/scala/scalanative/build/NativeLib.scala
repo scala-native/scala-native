@@ -3,7 +3,7 @@ package build
 
 import java.io.File
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, StandardCopyOption}
 import java.util.Arrays
 import java.util.regex._
 
@@ -111,7 +111,16 @@ private[scalanative] object NativeLib {
       val compiled = results.map(_.get)
       if (configChanged) {
         val empty = compiled.collect { case (path, None) => relative(path) }
-        IO.write(configHashPath, (configHash +: empty).mkString("\n"))
+        // Written whole or not at all: a truncated list would skip sources
+        val written =
+          configHashPath.resolveSibling(compileConfigHashFile + ".tmp")
+        IO.write(written, (configHash +: empty).mkString("\n"))
+        Files.move(
+          written,
+          configHashPath,
+          StandardCopyOption.REPLACE_EXISTING,
+          StandardCopyOption.ATOMIC_MOVE
+        )
       }
       compiled.flatMap(_._2)
     }
