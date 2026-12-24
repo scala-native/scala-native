@@ -64,6 +64,18 @@ import scala.scalanative.unsafe._
   @define("__SCALANATIVE_POSIX_STRING")
   def strerror_r(errnum: CInt, buf: CString, buflen: size_t): CInt = extern
 
+  @deprecated(
+    "Binary compatibility: code compiled against 0.5.14 links to this extern name.",
+    "0.5.15"
+  )
+  @name("strerror_r")
+  private[posix] def _strerror_r(
+      errnum: CInt,
+      buf: CString,
+      buflen: size_t
+  ): CInt =
+    externRedirect(strerror_r(errnum, buf, buflen))
+
   /** CX - The Open Group Base Specifications Issue 8 */
   def strlcat(dst: CString, src: CString, dstsize: size_t): size_t = extern
 

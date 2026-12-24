@@ -3,9 +3,8 @@
     (defined(__APPLE__) && defined(__MACH__))
 // POSIX strerror_r: glibc maps it to __xpg_strerror_r only without _GNU_SOURCE
 #undef _GNU_SOURCE
-#ifndef _POSIX_C_SOURCE
+#undef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
-#endif
 #include <string.h>
 
 int scalanative_strerror_r(int errnum, char *buf, size_t buflen) {
