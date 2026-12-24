@@ -774,6 +774,11 @@ private[monitor] class ObjectMonitor(obj: Object)
     } else {
       wakedThread match {
         case vt: VirtualThread =>
+          // Arm unconditionally even if the waiter has already acquired the
+          // monitor: a wake can arrive in awaitLock before enterResume is
+          // published, so restricting this to MonitorBlocking could drop it.
+          // A leftover permit may cause at most one spurious return from a
+          // later Object.wait, which the Java contract allows.
           vt.signalBlockPermit()
           val carrier = vt.carrierThread
           if (carrier != null) LockSupport.unpark(carrier)
