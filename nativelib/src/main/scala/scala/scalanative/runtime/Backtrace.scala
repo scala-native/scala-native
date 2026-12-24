@@ -195,7 +195,7 @@ private[runtime] object Backtrace {
 
   private final val MACHO_MAGIC = 0xcffaedfe
   private final val ELF_MAGIC = 0x7f454c46
-  private final val MZ_MAGIC = 0x5a4d
+  private final val MZ_MAGIC = 0x4d5a
 
   private def processFile(): Option[DwarfInfo] = {
     implicit val bf: BinaryFile = new BinaryFile(new File(ExecInfo.filename))
@@ -240,7 +240,7 @@ private[runtime] object Backtrace {
           case (dies, strings) =>
             (dies, strings, elf.isPositionIndependentBinary, 0L)
         }
-      } else if ((magic & 0xffff) == MZ_MAGIC) {
+      } else if ((magic >>> 16) == MZ_MAGIC) {
         scala.util.Try(PE.parse(bf)).toOption.flatMap { pe =>
           processPE(pe).map {
             case (dies, strings) =>

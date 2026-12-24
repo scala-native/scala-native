@@ -113,6 +113,16 @@ object Main {
       missing.isEmpty,
       s"Expected methods missing: ${missing.mkString(", ")}$trace"
     )
+    if (LinktimeInfo.sourceLevelDebuging.generateFunctionSourcePositions) {
+      val unpositioned = ourMethods.filterNot { e =>
+        e.getFileName != null && e.getFileName.endsWith("Main.scala") &&
+        e.getLineNumber > 0
+      }
+      assert(
+        unpositioned.isEmpty,
+        s"Expected file and line in: ${unpositioned.mkString(", ")}"
+      )
+    }
     // The C entry point is <none>.main
     assert(names.contains("<none>.main"), s"Expected C entry point main:$trace")
   }
