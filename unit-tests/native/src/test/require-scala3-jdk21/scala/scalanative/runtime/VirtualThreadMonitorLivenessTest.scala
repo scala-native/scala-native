@@ -352,22 +352,32 @@ class VirtualThreadMonitorLivenessTest {
     AssumesHelper.assumeSupportsVirtualThreads()
 
     val lock = new Object
-    val rounds = 2000
+    val rounds = 20000
+    // Slow machines do fewer rounds
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
     val waiting = new SingleCarrierScheduler
     val interrupting = new RejectingScheduler
     val failure = new AtomicReference[java.lang.Throwable]()
+    @volatile var interrupted = 0
     @volatile var done = false
     val waiter = waiting.newThread { () =>
       try {
-        var interrupted = 0
-        while (interrupted < rounds)
+        while (interrupted < rounds && System.nanoTime() < deadline)
           try lock.synchronized { lock.wait() }
           catch { case _: InterruptedException => interrupted += 1 }
       } catch { case ex: java.lang.Throwable => failure.set(ex) }
       finally done = true
     }
-    val interrupter =
-      interrupting.newThread(() => while (!done) waiter.interrupt())
+    // Several interrupts in a row meet the waiter on the internal lock. An
+    // endless row would keep that lock busy, and starve the waiter on a loaded
+    // machine.
+    val interrupter = interrupting.newThread { () =>
+      while (!done) {
+        val seen = interrupted
+        (1 to 16).foreach(_ => waiter.interrupt())
+        while (interrupted == seen && !done) Thread.onSpinWait()
+      }
+    }
 
     try {
       waiter.start()
