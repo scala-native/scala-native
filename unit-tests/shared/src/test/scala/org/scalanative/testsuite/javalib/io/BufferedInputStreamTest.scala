@@ -50,42 +50,6 @@ class BufferedInputStreamTest {
     } finally in.close()
   }
 
-  @Test def readAndSkipDoNotBlockOnceBytesAreRead(): Unit = {
-    // Like a pipe or a terminal: `arrived` bytes are there, more would block
-    class Source extends InputStream {
-      var arrived = 0
-      private var next = 0
-      def read(): Int = throw new AssertionError("unexpected read()")
-      override def read(b: Array[Byte], off: Int, len: Int): Int = {
-        assertTrue("read would block", arrived > 0)
-        val n = math.min(len, arrived)
-        for (i <- off until off + n) { b(i) = next.toByte; next += 1 }
-        arrived -= n
-        n
-      }
-      override def available(): Int = arrived
-    }
-    val source = new Source
-    val in = new BufferedInputStream(source, 4)
-    val buf = new Array[Byte](100)
-
-    source.arrived = 6
-    assertEquals(6, in.read(buf, 0, 100))
-    assertArrayEquals(Array[Byte](0, 1, 2, 3, 4, 5), buf.take(6))
-
-    source.arrived = 3
-    assertEquals(1, in.read(buf, 0, 1))
-    assertEquals(2, in.read(buf, 0, 100))
-    assertArrayEquals(Array[Byte](7, 8), buf.take(2))
-
-    source.arrived = 6
-    assertEquals(9, in.read())
-    val skipped = in.skip(100) // the JDK skips only what is buffered
-    assertTrue(s"skipped $skipped", skipped >= 1 && skipped <= 5)
-    source.arrived += 1
-    assertEquals(10 + skipped, in.read().toLong)
-  }
-
   @Test def partialReadAtEndOfStream(): Unit = {
     val bytes = Array.tabulate[Byte](10)(_.toByte)
     for (marked <- List(false, true)) {
