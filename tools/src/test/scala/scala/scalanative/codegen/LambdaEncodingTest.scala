@@ -365,6 +365,7 @@ class LambdaEncodingTest extends CodeGenSpec {
     setupConfig = _.withMode(Mode.releaseFast)
       .withOptimizerConfig(_.withStackAllocateLambdas(true))
   ) { defns =>
+    assertTrue("Undeclared guard", declaresContinuationGuard(defns))
     val main = defns.collectFirst {
       case defn: nir.Defn.Define
           if defn.name.top.id == "Test$" && defn.name.sig.toString.contains(
@@ -442,6 +443,23 @@ class LambdaEncodingTest extends CodeGenSpec {
       block(stackL).headOption.exists(locals(_).contains(slot.get))
     )
   }
+
+  private def declaresContinuationGuard(defns: Seq[nir.Defn]): Boolean =
+    defns.exists(_.name == Lower.ContinuationInBoundaryName)
+
+  // An unused declaration fails to link on Windows in debug mode with LTO
+  @Test def continuationGuardIsNotDeclaredWithoutMultiShot(): Unit = lowered(
+    entry = "Test",
+    sources = Map(
+      "Test.scala" ->
+        """
+          |object Test {
+          |  def main(args: Array[String]): Unit = ()
+          |}
+          |""".stripMargin
+    ),
+    setupConfig = _.withMode(Mode.debug)
+  )(defns => assertFalse(declaresContinuationGuard(defns)))
 
   private def assertSynthesizedNameConflict(main: String): Unit = {
     val error =
