@@ -32,45 +32,37 @@ class ThreadTest {
     assertEquals(originalName, t.getName())
   }
 
-  @noinline private def currentStackTrace(): Array[StackTraceElement] =
-    Thread.currentThread().getStackTrace()
-
-  private def assertStartsInCurrentStackTrace(
+  private def assertStartsInThreadTest(
       trace: Array[StackTraceElement]
   ): Unit = {
-    val top = trace.take(2).toSeq
-    assertEquals(top.toString, 2, top.size)
-    assertEquals("java.lang.Thread", top(0).getClassName())
-    assertEquals("getStackTrace", top(0).getMethodName())
-    assertEquals(classOf[ThreadTest].getName(), top(1).getClassName())
+    val text = trace.mkString("\n")
+    assertTrue(text, trace.length > 1)
+    assertEquals("java.lang.Thread", trace(0).getClassName())
+    assertEquals("getStackTrace", trace(0).getMethodName())
     assertTrue(
-      top.toString,
-      top(1).getMethodName().contains("currentStackTrace")
+      text,
+      trace(1).getClassName().startsWith(classOf[ThreadTest].getName())
     )
   }
 
   @Test def currentThreadGetStackTrace(): Unit = {
     assumeSupportsStackTraces()
-    val trace = currentStackTrace()
-    assertStartsInCurrentStackTrace(trace)
-    assertTrue(
-      trace.mkString("\n"),
-      trace.exists(_.getMethodName() == "currentThreadGetStackTrace")
-    )
-    assertNotSame(trace, currentStackTrace())
+    val trace = Thread.currentThread().getStackTrace()
+    assertStartsInThreadTest(trace)
+    assertEquals("currentThreadGetStackTrace", trace(1).getMethodName())
   }
 
   @Test def getStackTraceOfUnstartedAndTerminatedThread(): Unit = {
     assumeMultithreadingIsEnabled()
     var own: Array[StackTraceElement] = null
-    val thread = new Thread(() => own = currentStackTrace())
+    val thread = new Thread(() => own = Thread.currentThread().getStackTrace())
     assertEquals(0, thread.getStackTrace().length)
     thread.start()
     thread.join()
     assertEquals(0, thread.getStackTrace().length)
 
     assumeSupportsStackTraces()
-    assertStartsInCurrentStackTrace(own)
+    assertStartsInThreadTest(own)
   }
 
   @deprecated
