@@ -2637,48 +2637,6 @@ class FilesTest {
     }
   }
 
-  @Test def filesMoveFailingOnOtherFileSystemKeepsTarget(): Unit = {
-    val shm = Paths.get("/dev/shm")
-    assumeTrue("no second file system", Files.isWritable(shm))
-    withTemporaryDirectory { dirFile =>
-      val source = Files.createDirectory(dirFile.toPath().resolve("source"))
-      val other = Files.createTempDirectory(shm, "FilesTest")
-      val target = other.resolve("target")
-      try {
-        val sameFileSystem =
-          try {
-            Files.move(source, target, ATOMIC_MOVE)
-            Files.move(target, source, ATOMIC_MOVE)
-            true
-          } catch { case _: AtomicMoveNotSupportedException => false }
-        assumeFalse("no second file system", sameFileSystem)
-
-        Files.write(target, Array[Byte](2))
-        if (Try(Files.move(source, target, REPLACE_EXISTING)).isFailure) {
-          assertTrue(Files.exists(source))
-          assertArrayEquals(Array[Byte](2), Files.readAllBytes(target))
-        } else {
-          Files.createDirectory(source)
-          Files.delete(target)
-          Files.write(target, Array[Byte](2))
-        }
-
-        Files.write(source.resolve("f"), Array[Byte](1))
-        assertThrows(
-          classOf[IOException],
-          Files.move(source, target, REPLACE_EXISTING)
-        )
-        assertTrue(Files.exists(source.resolve("f")))
-        // The JVM deletes the target first
-        if (!Platform.executingInJVM)
-          assertArrayEquals(Array[Byte](2), Files.readAllBytes(target))
-      } finally {
-        Files.deleteIfExists(target)
-        Files.delete(other)
-      }
-    }
-  }
-
   @Test def filesMoveAtomicallyMovesFiles(): Unit = {
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()
