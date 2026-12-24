@@ -55,12 +55,6 @@ trait VirtualThread extends Any { self: Thread =>
     doBlockForMonitorEnter(setResume)
   protected def doBlockForMonitorEnter(setResume: SetResumeContinuation): Unit
 
-  /** Arms `blockPermit` so an imminent `blockForMonitorEnter` returns immediately
-   *  and retries `tryLock` instead of suspending.
-   */
-  private[runtime] def signalBlockPermit(): Unit = doSignalBlockPermit()
-  protected def doSignalBlockPermit(): Unit
-
   private[runtime] def markBlockedOnMonitorEnter(): Unit =
     doMarkBlockedOnMonitorEnter()
   protected def doMarkBlockedOnMonitorEnter(): Unit

@@ -337,9 +337,8 @@ private[java] final class VirtualThread(
   override protected def doBlockForMonitorEnter(
       setResume: SetResumeContinuation
   ): Unit = {
-    // If a monitor exit signalled blockPermit (because resumeForEnter was null
-    // during the transient window), consume the permit and retry tryLock instead
-    // of suspending the continuation.
+    // Consume any pre-armed blockPermit before suspending; contended monitor
+    // enter synchronizes wakeups via WaiterNode.enterResume + seq_cst Dekker check.
     if (getAndSetBlockPermit(false)) return
     state = State.MonitorBlocking
     Continuations.suspend[Unit] { resume =>
@@ -349,9 +348,6 @@ private[java] final class VirtualThread(
     }(using currentBoundaryOrThrow("blockForMonitorEnter"))
     state = State.Running
   }
-
-  override protected def doSignalBlockPermit(): Unit =
-    setBlockPermit(true)
 
   /** A notified Object.wait() VT is no longer waiting for notification; it is queued to re-enter the monitor. */
   override protected def doMarkBlockedOnMonitorEnter(): Unit = {
