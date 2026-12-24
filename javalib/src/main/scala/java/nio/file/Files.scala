@@ -21,7 +21,7 @@ import scalanative.libc.{errno => _, _}
 import scalanative.meta.LinktimeInfo.isWindows
 import scalanative.nio.fs.unix.UnixException
 import scalanative.nio.fs.{
-  DiscardableOutput, FileHelpers, GenericFileSystemProvider
+  ContentTypes, DiscardableOutput, FileHelpers, GenericFileSystemProvider
 }
 import scalanative.posix.dirent._
 import scalanative.posix.direntOps._
@@ -343,7 +343,8 @@ object Files {
   def getFileStore(path: Path): FileStore =
     path.getFileSystem().provider().getFileStore(path)
 
-  // def probeContentType(path: Path): String
+  @throws[IOException]
+  def probeContentType(path: Path): String = ContentTypes.probe(path)
 
   def copy(in: InputStream, target: Path, options: Array[CopyOption]): Long = {
     val replaceExisting =

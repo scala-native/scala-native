@@ -29,9 +29,10 @@ final class Handler extends URLStreamHandler {
 
   @throws[IOException]
   override def openConnection(u: URL): URLConnection = {
-    if (!FileURLConnection.isLocal(u))
+    val file = FileURLConnection.toFile(u)
+    if (file == null)
       throw new MalformedURLException("Unsupported non-local file URL")
-    new FileURLConnection(u)
+    new FileURLConnection(u, file)
   }
 
   /** The proxy is ignored. */
