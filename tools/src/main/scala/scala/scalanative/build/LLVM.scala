@@ -73,14 +73,15 @@ private[scalanative] object LLVM {
     implicit val _config: Config = config
     implicit val _analysis: ReachabilityAnalysis.Result = analysis
 
-    val inpath = path.abs
-    val outpath = inpath + oExt
-    val objPath = Paths.get(outpath)
+    val objPath = objectPath(path)
     // compile if out of date or no object file
     if (needsCompiling(path, objPath, configChanged))
       compileFile(path, objPath, fileOptions)
     else Future.successful(objPath)
   }
+
+  /** The object file that [[compile]] writes for `path`. */
+  def objectPath(path: Path): Path = Paths.get(path.abs + oExt)
 
   private def compileFile(
       srcPath: Path,

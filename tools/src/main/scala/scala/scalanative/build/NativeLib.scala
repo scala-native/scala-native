@@ -2,6 +2,7 @@ package scala.scalanative
 package build
 
 import java.io.File
+import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import java.util.Arrays
 import java.util.regex._
@@ -74,15 +75,56 @@ private[scalanative] object NativeLib {
     val compilations = paths.map { path =>
       val fileOptions =
         PerFileOptions.optionsFor(perFileOptions, nativeCodePath, path)
-      LLVM
-        .compile(projConfig, analysis, path, configChanged, fileOptions)
+      /* A source that compiles to nothing has no object. The guard is read
+       * again only when the object would be (re)compiled; a stale object
+       * left by another config must not be linked.
+       */
+      val objectPath = LLVM.objectPath(path)
+      val skipped =
+        if (!configChanged && Files.exists(objectPath))
+          Future.successful(false)
+        else
+          Future {
+            val empty = isEmptySource(projConfig, analysis, path, fileOptions)
+            if (empty) {
+              Files.deleteIfExists(objectPath)
+              config.logger.debug(s"Skipping $path: empty once preprocessed")
+            }
+            empty
+          }
+      skipped
+        .flatMap { empty =>
+          if (empty) Future.successful(None)
+          else
+            LLVM
+              .compile(projConfig, analysis, path, configChanged, fileOptions)
+              .map(Some(_))
+        }
         .transform(Success(_))
     }
     Future.sequence(compilations).map { results =>
-      val objects = results.map(_.get)
+      val objects = results.flatMap(_.get)
       if (configChanged) IO.write(configHashPath, configHash)
       objects
     }
+  }
+
+  /** Whether the preprocessor reduces `path` to nothing, see [[SourceGuard]].
+   */
+  private def isEmptySource(
+      config: Config,
+      analysis: ReachabilityAnalysis.Result,
+      path: Path,
+      fileOptions: Seq[String]
+  ): Boolean = {
+    val options =
+      LLVM.compileFlags(path.abs, fileOptions)(config, analysis)
+    val source =
+      new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1)
+    SourceGuard.isEmpty(
+      source,
+      SourceGuard.macroStates(options, config.targetsWindows)
+    )
   }
 
   /** Update the project configuration if a project `Descriptor` is present.

@@ -203,6 +203,54 @@ class IncCompilationTest extends codegen.CodeGenSpec {
       )
   }
 
+  @Test def skipNativeSourcesGuardedOut(): Unit = withNativeLibBuild {
+    implicit in => (config, compiler) =>
+      def sources(): Set[String] = nativeLibObjects(config).keySet.map {
+        _.toString.stripSuffix(".o").replace(File.separatorChar, '/')
+      }
+      def guardedBy(define: String) =
+        sources().filter { source =>
+          new String(Files.readAllBytes(Paths.get(source)))
+            .contains(s"defined($define)")
+        }
+      def gcSources(gc: String) = sources().filter(_.contains(s"/gc/$gc/"))
+      buildAwait(config)
+      assertTrue("no immix object", gcSources("immix").nonEmpty)
+      assertEquals("commix objects", Set.empty, gcSources("commix"))
+      assertEquals(
+        "objects of sources needing an unreached @define",
+        Set.empty,
+        guardedBy("__SCALANATIVE_C_LOCALE")
+      )
+      val reached =
+        """|import scala.scalanative.unsafe._
+           |import scala.scalanative.libc.locale._
+           |object A {
+           |  def main(args: Array[String]): Unit =
+           |    println(setlocale(LC_ALL, c"C") != null)
+           |}""".stripMargin
+      compiler.compile(reached)
+      buildAwait(config)
+      assertEquals(
+        "objects of sources needing a reached @define",
+        1,
+        guardedBy("__SCALANATIVE_C_LOCALE").size
+      )
+
+      // An object left by another config must not be linked
+      compiler.compile(
+        """|object A {
+           |  def main(args: Array[String]): Unit = println("hello")
+           |}""".stripMargin
+      )
+      buildAwait(config)
+      assertEquals(
+        "stale objects of sources needing an unreached @define",
+        Set.empty,
+        guardedBy("__SCALANATIVE_C_LOCALE")
+      )
+  }
+
   @Test def recompileNativeLibraryAfterFailedConfigChange(): Unit =
     withNativeLibBuild { implicit in => (config, compiler) =>
       /* A native library of the program itself, with one source failing to
