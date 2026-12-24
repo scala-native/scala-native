@@ -415,9 +415,8 @@ object Build {
         noPublishSettings,
         inConfig(Jmh)(
           Def.settings(
-            sourceDirectory := (Compile / sourceDirectory).value,
-            classDirectory := Def.uncached { (Compile / classDirectory).value },
-            dependencyClasspath := Def.uncached { (Compile / dependencyClasspath).value },
+            jmhBytecodeDirectory := Def.uncached { (Compile / classDirectory).value },
+            dependencyClasspath := Def.uncached { (Compile / fullClasspath).value },
             compile := Def.uncached { (Jmh / compile).dependsOn(Compile / compile).value },
             run := (Jmh / run).dependsOn(Jmh / compile).evaluated
           )
