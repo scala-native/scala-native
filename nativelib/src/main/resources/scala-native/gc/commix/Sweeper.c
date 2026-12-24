@@ -280,12 +280,6 @@ uint32_t Sweeper_sweepSuperblock(LargeAllocator *allocator,
 #ifdef GC_ASSERTIONS
         lastBlock->debugFlag = dbg_not_free;
 #endif
-        if (ObjectMeta_IsFree(firstObject)) {
-            // the first object was free
-            // the end of first object becomes a placeholder
-            ObjectMeta_SetPlaceholder(
-                Bytemap_Get(allocator->bytemap, lastBlockStart));
-        }
         if (freeCount > 0) {
             // the last block is its own superblock
             if (lastBlock < batchLimit) {
