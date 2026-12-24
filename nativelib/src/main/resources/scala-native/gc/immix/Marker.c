@@ -65,7 +65,7 @@ typedef struct ScanContext {
 static void Marker_scanRange(void *ctx, void *low, void *high) {
     ScanContext *context = ctx;
     Marker_markRange(context->heap, context->stack, (word_t **)low,
-                     (word_t **)high, sizeof(word_t));
+                     (word_t **)high, sizeof(word_t), NULL);
 }
 
 void Marker_Mark(Heap *heap, Stack *stack) {

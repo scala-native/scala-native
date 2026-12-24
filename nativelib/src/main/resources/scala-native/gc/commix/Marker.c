@@ -283,7 +283,7 @@ static void Marker_scanRange(void *ctx, void *low, void *high) {
     size_t words = ((uintptr_t)high - (uintptr_t)low) / sizeof(word_t);
     context->objectsTraced += Marker_markRange(
         context->heap, context->stats, context->outHolder,
-        context->outWeakRefHolder, (word_t **)low, words, sizeof(word_t));
+        context->outWeakRefHolder, (word_t **)low, words, sizeof(word_t), NULL);
 }
 
 int Marker_markRegularObject(Heap *heap, Stats *stats, Object *object,
