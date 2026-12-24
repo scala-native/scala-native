@@ -474,7 +474,7 @@ private[scalanative] object LLVM {
    *  @return
    *    true if it needs compiling false otherwise.
    */
-  @inline private def needsCompiling(
+  @inline private[build] def needsCompiling(
       in: Path,
       out: Path,
       configChanged: Boolean

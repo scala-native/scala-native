@@ -206,12 +206,12 @@ class IncCompilationTest extends codegen.CodeGenSpec {
   @Test def skipNativeSourcesGuardedOut(): Unit = withNativeLibBuild {
     implicit in => (config, compiler) =>
       def sources(): Set[String] = nativeLibObjects(config).keySet.map {
-        _.toString.stripSuffix(".o").replace(File.separatorChar, '/')
+        _.toString.stripSuffix(LLVM.oExt).replace(File.separatorChar, '/')
       }
       def guardedBy(define: String) =
         sources().filter { source =>
-          new String(Files.readAllBytes(Paths.get(source)))
-            .contains(s"defined($define)")
+          IO.readFully(Paths.get(source))
+            .exists(_.contains(s"defined($define)"))
         }
       def gcSources(gc: String) = sources().filter(_.contains(s"/gc/$gc/"))
       buildAwait(config)

@@ -62,50 +62,53 @@ private[scalanative] object NativeLib {
     val configHash =
       (projConfig.compilerConfig, perFileOptions.map(_.rule)).##.toString()
     val configHashPath = destPath.resolve(compileConfigHashFile)
-    val configChanged =
-      IO.readFully(configHashPath).forall(_.trim() != configHash)
+    /* The hash file lists, after the hash, the sources skipped as empty with
+     * that config, so that they are not read again until it changes.
+     */
+    val stored = IO.readFully(configHashPath).toList.flatMap(_.split('\n'))
+    val configChanged = stored.headOption.forall(_.trim() != configHash)
+    val knownEmpty = if (configChanged) Set.empty[String] else stored.tail.toSet
     /* The objects are about to be overwritten with another config, so the
      * stored hash must not authorize reusing them if this compilation fails.
      * The new hash is written only once every object has been compiled.
      */
     if (configChanged) Files.deleteIfExists(configHashPath)
+    def relative(path: Path) =
+      nativeCodePath.relativize(path).toString.replace(File.separatorChar, '/')
     /* Wait for every compilation, even after one has failed, so that no
      * object is still being written once the result is reported.
      */
     val compilations = paths.map { path =>
       val fileOptions =
         PerFileOptions.optionsFor(perFileOptions, nativeCodePath, path)
-      /* A source that compiles to nothing has no object. The guard is read
-       * again only when the object would be (re)compiled; a stale object
-       * left by another config must not be linked.
-       */
       val objectPath = LLVM.objectPath(path)
-      val skipped =
-        if (!configChanged && Files.exists(objectPath))
-          Future.successful(false)
+      def compile() = LLVM
+        .compile(projConfig, analysis, path, configChanged, fileOptions)
+        .map(Some(_))
+      val compilation =
+        if (knownEmpty(relative(path))) Future.successful(None)
+        else if (!LLVM.needsCompiling(path, objectPath, configChanged))
+          compile()
         else
-          Future {
-            val empty = isEmptySource(projConfig, analysis, path, fileOptions)
-            if (empty) {
-              Files.deleteIfExists(objectPath)
-              config.logger.debug(s"Skipping $path: empty once preprocessed")
+          Future(isEmptySource(projConfig, analysis, path, fileOptions))
+            .flatMap { empty =>
+              if (!empty) compile()
+              else {
+                // An object left by another config must not be linked
+                Files.deleteIfExists(objectPath)
+                config.logger.debug(s"Skipping $path: empty once preprocessed")
+                Future.successful(None)
+              }
             }
-            empty
-          }
-      skipped
-        .flatMap { empty =>
-          if (empty) Future.successful(None)
-          else
-            LLVM
-              .compile(projConfig, analysis, path, configChanged, fileOptions)
-              .map(Some(_))
-        }
-        .transform(Success(_))
+      compilation.map(path -> _).transform(Success(_))
     }
     Future.sequence(compilations).map { results =>
-      val objects = results.flatMap(_.get)
-      if (configChanged) IO.write(configHashPath, configHash)
-      objects
+      val compiled = results.map(_.get)
+      if (configChanged) {
+        val empty = compiled.collect { case (path, None) => relative(path) }
+        IO.write(configHashPath, (configHash +: empty).mkString("\n"))
+      }
+      compiled.flatMap(_._2)
     }
   }
 
