@@ -163,20 +163,18 @@ bool scalanative_gc_safepoint_prepare_redirect(void *uap, void *mutatorThread) {
 bool scalanative_gc_safepoint_handle_stack_overflow_poll(void *uap,
                                                          void *mutatorThread) {
 #ifndef SN_UC_UNSUPPORTED
-    /* The faulting load of the poll (AbstractCodeGen.stackOverflowPollAsm) */
     ucontext_t *uc = (ucontext_t *)uap;
     if (uc == NULL)
         return false;
     uintptr_t pc = SN_UC_GET_PC(uc);
+    // The faulting load of the poll (AbstractCodeGen.pollAsm)
 #if defined(__aarch64__)
-    // ldr x16, [xN]
-    uint32_t poll;
+    uint32_t poll; // ldr x16, [xN]
     memcpy(&poll, (const void *)pc, sizeof(poll));
     if ((poll & 0xfffffc1f) != 0xf9400010)
         return false;
 #else
-    // movq 0x10000(%r11), %r11
-    static const uint8_t poll[] = {0x4d, 0x8b, 0x9b, 0x00, 0x00, 0x01, 0x00};
+    static const uint8_t poll[] = {0x4d, 0x8b, 0x1b}; // movq (%r11), %r11
     if (memcmp((const void *)pc, poll, sizeof(poll)) != 0)
         return false;
 #endif
