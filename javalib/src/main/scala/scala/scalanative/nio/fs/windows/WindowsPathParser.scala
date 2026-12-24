@@ -23,7 +23,7 @@ object WindowsPathParser {
           UNC -> Some(getUNCRoot(rawPath))
         else if (charAtIdx(1, isASCIILetter) && charAtIdx(2, _ == ':'))
           // URI specific, absolute path starts with / followed by absolute path
-          Absolute -> Some(rawPath.substring(1, 4))
+          Absolute -> Some(substringAndCheck(rawPath, 1, 4, ":/\\"))
         else
           DirectoryRelative -> Some(rawPath.substring(0, 1))
       } else if (charAtIdx(0, isASCIILetter) && charAtIdx(1, _ == ':')) {

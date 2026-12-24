@@ -22,22 +22,27 @@ private[windows] final class WindowsFileStore(
   override def name(): String = volume._1
   override def `type`(): String = volume._2
   override def isReadOnly(): Boolean =
-    (volume._3 & FILE_READ_ONLY_VOLUME) != 0.toUInt
+    hasFlag(FILE_READ_ONLY_VOLUME)
 
-  private def hasPersistentAcls: Boolean =
-    (volume._3 & FILE_PERSISTENT_ACLS) != 0.toUInt
+  private def hasFlag(flag: DWord): Boolean = (volume._3 & flag) != 0.toUInt
 
   override def supportsFileAttributeView(
       tpe: Class[_ <: FileAttributeView]
   ): Boolean =
-    super.supportsFileAttributeView(tpe) &&
-      (hasPersistentAcls ||
-      (tpe != classOf[AclFileAttributeView] &&
-      tpe != classOf[FileOwnerAttributeView]))
+    super.supportsFileAttributeView(tpe) && {
+      if (tpe == classOf[AclFileAttributeView] ||
+          tpe == classOf[FileOwnerAttributeView]) hasFlag(FILE_PERSISTENT_ACLS)
+      else if (tpe == classOf[UserDefinedFileAttributeView])
+        hasFlag(FILE_NAMED_STREAMS)
+      else true
+    }
 
   override def supportsFileAttributeView(name: String): Boolean =
-    super.supportsFileAttributeView(name) &&
-      (hasPersistentAcls || (name != "acl" && name != "owner"))
+    super.supportsFileAttributeView(name) && (name match {
+      case "acl" | "owner" => hasFlag(FILE_PERSISTENT_ACLS)
+      case "user"          => hasFlag(FILE_NAMED_STREAMS)
+      case _               => true
+    })
 
   override def getTotalSpace(): Long =
     diskFreeSpace((r, out) => GetDiskFreeSpaceExW(r, null, out, null))

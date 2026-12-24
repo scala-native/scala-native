@@ -1597,22 +1597,40 @@ private[scalanative] object Lower {
     def genIsOp(
         buf: nir.InstructionBuilder,
         ty: nir.Type,
-        v: nir.Val
+        v: nir.Val,
+        isCast: Boolean = false
     )(implicit
         srcPosition: nir.SourcePosition,
         scopeId: nir.ScopeId
     ): nir.Val = {
       import buf._
       val obj = genVal(buf, v)
-
       ty match {
-        case ClassRef(cls) if cls.subclasses.isEmpty =>
+        case nir.Type.Array(elem, _) if Sub.isStrictArrayTest(ty) && (!isCast || config.semanticsConfig.strictArrayCasts) =>
+          genArrayIsOp(buf, nir.Type.canonicalArrayElement(elem), genLoadRtti(buf, obj), isCast)
+        case ClassRef(cls) if cls.isLeaf =>
           genIsExactClass(buf, obj, rtti(cls).const)
+        case _ =>
+          genClassIs(buf, ty, genLoadRtti(buf, obj))
+      }
+    }
+
+    private def genClassIs(
+        buf: nir.InstructionBuilder,
+        ty: nir.Type,
+        typeptr: nir.Val
+    )(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val = {
+      import buf._
+      ty match {
+        case ClassRef(cls) if cls.isLeaf =>
+          let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, rtti(cls).const), unwind)
 
         case ClassRef(cls) =>
           // In the lineage of an instance of `cls`, `cls` is at index superclassCount(cls)
           val superclassCount = meta.superclassCount(cls)
-          val typeptr = genLoadRtti(buf, obj)
           if (superclassCount < CommonMemoryLayouts.LineageSize) {
             val ancestorPtr = let(
               nir.Op.Elem(ClassRtti.layout, typeptr, Seq(zero, nir.Val.Int(ClassRtti.LineageIdx), nir.Val.Int(superclassCount))),
@@ -1655,15 +1673,13 @@ private[scalanative] object Lower {
         case TraitRef(trt) if meta.alwaysAtHomeSlot(trt) =>
           // A class implementing `trt` holds it in the slot where its lookup
           // starts, any other trait there means the class does not implement it
-          val rttiPtr = genLoadRtti(buf, obj)
-          val (_, itables, pos) = genItableStart(buf, rttiPtr, trt)
+          val (_, itables, pos) = genItableStart(buf, typeptr, trt)
           val entryTrait = genLoadEntryTrait(buf, itables, pos)
           let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, entryTrait, rtti(trt).const), unwind)
 
         case TraitRef(trt) =>
-          val rttiPtr = genLoadRtti(buf, obj)
           val foundL, missingL, resultL = fresh()
-          genItableProbe(buf, rttiPtr, trt, implemented = false)(found = foundL, missing = missingL)
+          genItableProbe(buf, typeptr, trt, implemented = false)(found = foundL, missing = missingL)
 
           label(foundL, Seq(nir.Val.Local(fresh(), nir.Type.Ptr), nir.Val.Local(fresh(), nir.Type.Int)))
           jump(resultL, Seq(nir.Val.True))
@@ -1676,7 +1692,75 @@ private[scalanative] object Lower {
           result
 
         case _ =>
-          util.unsupported(s"is[$ty] $obj")
+          util.unsupported(s"is[$ty] $typeptr")
+      }
+    }
+
+    // No other array type is a subtype of arrays of `elem`
+    private def isExactArrayElement(elem: nir.Type): Boolean = elem match {
+      case nir.Rt.Object            => false
+      case nir.Type.Array(inner, _) => isExactArrayElement(inner)
+      case ClassRef(cls)            => cls.subclasses.isEmpty
+      case _: nir.Type.Ref          => false // traits
+      case _                        => true // primitives
+    }
+
+    private def isTraitLikeElement(elem: nir.Type): Boolean = elem match {
+      case nir.Type.Array(inner, _) => isTraitLikeElement(inner)
+      case TraitRef(_)              => true
+      case _                        => false
+    }
+
+    /* Casts rarely fail: a failed inline test always calls the runtime, to keep
+     * the inline code short.
+     */
+    private def genArrayIsOp(buf: nir.InstructionBuilder, elemTy: nir.Type, typeptr: nir.Val, isCast: Boolean)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val = {
+      import buf._
+      val targetName = nir.Type.arrayClassName(elemTy)
+      val target = rtti(analysis.infos(targetName)).const
+      if (isExactArrayElement(elemTy))
+        let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, typeptr, target), unwind)
+      else {
+        // A lineage test against the array class, or an itable test against
+        // the marker of arrays of a trait
+        val testTy = nir.Type.Ref(
+          if (isTraitLikeElement(elemTy)) nir.Type.markerOfArrayClass(targetName)
+          else targetName
+        )
+        val slowL, runtimeL, callL, resultL = fresh()
+        val isSubtype = genClassIs(buf, testTy, typeptr)
+        branch(isSubtype, nir.Next.Label(resultL, Seq(nir.Val.True)), nir.Next(if (isCast) callL else slowL))
+
+        // Only a class created at runtime needs the runtime check. It has the
+        // lineage of ObjectArray, but is not ObjectArray.
+        if (!isCast) {
+          label(slowL)
+          val isArray = genClassIs(buf, nir.Rt.ObjectArray, typeptr)
+          branch(isArray, nir.Next(runtimeL), nir.Next.Label(resultL, Seq(nir.Val.False)))
+
+          label(runtimeL)
+          val objectArrayClass = analysis.infos(nir.Rt.ObjectArray.name).asInstanceOf[Class]
+          val nextIdx = nir.Val.Int(meta.superclassCount(objectArrayClass) + 1)
+          val nextPtr =
+            elem(ClassRtti.layout, typeptr, Seq(zero, nir.Val.Int(ClassRtti.LineageIdx), nextIdx), unwind)
+          val next = let(nir.Op.Load(nir.Type.Ptr, nextPtr), unwind)
+          val isLast = let(nir.Op.Comp(nir.Comp.Ieq, nir.Type.Ptr, next, nir.Val.Null), unwind)
+          val isCopy = let(nir.Op.Comp(nir.Comp.Ine, nir.Type.Ptr, typeptr, rtti(objectArrayClass).const), unwind)
+          val isRuntimeClass = let(nir.Op.Bin(nir.Bin.And, nir.Type.Bool, isLast, isCopy), unwind)
+          branch(isRuntimeClass, nir.Next(callL), nir.Next.Label(resultL, Seq(nir.Val.False)))
+        }
+
+        label(callL)
+        val isSubclass =
+          call(isAssignableFromSig, nir.Val.Global(isAssignableFrom, nir.Type.Ptr), Seq(target, typeptr), unwind)
+        jump(resultL, Seq(isSubclass))
+
+        val result = nir.Val.Local(fresh(), nir.Type.Bool)
+        label(resultL, Seq(result))
+        result
       }
     }
 
@@ -2187,8 +2271,9 @@ private[scalanative] object Lower {
         scopeId: nir.ScopeId
     ): Unit = {
       val failL = classCastSlowPath.getOrElseUpdate(unwindHandler, fresh())
-      val toTy = rtti(analysis.infos(ty.className)).const
-      buf.branch(genIsOp(buf, ty, v), nir.Next(castL), nir.Next.Label(failL, Seq(v, toTy)))
+      val toTy = rtti(analysis.infos(nir.Type.classOfClassName(ty))).const
+      val isInstanceOf = genIsOp(buf, ty, v, isCast = true)
+      buf.branch(isInstanceOf, nir.Next(castL), nir.Next.Label(failL, Seq(v, toTy)))
     }
 
     def genUnboxOp(
@@ -2267,13 +2352,11 @@ private[scalanative] object Lower {
     private def genInlineArrayalloc(
         buf: nir.InstructionBuilder,
         n: nir.Local,
-        ty: nir.Type,
+        cls: Class,
+        arrayTy: nir.Type.RefKind,
+        stride: Long,
         len: nir.Val
-    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
-      val arrayName = nir.Type.toArrayClass(ty)
-      val ClassRef(cls) = arrayName: @unchecked
-      val arrayTy = nir.Type.Ref(arrayName)
-      val stride = MemoryLayout.sizeOf(ty)
+    )(throwNegative: => Unit)(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
       val (length, bytes) = len match {
         case nir.Val.Int(length) if length >= 0 =>
           (nir.Val.Size(length), nir.Val.Size(ArrayHeader.size + length * stride))
@@ -2281,10 +2364,7 @@ private[scalanative] object Lower {
           val negativeL, lengthL = fresh()
           buf.branch(buf.comp(nir.Comp.Slt, nir.Type.Int, len, zero, none), nir.Next(negativeL), nir.Next(lengthL))
           buf.label(negativeL)
-          val func = arrayHeapAlloc.getOrElse(ty, arrayHeapAlloc(nir.Rt.Object))
-          val module = genModuleOp(buf, fresh(), nir.Op.Module(func.owner))
-          val sig = arrayHeapAllocSig.getOrElse(ty, arrayHeapAllocSig(nir.Rt.Object))
-          buf.call(sig, nir.Val.Global(func, nir.Type.Ptr), Seq(module, len), unwind)
+          throwNegative
           buf.unreachable(none)
           buf.label(lengthL)
           val length = buf.conv(nir.Conv.Zext, nir.Type.Size, len, none)
@@ -2308,9 +2388,73 @@ private[scalanative] object Lower {
       val nir.Op.Arrayalloc(ty, v1, v2) = op
       val init = genVal(buf, v1)
       val zone = v2.map(genVal(buf, _))
+      if (!nir.Type.hasSyntheticArrayClass(ty)) genUntypedArrayalloc(buf, n, ty, init, zone)
+      else {
+        val ClassRef(cls) = nir.Type.arrayClassName(ty): @unchecked
+        genTypedArrayalloc(buf, n, cls, init, zone)
+      }
+    }
+
+    private def genTypedArrayalloc(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        cls: Class,
+        init: nir.Val,
+        zone: Option[nir.Val]
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
+      val arrayClass = rtti(cls).const
+      def module = genModuleOp(buf, fresh(), nir.Op.Module(ObjectArrayModule))
+      def heapAlloc(len: nir.Val) =
+        nir.Op.Call(typedArrayHeapAllocSig, nir.Val.Global(typedArrayHeapAlloc, nir.Type.Ptr), Seq(module, len, arrayClass))
       init match {
         case len if len.ty == nir.Type.Int && zone.isEmpty && meta.inlinesAllocation =>
-          genInlineArrayalloc(buf, n, ty, len)
+          val stride = MemoryLayout.sizeOf(nir.Type.Ptr)
+          genInlineArrayalloc(buf, n, cls, nir.Rt.ObjectArray, stride, len)(buf.let(heapAlloc(len), unwind))
+        case len if len.ty == nir.Type.Int =>
+          val call = zone match {
+            case Some(zone) =>
+              nir.Op.Call(typedArrayZoneAllocSig, nir.Val.Global(typedArrayZoneAlloc, nir.Type.Ptr), Seq(module, len, arrayClass, zone))
+            case None => heapAlloc(len)
+          }
+          buf.let(n, call, unwind)
+        case arrval: nir.Val.ArrayValue =>
+          val len = nir.Val.Int(arrval.values.length)
+          val data = genArrayValueData(buf, arrval)
+          buf.let(n, nir.Op.Call(typedArraySnapshotSig, nir.Val.Global(typedArraySnapshot, nir.Type.Ptr), Seq(module, len, arrayClass, data)), unwind)
+        case _ => util.unreachable
+      }
+    }
+
+    private def genArrayValueData(buf: nir.InstructionBuilder, arrval: nir.Val.ArrayValue)(implicit
+        srcPosition: nir.SourcePosition,
+        scopeId: nir.ScopeId
+    ): nir.Val =
+      if (arrval.values.exists(!_.isCanonical)) {
+        val alloc = buf.stackalloc(arrval.ty, one, unwind)
+        arrval.values.zipWithIndex.foreach {
+          case (value, idx) =>
+            val innerPtr = buf.elem(arrval.ty, alloc, Seq(zero, nir.Val.Int(idx)), unwind)
+            buf.store(arrval.elemty, innerPtr, genVal(buf, value), unwind)
+        }
+        alloc
+      } else nir.Val.Const(arrval)
+
+    private def genUntypedArrayalloc(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        ty: nir.Type,
+        init: nir.Val,
+        zone: Option[nir.Val]
+    )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
+      init match {
+        case len if len.ty == nir.Type.Int && zone.isEmpty && meta.inlinesAllocation =>
+          val arrayName = nir.Type.toArrayClass(ty)
+          val ClassRef(cls) = arrayName: @unchecked
+          genInlineArrayalloc(buf, n, cls, nir.Type.Ref(arrayName), MemoryLayout.sizeOf(ty), len) {
+            val func = arrayHeapAlloc.getOrElse(ty, arrayHeapAlloc(nir.Rt.Object))
+            val sig = arrayHeapAllocSig.getOrElse(ty, arrayHeapAllocSig(nir.Rt.Object))
+            buf.call(sig, nir.Val.Global(func, nir.Type.Ptr), Seq(genModuleOp(buf, fresh(), nir.Op.Module(func.owner)), len), unwind)
+          }
         case len if len.ty == nir.Type.Int =>
           val (arrayAlloc, arrayAllocSig) = zone match {
             case Some(_) => (arrayZoneAlloc, arrayZoneAllocSig)
@@ -2337,23 +2481,7 @@ private[scalanative] object Lower {
           val func = arraySnapshot.getOrElse(ty, arraySnapshot(nir.Rt.Object))
           val module = genModuleOp(buf, fresh(), nir.Op.Module(func.owner))
           val len = nir.Val.Int(arrval.values.length)
-          val init =
-            if (arrval.values.exists(!_.isCanonical)) {
-              // At least one of init values in non canonical (e.g. Val.Local), create a copy on stack
-              val alloc = buf.stackalloc(arrval.ty, one, unwind)
-              arrval.values.zipWithIndex.foreach {
-                case (value, idx) =>
-                  val innerPtr =
-                    buf.elem(
-                      arrval.ty,
-                      alloc,
-                      Seq(zero, nir.Val.Int(idx)),
-                      unwind
-                    )
-                  buf.store(arrval.elemty, innerPtr, genVal(buf, value), unwind)
-              }
-              alloc
-            } else nir.Val.Const(arrval)
+          val init = genArrayValueData(buf, arrval)
           buf.let(
             n,
             nir.Op.Call(
@@ -2679,8 +2807,7 @@ private[scalanative] object Lower {
   def allocArraySig(arrayTy: nir.Type.RefKind): nir.Type.Function =
     nir.Type.Function(Seq(nir.Type.Ptr, nir.Type.Size, nir.Type.Size), arrayTy)
 
-  val SafeZone =
-    nir.Type.Ref(nir.Global.Top("scala.scalanative.memory.SafeZone"))
+  val SafeZone = nir.Rt.SafeZone
   val safeZoneAllocImplSig =
     nir.Type.Function(Seq(SafeZone, nir.Type.Ptr, nir.Type.Size), nir.Type.Ptr)
   val safeZoneAllocImpl = SafeZone.name.member(
@@ -2790,6 +2917,25 @@ private[scalanative] object Lower {
   val throwName = Extern("scalanative_throw")
   val throwSig = nir.Type.Function(Seq(nir.Type.Ptr), nir.Type.Nothing)
   val throw_ = nir.Val.Global(throwName, nir.Type.Ptr)
+
+  val ObjectArrayModule = nir.Global.Top(nir.Rt.ObjectArray.name.id + "$")
+  private val ObjectArrayModuleRef = nir.Type.Ref(ObjectArrayModule)
+
+  val typedArrayHeapAlloc =
+    ObjectArrayModule.member(nir.Rt.TypedArrayAllocSig)
+  val typedArrayHeapAllocSig =
+    nir.Type.Function(Seq(ObjectArrayModuleRef, nir.Type.Int, nir.Type.Ptr), nir.Rt.ObjectArray)
+  val typedArrayZoneAlloc =
+    ObjectArrayModule.member(nir.Rt.TypedArrayZoneAllocSig)
+  val typedArrayZoneAllocSig =
+    nir.Type.Function(Seq(ObjectArrayModuleRef, nir.Type.Int, nir.Type.Ptr, SafeZone), nir.Rt.ObjectArray)
+  val typedArraySnapshot =
+    ObjectArrayModule.member(nir.Sig.Method("snapshot", Seq(nir.Type.Int, nir.Type.Ptr, nir.Type.Ptr, nir.Rt.ObjectArray)))
+  val typedArraySnapshotSig =
+    nir.Type.Function(Seq(ObjectArrayModuleRef, nir.Type.Int, nir.Type.Ptr, nir.Type.Ptr), nir.Rt.ObjectArray)
+  val isAssignableFrom = nir.Rt.ClassName.member(nir.Rt.IsAssignableFromSig)
+  val isAssignableFromSig =
+    nir.Type.Function(Seq(nir.Rt.Class, nir.Rt.Class), nir.Type.Bool)
 
   def arrayHeapAllocOf(ty: nir.Type, arrayClassName: nir.Global.Top) = {
     val arrcls = nir.Type.Ref(arrayClassName)
@@ -3071,6 +3217,10 @@ private[scalanative] object Lower {
     buf ++= allArrayHeapAlloc
     buf ++= allArrayZoneAlloc
     buf ++= allArraySnapshot
+    buf += typedArrayHeapAlloc
+    buf += typedArrayZoneAlloc
+    buf += typedArraySnapshot
+    buf += isAssignableFrom
     buf ++= allArrayApplyGeneric
     buf ++= allArrayApply
     buf ++= allArrayUpdateGeneric

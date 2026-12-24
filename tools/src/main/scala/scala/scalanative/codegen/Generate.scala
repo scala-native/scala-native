@@ -53,13 +53,14 @@ private[codegen] object Generate {
       if (meta.inlinesAllocation) buf ++= AllocationFastPath.injects
     }
 
-    // RTTI of every class and trait, and its class list entry
+    // RTTI of every class and trait, with its entries in the class list and in
+    // the list of array classes
     def genTypeMetadata(): Unit = {
       buf += ITable.emptyDefn
       var totalRttiSize = 0L
       (meta.classes ++ meta.traits).foreach { info =>
         val rtti = meta.rtti(info)
-        totalRttiSize += MemoryLayout.sizeOf(rtti.struct)(meta.platform)
+        totalRttiSize += rtti.size
         val pos = info.position
         if (meta.classBase.offsetOf(rtti.name).isDefined)
           // The class base holds the value. This name becomes an alias, see
@@ -72,7 +73,11 @@ private[codegen] object Generate {
             GlobalSections.ClassInfo,
             nir.Defn.Var(nir.Attrs.None, rtti.name, rtti.struct, rtti.value)(pos)
           )
-        buf += classListEntry(rtti)(pos)
+        // Array markers are invisible to Class.forName
+        if (!nir.Type.isArrayMarker(info.name))
+          buf += classListEntry(rtti)(pos)
+        if (nir.Type.isReferenceArrayClass(info.name))
+          buf += arrayClassEntry(rtti)(pos)
       }
       if (meta.usesCompactClassRefs) {
         buf += meta.classBase.defn
@@ -89,6 +94,18 @@ private[codegen] object Generate {
           rtti.name.owner.member(nir.Sig.Generated("classlist")),
           nir.Type.Ptr,
           rtti.const
+        )
+      )
+
+    // Lists the RTTI and its size in the section read by runtime.ArrayClasses
+    private def arrayClassEntry(rtti: RuntimeTypeInformation)(implicit pos: nir.SourcePosition): nir.Defn.Var =
+      meta.globalSections.define(
+        GlobalSections.ArrayClasses,
+        nir.Defn.Var(
+          nir.Attrs.None,
+          rtti.name.owner.member(nir.Sig.Generated("arrayclass")),
+          nir.Type.StructValue(Seq(nir.Type.Ptr, nir.Type.Size)),
+          nir.Val.StructValue(Seq(rtti.const, nir.Val.Size(rtti.size)))
         )
       )
 

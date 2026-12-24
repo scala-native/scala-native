@@ -46,6 +46,20 @@ class ThreadTest {
     else assertEquals(0, id)
   }
 
+  @deprecated
+  @Test def threadIdsAreUniqueUnderConcurrentCreation(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val perCreator = 2000
+    val ids = java.util.concurrent.ConcurrentHashMap.newKeySet[Long]()
+    val creators = Array.fill(4)(new Thread(() => {
+      var i = 0
+      while (i < perCreator) { ids.add(new Thread().getId()); i += 1 }
+    }))
+    creators.foreach(_.start())
+    creators.foreach(_.join())
+    assertEquals(4 * perCreator, ids.size())
+  }
+
   @Test def interruptExistAndTheStatusIsProperlyReflected(): Unit = {
     val t = Thread.currentThread()
     assertFalse(t.isInterrupted())

@@ -394,6 +394,7 @@ object Test {
     val objs: Array[Any] = Array(1 + n, "two", Point(3, 4))
     val bytes = Array[Byte](1, 2, 3)
     val manyInts = Array.tabulate(100)(_ + n)
+    val rows = Array(Array(1 + n, 2), Array(3))
     val list = List(1 + n, 2, 3)
     val listStr = List("a", "b")
     val nil = List.empty[String]
@@ -421,6 +422,7 @@ object Test {
       objs,
       bytes,
       manyInts,
+      rows,
       list,
       listStr,
       nil,

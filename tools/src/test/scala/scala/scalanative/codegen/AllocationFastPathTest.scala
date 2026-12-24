@@ -17,8 +17,10 @@ class AllocationFastPathTest extends CodeGenSpec {
           |  @noinline def obj(i: Int): AnyRef = new P(i, i)
           |  @noinline def ints(n: Int): Array[Int] = new Array[Int](n)
           |  @noinline def refs(): Array[AnyRef] = new Array[AnyRef](4)
+          |  @noinline def strs(n: Int): Array[String] = new Array[String](n)
           |  def main(args: Array[String]): Unit = {
           |    println(obj(1)); println(ints(args.length).length); println(refs().length)
+          |    println(strs(args.length).length)
           |    $extra
           |  }
           |}""".stripMargin
@@ -65,7 +67,12 @@ class AllocationFastPathTest extends CodeGenSpec {
   @Test def allocatesInline(): Unit = {
     val module = ir(identity)
     assertTrue(module.contains(threadLocal))
-    for (name <- Seq("Main$D3obj", "Main$D4ints", "Main$D4refs")) {
+    for (name <- Seq(
+          "Main$D3obj",
+          "Main$D4ints",
+          "Main$D4refs",
+          "Main$D4strs"
+        )) {
       val body = function(module, name)
       assertTrue(name, body.contains(mutatorThreadAddress))
       assertTrue(name, body.contains("@\"llvm.prefetch.p0\""))
@@ -80,6 +87,9 @@ class AllocationFastPathTest extends CodeGenSpec {
     val refs = function(module, "Main$D4refs")
     assertTrue(refs, refs.contains("@\"scalanative_GC_alloc_array\"("))
     assertFalse(refs, refs.contains("ObjectArray$"))
+    // Arrays with a class of their own store it in the header
+    val strs = function(module, "Main$D4strs")
+    assertTrue(strs, strs.contains("@\"scalanative_GC_alloc_array\"("))
     assertTrue(compileOptions.contains("-DSCALANATIVE_INLINE_ALLOC"))
     assertTrue(
       compileOptions.contains("-DSCALANATIVE_INLINE_ALLOC_ALLOCATOR_CURSOR=8")
@@ -104,7 +114,12 @@ class AllocationFastPathTest extends CodeGenSpec {
   ) = {
     val module = ir(setup, extra)
     assertEquals(Nil, compileOptions)
-    for (name <- Seq("Main$D3obj", "Main$D4ints", "Main$D4refs")) {
+    for (name <- Seq(
+          "Main$D3obj",
+          "Main$D4ints",
+          "Main$D4refs",
+          "Main$D4strs"
+        )) {
       val body = function(module, name)
       assertFalse(name, body.contains("@\"currentMutatorThread\""))
     }

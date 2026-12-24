@@ -472,7 +472,8 @@ CLASS_RTTI_SYMBOL = '_SM15java.lang.ClassG4type'
 CLASS_BASE_SYMBOL = '__scalanative_class_base'
 CLASS_REFERENCE_SHIFT = 32
 
-# Runtime array classes: kind of the elements, as named in `scala.Array[kind]`.
+# Array classes of older runtimes and blobs: kind of the elements, as named in
+# `scala.Array[kind]`.
 _ARRAY_CLASSES = {
     'scala.scalanative.runtime.BooleanArray': 'bool',
     'scala.scalanative.runtime.CharArray': 'char',
@@ -485,6 +486,19 @@ _ARRAY_CLASSES = {
     'scala.scalanative.runtime.ObjectArray': 'java.lang.Object',
     'scala.scalanative.runtime.BlobArray': 'byte',
 }
+# The same by the code of the elements in names like `[I`
+_ARRAY_CODES = {
+    'Z': 'bool', 'C': 'char', 'B': 'byte', 'S': 'short',
+    'I': 'int', 'J': 'long', 'F': 'float', 'D': 'double',
+}
+
+
+def array_class_kind(name):
+    '''Kind of the elements of an array class, None for other classes.'''
+    if name.startswith('['):
+        return _ARRAY_CODES.get(name[1:], 'java.lang.Object')
+    return _ARRAY_CLASSES.get(name)
+
 
 _BASIC_TYPES = {
     'bool': lldb.eBasicTypeBool, 'char': lldb.eBasicTypeChar16,
@@ -522,8 +536,8 @@ class ClassInfo(object):
         self.rt = rt
         self.rtti = rtti
         self.name = name
-        self.simple_name = simple_class_name(name)
-        self.array_kind = _ARRAY_CLASSES.get(name)
+        self.array_kind = array_class_kind(name)
+        self.simple_name = 'Array' if self.array_kind is not None else simple_class_name(name)
         self.fields = []
         self.by_name = {}
         # This class, its superclasses and the traits they implement

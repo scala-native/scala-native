@@ -26,6 +26,8 @@ object BinaryIncompatibilities {
     exclude[DirectMissingMethodProblem]("scala.scalanative.nir.Global#None.member"),
     // Internal state of the NIR writer, not meant for subclasses
     exclude[DirectMissingMethodProblem]("scala.scalanative.nir.serialization.InternedBinarySectionWriter.entries"),
+    // Val.ClassOf has an explicit companion with an additional apply
+    exclude[MissingTypesProblem]("scala.scalanative.nir.Val$ClassOf$"),
   )
 
   final val Tools: Filters = Seq(

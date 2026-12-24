@@ -108,10 +108,12 @@ class ArrayList[E] private (
     Objects.requireNonNull(a, "a")
 
     if (a.length < size())
-      toArray().asInstanceOf[Array[T]]
+      Arrays.copyOf[T, AnyRef](
+        inner.asInstanceOf[Array[AnyRef]],
+        size(),
+        a.getClass()
+      )
     else {
-      // TODO: this copy should result in ArrayStoreException when not T >: E
-      // need to detect type mismatch at runtime. related: #858
       System.arraycopy(inner, 0, a, 0, _size)
 
       // fill only the first slot, if any, with a null - see JDK javadoc

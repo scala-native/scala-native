@@ -56,6 +56,15 @@ private[codegen] object GlobalSections {
     used = true,
     anonymous = true
   )
+  // {RTTI, RTTI size} of ObjectArray and of each array class defined by the
+  // linker
+  val ArrayClasses = Section(
+    name = "sn_arrayclasses",
+    machOName = "__sn_arrclasses",
+    coffName = ".snarr",
+    used = true, // runtime.ArrayClasses iterates this section
+    anonymous = true
+  )
   val GlobalObjects = Section(
     name = "sn_global_objects",
     machOName = "__sn_globals",

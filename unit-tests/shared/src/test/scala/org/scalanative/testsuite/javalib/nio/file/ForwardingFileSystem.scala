@@ -22,6 +22,14 @@ final class ForwardingFileSystemProvider(base: Path)
   @volatile var accessDenied: Path = null
   @volatile var failListingAfterFirstEntry: Path = null
 
+  /** Thrown for every directory to create, whether it exists or not. */
+  @volatile var creationFailure: Exception = null
+
+  /** Calls made by `Files.createDirectories`, oldest first. */
+  @volatile var calls: List[String] = Nil
+  private def record(call: String, path: Path): Unit =
+    calls = calls :+ s"$call $path"
+
   def getScheme(): String = "forwarding"
 
   private def unwrap(path: Path): Path = path match {
@@ -86,8 +94,11 @@ final class ForwardingFileSystemProvider(base: Path)
     }
   }
 
-  def createDirectory(dir: Path, attrs: FileAttribute[_]*): Unit =
+  def createDirectory(dir: Path, attrs: FileAttribute[_]*): Unit = {
+    record("create", dir)
+    if (creationFailure != null) throw creationFailure
     Files.createDirectory(unwrap(dir), attrs: _*)
+  }
   def delete(path: Path): Unit = Files.delete(unwrap(path))
   def copy(source: Path, target: Path, options: CopyOption*): Unit =
     Files.copy(unwrap(source), unwrap(target), options: _*)
@@ -99,6 +110,7 @@ final class ForwardingFileSystemProvider(base: Path)
   def getFileStore(path: Path): FileStore = Files.getFileStore(unwrap(path))
 
   def checkAccess(path: Path, modes: AccessMode*): Unit = {
+    record("check", path)
     checkDenied(path)
     val p = unwrap(path)
     // checks that the file exists
@@ -123,6 +135,7 @@ final class ForwardingFileSystemProvider(base: Path)
       tpe: Class[A],
       options: LinkOption*
   ): A = {
+    record("read", path)
     checkDenied(path)
     Files.readAttributes(unwrap(path), tpe, options: _*)
   }

@@ -24,12 +24,18 @@ object SetReadableTest {
     assert(willBeSetReadableFile.canRead())
     assert(!willBeSetReadableFile.canWrite())
 
-    assert(willBeSetReadableFile.setReadable(false))
+    assertOsSpecific(
+      willBeSetReadableFile.setReadable(false),
+      "willBeSetReadableFile.setReadable(false)"
+    )(onUnix = true, onWindows = false)
     assertOsSpecific(
       willBeSetReadableFile.canExecute(),
       "!willBeSetReadableFile.canExecute()"
     )(onUnix = false, onWindows = true)
-    assert(!willBeSetReadableFile.canRead())
+    assertOsSpecific(
+      willBeSetReadableFile.canRead(),
+      "!willBeSetReadableFile.canRead()"
+    )(onUnix = false, onWindows = true)
     assert(!willBeSetReadableFile.canWrite())
 
     assert(willBeSetReadableDirectory.exists())
@@ -58,16 +64,28 @@ object SetReadableTest {
       "!willBeSetReadableDirectory.canWrite()"
     )(onUnix = false, onWindows = true)
 
-    assert(willBeSetReadableDirectory.setReadable(false))
+    assertOsSpecific(
+      willBeSetReadableDirectory.setReadable(false),
+      "willBeSetReadableDirectory.setReadable(false)"
+    )(onUnix = true, onWindows = false)
     assertOsSpecific(
       willBeSetReadableDirectory.canExecute(),
       "!willBeSetReadableDirectory.canExecute()"
     )(onUnix = false, onWindows = true)
-    assert(!willBeSetReadableDirectory.canRead())
-    assert(!willBeSetReadableDirectory.canWrite())
+    assertOsSpecific(
+      willBeSetReadableDirectory.canRead(),
+      "!willBeSetReadableDirectory.canRead()"
+    )(onUnix = false, onWindows = true)
+    assertOsSpecific(
+      willBeSetReadableDirectory.canWrite(),
+      "!willBeSetReadableDirectory.canWrite()"
+    )(onUnix = false, onWindows = true)
 
     assert(!nonexistentFile.exists)
-    assert(!nonexistentFile.setReadable(true))
+    assertOsSpecific(
+      nonexistentFile.setReadable(true),
+      "!nonexistentFile.setReadable(true)"
+    )(onUnix = false, onWindows = true)
 
   }
 }

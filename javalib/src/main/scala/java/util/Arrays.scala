@@ -10,6 +10,7 @@ import java.util.function._
 import java.util.stream.StreamSupport
 import java.{util => ju}
 
+import scala.scalanative.runtime.{Intrinsics, ObjectArray}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -463,14 +464,28 @@ object Arrays
     ret
   }
 
+  // Allocates an array of the same class as `original`
+  @inline private[util] def allocLike[T <: AnyRef](
+      original: Array[T],
+      length: Int
+  ): Array[T] =
+    ObjectArray
+      .allocLike(original.asInstanceOf[ObjectArray], length)
+      .asInstanceOf[Array[T]]
+
   @inline
   private def newArray[T <: AnyRef](
       arrayType: Class[_ <: Array[T]],
       length: Int
-  ): Array[T] =
-    java.lang.reflect.Array
-      .newInstance(arrayType.getComponentType, length)
-      .asInstanceOf[Array[T]]
+  ): Array[T] = {
+    val component = arrayType.getComponentType
+    val array: AnyRef =
+      if (component == null || component.isPrimitive)
+        java.lang.reflect.Array.newInstance(component, length)
+      else
+        ObjectArray.alloc(length, Intrinsics.castObjectToRawPtr(arrayType))
+    array.asInstanceOf[Array[T]]
+  }
 
   @noinline
   def copyOfRange(original: Array[Byte], start: Int, end: Int): Array[Byte] =

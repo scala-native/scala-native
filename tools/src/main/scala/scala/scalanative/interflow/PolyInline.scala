@@ -65,7 +65,7 @@ private[interflow] trait PolyInline { self: Interflow =>
         obj.ty
     }
 
-    val res = objty match {
+    objty match {
       case ExactClassRef(cls, _) =>
         cls.resolve(sig).map(g => (cls, g)).toIndexedSeq
       case ClassRef(cls) if !sig.isVirtual =>
@@ -75,10 +75,6 @@ private[interflow] trait PolyInline { self: Interflow =>
       case _ =>
         IndexedSeq.empty
     }
-
-    // the only case when result won't be empty or one element seq is reading from `scop.implementors`
-    // scop.implementors are prestorted by the same way => I don't need sort here.
-    res
   }
 
   private def polyInline(

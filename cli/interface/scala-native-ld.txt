@@ -51,6 +51,7 @@
 # Semantics
 --final-fields-semantics : choice none relaxed strict
 --strict-extern-call-semantics : boolean
+--strict-array-casts : boolean
 
 # Source level debugging
 --debug-info : boolean

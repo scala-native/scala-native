@@ -17,6 +17,7 @@ import scala.scalanative.posix.sys.socketOps._
 import scala.scalanative.posix.sys.time._
 import scala.scalanative.posix.sys.timeOps._
 import scala.scalanative.posix.unistd
+import scala.scalanative.runtime.Platform
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.WinSocketApi._
@@ -844,8 +845,18 @@ private[net] abstract class AbstractPlainDatagramSocketImpl
         Boolean.box(!(opt.asInstanceOf[Ptr[CInt]]) != 0)
       case SocketOptions.SO_TIMEOUT =>
         Integer.valueOf(this.timeout)
-      case _ =>
-        Integer.valueOf(!(opt.asInstanceOf[Ptr[CInt]]))
+      case other => {
+        val value = Integer.valueOf(!(opt.asInstanceOf[Ptr[CInt]]))
+
+        if (!Platform.isLinux()) value
+        else { // SN Issue #5826
+          if ((optID == SocketOptions.SO_RCVBUF) ||
+              (optID == SocketOptions.SO_SNDBUF))
+            Integer.valueOf(value / 2)
+          else
+            value
+        }
+      }
     }
   }
 

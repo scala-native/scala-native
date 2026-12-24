@@ -485,7 +485,6 @@ static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
     if (wrapper == NULL)
         return &fallbackExceptionWrapper;
     if (tryClaimWrapper(wrapper)) {
-        wrapper->nativeAllocated = false;
         atomic_store_explicit(&wrapper->cleanupFrame, NULL,
                               memory_order_relaxed);
         return wrapper;
@@ -602,6 +601,7 @@ static bool escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
 __attribute__((noreturn)) static void
 unhandledException(ExceptionWrapper *exceptionWrapper) {
     Exception obj = exceptionWrapper->obj;
+    bool nativeAllocated = exceptionWrapper->nativeAllocated;
     bool released = false;
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
     released = escapeToContinuation(exceptionWrapper);
@@ -610,7 +610,7 @@ unhandledException(ExceptionWrapper *exceptionWrapper) {
     if (!released)
         generic_exception_cleanup(_URC_END_OF_STACK,
                                   &exceptionWrapper->unwindException);
-    else if (!exceptionWrapper->nativeAllocated)
+    else if (!nativeAllocated)
         Exception_cleanup(obj);
     // Thrown from Scala code, still in managed state
     reportUnhandledException(obj, false, _URC_END_OF_STACK);
