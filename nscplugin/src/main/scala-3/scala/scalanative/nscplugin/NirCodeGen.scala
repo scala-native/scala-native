@@ -6,6 +6,8 @@ import java.nio.channels.Channels
 import dotty.tools.dotc.ast.Trees._
 import dotty.tools.dotc.ast.tpd
 import dotty.tools.dotc.{CompilationUnit, core, report}
+import dotty.tools.io.PlainFile
+import dotty.tools.io.PlainFile.toPlainFile
 import scala.collection.mutable
 import scala.language.implicitConversions
 
@@ -107,12 +109,12 @@ class NirCodeGen(val settings: GenNIR.Settings)(using ctx: Context)
       .foreach(genClass)
 
     generatedDefns.toSeq
-      .groupBy(defn => getFileFor(defn.name.top))
-      .foreach(genIRFile(_, _))
+      .groupBy(_.name.top)
+      .foreach((owner, defns) => genIRFile(getFileFor(owner), defns))
 
     reflectiveInstantiationBuffers
-      .groupMapReduce(buf => getFileFor(buf.name.top))(_.toSeq)(_ ++ _)
-      .foreach(genIRFile(_, _))
+      .groupMapReduce(_.name.top)(_.toSeq)(_ ++ _)
+      .foreach((owner, defns) => genIRFile(getFileFor(owner), defns))
 
     if (generatedMirrorClasses.nonEmpty) {
       // Ported from Scala.js
@@ -171,8 +173,13 @@ class NirCodeGen(val settings: GenNIR.Settings)(using ctx: Context)
     val outputDirectory = ctx.settings.outputDir.value
     val pathParts = className.split('.')
     val dir = pathParts.init.foldLeft(outputDirectory)(_.subdirectoryNamed(_))
-    val filename = pathParts.last
-    dir.fileNamed(filename + ".nir")
+    val filename = pathParts.last + ".nir"
+    dir match {
+      // Don't create the file here: opening it for writing does, and
+      // create-then-reopen is much slower on some file systems.
+      case dir: PlainFile => dir.jpath.resolve(filename).toPlainFile
+      case _              => dir.fileNamed(filename)
+    }
   }
 
   class MethodLabelsEnv(val fresh: nir.Fresh) {
