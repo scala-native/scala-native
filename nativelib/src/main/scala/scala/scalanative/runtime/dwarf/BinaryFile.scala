@@ -80,7 +80,7 @@ private[runtime] class BinaryFile(file: File) {
     if (bytes <= 0) Array.emptyByteArray
     else {
       val arr = new Array[Byte](bytes)
-      ds.read(arr)
+      ds.readFully(arr)
       _position += bytes
       arr
     }
