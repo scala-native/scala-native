@@ -7,9 +7,9 @@ import scala.concurrent._
 import scalanative.linker._
 import scalanative.util.partitionBy
 
-private[scalanative] sealed abstract class NIRCheck(implicit
-    analysis: ReachabilityAnalysis.Result
-) {
+private[scalanative] sealed abstract class NIRCheck(
+    notCallable: Check.NotCallable
+)(implicit analysis: ReachabilityAnalysis.Result) {
   val errors = mutable.UnrolledBuffer.empty[Check.Error]
   var name: nir.Global = nir.Global.None
   var ctx: List[String] = Nil
@@ -72,25 +72,32 @@ private[scalanative] sealed abstract class NIRCheck(implicit
       case _ => error(s"method must take a method signature, not ${sig.show}")
     }
 
-    def checkCallable(cls: Class): Unit =
-      if (cls.allocated && cls.resolve(sig).isEmpty) {
-        error(s"can't call ${sig.show} on ${cls.name.show}")
-      }
+    def isNotCallable(cls: Class): Boolean =
+      cls.allocated && cls.resolve(sig).isEmpty
+    def notCallableError(cls: Class): Unit =
+      error(s"can't call ${sig.show} on ${cls.name.show}")
 
     obj.ty match {
       case nir.Type.Null                   => ok
       case ScopeRef(info) if sig.isVirtual =>
-        info.implementors.foreach(checkCallable)
+        // Scanning the implementors once for every call site is quadratic
+        // for widely implemented types; remember which ones cannot respond.
+        notCallable
+          .getOrElseUpdate(
+            (info, sig),
+            info.implementors.iterator.filter(isNotCallable).toList
+          )
+          .foreach(notCallableError)
       case ClassRef(info) =>
-        checkCallable(info)
+        if (isNotCallable(info)) notCallableError(info)
       case ty => error(s"can't resolve method on ${ty.show}")
     }
   }
 }
 
-private[scalanative] final class Check(implicit
+private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     analysis: ReachabilityAnalysis.Result
-) extends NIRCheck {
+) extends NIRCheck(notCallable) {
   val labels = mutable.Map.empty[nir.Local, Seq[nir.Type]]
   val env = mutable.Map.empty[nir.Local, nir.Type]
 
@@ -792,9 +799,10 @@ private[scalanative] final class Check(implicit
   }
 }
 
-private[scalanative] final class QuickCheck(implicit
-    analysis: ReachabilityAnalysis.Result
-) extends NIRCheck {
+private[scalanative] final class QuickCheck(
+    notCallable: Check.NotCallable
+)(implicit analysis: ReachabilityAnalysis.Result)
+    extends NIRCheck(notCallable) {
   override def checkMethod(meth: Method): Unit = {
     meth.insts.foreach(checkInst)
   }
@@ -820,15 +828,22 @@ private[scalanative] final class QuickCheck(implicit
 private[scalanative] object Check {
   final case class Error(name: nir.Global, ctx: List[String], msg: String)
 
+  /** The allocated implementors of a scope that cannot respond to a sig, shared
+   *  by all partitions of a run.
+   */
+  private[checker] type NotCallable =
+    scala.collection.concurrent.TrieMap[(ScopeInfo, nir.Sig), List[Class]]
+
   private def run(
-      checkImpl: ReachabilityAnalysis.Result => NIRCheck
+      checkImpl: (NotCallable, ReachabilityAnalysis.Result) => NIRCheck
   )(
       analysis: ReachabilityAnalysis.Result
   )(implicit ec: ExecutionContext): Future[Seq[Error]] = {
+    val notCallable: NotCallable = scala.collection.concurrent.TrieMap.empty
     val partitions = partitionBy(analysis.infos.values.toSeq)(_.name)
       .map {
         case (_, infos) =>
-          checkImpl(analysis).run(infos)
+          checkImpl(notCallable, analysis).run(infos)
       }
     Future.reduceLeft(partitions)(_ ++ _)
   }
@@ -836,9 +851,9 @@ private[scalanative] object Check {
   def apply(analysis: ReachabilityAnalysis.Result)(implicit
       ec: ExecutionContext
   ): Future[Seq[Error]] =
-    run(new Check()(_))(analysis)
+    run(new Check(_)(_))(analysis)
   def quick(analysis: ReachabilityAnalysis.Result)(implicit
       ec: ExecutionContext
   ): Future[Seq[Error]] =
-    run(new QuickCheck()(_))(analysis)
+    run(new QuickCheck(_)(_))(analysis)
 }
