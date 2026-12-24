@@ -137,7 +137,7 @@ private[java] class WindowsThread(
     val isCurrent = companion.currentNativeThread() eq this
     if (!isExternalThread && !terminated && (isCurrent || !isMainThread)) {
       val chars = Arrays.copyOf(name.toCharArray(), name.length() + 1)
-      setNativeThreadName(
+      nativeThreadName.set(
         if (isCurrent) GetCurrentThread() else handle,
         chars.at(0)
       )
@@ -274,10 +274,10 @@ object WindowsThread extends NativeThread.Companion {
   def adoptCurrentThread(thread: Thread): WindowsThread =
     new WindowsThread(thread, 0L, isExternalThread = true)
 
-  @extern
-  @name("scalanative_setNativeThreadName")
-  private def setNativeThreadName(thread: Handle, name: Ptr[Char]): Unit =
-    extern
+  @extern private object nativeThreadName {
+    @name("scalanative_setNativeThreadName")
+    def set(thread: Handle, name: Ptr[Char]): Unit = extern
+  }
 
   @alwaysinline
   override def yieldThread(): Unit = SwitchToThread()
