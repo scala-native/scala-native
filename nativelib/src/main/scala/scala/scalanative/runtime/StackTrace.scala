@@ -112,44 +112,76 @@ private[runtime] object StackTrace {
 
   }
   private[runtime] def materializeStackTrace(
-      raw: scala.Array[Long]
+      raw: scala.Array[Long],
+      throwableClass: Class[_]
   ): scala.Array[StackTraceElement] = {
-    def emptyStackTrace = new scala.Array[StackTraceElement](0)
-    if (raw.isEmpty)
-      return emptyStackTrace
+    if (raw.isEmpty) return new scala.Array[StackTraceElement](0)
 
     implicit val tlContext: Context = ThreadLocalContext.get()
-    val buffer = scala.Array.newBuilder[StackTraceElement]
-    buffer.sizeHint(raw.length)
+    // Finding a name of the symbol for current function is expensive, so we
+    // cache stack trace elements based on current instruction pointer.
+    def frameAt(idx: Int): StackTraceElement =
+      tlContext.cache.getOrElseUpdate(raw(idx), makeStackTraceElement(raw(idx)))
 
-    var ipIdx = 0
-    while (ipIdx < raw.length) {
-      val addr = raw(ipIdx)
+    val first = firstCallerFrame(raw.length, frameAt(_), throwableClass)
+    val trace = new scala.Array[StackTraceElement](raw.length - first)
+    var idx = 0
+    while (idx < trace.length) {
+      trace(idx) = frameAt(first + idx)
+      idx += 1
+    }
+    trace
+  }
 
-      /* Creates a stack trace element. Finding a name of the symbol for
-       * current function is expensive, so we cache stack trace elements
-       * based on current instruction pointer.
-       */
-      val elem = tlContext.cache.getOrElseUpdate(
-        addr,
-        makeStackTraceElement(addr)
-      )
-      buffer += elem
-
-      // Stack trace cleanup
-      if (ipIdx < 4) {
-        if (elem.getClassName.startsWith("scala.scalanative.runtime.")) {
-          val shouldClear =
-            (elem.getClassName == "scala.scalanative.runtime.Throwable" && {
-              elem.getMethodName == "fillInStackTrace" || elem.getMethodName == "<init>"
-            })
-          if (shouldClear) buffer.clear()
-        }
-      }
-      ipIdx += 1
+  /** Index of the frame that created a throwable or refilled its stack trace,
+   *  below the capture, `fillInStackTrace` and constructors of the throwable.
+   */
+  private def firstCallerFrame(
+      count: Int,
+      frameAt: Int => StackTraceElement,
+      throwableClass: Class[_]
+  ): Int = {
+    var first = 0
+    // The unwinder on Windows does not skip the frames of the capture
+    var idx = 0
+    while (first == 0 && idx < count && idx < 4) {
+      val frame = frameAt(idx)
+      idx += 1
+      if (frame.getMethodName == "currentRawStackTrace" &&
+          frame.getClassName == "scala.scalanative.runtime.StackTrace$")
+        first = idx
     }
 
-    buffer.result()
+    // The superclass closest to Object with this name, not above `last`
+    def superclassNamed(name: String, last: Class[_]): Class[_] = {
+      var found: Class[_] = null
+      var cls: Class[_] = throwableClass
+      while (cls != null) {
+        if (cls.getName() == name) found = cls
+        cls = if (cls eq last) null else cls.getSuperclass()
+      }
+      found
+    }
+
+    while (first < count && {
+          val frame = frameAt(first)
+          frame.getMethodName == "fillInStackTrace" &&
+            superclassNamed(frame.getClassName, last = null) != null
+        }) first += 1
+
+    // The frames of constructors go from the base class to the class of the
+    // throwable. One out of this order belongs to another object, whose
+    // constructor created the throwable.
+    var constructed: Class[_] = null
+    while (first < count && {
+          val frame = frameAt(first)
+          frame.getMethodName == "<init>" && {
+            constructed = superclassNamed(frame.getClassName, constructed)
+            constructed != null
+          }
+        }) first += 1
+
+    first
   }
 
   // Used only on Windows where we are forced to use the exactly the same context/cursor

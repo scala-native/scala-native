@@ -80,7 +80,8 @@ abstract class Throwable @noinline protected (
     else
       this.synchronized {
         if (stackTrace == null && rawStackTrace != null) {
-          stackTrace = StackTrace.materializeStackTrace(rawStackTrace)
+          stackTrace =
+            StackTrace.materializeStackTrace(rawStackTrace, getClass())
           rawStackTrace = null
         }
         val st = stackTrace

@@ -197,15 +197,8 @@ class Thread private[lang] (
   /** Stack traces of other threads are not available, the result is then empty.
    */
   @noinline def getStackTrace(): Array[StackTraceElement] =
-    if (this ne Thread.currentThread()) new Array[StackTraceElement](0)
-    else {
-      val trace = new Throwable().getStackTrace()
-      // Frames of its constructors may be on top
-      trace.drop(trace.indexWhere { frame =>
-        frame.getMethodName == "getStackTrace" &&
-        frame.getClassName == "java.lang.Thread"
-      })
-    }
+    if (this eq Thread.currentThread()) new Throwable().getStackTrace()
+    else new Array[StackTraceElement](0)
 
   def getState(): State = threadState()
   private[lang] def threadState(): State = {
