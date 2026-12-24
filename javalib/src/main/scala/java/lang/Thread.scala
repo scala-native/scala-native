@@ -198,7 +198,11 @@ class Thread private[lang] (
    */
   @noinline def getStackTrace(): Array[StackTraceElement] =
     if (this ne Thread.currentThread()) new Array[StackTraceElement](0)
-    else new Throwable().getStackTrace()
+    else
+      // Frames of its constructors may be on top
+      new Throwable()
+        .getStackTrace()
+        .dropWhile(_.getClassName() == "java.lang.Throwable")
 
   def getState(): State = threadState()
   private[lang] def threadState(): State = {
