@@ -1,5 +1,7 @@
 package java.lang.impl
 
+import java.nio.charset.StandardCharsets
+import java.util.Arrays
 import java.{lang => jl}
 
 import scala.annotation._
@@ -135,6 +137,23 @@ private[java] class PosixThread(
     if (0 == pthread_getschedparam(handle, policy, schedParam)) {
       schedParam.priority = priorityMapping(priority, !policy)
       pthread_setschedparam(handle, !policy, schedParam)
+    }
+  }
+
+  override def setName(name: String): Unit = {
+    val isCurrent = companion.currentNativeThread() eq this
+    // On Linux the name of the main thread is the name of the process
+    val canBeNamed =
+      if (isExternalThread || terminated) false
+      else if (isMainThread) isCurrent && !isLinux
+      else true
+    if (canBeNamed) {
+      val bytes = name.getBytes(StandardCharsets.UTF_8)
+      val cName = Arrays.copyOf(bytes, bytes.length + 1)
+      setNativeThreadName(
+        if (isCurrent) pthread_self() else handle,
+        cName.at(0)
+      )
     }
   }
 
@@ -515,6 +534,11 @@ private[lang] object PosixThread extends NativeThread.Companion {
   @alwaysinline def yieldThread(): Unit =
     if (isAppleSimulator) mach.thread_switch(0.toUInt, 0, 0.toUInt)
     else sched_yield()
+
+  @extern
+  @name("scalanative_setNativeThreadName")
+  private def setNativeThreadName(thread: pthread_t, name: CString): Unit =
+    extern
 
   @extern private object mach {
     // thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0)

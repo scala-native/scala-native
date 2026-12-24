@@ -135,6 +135,11 @@ trait NativeThread {
   def interrupt(): Unit
   def setPriority(priority: CInt): Unit
 
+  /** Names the OS thread, best effort. Unless called by this thread, the caller
+   *  holds the monitor of `thread`, which keeps the OS thread from exiting.
+   */
+  def setName(name: String): Unit = ()
+
   @alwaysinline
   final def park(): Unit =
     if (isMultithreadingEnabled) park(0, isAbsolute = false)
@@ -383,6 +388,9 @@ object NativeThread {
     )
     StackOverflowGuards.setup(isMainThread = false)
     nativeThread.bindGCThreadHandle()
+    // Thread.start holds the thread's monitor until the state changes
+    try nativeThread.setName(thread.getName())
+    catch { case _: jl.Throwable => () }
 
     nativeThread.state = State.Running
     atomic_thread_fence(memory_order_seq_cst)
