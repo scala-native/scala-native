@@ -169,9 +169,13 @@ class Thread private[lang] (
   def getId(): scala.Long = threadId()
 
   final def getName(): String = name
-  final def setName(name: String): Unit = {
+  final def setName(name: String): Unit = synchronized {
     if (name == null) throw new NullPointerException
     this.name = name
+    if (!isVirtual()) {
+      val nativeThread = platformCtx.nativeThread
+      if (nativeThread != null) nativeThread.setName(name)
+    }
   }
 
   final def getPriority(): Int =
