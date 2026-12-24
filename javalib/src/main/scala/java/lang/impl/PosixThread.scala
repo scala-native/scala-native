@@ -143,9 +143,10 @@ private[java] class PosixThread(
   override protected def setOSThreadName(
       name: String,
       isCurrent: Boolean
-  ): Unit =
+  ): Unit = {
     // On Linux the name of the main thread is the name of the process
-    if (!isLinux || !isMainThread) {
+    val canBeNamed = if (isLinux) !isMainThread else true
+    if (canBeNamed) {
       val bytes = name.getBytes(StandardCharsets.UTF_8)
       val cName = Arrays.copyOf(bytes, bytes.length + 1)
       nativeThreadName.set(
@@ -153,6 +154,7 @@ private[java] class PosixThread(
         cName.at(0)
       )
     }
+  }
 
   override def interrupt(): Unit = if (isMultithreadingEnabled) {
     // for LockSupport.park
