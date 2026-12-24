@@ -647,6 +647,107 @@ class LinktimeConditionsSpec extends OptimizerSpec {
     }
   }
 
+  @Test def runtimeMethodCallingLinktimeMethodSurvivesOptimize(): Unit = {
+    val sources = Seq(
+      "props.scala" ->
+        """|package scala.scalanative
+           |
+           |object props {
+           |  @scalanative.unsafe.resolvedAtLinktime("flagA")
+           |  def flagA: Boolean = scala.scalanative.unsafe.resolved
+           |
+           |  @scalanative.unsafe.resolvedAtLinktime("flagB")
+           |  def flagB: Boolean = scala.scalanative.unsafe.resolved
+           |}
+           |""".stripMargin,
+      "main.scala" ->
+        """|import scala.scalanative.props
+           |
+           |class Box(var v: AnyRef) {
+           |  @noinline private def flagBBranch(other: AnyRef): Boolean =
+           |    other eq null
+           |
+           |  @noinline private def readVal: AnyRef =
+           |    if (props.flagA) null
+           |    else v
+           |
+           |  @noinline final def matches(other: AnyRef): Boolean =
+           |    if (props.flagB) flagBBranch(other)
+           |    else readVal eq other
+           |}
+           |
+           |object Main {
+           |  var escaped: Box = _
+           |  def main(args: Array[String]): Unit = {
+           |    escaped = new Box(args)
+           |    println(escaped.matches(args))
+           |  }
+           |}
+           |""".stripMargin
+    )
+
+    val boxCls = nir.Global.Top("Box")
+    val matchesName = boxCls.member(
+      nir.Sig.Method("matches", Seq(nir.Rt.Object, nir.Type.Bool))
+    )
+    def hasBoxMethod(
+        result: ReachabilityAnalysis.Result,
+        methodId: String
+    ): Boolean =
+      result.defns.exists {
+        case d: nir.Defn.Define =>
+          d.name match {
+            case nir.Global.Member(`boxCls`, sig) =>
+              sig.unmangled match {
+                case nir.Sig.Method(id, _, _) => id == methodId
+                case _                        => false
+              }
+            case _ => false
+          }
+        case _ => false
+      }
+
+    for (flagB <- Seq(false, true)) {
+      linkWithProps(sources: _*)("flagA" -> false, "flagB" -> flagB) {
+        (_, result) =>
+          val matchesDefn = result.defns
+            .collectFirst {
+              case d: nir.Defn.Define if d.name == matchesName => d
+            }
+            .getOrElse(
+              fail(s"Missing $matchesName").asInstanceOf[nir.Defn.Define]
+            )
+          assertFalse(
+            "partially evaluated runtime method must clear isLinktimeResolved",
+            matchesDefn.attrs.isLinktimeResolved
+          )
+          assertFalse(
+            "LinktimeIf must be resolved away in Box.matches",
+            matchesDefn.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+          )
+          assertEquals(flagB, hasBoxMethod(result, "flagBBranch"))
+          assertEquals(!flagB, hasBoxMethod(result, "readVal"))
+      }
+
+      optimizeWithProps(sources: _*)("flagA" -> false, "flagB" -> flagB) {
+        (_, result) =>
+          assertTrue(result.isSuccessful)
+          assertFalse(
+            "dead linktime branch must remain pruned after optimize",
+            hasBoxMethod(result, if (flagB) "readVal" else "flagBBranch")
+          )
+          assertFalse(
+            "no LinktimeIf may remain in Box after optimize",
+            result.defns.exists {
+              case d: nir.Defn.Define if d.name.top == boxCls =>
+                d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+              case _ => false
+            }
+          )
+      }
+    }
+  }
+
   private def shouldContainAll[T](
       expected: Iterable[T],
       actual: Iterable[T]

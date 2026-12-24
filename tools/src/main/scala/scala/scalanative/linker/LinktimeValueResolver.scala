@@ -130,7 +130,10 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         }
       }
 
-      defn.copy(insts = resolvedInsts)
+      defn.copy(
+        attrs = defn.attrs.withIsLinktimeResolved(false),
+        insts = resolvedInsts
+      )
     }
 
     def isRuntimeOnly(inst: nir.Inst): Boolean = inst match {
@@ -140,26 +143,29 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
       case nir.Inst.Ret(_)                    => false
       case nir.Inst.Let(_, op, nir.Next.None) =>
         op match {
-          case nir.Op.Call(_, nir.Val.Global(name, _), _) =>
+          case nir.Op.Call(_, nir.Val.Global(name, _), args) =>
             track(name)(inst.pos)
             name != nir.Linktime.PropertyResolveFunctionName &&
-              !lookup(name).exists(_.attrs.isLinktimeResolved)
+              !(args.isEmpty && lookup(name).exists {
+                case d: nir.Defn.Define =>
+                  d.attrs.isLinktimeResolved && d.ty.args.isEmpty
+                case _ => false
+              })
           case _: nir.Op.Comp => false
           case _              => true
         }
       case _ => true
     }
 
-    def canBeEvauluated =
-      !defn.insts.exists(isRuntimeOnly) && {
-        val nir.Type.Function(_, retty) = defn.ty
-        retty match {
-          case _: nir.Type.ValueKind    => true
-          case nir.Type.Ref(name, _, _) => name == nir.Rt.String.name
-          case nir.Type.Null            => true
-          case _                        => false
-        }
-      }
+    def canBeEvauluated = {
+      val nir.Type.Function(args, retty) = defn.ty
+      args.isEmpty && !defn.insts.exists(isRuntimeOnly) && (retty match {
+        case _: nir.Type.ValueKind    => true
+        case nir.Type.Ref(name, _, _) => name == nir.Rt.String.name
+        case nir.Type.Null            => true
+        case _                        => false
+      })
+    }
 
     if (defn.attrs.isLinktimeResolved)
       if (canBeEvauluated) evaluated()
@@ -238,7 +244,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         .toOption
         .flatMap(lookup(_))
         .collect {
-          case defn: nir.Defn.Define if defn.attrs.isLinktimeResolved =>
+          case defn: nir.Defn.Define
+              if defn.attrs.isLinktimeResolved && defn.ty.args.isEmpty =>
             try interpretLinktimeDefn(defn)
             catch {
               case ex: LinkingException => throw ex
