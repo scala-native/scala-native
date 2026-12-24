@@ -108,7 +108,7 @@ class FilesJunctionTest {
     val recorder = new Recorder(start)
     val set = EnumSet.noneOf(classOf[FileVisitOption])
     options.foreach(set.add(_))
-    Files.walkFileTree(start, set, 10, recorder)
+    Files.walkFileTree(start, set, Int.MaxValue, recorder)
     recorder.events.toList
   }
 
@@ -211,6 +211,20 @@ class FilesJunctionTest {
     assertEquals(expected, walk(dir))
     assertEquals(expected, walk(dir, FileVisitOption.FOLLOW_LINKS))
     assertEquals(List("NoSuchFileException "), walk(link))
+    assertThrows(classOf[NoSuchFileException], Files.walk(link))
+  }
+
+  // It ends only when the system refuses to resolve the path
+  @Test def walkDoesNotDetectLoopWithoutFollowLinks(): Unit = withLive {
+    (_, target, _) =>
+      val loop = target.resolve("up")
+      IoTestHelpers.createJunction(loop, target)
+      try {
+        val events = walk(target)
+        assertTrue(events.contains("file up/up/up/a.txt"))
+        assertEquals(1, events.count(_.contains("Exception")))
+        assertFalse(events.exists(_.startsWith("FileSystemLoopException")))
+      } finally Files.delete(loop)
   }
 
   @Test def walkDetectsJunctionLoop(): Unit = withLive { (_, target, _) =>
@@ -299,6 +313,20 @@ class FilesJunctionTest {
       assertMissing(link)
       assertTrue(Files.isDirectory(moved))
     } finally fs.close()
+  }
+
+  @Test def moveDanglingJunctionToOtherProvider(): Unit = withDangling {
+    (dir, _, link) =>
+      val fs = ZipTestArchive.create(dir.resolve("test.zip"))
+      try {
+        val existing = Files.write(fs.getPath("/existing"), Array[Byte](3))
+        assertThrows(
+          classOf[AccessDeniedException],
+          Files.move(link, existing, REPLACE_EXISTING)
+        )
+        assertIsJunction(link)
+        assertArrayEquals(Array[Byte](3), Files.readAllBytes(existing))
+      } finally fs.close()
   }
 
   @Test def copyJunctionMakesDirectory(): Unit = {

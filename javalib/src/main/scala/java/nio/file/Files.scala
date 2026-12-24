@@ -249,7 +249,11 @@ object Files {
       classOf[BasicFileAttributes],
       Array(LinkOption.NOFOLLOW_LINKS)
     )
-    if (attrs.isDirectory() && !isJunction(attrs)) {
+    if (isJunction(attrs)) {
+      // Moved as an empty directory. Like the JVM, refuse a dangling one.
+      if (!exists(source, Array.empty))
+        throw new AccessDeniedException(source.toString)
+    } else if (attrs.isDirectory()) {
       val entries = newDirectoryStream(source)
       try
         if (entries.iterator().hasNext())
@@ -375,16 +379,10 @@ object Files {
     } finally in.close()
   }
 
-  /* Precondition:
-   *   - an ancestor caller has ensured that cTarget is neither a directory
-   *     nor a symbolic link. Let fcntl.open() determine how other non-regular
-   *     existing files are handled.
-   */
-
+  // Precondition: the caller has deleted an existing target
   private def unixCopyFile(
       source: Path,
       target: Path,
-      copyOptions: Array[CopyOption],
       permissions: Set[PosixFilePermission]
   ): Unit = {
     if (isWindows)
@@ -428,19 +426,7 @@ object Files {
          *     under the expectation that in most cases the operation will
          *     succeed.
          *
-         *   - Some, but probably not all, rare and somewhat astonishing corner
-         *     conditions exist when the REPLACE_EXISTING option is present:
-         *
-         *     - Any kind of IOException, including but not limited to:
-         *           - source file can not be read
-         *       Action: target file is deleted.
-         *
-         *     - target file exists but does not have write permission,
-         *       e.g. r-xr-xr-x.
-         *       Action: copy proceeds but inode number changes.
-         *
-         *   - This method follows the practice from early Scala Native
-         *     development days of modifying files in-place.  This
+         *   - An existing target is deleted first, as on the JVM. This
          *     leaves a pretty wide window for misadventure, particularly
          *     if more than one thread or process is accessing the file.
          *
@@ -495,46 +481,6 @@ object Files {
           mode
         }
 
-        def openTarget(
-            cTarget: CString,
-            replaceExisting: Boolean,
-            cPerms: UInt
-        ): Int = {
-          val cOpenExtraFlags =
-            if (replaceExisting) fcntl.O_TRUNC
-            else fcntl.O_EXCL
-
-          val createFd = fcntl.open(
-            cTarget,
-            fcntl.O_WRONLY | fcntl.O_CREAT | cOpenExtraFlags,
-            cPerms
-          )
-
-          if (createFd != -1) {
-            createFd
-          } else if (replaceExisting && (errno == EACCES)) {
-            /* Handle what should be a vanishingly rare but possible
-             * corner case where cTarget exists but is not user writable;
-             * r-xr-xr-x, --xr-xr-x, and kin. O_TRUNC will fail in those cases.
-             *
-             * unlink() is a directory operation. If the permissions on that
-             * directory permit, the operation should succeed.
-             *
-             * Of course, if two or more threads/processes are accessing the
-             * same file without explicit synchronization, there are always
-             * timing issues, since the file unlink & subsequent creation
-             * are not atomic.
-             */
-            unistd.unlink(cTarget) // Handle error later.
-            openTarget(cTarget, replaceExisting = false, cPerms)
-          } else {
-            val msg = LibcExt.strError()
-            throw new IOException(
-              s"error opening target path '${cTarget}': ${msg}"
-            )
-          }
-        }
-
         def transferTo(inFd: Int, outFd: Int): Unit = {
           /* If measurement and/or experience shows this method to be a
            * performance bottleneck, a future Evolution could explore
@@ -587,35 +533,24 @@ object Files {
 
         errno = 0
 
-        /* Hold the 'source' read-lock the shortest amount of time.
-         * Do the potentially time-consuming open of 'target' first.
-         *
-         * Other Java I/O options probably do not make sense for uxix I/O.
-         * Time & experience will tell.
-         */
-        val outFd =
-          openTarget(cTarget, copyOptions.contains(REPLACE_EXISTING), cPerms)
+        val inFd = fcntl.open(cSource, fcntl.O_RDONLY, 0.toUInt)
+        if (inFd == -1) throw UnixException(source.toString, errno)
 
         try {
-          val inFd = fcntl.open(cSource, fcntl.O_RDONLY, 0.toUInt)
+          val outFd = fcntl.open(
+            cTarget,
+            fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_EXCL,
+            cPerms
+          )
+          if (outFd == -1) throw UnixException(target.toString, errno)
 
-          if (inFd == -1) {
-            val msg = LibcExt.strError()
-            throw new IOException(
-              s"error opening source path '${absSource}': ${msg}"
-            )
-          }
-
-          try
-            transferTo(inFd, outFd)
-          finally
-            unistd.close(inFd)
-
-        } catch {
-          case _: IOException => unistd.unlink(cTarget) // leave no garbage
-        } finally {
-          unistd.close(outFd)
-        }
+          try transferTo(inFd, outFd)
+          catch {
+            case ex: IOException =>
+              unistd.unlink(cTarget) // leave no garbage
+              throw ex
+          } finally unistd.close(outFd)
+        } finally unistd.close(inFd)
       }
   }
 
@@ -637,19 +572,22 @@ object Files {
       else Array.empty[LinkOption]
 
     val attrs = Files.readAttributes(source, attrsCls, sourceOpts)
-    val targetExists = exists(target, linkOpts)
-    val sourceKey = attrs.fileKey()
-    if (targetExists && sourceKey != null &&
-        sourceKey == fileKey(target, linkOpts))
-      return target
-    if (targetExists && !options.contains(REPLACE_EXISTING))
-      throw new FileAlreadyExistsException(target.toString)
+    if (exists(target, linkOpts)) {
+      val sourceKey = attrs.fileKey()
+      if (sourceKey != null && sourceKey == fileKey(target, linkOpts))
+        return target
+      if (!options.contains(REPLACE_EXISTING))
+        throw new FileAlreadyExistsException(target.toString)
+      val isFile = !attrs.isDirectory() && !attrs.isSymbolicLink()
+      if (isFile && !isReadable(source))
+        throw new AccessDeniedException(source.toString)
+      // Like the JVM, also when it is a link the source goes through
+      Files.delete(target)
+    }
 
     if (attrs.isSymbolicLink()) {
-      if (targetExists) Files.delete(target)
       createSymbolicLink(target, readSymbolicLink(source), Array.empty)
     } else if (attrs.isDirectory()) {
-      if (targetExists) Files.delete(target)
       createDirectory(target, Array.empty)
     } else if (!isWindows) {
       // Scala Native Issue #4382
@@ -657,12 +595,11 @@ object Files {
       unixCopyFile(
         source,
         target,
-        options,
         attrs.asInstanceOf[PosixFileAttributes].permissions()
       )
     } else { // Windows
       val in = newInputStream(source, Array.empty)
-      try copy(in, target, options.filter(_ == REPLACE_EXISTING))
+      try foreignCopy(in, target, replaceExisting = false)
       finally in.close()
     }
 
@@ -1587,8 +1524,10 @@ object Files {
             // We can not replace directory at all, it must be removed first.
             isDirectoryEntry(toWindowsPath(targetAbs))
           } else {
-            // We can not replace a directory with a file on unix-like.
-            target.toFile().isDirectory() && !source.toFile().isDirectory()
+            // rename(2) replaces a directory only with a directory.
+            val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
+            exists(target, noFollow) &&
+              isDirectory(target, noFollow) != isDirectory(source, noFollow)
           }
 
         if (mustDeleteTarget)

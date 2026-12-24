@@ -87,20 +87,7 @@ private class WalkFileAttrRetriever(
    * return either, which should get passed through as thrown.
    */
 
-  val startAttrs =
-    try {
-      retrieveAttributes(
-        start,
-        followLinks,
-        visitor
-      )
-    } catch {
-      case exc: UncheckedIOException =>
-        val cause = exc.getCause()
-
-        if (cause.getClass() == classOf[NoSuchFileException]) throw cause
-        else throw exc
-    }
+  val startAttrs = retrieveAttributes(start, followLinks, visitor)
 
   var startAttrsRetrieved = false
 
@@ -116,7 +103,11 @@ private class WalkFileAttrRetriever(
       startAttrsRetrieved = true
       startAttrs
     } else {
-      retrieveAttributes(p, followLinks, visitor)
+      try retrieveAttributes(p, followLinks, visitor)
+      catch {
+        case exc: IOException if visitor == null =>
+          throw new UncheckedIOException(exc.getMessage(), exc)
+      }
     }
   }
 
@@ -167,13 +158,9 @@ private class WalkFileAttrRetriever(
           NOFOLLOW_LINKS
         )
       } catch {
-        case exc: IOException =>
-          if (visitor == null) {
-            throw new UncheckedIOException(exc.getMessage(), exc)
-          } else {
-            visitor.visitFileFailed(path, exc)
-            null
-          }
+        case exc: IOException if visitor != null =>
+          visitor.visitFileFailed(path, exc)
+          null
       }
 
     val result =
@@ -244,6 +231,8 @@ private final class WalkContext(
    */
   private val attrRetriever =
     new WalkFileAttrRetriever(start, followLinks, visitor)
+
+  def startAttrs: BasicFileAttributes = attrRetriever.peekStartAttrs()
 
   private var currentLevel = makeStartLevel(start, attrRetriever)
 
@@ -512,6 +501,10 @@ private final class FileTreeWalker(
    */
 
   def stream(): Stream[Path] = {
+    // JVM reports a start directory which can not be opened from here
+    if (maxDepth > 0 && context.startAttrs.isDirectory())
+      startStream = Files.list(start)
+
     val spliter = this.spliterator()
 
     StreamSupport.stream(spliter, false).onClose(() => this.close())
@@ -545,8 +538,21 @@ private final class FileTreeWalker(
     }
   }
 
-  private def close(): Unit =
+  private def close(): Unit = {
+    if (startStream != null) startStream.close()
     context.close()
+  }
+
+  // Opened by stream(), until the start directory is visited
+  private var startStream: Stream[Path] = null
+
+  private def openDirectory(path: Path): Stream[Path] =
+    if (startStream == null) Files.list(path)
+    else {
+      val opened = startStream
+      startStream = null
+      opened
+    }
 
   /* Plumbing methods
    */
@@ -582,7 +588,7 @@ private final class FileTreeWalker(
         try {
           if (mustCheckFsCycles && context.isFileSystemLoop(path, attrs))
             throw new FileSystemLoopException(path.toString())
-          Files.list(path)
+          openDirectory(path)
         } catch {
           case exc: IOException =>
             context.directoryFailed(path, exc)
