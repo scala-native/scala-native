@@ -715,7 +715,7 @@ class VirtualThreadMonitorEnterStateTest {
         carrierPool.execute(() => unmounted.countDown())
         assertTrue(unmounted.await(Timeout, TimeUnit.SECONDS))
         // Arm single rejection right before releasing `lock`. No later monitor
-        // acquire/exit occurs, so `vt` can only resume via exit retry recovery.
+        // acquire/exit occurs, so `vt` has to recover on its own.
         rejectNextResume.set(true)
       }
 
@@ -726,7 +726,7 @@ class VirtualThreadMonitorEnterStateTest {
         rejectedCount.get()
       )
       assertTrue(
-        "expected bounded retry to resubmit sole entrant after rejection",
+        "the sole entrant was not submitted again after the rejection",
         acceptedAfterReject.get() >= 1
       )
       assertTrue(
@@ -739,8 +739,7 @@ class VirtualThreadMonitorEnterStateTest {
   }
 
   @Test
-  def permanentRejectedResumeWakesNotifiedWaiterFallbackAndPropagates()
-      : Unit = {
+  def rejectedResumeWakesNotifiedWaiterFallback(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
 
     val lock = new Object
@@ -771,7 +770,7 @@ class VirtualThreadMonitorEnterStateTest {
       def execute(task: Runnable): Unit = {
         if (rejectAllResumes.get()) {
           rejectedAttempts.incrementAndGet()
-          throw new RejectedExecutionException("permanent scheduler shutdown")
+          throw new RejectedExecutionException("injected")
         }
         brokenPool.execute(task)
       }
@@ -840,39 +839,30 @@ class VirtualThreadMonitorEnterStateTest {
       }
       assertEquals(Thread.State.WAITING, vtWaiter.getState())
 
-      var exitException: RejectedExecutionException = null
-      try {
-        lock.synchronized {
-          vtBroken.start()
-          assertTrue(brokenStarted.await(Timeout, TimeUnit.SECONDS))
-          val blockedDeadline =
-            System.nanoTime() + TimeUnit.SECONDS.toNanos(Timeout)
-          while (vtBroken.getState() != Thread.State.BLOCKED &&
-              System.nanoTime() < blockedDeadline) {
-            Thread.sleep(2)
-          }
-          assertEquals(Thread.State.BLOCKED, vtBroken.getState())
-          val brokenUnmounted = new CountDownLatch(1)
-          brokenPool.execute(() => brokenUnmounted.countDown())
-          assertTrue(brokenUnmounted.await(Timeout, TimeUnit.SECONDS))
-
-          // Notify vtWaiter AFTER vtBroken queued so entryList is:
-          //   head -> vtWaiter (resumeForWait) -> vtBroken (tail, enterResume)
-          rejectAllResumes.set(true)
-          lock.notify()
+      // The exit must not throw what the scheduler of vtBroken throws
+      lock.synchronized {
+        vtBroken.start()
+        assertTrue(brokenStarted.await(Timeout, TimeUnit.SECONDS))
+        val blockedDeadline =
+          System.nanoTime() + TimeUnit.SECONDS.toNanos(Timeout)
+        while (vtBroken.getState() != Thread.State.BLOCKED &&
+            System.nanoTime() < blockedDeadline) {
+          Thread.sleep(2)
         }
-      } catch {
-        case ex: RejectedExecutionException =>
-          exitException = ex
+        assertEquals(Thread.State.BLOCKED, vtBroken.getState())
+        val brokenUnmounted = new CountDownLatch(1)
+        brokenPool.execute(() => brokenUnmounted.countDown())
+        assertTrue(brokenUnmounted.await(Timeout, TimeUnit.SECONDS))
+
+        // Notify vtWaiter AFTER vtBroken queued so entryList is:
+        //   head -> vtWaiter (resumeForWait) -> vtBroken (tail, enterResume)
+        rejectAllResumes.set(true)
+        lock.notify()
       }
 
-      assertNotNull(
-        "permanent resume rejection must reach exiting monitor owner",
-        exitException
-      )
       assertTrue(
-        "expected initial attempt plus bounded retries before failing",
-        rejectedAttempts.get() >= 4
+        "the exit did not try to wake the oldest entrant",
+        rejectedAttempts.get() >= 1
       )
 
       vtWaiter.join(TimeUnit.SECONDS.toMillis(Timeout))
@@ -888,10 +878,8 @@ class VirtualThreadMonitorEnterStateTest {
         waiterPermitPreserved.get()
       )
 
-      // Allow vtBroken's scheduler to recover and trigger one monitor exit so
-      // vtBroken terminates cleanly before pool shutdown.
+      // vtBroken needs no other exit once its scheduler accepts it again
       rejectAllResumes.set(false)
-      lock.synchronized {}
       vtBroken.join(TimeUnit.SECONDS.toMillis(Timeout))
       assertEquals(Thread.State.TERMINATED, vtBroken.getState())
     } finally {

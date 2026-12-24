@@ -4,7 +4,9 @@ package java.lang
 
 import java.util.Objects
 import java.util.concurrent.locks.LockSupport
-import java.util.concurrent.{CountDownLatch, ForkJoinTask, TimeUnit}
+import java.util.concurrent.{
+  CountDownLatch, ForkJoinTask, RejectedExecutionException, ScheduledThreadPoolExecutor, TimeUnit
+}
 
 import scala.noinline
 
@@ -413,8 +415,12 @@ private[java] final class VirtualThread(
    *    continuation published by `publishResume` for this wait/enter
    *  @param generation
    *    generation paired with `resume` (stale wakeups are ignored)
+   *  @param tentatively
+   *    see `requestRun`
+   *  @throws java.util.concurrent.RejectedExecutionException
+   *    or anything else the scheduler throws: this thread does not run then, unless it is woken again
    */
-  private[java] def unblock(resume: () => Unit, generation: Long): Unit = pinned {
+  private def submitUnblocked(resume: () => Unit, generation: Long, tentatively: scala.Boolean): Unit = pinned {
     var shouldSchedule = false
     var cancelTimed = false
     // Validate (resume, generation) and transition state atomically under
@@ -442,17 +448,48 @@ private[java] final class VirtualThread(
       }
     }
     if (cancelTimed) cancelTimeoutTask(generation)
-    if (shouldSchedule) requestRun()
+    if (shouldSchedule) requestRun(tentatively = tentatively)
   }
 
-  /** Called by the monitor when notifying a VT (wait) or when a VT acquires after block (enter). Routes through
-   *  unblock() so the run loop consumes block permit, not park permit.
+  /** Wakes this thread after a timeout or an interrupt. Nobody would act on a failure, so it is not thrown. */
+  private def unblock(resume: () => Unit, generation: Long): Unit =
+    try submitUnblocked(resume, generation, tentatively = true)
+    catch { case _: Throwable => retryUnblock(new VirtualThread.WakeRetry(this, resume, generation)) }
+
+  /** Called by the monitor when notifying a VT (wait) or when a VT acquires after block (enter). Consumes the block
+   *  permit, not the park permit. After a failure this thread will still wake up on its own, but not now: the monitor
+   *  has to wake another one.
    */
   override protected def doScheduleWithResume(
       resume: () => Unit,
       generation: scala.Long
   ): Unit =
-    unblock(resume, generation)
+    try submitUnblocked(resume, generation, tentatively = false)
+    catch {
+      case ex: Throwable =>
+        retryUnblock(new VirtualThread.WakeRetry(this, resume, generation))
+        throw ex
+    }
+
+  /** The next attempt to wake this thread after a failed one. An attempt leaves this field before it starts, so one
+   *  that is found here will see what the caller has left behind.
+   */
+  @volatile private var wakeRetry: VirtualThread.WakeRetry = compiletime.uninitialized
+
+  @alwaysinline private def wakeRetryAtomic =
+    new AtomicRef[VirtualThread.WakeRetry](fromRawPtr(Intrinsics.classFieldRawPtr(this, "wakeRetry")))
+
+  private def retryUnblock(retry: VirtualThread.WakeRetry): Unit = pinned {
+    var done = false
+    while (!done) {
+      val due = wakeRetry
+      if (due != null && due.generation >= retry.generation) done = true
+      else if (wakeRetryAtomic.compareExchangeStrong(due, retry)) {
+        retry.schedule()
+        done = true
+      }
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Thread API: start, interrupt, basic hooks
@@ -497,6 +534,8 @@ private[java] final class VirtualThread(
    */
   override def interrupt(): Unit = {
     if (Thread.currentThread() ne this) {
+      var resume: () => Unit = null
+      var generation = 0L
       // Pinned: mount() and unmount() take interruptLock on the carrier
       pinned(interruptLock.synchronized {
         interruptedState = true
@@ -504,15 +543,16 @@ private[java] final class VirtualThread(
           case null    => ()
           case carrier => carrier.setInterrupt()
         }
-        // Wake if blocked in Object.wait() so wait() can see interrupt and throw
-        val resume = currentWaitResume
-        val generation = currentWaitResumeGeneration
+        resume = currentWaitResume
+        generation = currentWaitResumeGeneration
         if (resume != null) {
           currentWaitResume = null
           currentWaitResumeGeneration = 0L
-          unblock(resume, generation)
         }
       })
+      // Wake if blocked in Object.wait() so wait() can see interrupt and throw.
+      // Outside interruptLock: this calls the scheduler.
+      if (resume != null) unblock(resume, generation)
       unpark()
       // Unblock if blocked and schedule execution of the continuation
     } else {
@@ -768,15 +808,26 @@ private[java] final class VirtualThread(
    *
    *  @param deferTo
    *    when not null, the calling carrier, for `DefaultVirtualThreadScheduler.executeDeferringSignal`
+   *  @param tentatively
+   *    submit without entering `Queued`. Nobody but the caller learns that the scheduler rejected a run. A monitor that
+   *    wakes this thread at that moment must submit a run of its own, otherwise it counts on a thread that does not run
+   *    and leaves the other entrants asleep.
    *  @return
    *    whether the run was submitted with a deferred signal
    */
-  private def requestRun(lazily: scala.Boolean = false, deferTo: VirtualThreadCarrier = null): scala.Boolean = {
+  private def requestRun(
+      lazily: scala.Boolean = false,
+      deferTo: VirtualThreadCarrier = null,
+      tentatively: scala.Boolean = false
+  ): scala.Boolean = {
     import VirtualThread.DispatchState
     var deferred = false
     var done = false
     while (!done) {
       runDispatchState match {
+        case DispatchState.Idle if tentatively =>
+          submitScheduledRun()
+          done = true
         case DispatchState.Idle =>
           if (compareAndSetDispatchState(DispatchState.Idle, DispatchState.Queued)) {
             val submitter = Thread.currentThread()
@@ -921,7 +972,9 @@ private[java] final class VirtualThread(
   // Run loop: dispatch state machine + continuation runner
   // ---------------------------------------------------------------------------
 
-  /** Claims the single worker token that allows this continuation instance to run (`Queued`→`Running`). */
+  /** Claims the single worker token that allows this continuation instance to run (`Queued`→`Running`, or
+   *  `Idle`→`Running` when the run was submitted tentatively).
+   */
   private def tryAcquireRunLoopToken(): Boolean = {
     import VirtualThread.DispatchState
     var acquired = false
@@ -930,6 +983,11 @@ private[java] final class VirtualThread(
       runDispatchState match {
         case DispatchState.Queued =>
           if (compareAndSetDispatchState(DispatchState.Queued, DispatchState.Running)) {
+            acquired = true
+            done = true
+          }
+        case DispatchState.Idle if state == State.Unblocked =>
+          if (compareAndSetDispatchState(DispatchState.Idle, DispatchState.Running)) {
             acquired = true
             done = true
           }
@@ -1236,8 +1294,9 @@ object VirtualThread {
       }
 
       if (!vt.tryAcquireRunLoopToken()) {
-        // Re-queue once if VT is runnable so we don't drop the resumption.
-        if (vt.state == State.Unparked || vt.state == State.Unblocked ||
+        // Re-queue once if VT is runnable so we don't drop the resumption. Not when it is unblocked: whoever did that
+        // makes sure that it runs, and must not rely on a submission which fails here.
+        if (vt.state == State.Unparked ||
             (vt.state == State.Yielded && vt.resumeExecution != null)) {
           vt.requestRun()
         }
@@ -1368,6 +1427,60 @@ object VirtualThread {
         if (!exitedNormally) vt.recoverRunLoopOnUnexpectedExit()
       }
     }
+  }
+
+  /** Wakes a virtual thread whose last wakeup has failed. Belongs to the thread, because nobody else would wake it
+   *  again: a monitor forgets its entrants once it is deflated, and a timeout expires once. A scheduler does not tell
+   *  when it accepts tasks again, so this has to ask, at growing intervals.
+   */
+  private final class WakeRetry(vt: VirtualThread, resume: Continuation, val generation: scala.Long) extends Runnable {
+    private var delayNanos = WakeRetry.MinDelayNanos
+
+    def schedule(): Unit =
+      try WakeRetry.timer.schedule(this, delayNanos, TimeUnit.NANOSECONDS)
+      catch {
+        case ex: Throwable => // no memory or no thread for the timer
+          vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+          report(ex)
+      }
+
+    override def run(): Unit = {
+      vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+      // Does nothing when the thread was resumed meanwhile
+      try vt.submitUnblocked(resume, generation, tentatively = true)
+      catch {
+        case ex: Throwable =>
+          val reachesMaxDelay = delayNanos < WakeRetry.MaxDelayNanos && delayNanos * 2 >= WakeRetry.MaxDelayNanos
+          delayNanos = (delayNanos * 2).min(WakeRetry.MaxDelayNanos)
+          vt.retryUnblock(this)
+          // Once, not after every attempt
+          if (reachesMaxDelay) report(ex)
+      }
+    }
+
+    private def report(cause: Throwable): Unit =
+      try {
+        val ex = new RejectedExecutionException(s"$vt cannot continue: its scheduler does not run it", cause)
+        vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
+      } catch { case _: Throwable => () }
+  }
+
+  private object WakeRetry {
+    final val MinDelayNanos = 100000L // 0.1 ms
+    final val MaxDelayNanos = 1000000000L // 1 s
+
+    /** With a thread of its own: a scheduler that blocks in `execute` must not hold up the timers of the default one.
+     */
+    private val timer = new ScheduledThreadPoolExecutor(
+      1,
+      Thread
+        .ofPlatform()
+        .daemon()
+        .group(ThreadGroup.System)
+        .inheritInheritableThreadLocals(false)
+        .name("VirtualThread-waker")
+        .factory()
+    )
   }
 
   /** Run-loop queue phase for scheduled continuations: prevents duplicate submits and supports coalesced wakeups. */

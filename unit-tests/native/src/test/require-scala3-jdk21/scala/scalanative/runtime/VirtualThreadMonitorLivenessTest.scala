@@ -222,32 +222,165 @@ class VirtualThreadMonitorLivenessTest {
     // The wake of `first` was rejected and `second` is nominated. Now `first`
     // runs, enters and leaves the monitor, before `second` is rejected too.
     middle.onFirstRejection = () => {
-      oldest.acceptRejected()
+      oldest.reject = false
       join(first)
     }
 
     try {
-      try
-        lock.synchronized {
-          inflate(lock)
-          first.start()
-          oldest.awaitUnmounted()
-          second.start()
-          middle.awaitUnmounted()
-          third.start()
-          newest.awaitUnmounted()
-          oldest.reject = true
-          middle.reject = true
-        }
-      catch { case _: RejectedExecutionException => () }
+      lock.synchronized {
+        inflate(lock)
+        first.start()
+        oldest.awaitUnmounted()
+        second.start()
+        middle.awaitUnmounted()
+        third.start()
+        newest.awaitUnmounted()
+        oldest.reject = true
+        middle.reject = true
+      }
       join(third)
-      // The monitor gives up on a thread its scheduler keeps rejecting
-      middle.acceptRejected()
+      middle.reject = false
       join(second)
     } finally {
       oldest.shutdown()
       middle.shutdown()
       newest.shutdown()
+    }
+  }
+
+  /** The thread that leaves a monitor is done once the monitor is free: the
+   *  scheduler of an entrant is not its concern. The entrant is not left behind
+   *  either, although nobody uses the monitor again.
+   */
+  @Test def rejectedEntrantRunsOnceItsSchedulerAccepts(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val scheduler = new RejectingScheduler
+    val entrant = scheduler.newThread(() => lock.synchronized {})
+
+    try {
+      lock.synchronized {
+        inflate(lock)
+        entrant.start()
+        scheduler.awaitUnmounted()
+        scheduler.reject = true
+      }
+      scheduler.settle()
+      assertEquals(Thread.State.RUNNABLE, entrant.getState())
+      scheduler.reject = false
+      join(entrant)
+    } finally scheduler.shutdown()
+  }
+
+  @Test def rejectedNotifiedWaiterRunsOnceItsSchedulerAccepts(): Unit =
+    rejectedWaiterRunsOnceItsSchedulerAccepts { (lock, _, _) =>
+      lock.synchronized(lock.notify())
+    }
+
+  @Test def rejectedTimedOutWaiterRunsOnceItsSchedulerAccepts(): Unit =
+    rejectedWaiterRunsOnceItsSchedulerAccepts { (_, _, expire) => expire.run() }
+
+  @Test def rejectedInterruptedWaiterRunsOnceItsSchedulerAccepts(): Unit =
+    rejectedWaiterRunsOnceItsSchedulerAccepts { (_, waiter, _) =>
+      waiter.interrupt()
+    }
+
+  private def rejectedWaiterRunsOnceItsSchedulerAccepts(
+      wake: (Object, Thread, Runnable) => Unit
+  ): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val scheduler = new RejectingScheduler
+    val waiter = scheduler.newThread { () =>
+      try lock.synchronized { lock.wait(LongMillis) }
+      catch { case _: InterruptedException => () }
+    }
+
+    try {
+      waiter.start()
+      awaitState(waiter, Thread.State.TIMED_WAITING)
+      val expire = scheduler.awaitTimers(1).head
+      scheduler.awaitUnmounted()
+      scheduler.reject = true
+      wake(lock, waiter, expire)
+      scheduler.settle()
+      scheduler.reject = false
+      join(waiter)
+    } finally scheduler.shutdown()
+  }
+
+  /** A scheduler that does not come back leaves its threads blocked. This must
+   *  not go unnoticed, nor be repeated with every retry.
+   */
+  @Test def persistentRejectionIsReportedOnce(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val scheduler = new RejectingScheduler
+    val reports = new ConcurrentLinkedQueue[java.lang.Throwable]()
+    val reported = new CountDownLatch(1)
+    val entrant = scheduler.newThread(() => lock.synchronized {})
+    entrant.setUncaughtExceptionHandler { (thread, ex) =>
+      assertSame(entrant, thread)
+      reports.add(ex)
+      reported.countDown()
+    }
+
+    try {
+      lock.synchronized {
+        inflate(lock)
+        entrant.start()
+        scheduler.awaitUnmounted()
+        scheduler.reject = true
+      }
+      await(reported)
+      scheduler.awaitRejection()
+      scheduler.reject = false
+      join(entrant)
+      assertEquals(1, reports.size())
+      assertEquals("injected", reports.peek().getCause().getMessage())
+    } finally scheduler.shutdown()
+  }
+
+  /** `interrupt` and the thread it wakes take the same internal lock. Were the
+   *  interrupter unmounted there, the rejection of its scheduler would reach
+   *  the other thread, in the middle of being resumed.
+   */
+  @Test def interrupterDoesNotNeedItsScheduler(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val rounds = 2000
+    val waiting = new SingleCarrierScheduler
+    val interrupting = new RejectingScheduler
+    val failure = new AtomicReference[java.lang.Throwable]()
+    @volatile var done = false
+    val waiter = waiting.newThread { () =>
+      try {
+        var interrupted = 0
+        while (interrupted < rounds)
+          try lock.synchronized { lock.wait() }
+          catch { case _: InterruptedException => interrupted += 1 }
+      } catch { case ex: java.lang.Throwable => failure.set(ex) }
+      finally done = true
+    }
+    val interrupter =
+      interrupting.newThread(() => while (!done) waiter.interrupt())
+
+    try {
+      waiter.start()
+      interrupter.start()
+      interrupting.reject = true
+      join(waiter)
+      join(interrupter)
+      assertNull(failure.get())
+      assertEquals(0, interrupting.rejections.get())
+    } finally {
+      done = true
+      waiting.shutdown()
+      interrupting.shutdown()
     }
   }
 }
@@ -333,24 +466,23 @@ private object VirtualThreadMonitorLivenessTest {
   class RejectingScheduler extends SingleCarrierScheduler {
     @volatile var reject = false
     @volatile var onFirstRejection: () => Unit = () => ()
-    private val rejectedTasks = new ConcurrentLinkedQueue[Runnable]()
+    val rejections = new AtomicInteger(0)
 
     override def execute(task: Runnable): Unit =
       if (reject) {
         val onRejection = onFirstRejection
         onFirstRejection = () => ()
         onRejection()
-        rejectedTasks.add(task)
+        rejections.incrementAndGet()
         throw new RejectedExecutionException("injected")
       } else super.execute(task)
 
-    def acceptRejected(): Unit = {
-      reject = false
-      var task = rejectedTasks.poll()
-      while (task != null) {
-        super.execute(task)
-        task = rejectedTasks.poll()
-      }
+    def awaitRejection(): Unit = {
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Timeout)
+      val before = rejections.get()
+      while (rejections.get() == before && System.nanoTime() < deadline)
+        Thread.sleep(1)
+      assertNotEquals(before, rejections.get())
     }
   }
 
