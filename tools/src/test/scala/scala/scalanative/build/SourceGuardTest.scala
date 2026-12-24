@@ -5,8 +5,10 @@ import org.junit.Test
 
 class SourceGuardTest {
   private val options = Seq("-std=gnu11", "-DSCALANATIVE_GC_IMMIX", "-O0")
-  private val posix = SourceGuard.macroStates(options, targetsWindows = false)
-  private val windows = SourceGuard.macroStates(options, targetsWindows = true)
+  private val posix =
+    SourceGuard.macroStates(options, targetsWindows = false).get
+  private val windows =
+    SourceGuard.macroStates(options, targetsWindows = true).get
 
   private def skippedOn(
       macros: String => Option[Boolean],
@@ -44,6 +46,9 @@ class SourceGuardTest {
     assertFalse(skipped("#if SCALANATIVE_X > 1", "int x;", "#endif"))
     assertFalse(skipped("#if SCALANATIVE_X(1)", "int x;", "#endif"))
     assertFalse(skipped("#if defined(SCALANATIVE_X", "int x;", "#endif"))
+    // A macro other than an undefined one may expand to an expression
+    assertFalse(skipped("#if 0 && SCALANATIVE_GC_IMMIX", "int x;", "#endif"))
+    assertFalse(skipped("#if __linux__ && 0", "int x;", "#endif"))
   }
 
   @Test def precedence(): Unit = {
@@ -130,11 +135,35 @@ class SourceGuardTest {
     assertTrue(
       skipped("#if defined(SCALANATIVE_GC_COMMIX)\r", "int x;\r", "#endif\r")
     )
+    val guard = "#if defined(SCALANATIVE_GC_COMMIX)"
+    // Raw strings may hold quotes, comment markers and lines
+    assertFalse(
+      skipped(
+        guard,
+        "const char *s = R\"(\" /* )\";",
+        "#endif",
+        "int y;",
+        guard,
+        "// */",
+        "#endif"
+      )
+    )
+    assertTrue(
+      skipped(guard, "auto s = u8R\"x(", "#endif", ")\" */ )x\";", "#endif")
+    )
+    assertFalse(skipped(guard, "auto s = R\"(", "#endif"))
+  }
+
+  @Test def alternateDirectiveSpellings(): Unit = {
+    val guard = "#if defined(SCALANATIVE_GC_COMMIX)"
+    assertFalse(skipped(guard, "%:else", "int y;", "#endif"))
+    assertFalse(skipped(guard, "??=else", "int y;", "#endif"))
   }
 
   @Test def macroStates(): Unit = {
-    def states(options: String*) =
+    def macroStates(options: String*) =
       SourceGuard.macroStates(options, targetsWindows = false)
+    def states(options: String*) = macroStates(options: _*).get
     assertEquals(Some(true), states("-DSCALANATIVE_A=1")("SCALANATIVE_A"))
     assertEquals(Some(true), states("-D", "SCALANATIVE_A")("SCALANATIVE_A"))
     assertEquals(Some(false), states("-DSCALANATIVE_A")("SCALANATIVE_B"))
@@ -144,9 +173,11 @@ class SourceGuardTest {
     assertEquals(None, states("-USCALANATIVE_A")("SCALANATIVE_A"))
     assertEquals(None, states("-U", "SCALANATIVE_A")("SCALANATIVE_A"))
     assertEquals(Some(true), states("-D_WIN32")("_WIN32"))
-    // Macros may be defined where the options do not say
-    assertEquals(None, states("-include", "a.h")("SCALANATIVE_A"))
-    assertEquals(None, states("@args.txt")("SCALANATIVE_A"))
-    assertEquals(None, states("-Xclang", "-DA")("_WIN32"))
+    assertEquals(Some(true), states("-DSCALANATIVE_F(x)=x")("SCALANATIVE_F"))
+    assertEquals(Some(true), states("-D", "SCALANATIVE_F(x)")("SCALANATIVE_F"))
+    // Macros may be defined, and files included, where the options do not say
+    assertEquals(None, macroStates("-include", "a.h"))
+    assertEquals(None, macroStates("@args.txt"))
+    assertEquals(None, macroStates("-Xclang", "-DA"))
   }
 }

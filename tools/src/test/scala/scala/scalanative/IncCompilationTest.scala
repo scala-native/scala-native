@@ -204,7 +204,8 @@ class IncCompilationTest extends codegen.CodeGenSpec {
   }
 
   @Test def skipNativeSourcesGuardedOut(): Unit = withNativeLibBuild {
-    implicit in => (config, compiler) =>
+    implicit in => (defaultConfig, compiler) =>
+      val config = defaultConfig.withCompilerConfig(_.withGC(GC.immix))
       def sources(): Set[String] = nativeLibObjects(config).keySet.map {
         _.toString.stripSuffix(LLVM.oExt).replace(File.separatorChar, '/')
       }

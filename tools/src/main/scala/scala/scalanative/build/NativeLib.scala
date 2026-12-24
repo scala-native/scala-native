@@ -94,8 +94,11 @@ private[scalanative] object NativeLib {
             .flatMap { empty =>
               if (!empty) compile()
               else {
-                // An object left by another config must not be linked
-                Files.deleteIfExists(objectPath)
+                /* An object left by another config must not be linked, nor
+                 * the executable that it was linked into be reused.
+                 */
+                if (Files.deleteIfExists(objectPath))
+                  Files.deleteIfExists(config.buildPath)
                 config.logger.debug(s"Skipping $path: empty once preprocessed")
                 Future.successful(None)
               }
@@ -124,10 +127,9 @@ private[scalanative] object NativeLib {
       LLVM.compileFlags(path.abs, fileOptions)(config, analysis)
     val source =
       new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1)
-    SourceGuard.isEmpty(
-      source,
-      SourceGuard.macroStates(options, config.targetsWindows)
-    )
+    SourceGuard
+      .macroStates(options, config.targetsWindows)
+      .exists(SourceGuard.isEmpty(source, _))
   }
 
   /** Update the project configuration if a project `Descriptor` is present.

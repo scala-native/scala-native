@@ -50,17 +50,21 @@ private[build] object SourceGuard {
             case _ => loop(index + 1, depth)
           }
       }
-    lines.nonEmpty && loop(0, 0)
+    // `%:` and `??=` also introduce directives, but are not followed here
+    def alternateDirective(line: String) =
+      line.startsWith("%:") || line.startsWith("??=")
+    lines.nonEmpty && !lines.exists(alternateDirective) && loop(0, 0)
   }
 
   /** The state of the macros at the first line of a source compiled with
-   *  `options`, see [[SourceGuard]].
+   *  `options`, see [[SourceGuard]], or `None` if the options can add to the
+   *  source in ways not followed here, so that no source may be skipped.
    */
   def macroStates(
       options: Seq[String],
       targetsWindows: Boolean
-  ): String => Option[Boolean] = {
-    // Options that can define macros in ways not followed here
+  ): Option[String => Option[Boolean]] = {
+    // Options that can define macros or include files in ways not followed
     val opaque = options.exists { option =>
       opaqueOptions(option) || opaqueOptionPrefixes.exists(option.startsWith(_))
     }
@@ -72,20 +76,22 @@ private[build] object SourceGuard {
           case (option, _) if option.startsWith(flag) =>
             option.drop(flag.length)
         }
-        .map(_.takeWhile(_ != '='))
+        // The name of `NAME=value` or of a function-like `NAME(args)=value`
+        .map(_.takeWhile(c => c != '=' && c != '('))
         .toSet
     val defined = macroNames("-D")
     val undefined = macroNames("-U")
 
-    if (opaque) _ => None
+    if (opaque) None
     else
-      name =>
+      Some { name =>
         if (undefined(name)) None
         else if (defined(name)) Some(true)
         else if (name.startsWith("SCALANATIVE_") ||
             name.startsWith("__SCALANATIVE_")) Some(false)
         else if (!targetsWindows && windowsMacros(name)) Some(false)
         else None
+      }
   }
 
   private val windowsMacros = Set("_WIN32", "_WIN64", "WIN32")
@@ -120,6 +126,19 @@ private[build] object SourceGuard {
       } else if (text.startsWith("//", i)) {
         val end = text.indexOf('\n', i)
         i = if (end < 0) n else end
+      } else if (c == '"' && isRawStringPrefix(text, i)) {
+        // A C++ raw string, `R"delimiter( ... )delimiter"`, may hold quotes,
+        // comment markers and lines. Unterminated, it hides the rest of the
+        // source, which then cannot be found empty.
+        val open = text.indexOf('(', i)
+        val delimiter = if (open < 0) "" else text.substring(i + 1, open)
+        val end =
+          if (open < 0 || delimiter.length > 16 ||
+              delimiter.exists(d => d.isWhitespace || "()\\\"".indexOf(d) >= 0))
+            -1
+          else text.indexOf(")" + delimiter + "\"", open)
+        i = if (end < 0) n else end + delimiter.length + 2
+        out.append("\"\"")
       } else if (c == '"' || c == '\'') {
         // A literal ends at its closing quote, or at the end of the line in
         // code that is not C, such as an apostrophe in an assembly comment.
@@ -136,6 +155,20 @@ private[build] object SourceGuard {
     }
     out.toString.split('\n').toIndexedSeq.map(_.trim).filter(_.nonEmpty)
   }
+
+  /** Whether the quote at `quote` opens a raw string: it follows one of the
+   *  prefixes `R`, `LR`, `uR`, `UR` or `u8R`.
+   */
+  private def isRawStringPrefix(text: String, quote: Int): Boolean = {
+    var start = quote
+    while (start > 0 && isIdentifierPart(text.charAt(start - 1))) start -= 1
+    rawStringPrefixes(text.substring(start, quote))
+  }
+
+  private val rawStringPrefixes = Set("R", "LR", "uR", "UR", "u8R")
+
+  private def isIdentifierPart(c: Char): Boolean =
+    c.isLetterOrDigit || c == '_'
 
   private val directivePattern = Pattern.compile("""#\s*([a-z]+)\s*(.*)""")
 
@@ -221,9 +254,12 @@ private[build] object SourceGuard {
       case number if number.nonEmpty && number.forall(_.isDigit) =>
         Some(number.exists(_ != '0'))
       case name if isIdentifier(name) =>
-        // An undefined macro is 0, the value of a defined one is not known
-        if (peek == "(") throw Unsupported
-        if (isDefined(name).contains(false)) Some(false) else None
+        /* An undefined macro is 0. Any other may expand to an expression
+         * that binds with the tokens around it, as in `0 && A` with `A` being
+         * `1 || 1`, so the whole condition is unknown.
+         */
+        if (peek == "(" || !isDefined(name).contains(false)) throw Unsupported
+        Some(false)
       case _ => throw Unsupported
     }
 
