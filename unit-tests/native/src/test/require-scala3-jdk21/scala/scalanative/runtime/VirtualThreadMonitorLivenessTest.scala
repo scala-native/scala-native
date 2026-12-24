@@ -2,7 +2,8 @@ package scala.scalanative.runtime
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.{
-  ConcurrentLinkedQueue, CountDownLatch, ExecutorService, Executors, TimeUnit
+  ConcurrentLinkedQueue, CountDownLatch, ExecutorService, Executors,
+  RejectedExecutionException, TimeUnit
 }
 
 import org.junit.Assert._
@@ -88,6 +89,53 @@ class VirtualThreadMonitorLivenessTest {
       assertTrue(interrupted.get())
     } finally scheduler.shutdown()
   }
+
+  /** While a rejected wake looks for another thread to wake, the monitor is
+   *  free and nominates one after the other. An owner which sees a nomination
+   *  wakes nobody, so nobody may be left out, even when the queue changes.
+   */
+  @Test def rejectedWakesReachLastEntrant(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val oldest = new RejectingScheduler
+    val middle = new RejectingScheduler
+    val newest = new SingleCarrierScheduler
+    val first = oldest.newThread(() => lock.synchronized {})
+    val second = middle.newThread(() => lock.synchronized {})
+    val third = newest.newThread(() => lock.synchronized {})
+
+    // The wake of `first` was rejected and `second` is nominated. Now `first`
+    // runs, enters and leaves the monitor, before `second` is rejected too.
+    middle.onFirstRejection = () => {
+      oldest.acceptRejected()
+      join(first)
+    }
+
+    try {
+      try
+        lock.synchronized {
+          inflate(lock)
+          first.start()
+          oldest.awaitUnmounted()
+          second.start()
+          middle.awaitUnmounted()
+          third.start()
+          newest.awaitUnmounted()
+          oldest.reject = true
+          middle.reject = true
+        }
+      catch { case _: RejectedExecutionException => () }
+      join(third)
+      // The monitor gives up on a thread its scheduler keeps rejecting
+      middle.acceptRejected()
+      join(second)
+    } finally {
+      oldest.shutdown()
+      middle.shutdown()
+      newest.shutdown()
+    }
+  }
 }
 
 private object VirtualThreadMonitorLivenessTest {
@@ -166,6 +214,30 @@ private object VirtualThreadMonitorLivenessTest {
     }
 
     def shutdown(): Unit = pool.shutdownNow()
+  }
+
+  class RejectingScheduler extends SingleCarrierScheduler {
+    @volatile var reject = false
+    @volatile var onFirstRejection: () => Unit = () => ()
+    private val rejectedTasks = new ConcurrentLinkedQueue[Runnable]()
+
+    override def execute(task: Runnable): Unit =
+      if (reject) {
+        val onRejection = onFirstRejection
+        onFirstRejection = () => ()
+        onRejection()
+        rejectedTasks.add(task)
+        throw new RejectedExecutionException("injected")
+      } else super.execute(task)
+
+    def acceptRejected(): Unit = {
+      reject = false
+      var task = rejectedTasks.poll()
+      while (task != null) {
+        super.execute(task)
+        task = rejectedTasks.poll()
+      }
+    }
   }
 
   def platformThread(task: Runnable): Thread = {

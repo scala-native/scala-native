@@ -1127,56 +1127,33 @@ private[monitor] class ObjectMonitor(obj: Object)
    *  strands entrants or notified Object.wait() waiters.
    */
   private def wakeFallbackEntrant(excluded: Thread): Unit = {
-    atomic_thread_fence(memory_order_seq_cst)
-    var skipFromTail = 0
+    // Nodes leave the list meanwhile, so the ones already tried are told apart
+    // by the last one that rejected the wake, not by their position.
+    var rejected: WaiterNode = null
     var done = false
+    atomic_thread_fence(memory_order_seq_cst)
     while (!done && !isDeflated && (ownerThread eq null) &&
         (successorThread eq null)) {
-      val head = entryList
-      var len = 0
-      var cur = head
-      while (cur != null) {
-        len += 1
+      // The oldest one which is newer than `rejected`
+      var candidate: WaiterNode = null
+      var cur = entryList
+      while (cur != null && (cur ne rejected)) {
+        if ((cur.thread ne excluded) && cur.state == WaiterNode.InEnterQueue)
+          candidate = cur
         cur = cur.next
       }
-      val targetIdx = len - 1 - skipFromTail
-      if (targetIdx < 0) {
+      if (candidate == null || !casSuccessorThread(null, candidate.thread))
         done = true
-      } else {
-        var idx = 0
-        var candidate = head
-        while (candidate != null && idx < targetIdx) {
-          idx += 1
-          candidate = candidate.next
-        }
-        if (candidate == null) {
-          done = true
-        } else if ((candidate.thread eq excluded) ||
-            (candidate.state != WaiterNode.InEnterQueue)) {
-          skipFromTail += 1
-        } else {
-          val candidateThread = candidate.thread
-          if (!casSuccessorThread(null, candidateThread)) {
-            done = true
-          } else {
-            atomic_thread_fence(memory_order_seq_cst)
-            if (isDeflated || (ownerThread ne null)) {
-              if (successorThread eq candidateThread) {
-                casSuccessorThread(candidateThread, null)
-              }
-              done = true
-            } else if (candidate.state != WaiterNode.InEnterQueue) {
-              if (successorThread eq candidateThread) {
-                casSuccessorThread(candidateThread, null)
-              }
-              skipFromTail += 1
-            } else if (tryWakeSingleQueuedNode(candidate) == null) {
-              done = true
-            } else {
-              skipFromTail += 1
-            }
-          }
-        }
+      else {
+        atomic_thread_fence(memory_order_seq_cst)
+        if (isDeflated || (ownerThread ne null) ||
+            candidate.state != WaiterNode.InEnterQueue)
+          // An owner may have seen this nomination and left without waking
+          // anyone: withdraw it, then look at the monitor again.
+          casSuccessorThread(candidate.thread, null)
+        else if (tryWakeSingleQueuedNode(candidate) == null) done = true
+        else rejected = candidate
+        atomic_thread_fence(memory_order_seq_cst)
       }
     }
   }
