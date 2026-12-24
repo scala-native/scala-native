@@ -168,6 +168,15 @@ class StringGetBytesUtf8Test {
     check(long.substring(1, 65))
   }
 
+  // Scala Native counts the bytes in blocks of 4096 chars
+  @Test def surrogatesAtEndOfCountedBlock(): Unit =
+    for (s <- Seq(High + Low, High, Low, High + High + Low, High + Low + Low);
+        n <- 4093 to 4097)
+      check(
+        bytes(Seq.fill(n)('x'.toInt): _*) ++ reference(s) ++ bytes('x'),
+        "x" * n + s + "x"
+      )
+
   @Test def emptyStrings(): Unit = {
     val s = "a€b"
     for (e <- Seq(

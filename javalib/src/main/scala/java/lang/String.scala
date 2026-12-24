@@ -597,7 +597,7 @@ final class _String()
         if (count > 0) _String.copyRaw(value, offset, bytes, 0, count, LATIN1)
         return bytes
       }
-    }
+    } else if (encoding eq StandardCharsets.UTF_8) return utf16ToUtf8()
     val chars =
       if (coder == UTF16) CharBuffer.wrap(utf16Chars, offset, count)
       else CharBuffer.wrap(toCharArray())
@@ -632,6 +632,63 @@ final class _String()
       }
       j += 1
       i += 1
+    }
+    bytes
+  }
+
+  // UTF-8: a surrogate that is not part of a pair becomes '?'
+  private def utf16ToUtf8(): Array[scala.Byte] = {
+    import Intrinsics._
+    val count = this.count // spares a load of the field for each char
+    val src = utf16Raw(offset)
+    val length = StringCoding.utf8Length(fromRawPtr(src), count.toCSize)
+    if (length > Int.MaxValue)
+      throw new OutOfMemoryError("Required array size too large")
+    val size = length.toInt
+    val bytes = new Array[scala.Byte](size)
+    val dst = RuntimeArray.unsafeElemRawPtr(bytes, 0, LATIN1)
+    @alwaysinline def char(i: Int) = loadChar(_String.charPtr(src, i))
+    @alwaysinline def put(j: Int, b: Int) =
+      storeByte(elemRawPtr(dst, j), b.toByte)
+    // A continuation byte with the low 6 bits of `b`
+    @alwaysinline def cont(j: Int, b: Int) = put(j, 0x80 | (b & 0x3f))
+    var i = 0
+    var j = 0
+    // The chars take exactly `size` bytes, unless a racing StringBuilder that
+    // shares their array changes them after the count: then a char that no
+    // longer fits becomes '?', and the end is cut off or stays 0
+    while (i < count && j < size) {
+      val c = char(i)
+      val room = size - j
+      i += 1
+      if (c < 0x80) {
+        put(j, c)
+        j += 1
+      } else if (c < 0x800 && room >= 2) {
+        put(j, 0xc0 | (c >> 6))
+        cont(j + 1, c)
+        j += 2
+      } else if (!Character.isSurrogate(c) && room >= 3) {
+        put(j, 0xe0 | (c >> 12))
+        cont(j + 1, c >> 6)
+        cont(j + 2, c)
+        j += 3
+      } else {
+        // One load for the check and the use
+        val next = if (i < count) char(i) else '\u0000'
+        if (room >= 4 && Character.isSurrogatePair(c, next)) {
+          val cp = Character.toCodePoint(c, next)
+          put(j, 0xf0 | (cp >> 18))
+          cont(j + 1, cp >> 12)
+          cont(j + 2, cp >> 6)
+          cont(j + 3, cp)
+          i += 1
+          j += 4
+        } else {
+          put(j, '?')
+          j += 1
+        }
+      }
     }
     bytes
   }
@@ -2764,6 +2821,9 @@ private[lang] object StringCoding {
 
   @name("scalanative_string_count_high")
   def countHigh(src: Ptr[scala.Byte], len: CSize): CSize = extern
+
+  @name("scalanative_string_utf8_length")
+  def utf8Length(src: Ptr[scala.Byte], len: CSize): scala.Long = extern
 
   @name("scalanative_string_latin1_mismatch_utf16")
   def latin1MismatchUtf16(
