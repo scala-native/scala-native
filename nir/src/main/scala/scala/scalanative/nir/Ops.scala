@@ -12,8 +12,8 @@ sealed abstract class Op {
 
   final def resty: Type = this match {
     case Op.Call(Type.Function(_, ret), _, _) => ret
-    case Op.Load(ty, _, _)                    => ty
-    case Op.Store(_, _, _, _)                 => Type.Unit
+    case Op.Load(ty, _, _, _)                 => ty
+    case Op.Store(_, _, _, _, _)              => Type.Unit
     case Op.Elem(_, _, _)                     => Type.Ptr
     case Op.Extract(aggr, indexes) => aggr.ty.elemty(indexes.map(Val.Int(_)))
     case Op.Insert(aggr, _, _)     => aggr.ty
@@ -120,13 +120,15 @@ object Op {
   final case class Load(
       ty: Type,
       ptr: Val,
-      memoryOrder: Option[MemoryOrder] = None
+      memoryOrder: Option[MemoryOrder] = None,
+      access: MemoryAccess = MemoryAccess.Raw
   ) extends Op
   final case class Store(
       ty: Type,
       ptr: Val,
       value: Val,
-      memoryOrder: Option[MemoryOrder] = None
+      memoryOrder: Option[MemoryOrder] = None,
+      access: MemoryAccess = MemoryAccess.Raw
   ) extends Op
   final case class Elem(ty: Type, ptr: Val, indexes: Seq[Val]) extends Op
   final case class Extract(aggr: Val, indexes: Seq[Int]) extends Op
