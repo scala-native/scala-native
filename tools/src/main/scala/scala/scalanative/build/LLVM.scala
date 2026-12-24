@@ -454,6 +454,8 @@ private[scalanative] object LLVM {
     MRICompatibleAR match {
       case None =>
         val ar = Discover.discover("ar")
+        // `ar rc` keeps the members of an existing archive that are not given
+        Files.deleteIfExists(config.buildPath)
         val command = Seq(ar.abs, "rc", config.buildPath.abs) ++ stageFiles()
         config.logger.running(command)
         Process(command, config.workDir.toFile())

@@ -95,9 +95,11 @@ private[scalanative] object NativeLib {
               if (!empty) compile()
               else {
                 /* An object left by another config must not be linked, nor
-                 * the executable that it was linked into be reused.
+                 * the output that it may have been linked into be reused.
+                 * After a config change, as when the sources were replaced,
+                 * that output may remain without the object.
                  */
-                if (Files.deleteIfExists(objectPath))
+                if (Files.deleteIfExists(objectPath) || configChanged)
                   Files.deleteIfExists(config.buildPath)
                 config.logger.debug(s"Skipping $path: empty once preprocessed")
                 Future.successful(None)

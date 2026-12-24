@@ -30,8 +30,15 @@ private[build] object SourceGuard {
   /** Whether `source` is empty after preprocessing, given the macros that
    *  `isDefined` knows to be defined (`Some(true)`) or not (`Some(false)`).
    */
-  def isEmpty(source: String, isDefined: String => Option[Boolean]): Boolean = {
-    val lines = significantLines(source)
+  def isEmpty(source: String, isDefined: String => Option[Boolean]): Boolean =
+    significantLines(source).exists { lines =>
+      isEmpty(lines, isDefined)
+    }
+
+  private def isEmpty(
+      lines: IndexedSeq[String],
+      isDefined: String => Option[Boolean]
+  ): Boolean = {
     @tailrec def loop(index: Int, depth: Int): Boolean =
       if (index == lines.size) depth == 0
       else {
@@ -50,10 +57,7 @@ private[build] object SourceGuard {
             case _ => loop(index + 1, depth)
           }
       }
-    // `%:` and `??=` also introduce directives, but are not followed here
-    def alternateDirective(line: String) =
-      line.startsWith("%:") || line.startsWith("??=")
-    lines.nonEmpty && !lines.exists(alternateDirective) && loop(0, 0)
+    lines.nonEmpty && loop(0, 0)
   }
 
   /** The state of the macros at the first line of a source compiled with
@@ -77,7 +81,7 @@ private[build] object SourceGuard {
             option.drop(flag.length)
         }
         // The name of `NAME=value` or of a function-like `NAME(args)=value`
-        .map(_.takeWhile(c => c != '=' && c != '('))
+        .map(_.dropWhile(_.isWhitespace).takeWhile(isIdentifierPart))
         .toSet
     val defined = macroNames("-D")
     val undefined = macroNames("-U")
@@ -106,18 +110,23 @@ private[build] object SourceGuard {
     "--define-macro",
     "--undefine-macro",
     "-Wp,",
+    "--config",
     "@"
   )
 
   /** The lines of `source` without comments, line continuations and blank
-   *  lines, trimmed.
+   *  lines, trimmed, or `None` if it uses what is not followed here: a raw
+   *  string literal, in which comments and continuations are not removed, a
+   *  `??/` trigraph, which continues a line, or a directive introduced by `%:`
+   *  or `??=`.
    */
-  private def significantLines(source: String): IndexedSeq[String] = {
+  private def significantLines(source: String): Option[IndexedSeq[String]] = {
     val text = source.replace("\\\r\n", "").replace("\\\n", "")
+    var unsupported = source.contains("??/")
     val out = new java.lang.StringBuilder(text.length)
     val n = text.length
     var i = 0
-    while (i < n) {
+    while (i < n && !unsupported) {
       val c = text.charAt(i)
       if (text.startsWith("/*", i)) {
         val end = text.indexOf("*/", i + 2)
@@ -127,18 +136,7 @@ private[build] object SourceGuard {
         val end = text.indexOf('\n', i)
         i = if (end < 0) n else end
       } else if (c == '"' && isRawStringPrefix(text, i)) {
-        // A C++ raw string, `R"delimiter( ... )delimiter"`, may hold quotes,
-        // comment markers and lines. Unterminated, it hides the rest of the
-        // source, which then cannot be found empty.
-        val open = text.indexOf('(', i)
-        val delimiter = if (open < 0) "" else text.substring(i + 1, open)
-        val end =
-          if (open < 0 || delimiter.length > 16 ||
-              delimiter.exists(d => d.isWhitespace || "()\\\"".indexOf(d) >= 0))
-            -1
-          else text.indexOf(")" + delimiter + "\"", open)
-        i = if (end < 0) n else end + delimiter.length + 2
-        out.append("\"\"")
+        unsupported = true
       } else if (c == '"' || c == '\'') {
         // A literal ends at its closing quote, or at the end of the line in
         // code that is not C, such as an apostrophe in an assembly comment.
@@ -153,7 +151,11 @@ private[build] object SourceGuard {
         i += 1
       }
     }
-    out.toString.split('\n').toIndexedSeq.map(_.trim).filter(_.nonEmpty)
+    val lines =
+      out.toString.split('\n').toIndexedSeq.map(_.trim).filter(_.nonEmpty)
+    def alternateDirective(line: String) =
+      line.startsWith("%:") || line.startsWith("??=")
+    if (unsupported || lines.exists(alternateDirective)) None else Some(lines)
   }
 
   /** Whether the quote at `quote` opens a raw string: it follows one of the

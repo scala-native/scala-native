@@ -136,7 +136,8 @@ class SourceGuardTest {
       skipped("#if defined(SCALANATIVE_GC_COMMIX)\r", "int x;\r", "#endif\r")
     )
     val guard = "#if defined(SCALANATIVE_GC_COMMIX)"
-    // Raw strings may hold quotes, comment markers and lines
+    // Raw strings may hold quotes, comment markers and lines, or be plain
+    // strings in C, so they prevent skipping
     assertFalse(
       skipped(
         guard,
@@ -148,9 +149,14 @@ class SourceGuardTest {
         "#endif"
       )
     )
-    assertTrue(
+    assertFalse(
       skipped(guard, "auto s = u8R\"x(", "#endif", ")\" */ )x\";", "#endif")
     )
+    assertFalse(
+      skipped(guard, "auto s = R\"(\";", "#endif", "int y;", guard, "\")\";")
+    )
+    // `??/` is a backslash, which may continue a line
+    assertFalse(skipped(guard, "#el??/", "se", "int y;", "#endif"))
     assertFalse(skipped(guard, "auto s = R\"(", "#endif"))
   }
 
@@ -175,9 +181,11 @@ class SourceGuardTest {
     assertEquals(Some(true), states("-D_WIN32")("_WIN32"))
     assertEquals(Some(true), states("-DSCALANATIVE_F(x)=x")("SCALANATIVE_F"))
     assertEquals(Some(true), states("-D", "SCALANATIVE_F(x)")("SCALANATIVE_F"))
+    assertEquals(Some(true), states("-D SCALANATIVE_A = 1")("SCALANATIVE_A"))
     // Macros may be defined, and files included, where the options do not say
     assertEquals(None, macroStates("-include", "a.h"))
     assertEquals(None, macroStates("@args.txt"))
     assertEquals(None, macroStates("-Xclang", "-DA"))
+    assertEquals(None, macroStates("--config=a.cfg"))
   }
 }
