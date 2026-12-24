@@ -35,7 +35,7 @@ private[java] final class VirtualThread(
     private var task: Runnable | Null
 ) extends Thread(name, characteristics)
     with runtime.VirtualThread {
-  import java.lang.VirtualThread.{Boundary, State}
+  import java.lang.VirtualThread.{Boundary, State, pinned}
 
   if (!isVirtualThreadsSupported) UnsupportedFeature.virtualThreads()
   Objects.requireNonNull(task)
@@ -385,8 +385,11 @@ private[java] final class VirtualThread(
     state = State.Running
   }
 
-  /** A notified Object.wait() VT is no longer waiting for notification; it is queued to re-enter the monitor. */
-  override protected def doMarkBlockedOnMonitorEnter(): Unit = {
+  /** A notified Object.wait() VT is no longer waiting for notification; it is queued to re-enter the monitor.
+   *
+   *  Pinned: the notifier holds the lock of the wait list, for which others spin on their carriers.
+   */
+  override protected def doMarkBlockedOnMonitorEnter(): Unit = pinned {
     var s = state
     var done = false
     while (!done) {
@@ -404,12 +407,14 @@ private[java] final class VirtualThread(
    *  Single entry for `Object.notify` / timed wait expiry and for waking a contender after monitor exit. Handles
    *  `Blocking` so an exit that happens before the VT reaches `Blocked` still schedules a run.
    *
+   *  Pinned: the caller may hold the lock of a wait list, and this thread takes `resumeLock` when it runs.
+   *
    *  @param resume
    *    continuation published by `publishResume` for this wait/enter
    *  @param generation
    *    generation paired with `resume` (stale wakeups are ignored)
    */
-  private[java] def unblock(resume: () => Unit, generation: Long): Unit = {
+  private[java] def unblock(resume: () => Unit, generation: Long): Unit = pinned {
     var shouldSchedule = false
     var cancelTimed = false
     // Validate (resume, generation) and transition state atomically under
@@ -476,7 +481,8 @@ private[java] final class VirtualThread(
     if (Thread.currentThread() ne this)
       throw new IllegalThreadStateException("getAndClearInterrupt must be called on the current thread")
     val value = interruptedState
-    if (value) {
+    // Pinned: unmount() takes interruptLock on the carrier
+    if (value) pinned {
       interruptLock.synchronized {
         interruptedState = false
         carrierThread.clearInterrupt()
@@ -491,7 +497,8 @@ private[java] final class VirtualThread(
    */
   override def interrupt(): Unit = {
     if (Thread.currentThread() ne this) {
-      interruptLock.synchronized {
+      // Pinned: mount() and unmount() take interruptLock on the carrier
+      pinned(interruptLock.synchronized {
         interruptedState = true
         carrierThread match {
           case null    => ()
@@ -505,7 +512,7 @@ private[java] final class VirtualThread(
           currentWaitResumeGeneration = 0L
           unblock(resume, generation)
         }
-      }
+      })
       unpark()
       // Unblock if blocked and schedule execution of the continuation
     } else {
@@ -519,19 +526,16 @@ private[java] final class VirtualThread(
 
   // ---------------------------------------------------------------------------
   // Sleep & LockSupport park / unpark
-  // pinnedForSubmit: true while submitting to the scheduler from this VT; park pins the carrier instead of yielding.
   // ---------------------------------------------------------------------------
 
-  // True while this VT is submitting a task to the scheduler.
-  // Prevents yielding (unmounting) so the carrier stays stable during submit,
-  // analogous to pinning around scheduler submission.
-  @volatile private var pinnedForSubmit: scala.Boolean = false
+  /** Nesting depth of `VirtualThread.pinned`; accessed by this thread only. */
+  private var pinDepth: Int = 0
 
   // Without an active enclosing continuation stack (between mount and
   // boundary/continue entry, or inside an `onSuspend` callback after leaving
   // the continuation stack) the VT cannot suspend, so it blocks its carrier.
   override def isPinned: scala.Boolean =
-    pinnedForSubmit || !onContinuationStack || (boundary == null) ||
+    pinDepth != 0 || !onContinuationStack || (boundary == null) ||
       (state != State.Running) || super.isPinned
 
   /** Timed `LockSupport.parkNanos` for this VT: may yield the continuation or pin the native carrier when already
@@ -767,27 +771,24 @@ private[java] final class VirtualThread(
       runDispatchState match {
         case DispatchState.Idle =>
           if (compareAndSetDispatchState(DispatchState.Idle, DispatchState.Queued)) {
-            // Pin this VT (prevent unmounting) while submitting, so the carrier
-            // stays stable during the submit.
             val submitter = Thread.currentThread()
-            val needsPin = submitter eq this
-            if (needsPin) pinnedForSubmit = true
-            try {
-              if (deferTo != null)
-                deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(deferTo, runLoop)
-              else {
-                val useLazy =
-                  !needsPin && lazily &&
-                    scheduler.isCarrierThread(submitter) &&
-                    scheduler.isCarrierIdle(submitter)
-                submitScheduledRun(useLazy)
+            // Pinned, so the carrier stays stable during the submit
+            try
+              pinned {
+                if (deferTo != null)
+                  deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(deferTo, runLoop)
+                else {
+                  val useLazy =
+                    (submitter ne this) && lazily &&
+                      scheduler.isCarrierThread(submitter) &&
+                      scheduler.isCarrierIdle(submitter)
+                  submitScheduledRun(useLazy)
+                }
               }
-            } catch {
+            catch {
               case ex: Throwable =>
                 compareAndSetDispatchState(DispatchState.Queued, DispatchState.Idle)
                 throw ex
-            } finally {
-              if (needsPin) pinnedForSubmit = false
             }
             done = true
           }
@@ -1046,7 +1047,8 @@ private[java] final class VirtualThread(
   /** Marks `Terminated` and signals `termination` exactly once (if present) when the `task` finishes or fails fatally.
    */
   private def afterDone(): Unit = {
-    consumeResume()
+    // Pinned: unblock() takes `resumeLock` on carriers, which must not wait for an unmounted owner
+    pinned(consumeResume())
     currentWaitResume = null
     currentWaitResumeGeneration = 0L
     state = State.Terminated
@@ -1174,6 +1176,20 @@ object VirtualThread {
   private final val EagerUnparksShift = 8
   private final val MinEagerUnparks = 8L
   private final val MaxEagerUnparks = 8192L
+
+  /** Runs `body` without unmounting the current thread when that is a virtual thread: where it has to block, it blocks
+   *  its carrier. For the internal critical sections other threads wait for on their carriers, and for submitting to a
+   *  scheduler: an unmounted owner might wait for the very carrier it keeps busy.
+   */
+  private inline def pinned[T](inline body: T): T = {
+    val current = Thread.currentThread() match {
+      case current: VirtualThread => current
+      case _                      => null
+    }
+    if (current != null) current.pinDepth += 1
+    try body
+    finally if (current != null) current.pinDepth -= 1
+  }
 
   private[java] type Boundary = Continuations.BoundaryLabel[Unit]
   private[java] type Continuation = () => Unit
