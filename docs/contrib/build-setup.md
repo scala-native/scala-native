@@ -23,18 +23,15 @@ git config --global core.longpaths true
 Enable [Developer Mode](https://learn.microsoft.com/windows/apps/get-started/enable-your-device-for-development)
 or clone from an elevated shell to allow Git to create symbolic links.
 
-If the build fails with `Cannot apply patch for ...`, the patches were checked
-out with CRLF line endings or as text files containing the path of the link
-target. Change the settings above and check the patches out again. This discards
+If the build fails with `Cannot apply patch for ...`, Git checked out the
+symbolic links as text files, or an older clone has patches with CRLF line
+endings. Fix the settings above and check the patches out again. This discards
 local changes in `scalalib`:
 
 ```powershell
 Remove-Item -Recurse scalalib
 git checkout -- scalalib
 ```
-
-If the clone fails with `Filename too long`, set `core.longpaths` or clone into
-a shorter path.
 
 ### Native dependencies
 
@@ -54,12 +51,12 @@ The library name depends on the zlib version, see
 
 ### Running tests
 
-The commands from the [Quick Start Guide](./quickstart.md#test) work the same on
-Windows, for example to run a single test class or a single scripted test:
+The [Quick Start Guide](./quickstart.md#test) shows how to run all tests, a
+single test class or a single scripted test. Quote commands with arguments when
+passing them to `sbt` from the shell:
 
 ```powershell
 sbt "tests3/testOnly *.RandomTest"
-sbt "test-scripted 3 platform-specific/hello-world"
 ```
 
 ### Windows on ARM64
