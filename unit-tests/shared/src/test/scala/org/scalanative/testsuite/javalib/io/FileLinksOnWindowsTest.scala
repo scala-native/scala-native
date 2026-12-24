@@ -55,9 +55,11 @@ class FileLinksOnWindowsTest {
 
     attributesOfLink(link).setHidden(true)
     assertFalse("hidden link", file.isHidden())
+    assertFalse("hidden link", Files.isHidden(link))
     attributesOfLink(link).setHidden(false)
     attributesOfLink(target).setHidden(true)
     assertTrue("hidden target", file.isHidden())
+    assertTrue("hidden target", Files.isHidden(link))
     attributesOfLink(target).setHidden(false)
   }
 

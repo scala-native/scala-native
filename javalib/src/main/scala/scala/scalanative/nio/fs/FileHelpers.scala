@@ -50,10 +50,10 @@ object FileHelpers {
       else Normal
   }
 
+  /** Null when the directory cannot be opened. */
   def list[T: ClassTag](
       path: String,
-      f: (String, FileType) => T,
-      allowEmpty: Boolean = false
+      f: (String, FileType) => T
   ): Array[T] = Zone.acquire { implicit z =>
     lazy val buffer = UnrolledBuffer.empty[T]
 
@@ -67,10 +67,8 @@ object FileHelpers {
     def listUnix() = {
       val dir = opendir(toCString(path))
 
-      if (dir == null) {
-        if (!allowEmpty) throw UnixException(path, posixErrno.errno)
-        null
-      } else
+      if (dir == null) null
+      else
         Zone.acquire { implicit z =>
           try {
             var elem = alloc[dirent]()
@@ -98,11 +96,9 @@ object FileHelpers {
       val searchHandle =
         FindFirstFileW(toWindowsPath(searchPath), fileData)
       if (searchHandle == INVALID_HANDLE_VALUE) {
-        val err = GetLastError()
         // An empty root directory does not even contain "."
-        if (err == ErrorCodes.ERROR_FILE_NOT_FOUND) Array.empty[T]
-        else if (allowEmpty) null
-        else throw WindowsException.onPathWithLastEror(path, err)
+        if (GetLastError() == ErrorCodes.ERROR_FILE_NOT_FOUND) Array.empty[T]
+        else null
       } else {
         try {
           while ({
