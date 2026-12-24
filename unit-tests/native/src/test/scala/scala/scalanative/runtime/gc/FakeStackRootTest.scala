@@ -13,44 +13,52 @@ import scala.scalanative.unsafe._
 class FakeStackRootTest {
   import FakeStackRootTest._
 
-  @Test def stackallocRootSurvivesGC(): Unit = {
+  @Test def fakeStackFrameRootSurvivesGC(): Unit = {
     assumeTrue(
       "requires Immix or Commix",
       LinktimeInfo.gc.isImmix || LinktimeInfo.gc.isCommix
     )
     assumeTrue("weak references", LinktimeInfo.isWeakReferenceSupported)
 
-    val ref = hold()
-    assertNotNull("object in stackalloc was collected", ref.get())
+    ref = null
+    survived = false
+    val inFakeStack = Native.collectFromFakeFrame(storeObject, checkObject)
+    // Without ASan, or without its detect_stack_use_after_return, the slot is
+    // on the real stack
+    if (inFakeStack >= 0)
+      assertEquals("slot is in a fake stack frame", 1, inFakeStack)
+    assertTrue("object referenced from a fake stack was collected", survived)
   }
 }
 
 object FakeStackRootTest {
   final class Box(val value: Long)
 
+  // Not GC roots, so the object can be collected
+  @volatile var ref: WeakReference[Box] = _
+  @volatile var survived = false
+
+  val storeObject: CFuncPtr1[Ptr[Ptr[Byte]], Unit] =
+    CFuncPtr1.fromScalaFunction { (slot: Ptr[Ptr[Byte]]) =>
+      ref = store(slot)
+    }
+
+  val checkObject: CFuncPtr0[Unit] =
+    CFuncPtr0.fromScalaFunction { () =>
+      survived = ref.get() != null
+    }
+
   @noinline def store(slot: Ptr[Ptr[Byte]]): WeakReference[Box] = {
     val obj = new Box(42L)
     !slot = fromRawPtr[Byte](Intrinsics.castObjectToRawPtr(obj))
-    new WeakReference(obj) // not a GC root, so the object can be collected
-  }
-
-  @noinline def hold(): WeakReference[Box] = {
-    val slot = stackalloc[Ptr[Byte]]()
-    val ref = store(slot)
-    if (LinktimeInfo.asanEnabled)
-      assertTrue(
-        "stackalloc was not placed on the fake stack",
-        Native.inFakeStack(slot) != 0
-      )
-    Native.collect(slot)
-    ref
+    new WeakReference(obj)
   }
 
   @extern private object Native {
-    @name("scalanative_test_slot_is_in_fake_stack")
-    def inFakeStack(slot: Ptr[Ptr[Byte]]): CInt = extern
-
-    @name("scalanative_test_collect_with_escaped_slot")
-    def collect(slot: Ptr[Ptr[Byte]]): Unit = extern
+    @name("scalanative_test_collect_from_fake_frame")
+    def collectFromFakeFrame(
+        store: CFuncPtr1[Ptr[Ptr[Byte]], Unit],
+        check: CFuncPtr0[Unit]
+    ): CInt = extern
   }
 }
