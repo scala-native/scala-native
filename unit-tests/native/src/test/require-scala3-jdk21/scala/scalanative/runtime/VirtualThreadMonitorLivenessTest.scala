@@ -393,6 +393,68 @@ class VirtualThreadMonitorLivenessTest {
       interrupting.shutdown()
     }
   }
+
+  @Test def blockingUncaughtHandlerDoesNotStallOtherWakeRetries(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val stalledScheduler = new RejectingScheduler
+    val recoveringScheduler = new RejectingScheduler
+    val handlerEntered = new CountDownLatch(1)
+    val releaseHandler = new CountDownLatch(1)
+    val stalledDone = new CountDownLatch(1)
+    val recoveredDone = new CountDownLatch(1)
+    val lockA = new Object
+    val lockB = new Object
+
+    try {
+      val stalled = stalledScheduler.newThread(() => {
+        lockA.synchronized {
+          stalledDone.countDown()
+        }
+      })
+      stalled.setUncaughtExceptionHandler((_, _) => {
+        handlerEntered.countDown()
+        releaseHandler.await(Timeout, TimeUnit.SECONDS)
+      })
+
+      val recovered = recoveringScheduler.newThread(() => {
+        lockB.synchronized {
+          recoveredDone.countDown()
+        }
+      })
+
+      // Block `stalled` on lockA, then reject all its wakeups until its handler runs and blocks
+      lockA.synchronized {
+        inflate(lockA)
+        stalled.start()
+        awaitState(stalled, Thread.State.BLOCKED)
+        stalledScheduler.awaitUnmounted()
+        stalledScheduler.reject = true
+      }
+      await(handlerEntered)
+
+      // While `stalled`'s UncaughtExceptionHandler is blocked, `recovered` must still be retried
+      lockB.synchronized {
+        inflate(lockB)
+        recovered.start()
+        awaitState(recovered, Thread.State.BLOCKED)
+        recoveringScheduler.awaitUnmounted()
+        recoveringScheduler.reject = true
+      }
+      recoveringScheduler.awaitRejection()
+      recoveringScheduler.reject = false
+      await(recoveredDone)
+      join(recovered)
+
+      stalledScheduler.reject = false
+      await(stalledDone)
+      join(stalled)
+    } finally {
+      releaseHandler.countDown()
+      stalledScheduler.shutdown()
+      recoveringScheduler.shutdown()
+    }
+  }
 }
 
 private object VirtualThreadMonitorLivenessTest {
@@ -470,7 +532,10 @@ private object VirtualThreadMonitorLivenessTest {
       finally VirtualThread.setDefaultScheduler(previous)
     }
 
-    def shutdown(): Unit = pool.shutdownNow()
+    def shutdown(): Unit = {
+      pool.shutdownNow()
+      pool.awaitTermination(Timeout, TimeUnit.SECONDS)
+    }
   }
 
   class RejectingScheduler extends SingleCarrierScheduler {

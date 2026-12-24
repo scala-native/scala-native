@@ -422,7 +422,7 @@ private[monitor] class ObjectMonitor(obj: Object)
                       (prevCarrierState eq NativeThread.State.WaitingOnMonitorEnter))
                     originalCarrier.state = NativeThread.State.Running
                   // Publish (resume, generation) atomically in one holder.
-                  node.enterResume = new EnterResume(resume, generation)
+                  node.enterResume = new ResumeSlot(resume, generation)
                   atomic_thread_fence(memory_order_seq_cst)
                   // Dekker check against onExit, handOffToStarving, and
                   // markDeflated/wakeEntrants; also catches barging when onExit
@@ -431,8 +431,12 @@ private[monitor] class ObjectMonitor(obj: Object)
                         canAcquireUnderStarvationLease(currentThread)) ||
                       isDeflated ||
                       (ownerThread eq currentThread) ||
-                      (successorThread eq currentThread))
-                    vt.scheduleWithResume(resume, generation)
+                      (successorThread eq currentThread)) {
+                    if (!tryScheduleWithResume(vt, resume, generation)) {
+                      rollbackFailedWake(currentThread)
+                      wakeFallbackEntrant(currentThread)
+                    }
+                  }
               }
             } finally {
               // Re-read currentNativeThread: VT may resume on another carrier.
@@ -480,8 +484,6 @@ private[monitor] class ObjectMonitor(obj: Object)
     var failure: Throwable = null
     try if (!tryLock(currentThread)) awaitLock()
     catch { case ex: Throwable => failure = ex }
-    node.pinnedVirtualThread = false
-    node.enterResume = null
     decrementUnmountedOnce()
 
     val acquired = (ownerThread eq currentThread) ||
@@ -695,13 +697,12 @@ private[monitor] class ObjectMonitor(obj: Object)
         !pinned
       case _ => false
     }
-    // For VTs: place a sentinel on resumeForWait BEFORE releasing the monitor.
+    // For VTs: place a sentinel on waitResume BEFORE releasing the monitor.
     // This guarantees (via monitor happens-before) that onExit will see the
     // sentinel and spin-wait for the real continuation resume instead of
     // falling back to LockSupport.unpark which would consume the parking permit.
     if (suspendsWhileWaiting) {
-      node.resumeForWait = RESUME_SENTINEL
-      node.resumeForWaitGeneration = 0L
+      node.waitResume = WAIT_RESUME_SENTINEL
     }
     // Keeps the monitor from being deflated until this thread owns it again
     waiters += 1
@@ -721,10 +722,14 @@ private[monitor] class ObjectMonitor(obj: Object)
           vt.blockForMonitorWait(
             nanos,
             (resume: () => Unit, generation: Long) => {
-              node.resumeForWaitGeneration = generation
-              node.resumeForWait = resume
+              node.waitResume = new ResumeSlot(resume, generation)
               atomic_thread_fence(memory_order_seq_cst)
-              if (node.isNotified) vt.scheduleWithResume(resume, generation)
+              if (node.isNotified) {
+                if (!tryScheduleWithResume(vt, resume, generation)) {
+                  rollbackFailedWake(currentThread)
+                  wakeFallbackEntrant(currentThread)
+                }
+              }
             }
           )
         case vt: VirtualThread =>
@@ -752,8 +757,7 @@ private[monitor] class ObjectMonitor(obj: Object)
     // it before monitor reentry so a stale wait resume cannot mask a later
     // enterResume handoff on the same node.
     if (currentThread.isInstanceOf[VirtualThread]) {
-      node.resumeForWait = null
-      node.resumeForWaitGeneration = 0L
+      node.waitResume = null
     }
     if (node.state == WaiterNode.Waiting) {
       acquireWaitList()
@@ -762,8 +766,7 @@ private[monitor] class ObjectMonitor(obj: Object)
         if (node.state == WaiterNode.Waiting) {
           // Timeout/interrupt won the race, so clear the wait resume before unlinking.
           // This prevents a late notify from re-scheduling the same continuation.
-          node.resumeForWait = null
-          node.resumeForWaitGeneration = 0L
+          node.waitResume = null
           removeFromWaitList(node)
           waiting -= 1
           node.state = WaiterNode.Active
@@ -793,29 +796,50 @@ private[monitor] class ObjectMonitor(obj: Object)
     // own the monitor again before a failure is thrown.
     var reentered = false
     var compensationSuppressed = false
+    var backoffNanos = 10000L
     try {
       while (!reentered)
         try {
-          if (node.state == WaiterNode.InEnterQueue)
-            enterMonitor(currentThread, node)
-          else enter(currentThread)
-          reentered = true
+          val acquired =
+            if (node.state == WaiterNode.InEnterQueue)
+              enterMonitor(currentThread, node)
+            else enter(currentThread)
+          if (!acquired)
+            throw new IllegalMonitorStateException(
+              "Monitor deflated during wait re-entry"
+            )
+          reentered = ownerThread eq currentThread
         } catch {
           case ex: Throwable =>
             if (blockFailure == null) blockFailure = ex
             reentered = ownerThread eq currentThread
-            // A pinned VT fails when its scheduler does not let it park the
-            // carrier: park without asking, otherwise it might fail forever.
-            if (!reentered && !suspendsWhileWaiting && nativeThread != null &&
-                !nativeThread.carrierCompensationSuppressed) {
-              nativeThread.carrierCompensationSuppressed = true
-              compensationSuppressed = true
+            if (!reentered) {
+              // A pinned VT fails when its scheduler does not let it park the
+              // carrier: park without asking, otherwise it might fail forever.
+              // An unpinned VT can migrate carriers across iterations, so keep
+              // compensation suppression strictly scoped to the current carrier
+              // backoff call instead of mutating a stale NativeThread field.
+              if (suspendsWhileWaiting) {
+                val curCarrier = NativeThread.currentNativeThread
+                if (curCarrier != null) {
+                  val prevSuppressed = curCarrier.carrierCompensationSuppressed
+                  curCarrier.carrierCompensationSuppressed = true
+                  try curCarrier.parkNanos(backoffNanos)
+                  finally
+                    curCarrier.carrierCompensationSuppressed = prevSuppressed
+                } else Thread.`yield`()
+                backoffNanos = (backoffNanos * 2) min 1000000L
+              } else if (nativeThread != null &&
+                  !nativeThread.carrierCompensationSuppressed) {
+                nativeThread.carrierCompensationSuppressed = true
+                compensationSuppressed = true
+              }
             }
         }
     } finally {
-      if (compensationSuppressed)
-        nativeThread.carrierCompensationSuppressed = false
       val resumedCarrier = NativeThread.currentNativeThread
+      if (compensationSuppressed && (resumedCarrier eq nativeThread))
+        resumedCarrier.carrierCompensationSuppressed = false
       if (resumedCarrier != null && stateToRestore != null &&
           (resumedCarrier eq nativeThread))
         resumedCarrier.state = stateToRestore
@@ -947,7 +971,7 @@ private[monitor] class ObjectMonitor(obj: Object)
   }
 
   /** Wakes a single entry-list node — handling notified Object.wait() waiters
-   *  (`resumeForWait` + `RESUME_SENTINEL`), contended monitor entrants
+   *  (`waitResume` + `WAIT_RESUME_SENTINEL`), contended monitor entrants
    *  (`enterResume`), pinned virtual threads, and platform threads — without
    *  consuming a virtual thread's LockSupport parking permit.
    *
@@ -961,21 +985,21 @@ private[monitor] class ObjectMonitor(obj: Object)
       return false
     }
 
-    var waitResume = node.resumeForWait
-    if (waitResume eq RESUME_SENTINEL) {
+    var wr = node.waitResume
+    if (wr eq WAIT_RESUME_SENTINEL) {
       // A notify can race with the waiter's transition into
       // blockForMonitorWait. Spin briefly for the common case where the
       // continuation is published immediately, without pinning a carrier
       // indefinitely: the waiter sees node.isNotified and self-schedules.
       var spins = 256
       while ({
-        waitResume = node.resumeForWait
-        (waitResume eq RESUME_SENTINEL) && {
+        wr = node.waitResume
+        (wr eq WAIT_RESUME_SENTINEL) && {
           spins -= 1
           spins >= 0
         }
       }) NativeThread.onSpinWait()
-      if (waitResume eq RESUME_SENTINEL) {
+      if (wr eq WAIT_RESUME_SENTINEL) {
         if (node.state != WaiterNode.InEnterQueue) {
           rollbackFailedWake(wakedThread)
           return false
@@ -993,26 +1017,23 @@ private[monitor] class ObjectMonitor(obj: Object)
       case vt: VirtualThread =>
         val er = node.enterResume
         val scheduled =
-          if (waitResume != null) {
+          if (wr != null) {
             // Kept after a failure, so that a later exit can try again
-            val accepted = tryScheduleWithResume(
-              vt,
-              waitResume,
-              node.resumeForWaitGeneration
-            )
-            if (accepted) {
-              node.resumeForWait = null
-              node.resumeForWaitGeneration = 0L
+            val accepted = tryScheduleWithResume(vt, wr.resume, wr.generation)
+            if (accepted && (node.waitResume eq wr)) {
+              node.waitResume = null
             }
             accepted
           } else if (er != null)
             tryScheduleWithResume(vt, er.resume, er.generation)
           else {
-            // Unpinned VTs synchronize via enterResume / resumeForWait +
+            // Unpinned VTs synchronize via enterResume / waitResume +
             // seq_cst Dekker checks; only pinned VTs park their carrier.
             if (node.pinnedVirtualThread) {
               val carrier = vt.carrierThread
-              if (carrier != null) LockSupport.unpark(carrier)
+              atomic_thread_fence(memory_order_acquire)
+              if (carrier != null && node.pinnedVirtualThread)
+                LockSupport.unpark(carrier)
             }
             true
           }
@@ -1233,8 +1254,10 @@ private[monitor] class ObjectMonitor(obj: Object)
         case vt: VirtualThread => vt.isPinned
         case _                 =>
           starving match {
-            case svt: VirtualThread => svt.scheduler.isCarrierThread(thread)
-            case _                  => false
+            case svt: VirtualThread =>
+              val sched = svt.scheduler
+              sched != null && sched.isCarrierThread(thread)
+            case _ => false
           }
       }
     }
@@ -1299,10 +1322,13 @@ private object ObjectMonitor {
   @volatile var KeptAfterContentionNanos = 50000000L
   final val ExitsPerClockRead = 16
 
-  /** Sentinel on WaiterNode.resumeForWait so ObjectMonitor spin-waits for real
+  final class ResumeSlot(val resume: () => Unit, val generation: Long)
+
+  /** Sentinel on WaiterNode.waitResume so ObjectMonitor spin-waits for real
    *  resume.
    */
-  val RESUME_SENTINEL: () => Unit = () => ()
+  val WAIT_RESUME_SENTINEL: ResumeSlot = new ResumeSlot(() => (), 0L)
+
   object WaiterNode {
 
     /** Current state and expected placement of the node in the queues */
@@ -1314,8 +1340,6 @@ private object ObjectMonitor {
     final val Cancelled = 0x08
     final val Granted = 0x10 // Owner made it the next owner, it cannot cancel
   }
-
-  final class EnterResume(val resume: () => Unit, val generation: Long)
 
   class WaiterNode(
       val thread: Thread,
@@ -1338,17 +1362,16 @@ private object ObjectMonitor {
       )
     }
 
-    /** Set by VT blockForMonitorWait so notify can schedule the VT without
-     *  parking the carrier.
+    /** Set atomically by VT blockForMonitorWait so notify/exit never reads a
+     *  torn (resume, generation) pair.
      */
-    @volatile var resumeForWait: () => Unit = null
-    @volatile var resumeForWaitGeneration: Long = 0L
+    @volatile var waitResume: ResumeSlot = null
 
-    /** Set by VT blockForMonitorEnter so monitor exit can schedule the VT.
-     *  Cleared only by the waiter in its finally / on acquire; unblock()
-     *  rejects stale (resume, generation) pairs via isActiveResume.
+    /** Set atomically by VT blockForMonitorEnter so monitor exit can schedule
+     *  the VT. Cleared only by the waiter in its finally; unblock() rejects
+     *  stale (resume, generation) pairs via isActiveResume.
      */
-    @volatile var enterResume: EnterResume = null
+    @volatile var enterResume: ResumeSlot = null
 
     /** True while a pinned VirtualThread parks its carrier in awaitLock/wait.
      */

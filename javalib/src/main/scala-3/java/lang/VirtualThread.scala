@@ -87,6 +87,7 @@ private[java] final class VirtualThread(
   private val resumeLock = new {}
   private var nextResumeGeneration: Long = 0L
   @volatile private var activeResumeGeneration: Long = 0L
+  private var reportedWakeFailureGeneration: Long = 0L
 
   private[java] def publishResume(resume: () => Unit): Long =
     resumeLock.synchronized {
@@ -97,12 +98,26 @@ private[java] final class VirtualThread(
       generation
     }
 
-  private[java] def consumeResume(): () => Unit | Null =
-    resumeLock.synchronized {
-      val continue = resumeExecution
+  private[java] def consumeResume(): () => Unit | Null = {
+    var prevGeneration = 0L
+    val continue = resumeLock.synchronized {
+      val c = resumeExecution
+      prevGeneration = activeResumeGeneration
       resumeExecution = null
       activeResumeGeneration = 0L
-      continue
+      c
+    }
+    if (prevGeneration != 0L) cancelWakeRetry(prevGeneration)
+    continue
+  }
+
+  private def claimWakeFailureReport(generation: Long): scala.Boolean =
+    resumeLock.synchronized {
+      if (reportedWakeFailureGeneration >= generation) false
+      else {
+        reportedWakeFailureGeneration = generation
+        true
+      }
     }
 
   private def isActiveResumeGeneration(generation: Long): Boolean =
@@ -485,9 +500,22 @@ private[java] final class VirtualThread(
       val due = wakeRetry
       if (due != null && due.generation >= retry.generation) done = true
       else if (wakeRetryAtomic.compareExchangeStrong(due, retry)) {
-        retry.schedule()
+        if (due != null) due.cancel()
+        if (isActiveResumeGeneration(retry.generation)) retry.schedule()
+        else {
+          wakeRetryAtomic.compareExchangeStrong(retry, null: VirtualThread.WakeRetry)
+          retry.cancel()
+        }
         done = true
       }
+    }
+  }
+
+  private def cancelWakeRetry(upToGeneration: Long): Unit = {
+    val due = wakeRetry
+    if (due != null && due.generation <= upToGeneration &&
+        wakeRetryAtomic.compareExchangeStrong(due, null: VirtualThread.WakeRetry)) {
+      due.cancel()
     }
   }
 
@@ -505,7 +533,7 @@ private[java] final class VirtualThread(
 
     try requestRun()
     catch {
-      case ex: Exception =>
+      case ex: Throwable =>
         afterDone()
         throw ex
     }
@@ -593,11 +621,12 @@ private[java] final class VirtualThread(
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
         pinForCarrierPark(State.TimedPinned)
-        // unpark sets the permit before reading the state: re-check it.
-        if (!getAndSetParkPermit(false))
-          NativeThread.currentNativeThread.parkNanos(nanos)
-        setParkPermit(false) // consume an unpark that ended the wait
-        state = State.Running
+        try {
+          // unpark sets the permit before reading the state: re-check it.
+          if (!getAndSetParkPermit(false))
+            NativeThread.currentNativeThread.parkNanos(nanos)
+          setParkPermit(false) // consume an unpark that ended the wait
+        } finally state = State.Running
 
       case State.Running =>
         val label = currentBoundaryOrThrow("parkNanos")
@@ -650,11 +679,12 @@ private[java] final class VirtualThread(
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
         pinForCarrierPark(State.Pinned)
-        // unpark sets the permit before reading the state: re-check it.
-        if (!getAndSetParkPermit(false))
-          NativeThread.currentNativeThread.park()
-        setParkPermit(false)
-        state = State.Running
+        try {
+          // unpark sets the permit before reading the state: re-check it.
+          if (!getAndSetParkPermit(false))
+            NativeThread.currentNativeThread.park()
+          setParkPermit(false)
+        } finally state = State.Running
 
       case State.Running =>
         val label = currentBoundaryOrThrow("park")
@@ -1399,11 +1429,12 @@ object VirtualThread {
               resubmitYield =
                 (vt.state == State.Yielded || vt.state == State.Unparked || vt.state == State.Unblocked) &&
                   (vt.resumeExecution != null) && !didAfterYieldSubmit
+              val previousCarrier = vt.carrierThread
               vt.unmount()
               vt.settleDeferredUnpark()
               vt.scheduleDeferredTimeout()
-              if (vt.carrierThread != null) {
-                vt.scheduler.afterYieldOnCarrier(vt.carrierThread.asInstanceOf[Thread])
+              if (previousCarrier != null) {
+                vt.scheduler.afterYieldOnCarrier(previousCarrier)
               }
             }
 
@@ -1435,16 +1466,37 @@ object VirtualThread {
    */
   private final class WakeRetry(vt: VirtualThread, resume: Continuation, val generation: scala.Long) extends Runnable {
     private var delayNanos = WakeRetry.MinDelayNanos
+    @volatile private var cancelled = false
+    @volatile private var future: java.util.concurrent.ScheduledFuture[?] | Null = null
 
     def schedule(): Unit =
-      try WakeRetry.timer.schedule(this, delayNanos, TimeUnit.NANOSECONDS)
-      catch {
-        case ex: Throwable => // no memory or no thread for the timer
-          vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
-          report(ex)
+      if (!cancelled) {
+        try {
+          val scheduled = WakeRetry.timer.schedule(this, delayNanos, TimeUnit.NANOSECONDS)
+          future = scheduled
+          if (cancelled) {
+            scheduled.cancel(false)
+            future = null
+          }
+        } catch {
+          case ex: Throwable => // no memory or no thread for the timer
+            vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+            reportOnce(ex)
+        }
       }
 
+    def cancel(): Unit = {
+      cancelled = true
+      val f = future
+      if (f != null) {
+        f.cancel(false)
+        future = null
+      }
+    }
+
     override def run(): Unit = {
+      future = null
+      if (cancelled) return
       vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
       // Does nothing when the thread was resumed meanwhile
       try vt.submitUnblocked(resume, generation, tentatively = true)
@@ -1452,17 +1504,30 @@ object VirtualThread {
         case ex: Throwable =>
           val reachesMaxDelay = delayNanos < WakeRetry.MaxDelayNanos && delayNanos * 2 >= WakeRetry.MaxDelayNanos
           delayNanos = (delayNanos * 2).min(WakeRetry.MaxDelayNanos)
-          vt.retryUnblock(this)
-          // Once, not after every attempt
-          if (reachesMaxDelay) report(ex)
+          if (!cancelled) vt.retryUnblock(this)
+          // Once per suspension generation, asynchronously so a blocking handler cannot stall `timer`
+          if (reachesMaxDelay) reportOnce(ex)
       }
     }
 
-    private def report(cause: Throwable): Unit =
-      try {
+    private def reportOnce(cause: Throwable): Unit =
+      if (vt.claimWakeFailureReport(generation)) {
         val ex = new RejectedExecutionException(s"$vt cannot continue: its scheduler does not run it", cause)
-        vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
-      } catch { case _: Throwable => () }
+        try {
+          Thread
+            .ofPlatform()
+            .daemon()
+            .group(ThreadGroup.System)
+            .inheritInheritableThreadLocals(false)
+            .name("VirtualThread-waker-report")
+            .start(() =>
+              try vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
+              catch { case _: Throwable => () }
+            )
+        } catch {
+          case _: Throwable => ()
+        }
+      }
   }
 
   private object WakeRetry {
@@ -1471,16 +1536,20 @@ object VirtualThread {
 
     /** With a thread of its own: a scheduler that blocks in `execute` must not hold up the timers of the default one.
      */
-    private val timer = new ScheduledThreadPoolExecutor(
-      1,
-      Thread
-        .ofPlatform()
-        .daemon()
-        .group(ThreadGroup.System)
-        .inheritInheritableThreadLocals(false)
-        .name("VirtualThread-waker")
-        .factory()
-    )
+    private val timer = {
+      val exec = new ScheduledThreadPoolExecutor(
+        1,
+        Thread
+          .ofPlatform()
+          .daemon()
+          .group(ThreadGroup.System)
+          .inheritInheritableThreadLocals(false)
+          .name("VirtualThread-waker")
+          .factory()
+      )
+      exec.setRemoveOnCancelPolicy(true)
+      exec
+    }
   }
 
   /** Run-loop queue phase for scheduled continuations: prevents duplicate submits and supports coalesced wakeups. */

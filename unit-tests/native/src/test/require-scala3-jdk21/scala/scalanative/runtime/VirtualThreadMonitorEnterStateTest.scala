@@ -5,7 +5,7 @@ import java.util.concurrent.atomic.{
 }
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{
-  CountDownLatch, CyclicBarrier, Executor, Executors,
+  CountDownLatch, CyclicBarrier, Executor, ExecutorService, Executors,
   RejectedExecutionException, TimeUnit
 }
 
@@ -29,6 +29,11 @@ private object ManagedScopeTestHelper {
  */
 class VirtualThreadMonitorEnterStateTest {
   private val Timeout = 10L
+
+  private def shutdownPool(pool: ExecutorService): Unit = {
+    pool.shutdownNow()
+    pool.awaitTermination(Timeout, TimeUnit.SECONDS)
+  }
 
   /** A virtual thread is `BLOCKED` shortly before its carrier has unmounted it.
    *  Once later tasks have run on all carriers, it has.
@@ -248,8 +253,8 @@ class VirtualThreadMonitorEnterStateTest {
       assertTrue("contender VT never acquired monitor", contenderAcquired.get())
     } finally {
       releaseHolder.countDown()
-      singlePool.shutdownNow()
-      timerPool.shutdownNow()
+      shutdownPool(singlePool)
+      shutdownPool(timerPool)
     }
   }
 
@@ -373,8 +378,8 @@ class VirtualThreadMonitorEnterStateTest {
       assertNotEquals(Thread.State.BLOCKED, carrierARef.get().getState())
       assertNotEquals(Thread.State.BLOCKED, carrierBRef.get().getState())
     } finally {
-      poolA.shutdownNow()
-      poolB.shutdownNow()
+      shutdownPool(poolA)
+      shutdownPool(poolB)
     }
   }
 
@@ -503,7 +508,7 @@ class VirtualThreadMonitorEnterStateTest {
       releaseFirstHold.countDown()
       resumeCarrier.countDown()
       releaseSecondHold.countDown()
-      singlePool.shutdownNow()
+      shutdownPool(singlePool)
     }
   }
 
@@ -642,8 +647,8 @@ class VirtualThreadMonitorEnterStateTest {
       )
     } finally {
       stopInterruptors.set(true)
-      carrierPool.shutdownNow()
-      timerPool.shutdownNow()
+      shutdownPool(carrierPool)
+      shutdownPool(timerPool)
     }
   }
 
@@ -734,7 +739,7 @@ class VirtualThreadMonitorEnterStateTest {
         entrantAcquired.get()
       )
     } finally {
-      carrierPool.shutdownNow()
+      shutdownPool(carrierPool)
     }
   }
 
@@ -884,8 +889,8 @@ class VirtualThreadMonitorEnterStateTest {
       assertEquals(Thread.State.TERMINATED, vtBroken.getState())
     } finally {
       rejectAllResumes.set(false)
-      healthyPool.shutdownNow()
-      brokenPool.shutdownNow()
+      shutdownPool(healthyPool)
+      shutdownPool(brokenPool)
     }
   }
 
@@ -1055,7 +1060,7 @@ class VirtualThreadMonitorEnterStateTest {
       releaseHolder.countDown()
       proceedToThrow.set(true)
       releaseA.countDown()
-      carrierPool.shutdownNow()
+      shutdownPool(carrierPool)
     }
   }
 }
