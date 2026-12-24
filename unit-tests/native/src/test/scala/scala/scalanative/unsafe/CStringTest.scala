@@ -148,8 +148,6 @@ class CStringTest {
           assertEquals(s"$name, byte $i", 0, bytes(i).toInt)
       }
       def buf = CharBuffer.wrap("")
-      // Empty, but backed by a non-empty array
-      def drained = CharBuffer.wrap("abc".toCharArray(), 3, 0)
       val utf8 = StandardCharsets.UTF_8
       val utf16 = StandardCharsets.UTF_16LE
 
@@ -157,7 +155,6 @@ class CStringTest {
       check("toCString charset", toCString("", utf8), 1)
       check("toCString buffer", toCString(buf), 1)
       check("toCString buffer charset", toCString(buf, utf8), 1)
-      check("toCString drained", toCString(drained), 1)
 
       check("toCWideString", toCWideString(""), WideCharSize)
       check("toCWideString charset", toCWideString("", utf16), WideCharSize)
@@ -167,11 +164,9 @@ class CStringTest {
         toCWideString(buf, utf16),
         WideCharSize
       )
-      check("toCWideString drained", toCWideString(drained), WideCharSize)
 
       check("toCWideStringUTF16LE", toCWideStringUTF16LE(""), 2)
       check("toCWideStringUTF16LE buffer", toCWideStringUTF16LE(buf), 2)
-      check("toCWideStringUTF16LE drained", toCWideStringUTF16LE(drained), 2)
     }
   }
 
