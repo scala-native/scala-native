@@ -431,7 +431,7 @@ class File(_path: String) extends Serializable with Comparable[File] {
   def setLastModified(time: Long): Boolean =
     if (time < 0) {
       throw new IllegalArgumentException("Negative time")
-    } else if (hasNulChar) false
+    } else if (path.isEmpty || hasNulChar) false
     else
       Zone.acquire { implicit z =>
         if (isWindows) {

@@ -116,6 +116,17 @@ class FileTest {
     } finally file.delete()
   }
 
+  // Since JDK 25 the empty path is the current directory
+  @Test def attributesOfEmptyPath(): Unit = {
+    val file = new File("")
+    val cwd = new File(".")
+    val isCwd = file.canRead()
+    assertEquals("length", if (isCwd) cwd.length() else 0L, file.length())
+    val lastModified = if (isCwd) cwd.lastModified() else 0L
+    assertEquals("lastModified", lastModified, file.lastModified())
+    assertEquals("setLastModified", isCwd, file.setLastModified(lastModified))
+  }
+
   @Test def listReturnsNullUnlessDirectory(): Unit = {
     val file = File.createTempFile("test", ".tmp")
     try assertNull(file.list())
