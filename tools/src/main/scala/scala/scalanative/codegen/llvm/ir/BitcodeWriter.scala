@@ -257,14 +257,14 @@ private[ir] final class BitcodeEncoder(m: Module) {
   // Metadata: strings first, then the other nodes of the partition in its order; a function's after the module's
 
   private val moduleStrings = new java.util.ArrayList[String]()
-  private val moduleStringIds = new java.util.HashMap[String, Integer]()
+  private val moduleStringIds = new StringIntMap(64)
   private val moduleMetadataId = new Array[MetadataId](m.metadata.size)
   private val numModuleMetadata = numberMetadata(m.metadata, 0, moduleStrings, moduleStringIds, moduleMetadataId)
 
   private val functionStrings = new java.util.ArrayList[String]()
   private val metadataChars = new ByteBuf(1024)
   private val metadataBlob = new ByteBuf(1024)
-  private val functionStringIds = new java.util.HashMap[String, Integer]()
+  private val functionStringIds = new StringIntMap(32)
   private var functionMetadataId = new Array[MetadataId](64)
 
   /** Numbers the strings and nodes of a partition from `base`, returns the number of the next one. */
@@ -272,7 +272,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
       part: MetadataPartition,
       base: Int,
       strings: java.util.ArrayList[String],
-      ids: java.util.HashMap[String, Integer],
+      ids: StringIntMap,
       numbers: Array[Int]
   ): Int = {
     def string(s: String): Unit =
@@ -311,10 +311,9 @@ private[ir] final class BitcodeEncoder(m: Module) {
   private def stringId(s: String): MetadataId = {
     if (body != null) {
       val f = functionStringIds.get(s)
-      if (f != null) return f.intValue()
+      if (f >= 0) return f
     }
-    val id = moduleStringIds.get(s)
-    if (id == null) -1 else id.intValue()
+    moduleStringIds.get(s)
   }
 
   private def metadataId(r: MetadataRef): MetadataId =
@@ -719,7 +718,7 @@ private[ir] final class BitcodeEncoder(m: Module) {
       pushChars(m.triple)
       s.emitRecord(Code.Module.Triple)
     }
-    val sections = new java.util.HashMap[String, Integer]()
+    val sections = new StringIntMap(16)
     var maxAlign = 0
     var maxVariableType = 0
     var hasVariables = false
@@ -734,14 +733,14 @@ private[ir] final class BitcodeEncoder(m: Module) {
           maxVariableType = math.max(maxVariableType, ty(v.valueType))
         case _ => ()
       }
-      if (a.section != null && !g.isInstanceOf[Global.Alias] && !sections.containsKey(a.section)) {
+      if (a.section != null && !g.isInstanceOf[Global.Alias] && !sections.contains(a.section)) {
         pushChars(a.section)
         s.emitRecord(Code.Module.SectionName)
         sections.put(a.section, sections.size + 1)
       }
       i += 1
     }
-    def section(a: GlobalAttrs): Int = if (a.section == null) 0 else sections.get(a.section).intValue()
+    def section(a: GlobalAttrs): Int = if (a.section == null) 0 else sections.get(a.section)
     def comdat(a: GlobalAttrs): Int =
       if (a.comdat.isNone) 0
       else if (comdatRecord(a.comdat.raw) > 0) comdatRecord(a.comdat.raw)
@@ -1787,5 +1786,95 @@ private[ir] object BitcodeEncoder {
 
     /** A field always 0: it takes no bits */
     val zero: Operand = literal(0)
+  }
+
+  /** Zero-boxing open-addressing String -> non-negative Int map (-1 indicates absent). */
+  private final class StringIntMap(initialCap: Int = 16) {
+    private var cap = {
+      var c = 16
+      while (c < initialCap) c <<= 1
+      c
+    }
+    private var keys = new Array[String](cap)
+    private var values = {
+      val a = new Array[Int](cap)
+      java.util.Arrays.fill(a, -1)
+      a
+    }
+    private var _size = 0
+
+    def size: Int = _size
+    def isEmpty: Boolean = _size == 0
+
+    private def slot(h: Int): Int = {
+      val mixed = h ^ (h >>> 16)
+      mixed & (cap - 1)
+    }
+
+    def get(key: String): Int = {
+      if (key == null) return -1
+      var i = slot(key.hashCode)
+      while (true) {
+        val k = keys(i)
+        if (k == null) return -1
+        if ((k eq key) || k == key) return values(i)
+        i = (i + 1) & (cap - 1)
+      }
+      -1
+    }
+
+    def contains(key: String): Boolean = get(key) >= 0
+
+    def put(key: String, value: Int): Unit = {
+      assert(value >= 0, s"StringIntMap value must be non-negative: $value")
+      var i = slot(key.hashCode)
+      while (true) {
+        val k = keys(i)
+        if (k == null) {
+          if (_size * 10 >= cap * 7) {
+            rehash(cap << 1)
+            i = slot(key.hashCode)
+            while (keys(i) != null) i = (i + 1) & (cap - 1)
+          }
+          keys(i) = key
+          values(i) = value
+          _size += 1
+          return
+        }
+        if ((k eq key) || k == key) {
+          values(i) = value
+          return
+        }
+        i = (i + 1) & (cap - 1)
+      }
+    }
+
+    def clear(): Unit = {
+      if (_size > 0) {
+        java.util.Arrays.fill(keys.asInstanceOf[Array[AnyRef]], null)
+        java.util.Arrays.fill(values, -1)
+        _size = 0
+      }
+    }
+
+    private def rehash(newCap: Int): Unit = {
+      val oldKeys = keys
+      val oldValues = values
+      cap = newCap
+      keys = new Array[String](cap)
+      values = new Array[Int](cap)
+      java.util.Arrays.fill(values, -1)
+      var i = 0
+      while (i < oldKeys.length) {
+        val k = oldKeys(i)
+        if (k != null) {
+          var idx = slot(k.hashCode)
+          while (keys(idx) != null) idx = (idx + 1) & (cap - 1)
+          keys(idx) = k
+          values(idx) = oldValues(i)
+        }
+        i += 1
+      }
+    }
   }
 }
