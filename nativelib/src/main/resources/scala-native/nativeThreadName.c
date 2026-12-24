@@ -2,6 +2,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE // pthread_setname_np
+#endif
 #include <pthread.h>
 #include <stddef.h>
 #include <string.h>
@@ -10,8 +13,7 @@
 #endif
 #endif
 
-// Names an OS thread as debuggers and system tools show it. Names are only
-// informative: failures are ignored and long names are cut.
+// Names are only informative: failures are ignored and long names are cut.
 
 #ifdef _WIN32
 void scalanative_setNativeThreadName(HANDLE thread, const wchar_t *name) {
@@ -28,11 +30,7 @@ void scalanative_setNativeThreadName(HANDLE thread, const wchar_t *name) {
 #else
 
 // Longest name in bytes, without the terminating NUL
-#if defined(__linux__)
-#define MAX_NAME_LENGTH 15
-// Hidden by <pthread.h> without _GNU_SOURCE
-extern int pthread_setname_np(pthread_t thread, const char *name);
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #define MAX_NAME_LENGTH 63
 #elif defined(__FreeBSD__)
 #define MAX_NAME_LENGTH 19
@@ -40,7 +38,7 @@ extern int pthread_setname_np(pthread_t thread, const char *name);
 #define MAX_NAME_LENGTH (PTHREAD_MAX_NAMELEN_NP - 1)
 #elif defined(__OpenBSD__)
 #define MAX_NAME_LENGTH 23
-#else
+#else // Linux
 #define MAX_NAME_LENGTH 15
 #endif
 

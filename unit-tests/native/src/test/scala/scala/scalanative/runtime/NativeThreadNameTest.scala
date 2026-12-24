@@ -9,26 +9,28 @@ import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.{isApple, isLinux, isWindows}
+import scala.scalanative.posix.pthread.pthread_self
+import scala.scalanative.posix.sys.types.pthread_t
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
+import scala.scalanative.windows.HandleApi.Handle
+import scala.scalanative.windows.ProcessThreadsApi.GetCurrentThread
+import scala.scalanative.windows.WinBaseApi.LocalFree
 
 object NativeThreadNameTest {
   @BeforeClass def checkRuntime(): Unit =
     AssumesHelper.assumeMultithreadingIsEnabled()
 
   @extern object windows {
-    def GetCurrentThread(): Ptr[Byte] = extern
     def GetThreadDescription(
-        thread: Ptr[Byte],
+        thread: Handle,
         name: Ptr[Ptr[CChar16]]
     ): CInt = extern
-    def LocalFree(ptr: Ptr[CChar16]): Ptr[Byte] = extern
   }
 
   @extern object apple {
-    def pthread_self(): Ptr[Byte] = extern
     def pthread_getname_np(
-        thread: Ptr[Byte],
+        thread: pthread_t,
         name: CString,
         length: CSize
     ): CInt = extern
@@ -44,15 +46,15 @@ object NativeThreadNameTest {
     if (isWindows) {
       val name = stackalloc[Ptr[CChar16]]()
       val status =
-        windows.GetThreadDescription(windows.GetCurrentThread(), name)
+        windows.GetThreadDescription(GetCurrentThread(), name)
       assertTrue(s"GetThreadDescription: $status", status >= 0)
       try Some(fromCWideString(!name, StandardCharsets.UTF_16LE))
-      finally windows.LocalFree(!name)
+      finally LocalFree(!name)
     } else if (isApple) {
       val name = stackalloc[CChar](64)
       assertEquals(
         0,
-        apple.pthread_getname_np(apple.pthread_self(), name, 64.toUSize)
+        apple.pthread_getname_np(pthread_self(), name, 64.toUSize)
       )
       Some(fromCString(name, StandardCharsets.UTF_8))
     } else if (isLinux) {
@@ -87,12 +89,13 @@ class NativeThreadNameTest {
 
     // The two byte characters start at odd offsets, both limits are odd
     val wide = "x" + "\u0119" * 100
-    val expected =
-      if (isWindows) wide else wide.take(1 + (MaxNameLength - 1) / 2)
-    assertNativeName(expected, nativeNameOfThread(wide))
+    assertNativeName(
+      wide.take(1 + (MaxNameLength - 1) / 2),
+      nativeNameOfThread(wide)
+    )
     val shifted = "\u0119" * 100
     assertNativeName(
-      if (isWindows) shifted else shifted.take(MaxNameLength / 2),
+      shifted.take(MaxNameLength / 2),
       nativeNameOfThread(shifted)
     )
   }

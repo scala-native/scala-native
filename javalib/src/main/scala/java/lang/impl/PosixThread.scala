@@ -140,14 +140,12 @@ private[java] class PosixThread(
     }
   }
 
-  override def setName(name: String): Unit = {
-    val isCurrent = companion.currentNativeThread() eq this
+  override protected def setOSThreadName(
+      name: String,
+      isCurrent: Boolean
+  ): Unit =
     // On Linux the name of the main thread is the name of the process
-    val canBeNamed =
-      if (isExternalThread || terminated) false
-      else if (isMainThread) isCurrent && !isLinux
-      else true
-    if (canBeNamed) {
+    if (!isLinux || !isMainThread) {
       val bytes = name.getBytes(StandardCharsets.UTF_8)
       val cName = Arrays.copyOf(bytes, bytes.length + 1)
       nativeThreadName.set(
@@ -155,7 +153,6 @@ private[java] class PosixThread(
         cName.at(0)
       )
     }
-  }
 
   override def interrupt(): Unit = if (isMultithreadingEnabled) {
     // for LockSupport.park

@@ -1,6 +1,5 @@
 package java.lang.impl
 
-import java.util.Arrays
 import java.util.concurrent.TimeUnit
 
 import scala.annotation.{switch, tailrec}
@@ -133,15 +132,16 @@ private[java] class WindowsThread(
     }
   }
 
-  override def setName(name: String): Unit = {
-    val isCurrent = companion.currentNativeThread() eq this
-    if (!isExternalThread && !terminated && (isCurrent || !isMainThread)) {
-      val chars = Arrays.copyOf(name.toCharArray(), name.length() + 1)
-      nativeThreadName.set(
-        if (isCurrent) GetCurrentThread() else handle,
-        chars.at(0)
-      )
-    }
+  override protected def setOSThreadName(
+      name: String,
+      isCurrent: Boolean
+  ): Unit = {
+    val chars = new scala.Array[Char](name.length() + 1)
+    name.getChars(0, name.length(), chars, 0)
+    nativeThreadName.set(
+      if (isCurrent) GetCurrentThread() else handle,
+      chars.at(0)
+    )
   }
 
   // java.lang.Thread priority to OS priority mapping

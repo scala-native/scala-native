@@ -138,7 +138,16 @@ trait NativeThread {
   /** Names the OS thread, best effort. Unless called by this thread, the caller
    *  holds the monitor of `thread`, which keeps the OS thread from exiting.
    */
-  def setName(name: String): Unit = ()
+  @nowarn("msg=Catching Throwable")
+  final def setName(name: String): Unit = {
+    val isCurrent = NativeThread.currentNativeThread eq this
+    // External threads belong to the host, the main thread has no handle
+    if (!isExternalThread && (state ne State.Terminated) &&
+        (isCurrent || !isMainThread))
+      try setOSThreadName(name, isCurrent)
+      catch { case _: jl.Throwable => () }
+  }
+  protected def setOSThreadName(name: String, isCurrent: Boolean): Unit = ()
 
   @alwaysinline
   final def park(): Unit =
@@ -389,8 +398,7 @@ object NativeThread {
     StackOverflowGuards.setup(isMainThread = false)
     nativeThread.bindGCThreadHandle()
     // Thread.start holds the thread's monitor until the state changes
-    try nativeThread.setName(thread.getName())
-    catch { case _: jl.Throwable => () }
+    nativeThread.setName(thread.getName())
 
     nativeThread.state = State.Running
     atomic_thread_fence(memory_order_seq_cst)
