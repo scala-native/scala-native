@@ -117,7 +117,7 @@ jobs:
 
   # Scala code instrumented by ASan, GCs scan its fake stacks
   runtime-asan:
-    name: Runtime AddressSanitizer (${{ matrix.gc }})
+    name: Runtime AddressSanitizer
     if: inputs.extended
     runs-on: ubuntu-24.04
     strategy:
