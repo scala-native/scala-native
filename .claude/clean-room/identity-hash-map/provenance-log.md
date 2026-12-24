@@ -13,9 +13,11 @@ script refuses it (exit code 2).
 | 2026-12-24 | This task folder and the skill's `SKILL.md` and `sources.md` | task pack | Requirements and rules |
 | 2026-12-24 | Two small test programs of my own, run on the installed JDK 21 (public API only, results only) | black-box runs | Expectations of the shared tests, see "Black-box results" |
 | 2026-12-24 | General knowledge: multiplicative hashing with the golden ratio (Knuth, *The Art of Computer Programming*, vol. 3, section 6.4), from memory | general knowledge | `bucketFor` |
+| 2026-12-24 | Second session, see "Changes after review": this repository, this task folder and the review findings in its task message | ours, task pack | The changes |
+| 2026-12-24 | Second session: small test programs of its own, run on the installed JDK 21 (public API only, results only), and arithmetic on `bucketFor` | black-box runs | Which view methods call `remove(key)`, how often `replaceAll` misplaces a value, bulk removal, D9 |
 
-No library source, web page or API page was opened. The checkouts of other libraries that were available
-were not needed and stayed closed.
+No library source, web page or API page was opened, in either session. The checkouts of other libraries that
+were available were not needed and stayed closed.
 
 ## Design notes
 
@@ -108,7 +110,8 @@ linked (D8). Removal allocates nothing.
 
 **Hash.** Identity hash codes on Scala Native are addresses. The low four bits don't vary, and objects
 allocated in a row have a constant distance. Multiplying by 2^32 / golden ratio and taking the highest
-bits uses every bit that varies and spreads evenly spaced numbers evenly. D9 below has the numbers.
+bits uses every bit that varies and spreads most evenly spaced sequences well. D9 below has the numbers and
+the exceptions.
 
 **Growth: one mapping per bucket.** A table slot is 4 to 6 times smaller than a node, so more slots are
 cheap, but they have to be cleared, and an iteration visits them all. I compared growing at 1 and at
@@ -144,11 +147,13 @@ needs at least one bit) and 2^30 (the largest power of two an array can have). A
 the heap gives an `OutOfMemoryError`. `main` threw `NegativeArraySizeException` for `Int.MaxValue`.
 
 **Iteration.** The iterator looks for the next node in `hasNext()` and not in advance. So it needs no
-special case for its own removals, and `hasNext()` is false after `clear()`, as on the JVM.
-My first version counted the remaining mappings instead. The black-box run showed that this
-answers `true` after `clear()`, so I dropped it.
+special case for its own removals. After `clear()`, `hasNext()` is false unless the iterator already
+knew the next node, from an earlier `hasNext()` or as the next one of the bucket. Then it is true, and
+`next()` throws `ConcurrentModificationException`. `main` behaves the same way; on JDK 21 `hasNext()` is
+false in that case too. My first version counted the remaining mappings instead and always answered `true`
+after `clear()`, so I dropped it.
 
-**Fail-fast checks.** Only insertions and removals count as changes. The `forEach` of the views checks
+**Fail-fast checks.** Only insertions, removals and `clear()` count as changes. The `forEach` of the views checks
 after every callback (D6). `map.forEach` and `replaceAll` go through the entry set and needed no code.
 
 **`equals`.** Compares entry sets for every kind of map, which is the documented behaviour and the one
@@ -215,16 +220,30 @@ and the highest average for a present key in any of the cases. Randomly spread h
 
 | Distance between the keys | new: present / missing | highest | `main`'s hash: present / missing | highest |
 |---|---|---|---|---|
-| 16 to 256 bytes | 1.37 / 0.73 | 3.0 | 7.40 / 8.69 | 103 |
-| 16 to 256 bytes, 48 bytes in between | 1.41 / 0.78 | 3.1 | 6.70 / 7.38 | 90.9 |
+| 16 to 256 bytes | 1.37 / 0.73 | 3.4 | 7.40 / 8.69 | 103 |
+| 16 to 256 bytes, 48 bytes in between | 1.41 / 0.78 | 3.5 | 6.70 / 7.38 | 90.9 |
 | 272 to 2048 bytes | 1.33 / 0.69 | 3.0 | 4.21 / 2.70 | 55.8 |
 | 2 to 64 KiB | 1.21 / 0.59 | 2.1 | 3.36 / 0.33 | 8.5 |
 
 - So `main` doesn't really meet D9, although the specification says so. This explains part of the speedup above.
-- With exact arithmetic sequences instead of real addresses, a few distances that are not powers of two are
-  bad for some table sizes. The worst found was 17 comparisons per lookup, for 1000 keys that are
-  2016 bytes apart. It didn't occur with real addresses, where the start of a new memory block
+- The highest averages in the first two rows are from the second session; the first one had measured 3.0 and 3.1.
+  The worst case was 16 keys of 144 bytes (3.42 in the review, 3.41 in the second session), or 16 keys of 96
+  bytes with 48 bytes in between.
+- Exact arithmetic sequences, averaged over many start addresses, are worse for some distances that are not powers
+  of two. For example, 144 divided by the golden ratio is 88.997, almost a whole number, so a few keys
+  at that distance stay close together. Real addresses soften this, because the start of a new memory block
   interrupts the sequence.
+
+  | Keys | Distance in bytes | Nodes per present lookup |
+  |---|---|---|
+  | 8 | 144 | 4.2, and 4.5 when all share one bucket, which 83 % of the start addresses gave |
+  | 16 | 144 | 6.4 |
+  | 1000 | 2016 | 17.4 |
+  | 512 | 7728 | 33.8, at most 36: the worst found for distances up to 8 KiB |
+  | 256 | 46368 | 87, at most 128.5: the worst found for distances up to 64 KiB |
+
+- Distances that are powers of two, the case that D9 names, stayed at 2.7 or less in exact arithmetic, for
+  every number of keys between 4 and 16384 and distances from 16 bytes to 64 KiB (one start address each).
 - Mixing high bits into low ones before the multiplication (`h ^ h >>> 15`, `h ^ h >>> 16`) or dropping the
   constant bits (`h >>> 3`) gave 1.30 to 1.40 for present keys, and the differences in time were within the noise.
   The plain multiplication stayed.
@@ -241,10 +260,50 @@ mistake in the test and is fixed. With the new class all pass:
 | `IdentityHashMapTest`, `MapFailFastTest`, `CollectionsTest` with Commix, with no GC, and optimized with Immix (Scala 3) | none failed; the reachability test is skipped without a GC |
 | The same three classes on JDK 21 | none failed; the three tests for D4 are skipped |
 
+On JDK 21 `replaceAllDetectsChangedMappings` passed only by chance, see "Changes after review".
+
 Not run: Boehm GC, 32-bit targets, Windows, macOS, and the rest of the test suite. The binary
 compatibility check succeeds, but it is turned off for the javalib, so I compared the public and protected
 signatures of the compiled classes (Scala 2.13) by hand: nothing is gone, and `equals`,
 `remove(key, value)` and `replace(key, oldValue, newValue)` are new overrides.
+
+## Changes after review (2026-12-24)
+
+A reviewer who wrote no code checked the change. A second implementer session with a fresh context made the
+changes below. It read the task folder, the skill's rules and this repository, checked each finding first, and
+followed the same limits. Its session link has to be added by the session that started it.
+
+In the class:
+
+- `keySet().remove` and `entrySet().remove` call `remove(key)` of the map, which a subclass may override, as on
+  `main`. The key set's method is the one from `main`. On JDK 21 the key set does this too, but the entry set
+  doesn't. It was restored for both, because that is what subclasses get on `main`. `remove(key, value)` of the
+  map still doesn't call `remove(key)`; `main` does that, JDK 21 doesn't.
+- `equals` returns `true` at once for the map itself.
+- `containsValue` doesn't use the overridable `values()` any more.
+- Comments: `bucketFor` no longer claims that every evenly spaced sequence is spread evenly, and the one on
+  `modCount` mentions `clear()`. The file names `ju.Iterator` in one way.
+
+In the tests:
+
+- `replaceAllDetectsChangedMappings` failed in 5 of 8 runs on JDK 21. When the callback removes the current key,
+  `replaceAll` of JDK 21 sometimes stores the value under another key before it throws: in 3 % of 100000 maps
+  with 2 mappings and in 8 % with 5. It always threw. The exception is still expected everywhere, the check of the
+  values only off the JVM. After the change, 12 of 12 runs passed.
+- The tests of the conditional `remove` and `replace` are skipped before JDK 20. According to the review, the
+  release notes of JDK 20 (JDK-8178355) say that earlier releases compared the values with `equals`. The second
+  session couldn't open the bug report and had only JDK 21, so this wasn't checked again.
+- New: `viewsRemoveThroughTheRemoveMethodOfTheMap`, `bulkRemovalUsesTheEqualityOfASmallerArgument`,
+  `clearRemovesEveryMapping` and `insertionsAllocateLittle`. The last one allows 100 bytes per mapping; 10000
+  mappings take 58 on Scala Native and 26 on JDK 21. Each was seen to fail on a class with the matching mistake:
+  removal that bypasses `remove(key)`, no `removeAll` in the views, a `clear()` that empties half of the table, and
+  a table with four times as many buckets.
+
+In this log: the statement on `hasNext()` after `clear()`, the description of the hash, and the numbers for D9.
+
+Runs after the changes: `IdentityHashMapTest`, `MapFailFastTest`, `CollectionsTest` and `HashMapTest` on Scala
+Native with Scala 3, 2.13 and 2.12, none failed; the map, set and `Collections` tests on JDK 21, 12 times, none
+failed. The speed was not measured again.
 
 ## Contamination notes
 
@@ -259,3 +318,6 @@ I did not view or copy OpenJDK or other GPL-licensed implementation code while w
 I did not open pull request 5805, its diff or comments, the branch `perf/identity-hashmap-open-addressing`,
 or the Java SE API page of `IdentityHashMap`. The implementer is an AI model, so I can't rule out that its
 training data contained such code; the contamination notes say what I recognised.
+
+The second implementer session declares the same for its changes. It is an AI model too, and it recognised no
+upstream solution in what it wrote.
