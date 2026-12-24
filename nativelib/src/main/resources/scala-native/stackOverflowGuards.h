@@ -21,13 +21,31 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread);
 void scalanative_StackOverflowGuards_reset();
 void scalanative_StackOverflowGuards_close();
 void scalanative_StackOverflowGuards_check();
+/* Protects the guard again once the stack is back above it; the part of the
+ * check that does not throw. */
+void scalanative_StackOverflowGuards_closeGuardIfLeft();
+/* Clears the pending overflow of the thread and throws it. */
+__attribute__((noreturn)) void scalanative_StackOverflowGuards_throwPending();
+
+#ifndef _WIN32
+/* Whether `sp` is above the open guard of this thread, which can be closed. */
+bool scalanative_StackOverflowGuards_isAboveOpenGuard(void *sp);
+#endif
+
+/* The page that recursive methods poll with trap-based yield points, set by
+ * the GC: inaccessible while the count below is non-zero, so that the poll
+ * faults and the GC's handler throws the pending overflow. */
+void scalanative_StackOverflowGuards_setTrap(void *page);
+bool scalanative_StackOverflowGuards_isTrapFault(void *addr);
+void scalanative_StackOverflowGuards_syncTrap();
 
 /* Number of flags raised among the running stacks: one for each
  * ThreadInfo.pendingStackOverflowException and one for each
  * ThreadInfo.stackGuardOpen that is set. scalanative_StackOverflowGuards_check
  * has work to do only when one of them is set for the current thread, so
- * generated code (codegen/Lower.scala) polls this global at the entry of
- * self-recursive methods and calls the check only when it is non-zero.
+ * generated code (codegen/Lower.scala) without the trap above polls this
+ * global at the entry of self-recursive methods and calls the check only when
+ * it is non-zero.
  * Reading the thread-local flags directly costs a call on Darwin
  * (_tlv_get_addr). A thread observes its own updates (it raises the flags in
  * its own signal handler), so a non-zero count caused by another thread only
@@ -39,8 +57,10 @@ extern _Atomic int32_t scalanative_StackOverflowGuards_pendingCount;
 static inline void stackOverflowGuards_setFlag(bool *flag, bool value) {
     if (*flag != value) {
         *flag = value;
-        atomic_fetch_add_explicit(&scalanative_StackOverflowGuards_pendingCount,
-                                  value ? 1 : -1, memory_order_relaxed);
+        int32_t before = atomic_fetch_add(
+            &scalanative_StackOverflowGuards_pendingCount, value ? 1 : -1);
+        if (before == (value ? 0 : 1))
+            scalanative_StackOverflowGuards_syncTrap();
     }
 }
 

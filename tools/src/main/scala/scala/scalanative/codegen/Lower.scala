@@ -328,14 +328,17 @@ private[scalanative] object Lower {
         buf.let(inst.id, inst.op, nir.Next.None)(inst.pos, inst.scopeId)
       }
 
-      // Stack checks can throw too; use the entry cleanup handler when present.
-      // On Windows the VEH only sets a pending flag; this poll throws so
-      // synchronized/finally cleanup runs outside the vectored-handler context.
-      // The check reads C thread-local state (a call on Darwin), so first poll
-      // a global count of the threads that have a pending overflow or a guard
-      // to protect again, and call into C only when it is non-zero. Emitted
-      // after the stack slots so that their allocas stay in the entry block.
-      if (shouldGenerateStackOverflowChecks(defn)) {
+      // A pending stack overflow is thrown here, outside the signal or
+      // vectored-handler context, so that synchronized/finally cleanup runs.
+      // With StackOverflowPoll a fault of the poll throws it. The poll is
+      // lowered as a plain call, so methods with an entry handler use the
+      // check, which first polls the global count (stackOverflowGuards.h).
+      // Emitted after the stack slots so that their allocas stay in the entry
+      // block.
+      if (!shouldGenerateStackOverflowChecks(defn)) ()
+      else if (platform.useStackOverflowPollTraps && entryScope.isEmpty)
+        buf.call(StackOverflowPollSig, StackOverflowPoll, Nil, nir.Next.None)(defn.pos, nir.ScopeId.TopLevel)
+      else {
         // Explicit position and scope: an implicit ScopeId here would be
         // ambiguous with `lastScopeId` below on Scala 2.
         val pos = defn.pos
@@ -3062,6 +3065,18 @@ private[scalanative] object Lower {
     GC.member(nir.Sig.Extern("scalanative_GC_yield"))
   val GCYieldSig = nir.Type.Function(Nil, nir.Type.Unit)
   val GCYield = nir.Val.Global(GCYieldName, nir.Type.Ptr)
+
+  /* With PlatformInfo.useStackOverflowPollTraps, recursive methods read the
+   * page StackOverflowTrapOffset bytes past the yield point trap, which the
+   * runtime protects while a stack overflow is pending (stackOverflowGuards.c).
+   * Lowered by the code generator, never called.
+   */
+  val StackOverflowPollName =
+    GC.member(nir.Sig.Extern("scalanative_StackOverflowGuards_poll"))
+  val StackOverflowPollSig = nir.Type.Function(Nil, nir.Type.Unit)
+  val StackOverflowPoll = nir.Val.Global(StackOverflowPollName, nir.Type.Ptr)
+  // YIELDPOINT_TRAP_STACK_OVERFLOW_OFFSET in gc/shared/YieldPointTrap.h
+  final val StackOverflowTrapOffset = 65536
 
   val GCYieldPointTrapName =
     GC.member(nir.Sig.Extern("scalanative_GC_yieldpoint_trap"))

@@ -46,7 +46,8 @@ private[scalanative] object Constant {
       constraints: String,
       sideEffect: Boolean,
       alignStack: Boolean,
-      intelDialect: Boolean
+      intelDialect: Boolean,
+      canThrow: Boolean
   ) extends Constant
 }
 
@@ -274,10 +275,11 @@ private[scalanative] final class ConstTable(val types: TypeTable) {
       constraints: String,
       sideEffect: Boolean,
       alignStack: Boolean = false,
-      intelDialect: Boolean = false
+      intelDialect: Boolean = false,
+      canThrow: Boolean = false
   ): ConstId = {
     require(types.isFunction(fnTy))
-    val c = Constant.InlineAsm(types.ptr, fnTy, asm, constraints, sideEffect, alignStack, intelDialect)
+    val c = Constant.InlineAsm(types.ptr, fnTy, asm, constraints, sideEffect, alignStack, intelDialect, canThrow)
     intern(Kind.Asm, types.ptr, 0, fnTy.raw, InlineAsmKey(c))(c)
   }
 
@@ -315,10 +317,11 @@ private object ConstTable {
       constraints: String,
       sideEffect: Boolean,
       alignStack: Boolean,
-      intelDialect: Boolean
+      intelDialect: Boolean,
+      canThrow: Boolean
   )
   object InlineAsmKey {
     def apply(c: Constant.InlineAsm): InlineAsmKey =
-      InlineAsmKey(c.asm, c.constraints, c.sideEffect, c.alignStack, c.intelDialect)
+      InlineAsmKey(c.asm, c.constraints, c.sideEffect, c.alignStack, c.intelDialect, c.canThrow)
   }
 }

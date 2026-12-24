@@ -1066,8 +1066,13 @@ private[codegen] abstract class AbstractCodeGen(
 
   private def hasGCYieldPoint(insts: Seq[nir.Inst]): Boolean =
     insts.exists {
-      case nir.Inst.Let(_, nir.Op.Call(_, Lower.GCYield, _), _) => true
-      case _                                                    => false
+      case nir.Inst.Let(
+            _,
+            nir.Op.Call(_, Lower.GCYield | Lower.StackOverflowPoll, _),
+            _
+          ) =>
+        true
+      case _ => false
     }
 
   /* The trap pointer never changes after GC init. LLVM would not hoist a load
@@ -1441,6 +1446,29 @@ private[codegen] abstract class AbstractCodeGen(
       )
     )
 
+  /* The poll of Lower.StackOverflowPoll. It may throw, so inlined into a try
+   * it gets the landing pad of the try, and has no memory attributes: LLVM
+   * deletes a `memory(read)` asm call in optnone functions. The runtime steps
+   * over the faulting load, so its encoding is fixed: SafepointPollTrampoline.c
+   * matches it.
+   */
+  private lazy val stackOverflowPollAsm: ir.Value = {
+    val offset = Lower.StackOverflowTrapOffset
+    val (asm, reg) =
+      if (meta.buildConfig.targetsAarch64)
+        (s"add x16, $$0, #${offset >> 12}, lsl #12\n\tldr x16, [x16]", "x16")
+      else (s"movq $$0, %r11\n\tmovq $offset(%r11), %r11", "r11")
+    ir.Value.const(
+      constants.inlineAsm(
+        gcPollType,
+        asm,
+        s"r,~{$reg}",
+        sideEffect = true,
+        canThrow = true
+      )
+    )
+  }
+
   // Lets LLVM hoist loads past the poll, which reads only the trap page.
   // Safe as the collectors don't move objects. See InaccessibleMemOnly.
   private lazy val gcPollAttrs: ir.AttributeListId =
@@ -1524,6 +1552,13 @@ private[codegen] abstract class AbstractCodeGen(
     }
 
     pointee match {
+      case Lower.StackOverflowPoll =>
+        functionBuilder.call(
+          gcPollType,
+          stackOverflowPollAsm,
+          ir.Values(ir.Value.local(gcYieldTrap))
+        )
+
       case Lower.GCYield if useGCYieldPointTraps =>
         // NIR has no volatile load: poll through the pointer that
         // genGCYieldTrapLoad loaded in the entry block.

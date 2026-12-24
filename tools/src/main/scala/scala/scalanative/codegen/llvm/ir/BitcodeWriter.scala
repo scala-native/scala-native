@@ -949,7 +949,8 @@ private[ir] final class BitcodeEncoder(m: Module) {
           rec += ty(a.fnTy)
           rec += (if (a.sideEffect) Code.InlineAsm.SideEffect else 0) |
             (if (a.alignStack) Code.InlineAsm.AlignStack else 0) |
-            (if (a.intelDialect) Code.InlineAsm.IntelDialect else 0)
+            (if (a.intelDialect) Code.InlineAsm.IntelDialect else 0) |
+            (if (a.canThrow) Code.InlineAsm.CanThrow else 0)
           pushSizedChars(a.asm)
           pushSizedChars(a.constraints)
           s.emitRecord(Code.Constant.InlineAsm)

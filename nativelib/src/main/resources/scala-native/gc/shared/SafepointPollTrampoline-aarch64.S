@@ -129,6 +129,41 @@ scalanative_gc_safepoint_poll_trampoline:
     add sp, sp, #(SFPT_FRAME + SFPT_RED_ZONE)
     br x16
 
+/*
+ * Entered instead of a faulting stack overflow poll of a thread with a pending
+ * overflow, with x16 = the address past the poll and sp lowered past the red
+ * zone. Throws it as if the poll had called the throw: the frame of the method
+ * stays as it was at the poll. The return address is in x16, so x30 can keep
+ * the method's own, which it may still hold when the poll precedes its
+ * prologue.
+ */
+.balign 16
+#if defined(__APPLE__)
+#    define THROW_PENDING _scalanative_StackOverflowGuards_throwPending
+.globl _scalanative_StackOverflowGuards_throwAtPoll
+_scalanative_StackOverflowGuards_throwAtPoll:
+#else
+#    define THROW_PENDING scalanative_StackOverflowGuards_throwPending
+.globl scalanative_StackOverflowGuards_throwAtPoll
+.type scalanative_StackOverflowGuards_throwAtPoll, @function
+scalanative_StackOverflowGuards_throwAtPoll:
+#endif
+    .cfi_startproc
+    .cfi_return_column x16
+    .cfi_def_cfa sp, SFPT_RED_ZONE
+    sub sp, sp, #32
+    .cfi_adjust_cfa_offset 32
+    // A frame record for frame pointer walks, then the method's x30
+    stp x29, x16, [sp]
+    str x30, [sp, #16]
+    .cfi_offset x29, -(32 + SFPT_RED_ZONE)
+    .cfi_offset x16, -(24 + SFPT_RED_ZONE)
+    .cfi_offset x30, -(16 + SFPT_RED_ZONE)
+    mov x29, sp
+    bl THROW_PENDING
+    brk #1
+    .cfi_endproc
+
 #endif
 
 #if defined(__linux__) && defined(__ELF__)
