@@ -8,7 +8,7 @@ import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.isWindows
+import org.scalanative.testsuite.utils.Platform._
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -114,6 +114,37 @@ class FileTest {
       assertEquals("length", 3L, file.length())
       assertFalse("directory", file.getParentFile().createNewFile())
     } finally file.delete()
+  }
+
+  // Since JDK 25 the empty path is the current directory
+  @Test def emptyPathDoesNotExist(): Unit = {
+    assumeFalse(executingInJVM && !executingInJVMOnLowerThanJDK(25))
+    val file = new File("")
+    assertFalse("exists", file.exists())
+    assertFalse("isDirectory", file.isDirectory())
+    assertFalse("isFile", file.isFile())
+    assertFalse("isHidden", file.isHidden())
+    assertFalse("canRead", file.canRead())
+    assertFalse("canWrite", file.canWrite())
+    assertFalse("canExecute", file.canExecute())
+    assertEquals("length", 0L, file.length())
+    assertEquals("lastModified", 0L, file.lastModified())
+    assertNull("list", file.list())
+    assertFalse("setLastModified", file.setLastModified(1000L))
+    assertFalse("mkdirs", file.mkdirs())
+    val path = java.nio.file.Paths.get("")
+    if (isWindows) assertTrue(java.nio.file.Files.exists(path))
+  }
+
+  @Test def listReturnsNullUnlessDirectory(): Unit = {
+    val file = File.createTempFile("test", ".tmp")
+    try assertNull(file.list())
+    finally file.delete()
+    assertNull(file.list())
+    assertNull(file.listFiles())
+    assertTrue(file.mkdir())
+    try assertEquals(0, file.list().length)
+    finally file.delete()
   }
 
   @Test def rootRelativePathResolvesAgainstCurrentDrive(): Unit = {

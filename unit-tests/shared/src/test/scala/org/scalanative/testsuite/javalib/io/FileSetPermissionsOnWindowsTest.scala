@@ -10,13 +10,11 @@ import org.junit.Assume._
 import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.{
-  canCreateSymbolicLinks, isWindows
-}
+import org.scalanative.testsuite.utils.Platform.isWindows
 
 import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 
-import IoTestHelpers.withTemporaryDirectory
+import IoTestHelpers.{assumeSymbolicLinks, withTemporaryDirectory}
 
 /* On Windows the setters only switch the DOS read-only attribute of regular
  * files, they never change the ACL.
@@ -253,7 +251,7 @@ class FileSetPermissionsOnWindowsTest {
   }
 
   @Test def symbolicLinkStandsForItsTarget(): Unit = {
-    assumeTrue("Cannot create symbolic links", canCreateSymbolicLinks)
+    assumeSymbolicLinks()
     assumeSupportsSubprocesses()
     withTemporaryDirectory { dir =>
       import AclEntryPermission._

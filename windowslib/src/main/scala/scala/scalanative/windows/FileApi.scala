@@ -487,6 +487,10 @@ object FileApiOps {
     def creationTime: FileTime = ref.at2.fileTime
     def lastAccessTime: FileTime = ref.at3.fileTime
     def lastWriteTime: FileTime = ref.at4.fileTime
+    private def fileSizeHigh: DWord = ref._5
+    private def fileSizeLow: DWord = ref._6
+    def fileSize: ULargeInteger =
+      dwordPairToULargeInteger(fileSizeHigh, fileSizeLow)
   }
 
   implicit class ByHandleFileInformationOps(

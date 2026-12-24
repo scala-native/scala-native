@@ -98,8 +98,11 @@ object FileHelpers {
       val searchHandle =
         FindFirstFileW(toWindowsPath(searchPath), fileData)
       if (searchHandle == INVALID_HANDLE_VALUE) {
-        if (allowEmpty) Array.empty[T]
-        else throw WindowsException.onPath(path)
+        val err = GetLastError()
+        // An empty root directory does not even contain "."
+        if (err == ErrorCodes.ERROR_FILE_NOT_FOUND) Array.empty[T]
+        else if (allowEmpty) null
+        else throw WindowsException.onPathWithLastEror(path, err)
       } else {
         try {
           while ({
