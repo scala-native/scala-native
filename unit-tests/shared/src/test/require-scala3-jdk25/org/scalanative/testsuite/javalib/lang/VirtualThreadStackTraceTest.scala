@@ -46,6 +46,21 @@ class VirtualThreadStackTraceTest {
     )
   }
 
+  @Test def currentVirtualThreadGetStackTrace(): Unit = {
+    val traceRef = new AtomicReference[Array[StackTraceElement]]()
+    runOnVirtualThread(Timeout) {
+      traceRef.set(Thread.currentThread().getStackTrace())
+    }
+    val trace = traceRef.get()
+    assertTrue(trace.length > 1)
+    assertEquals("java.lang.Thread", trace(0).getClassName())
+    assertEquals("getStackTrace", trace(0).getMethodName())
+    assertTrue(
+      trace(1).toString(),
+      trace(1).getClassName().contains("VirtualThreadStackTraceTest")
+    )
+  }
+
   private def captureExceptionStackTrace(): Array[StackTraceElement] =
     new Exception("vt stack").getStackTrace()
 }

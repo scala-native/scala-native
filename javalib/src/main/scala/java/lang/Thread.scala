@@ -190,8 +190,11 @@ class Thread private[lang] (
     }
   }
 
-  def getStackTrace(): Array[StackTraceElement] =
-    new Array[StackTraceElement](0)
+  /** Stack traces of other threads are not available, the result is then empty.
+   */
+  @noinline def getStackTrace(): Array[StackTraceElement] =
+    if (this ne Thread.currentThread()) new Array[StackTraceElement](0)
+    else new Throwable().getStackTrace()
 
   def getState(): State = threadState()
   private[lang] def threadState(): State = {

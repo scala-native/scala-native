@@ -32,11 +32,45 @@ class ThreadTest {
     assertEquals(originalName, t.getName())
   }
 
+  @noinline private def currentStackTrace(): Array[StackTraceElement] =
+    Thread.currentThread().getStackTrace()
+
+  private def assertStartsInCurrentStackTrace(
+      trace: Array[StackTraceElement]
+  ): Unit = {
+    val top = trace.take(2).toSeq
+    assertEquals(top.toString, 2, top.size)
+    assertEquals("java.lang.Thread", top(0).getClassName())
+    assertEquals("getStackTrace", top(0).getMethodName())
+    assertEquals(classOf[ThreadTest].getName(), top(1).getClassName())
+    assertTrue(
+      top.toString,
+      top(1).getMethodName().contains("currentStackTrace")
+    )
+  }
+
   @Test def currentThreadGetStackTrace(): Unit = {
-    val trace = Thread.currentThread().getStackTrace()
-    if (executingInScalaNative) {
-      assertEquals(trace.length, 0)
-    }
+    assumeSupportsStackTraces()
+    val trace = currentStackTrace()
+    assertStartsInCurrentStackTrace(trace)
+    assertTrue(
+      trace.mkString("\n"),
+      trace.exists(_.getMethodName() == "currentThreadGetStackTrace")
+    )
+    assertNotSame(trace, currentStackTrace())
+  }
+
+  @Test def getStackTraceOfUnstartedAndTerminatedThread(): Unit = {
+    assumeMultithreadingIsEnabled()
+    var own: Array[StackTraceElement] = null
+    val thread = new Thread(() => own = currentStackTrace())
+    assertEquals(0, thread.getStackTrace().length)
+    thread.start()
+    thread.join()
+    assertEquals(0, thread.getStackTrace().length)
+
+    assumeSupportsStackTraces()
+    assertStartsInCurrentStackTrace(own)
   }
 
   @deprecated
