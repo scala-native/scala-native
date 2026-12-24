@@ -89,7 +89,7 @@ sealed trait GarbageCollectorConfig {
   def freeRatio: Option[Double]
 
   /** Fraction of the heap, between 0 and 1, above which a free heap stops
-   *  growing for [[timeRatio]].
+   *  growing for [[timeRatio]], and is shrunk by giving memory back to the OS.
    *
    *  Environment variable: `GC_MAX_FREE_RATIO`
    *

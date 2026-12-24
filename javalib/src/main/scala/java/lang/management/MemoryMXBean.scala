@@ -32,22 +32,16 @@ object MemoryMXBean {
 
   private class Impl extends MemoryMXBean {
 
-    /** The committed memory = used memory.
-     *
-     *  By @WojciechMazur: This one might be more difficult to track. On Windows
-     *  we do manually commit memory provided by VirtualAlloc, but in the case
-     *  of Unix we typically only reserve a maximal chunk of memory using mmap
-     *  and committing is done automatically by the system on the first usage of
-     *  every page. Access to this memory is only limited by Immix/Commix Heap
-     *  blocks limit. I guess the best choice would be to fill it with usedHeap
-     *  which is still correct regarding Javadocs: committed will always be
-     *  greater than or equal to used.
+    /** Committed is the heap's current size, which Immix and Commix shrink when
+     *  they give free memory back to the OS. Used is that size without its free
+     *  blocks.
      */
     def getHeapMemoryUsage(): MemoryUsage = {
       val init = GC.getInitHeapSize().toLong
-      val used = GC.getUsedHeapSize().toLong
+      val committed = GC.getTotalHeapSize().toLong
+      val used = committed - (GC.getFreeHeapSize().toLong min committed)
       val max = GC.getMaxHeapSize().toLong
-      new MemoryUsage(init, used, used, max)
+      new MemoryUsage(init, used, committed, max max committed)
     }
 
     def getNonHeapMemoryUsage(): MemoryUsage = {

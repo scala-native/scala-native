@@ -42,7 +42,6 @@ void BlockAllocator_Init(BlockAllocator *blockAllocator, word_t *blockMetaStart,
     blockAllocator->smallestSuperblock.limit = sLimit;
 
     blockAllocator->reservedSuperblock = (word_t)sLimit;
-    blockAllocator->everAllocatedLimit = (BlockMeta *)blockMetaStart;
 
     blockAllocator->concurrent = false;
     blockAllocator->freeBlockCount = blockCount - SWEEP_RESERVE_BLOCKS;
@@ -175,8 +174,6 @@ BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
         }
         atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, taken,
                                   memory_order_relaxed);
-        if (first + taken > blockAllocator->everAllocatedLimit)
-            blockAllocator->everAllocatedLimit = first + taken;
     }
     BlockAllocator_Release(blockAllocator);
     *count = taken;
@@ -193,6 +190,8 @@ BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
         block->debugFlag = dbg_in_use;
     }
 #endif
+    if (block != NULL)
+        Heap_markBlocksDirty(&heap, block, 1);
     return block;
 }
 
@@ -254,13 +253,14 @@ BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
 #ifdef GC_ASSERTIONS
     superblock->debugFlag = dbg_in_use;
 #endif
-    bool fresh = (superblock >= blockAllocator->everAllocatedLimit);
-    if (superblock + size > blockAllocator->everAllocatedLimit) {
-        blockAllocator->everAllocatedLimit = superblock + size;
-    }
     if (isFresh != NULL) {
+        bool fresh = true;
+        for (uint32_t i = 0; fresh && i < size; i++)
+            fresh = heap.blockDirty[BlockMeta_GetBlockIndex(
+                        blockAllocator->blockMetaStart, superblock + i)] == 0;
         *isFresh = fresh;
     }
+    Heap_markBlocksDirty(&heap, superblock, size);
     BlockMeta_SetFlagAndSuperblockSize(superblock, block_superblock_start,
                                        size);
     BlockMeta *limit = superblock + size;
@@ -411,6 +411,44 @@ void BlockAllocator_AddFreeBlocks(BlockAllocator *blockAllocator,
     }
     atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
                               memory_order_relaxed);
+}
+
+BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
+                                         uint32_t max, uint32_t *count) {
+    // The superblock coalesced last ends at the top of the heap, if any does
+    BlockRangeVal range = blockAllocator->coalescingSuperblock;
+    uint32_t size = BlockRange_Size(range);
+    BlockMeta *superblock = NULL;
+    if (size > 0) {
+        uint32_t first = BlockRange_First(range);
+        uint32_t taken = size < max ? size : max;
+        blockAllocator->coalescingSuperblock =
+            size > taken ? BlockRange_Pack(first, first + size - taken)
+                         : EMPTY_RANGE;
+        superblock = BlockMeta_GetFromIndex(blockAllocator->blockMetaStart,
+                                            first + size - taken);
+        size = taken;
+    } else {
+        for (int i = SUPERBLOCK_LIST_SIZE - 1; i >= 0 && superblock == NULL;
+             i--) {
+            superblock = BlockList_Pop(&blockAllocator->freeSuperblocks[i],
+                                       blockAllocator->blockMetaStart);
+            size = 1U << i;
+        }
+        if (superblock == NULL)
+            return NULL;
+        if (size > max) {
+            BlockAllocator_splitAndAdd(blockAllocator, superblock, size - max);
+            superblock += size - max;
+            size = max;
+        }
+    }
+    atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, size,
+                              memory_order_relaxed);
+    atomic_fetch_sub_explicit(&blockAllocator->sweptFreeBlockCount, size,
+                              memory_order_relaxed);
+    *count = size;
+    return superblock;
 }
 
 void BlockAllocator_FinishCoalescing(BlockAllocator *blockAllocator) {

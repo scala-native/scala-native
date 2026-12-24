@@ -33,9 +33,6 @@ typedef struct {
     atomic_uint_fast32_t recycledBlockCount;
     atomic_uint_fast64_t recycledFreeLineCount;
     atomic_uintptr_t reservedSuperblock;
-    // High-water mark of blocks ever handed out for allocation; blocks at or
-    // above this pointer are guaranteed OS demand-zeroed (never written to).
-    BlockMeta *everAllocatedLimit;
     mutex_t allocationLock;
 } BlockAllocator;
 
@@ -59,6 +56,10 @@ void BlockAllocator_AddFreeSuperblockLocal(BlockAllocator *blockAllocator,
                                            LocalBlockList *localBlockListStart,
                                            BlockMeta *superblock,
                                            uint32_t count);
+// Takes free blocks out to be released, at most `max`, the highest of an
+// extent. With the lock held, after the sweep.
+BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
+                                         uint32_t max, uint32_t *count);
 void BlockAllocator_FinishCoalescing(BlockAllocator *blockAllocator);
 void BlockAllocator_ReserveBlocks(BlockAllocator *blockAllocator);
 void BlockAllocator_UseReserve(BlockAllocator *blockAllocator);

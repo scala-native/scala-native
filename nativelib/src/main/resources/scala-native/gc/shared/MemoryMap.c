@@ -9,6 +9,7 @@
 
 #else // Unix
 #include <sys/mman.h>
+#include <unistd.h>
 // Darwin defines MAP_ANON instead of MAP_ANONYMOUS
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
 #define MAP_ANONYMOUS MAP_ANON
@@ -90,6 +91,33 @@ bool memoryCommit(void *ref, size_t memorySize) {
     // No need for committing on UNIX
     return true;
 #endif
+}
+
+bool memoryDecommit(void *address, size_t memorySize) {
+#ifdef _WIN32
+    return VirtualFree(address, memorySize, MEM_DECOMMIT);
+#elif defined(__linux__)
+    return madvise(address, memorySize, MADV_DONTNEED) == 0;
+#else
+    // MADV_DONTNEED and MADV_FREE keep the pages resident until there is
+    // memory pressure on macOS and the BSDs, and their contents undefined.
+    return mmap(address, memorySize, HEAP_MEM_PROT, HEAP_MEM_FLAGS | MAP_FIXED,
+                HEAP_MEM_FD, HEAP_MEM_FD_OFFSET) == address;
+#endif
+}
+
+size_t memoryPageSize(void) {
+    static size_t pageSize = 0;
+    if (pageSize == 0) {
+#ifdef _WIN32
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        pageSize = info.dwPageSize;
+#else
+        pageSize = (size_t)sysconf(_SC_PAGESIZE);
+#endif
+    }
+    return pageSize;
 }
 
 #include <stdio.h>

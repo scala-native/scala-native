@@ -5,6 +5,9 @@
 // struct of the collector that includes this header, right after the struct
 // (Heap.h in either directory)
 
+#include <string.h>
+#include "immix_commix/metadata/BlockMeta.h"
+
 static inline bool Heap_IsWordInHeap(Heap *heap, word_t *word) {
     return word >= heap->heapStart && word < heap->heapEnd;
 }
@@ -21,7 +24,35 @@ static inline LineMeta *Heap_LineMetaForWord(Heap *heap, word_t *word) {
     return lineMeta;
 }
 
+static inline uint32_t Heap_blockRange(Heap *heap) {
+    return (uint32_t)((BlockMeta *)heap->blockMetaEnd -
+                      (BlockMeta *)heap->blockMetaStart);
+}
+
+// Whether the memory of a block just taken for allocation is still zero.
+// From now on it is not.
+static inline bool Heap_takeZeroedBlock(Heap *heap, BlockMeta *block) {
+    ubyte_t *dirty =
+        &heap->blockDirty[BlockMeta_GetBlockIndex(heap->blockMetaStart, block)];
+    bool zeroed = *dirty == 0;
+    *dirty = 1;
+    return zeroed;
+}
+
+static inline void Heap_markBlocksDirty(Heap *heap, BlockMeta *first,
+                                        uint32_t count) {
+    memset(
+        &heap->blockDirty[BlockMeta_GetBlockIndex(heap->blockMetaStart, first)],
+        1, count);
+}
+
 bool Heap_isGrowingPossible(Heap *heap, uint32_t incrementInBlocks);
+uint32_t Heap_ReleasableBlocks(Heap *heap, uint32_t freeBlocks,
+                               bool explicitCollection);
+void Heap_ReleaseBlocks(Heap *heap, BlockMeta *first, uint32_t count);
+uint32_t Heap_RegrowIncrement(Heap *heap, uint32_t increment);
+uint32_t Heap_ReclaimReleased(Heap *heap, uint32_t max);
+void Heap_TrimReleasedTail(Heap *heap);
 void Heap_Grow(Heap *heap, uint32_t increment);
 void Heap_RefillEmergencyBlock(Heap *heap);
 void Heap_ThrowOutOfMemory(Heap *heap);

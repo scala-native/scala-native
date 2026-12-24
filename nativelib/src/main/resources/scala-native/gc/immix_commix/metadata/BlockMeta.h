@@ -19,7 +19,10 @@ typedef enum {
     block_reserved = 0x4,
     block_marked = 0x5,              // 0x4 | block_simple
     block_superblock_start_me = 0xb, // block_superblock_middle | 0x8
-    block_coalesce_me = 0x13         // block_superblock_middle | 0x10
+    block_coalesce_me = 0x13,        // block_superblock_middle | 0x10
+    // Free, its memory given back to the OS. Not swept or allocated from until
+    // the heap grows into it again.
+    block_released = 0x20
 } BlockFlag;
 
 typedef struct {
@@ -67,6 +70,9 @@ static inline bool BlockMeta_IsFree(BlockMeta *blockMeta) {
 static inline bool BlockMeta_IsSimpleBlock(BlockMeta *blockMeta) {
     uint8_t flags = blockMeta->block.simple.flags;
     return flags == block_simple || flags == block_marked;
+}
+static inline bool BlockMeta_IsReleased(BlockMeta *blockMeta) {
+    return blockMeta->block.simple.flags == block_released;
 }
 static inline bool BlockMeta_IsReserved(BlockMeta *blockMeta) {
     return blockMeta->block.simple.flags == block_reserved;

@@ -67,6 +67,8 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     heap->maxHeapSize = maxHeapSize;
     heap->blockCount = initialBlockCount;
     heap->maxBlockCount = maxNumberOfBlocks;
+    heap->minBlockCount = initialBlockCount;
+    heap->blockDirty = (ubyte_t *)memoryMapOrExitOnError(maxNumberOfBlocks);
     heap->emergencyBlockStart = NULL;
     heap->emergencyBlockMeta = NULL;
     atomic_init(&heap->emergencyBlockClaimed, false);
@@ -425,6 +427,45 @@ static size_t Heap_collectRecycleTargets(void) {
 }
 #endif
 
+/**
+ * Releases the `count` highest free blocks and rebuilds the free lists without
+ * them. Needs the world stopped, with every free block in the free lists.
+ */
+static void Heap_releaseFreeBlocks(Heap *heap, uint32_t count) {
+    BlockMeta *start = (BlockMeta *)heap->blockMetaStart;
+    BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
+    BlockMeta *current = end;
+    while (count > 0 && current > start) {
+        BlockMeta *limit = current;
+        while (current > start && BlockMeta_IsFree(current - 1) &&
+               (uint32_t)(limit - current) < count)
+            current--;
+        uint32_t size = (uint32_t)(limit - current);
+        if (size == 0) {
+            current--;
+            continue;
+        }
+        Heap_ReleaseBlocks(heap, current, size);
+        count -= size;
+    }
+    Heap_TrimReleasedTail(heap);
+    end = (BlockMeta *)heap->blockMetaEnd;
+    BlockAllocator_Clear(&blockAllocator);
+    for (current = start; current < end;) {
+        BlockMeta *first = current;
+        while (current < end && BlockMeta_IsFree(current))
+            current++;
+        if (current > first)
+            BlockAllocator_AddFreeBlocks(&blockAllocator, first,
+                                         (uint32_t)(current - first));
+        else
+            current++;
+    }
+    BlockAllocator_SweepDone(&blockAllocator);
+    GC_LOG_INFO("Released heap memory, heap size %zu bytes",
+                (size_t)heap->heapSize);
+}
+
 void Heap_Recycle(Heap *heap) {
     Block_recycledFreeLines = 0;
     LargeAllocator_sweptFreeBytes = 0;
@@ -467,6 +508,8 @@ void Heap_Recycle(Heap *heap) {
             MutatorThread *recycleBlocksTo = NextMutatorThread();
             LargeAllocator_Sweep(&recycleBlocksTo->largeAllocator, current,
                                  currentBlockStart);
+        } else if (BlockMeta_IsReleased(current)) {
+            // Stays out of the heap until it grows
         } else {
             assert(BlockMeta_IsFree(current));
             BlockAllocator_AddFreeBlocks(&blockAllocator, current, 1);
@@ -504,6 +547,11 @@ void Heap_Recycle(Heap *heap) {
         }
     }
     BlockAllocator_SweepDone(&blockAllocator);
+    uint32_t releasable =
+        Heap_ReleasableBlocks(heap, (uint32_t)blockAllocator.freeBlockCount,
+                              heap->explicitCollection);
+    if (releasable > 0)
+        Heap_releaseFreeBlocks(heap, releasable);
     Heap_RefillEmergencyBlock(heap);
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     atomic_thread_fence(memory_order_seq_cst);
@@ -519,10 +567,19 @@ bool Heap_TryGrow(Heap *heap, uint32_t incrementInBlocks) {
         BlockAllocator_Release(&blockAllocator);
         return false;
     }
+    incrementInBlocks = Heap_RegrowIncrement(heap, incrementInBlocks);
+    GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes",
+                (size_t)incrementInBlocks * SPACE_USED_PER_BLOCK,
+                heap->heapSize +
+                    (size_t)incrementInBlocks * SPACE_USED_PER_BLOCK);
+    // Released blocks first: the range covers them already.
+    incrementInBlocks -= Heap_ReclaimReleased(heap, incrementInBlocks);
+    if (incrementInBlocks == 0) {
+        BlockAllocator_SweepDone(&blockAllocator);
+        BlockAllocator_Release(&blockAllocator);
+        return true;
+    }
     size_t incrementInBytes = incrementInBlocks * SPACE_USED_PER_BLOCK;
-
-    GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes", incrementInBytes,
-                heap->heapSize + incrementInBytes);
 
     word_t *heapEnd = heap->heapEnd;
     heap->heapEnd = heapEnd + incrementInBlocks * WORDS_IN_BLOCK;

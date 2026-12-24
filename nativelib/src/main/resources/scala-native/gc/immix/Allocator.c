@@ -45,7 +45,8 @@ void Allocator_Clear(Allocator *allocator) {
 
 // A batch grows with the blocks this thread took since the last collection,
 // so a thread that allocates little does not keep free blocks from others.
-static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
+// Sets `zeroed` when the block's memory is known to be zero
+static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator, bool *zeroed) {
     if (allocator->freeBlocks == allocator->freeBlocksLimit) {
         uint32_t max = allocator->blocksTaken + 1;
         if (max > BLOCK_BATCH_MAX)
@@ -59,13 +60,15 @@ static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
         allocator->freeBlocksLimit = first + count;
     }
     BlockMeta *block = allocator->freeBlocks++;
+    *zeroed = Heap_takeZeroedBlock(&heap, block);
     BlockMeta_SetFlag(block, block_simple);
     allocator->blocksTaken++;
     return block;
 }
 
 bool Allocator_newOverflowBlock(Allocator *allocator) {
-    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator);
+    bool zeroed;
+    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator, &zeroed);
     if (largeBlock == NULL) {
         return false;
     }
@@ -308,14 +311,20 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(limit <= Block_GetBlockEnd(blockStart));
         Allocator_setRun(allocator, line, limit);
     } else {
-        block = Allocator_takeFreeBlock(allocator);
+        bool zeroed;
+        block = Allocator_takeFreeBlock(allocator, &zeroed);
         if (block == NULL) {
             return false;
         }
         blockStart = BlockMeta_GetBlockStart(allocator->blockMetaStart,
                                              allocator->heapStart, block);
 
-        Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
+        if (zeroed)
+            Allocator_setZeroedRun(allocator, blockStart,
+                                   Block_GetBlockEnd(blockStart));
+        else
+            Allocator_setRun(allocator, blockStart,
+                             Block_GetBlockEnd(blockStart));
         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
     }
 

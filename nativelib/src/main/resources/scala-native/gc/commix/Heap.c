@@ -100,6 +100,8 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     heap->maxHeapSize = maxHeapSize;
     heap->blockCount = initialBlockCount;
     heap->maxBlockCount = maxNumberOfBlocks;
+    heap->minBlockCount = initialBlockCount;
+    heap->blockDirty = (ubyte_t *)memoryMapOrExitOnError(maxNumberOfBlocks);
     heap->emergencyBlockStart = NULL;
     heap->emergencyBlockMeta = NULL;
     atomic_init(&heap->emergencyBlockClaimed, false);
@@ -342,6 +344,9 @@ bool Heap_shouldGrow(Heap *heap) {
                 totalLines * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
 }
 
+static bool Heap_tryGrow(Heap *heap, uint32_t incrementInBlocks,
+                         bool sweepDone);
+
 void Heap_GrowIfNeeded(Heap *heap) {
     // make all writes to block counts visible
     atomic_thread_fence(memory_order_seq_cst);
@@ -357,28 +362,67 @@ void Heap_GrowIfNeeded(Heap *heap) {
         uint32_t blocks = blockCount * (growth - 1);
         // Mutators may grow the heap meanwhile: a failed attempt is harmless
         if (blockCount + blocks <= heap->maxBlockCount) {
-            Heap_TryGrow(heap, blocks);
+            Heap_tryGrow(heap, blocks, true);
         } else {
             uint32_t remainingGrowth = heap->maxBlockCount - blockCount;
             if (remainingGrowth > 0) {
-                Heap_TryGrow(heap, remainingGrowth);
+                Heap_tryGrow(heap, remainingGrowth, true);
             }
         }
     }
 }
 
-bool Heap_TryGrow(Heap *heap, uint32_t incrementInBlocks) {
+void Heap_ReleaseIfNeeded(Heap *heap, bool explicitCollection) {
     BlockAllocator_Acquire(&blockAllocator);
     mutex_lock(&heap->sweep.growMutex);
-    if (!Heap_isGrowingPossible(heap, incrementInBlocks)) {
+    uint32_t count = Heap_ReleasableBlocks(
+        heap, (uint32_t)blockAllocator.freeBlockCount, explicitCollection);
+    while (count > 0) {
+        uint32_t size;
+        BlockMeta *first =
+            BlockAllocator_PollForRelease(&blockAllocator, count, &size);
+        if (first == NULL)
+            break;
+        Heap_ReleaseBlocks(heap, first, size);
+        count -= size;
+    }
+    Heap_TrimReleasedTail(heap);
+    BlockAllocator_Release(&blockAllocator);
+    mutex_unlock(&heap->sweep.growMutex);
+}
+
+bool Heap_TryGrow(Heap *heap, uint32_t incrementInBlocks) {
+    return Heap_tryGrow(heap, incrementInBlocks, Sweeper_IsSweepDone(heap));
+}
+
+/** Released blocks are reused first, but not while a sweep could see them. */
+static bool Heap_tryGrow(Heap *heap, uint32_t incrementInBlocks,
+                         bool sweepDone) {
+    BlockAllocator_Acquire(&blockAllocator);
+    mutex_lock(&heap->sweep.growMutex);
+    if (sweepDone && Heap_isGrowingPossible(heap, incrementInBlocks))
+        incrementInBlocks = Heap_RegrowIncrement(heap, incrementInBlocks);
+    uint32_t reusable = sweepDone ? heap->releasedBlockCount : 0;
+    uint32_t extension =
+        incrementInBlocks > reusable ? incrementInBlocks - reusable : 0;
+    if (!Heap_isGrowingPossible(heap, incrementInBlocks) ||
+        Heap_blockRange(heap) + extension > heap->maxBlockCount) {
         BlockAllocator_Release(&blockAllocator);
         mutex_unlock(&heap->sweep.growMutex);
         return false;
     }
+    GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes",
+                (size_t)incrementInBlocks * SPACE_USED_PER_BLOCK,
+                heap->heapSize +
+                    (size_t)incrementInBlocks * SPACE_USED_PER_BLOCK);
+    if (sweepDone)
+        incrementInBlocks -= Heap_ReclaimReleased(heap, incrementInBlocks);
+    if (incrementInBlocks == 0) {
+        BlockAllocator_Release(&blockAllocator);
+        mutex_unlock(&heap->sweep.growMutex);
+        return true;
+    }
     size_t incrementInBytes = incrementInBlocks * SPACE_USED_PER_BLOCK;
-
-    GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes", incrementInBytes,
-                heap->heapSize + incrementInBytes);
 
     word_t *heapEnd = heap->heapEnd;
     heap->heapEnd = heapEnd + incrementInBlocks * WORDS_IN_BLOCK;
