@@ -332,20 +332,29 @@ private[java] final class VirtualThread(
     state = if (nanos == 0) State.Blocked else State.TimedBlocked
     suspendOnContinuationStack(label) { resume =>
       val generation = publishResume(resume)
-      setResume(resume, generation)
-      currentWaitResume = resume
-      currentWaitResumeGeneration = generation
-      if (nanos == 0) {
-        // Do not park the carrier; notify will call unblock(resume).
-      } else {
-        deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
-          // Timeout wakeup follows the same path as notify wakeup.
-          unblock(resume, generation)
+      try {
+        setResume(resume, generation)
+        currentWaitResume = resume
+        currentWaitResumeGeneration = generation
+        if (nanos == 0) {
+          // Do not park the carrier; notify will call unblock(resume).
+        } else {
+          deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
+            // Timeout wakeup follows the same path as notify wakeup.
+            unblock(resume, generation)
+          }
         }
+        // interrupt() sets the flag and looks for the continuation under this
+        // lock, so either it finds this one or the flag is set here
+        if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
+      } catch {
+        case ex: Throwable =>
+          consumeResume()
+          currentWaitResume = null
+          currentWaitResumeGeneration = 0L
+          state = State.Running
+          throw ex
       }
-      // interrupt() sets the flag and looks for the continuation under this
-      // lock, so either it finds this one or the flag is set here
-      if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
     }
     currentWaitResume = null
     currentWaitResumeGeneration = 0L
@@ -363,8 +372,15 @@ private[java] final class VirtualThread(
     state = State.MonitorBlocking
     suspendOnContinuationStack(label) { resume =>
       val generation = publishResume(resume)
-      setResume(resume, generation)
-      compareAndSetState(State.MonitorBlocking, State.MonitorBlocked)
+      try {
+        setResume(resume, generation)
+        compareAndSetState(State.MonitorBlocking, State.MonitorBlocked)
+      } catch {
+        case ex: Throwable =>
+          consumeResume()
+          state = State.Running
+          throw ex
+      }
     }
     state = State.Running
   }
@@ -1028,6 +1044,9 @@ private[java] final class VirtualThread(
   /** Marks `Terminated` and signals `termination` exactly once (if present) when the `task` finishes or fails fatally.
    */
   private def afterDone(): Unit = {
+    consumeResume()
+    currentWaitResume = null
+    currentWaitResumeGeneration = 0L
     state = State.Terminated
     task = null
     // Registry tracks only platform threads; VTs were never added
@@ -1089,7 +1108,7 @@ private[java] final class VirtualThread(
         else Thread.State.RUNNABLE
       }
     case State.Yielding | State.Blocking                  => Thread.State.RUNNABLE
-    case State.MonitorBlocking                            => Thread.State.RUNNABLE
+    case State.MonitorBlocking                            => Thread.State.BLOCKED
     case State.Parking | State.TimedParking               => Thread.State.RUNNABLE
     case State.Parked | State.Pinned                      => Thread.State.WAITING
     case State.TimedParked | State.TimedPinned            => Thread.State.TIMED_WAITING
