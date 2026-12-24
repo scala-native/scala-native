@@ -7,7 +7,10 @@ import java.util.concurrent.atomic.{
 import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit._
+
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -548,6 +551,8 @@ class VirtualThreadMonitorTest {
   }
 
   @Test def contendedInflatedMonitorStarvationHandoff(): Unit = {
+    assumeFalse("monitors are not fair on the JVM", Platform.executingInJVM)
+
     val lock = new Object
     val ownerInflated = new CountDownLatch(1)
     val releaseInitialHold = new CountDownLatch(1)
