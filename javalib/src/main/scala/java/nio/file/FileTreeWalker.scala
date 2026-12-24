@@ -384,14 +384,22 @@ private final class WalkContext(
     if (currentLevel != null) // no Stream to close in startLevel.
       levelStack.addFirst(currentLevel)
 
+    var failure: Throwable = null
     levelStack.forEach(e =>
       if (e.stream != null)
-        e.stream.close()
+        try e.stream.close()
+        catch {
+          case exc: Throwable =>
+            if (failure == null) failure = exc
+            else if (failure ne exc) failure.addSuppressed(exc)
+        }
     )
 
     levelStack.clear()
 
     poisonContext() // No use-after-close, etc.
+
+    if (failure != null) throw failure
   }
 
   def depth(): Integer =
@@ -515,10 +523,7 @@ private final class FileTreeWalker(
 
     try while (spliter.tryAdvance(p => ())) {} // loop to invoke side effects
     catch {
-      case exc: Throwable =>
-        try close()
-        catch { case e: Throwable => exc.addSuppressed(e) }
-        throw exc
+      case exc: Throwable => Files.cleanUpAndThrow(exc)(close())
     }
     close() // TERMINATE leaves directories open
   }
@@ -603,12 +608,17 @@ private final class FileTreeWalker(
         }
 
       if (dirStream != null) {
-        var entered = false
-        try {
-          entered = context.visitor == null ||
-            context.preVisitDirectory(path, attrs) == FileVisitResult.CONTINUE
-          if (entered) context.visitCurrentEntryAsDirectory(dirStream)
-        } finally if (!entered) dirStream.close()
+        val entered =
+          try {
+            val enter = context.visitor == null ||
+              context.preVisitDirectory(path, attrs) == FileVisitResult.CONTINUE
+            if (enter) context.visitCurrentEntryAsDirectory(dirStream)
+            enter
+          } catch {
+            case exc: Throwable =>
+              Files.cleanUpAndThrow(exc)(dirStream.close())
+          }
+        if (!entered) dirStream.close()
       }
     }
 

@@ -106,28 +106,49 @@ object Files {
       out: OutputStream,
       target: Path
   ): Long = {
-    var copied = false
-    // A close which finds another file there has not made the target
-    var ours = true
+    var transferred = false
     try {
       val n = in.transferTo(out)
-      copied = true
+      transferred = true
+      out.close()
       n
-    } finally
-      out match {
-        // Nothing appears at the target, so nothing is deleted by its name
-        case d: DiscardableOutput if !copied => d.discard()
-        case _                               =>
-          try out.close()
-          catch {
-            case e: FileAlreadyExistsException =>
-              ours = false
-              throw e
-          } finally
-            if (!copied && ours)
-              try providerOf(target).deleteIfExists(target)
-              catch { case _: IOException => () }
-      }
+    } catch {
+      case ex: Throwable =>
+        cleanUpAndThrow(ex) {
+          out match {
+            // Nothing appears at the target, so nothing is deleted by its name
+            case d: DiscardableOutput => d.discard()
+            case _                    =>
+              val closeFailure =
+                if (transferred) ex
+                else
+                  try { out.close(); null }
+                  catch { case e: Throwable => e }
+              if (closeFailure != null && (closeFailure ne ex))
+                ex.addSuppressed(closeFailure)
+              // A close which finds another file there has not made the target
+              if (!closeFailure.isInstanceOf[FileAlreadyExistsException])
+                providerOf(target).deleteIfExists(target)
+          }
+        }
+    }
+  }
+
+  // An error of the cleanup must not hide the one it follows
+  private[file] def cleanUpAndThrow(
+      ex: Throwable
+  )(cleanUp: => Unit): Nothing = {
+    try cleanUp
+    catch { case e: Throwable => if (e ne ex) ex.addSuppressed(e) }
+    throw ex
+  }
+
+  private def closing[T](resource: Closeable)(body: => T): T = {
+    val result =
+      try body
+      catch { case ex: Throwable => cleanUpAndThrow(ex)(resource.close()) }
+    resource.close()
+    result
   }
 
   /* Copy between file systems of two providers: neither of them knows the
@@ -173,7 +194,7 @@ object Files {
       createDirectory(target, Array.empty)
     } else {
       val in = newInputStream(source, Array.empty)
-      try {
+      closing(in) {
         replaceTarget()
         // CREATE_NEW: a file that appeared after the check is not replaced
         val out = newOutputStream(
@@ -181,7 +202,7 @@ object Files {
           Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
         )
         transferOrDelete(in, out, target)
-      } finally in.close()
+      }
     }
 
     if (copyAttributes) {
@@ -197,10 +218,7 @@ object Files {
           attrs.creationTime()
         )
       catch {
-        case ex: Throwable =>
-          try delete(target)
-          catch { case suppressed: Throwable => ex.addSuppressed(suppressed) }
-          throw ex
+        case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
       }
     }
   }
@@ -255,10 +273,10 @@ object Files {
         throw new AccessDeniedException(source.toString)
     } else if (attrs.isDirectory()) {
       val entries = newDirectoryStream(source)
-      try
+      closing(entries) {
         if (entries.iterator().hasNext())
           throw new DirectoryNotEmptyException(source.toString)
-      finally entries.close()
+      }
     }
     copyAcrossProviders(source, target, copyOptions)
     // Paths of two providers may name the same file, now the moved one
@@ -548,7 +566,7 @@ object Files {
 
           try transferTo(inFd, outFd)
           catch {
-            case ex: IOException =>
+            case ex: Throwable =>
               unistd.close(outFd)
               unistd.unlink(cTarget) // leave no garbage
               throw ex
@@ -612,8 +630,7 @@ object Files {
       )
     } else { // Windows
       val in = newInputStream(source, Array.empty)
-      try foreignCopy(in, target, replaceExisting = false)
-      finally in.close()
+      closing(in)(foreignCopy(in, target, replaceExisting = false))
     }
 
     /* Bug Alert! The following block appears to not copy Access Control Lists.
