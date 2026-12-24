@@ -7,8 +7,6 @@ package java.util.zip
 import java.io.{ByteArrayOutputStream, IOException, OutputStream}
 import java.nio.charset.{Charset, StandardCharsets}
 
-import scala.collection.mutable.ArrayBuffer
-
 class ZipOutputStream(_out: OutputStream, charset: Charset)
     extends DeflaterOutputStream(
       _out,
@@ -20,7 +18,7 @@ class ZipOutputStream(_out: OutputStream, charset: Charset)
   def this(out: OutputStream) = this(out, StandardCharsets.UTF_8)
 
   private var archiveComment: String = null
-  private var entries = new ArrayBuffer[String]()
+  private val entries = new java.util.HashSet[String]()
   private var compressMethod = DEFLATED
   private var compressLevel = Deflater.DEFAULT_COMPRESSION
   private var cDir = new ByteArrayOutputStream()
@@ -153,8 +151,8 @@ class ZipOutputStream(_out: OutputStream, charset: Charset)
       writeLong(cDir, ENDSIG)
       writeShort(cDir, 0) // Disk Number
       writeShort(cDir, 0) // Start Disk
-      writeShort(cDir, entries.size) // Number of entries
-      writeShort(cDir, entries.size) // Number of entries (yes, twice)
+      writeShort(cDir, entries.size()) // Number of entries
+      writeShort(cDir, entries.size()) // Number of entries (yes, twice)
       writeLong(cDir, cdirSize) // Size of central dir
       writeLong(cDir, offset) // Offset of central dir
 
@@ -222,7 +220,7 @@ class ZipOutputStream(_out: OutputStream, charset: Charset)
 
       `def`.setLevel(compressLevel)
       currentEntry = ze
-      entries += currentEntry.name
+      entries.add(currentEntry.name)
       if (currentEntry.getMethod() == -1) {
         currentEntry.setMethod(compressMethod)
       }
