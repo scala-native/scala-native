@@ -102,7 +102,11 @@ object BinaryIncompatibilities {
     exclude[Problem]("scala.scalanative.posix.string.strcpy"), // libc not CX
     exclude[Problem]("scala.scalanative.posix.termios*"), // maybe can be more specific
     exclude[Problem]("scala.scalanative.posix.pollEvents"), // not Open Group
-    exclude[Problem]("scala.scalanative.posix.pollEvents$") // not Open Group
+    exclude[Problem]("scala.scalanative.posix.pollEvents$"), // not Open Group
+    // size_t arguments and results were declared as CInt
+    exclude[Problem]("scala.scalanative.posix.string.memmem"),
+    exclude[Problem]("scala.scalanative.posix.string.strlcat"),
+    exclude[Problem]("scala.scalanative.posix.string.strlcpy")
   )
 
   final val WindowsLib: Filters = Seq(
