@@ -9,7 +9,13 @@ script refuses it (exit code 2).
 
 | When | Source (URL / path / revision) | Allowed category | Used for |
 |---|---|---|---|
-| | | | |
+| 2026-12-24 | This repository at `f959e18`: `java.util` collections of the javalib, their tests, `benchmarks`, `project` | ours | Conventions, current behaviour, baseline numbers |
+| 2026-12-24 | This task folder and the skill's `SKILL.md` and `sources.md` | task pack | Requirements and rules |
+| 2026-12-24 | Two small test programs of my own, run on the installed JDK 21 (public API only, results only) | black-box runs | Expectations of the shared tests, see "Black-box results" |
+| 2026-12-24 | General knowledge: multiplicative hashing with the golden ratio (Knuth, *The Art of Computer Programming*, vol. 3, section 6.4), from memory | general knowledge | `bucketFor` |
+
+No library source, web page or API page was opened. The checkouts of other libraries that were available
+were not needed and stayed closed.
 
 ## Design notes
 
@@ -88,8 +94,157 @@ when it is allocated, and the hash.
 
 ### Decisions
 
-<Initial size, growth, hashing, removal, iteration, entries, fail-fast checks: what you chose and why, in
-your own words, with measurements where they decided it.>
+All measurements are from one machine with 4 cores that also ran another build at times, with Scala 3,
+Immix and release-fast unless noted. `main` and the variants ran in turn, in several rounds. Differences
+below about 10 % mean nothing.
+
+**Entries.** The node is the entry, for the reasons given under design A. After a removal the node keeps
+key and value (D4, D5), but its link is cleared, so an entry somebody still holds doesn't keep other
+mappings alive. `clear()` drops the table and doesn't visit the nodes: a held entry can then keep the
+rest of its former bucket alive, as on `main`. Visiting every node only for that case isn't worth it.
+
+**Insertion order of steps.** The node is allocated first, then the bigger table, and only then is anything
+linked (D8). Removal allocates nothing.
+
+**Hash.** Identity hash codes on Scala Native are addresses. The low four bits don't vary, and objects
+allocated in a row have a constant distance. Multiplying by 2^32 / golden ratio and taking the highest
+bits uses every bit that varies and spreads evenly spaced numbers evenly. D9 below has the numbers.
+
+**Growth: one mapping per bucket.** A table slot is 4 to 6 times smaller than a node, so more slots are
+cheap, but they have to be cleared, and an iteration visits them all. I compared growing at 1 and at
+0.75 mappings per bucket (median of three rounds). 0.75 was clearly better for lookups in big tables that
+are nearly full at 1:
+
+| Mappings, present key | `main` | grow at 1 | grow at 0.75 |
+|---|---|---|---|
+| 15000 | 21.8 ns | 20.2 ns | 11.3 ns |
+| 120000 | 49.2 ns | 19.6 ns | 12.7 ns |
+
+1 was better for building and iterating such tables (120000 mappings: 6.4 ms against 7.7 ms, and 1.7 ms
+against 2.0 ms), needs less memory, and needs no second constant or threshold field. With 1, every
+operation at every measured size was still faster than on `main`, so the simpler rule won. If lookups
+in big maps turn out to matter more, this is the one place to change.
+
+**First table: 8 buckets, allocated by the constructor.** Create a map, insert n keys, look each up, in ns,
+best of four rounds:
+
+| n | 0 | 1 | 3 | 6 | 8 | 14 | 28 |
+|---|---|---|---|---|---|---|---|
+| `main` | 24.8 | 28.6 | 58.0 | 109 | 143 | 296 | 609 |
+| 4 buckets | 10.3 | 19.0 | 35.5 | 79.5 | 95.3 | 173 | 364 |
+| 8 buckets | 11.6 | 20.9 | 37.6 | 61.2 | 79.8 | 157 | 342 |
+| 16 buckets | 24.3 | 35.0 | 39.6 | 64.8 | 81.0 | 134 | 319 |
+
+8 costs almost nothing for an empty map and saves the first growth of a small one. Allocating the table
+with the first insertion could only save about 10 ns for maps that stay empty and would add a case to
+every method, so it was left out.
+
+**Expected size.** It becomes the number of buckets, rounded up to a power of two, between 2 (the hash
+needs at least one bit) and 2^30 (the largest power of two an array can have). A hint that is too big for
+the heap gives an `OutOfMemoryError`. `main` threw `NegativeArraySizeException` for `Int.MaxValue`.
+
+**Iteration.** The iterator looks for the next node in `hasNext()` and not in advance. So it needs no
+special case for its own removals, and `hasNext()` is false after `clear()`, as on the JVM.
+My first version counted the remaining mappings instead. The black-box run showed that this
+answers `true` after `clear()`, so I dropped it.
+
+**Fail-fast checks.** Only insertions and removals count as changes. The `forEach` of the views checks
+after every callback (D6). `map.forEach` and `replaceAll` go through the entry set and needed no code.
+
+**`equals`.** Compares entry sets for every kind of map, which is the documented behaviour and the one
+that the JVM shows. To compare by reference only against another `IdentityHashMap`, change `Map[_, _]` to
+`IdentityHashMap[_, _]` in its first case and call `super.equals(o)` in the second.
+
+**`keySet().hashCode()`** has to be the sum of the identity hashes. On `main` it called `hashCode` of the
+keys. This isn't listed in `evidence.md`; the new test found it.
+
+### Black-box results on JDK 21
+
+- `equals` and the conditional operations: as listed in `evidence.md`.
+- `keySet().hashCode()` is the sum of the identity hashes of the keys.
+- An entry stops being usable when other mappings are removed or added, and `getValue` and `setValue` throw
+  `IllegalStateException` once the entry was removed through its iterator. D4 asks for more than that, so
+  its three tests run on Scala Native only.
+- `map.forEach` notices a change made by the only callback, `forEach` of a view doesn't (D6 asks for both).
+- After `clear()` during an iteration, `hasNext()` is false and `next()` throws
+  `ConcurrentModificationException`.
+- The class of a subclass's `clone()` is the subclass. On `main` it is `IdentityHashMap`; left as it is.
+
+### Allocation (D1)
+
+`get`, `containsKey`, both `remove` methods and `put` of a present key allocate nothing. The test
+`onlyInsertionsAllocate` checks it. Bytes allocated by filling a map, growing included:
+
+| Mappings | 0 | 1 | 3 | 8 | 16 | 100 | 1000 | 100000 | 100000, size given |
+|---|---|---|---|---|---|---|---|---|---|
+| `main` | 208 | 272 | 400 | 720 | 1504 | 10512 | 96832 | 10594480 | 9545824 |
+| new | 112 | 144 | 208 | 368 | 768 | 5296 | 48480 | 5297360 | 4248624 |
+
+### Speed (D1)
+
+`MapMicro -p map=IdentityHashMap -wi 3 -i 5 -f 1`, `main` and the new class in turn, four rounds, µs/op,
+third fastest of the four (lowest to highest):
+
+| Key type | Size | `main` | new | ratio |
+|---|---|---|---|---|
+| Integer | 36 | 5.61 (5.56 to 5.94) | 2.97 (2.92 to 3.69) | 1.9 |
+| Integer | 576 | 149 (141 to 151) | 55.5 (53.0 to 59.4) | 2.7 |
+| Integer | 9216 | 3359 (3310 to 3446) | 2077 (1963 to 2095) | 1.6 |
+| String | 36 | 10.7 (10.2 to 12.8) | 2.90 (2.74 to 3.01) | 3.7 |
+| String | 576 | 237 (230 to 245) | 54.4 (52.3 to 54.6) | 4.4 |
+| String | 9216 | 3695 (3602 to 3877) | 1945 (1815 to 1948) | 1.9 |
+
+A temporary benchmark, not part of the change, measured single operations between 10 and 120000 mappings
+in three rounds. The new class was faster in every case: lookups 1.2 to 3.8 times, building 1.3 to 2.2
+times, iterating 1.04 to 2.2 times (medians; the 1.04 is iterating over 9000 mappings and within the noise).
+
+### Out of memory (D8)
+
+A program with a heap limited to 100 MB inserted 600000 keys next to 0 to 60 MB of other data. The
+insertion failed while growing the table (524288 mappings) or while creating a node (448231
+mappings). Each time every mapping was found, `size` was equal to the number of iterated mappings, and
+later removals and insertions worked. The test suite has no such test, because it would depend on
+the heap settings of the run.
+
+### Regularly spaced identity hashes (D9)
+
+Real addresses of objects allocated in a row, for 60 numbers of keys between 4 and about 15000, sized for
+one mapping per bucket. The numbers are nodes compared per lookup of a present key / of a missing key, on average,
+and the highest average for a present key in any of the cases. Randomly spread hashes would give about
+1.35 for present keys.
+
+| Distance between the keys | new: present / missing | highest | `main`'s hash: present / missing | highest |
+|---|---|---|---|---|
+| 16 to 256 bytes | 1.37 / 0.73 | 3.0 | 7.40 / 8.69 | 103 |
+| 16 to 256 bytes, 48 bytes in between | 1.41 / 0.78 | 3.1 | 6.70 / 7.38 | 90.9 |
+| 272 to 2048 bytes | 1.33 / 0.69 | 3.0 | 4.21 / 2.70 | 55.8 |
+| 2 to 64 KiB | 1.21 / 0.59 | 2.1 | 3.36 / 0.33 | 8.5 |
+
+- So `main` doesn't really meet D9, although the specification says so. This explains part of the speedup above.
+- With exact arithmetic sequences instead of real addresses, a few distances that are not powers of two are
+  bad for some table sizes. The worst found was 17 comparisons per lookup, for 1000 keys that are
+  2016 bytes apart. It didn't occur with real addresses, where the start of a new memory block
+  interrupts the sequence.
+- Mixing high bits into low ones before the multiplication (`h ^ h >>> 15`, `h ^ h >>> 16`) or dropping the
+  constant bits (`h >>> 3`) gave 1.30 to 1.40 for present keys, and the differences in time were within the noise.
+  The plain multiplication stayed.
+
+### Tests
+
+New tests on `main`'s class: 7 of 86 failed. Six showed real differences (D1, D2 with keys and with
+values, both parts of D3, `keySet().hashCode()`). The seventh relied on the iteration order; that was a
+mistake in the test and is fixed. With the new class all pass:
+
+| Run | Result |
+|---|---|
+| Map, set, `Collections` and `Hashtable` tests of `java.util`, Scala 3, 2.13 and 2.12 | 56, 54 and 54 classes, none failed |
+| `IdentityHashMapTest`, `MapFailFastTest`, `CollectionsTest` with Commix, with no GC, and optimized with Immix (Scala 3) | none failed; the reachability test is skipped without a GC |
+| The same three classes on JDK 21 | none failed; the three tests for D4 are skipped |
+
+Not run: Boehm GC, 32-bit targets, Windows, macOS, and the rest of the test suite. The binary
+compatibility check succeeds, but it is turned off for the javalib, so I compared the public and protected
+signatures of the compiled classes (Scala 2.13) by hand: nothing is gone, and `equals`,
+`remove(key, value)` and `replace(key, oldValue, newValue)` are new overrides.
 
 ## Contamination notes
 
@@ -100,4 +255,7 @@ your own words, with measurements where they decided it.>
 
 ## Declaration
 
-<Written by the implementer when the work is done.>
+I did not view or copy OpenJDK or other GPL-licensed implementation code while working on this change.
+I did not open pull request 5805, its diff or comments, the branch `perf/identity-hashmap-open-addressing`,
+or the Java SE API page of `IdentityHashMap`. The implementer is an AI model, so I can't rule out that its
+training data contained such code; the contamination notes say what I recognised.
