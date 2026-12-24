@@ -28,6 +28,23 @@ static inline void *AsanFakeStack_current(void) {
 #endif
 }
 
+/* The address on the real stack of the frame that holds addr. With ASan's
+ * detect_stack_use_after_return, a local whose address escapes is in a frame
+ * of the fake stack, allocated apart from the thread's stack: stack bounds
+ * must not be taken from it. Use __builtin_frame_address(0) where possible.
+ */
+static inline void *AsanFakeStack_onRealStack(void *addr) {
+#ifdef SN_ASAN_FAKE_STACK
+    void *fakeStack = __asan_get_current_fake_stack();
+    if (fakeStack != NULL) {
+        void *real = __asan_addr_is_in_fake_stack(fakeStack, addr, NULL, NULL);
+        if (real != NULL)
+            return real;
+    }
+#endif
+    return addr;
+}
+
 static inline bool AsanFakeStack_frame(void *fakeStack, void *addr,
                                        void **begin, void **end) {
 #ifdef SN_ASAN_FAKE_STACK

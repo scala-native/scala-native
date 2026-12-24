@@ -173,12 +173,9 @@ void MutatorThread_delete(MutatorThread *self) {
 typedef word_t **stackptr_t;
 
 NOINLINE static stackptr_t MutatorThread_approximateStackTop() {
-    volatile word_t sp = 0;
-    sp = (word_t)&sp;
-    /* Also force stack to grow if necessary. Otherwise the later accesses might
-     * cause the kernel to think we're doing something wrong. */
-    assert(sp > 0);
-    return (stackptr_t)sp;
+    /* Not the address of a local, ASan may place it on its fake stack, see
+     * shared/AsanFakeStack.h. Storing the frame record grew the stack. */
+    return (stackptr_t)__builtin_frame_address(0);
 }
 
 static void MutatorThread_publishStackTop(MutatorThread *self) {

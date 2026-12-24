@@ -238,8 +238,8 @@ static ThreadRoutineReturnType WINAPI ProxyThreadStartRoutine(void *args) {
 #else
 static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
 #endif
-    volatile word_t stackBottom = 0;
-    stackBottom = (word_t)&stackBottom;
+    // See shared/AsanFakeStack.h
+    word_t stackBottom = (word_t)__builtin_frame_address(0);
     WrappedFunctionCallArgs *wrapped = (WrappedFunctionCallArgs *)args;
     ThreadStartRoutine originalFn = wrapped->fn;
     RoutineArgs originalArgs = wrapped->args;
