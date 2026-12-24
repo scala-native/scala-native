@@ -77,9 +77,10 @@ class BufferedInputStream(_in: InputStream, initialSize: Int)
   // or throws IOException
   override def read(): Int = {
     val in = this.in
-    val buf = this.buf
-    ensureOpen(in, buf)
     synchronized {
+      // Read buf under the lock: a refill while marked replaces it
+      val buf = this.buf
+      ensureOpen(in, buf)
       if (pos < count) {
         val res = buf(pos).toInt & 0xff
         pos += 1
@@ -98,17 +99,17 @@ class BufferedInputStream(_in: InputStream, initialSize: Int)
 
   override def read(b: Array[Byte], off: Int, len: Int): Int = {
     val in = this.in
-    val buf = this.buf
-    ensureOpen(in, buf)
+    synchronized {
+      // Read buf under the lock: a refill while marked replaces it
+      val buf = this.buf
+      ensureOpen(in, buf)
 
-    if (off < 0 || len < 0 || len > b.length - off)
-      throw new IndexOutOfBoundsException
+      if (off < 0 || len < 0 || len > b.length - off)
+        throw new IndexOutOfBoundsException
 
-    if (len == 0) 0
-    else
-      synchronized {
-        unsafeRead(b, off, len, buf, in)
-      }
+      if (len == 0) 0
+      else unsafeRead(b, off, len, buf, in)
+    }
   }
 
   override def reset(): Unit = {
@@ -125,14 +126,13 @@ class BufferedInputStream(_in: InputStream, initialSize: Int)
   // per spec: if n is < 0 then no bytes are skipped and the return value is 0
   override def skip(n: Long): Long = {
     val in = this.in
-    val buf = this.buf
-    ensureOpen(in, buf)
+    synchronized {
+      // Read buf under the lock: a refill while marked replaces it
+      val buf = this.buf
+      ensureOpen(in, buf)
 
-    if (n <= 0L) 0L
-    else {
-      synchronized {
-        skipUnsafe(requested = n, initialBuffer = buf, source = in)
-      }
+      if (n <= 0L) 0L
+      else skipUnsafe(requested = n, initialBuffer = buf, source = in)
     }
   }
 
