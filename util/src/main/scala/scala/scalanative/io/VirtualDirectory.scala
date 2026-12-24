@@ -185,6 +185,14 @@ object VirtualDirectory {
     private val fileSystem: FileSystem =
       acquire(FileSystems.newFileSystem(path, null: ClassLoader))
 
+    /** Also takes paths of other file systems, e.g. the default one */
+    override protected def resolve(path: Path): Path =
+      if (path.getFileSystem() == fileSystem) path
+      else
+        fileSystem.getPath(
+          path.toString.replace(path.getFileSystem().getSeparator(), "/")
+        )
+
     override def pathMatcher(pattern: String): PathMatcher =
       fileSystem.getPathMatcher(pattern)
 
