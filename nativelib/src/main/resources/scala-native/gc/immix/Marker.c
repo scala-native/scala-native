@@ -143,20 +143,16 @@ NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
         word_t *addr = *(word_t **)current;
         if (Heap_IsWordInHeap(heap, addr)) {
             Marker_markConservative(heap, stack, addr);
-        } else {
-            // addr may not point into the heap, but ASan may still have made
-            // it point at a fake stack. Follow that frame and mark any heap
-            // pointers inside it.
-            void *frameBegin = NULL;
-            void *frameEnd = NULL;
-            if (AsanFakeStack_frame(fakeStack, addr, &frameBegin, &frameEnd)) {
-                for (word_t **slot = (word_t **)frameBegin;
-                     (void *)slot < frameEnd; slot++) {
-                    if (Heap_IsWordInHeap(heap, *slot))
-                        Marker_markConservative(heap, stack, *slot);
-                }
-            }
         }
+#ifdef SN_ASAN_FAKE_STACK
+        else {
+            // A local moved by ASan to its fake stack: scan that frame
+            void *frameBegin, *frameEnd;
+            if (AsanFakeStack_frame(fakeStack, addr, &frameBegin, &frameEnd))
+                Marker_markRange(heap, stack, frameBegin, frameEnd,
+                                 sizeof(word_t), NULL);
+        }
+#endif
     }
 }
 

@@ -352,7 +352,7 @@ private[codegen] abstract class AbstractCodeGen(
       mn,
       functionType(sig),
       ir.CallingConv.C,
-      functionAttrs(attrs, sig.ret, isDecl = true, sanitizeAddress = false),
+      functionAttrs(attrs, sig.ret, isDecl = true),
       ir.Value.None,
       ir.MetadataRef.None,
       ir.GlobalAttrs.default,
@@ -363,7 +363,7 @@ private[codegen] abstract class AbstractCodeGen(
       attrs: nir.Attrs,
       retty: nir.Type,
       isDecl: Boolean,
-      sanitizeAddress: Boolean
+      noAddressSanitize: Boolean = false
   ): ir.AttributeListId = {
     val fn = mutable.ArrayBuffer.empty[ir.Attribute]
     def add(kind: ir.AttributeKind): Unit = fn += ir.Attribute.Enum(kind)
@@ -382,7 +382,8 @@ private[codegen] abstract class AbstractCodeGen(
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
-    if (sanitizeAddress) add(ir.AttributeKind.SanitizeAddress)
+    if (meta.sanitizesAddress && !isDecl && !noAddressSanitize)
+      add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)
@@ -837,10 +838,6 @@ private[codegen] abstract class AbstractCodeGen(
 
   // Definitions
 
-  /** Reads the class list section as raw words, its redzones included */
-  private def noAddressSanitize(name: nir.Global): Boolean =
-    name == nir.Rt.LinkedClassesFind
-
   private def genDefn(defn: nir.Defn): ir.GlobalId = defn match {
     case nir.Defn.Var(attrs, name, ty, rhs) =>
       genGlobalDefn(attrs, name, isConst = false, ty, rhs)
@@ -981,8 +978,8 @@ private[codegen] abstract class AbstractCodeGen(
           attrs,
           retty,
           isDecl,
-          sanitizeAddress =
-            !isDecl && meta.sanitizesAddress && !noAddressSanitize(name)
+          // Reads the class list section as raw words, its redzones included
+          noAddressSanitize = name == nir.Rt.LinkedClassesFind
         ),
         // Only with landing pads, or the unwinder calls it in every frame
         defn match {

@@ -9,10 +9,9 @@
 extern void scalanative_GC_collect(void);
 
 #ifdef SN_TEST_ASAN
+#include <sanitizer/asan_interface.h>
+// Not in the public header
 extern int __asan_option_detect_stack_use_after_return;
-void *__asan_get_current_fake_stack(void);
-void *__asan_addr_is_in_fake_stack(void *fake_stack, void *addr, void **beg,
-                                   void **end);
 #endif
 
 // 1 if slot is in a frame of the fake stack, 0 if not, -1 if ASan puts no
@@ -22,10 +21,8 @@ static int slotIsInFakeStack(void **slot) {
     if (!__asan_option_detect_stack_use_after_return)
         return -1;
     void *fakeStack = __asan_get_current_fake_stack();
-    void *begin = NULL;
-    void *end = NULL;
     return fakeStack != NULL &&
-           __asan_addr_is_in_fake_stack(fakeStack, slot, &begin, &end) != NULL;
+           __asan_addr_is_in_fake_stack(fakeStack, slot, NULL, NULL) != NULL;
 #else
     (void)slot;
     return -1;

@@ -524,10 +524,10 @@ private[runtime] object LinkedClasses {
 
   // The class list section holds a pointer to the RTTI of every class and
   // trait, the RTTI of a type is its java.lang.Class instance.
-  // Codegen removes sanitize_address on this method, since
-  // this walks the entire memory of globals including ASan redzones.
-  // See: AbstractCodeGen.noAddressSanitize
-  @noinline // no_sanitize
+  // Not instrumented by ASan, it reads the redzones between the globals of the
+  // section (see nir.Rt.LinkedClassesFind); not inlined into instrumented
+  // callers
+  @noinline
   private def find(className: String): Class[_] = {
     val ptrSize = _Class.PtrSize
     val section = StaticRoots.classListSection()

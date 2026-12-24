@@ -12,9 +12,7 @@
 #endif
 
 #ifdef SN_ASAN_FAKE_STACK
-void *__asan_get_current_fake_stack(void);
-void *__asan_addr_is_in_fake_stack(void *fake_stack, void *addr, void **beg,
-                                   void **end);
+#include <sanitizer/asan_interface.h>
 #endif
 
 // wrappers for

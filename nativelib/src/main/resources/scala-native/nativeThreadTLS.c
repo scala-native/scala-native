@@ -259,8 +259,8 @@ fallback:;
 
 void scalanative_setupCurrentThreadInfo(void *stackBottom, int32_t stackSize,
                                         bool isMainThread) {
-    // A stackalloc of the caller, on ASan's fake stack the position of the
-    // caller's frame, about as deep as this one
+    // The caller's stackalloc may be on ASan's fake stack: use the real stack
+    // address of its frame
     void *onRealStack = AsanFakeStack_onRealStack(stackBottom);
     // Assert stack grows downwards
     assert(onRealStack != stackBottom ||

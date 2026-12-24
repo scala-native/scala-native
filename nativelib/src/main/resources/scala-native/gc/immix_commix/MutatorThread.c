@@ -179,6 +179,8 @@ NOINLINE static stackptr_t MutatorThread_approximateStackTop() {
 }
 
 static void MutatorThread_publishStackTop(MutatorThread *self) {
+    // The collector reads this thread's fake stack while the thread is stopped
+    self->asanFakeStack = AsanFakeStack_current();
     atomic_store_explicit(&self->stackTop,
                           (intptr_t)MutatorThread_approximateStackTop(),
                           memory_order_release);
@@ -206,14 +208,10 @@ INLINE void MutatorThread_switchState(MutatorThread *self,
     switch (newState) {
     case GC_MutatorThreadState_Unmanaged:
         RegistersCapture(self->registersBuffer);
-        // Save this thread's fake stack before it becomes unmanaged, so the
-        // collector can read it while the thread is stopped.
-        self->asanFakeStack = AsanFakeStack_current();
         MutatorThread_publishStackTop(self);
         break;
 
     case GC_MutatorThreadState_Managed:
-        self->asanFakeStack = NULL;
         atomic_store_explicit(&self->inHost, false, memory_order_relaxed);
         atomic_store_explicit(&self->stackTop, 0, memory_order_release);
         break;
