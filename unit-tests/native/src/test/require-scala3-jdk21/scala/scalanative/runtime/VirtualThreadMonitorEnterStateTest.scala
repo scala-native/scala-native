@@ -5,7 +5,8 @@ import java.util.concurrent.atomic.{
 }
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{
-  CountDownLatch, Executors, RejectedExecutionException, TimeUnit
+  CountDownLatch, CyclicBarrier, Executor, Executors,
+  RejectedExecutionException, TimeUnit
 }
 
 import org.junit.Assert._
@@ -28,6 +29,23 @@ private object ManagedScopeTestHelper {
  */
 class VirtualThreadMonitorEnterStateTest {
   private val Timeout = 10L
+
+  /** A virtual thread is `BLOCKED` shortly before its carrier has unmounted it.
+   *  Once later tasks have run on all carriers, it has.
+   */
+  private def awaitUnmounted(pool: Executor, carriers: Int = 1): Unit = {
+    // Tasks that wait for each other take all carriers at once
+    val allTaken = new CyclicBarrier(carriers + 1)
+    var i = 0
+    while (i < carriers) {
+      pool.execute { () =>
+        allTaken.await(Timeout, TimeUnit.SECONDS)
+        ()
+      }
+      i += 1
+    }
+    allTaken.await(Timeout, TimeUnit.SECONDS)
+  }
 
   @Test def nestedMonitorExitDoesNotClearBlockedState(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
@@ -211,6 +229,7 @@ class VirtualThreadMonitorEnterStateTest {
         Thread.sleep(5)
       }
       assertEquals(Thread.State.BLOCKED, contender.getState())
+      awaitUnmounted(singlePool)
       val carrier = singleCarrierRef.get()
       assertNotNull(carrier)
       assertNotEquals(
@@ -278,6 +297,8 @@ class VirtualThreadMonitorEnterStateTest {
     val vtStarted = new CountDownLatch(1)
     val inWait = new CountDownLatch(1)
     val completed = new AtomicBoolean(false)
+    val enteredOn = new AtomicReference[Thread]()
+    val reenteredOn = new AtomicReference[Thread]()
 
     val previous = VirtualThread.defaultScheduler
     val vt =
@@ -288,8 +309,10 @@ class VirtualThreadMonitorEnterStateTest {
           .unstarted(() => {
             vtStarted.countDown()
             lock.synchronized {
+              enteredOn.set(NativeThread.currentNativeThread.thread)
               inWait.countDown()
               lock.wait()
+              reenteredOn.set(NativeThread.currentNativeThread.thread)
             }
             completed.set(true)
           })
@@ -307,6 +330,7 @@ class VirtualThreadMonitorEnterStateTest {
           Thread.sleep(5)
         }
         assertEquals(Thread.State.BLOCKED, vt.getState())
+        awaitUnmounted(poolA)
         assertNotEquals(Thread.State.BLOCKED, carrierARef.get().getState())
         // Force resume onto carrier B for enterMonitor wakeup.
         useCarrierB.set(true)
@@ -319,6 +343,7 @@ class VirtualThreadMonitorEnterStateTest {
         Thread.sleep(5)
       }
       assertEquals(Thread.State.WAITING, vt.getState())
+      awaitUnmounted(poolB)
 
       // Route wait() wakeup onto carrier A (B -> A migration across wait()) so
       // waitImpl restores carrier A's own state rather than carrier B's.
@@ -338,6 +363,12 @@ class VirtualThreadMonitorEnterStateTest {
       assertTrue(
         "VT did not complete after cross-carrier migration",
         completed.get()
+      )
+      assertSame("entered on carrier B", carrierBRef.get(), enteredOn.get())
+      assertSame(
+        "re-entered on carrier A",
+        carrierARef.get(),
+        reenteredOn.get()
       )
       assertNotEquals(Thread.State.BLOCKED, carrierARef.get().getState())
       assertNotEquals(Thread.State.BLOCKED, carrierBRef.get().getState())
@@ -586,6 +617,8 @@ class VirtualThreadMonitorEnterStateTest {
         Thread.sleep(2)
       }
       assertEquals(Thread.State.WAITING, vt.getState())
+      // Until it has, interrupt() does not have to submit it
+      awaitUnmounted(carrierPool, carriers = 2)
 
       // Arm now so only vt.interrupt() (holding vt.interruptLock) pauses in execute().
       armInterruptLockHold.set(true)
