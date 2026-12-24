@@ -118,6 +118,7 @@ jobs:
   # Scala code instrumented by ASan, GCs scan its fake stacks
   runtime-asan:
     name: Runtime AddressSanitizer (${{ matrix.gc }})
+    if: inputs.extended
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -138,7 +139,7 @@ jobs:
           SCALANATIVE_GC: ${{ matrix.gc }}
           ASAN_OPTIONS: detect_stack_use_after_return=1:detect_leaks=0:halt_on_error=1
         run: >-
-          sbt 'set tests3/nativeConfig ~= (_.withSanitizer(scala.scalanative.build.Sanitizer.AddressSanitizer)); tests3/test'
+          sbt 'set LocalProject("tests3") / nativeConfig ~= (_.withSanitizer(scala.scalanative.build.Sanitizer.AddressSanitizer)); tests3/test'
 
   llvm-versions:
     name: LLVM ${{ matrix.llvm }}
