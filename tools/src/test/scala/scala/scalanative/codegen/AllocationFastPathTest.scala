@@ -4,9 +4,10 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit.Test
 
-import scala.scalanative.build.{GC, Mode, NativeConfig}
+import scala.scalanative.build.{Discover, GC, Mode, NativeConfig}
 
 class AllocationFastPathTest extends CodeGenSpec {
 
@@ -44,6 +45,9 @@ class AllocationFastPathTest extends CodeGenSpec {
       case (config, analysis, outfiles) =>
         compileOptions = AllocationFastPath
           .compileOptions(config.compilerConfig, analysis)
+        threadLocalAddress = Discover.features
+          .threadLocalAddress(config.compilerConfig)
+          .isAvailable
         outfiles
           .map(p => new String(Files.readAllBytes(p), UTF_8))
           .mkString("\n")
@@ -51,6 +55,8 @@ class AllocationFastPathTest extends CodeGenSpec {
 
   // Of the last `ir`, the layout the C runtime checks
   private var compileOptions: Seq[String] = Nil
+  // Of the last `ir`, whether its clang has llvm.threadlocal.address
+  private var threadLocalAddress = false
 
   private def function(ir: String, name: String): String = {
     val lines = ir.linesIterator.dropWhile(l =>
@@ -64,17 +70,13 @@ class AllocationFastPathTest extends CodeGenSpec {
   private val mutatorThreadAddress =
     "@\"llvm.threadlocal.address.p0\"(ptr @\"currentMutatorThread\")"
 
-  @Test def allocatesInline(): Unit = {
-    val module = ir(identity)
-    assertTrue(module.contains(threadLocal))
-    for (name <- Seq(
-          "Main$D3obj",
-          "Main$D4ints",
-          "Main$D4refs",
-          "Main$D4strs"
-        )) {
+  private val functions =
+    Seq("Main$D3obj", "Main$D4ints", "Main$D4refs", "Main$D4strs")
+
+  private def assertInline(module: String, mutatorThread: String): Unit = {
+    for (name <- functions) {
       val body = function(module, name)
-      assertTrue(name, body.contains(mutatorThreadAddress))
+      assertTrue(name, body.contains(mutatorThread))
       assertTrue(name, body.contains("@\"llvm.prefetch.p0\""))
       assertTrue(name, body.contains("@\"llvm.expect.i1\""))
     }
@@ -102,24 +104,28 @@ class AllocationFastPathTest extends CodeGenSpec {
     assertTrue(
       module.contains("@\"currentMutatorThread\" = external global ptr")
     )
-    assertTrue(
-      function(module, "Main$D3obj")
-        .contains("load ptr, ptr @\"currentMutatorThread\"")
-    )
+    assertInline(module, "load ptr, ptr @\"currentMutatorThread\"")
   }
 
-  private def callsOnly(
-      setup: NativeConfig => NativeConfig,
-      extra: String = ""
-  ) = {
-    val module = ir(setup, extra)
+  @Test def multithreadedUsesTheThreadLocalAddress(): Unit = {
+    val module = ir(identity)
+    assumeTrue("clang without llvm.threadlocal.address", threadLocalAddress)
+    assertTrue(module.contains(threadLocal))
+    assertInline(module, mutatorThreadAddress)
+    // The collector clears the allocator of a thread stopped at a poll
+    for (name <- functions)
+      assertTrue(name, function(module, name).contains("load atomic ptr, ptr"))
+  }
+
+  @Test def multithreadedWithoutThreadLocalAddressCallsTheGC(): Unit = {
+    val module = ir(identity)
+    assumeFalse("clang with llvm.threadlocal.address", threadLocalAddress)
+    assertCallsOnly(module)
+  }
+
+  private def assertCallsOnly(module: String): Unit = {
     assertEquals(Nil, compileOptions)
-    for (name <- Seq(
-          "Main$D3obj",
-          "Main$D4ints",
-          "Main$D4refs",
-          "Main$D4strs"
-        )) {
+    for (name <- functions) {
       val body = function(module, name)
       assertFalse(name, body.contains("@\"currentMutatorThread\""))
     }
@@ -130,9 +136,29 @@ class AllocationFastPathTest extends CodeGenSpec {
     )
   }
 
-  @Test def boehmCallsTheGC(): Unit = callsOnly(_.withGC(GC.boehm))
+  private def callsOnly(
+      setup: NativeConfig => NativeConfig,
+      extra: String = ""
+  ): Unit = assertCallsOnly(ir(setup, extra))
 
-  @Test def debugCallsTheGC(): Unit = callsOnly(_.withMode(Mode.debug))
+  // Without multithreading the fast path needs no clang feature
+  private def singleThreadedCallsOnly(
+      setup: NativeConfig => NativeConfig
+  ): Unit =
+    callsOnly(c => setup(c.withMultithreading(false)))
+
+  @Test def boehmCallsTheGC(): Unit = singleThreadedCallsOnly(
+    _.withGC(GC.boehm)
+  )
+
+  @Test def debugCallsTheGC(): Unit = singleThreadedCallsOnly(
+    _.withMode(Mode.debug)
+  )
+
+  @Test def gcAssertionsCallTheGC(): Unit = {
+    singleThreadedCallsOnly(_.withCOptions(Seq("-DGC_ASSERTIONS")))
+    singleThreadedCallsOnly(_.withCompileOptions(Seq("-D", "GC_ASSERTIONS")))
+  }
 
   @Test def continuationsCallTheGC(): Unit =
     callsOnly(

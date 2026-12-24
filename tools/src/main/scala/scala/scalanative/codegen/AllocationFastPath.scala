@@ -66,8 +66,15 @@ private[scalanative] object AllocationFastPath {
     (config.gc == GC.Immix || config.gc == GC.Commix) &&
       !config.is32BitPlatform &&
       config.mode != Mode.Debug &&
-      !config.compileOptions.exists(_.startsWith("-DGC_ASSERTIONS")) &&
+      !assertsAllocations(config.compileOptions ++ config.cOptions) &&
       threadLocalIsSafe
+  }
+
+  // -DGC_ASSERTIONS[=value], also split as -D GC_ASSERTIONS
+  private def assertsAllocations(options: Seq[String]): Boolean = {
+    def isAssertions(define: String) = define == "GC_ASSERTIONS" || define.startsWith("GC_ASSERTIONS=")
+    options.exists(o => o.startsWith("-D") && isAssertions(o.drop(2))) ||
+      options.zip(options.drop(1)).exists { case (flag, define) => flag == "-D" && isAssertions(define) }
   }
 
   def compileOptions(config: NativeConfig, analysis: ReachabilityAnalysis.Result): Seq[String] =
@@ -118,7 +125,10 @@ private[scalanative] object AllocationFastPath {
         else CurrentMutatorThread
       val allocator = buf.load(nir.Type.Ptr, field(mutatorThread, AllocatorOffset), none)
       val cursorField = field(allocator, CursorOffset)
-      val start = buf.load(nir.Type.Ptr, cursorField, none)
+      /* The collector clears the allocator of a thread stopped at a safepoint poll, which LLVM sees as touching no
+       * memory: atomic loads keep it from reusing a cursor or limit read before the poll.
+       */
+      val start = buf.load(nir.Type.Ptr, cursorField, none, Some(nir.MemoryOrder.Monotonic))
       val hasBlock = buf.comp(nir.Comp.Ine, nir.Type.Ptr, start, nir.Val.Null, none)
       val fits = if (small == nir.Val.True) hasBlock else buf.bin(nir.Bin.And, nir.Type.Bool, small, hasBlock, none)
       branchIfLikely(fits, limitL)
@@ -128,7 +138,7 @@ private[scalanative] object AllocationFastPath {
        */
       buf.label(limitL)
       val end = buf.elem(nir.Type.Byte, start, Seq(size), none)
-      val limit = buf.load(nir.Type.Ptr, field(allocator, LimitOffset), none)
+      val limit = buf.load(nir.Type.Ptr, field(allocator, LimitOffset), none, Some(nir.MemoryOrder.Monotonic))
       branchIfLikely(buf.comp(nir.Comp.Ule, nir.Type.Ptr, end, limit, none), fastL)
 
       buf.label(fastL)
